@@ -4,8 +4,8 @@ name: Models
 # Gemma 4, Muse Glimmer, gpt-oss, the MoE files, SentencePiece, the pre-tokenizers) and the
 # cpu line: the x86 engine natively and the ARM64 builds natively on an arm64
 # runner, plus the x86-host cross checks (x86 and ARM exact builds byte for
-# byte). Nothing is downloaded. test-gemma-cross and test-muse-cross (about 9
-# minutes each under qemu) run nightly and by hand only.
+# byte). Nothing is downloaded. test-gemma-cross, test-muse-cross, test-qwen4-cross and
+# test-moe-cross (9 minutes or more each under qemu) run nightly and by hand only.
 
 on:
   push:
@@ -26,7 +26,7 @@ jobs:
   x86:
     name: model suites (x86)
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 40 || 20 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 75 || 20 }}
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -59,6 +59,12 @@ jobs:
         run: make test-gptoss-cross
       - name: make test-inkling-cross
         run: make test-inkling-cross
+      - name: make test-qwen4-cross
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: make test-qwen4-cross
+      - name: make test-moe-cross
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: make test-moe-cross
       - name: make test-gemma-cross
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: make test-gemma-cross

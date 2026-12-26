@@ -45,29 +45,34 @@ context cap=65536 per_pos=nfull*2*kvb*kvd reserve=WTS+639631360
 ; the types the sm86 rows serve (others: the file is not served here); Q8_0
 ; only where the pack derives its planar rows (K up to 8,192). After test: types that
 ; no card has run in these places (dense UD files)
-tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k
-tensor  out_norm  "output_norm.weight"  types f32
-tensor  head      "output.weight" optional  types q4_k q5_k q6_k
-ltensor attn_norm "blk.%d.attn_norm.weight"  types f32
-ltensor post_norm "blk.%d.post_attention_norm.weight"  types f32
-ltensor wqkv      "blk.%d.attn_qkv.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor wz        "blk.%d.attn_gate.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor walpha    "blk.%d.ssm_alpha.weight" optional  types f32 q8_0 q4_k q5_k q6_k
-ltensor wbeta     "blk.%d.ssm_beta.weight" optional  types f32 q8_0 q4_k q5_k q6_k
-ltensor conv      "blk.%d.ssm_conv1d.weight" optional  types f32
-ltensor ssm_a     "blk.%d.ssm_a" optional  types f32
-ltensor dt_bias   "blk.%d.ssm_dt.bias" optional  types f32
-ltensor ssm_norm  "blk.%d.ssm_norm.weight" optional  types f32
-ltensor ssm_out   "blk.%d.ssm_out.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor wq        "blk.%d.attn_q.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor wk        "blk.%d.attn_k.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor wv        "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32
-ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32
-ltensor wo        "blk.%d.attn_output.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
-ltensor wgate     "blk.%d.ffn_gate.weight"  types q4_k test q5_k q6_k q3_k iq3_s iq4_xs iq4_nl
-ltensor wup       "blk.%d.ffn_up.weight"  types q4_k test q5_k q6_k q3_k iq3_s iq4_xs iq4_nl
-ltensor wdown     "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k test q3_k iq3_s iq4_xs iq4_nl
+tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  out_norm  "output_norm.weight"  types f32  shape k=dim
+tensor  head      "output.weight" optional  types q4_k q5_k q6_k  shape k=dim m=rows(emb)
+ltensor attn_norm "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor post_norm "blk.%d.post_attention_norm.weight"  types f32  shape k=dim
+ltensor wqkv      "blk.%d.attn_qkv.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=convd
+ltensor wz        "blk.%d.attn_gate.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=vd
+ltensor walpha    "blk.%d.ssm_alpha.weight" optional  types f32 q8_0 q4_k q5_k q6_k  shape k=dim m=hv
+ltensor wbeta     "blk.%d.ssm_beta.weight" optional  types f32 q8_0 q4_k q5_k q6_k  shape k=dim m=hv
+ltensor conv      "blk.%d.ssm_conv1d.weight" optional  types f32  shape k=4 m=convd
+ltensor ssm_a     "blk.%d.ssm_a" optional  types f32  shape k=hv
+ltensor dt_bias   "blk.%d.ssm_dt.bias" optional  types f32  shape k=hv
+ltensor ssm_norm  "blk.%d.ssm_norm.weight" optional  types f32  shape k=128
+ltensor ssm_out   "blk.%d.ssm_out.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=vd m=dim
+ltensor wq        "blk.%d.attn_q.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=2 * qd
+ltensor wk        "blk.%d.attn_k.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=kvd
+ltensor wv        "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=kvd
+ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32  shape k=hd
+ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32  shape k=hd
+ltensor wo        "blk.%d.attn_output.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl  shape k=qd m=dim
+ltensor wgate     "blk.%d.ffn_gate.weight"  types q4_k test q5_k q6_k q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=ff
+ltensor wup       "blk.%d.ffn_up.weight"  types q4_k test q5_k q6_k q3_k iq3_s iq4_xs iq4_nl  shape k=dim m=ff
+ltensor wdown     "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k test q3_k iq3_s iq4_xs iq4_nl  shape k=ff m=dim
+
+; what the kernels and the buffers below take
+check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 && qd <= 32768 && \
+      ff > 0 && ff <= 65536 && rot > 0 && rot <= hd && rot % 2 == 0 && interval > 0 && hk > 0 && \
+      hv % hk == 0 && hv > 0 && hv <= 64
 
 u32 vocab   = rows(emb)
 

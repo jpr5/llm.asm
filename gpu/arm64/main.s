@@ -1,7 +1,7 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE|- [TABLE]]]]]
 //
 // PROMPTS: a text file, a line for each: how many tokens to write, then the
 // prompt's ids.  Every prompt is a new conversation; what is written is the token
@@ -9,10 +9,21 @@
 // SCORES: a file that gets the scores each token was chosen from, f32, a row each.
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
-// HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).
+// HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).  Without
+// it (35): pages of 2 MiB in the GPU's L2 cache, what the CPU leaves alone as the
+// GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
+// accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
+// that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
+// with the x86-64 engine's kernels and tiles alone (fast.s).  256 more: Nemotron's experts' rows fetched ahead
+// into the L2 cache, under test (moe.s).  64 more: fast mode with
+// the kernels under test, a prompt's attention (att.asm) and Qwen3.5's delta rule.  128 more: the same with
+// a prompt's matrices in 8 bits (fast.s, "In 8 bits").
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
+// A mixture of experts, a Nemotron or a Gemma 4 that this chip has no row for in gpu/chips.tsv starts only when it's
+// asked for: TIE_EXACT=t in the environment, for fast mode TIE_FAST=t.
+// TABLE: Qwen4's second file, its n-gram table.  The CPU reads a token's 16 rows of it where they are.
 //
 // It says, for the log too ('#'): the memory it took, each prompt's time, the
 // tokens and their time, and each one's log-probability as docs/EXACT.md defines
@@ -38,12 +49,29 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
+        .globl  g_new, g_round, g_next, g_int8
+g_new:          .skip   8                       // 1: with the kernels under test
+g_round:        .skip   8                       // 1: fast mode
+g_next:         .skip   8                       // 1: fast mode's kernels under test
+g_int8:         .skip   8                       // 1: and a prompt's matrices in 8 bits
 
         .section .rodata
         .balign 16
 program:        .incbin "qwen3.opb"
         .balign 16
 program35:      .incbin "qwen35.opb"
+        .balign 16
+program_oss:    .incbin "gptoss.opb"
+        .balign 16
+program35moe:   .incbin "qwen35moe.opb"
+        .balign 16
+program4:       .incbin "qwen4.opb"
+        .balign 16
+program_nm:     .incbin "nemotronmoe.opb"
+        .balign 16
+program_nh:     .incbin "nemotronh.opb"
+        .balign 16
+program_gm:     .incbin "gemma4.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -55,12 +83,20 @@ _start:
         cmp     x9, #5
         b.lo    usage
         add     x28, sp, #16                    // x28: the arguments
-        ldr     x0, [x28]
+        cmp     x9, #10
+        b.lo    1f
+        ldr     x0, [x28, #64]                  // (the reader maps it beside the model)
+        stg     x0, g_plepath
+1:      ldr     x0, [x28]
         bl      gguf_load
         la      x9, g_m                         // free memory: what every program here leaves, three times the
-        ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes)
-        lsr     x9, x9, #10
-        add     x9, x9, x9, lsl #1
+        ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes), and
+        lsr     x9, x9, #10                     // twice one of more than 8 GiB (a mixture: its experts aren't
+        lsl     x10, x9, #1                     // there a second time)
+        add     x9, x10, x9
+        mov     x11, #(16 << 20)
+        cmp     x10, x11
+        csel    x9, x10, x9, hi
         ldg     x10, g_need_kib
         add     x10, x10, x9
         stg     x10, g_need_kib
@@ -82,12 +118,27 @@ _start:
         csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
+        mov     w0, #HOW_ENGINE
         ldr     x9, [sp]
         cmp     x9, #8
-        b.lo    22f
-        ldr     x0, [x28, #48]
+        b.lo    23f
+        ldr     x9, [x28, #48]
+        ldrb    w10, [x9]
+        cmp     w10, #'-'
+        b.eq    23f
+        mov     x0, x9
         bl      parse_u64
-        stg     w0, g_mem_how
+23:     stg     w0, g_mem_how
+        ubfx    x9, x0, #3, #1                  // HOW_NEW
+        stg     x9, g_new
+        ubfx    x9, x0, #4, #1                  // HOW_ROUND
+        stg     x9, g_round
+        ubfx    x9, x0, #6, #1                  // HOW_NEXT
+        stg     x9, g_next
+        ubfx    x9, x0, #7, #1                  // HOW_INT8
+        stg     x9, g_int8
+        ubfx    x9, x0, #8, #1                  // HOW_AHEAD
+        stg     x9, g_ahead
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -99,7 +150,64 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
-21:     bl      proven
+        la      x10, g_m                        // (or "gemma4")
+        ldr     x10, [x10, #M_ARCH]
+        ldrb    w10, [x10]
+        cmp     w10, #'g'
+        b.ne    292f
+        la      x24, program_gm
+        mov     w0, #7
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_gemma
+        stg     xzr, g_next                     // (as for the Nemotrons, below)
+        stg     xzr, g_int8
+        b       292f
+21:     cmp     x9, #7                          // "gpt-oss"
+        b.ne    26f
+        la      x24, program_oss
+        mov     w0, #2
+        mov     x9, #1
+        stg     x9, g_oss
+        stg     x9, g_moe
+26:     cmp     x9, #9                          // "qwen35moe"
+        b.ne    27f
+        la      x24, program35moe
+        mov     w0, #3
+        mov     x9, #1
+        stg     x9, g_moe
+27:     cmp     x9, #8                          // "qwen4exp"
+        b.ne    28f
+        la      x24, program4
+        mov     w0, #4
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_q4
+28:     cmp     x9, #14                         // "nemotron_h_moe"
+        b.ne    29f
+        la      x24, program_nm
+        mov     w0, #5
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_nemo
+29:     cmp     x9, #10                         // "nemotron_h"
+        b.ne    291f
+        la      x24, program_nh
+        mov     w0, #6
+        mov     x9, #1
+        stg     x9, g_nemo
+291:    ldg     x9, g_nemo                      // (the kernels under test in fast mode are the Qwens' alone)
+        cbz     x9, 292f
+        stg     xzr, g_next
+        stg     xzr, g_int8
+292:    mov     w26, w0
+        ldg     x9, g_round
+        cbz     x9, 24f
+        puts    "mode: fast, under test: its answers may differ from exact mode's\n"
+        b       25f
+24:     bl      proven
+25:     mov     w0, w26
+        bl      allowed
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -123,8 +231,11 @@ _start:
         ldr     x9, [sp]
         cmp     x9, #9
         b.lo    31f
-        mov     x0, #-100
         ldr     x1, [x28, #56]
+        ldrh    w9, [x1]
+        cmp     w9, #'-'
+        b.eq    31f
+        mov     x0, #-100
         mov     x2, #0x241
         mov     x3, #0644
         os      SYS_openat
@@ -142,7 +253,11 @@ _start:
         mov     x0, x24
         bl      nv_setup
         la      x9, program35
+        la      x10, program35moe
         cmp     x24, x9
+        ccmp    x24, x10, #4, ne
+        la      x9, program4
+        ccmp    x24, x9, #4, ne
         b.ne    33f
         bl      pickable
 33:
@@ -164,10 +279,29 @@ _start:
         ldg     x0, g_huge
         lsr     x0, x0, #20
         bl      out_dec
-        puts    "\n"
-        ldr     x9, [sp]
+        ldg     w9, g_mem_how
+        ldg     w10, g_coherent
+        cmp     w10, #1
+        ccmp    w9, #0, #4, eq
+        b.eq    34f
+        tbz     w9, #1, 34f
+        puts    ", in the GPU's L2 cache"
+        ldg     w9, g_mem_how
+        tbz     w9, #5, 37f
+        puts    ", what the CPU leaves alone is the GPU's own"
+37:     puts    "\n"
+        b       35f
+34:     puts    ", not in the GPU's L2 cache\n"
+35:     ldg     w9, g_mem_how
+        tbz     w9, #3, 36f
+        puts    "kernels: with those under test\n"
+36:     ldr     x9, [sp]
         cmp     x9, #9
         b.lo    32f
+        ldr     x9, [x28, #56]
+        ldrh    w9, [x9]
+        cmp     w9, #'-'
+        b.eq    32f
         mov     w0, #FLOOR
         bl      nv_floor
 32:
@@ -253,7 +387,7 @@ _start:
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE|- [TABLE]]]]]\n"
         mov     w0, #1
         b       quit
 
@@ -299,6 +433,45 @@ proven:
         leave
 6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
+
+// allowed(w0 = the family's bit): a mixture of experts, a Nemotron or a Gemma 4 that no chip of this kind has run right
+// starts only with TIE_EXACT=t, in fast mode with TIE_FAST=t; else the program ends here
+allowed:
+        enter
+        ldg     x9, g_moe
+        ldg     x10, g_nemo
+        orr     x9, x9, x10
+        cbz     x9, 9f
+        la      x10, chips
+        la      x11, chips_end
+        ldg     x12, g_chip
+1:      cmp     x10, x11
+        b.hs    3f
+        ldr     x9, [x10]
+        cmp     x9, x12
+        b.eq    2f
+        add     x10, x10, #32
+        b       1b
+2:      ldr     w9, [x10, #8]
+        lsr     w9, w9, w0
+        tbnz    w9, #0, 9f
+3:      la      x20, s_ask
+        mov     x21, #(s_ask_fast - s_ask)
+        ldg     x9, g_round
+        cbz     x9, 4f
+        la      x20, s_ask_fast
+        mov     x21, #(s_ask_end - s_ask_fast)
+4:      ldr     x9, [x28, #-16]                 // the environment, after the arguments and a zero
+        add     x22, x28, x9, lsl #3
+5:      ldr     x0, [x22], #8
+        cbz     x0, 6f
+        mov     x1, x20                         // (with their final zeros)
+        mov     x2, x21
+        bl      memeq
+        cbz     x0, 5b
+9:      leave
+6:      la      x0, s_locked
+        bl      die
 
 // pickable(): a Qwen3.5 file's ids from the first trailing UNUSED entry on are
 // never written, so its log-probabilities leave them out (docs/EXACT.md)
@@ -406,7 +579,11 @@ line:
         cbnz    w23, 3f
         mov     w21, w0
         b       4f
-3:      mov     w9, #IDS_MAX
+3:      la      x9, g_m                         // an id that the model has no row for: the GPU would read
+        ldr     x9, [x9, #M_VOCAB]              // past its embedding
+        cmp     x0, x9
+        b.hs    no_ids
+        mov     w9, #IDS_MAX
         cmp     w20, w9
         b.hs    no_ids
         str     w0, [x22, w20, uxtw #2]
@@ -458,6 +635,10 @@ no_scores:
         .section .rodata
 s_types:        .ascii  "tokenizer.ggml.token_type"
 s_types_end:
-s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids"
+s_ask:          .asciz  "TIE_EXACT=t"
+s_ask_fast:     .asciz  "TIE_FAST=t"
+s_ask_end:
+s_locked:       .asciz  "no GPU of this kind has run this model yet, so it starts only with TIE_EXACT=t, or in fast mode with TIE_FAST=t"
+s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

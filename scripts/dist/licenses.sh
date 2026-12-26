@@ -36,7 +36,8 @@ row "$1"; FORM=$2; OUT=$3
 case $FORM in server|eval|raw|gpu-container) ;; *) die "FORM is server, eval, raw or gpu-container" ;; esac
 SERVER=
 case $FORM in server|gpu-container) SERVER=1 ;; esac         # Go's server is in it
-[ "$FORM" = gpu-container ] || has_form "$FORM" || die "row $ROW has no $FORM form (forms: $R_FORMS)"
+GPU_DISK=; case "$FORM:,$R_FORMS" in raw:*,gpu-*) GPU_DISK=1 ;; esac      # (the no-OS GPU images have the raw image's texts)
+[ "$FORM" = gpu-container ] || [ -n "$GPU_DISK" ] || has_form "$FORM" || die "row $ROW has no $FORM form (forms: $R_FORMS)"
 dist_names
 need_var COPYRIGHT_NOTICE "the copyright line of this project's own code, e.g. 'Copyright (c) 2026 NAME'"
 L="$REPO/licenses"
@@ -69,7 +70,7 @@ fi
 [ -z "${BUILD_MANIFEST:-}" ] || [ -f "$BUILD_MANIFEST" ] || die "BUILD_MANIFEST=$BUILD_MANIFEST is not a file"
 if [ "$R_KIND" = fetch ]; then
 	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
-	[ "$FORM" = server ] || die "row $ROW (fetch) has only a server image"
+	case $FORM in server|gpu-container) ;; raw) [ -n "$GPU_DISK" ] || die "row $ROW (fetch) has no disk image" ;; *) die "row $ROW (fetch) has no $FORM image" ;; esac
 	[ -n "$EXTRA_REVISION" ] || EXTRA_REVISION=$PIN_COMMIT
 elif [ "$R_KIND" = gguf ] && [ -z "$EXTRA_REVISION" ] && gguf_pin; then
 	EXTRA_REVISION=$PIN_COMMIT
@@ -103,7 +104,9 @@ notice() {
 	export) say ""; fill changes-export ;;
 	gguf)   [ -n "$EXTRA_UPSTREAM" ] || die "row $ROW: the GGUF repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill "$GGUF_NOTE" ;;
-	fetch)  say ""; fill "$GGUF_NOTE"; say ""; fill fetch
+	fetch)  say ""; fill "$GGUF_NOTE"
+	        [ "$FORM" != raw ] || { [ -z "$PLE_URL" ] || { say ""; fill disk-ple; }; return 0; }  # it is on the disk
+	        say ""; fill fetch
 	        if [ -n "$PLE_URL" ]; then say ""; fill fetch-ple; fi ;;
 	kev)    [ -n "$EXTRA_UPSTREAM" ] && [ "$EXTRA_UPSTREAM" != unknown ] || die "row $ROW: the Kev repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill kev; say ""; fill changes-kev; say ""; fill kev-data ;;

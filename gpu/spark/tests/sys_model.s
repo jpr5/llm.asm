@@ -13,6 +13,8 @@ sys_call:
         ret
 4:      cmp     x8, #SYS_ioctl
         b.eq    1f
+        cmp     x8, #SYS_mprotect               // (the model is told, then it is done)
+        b.eq    1f
         cmp     x8, #SYS_openat                 // "/dev/nv..", "/proc/m..": the model's
         b.ne    3f
         ldr     x9, [x1]
@@ -32,8 +34,8 @@ sys_call:
         b.eq    2f
         cmp     x8, #SYS_read
         b.ne    0f
-2:      cmp     x9, #1000                       // the model's start there
-        b.hs    1f
+2:      cmp     x9, #1000                       // the model's start there (-1: memory without a file)
+        b.ge    1f
 0:      svc     #0
         ret
 
@@ -108,7 +110,15 @@ sys_call:
         b       7b
 9:      ldr     x0, [sp, #48]
         ldr     x9, [sp, #64]
-        cmp     x9, #SYS_mmap
+        cmp     x9, #SYS_mprotect
+        b.ne    11f
+        tbnz    x0, #63, 10f
+        ldp     x0, x1, [sp, #72]
+        ldr     x2, [sp, #88]
+        mov     x8, #SYS_mprotect
+        svc     #0
+        b       10f
+11:     cmp     x9, #SYS_mmap
         b.ne    10f
         tbnz    x0, #63, 10f
         ldp     x0, x1, [sp, #72]               // the real mapping

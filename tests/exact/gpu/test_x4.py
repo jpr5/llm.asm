@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
 import gguf_to_asmbin as ga  # noqa: E402
 
 K = None
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_gemmg exact_gemvg exact_q35 exact_attnb exact_attn35b exact_q4"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_gemmg exact_gemvg exact_q35 exact_attnb exact_attn35b exact_q4 exact_gemmt exact_gemvt exact_gemvr"
 F, P = np.float32, xtest.ptr
 
 
@@ -48,7 +48,7 @@ EDGES = [0, -0.0, 1e-30, -44.36, -44.37, 44.4, 88, -88, 700, -709.5, -746, 1e30,
 
 def t_norm4(rng):
     k, L, ok = kern(), ref(), True
-    for n, B in ((512, 1), (288, 3)):
+    for n, B, name in ((512, 1, "k_x_norm4"), (288, 3, "k_x_norm4"), (2048, 2, "k_x_norm4f")):
         x, w = noise(rng, (4 * B, n)), (rng.random((4, n)) + 0.5).astype(F)
         x[0] = 0
         for inplace in (0, 1):
@@ -57,13 +57,13 @@ def t_norm4(rng):
             Y = X if inplace else mem.zeros(4 * x.size)
             p = (xemu.Params().q(0x160, Y).q(0x168, X).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, 1e-6).d(0x180, n)
                  .d(0x184, n).d(0x188, 0))
-            k.launch("k_x_norm4", (4 * B, 1, 1), 32, p.bytes(), mem)
+            k.launch(name, (4 * B, 1, 1), 32, p.bytes(), mem)
             want = np.zeros_like(x)
             for r in range(4 * B):
                 y = np.zeros(n, F)
                 L.ref_rmsnorm(P(y), P(c(x[r])), P(c(w[r % 4])), n, F(1e-6))
                 want[r] = y
-            ok &= xtest.report("norm4 n=%d B=%d%s" % (n, B, ", in place" if inplace else ""), mem.get(Y, F, x.size), want.reshape(-1))
+            ok &= xtest.report(name[4:] + " n=%d B=%d%s" % (n, B, ", in place" if inplace else ""), mem.get(Y, F, x.size), want.reshape(-1))
     return ok
 
 
@@ -258,8 +258,10 @@ def t_cv(rng):
     mem = xemu.Memory()
     D = mem.zeros(E * M * ds, 0xA5)
     p = xemu.Params().q(0x160, D).q(0x168, mem.put(g)).d(0x170, n).d(0x174, fs).d(0x178, ds).d(0x17c, E * M).d(0x180, M * fs)
-    k.launch("k_x_cvf_iq4xs", ((E * M + 15) // 16, 1, 1), 128, p.bytes(), mem)
-    ok &= xtest.report("IQ4_XS rows", mem.get(D, np.uint8, E * M * ds).view(F), c(want).view(F).reshape(-1))
+    for name in ("k_x_cvf_iq4xs", "k_x_cvg_iq4xs"):
+        mem.write(D, bytes([0xA5]) * (E * M * ds))
+        k.launch(name, ((E * M + 15) // 16, 1, 1), 128, p.bytes(), mem)
+        ok &= xtest.report("IQ4_XS rows, " + name, mem.get(D, np.uint8, E * M * ds).view(F), c(want).view(F).reshape(-1))
 
     # the rows of the experts that two tokens' routes name
     B, used, LS = 2, 3, 64
@@ -276,9 +278,51 @@ def t_cv(rng):
     D = mem.zeros(B * used * M * ds, 0xA5)
     p = (xemu.Params().q(0x160, D).q(0x168, mem.put(g)).d(0x170, n).d(0x174, fs).d(0x178, ds).d(0x17c, M).d(0x180, M * fs)
          .d(0x184, LS).q(0x188, LST))
-    k.launch("k_x_cvf_iq4xs", ((M + 15) // 16, B * used, 1), 128, p.bytes(), mem)
     ww = np.concatenate([want.reshape(E, M, ds)[e] for e in ids.reshape(-1)])
-    return xtest.report("the routes' experts' rows", mem.get(D, np.uint8, B * used * M * ds).view(F), c(ww).view(F).reshape(-1)) and ok
+    for name in ("k_x_cvf_iq4xs", "k_x_cvg_iq4xs"):
+        mem.write(D, bytes([0xA5]) * (B * used * M * ds))
+        k.launch(name, ((M + 15) // 16, B * used, 1), 128, p.bytes(), mem)
+        ok &= xtest.report("the routes' experts' rows, " + name, mem.get(D, np.uint8, B * used * M * ds).view(F), c(ww).view(F).reshape(-1))
+    return ok
+
+
+def t_gr(rng):
+    """one token's IQ4_XS products without the Q8_0 rows between: gate | up of the experts that a token's
+    routes name, and one matrix; more rows than a CTA, a row of one chunk and of two and a half"""
+    k, L, ok = kern(), ref(), True
+    ldb = 32
+    for M, n, E, B in ((5, 512, 1, 1), (19, 1280, 1, 2), (8, 2560, 3, 2), (16, 768, 4, 1)):
+        g = iq4xs(rng, 2 * E * M, n)
+        w8 = q8_dev(ga.float_rows(g, ga.T_IQ4_XS))
+        X = noise(rng, (B, n))
+        q, xs = np.zeros((B, n), np.int8), np.zeros((n // 32, ldb), F)
+        su = np.zeros((B, n // 32), F)
+        for b in range(B):
+            d = np.zeros(n // 32, F)
+            L.ref_quant_q8(P(c(X[b])), n, P(q[b]), P(d), P(su[b]))
+            xs[:, b] = d
+        used = max(E - 1, 1)
+        ids = np.array([rng.permutation(E)[:used] for _ in range(B)], np.uint32)
+        two = E > 1                             # gate's rows, then up's
+        fs, m = n // 256 * 136, 2 * M if two else M
+        mem = xemu.Memory()
+        Y = mem.zeros(4 * (B * used * m + 8), 0xA5)
+        p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(g[:E * M])).q(0x170, mem.put(q)).q(0x178, mem.put(xs)).q(0x180, 0)
+             .d(0x188, m).d(0x18c, n).d(0x190, fs).d(0x194, 0).d(0x198, ldb).d(0x19c, m).d(0x1a8, used)
+             .d(0x1ac, M * fs).d(0x1b0, 0))
+        if two:
+            p.q(0x1a0, mem.put(np.concatenate([ids, np.zeros((B, used), np.uint32)], axis=1))).d(0x1b4, 1)
+            p.q(0x1c0, mem.put(g[E * M:])).d(0x1b8, M)
+        k.launch("k_x_gr_iq4xs", ((m + 15) // 16, used, B), 128, p.bytes(), mem)
+        want = np.zeros((B, used, m), F)
+        for b in range(B):
+            for j in range(used):
+                for r in range(m):
+                    e = ids[b, j] if two else 0
+                    row = c(w8[(r // M * E + e) * M + r % M])
+                    want[b, j, r] = L.ref_row_dot(xlayout.REF_Q8_0, P(row), P(q[b]), P(c(xs[:, b])), P(su[b]), n)
+        ok &= xtest.report("IQ4_XS products M=%d n=%d E=%d B=%d" % (M, n, E, B), mem.get(Y, F, want.size), want.reshape(-1))
+    return ok
 
 
 def t_mv(rng):
@@ -305,7 +349,7 @@ def t_mv(rng):
 
 
 GROUPS = {"norm4": t_norm4, "hc": t_hc, "hcadd": t_hcadd, "plegate": t_plegate, "ple": t_ple, "wide": t_wide, "gates": t_gates,
-          "cv": t_cv, "mv": t_mv}
+          "cv": t_cv, "gr": t_gr, "mv": t_mv}
 F64 = ("hcadd", "plegate", "gates")     # binary64 kernels: "f64" names the three
 
 

@@ -187,6 +187,15 @@ EOF
 # own default is 2,048 tokens, small because every slot holds a cache of it. Qwen4 runs
 # one sequence and needs a 64 GB machine anyway: 8,192 take it to 32.2 GiB.
 row_ctx() { case $R_MODEL in qwen4-35b-a3b) echo 8192 ;; *) echo 2048 ;; esac; }
+# weights_license: the licence of the row's weights, as the labels name it
+weights_license() {
+	case $R_KIND:$R_MODEL in
+	user:*) echo LicenseRef-Weights ;;               # /licenses/WEIGHTS-LICENSE.TXT, the owner's
+	*:nemotron-3-nano-*) echo LicenseRef-NVIDIA-Nemotron-Open-Model-License ;;
+	*:nemotron-3.5-*) echo LicenseRef-OpenMDW-1.1 ;;
+	*) echo Apache-2.0 ;;
+	esac
+}
 has_form() { case ",$R_FORMS," in *",$1,"*) return 0 ;; esac; return 1; }
 
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }
@@ -365,6 +374,27 @@ ram_note() {
 		_g=$(( ($(wc -c < "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
 	fi
 	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from $_from)"
+}
+
+# cvm_check: ATTEST (0 or 1) of the boot scripts. 1: IMAGE is one for confidential
+# VMs, and TIE (the program tie) holds it to EXPECT (its IMG.expect.json).
+cvm_check() {
+	case ${ATTEST:=0} in
+	0) ;;
+	1) [ "$RAW_ARCH" = amd64 ] || die "ATTEST=1: the raw image for confidential VMs is amd64"
+	   need_var TIE "the program tie, which checks the evidence"
+	   need_var EXPECT "the image's IMG.expect.json"
+	   [ -f "$EXPECT" ] || die "no $EXPECT" ;;
+	*) die "ATTEST is 0 or 1" ;;
+	esac
+}
+
+# prove PLATFORM MACHINE URL: what tie start asks of a server that it has started: hardware
+# of that kind signs that it runs EXPECT's image and model, on MACHINE ("": not looked at).
+prove() {
+	set -- verify --attest "$3" --token "$TOKEN" --expect "$EXPECT" --attest-platform "$1" --fetch-certs ${2:+--machine-id "$2"}
+	retry "$TIE" "$@" || die "the image does not prove what it runs"
+	say "ok: it proves what it runs"
 }
 
 # raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw

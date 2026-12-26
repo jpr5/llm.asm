@@ -8,8 +8,10 @@ the engine needs as, ld and python3, no NASM.  They are checked in:
                  with the runner's) and the slots each op writes (graph.asm)
   rows120.s      the pack's exact-mode rows for sm_120 as the x86-64 build has
                  them (gpu/bm/kernels/sm86/ops_pack.asm, -DSASS_SM120), with
-                 the argument writers of pack.s, and where each kernel starts
-  pack120.xz     that build's exact kernels, and the graph programs
+                 the argument writers of pack.s, and where each kernel starts;
+                 and its fast-mode rows for the files that fast.s knows
+  pack120.xz     that build's exact kernels, the fast ones that those rows
+                 take from upstream's, and the graph programs
 
     python3 gpu/arm64/gen.py            writes them (needs nasm)
     python3 gpu/arm64/gen.py --check    says whether they are what the sources give
@@ -19,6 +21,7 @@ import hashlib
 import lzma
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -30,14 +33,101 @@ OPS = os.path.join(ROOT, "gpu", "bm", "runtime", "ops")
 PACK = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86")
 NASM = os.environ.get("NASM", "nasm")
 FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Qwen3 and Qwen3.5 ones
-# family 2's rows that a file without experts never takes (its matrices are read from the rows made at load, its heads
-# are 256 wide): pack.s has no writers for them
-EXPERTS = {"a_xgm", "q_xgm6", "a_xwv", "a_xmr", "x_mg", "x_mg_grp", "a_x35_ip", "a_x35_glu1q8", "a_x35_glubq8", "a_x35_ga",
-           "a_x_rope35", "a_x_attn35"}
-QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
-PROGRAMS = ["qwen3", "qwen35"]
-CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
-PM_EXACT, ROW = 2, 96
+# family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
+# are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
+OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg"}
+PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]
+CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]        # the bits of chips.s
+PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
+# fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
+# one is left out: a file that needs it is refused
+FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q6_k k_rmsnorm k_rmsnorm_q8_1 k_quant_q8_1_vec
+                    k_matvec_q4_k_q8_1_4w k_matvec_q6_k_q8_1_4w k_fused_qk_rope_gqa_f16 k_swiglu_vec k_rmsnorm_batch_outf16
+                    k_gemm_q4_k_hmma_sm86 k_gemm_q6_k_hmma_sm86 k_gemm_q4_k_hmma_64x128 k_gemm_q6_k_hmma_64x128
+                    k_qk_norm_rope_kv_batch_f16 k_causal_gqa_batch_f16_outf16 k_causal_gqa_hmma_batch_f16_outf16
+                    k_swiglu_batch_outf16 k_copy_last_x""".split(),
+        "qwen35": """k_q8_planar k_quant_q8_1_vec k_embed_q4k k_embed_q5k k_embed_q6k k_rmsnorm_256 k_norm_quant256 k_gemv_q8_planar
+                     k_matvec_q6_k_q8_1 k_gemm_q4k_hmma_sm86 k_gemm_q5k_hmma_sm86 k_gemm_q6k_hmma_sm86 k_gemv_q4k_1w k_gemv_q5k_1w
+                     k_gemv_q5k_b4 k_gemv_q5k_b2 k_gemv_q6k_1w k_gemv_q6k_b4 k_gemv_q6k_b2 k_swiglu_batch_f32 k_conv4_l2_fused
+                     k_delta_gates_precompute k_delta128_prefill k_delta_gates_log_precompute k_delta_chunk_prep k_delta_chunk_state k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
+                     k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
+                     k_attn_gate_256_half k_hc_broadcast k_vram_copy_128""".split()}
+# Qwen3.5's Q5_K prompt GEMM once more as KERNEL_t, with the grid's x and y in each other's place: x counts the tiles of
+# tokens then, so tiles that start one after the other read the same weights (fast.s, turn)
+TURNED = ("k_gemm_q5k_hmma_sm86",)
+# Rows of this engine alone, for Qwen3.5: on a DGX Spark Qwen3's kernels read a prompt's Q4_K matrices and all Q6_K ones
+# faster than its own.  They want the matrix in the dense pack's rows (LAY_Q4ROWS, prog_nv.inc: mine_rows), a prompt's as packed
+# f16 (f16p.asm), a written token's as the dense pack's int8 rows (FMT_Q8XS here: they lie where Qwen3.5's own int8 rows do, in
+# another order).  Op, matrix type, what it reads and writes; kernel, registers, shared memory, block; the writer and the
+# condition (fast.s); the matrix's layout, one row or many
+ANY = 0xFFFFFFFF
+MINE = ((2, ANY, 1, 0x21, "k_rmsnorm_q8_1", 40, 0x400, 1024, "q_norm81", 0, ANY, 1),
+        (9, ANY, 1, 0x20, "k_quant_q8_1_vec", 32, 0x400, 256, "a_quant_q81", 0, ANY, 1),
+        (3, 14, 0x20, 1, "k_matvec_q6_k_q8_1_4w", 48, 0x400, 128, "a_mv_kq", 0, 5, 1),
+        (9, ANY, 1, 4, "k_f16p", 48, 0x400, 256, "a_f16p", 0, ANY, 2),
+        (3, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
+        (3, 14, 4, 1, "k_gemm_q6_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
+        (13, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_glu_gemm", "p_glu_same", 5, 2),
+        (9, 12, 0, 0, "k_x_cv_q4kg", 72, 0x400, 32, "a_x35_cv", 0, 5, 1))
+# And fast mode for Qwen3.5's and Qwen3.6's mixtures of experts: its experts, its Q8_0 matrices and its router on exact
+# mode's kernels, whose products are of 8-bit numbers already; the rest is Qwen3.5's fast mode.  MINE's columns
+MOE = ((14, 0, 1, 1, "k_x_rdots", 136, 0x400, 128, "a_xmr", "p_xmr", 1, 3),
+       (15, 12, 0x40, 1, "k_x_gr_q4kg", 96, 0x400, 128, "x_mgr", "p_xmg_few", 1, 3),
+       (15, 12, 0x40, 1, "k_x_bucket", 48, 0x400, 128, "x_mg_grp", "p_xmg_grp", 1, 2),
+       (15, 12, 0x40, 1, "k_x_gr_q4kg", 96, 0x400, 128, "x_mgr", "p_xmg", 1, 3),
+       (16, 0, 1, 1, "k_x_gate_add", 104, 0x400, 256, "a_x35_ga", "p_x35_ga", 1, 3),
+       (3, 0, 1, 1, "k_x_dot_f32f", 72, 0x400, 32, "a_x35_dot", "p_x35_dotf", 1, 3),
+       (3, 0, 1, 1, "k_x_dot_f32g", 32, 0x400, 32, "a_x35_dot", "p_x35_dot", 1, 3),
+       (3, 12, 1, 1, "k_x_dot_q4kg", 48, 0x400, 32, "a_x35_dot", "p_x35_dot", 1, 3),
+       (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", 0, ANY, 3),
+       (9, 30, 0, 0, "k_x_cv_bf16", 72, 0x400, 256, "a_x35_cv", "p_x_k256", 3, 1),
+       (9, 8, 0, 0, "k_x_ip_q80", 24, 0x2400, 256, "a_x35_ip", "p_x35_ip", 3, 1),
+       (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_x_k256", 3, 3),
+       (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_x35_mv", 3, 1),
+       (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_x35_mm", 3, 2),
+       (13, 8, 0x40, 0x40, "k_x_gr_q80", 88, 0x400, 128, "a_x35_glu1q8r", "p_x35_glu1", 3, 1),
+       (13, 8, 0x40, 0x40, "k_x_gs_q80", 240, 0x12000, 256, "a_x35_glubq8s", "p_x35_glub", 3, 2))
+# And fast mode for the Nemotrons: their Q8_0 matrices, norms and experts on exact mode's kernels, for the same reason; the
+# attention of a prompt on the FP16 cache by Muse Glimmer's kernel.  MINE's columns
+NEMO = ((2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_nh_norm", ANY, 3),
+        (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_nh", ANY, 3),
+        (3, 8, 0x40, 1, "k_x_gd_q80", 254, 0x12000, 256, "a_xgs", "p_nh_gs", 0, 2),
+        (5, ANY, 1, 1, "k_g_attn_128", 128, 0xC000, 256, "a_gm_attnf", "p_nh_attf", ANY, 2))
+# And for Gemma 4 26B-A4B in Unsloth's types: all but RoPE and attention, which are the x86-64 engine's on the FP16 cache.
+# MINE's columns, the op that a row does as well; the last four rows of the attention: what takes a window, too (PM_WINDOW)
+GEMMA = (*((*r, 0, 1, 1) for r in (
+             (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_gm_k256", 0, 3),
+             (2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_gm_norm", ANY, 3),
+             (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_gm_q8e", ANY, 3),
+             (27, ANY, 1, 0x40, "k_x_geglu", 56, 0x400, 256, "a_x_swiglu", "p_gm_glu", ANY, 3),
+             (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_gr_few_g", 0, 3),
+             (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_h_gs_g", 0, 2))),
+         *((39, ANY, 1, 0x4100 if fuse else 0x41, "k_x_norm_mix%d" % n, 104, 0x6400, 512, "a_gm_mix", "p_gm_mix%s%d" % ("n" if fuse else "", n), ANY, 2, fuse, 1, 1)
+           for fuse in (2, 0) for n in (2, 1)),
+         *((*r, 0, 1, 0x101) for r in (
+             (4, ANY, 1, 1, "k_g_rope_256", 136, 0x400, 32, "a_gm_ropef", "p_gm_rope_256_r", ANY, 3),
+             (4, ANY, 1, 1, "k_g_rope_512", 136, 0x400, 32, "a_gm_ropef", "p_gm_rope_512_r", ANY, 3),
+             (5, ANY, 1, 1, "k_g_attn1_256", 112, 0x4100, 512, "a_gm_attnf1", "p_gm_attf_256", ANY, 1),
+             (5, ANY, 1, 1, "k_g_attn1_512", 112, 0x8100, 512, "a_gm_attnf1", "p_gm_attf_512", ANY, 1),
+             (5, ANY, 1, 1, "k_g_attn_256", 128, 0x10000, 256, "a_gm_attnf", "p_gm_attf_256", ANY, 2),
+             (5, ANY, 1, 1, "k_g_attn_512", 128, 0x18000, 256, "a_gm_attnf", "p_gm_attf_512", ANY, 2))))
+# Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
+# q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
+# k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
+TILES = """k_quant_q8_xs_batch k_swiglu_quant_q8_xs_batch k_kq4_imma_128 k_kq4_glu_128 k_kq4g_imma_128 k_kq5g_imma_128 k_kq6_imma_128
+           k_kq6_glu_128 k_kq6g_imma_128 k_kq_fixup_128 k_kq_fixup_128w k_kq_fixup_128e""".split()
+# The rows that take them (HOW_INT8, under test: ops_mode has PM_FTEST), ahead of all others: MINE's columns, then the op that a
+# row does as well, its family, and its mode.  What it writes: for two ops the first one's form, then the second's
+FTEST = 8
+INT8 = ((9, ANY, 1, 0x18, "k_quant_q8_xs_batch", 48, 0x400, 256, "i_quant", 0, ANY, 2, 0, 0),
+        *((3, wt, 0x10, 0x1800, "k_kq%d_glu_128" % n, regs, shared, 256, "i_glu", "pi_glu", 0, 2, 6, 1) for wt, n, regs, shared in ((12, 4, 232, 0xD000), (14, 6, 248, 0xD400))),
+        (13, 12, 0x10, 0x18, "k_kq4_glu_128", 232, 0xD000, 256, "i_glu35", "pi_glu35", 5, 2, 0, 2),
+        *((3, wt, 0x10, 1, "k_kq%s_imma_128" % n, regs, shared, 256, "i_gemm", "pi_gemm", layout, 2, 0, fam) for wt, n, regs, shared, layout, fam in (
+            (12, "4", 232, 0xD000, 0, 1), (14, "6", 248, 0xD400, 0, 1), (12, "4", 232, 0xD000, 5, 2), (14, "6", 248, 0xD400, 5, 2), (13, "5g", 248, 0xD000, 1, 2))),
+        (5, ANY, 1, 1, "k_att128f", 154, 0x4400, 256, "i_att", "p_head_128", ANY, 2, 0, 1))
+NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
+FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
+UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
 
 
 def ops_inc():
@@ -55,7 +145,8 @@ def ops_inc():
         t = f.read()
     rows = re.match(r"(?:\s*db [^;\n]*(?:;.*)?\n(?:\s*;.*\n)*)+", t[t.index("\nout_slots:\n") + 12:]).group(0)
     o += [".macro  OUT_SLOTS                               // bit n: the op writes slot n (0 IN, 1 IN2, 2 OUT, 3 .. A3 ..)"]
-    o += ["        .byte   " + m for m in re.findall(r"^\s*db ([^;\n]*?)\s*(?:;.*)?$", rows, re.M)] + [".endm"]
+    o += ["        .byte   " + m for m in re.findall(r"^\s*db ([^;\n]*?)\s*(?:;.*)?$", rows, re.M)]
+    o += ["        .skip   OP_COUNT - (. - out_slots)      // (graph.asm's times: the numbers no op has yet)", ".endm"]
     return "\n".join(o) + "\n"
 
 
@@ -101,6 +192,71 @@ class Obj:
         return out
 
 
+def turned(code):
+    """A kernel that takes the grid's x for y and y for x: its reads of them (S2R, SR_CTAID.X 0x25, .Y 0x26) swapped"""
+    b, seen = bytearray(code), set()
+    for i in range(0, len(b), 16):
+        if struct.unpack_from("<H", b, i)[0] & 0xFFF == 0x919 and b[i + 9] in (0x25, 0x26):
+            seen.add(b[i + 9])
+            b[i + 9] ^= 3
+    if seen != {0x25, 0x26}:
+        raise SystemExit("gen.py: a kernel to turn doesn't read both the grid's x and its y")
+    return bytes(b)
+
+
+def fast_kernels():
+    """name (qwen35's with q35_) -> bytes: upstream's kernels as scripts/gpu/ops_sm120.sh builds them"""
+    out = {}
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copytree(os.path.join(ROOT, "00-engine", "kernels", "sm86"), os.path.join(d, "00-engine", "kernels", "sm86"))
+        shutil.copytree(os.path.join(ROOT, "gpu", "upstream", "shared"), os.path.join(d, "shared"))
+        for part, folder, name, pre in (("dense", "dense", "kernels_sm86.o", ""), ("qwen35", "qwen35-moe", "kernels.o", "q35_")):
+            at = os.path.join(d, "00-engine", "kernels", "sm86", folder)
+            if pre:
+                subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kv_group.py"), at], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["make", "-s", "-C", at, "NASM=" + NASM, "SASS_DEFINES=-DSASS_SM120 -DWY_MASK_TAIL", "build/" + name], check=True, stdout=subprocess.DEVNULL)
+            x = Obj(os.path.join(at, "build", name))
+            if any(s.startswith(".rela") for s in x.name):
+                raise SystemExit("gen.py: upstream's kernels have relocations")
+            for n in FAST[part]:
+                sec, v = x.index(n)
+                end = min([a for s, a in x.at if s == sec and a > v] + [x.sec[sec][5]])
+                out[pre + n] = x.data(sec)[v:end]
+    for n in TURNED:
+        out["q35_" + n.replace("_sm86", "_t")] = turned(out["q35_" + n])
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run([NASM, "-f", "bin", "-DSASS_SM120", "-I" + os.path.join(ROOT, "00-engine/kernels/sm86/dense/"), "-o", os.path.join(d, "k"),
+                        os.path.join(HERE, "f16p.asm")], check=True)
+        with open(os.path.join(d, "k"), "rb") as f:
+            out["k_f16p"] = f.read()
+        for n, what in (("128", "128"), ("256", "256"), ("128f", "1280")):       # a prompt's attention, under test (HOW_NEXT, HOW_INT8)
+            subprocess.run([NASM, "-f", "bin", "-DSASS_SM120", "-DATT_ONLY=" + what, *("-I" + os.path.join(ROOT, "00-engine/kernels/sm86", p) for p in ("dense/", "qwen35-moe/")),
+                            "-o", os.path.join(d, "k"), os.path.join(HERE, "att.asm")], check=True)
+            with open(os.path.join(d, "k"), "rb") as f:
+                out["k_att" + n] = f.read()
+    return out
+
+
+def tiles():
+    """TILES' bytes, by name"""
+    out, dense = {}, os.path.join(ROOT, "00-engine/kernels/sm86/dense/")
+    for names, more, tail in ((TILES, [], ""), (["k_kq4_imma_128"], ["-DRUB=(1 << 59)"], "r")):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "t.asm"), "w") as f:
+                f.write("section .rodata\nalign 256\n%macro S_PAD_256 0\nalign 256\n%endmacro\n" + "".join('%%include "%s"\n' % n for n in (
+                    "sass_sm86.inc", "q4k/sass_q4k_ext.inc", "q4k/kernels_kq_imma_sm86.inc", "kq128.inc")))
+            subprocess.run([NASM, "-f", "elf64", "-DSASS_SM120", "-DF32_ZERO=0", *more, "-I" + dense, "-I" + PACK + "/", "-o", os.path.join(d, "t.o"),
+                            os.path.join(d, "t.asm")], check=True, cwd=d)
+            x = Obj(os.path.join(d, "t.o"))
+        if any(s.startswith(".rela") for s in x.name):
+            raise SystemExit("gen.py: the int8 kernels have relocations")
+        for n in names:
+            sec, v = x.index(n)
+            end = min([a for (s, a), k in x.at.items() if s == sec and a > v and any(k_.startswith("k_") for k_ in k)] + [x.sec[sec][5]])
+            out[n + tail] = x.data(sec)[v:end]
+    return out
+
+
 def pack():
     """-> rows120.s, the kernels' image"""
     with tempfile.TemporaryDirectory() as d:
@@ -114,40 +270,73 @@ def pack():
     if any(s.startswith(".rela.rodata") for s in x.name):
         raise SystemExit("gen.py: the kernels have relocations")
     kernels = {n: v - a for (s, v), names in x.at.items() if s == sec and a <= v < b for n in names if n.startswith("k_")}
+    fast = fast_kernels()
+    for n, b in fast.items():               # after exact mode's, which stay where they are
+        image += bytes(-len(image) % 256)
+        kernels[n] = len(image)
+        image += b
+    for n, b in tiles().items():
+        image += bytes(-len(image) % 256)
+        kernels[n] = len(image)
+        image += b
     dsec, t = x.index("pack_table")
     end = x.index("pack_table_end")[1]
     table, rel = x.data(dsec), x.relocs(".data")
-    rows, used, numbers = [], set(), {}
+    first, rows, used, numbers = [], [], set(), {}
     for r in range(t, end, ROW):
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if not mode & PM_EXACT or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
+        if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
+            pred = pred[:-2]
+        if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
+            mode = PM_EXACT | PM_XTEST                          # card of its has read such a file; here in exact mode
+        four = args not in OTHERS and ((args or "").startswith(("a_x4_", "q4_")) or (pred or "").startswith("p_x4_"))
+        if mode & PM_EXACT and four:        # Qwen4's streams, table and experts: fast mode takes exact mode's kernels
+            mode |= PM_FAST
+        exact, mine = mode & PM_EXACT, kernel in fast or kernel in FAST_ALSO
+        if exact and mode & PM_FAST and not kernel in FAST_ALSO and fam in FAMILIES:
+            pass                            # a row of both modes
+        elif mode & PM_FAST and not exact and mine and fam in FAMILIES and not (args or "").startswith(NOT_FAST):
+            pass
+        elif mode & PM_FAST and not exact and (pred or "").endswith(("_o", "p_oss")):        # gpt-oss's (moe120_rows.inc)
+            pass
+        elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in OTHERS or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:
             raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)
-        rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
+        (first if four else rows).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
                     "        .quad   %s, %s, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, %d" % (
-                        *f[:6], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
+                        *f[:4], mode, f[5], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
+    ahead = []
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
+        fuse, fam, mode = (*more, FTEST)[:3] if more else (0, 2, 1)
+        split = 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_", "k_g_attn1_512", "k_x_norm_mix")) else 0
+        (rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+                    "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, 0" % (
+                        op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam, split))
     hsec, h = x.index("pack_hold_ops")
     lay = x.index("pack_layouts")[1], x.index("pack_layouts_end")[1]
     o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",
          "// sm_120 (PE_*, ops.inc): kernel an offset in the image, then its functions in pack.s.",
          '        .include "kernels120.inc"', "        .section .rodata", "        .balign 8",
-         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *rows, "pack_table_end:",
+         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *first, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
-        o.append("        .word   %d, %d, %d, %d, %d, 0\n        .quad   %s" % (*struct.unpack_from("<5I", table, r), rel[r + 24]))
+        if rel[r + 24] == "cv_bf16q":       # Gemma 4 E2B's and E4B's alone, which this engine has no rows for
+            continue
+        o.append("        .word   %d, %d, %d, %d, %d, %d\n        .quad   %s" % (*struct.unpack_from("<6I", table, r), rel[r + 24]))
     o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
           '        .section .note.GNU-stack, "", %progbits']
     k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
     # what the writers start themselves (QNEW): registers, shared memory, block, as the row or the x86-64 writer has them
-    for name in ("exact_args.inc", "exact_q35_args.inc"):
+    for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc",
+                 "mamba_args.inc", "nmoe_args.inc", "gemma_args.inc"):
         with open(os.path.join(PACK, name)) as f:
-            for n, *v in re.findall(r"^\s*QNEW (k_x_\w+), *(\w+), *(\w+), *(\w+), *0, *0", f.read(), re.M):
+            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_x_\w+), *(\d+), *(\w+), *(\d+), *\d+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])
     k += ["// Their registers, shared memory and block"]
     k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]
@@ -157,7 +346,7 @@ def pack():
 def program(name):
     with tempfile.TemporaryDirectory() as d:
         o = os.path.join(d, "p")
-        subprocess.run([NASM, "-f", "bin", "-I", OPS + "/", "-o", o, os.path.join(OPS, "families", name + ".asm")], check=True, cwd=d)
+        subprocess.run([NASM, "-f", "bin", "-I", OPS + "/", "-I", os.path.join(OPS, "families") + "/", "-o", o, os.path.join(OPS, "families", name + ".asm")], check=True, cwd=d)
         with open(o, "rb") as f:
             return f.read()
 

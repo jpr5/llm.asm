@@ -59,6 +59,7 @@ import os
 import random
 import re
 import select
+import signal
 import shlex
 import struct
 import subprocess
@@ -204,6 +205,15 @@ class Worker:
             self.p.stdin.close()
         except OSError:
             pass
+
+    def send_last(self, data):
+        """Send data and end the input, both at once for the worker: it stands still in between.
+        (On a busy machine it could answer a short request before the end came.)"""
+        self.p.send_signal(signal.SIGSTOP)
+        os.waitpid(self.p.pid, os.WUNTRACED)    # until it does
+        self.send(data)
+        self.close_stdin()
+        self.p.send_signal(signal.SIGCONT)
 
     def _fill(self, deadline):
         fd = self.p.stdout.fileno()
@@ -1060,8 +1070,7 @@ def g_score(cfg):
           r["n_prompt"] < 400, "score: cancel -> %r" % (r,))
     r = w.score([T([1, 2, 3])], [([], [[T([3])]])])
     check(r["kind"] == "done" and r["stop"] == S_SCORED, "score: serving after a cancel")
-    w.send(frame(T_SCORE, score_payload(long_p, [([], [[T([3, 4, 5])]])])))
-    w.close_stdin()
+    w.send_last(frame(T_SCORE, score_payload(long_p, [([], [[T([3, 4, 5])]])])))
     r = w.result()
     check(r["kind"] == "done" and r["stop"] == S_CANCEL, "score: EOF -> %r" % (r,))
     check(w.wait() == 0, "score: exit 0 after EOF")
@@ -1266,8 +1275,7 @@ def g_point(cfg):
           r["n_prompt"] < 400, "point: cancel -> %r" % (r,))
     r = w.point([T([1, 2, 3])], [[[T([3])]]])
     check(r["kind"] == "done" and r["stop"] == S_POINTED, "point: serving after a cancel")
-    w.send(frame(T_POINT, point_payload(long_p, [[[T([3, 4, 5])]]])))
-    w.close_stdin()
+    w.send_last(frame(T_POINT, point_payload(long_p, [[[T([3, 4, 5])]]])))
     r = w.result()
     check(r["kind"] == "done" and r["stop"] == S_CANCEL, "point: EOF -> %r" % (r,))
     check(w.wait() == 0, "point: exit 0 after EOF")

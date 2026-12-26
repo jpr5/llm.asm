@@ -18,6 +18,9 @@ extern q35_k_gemv_q6k_1w, q35_k_gemv_q6k_b2, q35_k_gemv_q6k_b4
 extern q35_k_swiglu_q8_1_vec, q35_k_swiglu_quant_q8_xs_batch, q35_k_swiglu
 extern q35_k_conv4_l2_fused, q35_k_delta_gates_precompute, q35_k_delta128_prefill
 extern q35_k_delta128_fast, q35_k_rmsnorm_swiglu_heads
+%ifndef SASS_SM120
+extern dev_of
+%endif
 extern q35_k_qk_norm_rope_kv_half, q35_k_flash256_half, q35_k_attn_gate_256_prefill_half
 extern q35_k_attn_gate_256_stripes, q35_k_attn_merge_stripes
 extern q35_k_attn_gate_256_half, q35_k_attn_gate_128_half
@@ -70,6 +73,122 @@ p_k256:                                 ; K % 256 == 0, one matrix
     test dword [rdi+OPA_K],255
     setz al
 .r: ret
+
+%ifndef SASS_SM120
+p_mv6:                                  ; k_mv_q6kg_4: K % 1024 == 0, whole rows of blocks
+    call f35_new
+    jz .no
+    mov eax,[rdi+OPA_K]
+    test eax,1023
+    jnz .no
+    shr eax,8
+    imul eax,eax,210
+    cmp eax,[rdi+OPA_WSTRIDE]
+    je p_k256
+.no:
+    xor eax,eax
+    ret
+
+p_dot4:                                 ; k_dot_q4kg_4: four tokens or more, up to 256 rows
+    call f35_new
+    jz .no
+    cmp dword [rdi+OPA_ROWS],4
+    jb .no
+    cmp dword [rdi+OPA_ADD],0
+    jne .no
+    cmp dword [rdi+OPA_M1],0
+    jne .no
+    test dword [rdi+OPA_K],255
+    jnz .no
+    cmp dword [rdi+OPA_M],256
+    ja .no
+    test dword [rdi+OPA_M],3
+    jz p_ldy_m
+.no:
+    xor eax,eax
+    ret
+
+p_dotf:                                 ; k_dot_f32_4: rows of 2,048 values, four of them or more
+    call p_f32mv
+    test eax,eax
+    jnz p_dotf_shape
+    ret
+p_dotf_shape:
+    cmp dword [rdi+OPA_K],2048
+    jne .no
+    cmp dword [rdi+OPA_WSTRIDE],8192
+    jne .no
+    cmp dword [rdi+OPA_ROWS],4
+    jb .no
+    test dword [rdi+OPA_M],3
+    jnz .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; delta_kernel() -> rsi = the chunk's delta rule, given the gates
+delta_kernel:
+    lea rsi,[rel k_delta128_h]
+    call f35_new
+    jnz .r
+    lea rsi,[rel q35_k_delta128_prefill]
+.r: ret
+
+; f35_new() -> ZF clear: this GPU has run fast35.inc's kernels and the products that
+; stream-K splits (kq128_args.inc p_kg), or rows under test were asked for. Keeps the registers
+f35_new:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    call kh_sm89
+    lea rcx,[rel f35_ran]
+.l: cmp dword [rcx],-1
+    je .r                               ; (ZF)
+    cmp eax,[rcx]
+    jne .n
+    mov edx,[rel ops_ctx+OC_SMS]
+    cmp edx,[rcx+4]
+    jne .n
+    or edx,1
+    jmp .r
+.n: add rcx,8
+    jmp .l
+.r: pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+section .data
+align 4
+f35_ran:        dd 1, 58,  0, 80,  1, 142,  -1   ; 1: Ada, SMs (A10G 80, L4 58, L40S 142; family.asm)
+section .text
+; f35_tiles() -> eax 1: Qwen3.5 files take the kernels here that share a tile between more
+; rows or tokens than upstream's (kq128.inc's, k_flash256_half_4w): on Ada, and on the
+; GPUs of f35_ran (the A10G has run them). Keeps rdi, rsi, rdx
+f35_tiles:
+    call kh_sm89
+    test eax,eax
+    jnz .r
+    call f35_new
+    setnz al
+.r: ret
+p_quanta:                               ; k_quant_q8xs_a
+    xor eax,eax
+    call f35_new
+    setnz al
+    ret
+%endif
 
 p_mvg:                                  ; kq_mv_gguf
     xor eax,eax
@@ -413,7 +532,12 @@ p_qgate:
     test dword [rdi+ATA_FLAGS],ATF_QGATE
     setnz al
     ret
-p_gated:                                ; and whole groups of query heads (q_attn_common)
+p_gated:                                ; and whole groups of query heads (q_attn_common), and every
+%ifndef SASS_SM120                      ; cell: past Qwen4's dense positions its lists' row alone
+    call q4_lists
+    xor eax,1
+    jz .r
+%endif
     xor eax,eax
     test dword [rdi+ATA_FLAGS],ATF_GATE
     jz .r
@@ -441,7 +565,7 @@ p_hd128:
     jmp p_gated
 .r: ret
 
-; k_flash256_half: B >= 16, head 256, FP16 KV, position and B multiples of 16
+; k_flash256_half: head 256, FP16 KV, at least 16 rows in whole sixteens of positions
 p_flash:
     call p_gated
     test eax,eax
@@ -449,14 +573,43 @@ p_flash:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
     jne .r
+%ifndef SASS_SM120
+    call flash_mid                      ; (q_flash_ends: the rows before and after them by the other kernel)
+    cmp ecx,16
+%else
     cmp dword [rdi+OPA_ROWS],16
     jb .r
     mov ecx,[rsi+OC_START]
     or ecx,[rdi+OPA_ROWS]
-    test ecx,15
-    jnz .r
-    mov eax,1
+    and ecx,15
+    cmp ecx,1
+    cmc
+%endif
+    setae al
 .r: ret
+%ifndef SASS_SM120
+; flash_mid(rdi = OPA, rsi = context) -> ecx: how many of the call's rows are in whole sixteens of positions, r8d: how
+; many come before them
+flash_mid:
+    mov r8d,[rsi+OC_START]
+    neg r8d
+    and r8d,15
+    mov ecx,[rdi+OPA_ROWS]
+    sub ecx,r8d
+    jae .e
+    xor ecx,ecx
+.e: and ecx,-16
+    ret
+p_flash4:                               ; k_flash256_half_4w: more than 32 rows (f35_tiles)
+    call p_flash
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp ecx,32
+    jbe .r
+    jmp f35_tiles
+.r: ret
+%endif
 p_attn_pf:
     call p_gated
     test eax,eax
@@ -706,6 +859,20 @@ q_f32mv:
     QGRID eax, edx, 1
     ret
 
+%ifndef SASS_SM120
+q_dotf:                                 ; four rows by eight tokens a CTA
+    call q_f32mv
+dotf_grid:
+    mov edx,[rsi+OPA_ROWS]
+    mov [rdi+QA(0x28)],edx
+    add edx,7
+    shr edx,3
+    mov eax,[rsi+OPA_M]
+    shr eax,2
+    QGRID eax, edx, 1
+    ret
+%endif
+
 ; the B-row GEMVs: (W, x, y, rows, K, row bytes, add), grid (rows/4, B)
 q_gemv_common:
     A64 0x00, [rsi+OPA_W]
@@ -723,6 +890,19 @@ q_gemv_common:
     ret
 q_gemv_q4k:
     jmp q_gemv_common
+%ifndef SASS_SM120
+q_dot4:                                 ; four rows by four tokens a warp
+    call q_gemv_common
+    mov edx,[rsi+OPA_ROWS]
+    mov [rdi+QA(0x28)],edx
+    add edx,3
+    shr edx,2
+    mov eax,[rsi+OPA_M]
+    add eax,15
+    shr eax,4
+    QGRID eax, edx, 1
+    ret
+%endif
 ; Q5_K / Q6_K: B = 4 or 2 (and 256 rows or more) take the batched kernels,
 ; grid (rows/4, 1)
 q_gemv_q5k:
@@ -1434,7 +1614,11 @@ q_delta_pf:
     mov dword [r13+14*4],1
 .chunk:
     lea rdi,[r13+QSLOT]
+%ifdef SASS_SM120
     lea rsi,[rel q35_k_delta128_prefill]
+%else
+    call delta_kernel
+%endif
     mov edx,128
     mov ecx,0x400
     mov r8d,128
@@ -1562,6 +1746,124 @@ q_attn_pf:
     QGRID eax, edx, 1
     ret
 q_flash:
+%ifndef SASS_SM120
+    mov eax,1
+    jmp q_flash_ends
+q_flash4:                               ; its arguments, a CTA for 64 rows
+    mov eax,4
+; the rows in whole sixteens of positions, eax sixteens a CTA; then k_attn_gate_256_prefill_half for those before and after
+; them, as calls of their own: its first position comes from a state block, here one in its own launch's constants
+q_flash_ends:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov ebp,eax
+    push rdi
+    push rcx
+    mov rdi,rbx
+    mov rsi,r12
+    call flash_mid
+    mov r13d,r8d                        ; before
+    mov r14d,ecx                        ; the sixteens' rows
+    pop rcx
+    pop rdi
+    mov rsi,rbx
+    mov rdx,r12
+    mov r15,rcx
+    mov r8d,r13d
+    mov r9d,r14d
+    call .bank
+    mov eax,[rbx+ATA_NH]
+    imul eax,[rbx+ATA_HDIM]
+    mov [rdi+QA(0x44)],eax
+    mov eax,[rbx+ATA_NKV]
+    imul eax,[rbx+ATA_HDIM]
+    mov [rdi+QA(0x48)],eax
+    mov eax,[r12+OC_START]
+    add eax,r13d
+    mov [rdi+QA(0x4c)],eax
+    lea eax,[r14+15]
+    shr eax,4
+    lea eax,[rax+rbp-1]
+    xor edx,edx
+    div ebp
+    mov edx,eax
+    mov eax,[rbx+ATA_NH]
+    mov rcx,r15
+    QGRID eax, edx, 4
+    xor r8d,r8d
+    mov r9d,r13d
+    call .end
+    lea r8d,[r13+r14]
+    mov r9d,[rbx+OPA_ROWS]
+    sub r9d,r8d
+    call .end
+    add rsp,8
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+; r9d rows from row r8d on by the other kernel
+.end:
+    test r9d,r9d
+    jz .r
+    push r8
+    push r9
+    sub rsp,8
+    lea rsi,[rel q35_k_attn_gate_256_prefill_half]
+    mov edx,128
+    mov ecx,0x400
+    mov r8d,128
+    mov r9d,9
+    mov r10d,12288
+    call q_new
+    add rsp,8
+    pop r9
+    pop r8
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rsi,rbx
+    mov rdx,r12
+    call .bank
+    lea r10,[rdi+0x2c0]                 ; the state block
+    mov eax,[r12+OC_START]
+    add eax,r8d
+    mov dword [r10],0
+    mov [r10+4],eax
+    mov [r10+8],r9d
+    call dev_of
+    mov [rdi+QA(0x28)],rax
+    mov eax,[rbx+ATA_NH]
+    lea edx,[r9+15]
+    shr edx,4
+    mov rcx,r15
+    QGRID eax, edx, 1
+.r: ret
+; the bank (rdi) for r9d rows from row r8d on
+.bank:
+    call q_attn_common
+    mov [rdi+QA(0x40)],r9d
+    mov eax,[rsi+ATA_NH]
+    imul eax,[rsi+ATA_HDIM]
+    shl eax,2                           ; a row of q's, of o's; of q's and gates twice as many
+    imul rax,r8
+    add [rdi+QA(0x00)],rax
+    add [rdi+QA(0x20)],rax
+    add rax,rax
+    add [rdi+QA(0x18)],rax
+    ret
+%else
     call q_attn_common
     A32 0x40, [rsi+OPA_ROWS]
     mov eax,[rsi+ATA_NH]
@@ -1577,6 +1879,7 @@ q_flash:
     shr edx,4
     QGRID eax, edx, 4
     ret
+%endif
 ; the striped decode attention (8 stripes, v rows as its scratch), merged
 q_stripes:
     push rbx
@@ -1689,8 +1992,14 @@ q35_tail_batch:
 
 ; pack_forms: the one-row Q8_1 form and the GGUF-block GEMMs' FMT_Q8XS
 q35_forms:
+%ifdef SASS_SM120
+    call x_lists                        ; (Q6_K experts: moe120_rows.inc)
+    test eax,eax
+    mov eax,FMT_Q8_1 | FMT_Q8XS | FMT_Q8E
+    jnz .r
+%endif
     mov eax,FMT_Q8_1 | FMT_Q8XS
-    ret
+.r: ret
 
 ; pack_derive: every 2-D Q8_0 layer matrix with K <= 8192 (Qwen4's hyper-
 ; connection rows; upstream's limit is 4096), K % 256 == 0, and Qwen4's

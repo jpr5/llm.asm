@@ -275,7 +275,11 @@ _start:
         // all of an item's queries (g_gb_widen); faster there, not on V1 / V2.
         // The ARMv8.0 build (other cores, not measured) keeps the old path.
         .ifndef A64_PORTABLE
-        tbnz    x13, #13, 4f                    // HWCAP2_I8MM
+        ubfx    x10, x13, #13, #1               // HWCAP2_I8MM
+        STQ     x10, g_q40_mm
+        mov     x10, #1
+        STQ     x10, g_xgrp
+        tbnz    x13, #13, 4f
         mov     x10, #1
         STQ     x10, g_gb_widen
 4:
@@ -6304,6 +6308,12 @@ cpu_names:
         .hword  0x41, 0xd84
         .word   0
         .quad   cn_v3
+        .hword  0x41, 0xd49
+        .word   0
+        .quad   cn_n2
+        .hword  0x6d, 0xd49                     // Azure Cobalt 100 outside a VM
+        .word   0
+        .quad   cn_n2
         .hword  0x41, 0xd85
         .word   0
         .quad   cn_x925
@@ -6330,6 +6340,7 @@ cn_n1:          .asciz "Neoverse N1"
 cn_v1:          .asciz "Neoverse V1"
 cn_v2:          .asciz "Neoverse V2"
 cn_v3:          .asciz "Neoverse V3"
+cn_n2:          .asciz "Neoverse N2"
 cn_x925:        .asciz "Cortex X925"
 cn_a725:        .asciz "Cortex A725"
 cn_oryon:       .asciz "Qualcomm Oryon"

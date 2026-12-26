@@ -18,7 +18,8 @@
 ;   jg_feed_bytes(arena, p, n) -> bytes accepted (test hook)
 ;   jg_can_finish(arena) -> 0 / 1
 ;   jg_maskbuf() -> a buffer for jg_mask's bits (made by jg_vocab)
-; Nothing here makes a system call but mmap (jg_new, jg_vocab). Integer code
+; Nothing here makes a system call but mmap (jg_new, jg_vocab), and none with
+; JG_PLAT_ALLOC (the GPU engine: the platform's plat_alloc). Integer code
 ; only, and VEX-encoded 128-bit moves (every build that links it has AVX).
 ; ============================================================================
 
@@ -49,6 +50,12 @@ default rel
 %define NUM_INT         12
 %define INT_DIG         18
 %define NOLIMIT         0xFFFFFFFF
+%ifndef MAX_STEPS                       ; (make test-jgram-steps builds with less)
+%define MAX_STEPS       0x400000        ; loops and calls of one compile (TICK)
+%endif
+%ifndef MAX_REFS
+%define MAX_REFS        65              ; references node_cls follows
+%endif
 
 ; arena header
 %define H_ROOT          0
@@ -67,6 +74,7 @@ default rel
 %define H_NEST          56      ; cs_compile calls open
 %define H_RXDEP         60      ; pattern groups open
 %define H_NPAT          64      ; patterns compiled
+%define H_STEPS         68      ; steps this compile may still take (TICK)
 %define H_DEFER         1152
 %define H_ERR           JG_ERR
 %define H_ERRMAX        500
@@ -211,6 +219,15 @@ global jg_maskbuf
     je      %2
 %endmacro
 
+; One step of the compiler (rbx = arena; the flags are lost).  Every loop over
+; nodes, definitions, members or pattern pieces, and every function that calls
+; itself, takes one.  No schema within the limits comes near MAX_STEPS: a
+; mistake that would loop for ever ends in a refusal instead.
+%macro TICK 0
+    dec     dword [rbx + H_STEPS]
+    js      too_many
+%endmacro
+
 section .text
 
 ; ============================================================================
@@ -255,15 +272,22 @@ resolve:
     jmp     .l
 .r: ret
 
-; node_cls(edi = node) -> eax
+; node_cls(edi = node) -> eax.  At most MAX_REFS are followed: a definition
+; that only refers to itself has no first byte (the cycle check in jg_compile
+; comes after this one, and refuses it).
 node_cls:
     mov     eax, edi
-.l: cmp     byte [rbx + rax + N_KIND], K_REF
+    xor     ecx, ecx
+.l: TICK
+    cmp     byte [rbx + rax + N_KIND], K_REF
     jne     .c
     mov     eax, [rbx + rax + R_TGT]
     test    eax, eax
-    jnz     .l
-    mov     eax, C_ALL
+    jz      .a
+    inc     ecx
+    cmp     ecx, MAX_REFS
+    jbe     .l
+.a: mov     eax, C_ALL
     ret
 .c: movzx   eax, byte [rbx + rax + N_CLS]
     ret
@@ -693,8 +717,10 @@ st_str:
     cmp     r12d, edx
     ja      step_rej
     dec     ecx
-    shl     ecx, 4
+    jz      .last                           ; the character is whole: 0, as jg_mask's
+    shl     ecx, 4                          ; shortcut for plain text wants it
     or      ecx, 0xBF8000
+.last:
     mov     [r13 + F_B], ecx
     jmp     step_ok
 .noc:
@@ -1331,6 +1357,11 @@ restore_level:
 ; ============================================================================
 
 ; mmap_anon(rdi = bytes) -> rax = zeroed memory or 0
+%ifdef JG_PLAT_ALLOC
+extern plat_alloc
+mmap_anon:
+    jmp     plat_alloc
+%else
 mmap_anon:
     mov     rsi, rdi
     xor     edi, edi
@@ -1345,6 +1376,7 @@ mmap_anon:
     xor     eax, eax
 .ok:
     ret
+%endif
 
 ; tok(edi = id) -> rax = bytes, rdx = length
 tok:
@@ -2434,6 +2466,9 @@ node_alloc:
 nomem:
     lea     rdi, [s_e_big]
     jmp     fail_raw
+too_many:                                   ; (TICK)
+    lea     rdi, [s_e_steps]
+    jmp     fail_raw
 
 ; dom_new(edi = type) -> eax = a zeroed document node starting at r13
 dom_new:
@@ -2533,6 +2568,7 @@ p_digits:
 ; p_value(edi = depth) -> eax = document node; r13 after the value
 ; [rsp]: depth, this node, its last child, a key's start and end
 p_value:
+    TICK
     push    rbp
     push    r12
     sub     rsp, 40
@@ -2816,6 +2852,7 @@ jg_compile:
     mov     [rbx + H_RXDEP], eax
     mov     [rbx + H_NPAT], eax
     mov     [rbx + H_ROOT], eax
+    mov     dword [rbx + H_STEPS], MAX_STEPS
     mov     byte [rbx + H_ERR], 0
     mov     r15, rdx
     mov     r14, rcx
@@ -2847,6 +2884,7 @@ jg_compile:
     jne     .comp
     mov     r12d, [rbx + rbp + D_FIRST]
 .mem:
+    TICK
     test    r12d, r12d
     jz      .comp
     mov     r13d, [rbx + r12 + D_KS]
@@ -2885,6 +2923,7 @@ jg_compile:
 .dl:
     mov     r13d, [rbx + r12 + D_FIRST]
 .d1:
+    TICK
     test    r13d, r13d
     jz      .nxt
     mov     edi, [rbx + r13 + D_KS]
@@ -2916,6 +2955,7 @@ jg_compile:
     jz      .rc
     xor     ecx, ecx
 .rf:
+    TICK
     cmp     byte [rbx + rax], K_REF
     jne     .rc
     mov     eax, [rbx + rax + R_TGT]
@@ -3278,6 +3318,7 @@ lit_sort:
 ; numbers, [rsp+104] the typed branches, [rsp+136] a name (ptr, length),
 ; [rsp+152] the node, [rsp+156] others
 cs_compile:
+    TICK
     push    rbp
     push    r12
     push    r13
@@ -3305,7 +3346,8 @@ cs_compile:
     jb      .z
     xor     r12d, r12d                      ; keywords present
     mov     ebp, [rbx + rdi + D_FIRST]
-.k: test    ebp, ebp
+.k: TICK
+    test    ebp, ebp
     jz      .kd
     mov     r13d, [rbx + rbp + D_KS]
     inc     r13d
@@ -3417,6 +3459,7 @@ cs_compile:
     mov     ebp, [rbx + rbp + D_FIRST]      ; the branches, into the slots' place
     xor     r12d, r12d
 .a6:
+    TICK
     test    ebp, ebp
     jz      .a7
     mov     rdi, r14
@@ -3510,6 +3553,7 @@ cs_compile:
     mov     r13d, [rbx + rbp + D_FIRST]
     mov     eax, r13d
 .t31:
+    TICK
     test    eax, eax
     jz      .t5
     cmp     byte [rbx + rax], DT_STR
@@ -3696,6 +3740,7 @@ cs_lit:
 ; (made, and its target compiled, the first time)
 ; rbp = the text, r12 = its length, r13d = entry, r14 = prefix length
 cs_ref:
+    TICK
     push    rbp
     push    r12
     push    r13
@@ -3846,7 +3891,8 @@ check_required:
     cmp     byte [rbx + rdi], DT_ARR
     jne     .bad
     mov     eax, [rbx + rdi + D_FIRST]
-.t: test    eax, eax
+.t: TICK
+    test    eax, eax
     jz      .go
     cmp     byte [rbx + rax], DT_STR
     jne     .bad
@@ -3859,7 +3905,8 @@ check_required:
 .go:
     xor     r14d, r14d                      ; the mask
     mov     ebp, [rbx + rdi + D_FIRST]
-.n: test    ebp, ebp
+.n: TICK
+    test    ebp, ebp
     jz      .r
     mov     edi, ebp
     call    d_raw
@@ -3870,7 +3917,8 @@ check_required:
     test    r12d, r12d
     jz      .miss
     mov     r12d, [rbx + r12 + D_FIRST]
-.p: test    r12d, r12d
+.p: TICK
+    test    r12d, r12d
     jz      .miss
     mov     eax, [rbx + r12 + D_KS]
     mov     edx, [rbx + r12 + D_KE]
@@ -4383,6 +4431,7 @@ cs_typed:
     mov     r12d, [rbx + r12 + D_FIRST]
     xor     r14d, r14d                      ; index
 .o6:
+    TICK
     test    r12d, r12d
     jz      .o7
     mov     eax, [rbx + r12 + D_KS]
@@ -4936,7 +4985,8 @@ rx_alt:
     push    r15
     sub     rsp, 24
     call    rx_seq
-.l: cmp     rsi, r14
+.l: TICK
+    cmp     rsi, r14
     jae     .r
     cmp     byte [r13 + rsi], '|'
     jne     .r
@@ -4967,6 +5017,7 @@ rx_seq:
     mov     qword [rsp + 16], 1
     mov     [rsp + 24], rdi
 .loop:
+    TICK
     mov     rsi, [rsp + 24]
     cmp     rsi, r14
     jae     .end
@@ -5081,6 +5132,7 @@ rx_seq:
     mov     qword [rsp + 120], 1
     mov     qword [rsp + 72], 0             ; c
 .copy:
+    TICK
     mov     rax, [rsp + 72]
     cmp     rax, [rsp + 64]
     jae     .copied
@@ -5178,6 +5230,7 @@ rx_int:
 
 ; rx_atom(rdi = i) -> fragment, rsi = position after it
 rx_atom:
+    TICK
     push    rbp
     push    r15
     sub     rsp, 8
@@ -5540,6 +5593,7 @@ s_e_json:       db 'schema is not valid JSON', 0
 s_e_deep:       db 'schema nested too deeply', 0
 s_e_size:       db 'schema too large (at most 16384 bytes)', 0
 s_e_big:        db 'schema too large', 0
+s_e_steps:      db 'schema too complex', 0
 s_e_notobj:     db 'schemas must be objects', 0
 s_e_kw:         db 'unsupported keyword "%"', 0
 s_e_nextref:    db 'keywords next to "$ref" are not supported', 0

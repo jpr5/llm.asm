@@ -27,11 +27,11 @@ func Family(size string) (family, card string, tested bool, err error) {
 	}
 	switch kind {
 	case "g5":
-		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", false, nil
+		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", n == "xlarge", nil
 	case "g6":
-		return "nvidia-ad10x", "NVIDIA L4, 24 GB", size == "g6.xlarge", nil
+		return "nvidia-ad10x", "NVIDIA L4, 24 GB", n == "xlarge", nil
 	case "g6e":
-		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", false, nil
+		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", n == "xlarge", nil
 	}
 	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
 }
@@ -110,14 +110,32 @@ func (w aws) Ready(ctx context.Context, r *Runner, s *Server) error {
 	if s.Kind == GPU {
 		return w.image(ctx, r, s)
 	}
-	return nil
+	return w.quota(ctx, r, s, "L-1216C47A", "standard", "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", 2)
+}
+
+// quota says when the account may not have a machine of need vCPUs at all: a new account
+// can start with very few. Who may not read quotas finds out from AWS later, and so does
+// who has used them up.
+func (w aws) quota(ctx context.Context, r *Runner, s *Server, code, kind, name string, need float64) error {
+	var q struct{ Quota struct{ Value *float64 } }
+	if err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", code, "--output", "json")...); err != nil || q.Quota.Value == nil || *q.Quota.Value >= need {
+		return nil
+	}
+	return fmt.Errorf("the account %s may have %.0f vCPUs of %s machines in %s, and this needs at least %.0f.  Ask AWS for more: Service Quotas, Amazon EC2, "+
+		"%q, in that region", s.Account, *q.Quota.Value, kind, s.Region, need, name)
 }
 
 // image finds the AMI and holds it to what it needs: a TPM, which an AMI has from its
 // registration or never.
 func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	var d struct {
-		Images []struct{ ImageID, Name, OwnerID, TpmSupport, State string }
+		Images []struct {
+			ImageID, Name, OwnerID, TpmSupport, State, RootDeviceName string
+			BlockDeviceMappings                                       []struct {
+				DeviceName string
+				Ebs        struct{ VolumeSize int }
+			}
+		}
 	}
 	args := []string{"ec2", "describe-images", "--output", "json"}
 	if strings.HasPrefix(s.Image, "ami-") {
@@ -138,20 +156,35 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	if d.Images[0].TpmSupport != "v2.0" {
 		return fmt.Errorf("the image %s has no TPM, so it can't prove anything.  TIE's images up to v0.8.6 have none: take a later release", s.Image)
 	}
-	s.ImageID = d.Images[0].ImageID
-	// vCPUs of G and VT machines, on demand. Who may not read quotas finds out from AWS later
-	var q struct{ Quota struct{ Value float64 } }
-	if err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", "L-DB2E81BA", "--output", "json")...); err == nil && q.Quota.Value < 4 {
-		return fmt.Errorf("the account %s may have %.0f vCPUs of G machines in %s, and this needs at least 4.  Ask AWS for more: Service Quotas, Amazon EC2, "+
-			"\"Running On-Demand G and VT instances\", in that region", s.Account, q.Quota.Value, s.Region)
+	s.ImageID, s.Disk, s.DiskGB = d.Images[0].ImageID, d.Images[0].RootDeviceName, 0
+	for _, b := range d.Images[0].BlockDeviceMappings {
+		if b.DeviceName == s.Disk {
+			s.DiskGB = b.Ebs.VolumeSize
+		}
 	}
-	return nil
+	if s.Disk == "" || s.DiskGB == 0 {
+		return fmt.Errorf("AWS doesn't say what the root disk of the image %s is", s.Image)
+	}
+	return w.quota(ctx, r, s, "L-DB2E81BA", "G", "Running On-Demand G and VT instances", 4)
+}
+
+// diskMBs is how fast the disk of a GPU image reads that s orders, in MB/s. A start is mostly reading the model.
+// On December 25, 2026 more than 600 brought nothing: AWS hands a new disk its image no faster. And no more than
+// the machine reads: a g5.xlarge or g5.2xlarge up to 437 (EbsOptimizedInfo), the small g6 and g6e up to 625, both in
+// bursts of half an hour.
+func diskMBs(s *Server) int {
+	if s.Size == "g5.xlarge" || s.Size == "g5.2xlarge" {
+		return 437
+	}
+	return 600
 }
 
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	if s.Kind == GPU {
-		if s.Size == "g6.xlarge" && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
-			return 0.8048 + 0.005 + 0.0011, "AWS's list price of December 2026, with the disk and the address"
+		p := map[string]float64{"g5.xlarge": 1.006, "g6.xlarge": 0.8048, "g6e.xlarge": 1.861}[s.Size]
+		if p > 0 && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
+			disk := (float64(s.DiskGB)*0.08 + float64(diskMBs(s)-125)*0.04) / 730 // gp3: 125 MB/s are free, each one more is $0.04 a month
+			return p + 0.005 + disk, fmt.Sprintf("AWS's list price of December 2026, with the address and the disk at %d MB/s", diskMBs(s))
 		}
 		return 0, ""
 	}
@@ -162,13 +195,25 @@ func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	return machine + address + disk, "AWS's list price of December 2026, with the disk and the address"
 }
 
+// Once is what a GPU image's disk costs when it is made, in dollars, for fetching it at
+// 300 MB/s. AWS bills the data in the snapshot, which is no more than the disk's size.
+func (s *Server) Once() float64 {
+	if s.Kind != GPU {
+		return 0
+	}
+	return 0.0036 * float64(s.DiskGB)
+}
+
 func (w aws) Create(s *Server, init string) ([][]string, error) {
 	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=Name,Value=" + s.Name + "}]"
 	vm := []string{"ec2", "run-instances", "--instance-type", s.Size, "--security-groups", s.Name, "--user-data", "file://" + init,
 		"--instance-initiated-shutdown-behavior", "terminate", "--metadata-options", "HttpTokens=required,HttpPutResponseHopLimit=1",
 		"--tag-specifications", "ResourceType=instance," + tags, "ResourceType=volume," + tags}
 	if s.Kind == GPU {
-		vm = append(vm, "--image-id", s.ImageID)
+		// A disk made from an image fetches each block from S3 when it is first read, at a
+		// few MB a second. At this rate AWS fetches all of it by itself, for a price (Once).
+		vm = append(vm, "--image-id", s.ImageID, "--block-device-mappings",
+			fmt.Sprintf("DeviceName=%s,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=%d,DeleteOnTermination=true}", s.Disk, diskMBs(s)))
 		if s.Zone != "" {
 			vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
 		}
@@ -225,7 +270,7 @@ func (w aws) Console(ctx context.Context, r *Runner, s *Server) string {
 	if err != nil || len(m) == 0 {
 		return ""
 	}
-	b, _ := r.Run(ctx, w.with(s, "ec2", "get-console-output", "--latest", "--instance-id", m[0].InstanceID, "--output", "text")...)
+	b, _ := r.Run(ctx, w.with(s, "ec2", "get-console-output", "--latest", "--instance-id", m[0].InstanceID, "--query", "Output", "--output", "text")...)
 	return string(b)
 }
 

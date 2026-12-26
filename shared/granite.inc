@@ -80,6 +80,19 @@ gh_setup:
     mov     rax, [rel g_gh_c]
     shl     rax, 2
     add     rbx, rax                    ; ones
+    add     rbx, 63
+    and     rbx, -64
+    mov     [rel gh_win_sx], rbx        ; W_in in groups: a slot (q40_slot) a token
+    mov     rax, [rel g_ctx + CTX_DIM]
+    add     rax, Q40S_X + 63
+    and     rax, -64
+    mov     [rel gh_win_sz], rax
+    imul    rax, rax, PREFILL_BATCH_MAX
+    add     rbx, rax
+    mov     [rel gh_nmg], rbx
+    xor     edi, edi
+    call    nmg_room                    ; nemoe.inc's, for Q4_0 rows in groups
+    add     rbx, rax
     mov     rdi, rbx
     mov     [rel gh_bytes], rbx
     call    sys_mmap_anon
@@ -87,6 +100,12 @@ gh_setup:
     js      .oom
     mov     [rel gh_mem], rax
     mov     [rel gh_state], rax
+    add     [rel gh_win_sx], rax
+    mov     rdi, [rel gh_nmg]
+    add     rdi, rax
+    push    rax
+    call    nmg_room
+    pop     rax
     mov     rcx, [rel g_gh_nssm]
     imul    rcx, [rel g_gh_h]
     imul    rcx, [rel g_gh_p]
@@ -155,6 +174,83 @@ gh_begin:
     syscall
 
 ; ----------------------------------------------------------------------------
+; gh_win(rdi = x, rsi = n, r12 = the layer's entry): gh_proj rows [z | xBC | dt] =
+; W_in x for n tokens (their x dim floats apart), W_in as Q5_0 rows in groups of
+; 16 (matmul_q40.inc q5g_rows: the bytes of their Q8_0 rows): each x quantized
+; (gh_j_wq), then blocks of 32 rows (gh_j_wr), on the pool. rbx = g_ctx.
+; ----------------------------------------------------------------------------
+%define GH_Q5G      11                  ; GHL_WT: gguf.asm ET_Q5G
+extern q5g_rows
+extern q40_slot
+gh_win:
+    push    r13
+    mov     [rel gh_win_x], rdi
+    mov     [rel gh_win_n], rsi
+    mov     rax, [r12 + GHL_WIN]
+    mov     [rel gh_win_w], rax
+    lea     rdx, [rel gh_win_it]        ; items {slot, gh_proj row}
+    mov     rax, [rel gh_win_sx]
+    mov     rcx, [rel gh_proj]
+.it:
+    mov     [rdx], rax
+    mov     [rdx + 8], rcx
+    add     rdx, 16
+    add     rax, [rel gh_win_sz]
+    add     rcx, [rel gh_szp]
+    dec     rsi
+    jnz     .it
+    lea     rdi, [rel gh_j_wq]
+    mov     rsi, [rel gh_win_n]
+    call    tp_run
+    lea     rdi, [rel gh_j_wr]
+    mov     rsi, [rel g_gh_inner]
+    add     rsi, [rel g_gh_c]
+    add     rsi, [rel g_gh_h]
+    mov     [rel gh_win_m], rsi
+    add     rsi, 31
+    shr     rsi, 5
+    call    tp_run
+    pop     r13
+    ret
+gh_j_wq:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     rsi, [rel g_ctx + CTX_DIM]
+    mov     rdi, rbx
+    imul    rdi, rsi
+    shl     rdi, 2
+    add     rdi, [rel gh_win_x]
+    mov     rdx, rbx
+    imul    rdx, [rel gh_win_sz]
+    add     rdx, [rel gh_win_sx]
+    call    q40_slot
+    inc     rbx
+    jmp     .lp
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+gh_j_wr:
+    mov     r8, rdi
+    shl     r8, 5
+    mov     r9, rsi
+    shl     r9, 5
+    cmp     r9, [rel gh_win_m]
+    cmova   r9, [rel gh_win_m]
+    mov     rdi, [rel gh_win_w]
+    lea     rsi, [rel gh_win_it]
+    mov     rdx, [rel gh_win_n]
+    mov     rcx, [rel g_ctx + CTX_DIM]
+    jmp     q5g_rows
+
+; ----------------------------------------------------------------------------
 ; gh_mamba(rdi = the layer's g_gh_lt entry): the Mamba-2 mixer of one token.
 ; In: buf_xb = the normed input. Out: buf_xb = W_out z (the caller adds the
 ; residual).
@@ -167,6 +263,13 @@ gh_mamba:
     push    r15
     lea     rbx, [rel g_ctx]
     mov     r12, rdi
+    cmp     byte [r12 + GHL_WT], GH_Q5G
+    jne     .win
+    mov     rdi, [rbx + CTX_BUF_XB]
+    mov     esi, 1
+    call    gh_win
+    jmp     .win_done
+.win:
 %if Q4_ON
     movzx   edi, byte [r12 + GHL_WT]
     call    matmul_set_wq4
@@ -179,6 +282,7 @@ gh_mamba:
     add     rcx, [rel g_gh_h]
     mov     r8, [rbx + CTX_DIM]
     call    tp_matmul_q8_0
+.win_done:
 
     ; xBC = silu(conv4(xBC) + b), the layer's history
     mov     r13, [rel gh_proj]
@@ -381,6 +485,13 @@ gh_chunk:
     mov     [rel gh_job], rdi
     mov     rax, [rel bb_n]
     mov     [rel gh_bn], rax
+    cmp     byte [r12 + GHL_WT], GH_Q5G
+    jne     .win
+    mov     rdi, [rbx + CTX_BB_XB]
+    mov     rsi, rax
+    call    gh_win
+    jmp     .win_done
+.win:
 %if Q4_ON
     movzx   edi, byte [r12 + GHL_WT]
     call    matmul_set_wq4
@@ -393,6 +504,7 @@ gh_chunk:
     add     rax, [rel g_gh_c]
     add     rax, [rel g_gh_h]
     call    bb_matmul
+.win_done:
     lea     rdi, [rel gh_conv_range]
     mov     rsi, [rel g_gh_c]
     shr     rsi, 5
@@ -554,6 +666,14 @@ section .bss
 alignb 8
 gh_mem:         resq 1
 gh_bytes:       resq 1
+gh_win_sx:      resq 1                  ; gh_win: the tokens' slots, bytes of one; its x, tokens,
+gh_win_sz:      resq 1                  ;   rows of groups, how many rows; its items
+gh_win_x:       resq 1
+gh_win_n:       resq 1
+gh_win_w:       resq 1
+gh_win_m:       resq 1
+gh_win_it:      resq 2 * PREFILL_BATCH_MAX
+gh_nmg:         resq 1                  ; bytes before nmg_room's
 gh_zbytes:      resq 1
 gh_szp:         resq 1
 gh_state:       resq 1

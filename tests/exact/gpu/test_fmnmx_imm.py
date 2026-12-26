@@ -71,6 +71,10 @@ def build(tmp):
     sm86 = os.path.join(tmp, "00-engine", "kernels", "sm86")
     shutil.copytree(os.path.join(ROOT, "00-engine", "kernels", "sm86"), sm86,
                     ignore=shutil.ignore_patterns("build"))
+    tool = lambda name, *args: subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", name)] + list(args), check=True,
+                                              stdout=subprocess.DEVNULL)
+    tool("kv_group.py", os.path.join(sm86, "qwen35-moe"))
+    tool("kq_tail.py", os.path.join(sm86, "dense"))
     objs = []
     for sub, names, prefix in (("dense", ["kernels_sm86.o"], ""), ("qwen35-moe", ["kernels.o"], "q35_"),
                                ("multi-arch", ["kernels_sm86.o", "kernels_moe.o"], "ma_")):
@@ -82,8 +86,8 @@ def build(tmp):
             fmnmx_stalls.fix(path)
             objs.append((path, prefix))
     pack = os.path.join(tmp, "ops_pack.o")
-    subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kq_macros.py"), os.path.join(sm86, "dense"),
-                    os.path.join(tmp, "kq_macros.inc")], check=True)
+    tool("kq_macros.py", os.path.join(sm86, "dense"), os.path.join(tmp, "kq_macros.inc"))
+    tool("flash_tiles.py", os.path.join(sm86, "qwen35-moe"), os.path.join(tmp, "flash4w.inc"))
     inc = [tmp, os.path.join(ROOT, "gpu", "bm", "runtime", "ops"), os.path.join(ROOT, "gpu", "bm", "kernels", "sm86"),
            os.path.join(sm86, "dense"), os.path.join(sm86, "qwen35-moe"), os.path.join(ROOT, "gpu", "upstream", "shared")]
     subprocess.run(["nasm", "-Werror", "-f", "elf64"] + ["-I" + i + "/" for i in inc] +

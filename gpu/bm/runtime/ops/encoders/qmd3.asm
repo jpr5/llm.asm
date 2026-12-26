@@ -80,7 +80,9 @@ default rel
 %define DYN_SLOT0       8192
 %endif
 %define PF_DECODE       8192            ; default program prefetch per launch
-%define PF_BATCH        16384
+%define PF_BATCH        16384           ; (the most: ops_qmd_x)
+%define CODE_ROOM       (PF_BATCH + 4096) ; behind each code image: a GPU stops with Xid 31 where it fetches
+                                        ; ahead and nothing is mapped
 %define CFG_DEFAULT     9               ; 32 KiB shared / 96 KiB L1
 %define CFG_BATCH       17              ; 64 KiB shared in batched graphs
 %define ALLOC_SYS       (1 | 2 | 8)     ; GPU_ALLOC_SYSMEM | CPU | LOW_VA
@@ -108,6 +110,8 @@ default rel
                                         ; +30 u16 1: split already
 %define GRA_TAIL        32              ; u64 host address of the last QMD
 %define GRA_ARMED       40              ; u32 1: run by fam_turn (enc_run)
+%define GRA_LANES       44              ; u32 1: two lanes, submitted by ln_submit (qmd3_lanes.inc),
+                                        ; 2: branches, by fk_submit (qmd3_forks.inc)
 
 %define MAX_IMAGES      8
 
@@ -146,9 +150,6 @@ enc_init:
 %ifdef QMD_V02
     jmp .noprof                         ; (no profiling on v02_02)
 %endif
-%ifdef SASS_SM120
-    jmp .noprof                         ; (not on v05 yet)
-%endif
     mov edi,MAX_SLOTS * 32              ; end stamps, then segment start stamps
     mov esi,ALLOC_SYS
     call fam_alloc
@@ -165,7 +166,7 @@ enc_init:
     ret
 
 ; enc_upload_code() -> rax 0 | -1: the pack's code images to device memory
-; (a QMD prefetch may read past a kernel's end: each copy has PF_BATCH slack)
+; (a QMD prefetch may read past a kernel's end: each copy has CODE_ROOM behind it)
 enc_upload_code:
     push rbx
     push r12
@@ -206,7 +207,7 @@ enc_upload_code:
     mov r12,rdi
     mov r13,rsi
     sub r13,rdi                         ; bytes
-    lea rdi,[r13+PF_BATCH]
+    lea rdi,[r13+CODE_ROOM]
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -269,6 +270,9 @@ enc_kernel_va:
 ; enc_reset(): the persistent graphs are recorded again from the pool's start
 enc_reset:
     mov dword [rel g_next],0
+%ifdef OPS_DRAFT
+    mov dword [rel g_fk_next],0
+%endif
     ret
 
 ; enc_begin(rdi = graph record, esi = GK_*, edx = 1 dynamic | 0 persistent)
@@ -278,6 +282,11 @@ enc_begin:
     mov [rdi+GRA_DYN],edx
     mov dword [rdi+GRA_N],0
     mov dword [rdi+GRA_WFI],0
+%ifdef OPS_DRAFT
+    mov dword [rdi+GRA_LANES],0
+    mov dword [rel enc_lane],0
+    mov dword [rel enc_forks],0
+%endif
     mov eax,DYN_SLOT0
     test edx,edx
     jnz .s
@@ -303,6 +312,17 @@ enc_slot:
 .ok:
     mov [rel g_cur_next],edx
     add [rcx+GRA_N],edi
+%ifdef OPS_DRAFT
+    lea rcx,[rel g_slot_lane]           ; (qmd3_forks.inc)
+    push rax
+    mov dl,[rel enc_lane]
+.ln:
+    mov [rcx+rax],dl
+    inc eax
+    cmp eax,[rel g_cur_next]
+    jb .ln
+    pop rax
+%endif
     imul rax,rax,SLOT_BYTES
     lea rcx,[rel g_host]
     add rax,rcx
@@ -348,6 +368,10 @@ ops_qmd_x:
     jne .pf
     mov ebp,PF_BATCH
 .pf:
+    cmp ebp,PF_BATCH                    ; never past the room behind the image
+    jbe .pf_ok
+    mov ebp,PF_BATCH
+.pf_ok:
     mov rdi,rsi
     call enc_kernel_va
     test rax,rax
@@ -380,6 +404,15 @@ ops_qmd_x:
     or eax,ecx
     mov [rbx+20*4],eax
 .cfg_done:
+%ifdef OPS_DRAFT
+    mov rcx,rbx                         ; the slot's op (qmd3_lanes.inc)
+    lea rdx,[rel g_host]
+    sub rcx,rdx
+    shr rcx,SLOT_SHIFT
+    lea rdx,[rel g_slot_op]
+    mov eax,[rel enc_row_op]
+    mov [rdx+rcx],al
+%endif
     ; constant bank 0 at its device address; a dynamic graph's banks change
     ; between runs: INVALIDATE (bit 18 of its size word)
     lea r10,[rbx+256]
@@ -453,6 +486,13 @@ enc_end:
     jz .ok
     cmp dword [rbx+GRA_DYN],0
     jne .linked
+%ifdef OPS_DRAFT
+    cmp dword [rel enc_forks],0
+    je .chain
+    call enc_end_forks
+    jmp .r
+.chain:
+%endif
     mov eax,[rel g_cur_next]
     mov [rel g_next],eax
 .linked:
@@ -525,6 +565,7 @@ enc_end:
     mov dword [rbx+GRA_ARMED],0
 .ok:
     xor eax,eax
+.r:
     pop r13
     pop r12
     pop rbx
@@ -557,7 +598,14 @@ stream:
 ; for its tail (and so for every segment before it)
 enc_run:
     cmp qword [rel g_stamps],0
+%ifdef OPS_DRAFT
+    je .plain
+    cmp dword [rdi+GRA_LANES],0         ; (no launch of a lane has a launch before it that
+    je .prof                            ; its time could count from)
+.plain:
+%else
     jne .prof
+%endif
 %ifdef SASS_SM120
     cmp qword [rel g_fam_turn],0        ; a persistent graph, once it has run
     je .own                             ; (GRA_INVALL), as one turn of a fixed
@@ -685,6 +733,11 @@ prof_collect:
 ; cache for a dynamic graph or the first run of a persistent one, else
 ; global data), the scheduler's QMD cache, the root. Does not wait.
 enc_submit:
+%ifdef OPS_DRAFT
+    cmp dword [rdi+GRA_LANES],1
+    je ln_submit
+    ja fk_submit
+%endif
     push rbx
     push r12
     mov rbx,rdi
@@ -963,6 +1016,11 @@ enc_flush:
     pop rbx
     ret
 
+%ifdef OPS_DRAFT
+%include "encoders/qmd3_lanes.inc"
+%include "encoders/qmd3_forks.inc"
+%endif
+
 enc_cur_graph:
     mov rax,[rel g_cur]
     ret
@@ -973,6 +1031,12 @@ enc_split_at:   dd 24                   ; launches of a dynamic graph's first se
 enc_row_cfg:    dd 0
 enc_row_pf:     dd 0
 enc_row_op:     dd 0                    ; the op of the row being written (a profile's record)
+%ifdef OPS_DRAFT
+global enc_lane, enc_forks
+global dev_of
+enc_lane:       dd 0                    ; the lane of the launches asked for from now on
+enc_forks:      dd 0                    ; 1: the graph being recorded has branches
+%endif
 align 8
 enc_prof_meta:  dq PROF_META            ; the host's buffer: where its records begin
 

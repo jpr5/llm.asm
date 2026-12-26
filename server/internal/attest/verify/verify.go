@@ -341,14 +341,21 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	r.PCRValue = value
 	base, err := hex.DecodeString(ev.PCRBase)
 	if bare {
-		// measured by the firmware into a PCR that is zero at boot: no
-		// base to take on trust
+		// measured into a PCR that is zero at boot: no base to take on trust
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
-		r.add(attest.CheckBareMetalEvents(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		err := attest.CheckBareMetalEvents(ev.Events)
+		if ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM { // with a GPU in confidential mode
+			want := slices.Clone(attest.GPUImageEvents)
+			if len(ev.Events) == len(want)+2 { // a Qwen4 model has its PLE table measured too; the replay below holds the number to the PCR
+				want = append(want, "ple")
+			}
+			err = attest.CheckEventsAre(ev.Events, append(want, attest.GPUSessionEvent))
+		}
+		r.events(err, ev.Events)
 	} else {
 		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
 		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
-		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.events(attest.CheckEventNames(ev.Events), ev.Events)
 	}
 	replayed, err := attest.Replay(base, ev.Events)
 	r.add(err == nil && bytes.Equal(replayed, value), "events replay to the quoted PCR %d value", ev.PCR)
@@ -360,8 +367,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 
 	// 3. The platform: AMD's or Intel's signature over a report that covers the AK.
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM {
-		r.add(!bare, "evidence of the server")
-		verifyGoogle(r, ev, akPub, sel, exp)
+		verifyGoogle(r, ev, akPub, sel, bare, exp)
 	} else {
 		verifyPlatform(r, ev, akPub, exp)
 	}
@@ -399,6 +405,23 @@ func (e *Expect) signed() ([]byte, string) {
 		return attest.ReceiptBinding(e.Nonce, [sha256.Size]byte(e.Receipt)), "the hash of the nonce and the receipt"
 	}
 	return attest.QualifyingData(e.Nonce), "SHA-256(nonce)"
+}
+
+// events: the measurements are the ones that belong there (err nil). One that this tie has
+// never heard of may be a newer release's, and that isn't said like a forgery; it fails all the same.
+func (r *Result) events(err error, ev []attest.Event) {
+	var unknown []string
+	for _, e := range ev {
+		if !attest.KnownEvent(e.Name) {
+			unknown = append(unknown, strconv.Quote(e.Name))
+		}
+	}
+	if err != nil && len(unknown) > 0 {
+		r.add(false, "events: this version of tie doesn't know %s, so it can't check this evidence.  Update tie to the server's release or a newer one, and check again",
+			strings.Join(unknown, ", "))
+		return
+	}
+	r.add(err == nil, "events: %s", eventNames(ev))
 }
 
 func eventNames(ev []attest.Event) string {
@@ -599,6 +622,8 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				r.add(fw.SHA256 == m.GPU.Firmware.SHA256, "measured GPU firmware %s is the manifest's %s", short(fw.SHA256), short(m.GPU.Firmware.SHA256))
 			} else if has && !fw.Absent {
 				r.add(false, "the build manifest names no GPU firmware: the measured one, %s, is compared with nothing", fw.SHA256)
+			} else if !has && m.GPU.Firmware.SHA256 != "" && ev.Kind == attest.KindBareMetal {
+				r.add(false, "the build manifest is a GPU image's: it names GPU firmware, and this image measured none")
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {

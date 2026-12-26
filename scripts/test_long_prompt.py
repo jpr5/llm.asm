@@ -35,10 +35,12 @@ is no generated file of these families, so these cases need a real one.
 import argparse
 import heapq
 import os
+import random
 import re
 import shlex
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -248,6 +250,19 @@ def main():
     same("--no-pretok, one word of %d bytes" % len(word), word, ref.bpe(word.encode()), "--no-pretok")
     same("--pretok, the word after 2000 bytes of text", corpus(2000) + " " + word,
          ref.pretok(corpus(2000) + " " + word), "--pretok")
+    # the heap of a long piece: words of every length around its smallest one, and random ones
+    rng = random.Random(1)
+    for n in list(range(60, 70)) + [100, 127, 128, 129, 255, 257, 1000, 4000]:
+        at = rng.randrange(len(word) - n)
+        w = word[at:at + n] if n % 2 else "".join(rng.choice("abehinorst ") for _ in range(n))
+        same("--no-pretok, %d bytes: the heap's merges" % n, w, ref.bpe(w.encode()), "--no-pretok")
+    # one word as long as an argument may be: its time must not grow with the square of its length
+    huge = (word * 15)[:130000]
+    t0 = time.monotonic()
+    refused("--pretok, one word of %d bytes" % len(huge), huge, "--pretok")
+    took = time.monotonic() - t0
+    check("one word of %d bytes takes no longer than its length" % len(huge), took < (20 if a.run else 1.5),
+          "%.1f s" % took)
     # chat template: 3 ids before the text, 9 after it (think off)
     rc, got, err = run(long_text, "--no-pretok", chat=True)
     check("--no-pretok, chat template, %d bytes" % len(long_text),

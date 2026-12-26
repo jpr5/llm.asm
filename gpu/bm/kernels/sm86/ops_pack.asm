@@ -51,7 +51,7 @@ extern k_gemm_kq4_imma_64x128, k_gemm_kq6_imma_64x128, k_q8_sums_batch
 extern k_swiglu_quant_q8_batch, pack_prefill_gemm_tab, pack_prefill_gemm_n
 extern k_swiglu_batch_outf16, k_copy_last_x
 extern sass_kernels_start, sass_kernels_end
-extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx
+extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx, ops_short
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
@@ -71,7 +71,8 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; ---------------------------------------------------------------------------
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
-extern pack_absent, ops_err
+extern pack_absent
+%define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
 %endif
 ; a launch slot's size (the encoder's SLOT_BYTES): a row of several
 ; launches writes the n-th at its first slot + n * QSLOT
@@ -95,6 +96,7 @@ extern pack_absent, ops_err
 %define LP LAY_PACK
 %define LA LAY_ANY
 %include "tie_rows.inc"
+%include "exact_gemml_defs.inc"
 
 section .data
 align 8
@@ -104,8 +106,21 @@ pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 %ifndef SASS_SM120                      ; (not run on such a card)
+%include "q5r_rows.inc"
+%include "newx_rows.inc"
 %include "heads_rows.inc"
+%include "mamba_rows.inc"
+%include "nmoe_rows.inc"
+%include "gemma_rows.inc"
 %include "gptoss_rows.inc"
+%include "muse_rows.inc"
+%include "ink_rows.inc"
+%include "nemotron_rows.inc"
+%else
+%include "moe120_rows.inc"
+%include "nemo120_rows.inc"
+%include "gemma120_rows.inc"
+%include "new120_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
 ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
@@ -169,6 +184,9 @@ ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_
 %include "exact_q4_rows.inc"
 %include "exact_q35_rows.inc"
 %include "dense_rows.inc"
+%ifdef OPS_DRAFT
+%include "draft_rows.inc"
+%endif
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -187,9 +205,31 @@ pack_layouts:
     dq cv_q5k
     dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
     dq cv_q8
-%ifndef SASS_SM120
-    dd WT_MXFP4, 32, 17, 17, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc)
+    dd WT_Q4_0, 64, 36, 36, 16, 0       ; codes, then K/32 fp16 (nmoe_args.inc): two blocks at once,
+    dq cv_q40                           ; so a row of an odd number of them is refused
+    dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): the same
     dq cv_mxfp4
+%ifndef SASS_SM120
+    dd WT_NVFP4, 64, 36, 36, 16, 0      ; nibbles, then scale bytes (ink_args.inc)
+    dq cv_nvfp4
+%endif
+    dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
+    dq cv_q50
+    dd WT_Q5_1, 32, 24, 34, 16, WT_Q8_0 ; (rounded: the float route)
+    dq cv_q51
+    dd WT_BF16, 32, 64, 34, 16, WT_Q8_0 ; (the float route)
+    dq cv_bf16q
+    dd WT_EXPERTS | WT_Q4_K, 256, 144, 144, 16, WT_Q4_K   ; the file's blocks (k_x_gm_q4kg)
+    dq cv_q4kb
+%ifndef SASS_SM120
+    dd WT_EXPERTS | WT_Q5_1, 64, 48, 48, 16, WT_Q5_1      ; the file's weights, for k_gm_tile_q51 (gemma_tile.inc)
+    dq cv_q51r
+    dd WT_EXPERTS | WT_Q6_K, 256, 210, 272, 16, WT_Q8_0  ; the others as Q8_0 rows
+    dq cv_q6k80
+    dd WT_EXPERTS | WT_Q5_K, 256, 176, 272, 16, WT_Q8_0
+    dq cv_q5k80
+    dd WT_EXPERTS | WT_BF16, 1, 2, 4, 16, WT_F32    ; (perm floats)
+    dq cv_bf16f
 %endif
 pack_layouts_end:
 
@@ -212,7 +252,7 @@ align 4
 ; the ops whose producer the runtime holds until its consumer says which
 ; form it reads (a norm that can also write Q8_1, a chunk's attention or
 ; SwiGLU that can write the GEMM's input form)
-pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU)
+pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU) | (1 << OP_SGATE)
 
 section .text
 
@@ -701,7 +741,11 @@ a_last_row:
     add eax,255
     shr eax,8
     GRID eax,1,1
-    ret
+    cmp dword [rdx+OC_FAM],FAM_QWEN35   ; its state block holds the dense kernels' (B at +16)
+    jne .r
+    mov ecx,0x170
+    jmp q3_state
+.r: ret
 
 ; ---------------------------------------------------------------------------
 ; Shapes: (rdi = QMD in the chain, rsi = OPA, edx = B, rcx = OPS context),
@@ -1169,7 +1213,8 @@ kq_entry:
 
 ; q_new(rsi = kernel, edx = regs, ecx = shared, r8d = block, r9d = carveout,
 ; r10d = prefetch) -> rax = a further launch of the row (QMD; its constant
-; bank at +256, zeroed); 0 when out of slots
+; bank at +256, zeroed); 0 when out of slots, or of a kernel this build hasn't
+; got: ops_short says why, and the call fails (graph.asm emit)
 q_new:
 %ifdef SASS_SM120
     push rax
@@ -1195,7 +1240,7 @@ q_new:
     jmp .have
 .absent:
     pop rax
-    mov dword [rel ops_err],12          ; no SM120 kernel: the graph fails
+    mov dword [rel ops_short],12        ; no SM120 kernel: the graph fails
     xor eax,eax
     ret
 .have:
@@ -1216,7 +1261,7 @@ q_new:
     mov edi,1
     call enc_slot
     test rax,rax
-    jz .r
+    jz .full
     mov [rsp],rax
     lea rdi,[rax+256]
     xor eax,eax
@@ -1231,6 +1276,9 @@ q_new:
     mov r10d,ebp
     call ops_qmd_x
     mov rax,[rsp]
+    jmp .r
+.full:
+    mov dword [rel ops_short],5
 .r: add rsp,8
     pop rbp
     pop r15
@@ -1245,8 +1293,36 @@ q_new:
 ; whole tiles). A Q4_K GEMM adds its minimum term for two steps at a time, and
 ; after a lone first step the other half of the product is shared memory the
 ; CTA never wrote, times 0: NaN when the bytes there read as one. Q6_K has no
-; such term. Keeps every register but eax, ecx, r9 - r11
+; such term. And no split with CTAs that get no step of it: with more tiles than
+; CTAs, the tiles past the whole rounds are split over all of them, and the fixup
+; adds the partial tile of every CTA between a tile's first and last, also of
+; those that wrote none, which is an earlier launch's. Whole tiles then. Keeps
+; every register but eax, ecx, r9 - r11. And none at all of a tile of KQ_FEW values or less
+; (whole tiles then): a last wave of such tiles is over at once, and on an L40S 384 tiles of
+; 256 values took 2.1 ms split over 256 CTAs, the partial tiles' sums and all
 kq_ctas:
+    cmp dword [rbx+OPA_K],KQ_FEW
+    jbe .none
+    cmp r14d,esi
+    jae .lone
+    test r14d,r14d
+    jz .r
+    push rdx
+    mov eax,esi
+    xor edx,edx
+    div r14d
+    mov eax,[rbx+OPA_K]
+    shr eax,6
+    imul eax,edx                        ; the split tiles' steps
+    test edx,edx
+    pop rdx
+    jz .r
+    cmp eax,r14d
+    jae .r
+.none:
+    xor r14d,r14d
+    ret
+.lone:
     cmp dword [rbx+OPA_WT],WT_Q4_K
     jne .r
     push rdx
@@ -1438,12 +1514,16 @@ q_kq:
 ; Host-side contracts of the pack's kernels
 ; ---------------------------------------------------------------------------
 ; pack_regime(edi = position) -> eax: decode choices that change with the
-; position (none here)
+; position: the dense families' attention of many positions (heads_args.inc)
 pack_regime:
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
     je q4_regime
+%ifdef SASS_SM120
     xor eax,eax
     ret
+%else
+    jmp hl_regime
+%endif
 
 ; pack_state(rdi = state block, esi = token, edx = start, ecx = B, r8d =
 ; family): the block in the layout the dense kernels read: +0 token, +4
@@ -1485,22 +1565,48 @@ pack_tail_batch:
     ret
 
 ; pack_ctx_max() -> rax: the positions its rows serve at most (0: any): with
-; an indexer (Qwen4), those where every cell is attended (p_qsa), top_k +
+; an indexer (Qwen4), 32,768 on the GPUs that have run it past those where every cell
+; is attended, for a file of a shape that has kernels there (q4_long), else those where every cell is attended (p_qsa), top_k +
 ; kpool - 1 (exact mode: whole tiles of 32, as k_x_attn35_c's cache has them: top_k);
 ; in exact mode a qwen35moe file, whose groups of 8 query heads only
 ; k_x_attn35_b and k_x_attn35_c read: the largest context whose logits were
 ; compared with the CPU engine's (p_x35_att_c has room for 127 chunks of 512)
 extern prog_gguf_meta
+%ifndef SASS_SM120
+extern g_ctx_fours
+%endif
 pack_ctx_max:
     lea rdi,[rel k_qsa_top]
     call prog_gguf_meta
     jc .any
     mov eax,eax
     add rax,3                           ; kpool 4 (families/qwen4.asm)
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .past                           ; past them (exact_q4i.inc, heads_long256.inc): the GPUs that have run it
+    lea rdx,[rel q4_sms]
+.sms:
+    cmp dword [rdx],0
+    je .dense
+    mov ecx,[rel ops_ctx+OC_SMS]
+    cmp ecx,[rdx]
+    je .past
+    add rdx,4
+    jmp .sms
+.dense:
+%endif
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     and eax,-32
     ret
+%ifndef SASS_SM120
+.past:
+    call q4_long
+    jc .dense
+    mov [rel g_ctx_fours],rax           ; (past them the blocks of four cells are whole: prog.asm size_context)
+    mov eax,32768
+    ret
+%endif
 .any:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -1509,6 +1615,80 @@ pack_ctx_max:
     jne .r
     mov eax,32768
 .r: ret
+%ifndef SASS_SM120
+; q4_long(rax = top_k + 3) -> CF clear: rows for longer contexts, in the mode asked for (exact_q4_args.inc p_x4_idx, p_x4_att,
+; p_q4_att have the same conditions); rax kept
+q4_long:
+    push rbx
+    push r12
+    push r13
+    mov r12,rax
+    lea ecx,[rax-3]
+    test ecx,3
+    jnz .no
+    cmp rax,32768
+    jae .no
+    lea rbx,[rel q4_shape]
+.k: mov rdi,[rbx]
+    test rdi,rdi
+    jz .heads
+    call prog_gguf_meta
+    jc .no
+    cmp eax,[rbx+8]
+    jne .no
+    add rbx,16
+    jmp .k
+.heads:
+    lea rdi,[rel k_q4_nkv]
+    call prog_gguf_meta
+    jc .no
+    mov r13d,eax
+    lea rdi,[rel k_q4_nh]
+    call prog_gguf_meta
+    jc .no
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .exact
+    cmp r13d,2                          ; fast: groups of 2 to 4, 6 or 8 on two KV heads
+    jne .no
+    test eax,1
+    jnz .no
+    shr eax,1
+    lea ecx,[rax-2]
+    cmp ecx,6
+    ja .no
+    cmp eax,4
+    jbe .yes
+    test eax,1
+    jnz .no
+    jmp .yes
+.exact:
+    test r13d,r13d                      ; exact: groups of eight
+    jz .no
+    shl r13,3
+    cmp r13,rax
+    jne .no
+.yes:
+    mov rax,r12
+    clc
+    jmp .r
+.no:
+    mov rax,r12
+    stc
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+align 8
+q4_shape:   dq k_q4_ih, 4, k_q4_ihd, 128, k_q4_rot, 64, k_q4_hd, 256, 0
+k_q4_ih:    db "@attention.indexer.head_count", 0
+k_q4_ihd:   db "@attention.indexer.key_length", 0
+k_q4_rot:   db "@rope.dimension_count", 0
+k_q4_hd:    db "@attention.key_length", 0
+k_q4_nh:    db "@attention.head_count", 0
+k_q4_nkv:   db "@attention.head_count_kv", 0
+%endif
+align 4
+q4_sms:     dd 58, 80, 0                ; SMs (L4 58, A10G 80, L40S 142), then 0
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the
@@ -1540,11 +1720,31 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "exact_q4_args.inc"
+%ifdef OPS_DRAFT
+%include "draft_args.inc"
+%endif
 %include "dense_args.inc"
+%include "q5_conv.inc"
 %ifndef SASS_SM120
+%include "heads_args.inc"
+%include "gemma_args.inc"
+%include "moe_lists_args.inc"
+%include "mamba_args.inc"
+%include "q5r_args.inc"
+%include "nmoe_args.inc"
+%include "gptoss_args.inc"
+%include "muse_args.inc"
+%include "ink_args.inc"
+%else                                   ; gpt-oss (moe120_rows.inc)
 %include "heads_args.inc"
 %include "moe_lists_args.inc"
 %include "gptoss_args.inc"
+%include "gemma_args.inc"
+%include "muse_args.inc"
+%include "mamba_args.inc"
+%include "nmoe_args.inc"
+%include "q5r_args.inc"
+%include "moe120_args.inc"
 %endif
 %include "kq128_args.inc"
 %ifdef SASS_SM120

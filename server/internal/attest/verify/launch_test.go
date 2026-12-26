@@ -99,9 +99,74 @@ func TestAzureLaunchMeasurement(t *testing.T) {
 	}
 }
 
-// The other clouds warn, as before.
+// AWS's launch measurement on the evidence recorded there, live and with a
+// receipt: one TIE has seen passes and says where, any other is a warning and no
+// failure, and a pinned value is the only one that counts.
+func TestAWSLaunchMeasurement(t *testing.T) {
+	seen := SeenOnAWS
+	defer func() { SeenOnAWS = seen }()
+	const known, unknown = awsMeasurement + " is not pinned, but it equals the value TIE saw on AWS (us-east-2, ", awsMeasurement + " not pinned (the cloud's guest firmware"
+	live, nonce := load(t, "aws-snp")
+	saved, _ := load(t, "aws-snp-receipt")
+	answer := must(os.ReadFile("testdata/aws-snp-receipt-answer.json"))
+	for how, check := range map[string]func(pins ...string) *Result{
+		"live": func(pins ...string) *Result {
+			return Verify(live, Expect{Nonce: nonce, Now: awsRecorded, SNPMeasurements: pins})
+		},
+		"receipt": func(pins ...string) *Result {
+			return VerifyReceipt(answer, nil, saved, Expect{Now: time.Date(2026, 12, 23, 4, 2, 0, 0, time.UTC), SNPMeasurements: pins})
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			ok := func(r *Result) *Result {
+				t.Helper()
+				if !r.OK() {
+					t.Errorf("%q", failedChecks(r))
+				}
+				return r
+			}
+			SeenOnAWS = seen
+			r := ok(check())
+			hasCheck(t, r, "ok", known)
+			for _, c := range r.Checks {
+				if strings.Contains(c.What, "not pinned (the cloud's") {
+					t.Errorf("a known value warns too: %q", c.What)
+				}
+			}
+			hasCheck(t, ok(check(awsMeasurement)), "ok", awsMeasurement+" is an accepted one")
+			if f := failedChecks(check(strings.Repeat("5a", 48))); len(f) != 1 || !strings.Contains(f[0], "is an accepted one") {
+				t.Errorf("another value pinned: %q", f)
+			}
+			// not on the list, or seen on another platform only
+			for _, l := range [][]SeenMeasurement{nil, {{attest.PlatformAzureSNP, awsMeasurement, "x", "y"}}, {{"sev-snp", strings.Repeat("5a", 48), "x", "y"}}} {
+				SeenOnAWS = l
+				hasCheck(t, ok(check()), "warn", unknown)
+			}
+		})
+	}
+	if got := Seen("sev-snp", false); got != nil { // tie start would say that the check refuses the rest
+		t.Errorf("Seen: %q", got)
+	}
+}
+
+// docs/ATTESTATION.md lists the same values.
+func TestSeenOnAWSDocs(t *testing.T) {
+	var table strings.Builder
+	for _, s := range SeenOnAWS {
+		if len(s.Value) != 96 || s.Value != strings.ToLower(s.Value) || s.Platform != "sev-snp" {
+			t.Errorf("%+v", s)
+		}
+		table.WriteString("| `" + s.Value + "` | " + s.Where + " | " + s.When + " |\n")
+	}
+	doc := string(must(os.ReadFile("../../../../docs/ATTESTATION.md")))
+	if !strings.Contains(doc, "|---|---|---|\n"+table.String()+"\n") {
+		t.Errorf("docs/ATTESTATION.md does not have this table:\n%s", table.String())
+	}
+}
+
+// Google Cloud's warn, as before.
 func TestLaunchMeasurementElsewhere(t *testing.T) {
-	for name, at := range map[string]time.Time{"aws-snp": awsRecorded, "gcp-snp": gcpRecorded, "gcp-tdx": tdxDay.AddDate(0, 0, 1)} {
+	for name, at := range map[string]time.Time{"gcp-snp": gcpRecorded, "gcp-tdx": tdxDay.AddDate(0, 0, 1)} {
 		ev, nonce := load(t, name)
 		r := Verify(ev, Expect{Nonce: nonce, Now: at})
 		if !r.OK() {

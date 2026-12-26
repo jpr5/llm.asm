@@ -77,6 +77,38 @@
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6.xlarge: L4, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "eb243e02",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.xlarge: A10G, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "eb243e02",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.xlarge: L40S, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "eb243e02",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "metal",
+   "where": "Apple M5 Max (40-core GPU)",
+   "commit": "b3ee460d",
+   "date": "2026-12-25",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

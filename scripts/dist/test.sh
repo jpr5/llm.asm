@@ -25,11 +25,16 @@
 #   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
 #   site-images.sh the list committed to a local stand-in of gh-pages
+#   check-guide.py  a guide that promises an image the release doesn't make
 #   check-release.sh  the description and topics on GitHub against
 #                  repository.json, the changelog entry of a tag, and
 #                  exact-support.tsv
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
-#   release_test.py    when the release workflow publishes
+#   rehearse_test.py   what a dry run hands from job to job (rehearse.py)
+#   release_test.py    when the release workflow publishes, and what its plan job plans
+#   share_aws_test.py  the no-OS GPU images' models, stored once at AWS
+#   ATTEST=1       the raw image for confidential VMs: raw-image.sh, fetch-raw.sh,
+#                  publish-*.sh, prune-gcp.sh, quota-gcp.sh, boot-*.sh, machines.sh
 #   GPU containers     their notices, their KIND in mirror.sh and sign.sh, and
 #                  scripts/gpu/check_container.py and image_kit.py on
 #                  made-up images
@@ -46,10 +51,10 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/dist-test.XXXXXX")
 trap 'rm -rf "${T:?}"' EXIT
 unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST_URL \
 	CERT_IDENTITY_REGEXP CERT_ISSUER COSIGN_PUBKEY COSIGN_KEY VERIFY_WAIT VERIFY_BACKOFF \
-	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
+	DIGEST FORCE_TAG OCI_OUT PUSH DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
+	RAW_ARCH ATTEST CVM_ROWS TIE EXPECT AMI_OWNER TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -88,6 +93,7 @@ export PROJECT=tie OWNER=jpr5 VERSION=0.5.0 SOURCE_URL=https://github.com/jpr5/l
 export COPYRIGHT_NOTICE='Copyright (c) 2026 Test' MIRRORS=public.ecr.aws/alias/tie
 export STUB="$T/stub"
 mkdir -p "$STUB" "$T/bin"
+MAKE=$(command -v make)
 PATH="$T/bin:$PATH"; export PATH
 
 # --- stand-ins -------------------------------------------------------------
@@ -144,10 +150,15 @@ case " $* " in
 *" baremetal-a64 "*)
 	mkdir -p "$dir/build/a64/bm/asmllm-dual"
 	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
-*" baremetal-x86 "*)
+*" baremetal-x86 "*|*" baremetal-x86-cvm "*)
 	e=echo; for a in "$@"; do case $a in BMX_ENGINE=*) e=${a#BMX_ENGINE=} ;; esac; done
+	case " $* " in *" baremetal-x86-cvm "*) e=cvm-$e ;; esac
 	mkdir -p "$dir/build/x86/bm/$e"
 	head -c 4096 /dev/zero > "$dir/build/x86/bm/$e/BOOTX64.EFI" ;;
+*" tie "*)                # tie expect
+	mkdir -p "$dir/build"
+	printf '#!/bin/sh\necho "{\\"stub\\":\\"$*\\"}"\n' > "$dir/build/tie"
+	chmod +x "$dir/build/tie" ;;
 *" tie-crc "*)            # the Go tool, as scripts/tiecrc.py (same files)
 	mkdir -p "$dir/build"
 	printf '#!/bin/sh\nshift; exec python3 "%s/scripts/tiecrc.py" write "$@"\n' "$dir" > "$dir/build/tie-crc"
@@ -179,6 +190,7 @@ case "$1 $2" in
 "ec2 import-snapshot") echo import-snap-1 ;;
 "ec2 describe-import-snapshot-tasks") printf 'completed\tsnap-1\n' ;;
 "ec2 describe-snapshots") case "$*" in
+	*"tie:base"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); if [ -f "$STUB/tags.fail" ]; then exit 254; fi; if grep -qx "$s" "$STUB/bases" 2>/dev/null; then echo some-row; else echo None; fi ;;
 	*"--owner-ids self"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); grep -qx "$s" "$STUB/foreign" 2>/dev/null || echo "$s" ;;
 	*) cat "$STUB/encrypted" 2>/dev/null || echo False ;; esac ;;
 "sts get-caller-identity") echo 111122223333 ;;
@@ -234,6 +246,7 @@ case "$1 $2" in
 	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) cat "$STUB/az.version" 2>/dev/null || exit 3 ;; esac ;;
 	esac ;;
 "group show") exit 3 ;;
+"vm show") case "$*" in *vmId*) echo vm-id-1 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
 exit 0
 EOF
@@ -246,6 +259,8 @@ case "$*" in
 "compute project-info describe "*) cat "$STUB/gcloud.quotas" 2>/dev/null || exit 1 ;;
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
+"projects describe "*) cat "$STUB/gcloud.number" 2>/dev/null || exit 1 ;;
+"compute instances describe "*) case "$*" in *"value(id)"*) echo 77 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
 exit 0
 EOF
@@ -310,6 +325,19 @@ check "cosign: and its sha256, arm64" grep -qx "ARG COSIGN_SHA256_ARM64=$(pin li
 check "cosign: the site names it too" grep -q "/cosign:v$cv'" "$SRC/scripts/site/models.rb"
 check "cosign: no workflow installs another" sh -c "! grep -rq 'uses: .*cosign' '$SRC/.github/workflows'"
 
+# --- signed-ref.sh: a tag's digest, if this release signed it -----------------
+SR="env SOURCE_URL=https://github.com/jpr5/llm.asm GITHUB_REF=refs/tags/v0.5.0 RETRIES=1"
+reset; echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_server-x-v0.5.0"; F=cosign.verify seq_file ok
+runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
+check "signed-ref: the tag with its digest" grep -qx "ghcr.io/jpr5/tie:server-x-v0.5.0@sha256:aa" "$T/out"
+check "signed-ref: asks for the digest's signature, not the tag's" calls_have "cosign verify ghcr.io/jpr5/tie@sha256:aa "
+check "signed-ref: by this repository's workflows at this very tag" calls_have '^https://github\.com/jpr5/llm\.asm/\.github/workflows/(release|gpu-container)\.yml@refs/tags/v0\.5\.0$'
+reset; echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_server-x-v0.5.0"; F=cosign.verify seq_file "$HARDSIG"
+runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
+check "signed-ref: signed by another: refused, and no digest" sh -c "[ $_rc -ne 0 ] && ! grep -q '@sha256:aa$' '$T/out'"
+reset; runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie
+check "signed-ref: no tag: refused" rc_not0
+
 # --- verify.sh -------------------------------------------------------------
 reset; F=cosign.verify seq_file "$NOSIG" "$NOSIG" ok; F=cosign.att seq_file ok
 runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
@@ -359,6 +387,11 @@ reset; F=cosign.verify seq_file 'no matching signatures exist' ok; F=cosign.att 
 runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
 check "verify: the attestation is there, the signature late (cosign 3): found" rc_is 0
 
+reset; F=cosign.verify seq_file 'no valid bundles exist in registry' ok; F=cosign.att seq_file 'no valid bundles exist in registry' ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: nothing to read yet (cosign 3, the 0.8.7 case): found" rc_is 0
+check "verify: waited for the signature, then for the attestation" [ "$(sleeps)" = "5 10" ]
+
 reset; F=cosign.verify seq_file 'GET https://public.ecr.aws/v2/alias/tie/manifests/sha256-45c7646a.sig: unexpected status code 503 Service Unavailable' ok; F=cosign.att seq_file ok
 runs env VERIFY_WAIT=30 sh "$D/verify.sh" "$REF"
 check "verify: HTTP 503 is waited out" rc_is 0
@@ -403,6 +436,11 @@ check "fetch-raw: signed" rc_is 0
 printf '#!/bin/sh\n[ -f "%s/dropped" ] || { touch "%s/dropped"; echo "connection reset by peer" >&2; exit 1; }\nwhile [ "$1" != --dir ]; do shift; done\ncp "%s"/* "$2"\n' "$T" "$T" "$T/rel" > "$T/ghbin/gh"
 reset; runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
 check "fetch-raw: a dropped download is tried again" rc_is 0
+for _x in .img.gz .img.sha256 .img.sigstore.json; do mv "$T/rel/tie-$_row-v0.5.0-arm64$_x" "$T/rel/tie-$_row-v0.5.0-amd64-attest$_x"; done
+reset; touch "$T/dropped"; runs env RAW_ARCH=amd64 ATTEST=1 PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw ATTEST=1: the image for confidential VMs" sh -c "[ $_rc -eq 0 ] && [ -s '$R/build/dist/$_row/raw/tie-$_row-v0.5.0-amd64-attest.img' ]"
+runs env ATTEST=1 PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw ATTEST=1 for arm64: refused" rc_not0
 
 # --- scripts/ci/retry.sh, tag-digest.sh and mirror.sh --------------------------
 reset; runs env RETRIES=3 sh "$R/scripts/ci/retry.sh" sh -c 'exit 7'
@@ -451,12 +489,34 @@ image_json() {  # image_json REVISION RUNLABEL
 	printf '{"linux/amd64":{"os":"linux","architecture":"amd64","config":{"Labels":%s}},"linux/arm64":{"os":"linux","architecture":"arm64","config":{"Labels":%s}},"unknown/unknown":{"os":"unknown","architecture":"unknown","config":{}}}\n' "$_l" "$_l" > "$STUB/docker.image.json"
 	echo "$OLD" > "$STUB/docker.digest"
 }
-bp() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" "$ROW" server; }
+bp() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" --push "$ROW" server; }
+bf() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" "$ROW" server; }
+
+# without --push nothing leaves the machine, and the registry isn't even asked
+reset; image_json "0000000000000000000000000000000000000000" ""
+bf
+check "build-push without --push: built" rc_is 0
+check "build-push without --push: into a file" calls_have "OCI_OUT=$WORK/server.oci.tar"
+check "build-push without --push: make isn't told to push" calls_lack "PUSH=1"
+check "build-push without --push: the registry isn't asked" calls_lack "imagetools"
+check "build-push without --push: says so" out_has "not pushed"
+bf OCI_OUT="$T/other.tar"
+check "build-push OCI_OUT: the file's name" calls_have "OCI_OUT=$T/other.tar"
+reset; bp OCI_OUT="$T/other.tar"
+check "build-push --push with OCI_OUT: refused" rc_not0
+check "build-push --push with OCI_OUT: no build" calls_lack "make -C"
+for t in image-server-multi image-eval-multi; do
+	runs env -u MAKEFLAGS "$MAKE" -n -C "$SRC" "$t" IMAGE=registry.invalid/x:y
+	check "make $t: without PUSH=1 or OCI_OUT nothing is pushed" sh -c "grep -q 'buildx build' '$T/out' && ! grep -q -- '--push' '$T/out'"
+	runs env -u MAKEFLAGS "$MAKE" -n -C "$SRC" "$t" IMAGE=registry.invalid/x:y PUSH=1
+	check "make $t PUSH=1: pushed" out_has "--push"
+done
 
 reset
 bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com
 check "build-push: no tag: built" rc_is 0
 check "build-push: no tag: make ran" calls_have "make -C"
+check "build-push --push: make pushes" calls_have "PUSH=1"
 check "build-push: digest of the build recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "sha256:$(printf '%064d' 7)" ]
 check "build-push: model.json written" [ -s "$WORK/server.model.json" ]
 check "build-push: the run's label set" grep -q "^label io.github.jpr5.tie.build.run=$RUNURL\$" "$STUB/labels"
@@ -562,7 +622,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
 	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
 	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
-	check "publish-aws: no TPM for the CPU image" sh -c "! grep -q 'register-image.*--tpm-support' '$STUB/calls'"
+	check "publish-aws: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
 	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
 	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"
@@ -902,6 +962,84 @@ CFG
 	check "publish-gcp: taken up, in no family: the list says so" sh -c "[ $_rc -eq 0 ] && ! grep -q 'images/family' '$RX.gcp.txt'"
 	rm "$STUB/gh.releases" "$STUB/gcloud.exists"; gp
 	check "publish-gcp: GitHub does not say whether a newer release is out: nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q 'images create\|storage cp' '$STUB/calls'"
+	# --- the raw image for confidential VMs (ATTEST=1) ---
+	RA="$RAWD/tie-$ROW-v0.5.0-amd64-attest.img"
+	echo '{"attest": true}' > "$T/build.json"
+	reset; ri RAW_ARCH=amd64 ATTEST=1 STEPS=build
+	check "raw-image ATTEST=1 without a build manifest: refused" rc_not0
+	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/build.json" KEYLESS_INTERACTIVE=1 STEPS="build pack sign"
+	check "raw-image ATTEST=1: built" rc_is 0
+	check "raw-image ATTEST=1: the build for confidential VMs" calls_have "baremetal-x86-cvm BMX_ENGINE=asmllm"
+	check "raw-image ATTEST=1: beside the ordinary one" sh -c "[ -s '$RX' ] && [ -s '$RA' ] && [ -s '$RA.gz' ]"
+	check "raw-image ATTEST=1: what it has to prove, from its boot file, LLM.CFG and manifest" grep -q "expect --efi .*/cvm-asmllm/BOOTX64.EFI --config .*LLM.CFG --manifest .*BUILD.JSON" "$RA.expect.json"
+	check "raw-image ATTEST=1: that file is signed too" [ -s "$RA.expect.json.sigstore.json" ]
+	printf 'true\n' > "$STUB/gh.release"; : > "$STUB/calls"; ri RAW_ARCH=amd64 ATTEST=1 STEPS=upload
+	check "raw-image ATTEST=1: attached" sh -c "[ $_rc -eq 0 ] && grep 'release upload' '$STUB/calls' | grep -q 'amd64-attest.img.gz .*amd64-attest.img.expect.json .*amd64-attest.img.expect.json.sigstore.json'"
+	check "raw-image ATTEST=1: and nothing of the ordinary image" calls_lack "$RX"
+	mv "$RA.expect.json" "$T/e.json"; : > "$STUB/calls"; ri RAW_ARCH=amd64 ATTEST=1 STEPS=upload
+	check "raw-image ATTEST=1: not without what it has to prove" sh -c "[ $_rc -ne 0 ] && ! grep -q 'release upload' '$STUB/calls'"
+	mv "$T/e.json" "$RA.expect.json"
+	echo Community > "$STUB/az.gallery"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 ATTEST=1 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure ATTEST=1: a definition of its own, for confidential VMs" calls_re "image-definition create .*--gallery-image-definition tie-$ROW-amd64-attest .*--features SecurityType=ConfidentialVMSupported"
+	check "publish-azure ATTEST=1: also in the region where tie start makes its machines" calls_have "--target-regions westus2 westus --"
+	check "publish-azure ATTEST=1: its name" grep -q "/CommunityGalleries/pub-name/Images/tie-$ROW-amd64-attest/Versions/0.5.0	" "$RA.azure.txt"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 ATTEST=1 LOCATION=westus SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure ATTEST=1 in that region: once" calls_have "--target-regions westus --"
+	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 ATTEST=1 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
+	check "publish-gcp ATTEST=1: for Intel TDX, in a family of its own" calls_re "images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest .*GVNIC,TDX_CAPABLE --family tie-qwen3-0-6b-q8-0-amd64-attest "
+	# machines.sh: what tie start gets
+	mkdir -p "$T/ex/a" "$T/ex/g" "$T/na/z" "$T/na/c"
+	cp "$RA.expect.json" "$T/ex/a/"; echo '{}' > "$T/ex/g/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x.img.expect.json"
+	cp "$RA.azure.txt" "$T/na/z/"; cp "$RA.gcp.txt" "$T/na/c/"
+	AF="$T/ex/a/$(basename "$RA").expect.json" GF="$T/ex/g/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x.img.expect.json"
+	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex" "$T/na"
+	check "machines: ran" rc_is 0
+	check "machines: three" [ "$(wc -l < "$T/out" | tr -d ' ')" = 3 ]
+	check "machines: Azure, by the community gallery's name" grep -qxF "qwen3-0.6b:no-os:azure::/CommunityGalleries/pub-name/Images/tie-$ROW-amd64-attest/Versions/0.5.0=$AF" "$T/out"
+	check "machines: Google Cloud, as PROJECT/IMAGE" grep -qxF "qwen3-0.6b:no-os:google::p/tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest=$AF" "$T/out"
+	check "machines: the GPU image, by its AMI" grep -qxF "qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x:111122223333=$GF" "$T/out"
+	mkdir -p "$T/ex2/g"; echo '{}' > "$T/ex2/g/tie-gpt-oss-20b-mxfp4-v0.5.0-amd64-nvidia-ga10x.img.expect.json"
+	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex2"
+	check "machines: a larger model's GPU image, once DIST_GPU_DISK_ROWS has it" out_has "^gpt-oss-20b:gpu:aws:nvidia-ga10x:tie-gpt-oss-20b-mxfp4-v0.5.0-amd64-nvidia-ga10x:111122223333="
+	runs sh "$D/machines.sh" "$T/ex" "$T/none"
+	check "machines: no cloud made an image: none named" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+	runs env VERSION=0.6.0 AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex" "$T/na"
+	check "machines: files of another version: refused" rc_not0
+	printf 'westus\t/subscriptions/s/galleries/g/images/d/versions/v\tsha256=0\n' > "$T/na/z/$(basename "$RA").azure.txt"
+	runs sh "$D/machines.sh" "$T/ex" "$T/na"
+	check "machines: a private gallery's image: refused" rc_not0
+	# boot-azure.sh, boot-gcp.sh: a copy whose smoke.sh passes, a curl that is refused, and a tie
+	BT="$T/bt/scripts"; mkdir -p "$BT" "$T/btbin"; cp -R "$D" "$BT/dist"; cp -R "$R/scripts/ci" "$BT/ci"
+	printf '#!/bin/sh\nexit 0\n' > "$BT/dist/smoke.sh"
+	printf '#!/bin/sh\nprintf 401\n' > "$T/btbin/curl"
+	printf '#!/bin/sh\necho "tie $*" >> "$STUB/calls"\nexit "$(cat "$STUB/tie.rc" 2>/dev/null || echo 0)"\n' > "$T/btbin/tie"
+	printf '#!/bin/sh\nexit 0\n' > "$T/btbin/ssh-keygen"
+	chmod +x "$T/btbin/"*
+	bo() { : > "$STUB/calls"; _s=$1; shift; runs env PATH="$T/btbin:$PATH" SUBSCRIPTION=s GCP_PROJECT=p MYIP=192.0.2.9 EXTERNAL_IP=1 RAW_ARCH=amd64 "$@" sh "$BT/dist/$_s" "$ROW" IMG; }
+	bo boot-azure.sh
+	check "boot-azure: the ordinary image: no confidential VM, nothing to prove" sh -c "[ $_rc -eq 0 ] && grep -q 'vm create --security-type Standard .*--size Standard_D2as_v7 ' '$STUB/calls' && ! grep -q '^tie ' '$STUB/calls'"
+	bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1: a confidential VM as tie start makes it" calls_re "vm create --security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false .* -l westus --size Standard_DC2as_v5 "
+	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest http://192.0.2.1:8080 .*--expect $AF --attest-platform azure-sev-snp --fetch-certs --machine-id vm-id-1"
+	check "boot-azure ATTEST=1: passed, and the VM is deleted" sh -c "[ $_rc -eq 0 ] && grep -q 'az vm delete' '$STUB/calls'"
+	bo boot-azure.sh ATTEST=1 VM_SIZE=Standard_DC2es_v6 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1 on Intel TDX" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform azure-tdx ' '$STUB/calls' && ! grep -q NVMe '$STUB/calls'"
+	bo boot-azure.sh ATTEST=1 VM_SIZE=Standard_D2as_v7 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1 on a size that is none: refused, nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create ' '$STUB/calls'"
+	echo 1 > "$STUB/tie.rc"; bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1: it does not prove it: fails, and the VM is deleted" sh -c "[ $_rc -ne 0 ] && grep -q 'az vm delete' '$STUB/calls'"
+	rm "$STUB/tie.rc"; bo boot-azure.sh ATTEST=1
+	check "boot-azure ATTEST=1 without the program tie: refused, nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create ' '$STUB/calls'"
+	echo 42 > "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-gcp ATTEST=1: Intel TDX, on the type that tie start takes" calls_re "instances create .*--machine-type c3-standard-4 .*--confidential-compute-type=TDX --maintenance-policy=TERMINATE"
+	check "boot-gcp ATTEST=1: it has to prove what it runs, and whose it is" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform tdx --fetch-certs --machine-id 42/us-central1-a/77' '$STUB/calls'"
+	rm "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-gcp ATTEST=1: a project whose number can't be read: said" sh -c "[ $_rc -eq 0 ] && grep -q 'whose machine it is' '$T/out' && ! grep -q -- '--machine-id' '$STUB/calls'"
+	bo boot-gcp.sh
+	check "boot-gcp: the ordinary image: no confidential VM" sh -c "[ $_rc -eq 0 ] && ! grep -q 'confidential\|^tie ' '$STUB/calls'"
+
 	# quota-gcp.sh: the images a release adds must fit before anything is built
 	NR=$(awk -F '\t' -v r="$ROW" '$1 == r { print gsub(/linux\//, "", $9) }' "$D/models.tsv")
 	qg() { runs env GCP_PROJECT=p sh "$D/quota-gcp.sh" "$ROW"; }
@@ -910,6 +1048,8 @@ CFG
 	printf 'IMAGES\t100.0\t%s.0\n' $((101 - NR)) > "$STUB/gcloud.quotas"; qg
 	check "quota-gcp: one short: stops" rc_is 1
 	check "quota-gcp: and says what the setting takes" out_has "takes room for $((10 * NR)) images"
+	printf 'IMAGES\t100.0\t%s.0\n' $((100 - NR)) > "$STUB/gcloud.quotas"; runs env CVM_ROWS="$ROW" GCP_PROJECT=p sh "$D/quota-gcp.sh" "$ROW"
+	check "quota-gcp CVM_ROWS: the image for confidential VMs needs room too" rc_is 1
 	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\t\tREADY\n' > "$T/i"; cut -f 1 "$T/i" > "$STUB/gcloud.images"; qg
 	check "quota-gcp: an image of this release that is there already needs none" rc_is 0
 	rm "$STUB/gcloud.quotas" "$STUB/gcloud.images"; qg
@@ -928,6 +1068,7 @@ CFG
 		sh "$R/scripts/gpu/firmware.sh" install "$GI@@1M" >/dev/null
 		(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
 		echo '{"stub":"img.json"}' > "$GI.json"
+		echo '{"stub":"expect"}' > "$GI.expect.json"
 	}
 	reset; gpuimg
 	runs sh "$R/scripts/gpu/firmware.sh" check "$GI@@1M"
@@ -940,16 +1081,23 @@ CFG
 	check "raw-image GPU: .gz beside the GPU image" grep -q "  tie-$GR-v0.5.0-amd64-nvidia-ga10x.img.gz\$" "$GI.gz.sha256"
 	runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU sign" calls_have "sign-blob --yes --bundle $GI.gz.sigstore.json $GI.gz"
+	check "raw-image GPU sign: what it has to prove too" [ -s "$GI.expect.json.sigstore.json" ]
 	rm -f "$STUB/gh.release"; : > "$STUB/calls"
 	runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU upload" rc_is 0
 	check "raw-image GPU upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $GI.gz $GI.gz.sha256 $GI.sha256"
+	check "raw-image GPU upload: what it has to prove, signed" calls_have " $GI.expect.json $GI.gz.sigstore.json $GI.sigstore.json $GI.expect.json.sigstore.json"
+	mv "$GI.expect.json" "$T/ge.json"; : > "$STUB/calls"; runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU upload: not without what it has to prove" sh -c "[ $_rc -ne 0 ] && ! grep -q 'release upload' '$STUB/calls'"
+	mv "$T/ge.json" "$GI.expect.json"; : > "$STUB/calls"
 	runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: registered" rc_is 0
 	check "publish-aws GPU: AMI named ROW-vVERSION-amd64-FAMILY" calls_have "--name tie-$GR-v0.5.0-amd64-nvidia-ga10x "
 	check "publish-aws GPU: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
 	check "publish-aws GPU: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws GPU: description names the GPU, NVIDIA's licence and the sha256" calls_re "NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence, raw image sha256 [0-9a-f]\{64\}"
+	runs env GPU_FAMILY=nvidia-ad10x BUCKET=b sh "$D/publish-aws.sh" --dry-run muse-glimmer-1.5-30b-q4_k
+	check "publish-aws GPU: Muse Glimmer's description names Meta's usage policy" out_has "description: .*, under Meta's usage policy, raw image sha256 "
 	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
 	check "publish-aws GPU: left private" calls_lack "Group=all"
 	# a changed licence on the image: refused before anything
@@ -969,6 +1117,14 @@ CFG
 	reset; runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" qwen3-0.6b-q8_0
 	check "publish-aws GPU: a row without the form gpu-FAMILY: refused" rc_not0
 	check "publish-aws GPU: names the missing form" out_has "no form gpu-nvidia-ga10x"
+	# a fetch row's image is too large for the release: its checks are attached, not the image
+	GF=gemma-4-26b-a4b-it-ud-q4_k_m; _gr=$GR _gd=$GD _gi=$GI
+	GR=$GF GD="$R/build/dist/$GF/gpu"; GI="$GD/tie-$GF-v0.5.0-amd64-nvidia-ga10x.img"
+	reset; gpuimg; runs env GPU_FAMILY=nvidia-ga10x STEPS="pack sign upload" ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GF"
+	check "raw-image GPU, a fetch row: nothing packed" sh -c "[ $_rc -eq 0 ] && [ ! -e '$GI.gz' ]"
+	check "raw-image GPU, a fetch row: the checks are attached, signed, without the image" calls_re "release upload v0.5.0 --repo jpr5/llm.asm .*$GI.sha256 $GI.json $GI.expect.json $GI.sigstore.json $GI.expect.json.sigstore.json\$"
+	check "raw-image GPU, a fetch row: no .gz" calls_lack ".img.gz"
+	rm -rf "$GD"; GR=$_gr GD=$_gd GI=$_gi
 	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
@@ -1118,14 +1274,14 @@ reset; runs sh "$D/fetch-weights.sh" "$FR"
 check "fetch-weights fetch: nothing to download" rc_is 0
 check "fetch-weights fetch: no download" calls_lack "curl"
 check "fetch-weights fetch: no WEIGHTS" sh -c "! grep -q '^WEIGHTS=' '$T/out'"
-reset; runs sh "$D/build-push.sh" --dry-run "$FR" server
+reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push fetch: planned" rc_is 0
 check "build-push fetch: the image without its model" out_has "SERVER_TARGET=server-fetch"
 check "build-push fetch: the pinned URL baked in" out_has "MODEL_URL=https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
 check "build-push fetch: its sha256 and size" sh -c "grep -q 'MODEL_SHA256=ac0e2c11' '$T/out' && grep -q 'MODEL_SIZE=22134528992' '$T/out'"
 check "build-push fetch: the label of the model's sha256" out_has "model.sha256=ac0e2c11"
 check "build-push fetch: no weights staged" sh -c "! grep -q '^+ stage' '$T/out'"
-reset; runs sh "$D/build-push.sh" --dry-run "$FR" eval
+reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" eval
 check "build-push fetch: no eval image" rc_not0
 reset; runs sh "$D/licenses.sh" --dry-run "$FR" server /x
 check "licenses fetch: says the file is downloaded" out_has "Model file: not in this image"
@@ -1134,7 +1290,7 @@ check "licenses fetch: no PLE table where the row has none" sh -c "! grep -q 'PL
 
 # a fetch row with a second file, a Qwen4 model's PLE table
 QR=qwen4-35b-a3b-ud-q4_k_m; QP="$D/pins/$QR.tsv"
-reset; runs sh "$D/build-push.sh" --dry-run "$QR" server
+reset; runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "build-push ple: planned" rc_is 0
 check "build-push ple: the model's URL" out_has "MODEL_URL=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
 check "build-push ple: the model's file name, without its folder" out_has "MODEL_FILE=Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
@@ -1143,7 +1299,7 @@ check "build-push ple: its file name, sha256 and size" sh -c "grep -q 'PLE_FILE=
 check "build-push ple: the label of the table's sha256" out_has "model.ple.sha256=419b9385"
 check "build-push ple: the x86 engine's Qwen3.5 build" out_has "MODEL_ARCH=qwen35"
 check "build-push ple: an 8,192-token context" out_has "CTX_LEN=8192"
-reset; runs sh "$D/build-push.sh" --dry-run "$FR" server
+reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push ple: nothing of it in another fetch row" sh -c "! grep -q 'PLE_' '$T/out'"
 check "build-push fetch: the server's default context" out_has "CTX_LEN=2048"
 reset; runs sh "$D/licenses.sh" "$QR" server "$T/lic-q4"
@@ -1152,19 +1308,19 @@ check "licenses ple: the model" grep -q '^Model weights: Qwen/Qwen4-35B-A3B (Ali
 check "licenses ple: the table, its commit and sha256" sh -c "grep -q '^PLE table: not in this image' '$T/lic-q4/NOTICE.TXT' && grep -q 'revision 3260a77d6f04ad2a5b227b1915b6a1d148140fad' '$T/lic-q4/NOTICE.TXT' && grep -q 'sha256 419b9385' '$T/lic-q4/NOTICE.TXT'"
 grep 'ple$' "$QP" > "$T/pleline"
 reset; cat "$T/pleline" >> "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins ple: two tables: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; sed 's/11520258240/-/' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins ple: no size: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; sed 's,UD-Q4_K_M/Qwen4,../Qwen4,' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins ple: a path out of the repository: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; sed 's,UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001,../Qwen4-35B-A3B-UD-Q4_K_M-00001,' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins fetch: a path out of the repository: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; { pin "$GREPO" "$GC" "$GFILE"; cat "$T/pleline"; } > "$GP"
@@ -1190,7 +1346,7 @@ check "build-push nemotron: the licence label names NVIDIA's licence" out_has "o
 # --- build-push.sh: a Kev row names both revisions -----------------------------
 reset; ROW=kev-4b-q8_0; WORK="$R/build/dist/$ROW"
 printf 'm' > "$T/kev.asmbin"; printf 'h' > "$T/kev.asmbin.kev"
-runs env WEIGHTS="$T/kev.asmbin" MODEL_REVISION="$BASEC" EXTRA_REVISION="$KEVC" sh "$D/build-push.sh" "$ROW" server
+runs env WEIGHTS="$T/kev.asmbin" MODEL_REVISION="$BASEC" EXTRA_REVISION="$KEVC" sh "$D/build-push.sh" --push "$ROW" server
 check "build-push kev: built" rc_is 0
 check "build-push kev: base revision label" grep -qx "label io.github.jpr5.tie.model.upstream=Qwen/Qwen3.5-4B-Base@$BASEC" "$STUB/labels"
 check "build-push kev: Kev revision label" grep -qx "label io.github.jpr5.tie.model.upstream.extra=jaredpalmer/kev-4b@$KEVC" "$STUB/labels"
@@ -1207,7 +1363,7 @@ check "kev notice: the datasets of the card" sh -c "for d in Yelp/yelp_review_fu
 check "kev notice: CC BY credits" sh -c "grep -q 'BANKING77: Casanueva et al.' '$NT' && grep -q 'CodeReviewer: Li et al.' '$NT' && grep -q 'FlakeFlagger: Alshammari, Morris, Hilton and Bell' '$NT' && grep -q 'Aegis 2.0 (now Nemotron Content Safety Dataset V2): Ghosh et al.' '$NT'"
 check "kev notice: the Apache text beside it" [ -s "$WORK/licenses-server/APACHE-2.0.TXT" ]
 check "kev notice: no field left unfilled" sh -c "! grep -q '@[A-Z_]*@' '$NT'"
-runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" "$ROW" eval
+runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" --push "$ROW" eval
 check "build-push kev: no eval image" rc_not0
 
 # --- public-amis.sh: order and quota ------------------------------------------------
@@ -1295,6 +1451,15 @@ check "prune-amis: its snapshots are kept" calls_lack "--snapshot-id snap-x"
 check "prune-amis: the rest still done" calls_have "deregister-image --region us-east-1 --image-id ami-e0.5.6"
 prune_fixture; pr VERSION=0.5.9 PUBLISH=yes KEEP=1
 check "prune-amis: KEEP=1 keeps one version and the release" sh -c "grep -q 'image-id ami-a0.5.10' '$STUB/calls' && ! grep -qE 'image-id (ami-a0.6.0|ami-a0.5.9)' '$STUB/calls'"
+prune_fixture; printf 'qwen3-0.6b-q8_0\tus-west-2\tsnap-x\t1:2:3\n' > "$T/bases.tsv"; pr VERSION=0.5.9 PUBLISH=yes BASES="$T/bases.tsv"
+check "prune-amis: a snapshot that bases.tsv names is kept" calls_lack "delete-snapshot --region us-west-2 --snapshot-id snap-x"
+check "prune-amis: and its old AMI still goes" calls_have "deregister-image --region us-west-2 --image-id ami-old"
+prune_fixture; echo snap-x > "$STUB/bases"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: one with the tag of a base is kept" sh -c "! grep -q 'delete-snapshot .*snap-x' '$STUB/calls' && grep -q 'snapshot snap-x kept: a base that other images share' '$T/out'"
+rm -f "$STUB/bases"; prune_fixture; touch "$STUB/tags.fail"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: tags that can't be read: kept" calls_lack "delete-snapshot"
+rm -f "$STUB/tags.fail"; prune_fixture; pr VERSION=0.5.9 PUBLISH=yes BASES="$T/none.tsv"
+check "prune-amis: without the list of bases nothing goes" sh -c "[ $_rc -ne 0 ] && ! grep -q 'deregister-image\|delete-snapshot' '$STUB/calls'"
 pub_fixture() {   # 0.6.0 and 0.5.9 private (quota), 0.5.8 and 0.5.7 public, 0.5.6 private
 	reset
 	ami us-west-2 qwen3-0.6b-q8_0 0.6.0 arm64 ami-n60; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 arm64 ami-n59
@@ -1421,6 +1586,8 @@ check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/
 check "images.sh: the image with attestation, under its row" out_has "for confidential VMs, with proof of what it runs (tie start): :server-$ROW-v9.9.9-attest, versions v9.9.9$"
 check "images.sh: it is no version of the ordinary image" sh -c "! grep -q 'v9.9.9-attest v\|v9.9.9-attest;\|versions .*-attest' '$T/out'"
 check "images.sh: one of no row is listed as it is" out_has "Other tags in .*server-no-such-row-attest"
+echo gpu-gpt-oss-20b-mxfp4-v0.9.0 | cat "$T/tags" - > "$T/tags.g"; runs env TAGS_FILE="$T/tags.g" sh "$D/images.sh"
+check "images: a GPU container that downloads its model" sh -c "grep -A 3 '^ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-v0.9.0\$' '$T/out' | tr '\n' ' ' | grep -q 'downloads the model into /models on first start.*docker run --rm --gpus all .*-v tie-models:/models ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-v0.9.0'"
 runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"
 check "images: no mirror line without mirrors" sh -c "! grep -q '^Mirrors' '$T/out'"
 sed 's/^public_amis:.*/public_amis: open/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
@@ -1503,6 +1670,10 @@ check "prune-gcp: 0.3.0 arm64 removed" calls_have "compute images delete tie-qwe
 check "prune-gcp: the only amd64 image kept" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-3-0-amd64"
 check "prune-gcp: a pending image is left alone" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-4-0-arm64"
 check "prune-gcp: another name is left alone" out_has "left alone, name not ...-vX-Y-Z-ARCH: tie-hand-made"
+for v in 5 6 7; do printf 'tie-a-v0-%s-0-amd64-attest\ttie-a-amd64-attest\tREADY\ntie-a-v0-%s-0-amd64\ttie-a-amd64\tREADY\n' $v $v; done > "$STUB/gcloud.images"
+: > "$STUB/calls"; runs env KEEP=2 VERSION=0.7.0 GCP_PROJECT=p PUBLISH=yes sh "$D/prune-gcp.sh"
+check "prune-gcp: the images for confidential VMs, counted by themselves" [ "$(sed -n 's/.*images delete \([^ ]*\) .*/\1/p' "$STUB/calls" | sort | tr '\n' ' ')" = "tie-a-v0-5-0-amd64 tie-a-v0-5-0-amd64-attest " ]
+printf 'tie-qwen3-0-6b-q8-0-v0-3-0-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\n' > "$STUB/gcloud.images"
 runs env KEEP=2 VERSION=0.3.0 GCP_PROJECT=p sh "$D/prune-gcp.sh"
 check "prune-gcp: the release being published is kept" out_has "keep tie-qwen3-0-6b-q8-0-v0-3-0-arm64 (the release being published)"
 
@@ -1675,6 +1846,40 @@ pro NEWEST=yes; check "promote: NEWEST=yes by hand" calls_have "crane tag"
 # --- GPU containers -----------------------------------------------------------
 reset; runs sh "$D/licenses.sh" qwen3-4b-q4_k_m gpu-container "$T/lic-gpu"
 check "licenses GPU container: the server's notice and Go's licence" sh -c "[ $_rc -eq 0 ] && grep -q '^HTTP server (/server)' '$T/lic-gpu/NOTICE.TXT' && [ -s '$T/lic-gpu/GO-LICENSE.TXT' ]"
+# rows whose container downloads the model: the pin of each, its notice, its licence, and the command that keeps the model
+for _r in $(awk -F '\t' '$4 == "fetch" && $10 ~ /container-nvidia-linux/ {print $1}' "$SRC/scripts/dist/models.tsv"); do
+	reset; runs sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run "$_r"
+	check "fetch-weights: $_r: nothing now, the image downloads it" sh -c "[ $_rc -eq 0 ] && grep -q 'the image downloads https://huggingface.co/.*/resolve/[0-9a-f]\{40\}/.* (sha256 [0-9a-f]\{64\})' '$T/out'"
+	reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" "$_r" gpu-container "$T/lic-$_r"
+	check "licenses: $_r, a GPU container without its model" sh -c "[ $_rc -eq 0 ] && grep -q '^Model file: not in this image' '$T/lic-$_r/NOTICE.TXT' && grep -q '^CA certificates' '$T/lic-$_r/NOTICE.TXT' && ! grep -q '@' '$T/lic-$_r/NOTICE.TXT'"
+done
+# the file that a row pins is the file whose answers were recorded, on a GPU too (Qwen3.8-27B's aren't: docs/GPU-OPS.md)
+runs python3 - "$SRC" <<'PY'
+import csv, json, os, sys
+top, seen = sys.argv[1], 0
+for r in csv.DictReader(open(top + "/scripts/dist/models.tsv"), delimiter="\t"):
+    if r["kind"] != "fetch" or "container-nvidia-linux" not in r["forms"].split(",") or r["row"] == "qwen3.8-27b-q4_k_m":
+        continue
+    pins = [l.rstrip("\n").split("\t") for l in open("%s/scripts/dist/pins/%s.tsv" % (top, r["row"])) if not l.startswith("#")]
+    text = open("%s/tests/exact/answers/recorded/%s.json" % (top, r["row"])).read()
+    if not all(p[1] in text and p[3] in text for p in pins) or "nvidia" not in text.lower():
+        sys.exit("%s: not the recorded file, or no GPU gave its answers" % r["row"])
+    seen += 1
+print(seen, "rows")
+PY
+check "GPU containers: each row pins the file that ran" out_has "^7 rows"
+check "licenses: Nemotron 3.5's own licence" cmp "$T/lic-nemotron-3.5-lightning-30b-a3b-q4_0/WEIGHTS-LICENSE.TXT" "$SRC/licenses/weights-nemotron-3.5-lightning-30b-a3b.txt"
+check "licenses: Qwen4's PLE table" grep -q "^PLE table: not in this image" "$T/lic-qwen4-35b-a3b-ud-iq4_xs/NOTICE.TXT"
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" gpt-oss-20b-mxfp4 raw "$T/lic-disk"
+check "licenses: a no-OS GPU image carries the model, and says nothing else" sh -c "[ $_rc -eq 0 ] && ! grep -q 'not in this image' '$T/lic-disk/NOTICE.TXT'"
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" nemotron-3-nano-30b-a3b-q4_k_m raw "$T/lic-none"
+check "licenses: a row without a disk image: refused" rc_not0
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" qwen4-35b-a3b-ud-iq4_xs raw "$T/lic-disk4"
+check "licenses: a no-OS GPU image with two model files names the second" sh -c "[ $_rc -eq 0 ] && grep -q '^PLE table: the model' '$T/lic-disk4/NOTICE.TXT' && ! grep -q 'not in this image\|@' '$T/lic-disk4/NOTICE.TXT'"
+reset; runs env FETCH_HERE=1 sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run gpt-oss-20b-mxfp4
+check "fetch-weights FETCH_HERE=1: the file itself, for a no-OS GPU image" out_has "^WEIGHTS=.*/gpt-oss-20b-MXFP4.gguf\$"
+reset; runs env FETCH_HERE=1 sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run qwen4-35b-a3b-ud-iq4_xs
+check "fetch-weights FETCH_HERE=1: a model of two files: both" sh -c "[ $_rc -eq 0 ] && grep -q '^WEIGHTS=.*/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf\$' '$T/out' && grep -q '^PLE=.*/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf\$' '$T/out'"
 for _k in gpu gpu-amd-v710; do
 	reset; runs env DIGEST=sha256:aa sh "$D/mirror.sh" qwen3-4b-q4_k_m "$_k"
 	check "mirror: KIND $_k" calls_have "crane copy ghcr.io/jpr5/tie@sha256:aa public.ecr.aws/alias/tie:$_k-qwen3-4b-q4_k_m-v0.5.0"
@@ -1688,7 +1893,13 @@ check "GPU containers: check_container.py passes good images and finds each faul
 runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
-check "release.yml: when it publishes (release_test.py)" rc_is 0
+check "release.yml: when it publishes, and what it plans (release_test.py)" rc_is 0
+if command -v mkfs.fat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1 && command -v sgdisk >/dev/null 2>&1; then
+	runs python3 "$SRC/scripts/dist/share_aws_test.py"
+	check "a model stored once at AWS (share_aws_test.py)" rc_is 0
+else
+	echo "test.sh: share_aws_test.py skipped (needs mkfs.fat, mtools, sgdisk)"
+fi
 runs python3 "$SRC/scripts/dist/start_images_test.py"
 check "start-images.py against a registry on this machine (start_images_test.py)" rc_is 0
 
@@ -1715,6 +1926,40 @@ check "tie-program NO_IMAGES=1: builds" rc_is 0
 
 # --- parts.py ---------------------------------------------------------------
 if python3 "$SRC/scripts/dist/parts_test.py" > "$T/out" 2>&1; then check "parts.py: parts_test.py" true; else cat "$T/out"; check "parts.py: parts_test.py" false; fi
+
+# --- rehearse.py ------------------------------------------------------------
+if python3 "$SRC/scripts/dist/rehearse_test.py" > "$T/out" 2>&1; then check "rehearse.py: rehearse_test.py" true; else cat "$T/out"; check "rehearse.py: rehearse_test.py" false; fi
+
+# --- check-guide.py ---------------------------------------------------------
+cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0 muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m" \
+	ATTEST_ROWS=qwen3-0.6b-q8_0 AMI_ROLE=arn:aws:iam::111122223333:role/x "$@"; }
+G="$SRC/scripts/dist/check-guide.py"
+cg python3 "$G"
+check "check-guide: settings that make every image" rc_is 0
+cg ATTEST_ROWS= python3 "$G"
+check "check-guide: without DIST_ATTEST_ROWS it stops" rc_is 1
+check "check-guide: and says why" out_has "DIST_ATTEST_ROWS is not set"
+cg GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4" python3 "$G"
+check "check-guide: a GPU container that gpu/README.md names and no row makes stops" sh -c "[ $_rc -eq 1 ] && grep -q 'not in DIST_GPU_ROWS: gemma-4-26b.*qwen4-35b-a3b-ud-iq4_xs\$' '$T/out'"
+cg AMI_ROLE= python3 "$G"
+check "check-guide: without the AMIs' role it stops" rc_is 1
+cg GPU_ROWS=qwen3-4b-q4_k_m python3 "$G"
+check "check-guide: a row not in DIST_GPU_ROWS stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no GPU image of qwen3.5-4b-q4_k_m: it is not in' '$T/out'"
+cg ROWS=qwen3-0.6b-q8_0 python3 "$G"
+check "check-guide: no image for the replay stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no image server-qwen3-4b-q4_k_m' '$T/out'"
+sed 's/gpu-nvidia-ga10x,//' "$SRC/scripts/dist/models.tsv" > "$T/fewer.tsv"
+cg MODELS_TSV="$T/fewer.tsv" python3 "$G"
+check "check-guide: a family that the row lost stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no form gpu-nvidia-ga10x' '$T/out'"
+echo 'Nothing here.' > "$T/guide.md"
+cg python3 "$G" --guide "$T/guide.md"
+check "check-guide: a guide it can't read stops" rc_is 1
+im() { for x in "$@"; do printf '{"model":"%s","kind":"gpu","cloud":"aws","family":"%s","image":"x"}\n' "${x%:*}" "${x#*:}"; done | jq -s '{images: .}' > "$T/images.json"; }
+im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x qwen3.5-4b:nvidia-ad10x
+cg python3 "$G" --images "$T/images.json"
+check "check-guide --images: all of them are in tie" rc_is 0
+im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x
+cg python3 "$G" --images "$T/images.json"
+check "check-guide --images: one that failed stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no image of qwen3.5-4b-q4_k_m for nvidia-ad10x' '$T/out'"
 
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d

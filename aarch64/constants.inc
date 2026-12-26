@@ -20,6 +20,8 @@
 .equ SYS_clock_gettime,     113
 .equ SYS_exit_group,        94
 .equ SYS_openat,            56
+.equ SYS_fadvise64,         223
+.equ POSIX_FADV_WILLNEED,   3
 .equ SYS_sched_getaffinity, 123     // not in the x86 file; listed in DESIGN.md
 .equ SYS_pread64,           67      // (fd, buf, count, offset); loader.s under Linux
 
@@ -257,6 +259,8 @@
 .equ MF_GG_Q4_0,            17          //   Q4_0 -> Q8_0 rows: c - 8 and the block's scale (no arithmetic)
 .equ MF_GG_IQ3_S,           18          //   IQ3_S -> float32 -> Q8_0 rows
 .equ MF_GG_NVFP4,           19          //   NVFP4 blocks -> NVFP4 rows (Inkling 2's experts, engine type 7; nv.inc)
+.equ MF_GG_Q40G,            20          //   Q4_0 blocks -> Q4_0 rows in groups of 16 (Nemotron 3.5 Lightning's experts, engine type 8; q40.inc)
+.equ MF_GG_MXG,             21          //   MXFP4 blocks -> MXFP4 rows in groups of 16 (gpt-oss's experts, engine type 9; q40.inc)
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
@@ -500,7 +504,7 @@
 .equ LT_MOE_SHG,            264         // f32 [dim]: the shared expert's output is times sigmoid(this . x)
 .equ LT_MOE_GU,             272         // the experts' gate rows (E x F, expert-major), then their up rows
 .equ LT_MOE_DOWN,           280         // the experts' down rows (E x dim, expert-major), K = F
-.equ LT_MOE_WT_GU,          288         // byte: weight type of LT_MOE_GU (0 Q8_0, 2 Q4_K)
+.equ LT_MOE_WT_GU,          288         // byte: weight type of LT_MOE_GU (0 Q8_0, 2 Q4_K; in groups of 16: 8 Q4_0, 9 MXFP4, 10 Q4_K, 11 Q8_0; gpt-oss: also 5 MXFP4)
 .equ LT_MOE_WT_DOWN,        289         // byte: of LT_MOE_DOWN
 .equ LT_GM_FL,              296         // Gemma 4 (gemma.inc): GMF_* of the layer
 .equ GMF_SWA,               1           //   a sliding-window layer (its head_dim, KV heads, RoPE)

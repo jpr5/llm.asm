@@ -10,6 +10,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"llm-asm/server/internal/decimal"
 )
 
 // TestFmtRef is the reference of the bare-metal images' number formatting
@@ -38,13 +40,13 @@ func TestFmtRef(t *testing.T) {
 		var b []byte
 		switch raw[i] {
 		case 0:
-			b = strconv.AppendFloat(nil, float64(math.Float32frombits(uint32(v))), 'g', -1, 32)
+			b = decimal.Append(nil, float64(math.Float32frombits(uint32(v))), 'g', 32)
 		case 1:
 			x := math.Float64frombits(v)
 			if math.IsNaN(x) || math.IsInf(x, 0) {
 				b = strconv.AppendFloat(nil, x, 'g', -1, 64) // json refuses these
 			} else {
-				b, _ = json.Marshal(x)
+				b, _ = json.Marshal(decimal.Number(x))
 			}
 		default:
 			b = fmt.Appendf(nil, "%016x", math.Float64bits(exactExp(math.Float64frombits(v))))

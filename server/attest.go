@@ -185,13 +185,9 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "attestation is off (TIE_ATTEST=1)")
 		return
 	}
-	nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
-	if err != nil || len(nonce) < attest.MinNonce || len(nonce) > attest.MaxNonce {
-		s.fail(w, r, badRequest("nonce", "invalid_nonce", "nonce must be 16 to 64 bytes in hex"))
-		return
-	}
-	if r.URL.Query().Has("receipt") { // what the no-OS image takes, which has no key to sign with
-		s.fail(w, r, badRequest("receipt", "unsupported_parameter", "this server signs its receipts: ask for evidence with a nonce alone"))
+	nonce, bad := evidenceNonce(r)
+	if bad != nil {
+		s.fail(w, r, bad)
 		return
 	}
 	done := s.evidence.take(r.Context())
@@ -199,8 +195,10 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "evidence_busy", "", "too many requests for evidence; retry later"})
 		return
 	}
-	ev, err := s.att.Evidence(nonce, s.build)
-	done()
+	ev, err := func() (*attest.Evidence, error) {
+		defer done() // (also when it panics, which logRequests answers: the turn would be gone for good)
+		return s.att.Evidence(nonce, s.build)
+	}()
 	if err != nil {
 		s.log.Error("attestation", "err", err)
 		writeError(w, http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence")

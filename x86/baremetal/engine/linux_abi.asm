@@ -72,7 +72,7 @@
 %define S_SIZE          128
 
 extern plat_alloc, plat_stack_alloc, plat_free, plat_ncpus, plat_clock_ns, plat_cpu_start, plat_cpu_park
-extern plat_event_seq, plat_event_wait, plat_event_wake, plat_fatal
+extern plat_event_seq, plat_event_wait, plat_event_wake, plat_fatal, wd_look
 extern k_memcpy, k_memset, kwrite
 extern guest_stdin, guest_stdout, guest_poll
 extern _start
@@ -341,6 +341,7 @@ la_syscall:
     mov     rax, -ENOSYS
     jmp     .ret
 .yield:
+    call    wd_look                     ; the main thread waits for the others: it watches them
     pause
 .zero:
     xor     eax, eax

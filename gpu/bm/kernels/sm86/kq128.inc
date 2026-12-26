@@ -30,6 +30,12 @@
 ;     computes them: [0x160] int8 [T][ff], [0x178] f32 scales [T][ff/32],
 ;     [0x1b8] XS [ff/64][T] {sx, sx, ss, ss}; [0x188] ff; one tile a CTA
 ;     ([0x1a0] 0), grid (T / 128, ff / 64); tokens >= B are zeros.
+;   k_kq4_gelu_128 / k_kq6_gelu_128   the same with gelu(gate) up (Gemma 4)
+;   k_k80_imma_128 / k_k80_gelu_128   the pack's Q8_0 rows, K a multiple of 64, on FMT_Q8's
+;     rows ([0x178] their scales, gelu's [0x1c0]; no XS): regs 232, shmem 0xD000 as Q4_K's
+;   k_kq4g_imma_128 / k_kq4g_glu_128 / k_kq6g_imma_128 (whole tiles only)   on the GGUF's own blocks
+;     (KH_LG: Qwen3.5's matrices, in place): the same weights give the same bytes
+;   k_kq5g_imma_128   the same for the GGUF's Q5_K blocks (KH_LG 2; QMD registers 248)
 ;   k_kq_fixup_128   block 512, regs 56: upstream's fixup for 128-row tiles
 ;     (its constant bank, [0x180] M/128).
 ;
@@ -72,6 +78,14 @@
 %endmacro
 %endif
 
+%ifnmacro S_SHF_R_U32_R
+; S_SHF_R_U32_R Rd, Ra, Rb, ctrl [, pred]: Ra >> Rb (upstream's encoding)
+%macro S_SHF_R_U32_R 4-5 PRED_PT
+    dq (0x0219 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (255 << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000011600 | ((%2) & 255) | (%4))
+%endmacro
+%endif
+
 %define KH_TM           128
 %define KH_STG          0x8000
 %define KH_BOFF         0x2000
@@ -82,7 +96,13 @@
 
 ; the next instruction reads the same register in operand slot b: the unit
 ; keeps it (the operand reuse mark)
+%ifndef RUB
+%ifdef SASS_SM120                       ; (no Blackwell GPU has run the mark)
+%define RUB             0
+%else
 %define RUB             (1 << 59)
+%endif
+%endif
 
 ; KH_DIVU q, r, a, b, t: upstream's KQ_DIVU (q = a / b, r = a - q b,
 ; fixed-latency instructions only). Clobbers t, P0, P1.
@@ -172,7 +192,16 @@
     S_IMAD_R            R11, R62, R16, R8, CTRL_ALU(6)
     S_IMAD_R            R11, R18, R17, R11, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   %3, R11, R5, %3, CTRL_ALU(6)
-%if %6
+%if %6 && KH_LG == 2                    ; in 16s: 11 (k0 >> 2) + 2 (k0 & 3) + 3 = 2 k0 + 3 (k0 >> 2) + 3
+    S_SHF_R_U32_I       R18, R59, 2, CTRL_ALU(6)
+    S_IMAD_I            R18, R18, 3, R9, CTRL_ALU(6)
+    S_IMAD_I            R18, R59, 2, R18, CTRL_ALU(6)
+    S_IADD3_I           R19, R18, 3, RZ, CTRL_ALU(6)
+%elif %6 && KH_LG                       ; in 16s: 9 (k0 >> 2) + 2 (k0 & 3) + 1 = 2 k0 + (k0 >> 2) + 1
+    S_SHF_R_U32_I       R18, R59, 2, CTRL_ALU(6)
+    S_IADD3_R           R18, R18, R59, R59, CTRL_ALU(6)     ; 2 k0 + (k0 >> 2)
+    S_IADD3_I           R19, R18, 1, R9, CTRL_ALU(6)
+%elif %6
     S_IMAD_I            R19, R59, 2, R9, CTRL_ALU(6)        ; 2 k0 + c
 %else
     S_MOV_R             R19, R9, CTRL_ALU(6)
@@ -212,8 +241,115 @@
     S_LDG_E_128         R136, R152, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R140, R154, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R144, R156, 0, CTRL_WR(0, 1)
+%if KH_LG
+    S_LDG_E_128         R148, R158, 0, CTRL_WR(0, 1), PRED_P2   ; the block's head: {d, dmin}, scales[12]
+%else
     S_LDG_E_64          R148, R158, 0, CTRL_WR(0, 1), PRED_P2   ; {d, dmin}, {sc, m} of the row
+%endif
+%if KH_LG == 2
+    S_LDG_E_128         232, 240, 0, CTRL_WR(0, 1)          ; the block's fifth bits
+%endif
     S_LDG_E_128         R148, R158, 0, CTRL_WR(0, 2), PRED_P3   ; {sx, sx, ss, ss} of the token
+%endmacro
+
+; The GGUF's blocks (KH_LG: 144 bytes for 256 weights, {fp16 d, fp16 dmin,
+; scales[12], codes[128]}).  A step's codes are where the repacked rows have
+; them, but for 16 bytes more every fourth step.
+; KH4G_WRAP piece %1 (0..4): from KH_K, the step just fetched, R206 = 1 when the
+; next one begins a block, else 0, and R207 = the bytes to its codes
+%macro KH4G_WRAP 1
+%if %1 == 0
+    S_LOP3_I            R206, KH_K, 3, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_IADD3_I           R206, R206, 1, RZ, CTRL_ALU(1)
+%elif %1 == 2
+    S_SHF_R_U32_I       R206, R206, 2, CTRL_ALU(1)
+%elif %1 == 3
+%if KH_LG == 2
+    S_IMAD_I            R207, R206, 48, RZ, CTRL_ALU(1)
+%else
+    S_SHL_I             R207, R206, 4, CTRL_ALU(1)
+%endif
+%else
+    S_IADD3_I           R207, R207, 32, RZ, CTRL_ALU(1)
+%endif
+%endmacro
+%macro KH4G_WRAP_ALL 0
+    %assign _u 0
+    %rep 5
+    KH4G_WRAP           _u
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+%endmacro
+
+; the block's 6-bit scales and minimums (registers %2 + 1..3) -> the repacked
+; header's word {sc_lo, sc_hi, m_lo, m_hi} of step R224 in R229, piece %1
+; (0..4, each 6 cycles after the one before). Temps R224..R228, P0, P1
+%macro KH4G_SCALES 2
+%if %1 == 0
+    S_LOP3_I            R225, R224, 1, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R226, R224, 2, LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       R227, (%2 + 1), 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R228, (%2 + 2), 2, CTRL_ALU(1)
+%elif %1 == 1
+    S_ISETP_U32_I       CMP_NE, P1, R225, 0, CTRL_ALU(1)    ; the pair in bytes 2, 3
+    S_ISETP_U32_I       CMP_NE, P0, R226, 0, CTRL_ALU(1)    ; sub-blocks 4..7
+    S_SHF_R_U32_I       R224, (%2 + 3), 4, CTRL_ALU(1)
+    S_LOP3_I            R227, R227, 0x30303030, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R228, R228, 0x30303030, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 2
+    S_LOP3_3I           R225, (%2 + 3), 0x0f0f0f0f, R227, LOP3_AB_OR_C, CTRL_ALU(1)   ; sc4..7
+    S_LOP3_3I           R226, R224, 0x0f0f0f0f, R228, LOP3_AB_OR_C, CTRL_ALU(6)       ; m4..7
+%elif %1 == 3
+    S_LOP3_I            R225, (%2 + 1), 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1), PRED_NP0   ; sc0..3
+    S_LOP3_I            R226, (%2 + 2), 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1), PRED_NP0   ; m0..3
+%else
+    S_PRMT_I            R229, R225, 0x5410, R226, CTRL_ALU(1), PRED_NP1
+    S_PRMT_I            R229, R225, 0x7632, R226, CTRL_ALU(1), PRED_P1
+%endif
+%endmacro
+; the register of the header's word: the prefetched set's (%1 its header's first) or R229
+%define KH4_SCW(r)      ((r) + 1 + (KH_LG != 0) * (228 - (r)))
+
+; The GGUF's Q5_K blocks (KH_LG 2: 176 bytes, {fp16 d, fp16 dmin, scales[12], high[32], codes[128]}):
+; Q4_K's with a fifth bit to each code: bit 2 g of high[j] is weight 64 g + j's, bit 2 g + 1
+; weight 64 g + 32 + j's.  A thread's 16 bytes of them, at R240, are fetched with every step into
+; R232 .. (set R136) or R236 .. (set R208).
+; KH5G_SHIFT piece %1 (0..3), %2 the step to store, plus a multiple of 4: R230 = 16 for the
+; block's steps 0, 1, else 1; R231 = 0 for its even steps, else 2
+%macro KH5G_SHIFT 2
+%if %1 == 0
+    S_LOP3_I            230, %2, 2, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            231, %2, 1, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_SHF_R_U32_I       230, 230, 1, CTRL_ALU(1)
+    S_SHL_I             231, 231, 1, CTRL_ALU(1)
+%elif %1 == 2
+    S_IMAD_I            230, 230, -15, RZ, CTRL_ALU(1)
+%else
+    S_IADD3_I           230, 230, 16, RZ, CTRL_ALU(1)
+%endif
+%endmacro
+; KH5G_HIGH piece %1 (0..4): the bits in %2 .. + 3 joined to the low codes at %3 and the high ones
+; at %4.  Temps R200..R203, R242..R245
+%macro KH5G_HIGH 4
+%assign _i 0
+%rep 4
+%if %1 == 0
+    S_IMAD_R            (242 + _i), (%2 + _i), 230, RZ, CTRL_ALU(1)       ; bits 0..3 to 4..7, or 4..7 as they are
+%elif %1 == 1
+    S_SHF_R_U32_R       (200 + _i), (242 + _i), 231, CTRL_ALU(1)
+%elif %1 == 2
+    S_SHF_R_U32_I       (242 + _i), (242 + _i), 1, CTRL_ALU(1)
+%elif %1 == 3
+    S_SHF_R_U32_R       (242 + _i), (242 + _i), 231, CTRL_ALU(1)
+    S_LOP3_3I           (%3 + _i), (200 + _i), 0x10101010, (%3 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+%else
+    S_LOP3_3I           (%4 + _i), (242 + _i), 0x10101010, (%4 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+%endif
+%assign _i _i + 1
+%endrep
 %endmacro
 
 ; prefetched step -> the write stage (temps R0..R17)
@@ -227,21 +363,51 @@
     S_SHF_R_U32_I       R6, R138, 4, CTRL_ALU(1)
     S_SHF_R_U32_I       R7, R139, 4, CTRL_ALU(1)
     S_LOP3_I            R8, R160, 0x20, LOP3_XOR, CTRL_ALU(1)
+%if KH_LG == 2
+    S_NOP               CTRL_ALU(4)
+    S_LOP3_I            R4, R4, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R5, R5, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R6, R6, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R7, R7, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    %assign _u 0
+    %rep 4
+    KH5G_SHIFT          _u, KH_K
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+    %assign _u 0
+    %rep 5
+    KH5G_HIGH           _u, 232, 0, 4
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+    S_STS_128           R160, 0, R0, CTRL_RD(5, 1)          ; weights 16c .. 16c+15
+%else
     S_STS_128           R160, 0, R0, CTRL_RD(5, 1)          ; weights 16c .. 16c+15
     S_LOP3_I            R4, R4, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I            R5, R5, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I            R6, R6, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I            R7, R7, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+%endif
     S_STS_128           R161, 0, R140, CTRL_RD(5, 1)
     S_STS_128           R161, 0x1000, R144, CTRL_RD(5, 1)
     S_NOP               CTRL_WAIT(2, 1)                     ; bar 1: header / XS
+%if KH_LG
+    S_MOV_R             R224, KH_K, CTRL_ALU(6)
+    %assign _u 0
+    %rep 5
+    KH4G_SCALES         _u, 148
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+%endif
     S_F16_TO_F32_H0     R16, R148, CTRL_ALU(1), PRED_P2     ; d
     S_F16_TO_F32_H1     R17, R148, CTRL_ALU(1), PRED_P2     ; dmin
-    S_PRMT_I            R12, R149, 0x4440, RZ, CTRL_ALU(1), PRED_P2   ; sc_lo
+    S_PRMT_I            R12, KH4_SCW(148), 0x4440, RZ, CTRL_ALU(1), PRED_P2   ; sc_lo
     S_STS_128           R8, 0, R4, CTRL_RD(5, 1)            ; weights 32 + 16c ..
-    S_PRMT_I            R13, R149, 0x4441, RZ, CTRL_ALU(1), PRED_P2   ; sc_hi
-    S_PRMT_I            R14, R149, 0x4442, RZ, CTRL_ALU(1), PRED_P2   ; m_lo
-    S_PRMT_I            R15, R149, 0x4443, RZ, CTRL_ALU(1), PRED_P2   ; m_hi
+    S_PRMT_I            R13, KH4_SCW(148), 0x4441, RZ, CTRL_ALU(1), PRED_P2   ; sc_hi
+    S_PRMT_I            R14, KH4_SCW(148), 0x4442, RZ, CTRL_ALU(1), PRED_P2   ; m_lo
+    S_PRMT_I            R15, KH4_SCW(148), 0x4443, RZ, CTRL_ALU(1), PRED_P2   ; m_hi
     S_FMUL_I            R17, R17, 0xbf800000, CTRL_ALU(1), PRED_P2    ; -dmin
     S_I2F_S32           R12, R12, CTRL_ALU(1), PRED_P2
     S_STS               R162, 0, R148, CTRL_RD(5, 1), PRED_P3
@@ -258,8 +424,16 @@
 %endmacro
 
 %macro KH4_ADVANCE 0
+%if KH_LG
+    S_IMAD_WIDE_U32_I   R158, R206, (112 + 32 * KH_LG), R158, CTRL_WAIT(32, 1), PRED_P2
+%if KH_LG == 2
+    S_IMAD_WIDE_U32_I   240, R206, 176, 240, CTRL_ALU(1)
+%endif
+    S_IMAD_WIDE_U32_R   R152, R207, R174, R152, CTRL_ALU(1)
+%else
     S_IMAD_WIDE_U32_I   R158, R174, 8, R158, CTRL_WAIT(32, 1), PRED_P2
     S_IMAD_WIDE_U32_I   R152, R174, 32, R152, CTRL_ALU(1)
+%endif
     S_IMAD_WIDE_U32_I   R154, R174, 64, R154, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R156, R174, 64, R156, CTRL_ALU(3)
     S_IMAD_WIDE_U32_R   R158, R175, R174, R158, CTRL_ALU(1), PRED_P3   ; XS: next step
@@ -291,15 +465,21 @@
     S_ISETP_U32_I       CMP_NE, P0, R8, 0, CTRL_YLD(13)     ; P0: the pair is not complete
     S_BRA               %%full, PRED_NP0, CTRL_ALU(5)
     S_BRA               %%skip, PRED_P4, CTRL_ALU(5)        ; first step of a pair: later
-    ; an unpaired last step: lanes t < 2 (the previous step, counted) give 0
+    ; an unpaired last step: lanes t < 2 (the previous step, counted) give 0, in both
+    ; factors: in a range of one step nothing has written that stage
     %assign _j 0
-    %rep 8
-    S_MOV_I             (4 + _j), 0, CTRL_ALU(1)
+    %rep 12
+    S_MOV_I             (0 + _j), 0, CTRL_ALU(1)
     %assign _j _j + 1
     %endrep
     %assign _j 0
     %rep 8
     S_LDS               (4 + _j), R171, (64*_j), CTRL_WR(3, 1), PRED_NP6
+    %assign _j _j + 1
+    %endrep
+    %assign _j 0
+    %rep 4
+    S_LDS               (0 + _j), R170, (128*_j), CTRL_WR(3, (1 + _j / 3)), PRED_NP6
     %assign _j _j + 1
     %endrep
     S_BRA               %%go, PRED_PT, CTRL_ALU(5)
@@ -309,11 +489,11 @@
     S_LDS               (4 + _j), R171, (64*_j), CTRL_WR(3, 1)
     %assign _j _j + 1
     %endrep
-%%go:
     S_LDS               R0, R170, 0,   CTRL_WR(3, 1)
     S_LDS               R1, R170, 128, CTRL_WR(3, 1)
     S_LDS               R2, R170, 256, CTRL_WR(3, 1)
     S_LDS               R3, R170, 384, CTRL_WR(3, 2)
+%%go:
     S_HMMA_1684_TF32    R64, R0, R4, R64, CTRL_WAIT(8, 2)
     %assign _j 1
     %rep 7
@@ -417,8 +597,15 @@
     S_LDG_E_128         (%1 + 0), R152, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 4), R154, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 8), R156, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+%if KH_LG == 2
+    S_LDG_E_128         (232 + 4 * ((%1) / 208)), 240, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+%endif
     S_BRA               %%skip, %4, CTRL_ALU(5)
+%if KH_LG
+    S_LDG_E_128         (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), PRED_P2
+%else
     S_LDG_E_64          (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), PRED_P2
+%endif
     S_LDG_E_128         (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 2), PRED_P3
 %%skip:
 %endmacro
@@ -437,7 +624,9 @@
     S_SHF_R_U32_I       R193, (%2 + 1), 4, CTRL_ALU(1)
     S_SHF_R_U32_I       R194, (%2 + 2), 4, CTRL_ALU(1)
     S_SHF_R_U32_I       R195, (%2 + 3), 4, CTRL_ALU(1)
+%if KH_LG != 2
     S_STS_128           R160, 0, R188, CTRL_RD(5, 1)        ; weights 16c .. 16c+15
+%endif
 %elif %1 == 2
     S_LOP3_I            R196, R160, 0x20, LOP3_XOR, CTRL_ALU(1)
     S_LOP3_I            R192, R192, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
@@ -447,16 +636,23 @@
 %elif %1 == 3
     S_STS_128           R161, 0, (%2 + 4), CTRL_RD(5, 1)
 %elif %1 == 4
+%if KH_LG == 2
+    S_STS_128           R160, 0, R188, CTRL_RD(5, 1)
+%else
     S_STS_128           R196, 0, R192, CTRL_RD(5, 1)        ; weights 32 + 16c ..
+%endif
 %elif %1 == 5
     S_STS_128           R161, 0x1000, (%2 + 8), CTRL_RD(5, 1)
 %elif %1 == 6
+%if KH_LG == 2
+    S_STS_128           R196, 0, R192, CTRL_RD(5, 1)
+%endif
     S_F16_TO_F32_H0     R204, (%2 + 12), CTRL_ALU(1), PRED_P2    ; d
     S_F16_TO_F32_H1     R205, (%2 + 12), CTRL_ALU(1), PRED_P2    ; dmin
-    S_PRMT_I            R200, (%2 + 13), 0x4440, RZ, CTRL_ALU(1), PRED_P2  ; sc_lo
-    S_PRMT_I            R201, (%2 + 13), 0x4441, RZ, CTRL_ALU(1), PRED_P2  ; sc_hi
-    S_PRMT_I            R202, (%2 + 13), 0x4442, RZ, CTRL_ALU(1), PRED_P2  ; m_lo
-    S_PRMT_I            R203, (%2 + 13), 0x4443, RZ, CTRL_ALU(1), PRED_P2  ; m_hi
+    S_PRMT_I            R200, KH4_SCW(%2 + 12), 0x4440, RZ, CTRL_ALU(1), PRED_P2  ; sc_lo
+    S_PRMT_I            R201, KH4_SCW(%2 + 12), 0x4441, RZ, CTRL_ALU(1), PRED_P2  ; sc_hi
+    S_PRMT_I            R202, KH4_SCW(%2 + 12), 0x4442, RZ, CTRL_ALU(1), PRED_P2  ; m_lo
+    S_PRMT_I            R203, KH4_SCW(%2 + 12), 0x4443, RZ, CTRL_ALU(1), PRED_P2  ; m_hi
 %elif %1 == 7
     S_FMUL_I            R205, R205, 0xbf800000, CTRL_ALU(1), PRED_P2  ; -dmin
     S_I2F_S32           R200, R200, CTRL_ALU(1), PRED_P2
@@ -520,6 +716,24 @@
 %elif _j >= KH4_ST
     KH4_STORE_PIECE     (_j - KH4_ST), (208 - 72 * %1), (1 - %1)
 %endif
+%if KH_LG == 2
+%if _j == KH4_ST - 5
+    S_IADD3_I           231, KH_K, 3, RZ, CTRL_ALU(1)       ; the step to store, and four
+%elif _j >= KH4_ST - 4 && _j < KH4_ST
+    KH5G_SHIFT          (_j - KH4_ST + 4), 231
+%elif _j >= KH4_ST && _j < KH4_ST + 5
+    KH5G_HIGH           (_j - KH4_ST), (236 - 4 * %1), 188, 192
+%endif
+%endif
+%if KH_LG
+%if _j >= 11 && _j <= 15
+    KH4G_WRAP           (_j - 11)
+%elif _j == 18
+    S_IADD3_I           R224, KH_K, -1, RZ, CTRL_ALU(1)     ; the step to store
+%elif _j >= KH4_ST && _j < KH4_ST + 5
+    KH4G_SCALES         (_j - KH4_ST), (208 - 72 * %1 + 12)
+%endif
+%endif
     %assign _j _j + 1
     %endrep
     KH4_ACC             30, 32, %1
@@ -531,7 +745,7 @@
     KH4_MINTILE         14
 %endif
 %if %1
-    S_NOP               CTRL_ALU(4)
+    S_NOP               CTRL_ALU(PAD120(4, 1))
     KH4_MINTILE         15
 %endif
 %endmacro
@@ -540,15 +754,29 @@
 ; R3 lane, R4 K, R5 W stride, R6 K/32.
 %macro KH4_TILE_SETUP 0
     KH_AB_SETUP         R160, R161, R152, R154, R156, 1
+%if KH_LG == 2                          ; the block's fifth bits: 176 (k0 >> 2) + 16 + 16 c, 32 before its codes
+    S_LOP3_I            R11, R59, 3, LOP3_AND, CTRL_ALU(6)
+    S_SHL_I             R11, R11, 5, CTRL_ALU(6)
+    S_IADD3_I           R11, R11, 32, RZ, CTRL_ALU(6)       ; back from the first step's
+    S_ISUB_R            240, R152, R11, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GT, P0, R11, R152, CTRL_YLD(13) ; (a borrow)
+    S_MOV_R             241, R153, CTRL_ALU(6)
+    S_IADD3_I           241, R153, -1, RZ, CTRL_ALU(6), PRED_P0
+%endif
     S_BRA               %%sx, PRED_P3, CTRL_ALU(5)
     ; warps 0..3: the header plane of row tid: W + row * stride + K/2 + 8 k0
     KH_HROW
     S_MOV_C0            R158, 0x168, CTRL_ALU(1)
     S_MOV_C0            R159, 0x16c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R158, R11, R5, R158, CTRL_ALU(6)
+%if KH_LG
+    S_SHF_R_U32_I       R12, R59, 2, CTRL_ALU(6)            ; the block's head: + 144 (k0 >> 2), or 176
+    S_IMAD_WIDE_U32_I   R158, R12, (112 + 32 * KH_LG), R158, CTRL_ALU(6)
+%else
     S_SHF_R_U32_I       R12, R4, 1, CTRL_ALU(6)
     S_IMAD_I            R12, R59, 8, R12, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R158, R12, 1, R158, CTRL_ALU(6)
+%endif
     S_SHL_I             R162, R0, 4, CTRL_ALU(6)
     S_IADD3_I           R162, R162, KH_SCOFF, RZ, CTRL_ALU(4)
     S_BRA               %%sx_done, PRED_PT, CTRL_ALU(5)
@@ -919,6 +1147,214 @@
 %endif
 %endmacro
 
+; ---------------------------------------------------------------------------
+; Q6_K on the GGUF's blocks (KH_LG): 210 bytes for 256 weights, {ql[128], qh[64],
+; int8 scales[16], fp16 d}, so a block starts at any even address.  Two steps
+; share their bytes (the low nibbles, then the high ones), so a pair's codes are
+; fetched once, in 64-bit loads from the 8-byte address below them, 24 bytes for
+; 16, and shifted into place before the pair's first store.  That needs a range
+; that starts at an even step, so stream-K's are rounded down to one.
+; Registers in place of the sets' R140..R151 and R200..R211: ql in R140..R145 and
+; R146..R151, qh in R200..R205 (the first four of each once they are in place),
+; R206 / R207 the d of the two sets, whose scales are in + 20 and + 21 (two each),
+; R208 / R210 the codes' addresses, R244 the unrounded one.
+; ---------------------------------------------------------------------------
+; the codes of the pair that step KH_K starts, piece %1: 0..4 the addresses, 5
+; and 6 the loads (scoreboard 0; P5: the pair exists). Temps R240..R242
+%macro KH6G_CODES 1
+%if %1 == 0
+    S_SHF_R_U32_I       R240, KH_K, 2, CTRL_WAIT(32, 1)     ; block
+    S_LOP3_I            R241, KH_K, 2, LOP3_AND, CTRL_ALU(1) ; 2 n: its first or second half
+%elif %1 == 1
+    S_IMAD_I            R240, R240, 210, RZ, CTRL_ALU(1)
+    S_IMAD_I            R242, R241, -16, RZ, CTRL_ALU(1)
+%elif %1 == 2
+    S_IMAD_I            R240, R241, 32, R240, CTRL_ALU(1)
+    S_IADD3_I           R242, R242, 128, RZ, CTRL_ALU(1)    ; from ql + 64 n to qh + 32 n
+%elif %1 == 3
+    S_IMAD_WIDE_U32_I   R208, R240, 1, R162, CTRL_ALU(1)
+%elif %1 == 4
+    S_MOV_R             R244, R208, CTRL_ALU(1)
+    S_LOP3_I            R208, R208, 0xfffffff8, LOP3_AND, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R210, R242, 1, R208, CTRL_ALU(1)
+%elif %1 == 5
+    %assign _i 0
+    %rep 3
+    S_LDG_E_64          (140 + 2 * _i), R208, (8 * _i), CTRL_WR_RD_WAIT(0, 5, 0, 1), PRED_P5
+    S_LDG_E_64          (146 + 2 * _i), R208, (32 + 8 * _i), CTRL_WR_RD_WAIT(0, 5, 0, 1), PRED_P5
+    %assign _i _i + 1
+    %endrep
+%else
+    %assign _i 0
+    %rep 3
+    S_LDG_E_64          (200 + 2 * _i), R210, (8 * _i), CTRL_WR_RD_WAIT(0, 5, 0, 1), PRED_P5
+    %assign _i _i + 1
+    %endrep
+%endif
+%endmacro
+
+; the codes into place, piece %1 (0..4; the predicates' 13 cycles from 1 to 2).
+; Temps R240, R245, P0, P1
+%macro KH6G_ALIGN 1
+%if %1 == 0
+    S_LOP3_I            R240, R244, 4, LOP3_AND, CTRL_WAIT(1, 1)
+    S_LOP3_I            R245, R244, 2, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_ISETP_U32_I       CMP_NE, P1, R240, 0, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P0, R245, 0, CTRL_ALU(1)
+%elif %1 == 2
+    %assign _i 0
+    %rep 5
+    S_MOV_R             (140 + _i), (141 + _i), CTRL_ALU(1), PRED_P1
+    S_MOV_R             (146 + _i), (147 + _i), CTRL_ALU(1), PRED_P1
+    S_MOV_R             (200 + _i), (201 + _i), CTRL_ALU(1), PRED_P1
+    %assign _i _i + 1
+    %endrep
+%else
+    %assign _i 0
+    %rep 4
+    S_SHF_R_U32_2R      (140 + _i), (140 + _i), 16, (141 + _i), CTRL_ALU(1), PRED_P0
+    S_SHF_R_U32_2R      (146 + _i), (146 + _i), 16, (147 + _i), CTRL_ALU(1), PRED_P0
+    S_SHF_R_U32_2R      (200 + _i), (200 + _i), 16, (201 + _i), CTRL_ALU(1), PRED_P0
+    %assign _i _i + 1
+    %endrep
+%endif
+%endmacro
+
+; KH6_FETCH_PIECE without the codes: a step's tokens, scales and d into set %2 on
+; scoreboard %3
+%macro KH6G_FETCH 3
+%define %%d (206 + (%2) / 200)
+%if %1 == 0
+    S_SHF_R_U32_I       R222, KH_K, 2, CTRL_WAIT(32, 1)
+    S_LOP3_I            R223, KH_K, 3, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_IMAD_I            R224, R222, 210, RZ, CTRL_ALU(1)
+    S_SHL_I             R223, R223, 2, CTRL_ALU(1)
+%elif %1 == 2
+    S_IADD3_I           R225, R224, 192, R223, CTRL_ALU(1)  ; its four scales
+    S_IADD3_I           R226, R224, 208, RZ, CTRL_ALU(1)    ; d
+%elif %1 == 3
+    S_IMAD_WIDE_U32_I   R228, R225, 1, R168, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R230, R226, 1, R168, CTRL_ALU(1)
+    S_LDG_E_128         (%2 + 12), R164, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+    S_LDG_E_128         (%2 + 16), R166, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+%elif %1 == 5
+    S_BRA               %%skip, PRED_NP5, CTRL_ALU(5)
+    S_LDG_E_U16         (%2 + 20), R228, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P2
+    S_LDG_E_U16         (%2 + 21), R228, 2, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P2
+    S_LDG_E_U16         %%d, R230, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P2
+    S_LDG_E_64          (%2 + 20), R168, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P3
+%%skip:
+%endif
+%endmacro
+
+; KH6_STORE_PIECE of set %2 (scoreboard %3); %4 1: an odd step (high nibbles, qh
+; bits 4..7). The codes stay as they are for the pair's other step
+%macro KH6G_STORE 4
+%define %%d (206 + (%2) / 200)
+%if %1 == 0
+    S_NOP               CTRL_WAIT((1 << %3) + 32, 1)
+%if %4
+    %assign _i 0
+    %rep 4
+    S_SHF_R_U32_I       (232 + _i), (140 + _i), 4, CTRL_ALU(1)
+    S_SHF_R_U32_I       (236 + _i), (146 + _i), 4, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%endif
+    S_STS_128           R171, 0,      (%2 + 12), CTRL_RD(5, 1)
+%elif %1 == 1
+    %assign _i 0
+    %rep 4
+%if %4
+    S_LOP3_I            (224 + _i), (200 + _i), 0x30303030, LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       (228 + _i), (200 + _i), 2, CTRL_ALU(1)
+%else
+    S_SHL_I             (224 + _i), (200 + _i), 4, CTRL_ALU(1)
+    S_SHL_I             (228 + _i), (200 + _i), 2, CTRL_ALU(1)
+%endif
+    %assign _i _i + 1
+    %endrep
+    S_LOP3_I            R222, R170, 0x20, LOP3_XOR, CTRL_ALU(1)
+%elif %1 == 2
+    S_STS_128           R171, 0x1000, (%2 + 16), CTRL_RD(5, 1)
+    %assign _i 0
+    %rep 4
+%if %4 == 0
+    S_LOP3_I            (224 + _i), (224 + _i), 0x30303030, LOP3_AND, CTRL_ALU(1)
+%endif
+    S_LOP3_I            (228 + _i), (228 + _i), 0x30303030, LOP3_AND, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 3
+    %assign _i 0
+    %rep 4
+%if %4
+    S_LOP3_3I           (232 + _i), (232 + _i), 0x0f0f0f0f, (224 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+    S_LOP3_3I           (236 + _i), (236 + _i), 0x0f0f0f0f, (228 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+%else
+    S_LOP3_3I           (232 + _i), (140 + _i), 0x0f0f0f0f, (224 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+    S_LOP3_3I           (236 + _i), (146 + _i), 0x0f0f0f0f, (228 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+%endif
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 4
+    %assign _i 0
+    %rep 8
+    S_IADD3_I           (232 + _i), (232 + _i), 0x60606060, RZ, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 5
+    %assign _i 0
+    %rep 8
+    S_LOP3_I            (232 + _i), (232 + _i), 0x80808080, LOP3_XOR, CTRL_ALU(1)   ; q - 32
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 6
+    S_STS_128           R170, 0, R232, CTRL_RD(5, 1)        ; weights 16c .. 16c+15
+    S_F16_TO_F32_H0     R223, %%d, CTRL_ALU(1), PRED_P2     ; d
+%elif %1 == 7
+    S_PRMT_I            R240, (%2 + 20), 0x8880, RZ, CTRL_ALU(1), PRED_P2
+    S_PRMT_I            R241, (%2 + 20), 0x9991, RZ, CTRL_ALU(1), PRED_P2
+    S_PRMT_I            R242, (%2 + 21), 0x8880, RZ, CTRL_ALU(1), PRED_P2
+    S_PRMT_I            R243, (%2 + 21), 0x9991, RZ, CTRL_ALU(1), PRED_P2
+    S_STS               R172, 16, R223, CTRL_RD(5, 1), PRED_P2
+    S_STS               R172, 0,     (%2 + 20), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 8
+    S_STS_128           R222, 0, R236, CTRL_RD(5, 1)        ; weights 32 + 16c ..
+%elif %1 == 9
+    S_STS               R172, 0x200, (%2 + 21), CTRL_RD(5, 1), PRED_P3
+    S_STS_128           R172, 0, R240, CTRL_RD(5, 1), PRED_P2   ; int32 sc[4] of this step
+%endif
+%endmacro
+
+; a tile's step 0, before the loop: fetched and stored
+%macro KH6G_FIRST 0
+    S_ISETP_U32_I       CMP_EQ, P5, RZ, 0, CTRL_YLD(13)
+    %assign _u 0
+    %rep 7
+    KH6G_CODES          _u
+%if _u < 6
+    KH6G_FETCH          _u, 140, 0
+%endif
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+    %assign _u 0
+    %rep 4
+    KH6G_ALIGN          _u
+    S_NOP               CTRL_YLD(13)
+    %assign _u _u + 1
+    %endrep
+    %assign _u 0
+    %rep 10
+    KH6G_STORE          _u, 140, 0, 0
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+%endmacro
+
 ; %1: 0 the pair's first step, 1 its second (the sets change places)
 %macro KH6_STEP 1
     S_LDSM_16_M88_4     R0,  R173, 0x000, CTRL_WR(2, 1)
@@ -952,6 +1388,18 @@
     S_LDS_64            R50, R178, 0xA0, CTRL_WR(3, 1)
     S_LDS_64            R52, R178, 0xC0, CTRL_WR(3, 1)
     S_LDS_64            R54, R178, 0xE0, CTRL_WR(3, 10)
+%elif _j >= 3 && _j <= 8 && KH_LG
+    KH6G_FETCH          (_j - 3), (140 + 60 * %1), %1
+%elif KH_LG && _j >= 11 && _j <= 15 && %1 == 0
+    KH6G_CODES          (_j - 11)
+%elif KH_LG && _j >= 12 && _j <= 15 && %1 == 1
+    KH6G_ALIGN          (_j - 12)
+%elif KH_LG && _j >= KH6_ST && _j < KH6_ST + 10
+    KH6G_STORE          (_j - KH6_ST), (200 - 60 * %1), (1 - %1), (1 - %1)
+%if %1 == 0 && (_j == KH6_ST + 2 || _j == KH6_ST + 3)
+    KH6G_CODES          (_j - KH6_ST + 3)                   ; the codes' last reader is the piece before
+%endif
+%elif KH_LG
 %elif _j >= 3 && _j <= 8
     KH6_FETCH_PIECE     (_j - 3), (140 + 60 * %1), %1
 %elif _j == 10
@@ -973,9 +1421,11 @@
     S_MOV_C0            R168, 0x168, CTRL_ALU(1)
     S_MOV_C0            R169, 0x16c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R168, R11, R5, R168, CTRL_ALU(6)
+%if KH_LG == 0                          ; (the GGUF's: the row itself)
     S_SHF_R_U32_I       R12, R4, 8, CTRL_ALU(6)
     S_IMAD_I            R12, R12, 192, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R168, R12, 1, R168, CTRL_ALU(6)
+%endif
     S_SHL_I             R172, R0, 5, CTRL_ALU(6)
     S_IADD3_I           R172, R172, KH_SCOFF, RZ, CTRL_ALU(4)
     S_BRA               %%sx_done, PRED_PT, CTRL_ALU(5)
@@ -1004,6 +1454,168 @@
 %endmacro
 
 ; ---------------------------------------------------------------------------
+; Q8_0, the pack's rows (K int8, then K / 32 fp16 scales) on FMT_Q8's activations
+; (their scales f32 [T][K / 32] at [0x178]): Q4_K's registers, stages and 32
+; slots without its minimums, so a range is not in pairs of steps. A step's A is 64
+; bytes a row, in R136..R139 / R208..R211 and, the second 32, R176..R179 / R180..R183;
+; the row's two scales (P2) or the token's (P3) in R148 / R220.
+; ---------------------------------------------------------------------------
+%define KH8_A1(r)       (176 + 4 * ((r) > 200))
+%macro KH8_PREFETCH 0
+    S_LDG_E_128         R136, R152, 0, CTRL_WR(0, 1)
+    S_LDG_E_128         R176, R152, 32, CTRL_WR(0, 1)
+    S_LDG_E_128         R140, R154, 0, CTRL_WR(0, 1)
+    S_LDG_E_128         R144, R156, 0, CTRL_WR(0, 1)
+    S_LDG_E             R148, R158, 0, CTRL_WR(0, 1), PRED_P2   ; {fp16, fp16} of the row
+    S_LDG_E_64          R148, R158, 0, CTRL_WR(0, 2), PRED_P3   ; {sx, sx} of the token
+%endmacro
+%macro KH8_STORE 0
+    S_LOP3_I            R8, R160, 0x20, LOP3_XOR, CTRL_WAIT(3, 1)
+    S_F16_TO_F32_H0     R12, R148, CTRL_ALU(1), PRED_P2
+    S_F16_TO_F32_H1     R13, R148, CTRL_ALU(6), PRED_P2
+    S_STS_128           R160, 0, R136, CTRL_RD(5, 1)        ; weights 16c .. 16c+15
+    S_STS_128           R8, 0, R176, CTRL_RD(5, 1)          ; weights 32 + 16c ..
+    S_STS_128           R161, 0, R140, CTRL_RD(5, 1)
+    S_STS_128           R161, 0x1000, R144, CTRL_RD(5, 1)
+    S_STS               R162, 0, R148, CTRL_RD(5, 1), PRED_P3
+    S_STS               R162, 0x200, R149, CTRL_RD(5, 1), PRED_P3
+    S_STS_64            R162, 0, R12, CTRL_RD(5, 2), PRED_P2
+%endmacro
+%macro KH8_ADVANCE 0
+    S_IMAD_WIDE_U32_I   R158, R174, 4, R158, CTRL_WAIT(32, 1), PRED_P2
+    S_IMAD_WIDE_U32_I   R152, R174, 64, R152, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R154, R174, 64, R154, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R156, R174, 64, R156, CTRL_ALU(3)
+    S_IMAD_WIDE_U32_I   R158, R174, 8, R158, CTRL_ALU(1), PRED_P3
+%endmacro
+%macro KH8_FLIP_ST 0
+    KH4_FLIP_ST
+%endmacro
+%macro KH8_FLIP 0
+    KH4_FLIP
+%endmacro
+; the step at the pointers into set %1 on scoreboard %2 for the threads in %3 (%4: not)
+%macro KH8_PREFETCH_SET 4
+    S_LDG_E_128         (%1 + 0), R152, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_LDG_E_128         KH8_A1(%1), R152, 32, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_LDG_E_128         (%1 + 4), R154, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_LDG_E_128         (%1 + 8), R156, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_BRA               %%skip, %4, CTRL_ALU(5)
+    S_LDG_E             (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), PRED_P2
+    S_LDG_E_64          (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 2), PRED_P3
+%%skip:
+%endmacro
+; the next step's store from set %2 on scoreboard %3, piece %1 (from slot KH8_ST on)
+%define KH8_ST          19
+%macro KH8_STORE_PIECE 3
+%if %1 == 0
+    S_LOP3_I            R196, R160, 0x20, LOP3_XOR, CTRL_WAIT(1 << %3, 1)
+    S_STS_128           R160, 0, (%2 + 0), CTRL_RD(5, 1)    ; weights 16c .. 16c+15
+%elif %1 == 2
+    S_STS_128           R161, 0, (%2 + 4), CTRL_RD(5, 1)
+%elif %1 == 3
+    S_F16_TO_F32_H0     R200, (%2 + 12), CTRL_ALU(1), PRED_P2
+    S_F16_TO_F32_H1     R201, (%2 + 12), CTRL_ALU(1), PRED_P2
+%elif %1 == 4
+    S_STS_128           R196, 0, KH8_A1(%2), CTRL_RD(5, 1)  ; weights 32 + 16c ..
+%elif %1 == 6
+    S_STS_128           R161, 0x1000, (%2 + 8), CTRL_RD(5, 1)
+%elif %1 == 7
+    S_STS               R162, 0, (%2 + 12), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 8
+    S_STS               R162, 0x200, (%2 + 13), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 9
+    S_STS_64            R162, 0, R200, CTRL_RD(5, 1), PRED_P2
+%endif
+%endmacro
+; KH4_STEP without the minimum
+%macro KH8_STEP 1
+    S_LDSM_16_M88_4     R0,  R164, 0x000, CTRL_WR(2, 1)
+    S_LDSM_16_M88_4     R8,  R166, 0x000, CTRL_WR(2, 1)
+    S_LDS               R128, R168, 0,   CTRL_WR(3, 1)
+    S_LDS               R129, R168, 128, CTRL_WR(3, 1)
+    S_LDS_64            R40, R169, 0x00, CTRL_WR(3, 1)
+    S_LDS_64            R42, R169, 0x20, CTRL_WR(3, 1)
+    S_LDSM_16_M88_4     R12, R166, 0x400, CTRL_WR(2, 1)
+    S_LDS_64            R44, R169, 0x40, CTRL_WR(3, 1)
+    S_LDS_64            R46, R169, 0x60, CTRL_WR(3, 2)
+    %assign _j 0
+    %rep 32
+    %assign _n _j & 7
+    %assign _s ((_j & 15) == 0) * 4 + ((_j & 15) == 4) * 16
+%if _j == 1 || _j == 2
+    %assign _t 15 - 4 * _j
+%else
+    %assign _t 1
+%endif
+    S_IMMA_16832_S8     (24 + 4 * (_j & 3)), (4 * ((_j >> 3) & 1)), (8 + 2 * _n), R132, CTRL_WAIT(_s, _t)
+%if _j == 0
+    S_LDSM_16_M88_4     R16, R166, 0x800, CTRL_WR(4, 1)
+    S_LDSM_16_M88_4     R20, R166, 0xC00, CTRL_WR(4, 1)
+    S_LDSM_16_M88_4     R4,  R164, 0x400, CTRL_WR(4, 1)
+    S_LDS               R130, R168, 256, CTRL_WR(3, 1)
+    S_LDS               R131, R168, 384, CTRL_WR(3, 1)
+    S_LDS_64            R48, R169, 0x80, CTRL_WR(3, 1)
+    S_LDS_64            R50, R169, 0xA0, CTRL_WR(3, 1)
+    S_LDS_64            R52, R169, 0xC0, CTRL_WR(3, 1)
+    S_LDS_64            R54, R169, 0xE0, CTRL_WR(3, 1)
+%endif
+%if _j >= 2
+    KH4_ACC             (_j - 2), _j, 0
+%endif
+    KH4_LOAD            _j, 1, 0
+%if _j >= KH8_ST
+    KH8_STORE_PIECE     (_j - KH8_ST), (208 - 72 * %1), (1 - %1)
+%endif
+    %assign _j _j + 1
+    %endrep
+    KH4_ACC             30, 32, 0
+    KH4_ACC             31, 33, 0
+%endmacro
+%macro KH8_TILE_SETUP 0
+    KH_AB_SETUP         R160, R161, R152, R154, R156, 0
+    S_SHL_I             R12, R59, 6, CTRL_ALU(6)            ; 64 k0
+    S_IMAD_WIDE_U32_I   R152, R12, 1, R152, CTRL_ALU(1)
+    S_BRA               %%sx, PRED_P3, CTRL_ALU(5)
+    ; warps 0..3: the scales of row tid: W + row stride + K + 4 k0
+    KH_HROW
+    S_MOV_C0            R158, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R159, 0x16c, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R158, R11, R5, R158, CTRL_ALU(6)
+    S_IMAD_I            R12, R59, 4, R4, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R158, R12, 1, R158, CTRL_ALU(6)
+    S_SHL_I             R162, R0, 4, CTRL_ALU(6)
+    S_IADD3_I           R162, R162, KH_SCOFF, RZ, CTRL_ALU(4)
+    S_BRA               %%sx_done, PRED_PT, CTRL_ALU(5)
+%%sx:
+    ; warps 4..7: token bn 128 + tid - 128: its scales + (token K / 32 + 2 k0) 4
+    S_MOV_C0            R158, KH8_SC, CTRL_ALU(1)
+    S_MOV_C0            R159, (KH8_SC + 4), CTRL_ALU(1)
+    S_IADD3_I           R11, R0, -128, RZ, CTRL_ALU(6)
+    S_IMAD_I            R12, R63, 128, R11, CTRL_ALU(6)
+    S_IMAD_R            R12, R12, R6, RZ, CTRL_ALU(6)
+    S_IMAD_I            R12, R59, 2, R12, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R158, R12, 4, R158, CTRL_ALU(6)
+    S_SHL_I             R162, R11, 2, CTRL_ALU(6)
+    S_IADD3_I           R162, R162, KH4_SXOFF, RZ, CTRL_ALU(4)
+%%sx_done:
+    KH_LDSM_SETUP       R164, R165, R166, R167
+    ; R168 = SC + (warp_m 32 + g) 16, R169 = SX + (warp_n 64 + 2t) 4
+    S_SHF_R_U32_I       R17, R3, 2, CTRL_ALU(1)             ; g
+    S_LOP3_I            R18, R3, 3, LOP3_AND, CTRL_ALU(6)   ; t
+    S_IMAD_I            R168, R15, 32, R17, CTRL_ALU(1)
+    S_SHL_I             R18, R18, 1, CTRL_ALU(6)
+    S_SHL_I             R168, R168, 4, CTRL_ALU(1)
+    S_IMAD_I            R169, R16, 64, R18, CTRL_ALU(6)
+    S_IADD3_I           R168, R168, KH_SCOFF, RZ, CTRL_ALU(1)
+    S_SHL_I             R169, R169, 2, CTRL_ALU(6)
+    S_MOV_I             R170, 0, CTRL_ALU(1)                ; (KH4_FLIP's)
+    S_MOV_I             R171, 0, CTRL_ALU(1)
+    S_MOV_I             R163, 0, CTRL_ALU(1)
+    S_IADD3_I           R169, R169, KH4_SXOFF, RZ, CTRL_ALU(6)
+%endmacro
+
+; ---------------------------------------------------------------------------
 ; Epilogues
 ; ---------------------------------------------------------------------------
 ; From R5 warp_m, R6 warp_n, R7 g, R8 t: P4 = (warp_n == 0) (pass 0), R48 ..
@@ -1028,15 +1640,15 @@
     %rep 2
     %assign _n 0
     %rep 8
-    S_STS               (48 + 2*_m), (8*_n + 0) * KH_TM * 4, (64 + 32*_m + 4*_n + 0), CTRL_ALU(1)
-    S_STS               (48 + 2*_m), (8*_n + 1) * KH_TM * 4, (64 + 32*_m + 4*_n + 1), CTRL_ALU(1)
-    S_STS               (49 + 2*_m), (8*_n + 0) * KH_TM * 4, (64 + 32*_m + 4*_n + 2), CTRL_ALU(1)
-    S_STS               (49 + 2*_m), (8*_n + 1) * KH_TM * 4, (64 + 32*_m + 4*_n + 3), CTRL_ALU(1)
+    S_STS               (48 + 2*_m), (8*_n + 0) * KH_TM * 4, (64 + 32*_m + 4*_n + 0), CTRL_RD(RB120(4), 1)
+    S_STS               (48 + 2*_m), (8*_n + 1) * KH_TM * 4, (64 + 32*_m + 4*_n + 1), CTRL_RD(RB120(4), 1)
+    S_STS               (49 + 2*_m), (8*_n + 0) * KH_TM * 4, (64 + 32*_m + 4*_n + 2), CTRL_RD(RB120(4), 1)
+    S_STS               (49 + 2*_m), (8*_n + 1) * KH_TM * 4, (64 + 32*_m + 4*_n + 3), CTRL_RD(RB120(4), 1)
     %assign _n _n + 1
     %endrep
     %assign _m _m + 1
     %endrep
-    S_NOP               CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(WB120(16), 6)             ; (SM120: a store reads its registers when it is served)
 %endmacro
 
 ; upstream's KQ_BLAST for 128 rows: 64 tokens x 128 rows from the SMEM to Y
@@ -1158,6 +1770,34 @@
     ; silu(g) = g / (1 + 2^(clamp(-g log2 e, -80, 80))), four at a time
     %assign _c 0
     %rep 4
+%if KH_GELU
+    ; gelu(g) = g / (1 + 2^(-log2 e g (g^2 k2 + k1))), as k_g_geglu_q8 has it
+    %assign _i 0
+    %rep 4
+    S_FMUL_R            (136 + _i), (24 + 4*_c + _i), (24 + 4*_c + _i), CTRL_ALU(2)
+    %assign _i _i + 1
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_FMUL_I            (136 + _i), (136 + _i), 0x3d922279, CTRL_ALU(2)
+    %assign _i _i + 1
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_FADD_I            (136 + _i), (136 + _i), 0x3fcc422a, CTRL_ALU(2)
+    %assign _i _i + 1
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_FMUL_R            (136 + _i), (136 + _i), (24 + 4*_c + _i), CTRL_ALU(2)
+    %assign _i _i + 1
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_FMUL_I            (136 + _i), (136 + _i), 0xbfb8aa3b, CTRL_ALU(2)
+    %assign _i _i + 1
+    %endrep
+%else
     %assign _i 0
     %rep 4
     S_FMUL_I            (136 + _i), (24 + 4*_c + _i), 0xbfb8aa3b, CTRL_ALU(2)
@@ -1173,6 +1813,7 @@
     S_FMIN_R            (136 + _i), (136 + _i), R2, CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
+%endif
     S_MUFU              MUFU_EX2, R136, R136, CTRL_WR(2, 2)
     S_MUFU              MUFU_EX2, R137, R137, CTRL_WR(4, 2)
     S_MUFU              MUFU_EX2, R138, R138, CTRL_WR(5, 2)
@@ -1352,10 +1993,11 @@
 
 ; ---------------------------------------------------------------------------
 ; The stream-K schedule (upstream's KQ_NEXT_RANGE): in R10 = the tile just
-; finished (c - n at the start), R1 ctaid.x, R7 n, R57 S, R58 token tiles;
+; finished (c - n at the start), R1 ctaid.x, R7 n, R57 S, R58 token tiles; %1 1:
+; ranges start and end at even steps (KH6G_CODES);
 ; out R60, R61 the next unit range, or EXIT. Temps R8, R9, R11..R15, P0, P1.
 ; ---------------------------------------------------------------------------
-%macro KH_NEXT_RANGE 0
+%macro KH_NEXT_RANGE 1
     S_MOV_C0            R8, 0x1a4, CTRL_ALU(6)              ; tiles_m
     S_IMAD_R            R9, R8, R58, RZ, CTRL_ALU(6)        ; T
     KH_DIVU             R13, R14, R9, R7, R12               ; R14 = T mod n
@@ -1374,6 +2016,10 @@
     KH_DIVU             R60, R13, R11, R7, R12
     S_IADD3_R           R11, R11, R9, RZ, CTRL_ALU(6)
     KH_DIVU             R61, R13, R11, R7, R12
+%if %1
+    S_LOP3_I            R60, R60, -2, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R61, R61, -2, LOP3_AND, CTRL_ALU(5)
+%endif
     S_IMAD_R            R13, R15, R57, RZ, CTRL_ALU(6)      ; fn S
     S_IADD3_R           R60, R60, R13, RZ, CTRL_ALU(6)
     S_IADD3_R           R61, R61, R13, RZ, CTRL_ALU(6)
@@ -1383,11 +2029,14 @@
 %endmacro
 
 ; ---------------------------------------------------------------------------
-; The GEMM (upstream's EMIT_KQ_GEMM for 128-row tiles): %1 4 (Q4_K) or 6
-; (Q6_K), %2 0: Y / FX epilogue, 1: the SwiGLU epilogue. KH_K, KH_KEND,
+; The GEMM (upstream's EMIT_KQ_GEMM for 128-row tiles): %1 4 (Q4_K), 6
+; (Q6_K) or 8 (Q8_0), %2 0: Y / FX epilogue, 1: the SwiGLU epilogue. KH_K, KH_KEND,
 ; KH_ONE, KH_XSTEP: the variant's step, step end, one and XS-step registers.
 ; ---------------------------------------------------------------------------
 %macro KH_GEMM 2
+%ifdef SASS_SM120
+    S_CCTL_IVALL                                            ; (00-engine/PORTING_SM120.md, 3.6: an earlier launch's lines)
+%endif
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -1397,7 +2046,7 @@
     S_MOV_C0            R5, 0x190, CTRL_ALU(1)              ; W row stride
     S_MOV_C0            R7, 0x1a0, CTRL_ALU(1)              ; n_ctas
     S_MOV_I             KH_ONE, 1, CTRL_ALU(1)
-%if %1 == 4
+%if %1 != 6
     S_MOV_I             R132, 0x4b400000, CTRL_ALU(1)       ; IMMA C: the magic quad
     S_MOV_I             R133, 0x4b400000, CTRL_ALU(1)
     S_MOV_I             R134, 0x4b400000, CTRL_ALU(1)
@@ -1421,7 +2070,7 @@
     S_BRA               %%tile_lp, PRED_PT, CTRL_ALU(5)
 %%sk:
     S_ISUB_R            R10, R1, R7, CTRL_ALU(6)            ; "finished" tile c - n
-    KH_NEXT_RANGE
+    KH_NEXT_RANGE       ((%1) == 6 && KH_LG)
 
 %%tile_lp:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -1458,19 +2107,33 @@
     S_NOP               CTRL_WAIT(9, 4)                     ; tid, lane
     KH%1_TILE_SETUP
 
+%if %1 == 6 && KH_LG
+    KH6G_FIRST
+%else
     KH%1_PREFETCH
     KH%1_STORE
+%endif
+%if %1 == 4 && KH_LG
+    KH4G_WRAP_ALL
+%endif
     KH%1_ADVANCE
     KH%1_FLIP_ST
     S_IADD3_I           KH_K, KH_K, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P4, KH_K, KH_KEND, CTRL_YLD(13)
-%if %1 == 4
-    KH4_PREFETCH_SET    208, 1, PRED_P4, PRED_NP4
+%if %1 != 6
+    KH%1_PREFETCH_SET   208, 1, PRED_P4, PRED_NP4
+%if KH_LG
+    KH4G_WRAP_ALL
+%endif
 %else
     S_ISETP_U32_R       CMP_LT, P5, KH_K, KH_KEND, CTRL_YLD(13)
     %assign _u 0
     %rep 6
+%if KH_LG
+    KH6G_FETCH          _u, 200, 1
+%else
     KH6_FETCH_PIECE     _u, 200, 1
+%endif
     S_NOP               CTRL_ALU(6)
     %assign _u _u + 1
     %endrep
@@ -1484,8 +2147,8 @@
     S_IADD3_I           KH_K, KH_K, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LE, P4, KH_K, KH_KEND, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_LT, P5, KH_K, KH_KEND, CTRL_YLD(13)
-%if %1 == 4
-    KH4_PREFETCH_SET    (136 + 72 * _u), _u, PRED_P5, PRED_NP5
+%if %1 != 6
+    KH%1_PREFETCH_SET   (136 + 72 * _u), _u, PRED_P5, PRED_NP5
 %endif
     KH%1_STEP           _u
 %if _u == 0 && %1 == 4
@@ -1526,7 +2189,7 @@
     S_EXIT              PRED_P0, CTRL_ALU(5)                ; whole-tile grid: one tile
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 2)
     S_IMAD_R            R10, R62, R58, R63, CTRL_WAIT(2, 6) ; the tile just finished
-    KH_NEXT_RANGE
+    KH_NEXT_RANGE       ((%1) == 6 && KH_LG)
 %%more:
     S_BAR_SYNC          CTRL_ALU(6)                         ; epilogue SMEM reads done
     S_BRA               %%tile_lp, PRED_PT, CTRL_ALU(5)
@@ -1540,7 +2203,9 @@
 ; started, adds their partials FX[b] (b = c-1, c-2, ...) to Y[t]
 ; ---------------------------------------------------------------------------
 %define KH_FXSH         14                  ; b * 128 * 128 floats
-%macro KH_FIXUP 0
+; %1 1: the ranges are those on even steps. %2 1 (regs 128): a thread asks for its eight
+; passes' rows at once, and adds the same partials in the same order
+%macro KH_FIXUP 2
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R7, 0x184, CTRL_ALU(1)              ; n_ctas
@@ -1561,6 +2226,10 @@
     KH_DIVU             R20, R11, R10, R7, R12              ; s0
     S_IADD3_R           R10, R10, R9, RZ, CTRL_ALU(6)
     KH_DIVU             R21, R11, R10, R7, R12              ; s1
+%if %1
+    S_LOP3_I            R20, R20, -2, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R21, R21, -2, LOP3_AND, CTRL_ALU(6)
+%endif
     KH_DIVU             R22, R23, R20, R4, R12              ; t, s0 mod steps
     S_ISETP_U32_I       CMP_EQ, P0, R23, 0, CTRL_YLD(13)    ; c started its first tile
     S_EXIT              PRED_P0, CTRL_ALU(5)
@@ -1572,6 +2241,9 @@
 %%fx_bmin:
     S_IMAD_R            R10, R26, R9, RZ, CTRL_ALU(6)
     KH_DIVU             R27, R11, R10, R7, R12              ; s0 of b
+%if %1
+    S_LOP3_I            R27, R27, -2, LOP3_AND, CTRL_ALU(6)
+%endif
     S_ISETP_U32_R       CMP_GT, P0, R27, R24, CTRL_YLD(13)
     S_IADD3_I           R26, R26, -1, RZ, CTRL_ALU(1), PRED_P0
     S_BRA               %%fx_bmin, PRED_P0, CTRL_ALU(5)
@@ -1591,6 +2263,49 @@
     S_IMAD_WIDE_U32_I   R2, R17, 4, R2, CTRL_ALU(6)
     S_IMAD_I            R19, R14, KH_TM, R15, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R32, R19, 4, R32, CTRL_ALU(6)
+%if %2
+    ; n = the passes whose token is one of the chunk's; rows R40.. (pointers), R56.. Y, R88.. FX
+    S_IADD3_R           R36, R18, R14, RZ, CTRL_ALU(6)      ; token
+    S_ISUB_R            R35, R30, R36, CTRL_ALU(1)
+    S_IMAD_R            R37, R36, R16, RZ, CTRL_ALU(5)
+    S_IADD3_I           R35, R35, 15, RZ, CTRL_ALU(1)
+    S_SHL_I             R16, R16, 4, CTRL_ALU(5)            ; 16 rows of Y
+    S_IMAX_S32_I        R35, R35, 0, CTRL_ALU(6)
+    S_SHF_R_U32_I       R35, R35, 4, CTRL_ALU(6)
+    S_IADD3_I           R27, R1, -1, RZ, CTRL_ALU(1)        ; b = c - 1
+    %assign _p 0
+    %rep 8
+    S_IMAD_I            R38, R16, _p, R37, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_GT, (1 + _p / 2), R35, _p, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   (40 + 2 * _p), R38, 4, R2, CTRL_YLD(12)
+    S_LDG_E_128         (56 + 4 * _p), (40 + 2 * _p), 0, CTRL_WR(0, 2), (1 + _p / 2)
+    %assign _p (_p + 1)
+    %endrep
+%%fx_add:
+    S_SHL_I             R10, R27, KH_FXSH, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R38, R10, 4, R32, CTRL_ALU(6)
+    %assign _p 0
+    %rep 8
+    S_ISETP_U32_I       CMP_GT, P1, R35, _p, CTRL_YLD(13)
+    S_LDG_E_128         (88 + 4 * _p), R38, (16 * KH_TM * 4 * _p), CTRL_WR(1, 2), PRED_P1
+    %assign _p (_p + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(3, 1)
+    %assign _p 0
+    %rep 32
+    S_FADD_R            (56 + _p), (56 + _p), (88 + _p), CTRL_ALU(1)
+    %assign _p (_p + 1)
+    %endrep
+    S_ISETP_U32_R       CMP_NE, P0, R27, R26, CTRL_YLD(13)
+    S_IADD3_I           R27, R27, -1, RZ, CTRL_ALU(6), PRED_P0
+    S_BRA               %%fx_add, PRED_P0, CTRL_ALU(5)
+    %assign _p 0
+    %rep 8
+    S_ISETP_U32_I       CMP_GT, P1, R35, _p, CTRL_YLD(13)
+    S_STG_E_128         (40 + 2 * _p), 0, (56 + 4 * _p), CTRL_ALU(2), PRED_P1
+    %assign _p (_p + 1)
+    %endrep
+%else
     S_MOV_I             R34, 0, CTRL_ALU(6)                 ; pass
 %%fx_pass:
     S_IMAD_I            R35, R34, 16, R14, CTRL_ALU(6)
@@ -1618,22 +2333,58 @@
     S_IADD3_I           R34, R34, 1, RZ, CTRL_WAIT(4, 6)
     S_ISETP_U32_I       CMP_LT, P1, R34, 8, CTRL_YLD(13)
     S_BRA               %%fx_pass, PRED_P1, CTRL_ALU(5)
+%endif
 %%fx_done:
     S_EXIT              PRED_PT, CTRL_ALU(5)
 %endmacro
 
 ; ---------------------------------------------------------------------------
 global k_kq4_imma_128, k_kq6_imma_128, k_kq4_glu_128, k_kq6_glu_128, k_kq_fixup_128
+global k_kq4g_imma_128, k_kq4g_glu_128, k_kq6g_imma_128, k_kq_fixup_128w, k_kq_fixup_128e
+global k_kq5g_imma_128
+%ifndef SASS_SM120                          ; (Gemma 4's: no Blackwell engine takes them)
+global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_imma_128
+%endif
 %define KH_K            R172
 %define KH_KEND         R173
 %define KH_ONE          R174
 %define KH_XSTEP        R175
+%define KH_LG           0
+%define KH_GELU         0
 align 256
 k_kq4_imma_128:
     KH_GEMM 4, 0
 align 256
 k_kq4_glu_128:
     KH_GEMM 4, 1
+%ifndef SASS_SM120
+%define KH8_SC          0x178
+align 256
+k_k80_imma_128:
+    KH_GEMM 8, 0
+%include "kq6r.inc"
+%define KH_GELU         1
+align 256
+k_kq4_gelu_128:
+    KH_GEMM 4, 1
+%define KH8_SC          0x1c0
+align 256
+k_k80_gelu_128:
+    KH_GEMM 8, 1
+%define KH_GELU         0
+%endif
+%define KH_LG           1                   ; the same on the GGUF's blocks
+align 256
+k_kq4g_imma_128:
+    KH_GEMM 4, 0
+align 256
+k_kq4g_glu_128:
+    KH_GEMM 4, 1
+%define KH_LG           2                   ; and on its Q5_K blocks
+align 256
+k_kq5g_imma_128:
+    KH_GEMM 4, 0
+%define KH_LG           0
 %undef KH_K
 %undef KH_KEND
 %undef KH_ONE
@@ -1648,7 +2399,27 @@ k_kq6_imma_128:
 align 256
 k_kq6_glu_128:
     KH_GEMM 6, 1
+%ifndef SASS_SM120
+%define KH_GELU         1
+align 256
+k_kq6_gelu_128:
+    KH_GEMM 6, 1
+%define KH_GELU         0
+%endif
+%define KH_LG           1
+align 256
+k_kq6g_imma_128:
+    KH_GEMM 6, 0
+%define KH_LG           0
 align 256
 k_kq_fixup_128:
-    KH_FIXUP
+    KH_FIXUP 0, 0
+    S_END_KERNEL
+align 256
+k_kq_fixup_128w:                        ; after k_kq4g_imma_128
+    KH_FIXUP 0, 1
+    S_END_KERNEL
+align 256
+k_kq_fixup_128e:                        ; after k_kq6g_imma_128
+    KH_FIXUP 1, 1
     S_END_KERNEL

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"llm-asm/server/internal/attest"
 )
@@ -193,7 +194,7 @@ func members(raw []byte) (map[string]json.RawMessage, error) {
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return nil, errors.New("not a JSON object")
 	}
-	m := map[string]json.RawMessage{}
+	m, seen := map[string]json.RawMessage{}, map[string]bool{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
@@ -203,12 +204,23 @@ func members(raw []byte) (map[string]json.RawMessage, error) {
 		if err := dec.Decode(&v); err != nil {
 			return nil, err
 		}
-		for k := range m {
-			if strings.EqualFold(k, t.(string)) {
-				return nil, fmt.Errorf("%q is there twice", k)
-			}
+		k := t.(string)
+		if seen[folded(k)] {
+			return nil, fmt.Errorf("%q is there twice", k)
 		}
-		m[t.(string)] = v
+		seen[folded(k)] = true
+		m[k] = v
 	}
 	return m, nil
+}
+
+// folded is the same for all names that strings.EqualFold takes for one.
+func folded(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, s)
 }

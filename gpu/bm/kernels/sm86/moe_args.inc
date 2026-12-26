@@ -20,6 +20,9 @@ extern q35_k_gemm_imma_64x128_q8_0, q35_k_gemm_imma_q8_0, q35_k_gemm_imma_16x16_
 extern q35_k_router_gemv2048, q35_k_gemv_f32_4w, q35_k_gemm_f32_hmma_sm86, q35_k_moe_router_topk_256
 extern q35_k_moe_gate_up_dp4a, q35_k_moe_gate_up_swiglu_q4k, q35_k_moe_gate_up_swiglu_iq4xs
 extern q35_k_moe_down_q5k_accum, q35_k_moe_down_q4k_accum
+%ifndef SASS_SM120
+extern q35_k_moe_gate_up_dp4a_a       ; (scripts/gpu/row_ahead.py)
+%endif
 extern q35_k_moe_bucket_p1_cnt, q35_k_moe_bucket_p2_scan, q35_k_moe_bucket_p3_scatter
 extern q35_k_moe_grouped_q4k_hmma, q35_k_moe_grouped_q5k_gu_hmma, q35_k_moe_grouped_iq4xs_hmma
 extern q35_k_moe_grouped_q5k_hmma, q35_k_moe_grouped_q4k_down_hmma, q35_k_moe_scatter_add
@@ -208,10 +211,26 @@ q8g:
     imul eax,ecx
     cmp eax,40
     jae .t128
+    ; few long rows in fewer tiles of 64 x 64 than SMs (Qwen4: 256 of 8,192): small tiles, whose
+    ; four warps share K, reach them all
+    cmp r14d,256
+    ja .few_d
+    test dword [rbx+OPA_K],127
+    jnz .few_d
+    cmp dword [rbx+OPA_K],4096
+    jb .few_d
+    mov eax,[rbx+OPA_ROWS]
+    add eax,63
+    shr eax,6
+    imul eax,ecx
+    cmp eax,[r12+OC_SMS]
+    jb .t16
+.few_d:
     cmp dword [rbx+OPA_ROWS],192
     ja .t64
     cmp r14d,1024
     ja .t64
+.t16:
     mov rdi,r13
     lea rsi,[rel q35_k_gemm_imma_16x16_sk4_q8_0]
     mov edx,64
@@ -416,6 +435,55 @@ q_sgu_kq:
     pop r12
     pop rbx
     ret
+%ifndef SASS_SM120
+; the shared expert's gate and up on tiles of 128 rows (kq128_args.inc kg80_ctas), then the SwiGLU
+p_sgu80:
+    call p_sgu_many
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_W1],15
+    jz kg80_ok
+.r: ret
+q_sgu80:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    lea rdi,[rel kg_opa]
+    mov ecx,OPA_SIZE / 8
+    rep movsq
+    mov dword [rel kg_opa+OPA_ADD],0
+    mov dword [rel kg_opa+OPA_LDY],0
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rel kg_opa+OPA_OUT_VA],rax
+    mov rcx,r13
+    call .one
+    QNEW k_k80_imma_128, 232, 0xD000, 256, 17, 8192
+    test rax,rax
+    jz .r
+    mov rcx,[rbx+OPA_W1]
+    mov [rel kg_opa+OPA_W],rcx
+    mov rcx,[rbx+OPA_OUT_VA]
+    mov [rel kg_opa+OPA_OUT_VA],rcx
+    mov rcx,rax
+    call .one
+    call sgu_glu
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.one:                                   ; (rcx = its QMD)
+    sub rsp,8
+    lea rdi,[rcx+256]
+    lea rsi,[rel kg_opa]
+    mov rdx,r12
+    call q_kg80
+    add rsp,8
+    ret
+%endif
 q_sgu_two:
     push rbx
     push r12
@@ -438,6 +506,13 @@ q_sgu_two:
     mov r10,[rbx+OPA_OUT_VA]
     xor r11d,r11d
     call q8g
+    call sgu_glu
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+sgu_glu:                                ; (rbx = OPA) silu(A3) OUT into OUT
+    sub rsp,8
     QNEW q35_k_swiglu, 64, 0x400, 32, 9, 4096
     test rax,rax
     jz .r
@@ -452,9 +527,7 @@ q_sgu_two:
     shr ecx,5
     mov edx,[rbx+OPA_ROWS]
     QG rax, ecx, edx, 1
-.r: pop r13
-    pop r12
-    pop rbx
+.r: add rsp,8
     ret
 
 ; ---------------------------------------------------------------------------
@@ -488,6 +561,13 @@ p_mr_2048:                              ; k_router_gemv2048: rows of 2048
     cmp dword [rdi+OPA_WSTRIDE],8192
     sete al
 .r: ret
+%ifndef SASS_SM120
+p_mr_dotf:                              ; k_dot_f32_4: rows of 2,048, the dots themselves
+    call p_mr
+    test eax,eax
+    jnz p_dotf_shape
+    ret
+%endif
 p_mr_hmma:                              ; k_gemm_f32_hmma_sm86: B >= 16, M % 64
     call p_mr
     test eax,eax
@@ -537,6 +617,19 @@ q_mr_hmma:
     add r9d,63
     shr r9d,6
     QGRID eax, r9d, 1
+    jmp q_mr_topk
+%ifndef SASS_SM120
+q_mr_dotf:
+    A64 0x00, [rsi+OPA_W]
+    A64 0x08, [rsi+OPA_IN_VA]
+    A64 0x10, [rel moe_logits]
+    A32 0x18, [rsi+OPA_M]
+    A32 0x1c, [rsi+OPA_K]
+    A32 0x20, [rsi+OPA_WSTRIDE]
+    push rdx
+    call dotf_grid
+    pop rdx
+%endif
 ; the top-k into the routes: one token's split form is the ops' layout (OUT);
 ; a chunk's goes to the scratch, then k_moe_rt_rows writes OUT
 q_mr_topk:
@@ -619,6 +712,18 @@ p_mg1:                                  ; one token: K >= 1024 (the DP4A rows)
     cmp dword [rdi+OPA_K],1024
     setae al
 .r: ret
+%ifndef SASS_SM120
+p_mg1_a:                                ; .. with their rows whole before they compute (scripts/gpu/row_ahead.py)
+    call xge_ahead
+    test eax,eax
+    jnz p_mg1
+    ret
+p_mg6_1a:
+    call xge_ahead
+    test eax,eax
+    jnz p_mg6_1
+    ret
+%endif
 p_mg_grp:                               ; a chunk of 16 or more, <= 256 experts
     call p_mg
     test eax,eax
@@ -814,6 +919,54 @@ q_mg_small:
     pop rbx
     ret
 
+; q_mg_ahead(rdi = the bank of a grouped GEMM, ecx, edx = its grid's X and Y, r8d = quarters of
+; an SM's workgroups): the workgroup whose rows each has come into the L2 cache (scripts/gpu/moe_ahead.py)
+; is so many quarters times the SMs later; none with r8d = 0, or on a GPU that ah_gpu leaves out.
+; Keeps the registers but r8, r9
+%ifndef MG_GU
+%define MG_GU 2                         ; quarters of what the GPU runs at once: gate and up (two workgroups
+%define MG_DN 2                         ; an SM), down (four)
+%endif
+; ah_gpu() -> eax 1: Ada, or on Blackwell an RTX PRO 4500 (82 SMs): GPUs whose L2 cache holds such rows, and
+; that have run the kernels with them. Not GA10x (6 MB)
+ah_gpu:
+%ifdef SASS_SM120
+    xor eax,eax
+%ifndef AH120_OFF                       ; (to compare them on a card)
+    cmp dword [rel ops_ctx+OC_SMS],82
+    sete al
+%endif
+    ret
+%else
+    jmp kh_sm89
+%endif
+q_mg_ahead:
+    push rax
+    push rdx
+    push rcx
+    mov dword [rdi+QA(0x50)],0
+    mov [rdi+QA(0x54)],ecx
+    push r8
+    call ah_gpu
+    pop r8
+    mov ecx,[rsp]
+    test eax,eax
+    jz .r
+    mov eax,[rel ops_ctx+OC_SMS]
+    imul eax,r8d
+    shr eax,2
+    jz .r
+    xor edx,edx
+    div ecx
+    mov [rdi+QA(0x48)],edx
+    mov [rdi+QA(0x4c)],eax
+    mov edx,[rsp+8]
+    mov [rdi+QA(0x50)],edx
+.r: pop rcx
+    pop rdx
+    pop rax
+    ret
+
 ; a chunk of 16 or more (upstream's .moe grouped path): the bucketing into
 ; compact expert descriptors (counts, a scan, a scatter of (token, slot,
 ; weight) by expert), the grouped Q4_K gate | up GEMM with SwiGLU into the
@@ -828,6 +981,76 @@ q_mg_grp:
     mov rbx,rsi
     mov r12,rdx
     mov r13,rcx
+    call mg_lists_gu
+    test rax,rax
+    jz .r
+    ; down with the route's weight
+    lea rsi,[rel q35_k_moe_grouped_q5k_hmma]
+    cmp dword [rbx+OPA_WT2],WT_Q4_K
+    jne .dn
+    lea rsi,[rel q35_k_moe_grouped_q4k_down_hmma]
+.dn:
+    mov edx,128
+    mov ecx,0x4000
+    mov r8d,128
+    mov r9d,17
+    mov r10d,12288
+    call q_new
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_A3_VA+8]         ; A4
+    A64 0x08, [rbx+OPA_W2]
+    A64 0x10, [rbx+OPA_A3_VA]
+    A64 0x18, [rel moe_sslot]
+    A64 0x20, [rel moe_cnt]
+    A64 0x28, [rel moe_off]
+    A64 0x30, [rel moe_sprob2]
+    A32 0x38, [rbx+OPA_K]
+    A32 0x3c, [rbx+OPA_M]
+    mov edi,[rbx+OPA_WT2]
+    mov esi,[rbx+OPA_M]
+    call moe_row_bytes
+    lea rdi,[r15+256]
+    mov [rdi+QA(0x40)],eax
+    mov ecx,[rbx+OPA_K]
+    shr ecx,6
+    mov edx,r14d
+    shr edx,6
+    add edx,[rbx+MOA_NEXP]
+    mov r8d,4 * MG_DN
+    call q_mg_ahead
+    QG r15, ecx, edx, 1
+    ; the routes' sum in rank order: OUT += (add) or = it
+    QNEW q35_k_moe_scatter_add, 32, 0x400, 128, 9, 4096
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_OUT_VA]
+    A64 0x08, [rbx+OPA_A3_VA+8]
+    A32 0x10, [rbx+OPA_K]
+    A32 0x14, [rbx+MOA_USED]
+    mov ecx,[rbx+OPA_ADD]
+    and ecx,1
+    xor ecx,1
+    mov [rdi+QA(0x18)],ecx
+    mov ecx,[rbx+OPA_K]
+    add ecx,511
+    shr ecx,9
+    mov edx,[rbx+OPA_ROWS]
+    QG rax, ecx, edx, 1
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; mg_lists_gu(rbx = OPA, r12 = context, r13 = the row's first launch, k_moe_bucket_p1_cnt's) -> rax 0: out of
+; slots, r14d the routes: the bucketing, and gate | up into A3, by expert. r13, r15 at hand
+mg_lists_gu:
+    sub rsp,8
     mov r14d,[rbx+OPA_ROWS]
     imul r14d,[rbx+MOA_USED]            ; slots
     ; the row's first launch: the counts (k_moe_bucket_p1_cnt), after the
@@ -939,66 +1162,11 @@ q_mg_grp:
     mov edx,r14d
     shr edx,6
     add edx,[rbx+MOA_NEXP]
+    mov r8d,2 * MG_GU
+    call q_mg_ahead
     QG rax, ecx, edx, 1
-    ; down with the route's weight
-    lea rsi,[rel q35_k_moe_grouped_q5k_hmma]
-    cmp dword [rbx+OPA_WT2],WT_Q4_K
-    jne .dn
-    lea rsi,[rel q35_k_moe_grouped_q4k_down_hmma]
-.dn:
-    mov edx,128
-    mov ecx,0x4000
-    mov r8d,128
-    mov r9d,17
-    mov r10d,12288
-    call q_new
-    test rax,rax
-    jz .r
-    mov r15,rax
-    lea rdi,[rax+256]
-    A64 0x00, [rbx+OPA_A3_VA+8]         ; A4
-    A64 0x08, [rbx+OPA_W2]
-    A64 0x10, [rbx+OPA_A3_VA]
-    A64 0x18, [rel moe_sslot]
-    A64 0x20, [rel moe_cnt]
-    A64 0x28, [rel moe_off]
-    A64 0x30, [rel moe_sprob2]
-    A32 0x38, [rbx+OPA_K]
-    A32 0x3c, [rbx+OPA_M]
-    mov edi,[rbx+OPA_WT2]
-    mov esi,[rbx+OPA_M]
-    call moe_row_bytes
-    lea rdi,[r15+256]
-    mov [rdi+QA(0x40)],eax
-    mov ecx,[rbx+OPA_K]
-    shr ecx,6
-    mov edx,r14d
-    shr edx,6
-    add edx,[rbx+MOA_NEXP]
-    QG r15, ecx, edx, 1
-    ; the routes' sum in rank order: OUT += (add) or = it
-    QNEW q35_k_moe_scatter_add, 32, 0x400, 128, 9, 4096
-    test rax,rax
-    jz .r
-    lea rdi,[rax+256]
-    A64 0x00, [rbx+OPA_OUT_VA]
-    A64 0x08, [rbx+OPA_A3_VA+8]
-    A32 0x10, [rbx+OPA_K]
-    A32 0x14, [rbx+MOA_USED]
-    mov ecx,[rbx+OPA_ADD]
-    and ecx,1
-    xor ecx,1
-    mov [rdi+QA(0x18)],ecx
-    mov ecx,[rbx+OPA_K]
-    add ecx,511
-    shr ecx,9
-    mov edx,[rbx+OPA_ROWS]
-    QG rax, ecx, edx, 1
-.r: pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
+    mov eax,1
+.r: add rsp,8
     ret
 
 ; ---------------------------------------------------------------------------
@@ -1035,6 +1203,9 @@ q_ga:
 extern ma_k_fused_qk_rope_gqa_f16, ma_k_qk_norm_rope_kv_batch_f16
 extern ma_k_causal_gqa_batch_f16_outf32, ma_k_causal_gqa_hmma_batch_f16_outf32
 extern ma_k_moe_down_q6k, ma_k_moe_scatter_add, ma_k_bucket_slots
+%ifndef SASS_SM120
+extern ma_k_moe_down_q6k_a
+%endif
 extern ma_k_grouped_q4k, ma_k_grouped_q6k
 
 ; head 128, every dim rotated, FP16 KV, none of the gate / bias / pair flags
@@ -1245,6 +1416,14 @@ p_mg6_grp:
     test eax,eax
     jz .r
     xor eax,eax
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]  ; (the lists' places an expert, moe_alloc: more is refused)
+    cmp [rdi+OPA_ROWS],ecx
+    ja .r
+    cmp dword [rdi+OPA_ROWS],512        ; (and more than 512 for Qwen3-30B's 128, whose lists' kernel is
+    jbe .p                              ; multi-arch's)
+    cmp dword [rdi+MOA_NEXP],128
+    je .r
+.p:
     cmp dword [rdi+OPA_ROWS],32
     seta al
 .r: ret
@@ -1252,7 +1431,16 @@ p_mg6_grp:
 ; the indexed Q6_K down (grid: rows / 4, rank, token) and the scatter:
 ; rbx = OPA, r13 = ids, r14 = weights -> rax 0 when out of slots
 mg6_down:
+%ifndef SASS_SM120
+    call xge_ahead
+    test eax,eax
+    jz .plain
+    QNEW ma_k_moe_down_q6k_a, 64, 0x400, 128, 9, 4096
+    jmp .new
+.plain:
+%endif
     QNEW ma_k_moe_down_q6k, 64, 0x400, 128, 9, 4096
+.new:
     test rax,rax
     jz mg6_scatter.r
     push rax
@@ -1389,32 +1577,74 @@ q_mg6_small:
     pop rbx
     ret
 
-; one grouped projection (rax = its QMD): rsi = Y, rdx = W, rcx = X, r8 =
-; gate / weights, r9d = N, r10d = K, r11d = row bytes, [rsp + 8] = mode;
-; rbx = OPA
+; one grouped projection, a launch for each 512 slots an expert may have: rax = its kernel, rsi = Y,
+; rdx = W, rcx = X, r8 = gate / weights, r9d = N, r10d = K, r11d = row bytes, edi = mode; rbx = OPA
+; -> rax 0 when out of slots. r14: the piece
 mg6_proj:
-    push r12
-    mov r12,rax
+    mov [rel mg6_a],rax
+    mov [rel mg6_a+8],rsi
+    mov [rel mg6_a+16],rdx
+    mov [rel mg6_a+24],rcx
+    mov [rel mg6_a+32],r8
+    mov [rel mg6_a+40],r9d
+    mov [rel mg6_a+44],r10d
+    mov [rel mg6_a+48],r11d
+    mov [rel mg6_a+52],edi
+    xor r14d,r14d
+.l: mov rsi,[rel mg6_a]
+    mov edx,136
+    mov ecx,16384
+    mov r8d,128
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .r
     lea rdi,[rax+256]
-    mov [rdi+QA(0x00)],rsi
-    mov [rdi+QA(0x08)],rdx
-    mov [rdi+QA(0x10)],rcx
-    mov [rdi+QA(0x18)],r8
-    mov [rdi+QA(0x38)],r9d
-    mov [rdi+QA(0x3c)],r10d
-    mov [rdi+QA(0x40)],r11d
-    A64 0x20, [rel moe_cnt]
-    A64 0x30, [rel moe_mslots]
-    mov eax,[rsp+16]
-    mov [rdi+QA(0x44)],eax
-    shr r9d,6
-    mov eax,[rbx+OPA_ROWS]
-    add eax,63
-    shr eax,6
-    mov ecx,[rbx+MOA_NEXP]              ; grid y: the experts
-    QG r12, r9d, ecx, eax
-    pop r12
-    ret
+    %assign _i 0
+    %rep 4
+    mov rcx,[rel mg6_a+8+_i]
+    mov [rdi+QA(_i)],rcx
+    %assign _i _i+8
+    %endrep
+    mov rcx,[rel mg6_a+40]              ; N, K
+    mov [rdi+QA(0x38)],rcx
+    mov rcx,[rel mg6_a+48]              ; row bytes, mode
+    mov [rdi+QA(0x40)],rcx
+    mov qword [rdi+QA(0x28)],0          ; (a table of 512 slots an expert)
+    mov ecx,[rbx+MOA_NEXP]
+    imul ecx,r14d
+    shl ecx,2                           ; piece r14's counts and lists
+    mov rdx,[rel moe_cnt]
+    add rdx,rcx
+    mov [rdi+QA(0x20)],rdx
+    shl rcx,9
+    add rcx,[rel moe_mslots]
+    mov [rdi+QA(0x30)],rcx
+    mov edx,r14d
+    shl edx,9
+    mov ecx,[rbx+OPA_ROWS]
+    sub ecx,edx
+    cmp ecx,512
+    jbe .z
+    mov ecx,512
+.z: add ecx,63
+    shr ecx,6
+    mov r8d,ecx                         ; grid z: tiles of 64
+    mov ecx,[rel mg6_a+40]
+    shr ecx,6
+    mov edx,[rbx+MOA_NEXP]              ; grid y: the experts
+    push r8
+    mov r8d,4 * MG_DN
+    call q_mg_ahead
+    pop r8
+    QG rax, ecx, edx, r8d
+    inc r14d
+    mov ecx,r14d
+    shl ecx,9
+    cmp ecx,[rbx+OPA_ROWS]
+    jb .l
+.r: ret
 
 q_mg6_grp:
     push rbx
@@ -1453,13 +1683,14 @@ q_mg6_grp:
     cmp ecx,128
     je .b128                            ; ma_k_bucket_slots: 128, no argument
     mov [rdi+QA(0x20)],ecx
+    mov eax,[rbx+OPA_ROWS]              ; the pieces of 512
+    add eax,511
+    shr eax,9
+    mov [rdi+QA(0x24)],eax
 .b128:
     shr ecx,2
     QG r13, ecx, 1, 1
     ; gate (mode 0) into A3, the slots' rows
-    QNEW ma_k_grouped_q4k, 136, 16384, 128, 9, 4096
-    test rax,rax
-    jz .r
     mov rsi,[rbx+OPA_A3_VA]
     mov rdx,[rbx+OPA_W]
     mov rcx,[rbx+OPA_IN_VA]
@@ -1467,13 +1698,12 @@ q_mg6_grp:
     mov r9d,[rbx+OPA_M]
     mov r10d,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
-    push 0
+    mov edi,0
+    lea rax,[rel ma_k_grouped_q4k]
     call mg6_proj
-    add rsp,8
-    ; up (mode 1): silu(gate) * up in place of the gate's rows
-    QNEW ma_k_grouped_q4k, 136, 16384, 128, 9, 4096
     test rax,rax
     jz .r
+    ; up (mode 1): silu(gate) * up in place of the gate's rows
     mov rsi,[rbx+OPA_A3_VA]
     mov rdx,[rbx+OPA_W1]
     mov rcx,[rbx+OPA_IN_VA]
@@ -1481,30 +1711,92 @@ q_mg6_grp:
     mov r9d,[rbx+OPA_M]
     mov r10d,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
-    push 1
+    mov edi,1
+    lea rax,[rel ma_k_grouped_q4k]
     call mg6_proj
-    add rsp,8
-    ; down (mode 2) with the route's weight into A4
-    QNEW ma_k_grouped_q6k, 136, 16384, 128, 9, 4096
     test rax,rax
     jz .r
-    push rax
+    ; down (mode 2) with the route's weight into A4
     mov edi,WT_Q6_K
     mov esi,[rbx+OPA_M]
     call moe_row_bytes
     mov r11d,eax
-    pop rax
     mov rsi,[rbx+OPA_A3_VA+8]
     mov rdx,[rbx+OPA_W2]
     mov rcx,[rbx+OPA_A3_VA]
     mov r8,[rel moe_sprob]
     mov r9d,[rbx+OPA_K]
     mov r10d,[rbx+OPA_M]
-    push 2
+    mov edi,2
+    lea rax,[rel ma_k_grouped_q6k]
     call mg6_proj
-    add rsp,8
+    test rax,rax
+    jz .r
     call mg6_scatter
 .r: add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; a chunk with q_mg_grp's Q4_K gate | up, one launch and not two, and its rows, which lie by expert; then
+; multi-arch's Q6_K GEMM on those rows (moe_ahead.py's GROUPED_COMPACT: the lists k_moe_bucket_p3_scatter
+; made, so no table of 512 slots an expert, and a chunk of any length in one launch), its scatter as above
+p_mg6_lists:
+    call p_mg6
+    test eax,eax
+    jz .r
+    xor eax,eax
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    cmp [rdi+OPA_ROWS],ecx
+    ja .r
+    cmp dword [rdi+OPA_ROWS],32
+    seta al
+.r: ret
+q_mg6_lists:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    call mg_lists_gu
+    test rax,rax
+    jz .r
+    QNEW ma_k_grouped_q6k, 136, 0x4000, 128, 9, 4096
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_A3_VA+8]         ; A4, by slot
+    A64 0x08, [rbx+OPA_W2]
+    A64 0x10, [rbx+OPA_A3_VA]           ; by expert
+    A64 0x18, [rel moe_sprob]
+    A64 0x20, [rel moe_cnt]
+    A64 0x28, [rel moe_off]
+    A64 0x30, [rel moe_sslot]
+    A32 0x38, [rbx+OPA_K]
+    A32 0x3c, [rbx+OPA_M]
+    mov edi,WT_Q6_K
+    mov esi,[rbx+OPA_M]
+    call moe_row_bytes
+    lea rdi,[r15+256]
+    mov [rdi+QA(0x40)],eax
+    mov dword [rdi+QA(0x44)],2          ; with the route's weight
+    mov ecx,[rbx+OPA_K]
+    shr ecx,6
+    mov edx,[rbx+MOA_NEXP]
+    mov r8d,4 * MG_DN
+    call q_mg_ahead
+    mov r8d,[rbx+OPA_ROWS]
+    add r8d,63
+    shr r8d,6                           ; tiles of 64
+    QG r15, ecx, edx, r8d
+    call mg6_scatter
+.r: pop r15
     pop r14
     pop r13
     pop r12
@@ -1518,7 +1810,8 @@ q_mg6_grp:
 ; s_sorted_tok, s_sorted_slot, s_sorted_prob; multi-arch's moe_slots)
 ; ---------------------------------------------------------------------------
 %define MOE_SLOTS       (MAX_CHUNK * MOE_MAX_K)
-%define MOE_SCRATCH     (MAX_CHUNK * MOE_MAX_E * 4 + 5 * MOE_SLOTS * 4 + 2 * 4096 + MOE_MAX_E * MAX_CHUNK * 4)
+; its bytes a token of a chunk (OC_MAX_CHUNK); and two tables by expert
+%define MOE_ROW         (MOE_MAX_E * 4 + 5 * MOE_MAX_K * 4 + MOE_MAX_E * 4)
 moe_name:   db "blk.0.ffn_gate_exps.weight"
 moe_name_n  equ $ - moe_name
 ; moe_alloc() -> rax 0 | -1
@@ -1531,23 +1824,28 @@ moe_alloc:
     call t_find
     test rax,rax
     jz .ok
-    mov edi,MOE_SCRATCH
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edi,edi,MOE_ROW
+    add edi,2 * 4096 + MOE_MAX_E * 4 * 512      ; (mslots: whole pieces of 512 slots)
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rel moe_logits],rax
-    add rax,MAX_CHUNK * MOE_MAX_E * 4
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edx,ecx,MOE_MAX_E * 4
+    imul ecx,ecx,MOE_MAX_K * 4
+    add rax,rdx
     mov [rel moe_sids],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_sprob],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_stok],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_sslot],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_sprob2],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_cnt],rax
     add rax,4096
     mov [rel moe_off],rax
@@ -1572,6 +1870,7 @@ moe_sslot:      resq 1
 moe_sprob2:     resq 1
 moe_cnt:        resq 1
 moe_off:        resq 1
-moe_mslots:     resq 1                  ; multi-arch's slot tables: [expert][MAX_CHUNK]
+moe_mslots:     resq 1                  ; multi-arch's slot tables: [piece][expert][512]
+mg6_a:          resb 56                 ; mg6_proj's arguments
 moe_own:        resd 1                  ; the routes the split form holds (a handle)
 section .text

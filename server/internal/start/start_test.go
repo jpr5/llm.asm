@@ -35,7 +35,7 @@ func TestNoShellCharacters(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{Container, NoOS, GPU} {
-		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Size: "g6.xlarge"}
+		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Disk: "/dev/xvda", DiskGB: 3, Size: "g6.xlarge"}
 		for _, c := range Clouds {
 			cmds, err := c.Create(s, "/home/a b/cloud-init.yaml")
 			if err != nil {
@@ -100,6 +100,10 @@ func TestCloudInit(t *testing.T) {
 		if strings.Contains(unit, "chown -R") || strings.Contains(unit, " /run/tie ") {
 			t.Errorf("the runtime directory itself changes hands:\n%s", unit)
 		}
+		// GaveUp only after the last failure: OnFailure would else follow each one
+		if !strings.Contains(unit, "\nRestart=always\nRestartMode=direct\n") || !strings.Contains(unit, "\nOnFailure=tie-gave-up.service\n") {
+			t.Errorf("one failure would count as the last:\n%s", unit)
+		}
 		if len(b) > 16<<10 { // AWS's limit
 			t.Errorf("%d bytes", len(b))
 		}
@@ -147,6 +151,7 @@ func TestImages(t *testing.T) {
 		{Server{Cloud: "google", Model: "m", Kind: NoOS}, "no such image for google"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.xlarge"}, "tie-m-g6"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6e.2xlarge"}, "tie-m-g6"},
+		{Server{Cloud: "aws", Model: "n", Kind: GPU, Size: "g6.xlarge"}, "start has m.  TIE's GPU container runs more models"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g5.xlarge"}, "no such image for aws"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.12xlarge"}, "with one GPU"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "p5.xlarge"}, "g5, g6 or g6e"},

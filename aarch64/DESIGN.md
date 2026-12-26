@@ -1039,6 +1039,7 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Arm 0x41 / Neoverse V1 0xd40 | Graviton3 | `il16sdot` |
 | Arm 0x41 / Neoverse V2 0xd4f | Graviton4 | `il16sdot` at <= 8 threads, else `il8mmla` |
 | Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il8mmla` |
+| Arm 0x41 or Microsoft 0x6d / Neoverse N2 0xd49 | - (Azure Cobalt 100) | `il8mmla` |
 | Arm 0x41 / Cortex-X925 0xd85, Cortex-A725 0xd87 | - (NVIDIA GB10, DGX Spark) | `il8mmla` |
 | Apple 0x61 / any | - | `il16sdot` |
 | Qualcomm 0x51 / Oryon 0x001 | - | `il8mmla` (user report, issue #3) |
@@ -1096,6 +1097,14 @@ last column is the table's choice):
 | | | 16 | 149.2 | 150.2 | 125.1 | 129.7 | 129.7 | il8mmla |
 | | | 32 | 143.4 | 144.4 | 152.5 | 129.3 | 128.6 | il8mmla |
 | | | 64 | 136.8 | 136.4 | 135.1 | 128.4 | 127.3 | il8mmla |
+| Neoverse N2 | 0.6B | 1 | 20.8 | 17.8 | 17.9 | 24.1 | 24.1 | il8mmla |
+| | | 2 | 40.4 | 33.8 | 34.5 | 47.6 | 47.0 | il8mmla |
+| | | 3 | 56.0 | 48.0 | 49.2 | 67.0 | 67.1 | il8mmla |
+| | | 4 | 75.3 | 64.0 | 63.9 | 89.0 | 87.8 | il8mmla |
+| | 1.7B | 1 | 6.5 | 6.9 | 6.3 | 9.0 | 9.1 | il8mmla |
+| | | 2 | 12.7 | 13.3 | 12.6 | 18.0 | 17.8 | il8mmla |
+| | | 3 | 18.4 | 19.3 | 18.4 | 26.0 | 25.9 | il8mmla |
+| | | 4 | 23.9 | 25.6 | 23.9 | 34.0 | 33.8 | il8mmla |
 
 The table is not the best kernel at every point (Graviton4 at 64 threads):
 rows have one threshold, and several differences are within run-to-run
@@ -1124,6 +1133,25 @@ bytes per token than the fallback did. No GB10 was reachable for the change: on 
 Graviton5 (c9g.4xlarge, one node; Neoverse V3 is a Cortex-X4-class core, the
 nearest to the X925 to rent) with the two MIDRs given by `--midr`, the numbers
 are in [BENCHMARKS.md](../docs/BENCHMARKS.md#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026).
+
+Neoverse N2 (Azure's Cobalt 100) was measured on GitHub's hosted ARM runner,
+4 vCPUs, at 1 to 4 threads (exact mode in the table above, median of 5
+rounds). `il8mmla` reads prompts fastest and `il4sdot`, up to 3% faster at
+decode there, reads them at 0.8 of its speed, so the row is `il8mmla`, with
+`q4il` for 4-bit files. Its T6 is 0: at 2 to 4 threads exact mode decodes
+faster with the Q6_K copy than with the file's rows. Larger Cobalt sizes
+weren't measured; above 4 threads the row is the same because no kernel is
+known to be better there. The numbers are in
+[BENCHMARKS.md](../docs/BENCHMARKS.md#neoverse-n2-azure-cobalt-100-december-24-2026).
+In a VM the chip shows Arm's implementer code (0x41, seen on the runner).
+Linux also knows it under Microsoft's, 0x6d, with the same part number, for
+machines without a hypervisor; that row was only tested with `--midr`.
+
+Server chips without a row, which take `r2pf512` + `q4r1`: Arm's Neoverse N3
+(0x41/0xd8e, Google's N4A), Ampere's AmpereOne (0xc0/0xac3 and 0xac4),
+NVIDIA's Olympus (0x4e/0x010), HiSilicon's Kunpeng (0x48/0xd01, 0xd02, 0xd06)
+and Fujitsu's A64FX (0x46/0x001). None of them was measured.
+`scripts/tie chip --bench` times the kernels on such a machine.
 
 CLI (fast default build only): `--kernel <name>` forces a kernel (unknown
 name: message listing the names, exit 1); `--midr <hex>` replaces the sysfs
@@ -1807,8 +1835,8 @@ weights against the file's 210: it takes the 6-bit unpack out of the loop,
 which pays where decode is bound by arithmetic (few threads), and reads 30%
 more bytes, which costs where it is bound by memory. A row's last column, T6
 (`q6_file`), gives `q4il` the file's rows and `q6v_range` above T6 threads;
-T6 = 0 keeps the copy at every thread count: the rows of Graviton2-4, Apple
-and Oryon; Graviton5 has 8, the GB10 4.
+T6 = 0 keeps the copy at every thread count: the rows of Graviton2-4,
+Neoverse N2, Apple and Oryon; Graviton5 has 8, the GB10 4.
 Both kernels give the same bytes (the golden suite's `mv_q6_k` groups), so
 T6 changes speed and memory, never output.
 
@@ -1901,7 +1929,8 @@ x86 references are recorded on x86 as for Q8; nothing is recorded on ARM.
 - `make test-q4-plant-a64`: a planted bug in the exact Q4_K kernel fails the
   golden kernel group and the exact e2e case of a Q4_K model only; one in
   the `q4il` kernel and one in the Q4_K repack fail the fast Q4 kernel test
-  and the e2e run for `q4il` only.
+  and the e2e run for `q4il` only, forced and as the table's choice. That
+  choice is a Neoverse V2's (`--midr`), so the machine's own chip doesn't matter.
 - `make test-export`: Q4 exporter options, header fields, refusals, round
   trip through the reference decoders, byte identity with the `kg/q4`
   exporter, and both engines on the exported files.
@@ -2875,13 +2904,13 @@ Files: `aarch64/moe.inc` (included by `transformer.s`), `aarch64/gguf.s`
   its width, the dense code's weight types.
 - The router and the shared expert's gate stay F32 (items, `LT_MOE_ROUTER`,
   `LT_MOE_SHG`).
-- The experts are two matrices per layer, never repacked: `LT_MOE_GU` holds
-  every expert's gate rows (E x F, expert-major), then every expert's up
-  rows; `LT_MOE_DOWN` the down rows (E x dim, K = F). Q4_K stays Q4_K where
-  gate and up both are; every other type becomes Q8_0 rows at load (Q5_K,
-  Q6_K through the existing conversions). A plain-row matrix is what every
-  build's kernels take at any row offset (`q8_miss_fn`), so an expert is a
-  pointer and a row count.
+- The experts are two matrices per layer: `LT_MOE_GU` holds every expert's
+  gate rows (E x F, expert-major), then every expert's up rows; `LT_MOE_DOWN`
+  the down rows (E x dim, K = F). Q4_K stays Q4_K where gate and up both are;
+  every other type becomes Q8_0 rows at load (Q5_K, Q6_K through the existing
+  conversions). Both are laid out in groups of 16 rows
+  ([below](#the-experts-in-groups-of-16-rows)); only the ARMv8.0 build keeps
+  plain rows, which its kernels take at any row offset (`q8_miss_fn`).
 - Prompts are read in chunks (`tfb_moe`, below); `--batch` / `--slots`
   refuse a mixture of experts (`tfb_setup`, decode 1).
 
@@ -2900,17 +2929,18 @@ Per token and layer, on the post-attention-normed `x`:
 4. `x` quantized once; one pool job (`gqa_attn_range` packed argument 2,
    `moe_range`) computes the k experts' gate and up rows in blocks of 4 rows,
    each row one `matmul_q8_0_range` dot; then `h = silu(gate) * up` per expert.
+   With rows in groups: blocks of 32 rows (`moe_q40_range`).
 5. `y_e = down_e . h_e`: one `tp_matmul_q8_0` per expert (h_e quantized on
-   its own, as one token's activations are).
+   its own, as one token's activations are). With rows in groups: one job for
+   all k.
 6. Shared expert: the dense FFN into its own buffer; `gs = (float)(1 / (1 +
    exp_f64(-(shg . x))))`.
 7. `out[r] = fma(gs, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0)))`,
    the experts in ascending id (not rank), the shared one last, every term
    an `fmla` on its own output lane. The caller adds the residual.
 
-Dispatches per layer: router, gate | up, k downs, the shared expert's two;
-fusing the downs into one job (activations per expert) is the next step for
-speed.
+Dispatches per layer: router, gate | up, down (k of them with plain rows), the
+shared expert's two.
 
 ### Prompt chunks (`tfb_moe`)
 
@@ -2924,12 +2954,13 @@ the chunk's tokens that picked it:
    slot order).
 2. The shared expert runs as a dense model's chunk FFN (`tfb_mm` on the
    inputs `PH_POST` quantized, `PH_SILU`, down) into a buffer of its own.
-3. One pool job over (expert with tokens, block of 32 gate | up rows): each
-   tile of 16 rows runs on each of the expert's tokens in turn (up to 8
-   while it is in cache) through `q8_xfn`, the kernel entry `q8b_plain`
-   would call for one vector anywhere in memory; `h = silu(gate) * up` of
-   the block is quantized as that block of the pair's input to down (a
-   block of 32 quantizes on its own).
+3. One pool job over (block of 32 gate | up rows, expert with tokens): the
+   block's groups of rows run on up to 8 of the expert's tokens at a time;
+   `h = silu(gate) * up` of the block is quantized as that block of the pair's
+   input to down (a block of 32 quantizes on its own). The items go through the
+   experts first, then the blocks: one expert can have many times the tokens
+   of another, and in expert order one thread was left with it while the
+   others waited.
 4. One pool job over blocks of R output rows (R = 64, halved down to 8 to
    give each thread 4 items): `acc_t = 0`, then for each expert with tokens
    in ascending id, its R down rows on each of its tokens' `h`, `acc_t =
@@ -2944,12 +2975,13 @@ token (on Graviton3 at 8 threads, the workers' spin time in a 512-token
 prompt fell from ~19% to ~4% of the profile). A mixture takes `q8b_pf_q4` in
 `tfb_setup` (`pf_q4_sel`) whatever its types, so the shared expert's inputs
 are each vector's plain codes (il8mmla would otherwise write its pair
-layout). Where `q8_xfn` has no one-vector entry (fast mode's Q4_K chunks,
-`q4kb`, which quantize inputs per 256; builds without `q8b_plain`), steps 3
-and 4 run per expert as before: their x quantized as vectors 0 .. n-1
-(`q8b_quant`), one batched matmul each for gate, up and down, then the fma
-chain. `q4kb` is the exception every Q4_K model has; with `--no-q4k-batch`
-it matches too.
+layout). In fast mode the experts run the same kernels as in exact mode; the
+dense Q4_K matrices of a chunk take `q4kb`, which quantizes its inputs per
+256, as in every Q4_K model. The ARMv8.0 build's plain rows go through
+`q8_xfn`, the kernel entry `q8b_plain` would call for one vector anywhere in
+memory, or, where that has none, expert by expert: their x quantized as
+vectors 0 .. n-1 (`q8b_quant`), one batched matmul each for gate, up and
+down, then the fma chain.
 
 ### Verified, and how
 
@@ -3366,11 +3398,14 @@ Keys under `nemotron_h_moe.` are read as `granitehybrid.` keys
 more than 512 experts or 16 per token, an expert or shared width not a
 multiple of 32, dim over 8192. The Q4_K_M file keeps the experts as Q5_0 /
 Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
-with no arithmetic, the shared expert's up rows Q5_1 (through float32,
-`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory. Nemotron 3.5
-Lightning's file has them as Q4_0 (`gg_q40_rows`: Q8_0 rows of the codes
-c - 8, the block's own scale); the x86 loader writes Q4_0 as Q5_0 rows
-(`gg_q40_q50`: the codes c + 8), so its Q5_0 kernels read them.
+with no arithmetic (in groups of 16, below), the shared expert's up rows Q5_1
+(through float32, `gg_d_q5_1`, then the exporter's rule): about 31 GB in
+memory.
+
+Nemotron 3.5 Lightning's file has them as Q4_0, and both engines keep them in
+4 bits, 16.5 GB as in the file, in groups of 16 rows. A file with one stack
+Q4_0 and the other not: Q8_0 rows on ARM64, and on x86-64 the Q4_0 one as Q5_0
+rows (`gg_q40_q50`: the codes c + 8).
 
 The x86 engine runs them in `shared/nemoe.inc`, in the default build beside
 `granite.inc` (its `moe.inc` belongs to the Qwen3.5 build, which has no
@@ -3383,13 +3418,54 @@ chunk routes its tokens in one pool job, then goes expert by expert, the
 expert's tokens through one batched matmul, so every row's bytes are those
 of one token at a time on both engines. Where the file has Q5_0 the x86
 engine keeps it (as llama.cpp does: about 25.6 GB resident against the ARM
-engine's 32.7), its bits rearranged at load (`gg_q5p_row`: four blocks'
-nibbles in 64 bytes, the high bits inverted beside them, then the scales)
-and its integer block sums those of the Q8_0 rows: `sum(q * x) - 16 *
-sum(x)`. One token reads it with `matmul_q5_0_range_px` (AVX-512 VNNI or
-AVX2), a chunk with `q5f_amx_range` (the A5 AMX kernel, the A tiles loaded
-from a staging of decoded blocks) or rows widened for the other batched
-kernels.
+engine's 32.7), with the integer block sums of the Q8_0 rows: `sum(q * x) - 16
+* sum(x)`. On AVX-512 VNNI the experts are in groups of 16 rows, whatever
+their type, and so are the rows of a Mamba-2 layer's input matrix where the
+file has them as Q5_0 (`granite.inc` `gh_win`). On other CPUs the Q5_0 rows'
+bits are rearranged at load (`gg_q5p_row`: four blocks' nibbles in 64 bytes,
+the high bits inverted beside them, then the scales); one token reads them with
+`matmul_q5_0_range_px`, a chunk widens them for the batched kernels.
+
+## The experts in groups of 16 rows
+
+A prompt chunk reads an expert's rows once for all its tokens, and a row at a
+time a kernel decodes the same codes and scales again for each few tokens. In a
+group of 16 rows, one row is one lane of the kernel, each block's scales lie
+beside its codes, and both are decoded once for up to 8 tokens. The numbers are
+the file's, rearranged at load, and take as many bytes as before. The integer
+totals are exact, and the float steps are those of the plain rows in their
+order, so the bytes are those of the plain rows, on every chip and in both
+modes.
+
+| rows | ARM64: engine type, kernel | x86-64: engine type, kernel | which experts |
+|---|---|---|---|
+| Q4_0 | 8, `q40_rows` | 7, `q40_rows` | Nemotron 3.5 Lightning |
+| MXFP4 | 9, `mxg_rows` | 8, `mxg_rows` | gpt-oss |
+| Q4_K | 10, `q4g_rows` | 10, `q4g_rows` | Qwen3, 3.5, 3.6 and 4 mixtures, Qwen3-Next, Gemma 4 26B-A4B |
+| Q8_0 | 11, `q8g_rows` | 9, `q8g_rows` | the same models' stacks of other types; Nemotron 3 Nano 30B-A3B |
+| Q5_0 | (as Q8_0) | 11, `q5g_rows` | Nemotron 3 Nano 30B-A3B |
+
+- ARM64: `aarch64/q40.inc`, `aarch64/q4g.inc`; at load `gg_q40g_rows`,
+  `gg_mxg_rows`, and `q8g_put`, `q4g_put` after a row's usual conversion. With
+  i8mm a vector has 8 bytes of two rows, for `smmla` on two or four tokens at a
+  time and `sdot` on a lone one. Without i8mm (`g_q40_mm` 0, known before the
+  load) it has 4 bytes of four rows, for `sdot` by element on up to four tokens: a
+  lane is a row, so nothing is added across. `g_xgrp` is 1 in the CPU engine
+  alone; the GPU engines that share the loader get plain rows. The ARMv8.0 build
+  has no `sdot` and keeps plain rows too.
+- x86-64: `shared/matmul_q40.inc`, `shared/matmul_q4g.inc`; at load
+  `gg_q40g_row`, `gg_e_mx`, `gg_q8g_row`, `gg_q4g_row`, `gg_q5g_row`. `vpdpbusd` on
+  AVX-512 VNNI for up to four tokens at a time, also on CPUs with AMX. Only the
+  Q4_0 rows have an AVX2 kernel (`vpmaddubsw`, two tokens at a time); with `--kernel
+  avx2` and on CPUs without AVX-512 VNNI the others stay plain rows (`g_gg_mxg`).
+- A chunk's experts take a few pool jobs with every expert in each, the experts
+  side by side: ARM64 `tfb_moe`, `gm_xchunk` (`.Lgx_grp`), `go_moe_chunk_g`; x86-64
+  `moe_pjg`, `gmx_run`, `go_moe_chunk_g`, `nme_chunk_g`. One token runs the same
+  kernels on one item.
+
+A prompt chunk's convolution of a Mamba-2 or DeltaNet layer runs on every thread
+too (`tfb_conv`): the channels in blocks of 64, each block over the chunk's tokens
+in order.
 
 ## Not tested, or open
 
@@ -3523,7 +3599,7 @@ requests unless SEED is set (as in the REPL).
 before anything else is sent for it): the prompt as the model reads it, u32
 token ids, at most 2000 a frame, as many frames as it takes. The server hashes
 them for a replay receipt ([docs/RECEIPTS.md](../docs/RECEIPTS.md)). The GPU
-engines do not know the flag and answer ERROR 5.
+engines do the same; an engine that does not know the flag answers ERROR 5.
 
 **TOKEN** (one per generated token, written as soon as it is sampled):
 u32 token id, u32 n, n raw token bytes (a token can hold part of a UTF-8
@@ -3659,7 +3735,9 @@ refused (GENERATE with GRAMMAR), 15 the model's output is not finite: a logit
 the engine can pick from is infinite or NaN (looked at before a bias or a
 grammar's -inf), or a value of a HIDDEN vector is. 15 comes in place of DONE,
 after the TOKEN frames of the tokens before it, and the next request starts a
-new conversation; the CLI prints the message and exits 1. Codes 2, 3, 10
+new conversation; the CLI prints the message and exits 1. 16, the GPU
+engine's alone: it has no kernel for a graph of the request, or a graph did
+not end; as 15, in place of DONE. Codes 2, 3, 10
 and 11 are fatal: the worker sends ERROR and exits with status 5 (after a
 bad length or version it cannot find the next frame boundary). All others
 reject one request.
@@ -4615,7 +4693,10 @@ text only. The forward pass is llama.cpp's `gemma4` graph
   it (their inputs in batch slots 0 .. n_e - 1, x86 `.experts` /
   `bb_matmul`, ARM `gm_xchunk` / `q8b_out`), each output into its row's slot
   of its rank, and sums each row on the pool (`GMP_MC`): every row the bytes
-  it gets one token at a time. The experts are plain rows, never copies, so
+  it gets one token at a time. With the experts in groups of 16 rows
+  ([above](#the-experts-in-groups-of-16-rows)) both take two pool jobs, one for
+  the gate and up rows, one for the down rows (x86 `gmx_run`, ARM `.Lgx_grp`).
+  Plain rows are never copies, so
   a chunk reads them through the kernel's one-vector entry for any W
   (`q8_miss_xfn`); il8mmla has none, so with experts `pf_q4_sel` counts the
   layer as it counts Qwen's (`q8b_pf_q4`: inputs one vector at a time, the

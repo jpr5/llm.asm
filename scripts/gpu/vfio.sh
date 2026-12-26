@@ -53,7 +53,7 @@ sha() {
 # the engine's front end alone (gpu/vfio/front_test.py's program: prompts as
 # token ids, no GPU)
 nasm -Werror -f elf64 -I"$top/gpu/bm/" "$top/gpu/bm/linux/front.asm" -o "$out/front.o"
-ld -static -z noexecstack -o "$out/front" "$out/front.o" "$bmo/front_base.o" "$bmo/front_q35.o"
+ld -static -z noexecstack -o "$out/front" "$out/front.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o"
 if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 	for m in plat worker; do
 		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
@@ -64,7 +64,7 @@ if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 	else
 		drivers="$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $bmo/nvrm_v70.o $bmo/nvrm_v120.o"
 	fi
-	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" \
+	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o" "$bmo/family.o" \
 		$drivers
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
@@ -80,19 +80,19 @@ if [ "$dir" = amd ]; then
 		nasm -Werror -f elf64 -DLOG_FD=2 -DSHIM_WORKER -I"$top/gpu/amd/" -I"$top/gpu/amd/kernels/" -I"$top/gpu/vfio/amd/" \
 			-I"$top/00-engine/kernels/gfx1100/" -I"$top/00-engine/kernels/gfx1032/" "$top/gpu/vfio/amd/gpu_amdvf.asm" -o "$drv"
 	fi
-	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" "$drv"
+	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o" "$bmo/family.o" "$drv"
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
 fi
 
-# 1. the family adapter again, with the VFIO configuration accessors
+# 1. the family adapter again, with the VFIO configuration accessors (BM_FAMFLAGS: test builds, as in bm.sh)
 famflags=
 if [ "$dir" != null ]; then
 	version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware.pins")
 	gsp=$top/build/gpu/firmware/$version/gsp_ga10x.bin
 	famflags="-DGSP_BYTES=$(wc -c < "$gsp" | tr -d ' ') -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 fi
-nasm -f elf64 $famflags -I"$top/gpu/vfio/" -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
+nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/vfio/" -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
 # 2. the linux-vfio platform and the worker front
 objs=
@@ -103,7 +103,7 @@ done
 
 # 3. the image, and the program that carries it
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
-	-T "$top/gpu/vfio/image.ld" $objs "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$out/family.o" -o "$out/image.elf"
+	-T "$top/gpu/vfio/image.ld" $objs "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/image.bin"
 nasm -f elf64 -DIMAGE_FILE="'$out/image.bin'" "$top/gpu/vfio/loader.asm" -o "$out/loader.o"
 # -s: no symbol table, so the program does not carry the checkout's paths

@@ -40,20 +40,24 @@ context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*2*kvb+10
 ; a file with another type is not served there: ops_probe, and the host
 ; runs the dense engine)
 ; device order: the embedding, each layer's tensors, the final norm, the head
-tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
-ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
-ltensor q_norm   "blk.%d.attn_q_norm.weight"  types f32
-ltensor k_norm   "blk.%d.attn_k_norm.weight"  types f32
-ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32
-ltensor wq       "blk.%d.attn_q.weight"  types q4_k q6_k q8_0
-ltensor wk       "blk.%d.attn_k.weight"  types q4_k q6_k q8_0
-ltensor wv       "blk.%d.attn_v.weight"  types q4_k q6_k q8_0
-ltensor wo       "blk.%d.attn_output.weight"  types q4_k q6_k q8_0
-ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q6_k q8_0
-ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q6_k q8_0
-ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q6_k q8_0
-tensor  out_norm "output_norm.weight"  types f32
-tensor  head     "output.weight" optional  types q4_k q6_k q8_0
+tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
+ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor q_norm   "blk.%d.attn_q_norm.weight"  types f32  shape k=hd
+ltensor k_norm   "blk.%d.attn_k_norm.weight"  types f32  shape k=hd
+ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32  shape k=dim
+ltensor wq       "blk.%d.attn_q.weight"  types q4_k q6_k q8_0  shape k=dim m=qd
+ltensor wk       "blk.%d.attn_k.weight"  types q4_k q6_k q8_0  shape k=dim m=kvd
+ltensor wv       "blk.%d.attn_v.weight"  types q4_k q6_k q8_0  shape k=dim m=kvd
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k q6_k q8_0  shape k=qd m=dim
+ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q6_k q8_0  shape k=dim m=ff
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q6_k q8_0  shape k=dim m=ff
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q6_k q8_0  shape k=ff m=dim
+tensor  out_norm "output_norm.weight"  types f32  shape k=dim
+tensor  head     "output.weight" optional  types q4_k q6_k q8_0  shape k=dim m=rows(emb)
+
+; what the kernels and the buffers below take
+check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
+      qd <= 32768 && ff > 0 && ff <= 65536
 
 u32 vocab  = rows(emb)
 

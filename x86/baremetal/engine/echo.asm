@@ -5,6 +5,9 @@
 ; "token", one piece per engine_step for each of its slots= requests at
 ; once. The conversion runs through plat_parallel_for, so booting this
 ; engine exercises the platform and the core pool without any model.
+; Three messages are for the watchdog's test (watchdog.asm): "#hang" never
+; ends; "#busy" never ends either, but counts as an engine at work does; "#long"
+; is a step of LONG_NS that counts, and then an answer like any other.
 ; Same behaviour as aarch64/baremetal/engine/echo.s. Build with BM_ENGINE=echo.
 ; ============================================================================
 
@@ -16,6 +19,8 @@
 %define CHECK_N         1000
 %define CHECK_WAIT_NS   2000000000      ; how long an index waits for the other cores
 %define DEF_SLOTS       4
+%define LONG_NS         8000000000
+%define BEAT_NS         100000000
 ; a slot: its request, the upper-cased text, how much of it is out
 %define ES_REQ          0
 %define ES_LEN          8
@@ -36,7 +41,7 @@ s_fw:           db "GSP.DAT", 0
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step
+global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 
 ; engine_load(rdi = plat_env) -> LOAD_WHOLE: no model here; a payload file,
 ; if there is one, arrives whole in ENV_PAYLOAD as before.
@@ -184,6 +189,18 @@ engine_start:
     mov     eax, GEN_TOO_LONG
     jmp     .ret
 .fits:
+    cmp     r13, 5
+    jne     .text
+    cmp     byte [r12], '#'
+    jne     .text
+    mov     eax, [r12 + 1]
+    cmp     eax, 'hang'
+    je      .hang
+    cmp     eax, 'busy'
+    je      .busy
+    cmp     eax, 'long'
+    je      .long
+.text:
     mov     [rel g_src], r12
     mov     [rel g_len], r13
     mov     rax, [r14 + ES_BUF]
@@ -205,6 +222,40 @@ engine_start:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+.hang:
+    pause
+    jmp     .hang
+.busy:
+    call    beat
+    jmp     .busy
+.long:
+    call    plat_clock_ns
+    mov     rcx, LONG_NS
+    add     rax, rcx
+    mov     [rsp], rax
+.lo:call    beat
+    cmp     rax, [rsp]
+    jb      .lo
+    jmp     .text
+
+; beat() -> rax = plat_clock_ns after BEAT_NS more; counts one
+beat:
+    push    rbx
+    call    plat_clock_ns
+    lea     rbx, [rax + BEAT_NS]
+.l: pause
+    call    plat_clock_ns
+    cmp     rax, rbx
+    jb      .l
+    inc     qword [rel g_beats]
+    pop     rbx
+    ret
+
+; engine_beats() -> rax: moves while a step is under way
+engine_beats:
+    mov     rax, [rel g_beats]
     ret
 
 ; engine_cancel(rdi = slot)
@@ -355,4 +406,5 @@ g_check_end: resq 1                     ; plat_clock_ns deadline of its wait
 g_src:  resq 1
 g_len:  resq 1
 g_nslots: resq 1
+g_beats: resq 1
 g_es:   resb MAX_SLOTS * ES_SIZE

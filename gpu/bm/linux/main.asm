@@ -35,7 +35,7 @@
 ;                                   upstream qwen35 --bench's measure)
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
-; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
+; TIE_CHUNK=N prompt chunks of N tokens at most (1..2048; a test knob);
 ; TIE_SMS=N the kernels' work divided among N of the GPU's SMs (a test knob:
 ; fast mode's sums of split tiles round differently, scripts/quality/
 ; gpu_accuracy.py);
@@ -51,8 +51,15 @@
 ; TIE_EXACT=t also takes the exact rows under test (PM_XTEST), TIE_FAST=t the
 ; fast ones (PM_FTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
-; (scripts/gpu/prof.py reads them). TIE_PLE=PATH: a second GGUF mapped beside
+; (scripts/gpu/prof.py reads them). TIE_LANES=0: no launches side by side
+; (runtime/ops/graph.asm "Lanes"), 1: not in a prompt's chunk. TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
+; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
+; docs/QWEN4.md "Drafting").
+; TIE_KEEP_MB=N: exact mode keeps at most N MiB of the experts' rows on the card (prog.asm keep_rows; 0: none).
+; TIE_DRAFT_MISS=N: every Nth draft is made another token (a test knob: the
+; answers stay the same). The rounds and the drafts that were right: a line
+; on stderr at the end of ids and lbench
 ; ============================================================================
 bits 64
 default rel
@@ -118,6 +125,12 @@ _start:
     js no_model
     mov [rel env+QE_GGUF_BASE],rax
     mov [rel env+QE_GGUF_SIZE],r13
+    mov rdi,rax                         ; (the runtime reads no further than a whole file's header says)
+    mov rsi,r13
+    call gguf_whole
+    lea rsi,[rel s_cut]
+    test rax,rax
+    jnz die
     ; the GPU, or (a command starting "null") no GPU: host memory, copies,
     ; launches that do nothing -- every host path, off a GPU
     mov rax,[rel argv]
@@ -198,6 +211,12 @@ _start:
 %define VRAM_FREE_GIB 21                ; A10G: 24 GB, about 22 free
 %endif                                  ; (ops_sm70.sh: 14, a V100's 16 GB)
     mov rax,VRAM_FREE_GIB << 30
+%ifdef OPS_DRAFT
+    cmp byte [rel nullfam],0
+    jne .free
+    call card_free                      ; what the card has, as the container asks (family.asm nv_vram_free)
+.free:
+%endif
     mov [rel env+QE_VRAM_FREE],rax
     mov qword [rel env+QE_NET_POLL],0
     lea rax,[rel ops]
@@ -260,7 +279,7 @@ _start:
     jmp .env
 .maxseq4b:
     mov rax,'TIE_CHUN'                  ; TIE_CHUNK=N: prompt chunks of N
-    cmp [rsi],rax                       ; tokens at most (1..512)
+    cmp [rsi],rax                       ; tokens at most (1..2048; prog.asm rows_max)
     jne .maxseq5
     cmp word [rsi+8],'K='
     jne .env
@@ -269,7 +288,7 @@ _start:
     call parse_u64
     pop rcx
     lea rdx,[rax-1]
-    cmp rdx,512
+    cmp rdx,2048
     jae .env
     extern g_chunk_max
     mov [rel g_chunk_max],rax
@@ -358,6 +377,49 @@ _start:
     mov [rel gpu_sm_count],eax
     jmp .env
 .maxseq13:
+%ifdef OPS_DRAFT
+    mov rax,'TIE_DRAF'
+    cmp [rsi],rax
+    jne .maxseq14
+    extern ops_draft, ops_draft_miss, dr_rounds, dr_right
+    cmp word [rsi+8],'T='
+    jne .miss
+    cmp word [rsi+10],'1'
+    jne .env
+    mov dword [rel ops_draft],1
+    jmp .env
+.miss:
+    mov rax,'T_MISS='
+    mov rdx,[rsi+8]
+    shl rdx,8
+    shl rax,8
+    cmp rdx,rax
+    jne .env
+    push rcx
+    lea rdi,[rsi+15]
+    call parse_u64
+    pop rcx
+    mov [rel ops_draft_miss],eax
+    jmp .env
+.maxseq14:
+    mov rax,'TIE_KEEP'                  ; TIE_KEEP_MB=N
+    cmp [rsi],rax
+    jne .maxseq15
+    cmp dword [rsi+8],'_MB='
+    jne .env
+    push rcx
+    lea rdi,[rsi+12]
+    call parse_u64
+    pop rcx
+    mov edx,1 << 20
+    cmp rax,rdx
+    cmova rax,rdx
+    inc eax
+    extern ops_keep
+    mov [rel ops_keep],eax
+    jmp .env
+.maxseq15:
+%endif
     mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped
     jne .maxseq11
@@ -379,6 +441,11 @@ _start:
     extern ops_ple_base, ops_ple_size
     mov [rel ops_ple_base],rax
     mov [rel ops_ple_size],r13
+    mov rdi,rax
+    mov rsi,r13
+    call gguf_whole
+    test rax,rax
+    jnz .ple_bad
     pop rcx
     jmp .env
 .ple_bad:
@@ -399,6 +466,22 @@ _start:
     mov [rel env+QE_GPU_ALLOC],rax
     jmp .env
 .maxseq12:
+%ifdef OPS_DRAFT
+    mov rax,'TIE_LANE'                  ; TIE_LANES=0
+    cmp [rsi],rax
+    jne .lanes_no
+    extern ops_lanes_off
+    cmp dword [rsi+8],'S=0'             ; (and the 0 at its end)
+    jne .lanes_1
+    mov dword [rel ops_lanes_off],2
+    jmp .env
+.lanes_1:
+    cmp dword [rsi+8],'S=1'
+    jne .env
+    mov dword [rel ops_lanes_off],1
+    jmp .env
+.lanes_no:
+%endif
     mov rax,'TIE_PROF'                  ; TIE_PROF=PATH: every launch's GPU time
     cmp [rsi],rax                       ; to PATH at the end (records:
     jne .env                            ; scripts/gpu/prof.py)
@@ -578,14 +661,80 @@ stuck_report:
 
 ; the null family
 null_alloc:                             ; (bytes, flags) -> zeroed host memory
-    jmp sys_mmap_anon
-null_dma:                               ; (dst, src, bytes)
-    mov rcx,rdx
+    mov rsi,rdi
+    xor edi,edi
+    mov edx,3
+    mov r10d,0x4022                     ; private, anonymous, no reserve: a model may be
+    mov r8,-1                           ; larger than this machine's memory
+    xor r9d,r9d
+    mov eax,9                           ; mmap
+    syscall
+    ret
+null_dma:                               ; (dst, src, bytes): only what differs is written, so
+    mov rcx,rdx                         ; a sparse file's holes take no memory
+    shr rcx,3
+    jz .tail
+.q: mov rax,[rsi]
+    cmp rax,[rdi]
+    je .same
+    mov [rdi],rax
+.same:
+    add rsi,8
+    add rdi,8
+    dec rcx
+    jnz .q
+.tail:
+    mov ecx,edx
+    and ecx,7
     rep movsb
     mov eax,1
     ret
 null_submit:
     ret
+%ifdef OPS_DRAFT
+; card_free(rax = a guess) -> rax: the driver's free framebuffer heap (NV2080_CTRL_CMD_FB_GET_INFO on nvrm.o's
+; subdevice) less the 512 MiB that nv_vram_free keeps for page tables; the guess if the driver doesn't say, or
+; there is none (the tracing NVRM: g_gpu is empty)
+extern g_gpu
+card_free:
+    push rax
+    sub rsp,64                          ; NVOS54_PARAMETERS, then {u32 count, u64 list}, {u32 index, u32 data}
+    mov eax,[rel g_gpu+16]              ; the client
+    test eax,eax
+    jz .guess
+    mov [rsp],eax
+    mov eax,[rel g_gpu+24]              ; the subdevice
+    mov [rsp+4],eax
+    mov dword [rsp+8],0x20801301
+    mov dword [rsp+12],0
+    lea rax,[rsp+32]
+    mov [rsp+16],rax
+    mov dword [rsp+24],16
+    mov dword [rsp+28],0
+    mov qword [rsp+32],1
+    lea rax,[rsp+48]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0x16             ; HEAP_FREE, KiB
+    mov edi,[rel g_gpu]                 ; /dev/nvidiactl
+    mov esi,0xc020462a                  ; NV_ESC_RM_CONTROL
+    mov rdx,rsp
+    mov eax,16                          ; ioctl
+    syscall
+    test rax,rax
+    js .guess
+    cmp dword [rsp+28],0
+    jne .guess
+    mov eax,[rsp+52]
+    shl rax,10
+    sub rax,512 << 20
+    jbe .guess
+    mov [rsp+64],rax
+.guess:
+    add rsp,64
+    pop rax
+    ret
+%endif
+
 null_wait:
     mov eax,1
     ret
@@ -741,6 +890,8 @@ dump_logits:
     pop r12
     pop rbx
     ret
+
+%include "../../gguf_whole.inc"      ; (from gpu/bm/runtime/ops)
 
 ; read_ids(rdi = path, r9 = out, u32 x MAX_IDS) -> rbx = count: a file's decimal
 ; numbers, any separators
@@ -1244,7 +1395,33 @@ bench:
     call sys_exit_group
 
 ; prof_dump(): TIE_PROF's records (enc_prof_n of 16 bytes) to its path
+%ifdef OPS_DRAFT
+; draft_said(): how many runs of two tokens there were, and how many drafts were right
+draft_said:
+    cmp qword [rel dr_rounds],0
+    je .r
+    mov edi,2
+    lea rsi,[rel s_dr_a]
+    call write_cstr
+    mov rsi,[rel dr_rounds]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_dr_b]
+    call write_cstr
+    mov rsi,[rel dr_right]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_dr_c]
+    call write_cstr
+.r: ret
+%endif
+
 prof_dump:
+%ifdef OPS_DRAFT
+    call draft_said
+%endif
     cmp qword [rel enc_prof_buf],0
     je .r
     push rbx
@@ -1381,7 +1558,13 @@ check_fit:
     dec rdi                             ; (the last token written is not read)
     cmp rdi,[rel info+LI_CTX_MAX]
     jle .r
+    mov edi,2
     lea rsi,[rel s_no_fit]
+    call write_cstr
+    mov edi,2
+    mov rsi,[rel info+LI_CTX_MAX]
+    call write_u64
+    lea rsi,[rel s_no_fit2]
     jmp die
 .r: ret
 no_model:
@@ -1412,9 +1595,11 @@ s_silent:    db "tieops: no answer from the GPU in 30 s", 10, 0
 s_probe_op:  db "tieops: probe: op ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
-s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context (TIE_MAX_SEQ=N sets it)", 10, 0
+s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context, ", 0
+s_no_fit2:   db " positions (TIE_MAX_SEQ=N sets it, up to what the model's engine takes)", 10, 0
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R]", 10, 0
 s_no_model:  db "tieops: cannot map the model", 10, 0
+s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
 s_load_fail: db "tieops: the model engine did not start", 10, 0
 s_load:      db "tieops: loaded in ", 0
@@ -1433,6 +1618,11 @@ s_pf:        db "prefill ", 0
 s_tok_in:    db " tokens in ", 0
 s_us_dec:    db " us; decode ", 0
 s_us_nl:     db " us", 10, 0
+%ifdef OPS_DRAFT
+s_dr_a:      db "drafts: ", 0
+s_dr_b:      db " made, ", 0
+s_dr_c:      db " right", 10, 0
+%endif
 s_bpp:       db "bench: prefill ", 0
 s_us:        db " tokens us ", 0
 s_btg:       db "; decode ", 0

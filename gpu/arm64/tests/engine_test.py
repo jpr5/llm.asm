@@ -3,16 +3,22 @@
 NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
 
     engine_test.py launches [--trace ENGINE]   every launch is the x86-64 engine's
-    engine_test.py shape [--trace ENGINE]      the same for files of Qwen3-4B's and Qwen3.5-4B's shape
+                                               (and a mixture that no Spark has run is refused)
+    engine_test.py shape [--trace ENGINE]      the same for files of Qwen3-4B's, Qwen3.5-4B's, gpt-oss-20b's,
+                                               Qwen3.6-35B-A3B's, Nemotron 3.5 Lightning's, Nemotron 3 Nano 4B's,
+                                               Gemma 4 26B-A4B's and Qwen4-35B-A3B's shape
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
+    engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
+    engine_test.py turned                      Qwen3.5's Q5_K GEMM with x and y in each other's place writes the same, and
+                                               Qwen3's GEMMs write what Qwen3.5's own do from the same rows
 
 launches: the x86-64 engine's Blackwell build and tie-nv read the same small
-file and the same prompts.  Launch by launch, kernel, grid, block, registers,
+file and the same prompts, in exact mode and in fast mode.  Launch by launch, kernel, grid, block, registers,
 shared memory, the split of a core's memory, prefetch, barriers and every
 argument are compared; addresses must agree buffer by buffer, and each word of
 the weights that the CPU wrote.  shape: the real models' layers and sizes, their
-weights zeros (3 GB of disk while it runs); no weights are compared.  The x86-64 side is the tracing driver's
+weights zeros (3 GB of disk while it runs, 13 GB for gpt-oss-20b, 24 GB for the 35Bs); no weights are compared.  The x86-64 side is the tracing driver's
 (scripts/gpu/trace); without --trace it is built here (nasm, make).
 
 --cpu names Qwen3's engine; Qwen3.5's is beside it (make build/asm-llm
@@ -21,6 +27,8 @@ emulator, too: about three hours of one core.  TOOL names a cross toolchain, RUN
 """
 import argparse
 import importlib.util
+import json
+import math
 import os
 import re
 import struct
@@ -88,7 +96,7 @@ class Gpu(model.Model):
     DROPS, CHAINS = (0x1011, 0x10), True
 
     def __init__(self, image, work=None, lose=(), **kw):
-        super().__init__([], mem=16 << 30, free_kib=100 << 20, **kw)
+        super().__init__([], mem=40 << 30, free_kib=100 << 20, **kw)
         self.lose = lose                            # launches whose time the program never sees
         self.image, self.work, self.list, self.base = image, work, [], None
 
@@ -107,6 +115,8 @@ class Gpu(model.Model):
                     raise Wrong("the kernels on the GPU are not the pack's")
             if (f(1920, 9) << 32 | f(1888, 32)) << 8 != code or not f(1077, 9):
                 raise Wrong("launch %d: what is fetched ahead is not the code" % len(self.list))
+            if code + (f(1077, 9) << 8) > self.base + self.gpu_maps[self.base][0]:      # nothing is mapped there
+                return self.fault(31)
             const = bytes(self.rd(f(1344, 51) << 6, f(1395, 13) << 4))
             l = {"at": code - self.base, "q": q, "const": const, "grid": (f(1248, 32), f(1280, 16), f(1312, 16)),
                  "block": (f(1088, 16), f(1104, 16), f(1120, 8)), "shared": f(1152, 11) << 7}
@@ -145,14 +155,19 @@ def build(folder):
         return os.path.join(folder, "tie-nv"), f.read()
 
 
-def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=()):
+ASKED = {"TIE_EXACT": "t", "TIE_FAST": "t"}     # what a mixture wants that this chip hasn't run (main.s, allowed)
+
+
+def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=(), asked=ASKED):
     """-> status, what it said, the scores"""
     p, s = os.path.join(folder, "ids"), os.path.join(folder, "scores")
     with open(p, "w") as f:
         f.write((" ".join(map(str, [n] + ids)) + "\n") * times)
     if os.path.exists(s):
         os.remove(s)
-    rc, out = model.run(RUN + [program, file, p, str(context), "0", s, *more], gpu, timeout)
+    if os.path.exists(file + ".ple"):               # Qwen4's second file: the last of the program's arguments
+        more = [*more, "-", "-", "-"][:3] + [file + ".ple"]
+    rc, out = model.run(RUN + [program, file, p, str(context), "0", s, *more], gpu, timeout, env=dict(os.environ, **asked))
     scores = b""
     if os.path.exists(s):
         with open(s, "rb") as f:
@@ -187,16 +202,32 @@ def kernel_names():
         return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if " KO_" in l}
 
 
-def same(trace, gpu):
+XM_ALL = (512 * 32 * (2048 + 2 * 64 * 4) + 256 * 4 + 256 * 512 * 8 + (256 + 256) * 4 + 512 * 256 * 4 + 8192 + (64 << 20))      # exact_moe_args.inc, x_moe_alloc
+
+
+def used(launches, qwen4):
+    """[(name, constants, launch)] -> the launches; Qwen4's without the rows made at load that no other one reads: the
+    x86-64 engine's program holds the draft block, this engine's doesn't; nor does either read the indexer's yet"""
+    if not qwen4:
+        return [x for *_, x in launches]
+    made = lambda name: name.startswith(("k_x_cv_", "k_x_ip_"))
+    read = {v for name, c, _ in launches if not made(name) for v in struct.unpack_from("<52Q", c, 0x160)}
+    return [x for name, c, x in launches if not made(name) or struct.unpack_from("<Q", c, 0x160)[0] in read]
+
+
+def same(trace, gpu, qwen4=False):
     """Is every launch the trace's? -> how many, or a reason"""
     data, names = not isinstance(trace, Shapes), kernel_names()
-    want = [x for x in trace.steps if x[0] == "L"]
-    if len(want) != len(gpu.list):
-        return "%d launches, not %d" % (len(gpu.list), len(want))
+    want = used([(trace.kernel(x[1])[3], x[2], x) for x in trace.steps if x[0] == "L"], qwen4)
+    here = used([(names[l["at"]], l["const"], l) for l in gpu.list], qwen4)
+    if len(want) != len(here):
+        a, b = [names[l["at"]] for l in here], [trace.kernel(w[1])[3] for w in want]
+        i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        return "%d launches, not %d; from launch %d on %s, not %s" % (len(a), len(b), i + 1, a[i:i + 6], b[i:i + 6])
     moved = {}                                      # an allocation there -> how far away it is here
     # the x86-64 engine submits a long prompt's launches in two pieces: where one ends (a word written, no next)
     other = fields(0, ELSEWHERE + [(288, 24), (336, 8), (624, 2)])
-    for i, (w, l) in enumerate(zip(want, gpu.list)):
+    for i, (w, l) in enumerate(zip(want, here)):
         _, off, size, name = trace.kernel(w[1])
         at = "launch %d, %s: " % (i + 1, name)
         if gpu.image[l["at"]:l["at"] + size] != code(trace, w[1], size) if data else names.get(l["at"]) != name:
@@ -207,15 +238,17 @@ def same(trace, gpu):
             return at + "the descriptor from bit %d on" % b
         for k in range(0, 768, 8):
             a, b = (struct.unpack_from("<Q", c, k)[0] for c in (w[2], l["const"]))
-            if a == b:
+            if a == b or name == "k_x_argmax_p2" and k >= 0x170:    # (it has two; the x86-64 engine leaves an earlier launch's after them)
                 continue
             j = trace.where(a)
             if j is None:
                 return at + "argument 0x%x is 0x%x, not 0x%x" % (k, b, a)
             if moved.setdefault(j[0], b - a) != b - a:
                 return at + "argument 0x%x is 0x%x: its buffer was elsewhere before" % (k, b)
-    here = sorted((trace.allocs[j][0] + d, trace.allocs[j][1]) for j, d in moved.items())
-    for (a, n), (b, _) in zip(here, here[1:]):
+    # (the x86-64 engine's scratch for experts ends with 64 MB for the rows of types that this engine's mixtures don't have)
+    size = lambda n: XM_ALL - (64 << 20) if 0 <= n - XM_ALL < 2 << 20 else n
+    there = sorted((trace.allocs[j][0] + d, size(trace.allocs[j][1])) for j, d in moved.items())
+    for (a, n), (b, _) in zip(there, there[1:]):
         if a + n > b:
             return "two buffers in one place: 0x%x and 0x%x" % (a, b)
     # what the CPU wrote there and never a kernel did: the weights
@@ -224,8 +257,14 @@ def same(trace, gpu):
         j = trace.where(va)
         if j and j[0] in moved and trace.allocs[j[0]][1] > 1 << 20:
             n += len(data)
-            if bytes(gpu.rd(va + moved[j[0]], len(data))) != data:
-                return "the weights at 0x%x differ" % va
+            here = bytes(gpu.rd(va + moved[j[0]], len(data)))
+            if here != data:
+                # (a row's last bytes up to 16, which no kernel reads: zeros here, the x86-64 engine leaves what was there)
+                odd = [k for k in range(0, len(data), 16) if here[k:k + 16] != data[k:k + 16]]
+                k = next((k for k in odd if not (own := len(here[k:k + 16].rstrip(b"\0"))) or here[k:k + own] != data[k:k + own]), None)
+                if k is None:
+                    continue
+                return "the weights at 0x%x differ from byte %d of %d on: %s, not %s" % (va, k, len(data), here[k:k + 16].hex(), data[k:k + 16].hex())
     return len(want), n
 
 
@@ -239,7 +278,14 @@ def code(trace, q, size):
 RUNS = (("Q4_K_M", 1, 3, 4096), ("Q4_K_M", 33, 3, 4096), ("Q4_K_M", 600, 2, 1024), ("Q4_K_M", 512, 1, 1000), ("Q4_K_M", 513, 2, 4096),
         ("mixed", 1, 2, 4096), ("mixed", 40, 2, 4096),
         ("Qwen3.5", 1, 3, 4096), ("Qwen3.5", 33, 3, 4096), ("Qwen3.5", 600, 2, 1024), ("Qwen3.5", 513, 2, 4096),
-        ("Qwen3.5", 20, 2, 1000))                               # file, prompt, tokens written, context
+        ("Qwen3.5", 20, 2, 1000), ("Qwen3.5", 1040, 3, 4096), ("gpt-oss", 1, 2, 4096), ("gpt-oss", 7, 1, 4096), ("gpt-oss", 40, 2, 1000),
+        ("gpt-oss", 600, 2, 4096), ("gpt-oss-e", 3, 2, 4096), ("gpt-oss-e", 130, 2, 1024), ("gpt-oss-q8", 2, 2, 4096), ("gpt-oss-q8", 20, 1, 4096),
+        ("Qwen3.6", 1, 3, 4096), ("Qwen3.6", 7, 1, 4096), ("Qwen3.6", 33, 3, 4096), ("Qwen3.6", 600, 2, 1024), ("Qwen3.6-256", 1, 2, 4096),
+        ("Qwen3.6-256", 20, 1, 4096), ("Qwen3.6-256", 600, 2, 4096), ("Qwen3.6-Q4_K_M", 1, 2, 4096), ("Qwen3.6-Q4_K_M", 40, 2, 4096),
+        ("Qwen4", 1, 3, 4096), ("Qwen4", 7, 1, 4096), ("Qwen4", 33, 3, 4096), ("Qwen4", 60, 2, 4096),
+        ("Lightning", 1, 3, 4096), ("Lightning", 2, 1, 4096), ("Lightning", 7, 2, 4096), ("Lightning", 40, 2, 1000), ("Lightning", 600, 2, 4096),
+        ("Nano-4B", 1, 3, 4096), ("Nano-4B", 7, 2, 4096), ("Nano-4B", 40, 2, 1000), ("Nano-4B", 600, 2, 4096),
+        ("Gemma-4", 1, 3, 4096), ("Gemma-4", 7, 2, 4096), ("Gemma-4", 12, 2, 4096), ("Gemma-4", 40, 2, 1000), ("Gemma-4", 600, 2, 4096))                               # file, prompt, tokens written, context
 
 
 def tracer(a, work, data):
@@ -249,22 +295,32 @@ def tracer(a, work, data):
     if not os.path.exists(os.path.join(ROOT, "build", "gpu", "ops_sm120", "tieops")):
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops_sm120.sh")], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "trace", "link120.sh"), "ops", exe], check=True,
-                   env=dict(os.environ, **{"TRACE_DATA": "1"} if data else {}), stdout=subprocess.DEVNULL)
+                   env=dict(os.environ, TRACE_SMS="48", **{"TRACE_DATA": "1"} if data else {}), stdout=subprocess.DEVNULL)
     return exe
 
 
-def one(name, program, image, trace, file, n, steps, context, work, kind):
+EXACT, NEW, FAST = (), ("-", "43"), ("-", "59")         # tie-nv's last arguments: HOW (59: fast mode with the x86-64 engine's launches)
+
+
+def one(name, program, image, trace, file, n, steps, context, work, kind, how=EXACT):
+    new = how == NEW
     ids = [(i * 79 + 13) % 1000 for i in range(n)]
     keep, tape.Trace = tape.Trace, kind
     try:
-        t = tape.traced(trace, file, work, ids, steps, context)
+        t = tape.traced(trace, file, work, ids, steps, context, new or name.startswith("gpt-oss"), how == FAST)
     finally:
         tape.Trace = keep
     gpu = Gpu(image)
-    rc, out, _ = engine(program, gpu, file, ids, steps, context, work)
-    r = same(t, gpu) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
+    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=how)
+    here = {kernel_names()[l["at"]] for l in gpu.list}
+    if how == FAST:
+        if rc == 0 and not name.startswith("gpt-oss") and any(k.startswith("k_x_") and not k.startswith("k_x_argmax") for k in here):
+            return check("%s, %d tokens read, fast mode: no kernels of exact mode's" % (name, n), False, sorted(here))
+    elif rc == 0 and ("k_x_attn_p" in here) != (new and any(k == "k_x_attn_p" for k in (t.kernel(x[1])[3] for x in t.steps if x[0] == "L"))):
+        return check("%s, %d tokens read: %s kernels under test" % (name, n, "the" if new else "no"), False, sorted(here))
+    r = same(t, gpu, name.startswith("Qwen4")) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
     ok = isinstance(r, tuple) and isinstance(r[0], int)
-    check("%s, %d tokens read, %d written, context %d%s" % (name, n, steps, context, ": %d launches%s as the x86-64 engine's" % (
+    check("%s, %d tokens read, %d written, context %d%s%s" % (name, n, steps, context, ", the kernels under test" if new else ", fast mode" if how == FAST else "", ": %d launches%s as the x86-64 engine's" % (
         r[0], " and %d bytes of weights" % r[1] if r[1] else "") if ok else ""), ok, r)
 
 
@@ -272,17 +328,69 @@ def shape(a, work):
     program, image = build(os.path.join(work, "b"))
     file = os.path.join(work, "4b.gguf")
     trace = tracer(a, work, False)
-    synth_gguf.MODELS["qwen35-4b"] = QWEN35_4B
+    synth_gguf.MODELS.update({"qwen35-4b": QWEN35_4B, "gpt-oss-20b": GPT_OSS_20B, "qwen36-35b": QWEN36_35B})
+    synth_gguf.BLOCK[MXFP4] = (32, 17)
     for name, model_of, runs in (("Qwen3-4B's shape", "qwen3-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 32768))),
-                                 ("Qwen3.5-4B's shape", "qwen35-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 65536)))):
+                                 ("Qwen3.5-4B's shape", "qwen35-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 65536))),
+                                 ("gpt-oss-20b's shape", "gpt-oss-20b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 32768))),
+                                 ("Qwen3.6-35B-A3B's shape", "qwen36-35b", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Lightning's shape", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Nano-4B's shape", "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Gemma-4-26B's shape", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Qwen4-35B-A3B's shape", None, ((1, 2, 4096), (600, 2, 4096), (2040, 2, 4096)))):
         if a.only and a.only not in name:
             continue
-        head, data, _ = synth_gguf.build(model_of)
-        with open(file, "wb") as f:
-            f.write(head)
-            f.truncate(len(head) + data)
-        for n, steps, context in runs:
+        if model_of and model_of.endswith(".gguf"):     # a real file's header, with as few layers as have each kind of tensor once
+            sys.path.append(os.path.join(ROOT, "tests", "exact", "gpu"))
+            import test_real_files
+            with open(os.path.join(ROOT, "tests", "exact", "gpu", "real_files.json")) as f:
+                head = json.load(f)[model_of]
+            test_real_files.write(file, head["keys"], head["tensors"])
+        elif model_of:
+            head, data, _ = synth_gguf.build(model_of)
+            with open(file, "wb") as f:
+                f.write(head)
+                f.truncate(len(head) + data)
+        else:
+            qwen4_35b(file)
+        for n, steps, context in runs if not name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")) else ():
             one(name, program, image, trace, file, n, steps, context, work, Shapes)
+        for n, steps, context in runs[:3 if name.startswith("Qwen4") else 2]:
+            one(name, program, image, trace, file, n, steps, context, work, Shapes, NEW)
+        for n, steps, context in runs if not name.startswith(("Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")) else ():
+            one(name, program, image, trace, file, n, steps, context, work, Shapes, FAST)
+
+
+def qwen4_35b(file):
+    """Qwen4-35B-A3B in the types of Unsloth's UD-IQ4_XS by docs/QWEN4.md, and its table of 160 million rows, all zeros"""
+    import gen_qwen4_gguf as q4
+    t, keep = tape.g, (q4.gguf, q4.PRIMES)
+    size = {t.T_F32: (1, 4), t.T_F16: (1, 2), t.T_BF16: (1, 2), t.T_Q8_0: (32, 34), t.T_Q4_K: (256, 144), t.T_Q5_K: (256, 176),
+            t.T_Q6_K: (256, 210), q4.T_IQ4_XS: (256, 136), q4.T_IQ4_NL: (32, 18)}
+
+    def gguf(keys, n, tens, rng, fill):             # gen_qwen4_gguf's, without the data
+        at, infos = 0, b""
+        for name, ty, dims in tens:
+            at += -at % 32
+            infos += t.s(name.encode()) + struct.pack("<I%dQIQ" % len(dims), len(dims), *dims, ty, at)
+            at += math.prod(dims) // size[ty][0] * size[ty][1]
+        head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), n) + keys + infos
+        return head + bytes(-len(head) % 32), at
+    try:
+        q4.gguf, q4.PRIMES = gguf, [10000003 + 30 * i for i in range(16)]
+        with open(os.path.join(ROOT, "aarch64", "tests", "qwen4_chat_template.jinja"), "rb") as f:
+            text = f.read()
+        types = {"ffn_gate_exps": q4.T_IQ4_XS, "ffn_up_exps": q4.T_IQ4_XS, "ffn_down_exps": t.T_Q4_K, "attn_qkv_gate": t.T_Q5_K, "hc_attn_up": t.T_Q6_K,
+                 "hc_ffn_up": t.T_Q6_K, "ple_key": t.T_BF16, "ple_value": t.T_BF16, "token_embd": t.T_Q5_K, "output": t.T_Q6_K}
+        main, rows, width = q4.build(None, text, t.vocabulary(tape.np.random.default_rng(11), q35=True), dim=2048, layers=40, heads=16, kv_heads=2,
+                                     head_dim=256, rot=64, hk=16, hv=32, E=256, used=8, F=512, Fs=512, ih=4, top_k=2048, per=8,
+                                     mtypes={k + ".weight": v for k, v in types.items()})
+        for path, (head, data) in ((file, main), (file + ".ple", q4.build_ple(None, rows, width, q4.T_IQ4_NL))):
+            with open(path, "wb") as f:
+                f.write(head)
+                f.truncate(len(head) + data)
+    finally:
+        q4.gguf, q4.PRIMES = keep
 
 
 def qwen35_4b(c, layers, mix):
@@ -304,6 +412,57 @@ def qwen35_4b(c, layers, mix):
     return (meta, out, *rest)
 
 
+def qwen36_35b(c, layers, mix):
+    """Qwen3.6-35B-A3B with experts of a Q4_K_M file's types, the rest in Q8_0, alpha and beta in f32"""
+    meta, t, *rest = qwen35_4b(c, layers, mix)
+    d, f, e, q4, q5, q6, q8, f32 = c["dim"], 512, 256, tape.g.T_Q4_K, tape.g.T_Q5_K, tape.g.T_Q6_K, tape.g.T_Q8_0, synth_gguf.F32
+    out = [("output.weight", (d, c["vocab"]), q6)]
+    for name, shape, ty in t:
+        part = name.split(".")[2 if name.startswith("blk.") else 0]
+        if part in ("ffn_gate", "ffn_up", "ffn_down"):
+            up = (d, f) if part != "ffn_down" else (f, d)
+            out += [(name.replace(part, part + "_exps"), (*up, e), (q6 if synth_gguf.more_bits(int(name.split(".")[1]), layers) else q5) if part == "ffn_down" else q4),
+                    (name.replace(part, part + "_shexp"), up, q8)]
+            if part == "ffn_gate":
+                b = name[:name.index("ffn_")]
+                out += [(b + "ffn_gate_inp.weight", (d, e), f32), (b + "ffn_gate_inp_shexp.weight", (d,), f32)]
+            continue
+        out.append((name, shape, ty if ty == f32 else f32 if part in ("ssm_alpha", "ssm_beta") else q8))
+    meta = {k.replace("qwen35.", "qwen35moe."): v for k, v in meta.items()}
+    meta.update({"general.architecture": "qwen35moe", "qwen35moe.expert_count": e, "qwen35moe.expert_used_count": 8,
+                 "qwen35moe.expert_feed_forward_length": f, "qwen35moe.expert_shared_feed_forward_length": f})
+    return (meta, out, *rest)
+
+
+QWEN36_35B = qwen36_35b, dict(name="Qwen3.6-35B-A3B", dim=2048, ff=512, heads=16, kv_heads=2, vocab=248320, layers=40), None
+MXFP4 = 39
+
+
+def gpt_oss_20b(c, layers, mix):
+    """ggml-org's file of gpt-oss-20b, by its header"""
+    p, dim, ff, heads, kv, e = "gpt-oss.", c["dim"], c["ff"], c["heads"], c["kv_heads"], 32
+    f32, q8 = synth_gguf.F32, synth_gguf.Q8_0
+    meta = {"general.architecture": "gpt-oss", "general.name": c["name"], p + "block_count": layers, p + "context_length": 131072,
+            p + "embedding_length": dim, p + "feed_forward_length": ff, p + "attention.head_count": heads, p + "attention.head_count_kv": kv,
+            p + "rope.freq_base": 200000.0, p + "attention.layer_norm_rms_epsilon": 1e-5, p + "expert_count": e, p + "expert_used_count": 4,
+            p + "attention.key_length": 64, p + "attention.value_length": 64, p + "attention.sliding_window": 128,
+            p + "expert_feed_forward_length": ff, p + "rope.scaling.type": "yarn", p + "rope.scaling.factor": 32.0,
+            p + "rope.scaling.original_context_length": 4096}
+    t = [("output.weight", (dim, c["vocab"]), q8), ("output_norm.weight", (dim,), f32), ("token_embd.weight", (dim, c["vocab"]), q8)]
+    for i in range(layers):
+        for name, shape, ty in (("attn_k.bias", (64 * kv,), f32), ("attn_k.weight", (dim, 64 * kv), q8), ("attn_norm.weight", (dim,), f32),
+                                ("attn_output.bias", (dim,), f32), ("attn_output.weight", (64 * heads, dim), q8), ("attn_q.bias", (64 * heads,), f32),
+                                ("attn_q.weight", (dim, 64 * heads), q8), ("attn_sinks.weight", (heads,), f32), ("attn_v.bias", (64 * kv,), f32),
+                                ("attn_v.weight", (dim, 64 * kv), q8), ("ffn_down_exps.bias", (dim, e), f32),
+                                ("ffn_down_exps.weight", (ff, dim, e), MXFP4), ("ffn_gate_exps.bias", (ff, e), f32),
+                                ("ffn_gate_exps.weight", (dim, ff, e), MXFP4), ("ffn_gate_inp.bias", (e,), f32), ("ffn_gate_inp.weight", (dim, e), f32),
+                                ("ffn_up_exps.bias", (ff, e), f32), ("ffn_up_exps.weight", (dim, ff, e), MXFP4),
+                                ("post_attention_norm.weight", (dim,), f32)):
+            t.append(("blk.%d.%s" % (i, name), shape, ty))
+    return meta, t, 199998, ["<|startoftext|>", "<|endoftext|>"], {"tokenizer.ggml.pre": "gpt-4o", "tokenizer.ggml.eos_token_id": 199999}
+
+
+GPT_OSS_20B = gpt_oss_20b, dict(name="gpt-oss-20b", dim=2880, ff=2880, heads=64, kv_heads=8, vocab=201088, layers=24), None
 QWEN35_4B = qwen35_4b, dict(name="Qwen3.5-4B", dim=2560, ff=9216, heads=16, kv_heads=4, vocab=248320, layers=32), None
 
 
@@ -314,11 +473,37 @@ def launches(a, work):
     q4, q6, q8 = tape.g.T_Q4_K, tape.g.T_Q6_K, tape.g.T_Q8_0
     mixed = {"blk.0.attn_k.weight": q6, "blk.0.ffn_up.weight": q8, "blk.0.attn_output.weight": q8, "blk.1.attn_v.weight": q8,
              "blk.1.ffn_gate.weight": q6, "blk.1.ffn_up.weight": q6, "blk.1.ffn_down.weight": q8, "token_embd.weight": q4}
-    for name, family, types in (("Q4_K_M", "qwen3", ()), ("mixed", "qwen3", mixed), ("Qwen3.5", "qwen35", ())):
+    for name, family, types in (("Q4_K_M", "qwen3", ()), ("mixed", "qwen3", mixed), ("Qwen3.5", "qwen35", ()), ("gpt-oss", "gptoss", ()),
+                                ("gpt-oss-e", "gptoss-e", ()), ("gpt-oss-q8", "gptoss-q8", ()),
+                                ("Qwen3.6", "qwen35moe", ()), ("Qwen3.6-256", "qwen35moe-f4", ()), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", ()),
+                                ("Qwen4", "qwen4", ()), ("Lightning", "nemotronmoe", ()), ("Nano-4B", "nemotronh", ()),
+                                ("Gemma-4", "gemma4", ())):
+        if a.only and a.only != name:
+            continue
         tape.model(family, os.path.join(work, name + ".gguf"), types)
     for name, n, steps, context in RUNS if not a.only else [r for r in RUNS if r[0] == a.only]:
         file = os.path.join(work, name + ".gguf")
+        if name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")):     # (the x86-64 engine starts them on such a card under test alone)
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, NEW)
+            if not name.startswith("gpt-oss"):       # (no fast mode here yet, or not the x86-64 engine's launches)
+                continue
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
+            continue
         one(name, program, image, trace, file, n, steps, context, work, tape.Trace)
+        if n in (1, 33, 40, 600):
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, NEW)
+        if name != "mixed":
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
+    # a mixture starts only when it's asked for in its mode
+    for name in ("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano-4B", "Gemma-4"):
+        if a.only and name != a.only:
+            continue
+        file, off = os.path.join(work, name + ".gguf"), {"TIE_EXACT": "1", "TIE_FAST": "1"}
+        for mode, how, asked in (("exact", EXACT, off), ("exact", EXACT, dict(off, TIE_FAST="t")), ("fast", FAST, off), ("fast", FAST, dict(off, TIE_EXACT="t"))):
+            gpu = Gpu(image)
+            rc, out, _ = engine(program, gpu, file, [5], 1, 512, work, more=how, asked=asked)
+            check("%s, %s mode with %s: refused, nothing launched" % (name, mode, " and ".join("%s=%s" % x for x in asked.items())),
+                  rc == 1 and not gpu.list and "no GPU of this kind has run this model yet" in out, (rc, len(gpu.list), out[-300:]))
     # a second conversation in one run starts where the first did
     gen = generator()
     version = gen.exact_version()
@@ -342,8 +527,58 @@ def launches(a, work):
         check("%s: the chip is named, and whether it is proven" % name, said, o[:1500])
         check("%s, two prompts in one run: the same launches twice" % name, rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
               out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
+        # an id past the embedding's last row, and one whose low half is an id: refused, nothing launched for it
+        for bad in (1 << 18, (1 << 32) + 5):
+            wrong = Gpu(image)
+            rc, out, _ = engine(program, wrong, file, [5, bad], 1, 512, work)
+            check("%s: a prompt with the id %d is refused" % (name, bad), rc == 1 and "each one of the model's" in out and "answer 1" not in out, (rc, out[-500:]))
+        # with a clock on every launch, 500 that do next to nothing go first: what they read and write is computed
+        # for some of them (the model's memory refuses an address that nothing is mapped at, as the GPU does)
+        small, gpu = Copies(), Gpu(image)
+        gpu.work = small.work
+        rc, out, _ = engine(program, gpu, file, [5], 1, 4096, work, more=("-", "3", os.path.join(work, "profile")))
+        check("%s: the clocked run's first launches copy 256 numbers, and nothing else is touched" % name,
+              rc == 0 and not gpu.wrong and small.seen == 500 and small.right == 3, (rc, gpu.wrong, small.seen, small.right, out[-500:]))
         if clean:
             check("%s: the second prompt finds its recurrent states zero" % name, clean.found == [True] * 8, clean.found)
+
+
+class Copies:
+    """nv_floor's launches: the first, the second and the last on the SASS emulator"""
+
+    def __init__(self):
+        import xemu
+        import xtest
+
+        class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
+            def __init__(self, m):
+                self.m = m
+
+            def read(self, va, n):
+                return bytes(self.m.rd(va, n))
+
+            def write(self, va, data):
+                self.m.wr(va, data)
+        self.memory = Mem
+        self.names, self.seen, self.right = kernel_names(), 0, 0
+        self.k = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_tail.inc"\n')
+
+    def work(self, m, l):
+        name = self.names[l["at"]]
+        if name not in ("k_x_last", "k_x_copy") or self.seen == 500:
+            return
+        self.seen += 1
+        if self.seen not in (1, 2, 500):
+            return
+
+        to, at = struct.unpack_from("<QQ", l["const"], 0x160)
+        want = struct.pack("<256f", *(self.seen + i / 4 for i in range(256)))
+        m.wr(at, want)
+        try:
+            self.k.launch(name, l["grid"], l["block"][0], bytes(l["const"][0x160:0x300]), self.memory(m), shmem=0x400, audit=False)
+        except RuntimeError as e:
+            raise Wrong("launch %d: %s" % (m.launches, e))
+        self.right += bytes(m.rd(to, 1024)) == want
 
 
 class Recurrent:
@@ -371,6 +606,49 @@ def generator():
     return gen
 
 
+def alone(name, xemu):
+    """A kernel of kernels_sm120_prefill.asm by itself -> its sm_86 form"""
+    d = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
+    with open(os.path.join(d, "kernels_sm120_prefill.asm")) as f:
+        t = f.read()
+    t = t[t.index("KERNEL " + name[len("q35_"):] + "\n"):]
+    with open(os.path.join(d, "kernels.asm")) as f:
+        numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", f.read(), re.M))
+    return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:t.index("FINISH\n") + 7], extra_inc=[d + "/"])[0]
+
+
+def wy(xemu):
+    """The delta rule's chunkwise kernels, for chunks of any length -> their sm_86 form, all three"""
+    d = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
+    with open(os.path.join(d, "kernels_sm120_prefill.asm")) as f:
+        t = f.read()
+    t = t[t.index("%define DWY_REC "):]
+    with open(os.path.join(d, "kernels.asm")) as f:
+        numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", f.read(), re.M))
+    end = t.index("FINISH\n", t.index("KERNEL k_delta_chunk_state"))
+    return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:end + 7], [("WY_MASK_TAIL", "1")], [d + "/"])
+
+
+def one_kernel(o, name):
+    """A kernel's bytes from the x86-64 engine's program"""
+    sec, v = next((n, v) for s, n, v in o.syms if s == name)
+    end = min([x for s, n, x in o.syms if n == sec and x > v and "." not in s and s.startswith(("k_", "q35_", "sass_", "ma_k_"))])
+    s = next(s for s in o.sec if s[3] <= v < s[3] + s[5] and s[1] == 1)
+    return o.b[s[4] + v - s[3]:s[4] + end - s[3]]
+
+
+def f16p(xemu):
+    """k_f16p's sm_86 form"""
+    with open(os.path.join(ROOT, "gpu", "arm64", "f16p.asm")) as f:
+        return xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0]
+
+
+def att(xemu, name):
+    """The sm_86 form of att.asm's k_att128, k_att128f or k_att256"""
+    with open(os.path.join(ROOT, "gpu", "arm64", "att.asm")) as f:
+        return xemu.assemble(f.read(), [("ATT_ONLY", "1280" if name.endswith("f") else name[-3:])], [xemu.Q35 + "/"])[0]
+
+
 def emulator():
     """-> work() for Gpu: the sm_86 form of each kernel, by name, on the SASS emulator.  A matrix's groups are
     shared out over this machine's cores."""
@@ -381,28 +659,58 @@ def emulator():
     tieops = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
     if not os.path.exists(tieops):
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops.sh")], check=True, stdout=subprocess.DEVNULL)
-    at = {n: v for n, _, v in generator().Obj(tieops).syms if n}
+    gen = generator()
+    obj = gen.Obj(tieops)
+    at = {n: v for n, _, v in obj.syms if n}
     with open(tieops, "rb") as f:
         elf = f.read()
     off, size, num = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
     seg = [struct.unpack_from("<IIQQQQQQ", elf, off + i * size) for i in range(num)]
     images = {}
 
-    class Mem:
+    class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
         def __init__(self, m):
-            self.read, self.write = m.rd, m.wr
+            self.m = m
+
+        def read(self, va, n):
+            return bytes(self.m.rd(va, n))
+
+        def write(self, va, data):
+            self.m.wr(va, data)
 
     def work(m, l):
         name = l["name"] = name_at[l["at"]]
-        a = at[name]
-        s, e = next((at[x], at[y]) for x, y in replay.IMAGES.items() if x in at and at[x] <= a < at[y])
+        a = at.get(name[:-1] if name == "k_kq4_imma_128r" else name)     # (gen.py: marked operands, the same results)
+        if name == "k_f16p":                        # this engine's own
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(f16p(xemu), {})
+        elif name.startswith(("q35_k_delta_chunk_", "q35_k_delta_gates_log")):
+            a, s, e = 0, name, None
+            if s not in images:
+                code, syms = wy(xemu)
+                images[s] = xemu.Kernels(code[syms[name[4:]]:], {})
+        elif name.startswith("k_att"):
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(att(xemu, name), {})
+        elif name.endswith("_hmma_t"):              # one of gen.py's TURNED
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(gen.turned(one_kernel(obj, name[:-1] + "sm86")), {})
+        elif a is None:                             # one that upstream has for Blackwell alone: its source, assembled for sm_86
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(alone(name, xemu), {})
+        else:
+            s, e = next((at[x], at[y]) for x, y in replay.IMAGES.items() if x in at and at[x] <= a < at[y])
         if s not in images:
             p = next(p for p in seg if p[0] == 1 and p[3] <= s < p[3] + p[5])
             images[s] = xemu.Kernels(elf[p[2] + s - p[3]:p[2] + e - p[3]], {})
         k, grid, t0 = images[s], l["grid"], time.time()
-        k.syms = {"e": a - s}
+        k.syms = {"e": a - s if e else 0}
         ctas = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_")) and len(ctas) > 16 else 1
+        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_gs_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
 
         def some(c):
             k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), Mem(m), shmem=max(l["shared"], 0x400), ctas=c, audit=False)
@@ -431,25 +739,37 @@ def whole(a, work):
     q4, q8 = tape.g.T_Q4_K, tape.g.T_Q8_0
     plain = {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q8}
     for name, family, types, prompt, steps in (("Q4_K_M", "qwen3", (), 9, 3), ("no Q6_K in the layers", "qwen3", plain, 40, 2),
-                                               ("Qwen3.5", "qwen35", (), 9, 3)):
+                                               ("Qwen3.5", "qwen35", (), 9, 3), ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2),
+                                               ("gpt-oss-e", "gptoss-e", (), 21, 3), ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 40, 2),
+                                               ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 2),
+                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 33, 2),
+                                               ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 40, 2),
+                                               ("Lightning-ahead", "nemotronmoe", (), 40, 2),       # (its experts' rows fetched ahead: HOW_AHEAD)
+                                               ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 40, 2),
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 40, 2)):
         if a.only and name != a.only:
             continue
         file = os.path.join(work, "model.gguf")
         tape.model(family, file, types)
-        cpu_engine = a.cpu and a.cpu + ("-qwen35" if family == "qwen35" and not NATIVE else "")     # (ARM64's one engine has both)
+        table = ["--ple", file + ".ple"] if family == "qwen4" else []
+        cpu_engine = a.cpu and a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")     # (ARM64's one engine has both)
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
         t0 = time.time()
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None)
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ())
         print(out)
+        if family == "nemotronmoe" and prompt >= 16:
+            ahead = [any(l["const"][0x1d4:0x1e4]) for l in gpu.list if l.get("name") == "k_x_gd_q40"]
+            check("%s, %d tokens read: the experts' rows are%s fetched ahead" % (name, prompt, "" if name == "Lightning-ahead" else " not"),
+                  ahead and all(x == (name == "Lightning-ahead") for x in ahead), ahead)
         check("%s: %d launches in %.0f s, the program ends well" % (name, gpu.launches, time.time() - t0), rc == 0 and not gpu.wrong, (rc, gpu.wrong))
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         n = len(scores) // steps
         for k in range(steps if a.cpu and n else 0):
-            if k == 0 or types or family == "qwen35":     # (Qwen3.5 reads one kind of rows for both)
+            if k == 0 or types or family != "qwen3":     # (the others read one kind of rows for both)
                 f = os.path.join(work, "cpu.f32")
                 subprocess.run([cpu_engine, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", "--exact",
-                                "--dump-logits", f], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                "--dump-logits", f, *table], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 with open(f, "rb") as g:
                     want = g.read()
                 x, y = scores[k * n:(k + 1) * n], want[:n]
@@ -457,18 +777,167 @@ def whole(a, work):
                 check("%s, %d tokens read, %d written: %d scores are the CPU engine's" % (name, prompt, k, n // 4), not diff and len(x) == len(y),
                       "%d differ" % diff)
         if a.cpu and n:                             # each token as the CPU engine writes it: its id and its log-probability over all scores
-            cpu = gen_steps.steps([cpu_engine], file, ids, steps, ["--exact", "-c", "4096"])
+            cpu = gen_steps.steps([cpu_engine], file, ids, steps, ["--exact", "-c", "4096", *table])
             lnp = [int(x, 16) for x in re.search(r"# lnp (.*)", out).group(1).split()]
             want = [(struct.unpack_from("<Q", b)[0], struct.unpack_from("<I", b, 16)[0]) for b in cpu] if isinstance(cpu, list) else cpu
             check("%s: %d tokens written, each one and its log-probability the CPU engine's" % (name, steps), want == list(zip(lnp, got)), (want, lnp, got))
 
 
+def fast(a, work):
+    """Fast mode, small models from the file to the scores, against the CPU engine's exact ones.  It keeps no contract:
+    the bounds are tests/exact/gpu/fast_prompts.py's.  A score has to be within 0.005 of the scores' spread after a prompt,
+    six times that after a written token and for the small Qwen3.5 (there the CPU engine's --fast is 0.016 off on one
+    machine and not at all on another, whose cores have no faster way), or 8 times what the CPU engine's own --fast is off; the first choice exact mode's,
+    or no further below it than that"""
+    import numpy as np
+    program, image = build(os.path.join(work, "b"))
+    q4 = tape.g.T_Q4_K
+    for name, family, types, prompt, steps in (("Qwen3", "qwen3", {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q4}, 9, 3),
+                                               ("Qwen3", "qwen3", (), 40, 1), ("Qwen3", "qwen3", (), 100, 1),
+                                               ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5", "qwen35", (), 32, 2), ("Qwen3.5", "qwen35", (), 41, 2),
+                                               ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss-e", "gptoss-e", (), 21, 3),
+                                               ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3),
+                                               ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3),
+                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2),
+                                               ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 41, 2),
+                                               ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 41, 2),
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 41, 2)):
+        if a.only and name != a.only:
+            continue
+        file = os.path.join(work, "model.gguf")
+        tape.model(family, file, types)
+        table = ["--ple", file + ".ple"] if family == "qwen4" else []
+        cpu_engine = a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")
+        ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
+        gpu = Gpu(image, emulator())
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", a.how))
+        got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
+        check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
+              (rc, gpu.wrong, out[-500:]))
+        dense = {l.get("name") for l in gpu.list} & {"k_gemm_q4_k_hmma_sm86", "k_gemm_q6_k_hmma_sm86"}
+        if family == "qwen35" and a.how == "51":
+            check("%s, %d tokens read: a prompt's Q4_K matrices and all Q6_K ones on Qwen3's kernels" % (name, prompt), len(dense) == 2 and not any(
+                l.get("name", "").startswith(("q35_k_gemm_q4k", "q35_k_gemm_q6k", "q35_k_gemv_q6k", "q35_k_matvec_q6")) for l in gpu.list), sorted({l.get("name") for l in gpu.list}))
+        for k in range(len(got)):
+            f, u = os.path.join(work, "cpu.f32"), {}
+            for mode in ("--exact", "--fast"):
+                subprocess.run([cpu_engine, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", mode,
+                                "--dump-logits", f, *table], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                u[mode] = np.fromfile(f, np.float32)
+            y = u["--exact"]
+            x = np.frombuffer(scores, np.float32).reshape(steps, -1)[k][:len(y)]
+            y = y[:len(x)]
+            spread = float(y.max() - y.min())
+            e, own = (float(np.abs(v[:len(y)] - y).max()) / spread for v in (x, u["--fast"]))
+            p, q = (np.exp(v.astype(np.float64) - v.max()) for v in (y, x))
+            p, q = p / p.sum(), q / q.sum()
+            lim = max(0.005 if k == 0 and family == "qwen3" else 0.03, 8 * own)
+            check("%s, fast mode, %d tokens read, %d written: %.1e of the spread from exact mode's scores (the CPU engine's fast mode %.1e), KL %.1e, first choice %d (%d)" % (
+                name, prompt, k, e, own, float((p * np.log(p / q)).sum()), x.argmax(), y.argmax()),
+                bool(np.isfinite(x).all()) and e <= lim and y.max() - y[x.argmax()] <= lim * spread, "at most %.1e" % lim)
+
+
+def dense_rows(w, block, stride):
+    """A file's Q4_K or Q6_K rows as the dense pack has them (pack.s, cv_q4k and cv_q6k) -> the rows, a row's bytes"""
+    out = []
+    for at in range(0, len(w), stride):
+        row = [w[at + i:at + i + block] for i in range(0, stride, block)]
+        if block == 210:
+            b = b"".join(x[:192] for x in row) + b"".join(x[192:208] for x in row) + b"".join(x[208:] for x in row)
+            out.append(b + bytes(-len(b) % 32))
+            continue
+        groups = b""
+        for x in row:
+            s, m = [], []
+            for i in range(4):
+                s.append(x[4 + i] & 63), m.append(x[8 + i] & 63)
+            for i in range(4):
+                s.append(x[12 + i] & 15 | x[4 + i] >> 6 << 4), m.append(x[12 + i] >> 4 | x[8 + i] >> 6 << 4)
+            for i in range(0, 8, 2):
+                groups += x[:4] + bytes(s[i:i + 2] + m[i:i + 2])
+        out.append(b"".join(x[16:] for x in row) + groups + b"".join(x[:16] for x in row))
+    return b"".join(out), len(out[0])
+
+
+def turned(a, work):
+    """On the SASS emulator, gen.py's TURNED: the same numbers from a grid lying on its other side.  And for a prompt's Q4_K and
+    Q6_K matrices Qwen3's kernels, by way of k_f16p, against Qwen3.5's own: as near as rounding"""
+    import random
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
+    import xemu
+    gen, rnd = generator(), random.Random(7)
+    tieops = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
+    if not os.path.exists(tieops):
+        subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops.sh")], check=True, stdout=subprocess.DEVNULL)
+    o = gen.Obj(tieops)
+    rows, k, tokens = 192, 512, 100                 # three tiles of rows, two of tokens
+    for name, block in (("k_gemm_q4k_hmma_sm86", 144), ("k_gemm_q5k_hmma_sm86", 176), ("k_gemm_q6k_hmma_sm86", 210)):
+        code, stride, got = one_kernel(o, "q35_" + name), k // 256 * block, []
+        # blocks of small numbers: codes at random, the two f16 scales of the first two kinds and the one of the last tame
+        w = bytearray(rnd.randbytes(rows * stride))
+        for at in range(0, len(w), block):
+            struct.pack_into("<e" if block == 210 else "<ee", w, at + (208 if block == 210 else 0), *[rnd.random() / 64 for _ in range(1 if block == 210 else 2)])
+        x = struct.pack("<%df" % (tokens * k), *(rnd.gauss(0, 1) for _ in range(tokens * k)))
+        dense = {144: "k_gemm_q4_k_hmma_sm86", 210: "k_gemm_q6_k_hmma_sm86"}.get(block)
+        for c, grid in ((code, (rows // 64, 2, 1)), (one_kernel(o, dense) if dense else gen.turned(code), (2, rows // 64, 1))):
+            mem = xemu.Memory()
+            for va, b in ((0x10000000, bytes(w)), (0x20000000, x), (0x30000000, bytes(tokens * rows * 4)), (0x50000000, struct.pack("<IIIIII", 0, 0, 0, 0, tokens, 0))):
+                mem.write(va, b)
+            args = struct.pack("<QQQQIIIIII", 0x30000000, 0x10000000, 0x20000000, 0x30000000, rows, k, stride, 0, tokens, 0)
+            if dense and got:                       # packed rows, the number of tokens from the state's block, tokens in x
+                mem.write(0x40000000, bytes(128 * k * 2))
+                xemu.Kernels(f16p(xemu), {"e": 0}).launch("e", (tokens, 1, 1), 256, struct.pack("<QQI", 0x40000000, 0x20000000, k), mem, audit=False)
+                b, wide = dense_rows(bytes(w), block, stride)
+                mem.write(0x60000000, b)
+                args = struct.pack("<QQQQIIIIII", 0x30000000, 0x60000000, 0x40000000, 0x50000000, rows, k, wide, 0, rows, 1)
+            xemu.Kernels(c, {"e": 0}).launch("e", grid, 128, args, mem, shmem=0x4000, audit=False)
+            got.append(bytes(mem.read(0x30000000, tokens * rows * 4)))
+        if dense:
+            p, q = (struct.unpack("<%df" % (tokens * rows), b) for b in got)
+            off = max(abs(u - v) for u, v in zip(p, q)) / (max(p) - min(p))
+            check("%s from k_f16p's rows: %d numbers, %.1e of their spread from %s's" % (dense, tokens * rows, off, name), off < 1e-3 and max(p) > min(p))
+            continue
+        check("%s with x and y in each other's place: the same %d numbers" % (name, tokens * rows), got[0] == got[1] and len(set(got[0][::4])) > 9 and
+              all(any(got[0][(t * rows + r) * 4:][:4]) for t in range(0, tokens, 7) for r in range(0, rows, 9)))
+    deltas(xemu, o, rnd)
+
+
+def deltas(xemu, o, rnd):
+    """A prompt's delta rule 32 tokens at a time (fast.s, delta_wy) against a token at a time: outputs and states"""
+    code, syms = wy(xemu)
+    keys, heads = 2, 4
+    for tokens in (41, 160):
+        unit = lambda: [x / sum(v * v for v in y) ** 0.5 for _ in range(tokens * keys) for y in [[rnd.gauss(0, 1) for _ in range(128)]] for x in y]
+        put = lambda v: struct.pack("<%df" % len(v), *v)
+        q, k = put(unit()), put(unit())
+        v, state = put([rnd.gauss(0, 1) for _ in range(tokens * heads * 128)]), put([rnd.gauss(0, 0.5) for _ in range(heads << 14)])
+        gate, beta = [rnd.uniform(0.9, 1) for _ in range(tokens * heads)], put([rnd.random() for _ in range(tokens * heads)])
+        got = []
+        for new in (False, True):
+            mem = xemu.Memory()
+            at = [0x10000000 + (i << 24) for i in range(8)]         # q, k, v, the gate or its logarithm, beta, the state, the output, records
+            for va, b in zip(at, (q, k, v, put([math.log2(g) if new else g for g in gate]), beta, state, bytes(tokens * heads * 512), bytes(heads * (tokens + 31) // 32 * 34832))):
+                mem.write(va, b)
+            if new:
+                n = (tokens + 31) // 32
+                ks = xemu.Kernels(code, syms)
+                ks.launch("k_delta_chunk_prep", (heads, n, 1), 128, struct.pack("<6Q5I", *at[:5], at[7], keys, heads, heads * 128, n, tokens), mem, shmem=0xab00, audit=False)
+                ks.launch("k_delta_chunk_state", (heads, 8, 1), 128, struct.pack("<3Q3I", at[7], at[5], at[6], heads * 128, n, tokens), mem, shmem=0x8000, audit=False)
+            else:
+                xemu.Kernels(one_kernel(o, "q35_k_delta128_prefill"), {"e": 0}).launch(
+                    "e", (heads * 4, 1, 1), 128, struct.pack("<7QIIII", *at[:7], keys, heads, heads * 128, tokens), mem, audit=False)
+            got.append([struct.unpack("<%df" % (n_ // 4), mem.read(va, n_)) for va, n_ in ((at[5], heads << 16), (at[6], tokens * heads * 512))])
+        off = [max(abs(a - b) for a, b in zip(*x)) / max(map(abs, x[0])) for x in zip(*got)]
+        check("the delta rule for 32 tokens at a time, %d tokens: the state %.1e and the outputs %.1e off a token's at a time" % (tokens, *off), max(off) < 5e-3 and any(got[1][1]))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("launches", "shape", "whole"))
+    ap.add_argument("what", choices=("launches", "shape", "whole", "fast", "turned"))
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--only", help="this file alone")
+    ap.add_argument("--how", default="51", help="fast: tie-nv's HOW (59: the x86-64 engine's launches)")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:
         globals()[a.what](a, work)

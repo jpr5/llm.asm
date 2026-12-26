@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -150,5 +152,27 @@ func FuzzKevHeadFile(f *testing.F) {
 			t.Skip()
 		}
 		_, _ = loadKevHead(p, "")
+	})
+}
+
+// A GGUF file's keys, read for the default model name: a name the server knows
+// comes back, or an error; never a panic or a string longer than the file.
+func FuzzGGUFArch(f *testing.F) {
+	le := binary.LittleEndian
+	str := func(b []byte, s string) []byte { return append(le.AppendUint64(b, uint64(len(s))), s...) }
+	head := le.AppendUint64(le.AppendUint64(le.AppendUint32([]byte("GGUF"), 3), 0), 4)
+	kv := le.AppendUint32(str(head, "general.alignment"), 4)
+	kv = le.AppendUint32(kv, 32)
+	kv = le.AppendUint32(le.AppendUint32(str(kv, "a"), 9), 5)
+	kv = append(le.AppendUint64(kv, 2), make([]byte, 8)...)
+	kv = le.AppendUint32(le.AppendUint32(str(kv, "b"), 9), 8)
+	kv = str(str(le.AppendUint64(kv, 2), "x"), "")
+	f.Add(str(le.AppendUint32(str(kv, "general.architecture"), 8), "llama"))
+	f.Add(le.AppendUint64(le.AppendUint32(le.AppendUint32(str(head, "a"), 9), 8), 1<<63))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		arch, err := ggufArchFrom(bufio.NewReader(bytes.NewReader(b)))
+		if err == nil && len(arch) > len(b) {
+			t.Fatalf("%d bytes gave an architecture of %d", len(b), len(arch))
+		}
 	})
 }

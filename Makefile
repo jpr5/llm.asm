@@ -303,7 +303,7 @@ $(CHAT_SESSIONS_STAMP): | $(BUILD)
 $(BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
-$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
+$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD)
@@ -316,7 +316,7 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/q4ksel.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/matmul_q4g.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
 $(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
@@ -351,9 +351,18 @@ $(BUILD)/test_jgram.o: $(P1_DIR)/test_jgram.asm | $(BUILD)
 $(TEST_JGRAM): $(BUILD)/test_jgram.o $(BUILD)/jgram.o
 	$(LD) $(LDFLAGS) $^ -o $@
 
+# The compiler's limit on its own steps: a build with few of them, and without
+# the limit on references that ends the one loop known, refuses and goes on.
+JGRAM_STEPS := $(BUILD)/test_jgram_steps
+$(BUILD)/jgram_steps.o: $(SHARED_DIR)/jgram.asm | $(BUILD)
+	$(NASM) $(AFLAGS) -DMAX_STEPS=1000 -DMAX_REFS=0x7FFFFFFF $< -o $@
+$(JGRAM_STEPS): $(BUILD)/test_jgram.o $(BUILD)/jgram_steps.o
+	$(LD) $(LDFLAGS) $^ -o $@
+
 .PHONY: test-jgram-x86 test-jgram
-test-jgram-x86: $(TEST_JGRAM)
+test-jgram-x86: $(TEST_JGRAM) $(JGRAM_STEPS)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
+	$(PYTHON) scripts/test_jgram.py --few-steps --bin $(JGRAM_STEPS)
 
 test-jgram: $(TEST_JGRAM) $(BUILD)/a64/jgram_test
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
@@ -441,7 +450,7 @@ $(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHAR
 
 $(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
 
-$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
+$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
 
 $(Q35_TARGET): $(Q35_OBJS)
@@ -738,7 +747,7 @@ $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 $(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -1650,6 +1659,11 @@ test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
 # il16sdot and pass for the other kernels; the target fails if they do not.
+# The run without --kernel takes a fixed chip's row (--midr), not the row of
+# the machine the test happens to run on: Neoverse N1's (il4sdot) here,
+# Neoverse V2's (q4il at every thread count) in test-q4-plant-a64.
+PLANT_MIDR_IL4  := 0x413fd0c1
+PLANT_MIDR_Q4IL := 0x410fd4f1
 RT_PLANT_OLD := sdot    v26.4s, v6.16b, v1.16b
 RT_PLANT_NEW := sdot    v26.4s, v6.16b, v0.16b
 test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR)/kt_a64-v2 \
@@ -1672,7 +1686,7 @@ test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR
 		then r=pass; else r=fail; fi; echo "   kernel test rt-$$k: $$r"; \
 		if [ $$k = il16sdot ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
 	echo "== planted: e2e (must FAIL for --kernel il16sdot only)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "$(RT_KERNELS)" \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_IL4)" --kernels "$(RT_KERNELS)" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter '$(if $(E2E),$(E2E),^tdet-)' --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -1703,9 +1717,15 @@ A64_JGRAM_TEST := $(A64_BUILD)/jgram_test
 $(A64_JGRAM_TEST): $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram.o
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
 
+$(A64_BUILD)/jgram_steps.o: $(A64_DIR)/jgram.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) --defsym MAX_STEPS=1000 --defsym MAX_REFS=0x7FFFFFFF $< -o $@
+$(A64_JGRAM_TEST)_steps: $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram_steps.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+
 .PHONY: test-jgram-a64
-test-jgram-a64: $(A64_JGRAM_TEST)
+test-jgram-a64: $(A64_JGRAM_TEST) $(A64_JGRAM_TEST)_steps
 	$(PYTHON) scripts/test_jgram.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
+	$(PYTHON) scripts/test_jgram.py --few-steps --bin $(A64_JGRAM_TEST)_steps --run "$(A64_RUN)"
 
 .PHONY: fuzz-jgram-a64
 fuzz-jgram-a64: $(A64_JGRAM_TEST)
@@ -1782,7 +1802,8 @@ test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 
 #               the exact e2e run for a Q4_K model only
 #   q4il        q4il kernel: one code vector meets the wrong activations: the
 #               fast Q4 kernel test must fail for rt-q4il only, the e2e run
-#               for --q4-kernel q4il and without the option, not for q4r1
+#               for --q4-kernel q4il and for the choice on a Neoverse V2
+#               (--midr: q4il, on whatever chip this runs), not for q4r1
 #   q4k-repack  Q4_K repack takes a min's high bits from the wrong place: as
 #               q4il, visible only through Q4_K matrices
 Q4_PLANT_X_OLD  := fsub    s16, s16, s17
@@ -1842,8 +1863,8 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 			--a64-run "$(A64_RUN)" --golden $(GOLDEN) > $$d/kt-$$k.log 2>&1; then r=pass; else r=fail; fi; \
 		echo "   fast Q4 kernel test rt-$$k: $$r"; \
 		if [ $$k = q4il ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
-	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the default, which is q4il)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "q4:q4r1 q4:q4il" \
+	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the choice on a Neoverse V2, q4il)"; \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_Q4IL)" --kernels "q4:q4r1 q4:q4il" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter "$$kf" --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -2041,6 +2062,14 @@ test-qwen4-ready-a64: $(WORKER_BIN)
 test-qwen4-ready-x86: $(Q35_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/qwen4_ready_test.py --bin $(Q35_TARGET) --run "$(X86_RUN)"
+
+# Qwen4 in exact mode on an x86-64 host: the x86 engine with its AVX-512 VNNI (where the CPU has them) and
+# AVX2 kernels, both ARM64 builds under qemu, the second also as a CPU without i8mm; byte for byte.
+.PHONY: test-qwen4-cross
+test-qwen4-cross: $(Q35_TARGET) $(A64_TARGET) $(A64_EXACT_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
+		--bin "$(A64_RUN) $(A64_EXACT_TARGET)" --bin "$(A64_RUN) $(A64_TARGET)" --bin "qemu-aarch64 -cpu neoverse-n1 $(A64_TARGET)"
 
 # SCORE and LOGPROBS frames: the exact A64 build and the x86 build give the same
 # payload bytes (x86_64 host). SCORE_Q35=1 adds the Qwen3.5 fixtures and build.
@@ -2285,8 +2314,9 @@ test-structured-perf: $(TARGET)
 #   make image-eval / image-server     one platform, PLATFORM (default: the host's),
 #                                      loaded into the local image store as IMAGE:TAG-eval|-server
 #   make image-eval-multi / image-server-multi IMAGE=registry/name:tag
-#                                      one multi-arch tag (PLATFORMS) pushed with buildx;
-#                                      OCI_OUT=file.tar writes an OCI layout archive instead
+#                                      one multi-arch tag (PLATFORMS), with buildx:
+#                                      PUSH=1 pushes it, OCI_OUT=file.tar writes an OCI
+#                                      layout archive; without either nothing is built
 #   make image-test                    worker + server tests inside a PLATFORM build
 # ATTEST=1: the server image's front end built with -tags attest
 # (attestation, docs/ATTESTATION.md); default 0, none in the image.
@@ -2300,6 +2330,7 @@ DOCKER_FLAGS ?=
 PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
+PUSH         ?=
 ATTEST       ?= 0
 # server-fetch: the image without its model, which downloads it on first start
 SERVER_TARGET ?= server
@@ -2310,7 +2341,7 @@ IMAGE_BUILD_ARGS = --build-arg FAST_Q8=$(FAST_Q8) --build-arg A64_EXACT=$(A64_EX
                 $(if $(wildcard $(WEIGHTS)),--build-context hf-weights=$(WEIGHTS)) $(DOCKER_FLAGS)
 IMAGE_ARGS    = --platform $(PLATFORM) $(IMAGE_BUILD_ARGS)
 MULTI_ARGS    = --platform $(PLATFORMS) $(IMAGE_BUILD_ARGS) \
-                $(if $(OCI_OUT),--output type=oci$(comma)dest=$(OCI_OUT),--push)
+                $(if $(OCI_OUT),--output type=oci$(comma)dest=$(OCI_OUT),$(if $(filter 1,$(PUSH)),--push))
 
 .PHONY: image-eval-multi image-server-multi image-multi-check
 
@@ -2321,6 +2352,7 @@ image-server:
 	$(DOCKER) build $(IMAGE_ARGS) --target $(SERVER_TARGET) -t $(IMAGE):$(TAG)-server .
 
 image-multi-check:
+	@test -n "$(OCI_OUT)" || test "$(PUSH)" = 1 || { echo "a multi-arch image goes to a registry (PUSH=1) or into a file (OCI_OUT=file.tar): say which"; exit 1; }
 	@test -n "$(OCI_OUT)" || case "$(IMAGE)" in */*:*) ;; *) \
 		echo "pushing a multi-arch image needs IMAGE=registry/name:tag (or OCI_OUT=file.tar)"; exit 1;; esac
 
@@ -2442,6 +2474,7 @@ clean:
 #   make test-baremetal-chat-a64 / -x86                 a small file of each family behind the image and the Go server
 #   make test-fmt-a64 / test-fmt-x86                    embeddings / rerank numbers and exp against the Go server (Go)
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
+#   make test-baremetal-wd-a64                          the watchdog: an engine that hangs, the restart, its limit
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
@@ -2455,7 +2488,7 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt watchdog tpm nitro
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -2499,7 +2532,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2530,6 +2563,28 @@ $(BM_BUILD)/selftest/image.elf: $(BM_ST_OBJS) $(BM_ENG_echo) $(BM_DIR)/platform/
 $(BM_BUILD)/selftest/BOOTAA64.EFI: $(BM_BUILD)/selftest/image.elf
 	$(A64_OBJCOPY) -O binary $< $@
 	truncate -s %4096 $@
+
+# The images' attestation on AWS (nitro.s) with a stand-in for NitroTPM, whose registers
+# are a page of the guest's memory in these two (tpm.s, BM_TPMSIM; image_nitro_qemu_test.go).
+# Never shipped.
+$(BM_BUILD)/platform-sim/tpm.o: $(BM_DIR)/platform/tpm.s $(BM_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_TPMSIM=1 $< -o $@
+BM_SIM_OBJS := $(BM_BUILD)/platform-sim/tpm.o $(filter-out %/tpm.o,$(BM_PLAT_OBJS))
+define BM_SIM_RULES
+$(BM_BUILD)/tpmsim-$(1)/BOOTAA64.EFI: $$(BM_SIM_OBJS) $$(BM_ENG_$(1)) $$(BM_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(A64_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BM_DIR)/platform/link.ld $$(BM_SIM_OBJS) $$(BM_ENG_$(1)) -o $$(dir $$@)image.elf
+	$$(A64_OBJCOPY) -O binary $$(dir $$@)image.elf $$@
+	truncate -s %4096 $$@
+endef
+$(foreach t,echo asmllm-dual,$(eval $(call BM_SIM_RULES,$(t))))
+.PHONY: test-baremetal-nitro-a64
+test-baremetal-nitro-a64: $(BM_BUILD)/tpmsim-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsim-asmllm-dual/BOOTAA64.EFI $(GGUF_DIR)/gguf.json
+	cd server && TIE_ARCH=arm64 TIE_NITRO_CPU_IMAGE=$(abspath $<) \
+		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BM_BUILD)/tpmsim-asmllm-dual/BOOTAA64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BM_GGUF_MODELS))) TIE_FW=$(BM_FW) TIE_QEMU="$(BM_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 
 # Disk image: GPT, one FAT32 EFI system partition with the image, LLM.CFG and
 # the model as MODEL.BIN (the default model= name).
@@ -2605,6 +2660,7 @@ test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_
 # and Q4_K_M-shaped experts, grouped DeltaNet heads, refusals); moe_test.py runs the exact
 # and fast builds against scripts/gguf_ref.py, across thread counts and prompt modes.
 #   make test-moe-a64
+#   make test-moe-cross            x86-64 host: the x86 engine and the ARM builds, byte for byte
 MOE_DIR ?= $(BUILD)/moe
 .PHONY: test-moe-a64
 $(MOE_DIR)/moe.json: $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py \
@@ -2615,6 +2671,13 @@ $(MOE_DIR)/moe.json: $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.
 test-moe-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(MOE_DIR)/moe.json
 	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(A64_RUN)" \
 		--bin $(A64_EXACT_TARGET) --bin $(A64_FAST_TARGET)
+
+# x86-64 host: the ARM exact build and the x86 engine (AVX-512 VNNI and AVX2 rows), byte for byte
+.PHONY: test-moe-cross
+test-moe-cross: $(A64_TARGET) $(A64_EXACT_TARGET) $(Q35_TARGET) $(MOE_DIR)/moe.json
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(A64_RUN)" --same \
+		--bin $(A64_EXACT_TARGET) --bin $(A64_TARGET) --native $(Q35_TARGET) --native "$(Q35_TARGET) --kernel avx2"
 
 # The ARMv8.0 build (A64_PORTABLE=1, built in its own directory) on Q8_0, Q4_0 and Q4_K models,
 # .asmbin and GGUF, under a CPU model without dotprod and LSE: nothing ends with SIGILL, and
@@ -2817,20 +2880,24 @@ test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGE
 #   make test-nemotron-x86         the x86 engine
 #   make test-nemotron-cross       x86-64 host: the x86 engine and the ARM exact and run-time
 #                                  builds (exact mode), byte for byte
+# Under qemu the ARM exact build also runs as on a CPU without i8mm (Neoverse N1), and the
+# x86 engine also with its AVX2 kernels: the same bytes.
 .PHONY: test-nemotron-a64 test-nemotron-x86 test-nemotron-cross
+NEMOTRON_N1 = $(if $(strip $(A64_RUN)),--native "n1=$(A64_RUN_N1) $(A64_EXACT_TARGET)",)
 test-nemotron-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(NEMOTRON_TEST_ARGS)
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(NEMOTRON_N1) $(NEMOTRON_TEST_ARGS)
 
 test-nemotron-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
-		--bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
+		--bin "avx2=$(TARGET) --kernel avx2" --bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
 
 test-nemotron-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-cross --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
+		--native "avx2=$(TARGET) --kernel avx2" $(NEMOTRON_N1) \
 		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
 
 # Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
@@ -2997,6 +3064,47 @@ gguf-faults-x86: $(TARGET) $(Q35_TARGET) gguf-faults-files
 test-gguf-faults-a64: gguf-faults-files
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --jobs $(FAULT_JOBS) \
 		--with $(FAULT_JSON) $(FAULT_ALL)
+
+# A model file is hostile.  test-hostile-files: the changes to small generated files that once made an engine crash
+# or hang (tests/hostile), on this machine's engines, with a guard behind every block of memory (scripts/guard_run.c).
+# fuzz-files: those, then changes at random to GGUF and .asmbin files of every family, for FUZZ_FILES_SECONDS; what
+# fails is kept in $(FUZZ_FILES_KEEP), and belongs in tests/hostile with the fix.  Native: x86-64 or ARM64 Linux.
+.PHONY: test-hostile-files fuzz-files hostile-asmbin
+GUARD_RUN := $(BUILD)/guard_run
+FUZZ_FILES_SECONDS ?= 600
+FUZZ_FILES_SEED ?= 1
+FUZZ_FILES_JOBS ?= $(FAULT_JOBS)
+FUZZ_FILES_KEEP ?= $(BUILD)/fuzz-files
+HOSTILE_BINS = $(if $(filter x86_64,$(HOST_ARCH)),--x86 $(TARGET) --x86-35 $(Q35_TARGET),--a64 $(A64_DUAL_TARGET))
+HOSTILE_DEPS := $(GUARD_RUN) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+$(GUARD_RUN): scripts/guard_run.c
+	mkdir -p $(BUILD)
+	$(CC) -O2 -o $@ $<
+hostile-asmbin:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
+
+HOSTILE_TINY := $(BUILD)/hostile/synth-q0-tiny.gguf
+$(HOSTILE_TINY): $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py
+	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --tiny --out $(BUILD)/hostile
+test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
+	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(FAULT_DIR)/inkling --only none
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
+
+fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
+		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL)
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
+		$(BUILD)/asmbin/synth-*.asmbin
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
+		$(BUILD)/asmbin35/synth-*.asmbin
 
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)
@@ -3182,6 +3290,15 @@ test-baremetal-sec-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 
+# The watchdog (platform/watchdog.s): an engine that hangs, one that only takes long, the
+# limit on restarts in a row; EL1, and EL2 for the restart itself
+.PHONY: test-baremetal-wd-a64 test-baremetal-wd-x86 test-baremetal-wd-gpu
+test-baremetal-wd-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--machine virt,virtualization=on hang limit
+
 # Memory protection: writes to code and constants and execution of data, heap
 # and stack fault; a stack overflow stops at its guard page (EL1 and EL2)
 test-baremetal-wx-a64: $(BM_BUILD)/selftest/BOOTAA64.EFI
@@ -3238,6 +3355,11 @@ $(BM_BUILD)/fmt_drv.o: $(BM_DIR)/tests/fmt_drv.s
 
 $(BM_BUILD)/fmt_drv: $(BM_BUILD)/fmt_drv.o $(BM_BUILD)/platform/fmt.o
 	$(A64_LD) -static $^ -o $@
+
+# The text of the numbers in answers (server/internal/decimal; docs/EXACT.md, "How numbers are written"): every float32
+.PHONY: test-decimal
+test-decimal:
+	cd server && DECIMAL_ALL=1 $(GO) test -count=1 -v -timeout 60m ./internal/decimal
 
 test-fmt-a64: $(BM_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
@@ -3365,7 +3487,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 test-baremetal-chat-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
+                    test-baremetal-sec-a64 test-baremetal-wd-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
                     test-baremetal-multi-a64 test-baremetal-verify-a64 test-baremetal-parts-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
@@ -3383,6 +3505,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-baremetal-boot-x86             QEMU boots checked against the serial console
 #   make test-baremetal-echo-x86             HTTP server and chat API with the echo engine
 #   make test-baremetal-tcp-x86              TCP against a peer that loses and repeats segments
+#   make test-baremetal-wd-x86               the watchdog: an engine that hangs, the restart, its limit
 #   make test-baremetal-sec-x86              malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-console-x86          the asm-llm engine's console bytes against build/asm-llm
 #   make test-baremetal-server-x86           its HTTP answers against the Go front end + build/asm-llm
@@ -3397,18 +3520,22 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-clock-x86                      which figure for the TSC's frequency is used
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
+#   make test-baremetal-sev-x86              its AMD SEV paths, by the page tables (test image)
 #   make test-baremetal-tdx-x86              its Intel TDX paths, a stand-in for the TDX module (test image)
-#   make test-baremetal-nitro-x86            the GPU images' attestation on AWS, a stand-in for NitroTPM
+#   make test-baremetal-nitro-x86            the images' attestation on AWS, a stand-in for NitroTPM
 #   make test-gvnic-x86                      gVNIC driver against a device model, also with shared memory
 #   make test-hyperv-x86                     VMBus, netvsc, shutdown channel against a host model; fuzz pass
 #   make test-hyperv-cvm-x86                 the same with the confidential VM image's objects
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
-BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt watchdog
+# what attests on an AWS instance with NitroTPM (nitro.asm); it does nothing anywhere else
+BMX_NITRO_SRC := tpm evidence nitro
+BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform-cvm platform-tdxsim platform-tls,$(BMX_BUILD)/$(d)/attest.o) $(BMX_BUILD)/platform-gpu/nitro.o: $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-cvm platform-tdxsim platform-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
@@ -3437,7 +3564,7 @@ baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) $< -o $@
+	$(BMX_NASM) -DBM_NITRO_CPU $< -o $@
 
 $(BMX_BUILD)/engine/asmllm.o: $(SHARED_DIR)/chat.inc $(SHARED_DIR)/chat_rules.inc
 $(BMX_BUILD)/engine/%.o: $(BMX_DIR)/engine/%.asm $(BMX_DIR)/platform/bm.inc
@@ -3494,10 +3621,10 @@ baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 # SEV-SNP (cvm.asm): VMBus through the GHCB page and host-visible memory under a
 # paravisor. On Google Cloud's Intel TDX (tdx.asm): the host asked for by TDCALL.
 # attest.asm: measured boot and GET /v1/attestation on both, with tpm.asm and
-# evidence.asm. Release images of the CPU engine are built without them.
+# evidence.asm. Release images of the CPU engine have nitro.asm in its place (AWS).
 #   [LICENSES_DIR=dir] make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
 #     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img (LICENSES_DIR/BUILD.JSON: the measured manifest)
-BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-cvm/$(o).o)
 $(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM $< -o $@
@@ -3540,7 +3667,7 @@ fuzz-tls: tls-sources
 	cd $(TLS_BUILD) && ./tls_fuzz -max_len=20000 -timeout=10 -max_total_time=$(TLS_FUZZ_SECONDS) -print_final_stats=1 corpus seeds
 # The confidential VM image with HTTPS: BM_TLS (tls.asm) and the object above. Not released.
 #   make baremetal-x86-tls [BMX_ENGINE=echo|asmllm]
-BMX_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx tls,$(BMX_BUILD)/platform-tls/$(o).o)
+BMX_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev tls,$(BMX_BUILD)/platform-tls/$(o).o)
 $(BMX_BUILD)/platform-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM -DBM_TLS $< -o $@
@@ -3563,7 +3690,7 @@ $(BMX_BUILD)/tls-small/image.elf: $(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_e
 # and the stand-in for Intel TDX (test-baremetal-tdx-x86) with it
 $(BMX_BUILD)/platform-tdxsim-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM -DBM_TLS $< -o $@
+	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM -DBM_SIM -DBM_TLS $< -o $@
 BMX_TDXSIM_TLS_OBJS := $(BMX_TLS_OBJS:$(BMX_BUILD)/platform-tls/%=$(BMX_BUILD)/platform-tdxsim-tls/%) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
 $(BMX_BUILD)/tdxsim-tls/image.elf: $(BMX_TDXSIM_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
@@ -3601,17 +3728,39 @@ test-baremetal-tls-server-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(B
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
-# instance with NitroTPM (nitro.asm). nitro-echo is the same with the test engine.
-BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro
+# instance with NitroTPM (nitro.asm) and measures the GPU's firmware too, and takes a model
+# larger than the memory (pager.asm) and a second file (ple.asm), and reads them after
+# ExitBootServices on AWS (late.asm). nitro-echo is the same with
+# the test engine.
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple late
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_NITRO $< -o $@
+	$(BMX_NASM) -DBM_NITRO $(BM_GPU_FLAGS) $< -o $@
 $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_NITRO $< -o $@
 .PHONY: baremetal-gpu-objs
 baremetal-gpu-objs: $(BMX_GPU_OBJS)
+# The same for a confidential VM with a GPU in confidential mode (docs/GPU-CC.md, being
+# built): with what the confidential VM image has for encrypted and shared memory, and what
+# attests on Google Cloud (google.asm) in nitro.asm's place.
+BMX_GPU_CC_SRC := $(filter-out nitro,$(BMX_GPU_SRC)) google tis cvm hv_tdcall tdx sev
+BMX_GPU_CC_OBJS := $(foreach o,$(BMX_GPU_CC_SRC),$(BMX_BUILD)/platform-gpu-cc/$(o).o)
+$(BMX_BUILD)/platform-gpu-cc/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_TIS $(BM_GPU_FLAGS) $< -o $@
+.PHONY: baremetal-gpu-cc-objs baremetal-gpu-ccsim-objs
+baremetal-gpu-cc-objs: $(BMX_GPU_CC_OBJS)
+# and for its test (make test-gpu-gb20x-cc), with sev_sim.asm: "encrypted" is a bit that the CPU ignores
+BMX_GPU_CCSIM_OBJS := $(foreach o,$(BMX_GPU_CC_SRC) sev_sim,$(BMX_BUILD)/platform-gpu-ccsim/$(o).o)
+$(BMX_BUILD)/platform-gpu-ccsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_TIS -DBM_SEVSIM -DBM_SIM $(BM_GPU_FLAGS) $< -o $@
+$(BMX_BUILD)/platform-gpu-ccsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+baremetal-gpu-ccsim-objs: $(BMX_GPU_CCSIM_OBJS)
 $(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
@@ -3629,10 +3778,10 @@ baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # tdx_sim.asm in the place of the TDX module, the host and the firmware, and a Go
 # test plays the quoting service and checks the evidence (server/internal/attest/
 # verify/image_qemu_test.go). Never shipped, and not TDX.
-BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
 $(BMX_BUILD)/platform-tdxsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM $< -o $@
+	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM -DBM_SIM $< -o $@
 $(BMX_BUILD)/platform-tdxsim/tdx_sim.o: $(BMX_DIR)/tests/tdx_sim.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
@@ -3648,6 +3797,26 @@ test-baremetal-tdx-x86: $(BMX_BUILD)/tdxsim/BOOTX64.EFI
 	cd server && TIE_TDX_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		$(GO) test -count=1 -v -timeout 20m -run '^TestTDXImage$$' ./internal/attest/verify
 
+# Its AMD SEV paths (sev.asm) under QEMU: "encrypted" is a bit that the CPU ignores, and
+# x86/baremetal/tests/sev_sim.asm looks at the page tables. Never shipped, and not SEV.
+BMX_SEVSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-sevsim/$(o).o) $(BMX_BUILD)/platform-sevsim/sev_sim.o
+$(BMX_BUILD)/platform-sevsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_SEVSIM -DBM_SIM $< -o $@
+$(BMX_BUILD)/platform-sevsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/sevsim/image.elf: $(BMX_SEVSIM_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_SEVSIM_OBJS) $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/sevsim/BOOTX64.EFI: $(BMX_BUILD)/sevsim/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+.PHONY: test-baremetal-sev-x86
+test-baremetal-sev-x86: $(BMX_BUILD)/sevsim/BOOTX64.EFI
+	$(PYTHON) $(BMX_TEST_PY) --efi $< --fw $(BMX_FW) --mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" sev
+
 # That image itself, with stand-ins for what it finds on Azure's Intel TDX but
 # VMBus (test-hyperv-tdx-x86): the vTPM and its paravisor, and the host's quoting
 # service (image_azure_qemu_test.go; cgo and libcrypto headers, as test-attest).
@@ -3656,11 +3825,13 @@ test-baremetal-azure-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 	cd server && TIE_CVM_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestAzureTDXImage$$' ./internal/attest/verify
 
-# The GPU images' attestation with a stand-in for AWS's NitroTPM (image_nitro_qemu_test.go).
+# The images' attestation with a stand-in for AWS's NitroTPM (image_nitro_qemu_test.go).
 .PHONY: test-baremetal-nitro-x86
-test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI
-	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
-		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestNitroImage$$' ./internal/attest/verify
+test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
+	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/echo/BOOTX64.EFI) \
+		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
+		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 
 # No locked instruction of the x86 engine or images may straddle a cache line
 # (scripts/check_split_locks.py says why). x86-64 host.
@@ -3712,6 +3883,20 @@ test-baremetal-echo-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 
 test-baremetal-tcp-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/tcp_test.py $(BMX_TEST_ARGS)
+
+# As test-baremetal-wd-a64; and on the confidential VM image with swtpm: the restart
+# changes nothing of what is measured. wd-gpu: the no-OS GPU image without a GPU, with a
+# kernel that never ends (needs what scripts/gpu/bm.sh needs, and numpy)
+test-baremetal-wd-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --measured-efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+
+test-baremetal-wd-gpu:
+	sh scripts/gpu/hang.sh
+	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/wd-gpu
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
+		--gpu-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf
+	rm -rf $(BUILD)/wd-gpu $(BUILD)/gpu/bm/null
 
 test-baremetal-sec-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py $(BMX_TEST_ARGS) \
@@ -3841,6 +4026,16 @@ $(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/n
 test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
+
+# A disk controller that lies to the GPU images' driver (x86/baremetal/tests/nvme_attack.c, a Linux
+# program around it). NVME_ATTACK="SECONDS SEED"
+NVME_ATTACK  ?= 20 1
+$(BMX_BUILD)/nvme_attack: $(BMX_DIR)/tests/nvme_attack.c $(BMX_BUILD)/platform-gpu/nvme.o
+	$(X86_OBJCOPY) $(foreach s,known open first mem ns ahead seg piece,--globalize-symbol=g_nv_$(s)) $(BMX_BUILD)/platform-gpu/nvme.o $@.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,noexecstack $< $@.o -o $@
+.PHONY: test-nvme-attack-x86
+test-nvme-attack-x86: $(BMX_BUILD)/nvme_attack
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/nvme_attack $(NVME_ATTACK)
 
 # Hostile bodies for the routes that read JSON (x86/baremetal/tests/vec_attack.c, a
 # Linux program around the images' own objects): lists longer than they were counted,
@@ -3986,11 +4181,24 @@ test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	$(PYTHON) tests/exact/gpu/test_kqwhole.py
+# A model file is hostile, the GPU engines' part (scripts/gpu/test_hostile_files.py), without a GPU: files whose
+# tensors, keys and tables contradict each other.  -files: the GPU containers' engine (and so the no-OS images'), its
+# null family under scripts/guard_run.c, with HOSTILE_SECONDS more of changes at random for each file; x86-64 Linux
+# with nasm; HOSTILE_PART=null or trace: half of it (scripts/gpu/hostile.sh).  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
+.PHONY: test-gpu-hostile-files test-gpu-hostile-nv
+HOSTILE_SECONDS ?= 0
+HOSTILE_PART ?= files
+test-gpu-hostile-files:
+	sh scripts/gpu/hostile.sh $(HOSTILE_PART) $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
+test-gpu-hostile-nv:
+	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
-# exact, or the engine takes a smaller one and says so (no GPU)
+# exact, or the engine takes a smaller one and says so; and the headers of real
+# files fit their graph programs (no GPU)
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
 	$(PYTHON) tests/exact/gpu/test_contexts.py
+	$(PYTHON) tests/exact/gpu/test_real_files.py
 # The Blackwell engine on a card in confidential mode, which the Go server
 # owns (docs/GPU-CC.md), against the model of such a card: before every launch
 # its protected memory is what today's engine would have written, byte for
@@ -4035,14 +4243,17 @@ test-spark-steps-emu:
 	sh scripts/gpu/ops.sh > /dev/null
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
+	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3-new
 # The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
 # x86-64 engine's, for a small Qwen3 and a small Qwen3.5; needs nasm, numpy, x86-64 Linux, aarch64
 # binutils (TOOL=prefix) and qemu-aarch64. -emu: whole models on the SASS
-# emulator, the CPU engine's scores (Qwen3's half an hour, Qwen3.5's hours)
+# emulator, the CPU engine's scores, then fast mode's near them (an hour or more)
 .PHONY: test-arm64-engine test-arm64-engine-emu
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py launches
+	$(PYTHON) -B gpu/arm64/tests/att_test.py
+	XEMU_SCHED=sm120 $(PYTHON) -B gpu/arm64/tests/att_test.py
 # Qwen3-4B's four recorded questions on a Spark (gpu/spark/ask.py): the job's
 # verdicts, the engine reading a file of that shape against the model
 test-spark-ask:
@@ -4053,13 +4264,32 @@ test-spark-pace:
 # Beside llama.cpp and vLLM (gpu/spark/versus.py), with stand-ins for all three
 test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
+# A prompt's matrix products one by one (gpu/spark/gemm.py): small ones, today's
+# kernels and the int8 ones on the SASS emulator, against sums in binary64
+test-spark-gemm:
+	$(PYTHON) -B gpu/spark/gemm_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py turned
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 243
+# A request whose graph the GPU has no kernel for, or never finishes, ends in an
+# error, in the GPU container and the no-OS GPU image, without a GPU: the null
+# family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
+.PHONY: test-gpu-fail
+test-gpu-fail:
+	sh scripts/gpu/test_fail.sh --image
+# response_format, logprobs and logit_bias in the GPU container against the CPU
+# engine, the same logits for both, without a GPU, root or a hugepage
+.PHONY: test-gpu-choice
+test-gpu-choice:
+	sh scripts/gpu/test_choice.sh
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
-# Needs root and a 1 GiB hugepage.
+# Needs root and a 1 GiB hugepage. RECEIPT_PART="plain filters ...": these parts only.
+RECEIPT_PART ?=
 test-gpu-receipt:
-	sh scripts/gpu/test_receipt.sh
+	sh scripts/gpu/test_receipt.sh $(RECEIPT_PART)
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
@@ -4086,6 +4316,11 @@ test-gpu-blackwell:
 .PHONY: test-gpu-gb20x
 test-gpu-gb20x:
 	sh scripts/gpu/test_gb20x.sh
+# The same driver on a card in confidential mode (docs/GPU-CC.md; being built); also needs what
+# gpu/cc/session/build.sh needs
+.PHONY: test-gpu-gb20x-cc
+test-gpu-gb20x-cc:
+	sh scripts/gpu/test_gb20x_cc.sh
 # The GPU container's engine for the Radeon PRO V710 (scripts/gpu/vfio.sh
 # amd-v710) without the card: what it refuses and takes. V710_OPTS=--emulate:
 # also the whole program on the wave32 emulator against the CPU engine;
@@ -4103,17 +4338,44 @@ test-gpu-v710:
 # cases (test_xmath, test_xrows, test_xattn, test_xmoe, test_x35) with every hazard
 # collected, each still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
-# pass alone (about a second). Then every exact row's register count against
+# pass alone; --part=NAME: a share of the cases (PARTS there). Then every exact row's register count against
 # its kernel, and test_x35's and test_xmoe's binary64 kernels on TIE's emulator, whose
 # instructions upstream's does not have.
 EXACT_GPU_AUDIT_OPTS ?=
-.PHONY: test-exact-gpu-audit
-test-exact-gpu-audit:
+.PHONY: test-exact-gpu-audit test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit: test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit-cases:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+test-exact-gpu-audit-f64:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
+# Every row of the NVIDIA packs as they are built (sm86, sm120, sm70, and the ARM64 engine's), and every launch that a row's
+# writer adds: does a card of that kind start it, and has it the registers that its kernel names?  No emulator shows either
+# (x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy)
+.PHONY: test-gpu-packregs
+test-gpu-packregs:
+	sh scripts/gpu/ops.sh > /dev/null
+	sh scripts/gpu/ops_sm120.sh > /dev/null
+	sh scripts/gpu/ops_sm70.sh > /dev/null
+	$(PYTHON) tests/exact/gpu/test_packregs.py
+# The mixtures' kernels (gpt-oss, Qwen3.5 and 3.6, Qwen4) as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
+# hazard under Blackwell's distances ends it (needs nasm, python3 with numpy, cc)
+.PHONY: test-exact-gpu-moe120
+test-exact-gpu-moe120:
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgptoss.py gemms gemv act sum rdots norm bias
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xk64.py embed gemv
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xheads.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmamba.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xnmoe.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgemma.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_gemma_fast.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmuse.py
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)
@@ -4128,6 +4390,13 @@ test-gpu-gated:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_kq128.py
+# Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
+# replace, bit for bit, and the static pass
+.PHONY: test-gpu-fast35
+test-gpu-fast35:
+	sh scripts/gpu/ops.sh > /dev/null
+	$(PYTHON) tests/exact/gpu/test_fast35.py
 # The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
 # emulator: the static pass, then bit for bit against upstream's kernel, with
 # whole and odd groups of heads (needs nasm, python3 with numpy)
@@ -4157,7 +4426,14 @@ test-gpu-iq4:
 # pack launches them, against NumPy (needs nasm, make, python3 with numpy)
 .PHONY: test-gpu-iq4xs
 test-gpu-iq4xs:
-	XEMU_POISON=1 $(PYTHON) tests/exact/gpu/test_iq4xs.py
+	$(PYTHON) tests/exact/gpu/test_iq4xs.py
+	$(PYTHON) tests/exact/gpu/test_moe_ahead.py
+# One token's products on an L4 with the experts' rows loaded whole: upstream's kernels with those loads against
+# themselves without, then a few tokens written as on that card
+.PHONY: test-gpu-row-ahead
+test-gpu-row-ahead:
+	$(PYTHON) tests/exact/gpu/test_row_ahead.py
+	sh scripts/gpu/test_row_ahead.sh
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc
@@ -4251,6 +4527,10 @@ test-exact-gpu-prompts-q35: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35-27b
 test-exact-gpu-prompts-q35-27b: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35-27b
+# (a Qwen3.5 file's own LM head: Q5_K as the CPU's, Q4_K refused in exact mode)
+.PHONY: test-exact-gpu-prompts-heads
+test-exact-gpu-prompts-heads: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh heads
 # The same for YaRN scaling, and for layers whose q, k and v are of mixed types
 .PHONY: test-exact-gpu-prompts-groups
 test-exact-gpu-prompts-groups: $(TARGET)
@@ -4281,6 +4561,47 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q4
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
+# (past the positions where its indexer keeps every cell: the kernels each, then whole prompts and generated tokens)
+.PHONY: test-exact-gpu-prompts-q4idx
+test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
+	$(PYTHON) tests/exact/gpu/test_x4i.py
+	sh scripts/gpu/test_exact_prompts.sh q4idx
+# Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
+# logits as without drafts, right and wrong ones, on the same emulator.
+# CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
+.PHONY: test-gpu-draft
+test-gpu-draft:
+	sh scripts/gpu/draft.sh kernels $(CASES)
+# Its switch, TIE_DRAFT, against values and files it isn't meant for, and on cards without the kernels: the container's
+# engine on the tracing driver, no GPU (gpu/vfio/draft_test.py). x86-64 Linux with nasm, ld, numpy and Go
+.PHONY: test-gpu-draft-switch
+test-gpu-draft-switch: build/server/server
+	sh scripts/gpu/draft.sh switch
+# Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
+# logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
+# heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,
+# and the load-time rows of Q5_0, Q5_1 and an expert's K-quants; the Go server's
+# engine: ids, launches, refusals, the real models' shapes; fast mode's logits
+# near the CPU's (GEMMA: g16)
+.PHONY: test-exact-gpu-prompts-gemma test-gpu-gemma-kernels test-gpu-gemma-server test-gpu-gemma-fast
+test-exact-gpu-prompts-gemma: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh gemma
+test-gpu-gemma-kernels:
+	sh scripts/gpu/test_gemma.sh kernels
+test-gpu-gemma-server:
+	sh scripts/gpu/test_gemma.sh server
+test-gpu-gemma-fast:
+	sh scripts/gpu/test_gemma.sh fast
+# The same for Muse Glimmer (MUSE=g16 or mix: one of the two files alone)
+.PHONY: test-exact-gpu-prompts-muse test-gpu-muse-kernels test-gpu-muse-server test-gpu-muse-fast
+test-exact-gpu-prompts-muse: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh muse
+test-gpu-muse-kernels:
+	sh scripts/gpu/test_muse.sh kernels
+test-gpu-muse-server:
+	sh scripts/gpu/test_muse.sh server
+test-gpu-muse-fast:
+	sh scripts/gpu/test_muse.sh fast
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one
@@ -4288,6 +4609,79 @@ test-exact-gpu-prompts-q4: $(Q35_TARGET)
 test-exact-gpu-prompts-gptoss: $(TARGET)
 	$(PYTHON) tests/exact/gpu/test_xgptoss.py
 	sh scripts/gpu/test_exact_prompts.sh gptoss
+# Its fast mode's logits, close to the CPU engine's exact ones
+.PHONY: test-gpu-prompts-gptoss
+test-gpu-prompts-gptoss: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh
+
+# The state block and a prompt's ids in the card's memory: the same logits as with them in the computer's, no kernel
+# reads the computer's memory (FILES="synth-ll-g4 ..": those alone); and the block from request to request
+.PHONY: test-gpu-state test-gpu-state-requests
+test-gpu-state:
+	sh scripts/gpu/test_state.sh $(FILES)
+test-gpu-state-requests:
+	sh scripts/gpu/test_state.sh requests
+
+# A chunk of 512 tokens takes tiles and no GEMV a token, for each family with experts as each card: the
+# launches are written down and counted, none runs (CARDS="l4": that one alone)
+.PHONY: test-gpu-expert-tiles
+test-gpu-expert-tiles:
+	sh scripts/gpu/test_expert_tiles.sh $(CARDS)
+
+# Fast mode of the dense families: Qwen3, Llama, Mistral, Qwen2, Phi and Granite (FAMILIES="qwen3 phi3": those alone;
+# CARD=l4 or l40s: as that card)
+.PHONY: test-gpu-prompts-dense
+test-gpu-prompts-dense: $(TARGET)
+	sh scripts/gpu/test_fast_dense.sh $(FAMILIES)
+# ... and one token after a long prompt, whose positions several workgroups share: the dense families', Qwen3.5's
+.PHONY: test-gpu-prompts-long test-gpu-prompts-long35
+test-gpu-prompts-long: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh long
+test-gpu-prompts-long35: $(Q35_TARGET)
+	sh scripts/gpu/test_fast_prompts.sh long35
+
+# The same for the hybrids with Mamba-2 mixers: Nemotron 3 Nano 4B's and
+# Granite 4.0-H's shapes (mamba), and Nemotron 3.5 Lightning's and Nemotron 3
+# Nano 30B-A3B's with experts (nmoe)
+#   make test-exact-gpu-prompts-mamba
+#   make test-exact-gpu-prompts-nmoe
+# Inkling 2 Mini's shape (ink): the same three, and the real model's shape
+#   make test-exact-gpu-prompts-ink test-gpu-prompts-ink test-gpu-ink-server
+.PHONY: test-exact-gpu-prompts-ink test-gpu-prompts-ink test-gpu-ink-server
+test-exact-gpu-prompts-ink: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xink.py
+	sh scripts/gpu/test_exact_prompts.sh ink
+test-gpu-prompts-ink: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh ink
+test-gpu-ink-server:
+	sh scripts/gpu/test_ink_server.sh
+.PHONY: test-exact-gpu-prompts-mamba test-exact-gpu-prompts-nmoe
+test-exact-gpu-prompts-mamba: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xmamba.py
+	sh scripts/gpu/test_exact_prompts.sh mamba
+test-exact-gpu-prompts-nmoe: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xnmoe.py
+	sh scripts/gpu/test_exact_prompts.sh nmoe
+# Their fast mode's logits, close to the CPU engine's exact ones
+.PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
+test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
+# Fast mode of Qwen3.5-35B-A3B's shapes: a prompt of 600 equal tokens in one chunk, so that a few experts get all
+# of them, more than one of their lists holds
+.PHONY: test-gpu-prompts-q35moe
+test-gpu-prompts-q35moe: $(Q35_TARGET)
+	sh scripts/gpu/test_fast_lists.sh
+# ... and of Qwen4's, past the positions where its indexer keeps every cell
+.PHONY: test-gpu-prompts-q4idx
+test-gpu-prompts-q4idx: $(Q35_TARGET)
+	$(PYTHON) tests/exact/gpu/test_xheads.py list256
+	sh scripts/gpu/test_fast_lists.sh q4idx
+	sh scripts/gpu/test_fast_lists.sh ends
+# The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
+# without a switch for tests, only those that a card has run start
+.PHONY: test-gpu-mamba-server
+test-gpu-mamba-server:
+	sh scripts/gpu/test_mamba_server.sh
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8
@@ -4352,5 +4746,23 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# Qwen4's n-gram rows with n-grams of 2, 3 and 4 tokens: exact logits of small files against the
+# CPU engine's md5s, on a Mac; -kernels: the rows alone, from the kernels' own text compiled for the CPU, anywhere
+.PHONY: test-metal-ngram test-metal-ngram-kernels
+test-metal-ngram: metal
+	$(PYTHON) gpu/metal/tests/ngram_test.py
+test-metal-ngram-kernels:
+	$(PYTHON) gpu/metal/tests/ngram_kernels.py
+# gpt-oss in fast mode on small files against its float64 reference
+.PHONY: test-metal-gptoss
+test-metal-gptoss: metal
+	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
+# Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
+# on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
+# back there. -null: without a GPU, as CI does it
+.PHONY: test-metal-receipt test-metal-receipt-null
+test-metal-receipt test-metal-receipt-null:
+	@test -d "$(DIR)/cpu" || { echo "$@ DIR=...: made on Linux by scripts/metal/test_receipt.sh cpu DIR"; exit 1; }
+	sh scripts/metal/test_receipt.sh mac "$(DIR)" $(if $(findstring null,$@),null)
 metal-macos:
 	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)

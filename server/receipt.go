@@ -26,10 +26,11 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"llm-asm/server/internal/decimal"
 )
 
 const receiptSpec = "replay-receipt/0"
@@ -123,7 +124,7 @@ func (t *tokenHash) sum() receiptTokens {
 
 // float32Number is a float32 setting in the fewest digits that give it back.
 func float32Number(f float32) json.Number {
-	return json.Number(strconv.FormatFloat(float64(f), 'g', -1, 32))
+	return json.Number(decimal.Format(float64(f), 'g', 32))
 }
 
 // receiptRun collects one answer's facts while the engine works on it.
@@ -383,7 +384,7 @@ func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
 }
 
 // receiptRefused: the engine does not know the flag that asks for the
-// prompt's ids (the Metal engine), which it reports as a bad field without
+// prompt's ids (the Metal engine up to v0.8.6), which it reports as a bad field without
 // saying which. An engine that names its reason (the GPU engine on logprobs, a
 // chat with an embedding model) refuses something else.
 func receiptRefused(rr *receiptRun, err error) bool {

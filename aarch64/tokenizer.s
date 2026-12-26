@@ -46,7 +46,16 @@
 // they fit: the same ids as with room for every byte, since the merges never
 // look at the room. -1 (TOK_TOO_LONG) when they do not fit (or the piece is
 // longer than tok_work). Same on x86 (shared/tokenizer.asm).
+// A piece of BPE_TREE_MIN to BPE_TREE_MAX bytes takes its merges from a tree
+// (.Lbpe_tree): looking through all of it for each merge is the square of its
+// length, and a client chooses that.  Same merges in the same order, same
+// tokens.
 // ----------------------------------------------------------------------------
+        .ifndef BPE_TREE_MIN
+        .equ    BPE_TREE_MIN, 64
+        .endif
+        .equ    BPE_TREE_MAX, 0x100000          // bytes: a request's body, by default
+        .equ    BPE_TREE_TOP, 0x111110          // tok_tree's last value (tok_tree_at)
         .type tok_bpe_piece, %function
 tok_bpe_piece:
         cbz     x1, .Lbpe_ret_zero
@@ -83,6 +92,11 @@ tok_bpe_piece:
         movk    x16, #0x9E37, lsl #48           // FIB_MULT_64
 
         // Step 2: greedy lowest-rank BPE merge loop
+        cmp     x12, #BPE_TREE_MAX
+        b.hi    .Lbpe_loop
+        mov     x4, #BPE_TREE_MIN
+        cmp     x12, x4
+        b.hs    .Lbpe_tree
 .Lbpe_loop:
         cmp     x12, #2
         b.lo    .Lbpe_done
@@ -139,6 +153,113 @@ tok_bpe_piece:
         sub     x12, x12, #1
         b       .Lbpe_loop
 
+        // Step 2 for a long piece.  A token stays at its first byte's place in
+        // toks, and tok_links joins the ones that are left {u32 before, u32
+        // after, -1: none}.  tok_tree: for each place the rank of its token's
+        // merge with the next one (HT_EMPTY_RANK: none), over it the lowest of
+        // each 16, and so on up to one: the lowest rank of all, and the first
+        // of 16 that has it leads to the leftmost pair.  A merge changes three
+        // places.  x9 = tok_tree, x13 = tok_links, x15 = tok_tree_at,
+        // x14 = the place.
+.Lbpe_tree:
+        str     x30, [sp, #-16]!
+        ADDR    x9, tok_tree
+        ADDR    x13, tok_links
+        ADDR    x15, tok_tree_at
+        mov     x3, #0
+1:      add     x4, x13, x3, lsl #3
+        sub     w5, w3, #1
+        add     x3, x3, #1
+        stp     w5, w3, [x4]
+        cmp     x3, x12
+        b.lo    1b
+        mov     w5, #-1
+        str     w5, [x4, #4]
+        mov     x0, #0
+2:      bl      tok_bpe_rank
+        str     w1, [x9, x0, lsl #2]
+        add     x0, x0, #1
+        cmp     x0, x12
+        b.lo    2b
+        mov     x14, x12                        // values on this level
+        mov     x7, #0                          // level
+3:      add     x8, x15, x7, lsl #2
+        ldp     w3, w4, [x8]
+        add     x3, x9, x3, lsl #2              // this level
+        add     x4, x9, x4, lsl #2              // the one over it
+        mov     w5, #HT_EMPTY_RANK
+4:      tst     x14, #15
+        b.eq    5f
+        str     w5, [x3, x14, lsl #2]
+        add     x14, x14, #1
+        b       4b
+5:      lsr     x14, x14, #4
+        mov     x6, #0
+6:      bl      tok_bpe_min16
+        str     w1, [x4, x6, lsl #2]
+        add     x3, x3, #64
+        add     x6, x6, #1
+        cmp     x6, x14
+        b.lo    6b
+        add     x7, x7, #1
+        cmp     x7, #5
+        b.lo    3b
+.Lbpe_t_loop:
+        MOVW    x4, BPE_TREE_TOP
+        ldr     w4, [x9, x4, lsl #2]
+        cmn     w4, #1                          // == HT_EMPTY_RANK ?
+        b.eq    .Lbpe_t_done
+        mov     x14, #0
+        mov     x7, #5
+7:      sub     x7, x7, #1                      // the first of the 16 under it
+        lsl     x14, x14, #4
+        ldr     w3, [x15, x7, lsl #2]
+        add     x3, x9, x3, lsl #2
+8:      ldr     w5, [x3, x14, lsl #2]
+        cmp     w5, w4
+        b.eq    9f
+        add     x14, x14, #1
+        b       8b
+9:      cbnz    x7, 7b
+        mov     x0, x14
+        bl      tok_bpe_rank
+        str     w3, [x2, x14, lsl #2]           // merged
+        add     x4, x13, x14, lsl #3
+        ldr     w0, [x4, #4]                    // the right one goes
+        add     x5, x13, x0, lsl #3
+        ldr     w5, [x5, #4]
+        str     w5, [x4, #4]
+        cmn     w5, #1
+        b.eq    10f
+        add     x5, x13, x5, lsl #3
+        str     w14, [x5]
+10:     mov     w1, #HT_EMPTY_RANK
+        bl      tok_bpe_set
+        mov     x0, x14                         // it and the next one
+        bl      tok_bpe_rank
+        bl      tok_bpe_set
+        add     x0, x13, x14, lsl #3            // the one before and it
+        ldr     w0, [x0]
+        cmn     w0, #1
+        b.eq    .Lbpe_t_loop
+        bl      tok_bpe_rank
+        bl      tok_bpe_set
+        b       .Lbpe_t_loop
+.Lbpe_t_done:
+        ldr     x30, [sp], #16
+        mov     x3, #0                          // the tokens left, moved together (as below)
+        mov     x4, #0
+11:     ldr     w5, [x2, x3, lsl #2]
+        cmn     w5, #1
+        b.eq    12f
+        str     w5, [x2, x4, lsl #2]
+        add     x4, x4, #1
+12:     add     x6, x13, x3, lsl #3
+        ldr     w3, [x6, #4]
+        cmn     w3, #1
+        b.ne    11b
+        b       .Lbpe_dropped
+
 .Lbpe_ret_zero:
         mov     x0, #0
         ret
@@ -159,6 +280,7 @@ tok_bpe_piece:
         add     x4, x4, #1
         b       7b
 8:
+.Lbpe_dropped:
         mov     x0, x4
         cbz     x17, 6f
         ldr     x3, [sp], #16
@@ -178,6 +300,81 @@ tok_bpe_piece:
         mov     x0, #-1
         ret
         .size tok_bpe_piece, . - tok_bpe_piece
+
+// tok_bpe_piece's helpers for .Lbpe_tree, with its registers.
+// tok_bpe_rank(x0 = place) -> w1 = the rank of the merge of the token there
+// with the next one, or HT_EMPTY_RANK; w3 = its result.  Keeps x0; clobbers
+// x3, x5, x6, x8.
+        .type tok_bpe_rank, %function
+tok_bpe_rank:
+        add     x3, x13, x0, lsl #3
+        ldr     w3, [x3, #4]
+        mov     w1, #HT_EMPTY_RANK
+        cmn     w3, #1
+        b.eq    3f
+        ldr     w5, [x2, x0, lsl #2]
+        ldr     w6, [x2, x3, lsl #2]
+        orr     x5, x6, x5, lsl #32             // key
+        mul     x3, x5, x16
+        lsr     x3, x3, #HT_SHIFT
+1:      add     x6, x10, x3, lsl #4
+        ldr     w1, [x6, #HT_RANK]
+        cmn     w1, #1                          // == HT_EMPTY_RANK ?
+        b.eq    3f
+        ldr     x8, [x6, #HT_KEY]
+        cmp     x8, x5
+        b.eq    2f
+        add     x3, x3, #1
+        and     x3, x3, x11
+        b       1b
+2:      ldr     w3, [x6, #HT_MERGED]
+3:      ret
+        .size tok_bpe_rank, . - tok_bpe_rank
+
+// tok_bpe_set(x0 = place, w1 = its rank from now on): the tree over it.
+// Clobbers x0, x1, x3, x5-x8, v0-v3.
+        .type tok_bpe_set, %function
+tok_bpe_set:
+        str     w1, [x9, x0, lsl #2]
+        mov     x8, x30
+        mov     x7, #0                          // level
+1:      add     x6, x15, x7, lsl #2
+        ldp     w3, w5, [x6]
+        lsr     x0, x0, #4
+        add     x3, x9, x3, lsl #2
+        add     x3, x3, x0, lsl #6
+        add     x5, x9, x5, lsl #2
+        bl      tok_bpe_min16
+        ldr     w6, [x5, x0, lsl #2]
+        cmp     w6, w1
+        b.eq    2f                              // as before: so is all over it
+        str     w1, [x5, x0, lsl #2]
+        add     x7, x7, #1
+        cmp     x7, #5
+        b.lo    1b
+2:      ret     x8
+        .size tok_bpe_set, . - tok_bpe_set
+
+// tok_bpe_min16(x3) -> w1: the lowest of 16 u32. Clobbers v0-v3.
+        .type tok_bpe_min16, %function
+tok_bpe_min16:
+        ldp     q0, q1, [x3]
+        ldp     q2, q3, [x3, #32]
+        umin    v0.4s, v0.4s, v1.4s
+        umin    v2.4s, v2.4s, v3.4s
+        umin    v0.4s, v0.4s, v2.4s
+        uminv   s0, v0.4s
+        fmov    w1, s0
+        ret
+        .size tok_bpe_min16, . - tok_bpe_min16
+
+        // Where each level of tok_tree starts, in u32: 2^20, 2^16, 2^12, 2^8,
+        // 16, 1.
+        .section .rodata
+        .balign 4
+tok_tree_at:
+        .word   0, 0x100000, 0x110000, 0x111000, 0x111100, BPE_TREE_TOP
+        .text
 
 // ----------------------------------------------------------------------------
 // int64 tok_whole(x0 bytes, x1 length) -> x0 = the NORMAL token with exactly
@@ -397,7 +594,8 @@ tok_build_chat_prompt:
         ldr     w9, [x12, #CTX_TOK_IM_START]
         str     w9, [x20]
         ADDR    x0, tok_eff_sys
-        mov     x1, #(tok_eff_sys_e - tok_eff_sys)
+        ADDR    x1, tok_eff_sys_e               // (its length: Mach-O's assembler takes no
+        sub     x1, x1, x0                      // difference of labels as a number, tie-metal)
         add     x2, x20, #4
         sub     x3, x21, #24                    // room for the rest of the template
         bl      tok_encode_bpe
@@ -1416,6 +1614,10 @@ tok_write_stdout:
         .balign 64
 tok_work:                                       // tok_bpe_piece: a piece longer than its room
         .skip   TOK_WORK_SLOTS * 4
+tok_tree:                                       // .Lbpe_tree
+        .skip   (BPE_TREE_TOP + 4) * 4
+tok_links:
+        .skip   BPE_TREE_MAX * 8
 g_tie_date:                                     // TIE_DATE (main.s), or 0
         .skip   8
 tpl_datebuf:                                    // tpl_date

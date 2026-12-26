@@ -5,7 +5,7 @@ exact_gemvg.inc) on the SASS emulator against the contract's reference, byte
 for byte: the GEMVs, the lists by expert, the GEMMs with and without a list,
 the Q6_K rows' conversion, the sum over a token's experts, the router.
 
-  test_xmoe.py [gemv] [pair] [ip80] [gate] [bucket] [gemm] [cv] [sum] [rdots] [route]"""
+  test_xmoe.py [gemv] [pair] [ip80] [gate] [bucket] [gemm] [whole] [cv] [sum] [rdots] [route]"""
 import os
 import sys
 
@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
 import gguf_to_asmbin as g2a  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_q35.inc"\n'
+       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n')
 
 
 def quant_rows(L, X):
@@ -100,6 +101,21 @@ class Case:
         return out
 
 
+class Case80(Case):
+    """... Q8_0 rows of any 64 k values"""
+
+    def __init__(self, L, rng, M, Kd, B, E=1, used=1, xmode=0):
+        up = (Kd + 255) // 256 * 256
+        super().__init__(L, rng, "q6", M, up, B, E, used, xmode)
+        self.Kd = Kd
+        self.X = self.X[:, :Kd]
+        self.q, self.s, self.u = quant_rows(L, self.X)
+        r = np.ascontiguousarray(self.ref).view(np.uint8).reshape(E * M, -1)
+        codes, scales = r[:, :Kd], r[:, up:up + Kd // 16]
+        self.ref = np.ascontiguousarray(np.concatenate([codes, scales], 1))
+        self.w8 = np.pad(self.ref, ((0, 0), (0, -self.ref.shape[1] % 16)))
+
+
 def lists(c, stride):
     """The lists k_x_bucket writes: counts, {n, b}."""
     cnt, tab = np.zeros(c.E, np.uint32), np.full((c.E, stride, 2), 0xA5A5A5A5, np.uint32)
@@ -109,6 +125,30 @@ def lists(c, stride):
             tab[e, cnt[e]] = (b * c.used + j, b)
             cnt[e] += 1
     return cnt, tab
+
+
+def tiles(cnt, spare=0):
+    """The words k_x_tiles writes: each expert's tiles of 64 of its tokens, then all ones"""
+    w = [e | t << 9 | int(n) << 18 for e, n in enumerate(cnt) for t in range((int(n) + 63) // 64)]
+    return np.array(w + [0xFFFFFFFF] * spare, np.uint32)
+
+
+def t_tiles(K, L, rng):
+    ok = True
+    for E, most in [(8, 512), (8, 2048), (256, 2048), (6, 64), (128, 200), (256, 40), (32, 512), (100, 1), (3, 65)]:
+        cnt = rng.integers(0, most + 1, E).astype(np.uint32)
+        cnt[rng.integers(0, E, E // 3)] = 0
+        n = len(tiles(cnt)) + 1 + int(rng.integers(0, 70))
+        mem = xemu.Memory()
+        O = mem.zeros(4 * n + 64, 0xA5)
+        p = xemu.Params().q(0x160, O).q(0x168, mem.put(cnt)).d(0x170, E).d(0x174, n)
+        K.launch("k_x_tiles", (1, 1, 1), 32, p.bytes(), mem)
+        got = mem.get(O, np.uint32, n + 16)
+        want = tiles(cnt, n - len(tiles(cnt)))
+        good = (got[:n] == want).all() and (got[n:] == 0xA5A5A5A5).all()
+        print("%s tiles E=%d at most %d tokens, %d of %d" % ("PASS" if good else "FAIL", E, most, len(tiles(cnt)), n))
+        ok &= bool(good)
+    return ok
 
 
 def t_gemv(K, L, rng):
@@ -125,9 +165,12 @@ def t_gemv(K, L, rng):
         p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu).d(0x188, M)
              .d(0x18c, Kd).d(0x190, rs).d(0x194, add).d(0x198, c.ldb).d(0x19c, M).q(0x1a0, R).d(0x1a8, used)
              .d(0x1ac, M * rs).d(0x1b0, xmode).d(0x1b4, int(E > 1)))
-        K.launch("k_x_gv_%skg" % typ, ((M + 15) // 16, used, B), 128, p.bytes(), mem)
-        ok &= xtest.report("gemv %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (typ, M, Kd, B, E, used, xmode, add),
-                           mem.get(Y, np.float32, B * used * M), want)
+        for kn in ["k_x_gv_%skg" % typ] + (["k_x_gr_q4kg"] if typ == "q4" else []):
+            Y = mem.put(c.y0)
+            p.q(0x160, Y)
+            K.launch(kn, ((M + 15) // 16, used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (kn, M, Kd, B, E, used, xmode, add),
+                               mem.get(Y, np.float32, B * used * M), want)
     return ok
 
 
@@ -144,9 +187,10 @@ def t_pair(K, L, rng):
         p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu).d(0x188, 2 * M)
              .d(0x18c, Kd).d(0x190, rs).d(0x194, 0).d(0x198, c.ldb).d(0x19c, 2 * M).q(0x1a0, R).d(0x1a8, used)
              .d(0x1ac, M * rs).d(0x1b0, 0).d(0x1b4, 1).d(0x1b8, M).q(0x1c0, V))
-        K.launch("k_x_gv_q4kg", ((2 * M + 15) // 16, used, B), 128, p.bytes(), mem)
-        ok &= xtest.report("gate|up M=%d K=%d B=%d E=%d used=%d" % (M, Kd, B, E, used), mem.get(Y, np.float32, B * used * 2 * M),
-                           np.concatenate([c.want(0), d.want(0)], 1).ravel())
+        for kn in ("k_x_gv_q4kg", "k_x_gr_q4kg"):
+            K.launch(kn, ((2 * M + 15) // 16, used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("%s gate|up M=%d K=%d B=%d E=%d used=%d" % (kn, M, Kd, B, E, used), mem.get(Y, np.float32, B * used * 2 * M),
+                               np.concatenate([c.want(0), d.want(0)], 1).ravel())
     return ok
 
 
@@ -206,11 +250,80 @@ def t_gemm(K, L, rng):
             cnt, tab = lists(c, B)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * rs)
         K.launch("k_x_gm_q4kg" if typ == "q4" else "k_x_gm_q80", ((B + 31) // 32, M // 64, E), 128, p.bytes(), mem)
+        for gs in range(3):                             # 1: k_x_gs_*, exact_gemms.inc; 2: k_x_gw_*, exact_gemmw.inc
+            if gs:
+                Y = mem.put(y)
+                p.q(0x160, Y)
+                nt, ne = (B + 63) // 64, E
+                if E > 1 and gs == 2:
+                    words = tiles(cnt, 2)
+                    nt, ne = len(words), 1
+                    p.q(0x1b0, mem.put(words))
+                K.launch("k_x_g%s_%s" % ("sw"[gs - 1], "q4kg" if typ == "q4" else "q80"), (nt, (M + 64 * gs - 1) // (64 * gs), ne), 256, p.bytes(), mem,
+                         shmem=(0x12000, 0x15800)[gs - 1])
+            got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
+            ok &= xtest.report("gemm%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (("", "s", "w")[gs], typ, M, Kd, B, E, used, xmode, add),
+                               got[:, :M].ravel(), c.want(add).ravel())
+            if not (got[:, M:] == 7.5).all():
+                print("FAIL gemm: wrote past a row")
+                ok = False
+    return ok
+
+
+def by_token(K, mem, a, n, ldb, blocks):
+    """k_x_xst: [block][row] at a as [row][block]"""
+    pitch = (blocks + 3) // 4 * 4
+    o = mem.zeros(4 * n * pitch, 0xA5)
+    K.launch("k_x_xst", ((blocks + 15) // 16, (n + 127) // 128, 1), 128,
+             xemu.Params().q(0x160, o).q(0x168, a).d(0x170, n).d(0x174, ldb).d(0x178, blocks).d(0x17c, pitch).bytes(), mem)
+    return o, pitch
+
+
+def t_whole(K, L, rng):
+    """the experts' tiles that load whole cache lines (exact_gemml.inc: k_x_gl_q4ke, k_x_gl_q80e) by lists, k_x_gl_q80h without,
+    on rows of 64 k values; and k_x_xst"""
+    ok = True
+    for typ, M, Kd, B, E, used, xmode, add, few in [
+            ("q4", 64, 256, 5, 3, 1, 0, 0, 0), ("q4", 128, 512, 70, 2, 1, 0, 1, 0), ("q4", 192, 768, 150, 3, 2, 0, 0, 0),
+            ("q4", 192, 1280, 40, 4, 2, 1, 0, 0), ("q4", 128, 2816, 33, 2, 1, 0, 1, 0),
+            ("q80", 64, 128, 5, 3, 1, 0, 0, 0), ("q80", 128, 192, 70, 2, 1, 1, 1, 0), ("q80", 192, 704, 150, 3, 2, 1, 0, 0),
+            ("q80", 128, 512, 40, 4, 2, 0, 0, 0), ("q80", 64, 64, 33, 2, 1, 0, 0, 0), ("q80", 320, 320, 9, 2, 1, 1, 1, 0),
+            ("q80", 192, 704, 70, 1, 1, 0, 0, 1), ("q80", 64, 192, 5, 1, 1, 0, 1, 1), ("q80", 128, 2112, 40, 1, 1, 0, 0, 1),
+            ("q80", 128, 256, 65, 1, 1, 0, 0, 1)]:
+        if typ == "q4":
+            c = Case(L, rng, typ, M, Kd, B, E, used, xmode)
+            w = c.g
+        else:
+            c = Case80(L, rng, M, Kd, B, E, used, xmode)
+            w = c.w8
+        mem = xemu.Memory()
+        W, (Xq, Xs, Xu) = mem.put(np.ascontiguousarray(w)), c.put_x(mem)
+        ldy, rs = M + 8, w.shape[1]
+        y = np.full((B * used, ldy), 7.5, np.float32)
+        y[:, :M] = c.y0
+        Y = mem.put(y)
+        p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu).d(0x188, M).d(0x18c, Kd)
+             .d(0x190, rs).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, c.ldb))
+        if few:
+            K.launch("k_x_gl_q80h", ((B + 63) // 64, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0xd800)
+        else:
+            cnt, tab = lists(c, B)
+            words = tiles(cnt, 2)
+            xs, pitch = by_token(K, mem, Xs, c.nrow, c.ldb, Kd // 32)
+            good = (mem.get(xs, np.float32, c.nrow * pitch).reshape(c.nrow, pitch)[:, :Kd // 32].view(np.uint32) == c.s.view(np.uint32)).all()
+            if not good:
+                print("FAIL xst n=%d blocks=%d" % (c.nrow, Kd // 32))
+            ok &= bool(good)
+            p.q(0x178, xs)
+            if typ == "q4":
+                p.q(0x180, by_token(K, mem, Xu, c.nrow, c.ldb, Kd // 32)[0])
+            p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * rs).d(0x1d0, pitch)
+            K.launch("k_x_gl_q4ke" if typ == "q4" else "k_x_gl_q80e", (len(words), (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0x13000 if typ == "q4" else 0xd800)
         got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
-        ok &= xtest.report("gemm %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (typ, M, Kd, B, E, used, xmode, add),
+        ok &= xtest.report("whole %s%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (typ, "h" if few else "e", M, Kd, B, E, used, xmode, add),
                            got[:, :M].ravel(), c.want(add).ravel())
         if not (got[:, M:] == 7.5).all():
-            print("FAIL gemm: wrote past a row")
+            print("FAIL whole: wrote past a row")
             ok = False
     return ok
 
@@ -373,7 +486,7 @@ def t_route(K, L, rng):
     return ok
 
 
-TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "gemm": t_gemm, "cv": t_cv, "sum": t_sum,
+TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "tiles": t_tiles, "gemm": t_gemm, "whole": t_whole, "cv": t_cv, "sum": t_sum,
          "rdots": t_rdots, "gate": t_gate, "route": t_route}
 F64 = ("gate", "route")                                 # binary64 kernels
 

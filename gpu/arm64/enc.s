@@ -15,7 +15,8 @@
 //   enc_begin(x0 = a graph's record, w1 = GK_*, w2 = 1: recorded for each run)
 //   enc_slot(w0 = how many)             -> x0 = the first, or 0
 //   ops_qmd(x0 = slot, w1 = kernel, w2 = registers, w3 = shared bytes, w4 = threads)
-//   q_new(w0 = kernel, w1 = registers, w2 = shared bytes, w3 = threads) -> x0 = one more slot
+//   q_new(w0 = kernel, w1 = registers, w2 = shared bytes, w3 = threads, w4 = the split of a core's memory,
+//         0: the graph's) -> x0 = one more slot
 //   enc_end()                           the open graph is done
 //   enc_run(x0 = graph)                 -> w0 = 0, or 1: it did not end in time
 //   enc_prof(w0 = a file)               from then on each launch says when it ended,
@@ -33,7 +34,9 @@
         .equ    CFG_DEFAULT, 9                  // the split of a core's memory: 32 KiB shared, 96 KiB cache
         .equ    CFG_BATCH, 17                   // 64 KiB shared
         .equ    PF_DECODE, 8192                 // how much of a kernel is fetched ahead
-        .equ    PF_BATCH, 16384
+        .equ    PF_BATCH, 16384                 // (the most: ops_qmd)
+        .equ    CODE_ROOM, PF_BATCH + 4096      // behind the kernels: the GPU fetches ahead past the last ones' ends, and
+                                                // stops with Xid 31 where nothing is mapped (a DGX Spark did)
         .equ    LAST_BAR, 0x44010000            // a graph's last launch: all of it is in system memory, for the CPU
         .equ    REL_STAMP, 1 << 23              // release four words: a number, the GPU's time in ns
         .equ    PR_SIZE, 160                    // a profile's record (gpu/spark/pace.py reads them)
@@ -61,8 +64,8 @@ enc_init:
         STRG    w19, g_mem_how
         cbz     x0, 9f
         STRG    x0, g_ctrl
-        IMM     x0, (MAX_SLOTS * DEV_SLOT)
-        bl      mem_new
+        IMM     x0, (MAX_SLOTS * DEV_SLOT)      // (the CPU goes on writing descriptors and constants)
+        bl      mem_both
         cbz     x0, 9f
         STRG    x0, g_pool
         mov     w0, #0
@@ -75,8 +78,8 @@ enc_code:
         ENTER
         mov     x19, x0
         mov     x20, x1
-        mov     x0, x1
-        bl      mem_new
+        add     x0, x1, #CODE_ROOM
+        bl      mem_both
         cbz     x0, 9f
         STRG    x0, g_code
         mov     x1, x19
@@ -157,7 +160,10 @@ ops_qmd:
         mov     w9, #PF_DECODE
         mov     w10, #PF_BATCH
         csel    w9, w10, w9, eq
-1:      mov     x0, x19
+1:      mov     w10, #PF_BATCH                  // (never past the room behind the kernels)
+        cmp     w9, w10
+        csel    w9, w9, w10, ls
+        mov     x0, x19
         mov     x1, x23
         mov     x2, x9
         mov     x3, x26
@@ -209,6 +215,8 @@ q_new:
         mov     w20, w1
         mov     w21, w2
         mov     w22, w3
+        mov     w26, w4
+        mov     w27, w5
         mov     w0, #1
         bl      enc_slot
         cbz     x0, 9f
@@ -216,8 +224,8 @@ q_new:
         bl      slot_zero
         LDRG    w24, enc_row_cfg                // not the row's split and prefetch: the graph's
         LDRG    w25, enc_row_pf
-        STRG    wzr, enc_row_cfg
-        STRG    wzr, enc_row_pf
+        STRG    w26, enc_row_cfg
+        STRG    w27, enc_row_pf
         mov     x0, x23
         mov     w1, w19
         mov     w2, w20
@@ -504,6 +512,7 @@ g_prof_run:     .skip   4
 g_prof_file:    .skip   4
 g_ctrl:         .skip   8
 g_pool:         .skip   8
+        .globl  g_code
 g_code:         .skip   8
 g_cur:          .skip   8
 g_seq:          .skip   8

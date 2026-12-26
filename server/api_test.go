@@ -43,6 +43,7 @@ type fakeEngine struct {
 	dim       int
 	started   chan struct{} // closed on first Generate, if set
 	once      sync.Once
+	hold      chan struct{} // Generate waits until it is closed, if set
 }
 
 func newFake(tokens ...string) *fakeEngine {
@@ -67,6 +68,12 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 	f.mu.Unlock()
 	if f.started != nil {
 		f.once.Do(func() { close(f.started) })
+	}
+	if f.hold != nil {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+		}
 	}
 	if f.err != nil {
 		return nil, f.err
@@ -545,6 +552,7 @@ func TestEngineErrors(t *testing.T) {
 		{&EngineError{Code: errToken, Msg: "token id out of range"}, 400, "invalid_value"},
 		{&EngineError{Code: errProtocol, Msg: "x"}, 500, "engine_error"},
 		{&EngineError{Code: errNotFinite, Msg: "the model's output is not finite"}, 500, "output_not_finite"},
+		{&EngineError{Code: errFailed, Msg: "the GPU could not compute the answer (the engine's log says why)"}, 500, "engine_error"},
 		{errEngineDied, 500, "engine_error"},
 		{errEngineUnavailable, 503, "engine_unavailable"},
 	} {

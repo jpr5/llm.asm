@@ -33,6 +33,9 @@
 ; ---------------------------------------------------------------------------
 %define WT_F32          0
 %define WT_F16          1
+%define WT_Q4_0         2
+%define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
+%define WT_Q5_1         7               ; (the same)
 %define WT_Q8_0         8
 %define WT_Q3_K         11
 %define WT_Q4_K         12
@@ -43,6 +46,9 @@
 %define WT_IQ3_S        21
 %define WT_IQ4_XS       23
 %define WT_MXFP4        39
+%define WT_NVFP4        40
+%define WT_EXPERTS      0x80            ; pack_layouts only: | a type: its rows in a stack of experts
+                                        ;  (perm experts): Q4_K the file's blocks, others Q8_0 rows
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -60,6 +66,9 @@
 %define LAY_Q4ROWS      5               ; the pack's Q4_K rows made on the GPU from the
                                         ; file's blocks: exact mode of a family whose
                                         ; weights are the GGUF's (pack_derive_alt)
+%define LAY_Q5ROWS      6               ; Q5_0 rows in five bits a weight, made on the GPU
+                                        ; from its Q8_0 device rows (PL_AS): one token's
+                                        ; products read them (pack_derive_alt)
 %define LAY_ANY         0xffffffff
 
 ; ---------------------------------------------------------------------------
@@ -121,8 +130,49 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
-%define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
+; Gemma 4
+%define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
+%define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
+%define OP_NORM_MUL     29      ; A2[B, K] = rmsnorm(A0) * NMA_C * NRA_W (0: no weights)
+%define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
+; Mamba-2 (docs/EXACT.md "Mamba-2")
+%define OP_CONV_SSM     32      ; A2[B, M] = silu(causal conv4 of A0's M columns from CSA_COL
+                                ;  (rows CSA_LDX apart; W0 the taps [M][4], the layer's last
+                                ;  three rows before) + W1 [M])
+%define OP_SSM_SCAN     33      ; A2[B, SSA_H SSA_P] = the state-space heads over A0 = [X | B | C]
+                                ;  rows (M values), their steps from A1's columns SSA_COL .. (rows
+                                ;  SSA_LDZ apart); W0 A [H], W1 the steps' bias [H], W2 D [H];
+                                ;  A3 a scratch of 2 H a row (SSA_*)
+%define OP_SSM_NORM     34      ; A2[B, M] = rmsnorm per group of SNA_HDIM (silu(A0) * A1) * SNA_W
+                                ;  (A0's rows SNA_LDX apart)
+%define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
+%define OP_ADDTO        36      ; A2[B, K] += A0[B, K]; with A1 (routes, M a row) and A3 (their rows): += sum + A0
+%define OP_COPY         37      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
+%define OP_HC_CAT       38      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
+                                ;  (Qwen4's draft block: the token's embedding beside each stream)
+; Inkling 2 (docs/EXACT.md "Inkling 2"): states are rows of K values, RXA_SLOTS a token
+%define OP_RES_MIX      31      ; A1[b][RXA_FIRST + RXA_N - 1] = rmsnorm(A0[b]) without weights (no A0: as it is);
+                                ;  then, with W0, for each of its M rows q (at most 4) A2, A3, A4, A5 [b][K] =
+                                ;  sum_s w_s A1[b][RXA_FIRST + s], w the softmax over RXA_N states of A1 . q / sqrt(K)
+%define OP_RES_CTL      41      ; A2 = A0 - f A0 + g A1, u = W0 [M][2 K] [n(A0) | n(A1)], f = tanh(W1 u), g = tanh(W2 u)
+                                ;  (W1, W2 [K][M]; n: rmsnorm without weights); A3 [M] a row, u
+%define OP_CONV_RES     42      ; A2 (+)= (A0 + causal conv4 of its rows (W0 the taps [M][4]) + with A1 four more taps a
+                                ;  head and row, the newest row's first) c; the layer's last three rows before (CRA_*)
+%define OP_HEADS        43      ; A2, or a cache's rows, = each head's values of A0 times HDA_W's, cut to a length of HDA_MAX
+                                ;  (0: rmsnorm without weights instead), times the position's value of HDA_TAU (HDA_*)
+%define OP_ATTN_REL     44      ; attention without RoPE over q = A0 and the caches: a score plus sum_j A3[b][h][j] W0[d][j]
+                                ;  at distance d < M, 0 beyond; A1 a sink a head and row (ATA_*, ATA_RING)
+; Gemma 4's norms between two matrix products (docs/EXACT.md "Gemma 4"), n(v) = rmsnorm(v):
+%define OP_PLE_IN       45      ; A2[B, K] = rmsnorm(A0) per group of PIA_N * (W PIA_C) + A1 * PIA_C2 (PIA_*)
+%define OP_PLE_GATE     46      ; A2[B, M] = gelu(A0[B, M]) * A1[b][PGA_COL + i] (PGA_*)
+%define OP_NORM_MIX     39      ; A3[B, K] = (A3 + t) * NXA_S[0], t = n(A0) * NXA_W1, or with A1:
+                                ;  n(n(A0) * NXA_W1 + n(A1) * NXA_W2) * NXA_WF; then, of the new
+                                ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
+                                ;  n(A3) * NXA_WE, each where the call names it
+%define OP_LANE         40      ; no launch: the calls after it are in lane M (graph.asm "Lanes")
+%define OP_COUNT        48      ; (graph.asm out_slots: ops 0 .. 47)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
+%define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top
@@ -158,7 +208,11 @@
 %define OPA_W2          288     ; u64 W2 VA
 %define OPA_WT2         296     ; u32
 %define OPA_ROWS        300     ; u32 runtime: B of the graph being recorded
-%define OPA_SIZE        304
+%define OPA_LANE        304     ; u32 runtime: the lane it was called in (OP_LANE)
+%define OPA_STATE       308     ; u32 runtime: what its kernels' state block is past OC_STATE (HEAD_STATE, for a
+                                ;  head's attention, which stands at the last row's position)
+%define OPA_SIZE        320
+%define HEAD_STATE      32      ; the dense families' second state block: the last row's, as one token's
 %define OPA_NACT        8       ; activation slots: IN, IN2, OUT, A3..A7
 
 %define NO_ACT          0xffffffff
@@ -186,10 +240,22 @@
                                         ;  .. p); 0: all. Rows with PM_WINDOW alone take it
 %define ATA_SINK        (OPA_AUX + 120) ; u64 ATTENTION: a sink a query head (f32 [heads]), a score
                                         ;  without a value; 0: none. Rows with PM_SINK alone take it
+%define ATA_RING        (OPA_AUX + 116) ; u32 OP_ATTN_REL: position p is in row p & (this - 1) of the caches
+%define ATA_KVOF        (OPA_AUX + 116) ; u32 ROPE_KV, ATTENTION, before their caches: these are another layer's, its
+                                        ;  number + 1 (0: this layer's)
 %define NRA_W           (OPA_AUX + 0)   ; OP_NORM: weights VA
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
 %define NRF_LAST        1               ; only the last of the B rows
+%define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
+%define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
+%define NXA_C           (OPA_AUX + 12)  ; OP_NORM_MIX: f32, beside NRA_W and NRA_EPS
+%define NXA_S           (OPA_AUX + 16)  ;  VA of one f32 (0: none, times 1)
+%define NXA_W1          (OPA_AUX + 24)  ;  weights' VAs
+%define NXA_W2          (OPA_AUX + 32)
+%define NXA_WF          (OPA_AUX + 40)
+%define NXA_WR          (OPA_AUX + 48)
+%define NXA_WE          (OPA_AUX + 56)
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2
@@ -200,7 +266,18 @@
                                         ; rows as llama.cpp's llama files have them
                                         ; (a program that permutes them at upload,
                                         ; perm pairs, asks for halves instead)
+%define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
+%define ATF_VISK        128             ; ROPE_KV, Gemma 4's ATTENTION: no v rows: v is k before its norm and RoPE
+%define ATF_QALONE      256             ; ROPE_KV, ATTENTION (Gemma 4): the rows are q alone, K and V are in the caches already
 
+; OP_PLE_IN, OP_PLE_GATE: Gemma 4's per-layer inputs, PIA_N values a layer
+%define PIA_W           (OPA_AUX + 0)   ; f32 [PIA_N] VA
+%define PIA_EPS         (OPA_AUX + 8)   ; f32
+%define PIA_C           (OPA_AUX + 12)  ; f32
+%define PIA_C2          (OPA_AUX + 16)  ; f32
+%define PIA_N           (OPA_AUX + 20)  ; u32
+%define PGA_COL         (OPA_AUX + 0)   ; u32 A1's first column
+%define PGA_LDX         (OPA_AUX + 4)   ; u32 A1's row stride in floats
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA
 %define CVA_NQK         (OPA_AUX + 8)   ; u32 q/k heads
@@ -219,6 +296,23 @@
 %define DTA_DV          (OPA_AUX + 20)
 ; OP_SCALE: A0 in, A2 out, K values a row
 %define SCA_C           (OPA_AUX + 0)   ; f32 the factor
+; OP_CONV_SSM
+%define CSA_STATE       (OPA_AUX + 0)   ; the layer's last three input rows [3][M] VA
+%define CSA_LDX         (OPA_AUX + 8)   ; u32 A0's row stride in floats (0: M)
+%define CSA_COL         (OPA_AUX + 12)  ; u32 its first column
+; OP_SSM_SCAN
+%define SSA_STATE       (OPA_AUX + 0)   ; the layer's state VA: SSA_H heads of ceil(P / 32) x N x 32
+%define SSA_H           (OPA_AUX + 8)   ; u32 heads
+%define SSA_P           (OPA_AUX + 12)  ; u32 channels a head
+%define SSA_N           (OPA_AUX + 16)  ; u32 states a channel
+%define SSA_G           (OPA_AUX + 20)  ; u32 groups (B and C rows of N a group)
+%define SSA_LDZ         (OPA_AUX + 24)  ; u32 A1's row stride in floats
+%define SSA_COL         (OPA_AUX + 28)  ; u32 its first step column
+; OP_SSM_NORM
+%define SNA_W           (OPA_AUX + 0)   ; the norm's weights [M] VA
+%define SNA_EPS         (OPA_AUX + 8)   ; f32
+%define SNA_HDIM        (OPA_AUX + 12)  ; u32 a group's values
+%define SNA_LDX         (OPA_AUX + 16)  ; u32 A0's row stride in floats (0: M)
 ; OP_GATED_NORM: A0 in, A1 z, A2 out, W0 weights [head dim]
 %define GNA_EPS         (OPA_AUX + 8)
 %define GNA_HDIM        (OPA_AUX + 12)
@@ -242,12 +336,35 @@
 %define MOA_SCALE       (OPA_AUX + 44)  ; f32 (OP_MOE_ROUTE) a factor on the weights
 %define MOA_DS          (OPA_AUX + 48)  ; u64 a scale an expert on its output (f32 [experts]), 0: none
 %define MOA_SUM         (OPA_AUX + 56)  ; u32 0: ascending expert id by fma; 1: rank order, each product
-                                        ;  rounded, the first term as it is
+                                        ;  rounded, the first term as it is; 2: none yet (OP_ADDTO has it):
+                                        ;  the rows stay in A4, and A2 = max(A2, 0)^2 beside them
+%define MOA_ACT_SITU    4               ;  b tanh(g / b) sigmoid(g) b2 tanh(u / b2) (MOA_BETA, MOA_BETA2)
+%define MOA_GS          (OPA_AUX + 64)  ; u64 OP_MOE_GLU: a scale an expert on g and u (f32 [experts]), 0: none
+%define MOA_BETA        (OPA_AUX + 72)  ; f32
+%define MOA_BETA2       (OPA_AUX + 76)  ; f32
+%define MOF_TINY        8               ; MOA_FLAGS, OP_MOE_ROUTE: the weights are over their sum + 1e-20
 %define MOF_SIGMOID     2               ; MOA_FLAGS, OP_MOE_ROUTE: sigmoid scores, the bias in the choice alone
 %define MOF_FUSED       4               ; MOA_FLAGS, OP_MOE_GLU: W0 has each expert's M gate rows, then its M
                                         ;  up rows; W1 is none. Without it and without W1: up alone, no gate
 %define GNA_FLAGS       (OPA_AUX + 16)  ; u32 OP_GATED_NORM 1: sigmoid(A1), not silu (Qwen4)
 %define GNA_LDZ         (OPA_AUX + 20)  ; u32 A1's row stride in floats (0: M)
+; OP_RES_MIX, OP_RES_CTL, OP_CONV_RES, OP_HEADS
+%define RXA_N           (OPA_AUX + 0)   ; u32 states
+%define RXA_FIRST       (OPA_AUX + 4)   ; u32 the first one's slot
+%define RXA_SLOTS       (OPA_AUX + 8)   ; u32 slots a token
+%define RXA_EPS         (OPA_AUX + 12)  ; f32
+%define RCA_EPS         (OPA_AUX + 0)   ; f32
+%define CRA_STATE       (OPA_AUX + 0)   ; the last three input rows [3][M] VA
+%define CRA_C           (OPA_AUX + 8)   ; f32
+%define CRA_HDIM        (OPA_AUX + 12)  ; u32 a head's channels (with A1)
+%define HDA_W           (OPA_AUX + 0)   ; f32 [heads][HDA_HDIM] VA, 0: none
+%define HDA_TAU         (OPA_AUX + 8)   ; f32 [positions] VA, 0: none
+%define HDA_CACHE       (OPA_AUX + 16)  ; VA of f32 [heads][HDA_RING][HDA_HDIM], 0: A2
+%define HDA_NH          (OPA_AUX + 24)  ; u32
+%define HDA_HDIM        (OPA_AUX + 28)  ; u32
+%define HDA_RING        (OPA_AUX + 32)  ; u32 a power of two
+%define HDA_MAX         (OPA_AUX + 36)  ; f32
+%define HDA_EPS         (OPA_AUX + 40)  ; f32
 ; OP_HC_PRE .. OP_HC_ADD
 %define HCA_HC          (OPA_AUX + 0)   ; u32 streams
 %define HCA_EPS         (OPA_AUX + 4)   ; f32
@@ -269,8 +386,8 @@
 %define PMA_N           (OPA_AUX + 24)  ; u32 dilation (the n-gram size)
 %define PMA_KERN        (OPA_AUX + 28)  ; u32 conv taps
 ; OP_QSA_INDEX
-%define QSA_RAW         (OPA_AUX + 0)   ; u64 the raw keys [MAXSEQ][hd] (f16) VA
-%define QSA_POOL        (OPA_AUX + 8)   ; u64 the pooled keys [MAXSEQ / kpool][hd] (f16) VA
+%define QSA_RAW         (OPA_AUX + 0)   ; u64 the raw keys [MAXSEQ][hd] (f32) VA
+%define QSA_POOL        (OPA_AUX + 8)   ; u64 the pooled keys [MAXSEQ / kpool][hd] (f32) VA
 %define QSA_NH          (OPA_AUX + 16)  ; u32 indexer heads
 %define QSA_HD          (OPA_AUX + 20)  ; u32 their width
 %define QSA_TOP         (OPA_AUX + 24)  ; u32 cells kept (top_k)
@@ -315,6 +432,10 @@
 %define PM_EXACT        2
 %define PM_XTEST        4
 %define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
+%define PM_GMF          0x10            ; beside PM_FAST: a Gemma file and a GPU that has run it with the
+%define PM_GMX          0x20            ; newer kernels (prog.asm gm_mode); beside PM_EXACT
+%define PM_GMQ          0x40            ; beside PM_GMF: ... and its experts' Q5_1 rows as the file has them
+%define PM_XATT         0x80            ; beside PM_EXACT: a GPU that has run k_x_attn_p, with room for its chunks (prog.asm xatt_fit)
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode
@@ -342,6 +463,7 @@
 %define PL_SRC_BYTES    8       ; u32 GGUF bytes per block
 %define PL_DST_BYTES    12      ; u32 device bytes per block
 %define PL_ROW_ALIGN    16      ; u32 device row stride alignment
+%define PL_AS           20      ; u32 the weight type its device rows are, when not PL_WT (0)
 %define PL_CONVERT      24      ; u64 fn(rdi = dst row, rsi = src row, rdx = cols)
 %define PL_SIZE         32
 
@@ -364,14 +486,17 @@
 %define TR_LAY2         72              ; u32
 %define TR_STRIDE2      76              ; u32
 %define TR_PERM         80              ; u32 the device rows' order (the program's
-                                        ;   perm: 0 the file's, 1 pairs, 2 partial)
+                                        ;   perm: 0 the file's, 1 pairs, 2 partial;
+                                        ;   3 pad: the file's TR_PROWS rows, then zeros)
 %define TR_PHD          84              ; u32 its group of rows (the head dim)
 %define TR_PROT         88              ; u32 partial: the rotary dims
 %define TR_PROWS        92              ; u32 partial: the rows it applies to
 %define TR_ONLY2        96              ; u32 1: exact mode reads its Q8_0 rows alone
                                         ; (mark_groups), as if it were a Q8_0 tensor
 %define TR_USED         100             ; u32 1: a tensor the program reads
-%define TR_SRCT         104             ; u32 the file's type of a tensor rewritten as Q6_K (recode.inc), or 0
+%define TR_FTYPE        104             ; u32 the file's type, where the device rows are of
+                                        ;   another (PL_AS; 0: TR_TYPE)
+%define TR_SRCT         108             ; u32 the file's type of a tensor rewritten as Q6_K (recode.inc), or 0
 %define TR_SIZE         112
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)
@@ -380,11 +505,11 @@
 ; The run-time context the pack's functions see (rdx / rcx above).
 ; ---------------------------------------------------------------------------
 %define OC_STATE        0       ; u64 state block VA (its layout: pack_state)
-%define OC_IDS          8       ; u64 prompt ids VA (u32 [MAX_CHUNK])
+%define OC_IDS          8       ; u64 prompt ids VA (u32 [OC_MAX_CHUNK])
 %define OC_Q81          16      ; u64 Q8_1 scratch: int8 [max K]
 %define OC_Q81_DS       24      ; u64 {d, s} per 32
-%define OC_F16P         32      ; u64 packed FP16 scratch [MAX_CHUNK][max K]
-%define OC_Q8B          40      ; u64 batched int8 [MAX_CHUNK][max K]
+%define OC_F16P         32      ; u64 packed FP16 scratch [OC_MAX_CHUNK][max K]
+%define OC_Q8B          40      ; u64 batched int8 [OC_MAX_CHUNK][max K]
 %define OC_Q8B_SC       48      ; u64 batched scales
 %define OC_Q8B_SS       56      ; u64 batched per-32 sums
 %define OC_FX           64      ; u64 stream-K partial tiles
@@ -406,12 +531,21 @@
 %define OC_Q8X_SC       144     ; u64 its scales
 %define OC_Q8X_SS       152     ; u64 its per-256 sums
 %define OC_KQ_FX        160     ; u64 stream-K partial tiles (GGUF-block GEMMs)
-%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
+%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [OC_MAX_CHUNK][max K]
 %define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
 %define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
-%define OC_SIZE         192
+%define OC_SEQ          192     ; u32 positions of the context
+%define OC_XATT_N       196     ; u32 slots there are at OC_XATT (prog.asm xatt_fit)
+%define OC_XATT         200     ; u64 a prompt's attention, chunk by chunk (k_x_attn_p)
+%define OC_SIZE         208
+%define XATT_SLOT       2304    ; bytes of a slot (exact_attnp.inc's XP_SLOT)
+%define XATT_MOST       116508  ; slots at most: 256 MiB
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
+%define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
+%ifdef OPS_DRAFT
+%define OPS_BIG                    ; a build that has such chunks: sm86, and sm120 (ops_sm120.sh)
+%endif
 
 ; graph kinds (ops_begin): carveout and prefetch defaults of their launches
 %define GK_DECODE       0

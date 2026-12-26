@@ -274,6 +274,29 @@
 %ifndef GM_ON
 %define GM_ON               0
 %endif
+; the experts' Q8_0 and Q4_K rows in groups of 16 (gguf.asm ET_Q8G, ET_Q4G, matmul_q40.inc,
+; matmul_q4g.inc): that build and the Qwen3.5 one for Linux (moe.inc)
+%if GH_ON
+%define XG_ON               1
+%else
+%ifdef QWEN35
+%ifndef BARE_METAL
+%ifdef FAST_Q8
+%if FAST_Q8
+%define XG_ON               1
+%ifdef AVX1
+%if AVX1
+%undef XG_ON
+%endif
+%endif
+%endif
+%endif
+%endif
+%endif
+%endif
+%ifndef XG_ON
+%define XG_ON               0
+%endif
 %define AF_NO_QKNORM        1           ; g_arch_flags: no per-head QK RMSNorm
 %define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)
 %define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
@@ -336,7 +359,7 @@
 %define GO_WGU              112         ; the experts' gate rows (E x F), then their up rows
 %define GO_WD               120         ; their down rows (E x dim, F wide)
 %define GO_FL               128         ; GOF_*
-%define GO_WT               136         ; engine weight types: bytes gate | up, down (0 Q8_0, 5 MXFP4)
+%define GO_WT               136         ; engine weight types: bytes gate | up, down (0 Q8_0, 5 MXFP4, 8 MXFP4 in groups of 16 rows)
 %define GO_LT_SZ            144
 %define GOF_SWA             1           ; a sliding-window layer
 %ifdef BARE_METAL
@@ -397,18 +420,23 @@
 %define GHL_NPTR            8           ; (pointer fields above)
 %define GHL_ORD             64          ; u32 state index (Mamba-2 layers counted)
 %define GHL_TYPE            68          ; u8 LAYER_TYPE_MAMBA2, or 0: attention
-%define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K) of W_in, W_out
+%define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K; W_in also 11, Q5_0 rows in groups of 16) of W_in, W_out
 %define GHL_NOFFN           71          ; u8 1: no FFN block after the mixer (Nemotron-H; every layer)
 %define GHL_ROUT            72          ; nemotron_h_moe (nemoe.inc): the router f32 [E][dim],
 %define GHL_PB              80          ; exp_probs_b f32 [E], the experts' up rows (E x F, Q8_0,
 %define GHL_EUP             88          ; expert-major) and down rows (E x dim rows of F)
 %define GHL_EDN             96
-%define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm)
+%define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm), 2 (both) Q4_0, 3 Q5_0, 4 Q8_0 rows in groups (matmul_q40.inc)
 %define GHL_SZ              112
 %define NME_MAX_E           512         ; limits of nemoe.inc (aarch64/gguf.s refuses the same)
 %define NME_MAX_K           16
 %define NME_MAX_F           2048
 %define NME_MAX_DIM         8192
+%define NME_MAX_P           (NME_MAX_K * PREFILL_BATCH_MAX) ; a chunk's (token, expert) pairs
+; an activation slot of the Q4_0 rows in groups (matmul_q40.inc, q40_slot)
+%define Q40S_XS             0           ; f32 per block of 32: its scale
+%define Q40S_SUM            1024        ; i32 per block: -8 * the sum of its codes
+%define Q40S_X              2048        ; the codes
 %define LAYER_TYPE_MAMBA2   2           ; GHL_TYPE of a Mamba-2 layer (aarch64/constants.inc's number)
 
 %define GMP_NQ 1                        ; gm_phase steps (gemma.inc)

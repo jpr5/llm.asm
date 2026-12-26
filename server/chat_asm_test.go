@@ -178,6 +178,21 @@ func TestChatAsm(t *testing.T) {
 				}
 			}
 		}
+		// a text that grows in the prompt (Muse Glimmer breaks each "<|"): up to the end of the room and not past it
+		most := 0
+		for n := 348000; n < 350000; n += 13 {
+			st, _, got := d.run(t, tplMuse, 0, [10]uint32{}, date, []Message{{"system", strings.Repeat("Reasoning effort", 9)}, {"user", strings.Repeat("<|", n)}})
+			if st != 0 && st != 1 || len(got) > 1<<20 || st == 1 && len(got) < 3*n {
+				t.Fatalf("%s: %d times <|: %d, %d bytes", cmd, n, st, len(got))
+			}
+			most = max(most, len(got))
+		}
+		if most < 1<<20-100 {
+			t.Fatalf("%s: the longest prompt has %d bytes", cmd, most)
+		}
+		if st, _, _ := d.run(t, tplMuse, 0, [10]uint32{}, date, []Message{{"user", strings.Repeat("<|", 1<<19-100)}}); st != 0 {
+			t.Fatalf("%s: a text that grows past the room: %d, want 0", cmd, st)
+		}
 		// what the think switch can do, 19: a template without a think block (Qwen3-Next)
 		for kind := uint32(0); kind <= 23; kind++ {
 			info, k, flags := ReadyInfo{Arch: &ArchTemplate{Kind: kind}}, uint64(kind), uint64(0)

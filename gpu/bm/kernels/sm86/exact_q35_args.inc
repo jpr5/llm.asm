@@ -51,7 +51,17 @@ x35_derive:
     shr ecx,8
     imul ecx,ecx,176
     mov eax,LAY_Q4ROWS
-.n: push rax
+.n:
+%ifdef SASS_SM120                       ; a Blackwell GPU has the memory for all but the experts
+    mov edx,[rbx+TR_NLEN]
+    add rdx,[rbx+TR_NAME]
+    cmp dword [rdx-12],'_exp'           ; ("_exps.weight"; no name of the family's is shorter)
+    je .no
+    mov edx,ecx
+    imul rdx,[rbx+TR_NE1]
+    ret
+%endif
+    push rax
     push rcx
     lea rdi,[rel moe_name]              ; experts: the rows on the file's blocks
     mov esi,moe_name_n
@@ -185,6 +195,15 @@ p_x35_dot:
     setz al
 .r: ret
 
+p_x35_dotf:                             ; and of rows of 512 k values, where x_newn says so
+    call x_newn
+    jz .no
+    test dword [rdi+OPA_K],511
+    jz p_x35_dot
+.no:
+    xor eax,eax
+    ret
+
 a_x35_dot:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
@@ -207,6 +226,31 @@ a_x35_dot:
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,r8w,1
     ret
+
+%ifndef SASS_SM120
+p_x35_dot4:
+    call x35_new
+    mov eax,0
+    jz .r
+    cmp dword [rdi+OPA_ROWS],4
+    jb .r
+    test dword [rdi+OPA_M],3
+    jz p_x35_dot
+.r: ret
+
+a_x35_dot4:
+    call a_x35_dot
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x188],eax
+    mov r8d,[rsi+OPA_ROWS]
+    mov [rdi+0x18c],r8d
+    add eax,15
+    shr eax,4
+    add r8d,3
+    shr r8d,2
+    GRID eax,r8w,1
+    ret
+%endif
 
 ; ---- the convolution, silu and the q / k norms; then the state after the
 ; chunk, from the same input rows
@@ -282,7 +326,7 @@ a_x35_delta:
     push rbx
     mov rbx,rsi
     call a_x35_gate
-    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    call x35_delta_new                  ; -> r11d CTAs a value head
     test rax,rax
     jz .r
     mov rcx,rax
@@ -307,8 +351,32 @@ a_x35_delta:
     mov [rdi+0x1a0],eax
     mov eax,[rbx+DTA_NV]
     mov [rdi+0x19c],eax
+    imul eax,r11d
     QG rcx, eax, 1, 1
 .r: pop rbx
+    ret
+
+; x35_delta_new(rbx = OPA) -> rax a launch or 0, r11d CTAs a value head: k_x_delta35, or for a prompt's chunk
+; exact_delta35.inc's on the GPUs that have run it (x_new)
+x35_delta_new:
+%ifndef SASS_SM120
+%ifndef X5D_OFF                         ; (to compare them on a card)
+    call x_new
+    jz .o
+    cmp dword [rbx+OPA_ROWS],8
+    jb .o
+    sub rsp,8
+    QNEW k_x_delta35p, 252, 0x1800, 32, 0, 0
+    add rsp,8
+    mov r11d,4
+    ret
+.o:
+%endif
+%endif
+    sub rsp,8
+    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    add rsp,8
+    mov r11d,1
     ret
 
 ; k_x_gate35's bank and grid (rbx = OPA, rdi = cbuf, rcx = its QMD)
@@ -460,6 +528,77 @@ p_x35_att_b:                            ; at most 65,536 positions
     xor eax,eax
     ret
 
+%ifndef SASS_SM120
+p_x35_att_q:                            ; groups of 2 to 8, a cache of whole groups of 4
+    call x35_new                        ; positions, at most 32,768
+    jz .no
+    mov eax,[rdi+ATA_KVSTRIDE]
+    test eax,4 * 1024 - 1
+    jnz .no
+    cmp eax,32768 * 1024
+    ja .no
+    mov ecx,[rdi+ATA_NKV]
+    cmp [rdi+ATA_NH],ecx
+    jne p_x35_att_any
+.no:
+    xor eax,eax
+    ret
+
+a_x35_attn_q:                           ; 32 queries a CTA, a warp eight
+    push rcx
+    push rdx
+    call a_x35_attn
+    pop rdx
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    push rbx
+    push rdx
+    mov ebx,[rsi+ATA_NKV]
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div ebx
+    mov r8d,eax                         ; the group
+    add eax,65535
+    xor edx,edx
+    div r8d
+    shl eax,16
+    or eax,r8d
+    mov [rdi+0x1b4],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    imul eax,r8d
+    add eax,31
+    shr eax,5
+    pop rdx
+    GRID ebx,ax,1
+    pop rbx
+    ret
+%endif
+
+%ifndef SASS_SM120
+p_x35_att_r:                            ; groups of 1 to 8, at most 65,536 positions
+    cmp dword [rdi+ATA_KVSTRIDE],65536 * 1024
+    jbe p_x35_att_any
+    xor eax,eax
+    ret
+P_NEW p_x35_att_r
+
+a_x35_attn_r:                           ; no window, no ring; the gate rows after them
+    push rcx
+    push rdx
+    call a_x35_attn
+    pop rdx
+    pop rcx
+    mov eax,[rdi+0x1a8]
+    mov [rdi+0x1b8],eax
+    mov rax,[rdi+0x1a0]
+    mov [rdi+0x1c0],rax
+    mov dword [rdi+0x1a4],0x7fffffff
+    mov dword [rdi+0x1a8],-1
+    mov r9d,128 * 256
+    jmp x_attnc
+%endif
+
 p_x35_att_c:                            ; a cache of whole tiles of 32 positions, at
     mov eax,[rdi+ATA_KVSTRIDE]          ; most 128 chunks, whose outputs fit FMT_Q8E's
     test eax,32 * 1024 - 1              ; int8 rows
@@ -484,6 +623,13 @@ p_x35_att:                              ; heads of 256, a group of 4 at most
 p_x35_att_any:                          ; (x35_ctas', and k_x_attn35 with a warp a query head)
     mov r8d,8
 p_x35_att_n:
+%ifndef SASS_SM120
+    call q4_lists                       ; (every cell: past Qwen4's dense positions p_x4_att's row alone)
+    xor eax,1
+    jnz p_x35_att_l
+    ret
+%endif
+p_x35_att_l:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
     jne .r
@@ -618,7 +764,7 @@ x35_glu_bank:
     mov dword [rdi+0x194],0
     ret
 
-%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk, log2 a CTA's rows (0: one token's)
+%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk (2: exact_gemms.inc's, 3: exact_gemmw.inc's, 4, 5: exact_gemml.inc's Q4_K, Q8_0), log2 a CTA's rows (0: one token's)
 %1:
     push rbx
     push r12
@@ -628,7 +774,17 @@ x35_glu_bank:
     mov rax,[rbx+OPA_W]
     xor r8d,r8d
     call .one
+%if %4 == 4
+    QNEW %2, %3, XGL_SHM_Q4K, 256, 26, 0
+%elif %4 == 5
+    QNEW %2, %3, XGL_SHM_Q80, 256, 26, 0
+%elif %4 == 3
+    QNEW %2, %3, 0x15800, 256, 26, 0
+%elif %4 == 2
+    QNEW %2, %3, 0x12000, 256, 26, 0
+%else
     QNEW %2, %3, 0x400, 128, 0, 0
+%endif
     test rax,rax
     jz .r
     mov rcx,rax
@@ -646,14 +802,24 @@ x35_glu_bank:
 %if %4
     mov eax,[rbx+OPA_M]
     mov r8d,eax
+%if %4 >= 3
+    add r8d,127
+    shr r8d,7
+%else
     shr r8d,6
+%endif
     add eax,eax
     mov [rdi+0x198],eax                 ; gate | up a row
     mov eax,[rbx+OPA_ROWS]
     mov [rdi+0x19c],eax
     XLDB
     mov [rdi+0x1a0],eax
+%if %4 >= 2
+    add eax,32
+    shr eax,6
+%else
     shr eax,5
+%endif
     QG rcx, eax, r8d, 1
 %else
     mov dword [rdi+0x198],32
@@ -667,6 +833,14 @@ x35_glu_bank:
 X35_GLU a_x35_glu1, k_x_mv_q4k, 72, 0, 4
 X35_GLU a_x35_glub, k_x_mm_q4k, 216, 1, 0
 X35_GLU a_x35_glu1q8, k_x_mv_q80, 48, 0, 2
+X35_GLU a_x35_glu1r, k_x_gr_q4k, 96, 0, 4
+X35_GLU a_x35_glu1q8r, k_x_gr_q80, 88, 0, 4
+X35_GLU a_x35_glubs, k_x_gs_q4k, 240, 2, 0
+X35_GLU a_x35_glubq8s, k_x_gs_q80, 240, 2, 0
+X35_GLU a_x35_glubw, k_x_gw_q4k, 252, 3, 0
+X35_GLU a_x35_glubq8w, k_x_gw_q80, 252, 3, 0
+X35_GLU a_x35_glubl, k_x_gl_q4k, 254, 4, 0
+X35_GLU a_x35_glubq8l, k_x_gl_q80, 254, 5, 0
 X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)

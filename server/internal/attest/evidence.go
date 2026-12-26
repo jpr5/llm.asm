@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"slices"
 )
 
 // Schema of the evidence served at GET /v1/attestation.
@@ -46,7 +47,8 @@ var (
 // left boot services (EV_IPL events "tie:config", "tie:manifest",
 // "tie:model", each the SHA-256 of the file), the image itself is in PCR 4
 // (its Authenticode digest, measured by the firmware), and the TCG event
-// log comes with the evidence. On AWS (nitro.asm) the same with NitroTPM.
+// log comes with the evidence. On AWS (nitro.asm) the same with NitroTPM, and on
+// Google Cloud with a GPU in confidential mode (google.asm) with Google's virtual TPM.
 const KindBareMetal = "baremetal"
 
 // BareMetalEvents are the bare-metal image's measurements, in order. After them comes
@@ -62,9 +64,19 @@ func CheckBareMetalEvents(events []Event) error {
 	return CheckEventsAre(events, BareMetalEvents)
 }
 
-// GPUImageEvents are those of the no-OS GPU image on AWS (nitro.asm): the GPU's
-// firmware, which the image loads, too.
+// GPUImageEvents are those of a no-OS GPU image on AWS (nitro.asm): the GPU's
+// firmware, which the image loads, too. The CPU's image there has BareMetalEvents.
 var GPUImageEvents = []string{"config", "manifest", "model", "firmware"}
+
+// GPUSessionEvent is the last measurement of the no-OS image with a GPU in confidential
+// mode (google.asm): the SHA-256 of what the GPU signed when this start opened its session
+// with it, GPUReport.Session.
+const GPUSessionEvent = "gpu"
+
+// KnownEvent: a measurement that some image or server of this release or an earlier one makes.
+func KnownEvent(name string) bool {
+	return slices.Contains(slices.Concat(RequiredEvents, OptionalEvents, GPUImageEvents, []string{GPUSessionEvent}), name)
+}
 
 // CheckEventsAre: exactly these events, in order.
 func CheckEventsAre(events []Event, names []string) error {

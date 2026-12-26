@@ -6,7 +6,9 @@ name: GPU AMIs
 # the GPU instance types of its family (on-demand, us-west-2, one instance
 # per AMI and type, terminated whatever happens), waits for the answer
 # smoke.sh asks of the row (GPU images read their model from EBS cold: up to
-# 25 minutes), and only with make_public, once every row and family answered
+# 25 minutes), has it prove with NitroTPM that it is the image of this release,
+# with this model and these settings, on the instance just started (tie verify
+# with IMG.expect.json, a file of the release), and only with make_public, once every row and family answered
 # on at least one of its instance types, makes them public as the account's
 # public AMI quota allows (scripts/dist/public-amis.sh) and attaches the AMI
 # lists to the release. An instance type without capacity counts as not
@@ -55,6 +57,8 @@ jobs:
     if: github.ref_type == 'tag' && vars.DIST_PROJECT != '' && vars.DIST_OWNER != '' && vars.DIST_AMI_ROLE_ARN != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write      # the files of a release that is still a draft
     outputs:
       boot: ${{ steps.p.outputs.boot }}
       public: ${{ steps.p.outputs.public }}
@@ -68,28 +72,39 @@ jobs:
         env:
           IN_ROWS: ${{ inputs.rows || vars.DIST_GPU_ROWS }}
           IN_INSTANCES: ${{ inputs.instances }}
+          DISK_ROWS: ${{ inputs.rows || vars.DIST_GPU_DISK_ROWS }}
         run: |
           python3 - "$IN_ROWS" "$IN_INSTANCES" <<'PY'
-          import csv, json, re, sys
+          import csv, json, os, re, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           pairs = [p.split("=", 1) for p in sys.argv[2].split()]
           for p in pairs:
               if len(p) != 2 or p[0] not in ("nvidia-ga10x", "nvidia-ad10x") or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", p[1]):
                   sys.exit("::error::instances: FAMILY=INSTANCE_TYPE pairs, FAMILY nvidia-ga10x or nvidia-ad10x")
+          only = {x[0]: x[1].split() for x in (l.rstrip("\n").split("\t") for l in open("scripts/dist/gpu-instances.tsv")) if len(x) > 1 and x[0] in rows}
           boot, public = [], []
           if not sys.argv[1].split():
               sys.exit("::error::no rows (input rows, or the variable DIST_GPU_ROWS)")
           for name in sys.argv[1].split():
               if name not in rows:
                   sys.exit("::error::no row %s in scripts/dist/models.tsv" % name)
+              # (a fetch row has a disk image only if DIST_GPU_DISK_ROWS names it: release.yml)
+              if rows[name]["kind"] == "fetch" and name not in os.environ["DISK_ROWS"].split():
+                  continue
               fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
               if not fams:
                   sys.exit("::error::row %s lists no GPU family" % name)
+              cards = {"nvidia-ga10x": {"g5"}, "nvidia-ad10x": {"g6", "g6e"}}
               for f in fams:
+                  if name in only and not cards[f] & set(only[name]):       # none ("-"), or none of this family: it stays private
+                      print("::notice::row %s has not run on a card of %s (scripts/dist/gpu-instances.tsv): not started, not made public" % (name, f))
+                      continue
                   public.append("%s:amd64:%s" % (name, f))
                   # a family's first type is waited for when there is no capacity
                   # (15 minutes); the others are asked once
-                  types = [t for g, t in pairs if g == f]
+                  types = [t for g, t in pairs if g == f and (name not in only or t.split(".")[0] in only[name])]
+                  if not types and pairs:
+                      sys.exit("::error::row %s: none of the instance types is one of scripts/dist/gpu-instances.tsv" % name)
                   boot += [{"row": name, "family": f, "instance": t, "wait": 0 if i else 900} for i, t in enumerate(types)]
           json.dump(boot, open("boot.json", "w"))
           open("public.txt", "w").write(" ".join(public))
@@ -100,6 +115,22 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}"
           } >> "$GITHUB_OUTPUT"
           cat boot.json; echo; cat public.txt
+      - name: What the images have to prove
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLIC: ${{ steps.p.outputs.public }}
+        run: |
+          for X in $PUBLIC; do
+            sh scripts/ci/retry.sh gh release download "$GITHUB_REF_NAME" --clobber --dir expect \
+              --pattern "$PROJECT-${X%%:*}-$GITHUB_REF_NAME-amd64-${X##*:}.img.expect.json"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: expect
+          path: expect/
+          if-no-files-found: error
+          retention-days: 7
 
   boot:
     name: boot ${{ matrix.row }} ${{ matrix.family }} ${{ matrix.instance }}
@@ -125,6 +156,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: The program that checks the proof
+        run: make tie
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: expect
+          path: expect
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
@@ -189,12 +230,15 @@ jobs:
           WAIT: "1500"   # the model is read cold from EBS at boot
           TAIL: "513 1025"   # and prompts that end in a chunk of one token, one past position 1,024
         run: |
-          if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080"; then
+          WHAT="gave no answer"
+          if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080" && WHAT="does not prove what it runs" &&
+             sh scripts/ci/retry.sh build/tie verify --attest "http://$IP:8080" --token "$TOKEN" --attest-platform nitrotpm \
+               --expect "expect/$PROJECT-$ROW-v$VERSION-amd64-$FAMILY.img.expect.json" --machine-id "$ID"; then
             echo "$ROW $FAMILY $INSTANCE_TYPE answered" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
-            echo "### $ROW $FAMILY v$VERSION: $AMI answered on $INSTANCE_TYPE" >> "$GITHUB_STEP_SUMMARY"
+            echo "### $ROW $FAMILY v$VERSION: $AMI answered on $INSTANCE_TYPE, and proved what it runs" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "$ROW $FAMILY $INSTANCE_TYPE failed" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
-            echo "::error::$AMI gave no answer on $INSTANCE_TYPE"
+            echo "::error::$AMI $WHAT on $INSTANCE_TYPE"
             aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -60 || true
             exit 1
           fi

@@ -83,7 +83,8 @@ func writeFile(t *testing.T, name string, b []byte) string {
 }
 
 // boot starts QEMU with a disk made of image, cfg as LLM.CFG, the files of
-// dir/LICENSES and dir/ROOT, and the model "weights" (or dir/weights).
+// dir/LICENSES and dir/ROOT, and the model "weights" (or dir/weights). With
+// TIE_ARCH=arm64 it is an ARM machine, whose memory is the file dir/ram.
 func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGuest {
 	t.Helper()
 	m := &qemuGuest{t: t, serial: filepath.Join(dir, "serial"), exited: make(chan struct{})}
@@ -93,7 +94,11 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 		weights = []byte("weights")
 	}
 	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, writeFile(t, filepath.Join(dir, "llm.cfg"), []byte(cfg)), writeFile(t, filepath.Join(dir, "m"), weights), "MODEL.BIN")
-	mk.Env = append(os.Environ(), "BOOT_NAME=BOOTX64.EFI", "LICENSES_DIR="+filepath.Join(dir, "LICENSES"))
+	arm, boot := os.Getenv("TIE_ARCH") == "arm64", "BOOTX64.EFI"
+	if arm {
+		boot = "BOOTAA64.EFI"
+	}
+	mk.Env = append(os.Environ(), "BOOT_NAME="+boot, "LICENSES_DIR="+filepath.Join(dir, "LICENSES"))
 	if strings.Contains(cfg, "model_crc=") {
 		mk.Env = append(mk.Env, "MODEL_CRC="+writeFile(t, filepath.Join(dir, "m.crc"), weightsCRC()))
 	}
@@ -107,16 +112,21 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 		}
 	}
 	fw := os.Getenv("TIE_FW")
-	vars := writeFile(t, filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))
+	nic := "virtio-net-pci,netdev=n0"
+	machine := []string{"-M", "virt,gic-version=3,memory-backend=ram", "-object", "memory-backend-file,id=ram,size=1G,share=on,mem-path=" + filepath.Join(dir, "ram"), "-bios", fw}
+	if !arm {
+		nic += ",disable-modern=on"
+		vars := writeFile(t, filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))
+		machine = []string{"-M", "q35", "-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=pflash,format=raw,file=" + vars}
+	}
 	free := must(net.Listen("tcp", "127.0.0.1:0"))
 	port := free.Addr().(*net.TCPAddr).Port
 	free.Close()
 	m.url, m.client = fmt.Sprintf("http://127.0.0.1:%d", port), http.DefaultClient
 	q := strings.Fields(os.Getenv("TIE_QEMU"))
-	cmd := exec.Command(q[0], slices.Concat(q[1:], []string{"-M", "q35", "-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=pflash,format=raw,file=" + vars,
+	cmd := exec.Command(q[0], slices.Concat(q[1:], machine, []string{"-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
 		"-drive", "if=none,format=raw,id=d0,file=" + disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-10.0.2.15:8080", port), "-device", "virtio-net-pci,disable-modern=on,netdev=n0",
+		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-10.0.2.15:8080", port), "-device", nic,
 		"-serial", "file:" + m.serial, "-display", "none", "-monitor", "none", "-no-reboot"}, args)...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {

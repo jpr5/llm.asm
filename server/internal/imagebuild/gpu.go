@@ -47,7 +47,18 @@ func gpuEngines() map[string]*gpuEngine {
 }
 
 // gpuHeads: the widths of attention head that the dense families' kernels read.
-var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}}
+// Gemma 4's: its global layers' (the sliding-window ones have 256).
+var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128},
+	"gpt-oss": {64}}
+
+// gpuRan: a family of which GPUs have run some models only, by their width. The engine starts
+// with those alone.
+var gpuRan = map[string][]ranModel{"gemma4": {{2816, "26B-A4B"}, {3840, "12B"}, {5376, "31B"}}}
+
+type ranModel struct {
+	dim  int64
+	name string
+}
 
 // shape is what the GPU checks read of a report.
 type shape struct {
@@ -99,6 +110,16 @@ func (s *shape) tensors(e *gpuEngine) string {
 			}
 		}
 	}
+	if s.arch == "gemma4" {
+		if s.tensor["per_layer_token_embd.weight"] != "" {
+			return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without (12B, 31B, 26B-A4B)"
+		}
+		for l := range s.layers {
+			if t := s.tensor[fmt.Sprintf("blk.%d.ffn_gate_up_exps.weight", l)]; t != "" && t != "Q4_K" {
+				return fmt.Sprintf("layer %d's experts have type %s, GPUs have run Gemma 4's with Q4_K ones only", l, t)
+			}
+		}
+	}
 	if s.arch != "qwen3moe" && s.arch != "qwen4exp" {
 		return ""
 	}
@@ -142,17 +163,36 @@ func (s *shape) gpuCheck() (string, error) {
 		slices.Sort(l)
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
 	}
+	if ran := gpuRan[s.arch]; ran != nil && !slices.ContainsFunc(ran, func(m ranModel) bool { return m.dim == s.dim }) {
+		var l []string
+		for _, m := range ran {
+			l = append(l, m.name)
+		}
+		names := l[len(l)-1]
+		if n := len(l) - 1; n > 0 {
+			names = strings.Join(l[:n], ", ") + " and " + names
+		}
+		return "", refuse("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it", s.arch, names)
+	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"
+	b27 := false // the 27B's shape: not on every card, nor in both modes on each
 	if q35 {
-		about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
 		why := ""
 		if s.mtp != 0 {
 			why = "it has an MTP block"
 		} else if s.kvHeads > 0 && s.heads > 0 && bits.OnesCount64(uint64(s.heads/s.kvHeads)) > 1 {
 			why = fmt.Sprintf("it has %d query heads to %d KV heads", s.heads, s.kvHeads)
 		}
-		if why != "" {
+		b27 = why != "" && s.arch == "qwen35" && s.heads == 6*s.kvHeads
+		if b27 && s.tensor["blk.0.ssm_alpha.weight"] == "F32" {
+			b27, why = false, "a 27B file with F32 ssm_alpha"
+		}
+		if b27 {
+			about += "; this file starts in fast mode on an NVIDIA A10G, L4 or L40S, in exact mode on an L40S only"
+		} else if why == "" {
+			about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
+		} else {
 			return "", refuse("a Qwen3.5 file of this kind (%s) has not run on a GPU yet, so the engine does not start with it "+
 				"(but with TIE_FAST=t, for a test): the CPU images run it", why)
 		}
@@ -166,7 +206,7 @@ func (s *shape) gpuCheck() (string, error) {
 	if len(bad) > 0 {
 		return "", refuse("the GPU engine for %s does not read tensors of type %s (it reads %s)", s.arch, strings.Join(bad, ", "), strings.Join(e.Types, ", "))
 	}
-	if !q35 { // those have the other engine
+	if b27 || !q35 { // those have the other engine
 		if why := s.tensors(e); why != "" {
 			return "", refuse("%s: the CPU images run it", why)
 		}
@@ -183,8 +223,12 @@ func (s *shape) gpuCheck() (string, error) {
 		if s.headDim == 64 && s.heads > 8*kv {
 			return "", refuse("the GPU kernels read up to 8 query heads a KV head, this model has %d to %d: the CPU images run it", s.heads, s.kvHeads)
 		}
-		if s.dim%128 != 0 {
-			return "", refuse("the GPU kernels read rows of a multiple of 128 values, this model's have %d: the CPU images run it", s.dim)
+		step := int64(128)
+		if s.arch == "gpt-oss" {
+			step = 64
+		}
+		if s.dim%step != 0 {
+			return "", refuse("the GPU kernels read rows of a multiple of %d values, this model's have %d: the CPU images run it", step, s.dim)
 		}
 	}
 	return about, nil
@@ -215,6 +259,14 @@ func (s *shape) blackwell() string {
 		return "fast mode only"
 	}
 	return "fast and exact mode"
+}
+
+// only names the cards that a model is kept to, or is "".
+func (s *shape) only() string {
+	if s.arch == "muse-glimmer" {
+		return "Muse Glimmer starts on an A10G, an L4 or an L40S, the cards that have run it: any other GPU refuses it"
+	}
+	return ""
 }
 
 // gpuContainer writes the image's archive and gives its line for the summary.
@@ -308,5 +360,8 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	}
 	b.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
 	b.Say("# on an RTX PRO 6000 Blackwell: %s", s.blackwell())
+	if s.only() != "" {
+		b.Say("# %s", s.only())
+	}
 	return fmt.Sprintf("  GPU container (%s): %s (docker load -i; tag %s)", GPULinux, file, ref), nil
 }

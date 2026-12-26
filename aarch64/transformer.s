@@ -410,6 +410,7 @@ model_init:
         ADDR    x10, g_prompt_cap
         str     x9, [x10]
         bl      ctx_alloc_arena
+        bl      q4_ple_warm                     // Qwen4: its table into the page cache
         b       .Lmi_ret
 .Lmi_err_kvq:
         ADDR    x0, msg_err_kvq8
@@ -1563,6 +1564,13 @@ model_free:
 802:
 .endm
 
+        .macro  LAYER_RUN                       // counts a layer; x9, x10
+        ADDR    x9, g_layers_run
+        ldr     x10, [x9]
+        add     x10, x10, #1
+        str     x10, [x9]
+        .endm
+
         .type transformer_forward, %function
 transformer_forward:
         adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc), gpt-oss (2:
@@ -1666,6 +1674,7 @@ transformer_forward:
         str     xzr, [sp, #TF_LIN]
         ldr     x27, [x19, #CTX_LAYER_TAB]
 .Ltf_layer:
+        LAYER_RUN
         ldr     x9, [sp, #TF_L]
         ldr     x10, [x19, #CTX_N_LAYERS]
         cmp     x9, x10
@@ -2677,6 +2686,85 @@ tfb_run:
         ret
         .size tfb_run, . - tfb_run
 
+// tfb_conv(x0 the layer's history [3][C], x1 its taps [4][C], x2 its bias [C] or
+// 0, x3 offset in buf_q, floats): the causal convolution of a prompt chunk's
+// tokens, in place in their buf_q, as one pool job over blocks of CV_CB
+// channels, each block over the tokens in order; with a bias, that and SiLU too
+// (ssm_conv_one's operations; the channels are independent).
+        .equ    CV_CB, 64
+        .type tfb_conv, %function
+tfb_conv:
+        ADDR    x9, tfb_cvj
+        stp     x0, x1, [x9]
+        stp     x2, x3, [x9, #16]
+        ADDR    x10, g_ctx
+        ldr     x3, [x10, #CTX_CONV_DIM]
+        add     x3, x3, #(CV_CB - 1)
+        lsr     x3, x3, #6
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #7                          // gqa_attn_range's packed argument
+        b       tp_gqa_attn
+        .size tfb_conv, . - tfb_conv
+
+// tfb_conv_range(x0 b0, x1 b1): its blocks [b0, b1).
+// x19 tfb_cvj, x20 c0, x21 c1, x22 token, x23 its slot, x24 tokens
+        .type tfb_conv_range, %function
+tfb_conv_range:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        ADDR    x19, tfb_cvj
+        lsl     x20, x0, #6
+        lsl     x21, x1, #6
+        ADDR    x9, g_ctx
+        ldr     x9, [x9, #CTX_CONV_DIM]
+        cmp     x21, x9
+        csel    x21, x9, x21, hi
+        mov     x22, #0
+        ADDR    x23, tfb_slots
+        ADDR    x24, tfb_n
+        ldr     x24, [x24]
+1:
+        ldr     x0, [x23, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x9, [x19, #24]
+        add     x0, x0, x9, lsl #2
+        ldp     x1, x2, [x19]
+        ADDR    x9, g_ctx
+        ldr     x3, [x9, #CTX_CONV_DIM]
+        mov     x4, x20
+        mov     x5, x21
+        bl      conv4_range
+        ldr     x1, [x19, #16]
+        cbz     x1, 2f
+        add     x1, x1, x20, lsl #2
+        bl      3f
+        bl      vec_add_avx2
+        bl      3f
+        ADDR    x9, g_ctx
+        ldr     x1, [x9, #CTX_BUF_ONES]
+        bl      silu_mul_avx2
+2:
+        add     x23, x23, #TFB_SZ
+        add     x22, x22, #1
+        cmp     x22, x24
+        b.lo    1b
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+3:                                              // x0 the token's channels c0 .., x2 how many
+        ldr     x0, [x23, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x9, [x19, #24]
+        add     x9, x9, x20
+        add     x0, x0, x9, lsl #2
+        sub     x2, x21, x20
+        ret
+        .size tfb_conv_range, . - tfb_conv_range
+
 // tfb_mm(x0 W, x1 M, x2 K, x3 output field): out_s = W @ (the quantized
 // inputs in q8b_px / q8b_ps) for every sequence s, one batched matmul.
 // tfb_mmo: the same with x5 bytes added to each sequence's output pointer.
@@ -3286,6 +3374,7 @@ transformer_forward_batch:
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_IN)
 .Ltb_layer:
+        LAYER_RUN
         ldr     x9, [x27, #LT_TYPE]
         cmp     x9, #LAYER_TYPE_LINEAR_ATTN
         b.eq    .Ltb_dn
@@ -3404,6 +3493,16 @@ transformer_forward_batch:
         mul     x10, x10, x11
         ldr     x11, [x19, #CTX_BUF_DN_CONV]
         add     x24, x10, x11
+        ADDR    x9, g_dn_snapv                  // no snapshots: on the pool, by channel
+        ldr     x9, [x9]
+        cbnz    x9, 50f
+        mov     x0, x24
+        ldr     x1, [x27, #LT_SLOT + 6*8]
+        mov     x2, #0
+        mov     x3, #0
+        bl      tfb_conv
+        b       52f
+50:
         mov     x21, #0
 5:
         ADDR    x9, tfb_slots
@@ -3431,6 +3530,7 @@ transformer_forward_batch:
         add     x21, x21, #1
         cmp     x21, x20
         b.lo    5b
+52:
         PROF_E 3
         TRC_E   TRC_K_SERIAL
         mov     x0, #PH_DN_PRE
@@ -3489,6 +3589,22 @@ transformer_forward_batch:
         TRC_E   TRC_K_QKV
         PROF_B
         TRC_B   TRC_K_SERIAL
+        ADDR    x9, g_dn_snapv                  // no snapshots: on the pool, by channel
+        ldr     x9, [x9]
+        cbnz    x9, 50f
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        ldr     x10, [sp, #TB_LIN]
+        mul     x10, x10, x9
+        mov     x11, #12                        // 3 history rows * 4 bytes
+        mul     x10, x10, x11
+        ldr     x0, [x19, #CTX_BUF_DN_CONV]
+        add     x0, x0, x10
+        ldr     x1, [x27, #LT_SLOT + 6*8]
+        ldr     x2, [x27, #LT_SLOT + 10*8]
+        ldr     x3, [x19, #CTX_SSM_INNER]
+        bl      tfb_conv
+        b       52f
+50:
         mov     x21, #0
 5:
         ADDR    x9, tfb_slots
@@ -3521,6 +3637,7 @@ transformer_forward_batch:
         add     x21, x21, #1
         cmp     x21, x20
         b.lo    5b
+52:
         PROF_E 3
         TRC_E   TRC_K_SERIAL
         ADDR    x9, g_ssm_job                   // heads on the pool, each over the
@@ -3706,6 +3823,9 @@ ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
 tfb_nkv:  .skip  8                          // sequences with a KV cache
 tfb_arenas: .skip 16 * TFB_PF_MAX           // each slot's arena (base, size)
         .endif
+tfb_cvj:   .skip 32                         // tfb_conv: history, taps, bias, offset
+        .global g_layers_run
+g_layers_run: .skip 8                       // layers begun, for ever (a no-OS image's watchdog reads it)
         .global tfb_pf_max
 tfb_pf_max: .skip 8
         .ifdef  TFB_PROF
@@ -3849,12 +3969,11 @@ dn_job_set:
 
 // ----------------------------------------------------------------------------
 // void deltanet_layer(x0 layer-table entry, x1 lin_ord)
-// Gated DeltaNet mixer, calling thread only. In: buf_xb = normed input. Out:
+// Gated DeltaNet mixer of one token, on the pool. In: buf_xb = normed input. Out:
 // buf_xb = out_proj result (the residual is added by the caller).
 // Slots: 2 W_proj [qkv | z], 3 W_out, 6 conv_w, 7 negExpA, 8 dt_bias,
 // 9 gnorm_w, 10 W_b, 11 W_a.
-// x19 = g_ctx, x20 = entry, x21 = lin_ord, x22 / x23 = W_a / W_b row,
-// x24 = head, x25 = row bytes, x26 = z.
+// x19 = g_ctx, x20 = entry, x21 = lin_ord, x26 = z.
 // ----------------------------------------------------------------------------
         .type deltanet_layer, %function
 deltanet_layer:
@@ -3881,117 +4000,43 @@ deltanet_layer:
         mov     x0, x20
         bl      proj_pieces
 
-        // a[h] = W_a[h] . xb, b[h] = W_b[h] . xb (fp32 weights, fp32 dots)
-        // -> misc[0..], misc[128..]
-        ldr     x22, [x20, #LT_SLOT + 11*8]     // W_a
-        ldr     x23, [x20, #LT_SLOT + 10*8]     // W_b
-        ldr     x25, [x19, #CTX_DIM]
-        lsl     x25, x25, #2
-        mov     x24, #0
-1:
+        mov     x0, x20
+        mov     x1, x21
+        bl      dn_job_set
+        // one pool job (dn_pre_range, packed 6): a[h] and b[h]; the causal convolution over
+        // the qkv channels and its SiLU, then q's and k's l2norm (and the q scale), once a key
+        // head; value head h reads key head h / group (Hugging Face: repeat_interleave of q
+        // and k over the value heads)
+        ADDR    x9, g_dn_pre
+        str     x20, [x9]
+        ADDR    x0, dn_pre_range
+        mov     x1, #0
+        mov     x2, #6
+        ldr     x3, [x19, #CTX_CONV_DIM]
+        lsr     x3, x3, #7
         ldr     x9, [x19, #CTX_LIN_HEADS]
-        cmp     x24, x9
-        b.hs    2f
-        mov     x0, x22
-        ldr     x1, [x19, #CTX_BUF_XB]
-        ldr     x2, [x19, #CTX_DIM]
-        bl      dot_f32_avx2
-        ldr     x9, [x19, #CTX_BUF_MISC]
-        str     s0, [x9, x24, lsl #2]
-        mov     x0, x23
-        ldr     x1, [x19, #CTX_BUF_XB]
-        ldr     x2, [x19, #CTX_DIM]
-        bl      dot_f32_avx2
-        ldr     x9, [x19, #CTX_BUF_MISC]
-        add     x9, x9, #256
-        str     s0, [x9, x24, lsl #2]
-        add     x22, x22, x25
-        add     x23, x23, x25
-        add     x24, x24, #1
-        b       1b
-2:
-        // causal depthwise conv (kernel 4) over the qkv channels, then SiLU
-        ldr     x9, [x19, #CTX_CONV_DIM]
-        mul     x1, x9, x21
-        mov     x10, #12                        // 3 history rows * 4 bytes
-        mul     x1, x1, x10
-        ldr     x10, [x19, #CTX_BUF_DN_CONV]
-        add     x1, x1, x10
-        ldr     x0, [x19, #CTX_BUF_Q]
-        ldr     x2, [x20, #LT_SLOT + 6*8]
-        mov     x3, x9
-        bl      conv4_step_avx2
-        ldr     x0, [x19, #CTX_BUF_Q]
-        ldr     x1, [x19, #CTX_BUF_ONES]
-        ldr     x2, [x19, #CTX_CONV_DIM]
-        bl      silu_mul_avx2
+        add     x3, x3, x9
+        bl      tp_gqa_attn
 
-        // value heads are independent: decay and write strength, state
-        // update, gated-norm rmsnorm -> buf_att_out (q and k normalised below). Runs on the pool as an
-        // attention-kind job whose packed argument is 0 (gqa_attn_range).
-        ADDR    x9, g_dn_job
-        str     x21, [x9, #DN_LIN_ORD]
-        ldr     x10, [x20, #LT_SLOT + 7*8]
-        str     x10, [x9, #DN_NEGEXPA]
-        ldr     x10, [x20, #LT_SLOT + 8*8]
-        str     x10, [x9, #DN_DT_BIAS]
-        ldr     x10, [x20, #LT_SLOT + 9*8]
-        str     x10, [x9, #DN_GNORM_W]
-        // q scale = (float)(1.0 / sqrt((double)Dk))
-        ldr     x10, [x19, #CTX_LIN_DIM]
-        scvtf   d0, x10
-        fsqrt   d0, d0
-        fmov    d1, #1.0
-        fdiv    d1, d1, d0
-        fcvt    s1, d1
-        str     s1, [x9, #DN_QSCALE]
-        // key heads: l2norm q (then the q scale) and k, once per key head; value head h reads
-        // key head h / group (Hugging Face: repeat_interleave of q and k over the value heads)
-        ldr     x22, [x19, #CTX_BUF_Q]          // q_kh
-        ldr     x23, [x19, #CTX_KEY_DIM]
-        add     x23, x22, x23, lsl #2           // k_kh
-        ldr     x24, [x19, #CTX_KEY_DIM]
-        lsr     x24, x24, #7                    // Hk
-3:
-        mov     x0, x22
-        bl      l2norm128
-        mov     x0, x22
-        mov     x1, #LIN_DIM
-        ADDR    x9, g_dn_job
-        ldr     s0, [x9, #DN_QSCALE]
-        bl      scale_f32_avx2
-        mov     x0, x23
-        bl      l2norm128
-        add     x22, x22, #(LIN_DIM * 4)
-        add     x23, x23, #(LIN_DIM * 4)
-        subs    x24, x24, #1
-        b.ne    3b
+        // value heads are independent: decay and write strength, state update, gated-norm
+        // rmsnorm -> buf_att_out, and the output gate z. Runs on the pool as an attention-kind
+        // job whose packed argument is 0 (gqa_attn_range).
         mov     x0, #0
         mov     x1, #0
         mov     x2, #0
         ldr     x3, [x19, #CTX_LIN_HEADS]
         bl      tp_gqa_attn
 
-        // z = silu(z) * (rmsnorm(o) * w), then out_proj
+        // z = silu(z) * (rmsnorm(o) * w), or Qwen4's o = (rmsnorm(o) * w) * sigmoid(z) (qwen4.inc),
+        // is done (deltanet_heads_range): out_proj
         ldr     x26, [x19, #CTX_BUF_Q]
         ldr     x9, [x19, #CTX_CONV_DIM]
         add     x26, x26, x9, lsl #2            // z
-        adrp    x9, g_q4_on                     // Qwen4: o = (rmsnorm(o) * w) * sigmoid(z)
-        ldr     x9, [x9, :lo12:g_q4_on]         // (qwen4.inc)
-        cbz     x9, 1f
-        ldr     x0, [x19, #CTX_BUF_ATT_OUT]
-        mov     x1, x26
-        ldr     x2, [x19, #CTX_VAL_DIM]
-        bl      sigmoid_mul_avx2
-        ldr     x26, [x19, #CTX_BUF_ATT_OUT]
-        b       2f
-1:
-        mov     x0, x26
-        ldr     x1, [x19, #CTX_BUF_ATT_OUT]
-        ldr     x2, [x19, #CTX_VAL_DIM]
-        bl      silu_mul_avx2
-2:
-
+        adrp    x9, g_q4_on
+        ldr     x9, [x9, :lo12:g_q4_on]
+        ldr     x10, [x19, #CTX_BUF_ATT_OUT]
+        cmp     x9, #0
+        csel    x26, x26, x10, eq
         ldrb    w0, [x20, #LT_WT_OUT]
         bl      matmul_set_wq4
         ldr     x0, [x20, #LT_SLOT + 3*8]       // out_proj
@@ -4008,6 +4053,97 @@ deltanet_layer:
         ldp     x29, x30, [sp], #80
         ret
         .size deltanet_layer, . - deltanet_layer
+
+// ----------------------------------------------------------------------------
+// void dn_pre_range(x0 i0, x1 i1)              (a pool job of deltanet_layer, packed 6)
+// Item i < C / 128 (C the qkv channels): the causal convolution of channels [128 i,
+// 128 (i + 1)) (conv4_range; their history), SiLU; the block is a key head's q or k: its
+// l2norm, q's then times the q scale. Item C / 128 + h: a[h] = W_a[h] . xb -> misc[h],
+// b[h] = W_b[h] . xb -> misc[64 + h] (f32 weights, f32 dots). g_dn_pre = the layer-table
+// entry, g_dn_job as set. x19 = g_ctx, x20 = entry, x21 = i, x22 = i1, x23 = C / 128,
+// x24 = the block, or h, x25 = Hk.
+// ----------------------------------------------------------------------------
+        .type dn_pre_range, %function
+dn_pre_range:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
+        ADDR    x19, g_ctx
+        ADDR    x9, g_dn_pre
+        ldr     x20, [x9]
+        mov     x21, x0
+        mov     x22, x1
+        ldr     x23, [x19, #CTX_CONV_DIM]
+        lsr     x23, x23, #7
+        ldr     x25, [x19, #CTX_KEY_DIM]
+        lsr     x25, x25, #7
+1:
+        cmp     x21, x22
+        b.hs    9f
+        subs    x24, x21, x23
+        b.hs    5f
+        ldr     x3, [x19, #CTX_CONV_DIM]
+        ADDR    x9, g_dn_job
+        ldr     x9, [x9, #DN_LIN_ORD]
+        mul     x1, x3, x9
+        mov     x10, #12                        // 3 history rows * 4 bytes
+        mul     x1, x1, x10
+        ldr     x10, [x19, #CTX_BUF_DN_CONV]
+        add     x1, x1, x10
+        ldr     x0, [x19, #CTX_BUF_Q]
+        add     x24, x0, x21, lsl #9
+        ldr     x2, [x20, #LT_SLOT + 6*8]
+        lsl     x4, x21, #7
+        add     x5, x4, #128
+        bl      conv4_range
+        mov     x0, x24
+        ldr     x1, [x19, #CTX_BUF_ONES]
+        mov     x2, #128
+        bl      silu_mul_avx2
+        cmp     x21, x25, lsl #1
+        b.hs    4f
+        mov     x0, x24
+        bl      l2norm128
+        cmp     x21, x25
+        b.hs    4f
+        mov     x0, x24
+        mov     x1, #LIN_DIM
+        ADDR    x9, g_dn_job
+        ldr     s0, [x9, #DN_QSCALE]
+        bl      scale_f32_avx2
+4:
+        add     x21, x21, #1
+        b       1b
+5:
+        ldr     x2, [x19, #CTX_DIM]
+        ldr     x0, [x20, #LT_SLOT + 11*8]      // W_a
+        mul     x9, x24, x2
+        add     x0, x0, x9, lsl #2
+        ldr     x1, [x19, #CTX_BUF_XB]
+        bl      dot_f32_avx2
+        ldr     x9, [x19, #CTX_BUF_MISC]
+        str     s0, [x9, x24, lsl #2]
+        ldr     x2, [x19, #CTX_DIM]
+        ldr     x0, [x20, #LT_SLOT + 10*8]      // W_b
+        mul     x9, x24, x2
+        add     x0, x0, x9, lsl #2
+        ldr     x1, [x19, #CTX_BUF_XB]
+        bl      dot_f32_avx2
+        ldr     x9, [x19, #CTX_BUF_MISC]
+        add     x9, x9, #256
+        str     s0, [x9, x24, lsl #2]
+        b       4b
+9:
+        ldr     x25, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size dn_pre_range, . - dn_pre_range
 
 // ----------------------------------------------------------------------------
 // void deltanet_heads_range(x0 h0, x1 h1)      (thread-safe: heads are independent)
@@ -4155,14 +4291,33 @@ deltanet_heads_range:
         bl      tfb_copy
 5:
 
-        // gated norm, first part: o_h = rmsnorm(o_h) * w (the silu(z) factor
-        // is applied by deltanet_layer after the join)
+        // gated norm, first part: o_h = rmsnorm(o_h) * w (a chunk's silu(z) factor:
+        // PH_DN_POST)
         mov     x0, x26
         mov     x1, x26
         ldr     x2, [x20, #DN_GNORM_W]
         mov     x3, #LIN_DIM
         ldr     s0, [x19, #CTX_RMS_EPS]
         bl      rmsnorm_avx2
+        ldr     x9, [x20, #DN_NTOK]
+        cbnz    x9, 7f
+        ldr     x10, [sp, #DH_QB]               // one token: z_h = silu(z_h) * o_h, Qwen4's
+        ldr     x11, [x19, #CTX_CONV_DIM]       // o_h = o_h * sigmoid(z_h)
+        add     x10, x10, x11, lsl #2
+        add     x10, x10, x21, lsl #9           // z_h
+        mov     x2, #LIN_DIM
+        adrp    x9, g_q4_on
+        ldr     x9, [x9, :lo12:g_q4_on]
+        cbz     x9, 6f
+        mov     x0, x26
+        mov     x1, x10
+        bl      sigmoid_mul_avx2
+        b       7f
+6:
+        mov     x0, x10
+        mov     x1, x26
+        bl      silu_mul_avx2
+7:
         add     x27, x27, #1
         ldr     x9, [x20, #DN_NTOK]
         cmp     x27, x9
@@ -4573,6 +4728,12 @@ gqa_attn_range:
         mov     x1, x4
         b       mamba_heads_range
 2:
+        cmp     x2, #7                          // packed 7: a prompt chunk's convolution (tfb_conv)
+        b.ne    21f
+        mov     x0, x3
+        mov     x1, x4
+        b       tfb_conv_range
+21:
         adrp    x9, ga_blk
         ldr     x9, [x9, :lo12:ga_blk]
         cbnz    x9, ga_block_range              // a prompt chunk, blocked over its tokens
@@ -7265,11 +7426,13 @@ g_model_err:                                    // message of the last model_ini
         .balign 64
 g_dn_job:                                       // deltanet_layer -> deltanet_heads_range
         .skip   64
+g_dn_pre:                                       // deltanet_layer -> dn_pre_range: the layer-table entry
+        .skip   8
 g_ssm_job:                                      // mamba2_layer -> mamba_heads_range:
         .skip   24                              // layer-table entry, ssm_ord, tokens (0: one)
         .balign 64
 emb_q6:                                         // emb_row: a Q6_K row widened to Q8_0
-        .skip   8192 + 512
+        .skip   MODEL_MAX_K + MODEL_MAX_K / 16  // the widest that the loaders take: its codes and scales
         .balign 8
         .global g_q6w, g_q6nq8, g_q4mw, g_q6split, g_q6pf
 g_q6pf: .skip   8                               // 1: a prompt is being read (mm_prompt_q6)

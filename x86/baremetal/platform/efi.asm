@@ -9,7 +9,8 @@
 ;   4. the payload file LLM.CFG names: engine_load reads the byte ranges it
 ;      asks for (efi_file_read) into memory it asks for (efi_load_alloc); if
 ;      the engine leaves the file alone, read all of it into memory. A model
-;      over FAT32's 4 GiB is stored in parts and read as one file (parts.asm)
+;      over FAT32's 4 GiB is stored in parts and read as one file (parts.asm).
+;      A GPU image on AWS reads the bytes after ExitBootServices (late.asm)
 ;   5. one page below 1 MiB for the other cores' start code (smp.asm), the
 ;      TSC measured against the firmware's Stall() (clock.asm cross-check),
 ;      the wall-clock time
@@ -49,12 +50,17 @@ extern _image_base, _rela, _erela
 extern cfg_parse, cfg_defaults, g_cfg, g_rsdp
 extern cpu_discover, plat_ncpus, env_fill, engine_load
 extern boot_mark, g_boot_t0, g_boot_load_tsc, kernel_main
-extern g_tsc_stall_hz, g_tramp_page
+extern g_tsc_stall_hz, g_tramp_page, wd_efi
 
 section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
-global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
+global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_efi_model, g_tmp2
+%ifdef BM_PAGER
+extern pg_load                          ; pager.asm: a model larger than the memory for it
+extern ple_load                         ; ple.asm: a second file
+extern late_file, g_late                ; late.asm: read after ExitBootServices
+%endif
 global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
 extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
 extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
@@ -69,8 +75,11 @@ extern attest_efi_cfg, attest_efi_files
 extern tls_key
 %endif
 %endif
+%ifdef BM_NITRO_CPU
+extern attest_will, g_att_fail, vf_again
+%endif
 %ifdef BM_CVM
-extern tdx_detect, cvm_detect
+extern tdx_detect, cvm_detect, sev_detect
 %ifdef BM_TDXSIM
 extern tdx_sim_efi, tdx_sim_acpi
 %endif
@@ -117,6 +126,9 @@ efi_entry:
 %ifdef BM_CVM
     call    cvm_detect                  ; before anything that differs in a
     call    tdx_detect                  ; confidential VM
+    call    sev_detect
+    test    rax, rax
+    js      .sev_es
 %endif
 
     lea     rdi, [rel s_banner]
@@ -138,6 +150,7 @@ efi_entry:
     js      .no_volume
     mov     rax, [rel g_tmp]
     mov     rcx, [rax + 24]             ; DeviceHandle
+    mov     [rel g_efi_volume], rcx
     lea     rdx, [rel guid_sfs]
     lea     r8, [rel g_tmp]
     call    [r12 + BS_HANDLE_PROT]
@@ -201,6 +214,16 @@ efi_entry:
 
     ; ---- payload file: the engine's load step reads what it needs through
     ; efi_file_read; an engine that does not gets the whole file in memory ----
+%ifdef BM_PAGER
+    call    env_fill                    ; a Qwen4 model's table comes first: it has to stay
+    mov     r13, rax                    ; in memory (ple.asm)
+    xor     r15d, r15d
+    xor     r14d, r14d
+    mov     rdi, r13
+    call    ple_load
+    test    rax, rax
+    js      .vf_fail
+%endif
     lea     rax, [rel g_cfg]
     mov     r13, [rax + CFG_MODEL]
     lea     rdi, [rel s_loading]
@@ -263,17 +286,24 @@ efi_entry:
     test    rax, rax
     js      .vf_fail
 .load:
-%ifdef BM_CVM
+%ifdef BM_COPY
     test    r15, r15                    ; whole into memory first: what is measured
-    jnz     .load_whole                 ; (attest.asm) is then what the engine gets,
-.load_copy:                             ; whatever the disk says next
+    jz      .load_copy                  ; (attest.asm, nitro.asm) is then what the engine
+%ifdef BM_NITRO_CPU                     ; gets, whatever the disk says next
+    call    attest_will                 ; (on AWS with a TPM only)
+    test    rax, rax
+    jz      .load_copy
+%endif
+    mov     qword [rel g_copy_first], 1
+    jmp     .load_whole
+.load_copy:
 %endif
     mov     rdi, r13
     call    engine_load
-%ifdef BM_CVM
+%ifdef BM_COPY
     mov     [rel g_payload_spent], rax  ; LOAD_DONE is 0
-    test    r15, r15
-    jz      .load_said
+    cmp     qword [rel g_copy_first], 0
+    je      .load_said
     test    rax, rax
     jg      .load_ok                    ; LOAD_WHOLE: it is there already
 .load_said:
@@ -284,6 +314,32 @@ efi_entry:
     call    vf_failed                   ; a block did not match: that is the error
     test    rax, rax
     jnz     .vf_fail_end
+%ifdef BM_NITRO_CPU
+    cmp     qword [rel g_copy_first], 0 ; no room for the engine's image beside the copy:
+    je      .load_err                   ; again without one, and without evidence
+    cmp     qword [rel g_load + LOAD_WANT], 0
+    je      .load_err
+    cmp     qword [rel g_load + LOAD_MEM], 0
+    jne     .load_err
+    mov     rdi, [rel g_payload]
+    mov     rsi, [rel g_payload_len]
+    call    efi_pages_free
+    xor     eax, eax
+    mov     [rel g_payload], rax
+    mov     [rel g_payload_len], rax
+    mov     [rel g_load + LOAD_WANT], rax
+    mov     [r13 + ENV_ERRMSG], rax
+    lea     rax, [rel efi_file_read]
+    mov     [r13 + ENV_READ], rax
+    call    vf_again                    ; the model check starts again, too
+.no_copy:
+    mov     qword [rel g_copy_first], 0
+    mov     qword [rel g_att_fail], 1
+    lea     rdi, [rel s_no_copy]
+    call    efi_puts
+    jmp     .load_copy
+.load_err:
+%endif
     mov     qword [rel g_load + LOAD_FAILED], 1 ; said again on the platform's console
     lea     rdi, [rel s_nl]
     call    efi_puts
@@ -295,6 +351,9 @@ efi_entry:
 .load_whole:
     test    r15, r15                    ; no file: nothing to read
     jz      .payload_done
+%ifdef PG_TEST_FRAMES
+    jmp     .in_pieces                  ; a test
+%endif
     lea     rdi, [r14 + 0xFFF]          ; above 4 GiB where there is room
     shr     rdi, 12                     ; (efi_alloc_high), else anywhere
     call    efi_alloc_high
@@ -308,8 +367,33 @@ efi_entry:
     lea     r9, [rel g_tmp]
     call    [r12 + BS_ALLOC_PAGES]
     test    rax, rax
-    js      .no_mem
+    jns     .whole_mem
+%ifdef BM_PAGER
+.in_pieces:
+    mov     rdi, r14
+    call    pg_load
+    test    rax, rax
+    jz      .load_ok
+    call    vf_failed
+    test    rax, rax
+    jnz     .vf_fail_end
+    jmp     .no_model
+%else
+%ifdef BM_NITRO_CPU
+    cmp     qword [rel g_copy_first], 0
+    jne     .no_copy
+%endif
+    jmp     .no_mem
+%endif
 .whole_mem:
+%ifdef BM_PAGER
+    xor     edi, edi
+    mov     rsi, r14
+    mov     rdx, [rel g_tmp]
+    call    late_file
+    test    rax, rax
+    jz      .whole_ok
+%endif
     xor     edi, edi
     mov     rsi, r14
     mov     rdx, [rel g_tmp]
@@ -324,7 +408,9 @@ efi_entry:
     mov     rax, [rel g_tmp]
     mov     [rel g_payload], rax
     mov     [rel g_payload_len], r14
-%ifdef BM_CVM
+%ifdef BM_COPY
+    cmp     qword [rel g_copy_first], 0
+    je      .load_ok                    ; the engine has asked for it whole
     lea     rax, [rel efi_copy_read]
     mov     [r13 + ENV_READ], rax
     jmp     .load_copy
@@ -334,6 +420,10 @@ efi_entry:
     call    efi_puts
     test    r15, r15
     jz      .load_close
+%ifdef BM_PAGER
+    cmp     qword [rel g_late], 0       ; not read yet
+    jne     .load_close
+%endif
     mov     rdi, r13                    ; blocks not yet checked, then the verdict
     call    vf_end
     test    rax, rax
@@ -360,6 +450,10 @@ efi_entry:
     call    [r15 + F_CLOSE]
     mov     qword [rel g_efi_model], 0
 .load_mark:
+%ifdef BM_PAGER
+    cmp     qword [rel g_late], 0
+    jne     .payload_done               ; (late.asm marks it)
+%endif
     mov     edi, BOOT_MODEL
     call    boot_mark
 .payload_done:
@@ -421,6 +515,7 @@ efi_entry:
     or      rax, rdx
     mov     [rel g_epoch_tsc], rax
 .no_time:
+    call    wd_efi                      ; did the watchdog end the last start?
     ; ---- what the ACPI tables say, while the firmware console still works ----
     call    efi_acpi_report
 %ifdef BM_CVMPROBE
@@ -435,7 +530,7 @@ efi_entry:
 %ifdef BM_ATTEST
     call    attest_efi_files            ; the manifest, the model, the event log
 %endif
-%ifdef BM_CVM
+%ifdef BM_COPY
     cmp     qword [rel g_payload], 0    ; a file the engine made its own image of
     je      .kept                       ; (GGUF): measured, and not needed again
     cmp     qword [rel g_payload_spent], 0
@@ -478,6 +573,11 @@ efi_entry:
     call    boot_mark
     jmp     kernel_main                 ; boot services are gone
 
+%ifdef BM_CVM
+.sev_es:
+    lea     rdi, [rel s_err_sev]
+    jmp     .fail
+%endif
 .no_volume:
     lea     rdi, [rel s_err_volume]
     jmp     .fail
@@ -644,7 +744,7 @@ efi_file_read:
     pop     rbp
     ret
 
-%ifdef BM_CVM
+%ifdef BM_COPY
 ; efi_copy_read(rdi = offset, rsi = length, rdx = destination) -> 0, or -1: the
 ; same from the copy in memory (g_payload)
 efi_copy_read:
@@ -1228,21 +1328,27 @@ s_exit_bs:      db "leaving boot services", 10, 0
 s_err_volume:   db "error: cannot open the boot volume", 10, 0
 s_err_model:    db 10, "error: cannot read the payload file", 10, 0
 s_err_mem:      db 10, "error: not enough memory for the payload file", 10, 0
+%ifdef BM_NITRO_CPU
+s_no_copy:      db `\nattest: no room to measure the model in memory first: this start gives no evidence\n`, 0
+%endif
 s_err_map:      db "error: ExitBootServices failed", 10, 0
 %ifdef BM_CVM
+s_err_sev:      db "error: AMD SEV-ES or SEV-SNP without a paravisor: this image runs with plain SEV only", 10, 0
 s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image takes the token only as TIE_TOKEN in the user data", 10, 0
 %endif
 
 section .bss
 alignb 16
 g_efi_image:    resq 1
+g_efi_volume:   resq 1                  ; the handle of the volume the image was started from
 g_efi_systab:   resq 1
 g_efi_root:     resq 1
 g_efi_model:    resq 1                  ; payload file, while it is open
 g_payload:      resq 1
 g_payload_len:  resq 1
-%ifdef BM_CVM
+%ifdef BM_COPY
 g_payload_spent: resq 1                 ; 0: the engine has its own image of it
+g_copy_first:   resq 1                  ; 1: read whole before the load step
 %endif
 g_load:         resb LOAD_SIZE          ; the load step's figures (bm.inc)
 g_epoch_base:   resq 1

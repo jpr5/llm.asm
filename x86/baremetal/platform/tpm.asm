@@ -1,6 +1,7 @@
 ; ============================================================================
 ; tpm.asm -- a TPM 2.0 through its CRB interface, our own driver: what the
-; attesting images share (attest.asm on Azure, nitro.asm on AWS). After
+; attesting images share (attest.asm on Azure, nitro.asm on AWS; google.asm has other
+; registers below it, tis.asm). After
 ; ExitBootServices, boot core only (the HTTP loop).
 ;
 ; The commands use a password session with empty auth and nothing else: the TPM is
@@ -13,6 +14,7 @@
 ;                             answer is in g_tpm_rsp, g_tpm_rsplen bytes
 ;   rsp_u16, rsp_u32          its fields
 ;   tpm_nv_*                  NV indices
+;   tpm_pcr_*                 a PCR: extended by an event, read (the GPU images)
 ; ============================================================================
 
 %include "bm.inc"
@@ -39,7 +41,11 @@
 %define RC_YIELDED      0x908
 %define RC_TESTING      0x90A
 
+%ifdef BM_TIS                          ; the registers are tis.asm's
+extern tis_cmd
+%else
 extern g_map_top
+%endif
 %ifndef BM_CVM
 extern acpi_find
 %endif
@@ -48,8 +54,12 @@ extern kputs, kputx, plat_map_mmio, plat_clock_ns
 section .text
 global cb_u8, cb_u16, cb_u32, cb_mem, cb_start, cb_pw, cb_send, rsp_u16, rsp_u32
 global tpm_nv_size, tpm_nv_read, tpm_nv_define, tpm_nv_undefine, tpm_nv_write, tpm_say
+%ifdef BM_PAGER
+global tpm_pcr_event, tpm_pcr_read
+%endif
 global g_tpm_rsp, g_tpm_rsplen
 
+%ifndef BM_TIS
 ; crb_open() -> rax = 0, or -1: the command and response buffers the CRB
 ; registers name (Azure: the firmware's, which stay usable), locality 0
 crb_open:
@@ -224,6 +234,8 @@ crb_cmd:
     pop     rbx
     ret
 
+%endif
+
 ; ---- command builder: g_cb is the next byte of g_tpm_cmd. Each clobbers
 ; rax, rcx, rdx only. ----
 cb_u8:
@@ -291,7 +303,11 @@ cb_send:
     mov     eax, esi
     bswap   eax
     mov     [rdi + 2], eax
+%ifdef BM_TIS
+    call    tis_cmd
+%else
     call    crb_cmd
+%endif
     cmp     rax, RC_RETRY
     je      .again
     cmp     rax, RC_YIELDED
@@ -506,6 +522,85 @@ tpm_nv_write:
     pop     r12
     pop     rbx
     ret
+
+%ifdef BM_PAGER
+; tpm_pcr_event(edi = PCR, rsi = bytes, rdx = length, 1024 at most) -> rax = response code.
+; The TPM hashes the bytes for each of its active banks and extends them all: what the
+; firmware's HashLogExtendEvent does with the same bytes, without the log
+tpm_pcr_event:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    mov     r12, rsi
+    mov     r13, rdx
+    mov     edi, 0x8002
+    mov     esi, 0x13C                  ; PCR_Event
+    call    cb_start
+    mov     edi, ebx
+    call    cb_u32
+    call    cb_pw
+    mov     edi, r13d
+    call    cb_u16
+    mov     rdi, r12
+    mov     rsi, r13
+    call    cb_mem
+    call    cb_send
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; tpm_pcr_read(edi = PCR, below 24, rsi = 48 bytes for its value) -> rax = response code, or
+; -1: an answer of another form, or no SHA-384 bank
+tpm_pcr_read:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     r12, rsi
+    mov     edi, 0x8001
+    mov     esi, 0x17E                  ; PCR_Read
+    call    cb_start
+    mov     edi, 1                      ; one bank:
+    call    cb_u32
+    mov     edi, 0x000C                 ; SHA-384
+    call    cb_u16
+    mov     edi, 3                      ; a bit for each PCR, in three bytes
+    call    cb_u8
+    xor     eax, eax
+    bts     eax, ebx
+    mov     [rsp], eax
+    mov     rdi, rsp
+    mov     esi, 3
+    call    cb_mem
+    call    cb_send
+    test    rax, rax
+    jnz     .r
+    ; header 10, u32 counter, the selection again (10 bytes), u32 values, u16 length, value
+    cmp     qword [rel g_tpm_rsplen], 30 + 48
+    jne     .bad
+    mov     edi, 24
+    call    rsp_u32
+    cmp     eax, 1
+    jne     .bad
+    mov     edi, 28
+    call    rsp_u16
+    cmp     eax, 48
+    jne     .bad
+    mov     rdi, r12
+    lea     rsi, [rel g_tpm_rsp + 30]
+    mov     ecx, 48
+    rep     movsb
+    xor     eax, eax
+    jmp     .r
+.bad:
+    mov     rax, -1
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+%endif
 
 ; tpm_say(rdi = step, rax = response code): "attest: STEP: rc RC"
 tpm_say:

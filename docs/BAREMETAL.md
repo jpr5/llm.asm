@@ -104,6 +104,7 @@ exists even if the platform's own console does not come up.
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)) |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
+| `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)); `TIE_WATCHDOG` in the user data wins over it |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
@@ -120,7 +121,8 @@ when the image serves without memory protection), `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`, structured output with
 `response_format` included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
-and `POST /v1/rerank` (below), `GET /v1/internal/boot`,
+and `POST /v1/rerank` (below), `GET /v1/attestation` (on an AWS instance with a
+TPM: [ATTESTATION.md](ATTESTATION.md#on-awss-cpu-instances)), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
 route is answered while they do ([Requests at once](#requests-at-once)).
@@ -305,7 +307,7 @@ instance.
 
 ### Settings from the user data
 
-Besides `TIE_TOKEN`, three lines in the user data change a protection at
+Besides `TIE_TOKEN`, four lines in the user data change a protection at
 launch, without a new image. Each is read like `TIE_TOKEN` (a line that
 starts with the name, the last one counting, trailing blanks and CR
 ignored) and wins over its `LLM.CFG` key; without the line the key
@@ -316,10 +318,18 @@ decides, and without either the protection is on:
 | `TIE_ALLOW_UNPROTECTED_MEMORY=1` | `allow_unprotected_memory=1` | refuse to serve | serve although memory protection could not be set up ([Memory protection](#memory-protection)); any other value in the user data refuses |
 | `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
+| `TIE_WATCHDOG=N` | `watchdog=N` | 120 | the machine restarts after N seconds without a step of the engine, 1 to 86400; `0` never; another value is ignored with a console note ([Watchdog](#watchdog)) |
 
-The NVIDIA GPU image takes one more, `TIE_EXACT=1`: exact mode
+The user data isn't measured, so a line changed there doesn't show in `tie verify`.
+A key of `LLM.CFG` does on the images that measure that file
+([ATTESTATION.md](ATTESTATION.md)).
+
+The NVIDIA GPU image takes two more. `TIE_EXACT=1`: exact mode
 ([gpu/README.md](../gpu/README.md)). The CPU images take their mode from
-`engine=` in `LLM.CFG` alone.
+`engine=` in `LLM.CFG` alone. `TIE_OFF_AFTER=N`: the machine switches itself off N
+minutes after its start, 1 to 9999, for a test that nobody might be there to end.  On AWS the
+instance then stops, or goes away if it was started with
+`--instance-initiated-shutdown-behavior terminate`.  Another value is ignored with a console note.
 
 What is in force is on the console before `http: listening`:
 
@@ -360,7 +370,7 @@ token like the rest of `/v1/`:
 | `boot_ms` | milliseconds since entry at each milestone; `model_loaded` is the end of the load step |
 | `uptime_ms` | |
 | `model_file_bytes`, `model_read_bytes` | size of the model file; bytes read from it (the header is read twice) |
-| `model_read_ms`, `model_read_bytes_per_s` | time inside the firmware's read calls, and the rate that gives |
+| `model_read_ms`, `model_read_bytes_per_s` | time inside the firmware's read calls, or, where the image reads after ExitBootServices, the time for reading, checking and hashing together; and the rate that gives |
 | `model_load_ms` | the whole load step: the reads plus what the engine did with the bytes |
 | `memory_bytes.loaded` | what the engine's load step allocated and kept: the weights in their kernel layouts, tokenizer, norm vectors. About the file size (the interleaved Q4_K layout is 2.8% larger than the file's matrices) |
 | `memory_bytes.loaded_peak` | the most the load step held at one time, its scratch included |
@@ -378,8 +388,9 @@ a tensor the kernel reads as it is in the file goes straight to its final
 address, the others pass through an 8 MiB buffer on the way into their
 layout, so the file is never in memory as a whole. If the reads dominate a
 boot, the options are larger pieces, the Block I/O protocol, or reading after
-ExitBootServices with an NVMe driver of the image's own; none of these is
-built.
+ExitBootServices with an NVMe driver of the image's own. The GPU images do the last
+on AWS (`x86/baremetal/platform/late.asm`); there `model_loaded` comes after
+`exit_boot_services`. The CPU images do none of these.
 
 ### The model check
 
@@ -678,6 +689,72 @@ The console shows `power: ...` (the source and pins) at boot, then
 `power: power button: stop requested` (or `sleep button`, `HTTP`;
 `reboot requested`), and `power: off` or `power: reset`.
 
+### Watchdog
+
+When the engine stands still, the machine restarts by itself.  Without this,
+an engine that hangs would take the whole machine with it: one program runs
+here, and `/healthz` stops with it.  This holds for the CPU images on ARM64 and
+x86-64 and for the GPU images (`platform/watchdog.s`, `watchdog.asm`).
+
+**What counts as standing still.**  The server's loop does one step of the
+engine per turn: a chunk of each prompt that is being read, and one token of
+each answer.  `watchdog=` (120 s) is how long it may go without a step.  Long
+prompts and long answers are many steps, however long they take.  Inside a long
+step every layer counts too (on a GPU, every chunk of the prompt), so a slow
+machine with a large model isn't restarted.  An engine that counts layers for
+ever without finishing a step is stopped after 30 times as long.  Loading the
+model, its check and the engine's start aren't timed.  Nor is the time in which
+the host has paused the machine.
+
+**Who watches.**  Nothing in the image takes interrupts, so the cores that wait
+for work look at the two counters about ten times a second.  A machine with one
+core has nobody to watch it, and says so on the console.  If every core hangs at
+the same moment, nobody notices either.
+
+**What an operator sees.**  On the console:
+
+```
+watchdog: the engine has made no step for 120 s
+watchdog: restarting the machine, restart in a row: 1
+```
+
+and after the restart:
+
+```
+watchdog: this machine was restarted because the engine stood still on 2026-12-24 at 16:40:51 UTC; restarts in a row: 1
+```
+
+`GET /v1/internal/boot` has the same under `watchdog`:
+`{"seconds":120,"restarts_in_a_row":1,"restarted_at":1798159251,"served_s":5400}`.
+`restarted_at` is in seconds since 1970, and `served_s` is how long the machine
+had served before.  All three are 0 if the last start had another reason, and
+`seconds` is 0 when nothing watches.  Requests that were running are lost, and
+their connections end.
+
+**No restarts for ever.**  The number of restarts in a row and the time are kept
+in a UEFI variable (`TieWatchdog`).  The next start reads it and deletes it.  A
+machine that had served for an hour starts a new count.  After three restarts in
+a row it isn't restarted again: it says so on the console and stays as it is, so
+its health check fails and a load balancer leaves it out.  A restart by the owner
+starts the count anew.  Where the firmware doesn't keep variables, and on Intel
+TDX, where the image doesn't call the firmware, the machine is only restarted if
+it had served for an hour.
+
+**Attestation.**  The restarted image is measured as at any start, with the same
+result: the variable isn't among those that firmware measures, and its content
+decides nothing but the count.  `TIE_WATCHDOG=` in the user data isn't measured
+either, so `tie verify` doesn't show what it was set to.  Whoever changes it can
+only make the machine restart or stand still, which the cloud can do anyway.
+
+**Tested.**  Under QEMU on both platforms, with an engine made to hang
+(`make test-baremetal-wd-a64`, `test-baremetal-wd-x86`), and the GPU image
+without a GPU (`test-baremetal-wd-gpu`).  On AWS on Dec 24, 2026, on a c7g.large
+(Graviton3) and a c7i.large (Intel), with a CPU image built to hang on a request
+and `TIE_WATCHDOG=20`: it restarted and served again, three times in a row, and
+stayed down after the fourth hang.  A restart by the owner started the count anew.
+`tie verify` passed before and after, with the same PCRs.  Azure, Google Cloud,
+confidential VMs and machines with a GPU haven't restarted this way yet.
+
 ## Engine interface
 
 Eight functions, AAPCS64 (arguments x0.., result x0, x19-x28 and the low
@@ -730,6 +807,11 @@ NUL-terminated), `EI_CTX`, `EI_MAX_TOKENS` (largest completion), `EI_THREADS`,
 `EI_SLOTS` (requests at once).
 
 **`engine_slots() -> n`**: requests `engine_start` can run at once, 1 to 16.
+
+**`engine_beats() -> n`**: a number that moves while a step is under way (the
+CPU engine: layers run; the GPU engine: prompt chunks).  Another core calls it
+([Watchdog](#watchdog)): it only reads a counter.  An engine whose steps are
+short returns 0.
 
 **`engine_start(req, slot) -> 0 | GEN_BAD_REQUEST | GEN_TOO_LONG | START_AGAIN | negative`**
 starts a request (the fields of `engine_generate` below) in a slot that has

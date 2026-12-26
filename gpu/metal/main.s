@@ -12,7 +12,9 @@
 //
 //   tie-metal -m MODEL.gguf [-c CTX|auto] [-t N] [--fast] --worker
 //       the worker protocol on stdin / stdout (gpu/metal/worker.s), for
-//       TIE's Go server; -t and --fast are the CPU engines' flags, accepted
+//       TIE's Go server; -t, --slots and --fast are the CPU engines' flags,
+//       accepted (one request at a time whatever --slots says, as READY has
+//       it), and so is --kv f32 in exact mode, whose KV cache is that
 //
 // Generated ids go to stdout, one line; timings to stderr.
 // ============================================================================
@@ -46,10 +48,18 @@ _main:
         str     xzr, [sp, #112]                 // --opb FILE
         str     xzr, [sp, #128]                 // --worker
         str     xzr, [sp, #136]                 // --tokenize TEXT
-        str     xzr, [sp, #144]                 // --dump-logits FILE
+        stp     xzr, xzr, [sp, #144]            // --dump-logits FILE, --kv f32
         mov     x0, #PM_EXACT                   // exact mode unless --fast (the CPU engines' default)
         adrp    x1, ops_mode@PAGE
         str     x0, [x1, ops_mode@PAGEOFF]
+        sub     w9, w19, #1                     // a server's command line ends with --worker: what is
+        ldr     x0, [x20, w9, uxtw #3]          // wrong in it stays wrong, so no further starts
+        LADR    x1, o_worker
+        bl      streq
+        cbz     x0, 1f
+        adrp    x1, g_exit@PAGE
+        mov     w0, #EXIT_REFUSED
+        str     w0, [x1, g_exit@PAGEOFF]
 1:      cmp     w21, w19
         b.hs    20f
         ldr     x27, [x20, x21, lsl #3]
@@ -110,8 +120,12 @@ _main:
 51:     mov     x0, x27
         LADR    x1, o_t                         // -t N: threads, a CPU engine's flag (ignored)
         bl      streq
+        cbnz    x0, 511f
+        mov     x0, x27
+        LADR    x1, o_slots                     // --slots N: the same (READY says one)
+        bl      streq
         cbz     x0, 52f
-        bl      next_arg
+511:    bl      next_arg
         b       1b
 52:     mov     x0, x27
         LADR    x1, o_tok                       // --tokenize TEXT: the CPU engine's chat ids
@@ -152,6 +166,17 @@ _main:
         str     x0, [x1, g_plepath@PAGEOFF]
         b       1b
 57:     mov     x0, x27
+        LADR    x1, o_kv                        // --kv f32: exact mode's KV cache (tie replay names it)
+        bl      streq
+        cbz     x0, 58f
+        bl      next_arg
+        LADR    x1, o_f32
+        bl      streq
+        str     x0, [sp, #152]
+        cbnz    x0, 1b
+        LADR    x0, s_nokv
+        bl      die
+58:     mov     x0, x27
         LADR    x1, o_bench
         bl      streq
         cbz     x0, 6f
@@ -173,7 +198,14 @@ _main:
 20:     cbnz    x22, 21f
         LADR    x0, s_usage
         bl      die
-21:     LDRG    x0, g_plepath                   // else TIE_PLE (tie-serve's)
+21:     ldr     x0, [sp, #152]                  // (fast mode's cache is half precision)
+        LDRG    x1, ops_mode
+        cmp     x1, #PM_FAST
+        ccmp    x0, #0, #4, eq
+        b.eq    27f
+        LADR    x0, s_nokv
+        bl      die
+27:     LDRG    x0, g_plepath                   // else TIE_PLE
         cbnz    x0, 26f
         LADR    x0, s_envple
         bl      _getenv
@@ -315,17 +347,20 @@ print_model:
         ldp     x29, x30, [sp], #32
         ret
 
-// is_eos(w0 = id) -> x0 1 for the model's EOS or <|endoftext|> (151643)
+// is_eos(w0 = id) -> x0 1 for the model's EOS or, in a gpt-oss file (another vocabulary) not,
+// Qwen's <|endoftext|> (151643)
 is_eos:
         LADR    x1, g_m
         ldr     x1, [x1, #M_EOS]
         cmp     x0, x1
         b.eq    1f
+        LDRG    x1, g_oss
+        cbnz    x1, 2f
         movz    w1, #0x4f9b                     // 151643
         movk    w1, #0x2, lsl #16
         cmp     w0, w1
         b.eq    1f
-        mov     x0, #0
+2:      mov     x0, #0
         ret
 1:      mov     x0, #1
         ret
@@ -553,7 +588,7 @@ tps:
 // ----------------------------------------------------------------------------
 // run_bench(x0 = PP, x1 = TG, x2 = R): llama-bench's two tests. pp: a prompt
 // of PP tokens from an empty cache; tg: TG tokens one at a time from an
-// empty cache, queued INFLIGHT deep. One warm-up round, then R timed rounds;
+// empty cache, queued INFLIGHT deep. One warm-up round (tg: one token), then R timed rounds;
 // each round and the means are printed.
 // ----------------------------------------------------------------------------
 run_bench:
@@ -655,9 +690,11 @@ run_bench:
         str     xzr, [x0, g_gpu_ns@PAGEOFF]
         bl      now_ns
         mov     x25, x0
+        cmp     x24, #0                         // the warm-up writes one token, as llama-bench's: a
+        csinc   x23, x20, xzr, ge               // GPU short of power is slower after some tenths of a second
         mov     x27, #0                         // queued
         mov     x28, #0                         // completed
-13:     cmp     x27, x20
+13:     cmp     x27, x23
         b.hs    15f
         sub     x0, x27, x28
         cmp     x0, #INFLIGHT
@@ -760,6 +797,9 @@ o_worker: .asciz "--worker"
 o_t:      .asciz "-t"
 o_fast:   .asciz "--fast"
 o_exact:  .asciz "--exact"
+o_slots:  .asciz "--slots"
+o_kv:     .asciz "--kv"
+o_f32:    .asciz "f32"
 o_dump:   .asciz "--dump-logits"
 s_nodump: .asciz "cannot write the --dump-logits file"
 o_tok:    .asciz "--tokenize"
@@ -768,6 +808,7 @@ s_envple: .asciz "TIE_PLE"
 o_auto:   .asciz "auto"
 s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] [--ple PLE.gguf] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
 s_notfin:   .asciz "the model's output is not finite"
+s_nokv:   .asciz "--kv: only f32, and only in exact mode"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

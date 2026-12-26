@@ -11,11 +11,17 @@ bits 64
 default rel
 %include "family.inc"
 
+%ifndef NULL_SMS
+%define NULL_SMS 0
+%endif
 %ifndef NULL_VRAM_BYTES
 %define NULL_VRAM_BYTES (1536 << 20)    ; what GF_VRAM_FREE reports: the engine
 %endif                                  ; sizes its KV cache from it
 
 extern plat_alloc, kputs
+%ifdef NULL_HANG_AT
+extern g_wd_beat
+%endif
 global gpu_family_null
 
 section .text
@@ -127,19 +133,78 @@ null_alloc:
     ret
 ; (dst, src, bytes) -> 1
 null_dma_copy:
+%ifdef NULL_LOGITS                      ; a test under Linux (gpu/vfio/choice_test.py): the logits that the
+    cmp rdi,[rel g_lhost]               ; engine asks for are the CPU engine's, the next row of file
+    je .logits                          ; descriptor 9 (shared/pick.inc pick_tee writes it)
+.copy:
+%endif
     mov rcx,rdx
     rep movsb
     mov eax,1
     ret
+%ifdef NULL_LOGITS
+extern g_lhost
+.logits:
+    test rdi,rdi
+    jz .copy
+    push rbx
+    push r12
+    sub rsp,24
+    mov rbx,rdi
+    mov r12,rdx
+    mov edi,9
+    mov rsi,rsp
+    mov edx,8
+    xor r10d,r10d
+    mov eax,17                          ; pread64
+    syscall
+    mov edi,9
+    mov rsi,rbx
+    mov rdx,r12
+    mov r10,[rsp]
+    imul r10,r12
+    add r10,4096
+    mov eax,17
+    syscall
+    mov rbx,rax
+    inc qword [rsp]
+    mov edi,9
+    mov rsi,rsp
+    mov edx,8
+    xor r10d,r10d
+    mov eax,18                          ; pwrite64
+    syscall
+    xor eax,eax                         ; no such row: the engine says that the copy failed
+    cmp rbx,r12
+    sete al
+    add rsp,24
+    pop r12
+    pop rbx
+    ret
+%endif
 null_submit:
     ret
 null_wait:
+%ifdef NULL_HANG_AT                     ; a test of the watchdog: a kernel that never ends, the
+    cmp qword [rel g_wd_beat],0         ; NULL_HANG_AT-th since the server's loop began
+    je .done
+    inc qword [rel null_waits]
+    cmp qword [rel null_waits],NULL_HANG_AT
+    jb .done
+.hang:
+    pause
+    jmp .hang
+.done:
+%endif
     mov eax,1
     ret
-null_fill_qmd:
+null_fill_qmd:                          ; NULL_ADA: the pack takes it for an Ada card (kh_sm89)
+%ifdef NULL_ADA
+    mov byte [rdi+51*4+3],0x89
+%endif
     ret
-null_sm_count:                          ; no GPU: unknown
-    xor eax,eax
+null_sm_count:                          ; no GPU: unknown; NULL_SMS=80: an A10G's, for the models that start
+    mov eax,NULL_SMS                    ; on the GPUs that have run them alone
     ret
 null_vram_free:
     mov rax,[rel null_vram]
@@ -153,6 +218,9 @@ k_vram_mark:    db "NULLVRAM"
 null_vram:      dq NULL_VRAM_BYTES
 section .bss
 null_taken:     resq 1
+%ifdef NULL_HANG_AT
+null_waits:     resq 1
+%endif
 
 section .rodata
 align 8

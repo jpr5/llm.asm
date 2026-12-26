@@ -1,0 +1,20 @@
+#!/bin/sh
+# test_gb20x_cc.sh -- the no-OS Blackwell driver on a card in confidential mode, without a card
+# (docs/GPU-CC.md, "Without NVIDIA's driver"; being built): as test_gb20x.sh, but the simulated
+# card wants the session first, takes only sealed messages, and gives and takes its memory only
+# through its firmware. A Go program has the card's keys and reads the page tables (server/internal/gpucc/image_test.go).
+# The model engine loads a model and answers a request, but no launch computes anything: that needs a card.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -f build/gguf/synth-g4-mix.gguf ] || python3 aarch64/tests/gen_gguf.py --out build/gguf > /dev/null
+rc=0
+for release in ${GB20X_CC:-595 610}; do	# NVIDIA's firmware releases that the image is built for
+	export GB20X_CC=$release
+	echo "test_gb20x_cc.sh: $release"
+	(cd server && go test -count=1 -tags ccimage -timeout 45m -v -run '^TestImage$' ./internal/gpucc) || rc=$?
+	# and its evidence, with a TPM of the reference's under QEMU (needs OpenSSL's headers)
+	(cd server && CGO_ENABLED=1 go test -count=1 -tags 'ccimage tpmsim' -timeout 45m -v -run '^TestGPUCCImage$' ./internal/attest/verify) || rc=$?
+	export TIE_CC_IMAGE=start	# what is spoiled once in one release's
+done
+rm -rf build/gpu/bm/nvidia-gb20x	# a test's image: not one for a card
+exit $rc

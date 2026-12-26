@@ -173,6 +173,8 @@ CASES.update({
     "gpt-oss": case(lambda: gptoss_test.build(rng(7)), n=24), "gpt-oss-f16": case(lambda: gptoss_test.build(rng(7)), n=24, kv=1),
     "gpt-oss-edge": case(lambda: gptoss_test.build(rng(7), edge=True, experts=32), n=24),
     "gpt-oss-window": case(lambda: gptoss_test.build(rng(7), layers=2, window=100), n=640),
+    # the 20B's proportions: 64 heads on 8, 32 experts, rows of 64 values times an odd number
+    "gpt-oss-wide": case(lambda: gptoss_test.build(rng(7), dim=448, heads=64, kvh=8, layers=2, experts=32, ffn=448, window=20), n=40),
 })
 
 
@@ -252,6 +254,15 @@ CASES.update({
                                    ffn_down_exps=Q4K, attn_qkv_gate=Q5K, hc_attn_up=Q6K, hc_ffn_up=Q6K, ple_key=BF16T, ple_value=BF16T,
                                    token_embd=Q5K, output=Q6K), n=40, q35=1),
 })
+CASES.update({
+    # an LM head of its own in Q4_K or Q5_K: this loader makes Q8_0 rows of it, for prompts and generated tokens alike,
+    # also where a layer's Q4_K matrices stay as they are
+    "head-q4k-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, head=Q4K, mtypes=K4), q35=1),
+    "head-q5k-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, head=Q5K, mtypes=K4), q35=1),
+    "head-q4k-qwen35-moe": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64, head=Q4K), q35=1),
+    "head-q4k-qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8, head=Q4K), q35=1),
+    "head-q4k-qwen4": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2), table=IQ4NL, output=Q4K), q35=1),
+})
 LONG = (511, 512, 513, 640)
 CASES.update({
     # more than one chunk of 512 cells in the layouts of heads of 128 and 256 (Qwen4: 512 cells its indexer chose)
@@ -312,6 +323,8 @@ CASES.update({
     "inkling-mix": case(lambda: inkling(dim=256, ffn=256, q8_from=0, types=dict(attn_q=Q6K, attn_k=Q4K, attn_output=Q4K, token_embd=Q4K, output=Q6K,
                                                                                 ffn_gate_up_exps=Q4K, ffn_down_exps=Q6K)), n=24),
     "ask-inkling": case(inkling, ask=True),
+    # ssm_alpha and ssm_beta in F32, at a width an Apple GPU runs too
+    "qwen35-moe-f32": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64, ab=F32T), q35=1),
 })
 KV = ("f32", "f16", "q8")
 

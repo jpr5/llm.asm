@@ -11,7 +11,11 @@
 ; the QMD's 256 and its constant bank 0's first 768: each launch along the
 ; DEP0 chain from SEND_PCAS_A). The kernels do not run: a trace is the
 ; launch stream, which scripts/gpu/trace/cmp.py compares between engines.
-; gpu_sm_count reads 80 (the A10G's). Assembled with -DTRACE_DATA (link.sh
+; A launch whose program or whose prefetch range (PROGRAM_PREFETCH_ADDR, _SIZE) is not inside one
+; allocation, counted in the bytes that were asked for, ends the program with a message and status
+; 99: a GPU may stop there (Xid 31), wherever the driver's rounding does not happen to hide it.
+; -DTRACE_SHORT (link.sh with TRACE_SHORT=1) counts half of each allocation, to see that it does.
+; gpu_sm_count reads 80 (the A10G's), or TRACE_SMS. Assembled with -DTRACE_DATA (link.sh
 ; with TRACE_DATA=1), a D record is followed by the bytes it copied and an
 ; H record by the allocation's bytes, each padded to 8: what scripts/gpu/
 ; xemu/replay.py needs to run the launches on the emulator.
@@ -19,7 +23,11 @@ bits 64
 default rel
 global gpu_init, gpu_alloc, gpu_submit_compute, gpu_submit_copy, gpu_wait_u64, gpu_dma_copy
 %define ARENA 0x4000000000
+%ifndef TRACE_SMS
+%define TRACE_SMS 80
+%endif
 %define ARENA_BYTES (64 << 30)
+%define ALL_MAX 65536
 section .text
 gpu_init:
     push rbx
@@ -48,7 +56,7 @@ gpu_init:
     mov [rel tfd],eax
 %ifndef NO_SM_COUNT                    ; (upstream's Volta engine has none: link.sh dense70)
     extern gpu_sm_count
-    mov dword [rel gpu_sm_count],80
+    mov dword [rel gpu_sm_count],TRACE_SMS
 %endif
     xor eax,eax
     pop rbx
@@ -60,7 +68,11 @@ gpu_init:
 
 ; gpu_alloc(rdi = size, esi = flags) -> rax = va, rdx = handle
 gpu_alloc:
+    mov rcx,ARENA_BYTES
+    cmp rdi,rcx
+    ja .full                          ; (more than any card has: refused, as a driver does)
     push rbx
+    push rdi                          ; the bytes asked for
     mov rbx,0x1000
     test esi,1                        ; SYSMEM
     jnz .pg
@@ -78,7 +90,24 @@ gpu_alloc:
     not rdx
     and rcx,rdx
     lea rax,[rcx+rdi]
+    mov rdx,ARENA + ARENA_BYTES
+    cmp rax,rdx
+    ja .fullp
     mov [rel cur],rax
+    pop rdx                           ; for walk: where, and the bytes asked for
+    mov eax,[rel nall]
+    cmp eax,ALL_MAX
+    jae .many
+    push rbx
+    lea rbx,[rel all_tab]
+    shl eax,4
+    mov [rbx+rax],rcx
+%ifdef TRACE_SHORT
+    shr rdx,1
+%endif
+    mov [rbx+rax+8],rdx
+    pop rbx
+    inc dword [rel nall]
     ; CPU-visible (flags bit 1) and at most 8 MiB (Qwen4's staged PLE rows are
     ; 4 MiB): hashed at each submit
     test esi,2
@@ -107,6 +136,16 @@ gpu_alloc:
     pop rax
     mov rdx,rax
     pop rbx
+    ret
+.many:
+    lea rsi,[rel s_many]
+    mov edx,s_many_n
+    jmp stop
+.fullp:
+    pop rdi
+    pop rbx
+.full:
+    xor eax,eax
     ret
 
 ; gpu_dma_copy(rdi = dst, rsi = src, rdx = bytes)
@@ -309,6 +348,7 @@ walk:
     mov rsi,rax
     mov edx,768
     call twrite
+    call ahead
     ; release
 %ifdef QMD_V02
     ; QMD v02_02 (Volta): RELEASE0 enable DW4 bit 10, address DW23 / DW24,
@@ -359,6 +399,59 @@ walk:
     pop rbx
     ret
 
+; ahead(rbx = a v03 descriptor): the program, and what the GPU fetches of it ahead, inside one allocation
+; (v02_02 names no prefetch: the program alone)
+ahead:
+    mov eax,[rbx+48*4]
+    mov ecx,[rbx+49*4]
+    and ecx,0x1ffff
+    shl rcx,32
+    or rax,rcx                        ; the program
+    lea rdx,[rax+16]                  ; and the end
+%ifndef QMD_V02
+    mov ecx,[rbx+51*4]
+    mov r8d,ecx
+    and r8d,0x1ff
+    shl r8,32
+    mov r9d,[rbx+8*4]
+    or r8,r9
+    shl r8,8                          ; where it starts to fetch
+    shr ecx,9
+    and ecx,0x1ff
+    shl ecx,8                         ; how much
+    lea r9,[r8+rcx]
+    cmp r8,rax
+    cmova r8,rax
+    mov rax,r8
+    cmp r9,rdx
+    cmova rdx,r9
+%endif
+    lea r8,[rel all_tab]
+    mov r9d,[rel nall]
+.l: test r9d,r9d
+    jz .out
+    mov rcx,[r8]
+    cmp rax,rcx
+    jb .n
+    add rcx,[r8+8]
+    cmp rdx,rcx
+    ja .n
+    ret
+.n: add r8,16
+    dec r9d
+    jmp .l
+.out:
+    lea rsi,[rel s_ahead]
+    mov edx,s_ahead_n
+; stop(rsi, edx = a message): the program ends with it
+stop:
+    mov eax,1
+    mov edi,2
+    syscall
+    mov edi,99
+    mov eax,231
+    syscall
+
 %ifdef TRACE_DATA
 ; tdata(rsi = bytes, rdx = length): them, then zeros to a multiple of 8
 tdata:
@@ -404,6 +497,10 @@ twrite:
 section .data
 fname: db 'trace.bin',0
 zeros8: dq 0
+s_ahead: db "trace: the GPU would fetch code outside the buffer it is in: too little room behind the last kernel", 10
+s_ahead_n equ $ - s_ahead
+s_many: db "trace: more allocations than all_tab holds", 10
+s_many_n equ $ - s_many
 section .bss
 alignb 16
 rec: resb 32
@@ -412,3 +509,5 @@ tfd: resd 1
 ncpu: resd 1
 alignb 8
 cpu_tab: resq 128
+nall: resq 1
+all_tab: resq 2 * ALL_MAX             ; every allocation, and the bytes asked for

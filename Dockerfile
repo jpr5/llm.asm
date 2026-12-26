@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # asm-llm images for linux/amd64 (x86-64 engine, AVX2/FMA/F16C) and
 # linux/arm64 (AArch64 engine, dotprod + LSE) from one file. Every build step
@@ -23,8 +23,10 @@
 #   docker build --target server --build-arg HF_DOWNLOAD=1 --build-arg HF_REPO=Qwen/Qwen3-4B \
 #       --build-arg MODEL_NAME=qwen3-4b -t asm-llm:server-qwen3-4b .
 
-ARG GO_VERSION=1.24.7
-ARG DEBIAN_IMAGE=debian:bookworm-slim
+# What builds the images, by digest: a tag can be given to another image. The import
+# image (docker/import) and the GPU container (scripts/gpu/container.sh) do the same.
+ARG GO_IMAGE=golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
+ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 # Replaced by --build-context hf-weights=DIR. Empty by default.
 FROM scratch AS hf-weights
@@ -55,7 +57,11 @@ COPY docker/export_weights.sh /src/docker/export_weights.sh
 COPY --from=hf-weights / /weights/
 RUN SCALE_DTYPE="$SCALE_DTYPE" HF_DOWNLOAD="$HF_DOWNLOAD" HF_REPO="$HF_REPO" HF_REVISION="$HF_REVISION" \
     WEIGHTS_IN=/weights OUT=/out/model.asmbin EXTRA_OUT=/out/extra EXPORT_PY=/src/scripts/export_weights.py \
-    sh /src/docker/export_weights.sh
+    sh /src/docker/export_weights.sh \
+ && mkdir -p /out/image/model && ln /out/model.asmbin /out/image/model/model.asmbin \
+ && touch -d @946684800 /out/image/model/model.asmbin /out/image/model
+# (always the same date: so the layer with the model is the same in every release that has the
+# same model, a registry keeps it once, and an upgrade doesn't download it again)
 
 # ---- (b) engine for TARGETARCH, built with the top-level Makefile ----
 FROM tools AS engine
@@ -93,7 +99,7 @@ COPY --from=engine /out/asm-llm /asm-llm
 # ATTEST=1 builds it with -tags attest: attestation (vTPM, SEV-SNP;
 # docs/ATTESTATION.md, scripts/tie build --attest). Default 0: standard
 # library only, no attestation code in the image.
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS frontend
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS frontend
 ARG TARGETOS
 ARG TARGETARCH
 ARG ATTEST=0
@@ -107,7 +113,7 @@ RUN case "$ATTEST" in 0) tags= ;; 1) tags=attest ;; *) echo "ATTEST is 0 or 1" >
 # the model (server/cmd/tie-crc, on the build platform). The server compares
 # the model with it at every start and refuses a damaged file (TIE_VERIFY=0
 # skips that). Standard library only: nothing is downloaded. ----
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS modelcheck
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS modelcheck
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src/server
 COPY server/go.mod server/go.sum /src/server/
@@ -117,7 +123,7 @@ COPY --from=weights /out/model.asmbin /out/model.asmbin
 RUN go build -trimpath -o /tie-crc ./cmd/tie-crc && /tie-crc write /out/model.asmbin && rm /out/model.asmbin
 
 # ---- test: worker and front-end tests on the target platform (make image-test) ----
-FROM golang:${GO_VERSION}-bookworm AS gotoolchain
+FROM ${GO_IMAGE} AS gotoolchain
 FROM ${DEBIAN_IMAGE} AS test
 ARG TARGETARCH
 RUN apt-get update \
@@ -142,7 +148,7 @@ FROM scratch AS eval
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
-COPY --from=weights /out/model.asmbin /model/model.asmbin
+COPY --from=weights /out/image/ /
 COPY --from=licenses / /licenses/
 USER 65532:65532
 ENTRYPOINT ["/asm-llm", "-m", "/model/model.asmbin"]
@@ -157,7 +163,7 @@ ARG KEV_HEAD=""
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
-COPY --from=weights /out/model.asmbin /model/model.asmbin
+COPY --from=weights /out/image/ /
 COPY --from=modelcheck /out/model.asmbin.crc /model/model.asmbin.crc
 COPY --from=weights /out/extra/ /model/
 COPY --from=frontend /out/server /server

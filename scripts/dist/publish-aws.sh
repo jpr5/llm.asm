@@ -20,6 +20,10 @@
 #   IMDS_SUPPORT      v2.0 (default): instances of the AMI get IMDSv2 only
 #                     (the image asks for its token with an IMDSv2 session);
 #                     none: leave it to the launch
+#   TPM_SUPPORT       v2.0 (default): the AMI's instances have a NitroTPM, with
+#                     which the image proves what it runs (docs/ATTESTATION.md).
+#                     Such an AMI starts only on instance types that have one;
+#                     none: an AMI without
 #   DEFER_PUBLIC=yes  with VISIBILITY=public: every check for a public AMI
 #                     except the quota, then the AMI and its copies, but no
 #                     launch permission and no IMG.aws.txt yet. public-amis.sh
@@ -47,6 +51,12 @@
 # which anyone can read with describe-images and compare with the release's
 # .sha256. The AMI ids are written to IMG.aws.txt for the release.
 #
+# A GPU image whose model has a base in bases.tsv is written on top of that
+# instead: AWS then stores, and we upload, only what differs (share-aws.py,
+# which checks the model's sha256 on both sides first). The disk is the same,
+# byte for byte. Without a base, or when anything about it isn't right, the
+# whole image goes in as above.
+#
 # Run again after a failure it goes on where it stopped: an AMI of this name
 # whose description has this raw image's sha256 is taken up, in each region;
 # any other is refused, before the upload.
@@ -73,6 +83,8 @@ row "$1"
 [ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
 : "${AWS_REGION:=us-west-2}"
+: "${TPM_SUPPORT:=v2.0}"
+case $TPM_SUPPORT in v2.0 | none) ;; *) die "TPM_SUPPORT is v2.0 or none" ;; esac
 : "${PUBLISH_REGIONS:=$AWS_REGION}"
 : "${PREFIX:=dist}"
 : "${SNAPSHOT_ID:=}"
@@ -106,7 +118,9 @@ case ${GPU_FAMILY:-} in
 nvidia-ga10x) GPU_DESC=", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 nvidia-ad10x) GPU_DESC=", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 esac
-DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA"
+case $R_MODEL in muse-glimmer-*) POLICY=", under Meta's usage policy" ;; *) POLICY="" ;; esac
+DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC$POLICY, raw image sha256 $ISHA"
+[ ${#DESC} -le 255 ] || [ ! -f "$IMG.sha256" ] || die "the description has ${#DESC} characters, AWS takes 255: $DESC"
 case " $PUBLISH_REGIONS " in *" $AWS_REGION "*) ;; *) PUBLISH_REGIONS="$AWS_REGION $PUBLISH_REGIONS" ;; esac
 # shellcheck disable=SC2086
 NREG=$(printf '%s\n' $PUBLISH_REGIONS | wc -l | tr -d ' ')
@@ -235,7 +249,20 @@ if [ "$VISIBILITY" = public ]; then
 	fi
 fi
 
-# 1. upload and import as a snapshot
+# 1. a GPU image on top of its model's base, if there is one ...
+if [ -z "$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ]; then
+	if [ -n "$DRY_RUN" ]; then
+		say "+ $(q python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME")   # if bases.tsv has one; else:"
+	elif SNAPSHOT_ID=$(python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME" \
+	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA"); then
+		say "# $SNAPSHOT_ID: the image, on top of its model's base"
+	else
+		SNAPSHOT_ID=""
+		say "# written whole"
+	fi
+fi
+
+# ... or upload and import it whole as a snapshot
 if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 	if [ -z "$DRY_RUN" ] && ! aws iam get-role --role-name vmimport >/dev/null 2>&1; then
 		say "# note: no IAM role 'vmimport' could be read; import-snapshot needs it (docs/DISTRIBUTION.md)"
@@ -273,8 +300,8 @@ else
 	fi
 	set --
 	[ "$IMDS_SUPPORT" = none ] || set -- --imds-support "$IMDS_SUPPORT"
-	# the GPU image attests with NitroTPM (docs/ATTESTATION.md); an AMI can't get one later
-	[ -z "${GPU_FAMILY:-}" ] || set -- "$@" --tpm-support v2.0
+	# the images attest with NitroTPM (docs/ATTESTATION.md); an AMI can't get one later
+	[ "$TPM_SUPPORT" = none ] || set -- "$@" --tpm-support "$TPM_SUPPORT"
 	cap AMI aws ec2 register-image --name "$AMI_NAME" --description "$DESC" \
 		--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
 		--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \

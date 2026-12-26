@@ -309,6 +309,7 @@ Qwen's `Qwen3-30B-A3B-Q4_K_M.gguf` (Qwen/Qwen3-30B-A3B-GGUF at e4d4baf, 18,556,6
 | Prompt ids of 8 chat prompts (the file's template by jinja2, llama.cpp's tokenizer) and 4 raw texts | Apple M5 Max (Linux arm64 container); m7i.4xlarge | chat equal on 8 of 8; raw equal on 3 of 4 (the fourth holds the text `<\|start\|>`, which `--raw` reads as text) |
 | 64 greedy tokens after the 8 chat prompts, logits at every position against llama.cpp's | the same | text equal on 5 of 8; top-1 agreement 592 of 629; KL mean 3.2e-2, median 6.0e-3 against flash attention off (3.4e-2 / 4.9e-3 against its default, flash attention on); llama.cpp's own flash attention on against off: 4.3e-2 / 5.4e-3 |
 | Exact mode: 726 prompt tokens and 16 written, 4 and 16 threads, prompt in chunks and one token at a time | ARM64: m8g.4xlarge (exact and run-time builds); x86: m7i.4xlarge (AVX-512 VNNI kernels and `--kernel avx2`); at 2 and 4 threads on GitHub runners (run 48191325865): Neoverse-N2 (both ARM64 builds) and AMD EPYC 9V74 (Zen 4); on the tree with Gemma 4 E2B / E4B / 26B-A4B and Qwen3-Next, an Apple M5 Max (Linux arm64 container: both ARM64 builds; x86 engine under Rosetta 2, AVX2 kernels) at 4 and 16 threads | one md5 of the logits (`ca255f4897e95bc184049598898c36f7`) and one of the tokens (`c74c3faba93dde3a2b60f0c7bda9c67d`) over all 48 runs |
+| Apple GPU, December 25, 2026: the recorded answers in exact mode; 48 written tokens in fast mode against exact mode after three chat prompts; `tie-serve` in both modes | Apple M5 Max, 40-core GPU ([METAL.md](METAL.md#gpt-oss-the-gptoss-program)) | 5 of 5; the same tokens; the same right answer |
 | gpt-oss on generated files, `make test-gptoss-cross` (logits, chunks, threads, x86 against ARM64), `make test-gptoss-a64`, `make test-gptoss-x86` | m8g.4xlarge (`test-gptoss-a64`), m7i.4xlarge (`test-gptoss-x86`); GitHub runners (runs 48186772239, 48189801895): Xeon 6975P-C (cross, natively and ARM64 under qemu; `test-gptoss-x86`), Neoverse-N2 (`test-gptoss-a64`); with Gemma 4 E2B / E4B / 26B-A4B and Qwen3-Next in the tree, an x86-64 Xeon with AVX-512 VNNI (cross, ARM64 under qemu, the run-time build also with `--kernel il8mmla`) and an Apple M5 Max (`test-gptoss-a64`, Linux arm64 container) | pass; the Go server tests pass too |
 | Existing families after the change: `test-gemma-cross`, `test-gguf-x86 GGUF_A64=1`, `test-phi3-x86`, `test-spm-x86`, and the ARM64 equivalents | GitHub runners (runs 48186772239, 48189801895); with Gemma 4 E2B / E4B / 26B-A4B and Qwen3-Next in the tree, `test-gemma-cross`, `test-gguf-x86 GGUF_A64=1`, `test-cpu-line` and `moe_test.py` on the Qwen3.5 build on an x86-64 Xeon (ARM64 under qemu) and `test-gemma-a64`, `test-gguf-a64` and `test-moe-a64` on an Apple M5 Max (Linux arm64 container) | pass (two refusal tests updated for the template line that now names gpt-oss), but for `test-phi3-a64` on the Neoverse-N2 runner: its fast build parts from the reference at a near-tie on `synth-phi3.gguf` (KL 4.6e-5), the same on main's tree |
 
@@ -373,18 +374,54 @@ The same file (sha256 checked on the machine), r7i.4xlarge (Sapphire Rapids, AVX
 | The generated `nemotron_h_moe` files with Q5_0 experts at 1 and 3 threads and one token at a time, in exact mode, `--fast` and `--kernel avx2`, against the build that widened them to Q8_0 at load | the same | the same bytes on every run |
 | `make AVX1=1 isa-check`, `make FAST_Q8=0 AVX1=1 isa-check` | the same | no instruction past AVX1 in either binary |
 
+## Nemotron 3.5 Lightning 30B-A3B, Q4_0, real file
+
+ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (`ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` at 75d8aba, 18,898,091,616 B, sha256 `b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b`), exact mode, 8 threads, on December 24, 2026.
+
+| Check | Where | Result |
+|---|---|---|
+| The five reference answers with every token's log-probabilities (`tests/exact/answers.py record`) | r8gd.2xlarge (Graviton4) and r6id.2xlarge (Ice Lake) | the same on both |
+| All logits after prompts of 1, 3, 20, 40, 106, 130, 600 and 2,000 tokens, and of 600 one token at a time | the same | the same bytes on both, and one at a time as in chunks |
+| Memory while it runs (peak resident, a context of 2,560 tokens) | m8g.4xlarge (Graviton4) and m7a.4xlarge (Zen 4), 16 threads | 19.1 GB on ARM64, 19.2 GB on x86-64 |
+| The experts in 4 bits, in groups of 16 rows ([DESIGN.md](../aarch64/DESIGN.md)): all logits after prompts of 1, 3, 20, 40, 130, 600 and 2,000 tokens | m8g.4xlarge, m6g.4xlarge (Graviton2, no i8mm), m7i.4xlarge (Sapphire Rapids), m7a.4xlarge, 16 threads; r6id.2xlarge, 8 threads | the same bytes on all five, and those of the row above, where the experts were 8-bit rows (ARM64) and Q5_0 rows (x86-64) |
+| The same after 600 tokens, with 3 threads, one token at a time, and with the AVX2 kernels | 3 threads: all five; one at a time: all but the m7i; AVX2: the three x86-64 machines | the same bytes |
+| The five reference answers with the experts in 4 bits | m8g.4xlarge, m6g.4xlarge, m7a.4xlarge, and m7i.4xlarge also with `--kernel vnni` and `--kernel avx2` | 5 of 5 on every run |
+| Logits against llama.cpp's over `scripts/eval_texts` and this repository's docs, 10 chunks of 512 tokens (`scripts/quality/quality.py` with `--engine-arg=--exact`) | r6id.2xlarge | same top token 95.3%, mean KL 0.0064, perplexity 12.080 against 12.095; llama.cpp's own `--kl-divergence` agrees |
+
 ## Nemotron 3.5 Lightning 30B-A3B (Q4_0 experts): generated files
 
-ggml-org's Q4_0 file (18.9 GB) hasn't been loaded: these are small random files with its layout (`synth-nm35.gguf`: Q4_0 experts, 16 heads on a KV head, `add_bos_token` false).
+These are small random files with the layout of ggml-org's Q4_0 file (`synth-nm35.gguf`: Q4_0 experts, 16 heads on a KV head, `add_bos_token` false).
 
 | Check | Where | Result |
 |---|---|---|
 | `make test-nemotron-cross`: logits against `scripts/arch_ref.py`, 1 and 3 threads, chunks and one token at a time, token and chat ids, a file with every matrix Q4_0 | x86-64 (2 vCPU cloud host) with ARM64 under qemu | pass; every exact binary gives the same bytes |
-| The same file with the Q4_0 experts written as Q8_0 blocks of the codes `c - 8` | the same | the same bytes as the Q4_0 file |
+| The same file with the Q4_0 experts written as Q8_0 blocks of the codes `c - 8`: all of them, the up rows alone, the down rows alone | the same | the same bytes as the Q4_0 file |
+| The same runs with the x86-64 engine's AVX2 kernels, and with the ARM64 engine on a CPU without i8mm (`qemu-aarch64 -cpu neoverse-n1`); the ARMv8.0 build (`-cpu cortex-a72`) on the files with experts | x86-64 (Zen 4) with ARM64 under qemu | the same bytes |
 | The first token: `<s>` for the Nemotron 3 file, none for the 3.5 one, chat and `--raw`; also with 3.5's own chat template from the model's file, one user message, thinking off | the same | the ids of the template rendered by jinja2 |
 | Thinking, for Nemotron 3 and 3.5 and Granite 4.2: `-p` without a switch, with `--think` and `--no-think` on both engines; the Go server's conversations (`TestThinkTemplate`) and the no-OS images' (`make test-chat-x86`, `test-chat-a64`) | the same | the prompts of the files' own templates in jinja2, which render alike in the three models' files |
 | `models_test.py`'s `load-q40`, `nemotron-35`, `ask-nemotron-35` against the reference | the same, both engines | the contract's bytes |
 | Q4_0 blocks decoded by `scripts/gguf_to_asmbin.py` against the `gguf` package | the same | bit for bit |
+
+## Mixtures of experts in groups of 16 rows: real files
+
+The files are those of `scripts/dist/pins`, each checked against its sha256 on the machine.  The machines were an m8g.4xlarge (Graviton4), an m6g.4xlarge (Graviton2, no i8mm), an m7i.4xlarge (Sapphire Rapids, AMX) and an m7a.4xlarge (Zen 4), at 16 threads, on December 25, 2026.
+
+| Check | Result |
+|---|---|
+| The five recorded reference answers in exact mode (`tests/exact/answers.py run`): Nemotron 3 Nano 30B-A3B, gpt-oss-20b, Gemma 4 26B-A4B UD-Q4_K_M, Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Qwen4-35B-A3B UD-IQ4_XS | 5 of 5 for each model on each machine |
+| The 64 tokens written in exact mode after prompts of 512 and 2,048 tokens, three times each: Nemotron 3 Nano 30B-A3B, Gemma 4 26B-A4B and Qwen3-30B-A3B | the same text every time and on all four machines |
+
+## Mixtures of experts in groups of 16 rows: generated files
+
+How the experts are laid out: [DESIGN.md](../aarch64/DESIGN.md).  These are small random files of each family; ARM64 ran under qemu on an x86-64 machine (Zen 4), December 25, 2026.
+
+| Check | Result |
+|---|---|
+| `make test-moe-cross` (Qwen3, Qwen3-Next and Qwen3.5 mixtures): one-token prompts against the reference's logits and experts; 1, 3, 8 and 17 threads; prompts in chunks and one token at a time; the x86-64 engine with its AVX-512 VNNI kernels (experts in groups) and its AVX2 kernels (plain rows), and both ARM64 builds | pass; the same bytes in exact mode from all four |
+| `make test-gemma-cross`, `test-gptoss-cross`, `test-nemotron-cross`, `test-granite-cross`: the same for the other families | pass; the same bytes in exact mode |
+| `make test-qwen4-cross`: Qwen4 after prompts of 1, 6, 40 and 150 tokens, the logits after them; 1, 3 and 8 threads, chunks and one token at a time; the same engines, and the ARM64 one on a CPU without i8mm | pass; the same bytes in exact mode |
+| The ARMv8.0 build, which keeps plain rows (`qemu-aarch64 -cpu cortex-a72`): `make test-portable-a64`; the checks of `test-moe-a64` and `test-gptoss-a64` with it | pass |
+| Qwen4's n-gram table (`make test-qwen4-ready-x86`, `test-qwen4-ready-a64`): a table file that isn't in the page cache is there once the engine is ready | pass; an engine built without that step fails the check |
 
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 

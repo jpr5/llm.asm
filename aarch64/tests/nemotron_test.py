@@ -27,14 +27,15 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
   synth-nm35.gguf   nemotron_h_moe as Nemotron 3.5 Lightning's Q4_0 file: dim 288, 16 heads on one KV
                     head, experts of width 160 with up and down rows Q4_0, every other matrix Q8_0;
                     add_bos_token false and the 3.5 template
-  synth-nm35q8.gguf the same file with the Q4_0 blocks as Q8_0 ones of the same weights (codes c - 8)
+  synth-nm35q8.gguf the same file with the Q4_0 blocks as Q8_0 ones of the same weights (codes c - 8);
+                    -nm35up: only the down experts so, -nm35dn: only the up ones
   synth-nm40.gguf   synth-nm.gguf's layers with every matrix Q4_0
 
   logits  the last position's logits after prompts of 5, 17 and 40 tokens against the reference
           with matmul inputs rounded to Q8_0 blocks (as granite_test.py)
   same    every exact binary: all-position logits and 8 generated tokens at 1 and 3 threads, one
           token at a time and in chunks, the same bytes; fast binaries: their own bytes at 1 and 3;
-          nm35 and nm35q8: one set of bytes for both
+          nm35, nm35up, nm35dn and nm35q8: one set of bytes for all
   tok     --raw texts on the pixtral / tekken files: the reference tokenizer's ids (BOS first;
           none in the 3.5 file)
   chat    -p TEXT: the ids of the file's template rendered with jinja2, without a switch, with
@@ -140,7 +141,7 @@ def vocabulary(rng):
 
 
 def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, kvh=2, hd=32, H=6, N=16, G=2,
-          conv=4, template=TPL, pre=b"pixtral", types=None, untied=True, hidden_of=None, extra=(), gated=False,
+          conv=4, template=TPL, pre=b"pixtral", types=None, untied=True, hidden_of=None, extra=(), drop=(), gated=False,
           E=8, K=4, F=32, Fsh=64, P=32):
     """A nemotron_h (or nemotron_h_moe) GGUF file in bytes."""
     types = types or {}
@@ -173,7 +174,7 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
              ("tokenizer.chat_template", STR, template), ("general.quantization_version", U32, 2)]
     for k in extra:
         keys = [x for x in keys if x[0] != k[0]] + [k]
-    blobs = [kv(*k) for k in keys]
+    blobs = [kv(*k) for k in keys if k[0] not in drop]
     blobs.append(arr(a + ".feed_forward_length", U32, [F if moe and f else f for f in ffl]))
     blobs.append(arr(a + ".attention.head_count_kv", U32, [kvh if c == "A" else 0 for c in pattern]))
 
@@ -271,7 +272,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--native", action="append", default=[], help="NAME=PATH, run without --run")
     ap.add_argument("--only", default="")
-    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5,nm35,nm35q8,nm40")
+    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5,nm35,nm35q8,nm35up,nm35dn,nm40")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     only = set(a.only.split(",")) if a.only else None
@@ -299,11 +300,12 @@ def main():
     if "nme5" in tags:
         put("nme5", build(rng, vocab, moe=True, dim=288, F=160, types={"up_sh": T_Q5_1, "down_exps": T_Q5_0}))
     mats = ("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up", "down", "up_sh", "down_sh")
-    for tag, t in (("nm35", T_Q4_0), ("nm35q8", T_Q4_AS_Q8)):
-        if tag in tags:                             # the same draws in both
+    for tag, tu, td in (("nm35", T_Q4_0, T_Q4_0), ("nm35q8", T_Q4_AS_Q8, T_Q4_AS_Q8),
+                        ("nm35up", T_Q4_0, T_Q4_AS_Q8), ("nm35dn", T_Q4_AS_Q8, T_Q4_0)):
+        if tag in tags:                             # the same draws in all
             put(tag, build(np.random.default_rng(35), vocab, moe=True, dim=288, heads=16, kvh=1, F=160,
                            template=TPL35, extra=[("tokenizer.ggml.add_bos_token", BOOL, False)],
-                           types=dict(dict.fromkeys(mats, T_Q8_0), up_exps=t, down_exps=t)))
+                           types=dict(dict.fromkeys(mats, T_Q8_0), up_exps=tu, down_exps=td)))
     if "nm40" in tags:
         put("nm40", build(rng, vocab, types=dict.fromkeys(mats, T_Q4_0)))
     fails = 0
@@ -311,7 +313,7 @@ def main():
 
     prompt = ("the cat and the dog are 12 34 567 exact bytes, fast and same; it's ok they'LL "
               "x  12 y q 1 2  3 HelloWorld the model of the engine")
-    logit_tags = [t for t in tags if t in files]
+    logit_tags = [t for t in tags if t in files and t not in ("nm35up", "nm35dn")]     # (those in "same" alone)
     if want("logits"):
         for tag in logit_tags:
             g = ga_files[tag]
@@ -341,7 +343,7 @@ def main():
                     fails += not ok
     if want("same"):
         exact_bytes = {}
-        for tag in logit_tags:
+        for tag in [t for t in tags if t in files]:
             g = ga_files[tag]
             ids = arch_ref.tokenizer(g).raw(prompt)[:40]
             groups = {"exact": exact}
@@ -369,11 +371,12 @@ def main():
                 print("%s same %s %s: %s" % ("ok  " if ok else "FAIL", tag, kind, ", ".join(sorted(seen))
                                              if ok else "; ".join("%s %s" % (k, hash(v)) for k, v in seen.items())))
                 fails += not ok and len(seen) > 0
-        if exact and "nm35" in exact_bytes and "nm35q8" in exact_bytes:
-            ok = len(exact_bytes["nm35"]) == 1 and exact_bytes["nm35"] == exact_bytes["nm35q8"]
-            print("%s same nm35 and nm35q8 exact: Q4_0 experts give the bytes of the same weights as Q8_0"
-                  % ("ok  " if ok else "FAIL"))
-            fails += not ok
+        for tag in ("nm35", "nm35up", "nm35dn"):
+            if exact and tag in exact_bytes and "nm35q8" in exact_bytes:
+                ok = len(exact_bytes[tag]) == 1 and exact_bytes[tag] == exact_bytes["nm35q8"]
+                print("%s same %s and nm35q8 exact: Q4_0 experts give the bytes of the same weights as Q8_0"
+                      % ("ok  " if ok else "FAIL", tag))
+                fails += not ok
     if want("tok"):
         texts = PIECES + ["the 2024 model, 3 cats", "  123 4567 89", "a\n\n12\tb", "it's 1,234.5!",
                           "HelloWorld ABCdef xyZ"]

@@ -25,6 +25,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "trace"))
+from as_ada import as_ada  # noqa: E402
 OUT, Q3, Q35, Q35X = [os.path.abspath(a) for a in sys.argv[1:5]]
 IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_code_end",
           "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
@@ -38,19 +40,6 @@ bad = 0
 def symbols(prog):
     r = subprocess.run(["nm", "-n", prog], capture_output=True, text=True, check=True).stdout
     return [(int(a, 16), n) for a, _, n in (x.split() for x in r.splitlines()) if "." not in n]
-
-
-def as_ada(prog, out):
-    """a copy of prog whose pack takes the GPU for an Ada one (kh_isa = 2)"""
-    va = dict((n, a) for a, n in symbols(prog))["kh_isa"]
-    b = bytearray(open(prog, "rb").read())
-    off, n = struct.unpack_from("<Q", b, 32)[0], struct.unpack_from("<H", b, 56)[0]
-    for i in range(n):
-        t, _, o, v, _, fs = struct.unpack_from("<IIQQQQ", b, off + 56 * i)
-        if t == 1 and v <= va < v + fs:
-            struct.pack_into("<I", b, o + va - v, 2)
-    open(out, "wb").write(b)
-    os.chmod(out, 0o755)
 
 
 def long_context(gguf, key, out):
@@ -86,8 +75,8 @@ def launches(syms):
             q = struct.unpack_from("<64I", b, p + 16)
             pa = q[48] | ((q[49] & 0x1ffff) << 32)
             base, size = next(a for a in reversed(allocs) if a[0] <= pa < a[0] + a[1])
-            # the image the allocation holds: its bytes and 16 KiB, in whole pages
-            st, = (s for s, e in IMAGES.items() if (addr[e] - addr[s] + 16384 + 4095) & -4096 == size)
+            # the image the allocation holds: its bytes and 20 KiB (qmd3.asm, CODE_ROOM), in whole pages
+            st, = (s for s, e in IMAGES.items() if (addr[e] - addr[s] + 20480 + 4095) & -4096 == size)
             out.append((names.get(addr[st] + pa - base, "?"), struct.unpack_from("<32Q", b, p + 272 + 0x160), q[12:15], allocs))
             p += 16 + 1024
             continue

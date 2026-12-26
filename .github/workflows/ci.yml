@@ -242,6 +242,8 @@ jobs:
         run: |
           python3 scripts/test_model_check.py build/asm-llm
           python3 scripts/test_model_check.py build/avx1/asm-llm
+      - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
+        run: make test-hostile-files
       - name: Quality check and calibration tools (make test-eval)
         run: make test-eval
       - name: scripts/tie check and the template rewrite (make test-tie)
@@ -629,18 +631,6 @@ jobs:
           cd server && ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin \
             go test -count=1 -run 'Structured|ResponseFormat|EncodeGrammar' .
 
-      # Go is memory-safe only without data races; the race detector checks
-      # the whole front end (queue, pool, streaming, stalls, attestation)
-      # against the x86 engine, default and attest builds.
-      - name: Go front end under the race detector
-        if: matrix.size == '0.6b' && matrix.arch == 'x86'
-        run: |
-          cd server
-          export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
-          # (not the comparisons with scripts/tie: they start hundreds of programs, and run without -race above)
-          go test -race -count=1 -timeout 30m -skip AsTheScript ./...
-          go test -race -count=1 -timeout 30m -tags attest .
-
       - name: Restore converted model cache
         id: model-cache
         uses: actions/cache@v6
@@ -670,6 +660,42 @@ jobs:
         with:
           name: structured-${{ matrix.arch }}-${{ matrix.size }}
           path: build/structured/
+
+  # Go is memory-safe only without data races; the race detector checks
+  # the whole front end (queue, pool, streaming, stalls, attestation)
+  # against the x86 engine, default and attest builds.  tie's own tests take
+  # longest: a job of their own.
+  race:
+    name: Go under the race detector (${{ matrix.what }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [server, tie]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - name: The engine and the synthetic models
+        run: make && make synth-models
+      - name: go test -race
+        run: |
+          cd server
+          export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
+          # (not the comparisons with scripts/tie: they start hundreds of programs, and run without -race elsewhere)
+          if [ "${{ matrix.what }}" = tie ]; then
+            go test -race -count=1 -timeout 40m -skip AsTheScript ./cmd/tie
+          else
+            go test -race -count=1 -timeout 30m -skip AsTheScript $(go list ./... | grep -v '/cmd/tie$')
+            go test -race -count=1 -timeout 30m -tags attest .
+          fi
 
   structured-compare:
     name: structured output, x86 = arm64

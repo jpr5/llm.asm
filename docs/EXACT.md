@@ -156,6 +156,8 @@ Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is
 
 Some matrices are one to the engine and have one row format for prompts: `ffn_gate` with `ffn_up`, and, except in the Qwen3.5 layouts (each its own type there), `attn_q`, `attn_k` and `attn_v` of a layer. Where all of such a group are Q4_K they run as Q4_K; otherwise each becomes Q8_0 rows, a Q4_K one among them by the float route. (While generating, the table at the top applies: a Q4_K `q` and `k` beside a Q6_K `v` are then read as Q4_K.)
 
+An LM head of its own in Q4_K (`output.weight`) becomes Q8_0 rows by the float route in Qwen3.5, the Qwen mixtures of experts and Qwen4, for prompts and while generating. The CPU engines refuse a dense file of another family with such a head, Muse Glimmer's excepted.  A Mac's GPU makes those rows too.  On NVIDIA there is no kernel that makes them for these families, so exact mode refuses the file there (`make test-exact-gpu-prompts-heads`); up to v0.8.7 it read the head as Q4_K and gave other bytes.
+
 ### MXFP4 (gpt-oss's experts)
 
 Row: `K/2` bytes of codes, then `K/32` scale bytes `e`. Byte `j` of a block of 32 holds weight `j` in its low nibble and weight `16 + j` in its high one. The code's three low bits stand for `V = 0, 1, 2, 3, 4, 6, 8, 12`, the high bit for the sign, and the block's scale is `ws = 2^(e - 128)` (half the format's `2^(e - 127)`, since `V` is twice its values; subnormal for `e < 2`). With the integers `V` as codes and `ws` as the scales the steps are Q8_0's.
@@ -471,6 +473,14 @@ The engine sends logits' log-probabilities (above) and hidden vectors (the resid
 - **`/v1/decide`**: an option's log-probability is the sum of its tokens' `ln p` in order (the engine's). `m` the largest, the choice the first that has it; `K` the sum of `exp(lp_i - m)` in order; `p_i = exp(lp_i - m) / K`; `option_mass = min(1, exp(m) * K)`.
 - **`/v1/systemone`** (Kev): with the head's matrices as binary32 values, `q_i = b_i + (fma chain over j of W_ij v_j, from 0)` for the `<decide>` token's vector, `k` likewise for each option's; the option's logit `z = (fma chain over i of k_i q_i, from 0) * scale`; `p_i = exp((z_i - max z) / T)` over their sum in order. The score is the `fma` chain of `i * p_i`. A choice's confidence: `p` over its sum again, `(max p - 1/K) / (1 - 1/K)`. A score's: `max(0, 1 - E / D)`, `E` the `fma` chain of `p_i * |i - mode|`, `D` the mean of `|i - (K-1)/2|`; 1 for one option. Those numbers are given with 4 decimals, the exact binary64 value rounded to nearest, ties to even.
 
+### How numbers are written
+
+An answer's numbers are part of its bytes: the values of `/v1/embeddings` (binary32), the scores, probabilities and log-probabilities (binary64), and a receipt's `temperature` and `top_p` (binary32). Each is written in the fewest decimal digits that read back as the same number. Where several texts have that many digits, it's the one nearest to the number, and of two equally near the one whose last digit is even: 2^-12 as a binary32 is `0.00024414062`. (At a power of two the nearest may not read back; then it's the nearest that does.) Every release has written them so, containers and no-OS images alike.
+
+The binary32 values have an exponent (`6.1035156e-05`) below 1e-4 and from 1e6, the binary64 ones in JSON below 1e-6 and from 1e21; `/v1/systemone` writes them as Python does.
+
+The server does this itself (`server/internal/decimal`), because Go's own choice between two equally near texts isn't fixed: Go 1.26 writes 2^-12 with a 3 at the end, and no other binary32 value differently (all were compared). The no-OS images have it in `platform/fmt.s` and `fmt.asm`. `make test-decimal` holds the server to the text of every binary32 value, `make test-fmt-a64` and `test-fmt-x86` the images to the server.
+
 ## Golden suite
 
 `tests/exact/` holds the contract's executable form and the checks that hold every kernel family to it.
@@ -505,7 +515,7 @@ The requests: a short prompt, a conversation (an old answer in the prompt), code
 make exact-answers URL=http://localhost:8080
 ```
 
-asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). The no-OS images and the GPU engines give no log-probabilities, so there the token ids and the text are compared.  An engine without receipts (the Apple GPU's, and an embedding model on an NVIDIA GPU) does not name its model file: you name it, `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`, and for a chat the text, the counts and the finish reason are compared.  A server that gives neither a receipt nor its version needs `--arithmetic tie-exact/0.2` too, which is then your word. To run every model found in a directory, one server after the other:
+asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). The no-OS images and the GPU engines give no log-probabilities, so there the token ids and the text are compared.  An engine without receipts (the Apple GPU's up to v0.8.6, and an embedding model on an NVIDIA GPU) does not name its model file: you name it, `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`, and for a chat the text, the counts and the finish reason are compared.  A server that gives neither a receipt nor its version needs `--arithmetic tie-exact/0.2` too, which is then your word. To run every model found in a directory, one server after the other:
 
 ```bash
 tests/exact/answers.py run --server build/server/server --engine build/asm-llm --engine35 build/asm-llm-qwen35 --models DIR
@@ -529,7 +539,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
 | Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: amd, arm64, nvidia, x86-64 |
-| Qwen3.5 | yes | yes (not 27B) | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3.5 | yes | yes (27B on the L40S only) | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, x86-64 |
 | Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q4_k_m: arm64, x86-64; llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, x86-64 |
@@ -540,21 +550,21 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Granite 4.1, 4.2 | yes | yes | no | no | covered | granite-4.1-3b-q4_k_m: arm64, x86-64; granite-4.1-8b-q4_k_m: arm64, x86-64; granite-4.2-3b-q4_k_m: arm64, x86-64 |
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
 | SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
-| Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
-| Muse Glimmer 1.5 30B | yes | no | no | no | covered | muse-glimmer-1.5-30b-q4_k: arm64, x86-64 |
-| Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
+| Gemma 4 E2B, E4B, 12B, 31B | yes | 12B on the A10G, L4 and L40S, 31B on the L40S; E2B and E4B refuse to start | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-31b-it-q4_k_m: arm64, nvidia; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
+| Muse Glimmer 1.5 30B | yes | on the A10G, the L4 and the L40S, Meta's Q4_K file; others refuse to start | no | no | covered | muse-glimmer-1.5-30b-q4_k: arm64, nvidia, x86-64 |
+| Nemotron 3 Nano 4B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
-| Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
+| Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Next | yes | no | no | no | covered | qwen3-next-80b-a3b-instruct-q4_k_m: arm64, x86-64 |
-| Qwen4 | yes | on the L4, Unsloth's UD-IQ4_XS; others refuse to start | no | yes | covered | qwen4-35b-a3b-ud-iq4_xs: arm64, nvidia, x86-64; qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
-| gpt-oss | yes | no | no | no | covered | gpt-oss-20b-mxfp4: arm64, x86-64 |
-| Gemma 4 26B-A4B | yes | no | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64 |
-| Nemotron 3 Nano 30B-A3B | yes | no | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64 |
+| Qwen4 | yes | on the A10G, L4 and L40S, Unsloth's UD-IQ4_XS; others refuse to start | no | yes | covered | qwen4-35b-a3b-ud-iq4_xs: arm64, nvidia, x86-64; qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
+| gpt-oss | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | gpt-oss-20b-mxfp4: arm64, metal, nvidia, x86-64 |
+| Gemma 4 26B-A4B | yes | on the A10G, L4, L40S and RTX PRO 4500; others refuse to start | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64; gemma-4-26b-a4b-it-ud-q4_k_m: arm64, nvidia, x86-64 |
+| Nemotron 3 Nano and 3.5 Lightning 30B-A3B | yes | 3.5 Lightning on the A10G, L4, L40S and RTX PRO 4500; others refuse to start | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64; nemotron-3.5-lightning-30b-a3b-q4_0: arm64, nvidia, x86-64 |
 
 What the table does not say:
 
-- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has exact mode for Unsloth's UD-IQ4_XS, on the L4, with a context of 2,048 tokens ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)); other GPUs and other files refuse to start. On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them, and refuses the others and the mixtures of experts: 0.2 has run there with those, on an RTX PRO 6000 ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B; others refuse it. Qwen4 has exact mode for Unsloth's UD-IQ4_XS, on the same three, with a context of up to 32,768 tokens on the A10G and the L4 and of 2,048 on the L40S ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)); other GPUs and other files refuse to start. Gemma 4 26B-A4B has it on the A10G, the L4 and the L40S, where Unsloth's UD-Q4_K_M ran, the 12B on the same three, and the 31B on the L40S ([GPU-OPS.md](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)); other GPUs refuse to start. gpt-oss-20b has it on the A10G, the L4 and the L40S ([GPU-OPS.md](GPU-OPS.md#gpt-oss-on-sm86)), and other GPUs refuse it in both modes. Nemotron 3 Nano 4B and ggml-org's Q4_0 file of Nemotron 3.5 Lightning have it on the A10G, the L4 and the L40S ([GPU-OPS.md](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)). So has Muse Glimmer for Meta's Q4_K file, on the A10G, the L4 and the L40S ([GPU-OPS.md](GPU-OPS.md#muse-glimmer)). On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them: 0.2 has run there with those, on an RTX PRO 6000. On an RTX PRO 4500 it also starts for Unsloth's UD-Q4_K_M file of Gemma 4 26B-A4B and ggml-org's Q4_0 file of Nemotron 3.5 Lightning, which gave their recorded answers there. It refuses the others ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 - **AMD.** The Radeon PRO V710 has exact mode for Qwen3 files with attention heads of 128 values, rows of a multiple of 256, and Q8_0, Q4_K and Q6_K matrices. The container takes Qwen3-4B (Q4_K_M, Q8_0) and Qwen3-8B (Q4_K_M) alone, the real files that have run there. No card has run the kernels for RDNA2 and RDNA4: the engine refuses exact mode there and says so.
 - **The cards 0.2 has run on**, and what was compared: [GPU-OPS.md](GPU-OPS.md#tie-exact02-on-the-cards). The table lists an engine only for answers it gave with 0.2. The other files NVIDIA has exact mode for ran there with 0.1 and gave its answers, which are the same bytes as 0.2's.
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.

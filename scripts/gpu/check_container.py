@@ -7,7 +7,9 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
   the index    one linux/amd64 image, and buildx's SBOM (SPDX) and provenance (SLSA) of that image
   the files    the server, the engine, the model and its check file, the licences, and for amd-v710 AMD's firmware:
                no other. All of them can be read, and every directory entered, without a capability
-  the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names
+  the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names. In an image that
+               downloads its model (a fetch row) there is none, and its settings are the pin file's: the address, the
+               sha256 and the size, of a PLE table too, and a volume for them
   the notices  NOTICE.TXT, filled in, and the licence texts it names as they are in licenses/
   amd-v710     the five firmware files and LICENSE.amdgpu byte for byte as pinned in gpu/firmware.pins, that licence in
                /licenses too, and the notice for it in NOTICE.TXT. The other family has none of it
@@ -47,9 +49,28 @@ def amd_pins():
     return commit, files
 
 
-def model_pin(row):
+def model_pins(row):
+    """[[repository, commit, file, sha256, size, ...]]: the model, and a Qwen4 model's PLE table"""
     with open(os.path.join(ROOT, "scripts", "dist", "pins", row + ".tsv")) as f:
-        return next(x.rstrip("\n").split("\t")[3] for x in f if x.strip() and not x.startswith("#"))
+        return sorted((x.rstrip("\n").split("\t") for x in f if x.strip() and not x.startswith("#")), key=len)
+
+
+def model_pin(row):
+    return model_pins(row)[0][3]
+
+
+def kind_of(row):
+    with open(os.path.join(ROOT, "scripts", "dist", "models.tsv")) as f:
+        return next(x.split("\t")[3] for x in f if x.startswith(row + "\t"))
+
+
+def fetch_settings(row):
+    """What an image that downloads its model has to say of it."""
+    out = {}
+    for var, (repo, commit, name, sha, size, *_) in zip(("MODEL", "PLE"), model_pins(row)):
+        out.update({var + "_URL": "https://huggingface.co/%s/resolve/%s/%s" % (repo, commit, name), var + "_SHA256": sha,
+                    var + "_SIZE": size, var + "_PATH": "/models/" + name.rsplit("/", 1)[-1]})
+    return out
 
 
 def amd_notice(commit):
@@ -68,6 +89,7 @@ def problems(image, row, family, version, revision=None):
     files, config = image["files"], image["config"]
     label = (config.get("Labels") or {}).get
     amd = family == "amd-v710"
+    fetch = kind_of(row) == "fetch"
 
     want(image["platforms"] == ["linux/amd64"], "platforms: %s, not linux/amd64 alone" % image["platforms"])
     sbom = image["predicates"].get("https://spdx.dev/Document") or {}
@@ -76,7 +98,11 @@ def problems(image, row, family, version, revision=None):
 
     commit, fw = amd_pins()
     texts = set(TEXTS) | {"NOTICE.TXT", "BUILD.JSON"} | ({"AMD-FIRMWARE.TXT"} if amd else set())
-    expect = {"server", "tie-gpu", "model/model.gguf", "model/model.gguf.crc"} | {"licenses/" + t for t in texts}
+    own = "nemotron" in row                 # weights under a licence of their own
+    if fetch:
+        texts |= {"MPL-2.0.TXT", "CA-CERTIFICATES.TXT"} | ({"WEIGHTS-LICENSE.TXT"} if own else set())
+    expect = {"server", "tie-gpu"} | {"licenses/" + t for t in texts}
+    expect |= {"etc/ssl/certs/ca-certificates.crt"} if fetch else {"model/model.gguf", "model/model.gguf.crc"}
     if amd:
         expect |= {"firmware/" + n for n in fw}
     want(not expect - set(files), "missing: " + " ".join(sorted(expect - set(files))))
@@ -87,6 +113,14 @@ def problems(image, row, family, version, revision=None):
     def is_(name, sha, what):
         if name in files:
             want(files[name]["sha256"] == sha, "%s is not %s" % (name, what))
+    env = dict(e.split("=", 1) for e in config.get("Env") or [])
+    settings = fetch_settings(row) if fetch else {}
+    for k in ("MODEL_URL", "MODEL_SHA256", "MODEL_SIZE", "PLE_URL", "PLE_SHA256", "PLE_SIZE") + (("MODEL_PATH", "PLE_PATH") if fetch else ()):
+        want(env.get(k) == settings.get(k), "%s is %r, not %r (scripts/dist/pins/%s.tsv)" % (k, env.get(k), settings.get(k), row))
+    if fetch:
+        want("/models" in (config.get("Volumes") or {}), "/models is no volume: the model would be downloaded at every start")
+        want("models" in image["dirs"], "no folder /models")
+        want(label(NS + "model.sha256") == settings["MODEL_SHA256"], "label model.sha256 is not the pinned file's")
     is_("model/model.gguf", model_pin(row), "the file scripts/dist/pins/%s.tsv pins" % row)
     is_("model/model.gguf", label(NS + "model.sha256"), "what its label says")
     is_("tie-gpu", label(NS + "program-sha256"), "what its label says")
@@ -98,7 +132,7 @@ def problems(image, row, family, version, revision=None):
         is_("licenses/AMD-FIRMWARE.TXT", fw["LICENSE.amdgpu"], "AMD's licence as pinned in gpu/firmware.pins")
 
     notice = files.get("licenses/NOTICE.TXT", {}).get("text", "")
-    for name in ("Inference engine", "HTTP server (/server)", "Model weights:"):
+    for name in ("Inference engine", "HTTP server (/server)", "Model weights:") + (("Model file: not in this image", "CA certificates:") if fetch else ()):
         want(name in notice, "NOTICE.TXT does not name: " + name)
     want("@" not in notice, "NOTICE.TXT has a field that is not filled in")
     want((amd_notice(commit) in notice) == amd, "NOTICE.TXT: " + ("no notice for AMD's firmware" if amd else "AMD's firmware, which is not in this image"))
@@ -113,6 +147,11 @@ def problems(image, row, family, version, revision=None):
                  (OCI + "ref.name", "%s-%s-v%s" % (KINDS[family], row, version))):
         want(label(k) == v, "label %s is %r, not %r" % (k, label(k), v))
     want(("LicenseRef-LICENSE.amdgpu" in (label(OCI + "licenses") or "").split(" AND ")) == amd, "label %slicenses: %r" % (OCI, label(OCI + "licenses")))
+    want(config.get("Entrypoint") == ["/server"] and not config.get("Cmd"), "starts %r %r, not /server alone" % (config.get("Entrypoint"), config.get("Cmd")))
+    known = {"PATH", "LISTEN", "ENGINE_PATH", "ENGINE_DEFAULT_MODE", "MODEL_PATH", "MODEL_NAME", "CTX_LEN", "SLOTS", "WORKERS", "PLE_PATH"} | set(settings)
+    known |= {"TIE_FIRMWARE", "TIE_AMDVF_BAR0"} if amd else set()
+    # (NO_API_KEY, TIE_VERIFY, a proxy or other certificates would be for whoever starts it to choose)
+    want(not set(env) - known, "settings that no image has: " + " ".join(sorted(set(env) - known)))
     want((config.get("User") or "0") == ("0" if amd else "65532:65532"), "runs as user %r" % config.get("User"))
     return bad
 

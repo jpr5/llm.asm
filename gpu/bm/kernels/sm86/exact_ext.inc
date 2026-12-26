@@ -15,6 +15,90 @@
 %endif
 %endmacro
 
+%ifnmacro S_IMIN_U32_R
+; S_IMIN_U32_R Rd, Ra, Rb, ctrl [, pred]  (IMNMX.U32 Rd, Ra, Rb, PT; upstream's, sass_qwen35_ext.inc)
+%macro S_IMIN_U32_R 4-5 PRED_PT
+%ifdef SASS_SM120
+    dq (0x0248 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000003fe0000 | (%4))
+%else
+    dq (0x0217 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000003800000 | (%4))
+%endif
+%endmacro
+%endif
+%ifnmacro S_IMAX_S32_R
+; S_IMAX_S32_R Rd, Ra, Rb, ctrl [, pred]  (IMNMX Rd, Ra, Rb, !PT: S_IMAX_S32_I's fields, S_IMIN_U32_R's form)
+%macro S_IMAX_S32_R 4-5 PRED_PT
+%ifdef SASS_SM120
+    dq (0x0248 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000007fe0100 | (%4))
+%else
+    dq (0x0217 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000007800200 | (%4))
+%endif
+%endmacro
+%endif
+
+%ifnmacro S_SHF_R_U32_R
+; S_SHF_R_U32_R Rd, Ra, Rb, ctrl [, pred]: Ra >> Rb (upstream's, sass_qwen35_ext.inc)
+%macro S_SHF_R_U32_R 4-5 PRED_PT
+    dq (0x0219 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (255 << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000011600 | ((%2) & 255) | (%4))
+%endmacro
+%endif
+
+%ifnmacro S_VOTE_ANY 4-5
+; S_VOTE_ANY Rd, Pd, Ps, ctrl [, pred]: Rd = the lanes whose Ps is set, Pd = any of them (upstream's, as qwen4_kernels.inc has it)
+%macro S_VOTE_ANY 4-5 PRED_PT
+    dq (0x0806 | (((%5) & 15) << 12) | (((%1) & 255) << 16))
+    dq (0x0000000000000100 | (((%2) & 7) << 17) | (((%3) & 7) << 23) | (%4))
+%endmacro
+%endif
+
+%ifnmacro S_STS_64
+; S_STS_64 Ra, off, Rs, ctrl [, pred] (upstream's, sass_qwen35_ext.inc)
+%macro S_STS_64 4-5 PRED_PT
+    dq (0x0388 | (((%5) & 15) << 12) | (((%1) & 255) << 24) | (((%3) & 255) << 32) | (((%2) & 0xffffff) << 40))
+    dq (0x0000000000000a00 | (%4))
+%endmacro
+%endif
+
+%ifnmacro S_ATOMG_INC_GPU
+; S_ATOMG_INC_GPU Rd, Ra64, Rb, ctrl [, pred]  (ATOMG.E.INC.STRONG.GPU Rd, [Ra], Rb: Rd = [Ra];
+; [Ra] = Rd >= Rb ? 0 : Rd + 1). Upstream's S_ATOMG_E_INC_STRONG_GPU, with a uniform register for a
+; descriptor, is SM120's: an L4 stops at it with an Illegal Instruction Encoding. This is the form
+; without one, which an L4 has run. And X_FENCE_GPU: CGAERRBAR came after SM86 too
+%macro S_ATOMG_INC_GPU 4-5 PRED_PT
+%ifdef SASS_SM120
+    S_ATOMG_E_INC_STRONG_GPU %1, %2, %3, %4, %5
+%else
+    dq (0x03a8 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x00000000019ee1ff | (%4))
+%endif
+%endmacro
+; X_FENCE_GPU wait mask: the stores of before, seen by every SM's strong loads after it
+%macro X_FENCE_GPU 1
+    S_MEMBAR_ALL_GPU    CTRL_WAIT(%1, 6)
+    S_ERRBAR
+%ifdef SASS_SM120
+    S_CGAERRBAR         CTRL_ALU(6)
+%else
+    S_NOP               CTRL_ALU(6)
+%endif
+%endmacro
+%endif
+
+%ifnmacro S_PRMT_R
+; S_PRMT_R Rd, Ra, Rsel, Rc, ctrl [, pred]  (PRMT Rd, Ra, Rsel, Rc: byte i of Rd is
+; the byte of {Rc, Ra} that bits 0 .. 2 of Rsel's nibble i name, or, with the nibble's
+; bit 3, that byte's sign in every bit; i 0 .. 3, the rest of Rsel unread)
+%macro S_PRMT_R 5-6 PRED_PT
+    dq (0x0216 | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000000000 | ((%4) & 255) | (%5))
+%endmacro
+%endif
+
 %ifnmacro S_SHF_L_U32_R
 ; S_SHF_L_U32_R Rd, Ra_lo, Rb_shift, Rc_hi, ctrl [, pred]  (SHF.L.U32 Rd, Ra, Rb, Rc:
 ; Rd = Ra << Rb, the shift 0..31)

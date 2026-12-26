@@ -6,7 +6,9 @@
 #                  MODEL.BIN.2 ... (FAT32 holds no larger file)
 #   PART_BYTES=N   tests: parts of N bytes, whatever the model's size
 #   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: on the FAT
-#                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json
+#                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json.  With
+#                  go and no baked token IMG.expect.json comes beside the image,
+#                  as with ATTEST=1: on AWS the image proves that with NitroTPM
 #   RAW_ARCH=arm64 (default) or amd64 (x86-64)
 #   ATTEST=1       amd64: the image for confidential VMs, PROJECT-ROW-vVERSION-amd64-attest.img
 #                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
@@ -22,7 +24,10 @@
 #                  (the build step here refuses); pack, sign and upload as
 #                  below, and upload refuses it unless it carries NVIDIA's
 #                  firmware, licence and README unmodified (gpu_gate in
-#                  config.sh: scripts/gpu/firmware.sh check)
+#                  config.sh: scripts/gpu/firmware.sh check).  A fetch row's image
+#                  carries a model of 12 GB and more: it goes to the clouds alone.
+#                  pack does nothing, and upload attaches its .sha256, .json,
+#                  .expect.json and their bundles, not the image
 #
 # build    the boot file (arm64: BOOTAA64.EFI, make baremetal-a64, both
 #          engine modes; amd64: BOOTX64.EFI, make baremetal-x86, AVX2 with the
@@ -37,7 +42,8 @@
 # pack     gzip -9n of the image: .img.gz and .img.gz.sha256.
 # sign     cosign sign-blob of the .img and of the .img.gz -> .sigstore.json
 #          bundles beside them (keyless in the release workflow, or
-#          COSIGN_KEY as in sign.sh)
+#          COSIGN_KEY as in sign.sh); of IMG.expect.json too, if there
+#          is one: what the image has to prove (tie verify --expect)
 # upload   gh release upload to the release vVERSION of $GH_REPO (default:
 #          the repository of SOURCE_URL): the .img.gz with its .sha256 and
 #          bundle, and the .img's .sha256, bundle and .json (to check the
@@ -75,6 +81,10 @@ NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img"
 IMG="$OUT/$NAME"
 GZ="$IMG.gz"
 LIMIT=2147483648                                # GitHub: each release asset under 2 GiB
+ATTACH=yes                                      # the image itself, too
+[ -z "${GPU_FAMILY:-}" ] || [ "$R_KIND" != fetch ] || ATTACH=no
+PROOF=""                                        # what it has to prove, for an image that can
+[ "$ATTEST" = 0 ] && [ -z "${GPU_FAMILY:-}" ] || PROOF="$IMG.expect.json"
 
 for S in $STEPS; do
 	case $S in build|pack|sign|upload) ;; *) die "STEPS: build, pack, sign, upload" ;; esac
@@ -176,7 +186,7 @@ step_build() {
 		return 0
 	fi
 	rm -f "$IMG.expect.json"
-	if [ "$ATTEST" = 1 ]; then
+	if [ "$ATTEST" = 1 ] || { [ -n "${BUILD_MANIFEST:-}" ] && [ "${BAKE_TOKEN:-}" != yes ] && command -v go >/dev/null 2>&1; }; then
 		run make -s -C "$REPO" tie
 		"$REPO/build/tie" expect --efi "$EFI" --config "$CFG" --manifest "$OUT/licenses/BUILD.JSON" > "$IMG.expect.json.new"
 		mv "$IMG.expect.json.new" "$IMG.expect.json"
@@ -187,8 +197,7 @@ step_build() {
 	printf '%s  %s\n' "$ISHA" "$NAME" > "$IMG.sha256"
 	MANIFEST_SHA=""
 	[ -z "${BUILD_MANIFEST:-}" ] || MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
-	WLIC=Apache-2.0
-	[ "$R_KIND" != user ] || WLIC=LicenseRef-Weights     # \LICENSES\WEIGHTS-LICENSE.TXT, the owner's
+	WLIC=$(weights_license)
 	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_check_file":"MODEL.CRC","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND %s","token_baked":%s%s%s}\n' \
 		"$NAME" "$IBYTES" "$ISHA" "$RAW_ARCH" "$ROW" "$R_MODEL" "$R_QUANT" "${WEIGHTS##*.}" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" "$WLIC" \
 		"$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
@@ -198,6 +207,7 @@ step_build() {
 }
 
 step_pack() {
+	if [ "$ATTACH" = no ]; then say "# $NAME is not packed: it is not attached to the release"; return 0; fi
 	need_tool gzip
 	if [ -n "$DRY_RUN" ]; then
 		say "+ gzip -9 -n -c $IMG > $GZ; write $GZ.sha256"
@@ -217,7 +227,10 @@ step_sign() {
 	need_tool cosign
 	[ -n "$DRY_RUN" ] || [ -f "$IMG" ] || die "no $IMG: run the build step first"
 	_files=$IMG
-	if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi
+	if [ "$ATTACH" = yes ]; then if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi; fi
+	[ -n "$PROOF" ] || [ ! -f "$IMG.expect.json" ] || PROOF="$IMG.expect.json"     # (a CPU image built with its manifest has one, too)
+	_files="$_files${PROOF:+ $PROOF}"
+	[ -n "$DRY_RUN" ] || [ -z "$PROOF" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
 	if [ -n "${COSIGN_KEY:-}" ]; then
 		for _f in $_files; do retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
@@ -229,13 +242,15 @@ step_sign() {
 }
 
 step_upload() {
+	set --
 	need_tool gh
 	: "${GH_REPO:=${SOURCE_URL#https://github.com/}}"
 	case $GH_REPO in */*) ;; *) die "GH_REPO=$GH_REPO is not OWNER/NAME" ;; esac
 	case $GH_REPO in *://*) die "SOURCE_URL is not on github.com: set GH_REPO=OWNER/NAME" ;; esac
 	TAG="v$VERSION"
 	if [ -z "$DRY_RUN" ]; then
-		for _f in "$IMG" "$IMG.sha256" "$IMG.json" "$GZ" "$GZ.sha256"; do
+		[ "$ATTACH" = no ] || set -- "$GZ" "$GZ.sha256"
+		for _f in "$IMG" "$IMG.sha256" "$IMG.json" "$@"; do
 			[ -f "$_f" ] || die "no $_f: run the build and pack steps first"
 		done
 		# a release asset is public once the release is: the gate of publish-*.sh
@@ -243,19 +258,35 @@ step_upload() {
 		gpu_gate "$IMG"
 		# (a private build need not be signed; the release workflow signs, and verifies without this)
 		CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
-		CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
-		_unz=$(gzip -dc "$GZ" | sha256sum | cut -d ' ' -f 1)
-		[ "$_unz" = "$(cut -d ' ' -f 1 < "$IMG.sha256")" ] || die "$GZ does not unpack to $IMG"
-		ZBYTES=$(wc -c < "$GZ" | tr -d ' ')
+		ZBYTES=0
+		if [ "$ATTACH" = yes ]; then
+			CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
+			_unz=$(gzip -dc "$GZ" | sha256sum | cut -d ' ' -f 1)
+			[ "$_unz" = "$(cut -d ' ' -f 1 < "$IMG.sha256")" ] || die "$GZ does not unpack to $IMG"
+			ZBYTES=$(wc -c < "$GZ" | tr -d ' ')
+		fi
+	elif [ "$ATTACH" = no ]; then
+		ZBYTES=0
+		say "+ check LLM.CFG of $IMG (no token=, no metadata=off, no metadata_addr=) and $IMG against its .sha256 and bundle; the image is not attached"
 	else
 		ZBYTES=${ZBYTES:-0}
 		say "+ check LLM.CFG of $IMG (no token=, no metadata=off, no metadata_addr=), $IMG and $GZ against their .sha256 and bundles, and that $GZ unpacks to $IMG"
 	fi
-	FILES="$GZ.sha256 $IMG.sha256 $IMG.json"
-	for _b in "$GZ.sigstore.json" "$IMG.sigstore.json"; do
+	FILES="$IMG.sha256 $IMG.json"
+	[ "$ATTACH" = no ] || FILES="$GZ.sha256 $FILES"
+	[ -n "$PROOF" ] || [ ! -f "$IMG.expect.json" ] || PROOF="$IMG.expect.json"     # (a CPU image built with its manifest has one, too)
+	if [ -n "$PROOF" ]; then
+		[ -n "$DRY_RUN" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
+		FILES="$FILES $PROOF"
+	fi
+	set -- "$IMG.sigstore.json" ${PROOF:+"$PROOF.sigstore.json"}
+	[ "$ATTACH" = no ] || set -- "$GZ.sigstore.json" "$@"
+	for _b in "$@"; do
 		if [ -f "$_b" ] || [ -n "$DRY_RUN" ]; then FILES="$FILES $_b"; fi
 	done
-	if [ "$ZBYTES" -ge "$LIMIT" ]; then
+	if [ "$ATTACH" = no ]; then
+		:
+	elif [ "$ZBYTES" -ge "$LIMIT" ]; then
 		[ -n "$DRY_RUN" ] || rm -f "$GZ".part-*
 		run split -b 1900m "$GZ" "$GZ.part-"
 		if [ -n "$DRY_RUN" ]; then FILES="$FILES $GZ.part-*"; else FILES="$FILES $(ls "$GZ".part-*)"; fi

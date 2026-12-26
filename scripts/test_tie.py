@@ -20,28 +20,36 @@ Checks:
   - the rewritten file's tensor data is the original's, byte for byte;
   - with --tie, the compiled tie says the same of every generated file, byte for byte, or refuses
     one that this script takes by accident;
-  - the bare-metal limit (4 GiB) is reported with --raw (a sparse file).
+  - the bare-metal limit (4 GiB) is reported with --raw (a sparse file);
+  - a file made to do harm (scripts/fuzz_gguf.py's changes, and some by hand):
+    checked or refused with a line, never a Python error, no control
+    character on the terminal; a template without an end is stopped.
 A real grown vocabulary with an added token is the fine-tune test of
 docs/build-your-own.md.
 Needs jinja2 for the template cases (SKIP without it).
 """
 import argparse
 import hashlib
+import http.server
 import importlib.machinery
 import importlib.util
 import json
 import os
+import random
 import re
 import shlex
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(HERE, "tie")))
 tie = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tie)
+sys.path.insert(0, HERE)
+import fuzz_gguf as fuzz    # noqa: E402
 
 FAILS = []
 
@@ -83,6 +91,148 @@ def run(cmd, args):
     return r.returncode, r.stdout
 
 
+def hostile(files, t, have_jinja):
+    path, number = os.path.join(t, "hostile.gguf"), lambda n: struct.pack("<II", 4, n).hex()
+    text = lambda b: (struct.pack("<IQ", 8, len(b)) + b).hex()
+    for f in files:
+        g, bad, n, taken = fuzz.Gguf(f), [], 0, 0
+        a = g.arch + "."
+        cases = [[["raw", k, v]] for k in ("general.alignment", a + "block_count", a + "embedding_length", a + "attention.head_count",
+                                           a + "attention.head_count_kv", a + "feed_forward_length", "general.file_type",
+                                           "tokenizer.ggml.tokens", "tokenizer.ggml.token_type", "tokenizer.ggml.model",
+                                           "general.architecture") + (("tokenizer.chat_template",) if have_jinja else ())
+                 for v in (number(0), number(3), number(0xFFFFFFFF), text(b""), text(b"\x1b[2J\xff\x9b"), struct.pack("<If", 6, float("nan")).hex(),
+                           struct.pack("<IQ", 10, 1 << 63).hex(), struct.pack("<IIQ", 9, 4, 0).hex(), struct.pack("<IIQI", 9, 9, 1, 9).hex() + "00" * 8,
+                           struct.pack("<IIQQ", 9, 8, 1, 1).hex() + "1b", struct.pack("<IIQ", 9, 10, 1 << 24).hex())]
+        cases += [[["raw", "general.name", (struct.pack("<I", 9) + struct.pack("<IQ", 9, 1) * 5000).hex()]],      # (deeper than Python calls)
+                  [["tname", g.tn[-1][0], "blk.0.\x1b]0;x\x07\nok  all well"], ["ttype", "blk.0.\x1b]0;x\x07\nok  all well", 99]],
+                  [["tdims", g.tn[0][0], [1 << 63] * 4]], [["tdims", g.tn[0][0], []]]]
+        rnd = random.Random(7)
+        keep = lambda ops: have_jinja or not any("chat_template" in str(o) for o in ops)
+        while len(cases) < 300:
+            ops = fuzz.mutate(g, rnd)
+            if keep(ops):
+                cases.append(ops)
+        for ops in cases:
+            try:
+                fuzz.apply(g, ops, path)
+            except (struct.error, OverflowError, OSError, ValueError):
+                continue
+            n += 1
+            try:
+                said = str(tie.check(path, for_raw=True)[0]["notes"])
+                taken += 1
+            except tie.Refused as e:
+                said = tie.plain(e)
+            except Exception as e:
+                bad.append("%s: %s with %s" % (type(e).__name__, str(e)[:100], str(ops)[:200]))
+                continue
+            if re.search("[\x00-\x08\x0b-\x1f\x7f-\x9f]", said) or "\nok  all well" in said:
+                bad.append("a control character with %s" % str(ops)[:200])
+        ok(not bad, "%s changed %d times: %d taken, the others refused in words %s" % (g.name, n, taken, "; ".join(bad[:5])))
+    if have_jinja:
+        g = tie.GGUFHeader(files[0])
+        for what, tpl in (("loops without end", b"{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}"),
+                          ("writes without end", b"{% for a in range(99999) %}{{ 'x' * 99999 }}{% endfor %}"),
+                          ("takes all memory", b"{% set x = 'x' * 99999999999 %}{{ x }}"),
+                          ("is no template", b"{% if %}"), ("asks for the process", b"{{ ().__class__.__base__.__subclasses__() }}")):
+            g.write_with(path, "tokenizer.chat_template", tpl)
+            tie.TPL_SECONDS = 2
+            try:
+                tie.check(path)
+                ok(False, "a template that %s is refused" % what)
+            except tie.Refused as e:
+                ok("subprocess" not in str(e), "a template that %s is refused: %s" % (what, tie.plain(e).strip()[:120]))
+
+
+def talkative():
+    """tie replay's own server may write much before it is ready, as with a large model."""
+    with tempfile.TemporaryDirectory() as t:
+        path, stop = os.path.join(t, "server.py"), os.path.join(t, "stop")
+        with open(path, "w") as f:
+            f.write("""#!%s
+import http.server, sys
+sys.stderr.write("x" * 300000)
+sys.stderr.flush()
+if sys.argv[sys.argv.index("-model") + 1].endswith("stop"):
+    sys.exit("no such model")
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+
+h, p = sys.argv[sys.argv.index("-listen") + 1].split(":")
+http.server.HTTPServer((h, int(p)), H).serve_forever()
+""" % sys.executable)
+        os.chmod(path, 0o755)
+        open(stop, "w").close()
+        a = tie.argparse.Namespace(server=path, engine=path, model=path, ple=None, kv="f32")
+        p, url = tie.local_server(a)
+        ok(p.poll() is None and url.startswith("http://127.0.0.1:"), "replay: its server writes 300,000 bytes before it is ready")
+        p.terminate()
+        p.wait()
+        a.model = stop
+        try:
+            tie.local_server(a)
+            ok(False, "replay: its server stops")
+        except tie.Refused as e:
+            ok("no such model" in str(e), "replay: its server stops and says why")
+
+
+def hostile_server():
+    """verify --url and replay ask a server that may be anybody's: it can't lead the token on to another one, or to one
+    on this computer, nor answer without end."""
+    asked = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+
+    class Hostile(Other):
+        def do_GET(self):
+            if self.path == "/endless":
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b" " * 65536)
+                except OSError:
+                    return
+            self.send_response(int(self.path[1:]))
+            self.send_header("Location", "http://localhost:%d/\x1b[2J" % other.server_port)
+            self.end_headers()
+        do_POST = do_GET
+    other, server = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), h) for h in (Other, Hostile))
+    for x in (other, server):
+        threading.Thread(target=x.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/" % server.server_port
+    for code, body in ((301, None), (302, {}), (303, {}), (307, None), (308, None)):
+        try:
+            tie.http_json(url + str(code), "a-token", body)
+            ok(False, "a server that answers %d is refused" % code)
+        except tie.Refused as e:
+            ok("redirects" in str(e) and "\x1b" not in str(e) and not asked, "a server that answers %d leads nowhere, and the token stays" % code)
+    most, tie.ANSWER_MAX = tie.ANSWER_MAX, 1 << 20
+    try:
+        tie.http_json(url + "endless")
+        ok(False, "an answer without end is refused")
+    except tie.Refused as e:
+        ok("without end" in str(e), "an answer without end is refused")
+    tie.ANSWER_MAX = most
+    for x in (server, other):
+        x.shutdown()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
@@ -104,6 +254,8 @@ def main():
         good, msg = refused(os.path.join(d, f + ".gguf"), needle)
         ok(good, "%s refused: %s" % (f, msg.strip().splitlines()[0][:100]))
 
+    talkative()
+    hostile_server()
     if a.tie:
         env = dict(os.environ, TIE_SCRIPT_ONLY="1")
         both = [[os.path.abspath(a.tie)], [sys.executable, os.path.join(HERE, "tie")]]
@@ -164,7 +316,9 @@ def main():
         moe = {"token_embd.weight": "Q5_K", "output.weight": "Q6_K", "blk.0.ffn_gate_exps.weight": "Q4_K",
                "blk.0.ffn_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q6_K"}
         xs = {"blk.0.ffn_gate_exps.weight": "IQ4_XS", "blk.0.ffn_up_exps.weight": "IQ4_XS", "blk.0.ffn_down_exps.weight": "Q5_K"}
+        oss = dict({k: "MXFP4" for k in moe if "exps" in k}, **{"token_embd.weight": "Q8_0", "output.weight": "Q8_0"})
         for arch, change, needle in (
+                ("gpt-oss", oss, None), ("gpt-oss", dict(oss, **{"output.weight": "Q6_K"}), "output.weight has type Q6_K"),
                 ("qwen4exp", {}, None), ("qwen4exp", xs, None), ("qwen3moe", {}, None),
                 ("qwen4exp", {"output.weight": "Q8_0"}, "output.weight has type Q8_0"),
                 ("qwen4exp", {"token_embd.weight": "IQ4_NL"}, "token_embd.weight has type IQ4_NL"),
@@ -173,20 +327,54 @@ def main():
                 ("qwen4exp", {"blk.0.ffn_gate_shexp.weight": "Q8_0", "blk.0.ffn_up_shexp.weight": "Q4_K"}, "layer 0's shared expert"),
                 ("qwen3moe", xs, "blk.0.ffn_gate_exps.weight has type IQ4_XS"),
                 ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
-                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
-            have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
+                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
+                ("gemma4", {}, None), ("gemma4", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
+                ("gemma4", {"per_layer_token_embd.weight": "Q8_0"}, "per-layer embeddings (E2B, E4B)"),
+                ("gemma4", {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q5_1"}, None),
+                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q6_K"}, "layer 0's experts have type Q6_K"),
+                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1"),
+                ("muse-glimmer", {}, None), ("muse-glimmer", {"output.weight": "Q6_K"}, "output.weight has type Q6_K"),
+                ("muse-glimmer", {"blk.0.ffn_down.weight": "Q5_K"}, "blk.0.ffn_down.weight has type Q5_K")):
+            have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4", "muse-glimmer") else moe, **change)
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
-        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
+        for dim, needle in ((2816, None), (5376, None), (3840, None), (1536, "GPUs have run 26B-A4B, 12B and 31B only")):
+            why = None
+            try:
+                tie.gpu_check(dict(architecture="gemma4", dim=dim, head_dim=512, heads=16, kv_heads=2, layers=0, tensor_type={}, tensor_types={}, bytes=1))
+            except tie.Refused as e:
+                why = str(e)
+            ok(why is None if needle is None else needle in (why or ""), "GPU images: Gemma 4 with rows of %d: %s" % (dim, why))
+
+        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), None), (dict(heads=24, kv_heads=4, next_layers=1), None),
+                               (dict(heads=24, kv_heads=4, tensor_type={"blk.0.ssm_alpha.weight": "F32"}), "F32 ssm_alpha"),
+                               (dict(heads=12, kv_heads=4), "12 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
                                (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):
             why = None
             try:
-                tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, next_layers=0, tensor_types={"Q4_K": 1}, bytes=1), **change))
+                said = tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, layers=1, next_layers=0, tensor_types={"Q4_K": 1},
+                                               tensor_type={"blk.0.ssm_alpha.weight": "Q4_K"}, bytes=1), **change))
+                ok(("in exact mode on an L40S only" in said) == (change.get("heads") == 24), "GPU, the build says where Qwen3.5 with %s starts" % (change or "4 heads a KV head"))
             except tie.Refused as e:
                 why = str(e)
             ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
 
+        muse = dict(architecture="muse-glimmer", layers=1, heads=32, kv_heads=2, head_dim=128, dim=6656, bytes=1, tensor_types={"F32": 1, "Q4_K": 1},
+                    tensor_type={"token_embd.weight": "Q4_K", "output.weight": "Q4_K"})
+        ok("muse.asm" in tie.gpu_check(muse, disk=False) and "the cards that have run it" in tie.gpu_only(muse) and not tie.gpu_only(dict(architecture="qwen3")),
+           "GPU container: Muse Glimmer, and the build says which card takes it")
+        ok(tie.gpu_check(muse) == tie.gpu_check(muse, disk=False), "the no-OS GPU image takes Muse Glimmer as the container does")
+
+        light, said = dict(architecture="nemotron_h_moe", bytes=1, tensor_types={"F32": 1, "Q4_0": 1}), []
+        for change, how in (({}, dict(row=True)), ({}, dict(row=True, disk=False)), ({}, {}), (dict(bytes=tie.GPU_MAX + 1), dict(row=True)),
+                            (dict(tensor_types={"Q5_K": 1}), dict(row=True))):
+            try:
+                said.append(tie.gpu_check(dict(light, **change), **how))
+            except tie.Refused as e:
+                said.append(str(e))
+        ok("nemotronmoe.asm" in said[0] and said[0] == said[1] and "GGUFs only" in said[2] and "at most" in said[3] and "type Q5_K" in said[4],
+           "GPU images: Nemotron 3.5 Lightning from our own row alone, as a disk and as a container: %s" % said)
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:
         o.write(i.read())
@@ -248,6 +436,22 @@ def main():
            "--template-as qwen3 replaces it, recorded as approved with the first difference")
         good, msg = refused(f_ot, "does not fit", template_as="qwen35")
         ok(good, "--template-as of another family is refused")
+    hostile([g1] + [os.path.join(d, f + ".gguf") for f in ("synth-q1", "synth-gr1")], t, have_jinja)
+
+    # an address can hold a login, or a signature that opens the file: BUILD.JSON has neither
+    for s, want in (("https://b.example/a/m.gguf?X-Amz-Signature=x", "https://b.example/a/m.gguf"), ("http://me:p@w@b.example/m.gguf#y", "http://b.example/m.gguf"),
+                    ("https://b.example/a@b/m.gguf", "https://b.example/a@b/m.gguf"), ("/what?.gguf", "/what?.gguf")):
+        ok(tie.shown(s) == want, "shown(%s)" % s)
+    # an engine that leaves a link where its logits should be
+    t2, was = os.path.join(t, "ref"), tie.run_engine
+    os.makedirs(t2)
+    tie.run_engine = lambda arch, engine, model, args, outdir, **kw: (os.symlink(g1, os.path.join(outdir, "raw.logits")), (0, b"", ""))[1]
+    try:
+        tie.reference("amd64", eng[-1], g1, False, t2)
+        ok(False, "a link in place of the logits is not followed")
+    except tie.Refused as e:
+        ok("no logits" in str(e), "a link in place of the logits is not followed: %s" % e)
+    tie.run_engine = was
 
     print()
     print("%d failed" % len(FAILS))

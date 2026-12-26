@@ -32,7 +32,7 @@ All but `/healthz` and `/readyz` need the token, or a client certificate where o
 <!-- checked: server-routes -->
 | route | kinds | what stands in the way | tests |
 |---|---|---|---|
-| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue | `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `FuzzChatBody` |
+| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue, where clients take turns | `TestOneClientCantKeepOthersOut` `TestQueueNobodyStarves` `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `FuzzChatBody` |
 | `/v1/decide` | 1 2 4 | the same | `TestDecideValidation` `FuzzDecideBody` |
 | `/v1/systemone` | 1 2 4 | the same | `TestKevValidation` `FuzzSystemOneBody` |
 | `/v1/embeddings` | 1 2 4 | the same; the frame is packed once | `TestFramesPackedOnce` `TestEmbeddingsValidation` `FuzzEmbeddingsBody` |
@@ -54,7 +54,10 @@ Environment variables; most have a flag too.
 | `ATTEST_MACHINE_SECRET_FILE` `ATTEST_OPEN` | 3 10 | only with `TIE_ATTEST=1` | `TestAttestMachineSecret` `TestAttestOpen` |
 | `TIE_ATTEST` `ATTEST_PLATFORM` `ATTEST_PCR` `ATTEST_TPM` `ATTEST_TSM` `ATTEST_EVENT_LOG` | 3 10 | asked for and not there stops the start | `TestAttestNotBuilt` `TestAttestConfig` |
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
+| `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
+| `TIE_KEEP_MB` | 3 | what is no number stops the start; it only decides how much of the card's free memory exact mode uses, and an answer is the same either way | `TestKeepMB` |
 | `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
+| `TRUSTED_PROXIES` | 1 3 6 | without it `X-Forwarded-For` isn't looked at; what is no address or range stops the start | `TestClientOf` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
 | `MODEL_PATH` `PLE_PATH` `DRAFT_MODEL_PATH` `KEV_HEAD` `BUILD_MANIFEST` `MODEL_NAME` | 9 | the files are the operator's; what's in them is under [File formats](#file-formats) | `TestCheckModels` `TestCheckPLE` `TestKevHeadFile` `TestBuildManifest` |
@@ -89,10 +92,14 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `TIE_ALLOW_UNPROTECTED_MEMORY=` `allow_unprotected_memory=` | 3 8 | only a clear `1`, and on a confidential VM not from the user data; said on the console | `make test-baremetal-wx-x86` `make test-baremetal-md-x86` `make test-nic-attack-x86` |
 | `TIE_TCP_PEER_CONNS=` `tcp_peer_conns=` `TIE_ALLOW_UNPROTECTED_TCP=` `allow_unprotected_tcp=` | 1 3 | a value not understood keeps the default limit | `make test-baremetal-net-a64` `make test-baremetal-net-x86` |
 | `TIE_ATTEST_OPEN=` | 1 3 | only a clear `1`, and only in the image with HTTPS; opens the evidence and nothing else | `TestAzureImageOpenEvidence` |
+| `TIE_WATCHDOG=` `watchdog=` | 1 3 | a value not understood keeps the other one's, or the default; it decides only when the machine restarts | `make test-baremetal-wd-x86` `make test-baremetal-wd-a64` `make test-baremetal-md-x86` `make test-baremetal-md-a64` |
 | `metadata=` `metadata_addr=` `ip=` `gw=` | 3 6 | link-local by default | `make test-baremetal-md-x86` |
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
-| `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` |
+| `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot; `TIE_FAST=` is for a test on a card, and anything but `t` means no | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` `gpu/vfio/refuse_test.py: TIE_FAST` |
 | `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
+| `TIE_OFF_AFTER=` | 3 | the no-OS GPU image alone; whoever sets the user data can stop the machine anyway; a value not understood is ignored | `gpu/vfio/off_test.py` |
+| `TIE_DRAFT=` | 3 9 | the engine by itself: anything but `1` means no; a file or a card that can't draft starts without, and an answer is the same either way | `make test-gpu-draft-switch` `gpu/vfio/draft_test.py` `make test-gpu-draft` |
+| `TIE_KEEP_MB=` | 3 | the engine by itself: what is no number means 0; an answer is the same either way | `TestKeepMB` |
 | `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
 | `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |
 
@@ -117,13 +124,16 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `hv_ic` `power` | 1 4 | stop requests of the host | `make test-hyperv-x86` `make test-baremetal-power-x86` |
 | `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
 | `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
-| `cvm` `cvmprobe` `tdx` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` |
-| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
-| `verify` `parts` | 4 9 | `MODEL.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
+| `cvm` `cvmprobe` `tdx` `sev` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` `make test-baremetal-sev-x86` |
+| `google` `tis` | 4 6 10 | on Google's machines with a GPU in confidential mode: the virtual TPM's answers and the GPU's report, wrong lengths in the TPM's among them | `TestGPUCCImage` |
+| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
+| `watchdog` | 1 4 | a request that hangs the engine; the UEFI variable of the last start, which the host can write: its size, mark and count are checked, and it decides only whether one more restart is allowed | `make test-baremetal-wd-x86` `make test-baremetal-wd-a64` `make test-baremetal-wd-gpu` |
+| `verify` `parts` `ple` | 4 9 | `MODEL.CRC`, `PLE.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
+| `nvme` `pager` `late` | 4 9 | the disk's controller and the volume's FAT32: the model's first reading, before it is measured, so a mistake here could change what is measured; and a second reading of a model that doesn't fit in memory: only bytes with the SHA-256 of the first one get on | `gpu/vfio/pager_test.py` `gpu/vfio/host_test.py` `make test-nvme-attack-x86` `make test-gpu-receipt` `make test-baremetal-nitro-x86` |
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
 | `smmu` `selftest` `sha256` `util` | 4 | nothing directly | `make test-sha256-a64` `make test-baremetal-wx-a64` |
-| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` |
+| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server; `worker` also in the Mac's engine | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` `gpu/metal/tests/frames_test.py` |
 | `client` `handover` | 4 | messages between the engine and the GPU's secure channel | `TestHandover` `TestRanges` `make test-gpu-cc` |
 
 ## File formats
@@ -133,7 +143,14 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 <!-- checked: formats -->
 | format | kinds | read by | tests |
 |---|---|---|---|
-| `GGUF` | 4 9 | both CPU engines, for every family | `make test-gguf-faults` `make test-gguf-faults-a64` |
+| `GGUF` | 4 9 | both CPU engines, for every family; its tokenizer, merges and template with it | `make test-hostile-files` `make fuzz-files` `make test-gguf-faults` `make test-gguf-faults-a64` |
+| `GGUF, the GPU engines` | 4 5 9 | the GPU containers and the no-OS GPU images, NVIDIA's and AMD's: one loader for all, and Qwen4's second file | `make test-gpu-hostile-files` |
+| `GGUF, tie-nv` | 4 5 9 | the ARM64 engine for NVIDIA's driver | `make test-gpu-hostile-nv` |
+| `GGUF, tie-metal` | 4 5 9 | the Mac's GPU engine; by hand, no CI machine has the GPU | `scripts/gpu/test_hostile_files.py: --metal` |
+| `GGUF, its architecture` | 4 5 9 | the server, for the model's default name | `FuzzGGUFArch` |
+| `GGUF, before a build` | 2 4 5 9 | `tie check` and `tie build`, the script and the compiled one | `make test-tie` `FuzzModelFile` |
+| `chat template` | 2 9 | the same two render one that no engine knows, in a process with limits; the engines and the server never do | `scripts/test_tie.py: loops without end` `TestHostileTemplates` |
+| `.asmbin` | 4 9 | both CPU engines, versions 1 to 4 | `make fuzz-files` `scripts/test_model_check.py` |
 | `MODEL.CRC` | 4 9 | the server and the images | `TestParseRefusesDamage` `make test-baremetal-verify-a64` |
 | `Kev head` | 4 9 | the server | `FuzzKevHeadFile` |
 | `BUILD.JSON` | 5 10 | the server, which serves it as it is; `tie` | `TestBuildManifest` |
@@ -152,18 +169,20 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 |---|---|---|---|
 | `server/main.go` `server/tls.go` `server/connlimit.go` | 1 3 | the server's port, and its own health check | `TestConnectionFlood` `TestConnectionLimitKeepsWork` `TestProbeTLS` |
 | `server/engine.go` | 4 5 | runs the engine and reads its frames | `FuzzEngineFrames` `TestSupervisorRestartsCrashedWorker` |
-| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchURLNotLogged` |
-| `server/attest_google.go` `server/internal/attest/azure.go` | 6 10 | ask the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` `TestAttestGoogleConfig` |
+| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchRefusesWrongSizeAnd404` `TestFetchLeavesPlainHTTPAlone` `TestFetchURLNotLogged` `TestFetchTwoStartsOnOneVolume` `TestFetchChecksTheDisk` `TestFetchWritesThroughNoLink` `TestFetchNoFiles` `TestFetchTellsTheHostNothing` |
+| `server/internal/attest/azure.go` | 6 10 | asks the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` |
+| `server/internal/attest/google_ca.go` | 5 6 10 | asks Google for the certificates between a VM's key and Google's root, at an address out of a certificate that isn't checked yet: only Google's hosts, no redirects; the root is TIE's own copy | `TestFetchGoogleCARefuses` `TestGoogleImage` |
 | `server/cmd/tie/main.go` | 5 6 10 | asks a server for evidence; no redirects | `TestClientFollowsNoRedirect` `TestPrintable` |
 | `server/cmd/tie/replay.go` | 5 10 | asks a server, or starts one on a loopback port | `TestReplayStartsAServer` `TestReplayHTTPS` |
-| `server/cmd/tie/build.go` `server/internal/imagebuild/build.go` `server/internal/imagebuild/registry.go` | 4 5 6 9 | read a model file, fetch the published engine from a registry by its digest, write an image folder, push it when asked | `TestBuildPartsHeldToTheirDigests` `TestBuildRefusalsAsTheScript` `TestBuildFromURL` `TestBuildPush` |
-| `server/internal/imagebuild/reference.go` `server/internal/imagebuild/template.go` | 5 9 10 | run the engine once for the reference answer, and Python for a chat template TIE doesn't know; a list of arguments, no shell | `TestBuildWithoutDocker` `TestBuildRefusalsAsTheScript` |
-| `server/cmd/tie/verify_image.go` `server/cmd/tie/chip.go` | 5 6 10 | ask a server, or take an image apart | `TestVerifyAsTheScript` |
+| `server/cmd/tie/build.go` `server/internal/imagebuild/build.go` `server/internal/imagebuild/registry.go` | 4 5 6 9 | read a model file, fetch the published engine from a registry by its digest, write an image folder, push it when asked.  A registry can lead a login or a layer only to https, and not to this machine; an address goes into the image without its login and signature | `TestBuildPartsHeldToTheirDigests` `TestBuildRefusalsAsTheScript` `TestBuildFromURL` `TestBuildPush` `TestRegistryLeadsNowhereElse` `TestBuildKeepsTheAddressSecret` `TestSparseHeader` `FuzzModelFile` |
+| `server/internal/imagebuild/reference.go` `server/internal/imagebuild/template.go` | 1 5 8 9 10 | run the engine once for the reference answer (for `tie verify --image --rerun` it's the one in anybody's image), in a container without a network or rights where there is Docker, with a limit on what it writes and how long; and Python for a chat template TIE doesn't know, with limits, and only with a `jinja2` whose sandbox holds; a list of arguments, no shell | `TestHostileEngine` `TestRenderWithBrokenSandbox` `TestRenderEnds` `TestBuildWithoutDocker` `TestBuildRefusalsAsTheScript` |
+| `server/cmd/tie/verify_image.go` `server/cmd/tie/chip.go` | 5 6 9 10 | ask a server, or take an image apart, which can be anybody's | `TestVerifyAsTheScript` `TestHostileEngine` `TestLargeManifest` |
 | `server/cmd/tie/start.go` `server/internal/start/start.go` | 5 6 10 | run `az`, `gcloud` or `aws` with a list of arguments, no shell; send the token only after the evidence passed | `TestNoShellCharacters` `TestWaitGoesNowhereElse` `TestStartToTheEnd` |
 | `server/internal/start/azure.go` | 6 | asks Azure's public price list | `TestAzurePrice` |
 | `server/internal/nvrim/fetch.go` | 6 10 | asks NVIDIA for reference values and revoked certificates, which are signed | `TestFetch` `TestRefused` |
 | `server/cmd/tie-boot/main_linux.go` `server/cmd/tie-boot/gpu_linux.go` | 3 5 6 | the parked Linux image for GPUs: settings from the metadata service, NVIDIA's tools | `TestParseSettings` `TestServerEnv` `TestDHCP` |
 | `server/cmd/gpucc-engine/main_linux.go` `server/cmd/tie-gpu-cc/main_linux.go` `server/internal/gpucc/card/host.go` `server/internal/gpucc/card/probe.go` | 4 5 | the GPU's secure channel: run the engine, or themselves in a child | `TestChangedMessage` `TestWorkerDies` `TestOneProcess` |
+| `server/internal/gpucc/gpucctest/image.go` | 5 | starts QEMU for the simulated card, a test tool | none: it isn't shipped |
 | `server/cmd/loadgen/main.go` | 5 | the load generator, a test tool | none: it isn't shipped, and asks only the server it's told to |
 
 ## Building and publishing
@@ -184,7 +203,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 
 ### Jobs that can write or sign
 
-Their workflows run on tags and by hand, `signing.yml` also when the signing scripts change on a branch of this repository.  None runs for a pull request.  In these jobs the check above also asks for four things: every action is named by its commit, no cache that other runs can write, no token left in the checkout, and nothing of the event inside a script.  In every workflow it asks for `permissions:` at the top.
+The program `tie` is built with digests out of the registry, so it takes them only from images that the same release signed (`scripts/dist/signed-ref.sh`).  Their workflows run on tags and by hand, `signing.yml` also when the signing scripts change on a branch of this repository.  None runs for a pull request.  In these jobs the check above also asks for five things: every action is named by its commit, no cache that other runs can write, no token left in the checkout, nothing of the event inside a script, and no tool that is whatever was newest that day.  The images that ours are built on have to be named by their digest.  In every workflow it asks for `permissions:` at the top.
 
 <!-- checked: signing-jobs -->
 | job | kinds | what it can do | tests |
@@ -194,13 +213,15 @@ Their workflows run on tags and by hand, `signing.yml` also when the signing scr
 | `release.yml: public` `release.yml: boot` `release.yml: prune` `gpu-amis.yml: boot` `gpu-amis.yml: public` | 3 | make, publish and delete AMIs, with a role for this repository's tags | `make test-dist` |
 | `release.yml: azure` `release.yml: boot-azure` `release.yml: prune-azure` `release.yml: gcp` `release.yml: boot-gcp` `release.yml: prune-gcp` `release.yml: room` | 3 | the same on Azure and Google Cloud | `make test-dist` |
 | `release.yml: site` | 3 | writes one file to `gh-pages` | `make test-dist` |
+| `gpu-amis.yml: plan` | 3 | reads the files of a release that is still a draft, which takes the right to write them | `make test-dist` |
 | `signing.yml: new` | 6 | signs a test image, with this workflow's name | none: it is a test itself, of the signing tools |
 
 ## What no test attacks yet
 
 - **The token on a confidential VM.**  It comes in the user data, so the cloud's host knows it, and can put its own there.  With that it can use the server.  It can't pass off another image or answer as this one ([ATTESTATION.md](ATTESTATION.md)).
 - **The GPU engines** while they serve: what one request leaves in a card's memory for the next one.  The state that carries over is set to zero before each request, by reading the code.  In exact mode the recorded answers, asked one after another, would show a mistake (`tests/exact/answers.py`), but only on a card, by hand.
-- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.
+- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.  It reads a model file and a file of token ids; ids that the model doesn't have are refused (`make test-arm64-engine`).  Its weights are in memory that only the GPU can touch once it has started: an access by the CPU ends the program (`own_given` in `gpu/spark/nvrm.s`).
 - **One client with the token** that takes every place in the queue.  There's no limit per client.
 - **A web page against a server without a token** on your own machine: a page you visit can make your browser send requests to `127.0.0.1`.  It can't read the answers, unless its name is made to point there (DNS rebinding).  The server keeps nothing of others' requests that it could read.
+- **What builds the images besides that**: BuildKit and its SBOM scanner, which `docker/setup-buildx-action` takes by a tag, and Debian's and Homebrew's packages, which their signatures vouch for.
 - **Timing**: what a client can learn about others' requests from how long its own take.

@@ -33,6 +33,10 @@
 ;   - Sampling: temperature 0 is the GPU's argmax; above 0 the engine's CPU
 ;     sampler (TIE's sample_top_p) with the request's seed. A request with a
 ;     temperature above 0 must carry SEED (the engine reseeds per request).
+;   - LOGPROBS (logprobs, top_logprobs), BIAS (logit_bias) and GRAMMAR
+;     (response_format), as the CPU engine: the logits come to the host and its
+;     own code chooses the token (gpu/bm/engine.asm, shared/pick.inc). One
+;     LOGPROBS frame before each TOKEN.
 ;   - Context: the engine's (the model's) context; -c N below it caps it.
 ;     A prompt longer than it: ERROR 8. An answer ends when it is full, as
 ;     the CPU engine's (stop 3), whatever max_tokens says. max_tokens 0 reads
@@ -41,8 +45,7 @@
 ;     read-only; the front end's PLE_PATH.
 ;
 ; Refused with ERROR 5 (invalid request field; the Go server answers 400
-; "engine rejected the request: ..."), never ignored: LOGPROBS (logprobs,
-; top_logprobs), BIAS (logit_bias), GRAMMAR (response_format), SPEC
+; "engine rejected the request: ..."), never ignored: SPEC
 ; (speculative decoding), GENERATE without RESET (continuing a cached
 ; conversation), POINT on a model that is not an embedding model and
 ; everything but POINT on one.
@@ -83,18 +86,19 @@
 %define FT_SCORE        0x03
 %define FT_POINT        0x04
 %define WE_NOT_FINITE   15              ; ERROR: an infinity or a NaN in the logits or a vector
+%define WE_FAILED       16              ; ERROR: a graph could not be made or run
 %define FT_SPEC         0x05
 %define FT_READY        0x81
 %define FT_TOKEN        0x82
 %define FT_DONE         0x83
 %define FT_ERROR        0x84
+%define FT_LOGPROBS     0x86
 %define FT_PROMPT       0x89
 %define WF_RESET        1
 %define WF_THINK        2
 %define WF_SEED         4
 %define WF_LOGPROBS     8
-%define WF_BIAS         16
-%define WF_GRAMMAR      32
+%define MAX_TOP         20              ; its top_n at most
 %define WF_PROMPT       64
 %define RX_MAX          (1 << 20)
 %define TX_MAX          65536
@@ -114,6 +118,8 @@
 extern engine_load, engine_init, engine_info, engine_step, engine_cancel
 extern engine_frame, engine_front      ; a frame's request; the front end's table
 extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
+extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
+extern g_keep_ask                      ; how much exact mode may keep on the card
 extern g_ctx                           ; the context the engine checks a prompt against
 extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
 extern g_ple                           ; Qwen4's second file: address, bytes
@@ -305,6 +311,34 @@ lv_main:
     jne .fast_ok
     mov dword [rel g_exact_ask],3
 .fast_ok:
+    ; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
+    ; docs/QWEN4.md "Drafting"): the same answers, sooner when the drafts are right
+    lea rdi,[rel s_env_draft]
+    call lv_env_get
+    test rax,rax
+    jz .draft_ok
+    cmp word [rax],'1'
+    jne .draft_ok
+    mov dword [rel g_draft_ask],1
+.draft_ok:
+    ; TIE_KEEP_MB=N: exact mode keeps at most N MiB of converted weights on the card, for people who share it
+    ; between containers (docs/GPU-OPS.md; the answers are the same); what is no number: none
+    lea rdi,[rel s_env_keep]
+    call lv_env_get
+    test rax,rax
+    jz .keep_ok
+    cmp byte [rax],0
+    je .keep_ok
+    mov rdi,rax
+    call atou
+    mov ecx,1 << 20
+    test rax,rax
+    cmovs rax,[rel k_zero]
+    cmp rax,rcx
+    cmova rax,rcx
+    inc eax
+    mov [rel g_keep_ask],eax
+.keep_ok:
     cmp byte [rel g_worker],0
     jne .have_worker
     lea rdi,[rel s_usage]
@@ -927,14 +961,14 @@ generate:
     ucomiss xmm0,[rel f_one]
     ja .e_field
     mov eax,[rel g_flags]
+    mov ecx,[rbx+28]                    ; top_n with LOGPROBS, else 0
+    cmp ecx,MAX_TOP
+    ja .e_field
     test eax,WF_LOGPROBS
-    jnz .no_logprobs
-    cmp dword [rbx+28],0                ; top_n: only with LOGPROBS
-    jne .e_field
-    test eax,WF_BIAS
-    jnz .no_bias
-    test eax,WF_GRAMMAR
-    jnz .no_grammar
+    jnz .top_ok
+    test ecx,ecx
+    jnz .e_field
+.top_ok:
     test eax,WF_RESET
     jnz .reset_ok
     cmp byte [rel g_slots_mode],0       ; with slots every request is new anyway
@@ -1003,6 +1037,10 @@ generate:
     mov edi,WE_NOT_FINITE               ; ERROR in place of DONE
     lea rsi,[rel s_not_finite]
     cmp dword [rel g_req+GR_STATUS],GEN_NOT_FINITE
+    je .refuse
+    mov edi,WE_FAILED
+    lea rsi,[rel s_failed]
+    cmp dword [rel g_req+GR_STATUS],GEN_FAILED
     je .refuse
     ; DONE
     lea rdi,[rel g_tx+8]
@@ -1076,9 +1114,6 @@ generate:
     mov edi,5
     call plat_exit
 .e_field:   REFUSE 5, 0
-.no_logprobs: REFUSE 5, s_no_logprobs
-.no_bias:   REFUSE 5, s_no_bias
-.no_grammar: REFUSE 5, s_no_grammar
 .no_continue: REFUSE 5, s_no_continue
 .no_seed:   REFUSE 5, s_no_seed
 .refuse:
@@ -1116,8 +1151,8 @@ vectors:
 ; The engine's callbacks (System V; called from engine_step, and the poll
 ; also from the model engine between prompt chunks)
 ; w_emit(rdi = ctx, rsi = bytes, rdx = n, ecx = id) -> 0: one TOKEN frame
-; w_result(rdi = ctx, esi = type, rdx = payload, ecx = bytes): a SCORED, HIDDEN
-; or PROMPT frame
+; w_result(rdi = ctx, esi = type, rdx = payload, ecx = bytes): a SCORED, HIDDEN,
+; PROMPT or LOGPROBS frame
 ; ---------------------------------------------------------------------------
 w_emit:
     push rbx
@@ -1154,6 +1189,8 @@ w_result:
     push rbx
     mov ebx,esi
     cmp ebx,FT_PROMPT
+    je .copy
+    cmp ebx,FT_LOGPROBS                 ; (its TOKEN counts)
     je .copy
     inc qword [rel g_ngen]
 .copy:
@@ -1288,6 +1325,9 @@ s_e_noval:      db "this option needs a value", 0
 s_e_num:        db "not a number in range", 0
 s_env_exact:    db "TIE_EXACT=", 0
 s_env_fast:     db "TIE_FAST=", 0
+s_env_draft:    db "TIE_DRAFT=", 0
+s_env_keep:     db "TIE_KEEP_MB=", 0
+k_zero:         dq 0
 s_e_exact:      db "tie-gpu: not starting: TIE_EXACT=1 asks for exact mode and ENGINE_ARGS names a fast one: leave one of them out", 10, 0
 s_e_memshare:   db "one worker drives one GPU: more than one worker (WORKERS above 1) is not supported", 0
 s_e_nomodel:    db "no model: -m FILE.gguf", 0
@@ -1297,9 +1337,7 @@ s_e_load:       db "engine_load failed", 0
 s_e_init:       db "engine_init failed", 0
 s_e_parts:      db "the model's parts were read by the engine itself: not supported here", 0
 s_not_finite:   db "the model's output is not finite", 0
-s_no_logprobs:  db "logprobs and top_logprobs are not supported by the GPU engine", 0
-s_no_bias:      db "logit_bias is not supported by the GPU engine", 0
-s_no_grammar:   db "structured output (response_format) is not supported by the GPU engine", 0
+s_failed:       db "the GPU could not compute the answer (the engine's log says why)", 0
 s_no_continue:  db "continuing a conversation in the KV cache (GENERATE without RESET) is not supported by the GPU engine", 0
 s_no_seed:      db "sampling (temperature above 0) needs a seed on the GPU engine (SEED)", 0
 s_no_spec:      db "speculative decoding (SPEC) is not supported by the GPU engine", 0

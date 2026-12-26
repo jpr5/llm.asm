@@ -23,6 +23,8 @@
 #                       (4000 MiB; a multiple of 64 KiB) it goes on the
 #                       disk in parts of that length
 #   MODEL_NAME=NAME     name= in LLM.CFG (default: the file's name)
+#   PLE=FILE            a Qwen4 model's second GGUF, its PLE table: \PLE.GGUF, in
+#                       parts too, with \PLE.CRC and ple= in LLM.CFG
 #   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional); no
 #                       OUT.img.expect.json without a BUILD.JSON in it
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
@@ -71,13 +73,14 @@ if [ -z "$efi" ]; then
 fi
 [ -f "$efi" ] || die "no $efi"
 sh "$top/scripts/gpu/firmware.sh" fetch
-version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware.pins")
+version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins")
 gsp=$top/build/gpu/firmware/$version/gsp_ga10x.bin
 
 cfg=$tmp/LLM.CFG
 {
 	echo "mode=server"
 	echo "model=MODEL.GGUF"
+	[ -z "${PLE:-}" ] || echo "ple=PLE.GGUF"
 	echo "port=$HTTP_PORT"
 	echo "name=$name"
 	for kv in $EXTRA_CFG; do echo "$kv"; done
@@ -98,8 +101,20 @@ else
 fi
 wsha=$(sha "$WEIGHTS")
 sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" >> "$cfg"
+plejson=
+if [ -n "${PLE:-}" ]; then
+	command -v go >/dev/null 2>&1 || die "PLE= needs go (tie-crc)"
+	"$top/build/tie-crc" write --part "$split" -o "$tmp/PLE.CRC" "$PLE"
+	plesha=$(sha "$PLE")
+	KEY=ple sh "$top/scripts/dist/receipt-cfg.sh" "$tmp/PLE.CRC" "$plesha" "" "" >> "$cfg"
+	plejson=",\"ple_file\":\"PLE.GGUF\",\"ple_bytes\":$(size "$PLE"),\"ple_sha256\":\"$plesha\""
+fi
 
+# The model lies first on the disk, so that its blocks are the same in every release's image
+# (mkimage.sh, MODEL_FIRST), and the same files give the same image
+export TZ=UTC0 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-315619200}"
 EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+	MODEL_FIRST=yes PLE_FILE=${PLE:-} PLE_CRC=$tmp/PLE.CRC \
 	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
 sh "$top/scripts/gpu/firmware.sh" install "$img@@1M"
 
@@ -131,8 +146,8 @@ if [ "$nparts" -gt 1 ]; then
 	done
 	parts=",\"model_parts\":[$parts]"
 fi
-printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s"%s,"name":"%s","token_baked":%s%s}\n' \
+printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s"%s%s,"name":"%s","token_baked":%s%s}\n' \
 	"$(basename "$img")" "$(size "$img")" "$isha" "$fam" "$(sha "$efi")" "$version" "$(sha "$gsp")" \
-	"$bytes" "$wsha" "$parts" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
+	"$bytes" "$wsha" "$parts" "$plejson" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
 	"${msha:+,\"build_manifest_sha256\":\"$msha\"}" > "$img.json"
 echo "$img: $(size "$img") bytes, sha256 $isha ($fam, EFI sha256 $(sha "$efi"))"

@@ -105,7 +105,7 @@ class Machine:
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
                  pci_serial=False, qmp=False, netdev=None, reboot=False, cpu=None, tcp_peer_conns=32,
-                 crc=None, tweak=()):
+                 crc=None, tweak=(), drive=None):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
         # more connections at once than one peer gets by default (16): a cap of
@@ -158,14 +158,14 @@ class Machine:
             if "CODE" not in os.path.basename(fw):      # Homebrew's names
                 vf = os.path.join(os.path.dirname(fw), "edk2-i386-vars.fd")
             shutil.copy(vf, vars_fd)
-            boot = ["-M", "q35"] + ([] if reboot else ["-no-reboot"]) + [
+            boot = ["-M", "q35" + (",x-oem-id=" + args.oem if getattr(args, "oem", None) else "")] + ([] if reboot else ["-no-reboot"]) + [
                     "-drive", "if=pflash,format=raw,readonly=on,file=" + fw,
                     "-drive", "if=pflash,format=raw,file=" + vars_fd]
         else:
             boot = ["-M", machine, "-bios", firmware()]
         q = shlex.split(args.qemu) + boot + ["-cpu", cpu, "-smp", str(smp), "-m", args.mem,
                                   "-display", "none", "-monitor", "none",
-                                  "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
+                                  "-drive", "if=none,id=d0," + (drive(self.img) if drive else "file=%s,format=raw" % self.img),
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
                                   "-serial", "file:" + self.log]
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
@@ -971,6 +971,8 @@ REQUESTS = [
     ("schema nested too deeply", {"messages": [U("a")], "response_format": RF(
         {"$defs": dict([(str(i), {"items": {"$ref": "#/$defs/%d" % (i + 1)}}) for i in range(40)] + [("40", {})]),
          "$ref": "#/$defs/0"})}),
+    ("schema that only refers to itself", {"messages": [U("a")], "response_format": RF(
+        {"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], "$defs": {"a": {"$ref": "#/$defs/a"}}})}),
     ("response_format a number", {"messages": [U("a")], "response_format": 5}),
     ("response_format type missing", {"messages": [U("a")], "response_format": {}}),
     ("response_format type a number", {"messages": [U("a")], "response_format": {"type": 5}}),
@@ -1234,7 +1236,7 @@ RECEIPT_REQUESTS = [
     ("json_schema", {"messages": [U("the invoice")], "max_tokens": 8, "seed": 0, "response_format": RF_INVOICE, "receipt": True}),
     ("receipt false", {"messages": [U("hello")], "max_tokens": 2, "receipt": False}),
     ("receipt not a boolean", {"messages": [U("hello")], "receipt": 1}),
-    ("too long, stream", {"messages": [U("x " * 3000)], "stream": True, "receipt": True}),
+    ("too long, stream", {"messages": [U("x " * 3000)], "stream": True, "seed": 1, "receipt": True}),
 ]
 
 
@@ -1243,7 +1245,8 @@ def cmd_receipt(args):
     end's for the same request, but for "created"; tie replay of one of them on the image; no
     receipt in a fast mode, or when LLM.CFG's fingerprint is of another check file. --part: the
     model stored in parts. With the GPU engine (scripts/gpu/bm.sh, vfio.sh null: --efi, --linux)
-    both servers refuse structured output, each in its own words."""
+    also every structured output request of the server test, whole answers and refusals
+    (gpu/vfio/choice_test.py holds that container to the CPU engine)."""
     fails = 0
     model, smp = args.model[0], args.smp[-1]
     tmp = tempfile.mkdtemp(prefix="bm-receipt-")
@@ -1257,6 +1260,24 @@ def cmd_receipt(args):
         json.dump({"engine": {"version": "1.2.3", "revision": "abc-dirty"}}, f)
     cfg = ("mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\nmodel_sha256=%s\nengine_version=1.2.3\n"
            "engine_commit=abc-dirty\n" % (smp, sha))
+    if args.oem:                # (no metadata service here, and on a cloud no answers without a token otherwise)
+        cfg += "metadata=off\n"
+    second, ple = (), ()
+    if args.ple:                # a Qwen4 model's second file, on the disk in the same parts (x86/baremetal/platform/ple.asm)
+        pcrc = os.path.join(tmp, "p.crc")
+        make_crc(args, args.ple, pcrc, part=args.part)
+        with open(args.ple, "rb") as f:
+            table = f.read()
+        step = args.part or len(table)
+        for i in range(0, len(table), step):
+            with open(os.path.join(tmp, "ple.%d" % (i // step)), "wb") as f:
+                f.write(table[i:i + step])
+            second += (("PLE.GGUF" + (".%d" % (i // step + 1) if i else ""), f.name),)
+        with open(pcrc, "rb") as f:
+            cfg += "ple=PLE.GGUF\nple_sha256=%s\nple_crc=%s\n" % (hashlib.sha256(table).hexdigest(), f.read()[31:27:-1].hex())
+        second += (("PLE.CRC", pcrc),)
+        ple = ("-ple", args.ple)
+        os.environ["EXTRA_BYTES"] = str(len(table) + (1 << 20))
     created = re.compile(rb'"created":[0-9]+')
 
     def receipt(r):
@@ -1269,19 +1290,24 @@ def cmd_receipt(args):
         fails += not ok
 
     bport, gport = free_port(), free_port()
-    m = Machine(args, cfg + "engine=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc)
+    m = Machine(args, cfg + "engine=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
     go = None
     try:
         m.wait_for(b"http: listening")
-        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")))
+        if args.oem == "AMAZON":
+            result(m.serial().count(b"model: read, compared and hashed in ") == 1 and m.serial().count(b"model check: verified against ") == (2 if ple else 1),
+                   "read after ExitBootServices")
+        gpu = "/gpu/" in str(args.efi)              # (the image's GPU engine sizes its own context, as with auto)
+        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")) + (("-ctx", "auto") if gpu else ()) + ple)
         full = ("max_tokens past the context", {"messages": [U("hello")], "max_tokens": 8192, "seed": 2, "receipt": True})
-        for name, body in RECEIPT_REQUESTS + ([full] if "/gpu/" in str(args.efi) else []):
+        schemas = [(n, b) for n, b in REQUESTS if "response_format" in (b if isinstance(b, str) else json.dumps(b))]
+        for name, body in RECEIPT_REQUESTS + ([full] + schemas if gpu else []):
             stream = isinstance(body, dict) and body.get("stream", False)
             a, b = (post(p, "/v1/chat/completions", body) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
             same = digest(a[0], a[1], a[2], stream) == digest(b[0], b[1], b[2], stream) and ra == rb
-            same = same or a[0] == b[0] == 400 and all(b"not supported by the GPU engine" in x[2] for x in (a, b))
-            want = a[0] == 200 and "receipt false" != name
+            want = a[0] == 200 and "receipt false" != name and "receipt" in body
+            same = same and a[0] < 500                      # (both sides failing is no answer either)
             result(same and (ra is not None) == want, name, "%d, %s" % (a[0], "%d bytes" % len(ra) if ra else "no receipt"))
             if not same:
                 print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
@@ -1293,8 +1319,16 @@ def cmd_receipt(args):
             r = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "..", "scripts", "tie"), "replay",
                                 os.path.join(tmp, "ans"), os.path.join(tmp, "req"), "--url", "http://127.0.0.1:%d" % on],
                                capture_output=True, text=True)
-            result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"),
-                   (r.stdout + r.stderr).strip()[:100])
+            says = (r.stdout + r.stderr).strip()
+            result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"), says[:100])
+        dated = b'"prompt_date"' in d                           # (gpt-oss, Muse Glimmer)
+        for name, more in (("another day", {"prompt_date": "2024-02-29"}), ("no such day", {"prompt_date": "2023-02-29"}), ("no date", {"prompt_date": "soon"}),
+                           ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),) if args.arch == "x86" else ():
+            a, b = (post(p, "/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "seed": 5, "receipt": True, **more}) for p in (bport, gport))
+            ra, rb = receipt(a), receipt(b)
+            result(a[0] == b[0] < 500 and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
+            if ra != rb:
+                print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
         if b"*** " in m.serial():
             result(False, "no fault", m.serial().decode("latin1")[-1500:])
     finally:
@@ -1304,7 +1338,7 @@ def cmd_receipt(args):
             go.wait()
     for name, extra, want in (("fast mode", "engine=--fast\nmodel_crc=%s\n" % check, b"engine=--exact"),
                               ("another check file", "engine=--exact\nmodel_crc=00000000\n", b"model_crc=")):
-        m = Machine(args, cfg + extra, smp, model, args.machine[0], net_port=bport, crc=crc)
+        m = Machine(args, cfg + extra, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
         try:
             m.wait_for(b"http: listening")
             a = post(bport, "/v1/chat/completions", RECEIPT_REQUESTS[0][1])
@@ -2184,6 +2218,9 @@ def main():
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
     ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
+    ap.add_argument("--ple", help="receipt: a Qwen4 model's PLE table, the image's second file")
+    ap.add_argument("--oem", help="receipt: the machine's ACPI tables are of this maker. AMAZON: a GPU image reads the model after "
+                    "ExitBootServices (x86/baremetal/platform/late.asm), which is checked too")
     ap.add_argument("--part", type=int, default=0, help="receipt: the model in parts of this many bytes (whole 64 KiB blocks)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",

@@ -13,41 +13,8 @@
 // ============================================================================
         .include "engine.inc"
         .include "kernels120.inc"
+        .include "pack.inc"
 
-        .equ    Q35_STATE, 64
-        .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
-
-.macro  CQ      off, field                      // a pointer from the call
-        ldr     x9, [x1, #\field]
-        str     x9, [x0, #\off]
-.endm
-.macro  CD      off, field                      // a number from the call
-        ldr     w9, [x1, #\field]
-        str     w9, [x0, #\off]
-.endm
-.macro  OQ      off, field                      // a pointer from the context
-        ldr     x9, [x2, #\field]
-        str     x9, [x0, #\off]
-.endm
-.macro  GRID    x, y, z
-        str     \x, [x3, #GRID_X]
-        strh    \y, [x3, #GRID_Y]
-        strh    \z, [x3, #GRID_Z]
-.endm
-.macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
-        CQ      \off, OPA_\slot\()_VA
-.endm
-.macro  QNEW    k                               // -> x0 = one more launch's slot, or 0
-        IMM     w0, KO_\k
-        mov     w1, #KR_\k
-        IMM     w2, KS_\k
-        mov     w3, #KB_\k
-        bl      q_new
-.endm
-.macro  LDB     r                               // FMT_Q8E's row stride: the rows, to 32
-        add     \r, \r, #31
-        and     \r, \r, #~31
-.endm
 
         .text
 // ------------------------------------------------------------------ writers --
@@ -125,6 +92,7 @@ a_x_quant:
         ret
 
 // the matrix products' common part
+        .globl  mm_common
 mm_common:
         CQ      0x160, OPA_OUT_VA
         CQ      0x168, OPA_W
@@ -175,6 +143,37 @@ a_x_mm:
         lsr     w11, w11, #5
         mov     w9, #1
         GRID    w11, w10, w9
+        ret     x15
+// (exact_moe_args.inc: the same bank for lists and experts, here of one matrix)
+        .globl  a_xgs, a_xwv
+a_xgs:                                          // tiles of 64 tokens
+        mov     x14, x30
+        bl      a_x_mm
+        ldr     w10, [x1, #OPA_M]
+        ldr     w11, [x1, #OPA_ROWS]
+        lsr     w10, w10, #6
+        add     w11, w11, #63
+        lsr     w11, w11, #6
+        mov     w9, #1
+        GRID    w11, w10, w9
+        ret     x14
+a_xwv:                                          // sixteen rows a CTA, a token in y
+        mov     x15, x30
+        bl      mm_common
+        ldr     w11, [x1, #OPA_ROWS]
+        mov     w9, w11
+        LDB     w9
+        str     w9, [x0, #0x198]
+        ldr     w9, [x1, #OPA_LDY]
+        ldr     w10, [x1, #OPA_M]
+        cmp     w9, #0
+        csel    w9, w10, w9, eq
+        str     w9, [x0, #0x19c]
+        mov     w9, #1
+        str     w9, [x0, #0x1a8]
+        add     w10, w10, #15
+        lsr     w10, w10, #4
+        GRID    w10, w9, w11
         ret     x15
 
         .globl  a_x_rope, a_x_rope_v
@@ -247,6 +246,7 @@ a_x_attn:
 // att_groups() -> w9 CTAs in x for the kernels of groups of 4: a group of 8 (of
 // heads of 256: of 6 and 7, too) is two on one KV head, which take 8 less the
 // group's heads twice
+        .globl  att_groups
 att_groups:
         ldr     w10, [x1, #ATA_NH]
         ldr     w9, [x1, #ATA_NKV]
@@ -277,6 +277,23 @@ a_x_attn_b:                                     // 8 tokens a CTA, a warp a toke
         mov     w10, #1
         GRID    w9, w11, w10
         ret     x15
+
+// k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)
+        .globl  a_x_attn_p
+a_x_attn_p:
+        mov     x14, x30
+        bl      a_x_attn_b
+        ldr     x9, [x2, #OC_XATT]
+        str     x9, [x0, #0x1a0]
+        ldr     w9, [x1, #ATA_NH]
+        lsr     w9, w9, #2
+        str     w9, [x0, #0x1ac]                // CTAs in x
+        ldr     w10, [x1, #OPA_ROWS]
+        mul     w9, w9, w10
+        mov     w10, #XATT_SLOT
+        mul     w9, w9, w10
+        str     w9, [x0, #0x1a8]                // bytes a chunk
+        ret     x14
 
 // one token: a CTA a chunk of 512 positions, its outputs and records in
 // FMT_Q8E's int8 rows, then the merge (a second launch)
@@ -373,7 +390,12 @@ a_x_copy:
 a_last_row:
         CQ      0x160, OPA_OUT_VA
         CQ      0x168, OPA_IN_VA
-        OQ      0x170, OC_STATE
+        ldr     x9, [x2, #OC_STATE]             // (the kernel reads the rows at +16 of the dense kernels' block)
+        LDRG    w10, ops_ctx + OC_FAM
+        cmp     w10, #FAM_QWEN35
+        b.ne    1f
+        add     x9, x9, #Q35_STATE
+1:      str     x9, [x0, #0x170]
         ldr     w9, [x1, #OPA_K]
         str     w9, [x0, #0x178]
 by256:  add     w9, w9, #255
@@ -525,6 +547,7 @@ a_x35_conv:
         mov     w11, #1
         GRID    w9, w11, w11
 9:      LEAVE
+        .globl  conv_bank
 conv_bank:
         OA      0x160, IN
         CQ      0x168, OPA_W
@@ -685,24 +708,26 @@ a_x35_attn_c:                                   // as a_x_attn_c
 9:      LEAVE
 
 // gate, up, then silu(gate) up as FMT_Q8E: gate | up a row in the scratch A3
-        .globl  a_x35_glu1, a_x35_glub
-a_x35_glu1:
+        .globl  a_x35_glu1, a_x35_glub, a_x35_glu1r, a_x35_glu1q8r, a_x35_glubs, a_x35_glubq8s
+.macro  GLU     k, tile, split=0                // the second product's kernel; a chunk's tokens a tile (0: one token)
         ENTER
-        mov     w21, #0                         // one row
-        b       1f
-a_x35_glub:
-        ENTER
-        mov     w21, #1                         // a chunk
-1:      mov     x19, x1
+        mov     w21, #\tile
+        mov     x19, x1
         mov     x20, x2
         ldr     x9, [x19, #OPA_W]
         mov     x10, #0
         bl      glu_one
-        cbnz    w21, 2f
-        QNEW    k_x_mv_q4k
-        b       3f
-2:      QNEW    k_x_mm_q4k
-3:      cbz     x0, 9f
+        QNEW    \k, \split
+        b       glu_second
+.endm
+a_x35_glu1:     GLU     k_x_mv_q4k, 0
+a_x35_glub:     GLU     k_x_mm_q4k, 32
+a_x35_glu1r:    GLU     k_x_gr_q4k, 0
+a_x35_glu1q8r:  GLU     k_x_gr_q80, 0
+a_x35_glubs:    GLU     k_x_gs_q4k, 64, 26
+a_x35_glubq8s:  GLU     k_x_gs_q80, 64, 26
+glu_second:
+        cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
         ldr     x9, [x19, #OPA_W1]
@@ -735,7 +760,7 @@ a_x35_glub:
         GRID    w9, w11, w10
 9:      LEAVE
 // one product: x0 its bank, x3 its slot, x9 the matrix, x10 its column in A3,
-// x19 the call, x20 the context, w21 = 1: a chunk
+// x19 the call, x20 the context, w21: a chunk's tokens a tile (0: one token)
 glu_one:
         str     x9, [x0, #0x168]
         ldr     x9, [x19, #OPA_A3_VA]
@@ -768,7 +793,9 @@ glu_one:
         str     w10, [x0, #0x19c]
         LDB     w10
         str     w10, [x0, #0x1a0]
-        lsr     w10, w10, #5
+        add     w10, w10, w21
+        sub     w10, w10, #1
+        udiv    w10, w10, w21
         lsr     w11, w11, #6
         GRID    w10, w11, w12
         ret
@@ -873,6 +900,24 @@ p_x_att_b:                                      // groups of 4, at most 65,536 p
         cmp     w9, w10
         b.hi    no
         b       p_x_att
+        .globl  p_x_att_p
+p_x_att_p:                                      // p_x_att_b, a cache of whole tiles of 32 positions, and slots for
+        ldr     w9, [x0, #ATA_KVSTRIDE]         // the prompt so far
+        tst     w9, #(32 * 512 - 1)
+        b.ne    no
+        LDRG    w9, ops_ctx + OC_START
+        ldr     w10, [x0, #OPA_ROWS]
+        add     w9, w9, w10
+        add     w9, w9, #511
+        lsr     w9, w9, #9
+        mul     w9, w9, w10
+        ldr     w10, [x0, #ATA_NH]
+        lsr     w10, w10, #2
+        umull   x9, w9, w10
+        LDRG    w10, ops_ctx + OC_XATT_N
+        cmp     x9, x10
+        b.ls    p_x_att_b
+        b       no
 p_x_att_c:                                      // groups of 4, a cache of whole tiles of 32 positions and
         ldr     w9, [x0, #ATA_NKV]              // at most 128 chunks, whose outputs fit FMT_Q8E's rows
         cbz     w9, no
@@ -930,7 +975,7 @@ p_x_rope_r:                                     // the first 96 of 128, nothing 
 // Qwen3.5.  Its alpha and beta (at most 64 rows) are f32 dot products in exact
 // mode, whatever the file's type; of the proven rows Q8_0's alone does that
         .equ    X35_ABM, 64
-        .globl  p_x_norm_l, p_x35_mv, p_x35_mm, p_x35_dot, p_x35_conv, p_x35_delta, p_x35_gnorm, p_x35_rope
+        .globl  p_x_norm_l, p_x35_mv, p_x35_mm, p_x35_dot, p_x35_dotf, p_x35_conv, p_x35_delta, p_x35_gnorm, p_x35_rope
         .globl  p_x35_att, p_x35_att_any, p_x35_att_t, p_x35_att_b, p_x35_att_c, p_x35_glu1, p_x35_glub
 p_x_norm_l:
         ldr     w9, [x0, #OPA_K]
@@ -962,6 +1007,15 @@ p_x35_dot:
         tst     w9, #255
         cset    w0, eq
         ret
+p_x35_dotf:                             // k_x_dot_q8f, k_x_dot_f32f, for rows of 512 k values: no Blackwell chip
+        ldr     w9, [x0, #OPA_K]                // has run them, so for the mixtures, which are under test as a whole, and
+        tst     w9, #511                        // with the kernels under test
+        b.ne    no
+        LDRG    x9, g_moe
+        LDRG    x10, g_new
+        orr     x9, x9, x10
+        cbnz    x9, p_x35_dot
+        b       no
 p_x35_conv:
         ldr     w10, [x0, #OPA_M]
         tst     w10, #127

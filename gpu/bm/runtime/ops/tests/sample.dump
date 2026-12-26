@@ -1,8 +1,10 @@
-family 7  tokenizer 2  weights gguf  flags 31  short "sample"  2728 bytes
+family 7  tokenizer 2  weights gguf  flags 31  short "sample"  3280 bytes
 arch llama gpt-neox qwen3
 context cap=max(meta_or(@context_length, 4096), 512) per_pos=(s0 * 4) reserve=(WTS + (s4 << 20))
 scratch -
-strings 0:"token_embd.weight" 1:"blk.%d.attn_norm.weight" 2:"blk.%d.attn_q.weight" 3:"blk.%d.attn_k.weight" 4:"output.weight" 5:"@embedding_length" 6:"@attention.head_count" 7:"@attention.layer_norm_rms_epsilon" 8:"@rope.freq_base" 9:"@context_length" 10:"sample" 11:"llama" 12:"gpt-neox" 13:"qwen3"
+check ((((s1 > 0) && ((s0 % s1) == 0)) && (rows(t0) >= ends("@a.first", "b.second"))) || (count("@list") == 3))
+visits count=(s6 + 2) layer=((V < 3) ? V : (V - 2))
+strings 0:"@embedding_length" 1:"@attention.head_count" 2:"token_embd.weight" 3:"tokenizer.ggml.tokens" 4:"blk.%d.attn_norm.weight" 5:"blk.%d.attn_q.weight" 6:"blk.%d.attn_k.weight" 7:"output.weight" 8:"@a.first" 9:"b.second" 10:"@list" 11:"@attention.layer_norm_rms_epsilon" 12:"@rope.freq_base" 13:"@context_length" 14:"sample" 15:"llama" 16:"gpt-neox" 17:"qwen3"
 u32 s0 = meta(@embedding_length)
 u32 s1 = meta_or(@attention.head_count, (s0 >> 7))
 f32 s2 = meta_or(@attention.layer_norm_rms_epsilon, 9.999999974752427e-07)
@@ -15,11 +17,11 @@ f32 s8 = ((((1.0 /. sqrt(f32(s4))) *. f32(s6)) -. 2.0) +. 0.014999999664723873)
 u32 s9 = (s3 >. 1000.0)
 u32 s10 = ((u32((s2 *. 1000000.0)) + min(max(s0, 7), s1)) - (MAXSEQ - B))
 f32 s11 = 3.3999999521443642e+38
-tensor t0 "token_embd.weight" types q8_0 q4_k q6_k
-ltensor t1 "blk.%d.attn_norm.weight" types f32 f16 bf16
-ltensor t2 "blk.%d.attn_q.weight" optional
-ltensor t3 "blk.%d.attn_k.weight" optional types q5_k
-tensor t4 "output.weight" optional types q4_k
+tensor t0 "token_embd.weight" types q8_0 q4_k q6_k shape k=s0 m=count("tokenizer.ggml.tokens")
+ltensor t1 "blk.%d.attn_norm.weight" types f32 f16 bf16 shape k=(((L % 2) == 0) ? s0 : (2 * s0))
+ltensor t2 "blk.%d.attn_q.weight" optional shape k=s0 m=(s1 * 128)
+ltensor t3 "blk.%d.attn_k.weight" optional types q5_k perm partial hd=128 rot=64 rows=(s1 * 128) shape k=s0 m=(s1 * 128)
+tensor t4 "output.weight" optional types q4_k test q8_0 iq4_xs perm pairs hd=2 shape k=s0 m=rows(t0)
 act a0 s0 rows
 act a1 (s1 * s4) rows
 act a2 rows(t0)
@@ -29,6 +31,7 @@ state st1 (s0 * 4) when (((L + 1) % 4) != 0) zero
 state st2 s0 zero
 rope r0 static theta=s3 dims=s4
 rope r1 angles theta=10000.0 dims=(s4 / 2)
+rope r2 logscale theta=0.5 dims=s4
 graph forward
   embed w=t0 out=a0 k=s0
   for L in s6

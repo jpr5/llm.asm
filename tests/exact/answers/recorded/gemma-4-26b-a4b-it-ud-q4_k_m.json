@@ -1,0 +1,106 @@
+{
+ "family": "gemma4moe",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+  "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+  "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "bytes": 16947541728,
+  "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 25,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "6e3fa72d79fe8519451df5ec4f31fa6c89fe30371ac51f90c362e44d6659055e",
+   "logprobs_sha256": "c5a9f46ca1d817a8a742dafdfef263387ad966f874cdd01e6c2fc3c04b454fdf",
+   "output": [818, 5279, 529, 7001, 563, 9079, 236761]
+  },
+  "turns": {
+   "prompt_tokens": 61,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "7eba95c2ea2425ea468cc38e677743b30ef36f4eaf543fa42a3f9f8f218afec3",
+   "logprobs_sha256": "5eb2b94c4c9f15829a97afb970020b24c47786b65ccce110566b39a556bd1c4a",
+   "output": [236770, 236800, 236761]
+  },
+  "code": {
+   "prompt_tokens": 31,
+   "output_tokens": 24,
+   "finish_reason": "stop",
+   "text": "Here is the completed function:\n\n```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "1040a3db3e5c71660732e280533ef8fa11491ccccd5d04f6273a57abe98e9350",
+   "prompt_sha256": "1a70139ea9ee774f82f16676718e85204d45c6f5128b71630ddb93b3ab9ecd9d",
+   "logprobs_sha256": "fcdf537e17763399ec5becf8ec42cbe582ad960250dc8f326217ff6ff6988bd9",
+   "output": [8291, 563, 506, 7723, 1292, 236787, 108, 2717, 6719, 107, 2063, 517, 236769, 236781, 1473, 107, 140, 2060, 1123, 900, 236743, 236770, 107, 2717]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 41,
+   "finish_reason": "stop",
+   "text": "Barnaby the crab scuttled across the patio, drawn by the irresistible aroma of toasted croissants. He spent the afternoon perched on a tiny saucer, expertly pinching crumbs from the leftovers of a distracted tourist.",
+   "text_sha256": "c5bdf4e397ad302e6b231b17cb487774f0d206ba65b7b2325dc43a1dea4cb52a",
+   "prompt_sha256": "9b24a302eaafa1dfb2adbb8dbe1a02e78bd9212c7b42b743cb50e7d5a8b7af76",
+   "logprobs_sha256": "a4bbd9a17abeab04b5ab3c5261aa07fb07fc776187c209c926b61a4800002420",
+   "output": [93429, 5316, 506, 43695, 1060, 7775, 991, 3418, 506, 34034, 236764, 9710, 684, 506, 104959, 49333, 529, 101667, 172429, 236761, 1293, 7785, 506, 12399, 88076, 580, 496, 16383, 45050, 236764, 135357, 222292, 126220, 699, 506, 120517, 529, 496, 63497, 22436, 236761]
+  },
+  "long": {
+   "prompt_tokens": 1672,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "ff70085116b69afc52a87de36c496600d4dd77691bce2efa6642685d7ee63330",
+   "logprobs_sha256": "a644d9f6764e1fa9c040f99ff88001d15c7460aabdc67aec5eca1a7b4981f4a3",
+   "output": [11827, 236743, 236778, 236771, 42298, 236743, 236825, 236778, 3885, 236761]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "Google Cloud, 16 AMD cores: x86-64 · AMD (fam 25 model 1) · avx2 · kernel avx2 (features)",
+   "commit": "538d06be",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "Google Axion (Neoverse V2), 16 cores: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "538d06be",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "Google g2-standard-8: L4, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "d907711d",
+   "date": "2026-12-24",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.xlarge: A10G, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "349fae54",
+   "date": "2026-12-24",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.xlarge: L40S, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "c92005df",
+   "date": "2026-12-24",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

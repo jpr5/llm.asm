@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"os"
@@ -45,6 +46,7 @@ var (
 	myAddressURL = "https://checkip.amazonaws.com"
 	serverURL    = (*start.Server).URL
 	pollEvery    = 5 * time.Second
+	fullEvery    = 15 * time.Second // --wait
 	upWithin     = 25 * time.Minute
 	lookAfter    = time.Minute
 	runner       = &start.Runner{}
@@ -246,6 +248,7 @@ func cmdStart(args []string) (bool, error) {
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
 	dry := fs.Bool("dry-run", false, "show the commands, ready to paste, and change nothing in the cloud")
 	plain := fs.Bool("plain-http", false, "for an image without HTTPS (--gpu, and --no-os so far): go on although the connection is not encrypted")
+	wait := fs.Bool("wait", false, "aws: when there is no room for the machine, ask again every 15 seconds until there is")
 	keep := fs.Bool("keep", false, "leave the machine running when a check fails, to look into it")
 	if err := parse(fs, args); err != nil {
 		return false, err
@@ -259,6 +262,9 @@ func cmdStart(args []string) (bool, error) {
 	}
 	if *yes && !*dry && s.Account == "" {
 		return false, errors.New("--yes needs --account: nobody would see which account it is")
+	}
+	if *wait && id != "aws" {
+		return false, errors.New("--wait is for aws")
 	}
 	switch {
 	case *noOS && *gpu != "":
@@ -382,6 +388,9 @@ func cmdStart(args []string) (bool, error) {
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
+	if p := s.Once(); p > 0 {
+		say("           and once about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
+	}
 	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
 		option := "--snp-measurement"
 		if s.Cloud == "google" {
@@ -436,7 +445,7 @@ func cmdStart(args []string) (bool, error) {
 		return true, nil
 	}
 
-	ok, err := create(ctx, c, s, cmds, dir, *ask)
+	ok, err := create(ctx, c, s, cmds, dir, *ask, *wait)
 	os.Remove(init) // the token is in server.json
 	if ok || err == nil && *keep {
 		if !ok {
@@ -452,7 +461,7 @@ func cmdStart(args []string) (bool, error) {
 	}
 	say("Deleting what was created.  If this is cut off: tie stop %s", s.Name)
 	if e := remove(c, s); e != nil {
-		return false, errors.Join(err, e)
+		return false, e // err was said above
 	}
 	say("Nothing of it is left on %s.", c.Title())
 	if err != nil {
@@ -462,20 +471,32 @@ func cmdStart(args []string) (bool, error) {
 }
 
 // create runs the commands, waits for the server, checks it and asks it a question.
-func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string, dir, ask string) (bool, error) {
+func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string, dir, ask string, wait bool) (bool, error) {
 	say("")
 	for _, a := range cmds {
 		t := time.Now()
 		_, err := runner.Run(ctx, a...)
 		for i := 0; i < 6 && start.Later(err) && ctx.Err() == nil; i++ {
-			pause(ctx)
+			pause(ctx, pollEvery)
 			_, err = runner.Run(ctx, a...)
+		}
+		if why := start.Full(err); why != "" && ctx.Err() == nil {
+			if !wait {
+				say("  full  %-52s %s.  With --wait, start asks again until there is room", brief(a), why)
+			} else {
+				say("  full  %-52s %s", brief(a), why)
+				say("\nNo machine runs yet.  Asking again every %s.  As soon as there is room the machine starts, and costs money from then on.  Ctrl-C stops this and deletes what was made.\n", fullEvery)
+				for start.Full(err) != "" && ctx.Err() == nil {
+					pause(ctx, fullEvery)
+					_, err = runner.Run(ctx, a...)
+				}
+			}
 		}
 		if err != nil && start.Optional(a) && ctx.Err() == nil {
 			say("  skip  %-52s the machine's console can't be read: %s", brief(a), printable(err.Error()))
 			continue
 		} else if err != nil {
-			return false, err
+			return false, start.Explain(err)
 		}
 		say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))
 	}
@@ -486,7 +507,7 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 		} else if i == 12 || ctx.Err() != nil {
 			return false, err
 		}
-		pause(ctx)
+		pause(ctx, pollEvery)
 	}
 	if err := save(s); err != nil {
 		return false, err
@@ -525,10 +546,10 @@ func brief(a []string) string {
 	return strings.Join(a[:i], " ")
 }
 
-func pause(ctx context.Context) {
+func pause(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
-	case <-time.After(pollEvery):
+	case <-time.After(d):
 	}
 }
 
@@ -536,22 +557,13 @@ func pause(ctx context.Context) {
 // is not known yet: nothing is sent and nothing is believed. Now and then it looks
 // at the console, where a server that can't start says so.
 func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		// nor does it send this computer anywhere, to a server on it for example
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	end := time.Now().Add(upWithin)
 	last := "no answer"
 	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
-		req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+s.UpPath(), nil)
-		if err != nil {
-			return err
-		}
-		if resp, err := cl.Do(req); err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
-			last = resp.Status
+		if status := answers(ctx, s); status == upStatus {
+			return nil
+		} else if status != "" {
+			last = status
 		}
 		if ctx.Err() != nil {
 			return errors.New("interrupted")
@@ -562,9 +574,58 @@ func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 			}
 			look = time.Now().Add(lookAfter / 2)
 		}
-		pause(ctx)
+		pause(ctx, pollEvery)
 	}
 	return fmt.Errorf("the server did not come up within %s (last: %s)", upWithin, last)
+}
+
+const upStatus = "200 OK"
+
+// answers asks for UpPath once: the status, or nothing.
+func answers(ctx context.Context, s *start.Server) string {
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		// nor does it send this computer anywhere, to a server on it for example
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+s.UpPath(), nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return ""
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return upStatus
+	}
+	return resp.Status
+}
+
+// find asks the cloud for the address of a server that doesn't answer: a machine that was
+// off and on again has another one on AWS and Google Cloud. Whoever has the new address,
+// the check that follows shows whether it is the machine.
+func find(ctx context.Context, c start.Cloud, s *start.Server) error {
+	say("No answer from %s.  Asking %s where it is.", s.Address, c.Title())
+	if err := c.SignedIn(ctx, runner, s); err != nil {
+		if ctx.Err() == nil { // the server may only be starting, and then it has its address
+			say("%s\nWaiting for the server, up to %.0f minutes.", printable(err.Error()), upWithin.Minutes())
+			return nil
+		}
+		return err
+	}
+	a, err := c.Address(ctx, runner, s)
+	if err != nil {
+		return fmt.Errorf("%s doesn't answer at %s, and on %s: %w.  It may be turned off, or gone: tie list", s.Name, s.Address, c.Title(), err)
+	}
+	if a != s.Address {
+		say("It has another address now, %s.", a)
+		s.Address = a
+		if err := save(s); err != nil {
+			return err
+		}
+	}
+	say("Waiting for the server, up to %.0f minutes.", upWithin.Minutes())
+	return nil
 }
 
 // check does what tie verify --attest and --receipt do, and asks a question in
@@ -784,16 +845,24 @@ func remove(c start.Cloud, s *start.Server) error {
 		if err != nil {
 			break
 		}
-		pause(ctx)
+		pause(ctx, pollEvery)
 	}
 	if still != nil {
-		return errors.Join(err, fmt.Errorf("could not see what is left of %s on %s, in %s: %v.  It may still cost money.  Try again: tie stop %s", s.Name, c.Title(), who(s), still, s.Name))
+		return and(err, fmt.Errorf("could not see what is left of %s on %s, in %s: %v.  It may still cost money.  Try again: tie stop %s", s.Name, c.Title(), who(s), still, s.Name))
 	}
 	var l []string
 	for _, i := range left {
 		l = append(l, i.String())
 	}
-	return errors.Join(err, fmt.Errorf("STILL THERE on %s, in %s, and it may cost money: %s.  Try again: tie stop %s", c.Title(), who(s), strings.Join(l, ", "), s.Name))
+	return and(err, fmt.Errorf("STILL THERE on %s, in %s, and it may cost money: %s.  Try again: tie stop %s", c.Title(), who(s), strings.Join(l, ", "), s.Name))
+}
+
+// and is both errors on one line: a line break in an error is shown as an escape.
+func and(a, b error) error {
+	if a == nil {
+		return b
+	}
+	return fmt.Errorf("%w.  %w", a, b)
 }
 
 func cmdStop(args []string) (bool, error) {
@@ -1037,6 +1106,10 @@ func verifyNamed(name string, args []string) (bool, error) {
 			return false, err
 		}
 		if err := save(s); err != nil {
+			return false, err
+		}
+	} else if answers(ctx, s) == "" {
+		if err := find(ctx, c, s); err != nil {
 			return false, err
 		}
 	}

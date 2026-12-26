@@ -31,10 +31,60 @@ def good(family):
               c.NS + "model.upstream": "Qwen/Qwen3-4B@" + "b" * 40, c.NS + "model.name": "qwen3-4b"}
     return {"platforms": ["linux/amd64"], "predicates": {"https://spdx.dev/Document": {"packages": [{"name": "stdlib"}]},
                                                          "https://slsa.dev/provenance/v1": {"buildDefinition": {}}},
-            "config": {"Labels": labels, "User": "" if amd else "65532:65532"}, "files": files, "dirs": {"licenses": 0o755, "model": 0o755}}
+            "config": {"Labels": labels, "User": "" if amd else "65532:65532", "Entrypoint": ["/server"]}, "files": files, "dirs": {"licenses": 0o755, "model": 0o755}}
+
+
+FETCH = ("gpt-oss-20b-mxfp4", "qwen4-35b-a3b-ud-iq4_xs", "nemotron-3.5-lightning-30b-a3b-q4_0")
+
+
+def fetching(row):
+    """The image of a fetch row: no model, and where it comes from in its settings"""
+    i = good("nvidia-linux")
+    for n in ("model/model.gguf", "model/model.gguf.crc"):
+        del i["files"][n]
+    for n in ["etc/ssl/certs/ca-certificates.crt", "licenses/MPL-2.0.TXT", "licenses/CA-CERTIFICATES.TXT"] + (["licenses/WEIGHTS-LICENSE.TXT"] if "nemotron" in row else []):
+        i["files"][n] = {"mode": 0o444, "sha256": "6", "text": ""}
+    i["files"]["licenses/NOTICE.TXT"]["text"] = NOTICE + "Model file: not in this image\nCA certificates: x\n"
+    del i["dirs"]["model"]
+    i["dirs"]["models"] = 0o755
+    s = c.fetch_settings(row)
+    i["config"].update(Env=["%s=%s" % kv for kv in s.items()], Volumes={"/models": {}})
+    i["config"]["Labels"].update({c.OCI + "ref.name": "gpu-%s-v%s" % (row, VERSION), c.NS + "model.sha256": s["MODEL_SHA256"]})
+    return i
 
 
 class Check(unittest.TestCase):
+    def test_fetch_rows(self):
+        for row in FETCH:
+            self.assertEqual(c.problems(fetching(row), row, "nvidia-linux", VERSION, REV), [])
+        self.assertEqual(c.fetch_settings(FETCH[1])["PLE_PATH"], "/models/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf")
+
+        def env(k, v):
+            def change(i):
+                i["config"]["Env"] = [e for e in i["config"]["Env"] if not e.startswith(k + "=")] + (["%s=%s" % (k, v)] if v else [])
+            return change
+        for row, said, change in (
+                (FETCH[0], "MODEL_SHA256", env("MODEL_SHA256", "0" * 64)),
+                (FETCH[0], "MODEL_URL", env("MODEL_URL", "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf")),
+                (FETCH[0], "MODEL_SIZE", env("MODEL_SIZE", None)),
+                (FETCH[0], "PLE_URL", env("PLE_URL", "https://x/y")),
+                (FETCH[1], "PLE_SHA256", env("PLE_SHA256", None)),
+                (FETCH[0], "settings that no image has: NO_API_KEY", env("NO_API_KEY", "1")),
+                (FETCH[0], "settings that no image has: SSL_CERT_FILE", env("SSL_CERT_FILE", "/models/ca.pem")),
+                (FETCH[0], "not /server alone", lambda i: i["config"].update(Entrypoint=["/tie-gpu"])),
+                (FETCH[0], "not /server alone", lambda i: i["config"].update(Cmd=["-no-api-key"])),
+                (FETCH[0], "is no volume", lambda i: i["config"].pop("Volumes")),
+                (FETCH[0], "no folder /models", lambda i: i["dirs"].pop("models")),
+                (FETCH[0], "missing: etc/ssl/certs/ca-certificates.crt", lambda i: i["files"].pop("etc/ssl/certs/ca-certificates.crt")),
+                (FETCH[0], "not expected: model/model.gguf", lambda i: i["files"].update({"model/model.gguf": {"mode": 0o555, "sha256": "0"}})),
+                (FETCH[2], "missing: licenses/WEIGHTS-LICENSE.TXT", lambda i: i["files"].pop("licenses/WEIGHTS-LICENSE.TXT")),
+                (FETCH[0], "Model file: not in this image", lambda i: i["files"]["licenses/NOTICE.TXT"].update(text=NOTICE)),
+                (FETCH[0], "label model.sha256", lambda i: i["config"]["Labels"].update({c.NS + "model.sha256": "0"}))):
+            image = fetching(row)
+            change(image)
+            bad = c.problems(image, row, "nvidia-linux", VERSION, REV)
+            self.assertTrue(any(said in b for b in bad), "%s: %r not in %s" % (row, said, bad))
+
     def finds(self, family, said, change):
         image = copy.deepcopy(good(family))
         change(image)

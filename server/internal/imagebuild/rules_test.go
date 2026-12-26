@@ -240,16 +240,39 @@ func TestGPURules(t *testing.T) {
 			files = append(files, f)
 		}
 		add(func(*file) {})
+		add(func(f *file) { f.Tensor["output.weight"] = "Q4_K" })
 		add(func(f *file) { f.MTP = 1 })
 		add(func(f *file) { f.Heads, f.KVHeads = 24, 4 })
+		add(func(f *file) { f.Heads, f.KVHeads, f.MTP = 24, 4, 1 })
+		add(func(f *file) { f.Heads, f.KVHeads, f.Tensor["blk.0.ssm_alpha.weight"] = 24, 4, "F32" })
+		add(func(f *file) { f.Heads, f.KVHeads, f.Tensor["blk.0.ffn_up.weight"] = 24, 4, "IQ4_XS" })
+		add(func(f *file) { f.Heads, f.KVHeads = 12, 4 })
 		add(func(f *file) { f.HeadDim, f.Heads, f.KVHeads = 64, 32, 2 })
 		add(func(f *file) { f.HeadDim, f.KVHeads = 64, 0 })
 		add(func(f *file) { f.HeadDim = 96 })
 		add(func(f *file) { f.Dim = 2080 })
+		add(func(f *file) { // gpt-oss-20b's
+			f.HeadDim, f.Heads, f.KVHeads, f.Dim = 64, 64, 8, 2880
+			for k := range f.Tensor {
+				if f.Tensor[k] = "Q8_0"; strings.Contains(k, "exps") {
+					f.Tensor[k] = "MXFP4"
+				} else if k == "output_norm.weight" {
+					f.Tensor[k] = "F32"
+				}
+			}
+		})
+		for _, dim := range []int64{2816, 5376, 3840, 1536} { // Gemma 4's: 26B-A4B, 31B, 12B, E2B
+			for _, ty := range []string{"Q4_K", "Q6_K"} {
+				add(func(f *file) {
+					f.HeadDim, f.KVHeads, f.Dim = 512, 2, dim
+					f.Tensor["blk.1.ffn_gate_up_exps.weight"] = ty
+				})
+			}
+		}
 		add(func(f *file) { delete(f.Tensor, "output.weight") })
 		add(func(f *file) { delete(f.Tensor, "blk.1.ffn_up_exps.weight") })
 		for name := range base {
-			for _, ty := range []string{"F16", "Q8_0", "Q5_K", "Q6_K", "IQ4_XS", "IQ4_NL", "Q2_K"} {
+			for _, ty := range []string{"F16", "Q8_0", "Q5_K", "Q6_K", "IQ4_XS", "IQ4_NL", "Q2_K", "MXFP4"} {
 				add(func(f *file) { f.Tensor[name] = ty })
 			}
 		}
@@ -265,7 +288,7 @@ func TestGPURules(t *testing.T) {
 	var there struct {
 		Engines map[string][]any
 		Heads   map[string][]int64
-		Files   [][3]string
+		Files   [][4]string
 	}
 	script(t, fmt.Sprintf(`
 out = []
@@ -279,7 +302,7 @@ for f in json.load(open(%q)):
         said = tie.gpu_check(r, disk=False)
     except tie.Refused as e:
         said = "refused: %%s" %% e
-    out.append((said, tie.gpu_volta(r), tie.gpu_blackwell(r)))
+    out.append((said, tie.gpu_volta(r), tie.gpu_blackwell(r), tie.gpu_only(r)))
 print(json.dumps(dict(files=out, heads=tie.GPU_HEADS, engines={a: [p, sorted(t), [[n, " ".join(sorted(x))] for n, o, x in tie.program_types(p)]] for a, (p, t) in tie.GPU_ENGINES.items()})))`, name), &there)
 	for i, f := range files {
 		s := &shape{f.Arch, f.Layers, f.MTP, f.Heads, f.KVHeads, f.HeadDim, f.Dim, nil, f.Tensor}
@@ -292,7 +315,7 @@ print(json.dumps(dict(files=out, heads=tie.GPU_HEADS, engines={a: [p, sorted(t),
 		if err != nil {
 			said = "refused: " + err.Error()
 		}
-		if got := [3]string{said, s.volta(), s.blackwell()}; got != there.Files[i] {
+		if got := [4]string{said, s.volta(), s.blackwell(), s.only()}; got != there.Files[i] {
 			t.Errorf("%+v\nthis program: %q\nscripts/tie:  %q", f, got, there.Files[i])
 		}
 	}

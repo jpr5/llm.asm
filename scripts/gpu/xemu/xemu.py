@@ -1,8 +1,13 @@
 """xemu.py -- run sm86 kernels written with the SASS macros on the CPU, with
 IEEE-exact arithmetic and a scoreboard / latency audit.
 
-Functional model: one CTA at a time; each warp keeps a PC per lane and runs
-the lanes at the lowest PC together; BAR.SYNC waits for every live warp.
+Functional model: each warp keeps a PC per lane and runs the lanes at the
+lowest PC together; BAR.SYNC waits for every live warp.  CTAs run a batch at a
+time: warp i of every CTA in the batch is one wide warp here, and the batch
+splits where its CTAs part ways (a branch, an exit or a guard that is on in
+one and off in another), so every CTA has the audit it would have alone.  An
+atomic runs the rest of its batch one CTA after another.  XEMU_BATCH: the most
+CTAs in a batch (1: one at a time).
 Arithmetic: FADD/FMUL in float32 (IEEE, round to nearest even, subnormals
 kept), FFMA correctly rounded (one rounding), I2F/F2I/IDP4A/IMMA exact.
 MUFU results are the correctly rounded value moved by a pseudo-random
@@ -16,6 +21,11 @@ before a wait on its write scoreboard, a variable-latency op without a write
 scoreboard, a memory op's source register overwritten before its rd
 scoreboard (XEMU_MEM_WINDOW: N cycles), a wait on a scoreboard set less than 2 cycles
 before, and a predicate read too soon all fail.
+
+XEMU_SCHED=sm120: with Blackwell's distances as well (00-engine/PORTING_SM120.md, 3.2): a
+fixed-latency result is read by a tensor instruction 7 cycles after its producer or later, and
+one of the float pipe by an integer or conversion instruction after 5.  For kernels
+assembled with SM120's schedule in SM86's encoding (sm120()).
 """
 import os
 import re
@@ -59,6 +69,7 @@ if ARCH == "sm70":
 
 PARAM_BASE = 0x160
 WARP = 32
+BATCH = int(os.environ.get("XEMU_BATCH", 64))
 U32 = np.uint32
 MASK32 = 0xFFFFFFFF
 LAT = int(os.environ.get("XEMU_LAT", 4))                 # fixed-latency results: cycles before a dependent may issue (ALU, FMA)
@@ -82,8 +93,27 @@ LAT_PRED = 13           # predicate -> ALU guard or select (an A10G guarded an
 MEM_READ_WINDOW = int(os.environ.get("XEMU_MEM_WINDOW", 1 << 40))
 
 
+SM120 = os.environ.get("XEMU_SCHED") == "sm120"
+FLOAT = ("S_FFMA", "S_FMUL", "S_FADD", "S_FSUB", "S_HFMA2", "S_HADD2", "S_HMUL2")
+
+
 class Hazard(Exception):
     pass
+
+
+def sm120():
+    """source lines after which SM86's macros have SM120's schedule: the barriers, waits and
+    stalls that only an SM120 build has (sass_sm86.inc: RB120, WB120, PAD120, SASS_STALL)"""
+    return """%undef RB120
+%undef WB120
+%undef PAD120
+%undef SASS_STALL
+%define RB120(bar)  (bar)
+%define WB120(mask) (mask)
+%define PAD120(st, n) ((st) + (n))
+%define SASS_STALL(st, wr, rd) ((st) + ((((st) & 15) < 2) && ((((wr) & 7) != 7) || (((rd) & 7) != 7))) * (2 - ((st) & 15)))
+%define RUB 0
+"""
 
 
 COLLECT = bool(os.environ.get("XEMU_COLLECT"))   # report every hazard instead of stopping at the first
@@ -117,10 +147,14 @@ def fma32(a, b, c):
 
 
 class Memory:
+    """Pages of 64 KB, each mapped by its first write, in chunks of 16 MB"""
     PAGE = 1 << 16
+    CHUNK = 24
+    bulk_read = True        # (a subclass whose read watches each access leaves it out: gather then calls read)
 
     def __init__(self):
         self.pages = {}
+        self.chunks = {}
         self.top = 0x7F0000000000
 
     def alloc(self, nbytes, align=256):
@@ -132,7 +166,14 @@ class Memory:
     def _page(self, p):
         pg = self.pages.get(p)
         if pg is None:
-            pg = self.pages[p] = bytearray(self.PAGE)
+            c, o = divmod(p * self.PAGE, 1 << self.CHUNK)
+            ch = self.chunks.get(c)
+            if ch is None:
+                b = np.zeros(1 << self.CHUNK, np.uint8)
+                ch = self.chunks[c] = {1: b, 2: b.view(np.uint16), 4: b.view(U32), "mem": memoryview(b),
+                                       "map": np.zeros((1 << self.CHUNK) // self.PAGE, bool)}
+            ch["map"][o // self.PAGE] = True
+            pg = self.pages[p] = ch["mem"][o:o + self.PAGE]
         return pg
 
     def write(self, va, data):
@@ -156,6 +197,57 @@ class Memory:
             va += k
             n -= k
         return bytes(out)
+
+    def _bulk(self, fn):
+        """whether the class that has the last word on fn lets it be done in bulk"""
+        for c in type(self).__mro__:
+            if fn in c.__dict__:
+                return c is Memory or c.__dict__.get("bulk_" + fn, False)
+
+    def _parts(self, va):
+        """(chunk, lanes, offsets) of an array of addresses"""
+        c = va >> self.CHUNK
+        off = va & ((1 << self.CHUNK) - 1)
+        if (c == c[0]).all():
+            return [(int(c[0]), slice(None), off)]
+        return [(int(x), sel, off[sel]) for x in np.unique(c) for sel in [np.nonzero(c == x)[0]]]
+
+    def gather(self, va, n):
+        """n bytes (aligned) at each address: (n / 4, len(va)) words, or one row of 1- or 2-byte values"""
+        u, k = min(n, 4), max(n // 4, 1)
+        out = np.empty((k, len(va)), U32)
+        if not self._bulk("read"):
+            for i, x in enumerate(va):
+                out[:, i] = np.frombuffer(self.read(int(x), n), "<u%d" % u)
+            return out
+        for c, sel, off in self._parts(va):
+            ch = self.chunks.get(c)
+            if ch is None or not ch["map"][off >> 16].all():
+                for x in np.unique(va[sel] >> 16):          # the page's first use: read maps it or raises
+                    if int(x) not in self.pages:
+                        self.read(int(va[sel][va[sel] >> 16 == x][0]), n)
+                ch = self.chunks[c]
+            i = off >> (u >> 1)
+            for j in range(k):
+                out[j, sel] = ch[u][i + j]
+        return out
+
+    def scatter(self, va, n, val):
+        """the reverse; of two lanes at one address the last one's value stays"""
+        u, k = min(n, 4), max(n // 4, 1)
+        if not self._bulk("write"):
+            for i, x in enumerate(va):
+                self.write(int(x), val[:, i].astype("<u%d" % u).tobytes())
+            return
+        for c, sel, off in self._parts(va):
+            ch = self.chunks.get(c)
+            if ch is None or not ch["map"][off >> 16].all():
+                for x in np.unique(va[sel] >> 16):
+                    self._page(int(x))
+                ch = self.chunks[c]
+            i = off >> (u >> 1)
+            for j in range(k):
+                ch[u][i + j] = val[j, sel]
 
     def put(self, arr):
         """Allocate and fill: -> VA."""
@@ -209,6 +301,7 @@ class Kernels:
         self.syms = syms
         bad = [i for i in self.code.values() if i.name == "?"]
         self.unknown = {i.pc for i in bad}
+        self.meta = {}
 
     def launch(self, name, grid, block, params, mem, shmem=0x400, regs=255, ctas=None, audit=True):
         gx, gy, gz = (tuple(grid) + (1, 1))[:3]
@@ -218,11 +311,17 @@ class Kernels:
         entry = self.syms[name]
         order = ctas if ctas is not None else [(x, y, z) for z in range(gz) for y in range(gy) for x in range(gx)]
         stats = {"insns": 0, "cycles": 0}
-        for cta in order:
-            c = Cta(self, entry, cta, bx, bytes(cbuf), mem, shmem, regs, audit)
-            c.run()
-            stats["insns"] += c.steps
-            stats["cycles"] = max(stats["cycles"], c.max_cycle())
+        n = max(1, min(BATCH, 4096 // max(bx // WARP, 1)))
+        for i in range(0, len(order), n):
+            todo = [Cta(self, entry, order[i:i + n], bx, bytes(cbuf), mem, shmem, regs, audit)]
+            while todo:
+                c = todo.pop()
+                parts = c.run()
+                if parts:                   # its CTAs parted ways
+                    todo.extend(reversed(parts))
+                    continue
+                stats["insns"] += c.steps * c.n
+                stats["cycles"] = max(stats["cycles"], c.max_cycle())
         return stats
 
 
@@ -249,23 +348,42 @@ class Params:
 
 
 class Warp:
-    def __init__(self, wid, nthreads, regs):
+    """Warp wid of n CTAs: lane 32 c + t is lane t of the c-th"""
+
+    def __init__(self, wid, nthreads, regs, n=1):
         self.wid = wid
-        self.r = np.zeros((256, WARP), U32)
-        self.p = np.zeros((8, WARP), bool)
+        lanes = WARP * n
+        self.r = np.zeros((256, lanes), U32)
+        self.p = np.zeros((8, lanes), bool)
         self.p[7] = True
-        self.pc = np.zeros(WARP, np.int64)
-        self.live = np.zeros(WARP, bool)
-        self.live[:nthreads] = True
-        self.at_bar = np.zeros(WARP, bool)
+        self.pc = np.zeros(lanes, np.int64)
+        self.live = np.tile(np.arange(WARP) < nthreads, n)
+        self.at_bar = np.zeros(lanes, bool)
+        self.at = None          # the PC of every runnable lane, where they share one (pc is then out of date)
         # audit state
         self.cycle = 0
         self.ready = {}         # reg -> cycle its fixed-latency value is ready
+        self.made = {}          # reg -> cycle it was made, by the float pipe? (XEMU_SCHED=sm120)
         self.pend = {}          # reg -> write scoreboard of its pending variable-latency value
         self.rdpend = {}        # reg -> (rd scoreboard or None, until cycle) of a memory op reading it
         self.pready = {}        # pred -> cycle ready
         self.sb_set = {}        # scoreboard -> cycle it was last set
         self.regs = regs
+
+    def part(self, lanes, nregs):
+        """the same warp of some of the CTAs"""
+        w = Warp.__new__(Warp)
+        w.wid, w.at, w.cycle, w.regs = self.wid, self.at, self.cycle, self.regs
+        w.r = np.zeros((256, len(lanes)), U32)
+        w.r[:nregs] = self.r[:nregs, lanes]
+        w.p, w.pc, w.live, w.at_bar = self.p[:, lanes], self.pc[lanes], self.live[lanes], self.at_bar[lanes]
+        for d in ("ready", "made", "pend", "rdpend", "pready", "sb_set"):
+            setattr(w, d, dict(getattr(self, d)))
+        return w
+
+
+class Split(Exception):
+    """a batch's CTAs part ways: the lanes of each part"""
 
 
 VAR_PREFIX = ("S_S2R", "S_LDG", "S_LDS", "S_LDSM", "S_SHFL", "S_MUFU", "S_F2I", "S_ATOMG", "S_POPC",
@@ -279,113 +397,243 @@ def _rz(r):
     return r == 255
 
 
-# XEMU_POISON=1: a CTA's registers, predicates and shared memory start as noise
-# (a GPU's start as the slot's last CTA left them), not as zeros
-POISON = os.environ.get("XEMU_POISON") == "1"
+# A CTA's registers, predicates and shared memory start as noise (a GPU's start as
+# the slot's last CTA left them); XEMU_POISON=0: as zeros
+POISON = os.environ.get("XEMU_POISON", "1") != "0"
 POISON_RNG = np.random.default_rng(99)
 
 
+def noise(n):
+    """n words: random bits, one in eight an infinity or a NaN (0 times it is not 0)"""
+    w = np.frombuffer(POISON_RNG.bytes(4 * n), np.uint32).copy()
+    w[(w & 7) == 7] |= 0x7F800000
+    return w
+
+
+class Meta:
+    """What step and the audit need of an instruction, worked out once"""
+
+    def __init__(self, cta, ins):
+        n = ins.name
+        self.stall, self.yld, self.wr, self.rd, wait = ctrl_fields(ins.ctrl)
+        self.wait = [s for s in range(6) if wait >> s & 1]
+        dst, src, self.pd, self.ps = cta.regs_of(ins)
+        self.dst, self.src = cta.expand(dst), cta.expand(src)
+        self.bad = None
+        if self.stall > 11 and self.yld:
+            # ptxas never emits it: a no-yield stall above 11 (an A10G ran
+            # such code wrong); CTRL_YLD / CTRL_WAIT_YLD for long stalls
+            self.bad = "stall %d without yield" % self.stall
+        else:
+            # a 2- or 4-register operand (64/128-bit memory ops, IMMA/HMMA
+            # fragments, LDSM) starts at a multiple of its size: an A10G stopped
+            # the warp with "Misaligned Register" on an IMMA A at R174
+            for r, k in dst + src:
+                if r is not None and not _rz(r) and k > 1 and r % k:
+                    self.bad = "R%d: a %d-register operand must start at a multiple of %d" % (r, k, k)
+                    break
+        self.var = n.startswith(VAR_PREFIX)
+        self.lat = LAT_TC if "MMA" in n else INT_LAT if n.startswith(INT_OPS) else LAT_SLOW.get(n, LAT)
+        self.mem = n.startswith(MEM_PREFIX) or "MMA" in n
+        self.guard = LAT_PRED_BR if (n in BR_GUARD or n.startswith(MEM_PREFIX)) else LAT_PRED
+        self.reads = [r for r in self.src if r not in self.dst]
+        self.sbs = frozenset(x for x in (self.rd, self.wr if self.var else 7) if x != 7)
+        self.window = 8 if "MMA" in n else MEM_READ_WINDOW
+        self.kind = KIND.get(n, "")
+        self.full = n.startswith(("S_IMMA", "S_HMMA", "S_LDSM"))
+        self.one = n.startswith("S_ATOMG")          # CTA after CTA
+        self.fn = None if self.kind else cta.fn_of(n)
+        # SM120: how much later than LAT it reads a fixed-latency result of the float pipe, or of another
+        self.later = (0, 0)
+        if SM120 and "MMA" in n:
+            self.later = (7 - LAT, 7 - LAT)
+        elif SM120 and not self.var and not self.mem and not n.startswith(FLOAT + ("S_IMAD",)):
+            self.later = (5 - LAT, 0)
+        self.float = n.startswith(FLOAT)
+
+
+KIND = {"S_NOP": "nop", "S_CCTL_IVALL": "nop", "S_MEMBAR_ALL_GPU": "nop", "S_ERRBAR": "nop", "S_CGAERRBAR": "nop",
+        "S_EXIT": "exit", "S_BRA": "bra", "S_BAR_SYNC": "bar"}
+
+
 class Cta:
-    def __init__(self, k, entry, ctaid, block, cbuf, mem, shmem, regs, audit):
-        self.k, self.ctaid, self.cbuf, self.mem = k, ctaid, cbuf, mem
-        self.smem = bytearray(shmem)
+    """A batch of CTAs (ctaids) that have run the same way so far"""
+
+    def __init__(self, k, entry, ctaids, block, cbuf, mem, shmem, regs, audit):
+        self.k, self.cbuf, self.mem = k, cbuf, mem
         self.block = block
         self.audit = audit
+        self.ids = [tuple(c) for c in ctaids]
+        self.n = len(self.ids)
+        self.sms = {c: i for i, c in enumerate(self.ids)}       # those that run at once: a SM each
+        self.shmem = shmem
+        self.sm = np.zeros((self.n, (shmem + 15) & ~15), np.uint8)
         nw = (block + WARP - 1) // WARP
-        self.warps = []
-        for w in range(nw):
-            wp = Warp(w, min(WARP, block - w * WARP), regs)
-            wp.pc[:] = entry
-            if POISON:                  # what an earlier CTA left in the slot
-                wp.r[:255] = POISON_RNG.integers(0, 1 << 32, (255, WARP), dtype=np.uint32)
-                wp.p[:7] = POISON_RNG.integers(0, 2, (7, WARP)).astype(bool)
-            self.warps.append(wp)
-        if POISON:
-            self.smem[:] = POISON_RNG.bytes(len(self.smem))
+        self.warps = [Warp(w, min(WARP, block - w * WARP), regs, self.n) for w in range(nw)]
+        for wp in self.warps:
+            wp.at = entry
+        if POISON:                          # what an earlier CTA left in the slot
+            for wp in self.warps:
+                wp.r[:255] = noise(255 * WARP * self.n).reshape(WARP * self.n, 255).T
+                wp.p[:7] = POISON_RNG.integers(0, 2, wp.p[:7].shape).astype(bool)
+            self.sm[:] = noise(self.sm.size // 4).view(np.uint8).reshape(self.sm.shape)
         self.steps = 0
-        self.rng = np.random.default_rng(12345 + 7 * ctaid[0] + 131 * ctaid[1] + 8191 * ctaid[2])
+        self.top = 256 if POISON else 0     # registers below it may be in use
+        self.rngs = {}
+        self._lanes()
+
+    def _lanes(self):
+        """what follows from the CTAs in the batch"""
+        self.L = WARP * self.n
+        self.Z = np.zeros(self.L, U32)
+        self.ZD = np.zeros(self.L, np.uint64)
+        self.ids_np = np.repeat(np.array(self.ids, np.int64).reshape(self.n, 3), WARP, axis=0).T.astype(U32)
+        self.tid = np.tile(np.arange(WARP, dtype=U32), self.n)
+        self.sm = np.ascontiguousarray(self.sm)
+        self.sm1 = self.sm.reshape(-1)
+        self.sm2, self.sm4 = self.sm1.view(np.uint16), self.sm1.view(U32)
+        self.sm_at = np.repeat(np.arange(self.n, dtype=np.int64) * self.sm.shape[1], WARP)
+
+    def part(self, which):
+        c = Cta.__new__(type(self))
+        c.k, c.cbuf, c.mem, c.block, c.audit = self.k, self.cbuf, self.mem, self.block, self.audit
+        c.shmem, c.steps, c.top = self.shmem, self.steps, self.top
+        c.ids = [self.ids[i] for i in which]
+        c.sms = self.sms
+        c.n = len(c.ids)
+        c.rngs = {x: self.rngs[x] for x in c.ids if x in self.rngs}
+        c.sm = self.sm[which]
+        lanes = (np.asarray(which)[:, None] * WARP + np.arange(WARP)).reshape(-1)
+        c.warps = [w.part(lanes, c.top) for w in self.warps]
+        c._lanes()
+        return c
+
+    def ulps(self):
+        """MUFU's 0..2 ulp, -2 .. 2 for each lane: a generator for each CTA, by its place in the grid"""
+        out = []
+        for x in self.ids:
+            r = self.rngs.get(x)
+            if r is None:
+                r = self.rngs[x] = np.random.default_rng(12345 + 7 * x[0] + 131 * x[1] + 8191 * x[2])
+            out.append(r.integers(-2, 3, WARP))
+        return np.concatenate(out).astype(np.int32)
 
     def max_cycle(self):
         return max(w.cycle for w in self.warps)
 
     # ------------------------------------------------------------------ run
     def run(self):
-        while True:
-            progressed = False
-            for w in self.warps:
-                while self.step(w):
-                    progressed = True
-            alive = [w for w in self.warps if w.live.any()]
-            if not alive:
-                return
-            if all((w.at_bar | ~w.live).all() for w in alive):
-                cyc = max(w.cycle for w in alive)
-                for w in alive:
-                    w.at_bar[:] = False
-                    w.pc[w.live] += 16
-                    w.cycle = cyc
-                continue
-            if not progressed:
-                raise RuntimeError("CTA %s deadlock" % (self.ctaid,))
+        """To the end: None; or the parts to go on with where the CTAs part ways."""
+        try:
+            while True:
+                progressed = False
+                for w in self.warps:
+                    while self.step(w):
+                        progressed = True
+                alive = [w for w in self.warps if w.live.any()]
+                if not alive:
+                    return None
+                if all((w.at_bar | ~w.live).all() for w in alive):
+                    cyc = max(w.cycle for w in alive)
+                    for w in alive:
+                        w.at_bar[:] = False
+                        w.pc[w.live] += 16
+                        w.at = None
+                        w.cycle = cyc
+                    continue
+                if not progressed:
+                    raise RuntimeError("CTA %s deadlock" % (self.ids[0],))
+        except Split as e:
+            return [self.part(x) for x in e.args[0]]
+
+    def _split(self, *masks):
+        """The CTAs of a batch that differ in whether any lane is in each mask go on apart."""
+        if self.n == 1:
+            return
+        key = 0
+        for i, m in enumerate(masks):
+            key = key + (m.reshape(self.n, WARP).any(1).astype(np.int64) << i)
+        if (key != key[0]).any():
+            raise Split([np.nonzero(key == x)[0] for x in sorted(set(key.tolist()), key=key.tolist().index)])
 
     def step(self, w):
         runnable = w.live & ~w.at_bar
-        if not runnable.any():
-            return False
-        pc = int(w.pc[runnable].min())
-        mask = runnable & (w.pc == pc)
+        if w.at is not None:
+            pc, mask = w.at, runnable
+            if not mask.any():
+                return False
+        else:
+            if not runnable.any():
+                return False
+            pc = int(w.pc[runnable].min())
+            mask = runnable & (w.pc == pc)
+            if (mask == runnable).all():
+                w.at = pc
         ins = self.k.code.get(pc)
         if ins is None or ins.name == "?":
-            raise RuntimeError("CTA %s: no known instruction at %#x" % (self.ctaid, pc))
+            raise RuntimeError("CTA %s: no known instruction at %#x" % (self.ids[0], pc))
+        m = self.k.meta.get(pc)
+        if m is None:
+            m = self.k.meta[pc] = Meta(self, ins)
+        g = mask
+        live_guard = True
+        if ins.pred != 7:
+            g = mask & (~w.p[ins.pred & 7] if ins.pred & 8 else w.p[ins.pred])
+            if m.kind in ("bra", "exit", "bar"):
+                self._split(g, mask & ~g)
+            else:
+                self._split(g)
+            # an instruction its guard turns off in every lane writes nothing:
+            # its registers take no part in the audit (role-split warps)
+            live_guard = bool(g.any())
+        if m.one and self.n > 1:
+            raise Split([[i] for i in range(self.n)])
         self.steps += 1
         if self.steps > 200_000_000:
             raise RuntimeError("step limit")
-        g = mask.copy()
-        if ins.pred != 7:
-            pv = w.p[ins.pred & 7].copy()
-            if ins.pred & 8:
-                pv = ~pv
-            g &= pv
-        # an instruction its guard turns off in every lane writes nothing:
-        # its registers take no part in the audit (role-split warps)
-        live_guard = bool(g.any())
+        if m.dst and m.dst[-1] >= self.top:
+            self.top = m.dst[-1] + 1
         try:
             if self.audit:
                 try:
-                    self.audit_pre(w, ins, live_guard)
+                    self.audit_pre(w, ins, m, live_guard)
                 except Hazard as e:
                     if not COLLECT:
                         raise
                     HAZARDS.setdefault((pc, str(e)), "%s at %#x (%s): %s" % (self.sym_of(pc), pc, ins.name, e))
-            r = self.exec(w, ins, g, mask)
+            r = self.exec(w, ins, m, g, mask, live_guard)
             if self.audit and live_guard:
-                self.audit_post(w, ins)
+                self.audit_post(w, m)
             elif self.audit:
-                w.cycle += max(ctrl_fields(ins.ctrl)[0], 1)
+                w.cycle += max(m.stall, 1)
         except Hazard as e:
             raise Hazard("%s at %#x (%s %s): %s" % (self.sym_of(pc), pc, ins.name, ins.args, e)) from None
         except Exception as e:
             raise RuntimeError("%s at %#x (%s %s): %r" % (self.sym_of(pc), pc, ins.name, ins.args, e)) from e
         nxt = pc + 16
-        if r == "bar":
-            w.at_bar |= g
-            w.pc[mask & ~g] = nxt
+        if not r:
+            if w.at is not None:
+                w.at = nxt
+            else:
+                w.pc[mask] = nxt
             return True
-        if isinstance(r, tuple) and r[0] == "bra":
-            tgt = self.k.code.get(r[1])
-            if (self.audit and g.any() and not (g == mask).all()
+        off = mask & ~g
+        if w.at is not None:            # the lanes part: a PC each from here
+            w.pc[mask] = pc
+            w.at = None
+        if r == "bra":
+            tgt = self.k.code.get(ins.target)
+            if (self.audit and live_guard and off.any()
                     and not (tgt is not None and tgt.name == "S_EXIT" and tgt.pred == 7)):
                 # hand-written SASS has no BSSY/BSYNC: a branch must be uniform
                 # over the lanes that reach it (lanes may only leave by EXIT)
                 raise Hazard("%s at %#x: divergent branch" % (self.sym_of(pc), pc))
-            w.pc[g] = r[1]
-            w.pc[mask & ~g] = nxt
-            return True
-        if r == "exit":
+            w.pc[g] = ins.target
+        elif r == "bar":
+            w.at_bar |= g
+        else:
             w.live &= ~g
-            w.pc[mask & ~g] = nxt
-            return True
-        w.pc[mask] = nxt
+        w.pc[off] = nxt
         return True
 
     def sym_of(self, pc):
@@ -414,14 +662,14 @@ class Cta:
         if n in ("S_SEL_R", "S_FSEL_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, a[4]
         if n in ("S_IADD3_R", "S_IMAD_R", "S_IDP4A_S8", "S_FFMA_R", "S_FFMA_NEGA_R", "S_FFMA_NEGC_R",
-                 "S_LOP3_3R", "S_I2IP_S8_S32_SAT"):
+                 "S_LOP3_3R", "S_I2IP_S8_S32_SAT", "S_PRMT_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1), (a[4], 1)], None, None
         if n == "S_SHF_L_U32_R":
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, None
         if n in ("S_IADD3_I", "S_IMAD_I", "S_FFMA_I", "S_LOP3_3I", "S_PRMT_I", "S_SHF_R_U32_2R"):
             return [(a[1], 1)], [(a[2], 1), (a[4], 1)], None, None
         if n in ("S_ISUB_R", "S_LOP3_R", "S_FADD_R", "S_FSUB_R", "S_FMUL_R", "S_FMAX_R", "S_FMIN_R",
-                 "S_FMAX_ABS_R", "S_F32_TO_F16_PACK", "S_HADD2_R", "S_HMUL2_R", "S_IMIN_U32_R",
+                 "S_FMAX_ABS_R", "S_F32_TO_F16_PACK", "S_HADD2_R", "S_HMUL2_R", "S_IMIN_U32_R", "S_IMAX_S32_R",
                  "S_SHF_R_U32_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, None
         if n in ("S_SHF_R_U32_I", "S_LOP3_I", "S_FADD_I", "S_FMUL_I", "S_IMIN_S32_I", "S_IMAX_S32_I",
@@ -469,7 +717,7 @@ class Cta:
             return [(a[1], 1)], [(a[2], 2)], None, None
         if n == "S_F2F_F64_F32":
             return [(a[1], 2)], [(a[2], 1)], None, None
-        if n == "S_ATOMG_E_INC_STRONG_GPU":
+        if n.startswith("S_ATOMG"):
             return [(a[1], 1)], [(a[2], 2), (a[3], 1)], None, None
         return [], [], None, None
 
@@ -482,155 +730,164 @@ class Cta:
             out.extend(range(r, r + k))
         return out
 
-    def audit_pre(self, w, ins, live=True):
-        stall, yld, wr, rd, wait = ctrl_fields(ins.ctrl)
-        if stall > 11 and yld:
-            # ptxas never emits it: a no-yield stall above 11 (an A10G ran
-            # such code wrong); CTRL_YLD / CTRL_WAIT_YLD for long stalls
-            raise Hazard("stall %d without yield" % stall)
-        # a 2- or 4-register operand (64/128-bit memory ops, IMMA/HMMA
-        # fragments, LDSM) starts at a multiple of its size: an A10G stopped
-        # the warp with "Misaligned Register" on an IMMA A at R174
-        dst, src, _, _ = self.regs_of(ins)
-        for r, k in dst + src:
-            if r is not None and not _rz(r) and k > 1 and r % k:
-                raise Hazard("R%d: a %d-register operand must start at a multiple of %d" % (r, k, k))
-        for s in range(6):
-            if wait >> s & 1:
-                if s in w.sb_set and w.cycle - w.sb_set[s] < 2:
-                    raise Hazard("waits on scoreboard %d set %d cycle(s) before" % (s, w.cycle - w.sb_set[s]))
+    def audit_pre(self, w, ins, m, live=True):
+        if m.bad:
+            raise Hazard(m.bad)
+        cyc = w.cycle
+        for s in m.wait:
+            if cyc - w.sb_set.get(s, -9) < 2:
+                raise Hazard("waits on scoreboard %d set %d cycle(s) before" % (s, cyc - w.sb_set[s]))
+            if w.pend:
                 for r in [r for r, sb in w.pend.items() if sb == s]:
                     del w.pend[r]
+            if w.rdpend:
                 for r in [r for r, (sb, _) in w.rdpend.items() if sb is not None and s in sb]:
                     del w.rdpend[r]
         if not live:
             return
-        n = ins.name
         if ins.pred != 7:
             p = ins.pred & 7
-            need = LAT_PRED_BR if (n in BR_GUARD or n.startswith(MEM_PREFIX)) else LAT_PRED
-            if p in w.pready and w.cycle - w.pready[p] < need:
-                raise Hazard("guard P%d set %d cycles before (needs %d)" % (p, w.cycle - w.pready[p], need))
-        dsts, srcs, pd, ps = self.regs_of(ins)
-        if ps is not None and (ps & 7) != 7:
-            p = ps & 7
-            if p in w.pready and w.cycle - w.pready[p] < LAT_PRED:
-                raise Hazard("predicate P%d read %d cycles after it was set" % (p, w.cycle - w.pready[p]))
-        for r in self.expand(srcs):
+            if p in w.pready and cyc - w.pready[p] < m.guard:
+                raise Hazard("guard P%d set %d cycles before (needs %d)" % (p, cyc - w.pready[p], m.guard))
+        if m.ps is not None and (m.ps & 7) != 7:
+            p = m.ps & 7
+            if p in w.pready and cyc - w.pready[p] < LAT_PRED:
+                raise Hazard("predicate P%d read %d cycles after it was set" % (p, cyc - w.pready[p]))
+        for r in m.src:
             if r in w.pend:
                 raise Hazard("R%d read before a wait on scoreboard %d" % (r, w.pend[r]))
-            if w.ready.get(r, -99) > w.cycle:
-                raise Hazard("R%d read %d cycle(s) early" % (r, w.ready[r] - w.cycle))
-        for r in self.expand(dsts):
+            if w.ready.get(r, -99) > cyc:
+                raise Hazard("R%d read %d cycle(s) early" % (r, w.ready[r] - cyc))
+            if SM120 and r in w.made:
+                at, by_float = w.made[r]
+                if cyc < at + LAT + m.later[not by_float]:
+                    raise Hazard("SM120: R%d read %d cycle(s) early" % (r, at + LAT + m.later[not by_float] - cyc))
+        for r in m.dst:
             if r in w.pend:
                 raise Hazard("R%d overwritten before a wait on scoreboard %d" % (r, w.pend[r]))
             if r in w.rdpend:
                 sb, until = w.rdpend[r]
-                if sb is not None or w.cycle < until:
+                if sb is not None or cyc < until:
                     raise Hazard("R%d overwritten while a memory op may still read it (sb %s)" % (r, sorted(sb) if sb else None))
 
-    def audit_post(self, w, ins):
-        stall, yld, wr, rd, wait = ctrl_fields(ins.ctrl)
-        n = ins.name
-        dsts, srcs, pd, ps = self.regs_of(ins)
-        dl = self.expand(dsts)
-        var = n.startswith(VAR_PREFIX)
-        if var and dl and wr == 7:
+    def audit_post(self, w, m):
+        cyc = w.cycle
+        if m.var and m.dst and m.wr == 7:
             raise Hazard("variable-latency result without a write scoreboard")
-        if wr != 7:
-            w.sb_set[wr] = w.cycle
-        if rd != 7:
-            w.sb_set[rd] = w.cycle
-        for r in dl:
+        if m.wr != 7:
+            w.sb_set[m.wr] = cyc
+        if m.rd != 7:
+            w.sb_set[m.rd] = cyc
+        for r in m.dst:
             w.rdpend.pop(r, None)
-            if var:
-                w.pend[r] = wr
+            if m.var:
+                w.pend[r] = m.wr
                 w.ready.pop(r, None)
+                w.made.pop(r, None)
             else:
-                w.ready[r] = w.cycle + (LAT_TC if "MMA" in n else INT_LAT if n.startswith(INT_OPS) else LAT_SLOW.get(n, LAT))
-        if pd is not None and pd != 7:
-            w.pready[pd] = w.cycle
-        if n.startswith(MEM_PREFIX) or "MMA" in n:
-            for r in self.expand(srcs):
-                if r in dl:
-                    continue
-                sbs = frozenset(x for x in (rd, wr if var else 7) if x != 7)
-                if sbs:
-                    w.rdpend[r] = (sbs, None)
-                else:
-                    w.rdpend[r] = (None, w.cycle + (8 if "MMA" in n else MEM_READ_WINDOW))
-        w.cycle += max(stall, 1)
+                w.ready[r] = cyc + m.lat
+                if SM120:
+                    if m.lat == LAT_TC:
+                        w.made.pop(r, None)
+                    else:
+                        w.made[r] = cyc, m.float
+        if m.pd is not None and m.pd != 7:
+            w.pready[m.pd] = cyc
+        if m.mem:
+            for r in m.reads:
+                w.rdpend[r] = (m.sbs, None) if m.sbs else (None, cyc + m.window)
+        w.cycle = cyc + max(m.stall, 1)
 
     # ------------------------------------------------------------ execution
+    # (R, F, R64 and D may be the registers themselves: an op makes its result
+    # before it sets a register, and changes none in place)
     def R(self, w, r):
-        if r is None or _rz(r):
-            return np.zeros(WARP, U32)
-        return w.r[r].copy()
+        return self.Z if r is None or r == 255 else w.r[r]
 
     def F(self, w, r):
-        return f32(self.R(w, r))
+        return self.R(w, r).view(np.float32)
 
     def setr(self, w, r, val, g):
-        if r is None or _rz(r):
+        if r is None or r == 255:
             return
-        w.r[r] = np.where(g, np.asarray(val).astype(np.int64).astype(np.uint64).astype(U32)
-                          if np.asarray(val).dtype != U32 else val, w.r[r])
+        val = np.asarray(val)
+        if val.dtype != U32:
+            val = val.astype(np.int64).astype(np.uint64).astype(U32)
+        np.copyto(w.r[r], val, where=g)
 
     def setf(self, w, r, val, g):
         self.setr(w, r, u32(np.asarray(val, np.float32)), g)
 
-    def R64(self, w, r):
-        if _rz(r):
-            return np.zeros(WARP, np.uint64)
-        return w.r[r].astype(np.uint64) | (w.r[r + 1].astype(np.uint64) << np.uint64(32))
+    def setp(self, w, p, val, g):
+        if p != 7:
+            np.copyto(w.p[p], val, where=g)
 
-    def exec(self, w, ins, g, mask):
-        n, a = ins.name, ins.args
-        if n in ("S_NOP", "S_CCTL_IVALL", "S_MEMBAR_ALL_GPU", "S_ERRBAR", "S_CGAERRBAR"):
-            return None
-        if n == "S_EXIT":
-            return "exit"
-        if n == "S_BRA":
-            return ("bra", ins.target)
-        if n == "S_BAR_SYNC":
-            if not (g == mask).all():
-                raise RuntimeError("predicated BAR")
-            return "bar"
-        if not g.any() and not n.startswith(("S_IMMA", "S_HMMA", "S_LDSM")):
-            return None
-        fn = getattr(self, "x" + n, None)
-        if fn is None:
-            raise NotImplementedError(n)
-        fn(w, a, g)
+    def R64(self, w, r):
+        if r == 255:
+            return self.ZD
+        return w.r[r] | (w.r[r + 1].astype(np.uint64) << np.uint64(32))
+
+    def fn_of(self, n):
+        """the function that runs S_... (load and store forms by their size)"""
+        fn = getattr(type(self), "x" + n, None)
+        if fn is not None:
+            return fn
+        nb = self._nb(n)
+        if n.startswith("S_LDG"):
+            return lambda s, w, a, g: s._ldg(w, a, g, nb, "_S8" in n)
+        if n.startswith("S_STG"):
+            return lambda s, w, a, g: s._stg(w, a, g, nb)
+        if n.startswith("S_LDS") and not n.startswith("S_LDSM"):
+            return lambda s, w, a, g: s._lds(w, a, g, nb)
+        if n.startswith("S_STS"):
+            return lambda s, w, a, g: s._sts(w, a, g, nb)
         return None
+
+    def exec(self, w, ins, m, g, mask, live_guard):
+        if m.kind:
+            if m.kind == "bar" and ins.pred != 7 and not (g == mask).all():
+                raise RuntimeError("predicated BAR")
+            return "" if m.kind == "nop" else m.kind
+        if not live_guard and not m.full:
+            return ""
+        if m.fn is None:
+            raise NotImplementedError(ins.name)
+        m.fn(self, w, ins.args, g)
+        return ""
+
+    def _all(self, w, g, what):
+        if (w.live & ~g).any():
+            raise RuntimeError("%s needs the full warp" % what)
 
     # integer
     def xS_S2R(self, w, a, g):
         sr = a[2]
-        lane = np.arange(WARP, dtype=U32)
+        lane = self.tid
         if sr == 0x21:
             v = lane + U32(w.wid * WARP)
         elif sr == 0x00:
             v = lane
         elif sr in (0x25, 0x26, 0x27):
-            v = np.full(WARP, self.ctaid[sr - 0x25], U32)
+            v = self.ids_np[sr - 0x25]
         elif sr in (0x22, 0x23):
-            v = np.zeros(WARP, U32)
+            v = self.Z
+        elif sr == 0x03:                    # SR_VIRTID: the SM in bits 16 .. 24
+            v = np.repeat(np.array([self.sms[c] << 16 | w.wid << 8 for c in self.ids], U32), WARP)
         else:
             raise NotImplementedError("S2R %#x" % sr)
         self.setr(w, a[1], v, g)
 
     def xS_MOV_C0(self, w, a, g):
-        self.setr(w, a[1], np.full(WARP, struct.unpack_from("<I", self.cbuf, a[2])[0], U32), g)
+        self.setr(w, a[1], U32(struct.unpack_from("<I", self.cbuf, a[2])[0]), g)
 
     def xS_MOV_I(self, w, a, g):
-        self.setr(w, a[1], np.full(WARP, a[2], U32), g)
+        self.setr(w, a[1], U32(a[2]), g)
 
     def xS_MOV_R(self, w, a, g):
         self.setr(w, a[1], self.R(w, a[2]), g)
 
     def _p(self, w, ps):
-        v = w.p[ps & 7].copy()
+        v = w.p[ps & 7]
         return ~v if ps & 8 else v
 
     def xS_SEL_R(self, w, a, g):
@@ -639,27 +896,24 @@ class Cta:
     xS_FSEL_R = xS_SEL_R
 
     def xS_IADD3_R(self, w, a, g):
-        v = self.R(w, a[2]).astype(np.uint64) + self.R(w, a[3]) + self.R(w, a[4])
-        self.setr(w, a[1], (v & np.uint64(MASK32)).astype(U32), g)
+        self.setr(w, a[1], self.R(w, a[2]) + self.R(w, a[3]) + self.R(w, a[4]), g)
 
     def xS_IADD3_I(self, w, a, g):
-        v = self.R(w, a[2]).astype(np.uint64) + np.uint64(a[3]) + self.R(w, a[4])
-        self.setr(w, a[1], (v & np.uint64(MASK32)).astype(U32), g)
+        self.setr(w, a[1], self.R(w, a[2]) + U32(a[3] & MASK32) + self.R(w, a[4]), g)
 
     def xS_ISUB_R(self, w, a, g):
-        v = self.R(w, a[2]).astype(np.int64) - self.R(w, a[3]).astype(np.int64)
-        self.setr(w, a[1], (v & MASK32).astype(U32), g)
+        self.setr(w, a[1], self.R(w, a[2]) - self.R(w, a[3]), g)
 
     def xS_IMAD_R(self, w, a, g):
-        v = self.R(w, a[2]).astype(np.uint64) * self.R(w, a[3]).astype(np.uint64) + self.R(w, a[4])
-        self.setr(w, a[1], (v & np.uint64(MASK32)).astype(U32), g)
+        self.setr(w, a[1], self.R(w, a[2]) * self.R(w, a[3]) + self.R(w, a[4]), g)
 
     def xS_IMAD_I(self, w, a, g):
-        v = self.R(w, a[2]).astype(np.uint64) * np.uint64(a[3]) + self.R(w, a[4])
-        self.setr(w, a[1], (v & np.uint64(MASK32)).astype(U32), g)
+        self.setr(w, a[1], self.R(w, a[2]) * U32(a[3] & MASK32) + self.R(w, a[4]), g)
 
     def _wide(self, w, d, x, g):
-        self.setr(w, d, (x & np.uint64(MASK32)).astype(U32), g)
+        if d == 255:
+            return
+        self.setr(w, d, x.astype(U32), g)
         self.setr(w, d + 1, (x >> np.uint64(32)).astype(U32), g)
 
     def xS_IMAD_WIDE_U32_I(self, w, a, g):
@@ -675,7 +929,7 @@ class Cta:
 
     def xS_SHF_L_U32_R(self, w, a, g):
         sh = self.R(w, a[3])
-        if (sh > 31).any():
+        if (sh[g] > 31).any():
             raise RuntimeError("SHF.L.U32 by %d" % int(sh.max()))
         self.setr(w, a[1], self.R(w, a[2]) << sh, g)
 
@@ -697,12 +951,15 @@ class Cta:
     def xS_DFMA(self, w, a, g):
         from fractions import Fraction
         x, y, z = self.D(w, a[2]), self.D(w, a[3]), self.D(w, a[4])
-        out = np.zeros(WARP, np.float64)
+        out = np.zeros(self.L, np.float64)
         with np.errstate(all="ignore"):
-            for i in range(WARP):
+            for i in np.nonzero(g)[0]:
                 if np.isfinite(x[i]) and np.isfinite(y[i]) and np.isfinite(z[i]):
                     v = Fraction(float(x[i])) * Fraction(float(y[i])) + Fraction(float(z[i]))
-                    out[i] = float(v) if v != 0 else (x[i] * y[i] + z[i])
+                    try:
+                        out[i] = float(v) if v != 0 else (x[i] * y[i] + z[i])
+                    except OverflowError:   # (a lane of poison, for one)
+                        out[i] = np.inf if v > 0 else -np.inf
                 else:
                     out[i] = x[i] * y[i] + z[i]
         self.setd(w, a[1], out, g)
@@ -726,51 +983,65 @@ class Cta:
     def xS_IMIN_U32_R(self, w, a, g):
         self.setr(w, a[1], np.minimum(self.R(w, a[2]), self.R(w, a[3])), g)
 
+    def xS_IMAX_S32_R(self, w, a, g):
+        self.setr(w, a[1], np.maximum(self.R(w, a[2]).view(np.int32), self.R(w, a[3]).view(np.int32)).view(U32), g)
+
     def xS_SHF_R_U32_2R(self, w, a, g):
-        x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
+        x = self.R(w, a[2]) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
         self.setr(w, a[1], ((x >> np.uint64(a[3] & 31)) & np.uint64(MASK32)).astype(U32), g)
 
-    @staticmethod
-    def _lop(av, bv, cv, lut):
-        res = np.zeros(WARP, U32)
+    LOP = {0xC0: lambda a, b, c: a & b, 0xFC: lambda a, b, c: a | b, 0x3C: lambda a, b, c: a ^ b,
+           0x30: lambda a, b, c: a & ~b, 0x0C: lambda a, b, c: ~a & b,
+           0x80: lambda a, b, c: a & b & c, 0xFE: lambda a, b, c: a | b | c, 0x96: lambda a, b, c: a ^ b ^ c,
+           0xEA: lambda a, b, c: (a & b) | c, 0xF8: lambda a, b, c: a | (b & c), 0xCA: lambda a, b, c: (a & b) | (~a & c)}
+
+    def _lop(self, av, bv, cv, lut):
+        fn = self.LOP.get(lut)
+        if fn is not None:
+            return fn(av, bv, cv)
+        res = np.zeros(self.L, U32)
         for i in range(8):
             if lut >> i & 1:
                 res |= (av if i & 4 else ~av) & (bv if i & 2 else ~bv) & (cv if i & 1 else ~cv)
         return res
 
     def xS_LOP3_I(self, w, a, g):
-        self.setr(w, a[1], self._lop(self.R(w, a[2]), np.full(WARP, a[3], U32), np.zeros(WARP, U32), a[4]), g)
+        self.setr(w, a[1], self._lop(self.R(w, a[2]), U32(a[3]), U32(0), a[4]), g)
 
     def xS_LOP3_R(self, w, a, g):
-        self.setr(w, a[1], self._lop(self.R(w, a[2]), self.R(w, a[3]), np.zeros(WARP, U32), a[4]), g)
+        self.setr(w, a[1], self._lop(self.R(w, a[2]), self.R(w, a[3]), U32(0), a[4]), g)
 
     def xS_LOP3_3I(self, w, a, g):
-        self.setr(w, a[1], self._lop(self.R(w, a[2]), np.full(WARP, a[3], U32), self.R(w, a[4]), a[5]), g)
+        self.setr(w, a[1], self._lop(self.R(w, a[2]), U32(a[3]), self.R(w, a[4]), a[5]), g)
 
     def xS_LOP3_3R(self, w, a, g):
         self.setr(w, a[1], self._lop(self.R(w, a[2]), self.R(w, a[3]), self.R(w, a[4]), a[5]), g)
 
     def xS_PRMT_I(self, w, a, g):
-        self.prmt(w, a, g, np.full(WARP, a[3], U32))
+        lo, hi, sel = self.R(w, a[2]), self.R(w, a[4]), a[3]
+        res = np.zeros(self.L, U32)
+        for i in range(4):
+            s = (sel >> (4 * i)) & 15
+            x = (hi if s & 4 else lo) >> U32((s & 3) * 8) & U32(0xFF)
+            if s & 8:
+                x = (x >> U32(7)) * U32(0xFF)
+            res |= x << U32(8 * i)
+        self.setr(w, a[1], res, g)
 
     def xS_PRMT_R(self, w, a, g):
-        self.prmt(w, a, g, self.R(w, a[3]))
-
-    def prmt(self, w, a, g, sel):
-        x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
-        res = np.zeros(WARP, np.uint64)
+        x = self.R(w, a[2]) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
+        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros_like(x)
         for i in range(4):
-            s = (sel >> U32(4 * i)) & U32(15)
-            byte = (x >> ((s & U32(7)) * U32(8)).astype(np.uint64)) & np.uint64(0xFF)
-            byte = np.where(s & U32(8), np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0)), byte)
-            res |= byte << np.uint64(8 * i)
+            s = (sel >> np.uint64(4 * i)) & np.uint64(15)
+            byte = (x >> ((s & np.uint64(7)) * np.uint64(8))) & np.uint64(0xFF)
+            fill = np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0))
+            res |= np.where(s & np.uint64(8), fill, byte) << np.uint64(8 * i)
         self.setr(w, a[1], res.astype(U32), g)
 
     def xS_IDP4A_S8(self, w, a, g):
-        av = self.R(w, a[2]).view(np.int8).reshape(WARP, 4).astype(np.int64)
-        bv = self.R(w, a[3]).view(np.int8).reshape(WARP, 4).astype(np.int64)
-        c = self.R(w, a[4]).view(np.int32).astype(np.int64)
-        self.setr(w, a[1], ((av * bv).sum(1) + c) & MASK32, g)
+        av = self.R(w, a[2]).view(np.int8).reshape(-1, 4).astype(np.int32)
+        bv = self.R(w, a[3]).view(np.int8).reshape(-1, 4).astype(np.int32)
+        self.setr(w, a[1], (av * bv).sum(1, dtype=np.int32).view(U32) + self.R(w, a[4]), g)
 
     def xS_IMIN_S32_I(self, w, a, g):
         v = np.minimum(self.R(w, a[2]).view(np.int32).astype(np.int64), np.int64(np.int32(np.uint32(a[3]))))
@@ -785,22 +1056,20 @@ class Cta:
     def _isetp(self, w, a, g, b, signed):
         x = self.R(w, a[3])
         if signed:
-            x, b = x.view(np.int32), np.asarray(b, U32).view(np.int32)
-        r = self.CMP[a[1]](x, b)
-        if a[2] != 7:
-            w.p[a[2]] = np.where(g, r, w.p[a[2]])
+            x, b = x.view(np.int32), b.view(np.int32)
+        self.setp(w, a[2], self.CMP[a[1]](x, b), g)
 
     def xS_ISETP_U32_R(self, w, a, g):
         self._isetp(w, a, g, self.R(w, a[4]), False)
 
     def xS_ISETP_U32_I(self, w, a, g):
-        self._isetp(w, a, g, np.full(WARP, a[4], U32), False)
+        self._isetp(w, a, g, U32(a[4]), False)
 
     def xS_ISETP_S32_R(self, w, a, g):
         self._isetp(w, a, g, self.R(w, a[4]), True)
 
     def xS_ISETP_S32_I(self, w, a, g):
-        self._isetp(w, a, g, np.full(WARP, a[4], U32), True)
+        self._isetp(w, a, g, U32(a[4]), True)
 
     # float
     def xS_I2F_S32(self, w, a, g):
@@ -834,7 +1103,7 @@ class Cta:
 
     def xS_FADD_I(self, w, a, g):
         with np.errstate(all="ignore"):
-            self.setf(w, a[1], self.F(w, a[2]) + f32(np.full(WARP, a[3], U32)), g)
+            self.setf(w, a[1], self.F(w, a[2]) + U32(a[3]).view(np.float32), g)
 
     def xS_FMUL_R(self, w, a, g):
         with np.errstate(all="ignore"):
@@ -842,13 +1111,13 @@ class Cta:
 
     def xS_FMUL_I(self, w, a, g):
         with np.errstate(all="ignore"):
-            self.setf(w, a[1], self.F(w, a[2]) * f32(np.full(WARP, a[3], U32)), g)
+            self.setf(w, a[1], self.F(w, a[2]) * U32(a[3]).view(np.float32), g)
 
     def xS_FFMA_R(self, w, a, g):
         self.setf(w, a[1], fma32(self.F(w, a[2]), self.F(w, a[3]), self.F(w, a[4])), g)
 
     def xS_FFMA_I(self, w, a, g):
-        self.setf(w, a[1], fma32(self.F(w, a[2]), f32(np.full(WARP, a[3], U32)), self.F(w, a[4])), g)
+        self.setf(w, a[1], fma32(self.F(w, a[2]), U32(a[3]).view(np.float32), self.F(w, a[4])), g)
 
     def xS_FFMA_NEGA_R(self, w, a, g):
         self.setf(w, a[1], fma32(-self.F(w, a[2]), self.F(w, a[3]), self.F(w, a[4])), g)
@@ -875,8 +1144,7 @@ class Cta:
             r = self.CMP[a[1]](self.F(w, a[3]), self.F(w, a[4]))
         if a[1] == 5:                   # ordered NE: false when either is NaN
             r &= ~(np.isnan(self.F(w, a[3])) | np.isnan(self.F(w, a[4])))
-        if a[2] != 7:
-            w.p[a[2]] = np.where(g, r, w.p[a[2]])
+        self.setp(w, a[2], r, g)
 
     def xS_MUFU(self, w, a, g):
         x = self.F(w, a[3]).astype(np.float64)
@@ -897,20 +1165,20 @@ class Cta:
             else:
                 y = np.sin(x)
         y = y.astype(np.float32)
-        k = self.rng.integers(-2, 3, WARP).astype(np.int32)
+        k = self.ulps()
         fin = np.isfinite(y) & (y != 0)
+        k = np.maximum(k, -(y.view(np.int32) & 0x7fffffff))     # (the smallest results: not past zero)
         yb = y.view(np.int32) + np.where(fin, k, 0)
         self.setr(w, a[2], yb.view(U32), g)
 
     # shuffles
     def xS_SHFL_BFLY(self, w, a, g):
-        v = self.R(w, a[2])
-        src = np.arange(WARP) ^ (a[3] & 31)
-        self.setr(w, a[1], v[src], g)
+        v = self.R(w, a[2]).reshape(self.n, WARP)
+        self.setr(w, a[1], v[:, np.arange(WARP) ^ (a[3] & 31)].reshape(-1), g)
 
     def xS_SHFL_IDX(self, w, a, g):
-        v = self.R(w, a[2])
-        self.setr(w, a[1], v[np.full(WARP, a[3] & 31)], g)
+        v = self.R(w, a[2]).reshape(self.n, WARP)
+        self.setr(w, a[1], np.repeat(v[:, a[3] & 31], WARP), g)
 
     # memory
     @staticmethod
@@ -925,72 +1193,70 @@ class Cta:
             return 1
         return 4
 
-    def _ld_lane(self, w, d, lane, raw, n, signed):
-        if n >= 4:
-            for i in range(n // 4):
-                w.r[d + i, lane] = struct.unpack_from("<I", raw, 4 * i)[0]
+    def _lanes_at(self, w, r, off, g, n, wide, what):
+        """(the lanes on, their addresses): None for every lane"""
+        if wide:
+            va = self.R64(w, r).astype(np.int64) + (off if off < (1 << 23) else off - (1 << 24))
         else:
-            w.r[d, lane] = int.from_bytes(raw, "little", signed=signed) & MASK32
+            va = (self.R(w, r).astype(np.int64) + off) & 0xFFFFFF
+        on = None
+        if not g.all():
+            on = np.nonzero(g)[0]
+            va = va[on]
+        bad = va & (n - 1) != 0
+        if not wide:
+            bad |= va + n > self.shmem
+        if bad.any():
+            raise RuntimeError("%s %#x" % (what, va[bad][0]))
+        return on, va
+
+    def _put(self, w, d, on, val, n, signed):
+        """val[i] into Rd+i of the lanes"""
+        if d == 255:
+            return
+        if signed:
+            val = val.astype(np.uint8 if n == 1 else np.uint16).view(np.int8 if n == 1 else np.int16).astype(np.int32).view(U32)
+        if on is None:
+            w.r[d:d + len(val)] = val
+        else:
+            w.r[d:d + len(val), on] = val
+
+    def _take(self, w, s, on, n):
+        k = max(n // 4, 1)
+        if s == 255:
+            return np.zeros((k, self.L if on is None else len(on)), U32)
+        v = w.r[s:s + k]
+        if n < 4:
+            v = v & U32((1 << (8 * n)) - 1)
+        return v if on is None else v[:, on]
 
     def _ldg(self, w, a, g, n, signed):
-        base = self.R64(w, a[2])
-        off = a[3] if a[3] < (1 << 23) else a[3] - (1 << 24)
-        for lane in np.nonzero(g)[0]:
-            va = int(base[lane]) + off
-            if va % n:
-                raise RuntimeError("misaligned load %#x" % va)
-            if not _rz(a[1]):
-                self._ld_lane(w, a[1], lane, self.mem.read(va, n), n, signed)
+        on, va = self._lanes_at(w, a[2], a[3], g, n, True, "misaligned load")
+        self._put(w, a[1], on, self.mem.gather(va, n), n, signed)       # (into RZ too: a card faults on its address all the same)
 
     def _stg(self, w, a, g, n):
-        base = self.R64(w, a[1])
-        off = a[2] if a[2] < (1 << 23) else a[2] - (1 << 24)
-        for lane in np.nonzero(g)[0]:
-            va = int(base[lane]) + off
-            if va % n:
-                raise RuntimeError("misaligned store %#x" % va)
-            self.mem.write(va, self._st_bytes(w, a[3], lane, n))
+        on, va = self._lanes_at(w, a[1], a[2], g, n, True, "misaligned store")
+        self.mem.scatter(va, n, self._take(w, a[3], on, n))
 
-    def _st_bytes(self, w, s, lane, n):
-        if _rz(s):
-            return bytes(n)
-        if n >= 4:
-            return b"".join(struct.pack("<I", int(w.r[s + i, lane])) for i in range(n // 4))
-        return int(w.r[s, lane] & ((1 << (8 * n)) - 1)).to_bytes(n, "little")
+    def _sm(self, sa, on, n):
+        """(shared memory in units of up to 4 bytes, each lane's index in it)"""
+        i = sa + (self.sm_at if on is None else self.sm_at[on])
+        return (self.sm4, i >> 2) if n >= 4 else (self.sm2, i >> 1) if n == 2 else (self.sm1, i)
 
     def _lds(self, w, a, g, n):
-        base = self.R(w, a[2])
-        for lane in np.nonzero(g)[0]:
-            sa = (int(base[lane]) + a[3]) & 0xFFFFFF
-            if sa % n or sa + n > len(self.smem):
-                raise RuntimeError("bad LDS %#x" % sa)
-            if not _rz(a[1]):
-                self._ld_lane(w, a[1], lane, bytes(self.smem[sa:sa + n]), n, False)
+        on, sa = self._lanes_at(w, a[2], a[3], g, n, False, "bad LDS")
+        m, i = self._sm(sa, on, n)
+        if a[1] != 255:
+            self._put(w, a[1], on, np.stack([m[i + j] for j in range(max(n // 4, 1))]).astype(U32), n, False)
 
     def _sts(self, w, a, g, n):
-        base = self.R(w, a[1])
-        for lane in np.nonzero(g)[0]:
-            sa = (int(base[lane]) + a[2]) & 0xFFFFFF
-            if sa % n or sa + n > len(self.smem):
-                raise RuntimeError("bad STS %#x" % sa)
-            self.smem[sa:sa + n] = self._st_bytes(w, a[3], lane, n)
-
-    def __getattr__(self, name):
-        if name.startswith("xS_LDG"):
-            n = self._nb(name)
-            return lambda w, a, g: self._ldg(w, a, g, n, "_S8" in name)
-        if name.startswith("xS_STG"):
-            n = self._nb(name)
-            return lambda w, a, g: self._stg(w, a, g, n)
-        if name.startswith("xS_LDS") and not name.startswith("xS_LDSM"):
-            n = self._nb(name)
-            return lambda w, a, g: self._lds(w, a, g, n)
-        if name.startswith("xS_STS"):
-            n = self._nb(name)
-            return lambda w, a, g: self._sts(w, a, g, n)
-        raise AttributeError(name)
+        on, sa = self._lanes_at(w, a[1], a[2], g, n, False, "bad STS")
+        m, i = self._sm(sa, on, n)
+        for j, v in enumerate(self._take(w, a[3], on, n)):
+            m[i + j] = v
 
     def xS_ATOMG_E_INC_STRONG_GPU(self, w, a, g):
+        self.mem.atomic = True                  # (replay.py --jobs: this launch's CTAs need one memory)
         base = self.R64(w, a[2])
         b = self.R(w, a[3])
         for lane in np.nonzero(g)[0]:
@@ -1001,81 +1267,55 @@ class Cta:
             if not _rz(a[1]):
                 w.r[a[1], lane] = old
 
-    def xS_IMMA_16832_S8(self, w, a, g):
-        if not g[w.live].all():
-            raise RuntimeError("IMMA needs the full warp")
-        d, ra, rb, rc = a[1], a[2], a[3], a[4]
-        A = np.zeros((16, 32), np.int64)
-        B = np.zeros((32, 8), np.int64)
-        C = np.zeros((16, 8), np.int64)
+    xS_ATOMG_INC_GPU = xS_ATOMG_E_INC_STRONG_GPU
 
-        def b4(v):
-            return list(np.array([int(v)], U32).view(np.int8).astype(np.int64))
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            for i, (r, cc) in enumerate([(gq, 4 * t), (gq + 8, 4 * t), (gq, 4 * t + 16), (gq + 8, 4 * t + 16)]):
-                A[r, cc:cc + 4] = b4(w.r[ra + i, lane])
-            for i, k in enumerate([4 * t, 4 * t + 16]):
-                B[k:k + 4, gq] = b4(w.r[rb + i, lane])
-            if not _rz(rc):
-                for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                    C[r, cc] = int(np.array([w.r[rc + i, lane]], U32).view(np.int32)[0])
-        D = A @ B + C
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                w.r[d + i, lane] = int(D[r, cc]) & MASK32
+    # The tensor core's fragments, for lane 4 q + t of each CTA (q 0..7, t 0..3):
+    # C and D hold rows q and q + 8, columns 2 t and 2 t + 1.
+    def _acc(self, w, rc):
+        """the accumulator's bits, (CTAs, 16, 8)"""
+        if rc == 255:
+            return np.zeros((self.n, 16, 8), U32)
+        v = w.r[rc:rc + 4].reshape(4, self.n, 8, 4)
+        return np.concatenate([np.stack([v[0], v[1]], -1).reshape(self.n, 8, 8),
+                               np.stack([v[2], v[3]], -1).reshape(self.n, 8, 8)], 1)
+
+    def _acc_put(self, w, d, v):
+        v = v.reshape(self.n, 2, 8, 4, 2)
+        for i in range(4):
+            w.r[d + i] = v[:, i >> 1, :, :, i & 1].reshape(-1)
+
+    def xS_IMMA_16832_S8(self, w, a, g):
+        self._all(w, g, "IMMA")
+        d, ra, rb, rc = a[1], a[2], a[3], a[4]
+        b = lambda r: w.r[r].view(np.int8).reshape(self.n, 8, 16)
+        A = np.empty((self.n, 16, 32), np.float32)
+        B = np.empty((self.n, 8, 32), np.float32)
+        A[:, :8, :16], A[:, 8:, :16], A[:, :8, 16:], A[:, 8:, 16:] = b(ra), b(ra + 1), b(ra + 2), b(ra + 3)
+        B[:, :, :16], B[:, :, 16:] = b(rb), b(rb + 1)
+        # (32 products of two int8: exact in binary32)
+        D = np.matmul(A, B.transpose(0, 2, 1)).astype(np.int32).view(U32) + self._acc(w, rc)
+        self._acc_put(w, d, D)
 
     # ------------------------------------------------------------ more ops (upstream's kernels)
-    @staticmethod
-    def _f16pair(v):
-        v = np.uint32(v)
-        return (np.array([v & 0xFFFF], np.uint16).view(np.float16)[0].astype(np.float64),
-                np.array([v >> 16], np.uint16).view(np.float16)[0].astype(np.float64))
+    def _f16s(self, w, r):
+        return w.r[r].view(np.float16).astype(np.float64)
 
     def xS_IMMA_16816_S8(self, w, a, g):
-        if not g[w.live].all():
-            raise RuntimeError("IMMA needs the full warp")
+        self._all(w, g, "IMMA")
         d, ra, rb, rc = a[1], a[2], a[3], a[4]
-        A = np.zeros((16, 16), np.int64)
-        B = np.zeros((16, 8), np.int64)
-        C = np.zeros((16, 8), np.int64)
-        b4 = lambda v: np.array([int(v)], U32).view(np.int8).astype(np.int64)
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            A[gq, 4 * t:4 * t + 4] = b4(w.r[ra, lane])
-            A[gq + 8, 4 * t:4 * t + 4] = b4(w.r[ra + 1, lane])
-            B[4 * t:4 * t + 4, gq] = b4(w.r[rb, lane])
-            if not _rz(rc):
-                for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                    C[r, cc] = int(np.array([w.r[rc + i, lane]], U32).view(np.int32)[0])
-        D = A @ B + C
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                w.r[d + i, lane] = int(D[r, cc]) & MASK32
+        b = lambda r: w.r[r].view(np.int8).reshape(self.n, 8, 16).astype(np.float32)
+        A = np.concatenate([b(ra), b(ra + 1)], 1)
+        D = np.matmul(A, b(rb).transpose(0, 2, 1)).astype(np.int32).view(U32) + self._acc(w, rc)
+        self._acc_put(w, d, D)
 
     def xS_HMMA_16816_F32(self, w, a, g):
-        if not g[w.live].all():
-            raise RuntimeError("HMMA needs the full warp")
+        self._all(w, g, "HMMA")
         d, ra, rb, rc = a[1], a[2], a[3], a[4]
-        A = np.zeros((16, 16))
-        B = np.zeros((16, 8))
-        C = np.zeros((16, 8))
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            for i, (r, cc) in enumerate([(gq, 2 * t), (gq + 8, 2 * t), (gq, 2 * t + 8), (gq + 8, 2 * t + 8)]):
-                A[r, cc], A[r, cc + 1] = self._f16pair(w.r[ra + i, lane])
-            for i, k in enumerate([2 * t, 2 * t + 8]):
-                B[k, gq], B[k + 1, gq] = self._f16pair(w.r[rb + i, lane])
-            if not _rz(rc):
-                for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                    C[r, cc] = f32(np.array([w.r[rc + i, lane]], U32))[0]
-        D = (A @ B + C).astype(np.float32)
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                w.r[d + i, lane] = u32(np.array([D[r, cc]], np.float32))[0]
+        b = lambda r: self._f16s(w, r).reshape(self.n, 8, 8)
+        A = np.empty((self.n, 16, 16))
+        A[:, :8, :8], A[:, 8:, :8], A[:, :8, 8:], A[:, 8:, 8:] = b(ra), b(ra + 1), b(ra + 2), b(ra + 3)
+        B = np.ascontiguousarray(np.concatenate([b(rb), b(rb + 1)], 2).transpose(0, 2, 1))
+        self._acc_put(w, d, u32((A @ B + f32(self._acc(w, rc))).astype(np.float32)))
 
     # Volta HMMA.884.F32.F32.STEPs (mma.m8n8k4, f32 accumulators): each
     # quad pair (lanes 4q..4q+3 and 16+4q..16+4q+3; logical thread t, lane
@@ -1089,36 +1329,23 @@ class Cta:
     # into Rd, Rd+1 from Rc, Rc+1 (the instruction's registers are already
     # that pair's): the products are exact, the sum rounded once to f32.
     def _hmma884(self, w, a, g, brow):
-        if not g[w.live].all():
-            raise RuntimeError("HMMA needs the full warp")
+        self._all(w, g, "HMMA")
         s, d, ra, rb, rc = a[1], a[2], a[3], a[4], a[5]
-        for q in range(4):
-            lanes = [4 * q + t % 4 + 16 * (t // 4) for t in range(8)]
-            A = np.zeros((8, 4))
-            B = np.zeros((4, 8))
-            for t, lane in enumerate(lanes):
-                v = [*self._f16pair(w.r[ra, lane]), *self._f16pair(w.r[ra + 1, lane])]
-                A[t, :] = v
-                bv = [*self._f16pair(w.r[rb, lane]), *self._f16pair(w.r[rb + 1, lane])]
-                if brow:
-                    B[t % 4, 4 * (t // 4):4 * (t // 4) + 4] = bv
-                else:
-                    B[:, t] = bv
-            P = A @ B
-            out = []
-            for t, lane in enumerate(lanes):
-                t0, t1, t2 = t & 1, (t >> 1) & 1, t >> 2
-                res = []
-                for j in range(2):
-                    v = 2 * s + j
-                    m = t0 + 2 * ((v >> 1) & 1) + 4 * t2
-                    n = (v & 1) + 2 * t1 + 4 * (v >> 2)
-                    c = 0.0 if _rz(rc) else float(f32(np.array([w.r[rc + j, lane]], U32))[0])
-                    res.append(np.float32(P[m, n] + c))
-                out.append((lane, res))
-            for lane, res in out:
-                for j in range(2):
-                    w.r[d + j, lane] = u32(np.array([res[j]], np.float32))[0]
+        lane = np.array([[4 * q + t % 4 + 16 * (t // 4) for t in range(8)] for q in range(4)])
+        four = lambda r: np.concatenate([self._f16s(w, r + i).reshape(self.n, WARP, 2)[:, lane] for i in (0, 1)], -1)
+        A, b = np.ascontiguousarray(four(ra)), four(rb)             # (CTAs, quad pair, t, 4)
+        if brow:
+            B = np.ascontiguousarray(np.concatenate([b[:, :, :4], b[:, :, 4:]], -1))
+        else:
+            B = np.ascontiguousarray(b.transpose(0, 1, 3, 2))
+        P = A @ B
+        t = np.arange(8)
+        for j in range(2):
+            v = 2 * s + j
+            m = (t & 1) + 2 * ((v >> 1) & 1) + 4 * (t >> 2)
+            n = (v & 1) + 2 * ((t >> 1) & 1) + 4 * (v >> 2)
+            c = 0.0 if rc == 255 else f32(w.r[rc + j]).reshape(self.n, WARP)[:, lane].astype(np.float64)
+            w.r[d + j].reshape(self.n, WARP)[:, lane] = u32((P[:, :, m, n] + c).astype(np.float32))
 
     def xS_HMMA_884_F32_RC(self, w, a, g):
         self._hmma884(w, a, g, False)
@@ -1131,46 +1358,36 @@ class Cta:
         self.setr(w, a[1], h, g)
 
     def xS_SEL_I(self, w, a, g):
-        imm = np.full(WARP, a[3] & MASK32, U32)
+        imm = U32(a[3] & MASK32)
         self.setr(w, a[1], np.where(self._p(w, a[4]), self.R(w, a[2]), imm), g)
 
     def xS_HMMA_1684_TF32(self, w, a, g):
-        if not g[w.live].all():
-            raise RuntimeError("HMMA needs the full warp")
+        self._all(w, g, "HMMA")
         d, ra, rb, rc = a[1], a[2], a[3], a[4]
-        A = np.zeros((16, 4))
-        B = np.zeros((4, 8))
-        C = np.zeros((16, 8))
-        tf = lambda v: f32(np.array([int(v) & 0xFFFFE000], U32))[0]
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            A[gq, t] = tf(w.r[ra, lane])
-            A[gq + 8, t] = tf(w.r[ra + 1, lane])
-            B[t, gq] = tf(w.r[rb, lane])
-            for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                C[r, cc] = f32(np.array([w.r[rc + i, lane]], U32))[0]
-        D = (A @ B + C).astype(np.float32)
-        for lane in range(WARP):
-            gq, t = lane >> 2, lane & 3
-            for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
-                w.r[d + i, lane] = u32(np.array([D[r, cc]], np.float32))[0]
+        tf = lambda r: f32(w.r[r] & U32(0xFFFFE000)).reshape(self.n, 8, 4).astype(np.float64)
+        A = np.concatenate([tf(ra), tf(ra + 1)], 1)
+        B = np.ascontiguousarray(tf(rb).transpose(0, 2, 1))
+        self._acc_put(w, d, u32((A @ B + f32(self._acc(w, rc))).astype(np.float32)))
 
     def _ldsm(self, w, a, g, cnt, trans):
-        if not g[w.live].all():
-            raise RuntimeError("LDSM needs the full warp")
-        base = self.R(w, a[2])
-        addr = (base.astype(np.int64) + a[3]) & 0xFFFFFF
-        d = a[1]
+        self._all(w, g, "LDSM")
+        addr = ((self.R(w, a[2]).astype(np.int64) + a[3]) & 0xFFFFFF).reshape(self.n, WARP)
+        lane = np.arange(WARP)
+
+        def get(sa, m, n):
+            if (sa + n > self.shmem).any():
+                raise RuntimeError("bad LDSM %#x" % sa.max())
+            sa = sa.reshape(-1) + self.sm_at
+            if (sa % n).any():          # (a word off its alignment, byte by byte)
+                return sum(self.sm1[sa + i].astype(U32) << U32(8 * i) for i in range(n))
+            return m[sa // n].astype(U32)
         for i in range(cnt):
-            for lane in range(WARP):
-                if trans:
-                    r0, col = 2 * (lane & 3), lane >> 2
-                    lo = struct.unpack_from("<H", self.smem, int(addr[8 * i + r0]) + 2 * col)[0]
-                    hi = struct.unpack_from("<H", self.smem, int(addr[8 * i + r0 + 1]) + 2 * col)[0]
-                    w.r[d + i, lane] = lo | (hi << 16)
-                else:
-                    sa = int(addr[8 * i + (lane >> 2)]) + 4 * (lane & 3)
-                    w.r[d + i, lane] = struct.unpack_from("<I", self.smem, sa)[0]
+            if trans:
+                r0, col = 8 * i + 2 * (lane & 3), 2 * (lane >> 2)
+                v = get(addr[:, r0] + col, self.sm2, 2) | get(addr[:, r0 + 1] + col, self.sm2, 2) << U32(16)
+            else:
+                v = get(addr[:, 8 * i + (lane >> 2)] + 4 * (lane & 3), self.sm4, 4)
+            w.r[a[1] + i] = v
 
     def xS_LDSM_16_M88_2(self, w, a, g):
         self._ldsm(w, a, g, 2, False)
@@ -1215,17 +1432,14 @@ class Cta:
         self.setr(w, a[1], self._pk(x[0] * y[0] - z[0], x[1] * y[1] - z[1]), g)
 
     def xS_VOTE_ANY(self, w, a, g):
-        ps = self._p(w, a[3]) & g
-        ballot = 0
-        for lane in np.nonzero(ps)[0]:
-            ballot |= 1 << int(lane)
-        self.setr(w, a[1], np.full(WARP, ballot, U32), g)
-        if a[2] != 7:
-            w.p[a[2]] = np.where(g, ballot != 0, w.p[a[2]])
+        ps = (self._p(w, a[3]) & g).reshape(self.n, WARP)
+        ballot = np.repeat((ps * (U32(1) << np.arange(WARP, dtype=U32))).sum(1, dtype=U32), WARP)
+        self.setr(w, a[1], ballot, g)
+        self.setp(w, a[2], ballot != 0, g)
 
     def xS_POPC(self, w, a, g):
         v = self.R(w, a[2])
-        self.setr(w, a[1], np.array([bin(int(x)).count("1") for x in v], U32), g)
+        self.setr(w, a[1], np.unpackbits(v.view(np.uint8)).reshape(-1, 32).sum(1, dtype=U32), g)
 
     def xS_LDG_E_STRONG_GPU(self, w, a, g):
         self._ldg(w, a, g, 4, False)

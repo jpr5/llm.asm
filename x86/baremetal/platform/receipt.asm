@@ -29,11 +29,15 @@ extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_che
 
 %define RC_KEPT         1024            ; a power of two
 
+%ifdef BM_PAGER
+extern g_ple_mem, g_ple_state, g_ple_check
+%endif
+
 section .text
 %ifdef BM_ATTEST
 global rc_known
 %endif
-global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
+global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, rc_effort, plat_date
 
 rc_unavailable:
     lea     rax, [s_m_mode]
@@ -42,16 +46,42 @@ rc_unavailable:
     cmp     qword [g_vf_state], VF_ON   ; checked, and passed
     jne     .no
     mov     rdi, [g_cfg + CFG_MODEL_SHA]
-    test    rdi, rdi
+    mov     rsi, [g_cfg + CFG_MODEL_CRC]
+    mov     eax, [g_vf_check]
+    call    .named
+    test    eax, eax
     jz      .no
-    sub     rsp, 24
+%ifdef BM_PAGER
+    cmp     qword [g_ple_mem], 0        ; a Qwen4 model: its second file too
+    je      .yes
+    cmp     qword [g_ple_state], VF_ON
+    jne     .no
+    mov     rdi, [g_cfg + CFG_PLE_SHA]
+    mov     rsi, [g_cfg + CFG_PLE_CRC]
+    mov     eax, [g_ple_check]
+    call    .named
+    test    eax, eax
+    jz      .no
+.yes:
+%endif
+    xor     eax, eax
+.r: ret
+.no:
+    lea     rax, [s_m_model]
+    ret
+.named:                                 ; (rdi = its sha256=, rsi = its crc=, eax = the check
+    test    rdi, rdi                    ; file's own CRC) -> eax = 1: LLM.CFG names that file
+    jz      .no_name
+    test    rsi, rsi
+    jz      .no_name
+    sub     rsp, 40
+    mov     [rsp + 16], rsi
+    mov     [rsp + 24], eax
     call    k_strlen
     cmp     rax, 64
     jne     .no24
-    mov     rsi, [g_cfg + CFG_MODEL_CRC]
-    test    rsi, rsi
-    jz      .no24
-    mov     eax, [g_vf_check]           ; the check file's own CRC, 8 hex digits
+    mov     rsi, [rsp + 16]
+    mov     eax, [rsp + 24]             ; 8 hex digits
     mov     ecx, 8
     lea     r8, [hexd]
     mov     byte [rsp + 8], 0
@@ -66,13 +96,13 @@ rc_unavailable:
     call    k_streq
     test    eax, eax
     jz      .no24
-    add     rsp, 24
-    xor     eax, eax
-.r: ret
+    add     rsp, 40
+    mov     eax, 1
+    ret
 .no24:
-    add     rsp, 24
-.no:
-    lea     rax, [s_m_model]
+    add     rsp, 40
+.no_name:
+    xor     eax, eax
     ret
 
 rc_begin:
@@ -194,6 +224,37 @@ plat_date:
 align 4
 .long:  dd 0xAD5
 
+; rc_effort(edi = thinking is on, 0 or 1) -> rax = the reasoning effort in this model's prompt, its
+; name in 8 bytes, 0: it has none (as the server's receipts, server/api.go). Clobbers rcx
+rc_effort:
+    mov     rcx, [g_engine_info + EI_TMPL]
+    mov     rax, 'medium'
+    cmp     ecx, 13                     ; gpt-oss
+    je      .r
+    mov     rax, 'xhigh'
+    cmp     ecx, 21                     ; Muse Glimmer
+    je      .r
+    mov     rax, 'high'
+    cmp     ecx, 22                     ; Inkling 2
+    je      .r
+    cmp     ecx, 18                     ; Qwen4: high, or off
+    je      .qwen4
+    mov     rcx, [g_engine_info + EI_THINK]
+    and     ecx, 8 | 16
+    cmp     ecx, 8                      ; Qwen3.8, when it thinks
+    jne     .none
+    mov     rax, 'xhigh'
+    test    edi, edi
+    jnz     .r
+.none:
+    xor     eax, eax
+.r: ret
+.qwen4:
+    test    edi, edi
+    jnz     .r
+    mov     rax, 'off'
+    ret
+
 rc_write:
     push    rbx
     push    r12
@@ -209,6 +270,14 @@ rc_write:
     S       ',"sha256":'
     mov     rdi, [g_cfg + CFG_MODEL_SHA]
     call    zjson
+%ifdef BM_PAGER
+    cmp     qword [g_ple_mem], 0
+    je      .one
+    S       ',"ple_sha256":'
+    mov     rdi, [g_cfg + CFG_PLE_SHA]
+    call    zjson
+.one:
+%endif
     S       '},"engine":{"name":"tie","version":'
     mov     rdi, [g_cfg + CFG_VERSION]
     call    known
@@ -249,23 +318,26 @@ rc_write:
     test    qword [g_gen + GR_FLAGS], GRF_THINK
     cmovz   rdi, rax
     call    ob_s
-    cmp     qword [g_engine_info + EI_TMPL], 22
-    jne     .no_ink
-    S       ',"reasoning_effort":"high"' ; Inkling 2: the thinking effort of its system message
-.no_ink:
+    mov     rdi, [g_gen + GR_FLAGS]
+    and     edi, GRF_THINK
+    call    rc_effort
+    test    rax, rax
+    jz      .no_effort
+    mov     [rsp], rax
+    mov     qword [rsp + 8], 0
+    S       ',"reasoning_effort":"'
+    mov     rdi, rsp
+    call    ob_s
+    mov     edi, '"'
+    call    ob_c
+.no_effort:
     mov     edi, [g_gen + GR_DAY]       ; gpt-oss, Muse Glimmer: what the system message says
     test    edi, edi
     jz      .no_day
     mov     rsi, rsp
     call    plat_date
     mov     byte [rsp + 10], 0
-    S       ',"reasoning_effort":"'
-    lea     rdi, [s_medium]
-    lea     rax, [s_xhigh]
-    cmp     qword [g_engine_info + EI_TMPL], 21
-    cmove   rdi, rax
-    call    ob_s
-    S       '","prompt_date":"'
+    S       ',"prompt_date":"'
     mov     rdi, rsp
     call    ob_s
     mov     edi, '"'
@@ -406,7 +478,5 @@ s_false:        db "false", 0
 s_stop:         db "stop", 0
 s_length:       db "length", 0
 s_unknown:      db "unknown", 0
-s_medium:       db "medium", 0
-s_xhigh:        db "xhigh", 0
 s_m_mode:       db "receipts need exact mode: start the image with engine=--exact in LLM.CFG", 0
 s_m_model:      db "this image has no checked fingerprint of its model file (model_sha256= and model_crc= in LLM.CFG, and MODEL.CRC)", 0

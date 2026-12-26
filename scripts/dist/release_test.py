@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """release_test.py -- when does the release workflow publish? Reads the `if:` of
 the publish job in .github/workflows/release.yml and works it out for made-up
-results of the jobs it needs. Run by scripts/dist/test.sh (make test-dist).
+results of the jobs it needs, and of the tie job. And what does it plan? Runs the
+program in its plan job. Run by scripts/dist/test.sh (make test-dist).
 
 Knows the part of GitHub's expression language that condition uses: ! && || ==
 !=, parentheses, 'strings', names and cancelled(). Anything else is an error."""
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 
 WORKFLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.github/workflows/release.yml")
 
 
-def publish_job(path=WORKFLOW):
-    """(the jobs it needs, its condition) of the publish job"""
+def publish_job(path=WORKFLOW, name="publish"):
+    """(the jobs it needs, its condition) of the publish job, or of another"""
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    job = re.search(r"\n  publish:\n(.*?)\n  \S", text, re.S).group(1)
+    job = re.search(r"\n  %s:\n(.*?)\n  \S" % name, text, re.S).group(1)
     needs = re.search(r"^    needs: \[(.*)\]$", job, re.M).group(1).split(", ")
     cond = re.search(r"^    if: >-\n((?:      .*\n)+)", job, re.M).group(1)
     return needs, " ".join(cond.split())
@@ -88,11 +93,12 @@ class Publish(unittest.TestCase):
     def setUp(self):
         self.needs, self.cond = publish_job()
 
-    def publishes(self, tag="v0.9.0", gpu_rows=True, v710_rows=True, attest_rows=True, **results):
+    def publishes(self, tag="v0.9.0", gpu_rows=True, disks=True, v710_rows=True, attest_rows=True, **results):
         n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag,
              "vars.DIST_AMI_ROLE_ARN": "x", "vars.DIST_AZURE_CLIENT_ID": "x", "vars.DIST_GCP_WIF_PROVIDER": "x",
              "vars.DIST_PUBLISH_WITHOUT_GPU": results.pop("without_gpu", ""),
-             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows else "[]",
+             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows and disks else "[]",
+             "needs.plan.outputs.gpu_rows": "r" if gpu_rows else "",
              "needs.plan.outputs.v710_rows": "r" if gpu_rows and v710_rows else "",
              "needs.plan.outputs.attest": "m=r" if attest_rows else ""}
         n.update({"needs.%s.result" % j: "success" for j in self.needs})
@@ -128,11 +134,123 @@ class Publish(unittest.TestCase):
         self.assertTrue(self.publishes(gpu_rows=False, gpu="skipped", gpu_container="skipped", gpu_container_amd="skipped"))
         self.assertTrue(self.publishes(v710_rows=False, gpu_container_amd="skipped"))
 
+    def test_containers_without_disk_images(self):
+        self.assertTrue(self.publishes(disks=False, gpu="skipped"))
+        self.assertFalse(self.publishes(disks=False, gpu="skipped", gpu_container="skipped"))
+        self.assertFalse(self.publishes(disks=False, gpu="skipped", gpu_container="failure"))
+
     def test_tie_goes_with_the_attesting_images(self):
         self.assertFalse(self.publishes(tie="skipped"))
         self.assertTrue(self.publishes(attest_rows=False, tie="skipped"))
         self.assertFalse(self.publishes(attest_rows=False, tie="failure"))
         self.assertFalse(self.publishes(tie="failure", without_gpu="v0.9.0"))
+
+
+    def test_tie_waits_for_the_clouds_only_for_confidential_vms(self):
+        needs, cond = publish_job(name="tie")
+
+        def runs(cvm, **results):
+            n = {"cancelled": False, "github.ref_type": "tag", "needs.plan.outputs.attest": "m=r", "needs.plan.outputs.cvm": cvm, "needs.plan.outputs.dry": "false"}
+            n.update({"needs.%s.result" % j: results.get(j, "success") for j in needs})
+            return evaluate(cond, n)
+        self.assertTrue(runs("r"))
+        self.assertTrue(runs("r", azure="skipped", gcp="skipped"))
+        self.assertFalse(runs("r", azure="failure"))
+        self.assertFalse(runs("r", gcp="cancelled"))
+        self.assertTrue(runs("", azure="failure", gcp="failure"))
+
+
+class Plan(unittest.TestCase):
+    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", fails=False, forms=None):
+        with open(WORKFLOW, encoding="utf-8") as f:
+            prog = re.search(r"<<'PY'\n(          import csv, json, sys\n.*?)\n          PY\n", f.read(), re.S).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            dist = os.path.dirname(os.path.abspath(__file__))
+            os.makedirs(os.path.join(d, "scripts", "dist"))
+            for x in os.listdir(dist):
+                os.symlink(os.path.join(dist, x), os.path.join(d, "scripts", "dist", x))
+            if forms:                               # {row: its forms in models.tsv, for this plan}
+                with open(os.path.join(dist, "models.tsv"), encoding="utf-8") as f:
+                    table = [x.split("\t") for x in f.read().split("\n")]
+                os.remove(os.path.join(d, "scripts", "dist", "models.tsv"))
+                with open(os.path.join(d, "scripts", "dist", "models.tsv"), "w", encoding="utf-8") as f:
+                    f.write("\n".join("\t".join(x[:9] + [forms.get(x[0], x[9])] + x[10:]) if len(x) > 10 else "\t".join(x) for x in table))
+            p = subprocess.run([sys.executable, "-c", textwrap.dedent(prog), rows, kinds, gpu, attest, cvm, disks], cwd=d, capture_output=True, text=True)
+            self.assertEqual(p.returncode != 0, fails, p.stderr)
+            if fails:
+                return p.stderr
+            out = {}
+            for f in ("matrix.json", "raw.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json"):
+                with open(os.path.join(d, f), encoding="utf-8") as h:
+                    out[f[:f.index(".")]] = json.load(h) if f.endswith(".json") else h.read()
+            return out
+
+    R = "qwen3-0.6b-q8_0 qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m"
+
+    def test_no_images_for_confidential_vms_unless_asked(self):
+        a, b = self.plan(self.R), self.plan(self.R, attest="qwen3-4b-q4_k_m")
+        self.assertEqual((a["cvm"], b["cvm"]), ("", ""))
+        for k in ("raw", "boot", "boot_clouds", "public"):
+            self.assertEqual(a[k], b[k])
+        self.assertEqual(b["boot"], b["boot_clouds"])
+        self.assertFalse([x for x in b["raw"] if "attest" in x])
+
+    def test_images_for_confidential_vms(self):
+        a = self.plan(self.R, attest="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0")
+        b = self.plan(self.R, attest="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0", cvm="yes")
+        new = [{"row": r, "arch": "amd64", "attest": "-attest"} for r in ("qwen3-4b-q4_k_m", "qwen3.5-4b-q4_k_m", "qwen3-0.6b-q8_0")]
+        self.assertEqual(b["raw"], a["raw"] + new)
+        self.assertEqual(b["cvm"], "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0")
+        self.assertEqual((b["boot"], b["public"]), (a["boot"], a["public"]))      # AWS has none of them
+        self.assertEqual(b["boot_clouds"], a["boot"] + new[:2])                   # one of each boot file, the largest
+
+    def test_gpu_rows(self):
+        small, large = "qwen3-4b-q4_k_m", "gpt-oss-20b-mxfp4"
+        both = lambda *r: [{"row": x, "family": f} for x in r for f in ("nvidia-ga10x", "nvidia-ad10x")]
+        self.assertEqual(self.plan(self.R, gpu=small)["gpu"], both(small))
+        self.assertEqual(self.plan(self.R, gpu=small + " " + large + " qwen3.8-27b-q4_k_m")["gpu"], both(small))       # its container downloads the model
+        self.assertEqual(self.plan(self.R, gpu=large)["gpu"], [])
+        self.assertEqual(self.plan(self.R, gpu=small + " " + large, disks=large)["gpu"], both(small, large))
+        self.assertIn("not in DIST_GPU_ROWS", self.plan(self.R, gpu=small, disks=large, fails=True))
+        self.assertIn("lists no form gpu-FAMILY", self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m", fails=True,
+                                                               forms={"qwen3.8-27b-q4_k_m": "container-nvidia-linux"}))
+        self.assertEqual(self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m")["gpu"], [{"row": "qwen3.8-27b-q4_k_m", "family": "nvidia-ad10x"}])
+        self.assertIn("lists no GPU", self.plan(self.R, gpu="qwen3-0.6b-q8_0", fails=True))
+        self.assertEqual(self.plan(self.R, gpu=small + " muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m")["gpu"], both(small))
+
+    def test_gpu_instances(self):
+        """gpu-amis.yml starts a row on the types that scripts/dist/gpu-instances.tsv leaves it"""
+        with open(os.path.join(os.path.dirname(WORKFLOW), "gpu-amis.yml"), encoding="utf-8") as f:
+            y = f.read()
+        prog = textwrap.dedent(re.search(r"<<'PY'\n(          import csv, json, os, re, sys\n.*?)\n          PY\n", y, re.S).group(1))
+        usual = re.search(r'default: "(nvidia-[^"]*)"', y).group(1)
+
+        def boots(rows, types=usual, fails=False, table=None):
+            with tempfile.TemporaryDirectory() as d:
+                dist = os.path.dirname(os.path.abspath(__file__))
+                os.makedirs(os.path.join(d, "scripts", "dist"))
+                os.symlink(os.path.join(dist, "models.tsv"), os.path.join(d, "scripts", "dist", "models.tsv"))
+                with open(os.path.join(dist, "gpu-instances.tsv"), encoding="utf-8") as f:
+                    table = f.read() if table is None else table
+                with open(os.path.join(d, "scripts", "dist", "gpu-instances.tsv"), "w", encoding="utf-8") as f:
+                    f.write(table)
+                p = subprocess.run([sys.executable, "-c", prog, rows, types], cwd=d, capture_output=True, text=True, env=dict(os.environ, DISK_ROWS=rows))
+                self.assertEqual(p.returncode != 0, fails, p.stderr)
+                if fails:
+                    return p.stderr
+                with open(os.path.join(d, "boot.json"), encoding="utf-8") as f:
+                    return [x["instance"] for x in json.load(f)]
+        self.assertEqual(boots("gpt-oss-20b-mxfp4"), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
+        self.assertEqual(boots("qwen3.8-27b-q4_k_m"), ["g6e.xlarge"])
+        self.assertEqual(boots("qwen3.8-27b-q4_k_m", ""), [])
+        self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\t-\tg5 g6\n"), [])
+        self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\tg6\n"), ["g6.xlarge"])
+        self.assertIn("gpu-instances.tsv", boots("qwen3.8-27b-q4_k_m", "nvidia-ad10x=g6.xlarge", fails=True))
+
+    def test_without_raw_images(self):
+        self.assertEqual(self.plan(self.R, kinds="server", attest="qwen3-4b-q4_k_m", cvm="yes")["raw"], [])
+        p = self.plan(self.R, attest="qwen3.5-2b-q8_0", cvm="yes")                # a row with a server image only
+        self.assertEqual((p["cvm"], p["attest"]), ("", "qwen3.5-2b=qwen3.5-2b-q8_0"))
 
 
 if __name__ == "__main__":

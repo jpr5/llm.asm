@@ -283,9 +283,13 @@ image and `cosign verify` works against any of them.
 
 Sizes to plan with: an image is its weights plus about 8 MB. The published
 Qwen3 Q8_0 images are 615 MB, 1.8 GB and 4.3 GB per platform. Both
-platforms and both kinds of a row hold the same model file, so a registry
-should store that layer once; whether the layer digest is in fact the same
-across platforms, kinds and rebuilds was not checked. The largest layer
+platforms of a row share the layer with the model file, so a registry stores it
+once. Releases later than v0.8.6 share it with each other too: the file and its
+folder get a fixed date in the image (`Dockerfile`, `scripts/gpu/container.sh`),
+and two dry runs of different commits gave the same digest. Up to v0.8.6 the
+date was the build's, so each release stored every model again: v0.8.6 added
+72 GB to each registry. Nothing deletes old releases from ECR Public, which held
+about 810 GB of them on December 25, 2026, and only 50 GB a month are free. The largest layer
 (4.3 GB) is under ECR Public's 10,000 MiB per layer [2] and under Cloud
 Run's 9.9 GB for images from Docker Hub or a remote repository [5].
 
@@ -1086,7 +1090,8 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
 4. `coldsnap upload --wait` (EBS direct APIs) makes the snapshot: no S3
    bucket, no `vmimport` role;
 5. `aws ec2 register-image` with the settings of `publish-aws.sh` (arm64,
-   UEFI, ENA, HVM, `--imds-support v2.0`, `/dev/xvda`, gp3, delete on
+   UEFI, ENA, HVM, `--imds-support v2.0`, `--tpm-support v2.0` (NitroTPM, for
+   [evidence](ATTESTATION.md#on-awss-cpu-instances)), `/dev/xvda`, gp3, delete on
    termination), the raw image's sha256 in the description; tags the
    snapshot and the AMI (`tie:version`, `tie:row`, `tie:sha256`);
 6. prints the AMI id on stdout, and on stderr a launch command and the two
@@ -1147,7 +1152,7 @@ T=$(aws ec2 import-snapshot --disk-container "Format=RAW,UserBucket={S3Bucket=BU
 aws ec2 describe-import-snapshot-tasks --import-task-ids $T \
   --query 'ImportSnapshotTasks[0].SnapshotTaskDetail.[Status,SnapshotId]' --output text   # until completed
 aws ec2 register-image --name tie-qwen3-0.6b-q8_0-$V-arm64 --architecture arm64 --boot-mode uefi \
-  --ena-support --virtualization-type hvm --imds-support v2.0 --root-device-name /dev/xvda \
+  --ena-support --virtualization-type hvm --imds-support v2.0 --tpm-support v2.0 --root-device-name /dev/xvda \
   --block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=snap-...,VolumeType=gp3,DeleteOnTermination=true}"
 aws s3 rm s3://BUCKET/$F
 ```
@@ -1204,7 +1209,12 @@ build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
 GPU images and no [GPU containers](#gpu-containers)) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
-they are. On a tag the release workflow's `gpu` job, one per row and
+they are. A fetch row's container downloads its model, but a disk image would carry it, 12 GB
+and more for each family.  So the release makes disk images of such a row only when the variable
+`DIST_GPU_DISK_ROWS` names it too.  AWS then stores the model [once](#a-model-stored-once), not once
+for each image.
+
+On a tag the release workflow's `gpu` job, one per row and
 family:
 
 1. downloads NVIDIA's pinned driver package from NVIDIA and checks it and
@@ -1220,7 +1230,9 @@ family:
    upload and the AMI step check them again (`gpu_gate` in `config.sh`) and
    refuse an image without them or with any of them changed;
 4. gzips, signs (keyless) and verifies it as the raw images, and attaches
-   it to the draft release (`raw-image.sh` with `GPU_FAMILY`);
+   it to the draft release (`raw-image.sh` with `GPU_FAMILY`), together with
+   `IMAGE.img.expect.json` and its signature: what the image has to
+   [prove on AWS](ATTESTATION.md#on-awss-gpu-instances);
 5. registers the AMI `PROJECT-ROW-vVERSION-amd64-FAMILY` in each region of
    `DIST_AMI_REGIONS` (`publish-aws.sh` with `GPU_FAMILY`, `VISIBILITY=public
    DEFER_PUBLIC=yes`: every check a public AMI needs, then the AMI,
@@ -1243,11 +1255,18 @@ gh variable set DIST_PUBLISH_WITHOUT_GPU --body vX.Y.Z && gh run rerun RUN_ID --
 It counts for that release only, so the next one waits again. The attached image
 files are public once the release is published, as every release asset is.
 
+A fetch row's image is 12 GB and more for each family, too large to attach.  Its AMI is the image, and
+the release gets what checks it: `IMAGE.img.sha256`, `.img.json`, `.img.expect.json` and their signatures.
+
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
-`nvidia-ad10x`; one at a time, on-demand, terminated whatever happens) and
-waits for the row's `smoke.sh` answer. With `make_public` it then makes the
+`nvidia-ad10x`, of those only the ones that `scripts/dist/gpu-instances.tsv` names, if the row
+has a line there; one at a time, on-demand, terminated whatever happens) and
+waits for the row's `smoke.sh` answer.  Then the instance has to prove with
+NitroTPM that it runs this release's image, model and settings (`tie verify`
+with the release's `IMAGE.img.expect.json`); one that can't counts as failed.
+With `make_public` it then makes the
 GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
 and attaches their AMI lists, once every row and family answered on at
 least one instance type; a type without capacity counts as not booted (the
@@ -1260,6 +1279,75 @@ The `prune` job cleans up the GPU AMIs with the others: per row and GPU family,
 the newest ten releases stay, the newest public one, and those that
 `exact-support.tsv` names.
 
+### A model stored once
+
+An AMI is a snapshot, and AWS bills a snapshot that has a parent only for the blocks in which it differs.
+All no-OS GPU images of a model have it at the same place of the disk, whatever the release and the GPU family
+(`MODEL_FIRST` in `aarch64/baremetal/mkimage.sh`).  So each model has one **base** at AWS, a snapshot that no
+AMI uses, and every image's snapshot is made on top of it.  `scripts/dist/bases.tsv` names the bases.
+
+**The image doesn't know of it.**  It is built first, from the files alone, and the same files give the same
+image, byte for byte.  Its sha256, its boot file's digest and what it has to prove are fixed before AWS is asked
+anything.
+
+**What the release does** (`publish-aws.sh`, which runs `share-aws.py child`):
+
+1. It reads the model out of the finished image, all of it, and computes its SHA-256.  That has to be the one in the
+   row's pin file, and the one in `bases.tsv`.  A Qwen4 model's second file is checked the same way.
+2. The base has to be this account's own, complete and not encrypted.  Its tags have to name the row and that SHA-256,
+   and the model has to lie at the same place in it.
+3. The base has to have every block of the model.  The first, the last and 32 chosen at random are read back and compared
+   with the image.
+4. It reads what the base has beside the model, block by block, and compares it with the image.  Then it starts a snapshot
+   on top of the base and writes, from the image, every block that differs and every one that the base lacks.  That goes for
+   zeros too: a block that nobody wrote doesn't read as zeros on an EBS volume.  AWS checks a SHA-256 for each block written
+   and one over all of them.
+
+If any of this fails, or there is no base, the release writes the whole image as before and says why.  It makes no base
+itself.
+
+The steps above don't read every block of the base again: that was done when it was made (below), and a snapshot can't
+be changed once it is complete.  The machine does it too: the image hashes the whole model at each start and measures the result into the TPM, and
+`gpu-amis.yml` makes no AMI public before a machine with it has proven that hash (`tie verify --expect`).
+
+**Making a base** is done by hand, once for each model, after a release or a test has written that model's image whole:
+
+    python3 scripts/dist/share-aws.py base SNAPSHOT IMAGE.img ROW --region us-west-2 --yes
+
+It first reads every block of the model in SNAPSHOT and compares it with the image, so run it at AWS.  On a machine there
+that has no login of its own, read a volume made from SNAPSHOT instead (`head -c BYTES DEVICE | sha256sum`, as many bytes as
+the image has) and give the result as `--read SHA256`: it has to be the image's.  Then it's the word of whoever ran it, and the base says so
+in a tag: `tie:compared=read`, not `blocks`.
+
+It prints the line for `bases.tsv`.  A base has the same blocks as the snapshot it is made from, so it costs nothing
+beside it, and it stays when that one is deleted.  A row whose pin file changes needs a new base.  Until it has one, its
+images are written whole.
+
+**Cleaning up.**  `prune-amis.sh` deletes the snapshots of old releases, and AWS keeps the blocks that others still need.  It
+never deletes a base: neither one that `bases.tsv` names nor one with the tag `tie:base`, and no snapshot whose tags it
+can't read.  A deleted base breaks no image either, only the next ones are written whole.
+
+The release's role needs these statements beside its others.  Without them the images are written whole:
+
+```json
+{"Sid": "ShareStart", "Effect": "Allow", "Action": "ebs:StartSnapshot", "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"StringEquals": {"aws:RequestTag/tie:share": "yes"}, "Null": {"ebs:ParentSnapshot": "false"},
+               "ForAllValues:StringEquals": {"aws:TagKeys": ["tie:share", "tie:row", "tie:version", "tie:sha256"]}}},
+{"Sid": "ShareTagOnStart", "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"StringEquals": {"ec2:CreateAction": "StartSnapshot", "aws:RequestTag/tie:share": "yes"}}},
+{"Sid": "ShareWriteOwn", "Effect": "Allow", "Action": ["ebs:PutSnapshotBlock", "ebs:CompleteSnapshot"], "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"StringEquals": {"aws:ResourceTag/tie:share": "yes"}}},
+{"Sid": "ShareReadBase", "Effect": "Allow", "Action": ["ebs:ListSnapshotBlocks", "ebs:GetSnapshotBlock"], "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"Null": {"aws:ResourceTag/tie:base": "false"}}},
+{"Sid": "ShareKeepBases", "Effect": "Deny", "Action": ["ec2:DeleteSnapshot", "ec2:ModifySnapshotAttribute", "ebs:PutSnapshotBlock"], "Resource": "arn:aws:ec2:*::snapshot/*",
+ "Condition": {"Null": {"aws:ResourceTag/tie:base": "false"}}}
+```
+
+They let it start a snapshot only on top of another one and only with the tag `tie:share`, write only into snapshots
+with that tag, and read only bases.  It can't delete a base, nor share one.
+
+`scripts/dist/share_aws_test.py` (in `make test-dist`) runs all this against a stand-in for AWS.
+
 ## GPU containers
 
 `gpu-container.yml` makes the GPU containers, one per row and family:
@@ -1268,6 +1356,16 @@ the newest ten releases stay, the newest public one, and those that
 |---|---|---|---|
 | `nvidia-linux` | NVIDIA's kernel driver: A10G, L4, L40S, V100, Blackwell ([gpu/README.md](../gpu/README.md#the-gpu-container)) | `gpu-ROW-vVERSION` | of `DIST_GPU_ROWS` |
 | `amd-v710` | AMD's Radeon PRO V710, on TIE's own driver ([GPU-AMD.md](GPU-AMD.md#the-container)) | `gpu-amd-v710-ROW-vVERSION` | those of them with the form `container-amd-v710` in `models.tsv`: `qwen3-4b-q4_k_m` |
+
+**Rows whose container downloads the model.**  ghcr.io takes at most 10 GB in a layer.  A larger model is a
+[fetch row](#fetch-rows) with the form `container-nvidia-linux`: the image has the pinned address, size and
+SHA-256, and the server downloads the file into `/models` on first start and checks it.  Before the build,
+`scripts/tie build` reads the header of the real file and holds it against what the GPU engine reads.  To publish them,
+the variable is
+
+    gh variable set DIST_GPU_ROWS --body "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0 muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m"
+
+A row that is on `hold` in `models.tsv` is built and checked by hand, and a release refuses it.
 
 For each it
 
@@ -1281,7 +1379,9 @@ For each it
    `NOTICE.TXT`;
 3. starts it, and it has to say that it finds no GPU.  For the V710 the same
    engine program first has to give the CPU engine's answers on an emulator of
-   the card (`make test-gpu-v710`);
+   the card (`make test-gpu-v710`).  An image that downloads its model gets small files from a server on the
+   runner instead (`scripts/gpu/fetch_container_test.py`): one cut off, one stopped half-way, wrong ones, and a disk that is
+   too small.  Then Hugging Face is asked whether it still has the pinned files, by size and SHA-256;
 4. on a version tag, with `push`: copies that image to `ghcr.io/OWNER/IMAGE` by
    digest, mirrors it, signs it and attests its model in every repository, and
    verifies that, with the scripts of the other images (`mirror.sh`, `sign.sh`,
@@ -1374,7 +1474,7 @@ runtime.
 
 ## Images with attestation, and the program tie
 
-**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it, and none of this has run in the release workflow yet.
+**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it.  It has run in dry runs of the release workflow only.
 
 With it, a tag does two more things:
 
@@ -1390,13 +1490,40 @@ tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-
 
 What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py` reads the engine and the server for each platform out of the release's server images, and the GPU program out of its NVIDIA container, each a layer of its own, and writes their digests into `server/internal/imagebuild/parts.json`.  The models are not downloaded.  Those layers have to stay in the registry as long as that `tie` is in use.
 
-With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system.  Only then does `tie build --raw` work, because the boot files are nowhere else but inside whole disks.  It is not set, and the job has not run yet.
+With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system.  Only then does `tie build --raw` work, because the boot files are nowhere else but inside whole disks.  It is not set.  The job has run in dry runs only.
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
 
-`publish` waits for the `tie` job.  A dry run (`attest_rows`) builds the images, checks the list against the runner's own registry, and builds `tie` without images.
+`publish` waits for the `tie` job.  A dry run (`attest_rows`) does the same with its own images.  Each job of a dry run has a registry of its own, so the image jobs keep their images without the models as artifacts of the run, and the later jobs serve them again (`rehearse.py`).  With `tag_jobs` the dry run also makes the parts image, and then `tie build` builds a container and both disk images from it.
 
-Not in the workflow: the no-OS image for confidential VMs.  `RAW_ARCH=amd64 scripts/tie build --row ROW --form raw --attest` builds it with its `IMG.expect.json`, and `publish-azure.sh` and `publish-gcp.sh` take it with `ATTEST=1`.  `start-images.py --machine` puts it into the list.
+### No-OS images for confidential VMs
+
+**Off until `DIST_CVM` is `yes`,** and then for the rows of `DIST_ATTEST_ROWS` that have a raw image.  No release has had it.  It has run in dry runs of the release workflow only.
+
+With it, `tie start azure --no-os` and `tie start google --no-os` find images.  A tag does this besides:
+
+1. The `raw` job builds each row's image a second time with `scripts/tie build --form raw --attest`: `PROJECT-ROW-vVERSION-amd64-attest.img`.  It is signed and attached like the ordinary one, with `IMG.expect.json`, which says what the image has to prove, and that file's signature.  The ordinary image stays as it is, and AWS gets no AMI of this one.
+2. `azure` and `gcp` publish it under a name of its own that ends in `-attest`, for confidential VMs only.  On Azure it goes to `westus` too, where `tie start` makes its machines.
+3. `boot-azure` starts one for each boot file on AMD SEV-SNP (Standard_DC2as_v5 in `westus`), and `boot-gcp` on Intel TDX (c3-standard-4).  Each has to answer, and to pass `tie verify` against its `IMG.expect.json`.
+4. The `tie` job waits for both clouds, and `machines.sh` puts the images' names there into the program.
+
+A cloud without its variables is skipped here too.  A failure holds the release back.
+
+| Before it is switched on | |
+|---|---|
+| Azure | room for 2 vCPUs of DCasv5 in `westus`, and the release's role has to be allowed to make machines of `tie-boot` there |
+| Google Cloud | room for 4 vCPUs of C3 in `us-central1`, and for one more image per row and kept release |
+| A look | a dry run with `attest_rows` and `cvm`: it builds the images and publishes nothing |
+
+A row that holds more than 7000 MiB in memory is refused, because `tie start`'s machine on Azure has 8 GB.
+
+**These images have no HTTPS of their own yet,** so `tie start` asks for `--plain-http`.
+
+Tried by hand on December 24, 2026, with Qwen3-0.6B in a private gallery: `publish-azure.sh` made the image, and `boot-azure.sh` started it on Standard_DC2as_v5 (AMD SEV-SNP) and Standard_DC2es_v6 (Intel TDX) in `westus`.  It answered on both, and `tie verify` passed.  Nobody has tried it from a community gallery yet.
+
+By hand: `RAW_ARCH=amd64 scripts/tie build --row ROW --form raw --attest`, then `publish-azure.sh` and `publish-gcp.sh` with `ATTEST=1`, and `start-images.py --machine`.
+
+### The Mac programs
 
 The Mac programs have no Apple signature, like [the Mac download](#without-an-apple-signature): fetched with `curl` they run, from a browser they are stopped.
 
@@ -1520,7 +1647,7 @@ Container images, read from the `Dockerfile` (no image was built here):
 
 To confirm on the first real build:
 
-    make image-server-multi ... OCI_OUT=build/server.oci.tar    # or build-push.sh with OCI_OUT=
+    make image-server-multi ... OCI_OUT=build/server.oci.tar    # or build-push.sh, without --push
     crane export IMAGE - | tar -tv                               # every file of the final image
     docker history --no-trunc IMAGE                              # no token in any ARG or ENV
 
@@ -1581,6 +1708,8 @@ the image; the load balancer or a sidecar would have to do it), and
 
 Every artifact is built through `scripts/tie build` ([build-your-own.md](build-your-own.md)): `--row ROW --form server|eval|raw` for a row of `models.tsv`, a GGUF file for a model of a user's own. It checks the model file, records its reference answer in exact mode with the engine of the image, writes the build manifest (`BUILD.JSON`: `/licenses/BUILD.JSON` in the images, `\LICENSES\BUILD.JSON` on the raw image's boot partition, served at `GET /v1/build`), then runs `build-push.sh` or `raw-image.sh` below with `BUILD_MANIFEST` set. Those scripts are unchanged otherwise and still run alone.
 
+**Nothing is pushed unless you say `--push`.**  Without it `build-push.sh`, and so `scripts/tie build --row ROW --form server|eval`, writes the image to `build/dist/ROW/KIND.oci.tar` (or `OCI_OUT=FILE`), which `docker load -i` takes.  The release workflow passes `--push`.  `make image-server-multi` and `image-eval-multi` need `PUSH=1` or `OCI_OUT=FILE`.
+
 All in `scripts/dist/`; each has its usage in its header.
 
 | Script | Does |
@@ -1589,7 +1718,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `models.tsv` | the model rows |
 | `licenses.sh ROW FORM DIR` | notice and licence texts for one artifact |
 | `fetch-weights.sh ROW` | the model file from pinned sources: Qwen3-0.6B and 1.7B Q8_0 through `scripts/ci_fetch_model.sh`; a GGUF row with a pinned commit and sha256; a Kev row from its pin file ([Kev rows](#kev-rows)) |
-| `build-push.sh ROW KIND` | wraps `make image-KIND-multi`: licences, labels, provenance and SBOM, pushes the version tag, records the digest; takes up the tag of this release on a re-run |
+| `build-push.sh [--push] ROW KIND` | wraps `make image-KIND-multi`: licences, labels, provenance and SBOM, records the digest.  With `--push` it pushes the version tag, and takes up the tag of this release on a re-run; without, it writes a file |
 | `mirror.sh ROW KIND` | copies that digest to every mirror and checks it |
 | `sign.sh ROW KIND` | cosign signature and model attestation, in every repository |
 | `verify.sh IMAGE`, `verify.sh --raw FILE` | what a user runs; `VERIFY_WAIT=` waits for a registry that lags |
@@ -1598,12 +1727,16 @@ All in `scripts/dist/`; each has its usage in its header.
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
 | `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` and `--boot NAME=FILE`: an image of them and the boot files |
+| `rehearse.py keep REF DIR`, `serve PORT DIR ...` | a dry run's images, without their models, from the job that built them to the jobs that read them |
 | `tie-program.sh MODEL=REF ...` | [the program `tie`](#images-with-attestation-and-the-program-tie): `STEPS="build sign upload"` |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image, named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
-| `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
+| `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made.  With `ATTEST=1` on a confidential VM, and the image has to prove what it runs |
+| `machines.sh EXPECT-DIR [NAMED-DIR]` | the no-OS images of a release that prove what they run, as `tie-program.sh` takes them: GPU images by their AMIs, those for confidential VMs by the names the clouds gave them |
+| `share-aws.py`, `bases.tsv` | a no-OS GPU image's snapshot on top of its model's base, and the bases ([A model stored once](#a-model-stored-once)) |
+| `gpu-instances.tsv` | the cards on which `gpu-amis.yml` starts a row's no-OS GPU image, where that isn't every card of its GPU families |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
 | `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; if not, deletes the ones that `prune-gcp.sh` would after the release, when that is enough; nothing without `PUBLISH=yes` |
@@ -1614,6 +1747,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION` and of the releases `exact-support.tsv` names, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
 | `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |
 | `image-diff.py A B`, `image-diff.py --raw A.img B.img` | two builds of an image compared file by file (sha256), with their labels and config; `--expect-same` files must be identical (the dry run's comparison) |
+| `check-guide.py` | whether the release publishes every image that [ATTESTED-GPU.md](ATTESTED-GPU.md) names: from its settings, and with `--images` in the list built into `tie` |
 | `check-release.sh [vVERSION]`, `repository.json` | the description and topics GitHub should show, against the live ones, and the version's entry in `CHANGELOG.md` ([Before the tag](#before-the-tag)) |
 | `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
 
@@ -1622,7 +1756,7 @@ One row by hand, in order:
     export PROJECT=... OWNER=... COPYRIGHT_NOTICE='Copyright (c) ...' VERSION=0.1.0
     export MIRRORS="public.ecr.aws/ALIAS/NAME docker.io/ACCOUNT/NAME"
     export WEIGHTS=models/qwen3-0.6b-q8_0.asmbin
-    python3 scripts/tie build --row qwen3-0.6b-q8_0 --form server   # check, reference, manifest, build-push.sh
+    python3 scripts/tie build --row qwen3-0.6b-q8_0 --form server --push   # check, reference, manifest, build-push.sh
     sh scripts/dist/mirror.sh     qwen3-0.6b-q8_0 server
     sh scripts/dist/sign.sh       qwen3-0.6b-q8_0 server      # COSIGN_KEY=... outside CI
     sh scripts/dist/promote.sh    qwen3-0.6b-q8_0 server      # verifies first
@@ -1647,7 +1781,9 @@ fetch.
 A dry run (from the Actions tab, `dry_run` on a branch; refused on a tag)
 builds and tests what a release would, and publishes nothing: no push to a
 registry (each job pushes to `registry:2` on its own runner), no mirror,
-signature, promotion, site update, release asset or AMI. Each smoke job
+signature, promotion, site update, release asset or AMI. With `tag_jobs` it
+also makes what only a tag makes otherwise: the import image, the Helm chart
+and the parts image. Each smoke job
 builds its own architecture's image with `scripts/tie build`, so its
 reference answer is recorded natively, serves it, runs `smoke.sh`, then
 restarts it with `TIE_EXACT=1` and checks the served manifest and chat
@@ -1660,7 +1796,7 @@ reference answers from amd64 and arm64 are the same bytes.
 
 ## Before the tag
 
-The release workflow checks the first two, and
+The release workflow checks 1, 2 and 3, and
 `exact-support.tsv` ([Exact versions with support](#exact-versions-with-support)),
 and stops the release, before anything is built, if one is missing.  Nothing
 checks the others.
@@ -1672,17 +1808,29 @@ checks the others.
    scripts/dist/check-release.sh vVERSION` runs both checks and prints the
    `gh repo edit` command for a difference.  Run that by hand: the workflow's
    token can't change them.
-3. **README.**  Its text and commands are true for the new version.
-4. **Both roadmaps.**  "What's next" in the README, and "Ships today" and
+3. **The variables fit what we promise.**  [ATTESTED-GPU.md](ATTESTED-GPU.md) has
+   its reader use images, and the release must make them (`check-guide.py`).  The
+   variables (`gh variable list`, `gh variable set NAME --body VALUE`):
+
+   | Variable | Without it | On December 24, 2026 |
+   |---|---|---|
+   | `DIST_ROWS` | no images | 21 rows |
+   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B.  gpu/README.md names seven more, so the release stops until they are in it: [the list](#gpu-containers) |
+   | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system | not set |
+   | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | **not set** |
+   | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | not set |
+   | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |
+   | `DIST_PUBLISH_WITHOUT_GPU` | the release waits for its GPU images, as it should | not set |
+
+   **Without `DIST_ATTEST_ROWS` the release stops here,** because the guide needs the program `tie`.
+   No release has had `DIST_ATTEST_ROWS`, `DIST_CVM` or `DIST_PARTS` yet.  Try all three in a dry run:
+   `attest_rows`, `cvm` and `tag_jobs`.
+4. **README.**  Its text and commands are true for the new version.  `git grep -n
+   "next release"` finds what we said would come: in the README, `docs/START.md`,
+   `docs/ATTESTED-GPU.md` and others.
+5. **Both roadmaps.**  "What's next" in the README, and "Ships today" and
    "Coming next" on the site's front page and `/developers/`: what ships moves
    out of next.
-5. **Website and model pages.**  The hand-written pages on `gh-pages`, and the
-   model pages, which come from `scripts/site/`.  Push them once the release is
-   published: their commands use the newest release's number.  **For the first
-   release after v0.8.6:** the server doesn't start without a token any more, so
-   every run line there needs `API_KEY` or `NO_API_KEY=1`.  That's ready on the
-   branches `site-api-key` (for `scripts/site/`) and `site-api-key-pages` (for
-   `gh-pages`).
 6. **GPU containers.**  Run the ones of this commit on a GPU, the V710's with
    `scripts/gpu/v710-check.sh` ([GPU containers](#gpu-containers)).
 7. **Real model files.**  `make test-real-models` with files of each family
@@ -1695,8 +1843,38 @@ checks the others.
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.
 
-A [dry run](#scripts) on the branch builds and tests all of it first.  It gives
-a warning, not an error, for the second check, and skips the first.
+A [dry run](#scripts) on the branch builds and tests all of it first, and publishes nothing.
+It gives a warning, not an error, for the second and the third check, and skips the first.
+Everything that a release makes, with the variables' rows:
+
+    gh workflow run release.yml --ref BRANCH -f version=0.0.0 -f dry_run=true \
+      -f rows="$(gh variable get DIST_ROWS)" -f attest_rows=qwen3-4b-q4_k_m -f cvm=true -f tag_jobs=true
+
+What it can't try: signatures, uploads, the mirrors, the clouds' images and their boots.
+
+## After the release is out
+
+1. **The GPU AMIs.**  They're private until you start their workflow, and until then the
+   first command of [ATTESTED-GPU.md](ATTESTED-GPU.md) finds no image:
+
+   ```bash
+   gh workflow run gpu-amis.yml --ref vVERSION -f make_public=true
+   ```
+
+   It starts each on its cards, has it prove itself, then makes it public ([how](#gpu-images)).
+   Look at its summary: the quota may leave some out.  Then run
+   `tie start aws --gpu g6.xlarge` with the released `tie`, from another account.
+2. **Website and model pages.**  The hand-written pages on `gh-pages`, and the
+   model pages, which come from `scripts/site/`.  Not before: their commands use the
+   newest release's number.
+3. **The site's `docker run` lines.  Once, for the first release after v0.8.6:** the server
+   doesn't start without a token any more.  The model pages have `-e API_KEY` already.  Three
+   lines on `gh-pages` don't (December 24, 2026): `run-cmd` in `index.html` and in
+   `developers/index.html`, and the first example there.  Each needs `-e API_KEY` or
+   `-e NO_API_KEY=1`.  The `eval` images have no server and need nothing.
+4. **The Big Picture.**  In `scripts/site/coverage.yml`, `next` becomes `released` for what
+   the release really has, cell by cell, with the notes and the captions that say "next
+   release".  `coverage.rb` writes it into both pages.
 
 ## Tested and not tested
 

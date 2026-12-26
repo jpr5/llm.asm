@@ -10,6 +10,7 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 | yes | yes |
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
+| gpt-oss | yes ([speeds](#gpt-oss-the-gptoss-program)) | yes |
 
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core
@@ -263,8 +264,8 @@ own row count beside the chunk's B; and Q8_0 in `qwen3.ops`.
 CPU engines' worker protocol (aarch64/DESIGN.md, "Worker mode") on stdin and
 stdout, so TIE's Go server (`server/`) runs it as it runs `asm-llm`:
 `ENGINE_PATH=tie-metal`, `MODEL_PATH=MODEL.gguf`, `SLOTS=1`, `WORKERS=1`
-(`-t` and `--fast`, which the server passes, are accepted and change
-nothing). `gpu/metal/worker.s`:
+(`-t`, which the server passes, is accepted and changes nothing).
+`gpu/metal/worker.s`:
 
 - READY: 36 bytes, one slot; the server renders the Qwen3 template itself
   and sends TOKENS and TEXT segments (CHAT works too).
@@ -273,7 +274,8 @@ nothing). `gpu/metal/worker.s`:
   completes; with a temperature the CPU engine's `sample_top_p` picks from
   the logits where the GPU left them (shared memory), one step at a time.
   Stops at EOS, `max_tokens` or the context; CANCEL and end of input are
-  polled between tokens, as the CPU engine does.
+  polled between tokens, as the CPU engine does. With PROMPT the prompt's ids
+  come back first, for [receipts](#receipts).
 - SCORE (`/v1/decide`): the prefix once, each group's own tokens after it,
   each candidate's first token from the group's logits and one pass per
   further token; ln p as the CPU engine computes it (`rs_prep` / `rs_lp`:
@@ -309,6 +311,19 @@ bool and a four-option question. The same SCORE frame on the CPU engine
 against -28.69 / -31.36 / -38.70). `server/integration_worker_test.go`
 (written for the NVIDIA worker) expects `/v1/decide` to be refused, which
 tie-metal serves, so it stops at that check.
+
+### Receipts
+
+In exact mode (`TIE_EXACT=1`) a request can ask for a [replay receipt](RECEIPTS.md) (`"receipt": true`), as on the
+other engines. The bytes are the CPU engine's, so the receipt is too: it says nothing of a Mac, replays on a
+CPU, and a CPU's receipt replays here. `tie replay ANSWER REQUEST --engine build/metal/tie-metal --model MODEL.gguf`
+needs no server; for that, the engine takes `--kv f32`, exact mode's KV cache, and refuses every other format.
+
+Run on the M5 Max on December 24, 2026 (`scripts/metal/test_receipt.sh`), with small files of random weights of Qwen3, Qwen3.5,
+Qwen3.5's mixture of experts and Qwen4: byte for byte the ARM64 engine's receipts, and replays in both directions.
+
+`scripts/metal/build.sh null` builds the engine without a GPU: its own worker, loader and tokenizer, with made-up
+tokens (`gpu/metal/tests/null.s`). GitHub's Macs can test the protocol with it.
 
 ## Correctness
 
@@ -423,8 +438,8 @@ less than half its usual decode speed). Interleaved rounds there (Dec 18,
 the loaded machine llama.cpp loses less (0.6 of its quiet figure) than TIE
 (0.4), with TIE's GPU time equal to its wall time (the GPU busy, not
 waiting on the CPU). A residency set for the model and arena buffers
-(llama.cpp's `ggml_metal_buffer_rset_init`) changed nothing there and is not
-kept. The 12-cell table above is the last quiet measurement; Qwen3-4B decode
+(llama.cpp's `ggml_metal_buffer_rset_init`) changed nothing there; since
+December 25 the engine has one, for large files ([gpt-oss](#gpt-oss-the-gptoss-program)). The 12-cell table above is the last quiet measurement; Qwen3-4B decode
 is still to be re-measured against llama.cpp on a quiet machine.
 
 ## Exact mode (roadmap item 10)
@@ -451,7 +466,10 @@ Weight rows, as the CPU loader chooses them ([EXACT.md](EXACT.md),
 `aarch64/gguf.s`): generating reads the file's Q4_K and Q6_K rows; a
 prompt reads a layer's Q6_K matrices as their Q8_0 rows (integer route) and
 the Q4_K `attn_q` / `attn_k` of a layer whose `attn_v` is Q6_K as theirs
-(float route); the head reads the file's rows always. The Q8_0 rows are
+(float route); the head reads the file's rows always. In a Qwen3.5 or Qwen4
+file every Q6_K matrix, the head too, and a head of its own in Q4_K read as
+Q8_0 rows, in prompts and while generating (the `head-*` cases of
+`tests/exact/models_test.py`). The Q8_0 rows are
 made in the kernels from the file's blocks, a block at a time
 (`q6k_block_q8`, `q4k_block_q8`): no converted copy is stored
 (`prog.s` marks a call's rows in `OPA_XCV`).
@@ -576,7 +594,7 @@ that decay is 0.
 kernels whose threads work together 40 times each (`attn_stress.m`: every
 run must give the same bytes), and the whole-model cases through `tie-metal`
 ([EXACT.md](EXACT.md#golden-suite)). Every golden record it has a kernel for
-passes, and 18 of the 76 model cases run and pass; the others are families,
+passes, and 23 of the 94 model cases run and pass; the others are families,
 types and shapes `tie-metal` refuses, or a 16-bit or 8-bit KV cache.
 `tests/exact/finite_test.py --gpu` (its help has the flags) checks the answers
 that are not finite. The suite found, and fixed:
@@ -635,7 +653,7 @@ The CPU engines' bytes for Qwen3.5 dense files. What exact mode adds:
 | piece | exact |
 |---|---|
 | weight rows | as the CPU loader keeps them for a Qwen3.5 file (`g_x35`, prog.s), in every graph, the head too: Q4_K rows as they are (a gate or up whose partner is of another type: its Q8_0 rows), Q6_K by the integer route, Q5_K (any file) by the float route in `kx_*_q80` (flags 8), Q8_0 as they are; an embedding of Q4_K or Q5_K by the float route |
-| `ssm_alpha`, `ssm_beta` | `x35_ab`: f32 dots of the f32 rows the loader makes (`fl(float(q) * d)`) with the layer's RMSNorm made again from its input (the norm's record keeps its source, weight and eps); the MATMUL with A3 and the Q8_0 MATMUL after it on the same input |
+| `ssm_alpha`, `ssm_beta` | `x35_ab`: f32 dots of the f32 rows the loader makes (`fl(float(q) * d)`), or of the file's own F32 rows, with the layer's RMSNorm made again from its input (the norm's record keeps its source, weight and eps); the MATMUL with A3 and the Q8_0 MATMUL after it on the same input |
 | decay and write strength | `x35_dngate` before `x35_delta`: binary64 in integer arithmetic (`gpu/metal/sf64.h`: fma correctly rounded, add and mul through it, a long division; `exp_f64` and `log_f64` of aarch64/math.s step for step), in place over the alpha and beta rows |
 | RoPE | the host's tables (rope 0: `rot` dims), `fma(-x2, s, fl(x1 c))` |
 | gated norm, attention | their output as FMT_Q8E rows (`EROW`, flags) |
@@ -679,15 +697,16 @@ simdgroup per (output row, row), the k experts in order), `k_gate_add`;
 rows of any block type through the 16-weight decoders, inputs as f32, half
 or deferred-norm rows. That is the form for decode and prompts of fewer
 than 32 rows (`MX_MINB`); it reads each expert's rows once per (token, slot).
+Experts of MXFP4 rows have kernels of their own there (`ko_gu`, `ko_down`: four rows a simdgroup).
 
 A prompt of 32 rows or more runs `moe_glu` grouped by expert, as llama.cpp
 Metal's `kernel_mul_mm_id_map0` / `kernel_mul_mm_id` (3f4c934,
 `ggml-metal/kernels/mul_mm.metal`): `k_moe_map` (one threadgroup, a thread
-per expert) counts each expert's (row, slot) entries, sorts them by expert
-and cuts them into tiles of at most 32 entries of one expert; then
+per expert, or up to eight) counts each expert's (row, slot) entries, sorts them by expert
+and cuts them into tiles of at most 64 entries of one expert (`MX_NT`); `k_moe_gath` puts the
+entries' input rows in that order, as half; then
 `k_moe_mgu_*` per (tile, 64 rows of the expert): gate and up on the tensor
-units (`matmul2d`, 32 entries x 64 rows x 64 of K a step, the entries' input
-rows gathered into threadgroup memory as half, the expert's blocks decoded
+units (`matmul2d`, 64 entries x 64 rows x 64 of K a step, the expert's blocks decoded
 once per tile), silu(gate) * up to half rows in the entries' sorted order;
 `k_moe_mdown_*` per (tile, 64 output rows): down, reading those rows in
 place; `k_moe_comb`: each row's sum over its slots in slot order (the plain
@@ -743,7 +762,7 @@ numbered from 20; sm86's fast rows: docs/GPU-OPS.md "Qwen4 on sm86"):
 | `hc_act` 21 | silu(x / streams) of the low-rank projection | `k_hc_act` |
 | `hc_mix` 22 | the streams' mean of norm(stream) * sigmoid(gate) | `k_hc_mix` (half rows out for a prompt's GEMMs) |
 | `hc_add` 23 | stream s += 2 sigmoid(inject_s / streams) * out (`flags=1`: every stream = out, after the embedding) | `k_hc_add` |
-| `ple_rows` 24 | the PLE table's rows of each token's 2- and 3-gram hashes (the GGUF's `ple.layer_multipliers`, `head_offsets`, `head_vocab_sizes`, read where they lie in the file; an EOS or the start cuts the window; the last two tokens kept in a state) | `k_ple_rows` (IQ4_NL rows decoded), `k_ple_tok` |
+| `ple_rows` 24 | the PLE table's rows of the hashes of each token's n-grams, of 2 to `ngram_size` tokens (3 in Qwen4-35B-A3B, 4 at most here) (the GGUF's `ple.layer_multipliers`, `head_offsets`, `head_vocab_sizes`, read where they lie in the file; an EOS or the start cuts the window; the last three tokens kept in a state) | `k_ple_rows` (IQ4_NL rows decoded), `k_ple_tok` |
 | `ple_mix` 25 | the PLE gate per stream (normed key . normed stream, a signed square root, sigmoid), the gated value, its rmsnorm, the depthwise conv dilated by the n-gram size over a history of 9 rows, stream += gated value + silu(conv) | `k_ple_gate`, `k_ple_conv` |
 
 The matrices around them (the mixes' down / inject and up, PLE key and value)
@@ -757,7 +776,9 @@ as llama.cpp's `--ple`. `gguf.s` maps both files into one read-only range
 indexes the table's tensors after the model's, and the one weights buffer
 covers both. The nextn (MTP) layer is not run.
 
-The full-attention layers attend as Qwen4's QSA does (llama.cpp's
+A context of no more positions than the indexer keeps (`top_k` + 3) attends to all of
+them, so the program leaves the indexer out there.  In a longer one
+the full-attention layers attend as Qwen4's QSA does (llama.cpp's
 `build_qsa_sel` / `build_qsa_mask`): op `qsa_index` (26) normalizes and
 rotates the indexer's queries (4 heads of 128, from the BF16 `q_proj`: the
 BF16 rows `k_mv_bf16`, `k_mm_bf16` / `k_mmf_bf16` are new in the pack), keeps
@@ -817,6 +838,79 @@ Qwen4, prompts past one chunk of the runtime's rows; exact mode's speed was
 not measured (the 3,186-token prompt took 26 to 30 s on this machine at a
 load above 100, the decode about 11 tok/s).
 
+The n-gram rows with n-grams of 2, 3 and 4 tokens: `make test-metal-ngram` compares exact logits of small files with the
+CPU engine's, for written tokens and prompts that go on in a second chunk. `make test-metal-ngram-kernels` needs no Mac:
+it compiles the kernels' own text for the CPU and checks every row that they take.
+
+## gpt-oss (the gptoss program)
+
+`gpu/bm/runtime/ops/families/gptoss.asm`, the program the NVIDIA engines run, for ggml-org's MXFP4 files. Built for
+Metal (`-DMETAL`) it names two more scratch rows, for the grouped experts and for exact mode.
+
+| what the family has | fast mode | exact mode |
+|---|---|---|
+| biases on q, k and v; RoPE with YaRN by correction dimensions | `ko_rope`: a threadgroup per row, K and V to the half cache, q back as half rows. cos and sin from the host's tables in both modes (`oss_yarn`, shared with the ARM64 NVIDIA engine) | `xo_rope`, f32 cache |
+| heads of 64, a sliding window on every second layer, a sink a head | `ko_fa` for a prompt (`k_fa` with the window's blocks alone and the sink in the last sum), `ko_attn` for one token (a threadgroup per head and 256 positions of the window; `ko_attn_red` when there are more) | `xo_attn`: Qwen3.5's steps, chunks at multiples of 512 positions with a window or without |
+| a bias on the output's product | `ko_bias` for one token (with the sums of squares the next norm reads), else `xo_bias` | `xo_bias` |
+| a router with a bias | `k_moe_route`; a prompt's rows and up to 64 experts: `k_moe_route_t`, one product for 32 rows | `xm_route` |
+| MXFP4 experts with biases, gpt-oss's gate | `ko_gu`, `ko_down` for one token; a prompt's grouped as [above](#qwen35-moe-the-qwen35moe-program) (`k_moe_mgu_mx`, `k_moe_mdown_mx`) | `xm_gu`, `xm_h`, `xm_down`, `xm_comb`; an MXFP4 row by `xrow_mx`, again in integers where a scale is so small that a sum could be subnormal |
+
+The prompt's ids: the CPU engine's tokenizer takes the file's own word split (`tokenizer.ggml.pre`: gpt-4o's here,
+up to three digits a token), set by `gg_tokflags` on both engines.
+
+Checked on the M5 Max on December 25, 2026, with ggml-org's `gpt-oss-20b-MXFP4.gguf` (12,109,566,624 B, sha256
+`27cd6c43`...; the file `scripts/dist/pins/gpt-oss-20b-mxfp4.tsv` names):
+
+| check | result |
+|---|---|
+| exact mode against the recorded answers (`tests/exact/answers.py run`), prompts of 79 to 1,514 tokens | 5 of 5, the CPU engines' tokens |
+| fast mode against exact mode: 48 tokens after three chat prompts (77, 84 and 1,522 tokens) | the same tokens |
+| the same, the first two prompts: the logits after 12 to 44 written tokens (with the kernels before the last changes below) | KL at most 1.8e-3 |
+| `tie-serve` with `reasoning_effort` low, a sum and a capital | right in both modes, the same text |
+| memory beside the mapped file, with a context of 8,192 tokens | 0.65 GB in fast mode, 1.05 GB in exact mode |
+
+Speed, beside llama.cpp's Metal backend (1.1.1, build 12977, Homebrew's) on the same file, `gpu/metal/tests/bench.sh`:
+three rounds, the engines in turns, medians in tok/s. The Mac was in use meanwhile, with a load of 40 to 90 on its 18
+cores, so these aren't the speeds of a quiet one (exact mode ran afterwards, by itself):
+
+| test | tie-metal, fast | llama.cpp Metal | tie-metal, exact |
+|---|---:|---:|---:|
+| reading 512 tokens | 3,516 (3,466-3,560) | 3,270 (3,191-3,319) | 148 |
+| reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) | 144 |
+| writing 128 tokens (six rounds with the kernels below, load 13 to 24) | 145 (127-147) | 129 (83-142) | 48.0 |
+
+At first TIE wrote at two thirds of llama.cpp's speed. A Mac in use gives the GPU full power for some tenths of a second
+only (the counters showed 42 W, then about 10 W at much lower clocks), so the energy a token costs decides the speed.
+What made the difference, in the order found:
+
+- `tie-metal --bench` wrote 128 tokens to warm up before the 128 it timed, `llama-bench` one. Now both write one.
+- The first command buffer mapped the 12 GB file for the GPU, which was on meanwhile, most of the time at its highest
+  clock: 18 to 30 J for a single token in some starts, against 2.3 J for llama.cpp. The engine now asks for the memory
+  beforehand, with a residency set on the queue (`mtl_resident`): 0.7 to 1.9 J.
+- Every four rows of the wide Q8_0 matrices (q | k | v, and the 201,088 rows of the output matrix) read the input, the
+  norm's weights and the partial sums again in 32 bits, more bytes than the weights themselves. Now the normed row is
+  written once, as half values (`args_mvn`, `k_mv_q80_h`), as the router does it for the experts (`MR_XH`), and the
+  attention's output is in half precision too.
+- The MXFP4 kernels (`ko_gu`, `ko_down`) read four codes at a time as bytes. Now a lane takes eight codes as 32-bit
+  words, and decodes them two at a time into the two halves of a register (`mxdot`): a code's bits are a half's
+  exponent and mantissa as they stand.
+- The router ran on one core, which reads its weights slowly. Now nine threadgroups make the logits and one simdgroup
+  chooses (`k_moe_route_l`, `k_moe_route_k`).
+
+For 128 tokens the GPU now takes 27.6 J, llama.cpp 31.3 J (medians of the same six rounds). A run on a quiet Mac is
+still to come. What could be tried next, the largest first: the experts' launches read their weights at about half the
+output matrix's rate, so their arithmetic is the limit; the eleven launches of a layer each wait for the one before
+them, and the attention output's bias could go into the product before it; q | k | v and the attention's output matrix
+could take the RoPE and the residual with them.
+
+And with small files of random weights:
+
+| check | result |
+|---|---|
+| exact mode against the contract's reference (`models_test.py --metal`): the logits after each prompt length and each of four written tokens. A plain file, one of edge values in the MXFP4 blocks, a window over 640 tokens, and one with the 20B's 64 heads on 8 and 32 experts | the same bytes |
+| the server in exact mode: the x86-64 engine's receipts replayed on Metal, chat prompts of 193 to 1,391 tokens (`test_receipt.sh`) | the same bytes |
+| fast mode against the family's float64 reference (`make test-metal-gptoss`): prompts of 1 to 300 tokens, then written ones | KL at most 4.2e-5 |
+
 ## Packaging
 
 `make metal-macos [MODEL=FILE.gguf [PLE=FILE.gguf] [LINK=1]]`
@@ -846,8 +940,9 @@ with a model an answer in fast mode and exact mode's
 [reference answers](EXACT.md#reference-answers). Run on the M5 Max on December 23,
 2026: Qwen3-0.6B, Qwen3-4B and Qwen3.5-4B Q4_K_M gave all five.
 
-`tie-serve` passes the PLE table to the engine as `TIE_PLE` (its own
-`TIE_PLE`, else `model/ple/`, else `model/ple.path`), says so and stops when
+`tie-serve` names a Qwen4 model's PLE table to the server as `PLE_PATH` (its own
+`PLE_PATH`, or `TIE_PLE`, the older name; else the file in `model/ple/`, else the one that
+`model/ple.path` names), and the server hands it to the engine.  It says so and stops when
 a linked file is not there (a drive not attached), and runs the server with
 the model's own context (`CTX_LEN=auto`, up to 65,536 tokens) unless
 `CTX_LEN` says otherwise. The worker's READY carries the file's template as
@@ -871,6 +966,13 @@ upstream pins it) are two files. With both in one directory D:
 
     make metal-macos MODEL=D/Qwen4-...-Q4_K_M.gguf PLE=D/Qwen4-...-PLE.gguf LINK=1
     build/metal/tie-macos/bin/tie-serve         # 127.0.0.1:8080, fast mode
+
+or with the [download](#the-download), without a build:
+
+    PLE_PATH=D/Qwen4-...-PLE.gguf tie-serve D/Qwen4-...-Q4_K_M.gguf
+
+**Up to v0.8.6, set `PLE_PATH` yourself, always.**  `tie-serve` doesn't find the table in the
+package there, and the server stops with "needs its PLE table".
 
 then any OpenAI client on `http://127.0.0.1:8080/v1/chat/completions`
 (model id: the file name without `.gguf`). Drop `LINK=1` to copy both files

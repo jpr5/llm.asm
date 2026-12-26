@@ -1,0 +1,3 @@
+# Gemma 4 31B, Unsloth's Q4_K_M file, downloaded by the GPU container on first start (fetch row: docs/DISTRIBUTION.md, GPU containers).  The file of the reference answers (tests/exact/answers).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+unsloth/gemma-4-31B-it-GGUF	c1ac76e99d5513b141e8adde7288b85c3f9c32ec	gemma-4-31B-it-Q4_K_M.gguf	38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84	18323733440

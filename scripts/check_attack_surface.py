@@ -191,10 +191,22 @@ def workflow_rules():
             for step in re.split(r"\n(?=      - )", "\n" + t):
                 if re.search(r"uses: actions/setup-go@", step) and "cache: false" not in step:
                     bad.append("%s: %s: setup-go takes a cache that other runs can write (cache: false)" % (f, name))
+                if re.search(r"uses: imjasonh/setup-crane@", step):
+                    bad.append("%s: %s: setup-crane takes the newest crane there is, unchecked (scripts/ci/crane.sh)" % (f, name))
                 if re.search(r"uses: actions/cache", step):
                     bad.append("%s: %s: a cache that other runs can write, in a job that can write or sign" % (f, name))
                 if re.search(r"uses: actions/checkout@", step) and "persist-credentials: false" not in step and "ref: gh-pages" not in step:
                     bad.append("%s: %s: the checkout keeps the token (persist-credentials: false)" % (f, name))
+    # what builds the images we ship is named by its digest
+    for f in ("Dockerfile", "docker/import/Dockerfile", "scripts/dist/raw-tools.Dockerfile", "scripts/gpu/container.sh"):
+        stages = {"scratch"}
+        for l in read(f).split("\n"):
+            m = re.match(r"(?:FROM\s+(?:--platform=\S+\s+)?|ARG\s+\w+_IMAGE=|# syntax=)(\S+)(?:\s+AS\s+(\S+))?", l)
+            if not m:
+                continue
+            if "@sha256:" not in m.group(1) and m.group(1) not in stages and not re.fullmatch(r"\$\{\w+_IMAGE\}|\$(goimage|debian)", m.group(1)):
+                bad.append("%s: %s is not named by its digest" % (f, m.group(1)))
+            stages.add(m.group(2))
     return bad
 
 

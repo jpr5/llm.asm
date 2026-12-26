@@ -66,12 +66,13 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False, coherent=1):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
         self.no_images, self.no_huge = no_images, no_huge
+        self.coherent = coherent        # do the CPU's accesses look into the GPU's L2 cache?
         self.how = {}                   # (pages of 2 MiB, in the GPU's L2) -> bytes given out so
         self.clock = 1000               # the GPU's, in ns: a microsecond a launch
         self.chip = chip                # architecture, implementation: a GB20B
@@ -80,6 +81,7 @@ class Model:
         self.files, self.nfile = {}, 1000
         self.objects, self.nobj = {}, 0xC1D00001
         self.gpu_maps = {}              # address -> (bytes, offset): the space the queue uses
+        self.own, self.given = {}, {}   # the GPU's own memory: address -> bytes, and what the CPU has let go of
         self.ranges = {}
         self.registered = self.space = self.scheduled = self.reg_channel = False
         self.channel = self.notifier = self.ring = None
@@ -142,6 +144,11 @@ class Model:
             if f["map"][1] != a[1] or a[5] or a[2] != 3 or not a[3] & 1:
                 raise Wrong("mmap differs from the mapping asked for")
             return 0, f["map"][0]
+        if nr == 226:
+            if self.own.get(a[0]) != a[1] or a[2]:
+                raise Wrong("mprotect of 0x%x bytes at 0x%x, rights %d: not a buffer of the GPU's own" % (a[1], a[0], a[2]))
+            self.given[a[0]] = a[1]
+            return 0
         f = self.files[a[0]]
         req, size = a[1] & 0xFFFFFFFF, len(b[0])
         if req in self.UVM and f["path"] == "/dev/nvidia-uvm":
@@ -261,16 +268,22 @@ class Model:
                 raise Wrong("a small buffer that is no notifier")
             attr = struct.unpack_from(U32, p, 24)[0]
             huge, l2 = attr >> 23 & 3 == 3, attr >> 8 & 3 == 2
+            own = attr >> 8 & 3 == 1        # in the GPU's L2, and the CPU's accesses don't look into it
+            if own and not (huge and self.coherent):
+                raise Wrong("memory of the GPU's own that is small, or on a chip that isn't coherent")
             page = 0x200000 if huge else 0x10000
             self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, kind and 13), _8=(U32, 0xC101),
-                                               _24=(U32, 0x3A000000 | 3 * huge << 23 | 2 * l2 << 8), _28=(U32, 5 if l2 else 9), _32=(U32, 6),
+                                               _24=(U32, 0x3A000000 | 3 * huge << 23 | (2 * l2 or own) << 8), _28=(U32, 5 if l2 or own else 9), _32=(U32, 6),
                                                _64=(U64, size), _72=(U64, page), _88=(U64, size - 1)))
             if size & page - 1 or not size:
                 raise Wrong("memory of %d bytes" % size)
             if huge and self.no_huge:
                 return 0x51                             # NV_ERR_NO_MEMORY
+            if l2 and not self.coherent:
+                raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
+            l2 = "own" if own else l2
             self.how[huge, l2] = self.how.get((huge, l2), 0) + size
-            o = {"size": size, "at": self.mem.take(size)}
+            o = {"size": size, "at": self.mem.take(size), "own": bool(own)}
         elif cls == 0xC56F:
             self.obj(parent, 0xA06C)
             if len(p) != self.params:
@@ -314,6 +327,10 @@ class Model:
             self.obj(h, 0x2080)
             self.same("MC_GET_ARCH_INFO", p, bytes(16))
             struct.pack_into("<III", p, 0, *self.chip, 0xA1)
+        elif cmd == 0x20801303:
+            self.obj(h, 0x2080)
+            self.same("FB_GET_INFO_V2", p, pack(1028, _0=(U32, 1), _4=(U32, 0x3A)))
+            struct.pack_into(U32, p, 8, self.coherent)
         elif cmd == 0x2080014A:
             self.obj(h, 0x2080)
             self.same("GET_GID_INFO", p, pack(268, _4=(U32, 2), _8=(U32, 16)))
@@ -394,6 +411,8 @@ class Model:
             if self.ranges.get(base) != size or size != o[2]["size"] or not self.space:
                 raise Wrong("a mapping outside its range")
             self.gpu_maps[base] = (size, o[2]["at"])
+            if o[2]["own"]:
+                self.own[base] = size
             struct.pack_into(U32, s, 9260, st)
         return 0
 
@@ -440,6 +459,8 @@ class Model:
             time.sleep(0.0002)
 
     def run(self):
+        if self.own != self.given:      # the CPU could still write what the GPU won't see, or read what it won't
+            raise Wrong("the doorbell rang while the CPU still had %d buffers of the GPU's own" % (len(self.own) - len(self.given)))
         userd = self.ring + 0x10000
         put = struct.unpack_from(U32, self.mem.map, userd + 140)[0]
         while self.got != put:
@@ -510,6 +531,7 @@ class Model:
         code, ahead = f(1024, 53) << 4, (f(1920, 9) << 32 | f(1888, 32)) << 8
         if ahead != code or not 1 <= f(1077, 9):
             raise Wrong("what is fetched ahead is not the code")
+        self.at(code, f(1077, 9) << 8)                  # and it is mapped to its end
         k = next((k for k in self.kernels if self.rd(code, len(k["code"])) == k["code"]), None)
         if k is None:
             raise Wrong("no kernel of ours at 0x%x" % code)
@@ -608,7 +630,7 @@ class Player:
                                       "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})
         if other:
             raise Wrong("; ".join(other[n] for n in sorted(other)) + ".  A kernel has changed since the tape was made (or was cut).  To make it again: "
-                        "python3 gpu/spark/tape.py qwen3, or qwen35 (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
+                        "python3 gpu/spark/tape.py qwen3, qwen35 or qwen3-new (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
                         "proves nothing for the new ones: python3 gpu/arm64/gen.py --check says what gpu/chips.tsv still proves")
         for pc, c in code.items():
             self.kernels.append({"code": c, "now": self.now, "run": self.run})
@@ -635,11 +657,18 @@ def run(cmd, model, timeout=60, **kw):
             os.dup2(v, k)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=child, close_fds=False, **kw)
     os.close(a[1]), os.close(b[0])
-    for t in (lambda: model.serve(a[0], b[1]), model.watch):
-        threading.Thread(target=t, daemon=True).start()
+    threads = [threading.Thread(target=t, daemon=True) for t in (lambda: model.serve(a[0], b[1]), model.watch)]
+    for t in threads:
+        t.start()
     try:
         out = p.communicate(timeout=timeout)[0].decode()
     finally:
         p.kill()
+        p.wait()
+        p.stdout.close()
         model.stop = True
+        for t in threads:                       # (the program is gone: serve reads its pipe's end)
+            t.join(10)
+        if not threads[0].is_alive():
+            os.close(a[0]), os.close(b[1])
     return p.returncode, out

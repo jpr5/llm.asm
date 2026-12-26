@@ -14,6 +14,7 @@ FORM OUTDIR` assembles them from this directory for one row of
 | `BSD-3-Clause-Go.txt` | `GO-LICENSE.TXT` | the Go runtime and standard library linked into `/server`: the `LICENSE` file of the Go distribution |
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
 | `notices/tls.txt` | part of `NOTICE.TXT`, of an image with HTTPS (`NOOS_HTTPS=1`; none is released yet) | HACL*, rustls and the crates below it: `x86/baremetal/tls/sources.pins` and `Cargo.lock` |
+| `notices/gpu-cc-session.txt` | part of `NOTICE.TXT`, of a no-OS image with a GPU in confidential mode (there is none yet) | ring, webpki and the crates below them: `gpu/cc/session/Cargo.lock` |
 | `notices/tie.txt` | the program `tie` of a release, as `tie-NOTICE.txt` | the modules in `tie`; no image carries it |
 
 What the fragments state, and where it was read:
@@ -52,6 +53,13 @@ What the fragments state, and where it was read:
   models safely and responsibly and comply with all applicable law),
   which the notice passes on. The `USAGE_POLICY` file was read through a
   summarising fetch; the model card itself was not read here.
+- Muse Glimmer 1.5 30B (`meta-models/Muse-Glimmer-1.5-30B`, GGUF file from
+  `meta-models/Muse-Glimmer-1.5-30B-GGUF` at 916bf4e): both repositories have
+  the Apache License 2.0 as their `LICENSE`, word for word, no `NOTICE` file,
+  and the same `USAGE_POLICY.md`: a list of uses that Meta forbids, for
+  whoever uses the model or lets others use it. Both files and the model
+  card were read on December 25, 2026. The notice links to the policy, and
+  so does `gpu/README.md`; an AMI's description names it.
 - Granite 4.0-H, 4.1 and 4.2 (`ibm-granite/granite-4.0-h-micro-GGUF` and
   the other `ibm-granite/granite-4.*-GGUF` repositories): `license:
   apache-2.0` in the cards and `general.license` `apache-2.0` in the GGUF

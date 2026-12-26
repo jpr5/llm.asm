@@ -566,8 +566,42 @@ checked without building anything: at most 64 levels of nesting,
 all numbers; beyond them the answer is 400 `body_too_complex`. With 1 MiB
 bodies no request the API accepts comes near these, and the memory that
 requests not yet admitted can take stays bounded however many connections
-send them. When `GOMEMLIMIT` is unset and the container has a memory
+send them. When no place is left and one client holds at least two more than
+another, that other one gets its newest whose body is still on its way
+([Clients take turns](#clients-take-turns)). When `GOMEMLIMIT` is unset and the container has a memory
 limit (cgroup), the Go heap gets a soft limit of a quarter of it.
+
+### Clients take turns
+
+There is one token for everybody, so the server tells clients apart by the
+client certificate, where `TLS_CLIENT_CA` asks for one, or by address (an IPv6
+address by its /64).  What counts is a client's requests in work: those that
+run and those that wait.
+
+- The next request to run is of the client with the fewest running; among
+  those, clients take turns.  A client's own requests run in the order they
+  came.
+- When the queue is full, a client gets the place of the newest waiting
+  request of the one that has the most in work, if that one has at least two
+  more.  The request that has to go is answered 429 `rate_limited` with
+  `Retry-After`, before any of its answer was sent.  So is a new one of the
+  client that has the most.  A request that runs is never stopped.
+- One client alone sees a plain queue: first come, first served, and 503 when
+  it is full.  There is nothing to set, and no fixed number of requests for each
+  client: whoever is alone can use all of it.
+
+**Behind a load balancer** all requests come from its address, so all are one
+client, and the queue is a plain one.  Set `TRUSTED_PROXIES` to the
+addresses or ranges of your load balancer, and the server takes the client
+from the `X-Forwarded-For` that it adds: the last address there that is
+not in `TRUSTED_PROXIES`.  On AWS that's the VPC's range, on Google Cloud
+the load balancer's own address too, since it adds that at the end.  Leave
+it unset when clients reach the server directly: the header isn't
+looked at then, because anybody can write one.
+
+Somebody with many addresses is many clients, and people behind one address
+are one.  The no-OS images have a plain queue, but one address can only have 16
+connections there, fewer than the running and waiting requests they take by default.
 
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
 it exits; `/readyz` fails while it is down and requests get 503.  The one
@@ -840,6 +874,8 @@ Every flag has an environment variable; the flag wins.
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
 | `-draft-p-min` | `DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `DRAFT_K`) |
 | `-draft-adapt` | `DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `DRAFT_K` every pass |
+| | `TIE_DRAFT` | off | Qwen4 in the NVIDIA GPU container: tokens drafted with the model's own layer, the same answers sooner ([docs](../docs/QWEN4.md#drafting)); `1` to turn on |
+| | `TIE_KEEP_MB` | what's free | the NVIDIA GPU container in exact mode: how many MiB of converted weights it may keep on the card to read prompts faster ([docs](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16)). Set it, or `0` for none, when several containers share a card |
 | `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long one write of an answer may wait for the client to read |
@@ -853,7 +889,8 @@ Every flag has an environment variable; the flag wins.
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
 | `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |
 | `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
-| `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 |
+| `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 and 429 |
+| `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
 | `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |
 | `-tls-cert` | `TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
 | `-tls-key` | `TLS_KEY` | empty | private key file (PEM) |
@@ -872,26 +909,36 @@ Every flag has an environment variable; the flag wins.
 ### Model file downloaded at start
 
 An image too large to carry its model (the `server-fetch` target of the
-Dockerfile, a `fetch` row of `scripts/dist/models.tsv`) has `MODEL_URL`,
+Dockerfile, or a GPU container of `scripts/gpu/container.sh`; a `fetch` row of `scripts/dist/models.tsv`) has `MODEL_URL`,
 `MODEL_SHA256` and `MODEL_SIZE` set. Before the engine starts, the server
 makes `MODEL_PATH` hold exactly that file (`fetch.go`):
 
 - A file already at `MODEL_PATH` must have that sha256, or the server exits
   with an error and leaves the file alone. After one check it writes
   `MODEL_PATH.sha256` (hash, size, modification time) and skips the check
-  while they match.
-- Otherwise it downloads over HTTPS (`https://` only; `HTTPS_PROXY` is
-  honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
+  while they match. So whoever can write to the volume can put another model
+  there: give it to TIE's servers alone ([SECURITY.md](../docs/SECURITY.md#what-is-not-defended)).
+- Before a download, the disk must have room for all that is still missing, a PLE
+  table included.  If not, the server says how much is needed and how much is free,
+  and exits.
+- Then it downloads over HTTPS (`https://` only, where the address leads on to
+  too; `HTTPS_PROXY` is honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
   request (up to 8 tries in a row, and again on the next start), checks the
-  size and sha256 and only then renames the file. A file that does not
-  check out is deleted. A transfer with no byte for two minutes is cut and
+  size and sha256 of what is on the disk and only then renames the file. A file that does not
+  check out is deleted; one that was continued from an earlier start's part is
+  downloaded once more first. A transfer with no byte for two minutes is cut and
   continued.
+- When several servers start on one volume, one downloads and the others wait for
+  the file. That needs file locks (`flock`), which nearly every volume has; the log
+  says when one has none.  Then let one server at a time download.
+- A link or anything else that isn't a file in the part's place stops the start;
+  nothing is written through links.
 - Once the file is the pinned one, its check file `MODEL_PATH.crc` is
-  written beside it (from the same read as the sha256 where the file was
-  already there), so every later start runs the [model check](#model-check-at-start)
+  written beside it, from the same read as the sha256, so every later start runs the [model check](#model-check-at-start)
   instead of trusting the marker alone.
-- Meanwhile the listen address answers `/healthz` with 200 and every other
-  path with 503 and the progress; `/readyz` turns 200 once the engine has
+- Until the server starts, the listen address answers `/healthz` with 200 and every other
+  path with 503 and the progress, also while it checks the files or
+  waits for another server's download; `/readyz` turns 200 once the engine has
   loaded the model. SIGTERM stops the download and keeps the part.
 
 - A Qwen4 model's PLE table is fetched the same way, after the model, with

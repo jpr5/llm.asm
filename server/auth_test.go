@@ -251,11 +251,19 @@ func TestAttestOpen(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	const evidence = "/v1/attestation?nonce=00"
+	const evidence = "/v1/attestation?nonce=000102030405060708090a0b0c0d0e0f"
 	if c := ask(requireAPIKey(testKey, nil, next), "GET", evidence, ""); c != 401 {
 		t.Errorf("off by default: %d", c)
 	}
 	h := requireAPIKey(testKey, &evidenceLimit{}, next)
+	// what is refused for its nonce or its receipt uses up nothing
+	for range evidenceBurst {
+		for _, q := range []string{"", "?nonce=", "?nonce=00", "?nonce=zz", "?nonce=" + strings.Repeat("00", 65), evidence[len("/v1/attestation"):] + "&receipt=00"} {
+			if c := ask(h, "GET", "/v1/attestation"+q, ""); c != 200 {
+				t.Fatalf("%q was counted: %d", q, c)
+			}
+		}
+	}
 	for _, c := range []struct {
 		method, path, auth string
 		code               int
@@ -316,12 +324,29 @@ func TestAttestOpen(t *testing.T) {
 	}
 }
 
+// TIE_KEEP_MB is a number of MiB, or the start stops; the engine inherits it.
+func TestKeepMB(t *testing.T) {
+	t.Setenv("TIE_KEEP_MB", "")
+	for _, v := range []string{"-1", "1.5", "4g", "all", "0x10", "99999999999999999999"} {
+		os.Setenv("TIE_KEEP_MB", v)
+		if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), "TIE_KEEP_MB=") {
+			t.Errorf("TIE_KEEP_MB=%s: %v", v, err)
+		}
+	}
+	for v, want := range map[string]string{"": "", "0": "0", " 4096 ": "4096", "010": "10"} {
+		os.Setenv("TIE_KEEP_MB", v)
+		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_KEEP_MB") != want {
+			t.Errorf("TIE_KEEP_MB=%q: %v, and the engine gets %q", v, err, os.Getenv("TIE_KEEP_MB"))
+		}
+	}
+}
+
 // A switch set to neither yes nor no stops the start, too.
 func TestSwitchesAreClear(t *testing.T) {
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		t.Setenv(name, "")
 	}
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		for _, v := range []string{"y", "enabled", "2", "1;"} {
 			os.Setenv(name, v)
 			if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), name+"=") {
@@ -338,6 +363,18 @@ func TestSwitchesAreClear(t *testing.T) {
 	os.Setenv("TIE_EXACT", "Yes")
 	if c, _, err := parseConfig(nil, io.Discard); err != nil || !c.Exact {
 		t.Error("TIE_EXACT=Yes: ", err)
+	}
+	for _, v := range []string{"1", "true", " Yes ", "ON"} { // the engine inherits it, and reads 1 alone
+		os.Setenv("TIE_DRAFT", v)
+		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_DRAFT") != "1" {
+			t.Errorf("TIE_DRAFT=%s: %v, and the engine gets %q", v, err, os.Getenv("TIE_DRAFT"))
+		}
+	}
+	for _, v := range []string{"", "0", "False", "no", "off"} {
+		os.Setenv("TIE_DRAFT", v)
+		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_DRAFT") == "1" {
+			t.Errorf("TIE_DRAFT=%s: %v, and the engine gets %q", v, err, os.Getenv("TIE_DRAFT"))
+		}
 	}
 }
 

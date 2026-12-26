@@ -41,6 +41,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 const (
@@ -276,7 +278,7 @@ func pyFloat(f float64) string {
 		}
 		return "0.0"
 	}
-	s := strconv.FormatFloat(f, 'e', -1, 64) // d.ddde±XX
+	s := decimal.Format(f, 'e', 64) // d.ddde±XX
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")
 	mant, exps, _ := strings.Cut(s, "e")
@@ -690,7 +692,7 @@ func (s *Server) kevFail(w http.ResponseWriter, r *http.Request, status int, cod
 		info.errCode = code
 	}
 	s.metrics.Request(status)
-	if status == http.StatusServiceUnavailable {
+	if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", strconv.Itoa(s.cfg.RetryAfter))
 	}
 	writeJSON(w, status, map[string]any{"detail": detail})
@@ -717,6 +719,11 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := s.readBody(w, r)
+	if errors.Is(err, errOverShare) {
+		w.Header().Set("Connection", "close")
+		s.kevFail(w, r, errOthersWait.status, errOthersWait.code, errOthersWait.msg)
+		return
+	}
 	var se *shapeError
 	if errors.As(err, &se) {
 		s.kevFail(w, r, http.StatusUnprocessableEntity, "body_too_complex", "request body too complex: "+se.msg)
@@ -758,10 +765,12 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	admitted(r)
 	tq := time.Now()
-	release, err := s.queue.Acquire(ctx)
+	release, err := s.queue.AcquireFor(ctx, s.clientOf(r))
 	info.queueWait = time.Since(tq)
 	if err != nil {
 		switch {
+		case errors.Is(err, errOverShare):
+			s.kevFail(w, r, errOthersWait.status, errOthersWait.code, errOthersWait.msg)
 		case errors.Is(err, errQueueFull):
 			s.kevFail(w, r, http.StatusServiceUnavailable, "queue_full", "too many requests waiting; retry later")
 		case errors.Is(err, context.DeadlineExceeded):

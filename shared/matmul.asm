@@ -1615,6 +1615,10 @@ q5_batch_wide:
     pop     rbp
     pop     rbx
     ret
+%ifndef QWEN35
+%include "matmul_q40.inc"
+%include "matmul_q4g.inc"
+%endif
 section .text
 %endif
 
@@ -3439,6 +3443,8 @@ matmul_q8_0_range_any_lone:
 %include "matmul_q4kv.inc"
 %include "matmul_q4ka.inc"
 %include "matmul_q8e.inc"
+%include "matmul_q40.inc"
+%include "matmul_q4g.inc"
 %endif
 %if Q4KF35
 %include "matmul_q4kf.inc"

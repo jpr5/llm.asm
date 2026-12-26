@@ -48,7 +48,7 @@ extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat, api_vec
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
 extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
-extern g_unprot, g_tcp_cap_off, g_tcp_hdr
+extern g_unprot, g_tcp_cap_off, g_tcp_hdr, wd_start, g_wd_beat
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 %ifdef BM_ATTEST
 extern attest_http
@@ -117,8 +117,10 @@ http_serve:
     call    boot_mark
     xor     edi, edi
     call    boot_print
+    call    wd_start                    ; from here on the engine is timed (watchdog.asm)
     ; ---- the loop: the card, new requests, jobs, one engine step ----
 .loop:
+    inc     qword [rel g_wd_beat]
     call    net_poll
     call    power_poll
     test    rax, rax
@@ -199,6 +201,7 @@ http_serve:
     cmp     r12d, TCP_MAX_CONN
     jb      .s1
 .run_out:                               ; running requests: on for stop_ms,
+    inc     qword [rel g_wd_beat]
     call    net_poll                    ; then cut ("length"); answers out
     call    api_tick
     cmp     qword [rel g_power_cut], 0
@@ -221,6 +224,7 @@ http_serve:
     call    plat_clock_ns
     mov     r13, rax
 .drain:
+    inc     qword [rel g_wd_beat]
     call    net_poll
     lea     rbx, [rel g_tcbs]
     xor     ecx, ecx

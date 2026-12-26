@@ -95,7 +95,7 @@ family's stick (`gpu.yml`, `usb`). The layers, each behind one interface:
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
 | GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
-| front end | `gpu/bm/front.asm`: every family's token ids and chat template, from the CPU engine's own sources (`shared/gguf.asm` built with `GG_TOK_ONLY`, `tokenizer.asm`, `pretok.asm`, `arch.asm`), in the CPU engine's two builds; `gpu/bm/frames.inc`: the worker protocol's prompts, SCORE and POINT | `gpu/bm/front.inc` (`FE_*`), `engine_frame` |
+| front end | `gpu/bm/front.asm`: every family's token ids and chat template, from the CPU engine's own sources (`shared/gguf.asm` built with `GG_TOK_ONLY`, `tokenizer.asm`, `pretok.asm`, `arch.asm`), in the CPU engine's two builds, and the conversation and the reply of the no-OS image's API, from the CPU images' `shared/chat.inc`; `gpu/bm/frames.inc`: the worker protocol's prompts, SCORE and POINT | `gpu/bm/front.inc` (`FE_*`), `engine_frame` |
 | model families | `gpu/bm/runtime/ops/families/<family>.asm`: a family as data, a graph program (tensors, activations, per-layer state, the forward pass as op calls) in NASM source that the macros of `gpu/bm/runtime/ops/opg.inc` write as the program's bytes | the op vocabulary (`gpu/bm/runtime/ops/ops.inc`, [docs/GPU-OPS.md](../docs/GPU-OPS.md)) |
 | op runtime | `gpu/bm/runtime/ops/prog.asm` runs a program (GGUF, tokenizer, tensors and their layouts, buffers, decode graphs per regime, prefill chunks), `graph.asm` records its ops into graphs: picks each op's row in the pack, settles activation formats between producer and consumer (held producers, conversion rows), fuses pairs the pack has one kernel for; `tok.asm` (upstream's tokenizers, for `tieops`); the layout of upstream's `00-engine/runtime/ops` (#509: docs/GPU-OPS.md, "Layout") | `hal/llm_ops.inc` (out), `bm_env` (in), `ops_probe` |
 | graph encoder | `gpu/bm/runtime/ops/encoders/qmd3.asm`: NVIDIA's (QMD v3 launch chains, constant banks, pushbuffer submit) | `enc_*` / `ops_qmd` (docs/GPU-OPS.md, "Backends") |
@@ -217,7 +217,14 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5, also on an L4 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
+| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers, 1 of 5 different |
+| Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
+| gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers |
+| Muse Glimmer 1.5 30B (Meta's Q4_K file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 3 of 3, also on an L4 and an L40S ([more](../docs/GPU-OPS.md#muse-glimmer)) |
+| Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
+| Nemotron 3.5 Lightning 30B-A3B (ggml-org's Q4_0), also on an L4, an L40S and, exact mode, on an RTX PRO 4500 | the same answers, 5 of 5 | sensible answers |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -247,23 +254,61 @@ The no-OS image booted on g5.xlarge in exact mode, the same answers as the CPU
 server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 (5.35 GB, stored in two parts), Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B;
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
-snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one.
-Qwen4-35B-A3B has no no-OS image; it ran in the container on December 23, both files
-mounted.
+snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
+(how to make it faster: "A large model on AWS", below).
+On December 24, 2026 the no-OS images of five larger models ran on AWS in exact mode, with
+[NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances): the CPU engine's five answers each, with
+evidence for every receipt, and the CPU engine's receipts replayed on the image.  "Fast" where fast mode ran too.
+
+| no-OS image | A10G (g5.xlarge) | L4 (g6.xlarge) | L40S (g6e.xlarge) |
+|---|---|---|---|
+| gpt-oss-20b | exact | exact, fast | exact |
+| Muse Glimmer 1.5 30B | exact, fast | exact | exact |
+| Gemma 4 26B-A4B | exact | exact, fast | exact |
+| Qwen3.8-27B | not run | not run | exact, fast |
+| Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
   widths do not start, and `scripts/tie build --gpu` refuses them.
-- The 27B files of Qwen3.5, Qwen3.6 and Qwen3.8 (6 query heads a key and value
-  head) and files with an MTP block, such as Ornith 1.5's, have not run on a
-  card yet, so the engine does not start with them.  For a test on a card,
-  `TIE_FAST=t` starts it in fast mode.  Fast mode then needs 24 GB for a 27B
-  Q4_K_M file; exact mode makes its own rows of the weights beside the file's,
-  35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
-  UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
-  refuses them.
+- Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.
+- Qwen3.8-27B runs in fast mode on the A10G, L4 and L40S, and in exact mode on the
+  L40S: LM Studio's Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).
+  Exact mode makes its own rows of the weights beside the file's, 35 GB together,
+  more than the A10G and L4 have.  Files of the same shape start on the same cards;
+  Unsloth's Q4_K_M file of Qwen3.5-27B and LM Studio's of Qwen3.6-27B ran on the L4.
+  Files whose `ssm_alpha` is F32,
+  and other files with an MTP block, such as Ornith 1.5's, have not run, so the
+  engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
+  With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
+  Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
+- Of Gemma 4, the engine starts with the 12B, 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
+  26B-A4B fits a 24 GB card with a context of 32,768 tokens.  Its files with Q5_K, Q6_K or
+  Q8_0 experts are refused.  Use an L40S for the 31B.
+  Of the 12B and the 31B, Q4_K_M files have run ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
+- gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
+  modes.  Any other GPU refuses it.  `scripts/tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
+- Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,
+  in both modes.  Any other GPU refuses it, and so do these with a file whose
+  matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
+  `scripts/tie build` also makes a no-OS image of it
+  ([more](../docs/GPU-OPS.md#muse-glimmer)).
+- On AWS the no-OS image reads the model with its own disk driver, 16 requests at a time, after the firmware's
+  services have ended (`x86/baremetal/platform/late.asm`).  Elsewhere, and on a volume that isn't FAT32 with clusters of
+  4 KiB or more, the firmware reads it.
+- The no-OS image takes a model file larger than the machine's memory, where it starts from
+  an NVMe disk, as on AWS.  It reads the file once and hashes it, and keeps what fits above
+  4 GB of memory.  The rest is read again when the GPU gets it, and each piece of 2 MiB has to
+  have the SHA-256 of the first reading, or the image stops
+  (`x86/baremetal/platform/pager.asm`).  Elsewhere the file has to fit in memory.
+  Muse Glimmer (15.7 GB), Gemma 4 26B-A4B (16.9 GB) and Qwen4 (20.5 GB, and 11.5 GB of table) ran
+  that way on machines of 16 GB.  1.3 to 3.2 GB were read twice, of Qwen4 17.7 GB.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
-  360M (960) are refused.
+  360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
+- Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
+  the A10G, the L4 and the L40S alone, Lightning on an RTX PRO 4500 too.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
+  Granite 4.0-H are switched off until a card has run them.  `scripts/tie build --gpu` takes
+  no file of yours of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
   which the GPU engine does not read.
 - Qwen2.5-3B in fast mode wrote nonsense for short prompts on the A10G: some
@@ -277,8 +322,8 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 on
-  the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S, and
+  Gemma 4 31B on the L40S, the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
   24 GB card has room for 8,192.
 - A mixture of experts' file may be larger than the machine's memory: a
@@ -287,8 +332,9 @@ mounted.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
-- Qwen4 needs its PLE table, a second file: container only (`scripts/tie build ...
-  --ple FILE`).  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
+- Qwen4 needs its PLE table, a second file (`scripts/tie build ... --ple FILE`).  The no-OS
+  image keeps the table in memory, 11.5 GB, and reads the model in pieces where it has to.
+  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
   The context is 2,048 tokens.
 
@@ -313,11 +359,43 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the L4
-Qwen4 too.  Asked for exact mode where it has none, the engine does not
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`,
+Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B and Nemotron 3.5 Lightning.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
+
+**A large model on AWS.**  A new disk fetches its blocks from the AMI's snapshot when they are
+first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk:
+
+```bash
+aws ec2 run-instances --image-id "$AMI" --instance-type g6.xlarge --user-data file://ud.txt ... \
+  --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}"
+```
+
+AWS charges for the first once per disk, by the size of the snapshot, and for the second by the
+hour ([prices](https://aws.amazon.com/ebs/pricing/)).  `tie start aws --gpu` orders the same.  From launch to serving, one start each on December 25, 2026:
+
+| | disk of 300 MB/s | 600 MB/s | 1,000 MB/s, 4,000 IOPS |
+|---|---|---|---|
+| gpt-oss-20b (12.1 GB), g6e.xlarge | 60 s | 45 s | 45 s |
+| gpt-oss-20b, g6.xlarge | not run | 46 s | not run |
+| gpt-oss-20b, g5.xlarge | 65 s | 54 s, ordered with 437 MB/s | not run |
+| Qwen4-35B-A3B with its table (32.0 GB), g6.xlarge | 247 s | 166 s | not run |
+
+A file that doesn't fit in memory, like Qwen4's on a g6.xlarge, is read twice.
+How fast the machine itself can read is AWS's limit for its type ([table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)):
+
+| | in bursts, half an hour a day | lasting |
+|---|---|---|
+| g5.xlarge | 437 MB/s | 87 MB/s |
+| g5.2xlarge | 437 MB/s | 106 MB/s |
+| g6.xlarge, g6e.xlarge | 625 MB/s | 125 MB/s |
+| g6.2xlarge, g6e.2xlarge | 625 MB/s | 250 MB/s |
+| g5.4xlarge | 593 MB/s | the same |
+| larger ones | 1,000 MB/s and more | the same |
+
+So a disk of more than 437 MB/s is money lost on a g5.xlarge, and one of more than 625 on a g6.xlarge.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
 parts of 4000 MiB, `MODEL.GGUF`, `MODEL.GGUF.2` ... (`scripts/gpu/image.sh`,
@@ -342,9 +420,16 @@ every host path without a GPU. `scripts/gpu/trace/` records an engine's
 launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
-Not yet: more than one request at a time on the GPU, structured output,
-`logprobs` and `logit_bias`, embeddings from a chat model, and exact mode for
-Qwen4 (docs/GPU-OPS.md, "Next").
+Not yet: more than one request at a time on the GPU, embeddings from a chat
+model (docs/GPU-OPS.md, "Next").
+
+`response_format`, `logprobs` and `logit_bias`: the GPU copies the last
+position's logits to the host, and the CPU engine's own code chooses the token
+(`shared/pick.inc`, `shared/jgram.asm`, linked into the front end `front.asm`),
+as it does for a sampled request. All of a request that this needs is in one
+record (`front.inc` `FR_*`, `shared/pickrec.inc`). `make test-gpu-choice` holds
+it to the CPU engine without a GPU
+([docs/STRUCTURED.md](../docs/STRUCTURED.md#on-a-gpu)).
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
 for as forms `gpu-FAMILY` (as `scripts/tie build` writes them for a model of your
@@ -360,13 +445,13 @@ one model each:
 | Card | Image tag | In releases | Modes |
 |---|---|---|---|
 | NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
+| NVIDIA A10G, L4, L40S | seven larger models, [downloaded at the first start](#images-that-download-their-model) | v0.8.7 and later | fast, exact |
 | NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
-| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
-| AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
+| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.7 and later | fast, exact |
+| AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | v0.8.7 and later | fast, exact |
 
-"Later than v0.8.6" means that v0.8.6 itself doesn't have it: until a newer
-release is out, build the image from this repository.  For another model,
-build it too (below).  Releases later than v0.8.6 also have every GPU container at
+For another model,
+build the image from this repository (below).  Releases from v0.8.7 on also have every GPU container at
 `public.ecr.aws/jpr5/tie`, under the same tags.  How to check a signature:
 [docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md#gpu-containers).
 
@@ -379,7 +464,8 @@ export API_KEY=$(openssl rand -hex 32)                         # the bearer toke
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-The same command runs on each NVIDIA card of the table.  `API_KEY` is the bearer
+The same command runs on each NVIDIA card of the table, but for the seven larger models,
+which need a volume (below).  `API_KEY` is the bearer
 token, which every request needs.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
@@ -428,6 +514,52 @@ structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100, H100 or T4
 is not supported: the engine says so and does not start.
 
+### Images that download their model
+
+These models are too large for one layer of a container registry.  So the image holds the
+engine and the server, a few MB, and downloads the model at the first start:
+
+| Image tag | The model file, from Hugging Face | Download | Exact mode on |
+|---|---|---|---|
+| `gpu-gpt-oss-20b-mxfp4-vVERSION` | ggml-org's MXFP4 | 12.1 GB | A10G, L4, L40S |
+| `gpu-gemma-4-26b-a4b-it-ud-q4_k_m-vVERSION` | Unsloth's UD-Q4_K_M | 16.9 GB | A10G, L4, L40S |
+| `gpu-qwen3.8-27b-q4_k_m-vVERSION` | LM Studio's Q4_K_M | 16.8 GB | L40S |
+| `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S |
+| `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` | ggml-org's Q4_0 | 18.9 GB | A10G, L4, L40S |
+| `gpu-muse-glimmer-1.5-30b-q4_k-vVERSION`, after v0.8.7 | Meta's Q4_K | 15.7 GB | A10G, L4, L40S |
+| `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, after v0.8.7 | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
+
+```sh
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY -v tie-models:/models \
+  ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-$V
+docker logs -f tie                                             # how far the download is
+```
+
+- **Keep the volume,** `-v tie-models:/models`.  The next start, and the next release, find the
+  model there.  One volume can hold all seven.  Without it, every new container downloads again.
+- **The image names one file:** its address, down to the revision, its size and its SHA-256.  The
+  server refuses any other, and starts the engine only once the file is the right one.  A
+  download that was cut off goes on where it stopped, also after a restart.
+- When the disk is too small, the container says how much room is missing and stops, before it
+  downloads anything.
+- Until the model is there, `/healthz` answers 200 and everything else 503, with how far it is.
+- It needs `https://huggingface.co` once.  Without a way there, put the file into the volume
+  yourself, under the name that the log gives.
+- A card that hasn't run the model refuses it, as with every image.
+- Muse Glimmer comes with Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md).
+  It applies to you, and to those you let use the model.  The weights are under Apache 2.0.
+- Run on December 25, 2026 on an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's
+  driver 595.112.07, Docker 29.1.3, container toolkit 1.20.3), with `--gpus all` and one volume for the first five: each
+  downloaded its model, one of them cut off on the way, and served in fast mode.  Started again from the volume with
+  `TIE_EXACT=1`, read-only and without capabilities, each gave the CPU engine's recorded answers, 5 of 5.  Qwen3.8-27B
+  has none recorded: on the L40S it gave the same tokens twice, each with a receipt, and on the A10G and L4 it stops
+  in exact mode and says why.  Those were the images that the release's workflow builds, before a release had them.
+- Run the same way on the same day: Muse Glimmer on all three cards and Gemma 4 31B on the L40S, as `scripts/tie build` makes the
+  images.  In exact mode each gave the CPU engine's recorded answers, 5 of 5.
+
+Qwen3.6-35B-A3B can be built the same way, and no release has it:
+`scripts/tie build --row qwen3.6-35b-a3b-ud-q4_k_m --form container --gpu nvidia-linux`.
+
 ### Tesla V100
 
 The same image has a second set of kernels, for NVIDIA's Volta
@@ -458,9 +590,10 @@ V100 on PCIe.
 
 The image has a third set of kernels, for NVIDIA's
 Blackwell GPUs, and takes them when the driver says that the card is one.  Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
-can't run stops with the reason.  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
+can't run stops with the reason.  On an RTX PRO 4500 Gemma 4 26B-A4B's UD-Q4_K_M file from Unsloth and Nemotron 3.5 Lightning's Q4_0 file start too,
+in both modes ([speeds](../docs/GPU-OPS.md#mixtures-on-blackwell)).  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
 its arithmetic ran on an RTX PRO 6000, driver 610.43.02, and gave the CPU engines'
-bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  For every
+bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  An RTX PRO 4500 gave Qwen3-4B's recorded answers.  For every
 other file `TIE_EXACT=1` stops the container with the reason.  Give the card to one container
 ([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
 
@@ -468,8 +601,9 @@ Run on December 23, 2026 on an RTX PRO 4500 Blackwell (AWS g7.2xlarge), NVIDIA's
 driver 610.43.02, with the three device nodes by name, read-only and without
 capabilities: Qwen3-4B, ready 4 s after the start, answered three requests in
 fast mode.  On an RTX PRO 6000 the engine and the Go server ran without the
-container.  Not run: the container on an RTX PRO 6000, Qwen3.5 in the container,
-`--gpus all`, exact mode on an RTX PRO 4500 with 0.2.  `make
+container.  On December 25 the engine and the
+Go server ran Qwen3-4B on the RTX PRO 4500 in exact mode, also without the container.
+Not run: the container on an RTX PRO 6000, Qwen3.5 in the container, `--gpus all`.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 
 ### Tests without a card
@@ -550,10 +684,12 @@ no-OS image:
   is ERROR 8 (the server's 400 `context_length_exceeded`); an answer ends when
   the context is full, as the CPU engine's does.  `max_tokens` may be above the
   context, up to the CPU engines' 8,192.
+- `logprobs`, `logit_bias` and `response_format` are the CPU engine's: the
+  same checks, limits, error codes and messages, one LOGPROBS frame before each
+  TOKEN.
 - Refused, never ignored, each with ERROR 5 and its reason, which the
   server answers as 400 "engine rejected the request: ... is not supported
-  by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,
-  `response_format` (structured output), POINT on a model that is not an
+  by the GPU engine": POINT on a model that is not an
   embedding model, everything but POINT on one, speculative
   decoding (SPEC), a GENERATE without RESET (continuing a cached
   conversation), and a temperature above 0 without a seed. In a stream

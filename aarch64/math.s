@@ -862,18 +862,27 @@ scale_f32_avx2:
 // x3 = n (multiple of 8).
 // y = ((h0*w0 + h1*w1) + h2*w2) + x*w3, every product and sum rounded on its
 // own (x86 vmulps / vaddps); then state <- [h1, h2, x].
+// conv4_range(.., x4 = c0, x5 = c1): the same for the channels [c0, c1) alone
+// (multiples of 8), rows and taps still n apart.
 // ----------------------------------------------------------------------------
         .type conv4_step_avx2, %function
 conv4_step_avx2:
+        mov     x4, #0
+        mov     x5, x3
+        .size conv4_step_avx2, . - conv4_step_avx2
+        .global conv4_range
+        .type conv4_range, %function
+conv4_range:
+        lsl     x7, x5, #2                      // the range's end, bytes
+        lsl     x15, x4, #2
         lsl     x9, x3, #2                      // row bytes
         add     x10, x1, x9                     // state row 1
         add     x11, x10, x9                    // state row 2
         add     x12, x2, x9                     // w row 1
         add     x13, x12, x9                    // w row 2
         add     x14, x13, x9                    // w row 3
-        mov     x15, #0
 1:
-        cmp     x15, x9
+        cmp     x15, x7
         b.hs    2f
         add     x16, x1, x15
         ldp     q0, q1, [x16]                   // h0
@@ -913,7 +922,7 @@ conv4_step_avx2:
         b       1b
 2:
         ret
-        .size conv4_step_avx2, . - conv4_step_avx2
+        .size conv4_range, . - conv4_range
 
 // ----------------------------------------------------------------------------
 // void deltanet_head_avx2(float *S, const float *q, const float *k, const float *v,

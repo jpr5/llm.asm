@@ -52,18 +52,39 @@ func newRegistry(name string, login bool) (*registry, error) {
 	if !registryHost.MatchString(host) || !repoName.MatchString(repo) {
 		return nil, refuse("%q is no repository: want REGISTRY/OWNER/NAME, in lower case", name)
 	}
-	return &registry{host: host, repo: repo, login: login, http: &http.Client{Transport: &http.Transport{
+	r := &registry{host: host, repo: repo, login: login}
+	r.http = &http.Client{Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second,
-		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext}}}, nil
+		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("it redirects without end")
+			}
+			if !r.mayAsk(req.URL) {
+				return fmt.Errorf("%s redirects to plain HTTP, or to this machine", r.host)
+			}
+			return nil
+		}}
+	return r, nil
+}
+
+// mayAsk: where a registry may send its client on to, with a login or a layer: over
+// https, and to this machine only if the registry is on it.
+func (r *registry) mayAsk(u *url.URL) bool {
+	if localHost(r.host) {
+		return u.Scheme == "https" || u.Scheme == "http" && localHost(u.Host)
+	}
+	return u.Scheme == "https" && !localHost(u.Host)
 }
 
 func localHost(host string) bool {
 	h, _, err := net.SplitHostPort(host)
 	if err != nil {
-		h = host
+		h = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // no port
 	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
 	ip := net.ParseIP(h)
-	return h == "localhost" || ip != nil && ip.IsLoopback()
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // at is the host that serves the registry: Docker Hub's has another name than its images.
@@ -140,7 +161,7 @@ func (r *registry) authorize(challenge string) error {
 		p[m[1]] = m[2]
 	}
 	u, err := url.Parse(p["realm"])
-	if !strings.EqualFold(kind, "bearer") || err != nil || u.Scheme != "https" && !(u.Scheme == "http" && localHost(r.host) && localHost(u.Host)) {
+	if !strings.EqualFold(kind, "bearer") || err != nil || !r.mayAsk(u) {
 		return fmt.Errorf("%s asks for a login that tie doesn't know", r.host)
 	}
 	q := u.Query()
@@ -333,8 +354,8 @@ func (r *registry) pushBlob(b *blob) error {
 		if err != nil {
 			return err
 		}
-		if to.Scheme != "https" && !localHost(to.Host) {
-			return final{fmt.Errorf("%s wants the upload over plain HTTP", r.host)}
+		if !r.mayAsk(to) {
+			return final{fmt.Errorf("%s wants the upload over plain HTTP, or on this machine", r.host)}
 		}
 		q := to.Query()
 		q.Set("digest", b.Digest)

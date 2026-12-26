@@ -23,6 +23,17 @@ p_x4_hc:                                ; four streams, their norms' widths 32 k
     setz al
 .r: ret
 
+p_x4_hcf:                               ; ... 2,048, a few tokens' (a chunk's fill the memory's time
+    call x_newn                         ; with either kernel), where x_newn says so
+    jz .no
+    cmp dword [rdi+OPA_K],2048
+    jne .no
+    cmp dword [rdi+OPA_ROWS],16
+    jbe p_x4_hc
+.no:
+    xor eax,eax
+    ret
+
 ; the norm a stream: hc_pre (HCA_FLAGS 1: the chunk's last row)
 a_x4_hcpre:
     mov rax,[rsi+OPA_IN_VA]
@@ -292,7 +303,7 @@ a_x4_delta:
     add eax,31
     shr eax,5
     GRID eax,1,1
-    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    call x35_delta_new                  ; -> r11d CTAs a value head
     test rax,rax
     jz .r
     mov rcx,rax
@@ -319,6 +330,7 @@ a_x4_delta:
     mov [rdi+0x1a0],eax
     mov eax,[rbx+DTA_NV]
     mov [rdi+0x19c],eax
+    imul eax,r11d
     QG rcx, eax, 1, 1
 .r: pop rbx
     ret
@@ -444,6 +456,19 @@ x4_gu:
     shr eax,8
     imul eax,eax,136
     mov [rsp+36],eax                    ; the file's row
+    mov qword [rsp+40],0                ; the rows kept (x_rkept): every list in one pass
+%ifdef OPS_DRAFT
+    cmp qword [rsp+16],0
+    jne .nk
+    mov rax,[rsp]
+    call x_rkept
+    mov [rsp+40],rax
+    test rax,rax
+    jz .nk
+    mov eax,[rsp+12]
+    mov [rsp+32],eax
+.nk:
+%endif
     xor r13d,r13d                       ; the pass's first list
     xor r15d,r15d
 .pass:
@@ -454,7 +479,15 @@ x4_gu:
     jbe .n
     mov ebp,[rsp+32]
 .n: ; the rows
+    cmp qword [rsp+40],0
+    jne .mm
+    call x_newe                         ; (else the older one)
+    jz .cvo
+    QNEW k_x_cvg_iq4xs, 120, 0x400, 128, 0, 0
+    jmp .cvd
+.cvo:
     QNEW k_x_cvf_iq4xs, 120, 0x400, 128, 0, 0
+.cvd:
     test rax,rax
     jz .r
     lea rdi,[rax+256]
@@ -479,10 +512,12 @@ x4_gu:
     jmp .src
 .named:
     mov edx,r13d
-    imul rdx,rdx,MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    shl ecx,3
+    mov [rdi+0x184],ecx
+    imul rdx,rcx
     add r9,rdx
     mov [rdi+0x188],r9
-    mov dword [rdi+0x184],MAX_CHUNK * 8
     mov ecx,[rbx+OPA_M]
     mov edx,ebp
 .src:
@@ -493,13 +528,25 @@ x4_gu:
     add ecx,15
     shr ecx,4
     QG rax, ecx, edx, 1
+.mm:
     ; the products
+    cmp qword [rsp+16],0
+    jne .one
+    call x_gm_words
+    test rax,rax
+    jz .r
+    call x_gm_q80l
+    jmp .made
+.one:
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+.made:
     test rax,rax
     jz .r
     mov r15,rax
     lea rdi,[rax+256]
-    mov rcx,[rel xm_cv]
+    mov rcx,[rsp+40]
+    test rcx,rcx
+    cmovz rcx,[rel xm_cv]
     mov [rdi+0x168],rcx
     mov ecx,[rsp+8]
     shl rcx,2
@@ -524,25 +571,27 @@ x4_gu:
     mov eax,[rbx+OPA_ROWS]
     XLDB
     mov [rdi+0x1a0],eax
+    mov edx,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],edx
+    shl edx,3
     mov ecx,r13d
-    imul rcx,rcx,MAX_CHUNK * 8
+    imul rcx,rdx
     add rcx,[rel xm_list]
     mov [rdi+0x1a8],rcx
     mov ecx,r13d
     shl rcx,2
     add rcx,[rel xm_cnt]
     mov [rdi+0x1b0],rcx
-    mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],1             ; the input row is the token's
     mov ecx,1                           ; (a list of its own: one token)
+    mov edx,[rbx+OPA_M]
     cmp qword [rsp+16],0
     jne .t
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
-.t: mov edx,[rbx+OPA_M]
-    shr edx,6
+    call x_gm_lists
+    jmp .g
+.t: shr edx,6
     QG r15, ecx, edx, ebp
+.g:
     add r13d,ebp
     jmp .pass
 .done:
@@ -568,6 +617,12 @@ p_x4_mg_grp:                            ; p_xmg_grp, as many routes as experts
     setae al
     movzx eax,al
 .r: ret
+
+p_x4_mg_gr:                             ; p_xmg, fewer routes than experts: k_x_gr_iq4xs
+    call p_x4_mg_grp
+    xor eax,1
+    jz p_x4_mg.r
+    jmp p_xmg
 
 p_x4_mg:                                ; p_xmg, a list a route
     call p_xmg
@@ -602,7 +657,9 @@ a_x4_mg:
     mov [rdi+0x170],rax
     mov eax,[rbx+MOA_USED]
     mov [rdi+0x178],eax
-    mov dword [rdi+0x17c],MAX_CHUNK * 8
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    shl eax,3
+    mov [rdi+0x17c],eax
     mov eax,[rbx+OPA_ROWS]
     QG rcx, eax, 1, 1
     mov rax,[rbx+OPA_W]
@@ -691,6 +748,290 @@ a_x4_mg:
     imul r8d,[rbx+MOA_USED]
     mov r9,[rel xm_list]
     jmp x4_gu
+
+%ifndef SASS_SM120
+; ---- the indexer (exact_q4i.inc): four heads of 128, blocks of four cells
+extern g_angles_va
+%ifdef OPS_DRAFT
+extern dr_lane
+%endif
+; q4_angles() -> rax: the angles of the call's rows, then of the block that they find begun: of two tokens side by
+; side each has rows of its own (prog.asm rope_angles)
+q4_angles:
+    mov rax,[rel g_angles_va]
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_lane],0
+    je .r
+    push rcx
+    mov ecx,[rel dr_lane]
+    lea ecx,[rcx*2+1]                   ; rows 3 and 4, 5 and 6
+    shl ecx,8                           ; (64 values: p_x4_idx)
+    add rax,rcx
+    pop rcx
+%endif
+.r: ret
+
+p_x4_idx:
+    xor eax,eax
+    cmp dword [rdi+QSA_KPOOL],4
+    jne .r
+    cmp dword [rdi+QSA_NH],4
+    jne .r
+    cmp dword [rdi+QSA_HD],128
+    jne .r
+    cmp dword [rdi+QSA_ROT],64
+    jne .r
+    mov ecx,[rdi+QSA_TOP]
+    test ecx,3
+    jnz .r
+    test dword [rel g_max_seq],3
+    jnz .r
+    add ecx,3
+    mov [rel q4_qsa_end],ecx
+    inc eax
+.r: ret
+
+; q4_sparse(rsi' = context in rdx, ecx = rows) -> eax 1: a token of these has more whole blocks than are kept
+q4_sparse:
+    xor eax,eax
+    add ecx,[rdx+OC_START]
+    cmp ecx,[rel q4_qsa_end]
+    seta al
+    ret
+
+; q4_lists(rdi = the attention's OPA, rsi = context) -> eax 1: it has lists (A4) and one of its tokens needs them
+q4_lists:
+    xor eax,eax
+    cmp dword [rdi+OPA_A3+4],NO_ACT
+    je .r
+    cmp dword [rdi+ATA_KPOOL],0
+    je .r
+    push rcx
+    push rdx
+    mov ecx,[rdi+OPA_ROWS]
+    mov rdx,rsi
+    call q4_sparse
+    pop rdx
+    pop rcx
+.r: ret
+
+; the queries and the keys; the blocks' keys; past the dense positions the scores and the choice
+a_x4_idx:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov r14,rcx
+    mov ecx,[rbx+OPA_ROWS]
+    call q4_sparse
+    mov r13d,eax
+    mov rcx,r14
+    mov r14,[r12+OC_STATE]
+    add r14,Q35_DENSE_STATE
+    mov rax,[rbx+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rbx+QSA_RAW]
+    mov [rdi+0x178],rax
+    call q4_angles
+    mov [rdi+0x180],rax
+    mov [rdi+0x188],r14
+    mov dword [rdi+0x190],4
+    mov eax,[rbx+QSA_EPS]
+    mov [rdi+0x194],eax
+    lea eax,[r13*4+1]                   ; (x 0: the key)
+    mov r8d,[rbx+OPA_ROWS]
+    GRID eax,r8w,1
+    QNEW k_x_ipool, 96, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+QSA_RAW]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+QSA_POOL]
+    mov [rdi+0x168],rcx
+    mov rcx,[rbx+OPA_W1]
+    mov [rdi+0x170],rcx
+    push rax
+    call q4_angles
+    mov [rdi+0x178],rax
+    pop rax
+    mov [rdi+0x180],r14
+    mov ecx,[rbx+OPA_ROWS]
+    mov [rdi+0x188],ecx
+    mov edx,[rbx+QSA_EPS]
+    mov [rdi+0x18c],edx
+    shr ecx,2
+    inc ecx
+    QG rax, ecx, 1, 1
+    test r13d,r13d
+    jz .r
+    QNEW k_x_iscore, 216, 0x8000, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+OPA_IN_VA]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+QSA_POOL]
+    mov [rdi+0x168],rcx
+    mov rcx,[rbx+OPA_A3_VA]
+    mov [rdi+0x170],rcx
+    mov [rdi+0x178],r14
+    mov edx,[rbx+OPA_ROWS]
+    mov [rdi+0x180],edx
+    mov ecx,[rel g_max_seq]
+    shr ecx,2
+    mov [rdi+0x184],ecx
+    add ecx,63
+    shr ecx,6
+    add edx,7
+    shr edx,3
+    QG rax, ecx, edx, 1
+    QNEW k_x_isel, 72, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+OPA_A3_VA]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+OPA_OUT_VA]
+    mov [rdi+0x168],rcx
+    mov [rdi+0x170],r14
+    mov ecx,[rel g_max_seq]
+    shr ecx,2
+    mov [rdi+0x178],ecx
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+0x17c],ecx
+    mov ecx,[rbx+QSA_TOP]
+    shr ecx,2
+    mov [rdi+0x180],ecx
+    mov ecx,[rbx+OPA_ROWS]
+    QG rax, ecx, 1, 1
+.r: add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; the attention over the chosen blocks: groups of eight, past the dense positions
+p_x4_att:
+    cmp dword [rdi+OPA_A3+4],NO_ACT     ; A4: the lists
+    je .no
+    cmp dword [rdi+ATA_KPOOL],4
+    jne .no
+    call q4_lists
+    test eax,eax
+    jz .no
+    mov eax,[rdi+ATA_KVSTRIDE]
+    test eax,4 * 1024 - 1
+    jnz .no
+    cmp eax,32768 * 1024
+    ja .no
+    mov eax,[rdi+ATA_NKV]
+    shl eax,3
+    mov r8d,8
+    cmp eax,[rdi+ATA_NH]
+    je p_x35_att_l
+.no:
+    xor eax,eax
+    ret
+
+a_x4_att:
+    call a_x35_attn_q
+    mov rax,[rsi+OPA_A3_VA+8]
+    mov [rdi+0x1b8],rax
+    mov eax,[rel q4_qsa_end]
+    sub eax,3
+    mov [rdi+0x1c4],eax                 ; the cells kept at most
+    shr eax,2
+    add eax,4
+    mov [rdi+0x1c0],eax                 ; the lists' row (families/qwen4.asm isl)
+    ret
+
+; fast mode's (heads_long256.inc k_q4_attn_l2): heads of 256 on two KV heads, groups of 2 to 4, 6 or 8, FP16 caches
+p_q4_att:
+    call q4_lists
+    test eax,eax
+    jz .no
+    cmp dword [rdi+ATA_KPOOL],4
+    jne .no
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    jz .no
+    cmp dword [rdi+ATA_HDIM],256
+    jne .no
+    cmp dword [rdi+ATA_NKV],2
+    jne .no
+    test dword [rdi+ATA_KVSTRIDE],4 * 512 - 1
+    jnz .no
+    mov eax,[rdi+ATA_NH]
+    test eax,1
+    jnz .no
+    shr eax,1
+    lea ecx,[rax-2]
+    cmp ecx,6
+    ja .no
+    cmp eax,4
+    jbe .y
+    test eax,1
+    jnz .no
+.y: cmp dword [rdi+OPA_ROWS],1
+    jne .yes
+    sub rsp,8
+    call p_hl.mem                       ; one token: several CTAs a KV head, if there is memory for their join
+    add rsp,8
+.yes:
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; a prompt's tokens, eight query heads a KV head (q4_attn.inc)
+p_q4_att_p:
+    xor eax,eax
+    cmp dword [rdi+ATA_NH],16
+    je p_q4_att
+    ret
+a_q4_att_p:
+    call a_q4_att
+    mov r9d,[rsi+OPA_ROWS]
+    GRID 2,r9w,1
+    ret
+
+a_q4_att:
+    call a_hl_256
+    mov rax,[rsi+OPA_A3_VA+8]
+    mov [rdi+0x1b0],rax
+    mov eax,[rel q4_qsa_end]
+    sub eax,3
+    mov [rdi+0x1bc],eax                 ; the cells kept at most
+    shr eax,2
+    add eax,4
+    mov [rdi+0x1b8],eax                 ; the lists' row
+    mov eax,[rsi+ATA_NH]
+    shl eax,10
+    mov [rdi+0x1c0],eax                 ; a token's q's
+    mov r9d,[rsi+OPA_ROWS]
+    cmp r9d,1
+    jne .one
+    cmp qword [rel hl_join],0
+    jne .r
+.one:                                   ; a CTA takes all of a token's cells
+    mov dword [rdi+0x1a8],1
+    mov dword [rdi+0x1ac],65536
+    mov eax,2
+    cmp dword [rdi+0x190],0
+    je .g
+    add eax,eax                         ; (halves of a group)
+.g: GRID eax,r9w,1
+.r: ret
+%endif
 
 section .bss
 alignb 16

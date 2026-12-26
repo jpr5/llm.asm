@@ -3,12 +3,15 @@
 small model in exact mode, launch by launch, with the right bytes after each.
 steps.py plays one on a DGX Spark.
 
-    python3 gpu/spark/tape.py [--cpu ENGINE] qwen3|qwen35     (half an hour)
+    python3 gpu/spark/tape.py [--cpu ENGINE] qwen3|qwen35|qwen3-new     (half an hour)
     python3 gpu/spark/tape.py --check      are the tapes' kernels today's?
 
 The model is made here: Qwen3's (Qwen3.5's) graph in a Q4_K_M file's types,
 with weights that pack well: each type's blocks are 64 random ones in random
-order.  The Blackwell build of the x86-64
+order; Qwen3's is wide enough to take the matrices' kernels through all their loops.
+qwen3-new: with the kernels under test (new120_rows.inc: attention that reads a prompt's
+keys once), and a last prompt longer than one of its chunks, for a small model of one
+layer.  The Blackwell build of the x86-64
 engine (scripts/gpu/ops_sm120.sh) and the sm_86 one (ops.sh) run it against
 the tracing driver (scripts/gpu/trace), which records what they would start:
 the same launches, with the same arguments, or this stops.  The sm_86 kernels
@@ -93,7 +96,41 @@ class Coarse:
 
 
 def model(name, path, other=()):
-    """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3)"""
+    """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3).  gptoss: MXFP4 experts in
+    layers with a window and without; -e: an odd scale here and there, groups of four, 32 experts; -q8: Q8_0 experts"""
+    if name.startswith("qwen4"):                # the golden suite's, in the types of Unsloth's UD-IQ4_XS; its n-gram table: PATH.ple
+        case = {"qwen4": "qwen4-ud"}.get(name, name)
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "models_test.py"), "--lib-dir", d, "--save", d, "--only", case],
+                           check=True, stdout=subprocess.DEVNULL)
+            for end in ("", ".ple"):
+                shutil.copyfile(os.path.join(d, case + ".gguf" + end), path + end)
+        return os.path.getsize(path)
+    if name.startswith("qwen35moe"):            # alpha and beta in f32; -f4: in Q8_0, and the real files' 256 experts, eight a
+        q4, q5, q6 = g.T_Q4_K, g.T_Q5_K, g.T_Q6_K       # token; -q4: the other matrices as in a Q4_K_M file, not Q8_0
+        types = {"attn_qkv.weight": q5, "attn_gate.weight": q4, "ssm_out.weight": q5, "attn_q.weight": q4, "attn_k.weight": q4, "attn_v.weight": q6,
+                 "attn_output.weight": q4, "ffn_gate_shexp.weight": q4, "ffn_up_shexp.weight": q4, "ffn_down_shexp.weight": q6, "token_embd.weight": q4}
+        blob = fam.build_moe(np.random.default_rng(7), False, name.endswith("-f4"), types if name.endswith("-q4") else (),
+                             **{"ab": g.T_F32} if name == "qwen35moe" else {})
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
+    if name.startswith("nemotron"):             # small files of the shapes of Nemotron 3.5 Lightning (Q4_0 experts), Nemotron 3 Nano 4B
+        rng = np.random.default_rng(7)
+        blob = fam.build_nemotron_moe(rng, True) if name == "nemotronmoe" else fam.build_nemotron(rng)
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
+    if name == "gemma4":                        # Gemma 4 26B-A4B in the types of Unsloth's UD-Q4_K_M
+        blob = fam.build_gemma_ud(np.random.default_rng(134))
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
+    if name.startswith("gptoss"):
+        blob = fam.build_gptoss(np.random.default_rng(7), name == "gptoss-e", name == "gptoss-q8")
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
     def maker(kind):
         return lambda rng, rows, cols: blocks(kind, rows * cols // VALUES[kind])
     keep = dict(g.MAKE), g.q6k_tensor
@@ -102,14 +139,15 @@ def model(name, path, other=()):
     g.q6k_tensor = g.MAKE[g.T_Q6_K]
     kv = g.kv
     g.kv = lambda key, t, v: kv(key, t, 4096 if key.endswith(".context_length") else v)
-    if name == "qwen3":
+    if name.startswith("qwen3-") or name == "qwen3":
         with open(os.path.join(g.HERE, "qwen3_chat_template.jinja"), "rb") as f:
             tpl = f.read()
         types = {p: g.T_Q4_K for p in ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                                        "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")}
         types.update({"token_embd.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K, "blk.0.ffn_down.weight": g.T_Q6_K})
         types.update(other)                     # (of the parts that fit a name, the last counts)
-        blob, _ = g.build(Coarse(3), tpl, shape=(256, 256, 2, 4, 1, 128), mtypes=types)
+        shape = {"qwen3-long": (256, 256, 1, 4, 1, 128)}.get(name, (512, 1280, 2, 4, 1, 128))
+        blob, _ = g.build(Coarse(3), tpl, shape=shape, mtypes=types)
     else:
         blob = fam.build_q35(Coarse(3))
     g.MAKE.update(keep[0])
@@ -161,7 +199,7 @@ class Trace:
         """(allocation, offset, bytes, name) of the kernel that a descriptor starts"""
         i, off = self.where(struct.unpack_from("<I", q, 192)[0] | (struct.unpack_from("<I", q, 196)[0] & 0x1FFFF) << 32)
         n = self.allocs[i][1]
-        base, _ = min((m for m in self.images if 0 <= n - m[1] < 0x100000), key=lambda m: n - m[1])
+        base, _ = replay.image_in(n, self.images)
         # to the next kernel: nm also lists NASM's local labels (k_x_norm_q.yq_lp, ..@1617.ss16), and those are inside one
         end = next(a for a, s in self.syms if a > base + off and "." not in s)
         # (a kernel may share its address with its image's label)
@@ -169,12 +207,13 @@ class Trace:
         return i, off, end - base - off, names[0]
 
 
-def traced(engine, model_file, work, ids, steps, max_seq=4096):
+def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False, fast=False):
+    """new: with the kernels under test; fast: fast mode"""
     d = tempfile.mkdtemp(dir=work)
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     p = subprocess.run([engine, model_file, "ids", "ids", str(steps)], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, TIE_EXACT="t", TIE_MAX_SEQ=str(max_seq)))
+                       env=dict(os.environ, **{"TIE_PLE": model_file + ".ple"} if os.path.exists(model_file + ".ple") else {}, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq), **{"TIE_FAST": "t"} if fast and new else {}))
     if p.returncode:
         raise SystemExit("tape.py: %s: %s" % (engine, p.stdout.decode()[-600:]))
     t = Trace(engine, os.path.join(d, "trace.bin"))
@@ -295,7 +334,7 @@ def part(tape, title, t86, t120, scores):
             scores.append(np.frombuffer(replay.DevMemory.read(mem, lva, 4 * m), np.float32).copy())
             mem.quiet = False
         if i not in kern:
-            base = min((m for m in t86.images if 0 <= a86[i][1] - m[1] < 0x100000), key=lambda m: a86[i][1] - m[1])
+            base = replay.image_in(a86[i][1], t86.images)
             d = next(x for x in t86.steps if x[0] == "D" and x[1] == a86[i][0])
             kern[i] = xemu.Kernels(d[2][:base[1]], {})
         mem.out = []
@@ -386,10 +425,10 @@ def main():
     if sys.argv[1:] == ["--check"]:
         return check()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("name", choices=("qwen3", "qwen35"))
+    ap.add_argument("name", choices=("qwen3", "qwen35", "qwen3-new"))
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--out", default=os.path.join(HERE, "tapes"))
-    ap.add_argument("--prompts", default="1,33")
+    ap.add_argument("--prompts", help="1,33; and for qwen3-new 520")
     a = ap.parse_args()
     work = tempfile.mkdtemp(prefix="tape-")
     atexit.register(shutil.rmtree, work, True)
@@ -399,20 +438,22 @@ def main():
         if not os.path.exists(os.path.join(ROOT, "build", "gpu", {"86": "ops", "120": "ops_sm120"}[v], "tieops")):
             subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", build)], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "trace", link), "ops", engine[v]], check=True,
-                       env=dict(os.environ, TRACE_DATA="1"), stdout=subprocess.DEVNULL)
+                       env=dict(os.environ, TRACE_DATA="1", TRACE_SMS="80" if v == "86" else "48"), stdout=subprocess.DEVNULL)
     file = os.path.join(work, a.name + ".gguf")
     print("%s: a file of %d bytes" % (a.name, model(a.name, file)))
     tape, bad = Tape(), 0
-    for n in map(int, a.prompts.split(",")):
+    for n in map(int, (a.prompts or ("1,33,520" if a.name == "qwen3-new" else "1,33")).split(",")):
+        if n > 512 and a.name == "qwen3-new":
+            print("a smaller file, of %d bytes" % model("qwen3-long", file))
         ids = [(i * 79 + 13) % 1000 for i in range(n)]
         print("a prompt of %d, then a token" % n)
-        t = {v: traced(engine[v], file, work, ids, 2) for v in engine}
+        t = {v: traced(engine[v], file, work, ids, 2, new=a.name.endswith("-new")) for v in engine}
         scores = []
-        part(tape, "%s, %d token%s read, 1 written" % ({"qwen3": "Qwen3", "qwen35": "Qwen3.5"}[a.name], n, "s"[:n > 1]),
+        part(tape, "%s, %d token%s read, 1 written" % ({"qwen3": "Qwen3", "qwen35": "Qwen3.5"}[a.name.split("-")[0]], n, "s"[:n > 1]),
              t["86"], t["120"], scores)
         # (a Qwen3 file's Q6_K matrices read a prompt and a written token by different rows on the CPU too, docs/EXACT.md:
         # there only the prompt's scores can be asked for)
-        for k, s in enumerate(scores[:1 if a.name == "qwen3" else None] if a.cpu else []):
+        for k, s in enumerate(scores[:1 if a.name.startswith("qwen35") is False else None] if a.cpu else []):
             out = os.path.join(work, "cpu.f32")
             subprocess.run([a.cpu, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + [0] * k)), "-n", "1", "--exact",
                             "--dump-logits", out], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

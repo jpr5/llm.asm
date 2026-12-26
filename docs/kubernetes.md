@@ -84,8 +84,9 @@ Set `persistence.storageClass` where the cluster has no default class. A
 StatefulSet does not replace a pod that keeps failing when you upgrade it:
 after fixing the values, delete the pod (`kubectl -n tie delete pod tie-0`). To
 share one volume, give `persistence.existingClaim` (a Deployment then mounts
-it; use ReadWriteMany for more than one replica, with the file already in
-it, as two pods would download into the same place). Behind a proxy, add
+it; use ReadWriteMany for more than one replica. One pod downloads and the
+others wait for it, where the volume has file locks; where it has none, which the
+log says, put the file into it first). Behind a proxy, add
 `HTTPS_PROXY` to `env`.
 
 `modelFile` (`url`, `sha256`, `size`, `name`) makes the server download
@@ -170,7 +171,10 @@ helm install tie deploy/helm/tie --namespace tie --create-namespace \
 ```
 
 For Qwen3.5-4B, set `model=qwen3.5-4b-q4_k_m` and
-`image.tag=gpu-qwen3.5-4b-q4_k_m-$V`.  For another model, build the image
+`image.tag=gpu-qwen3.5-4b-q4_k_m-$V`.  The images that
+[download their model](../gpu/README.md#images-that-download-their-model) need a volume and more
+memory: use [`examples/nvidia-gpu-download.yaml`](../deploy/helm/tie/examples/nvidia-gpu-download.yaml)
+instead.  For another model, build the image
 ([gpu/README.md](../gpu/README.md#the-gpu-container)), push it to a registry of
 yours, and set `image.repository=REPOSITORY,image.tag=TAG`.
 

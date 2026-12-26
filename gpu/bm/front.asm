@@ -342,7 +342,8 @@ fe_ready:
     ret
 
 ; ---------------------------------------------------------------------------
-; fe_chat(rdi = messages, rsi = count, rdx = ids out, rcx = room, r8 = think, r9d = day, 0: today)
+; fe_chat(rdi = messages, rsi = count, rdx = ids out, rcx = room, r8 = think | FCF_ANSWER,
+; r9d = day, 0: today)
 ; -> rax ids, -1: they do not fit, -2: refused, rdx = why. chat_render's
 ; segments, encoded as the worker does a frame's. Starts fe_reply's state, and
 ; FI_DAY is the date in the prompt (0: it has none).
@@ -359,15 +360,21 @@ fe_chat:
     mov r13,rdx
     mov r14,rcx
     xor eax,eax
-    test r8d,r8d
+    test r8d,1
     mov ecx,CRF_THINK
     cmovnz eax,ecx
     mov [rel reply+CF_THINK],eax
     or eax,[rel tpl_flags]
+    xor r10d,r10d                       ; the reply's filter, from its start
+    test r8d,FCF_ANSWER
+    jz .flags
+    or eax,CRF_ANSWER
+    mov r10d,0x102                      ; (and CF_CHAN)
+.flags:
     mov [rbx+CR_FLAGS],rax
     mov rax,[rbx+CR_KIND]
     mov [rel reply+CF_KIND],eax
-    mov qword [rel reply+CF_STATE],0
+    mov [rel reply+CF_STATE],r10
     mov dword [rel info+FI_DAY],0
 %if ARCH_GG
     mov [rel day],r9d

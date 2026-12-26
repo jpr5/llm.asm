@@ -10,7 +10,7 @@
 %define FE_USER         24              ; (rdi = NUL-terminated text, rsi = ids out, rdx = room,
                                         ;   rcx = 1: a conversation starts, r8 = think) -> rax ids | -1
 %define FE_CHAT         32              ; (rdi = messages (bm.inc MSG_*), rsi = count, rdx = ids out,
-                                        ;   rcx = room, r8 = think, r9d = the date in the prompt,
+                                        ;   rcx = room, r8 = think | FCF_ANSWER, r9d = the date in the prompt,
                                         ;   days since 1970, 0: today) -> rax ids, -1: they do not
                                         ;   fit, -2: refused, rdx = why
 %define FE_READY        40              ; (rdi = out) -> rax bytes: READY's part after its first 36
@@ -36,6 +36,8 @@
 %define FR_HOST         0               ; u32 1: the host chooses its tokens, 0: the GPU's argmax is the answer
 %define FR_LP           4               ; u32 not 0: its tokens have log-probabilities (FE_LOGPROBS)
 %define FR_SIZE         8288
+%define FCF_ANSWER      2               ; FE_CHAT: the reply is JSON (structured output): gpt-oss and the
+                                        ;   others whose replies are messages start inside the answer's
 %define FI_VOCAB        0               ; u32 token ids
 %define FI_EOS1         4               ; u32 the tokens that end a reply
 %define FI_EOS2         8

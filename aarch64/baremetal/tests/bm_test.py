@@ -1236,7 +1236,7 @@ RECEIPT_REQUESTS = [
     ("json_schema", {"messages": [U("the invoice")], "max_tokens": 8, "seed": 0, "response_format": RF_INVOICE, "receipt": True}),
     ("receipt false", {"messages": [U("hello")], "max_tokens": 2, "receipt": False}),
     ("receipt not a boolean", {"messages": [U("hello")], "receipt": 1}),
-    ("too long, stream", {"messages": [U("x " * 3000)], "stream": True, "receipt": True}),
+    ("too long, stream", {"messages": [U("x " * 3000)], "stream": True, "seed": 1, "receipt": True}),
 ]
 
 
@@ -1245,7 +1245,8 @@ def cmd_receipt(args):
     end's for the same request, but for "created"; tie replay of one of them on the image; no
     receipt in a fast mode, or when LLM.CFG's fingerprint is of another check file. --part: the
     model stored in parts. With the GPU engine (scripts/gpu/bm.sh, vfio.sh null: --efi, --linux)
-    both servers refuse structured output, each in its own words."""
+    also every structured output request of the server test, whole answers and refusals
+    (gpu/vfio/choice_test.py holds that container to the CPU engine)."""
     fails = 0
     model, smp = args.model[0], args.smp[-1]
     tmp = tempfile.mkdtemp(prefix="bm-receipt-")
@@ -1299,13 +1300,13 @@ def cmd_receipt(args):
         gpu = "/gpu/" in str(args.efi)              # (the image's GPU engine sizes its own context, as with auto)
         go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")) + (("-ctx", "auto") if gpu else ()) + ple)
         full = ("max_tokens past the context", {"messages": [U("hello")], "max_tokens": 8192, "seed": 2, "receipt": True})
-        for name, body in RECEIPT_REQUESTS + ([full] if gpu else []):
+        schemas = [(n, b) for n, b in REQUESTS if "response_format" in (b if isinstance(b, str) else json.dumps(b))]
+        for name, body in RECEIPT_REQUESTS + ([full] + schemas if gpu else []):
             stream = isinstance(body, dict) and body.get("stream", False)
             a, b = (post(p, "/v1/chat/completions", body) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
             same = digest(a[0], a[1], a[2], stream) == digest(b[0], b[1], b[2], stream) and ra == rb
-            same = same or a[0] == b[0] == 400 and all(b"not supported by the GPU engine" in x[2] for x in (a, b))
-            want = a[0] == 200 and "receipt false" != name
+            want = a[0] == 200 and "receipt false" != name and "receipt" in body
             same = same and a[0] < 500                      # (both sides failing is no answer either)
             result(same and (ra is not None) == want, name, "%d, %s" % (a[0], "%d bytes" % len(ra) if ra else "no receipt"))
             if not same:

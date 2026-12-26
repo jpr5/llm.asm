@@ -67,8 +67,7 @@
 ; An embedding model (Qwen3-Embedding) answers POINT alone: its program ends
 ; in a vector, not in logits. Every other model answers GENERATE and SCORE.
 ;
-; Not yet: structured output (refused with a clear error), hidden vectors of a
-; model that is not an embedding model.
+; Not yet: hidden vectors of a model that is not an embedding model.
 ;
 ; Exact mode (docs/EXACT.md: the CPU engines' bytes; docs/GPU-OPS.md, "Exact
 ; mode"): --exact in engine=, or TIE_EXACT=1 in the user data
@@ -1008,10 +1007,6 @@ engine_start:
     jne .r
     cmp dword [rbx+GR_KIND],0
     jne .frame
-    lea rcx,[rel s_no_schema]
-    mov eax,GEN_BAD_SCHEMA
-    cmp dword [rbx+GR_GKIND],0
-    jne .why
     lea rcx,[rel s_embed_only]
     mov eax,GEN_BAD_REQUEST
     cmp byte [rel g_embed],0
@@ -1022,6 +1017,10 @@ engine_start:
     mov rdx,[rel g_ids]
     mov r8,[rbx+GR_FLAGS]
     and r8d,GRF_THINK
+    cmp dword [rbx+GR_GKIND],0          ; structured output: where a reply is messages, the
+    je .ask                             ; answer's is open
+    or r8d,FCF_ANSWER
+.ask:
     mov r9d,[rbx+GR_DAY]
     mov rax,[rel g_fe]
     call [rax+FE_CHAT]
@@ -1032,15 +1031,44 @@ engine_start:
     mov rcx,[rcx+FE_DATA]
     mov ecx,[rcx+FI_DAY]                ; (for the receipt)
     mov [rbx+GR_DAY],ecx
-    lea rdi,[rel g_rec]                 ; no grammar, bias or log-probabilities
-    xor esi,esi
+    lea rdi,[rel g_rec]                 ; its grammar; no bias, no log-probabilities
+    mov esi,[rbx+GR_GKIND]
+    xor ecx,ecx
+    cmp esi,2
+    cmove ecx,[rbx+GR_SCHEMA_LEN]
+    mov rdx,[rbx+GR_SCHEMA]
     mov rax,[rel g_fe]
     mov rax,[rax+FE_GRAMMAR]
     call call_es
+    test eax,eax
+    jnz .schema
     mov rdi,rbx
     call gen_begin
     mov byte [rel g_filter],1
     jmp .r
+.schema:                                ; refused: as engine/asmllm.asm says it
+    lea rcx,[rel s_no_mem_now]
+    mov eax,GEN_BAD_REQUEST
+    test rdx,rdx
+    jz .why
+    lea rdi,[rel g_errmsg]
+    lea rsi,[rel s_rf_prefix]
+    mov ecx,17
+    rep movsb
+    mov rsi,rdx
+    mov ecx,255-17
+.msg:
+    lodsb
+    stosb
+    test al,al
+    jz .said
+    dec ecx
+    jnz .msg
+    mov byte [rdi],0
+.said:
+    lea rcx,[rel g_errmsg]
+    mov eax,GEN_BAD_SCHEMA
+    jmp .why
 .not:
     cmp rax,-1
     mov eax,GEN_TOO_LONG
@@ -1420,7 +1448,8 @@ s_no_program:   db "no graph program serves this model: a tensor it needs is mis
 s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0
 %endif
 s_no_blackwell: db "no graph program serves this model on a Blackwell GPU: a kernel it needs is missing there; Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B run", 10, 0
-s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
+s_rf_prefix:    db "response_format: "
+s_no_mem_now:   db "out of memory", 0
 s_no_sampling:  db "sampling (temperature above 0), structured output, logit_bias and logprobs are not available: the GPU engine had no memory for the logits at boot; use temperature 0 without them", 0
 s_fallback:     db "gpu engine: no graph program serves this model; upstream's Qwen3.5 engine instead", 10, 0
 s_no_sampler:   db "gpu engine: no memory for the sampler's logits: only temperature 0 will be served, without a schema, logit_bias or logprobs", 10, 0
@@ -1454,6 +1483,7 @@ bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_
 section .bss
 alignb 16
 g_env:          resb QE_SIZE
+g_errmsg:       resb 256                ; a refused schema's message
 g_ops:          resq 8
 g_info:         resb LI_SIZE
 g_hud:          resb 128

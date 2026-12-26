@@ -733,7 +733,12 @@ MR_FOUR    .req    x21
         .endif
 .endm
 .macro  MR_RULE_MX
+        ADDR    x9, g_xgrp
+        ldr     x9, [x9]
+        cmp     x9, #0
         mov     x9, #6                          // 6: MXFP4 rows, never repacked
+        mov     x10, #10                        // 10: the same in groups of 16 (q40.inc)
+        csel    x9, x9, x10, eq
         str     x9, [sp, #PL_FMT]
 .endm
 .macro  MR_RULE_Q4                              // runs 0 .. mr_n - 1 at sp: what the engine has them as
@@ -745,10 +750,26 @@ MR_FOUR    .req    x21
 .macro  MR_RULE_Q8
         GM_Q8   mr_n
 .endm
-.macro  MR_RULE_XQ8
+.macro  MR_BASE_XQ8
         GM_Q8   mr_n
         mov     x9, #5                          // 5: Q8_0 rows, never repacked
         str     x9, [sp, #PL_FMT]
+.endm
+.macro  MR_GRP                                  // 5, 4 -> 11, 12: the same in groups of 16 (q40.inc,
+        .ifndef A64_PORTABLE                    // q4g.inc), for the CPU engine
+        ADDR    x9, g_xgrp
+        ldr     x9, [x9]
+        cbz     x9, 1109f
+        ldr     x9, [sp, #PL_FMT]
+        mov     x10, #16
+        sub     x9, x10, x9
+        str     x9, [sp, #PL_FMT]
+1109:
+        .endif
+.endm
+.macro  MR_RULE_XQ8
+        MR_BASE_XQ8
+        MR_GRP
 .endm
 .macro  MR_RULE_XQ5
         .ifndef A64_PORTABLE
@@ -772,7 +793,7 @@ MR_FOUR    .req    x21
         MR_RULE_XQ8
 1108:
 .endm
-.macro  MR_RULE_XQ4
+.macro  MR_BASE_XQ4
         GM_QT   mr_n
         ldr     x9, [sp, #PL_FMT]
         cmp     x9, #2                          // 4: Q4_K rows, 5: Q8_0 rows, neither repacked
@@ -781,12 +802,16 @@ MR_FOUR    .req    x21
         csel    x9, x10, x11, eq
         str     x9, [sp, #PL_FMT]
 .endm
+.macro  MR_RULE_XQ4
+        MR_BASE_XQ4
+        MR_GRP
+.endm
 .macro  MR_RULE_XNV                             // NVFP4 as it is, else Q4_K as it is, else Q8_0
         mov     x9, #8
         ldr     x10, [sp, #PL_RUNS + 16]
         cmp     x10, #MF_GG_NVFP4
         b.eq    1105f
-        MR_RULE_XQ4
+        MR_BASE_XQ4
 1105:
         str     x9, [sp, #PL_FMT]
 .endm
@@ -795,7 +820,7 @@ MR_FOUR    .req    x21
         ldr     x10, [sp, #PL_RUNS + 16]
         cmp     x10, #MF_GG_NVFP4
         b.eq    1106f
-        MR_RULE_XQ8
+        MR_BASE_XQ8
 1106:
         str     x9, [sp, #PL_FMT]
 .endm
@@ -4542,7 +4567,12 @@ gg_tname:
         mov     x3, \rows
         bl      gg_tensor
         stp     x0, \rows, [sp, #PL_RUNS + \seg * 32]
+        ADDR    x9, g_xgrp
+        ldr     x9, [x9]
+        cmp     x9, #0
         mov     x9, #MF_GG_MXFP4
+        mov     x10, #MF_GG_MXG
+        csel    x9, x9, x10, eq
         str     x9, [sp, #PL_RUNS + \seg * 32 + 16]
 .endm
 
@@ -6377,6 +6407,21 @@ gg_add_mat:
         mov     x13, #1
         stp     x13, x3, [x19, #ME_FMT]
         mov     x21, #0
+        sub     x13, x12, #11                   // 11, 12: Q8_0, Q4_K rows in groups of 16 (the
+        cmp     x13, #1                         // experts), types 11, 10; q8g_put, q4g_put make them
+        b.hi    18f
+        mov     x21, #2
+        lsl     x12, x13, #1
+        b       11f
+18:
+        cmp     x12, #10                        // 10: MXFP4 rows in groups of 16: K/2 + K/32
+        b.ne    17f                             // bytes, type 9
+        mov     x20, #9
+        lsr     x9, x1, #1
+        add     x9, x9, x1, lsr #5
+        mov     x21, #1
+        b       1f
+17:
         cmp     x12, #6                         // 6: MXFP4 rows, never repacked (gpt-oss's
         b.ne    13f                             // experts): K/2 + K/32 bytes, type 5
         mov     x20, #5
@@ -6442,6 +6487,22 @@ gg_add_mat:
         stp     x20, x2, [x19, #ME_TYPE]
         str     xzr, [x19, #ME_XROWS]
         mov     x0, #0
+        .ifndef A64_PORTABLE
+        cmp     x21, #2
+        b.ne    4f
+        cmp     x20, #0
+        mov     x9, #11
+        mov     x10, #10
+        csel    x20, x9, x10, eq
+        str     x20, [x19, #ME_TYPE]
+        ADDR    x0, q8g_put
+        ADDR    x9, q4g_put
+        csel    x0, x0, x9, eq
+        ldr     x1, [x19, #ME_BYTES]
+        mov     x2, #0
+        b       2f
+4:
+        .endif
         cbnz    x21, 3f
         ldr     x0, [x19, #ME_M]
         mov     x2, x20
@@ -7534,6 +7595,266 @@ gg_mx_rows:
 3:
         ret
         .size gg_mx_rows, . - gg_mx_rows
+
+// gg_mxg_rows(x0 src, x1 dst, x2 rows, a multiple of 16, x3 K): the same rows in
+// groups of 16 (q40.inc): the codes laid out as gg_q40g_rows does, as they are,
+// each block's scale bytes after them. Leaf; clobbers x0-x2, x9-x17.
+        .type gg_mxg_rows, %function
+gg_mxg_rows:
+        lsr     x9, x3, #5                      // blocks per row
+        add     x10, x9, x9, lsl #4             // bytes of a file row
+        cbz     x2, 4f
+1:
+        mov     x11, #0                         // row in the group
+2:
+        add     x13, x1, #256                   // its scale bytes
+        add     x13, x13, x11
+        mov     x14, x0
+        mov     x15, x9
+        ADDR    x12, g_q40_mm
+        ldr     x12, [x12]
+        cbz     x12, 5f
+        add     x12, x1, x11, lsl #3            // its 8 bytes of the first vectors
+3:
+        ldrb    w16, [x14]
+        strb    w16, [x13]
+        add     x13, x13, #272
+        ldur    x16, [x14, #1]
+        ldur    x17, [x14, #9]
+        add     x14, x14, #17
+        str     x16, [x12]
+        str     x17, [x12, #128]
+        add     x12, x12, #272
+        subs    x15, x15, #1
+        b.ne    3b
+        b       7f
+5:
+        add     x12, x1, x11, lsl #2            // no i8mm: its 4 bytes
+6:
+        ldrb    w16, [x14]
+        strb    w16, [x13]
+        add     x13, x13, #272
+        ldur    x16, [x14, #1]
+        ldur    x17, [x14, #9]
+        add     x14, x14, #17
+        str     w16, [x12]
+        lsr     x16, x16, #32
+        str     w16, [x12, #64]
+        str     w17, [x12, #128]
+        lsr     x17, x17, #32
+        str     w17, [x12, #192]
+        add     x12, x12, #272
+        subs    x15, x15, #1
+        b.ne    6b
+7:
+        add     x0, x0, x10
+        add     x11, x11, #1
+        cmp     x11, #16
+        b.lo    2b
+        add     x1, x1, x10, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+4:
+        ret
+        .size gg_mxg_rows, . - gg_mxg_rows
+
+        .ifndef A64_PORTABLE
+.macro  GP_Z    x, y                            // v<y> .. v<y + 15> = v<x> .. in the order 0, 8, 1, 9, .. by bytes
+        .irp    i, 0, 1, 2, 3, 4, 5, 6, 7
+        GP_Z1   (\y + 2 * \i), (\y + 2 * \i + 1), (\x + \i), (\x + \i + 8)
+        .endr
+.endm
+.macro  GP_Z1   a, b, c, d
+        .word   0x4E003800 | (\a) | (\c) << 5 | (\d) << 16 // zip1 v<a>.16b, v<c>.16b, v<d>.16b
+        .word   0x4E007800 | (\b) | (\c) << 5 | (\d) << 16 // zip2 v<b>.16b, ..
+.endm
+        .endif
+// q8g_put, q4g_put(x0 where row 0 of the engine's Q8_0 (Q4_K) rows would be, x1 r0,
+// x2 r1, x3 K, x4 the matrix): rows [r0, r1), whole groups of 16, into it in groups
+// (q40.inc, q4g.inc). Clobbers x0-x2, x5-x17, v0-v7, v16-v31.
+        .ifndef A64_PORTABLE
+// 16 bytes at \o of four rows (x12-x15) to four vectors of four bytes of each, at x16 + 0, \d, ..
+.macro  GP_T4   o, d
+        ldr     q0, [x12, #\o]
+        ldr     q1, [x13, #\o]
+        ldr     q2, [x14, #\o]
+        ldr     q3, [x15, #\o]
+        zip1    v4.4s, v0.4s, v1.4s
+        zip2    v5.4s, v0.4s, v1.4s
+        zip1    v6.4s, v2.4s, v3.4s
+        zip2    v7.4s, v2.4s, v3.4s
+        zip1    v0.2d, v4.2d, v6.2d
+        zip2    v1.2d, v4.2d, v6.2d
+        zip1    v2.2d, v5.2d, v7.2d
+        zip2    v3.2d, v5.2d, v7.2d
+        str     q0, [x16]
+        str     q1, [x16, #\d]
+        str     q2, [x16, #2 * \d]
+        str     q3, [x16, #3 * \d]
+.endm
+// 16 bytes at \o of two rows (x12, x13) to two vectors of eight bytes of each
+.macro  GP_T2   o, d
+        ldr     q0, [x12, #\o]
+        ldr     q1, [x13, #\o]
+        zip1    v2.2d, v0.2d, v1.2d
+        zip2    v3.2d, v0.2d, v1.2d
+        str     q2, [x16]
+        str     q3, [x16, #\d]
+.endm
+        .type q8g_put, %function
+q8g_put:
+        add     x9, x3, x3, lsr #4              // bytes of a row
+        madd    x0, x1, x9, x0
+        madd    x4, x1, x9, x4                  // (a group: 16 rows' bytes)
+        sub     x2, x2, x1
+        ADDR    x5, g_q40_mm
+        ldr     x5, [x5]
+1:
+        cbz     x2, 9f
+        mov     x6, #0                          // the block's codes in a row
+        add     x8, x0, x3                      // its scale in row 0
+2:
+        add     x12, x0, x6
+        mov     x17, x4
+        cbz     x5, 4f
+        mov     x7, #8                          // pairs of rows
+3:
+        add     x13, x12, x9
+        mov     x16, x17
+        GP_T2   0, 256
+        add     x16, x17, #16
+        GP_T2   16, 256
+        add     x17, x17, #32
+        add     x12, x13, x9
+        subs    x7, x7, #1
+        b.ne    3b
+        b       6f
+4:
+        mov     x7, #4                          // four rows at a time
+5:
+        add     x13, x12, x9
+        add     x14, x13, x9
+        add     x15, x14, x9
+        mov     x16, x17
+        GP_T4   0, 128
+        add     x16, x17, #16
+        GP_T4   16, 128
+        add     x17, x17, #32
+        add     x12, x15, x9
+        subs    x7, x7, #1
+        b.ne    5b
+6:
+        add     x4, x4, #512
+        mov     x7, #16
+        mov     x12, x8
+7:
+        ldrh    w13, [x12]
+        add     x12, x12, x9
+        strh    w13, [x4], #2
+        subs    x7, x7, #1
+        b.ne    7b
+        add     x8, x8, #2
+        add     x6, x6, #32
+        cmp     x6, x3
+        b.lo    2b
+        add     x0, x0, x9, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+9:
+        ret
+        .size q8g_put, . - q8g_put
+
+        .type q4g_put, %function
+q4g_put:
+        stp     d8, d9, [sp, #-64]!
+        stp     d10, d11, [sp, #16]
+        stp     d12, d13, [sp, #32]
+        stp     d14, d15, [sp, #48]
+        lsr     x9, x3, #1
+        add     x9, x9, x3, lsr #4              // bytes of a row
+        madd    x0, x1, x9, x0
+        madd    x4, x1, x9, x4
+        sub     x2, x2, x1
+        ADDR    x5, g_q40_mm
+        ldr     x5, [x5]
+1:
+        cbz     x2, 9f
+        lsr     x11, x3, #8                     // super-blocks
+        mov     x6, x0                          // the super-block's codes, its header in row 0
+        add     x8, x0, x3, lsr #1
+2:
+        mov     x12, x6
+        mov     x17, x4
+        cbz     x5, 4f
+        mov     x7, #8
+3:
+        add     x13, x12, x9
+        mov     x16, x17
+        .irp    o, 0, 16, 32, 48, 64, 80, 96, 112
+        GP_T2   \o, 128
+        add     x16, x16, #256
+        .endr
+        add     x17, x17, #16
+        add     x12, x13, x9
+        subs    x7, x7, #1
+        b.ne    3b
+        b       6f
+4:
+        mov     x7, #4
+5:
+        add     x13, x12, x9
+        add     x14, x13, x9
+        add     x15, x14, x9
+        mov     x16, x17
+        .irp    o, 0, 16, 32, 48, 64, 80, 96, 112
+        GP_T4   \o, 64
+        add     x16, x16, #256
+        .endr
+        add     x17, x17, #16
+        add     x12, x15, x9
+        subs    x7, x7, #1
+        b.ne    5b
+6:
+        // the 16 headers, byte k of each row into vector k (four rounds of zips): d and dmin
+        // (bytes 0-3), the scales' and mins' low bits (4-11), their high ones (12-15)
+        mov     x12, x8
+        .irp    r, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+        ldr     q\r, [x12]
+        add     x12, x12, x9
+        .endr
+        GP_Z    0, 16
+        GP_Z    16, 0
+        GP_Z    0, 16
+        GP_Z    16, 0
+        add     x12, x4, #2048
+        zip1    v16.16b, v0.16b, v1.16b
+        zip2    v17.16b, v0.16b, v1.16b
+        zip1    v18.16b, v2.16b, v3.16b
+        zip2    v19.16b, v2.16b, v3.16b
+        stp     q4, q5, [x12]
+        stp     q6, q7, [x12, #32]
+        stp     q8, q9, [x12, #64]
+        stp     q10, q11, [x12, #96]
+        stp     q12, q13, [x12, #128]
+        stp     q14, q15, [x12, #160]
+        stp     q16, q17, [x12, #192]
+        stp     q18, q19, [x12, #224]
+        add     x6, x6, #128
+        add     x8, x8, #16
+        add     x4, x4, #2304
+        subs    x11, x11, #1
+        b.ne    2b
+        add     x0, x0, x9, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+9:
+        ldp     d10, d11, [sp, #16]
+        ldp     d12, d13, [sp, #32]
+        ldp     d14, d15, [sp, #48]
+        ldp     d8, d9, [sp], #64
+        ret
+        .size q4g_put, . - q4g_put
+        .endif
 
 // gg_nv_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF NVFP4 rows (K/64 blocks of
 // 4 scale bytes and 32 code bytes) to the engine's (nv.inc): the code bytes of
@@ -9094,6 +9415,7 @@ gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
         .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
         .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s, gg_nv_rows, gg_q40g_rows
+        .quad   gg_mxg_rows
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -9182,7 +9504,9 @@ gg_specials:
         .bss
         .balign 8
         .global g_q40_mm
-g_q40_mm:       .skip   8                       // 1: i8mm (main.s): the layout of Q4_0 rows in groups (q40.inc)
+g_q40_mm:       .skip   8                       // 1: i8mm (main.s): the layout of rows in groups (q40.inc, q4g.inc)
+        .global g_xgrp
+g_xgrp:         .skip   8                       // 1: the experts' Q8_0, Q4_K rows in groups of 16 (main.s: the CPU engine)
 g_gg_q6:        .skip   8                       // 1: Q6_K matrices keep their rows (main.s mode_settle)
 g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
 g_tplf2:        .skip   8                       // HDR_FLAG2_* of the chat template

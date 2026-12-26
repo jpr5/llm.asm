@@ -61,6 +61,8 @@ extern g_q8f_on
 extern g_q8amx
 extern q40_slot
 extern q40_rows
+extern q5g_rows
+extern q8g_rows
 
 %define NR_LOGIT        0               ; a route's scratch (nme_logit .. nme_w)
 %define NR_PROB         (NME_MAX_E * 4)
@@ -504,8 +506,8 @@ nme_tail:
     mov     rcx, [rbx + CTX_DIM]
     rep     stosd
     cmp     byte [r12 + GHL_EWT], 2
-    jne     .rows
-    call    nme_tail_g                  ; Q4_0 rows in groups: nme_yk
+    jb      .rows
+    call    nme_tail_g                  ; rows in groups: nme_yk
     jmp     .hq_sum
 .rows:
 %if Q4_ON
@@ -699,7 +701,7 @@ nmg_room:
     mov     rdx, [rel g_gh_lt]
 .l:
     cmp     byte [rdx + GHL_EWT], 2
-    je      .g
+    jae     .g
     add     rdx, GHL_SZ
     dec     rcx
     jnz     .l
@@ -800,8 +802,8 @@ nmg_run:
     add     rsp, 8
     ret
 
-; NMG_ROWS stack, rows of an expert, K, items: the body of nmg_j_up, nmg_j_dn
-%macro NMG_ROWS 4
+; NMG_ROWS stack, rows of an expert, K, items, its GHL_EWT: the body of nmg_j_up, nmg_j_dn
+%macro NMG_ROWS 5
     push    rbx
     push    r12
     push    r13
@@ -829,14 +831,23 @@ nmg_run:
     shl     rsi, 4
     lea     rax, [rel %4]
     add     rsi, rax
-    mov     rdi, %3                     ; its rows: 9 K / 16 bytes each
-    lea     rdi, [rdi + rdi*8]
+    movzx   eax, byte [r15 + %5]        ; its rows: 9, 11 or 17 K / 16 bytes each
+    lea     r10, [rel nmg_kt]
+    movzx   edi, byte [r10 + rax]
+    imul    rdi, %3
     shr     rdi, 4
     imul    rdi, %2
     imul    rdi, rcx
     add     rdi, [r15 + %1]
     mov     rcx, %3
-    call    q40_rows
+    lea     r10, [rel q40_rows]
+    cmp     eax, 3
+    jb      %%k
+    lea     r10, [rel q5g_rows]
+    je      %%k
+    lea     r10, [rel q8g_rows]
+%%k:
+    call    r10
     inc     r12
     jmp     %%lp
 %%done:
@@ -848,9 +859,9 @@ nmg_run:
     ret
 %endmacro
 nmg_j_up:
-    NMG_ROWS GHL_EUP, [rel g_nme_f], [rbx + CTX_DIM], nmg_iu
+    NMG_ROWS GHL_EUP, [rel g_nme_f], [rbx + CTX_DIM], nmg_iu, GHL_EWT
 nmg_j_dn:
-    NMG_ROWS GHL_EDN, [rbx + CTX_DIM], [rel g_nme_f], nmg_id
+    NMG_ROWS GHL_EDN, [rbx + CTX_DIM], [rel g_nme_f], nmg_id, GHL_EWT + 1
 
 ; nmg_j_h(rdi = p0, rsi = p1): pool job, pairs [p0, p1): h = relu(up)^2 into
 ; the pair's slot
@@ -1110,7 +1121,7 @@ nme_chunk:
     imul    r12, rdi, GHL_SZ
     add     r12, [rel g_gh_lt]
     cmp     byte [r12 + GHL_EWT], 2
-    jne     .rows
+    jb      .rows
     call    nme_chunk_g
     pop     r12
     ret
@@ -1287,6 +1298,7 @@ nme_d1:         dq 0x3FF0000000000000
 nme_ninf:       dd 0xFF800000
 nme_clamp:      dd 0x38800000           ; 2^-14 = 6.103515625e-5
 nme_one:        dd 0x3F800000
+nmg_kt:         db 0, 0, 9, 11, 17      ; by GHL_EWT: 16ths of K a row's bytes are
 
 section .bss
 alignb 64

@@ -19,6 +19,8 @@ Unsloth's UD-Q4_K_M mixes types by layer: the experts' gate and up are IQ4_XS in
 
 `--ple` is llama.cpp's flag for the same thing. The engine maps the table read-only and reads 16 rows of 128 values per token (IQ4_NL, Q8_0, F32, F16 or BF16 rows; the header and every head's rows are checked against the file). Without `--ple` the engine stops with one line saying so.
 
+While it loads the model, the engine has the kernel read the whole table into the page cache, when at least twice the table's size of memory is free (`q4_ple_warm`).  A start with the table not yet in memory therefore takes as long as the disk needs for 11.5 GB more.  On a machine with less memory the table is read as the tokens need it, which slows the first prompts.
+
 Through the server the table is `-ple` / `PLE_PATH` ([server/README.md](../server/README.md)). It is checked at start, downloaded and measured as the model is. The container row `qwen4-35b-a3b-ud-q4_k_m` pins both files ([DISTRIBUTION.md](DISTRIBUTION.md#rows-past-a-hosted-runner)).
 
 ## The model
@@ -59,7 +61,7 @@ Exact mode gives the same bytes at every thread count, prompts in chunks or one 
 
 ## How the x86 engine runs it
 
-`shared/qwen4.inc` is the ARM module's code on the x86 engine's primitives (the same names, the same arithmetic): `qwen4_forward`, the PLE table (`q4_ple_open`, `q4_ple_row`), the indexer (`q4_idx_key`, `q4_idx_sel`, `q4_gather_att`), the mixers (`q4_mix_one`). It reuses the Qwen3.5 build's DeltaNet layer, `q35_mm` (the layer's projections by their weight types), `ga_attend` and `moe_ffn`. The indexer's gathered cells stand for the paged KV cache meanwhile: their K and V rows copied to a buffer laid out as the cache is, its own block table, head stride and V offset in `g_ctx` for the one `ga_attend`. What it adds elsewhere, all behind `g_q4_on`:
+`shared/qwen4.inc` is the ARM module's code on the x86 engine's primitives (the same names, the same arithmetic): `qwen4_forward`, the PLE table (`q4_ple_open`, `q4_ple_row`), the indexer (`q4_idx_key`, `q4_idx_sel`, `q4_gather_att`), the mixers (`q4_mix_one`). It reuses the Qwen3.5 build's DeltaNet layer, `q35_mm` (the layer's projections by their weight types), `ga_attend` and `moe_ffn`. In a prompt chunk the mixers' steps between two matrices (norms, gates, the streams' update) run once for all of the chunk's tokens, across the pool (`q4_pj`). The indexer's gathered cells stand for the paged KV cache meanwhile: their K and V rows copied, by all threads (`q4_gather_rows`, on ARM too), to a buffer laid out as the cache is, its own block table, head stride and V offset in `g_ctx` for the one `ga_attend`. What it adds elsewhere, all behind `g_q4_on`:
 
 - `gguf.asm`: `qwen4exp` read as `qwen35moe` with its own keys (`g_q4k`, `gg_q4_check`), the image's Qwen3.5 layer table with zeros in the norms' places, `attn_qkv_gate` as one `W_proj` run, `ssm_beta_alpha` as the beta and alpha float32 rows; the family's own tensors after the LM head (`gg_walk_q4`, addresses into `q4_lt`, `g_q4g`); the MTP block left out; the template by its hash;
 - `transformer.asm`: `transformer_forward` -> `qwen4_forward`; `transformer_prefill`: chunks of up to 128 tokens through `q35b_chunk` below position 2050, then one token at a time; the DeltaNet output gate `sigmoid(z)`; `q35b_mm_run` and `q35b_size` for the family's matrices;

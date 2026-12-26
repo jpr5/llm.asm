@@ -1,7 +1,7 @@
 // ============================================================================
-// q40.inc -- Q4_0 rows in groups of 16 (engine weight type 8), included by
-// moe.inc: Nemotron 3.5 Lightning's experts. Not in the ARMv8.0 build, which
-// keeps them as Q8_0 rows.
+// q40.inc -- Q4_0, MXFP4 and Q8_0 rows in groups of 16 (engine weight types 8,
+// 9, 11), included by moe.inc: the experts of the mixtures (q4g.inc has the Q4_K
+// ones). Not in the ARMv8.0 build, which keeps them as rows.
 //
 // The file's Q4_0 blocks (w = d * (c - 8), c four bits) rearranged at load
 // with no arithmetic (gguf.s gg_q40g_rows), K/2 + K/16 bytes a row as in the
@@ -25,6 +25,15 @@
 // rows with the codes c - 8 on every chip. smmla (i8mm, g_q40_mm) four or two
 // items at a time, a lone one with sdot; without i8mm sdot, four, two or one.
 //
+// mxg_rows, the same for MXFP4 rows in groups (gguf.s gg_mxg_rows), K/2 + K/32
+// bytes a row: blocks of 272 bytes, the codes laid out as above but as in the
+// file (v(code), the doubled E2M1 values of mx.inc, looked up here), then 16
+// scale bytes e (d as in mx.inc). T_b = sum(v * x); a NaN is x86's, as there.
+//
+// q8g_rows, the same for Q8_0 rows in groups (gguf.s q8g_put), K + K/16 bytes a
+// row: blocks of 544 bytes, for each vector above two, the codes of its low and of
+// its high nibbles, then the scales. T_b = sum(c * x): the Q8_0 rows' own steps.
+//
 // x5-x8 the items' codes, x9-x12 their scales, x13 blocks left, x14 the lane's
 // F (4 x 64 bytes a lane, then t; Q40_FS bytes an item), x15 the lane's
 // offset, x16 blocks left before the tail, x17 -> x0's cursor
@@ -34,6 +43,61 @@
         .equ    Q40_FRAME,      112
 
         .arch_extension i8mm                    // (smmla only with g_q40_mm)
+
+// the nibbles of v<b> into v<a> (low), v<b> (high): 16 (c - 8), or v(c) with v29
+// = the values; Q8_0 rows: both are codes as they are
+.macro  Q40_DEC a, b
+        .if     Q40_MX == 2
+        .exitm
+        .endif
+        .if     Q40_MX
+        and     v\a\().16b, v\b\().16b, v28.16b
+        ushr    v\b\().16b, v\b\().16b, #4
+        tbl     v\a\().16b, {v29.16b}, v\a\().16b
+        tbl     v\b\().16b, {v29.16b}, v\b\().16b
+        .else
+        shl     v\a\().16b, v\b\().16b, #4
+        and     v\b\().16b, v\b\().16b, v28.16b
+        .endif
+.endm
+.macro  Q40_D1 i
+        ushl    v16.4s, v30.4s, v\i\().4s       // e < 2: 0x00200000 << e
+        cmhi    v17.4s, v18.4s, v\i\().4s
+        shl     v\i\().4s, v\i\().4s, #23       // else (e - 1) << 23
+        sub     v\i\().4s, v\i\().4s, v31.4s
+        bit     v\i\().16b, v16.16b, v17.16b
+.endm
+.macro  Q40_NAN r
+        cmeq    v18.4s, v\r\().4s, v16.4s
+        bit     v\r\().16b, v17.16b, v18.16b
+.endm
+// the 16 rows' d into v24-v27; clobbers v16-v19, v30, v31 (Q4_0: none)
+.macro  Q40_D
+        .if     Q40_MX == 1
+        ldr     q25, [x17, #256]
+        ushll   v24.8h, v25.8b, #0
+        ushll2  v26.8h, v25.16b, #0
+        ushll2  v25.4s, v24.8h, #0
+        ushll   v24.4s, v24.4h, #0
+        ushll2  v27.4s, v26.8h, #0
+        ushll   v26.4s, v26.4h, #0
+        movi    v30.4s, #0x20, lsl #16          // 2^-128
+        movi    v31.4s, #0x80, lsl #16          // 1 << 23
+        movi    v18.4s, #2
+        Q40_D1  24
+        Q40_D1  25
+        Q40_D1  26
+        Q40_D1  27
+        add     x17, x17, #272
+        .else
+        ldp     q25, q27, [x17, #Q40_CB]
+        fcvtl   v24.4s, v25.4h
+        fcvtl2  v25.4s, v25.8h
+        fcvtl   v26.4s, v27.4h
+        fcvtl2  v27.4s, v27.8h
+        add     x17, x17, #Q40_CB + 32
+        .endif
+.endm
 
 // one block: u units, mm = 1: a unit is two items (smmla), 0: one (sdot);
 // 2: one, rows laid out for sdot by element
@@ -60,14 +124,12 @@
         movi    v14.4s, #0
         movi    v15.4s, #0
         .endif
+        .if     Q40_MX == 1
+        ldr     q29, [x0]
+        .endif
         Q40_HALF \u, \mm, 0
         Q40_HALF \u, \mm, 1
-        ldp     q25, q27, [x17, #256]           // the rows' d
-        fcvtl   v24.4s, v25.4h
-        fcvtl2  v25.4s, v25.8h
-        fcvtl   v26.4s, v27.4h
-        fcvtl2  v27.4s, v27.8h
-        add     x17, x17, #288
+        Q40_D
         .if     \mm
         Q40_ACC 0, x9, uzp1, 0, 1, 2, 3, 4, 5, 6, 7
         Q40_ACC 1, x10, uzp2, 0, 1, 2, 3, 4, 5, 6, 7
@@ -118,11 +180,14 @@
 
 // vectors p, p + 1 of half c into the totals a, b (unit 0), e, f (unit 1)
 .macro  Q40_PAIR u, mm, c, p, a, b, e, f
+        .if     Q40_MX == 2
+        ldp     q20, q21, [x17, #256 * \c + 32 * \p]
+        ldp     q22, q23, [x17, #256 * \c + 32 * \p + 32]
+        .else
         ldp     q21, q23, [x17, #128 * \c + 16 * \p]
-        shl     v20.16b, v21.16b, #4
-        and     v21.16b, v21.16b, v28.16b
-        shl     v22.16b, v23.16b, #4
-        and     v23.16b, v23.16b, v28.16b
+        .endif
+        Q40_DEC 20, 21
+        Q40_DEC 22, 23
         .if     \mm
         smmla   v\a\().4s, v20.16b, v16.16b
         smmla   v\b\().4s, v22.16b, v16.16b
@@ -163,7 +228,11 @@
 .macro  Q40_ACC1 i, q, op, a, b, ws
         \op     v30.4s, v\a\().4s, v\b\().4s
         fmul    v31.4s, v\ws\().4s, v29.s[0]
+        .if     Q40_MX
+        scvtf   v30.4s, v30.4s
+        .else
         scvtf   v30.4s, v30.4s, #4
+        .endif
         ldr     q23, [x14, #\i * Q40_FS + 16 * \q]
         fmla    v23.4s, v30.4s, v31.4s
         str     q23, [x14, #\i * Q40_FS + 16 * \q]
@@ -180,16 +249,14 @@
         Q40_LX  2, x7, 8, 9, 10, 11, 20, 21
         Q40_LX  3, x8, 12, 13, 14, 15, 22, 23
         .endif
+        .if     Q40_MX == 1
+        ldr     q29, [x0]
+        .endif
         .irp    z, 0, 1, 2, 3
         Q40_LV  \n, \z, 0, 0, 1, 4, 5, 8, 9, 12, 13
         Q40_LV  \n, \z, 2, 2, 3, 6, 7, 10, 11, 14, 15
         .endr
-        ldp     q25, q27, [x17, #256]           // the rows' d
-        fcvtl   v24.4s, v25.4h
-        fcvtl2  v25.4s, v25.8h
-        fcvtl   v26.4s, v27.4h
-        fcvtl2  v27.4s, v27.8h
-        add     x17, x17, #288
+        Q40_D
         Q40_LACC 0, x9, 0, 1, 2, 3
         .if     \n >= 2
         Q40_LACC 1, x10, 4, 5, 6, 7
@@ -208,11 +275,14 @@
 .endm
 // vectors 4 z + q, + q + 1: totals a, b of item 0, c, d of 1, e, f of 2, g, h of 3
 .macro  Q40_LV  n, z, q, a, b, c, d, e, f, g, h
+        .if     Q40_MX == 2
+        ldp     q24, q25, [x17, #128 * \z + 32 * \q]
+        ldp     q26, q27, [x17, #128 * \z + 32 * \q + 32]
+        .else
         ldp     q25, q27, [x17, #64 * \z + 16 * \q]
-        shl     v24.16b, v25.16b, #4
-        and     v25.16b, v25.16b, v28.16b
-        shl     v26.16b, v27.16b, #4
-        and     v27.16b, v27.16b, v28.16b
+        .endif
+        Q40_DEC 24, 25
+        Q40_DEC 26, 27
         Q40_LD  \z, \a, \b, 16, 17
         .if     \n >= 2
         Q40_LD  \z, \c, \d, 18, 19
@@ -230,23 +300,30 @@
 .endm
 .macro  Q40_LACC i, xs, a, b, c, d
         ldr     s29, [\xs], #4
-        add     x0, x14, #\i * Q40_FS
-        ldp     q16, q17, [x0]
-        ldp     q18, q19, [x0, #32]
+        add     x30, x14, #\i * Q40_FS
+        ldp     q16, q17, [x30]
+        ldp     q18, q19, [x30, #32]
         fmul    v20.4s, v24.4s, v29.s[0]
         fmul    v21.4s, v25.4s, v29.s[0]
         fmul    v22.4s, v26.4s, v29.s[0]
         fmul    v23.4s, v27.4s, v29.s[0]
+        .if     Q40_MX
+        scvtf   v\a\().4s, v\a\().4s
+        scvtf   v\b\().4s, v\b\().4s
+        scvtf   v\c\().4s, v\c\().4s
+        scvtf   v\d\().4s, v\d\().4s
+        .else
         scvtf   v\a\().4s, v\a\().4s, #4
         scvtf   v\b\().4s, v\b\().4s, #4
         scvtf   v\c\().4s, v\c\().4s, #4
         scvtf   v\d\().4s, v\d\().4s, #4
+        .endif
         fmla    v16.4s, v\a\().4s, v20.4s
         fmla    v17.4s, v\b\().4s, v21.4s
         fmla    v18.4s, v\c\().4s, v22.4s
         fmla    v19.4s, v\d\().4s, v23.4s
-        stp     q16, q17, [x0]
-        stp     q18, q19, [x0, #32]
+        stp     q16, q17, [x30]
+        stp     q18, q19, [x30, #32]
 .endm
 
 // a group against n items
@@ -279,6 +356,13 @@
         prfm    pldl1keep, [x17, #1216]
         prfm    pldl1keep, [x17, #1280]
         prfm    pldl1keep, [x17, #1344]
+        .if     Q40_MX == 2
+        prfm    pldl1keep, [x17, #1408]
+        prfm    pldl1keep, [x17, #1472]
+        prfm    pldl1keep, [x17, #1536]
+        prfm    pldl1keep, [x17, #1600]
+        prfm    pldl1keep, [x17, #1664]
+        .endif
         Q40_BLK \u, \mm
         .irp    r, 5, 6, 7, 8
         .if     \r < 5 + \n
@@ -325,6 +409,16 @@
         Q40_RED 1, 5, 17, 21, 25
         Q40_RED 2, 6, 18, 22, 26
         Q40_RED 3, 7, 19, 23, 27
+        .if     Q40_MX == 1
+        movz    w30, #0x7FC0, lsl #16           // A64's default NaN: x86's
+        dup     v16.4s, w30
+        movz    w30, #0xFFC0, lsl #16
+        dup     v17.4s, w30
+        Q40_NAN 0
+        Q40_NAN 1
+        Q40_NAN 2
+        Q40_NAN 3
+        .endif
         stp     q0, q1, [x13]
         stp     q2, q3, [x13, #32]
         add     x14, x14, #Q40_FS
@@ -340,8 +434,14 @@
         fadd    v\a\().4s, v\a\().4s, v\t\().4s
 .endm
 
-        .type q40_rows, %function
-q40_rows:
+.macro  Q40_FN name, mx
+        .set    Q40_MX, \mx
+        .set    Q40_CB, 256                     // code bytes of a block
+        .if     \mx == 2
+        .set    Q40_CB, 512
+        .endif
+        .type \name, %function
+\name:
         stp     x29, x30, [sp, #-Q40_FRAME]!
         mov     x29, sp
         stp     d8, d9, [sp, #16]
@@ -353,12 +453,19 @@ q40_rows:
         str     x2, [sp, #104]
         sub     sp, sp, #4 * Q40_FS + 16
         str     d15, [sp, #4 * Q40_FS]
+        .if     \mx == 1
+        movi    v28.16b, #0x0F
+        .else
         movi    v28.16b, #0xF0
+        .endif
         cbz     x2, 9f
         cbz     x4, 9f
 20:                                             // a group of rows, against every item
         ADDR    x5, g_q40_mm
         ldr     x5, [x5]
+        .if     \mx == 1
+        ADDR    x0, mxg_kv
+        .endif
         cbz     x5, 13f
 10:
         cmp     x2, #4
@@ -391,8 +498,17 @@ q40_rows:
         ldp     x0, x4, [x29, #72]
         ldp     x9, x1, [x29, #88]
         ldr     x2, [x29, #104]
-        add     x0, x0, x3, lsl #3              // 9 K bytes a group
+        .if     \mx == 2                        // 17 K bytes a group, 8.5 K, 9 K
+        add     x0, x0, x3, lsl #4
         add     x0, x0, x3
+        .else
+        add     x0, x0, x3, lsl #3
+        .if     \mx == 1
+        add     x0, x0, x3, lsr #1
+        .else
+        add     x0, x0, x3
+        .endif
+        .endif
         add     x9, x9, #64
         subs    x4, x4, #1
         stp     x0, x4, [x29, #72]
@@ -407,4 +523,13 @@ q40_rows:
         ldr     d14, [sp, #64]
         ldp     x29, x30, [sp], #Q40_FRAME
         ret
-        .size q40_rows, . - q40_rows
+        .size \name, . - \name
+.endm
+        Q40_FN  q40_rows, 0
+        Q40_FN  mxg_rows, 1
+        Q40_FN  q8g_rows, 2
+
+        .section .rodata
+        .balign 16
+mxg_kv: .byte   0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12
+        .text

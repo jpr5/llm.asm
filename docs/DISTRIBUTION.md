@@ -1203,8 +1203,8 @@ text from before the limit is also kept verbatim in
 A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
 g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `scripts/tie
-build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
-`qwen3.5-4b-q4_k_m`, both on TIE's op runtime. What the image is:
+build` writes them for a model of your own. The releases have them for `qwen3-4b-q4_k_m` and
+`qwen3.5-4b-q4_k_m`.  The larger models' rows have the forms too, for `DIST_GPU_DISK_ROWS` below. What the image is:
 [gpu/README.md](../gpu/README.md).
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
@@ -1347,6 +1347,14 @@ They let it start a snapshot only on top of another one and only with the tag `t
 with that tag, and read only bases.  It can't delete a base, nor share one.
 
 `scripts/dist/share_aws_test.py` (in `make test-dist`) runs all this against a stand-in for AWS.
+
+**On AWS itself** (December 25, 2026, private images): gpt-oss-20b, Gemma 4 26B-A4B and Qwen3.8-27B, each with a base and its
+images made on top of it.  Read back whole, every image's snapshot had the image's sha256, also after the snapshot that the
+base came from was deleted.  gpt-oss's image for the L4 and L40S needed 6 blocks of its own (3 MB), Gemma's 21.  On an L4, an
+A10G and an L40S, in this order, they proved their model with NitroTPM, gave the CPU engines' five recorded answers, and
+evidence for each receipt.  gpt-oss's image with one bit of the model turned named the damaged block and switched itself off.
+The build machine had no login at AWS, so the script ran on another computer, which took the model's sha256 from the build
+machine's reading.  The release's role has not made a snapshot this way yet.
 
 ## GPU containers
 

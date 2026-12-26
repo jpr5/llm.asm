@@ -13,6 +13,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **`tie build --gpu` makes disk images without an operating system for NVIDIA GPUs,** for the A10G (`nvidia-ga10x`), the L4 and L40S (`nvidia-ad10x`) and Blackwell cards (`nvidia-gb20x`), if the release has published its boot files on their own.  Until now that took a checkout ([docs](docs/build-your-own.md#building)).
 - **`tie build --raw amd64-attest` makes the disk image for confidential VMs,** AMD SEV-SNP and Intel TDX, which proves there what it runs ([docs](docs/build-your-own.md#building)).  Beside every disk image there's an `.expect.json` now, for `tie verify --expect`.  `--form raw` makes the disks without the container images.
 - **`tie build --ami` makes a private AMI of each disk image in your AWS account.**  It needs the AWS CLI and a bucket of yours ([docs](docs/build-your-own.md#building)).
+- **`tie start aws` starts the larger models on an NVIDIA GPU:** gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B and Qwen3.8-27B, with `--no-proof` on a machine with HTTPS that proves nothing about what it runs.  It picks the card that suits the model, says what an hour costs before it creates anything, and refuses a card that hasn't run the model.  `--gpu auto` picks the machine for the images that prove what they run ([docs](docs/START.md#with-an-nvidia-gpu-without-a-proof)).
+- **`tie start --off-after 2h` starts a machine that ends by itself,** on all three clouds, also when your computer is off.  Without it `start` says what a day costs ([docs](docs/START.md#a-machine-that-ends-by-itself)).
+- `tie start aws --subnet ID` takes a subnet of yours, for accounts without a default network.
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 - **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
 - **Ready-made GPU containers for Muse Glimmer 1.5 30B and Gemma 4 31B.**  Muse Glimmer's runs on the A10G, L4 and L40S, Gemma 4 31B's on the L40S.  Each downloads its model at the first start, 15.7 GB and 18.3 GB, and checks it ([docs](gpu/README.md#images-that-download-their-model)).
@@ -47,6 +50,12 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
 - Exact mode's answers weren't the CPU engines' for a Qwen3.5 or Qwen4 file, or a Qwen mixture of experts, whose output matrix (`output.weight`) is in Q4_K.  On a Mac's GPU they are now.  On NVIDIA exact mode refuses such a file and says why; fast mode runs it.  None of the Qwen files in [MODELS.md](docs/MODELS.md) has one.
+- `tie start` takes the name of a `--dry-run` for the real start now.  It used to say that the name was taken.
+- `tie start aws` looks at your account's limit for such machines before anything else, for the size that you chose, and prints the number to ask for, the page and the command.
+- `tie verify NAME` says when your own address has changed, so that the server's firewall doesn't let you in, and on AWS how to let it in.  It used to wait for 25 minutes without a reason.
+
+**Docs**
+- How to [get `tie` and check its signature](docs/START.md#get-tie), and [what it needs in a company's AWS account](docs/START.md#in-a-companys-aws-account), down to the rights.
 
 **If you build it yourself**
 - `tie build --engine FILE` and `--server FILE` build an image with an engine or a server that you compiled ([docs](docs/build-your-own.md#an-engine-that-you-changed)).  They take the place of `--from-source`.  Such an image has `+own` after its version, in its receipts too, and `tie verify` says which program isn't the release's.

@@ -526,7 +526,7 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 	return b, nil
 }
 
-var errUnauthorized = errors.New("the server wants its token")
+var errUnauthorized = errors.New("the server wants its token (--token, or TIE_TOKEN)")
 
 // heldBack: not now, but again in after. A server gives strangers only so much evidence,
 // and a no-OS image none while it works on a request.

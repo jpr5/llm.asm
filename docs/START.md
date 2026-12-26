@@ -6,15 +6,36 @@
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
+tie start aws --model gpt-oss-20b    # a model that needs an NVIDIA GPU: shows the two ways
 tie list                             # what is still there
 tie verify NAME                      # check it again
 tie stop NAME                        # delete it
 ```
 
+## Get `tie`
+
+Each release has it, from v0.8.7 on: `tie-macos-arm64`, `tie-macos-amd64`, `tie-linux-amd64`, `tie-linux-arm64` and `tie-windows-amd64.exe`.  In `zsh` or `bash`:
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+F=tie-macos-arm64                                                                                             # your system's
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F{,.sigstore.json}
+cosign verify-blob --bundle $F.sigstore.json $F \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  && chmod +x $F && mv $F tie && ./tie version
+```
+
+`Verified OK` says that this repository's release workflow made the file, for that version.  Without it, don't use the file.  It takes [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.1.3 or newer, or 2.6.5 or newer of the 2.x line.  Then move `tie` to a folder in your `PATH`.  On a Mac use `curl`, not the browser: macOS stops programs that a browser downloaded.
+
+**Trust in `tie` is where all the rest starts.**  What each image has to prove is built into it, so you need no other file.
+
 ## What you need
 
 - An account on Azure, Google Cloud or AWS, and that cloud's own command-line tool, signed in: `az login`, `gcloud auth login` or `aws login`.  `tie` runs that tool.  It never sees your password or a key, and it uses no shell.
 - Room in your quota for 2 vCPUs.  Azure often starts at 0 for its confidential machines, and a new AWS account can start low too.  `start` looks before it creates anything, and says where to ask for more.
+- For `--gpu` on AWS: 4 vCPUs of "Running On-Demand G and VT instances".  AWS's default is 0, and it decides about more, so ask first.
+- [In a company's AWS account](#in-a-companys-aws-account): a default VPC or a subnet of yours, and the rights below.
 
 ## What start does
 
@@ -27,7 +48,7 @@ tie stop NAME                        # delete it
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
+**It costs money until you run `tie stop`,** or until [the time that you give it](#a-machine-that-ends-by-itself) is over.  `start` says what an hour and a day cost.  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -37,6 +58,24 @@ If anything fails on the way, `start` deletes what it created.  If it can't, it 
 
 These are list prices of December 2026, with the disk and the address.  On Azure `start` asks for the price of the day.
 
+## A machine that ends by itself
+
+```bash
+tie start aws --model qwen3-4b --off-after 2h
+```
+
+Without `--off-after` a machine runs until you stop it.  With it the machine ends that long after its start, also when your computer is off or somewhere else.  It takes 10 minutes to 6 days, such as `90m`, `2h` or `3d`.
+
+| cloud | who ends it | what's left |
+|---|---|---|
+| aws | the machine switches itself off, and AWS then deletes it with its disk | its firewall rule, which costs nothing |
+| google | Google Cloud deletes the machine and its disk, whatever runs on it | its network, which costs nothing |
+| azure | Azure switches it off.  From 1 hour to 23 hours only, because Azure's own switch is a time of day | everything but the running machine: about $0.20 a day for the disk and the address |
+
+`tie stop NAME` removes what's left.  The answers and proofs in `~/.tie/NAME` stay either way.  A machine that you turn off and on again on AWS counts from its last start.
+
+On December 25, 2026 it was tried on AWS, on a g6.xlarge with `--off-after 10m`: with `--gpu` and with `--no-proof` the machine ended by itself 10 to 11 minutes after its start.  On AWS without a GPU, on Google Cloud and on Azure it hasn't been tried yet.
+
 ## What the proof leaves open
 
 **Whoever has root in the VM can make it say anything about its programs.**  Nobody can log in, but whoever may change machines in your cloud account can get root, and so could someone who changes the machine's disk.
@@ -45,7 +84,7 @@ These are list prices of December 2026, with the disk and the address.  On Azure
 
 **`tie verify NAME` works on the computer that ran `start`.**  The secret is there, in `~/.tie/NAME/server.json`.  From another computer, `tie verify --attest URL` checks what the server runs, but not whose machine it is, and a warning says so.
 
-**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.
+**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.  The images without an operating system show it only to who has the token.
 
 [All limits](ATTESTATION.md#limits-and-unknowns).
 
@@ -63,7 +102,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 - **They have no TLS yet,** so `start` goes on only with `--plain-http`.  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
-- **It starts only images that prove what they run.**  The [GPU container](../gpu/README.md#the-gpu-container) runs more models, and can't do that, so `start` doesn't start it.
+- **`--gpu auto` takes the machine that suits the model:** the cheapest one whose card writes 20 tokens a second or more with it.  A card that hasn't run the model is refused, and `start` says which have.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -75,6 +114,37 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 
 With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk is ordered with 600 MB/s, for about $0.03 an hour, which is in the price above.  A g5.xlarge or g5.2xlarge can't read more than 437 MB/s, so it gets that, for $0.02.  The small machines (`xlarge`, and `2xlarge` of g5, g6 and g6e) read that fast only in bursts, half an hour a day by AWS's word, and then 87 to 250 MB/s.  That's enough for a start; a machine that you restart many times a day may start slower ([AWS's table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)).  It needs an `aws` tool from May 2025 or later.
 
+## With an NVIDIA GPU, without a proof
+
+```bash
+tie start aws --no-proof --model gpt-oss-20b
+```
+
+This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From the next release on, on AWS.
+
+| | `--gpu auto --plain-http` | `--no-proof` |
+|---|---|---|
+| What runs | [the image in which only TIE runs](ATTESTED-GPU.md) | Ubuntu, NVIDIA's driver, Docker, the GPU container |
+| It proves what it runs, and which answers are its own | yes, by AWS's word | **no** |
+| Others on the way can read the chats and the token | **yes** | no, it has HTTPS |
+| Mode | exact | fast |
+| Start | about a minute | about 2 to 5 minutes, most of it the model's download |
+
+- **You still know whose machine answers.**  The machine makes its TLS key itself and shows its fingerprint on its console, which only your AWS account can read.  `start` compares it with the connection before it sends the token, and `curl.conf` holds it.  `tie verify NAME` does the same again, says `NOT verified` and ends with status 1: status 0 is for a proof that passed.
+- **You trust your account and the image.**  `start` names the image by its digest, so nobody can swap it in the registry.  Nothing shows what runs on the machine later.
+- There is no ssh and no login here either.  The model stays on the machine's disk.
+- Without `--gpu TYPE` it takes these machines:
+
+| model | machine | about |
+|---|---|---|
+| qwen3-4b, qwen3.5-4b, gpt-oss-20b, gemma-4-26b-a4b-it, nemotron-3.5-lightning-30b-a3b, qwen4-35b-a3b | g6.xlarge (L4) | $0.84 an hour |
+| qwen3.8-27b | g5.xlarge (A10G) | $1.03 an hour |
+
+  With `--gpu g6e.xlarge` they all run on an L40S, faster, for $1.89 an hour.
+- A GPU container of your own: `--image REGISTRY/NAME@sha256:… --gpu g6.xlarge`.
+
+Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and a `tie` built from source that knows them: gpt-oss-20b on a g6.xlarge, Qwen3.8-27B on a g5.xlarge and Qwen4-35B-A3B on a g6e.xlarge, each answered its question 2 to 5 minutes after the command.  With Qwen3-4B on a g6.xlarge the machine was turned off and on again, and `tie verify` found it at its new address with its new key.  `tie stop` left nothing of the four.
+
 ## Options
 
 | option | |
@@ -82,21 +152,57 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 | `--dry-run` | `start` and `stop`: show the commands and change nothing in the cloud.  The commands go to standard output and nothing else does, so they can be pasted into sh, bash, zsh or, on Windows, PowerShell.  `start --dry-run` writes the machine's setup file, which they use, and remembers the server: after pasting, `tie verify NAME` and `tie stop NAME` work |
 | `--account NAME` | the Azure subscription, Google project or AWS account.  Without it, `start` takes the one your tool is set to, shows it and asks |
 | `--yes` | don't ask.  For `start` it needs `--account` |
+| `--off-after TIME` | [end the machine by itself](#a-machine-that-ends-by-itself), for example after `2h` |
+| `--subnet ID` | aws: a subnet of yours, [for an account without a default network](#in-a-companys-aws-account) |
 | `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
 | `--wait` | aws: when your account's limit is used up, or AWS has no such machine free, ask again every 15 seconds until there is room.  Ctrl-C stops it and deletes what was made.  The machine costs money as soon as it starts, also if you have gone away by then |
+| `--gpu TYPE` | aws: the machine, for example `g6.xlarge`, or `auto` |
+| `--no-proof` | aws: a machine with an NVIDIA GPU that has HTTPS and [proves nothing](#with-an-nvidia-gpu-without-a-proof) |
 | `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
 
-`~/.tie` is only for you to read: `server.json` in it holds the server's access token and its secret.  `stop` forgets the token, and keeps the secret, so that saved answers can still be checked.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.
+`~/.tie` is only for you to read: `server.json` in it holds the server's access token and its secret.  `stop` forgets the token, and keeps the secret, so that saved answers can still be checked.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.  `verify` asks it too, when the server doesn't answer.
 
 ## Using the server
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
 
 **After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
+
+**When your own address has changed,** the server doesn't let you in any more.  `tie verify NAME` says so, and on AWS it prints the command that lets the new address in.  A company's network can have several addresses and use another one each time: give their range with `--allow`.
+
+**A name is for one server.**  After `tie stop` its directory keeps the proofs, so `start` doesn't take the name again, unless it was only for a `--dry-run`.
+
+## In a company's AWS account
+
+- **It uses the region's default VPC,** and the machine gets a public address.  When there's no default VPC, name a subnet of yours: `--subnet subnet-0123456789abcdef0`.  It needs an internet gateway, which `start` checks.  Where a company forbids public addresses, `start` doesn't work.  Azure and Google Cloud need no such option: there `start` makes a network of its own.
+- **The limit for machines with a GPU is 0 in a new account.**  `start` looks at it first, and prints the number to ask for, the page to ask on and the command.
+- **If your account allows only approved images,** allow the owner of ours, `035136508051`.  With `--gpu` they're only in us-west-2.  Without it the machine starts from Canonical's Ubuntu 24.04.
+- **The rights.**  With these and no others, `tie start aws --gpu` and `tie stop` ran, on December 25, 2026.  With `--subnet` it also needs `ec2:DescribeSubnets`, and reads `ec2:DescribeRouteTables` if it may.  `start` without `--gpu` also reads one public parameter, for Ubuntu's newest image (`ssm:GetParameters`); that wasn't tried with so few rights.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Look", "Effect": "Allow", "Resource": "*",
+     "Action": ["ec2:DescribeVpcs", "ec2:DescribeImages", "ec2:DescribeInstances", "ec2:DescribeVolumes",
+                "ec2:DescribeSecurityGroups", "servicequotas:GetServiceQuota"]},
+    {"Sid": "Create", "Effect": "Allow", "Resource": "*",
+     "Action": ["ec2:CreateSecurityGroup", "ec2:RunInstances"]},
+    {"Sid": "Mark", "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
+     "Condition": {"StringEquals": {"ec2:CreateAction": ["CreateSecurityGroup", "RunInstances"]}}},
+    {"Sid": "OnlyWhatStartMade", "Effect": "Allow", "Resource": "*",
+     "Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:GetConsoleOutput", "ec2:TerminateInstances",
+                "ec2:DeleteVolume", "ec2:DeleteSecurityGroup"],
+     "Condition": {"Null": {"aws:ResourceTag/tie-start": "false"}}}
+  ]
+}
+```
+
+The last part covers only what has the mark `tie-start`.  `Create` lets its holder start any machine; your administrator may want to narrow it to a region and to machine types.
 
 ## An image of your own
 

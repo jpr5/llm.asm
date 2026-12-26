@@ -394,6 +394,14 @@ attestation should be read before anything is made public
 
 ## What a user runs to verify
 
+For what we release, `OWNER/PROJECT` in the commands below is `jpr5/llm.asm`, and an image is `ghcr.io/jpr5/tie:TAG`.  Ready to paste:
+
+    cosign verify ghcr.io/jpr5/tie:server-qwen3-0.6b \
+      --certificate-identity-regexp '^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+The program `tie`: [START.md](START.md#get-tie).  The same for any project:
+
     cosign verify REGISTRY/OWNER/IMAGE_NAME:server-qwen3-0.6b \
       --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/release\.yml@refs/tags/v' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -1482,7 +1490,7 @@ runtime.
 
 ## Images with attestation, and the program tie
 
-**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it.  It has run in dry runs of the release workflow only.
+**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  v0.8.7 is the first release that had it.
 
 With it, a tag does two more things:
 
@@ -1501,6 +1509,8 @@ What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py
 With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system, and what a GPU's disk needs: a boot file for each family of cards, and NVIDIA's GSP firmware, unmodified, in a layer with NVIDIA's licence and a README.  `parts.py` takes no other firmware than the one that `gpu/firmware.pins` names.  Only then do `tie build --raw` and `tie build --gpu FAMILY` work, because the boot files are nowhere else but inside whole disks.  It is not set.  The job has run in dry runs only.
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
+
+So do the release's GPU containers, by digest and with the size of disk they need, for [`tie start aws --no-proof`](START.md#with-an-nvidia-gpu-without-a-proof).  Both get the cards on which the model has run from [`gpu-instances.tsv`](../scripts/dist/gpu-instances.tsv): a card that isn't in it is refused, and the first one is what `start` takes by itself.  A new card goes into that file once the model has run on it.
 
 `publish` waits for the `tie` job.  A dry run (`attest_rows`) does the same with its own images.  Each job of a dry run has a registry of its own, so the image jobs keep their images without the models as artifacts of the run, and the later jobs serve them again (`rehearse.py`).  With `tag_jobs` the dry run also makes the parts image, and then `tie build` builds a container, both disk images and one for a GPU from it.
 
@@ -1733,6 +1743,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest, unless a newer release is out |
 | `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
+| `gpu-instances.tsv` | on which cards at AWS each GPU row has run, for `start-images.py` and `gpu-amis.yml` |
 | `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
 | `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` and `--boot NAME=FILE`: an image of them, the boot files and NVIDIA's firmware |
 | `rehearse.py keep REF DIR`, `serve PORT DIR ...` | a dry run's images, without their models, from the job that built them to the jobs that read them |
@@ -1744,7 +1755,6 @@ All in `scripts/dist/`; each has its usage in its header.
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made.  With `ATTEST=1` on a confidential VM, and the image has to prove what it runs |
 | `machines.sh EXPECT-DIR [NAMED-DIR]` | the no-OS images of a release that prove what they run, as `tie-program.sh` takes them: GPU images by their AMIs, those for confidential VMs by the names the clouds gave them |
 | `share-aws.py`, `bases.tsv` | a no-OS GPU image's snapshot on top of its model's base, and the bases ([A model stored once](#a-model-stored-once)) |
-| `gpu-instances.tsv` | the cards on which `gpu-amis.yml` starts a row's no-OS GPU image, where that isn't every card of its GPU families |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
 | `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; if not, deletes the ones that `prune-gcp.sh` would after the release, when that is enough; nothing without `PUBLISH=yes` |

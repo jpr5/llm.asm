@@ -103,7 +103,7 @@ notice() {
 	gguf)   [ -n "$EXTRA_UPSTREAM" ] || die "row $ROW: the GGUF repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill "$GGUF_NOTE" ;;
 	fetch)  say ""; fill "$GGUF_NOTE"
-	        [ "$FORM" != raw ] || { [ -z "$PLE_URL" ] || die "row $ROW: no notice for a disk image with a PLE table"; return 0; }  # it is on the disk
+	        [ "$FORM" != raw ] || { [ -z "$PLE_URL" ] || { say ""; fill disk-ple; }; return 0; }  # it is on the disk
 	        say ""; fill fetch
 	        if [ -n "$PLE_URL" ]; then say ""; fill fetch-ple; fi ;;
 	kev)    [ -n "$EXTRA_UPSTREAM" ] && [ "$EXTRA_UPSTREAM" != unknown ] || die "row $ROW: the Kev repository is not known (EXTRA_UPSTREAM=)"

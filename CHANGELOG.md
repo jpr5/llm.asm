@@ -15,6 +15,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **If you build it yourself**
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
+- A no-OS GPU image is now the same, byte for byte, each time it's built from the same files, and the model lies first on its disk.
+- `scripts/tie build --row qwen4-35b-a3b-ud-iq4_xs --form gpu` builds Qwen4's no-OS GPU image, from both of its files.
 
 ## v0.8.7 (December 25, 2026)
 

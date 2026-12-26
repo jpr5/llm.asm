@@ -81,6 +81,7 @@ jobs:
           for p in pairs:
               if len(p) != 2 or p[0] not in ("nvidia-ga10x", "nvidia-ad10x") or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", p[1]):
                   sys.exit("::error::instances: FAMILY=INSTANCE_TYPE pairs, FAMILY nvidia-ga10x or nvidia-ad10x")
+          only = {x[0]: x[1].split() for x in (l.rstrip("\n").split("\t") for l in open("scripts/dist/gpu-instances.tsv")) if len(x) > 1 and x[0] in rows}
           boot, public = [], []
           if not sys.argv[1].split():
               sys.exit("::error::no rows (input rows, or the variable DIST_GPU_ROWS)")
@@ -93,11 +94,17 @@ jobs:
               fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
               if not fams:
                   sys.exit("::error::row %s lists no GPU family" % name)
+              cards = {"nvidia-ga10x": {"g5"}, "nvidia-ad10x": {"g6", "g6e"}}
               for f in fams:
+                  if name in only and not cards[f] & set(only[name]):       # none ("-"), or none of this family: it stays private
+                      print("::notice::row %s has not run on a card of %s (scripts/dist/gpu-instances.tsv): not started, not made public" % (name, f))
+                      continue
                   public.append("%s:amd64:%s" % (name, f))
                   # a family's first type is waited for when there is no capacity
                   # (15 minutes); the others are asked once
-                  types = [t for g, t in pairs if g == f]
+                  types = [t for g, t in pairs if g == f and (name not in only or t.split(".")[0] in only[name])]
+                  if not types and pairs:
+                      sys.exit("::error::row %s: none of the instance types is one of scripts/dist/gpu-instances.tsv" % name)
                   boot += [{"row": name, "family": f, "instance": t, "wait": 0 if i else 900} for i, t in enumerate(types)]
           json.dump(boot, open("boot.json", "w"))
           open("public.txt", "w").write(" ".join(public))

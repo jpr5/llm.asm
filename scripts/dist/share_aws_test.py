@@ -330,6 +330,38 @@ class Share(unittest.TestCase):
         self.lines("")
         self.child(img, status=3, says="no base of")
 
+    def test_no_base_from_other_bytes(self):
+        """Every block of the model in the snapshot is held against the image before a base is made of it."""
+        img = self.image("a.img", b"E" * 1000)
+        first = self.whole(img)
+        good, n = json.dumps(self.state), len(self.state["snaps"])
+        at, size, _ = self.share("regions", img).split(":")
+        inside = [i for i in range(-(-int(at) // BLOCK), (int(at) + int(size)) // BLOCK)]
+        args = ("base", first, img, ROW, "--region", REGION, "--yes")
+        with open(self.path("aws/blocks", self.state["snaps"][first]["blocks"][str(inside[2])]), "rb") as f:
+            b = bytearray(f.read())
+        b[1000] ^= 1
+        h = hashlib.sha256(b).hexdigest()
+        self.file("aws/blocks/" + h, b)
+        for i in inside:                            # one bit, wherever it is; a block of zeros is one that the snapshot lacks
+            self.state = json.loads(good)
+            self.state["snaps"][first]["blocks"][str(i)] = h
+            self.save()
+            self.share(*args, status=3, says="has other bytes than the image")
+            self.assertEqual(len(self.state["snaps"]), n)
+        self.state = json.loads(good)
+        del self.state["snaps"][first]["blocks"][str(inside[1])]
+        self.save()
+        self.share(*args, status=3, says="lacks blocks of the model")
+        self.state = json.loads(good)
+        self.save()
+        self.share(*args, "--read", h, status=3, says="was read as " + h)
+        self.assertEqual(len(self.state["snaps"]), n)
+        for more, says, tag in ((("--read", sha(img)), "NOT compared here", "read"), ((), "reading", "blocks")):
+            new = self.share(*args, *more, says=says).split("\t")[2]
+            self.assertIn({"Key": "tie:compared", "Value": tag}, self.state["snaps"][new]["Tags"])
+        self.assertEqual(len(self.state["snaps"]), n + 2)
+
     def test_nothing_is_left_behind(self):
         self.make_base()
         img, n = self.image("b.img", b"F" * 1_000_000), set(self.state["snaps"])

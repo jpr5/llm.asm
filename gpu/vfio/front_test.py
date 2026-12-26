@@ -219,7 +219,8 @@ def main():
         gw = Worker([a.gpu, "-m", model, "-c", "auto", "-t", "1", "--fast"] + extra) if a.gpu else None
         if gw:
             pick = lambda r: (r[1], r[5], r[6]) + tuple(r[9:])
-            check("%s: READY" % name, pick(cw.ready) == pick(gw.ready), "%s" % (list(pick(gw.ready)),))
+            end = tuple(gw.ready[len(cw.ready):])    # (one slot, and that it keeps a prompt's start: the CPU engine says neither)
+            check("%s: READY" % name, pick(cw.ready) == pick(gw.ready[:len(cw.ready)]) and end in ((), (1, 2)), "%s" % (list(pick(gw.ready)),))
         embeds = kind == "qwen3" and b"qwen3.pooling_type" in open(model, "rb").read(4096)
 
         def same(what, fr):

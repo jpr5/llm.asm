@@ -30,6 +30,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import volta_test as v  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "gpu"))
+from longer import longer  # noqa: E402
 
 gen_fam_gguf = v.gen_fam_gguf
 B, G = v.B, os.path.join(v.B, "gpu")
@@ -88,6 +90,7 @@ def main():
         rng = np.random.default_rng
         qwen3 = os.path.join(B, "gguf", "synth-g4-mix.gguf")
         q35 = save("q35.gguf", gen_fam_gguf.build_q35(rng(7)))
+        longer(q35, 65536)
         moe = save("moe.gguf", gen_fam_gguf.build_moe(rng(7), True))
         not_ran, make = "this model has not been checked in it on this GPU", gen_fam_gguf.build
         new = [(n, save(f, b)) for n, f, b in (("Nemotron 3.5 Lightning's kind", "nl.gguf", gen_fam_gguf.build_nemotron_moe(rng(7), True)),
@@ -110,6 +113,8 @@ def main():
         with open(os.path.join(td, "ids"), "w") as f:
             f.write(",".join(str(30 + i % 900) for i in range(600)))
         save("moe35f.gguf", gen_fam_gguf.build_moe(rng(7), False, True))
+        for f in ("moe35.gguf", "moe35f.gguf", "moe36f.gguf"):
+            longer(os.path.join(td, f), 1024)
         for name, path, how, val in (("gpt-oss", "oss.gguf", "TIE_FAST", "t"), ("gpt-oss", "oss.gguf", "TIE_EXACT", "t"), ("Qwen3.5-35B-A3B's kind", "moe35.gguf", "TIE_EXACT", "t"),
                                      ("Qwen3.5-35B-A3B's kind", "moe35f.gguf", "TIE_EXACT", "0"), ("Qwen3.6-35B-A3B's kind", "moe36f.gguf", "TIE_FAST", "t"),
                                      *((n, p, h, "t") for n, p in new for h in ("TIE_FAST", "TIE_EXACT"))):
@@ -118,8 +123,8 @@ def main():
                                    env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: val}))
                 check("%s, %s=%s, %d tokens at once: it reads and writes" % (name, how, val, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr and "ops_err" not in r.stderr,
                       r.stderr[-300:] if r.returncode or "ops_err" in r.stderr else "")
-        # (ctx: the engine's context for the file; exact mode's arguments hold it)
-        for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "65536", (1, 9, 70, 513))):
+        # (ctx: what the engine makes of the worker's -c 1024 for the file; exact mode's arguments hold it)
+        for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "2048", (1, 9, 70, 513))):
             for mode, n in [(m, n) for m in ("fast", "exact") for n in lengths]:
                 d = os.path.join(td, "%s-%s-%d" % (name, mode, n))
                 os.mkdir(d)

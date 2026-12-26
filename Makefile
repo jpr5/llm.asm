@@ -4435,8 +4435,7 @@ test-gpu-slots:
 # ... and the context that fits for so many
 .PHONY: test-gpu-slots-memory
 test-gpu-slots-memory:
-	sh scripts/gpu/ops.sh > /dev/null
-	python3 scripts/gpu/test_slots_memory.py
+	sh scripts/gpu/test_slots_memory.sh
 # ... and in the GPU container's worker (tie-gpu --slots N), without a GPU: each request's frames
 .PHONY: test-gpu-slots-worker
 test-gpu-slots-worker:

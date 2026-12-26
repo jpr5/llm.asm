@@ -3,7 +3,8 @@
 `POST /v1/chat/completions` takes OpenAI's `response_format`. With a JSON
 Schema the reply is a JSON value of that schema; with `json_object` it is a
 JSON object. The Go front end and the bare-metal images (ARM64 and x86) both
-serve it, with the same answers and the same errors.
+serve it, with the same answers and the same errors.  It works on CPUs and on
+[NVIDIA GPUs](#on-a-gpu); on a Mac's GPU it's refused.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -192,6 +193,41 @@ The pick is integer and byte work, and the mask applies before the
 sampler, so exact mode gives the same bytes on every chip and at every
 thread count with a schema as without one: CI compares the replies of the
 x86 and the arm64 runners (`structured-compare`).
+
+## On a GPU
+
+The GPU computes the scores of all tokens, and the CPU engine's own code picks the next one from them
+(`shared/pick.inc`, `shared/jgram.asm`): the same schemas, limits, refusals and messages.  In exact mode the scores are
+the CPU engine's bytes, so the answer is too, and so is its [receipt](RECEIPTS.md).  `logprobs` and `logit_bias` work
+the same way.  The no-OS GPU image takes `response_format`; like the CPU image it refuses `logprobs` and ignores
+`logit_bias`.
+
+The GPU copies the scores into the computer's memory, 4 bytes for each token of the vocabulary: 0.6 MB a token with
+Qwen3's 151,936, 1 MB with Qwen3.5's 248,320 or Gemma's 262,144.  The GPU's copy engine writes them; the CPU never reads the card's memory
+for it.  What that and the CPU's work add to the time of a token, on an NVIDIA L4 (AWS g6.xlarge, AMD EPYC 7R13), Q4_K_M
+files, 128 to 192 tokens a run, the median of four or five:
+
+| ms per token | Qwen3-4B, fast | exact | Qwen3.5-4B, fast | exact | Gemma 4 12B, fast | exact |
+|---|---|---|---|---|---|---|
+| greedy, none of the three | 10.97 | 12.71 | 12.54 | 17.80 | 31.16 | 34.84 |
+| a schema (a list of objects) | +0.10 | +0.10 | +0.14 | +0.19 | +0.18 | +0.14 |
+| sampled, without a schema | +0.37 | +0.33 | +0.57 | +0.57 | +0.65 | +0.56 |
+| sampled, with that schema | +0.41 | +0.38 | +0.63 | +0.67 | +0.78 | +0.67 |
+| `logit_bias` | +0.10 | +0.11 | +0.14 | +0.18 | +0.17 | +0.14 |
+| `logprobs` | +0.23 | +0.22 | +0.34 | +0.39 | +0.37 | +0.33 |
+| `top_logprobs: 20` | +0.44 | +0.42 | +0.71 | +0.76 | +0.76 | +0.65 |
+
+The first schema after a start takes 40 to 70 ms longer, because the tables of the vocabulary are made then.
+
+In exact mode the three models gave the CPU engine's bytes there for schemas, `logprobs` and `logit_bias`, alone and
+together, and the receipts replay both ways.
+
+On a Radeon PRO V710 the CPU does read the scores out of the card's memory, which takes longer, as for every
+[sampled answer there](GPU-AMD.md); schemas haven't been tried on that card.
+
+A greedy request (`temperature` 0) without any of the three stays as it is: the GPU picks the token itself, and nothing is
+copied.  The GPU answers one request at a time, so a request with a schema holds up the others for its own answer only,
+like any other.
 
 ## Cost
 

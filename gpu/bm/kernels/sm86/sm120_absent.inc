@@ -47,6 +47,7 @@
 ; new120_rows.inc doesn't: their launchers (exact_moe_args.inc) are here
 %define k_gm_tiles pack_absent
 %define k_x_gl_q80 pack_absent
+%define k_x_gl_q80h pack_absent
 %define k_x_gl_q4k pack_absent
 %define k_x_delta35p pack_absent
 ; the lists of experts (moe_lists_args.inc) name these too: other models' kernels, and older ones

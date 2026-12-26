@@ -952,9 +952,18 @@ model_load:
         cmp     x12, x28
         csel    x12, x12, x28, hi
         udiv    x20, x20, x12
-        ldr     x12, [x25, #ME_TYPE]            // Q4_0 rows in groups of 16: whole ones
+        ldr     x12, [x25, #ME_TYPE]            // rows in groups of 16 (types 8-11): whole ones
         cmp     x12, #8
-        b.ne    152f
+        b.lo    152f
+        cbz     x11, 153f                       // (converted, then put in groups: pieces that stay in
+        mov     x9, #0x40000                    // the L2 cache on the way)
+        udiv    x9, x9, x28
+        cmp     x9, #16
+        mov     x13, #16
+        csel    x9, x9, x13, hs
+        cmp     x20, x9
+        csel    x20, x20, x9, lo
+153:
         and     x20, x20, #~15
 152:
         cbz     x11, 161f
@@ -1066,6 +1075,9 @@ model_load:
 175:
         ldr     x9, [x25, #ME_RP]
         cbz     x9, 18f
+        ldr     x9, [x25, #ME_TYPE]             // (rows in groups: the layout of their type)
+        cmp     x9, #8
+        b.hs    18f
         mov     x0, x27                         // the kernel finds it under its own address
         mov     x1, x27
         bl      q8_tab_add

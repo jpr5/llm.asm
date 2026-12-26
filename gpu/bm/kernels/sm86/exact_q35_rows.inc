@@ -33,7 +33,8 @@ EROW OP_GATED_NORM, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_gnorm,
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_rope, 0, k_x_rope35, 88, 0x400, 32, 1, a_x35_rope, 0, 0, 0
 ; groups of 4, 6, 7 and 8: 4 tokens a CTA; one token, a CTA a chunk of 512 positions
 %ifndef SASS_SM120
-; a warp eight queries, whatever the group (exact_attn35q.inc)
+; a warp eight queries, whatever the group: K and V once for 32 (exact_attnc.inc; on the GPUs that have run it: x_new), or once a warp (exact_attn35q.inc)
+EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_r_n, 0, k_x_attn35_r, 254, 0x18000, 128, 1, a_x35_attn_r, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_q, 0, k_x_attn35_q, 248, 0x16100, 128, 1, a_x35_attn_q, 0, 26, 0
 %endif
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_b, 0, k_x_attn35_b, 232, 0x16000, 128, 1, a_x35_attn_b, 0, 26, 0

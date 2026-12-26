@@ -387,6 +387,11 @@ reset; F=cosign.verify seq_file 'no matching signatures exist' ok; F=cosign.att 
 runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
 check "verify: the attestation is there, the signature late (cosign 3): found" rc_is 0
 
+reset; F=cosign.verify seq_file 'no valid bundles exist in registry' ok; F=cosign.att seq_file 'no valid bundles exist in registry' ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: nothing to read yet (cosign 3, the 0.8.7 case): found" rc_is 0
+check "verify: waited for the signature, then for the attestation" [ "$(sleeps)" = "5 10" ]
+
 reset; F=cosign.verify seq_file 'GET https://public.ecr.aws/v2/alias/tie/manifests/sha256-45c7646a.sig: unexpected status code 503 Service Unavailable' ok; F=cosign.att seq_file ok
 runs env VERIFY_WAIT=30 sh "$D/verify.sh" "$REF"
 check "verify: HTTP 503 is waited out" rc_is 0

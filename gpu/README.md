@@ -420,9 +420,16 @@ every host path without a GPU. `scripts/gpu/trace/` records an engine's
 launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
-Not yet: more than one request at a time on the GPU, structured output,
-`logprobs` and `logit_bias`, embeddings from a chat model, and exact mode for
-Qwen4 (docs/GPU-OPS.md, "Next").
+Not yet: more than one request at a time on the GPU, embeddings from a chat
+model (docs/GPU-OPS.md, "Next").
+
+`response_format`, `logprobs` and `logit_bias`: the GPU copies the last
+position's logits to the host, and the CPU engine's own code chooses the token
+(`shared/pick.inc`, `shared/jgram.asm`, linked into the front end `front.asm`),
+as it does for a sampled request. All of a request that this needs is in one
+record (`front.inc` `FR_*`, `shared/pickrec.inc`). `make test-gpu-choice` holds
+it to the CPU engine without a GPU
+([docs/STRUCTURED.md](../docs/STRUCTURED.md#on-a-gpu)).
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
 for as forms `gpu-FAMILY` (as `scripts/tie build` writes them for a model of your
@@ -672,10 +679,12 @@ no-OS image:
   is ERROR 8 (the server's 400 `context_length_exceeded`); an answer ends when
   the context is full, as the CPU engine's does.  `max_tokens` may be above the
   context, up to the CPU engines' 8,192.
+- `logprobs`, `logit_bias` and `response_format` are the CPU engine's: the
+  same checks, limits, error codes and messages, one LOGPROBS frame before each
+  TOKEN.
 - Refused, never ignored, each with ERROR 5 and its reason, which the
   server answers as 400 "engine rejected the request: ... is not supported
-  by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,
-  `response_format` (structured output), POINT on a model that is not an
+  by the GPU engine": POINT on a model that is not an
   embedding model, everything but POINT on one, speculative
   decoding (SPEC), a GENERATE without RESET (continuing a cached
   conversation), and a temperature above 0 without a seed. In a stream

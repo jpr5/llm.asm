@@ -48,7 +48,7 @@ for c in $cards; do
 			ran="$ran $f"
 			awk -v what="$what" '
 				$1 ~ /^(q35_|ma_)?k_(x_)?(gr_|ge_|gv_|mv_|gemv_|matvec_|moe_gate_up|moe_down_q[45]k)/ && $1 !~ /_f32_/ && $2 >= 4 && ($3 >= 16 || $4 >= 16) { bad[$1 " " $2 "x" $3 "x" $4]++; nb++ }
-				$1 ~ /_(gs|gd|gm|gt|gw|mm|cvg)_|gemm|grouped/ { tiles++ }
+				$1 ~ /_(gs|gd|gl|gm|gt|gw|mm|cvg)_|gemm|grouped/ { tiles++ }
 				END {
 					for (k in bad) print what ": " bad[k] " times a GEMV for a chunk: " k
 					print what ": " tiles + 0 " launches of tiles, " nb + 0 " of GEMVs a token"

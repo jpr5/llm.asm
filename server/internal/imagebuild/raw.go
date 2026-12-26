@@ -52,25 +52,25 @@ func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, part
 
 // raw writes the image, and beside it IMAGE.sha256, IMAGE.json and IMAGE.expect.json (what it has to prove where
 // it can: on AWS with NitroTPM, and the one for confidential VMs in those), and gives the image's path.
-func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time) (string, error) {
+func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time) (path, sum string, err error) {
 	machine := strings.TrimSuffix(disk, forCVM)
 	part, err := findBoot(parts, disk, archBuild[b.report.Arch])
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	_, efi, err := part.fetch(b.Say)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if side.Size >= fat32Max {
 		if err := side.Split(partSize); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	cfg := b.rawConfig(machine, modelSHA, &side, parts)
 	expect, err := expectation(efi, cfg, manifest)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	files := rawFiles(bootName[machine], efi, cfg, model, &side)
 	bytes := int64(len(efi)) + side.Size + int64(len(side.Marshal()))
@@ -82,19 +82,19 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	}
 	d := newFatDisk(bytes, [16]byte(id.Sum(nil)), when)
 	if err := d.lay(files); err != nil {
-		return "", err
+		return "", "", err
 	}
 	name := fmt.Sprintf("%s-%s-v%s-%s.img", b.names.project, b.Name, parts.Version, disk)
-	path := filepath.Join(out, name)
+	path = filepath.Join(out, name)
 	b.Say("# writing %s", path)
 	h := sha256.New()
 	if err := writeFile(path, func(w io.Writer) error { return d.write(io.MultiWriter(w, h)) }); err != nil {
-		return "", err
+		return "", "", err
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
+	sum = hex.EncodeToString(h.Sum(nil))
 	st, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	about := (&Object{}).Set("file", name).Set("bytes", st.Size()).Set("sha256", sum).Set("arch", machine).Set("boot", "uefi").
 		Set("row", b.Name).Set("model", b.Name).Set("quant", b.report.Quant).Set("model_file", "MODEL.BIN").Set("model_check_file", "MODEL.CRC").
@@ -106,8 +106,8 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	}
 	for ext, text := range map[string]string{".sha256": sum + "  " + name + "\n", ".json": lineJSON(about) + "\n", ".expect.json": string(expect)} {
 		if err := writeFile(path+ext, func(w io.Writer) error { _, err := io.WriteString(w, text); return err }); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return path, nil
+	return path, sum, nil
 }

@@ -423,6 +423,20 @@ func TestBuildWithoutDocker(t *testing.T) {
 	if again, _ := os.ReadFile(disk); !bytes.Equal(img, again) {
 		t.Error("--raw: the same input gave another disk")
 	}
+	// an AMI of it: only with a bucket, and with something to make it of
+	for want, a := range map[string][]string{"--ami needs BUCKET": {"--raw", "amd64"}, "give --raw or --gpu FAMILY too": {}, "--ami is for the disks arm64, amd64": {"--raw", "amd64-attest"}} {
+		if code, out := b.run(append([]string{model, "--skip-reference", "--ami"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("--ami %q: exit %d, want %q\n%s", a, code, want, out)
+		}
+	}
+	write(t, filepath.Join(b.dir, "bin"), "aws", "#!/bin/sh\necho \"$*\" >> \"$AWS_CALLS\"\ncase \"$*\" in *State*) echo available ;; *Images*) read sum name < \"$DISK.sha256\"; printf 'ami-7\\traw image sha256 %s\\n' \"$sum\" ;; esac\n")
+	os.Chmod(filepath.Join(b.dir, "bin", "aws"), 0o755)
+	env := b.env
+	b.env = append(slices.Clone(env), "BUCKET=mine", "AWS_REGION=eu-west-1", "AWS_CALLS="+filepath.Join(b.dir, "calls"), "DISK="+disk)
+	if code, out := b.run(model, "--skip-reference", "--raw", "amd64", "--ami"); code != 0 || !strings.Contains(out, "  AMI (amd64): ami-7 in eu-west-1, private\n") {
+		t.Errorf("--ami: exit %d\n%s", code, out)
+	}
+	b.env = env
 	// attestation: the other server, and only where there is one
 	b.parts = s.parts(t, b.dir, nil)
 	if code, out := b.run(model, "--skip-reference", "--attest"); code != 2 || !strings.Contains(out, "release 9.8.7 has no published server with attestation for linux/arm64") {
@@ -804,7 +818,7 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 	}
 	// what only this program refuses, before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args

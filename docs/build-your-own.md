@@ -29,7 +29,7 @@ There are two programs, and they build the same image from the same model.
 | Container for NVIDIA GPUs, `--gpu nvidia-linux --form container` | yes | yes |
 | Without an operating system for NVIDIA GPUs, `--gpu FAMILY` | yes, if the release published its boot files on their own | yes |
 | Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | not yet | yes |
-| An AMI, `--ami` | not yet | yes |
+| An AMI, `--ami` | yes, also of the disks for NVIDIA GPUs | yes, of the raw images |
 | Rows of our own releases, `--row` | not yet | yes |
 | An engine or a server that you changed | no | yes |
 
@@ -99,7 +99,7 @@ The options are the same for `scripts/tie build`, but where the table names one 
 | `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)).  Beside each is `IMAGE.img.expect.json`, what the image has to prove where it can (`tie verify --expect`) |
 | `--raw amd64-attest` | `tie` only: the disk for confidential VMs, AMD SEV-SNP and Intel TDX ([ATTESTATION.md](ATTESTATION.md)) |
 | `--form raw` | `tie` only: the disks alone, without the container images |
-| `--ami` | `scripts/tie` only: a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
+| `--ami` | also a private AMI of each disk in your account, by the AWS CLI (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`).  The disk passes through the bucket, and is deleted there afterwards.  For `arm64`, `amd64`, `nvidia-ga10x` and `nvidia-ad10x` |
 | `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--out DIR` | another folder than `build/tie/NAME/` |
 | `--skip-reference` | no reference answer |
@@ -238,4 +238,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `scripts/tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container of `tie build` on a GPU (its files are the ones of `scripts/tie build`); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container of `tie build` on a GPU (its files are the ones of `scripts/tie build`); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

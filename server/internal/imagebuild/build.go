@@ -28,6 +28,7 @@ type Build struct {
 	GPU                        bool     // also the container for NVIDIA GPUs, on NVIDIA's driver
 	Disks                      []string // also a disk without an operating system for each of these families of GPUs
 	PLE                        string   // with GPU or Disks: a Qwen4 model's second file
+	AMI                        bool     // also a private machine image at AWS of each disk
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
 	Command                    string // for BUILD.JSON
@@ -37,6 +38,7 @@ type Build struct {
 	license, notes []byte
 	report         *Report
 	names          names
+	amazon         *amazon
 }
 
 type names struct{ project, owner, registry, image, source, labels string }
@@ -128,6 +130,18 @@ func (b *Build) prepare() error {
 		}
 		if m := strings.TrimSuffix(r, forCVM); len(b.Platforms) > 0 && !slices.Contains(b.Platforms, "linux/"+m) {
 			return refuse("--raw %s needs linux/%s in --platforms", r, m)
+		}
+	}
+	if b.AMI {
+		if len(b.Raw)+len(b.Disks) == 0 {
+			return refuse("--ami makes an AMI of a disk: give --raw or --gpu FAMILY too")
+		}
+		if slices.Contains(b.Raw, "amd64"+forCVM) || slices.Contains(b.Disks, gpuBlackwell) {
+			return refuse("--ami is for the disks arm64, amd64, nvidia-ga10x and nvidia-ad10x")
+		}
+		var err error
+		if b.amazon, err = newAmazon(); err != nil {
+			return err
 		}
 	}
 	if s := os.Getenv("HTTP_PORT"); s != "" && !portNumber.MatchString(s) {
@@ -549,12 +563,19 @@ func (b *Build) Run() error {
 		if err != nil {
 			return err
 		}
-		img, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
+		img, sum, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
 		if err != nil {
 			return err
 		}
 		m.Drop("attest")
 		results = append(results, fmt.Sprintf("  raw image (%s): %s", r, img))
+		if b.AMI {
+			id, err := b.machineImage(b.amazon, img, sum, r, "", parts.Version)
+			if err != nil {
+				return err
+			}
+			results = append(results, fmt.Sprintf("  AMI (%s): %s in %s, private", r, id, b.amazon.region))
+		}
 	}
 	first := "server"
 	if len(b.Platforms) == 0 {
@@ -574,11 +595,18 @@ func (b *Build) Run() error {
 		}
 	}
 	for _, f := range b.Disks {
-		img, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts)
+		img, sum, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts)
 		if err != nil {
 			return err
 		}
 		results = append(results, fmt.Sprintf("  GPU image (%s): %s", f, img))
+		if b.AMI {
+			id, err := b.machineImage(b.amazon, img, sum, "amd64", gpuCards[f], parts.Version)
+			if err != nil {
+				return err
+			}
+			results = append(results, fmt.Sprintf("  AMI (%s): %s in %s, private", f, id, b.amazon.region))
+		}
 	}
 	if b.GPU {
 		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts, when)

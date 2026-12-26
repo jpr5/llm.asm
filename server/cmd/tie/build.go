@@ -52,7 +52,7 @@ func cmdBuild(args []string) (bool, error) {
 	form := fs.String("form", "server", "raw or gpu: the disks alone, without container images; container: what --gpu makes")
 	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")
 	row := fs.String("row", "", "only with --from-source")
-	ami := fs.Bool("ami", false, "only with --from-source")
+	fs.BoolVar(&b.AMI, "ami", false, "also a private AMI of each disk in your AWS account, by the aws program and through your bucket BUCKET (docs/build-your-own.md)")
 	dry := fs.Bool("dry-run", false, "only with --from-source")
 	l := files(fs, args)
 	if *source {
@@ -89,8 +89,6 @@ func cmdBuild(args []string) (bool, error) {
 		return false, errors.New("--form container is the GPU container form: give --gpu nvidia-linux")
 	case *form != "server" && *form != "gpu" && *form != "raw" && !b.GPU:
 		return false, onlyScript("--form " + *form)
-	case *ami:
-		return false, onlyScript("--ami")
 	case *dry:
 		return false, onlyScript("--dry-run")
 	case len(l) != 1:

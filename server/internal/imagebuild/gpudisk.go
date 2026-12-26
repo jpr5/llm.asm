@@ -89,18 +89,18 @@ func crcWord(marshalled []byte) string {
 }
 
 // gpuDisk writes the image of one family with its .sha256, .json and .expect.json, and gives its path.
-func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar, ple *pleFile, m *Object, engine string, parts *Parts) (string, error) {
+func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar, ple *pleFile, m *Object, engine string, parts *Parts) (path, sum string, err error) {
 	boot, err := parts.find("boot-gpu-"+family, "linux/amd64", "")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	_, efi, err := boot.fetch(b.Say)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	fw, err := parts.firmware(b.Say)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if ple != nil {
 		m.Get("model").(*Object).Set("ple", (&Object{}).Set("file", filepath.Base(ple.path)).Set("sha256", ple.sha).Set("bytes", ple.side.Size))
@@ -113,11 +113,11 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		Set("model_engine", engine).Set("platform", "TIE x86 bare metal (x86/baremetal/platform)"))
 	manifest, err := b.writeManifest(m, out, form)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	if err := side.Split(partSize); err != nil {
-		return "", err
+		return "", "", err
 	}
 	crc := side.Marshal()
 	files := append(pieces("MODEL.GGUF", weights, &side), diskBytes("", "MODEL.CRC", crc))
@@ -130,7 +130,7 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		env("HTTP_PORT", "8080"), b.Name, sha, crcWord(crc), parts.Version, parts.Revision)
 	if ple != nil {
 		if err := ple.side.Split(partSize); err != nil {
-			return "", err
+			return "", "", err
 		}
 		c := ple.side.Marshal()
 		files = append(append(files, pieces("PLE.GGUF", ple.path, ple.side)...), diskBytes("", "PLE.CRC", c))
@@ -146,20 +146,20 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 
 	d, err := gpuFatDisk(efi, []byte(cfg), crc, int64(len(gsp)), large, files)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	name := fmt.Sprintf("%s-%s-v%s-amd64-%s.img", b.names.project, b.Name, parts.Version, family)
 	about := (&Object{}).Set("file", name)
-	path := filepath.Join(out, name)
+	path = filepath.Join(out, name)
 	b.Say("# writing %s", path)
 	h := sha256.New()
 	if err := writeFile(path, func(w io.Writer) error { return d.write(io.MultiWriter(w, h)) }); err != nil {
-		return "", err
+		return "", "", err
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
+	sum = hex.EncodeToString(h.Sum(nil))
 	st, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	about.Set("bytes", st.Size()).Set("sha256", sum).Set("arch", "amd64").Set("boot", "uefi").
 		Set("gpu", (&Object{}).Set("family", family).Set("efi_sha256", boot.SHA256).
@@ -178,14 +178,14 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 	about.Set("name", b.Name).Set("token_baked", false).Set("build_manifest_sha256", strings.TrimPrefix(digestOf(manifest), "sha256:"))
 	expect, err := expectation(efi, []byte(cfg), manifest)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for ext, text := range map[string]string{".sha256": sum + "  " + name + "\n", ".json": lineJSON(about) + "\n", ".expect.json": string(expect)} {
 		if err := writeFile(path+ext, func(w io.Writer) error { _, err := io.WriteString(w, text); return err }); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return path, nil
+	return path, sum, nil
 }
 
 // gpuFatDisk is the disk with these files, as mkimage.sh makes it with MODEL_FIRST=yes; large is the size of the

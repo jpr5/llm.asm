@@ -759,7 +759,7 @@ numbered from 20; sm86's fast rows: docs/GPU-OPS.md "Qwen4 on sm86"):
 | `hc_act` 21 | silu(x / streams) of the low-rank projection | `k_hc_act` |
 | `hc_mix` 22 | the streams' mean of norm(stream) * sigmoid(gate) | `k_hc_mix` (half rows out for a prompt's GEMMs) |
 | `hc_add` 23 | stream s += 2 sigmoid(inject_s / streams) * out (`flags=1`: every stream = out, after the embedding) | `k_hc_add` |
-| `ple_rows` 24 | the PLE table's rows of each token's 2- and 3-gram hashes (the GGUF's `ple.layer_multipliers`, `head_offsets`, `head_vocab_sizes`, read where they lie in the file; an EOS or the start cuts the window; the last two tokens kept in a state) | `k_ple_rows` (IQ4_NL rows decoded), `k_ple_tok` |
+| `ple_rows` 24 | the PLE table's rows of the hashes of each token's n-grams, of 2 to `ngram_size` tokens (3 in Qwen4-35B-A3B, 4 at most here) (the GGUF's `ple.layer_multipliers`, `head_offsets`, `head_vocab_sizes`, read where they lie in the file; an EOS or the start cuts the window; the last three tokens kept in a state) | `k_ple_rows` (IQ4_NL rows decoded), `k_ple_tok` |
 | `ple_mix` 25 | the PLE gate per stream (normed key . normed stream, a signed square root, sigmoid), the gated value, its rmsnorm, the depthwise conv dilated by the n-gram size over a history of 9 rows, stream += gated value + silu(conv) | `k_ple_gate`, `k_ple_conv` |
 
 The matrices around them (the mixes' down / inject and up, PLE key and value)
@@ -834,6 +834,10 @@ logits (`99b4ff30...`). Not checked: thinking on, the server's exact mode on
 Qwen4, prompts past one chunk of the runtime's rows; exact mode's speed was
 not measured (the 3,186-token prompt took 26 to 30 s on this machine at a
 load above 100, the decode about 11 tok/s).
+
+The n-gram rows with n-grams of 2, 3 and 4 tokens: `make test-metal-ngram` compares exact logits of small files with the
+CPU engine's, for written tokens and prompts that go on in a second chunk. `make test-metal-ngram-kernels` needs no Mac:
+it compiles the kernels' own text for the CPU and checks every row that they take.
 
 ## gpt-oss (the gptoss program)
 

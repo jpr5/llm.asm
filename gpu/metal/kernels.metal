@@ -1653,7 +1653,7 @@ kernel void k_hc_add(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 
 // ---- PLE ---------------------------------------------------------------------
 struct PleArgs {
-    ulong w, ids, y, st;        // the table (W, IQ4_NL rows); token ids, out rows, the last two tokens (A)
+    ulong w, ids, y, st;        // the table (W, IQ4_NL rows); token ids, out rows, the last three tokens (A)
     ulong mul, off, voc;        // W offsets of the GGUF's ple.* u64 arrays
     uint  B, sp, n, per;        // n-gram size, hash heads per n-gram
     uint  eos, pd, ldy, ldw;    // pd: a head's width; ldw: table row bytes
@@ -1701,15 +1701,15 @@ kernel void k_ple_rows(device const uchar *W [[buffer(0)]], device uchar *A [[bu
         y[h * a.pd + tid] = float(*(device const half *)blk) * kv_iq4nl[q];
     }
 }
-// the last two tokens, for the next run (after k_ple_rows)
+// the last three tokens, newest first, for the next run (after k_ple_rows): an
+// n-gram of 4 tokens reads all of them
 kernel void k_ple_tok(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                       constant PleArgs &a [[buffer(2)]], uint tid [[thread_index_in_threadgroup]]) {
     if (tid != 0) return;
     device const uint *ids = (device const uint *)(A + a.ids);
     device uint *st = (device uint *)(A + a.st);
-    const uint p1 = st[0];
-    st[1] = (a.B >= 2) ? ids[a.B - 2] : p1;
-    st[0] = ids[a.B - 1];
+    const uint old[3] = {st[0], st[1], st[2]};
+    for (uint i = 0; i < 3; i++) st[i] = (i < a.B) ? ids[a.B - 1 - i] : old[i - a.B];
 }
 
 struct PmArgs {

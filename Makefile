@@ -4650,6 +4650,13 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# Qwen4's n-gram rows with n-grams of 2, 3 and 4 tokens: exact logits of small files against the
+# CPU engine's md5s, on a Mac; -kernels: the rows alone, from the kernels' own text compiled for the CPU, anywhere
+.PHONY: test-metal-ngram test-metal-ngram-kernels
+test-metal-ngram: metal
+	$(PYTHON) gpu/metal/tests/ngram_test.py
+test-metal-ngram-kernels:
+	$(PYTHON) gpu/metal/tests/ngram_kernels.py
 # gpt-oss in fast mode on small files against its float64 reference
 .PHONY: test-metal-gptoss
 test-metal-gptoss: metal

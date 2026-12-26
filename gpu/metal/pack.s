@@ -2677,7 +2677,7 @@ ple_arr:
         bl      die
 
 // PLE_ROWS: k_ple_rows (a threadgroup per row, a thread per column of a
-// head), then k_ple_tok (the last two tokens, for the next run)
+// head), then k_ple_tok (the last three tokens, for the next run)
 args_plerows:
         AW_ENTER
         ldr     x0, [x19, #OPA_W]

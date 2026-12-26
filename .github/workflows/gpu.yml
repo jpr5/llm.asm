@@ -444,10 +444,14 @@ jobs:
           CASES: ${{ matrix.case }}
 
   prompts-q4-indexer:
-    name: Qwen4-35B-A3B's logits past the positions where its indexer keeps every cell, exact and fast, on the SASS emulator against the CPU engine's
+    name: Qwen4-35B-A3B's logits past the positions where its indexer keeps every cell, on the SASS emulator against the CPU engine's (${{ matrix.what }})
     needs: kernels
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [exact-gpu, gpu]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -455,8 +459,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
       - uses: ./.github/actions/nasm-cache
-      - run: make test-exact-gpu-prompts-q4idx
-      - run: make test-gpu-prompts-q4idx
+      - run: make test-${{ matrix.what }}-prompts-q4idx
 
   drafts-q4:
     name: Qwen4-35B-A3B's logits with drafts from its own layer against those without, on the SASS emulator, ${{ matrix.case }}
@@ -614,7 +617,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ what: "kernels' hazards and values", part: kernels }, { what: "the Go server's engine", part: server }]
+        include:
+          - { what: "exact kernels' hazards and values", part: kernels, only: test_xgemma }
+          - { what: "fast kernels' hazards and values", part: kernels, only: test_gemma_fast }
+          - { what: "tiles' hazards and values", part: kernels, only: test_gemma_tile }
+          - { what: "the Go server's engine", part: server }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -627,6 +634,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
       - uses: ./.github/actions/nasm-cache
       - run: make test-gpu-gemma-${{ matrix.part }}
+        env:
+          GEMMA_KERNELS: ${{ matrix.only }}
 
   prompts-muse:
     name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})

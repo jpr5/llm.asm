@@ -12,12 +12,16 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
 
-  audit_exact.py [--int-lat N] [--static-only | --only test_x35,.. | --part NAME]
+  audit_exact.py [--int-lat N] [--jobs N] [--static-only | --only test_x35,.. | --part NAME]
+--jobs: a launch's CTAs shared among N processes (default: the computer's cores), each on its own copy of the memory, as the
+CTAs of a launch are apart on a card; hazards, advisories and coverage are those of all of them.  A launch with an atomic runs in one.
 --part: a share of the dynamic cases (PARTS below; gpu.yml runs each in a job of its own), after the static pass.
 Exit status 1 on any hazard site or a failed case."""
 import argparse
 import os
+import pickle
 import sys
+import time
 
 import numpy as np
 
@@ -183,6 +187,73 @@ def top(k, pc):
     return memo[pc]
 
 
+def share(jobs, ran, atomics):
+    """emu.Kernels.launch in `jobs` processes.  ran: the coverage set, atomics: a list that an atomic's exec adds to"""
+    import replay
+    whole = emu.Kernels.launch
+
+    def launch(self, name, grid, block, params, mem, shmem=0x400, regs=255, ctas=None, audit=True):
+        gx, gy, gz = (tuple(grid) + (1, 1))[:3]
+        order = ctas if ctas is not None else [(x, y, z) for z in range(gz) for y in range(gy) for x in range(gx)]
+
+        def run(part):
+            return whole(self, name, grid, block, params, mem, shmem, regs, part, audit)
+
+        def add(a, b):
+            return {"insns": a["insns"] + b["insns"], "cycles": max(a["cycles"], b["cycles"])}
+        del atomics[:]
+        t = time.monotonic()
+        st = run(order[:1])
+        rest = order[1:]
+        n = min(jobs, len(rest))
+        # (a process costs about as much as a small launch)
+        if n < 2 or atomics or (time.monotonic() - t) * len(rest) < 1:
+            return add(st, run(rest)) if rest else st
+        sys.stdout.flush()
+        kids, got = [], []
+        for i in range(n):
+            part = rest[len(rest) * i // n:len(rest) * (i + 1) // n]
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(r)
+                hz, adv, was, err, s1 = dict(self.hazards), dict(self.advisories), set(ran), None, None
+                with replay.Tap(mem, None) as tap:
+                    try:
+                        s1 = run(part)
+                    except BaseException as e:
+                        err = "%s: %s" % (type(e).__name__, e)
+                with os.fdopen(w, "wb") as p:
+                    pickle.dump((s1, tap.wrote, bool(atomics) or tap.atomic, ran - was, [x for x in self.hazards.items() if x[0] not in hz],
+                                 [x for x in self.advisories.items() if x[0] not in adv], err), p)
+                os._exit(0)
+            os.close(w)
+            kids.append((pid, r))
+        for pid, r in kids:
+            with os.fdopen(r, "rb") as p:
+                b = p.read()
+            os.waitpid(pid, 0)
+            got.append(pickle.loads(b) if b else (None, [], False, (), (), (), "a process of the audit ended early"))
+        if any(g[2] for g in got):              # an atomic after the first CTA: all of it again, in one
+            return add(st, run(rest))
+        for s1, wrote, _, seen, hz, adv, err in got:
+            if err:
+                raise RuntimeError(err)
+            for va, size, what in wrote:
+                if isinstance(what, bytes):
+                    mem.write(va, what)
+                else:
+                    mem.scatter(va, size, what)
+            ran.update(seen)
+            for k, v in hz:
+                self.hazards.setdefault(k, v)
+            for k, v in adv:
+                self.advisories.setdefault(k, v)
+            st = add(st, s1)
+        return st
+    emu.Kernels.launch = launch
+
+
 def k_x_copy():
     k = kernels(SRC)
     ok = True
@@ -202,6 +273,7 @@ def k_x_copy():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--int-lat", type=int, help="latency of every integer-pipe result (sm86_emu.INT_LAT)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count(), help="processes for the CTAs of a launch")
     ap.add_argument("--static-only", action="store_true")
     ap.add_argument("--only", default="", help="these test modules alone (comma-separated)")
     ap.add_argument("--part", choices=sorted(PARTS), help="this share of the test modules alone")
@@ -228,14 +300,18 @@ def main():
         return 0 if ok else 1
 
     # coverage: (kernel, offset in it) of every instruction run, whichever image
-    ran = set()
+    ran, atomics = set(), []
     step = emu.Cta.exec
 
     def exec_(self, w, ins, g, mask):
         kn = top(self.k, ins.pc)
         ran.add((kn, ins.pc - self.k.syms[kn]))
+        if "ATOM" in ins.name:
+            atomics.append(ins.name)
         return step(self, w, ins, g, mask)
     emu.Cta.exec = exec_
+    if a.jobs > 1:
+        share(a.jobs, ran, atomics)
     xtest.kernels = kernels
     sys.argv = sys.argv[:1]             # (test_xmath reads its own)
     import test_xmath

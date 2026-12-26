@@ -26,7 +26,7 @@ jobs:
   x86:
     name: model suites (x86)
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 75 || 20 }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -53,24 +53,23 @@ jobs:
         run: make test-pretok-x86
       - name: make test-cpu-line
         run: make test-cpu-line
-      - name: make test-granite-cross
-        run: make test-granite-cross
-      - name: make test-gptoss-cross
-        run: make test-gptoss-cross
-      - name: make test-inkling-cross
-        run: make test-inkling-cross
-      - name: make test-qwen4-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-qwen4-cross
-      - name: make test-moe-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-moe-cross
-      - name: make test-gemma-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-gemma-cross
-      - name: make test-muse-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-muse-cross
+
+  # The ARM64 builds under QEMU beside the x86 engine: the same bytes, in fast mode too
+  cross:
+    name: ARM64 and x86 give the same bytes (${{ matrix.models }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        models: [gemma, muse granite, gptoss inkling, qwen4 moe]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy binutils-aarch64-linux-gnu qemu-user
+      - run: for m in ${{ matrix.models }}; do make test-$m-cross || exit 1; done
 
   arm64:
     name: model suites (arm64)

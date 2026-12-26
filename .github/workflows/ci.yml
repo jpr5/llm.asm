@@ -672,7 +672,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [server, tie]
+        # (tie N: every fourth of its tests, from the Nth)
+        what: [server, tie 0, tie 1, tie 2, tie 3]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -690,12 +691,18 @@ jobs:
           cd server
           export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
           # (not the comparisons with scripts/tie: they start hundreds of programs, and run without -race elsewhere)
-          if [ "${{ matrix.what }}" = tie ]; then
-            go test -race -count=1 -timeout 40m -skip AsTheScript ./cmd/tie
-          else
+          case "${{ matrix.what }}" in
+          tie*)
+            go test -race -c -o tie.test ./cmd/tie
+            (cd cmd/tie && ../../tie.test -test.list . | grep -v AsTheScript | grep '^\(Test\|Fuzz\|Example\)' | sort) > all.txt
+            awk -v n=$(echo "${{ matrix.what }}" | cut -d ' ' -f 2) 'NR % 4 == n' all.txt > mine.txt
+            echo "$(wc -l < mine.txt) of $(wc -l < all.txt) tests"; [ -s mine.txt ]
+            (cd cmd/tie && ../../tie.test -test.count=1 -test.timeout 30m -test.v -test.run "^($(paste -s -d '|' ../../mine.txt))$" -test.skip AsTheScript) > log.txt 2>&1 || { grep -v '^=== \|^ *--- PASS' log.txt | tail -n 200; exit 1; }
+            grep -c '^--- PASS' log.txt; grep '^--- PASS' log.txt | sed 's/.*: \(.*\) (\(.*\)s)/\2 \1/' | sort -rn | head -n 12 ;;
+          *)
             go test -race -count=1 -timeout 30m -skip AsTheScript $(go list ./... | grep -v '/cmd/tie$')
-            go test -race -count=1 -timeout 30m -tags attest .
-          fi
+            go test -race -count=1 -timeout 30m -tags attest . ;;
+          esac
 
   structured-compare:
     name: structured output, x86 = arm64

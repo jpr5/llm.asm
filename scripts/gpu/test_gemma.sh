@@ -25,8 +25,9 @@ out=$top/build/gpu/gemma
 mkdir -p "$out"
 case ${1:-kernels} in
 kernels)
-	python3 tests/exact/gpu/test_q5conv.py
-	exec python3 tests/exact/gpu/audit_exact.py --only test_xgemma,test_gemma_fast,test_gemma_tile ;;
+	only=${GEMMA_KERNELS:-test_xgemma,test_gemma_fast,test_gemma_tile}      # (gpu.yml: each in a job of its own)
+	case $only in *test_gemma_tile*) python3 tests/exact/gpu/test_q5conv.py ;; esac
+	exec python3 tests/exact/gpu/audit_exact.py --only "$only" ;;
 server)
 	make -s build/asm-llm build/asm-llm-qwen35 build/server/server
 	sh scripts/gpu/vfio.sh nvidia-linux

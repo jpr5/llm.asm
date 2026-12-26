@@ -6,6 +6,7 @@ same folder and the same bytes of every file that run read, and assembles otherw
   NASM_CACHE       the cache's folder (needed)
   NASM_REAL        the real nasm (default: the next one on the PATH)
   NASM_CACHE_LOG   a file that gets a line for each call: hit, made or plain
+  NASM_CACHE_LONG  from how many bytes a source out of nasm -E goes through fold() (default 20 MiB)
 
 A run that isn't one source to one output (-E, -M, a list, no -o, macros from the environment), one that fails, one that
 says anything and one that reads the clock go to nasm as they are and are not kept.  Every place where nasm looks for an
@@ -128,6 +129,104 @@ def inputs(text, inc):
     return sorted(seen)
 
 
+DATA = re.compile(rb"^[ \t]*(dq|dd)[ \t]+([-0-9a-fxA-FX()|&<>+*~^/ \t,]+)$")
+WORD = re.compile(rb"\b(?!0[xX][0-9a-fA-F]+\b|[0-9]+\b)\w|&&|(?<!<)<(?!<)|(?<!>)>(?!>)|<<<|>>>|//")
+SHIFT = re.compile(rb"(<<|>>)(?!\s*\(?\s*\(?\s*(?:[0-9]|[1-5][0-9]|6[0-3])\b(?!\s*[-+*/]))")      # by anything but a number under 64
+NUMBER = re.compile(r"\b(0[xX][0-9a-fA-F]+|[0-9]+)\b")
+
+
+class U(int):
+    """a number of nasm's: 64 bits, without a sign when it is divided or shifted to the right"""
+
+    def __new__(cls, v):
+        return int.__new__(cls, v & (1 << 64) - 1)
+
+
+for _n in ("add", "sub", "mul", "and", "or", "xor", "lshift", "rshift", "floordiv"):
+    setattr(U, "__%s__" % _n, lambda a, b, f=getattr(int, "__%s__" % _n): U(f(int(a), int(b))))
+U.__neg__ = lambda a: U(-int(a))
+U.__pos__ = lambda a: a
+U.__invert__ = lambda a: U(~int(a))
+
+
+def worth(word, e):
+    """the bytes of one number of dq or dd, as an integer; ValueError for what nasm has a word to say about"""
+    if b"/" in e or b">>" in e:
+        v = int(eval(NUMBER.sub(r"U(\1)", e.decode().replace("/", "//").strip()), {"__builtins__": {}, "U": U}))
+    else:                       # (the low 64 bits of all others come from the low 64 bits of what they join)
+        v = eval(e.decode().strip(), {"__builtins__": {}}) & (1 << 64) - 1
+    if word == b"dq":
+        return v
+    if v >= 1 << 32 and v < (1 << 64) - (1 << 31):
+        raise ValueError("more than 32 bits")
+    return v & (1 << 32) - 1
+
+
+def fold(text):
+    """The text after nasm -E with the numbers of its data worked out: the kernels are a million lines of dq with a long
+    sum of constants each, and nasm works each out again in every pass that the x86 code beside them needs.  Only what
+    is sure to be read alike: whole numbers, brackets, | & ^ + - * / ~ << >>.  The rest stays as it is, and so does a number
+    that doesn't fit its dd: nasm says so."""
+    memo, out, run, vals = {}, [], None, []
+
+    def flush():
+        for i in range(0, len(vals), 64):
+            out.append(run + b" " + b",".join(vals[i:i + 64]))
+        vals.clear()
+
+    def items(e):
+        deep, at, got = 0, 0, []
+        for i, c in enumerate(e):
+            if c == 40:
+                deep += 1
+            elif c == 41:
+                deep -= 1
+            elif c == 44 and not deep:
+                got.append(e[at:i])
+                at = i + 1
+        return got + [e[at:]]
+    for line in text.split(b"\n"):
+        if line.startswith(b"%line"):           # (only words of an error need it, and those come from nasm's own run)
+            continue
+        m = DATA.match(line)
+        if m and not WORD.search(m[2]) and not SHIFT.search(m[2]):
+            v = memo.get(m[0])
+            if v is None:
+                try:
+                    v = [b"%#x" % worth(m[1], x) for x in items(m[2])]
+                except Exception:
+                    v = []
+                memo[m[0]] = v
+            if v:
+                if run != m[1]:
+                    flush()
+                    run = m[1]
+                vals += v
+                continue
+        flush()
+        out.append(line)
+    flush()
+    return b"\n".join(out)
+
+
+def assemble(nasm, args, src, out):
+    """nasm's run; of a long source through fold().  Whatever doesn't go through there without a word is nasm's own run"""
+    if len(open(src, "rb").read()) > int(os.environ.get("NASM_CACHE_LONG", 20 << 20)) and src.endswith(".i") and "-felf64" in "".join(args):
+        # (an object holds its source's name, so the short text stands in its place meanwhile)
+        long = src + ".long"
+        os.rename(src, long)
+        try:
+            with open(long, "rb") as f, open(src, "wb") as g:
+                g.write(fold(f.read()))
+            r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        finally:
+            os.replace(long, src)
+        if not r.returncode and not r.stdout:
+            log("folded", src)
+            return r
+    return subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
 def main():
     nasm, args = real(), sys.argv[1:]
     cache = os.environ.get("NASM_CACHE")
@@ -186,7 +285,7 @@ def main():
         os.utime(kept + ".out")
         log("hit", src)
         return 0
-    r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    r = assemble(nasm, args, src, out)
     sys.stderr.buffer.write(r.stdout)
     if r.returncode or r.stdout:
         log("plain (%s)" % ("it fails" if r.returncode else "it says something"), src)

@@ -56,6 +56,18 @@ for i in 1 2; do
 	rm -r "$d"
 done
 echo "ok   includes in a folder of this run"
+# (a number that doesn't fit is an error under -Werror, also in a long source)
+export NASM_CACHE_LONG=500000
+{ python3 "$here/long_source.py"; echo ' dd 0x1ffffffff'; } > over.i
+if "$here/nasm" -Werror -f elf64 over.i -o over.o 2> "$t/err"; then echo "FAIL a number too large for dd passes in a long source"; fail=1
+elif grep -q 'over.i.*exceeds bounds\|exceeds bounds' "$t/err"; then echo "ok   a number too large for dd is an error, in a long source too"; else echo "FAIL $(head -2 "$t/err")"; fail=1; fi
+rm over.i
+# a long source out of nasm -E, whose constants the cache works out itself: the same object, and the source as it was
+python3 "$here/long_source.py" > long.i; cp long.i long.was
+run made "a long source, folded" -f elf64 long.i
+grep -q '^folded long.i' "$t/log" || { echo "FAIL the long source was not folded: $(tail -n 2 "$t/log")"; fail=1; }
+cmp -s long.i long.was && [ ! -e long.i.long ] || { echo "FAIL the long source is not as it was"; fail=1; }
 mkdir "$t/ro"; : > "$t/ro/file"
+"$real" $F s.asm -o ref.o
 if NASM_CACHE="$t/ro/file" "$here/nasm" $F s.asm -o out.o && cmp -s out.o ref.o; then echo "ok   a cache that can't be written: nasm's bytes"; else echo "FAIL a cache that can't be written"; fail=1; fi
 [ $fail = 0 ] && echo "test_nasm_cache: ok ($n outputs compared with nasm's)" || { echo "test_nasm_cache: FAIL"; exit 1; }

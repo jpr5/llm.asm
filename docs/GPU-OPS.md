@@ -289,7 +289,11 @@ of the Q5_K and Q6_K down matrices, and of Qwen4's IQ4_XS gate and up ones (`kee
 `exact_moe_args.inc`).  The context, the rows of the larger chunks and the program's reserve come first, and 1 GiB stays
 free.  The matrices that fit into the rest are taken in the file's order; the others' rows are made for each chunk, as
 before.  The engine says how much it keeps: `ops: 10880 MiB of the experts' rows for exact mode are kept beside the model`
-for Qwen3.5-35B-A3B.  If several containers share the card, `TIE_KEEP_MB=N` limits it to N MiB, 0 to none.  A few tokens at a time, and writing, read the file's rows.  The ops:
+for Qwen3.5-35B-A3B.  If several containers share the card, `TIE_KEEP_MB=N` limits it to N MiB, 0 to none.  A few tokens at a time, and writing, read the file's rows.
+
+On an L40S (AWS g6e.xlarge, December 25, 2026) the logits after 40, 600 and 2,048 tokens of Qwen3.6-35B-A3B, and after 40, 600 and 2,040 of
+Qwen4-35B-A3B, were the CPU engine's bytes with it.  Qwen3.5-35B-A3B's were the same bytes as without it, also after 32,000 tokens in a context of
+32,768.  The ops:
 
 | op | exact row |
 |---|---|
@@ -377,10 +381,10 @@ same machine, tokens/s:
 | | exact, share of fast | 57% | 57% | | 85% |
 | L40S | fast | 10,024 | 13,446 | | 191.2 |
 | | llama.cpp | 9,891 ± 480 | 9,415 | | 178.6 |
-| | exact | 6,103 | 5,503 | | 143.9 |
+| | exact | 8,110 | 10,970 | | 144.2 |
 
 On the L40S a second session gave 9,958 for a prompt of 512, and 9,982 ± 146 for llama.cpp: the two are level there.
-Its exact mode read in chunks of 512.  The model doesn't start with this engine on other cards yet.
+Its exact mode there is of December 25, 2026, with the experts' rows kept beside the model (above).  The model doesn't start with this engine on other cards yet.
 
 Fast mode's distance from exact mode, KL after the same text of 2,000 tokens: a token at a time the
 median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007, and
@@ -417,6 +421,10 @@ each.
 | L4 | fast | 16,384 | 3,075 | 3,954 | 3,828 | 79.0 |
 | | llama.cpp | | 2,532 ± 163 | 3,012 | 3,030 | 77.2 |
 | | exact | 8,192 | 1,695 | 1,926 | | 66.9 |
+| L40S | fast | | 10,050 | 13,590 | | 196.1 |
+| | exact | 32,768 | 8,240 | 11,210 | | 144.2 |
+
+The L40S's are from December 25, 2026, the exact ones with the experts' rows kept beside the model.
 
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
@@ -1137,9 +1145,12 @@ recorded texts.  Speed there, with `lbench` (512 or 1,920 tokens; 128 written), 
 | L4 | fast | 2,349 | 2,581 | 68.7 |
 | | exact | 1,170 | 1,571 | 58.5 |
 | | exact, share of fast | 50% | 61% | 85% |
-| L40S | fast | 6,535 | 8,930 | 158.6 |
-| | exact | 3,654 | 4,947 | 120.8 |
-| | exact, share of fast | 56% | 55% | 76% |
+| L40S | fast | 7,290 | 9,250 | 160.8 |
+| | exact | 5,560 | 7,570 | 121.5 |
+| | exact, share of fast | 76% | 82% | 76% |
+
+The L40S's are from December 25, 2026, the exact ones with the experts' rows kept beside the model
+([above](#mixture-of-experts-ops-14-16)).
 
 Fast mode beside llama.cpp v1.2.0 (`-ngl 99 -ot per_layer_token_embd=CPU`) on the same card
 and files, tokens/s:

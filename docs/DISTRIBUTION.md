@@ -1211,9 +1211,8 @@ The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
 GPU images and no [GPU containers](#gpu-containers)) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
 they are. A fetch row's container downloads its model, but a disk image would carry it, 12 GB
 and more for each family.  So the release makes disk images of such a row only when the variable
-`DIST_GPU_DISK_ROWS` names it too.  `gpt-oss-20b-mxfp4` and `gemma-4-26b-a4b-it-ud-q4_k_m` are
-prepared for that: 12.4 GB and 17.3 GB for each family, which AWS stores as long as the release's
-AMIs are kept.
+`DIST_GPU_DISK_ROWS` names it too.  AWS then stores the model [once](#a-model-stored-once), not once
+for each image.
 
 On a tag the release workflow's `gpu` job, one per row and
 family:
@@ -1256,10 +1255,14 @@ gh variable set DIST_PUBLISH_WITHOUT_GPU --body vX.Y.Z && gh run rerun RUN_ID --
 It counts for that release only, so the next one waits again. The attached image
 files are public once the release is published, as every release asset is.
 
+A fetch row's image is 12 GB and more for each family, too large to attach.  Its AMI is the image, and
+the release gets what checks it: `IMAGE.img.sha256`, `.img.json`, `.img.expect.json` and their signatures.
+
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
-`nvidia-ad10x`; one at a time, on-demand, terminated whatever happens) and
+`nvidia-ad10x`, of those only the ones that `scripts/dist/gpu-instances.tsv` names, if the row
+has a line there; one at a time, on-demand, terminated whatever happens) and
 waits for the row's `smoke.sh` answer.  Then the instance has to prove with
 NitroTPM that it runs this release's image, model and settings (`tie verify`
 with the release's `IMAGE.img.expect.json`); one that can't counts as failed.
@@ -1275,6 +1278,73 @@ It needs, in the release account, the GPU instance types in the role's
 The `prune` job cleans up the GPU AMIs with the others: per row and GPU family,
 the newest ten releases stay, the newest public one, and those that
 `exact-support.tsv` names.
+
+### A model stored once
+
+An AMI is a snapshot, and AWS bills a snapshot that has a parent only for the blocks in which it differs.
+All no-OS GPU images of a model have it at the same place of the disk, whatever the release and the GPU family
+(`MODEL_FIRST` in `aarch64/baremetal/mkimage.sh`).  So each model has one **base** at AWS, a snapshot that no
+AMI uses, and every image's snapshot is made on top of it.  `scripts/dist/bases.tsv` names the bases.
+
+**The image doesn't know of it.**  It is built first, from the files alone, and the same files give the same
+image, byte for byte.  Its sha256, its boot file's digest and what it has to prove are fixed before AWS is asked
+anything.
+
+**What the release does** (`publish-aws.sh`, which runs `share-aws.py child`):
+
+1. It reads the model out of the finished image, all of it, and computes its SHA-256.  That has to be the one in the
+   row's pin file, and the one in `bases.tsv`.  A Qwen4 model's second file is checked the same way.
+2. The base has to be this account's own, complete and not encrypted.  Its tags have to name the row and that SHA-256,
+   and the model has to lie at the same place in it.
+3. The base has to have every block of the model.  The first, the last and 32 chosen at random are read back and compared
+   with the image.
+4. It starts a snapshot on top of the base and writes every block that isn't the model's alone, from the image: zeros too,
+   where the base has a block.  AWS checks a SHA-256 for each block and one over all of them.
+
+If any of this fails, or there is no base, the release writes the whole image as before and says why.  It makes no base
+itself.
+
+The steps above don't read every block of the base again: that was done when it was made (below), and a snapshot can't
+be changed once it is complete.  The machine does it too: the image hashes the whole model at each start and measures the result into the TPM, and
+`gpu-amis.yml` makes no AMI public before a machine with it has proven that hash (`tie verify --expect`).
+
+**Making a base** is done by hand, once for each model, after a release or a test has written that model's image whole:
+
+    python3 scripts/dist/share-aws.py base SNAPSHOT IMAGE.img ROW --region us-west-2 --yes
+
+It first reads every block of the model in SNAPSHOT and compares it with the image, so run it at AWS.  On a machine there
+that has no login of its own, read a volume made from SNAPSHOT instead (`head -c BYTES DEVICE | sha256sum`, as many bytes as
+the image has) and give the result as `--read SHA256`: it has to be the image's.  Then it's the word of whoever ran it, and the base says so
+in a tag: `tie:compared=read`, not `blocks`.
+
+It prints the line for `bases.tsv`.  A base has the same blocks as the snapshot it is made from, so it costs nothing
+beside it, and it stays when that one is deleted.  A row whose pin file changes needs a new base.  Until it has one, its
+images are written whole.
+
+**Cleaning up.**  `prune-amis.sh` deletes the snapshots of old releases, and AWS keeps the blocks that others still need.  It
+never deletes a base: neither one that `bases.tsv` names nor one with the tag `tie:base`, and no snapshot whose tags it
+can't read.  A deleted base breaks no image either, only the next ones are written whole.
+
+The release's role needs these statements beside its others.  Without them the images are written whole:
+
+```json
+{"Sid": "ShareStart", "Effect": "Allow", "Action": "ebs:StartSnapshot", "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"StringEquals": {"aws:RequestTag/tie:share": "yes"}, "Null": {"ebs:ParentSnapshot": "false"},
+               "ForAllValues:StringEquals": {"aws:TagKeys": ["tie:share", "tie:row", "tie:version", "tie:sha256"]}}},
+{"Sid": "ShareTagOnStart", "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"StringEquals": {"ec2:CreateAction": "StartSnapshot", "aws:RequestTag/tie:share": "yes"}}},
+{"Sid": "ShareWriteOwn", "Effect": "Allow", "Action": ["ebs:PutSnapshotBlock", "ebs:CompleteSnapshot"], "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"StringEquals": {"aws:ResourceTag/tie:share": "yes"}}},
+{"Sid": "ShareReadBase", "Effect": "Allow", "Action": ["ebs:ListSnapshotBlocks", "ebs:GetSnapshotBlock"], "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
+ "Condition": {"Null": {"aws:ResourceTag/tie:base": "false"}}},
+{"Sid": "ShareKeepBases", "Effect": "Deny", "Action": ["ec2:DeleteSnapshot", "ec2:ModifySnapshotAttribute", "ebs:PutSnapshotBlock"], "Resource": "arn:aws:ec2:*::snapshot/*",
+ "Condition": {"Null": {"aws:ResourceTag/tie:base": "false"}}}
+```
+
+They let it start a snapshot only on top of another one and only with the tag `tie:share`, write only into snapshots
+with that tag, and read only bases.  It can't delete a base, nor share one.
+
+`scripts/dist/share_aws_test.py` (in `make test-dist`) runs all this against a stand-in for AWS.
 
 ## GPU containers
 
@@ -1663,6 +1733,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made.  With `ATTEST=1` on a confidential VM, and the image has to prove what it runs |
 | `machines.sh EXPECT-DIR [NAMED-DIR]` | the no-OS images of a release that prove what they run, as `tie-program.sh` takes them: GPU images by their AMIs, those for confidential VMs by the names the clouds gave them |
+| `share-aws.py`, `bases.tsv` | a no-OS GPU image's snapshot on top of its model's base, and the bases ([A model stored once](#a-model-stored-once)) |
+| `gpu-instances.tsv` | the cards on which `gpu-amis.yml` starts a row's no-OS GPU image, where that isn't every card of its GPU families |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
 | `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; if not, deletes the ones that `prune-gcp.sh` would after the release, when that is enough; nothing without `PUBLISH=yes` |

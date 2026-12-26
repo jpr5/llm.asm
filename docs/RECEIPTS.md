@@ -223,7 +223,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 - Exact mode only, on the CPU engines, the NVIDIA GPU engine, the AMD Radeon PRO V710 and Apple GPUs.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
-- On a GPU, Apple's too, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.
+- On Apple's GPU, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.  On an NVIDIA GPU all three work, and such receipts replay both ways.
 - Only a server that attests signs.  Of the releases, that is the CPU container.  The containers for NVIDIA GPUs and for the V710 and the Mac download don't attest, so their receipts are unsigned.  So are the no-OS images'; on a confidential VM the hardware [vouches for one](#receipts-of-the-no-os-image) when asked.  On Google's g4-standard-48 the CPU container [attests](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) and signs, but computes on the CPU.  Our image for that machine's GPU signs too, and is [not released](GPU-CC.md#the-server-on-this-engine).
 
 ## Tests

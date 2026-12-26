@@ -368,11 +368,11 @@ Qwen3-0.6B answers (x86-64 engine, numbers rounded):
 - A question has `"type": "bool"` (the options `yes` and `no`) or its own `"options": ["billing", "shipping", "technical"]`. The answer gives the chosen option, the probabilities normalized over the options, the raw log-probabilities and timing.
 - A yes/no question costs exactly one forward pass per prompt token. Several questions about one input share the passes over the input.
 - `"messages": [...]` in place of `"input"` decides about the last user message of a conversation.
-- On `/v1/chat/completions`, `"logprobs": true` with `"top_logprobs": N` (up to 20) reports the same kind of scores for generated tokens, and `"logit_bias"` adjusts them.
+- On `/v1/chat/completions`, `"logprobs": true` with `"top_logprobs": N` (up to 20) reports the same kind of scores for generated tokens, and `"logit_bias"` adjusts them.  Both work in the GPU container for NVIDIA cards too, not on a Mac's GPU.
 
 ### Structured output
 
-For field extraction (invoices, claims, forms) `/v1/chat/completions` takes OpenAI's `response_format`: with `{"type": "json_schema", "json_schema": {"schema": {...}}}` the reply is a JSON value of the schema, with `{"type": "json_object"}` a JSON object. The engine allows only tokens that continue a valid value, so a reply that ends with `finish_reason` `"stop"` always parses and matches; a schema outside the supported subset is refused with a 400 that says where. The bare-metal image serves it too. Supported keywords, examples, cost and limits: [STRUCTURED.md](STRUCTURED.md).
+For field extraction (invoices, claims, forms) `/v1/chat/completions` takes OpenAI's `response_format`: with `{"type": "json_schema", "json_schema": {"schema": {...}}}` the reply is a JSON value of the schema, with `{"type": "json_object"}` a JSON object. The engine allows only tokens that continue a valid value, so a reply that ends with `finish_reason` `"stop"` always parses and matches; a schema outside the supported subset is refused with a 400 that says where. The bare-metal image serves it too, and so do the GPU container and the GPU image for NVIDIA cards ([on a GPU](STRUCTURED.md#on-a-gpu)). Supported keywords, examples, cost and limits: [STRUCTURED.md](STRUCTURED.md).
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{

@@ -12,14 +12,17 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **`tie build --raw amd64-attest` makes the disk image for confidential VMs,** AMD SEV-SNP and Intel TDX, which proves there what it runs ([docs](docs/build-your-own.md#building)).  Beside every disk image there's an `.expect.json` now, for `tie verify --expect`.  `--form raw` makes the disks without the container images.
 - **`tie build --ami` makes a private AMI of each disk image in your AWS account.**  It needs the AWS CLI and a bucket of yours ([docs](docs/build-your-own.md#building)).
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
+- **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
 
 **Faster**
 - Exact mode reads prompts faster with Gemma 4 and Qwen3.5 on NVIDIA's A10G, L4 and L40S, and with Qwen3.8-27B and Qwen4-35B-A3B on the L40S.  Its answers stay the same, byte for byte ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
+- Sampled answers with a JSON Schema, and those with a schema and `logprobs`, are written faster once a text in them has a character outside plain English, such as "é" or "–".  That goes for CPUs as well as GPUs.
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G, fast mode reads prompts faster with the Q4_K_M files of Qwen2.5, Granite and Phi too.
+- On the L4, fast mode reads prompts faster with the Q4_K_M files of Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B, long ones most ([docs](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
 - Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 in fast mode, and Lightning in exact mode too ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
-- gpt-oss-20b writes faster on a Mac's GPU.  It still writes more slowly than llama.cpp there ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
+- gpt-oss-20b writes much faster on a Mac's GPU ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 
 **Fixed**
 - On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
@@ -30,6 +33,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `tie build --engine FILE` and `--server FILE` build an image with an engine or a server that you compiled ([docs](docs/build-your-own.md#an-engine-that-you-changed)).  They take the place of `--from-source`.
 - `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, in a checkout, as `scripts/tie build --row` does ([docs](docs/build-your-own.md#how-our-releases-use-it)).  There `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver.
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
+- A no-OS GPU image is now the same, byte for byte, each time it's built from the same files, and the model lies first on its disk.
+- `scripts/tie build --row qwen4-35b-a3b-ud-iq4_xs --form gpu` builds Qwen4's no-OS GPU image, from both of its files.
 
 ## v0.8.7 (December 25, 2026)
 

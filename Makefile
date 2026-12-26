@@ -303,7 +303,7 @@ $(CHAT_SESSIONS_STAMP): | $(BUILD)
 $(BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
-$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
+$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD)
@@ -450,7 +450,7 @@ $(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHAR
 
 $(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
 
-$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
+$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
 
 $(Q35_TARGET): $(Q35_OBJS)
@@ -4190,6 +4190,11 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 .PHONY: test-gpu-fail
 test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
+# response_format, logprobs and logit_bias in the GPU container against the CPU
+# engine, the same logits for both, without a GPU, root or a hugepage
+.PHONY: test-gpu-choice
+test-gpu-choice:
+	sh scripts/gpu/test_choice.sh
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage. RECEIPT_PART="plain filters ...": these parts only.

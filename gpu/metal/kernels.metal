@@ -180,6 +180,24 @@ static inline half4 mx4(uchar4 c) {
     return as_type<half4>(ushort4(as_type<ushort4>(v) | ((u & 8) << 12)));
 }
 static inline float mxscale(uchar e) { return as_type<float>(e < 2 ? 0u : (uint(e) - 1) << 23); }
+// 8 bytes at any address, as two words: the aligned words over them, the third only where one is needed (the
+// blocks have 17 bytes)
+static inline uint2 mxrd8(device const uchar *p) {
+    device const uint *w = (device const uint *)((ulong)p & ~3ul);
+    const uint s = (uint((ulong)p) & 3u) * 8;
+    const uint a = w[0], b = w[1], c = w[s ? 2 : 1];
+    return uint2((a >> s) | ((b << 1) << (31 - s)), (b >> s) | ((c << 1) << (31 - s)));
+}
+// eight codes of four bytes times x, the low nibbles with xa, the high ones with xb; the values times 2^-15: a code's
+// three bits are the two low exponent bits and the top mantissa bit of a half (0 and 1: a subnormal's), its sign the
+// half's.  Two codes at a time, 16 bits apart in the word as the two halves of a register are
+static inline float mxdot(uint w, float4 xa, float4 xb) {
+    const half2 l0 = as_type<half2>(((w << 9) & 0x0E000E00u) | ((w << 12) & 0x80008000u));   // bytes 0 and 2, low
+    const half2 h0 = as_type<half2>(((w << 5) & 0x0E000E00u) | ((w << 8) & 0x80008000u));    // ... high
+    const half2 l1 = as_type<half2>(((w << 1) & 0x0E000E00u) | ((w << 4) & 0x80008000u));    // bytes 1 and 3
+    const half2 h1 = as_type<half2>(((w >> 3) & 0x0E000E00u) | (w & 0x80008000u));
+    return dot(float2(l0), xa.xz) + dot(float2(l1), xa.yw) + dot(float2(h0), xb.xz) + dot(float2(h1), xb.yw);
+}
 static inline void deq16_mx(device const uchar *blk, int kk, thread half *o) {
     const half d = half(mxscale(blk[0]));
     device const packed_uchar4 *q = (device const packed_uchar4 *)(blk + 1);
@@ -294,6 +312,7 @@ kernel void k_norm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
 //   IN_X     x as it is
 //   IN_SWI   silu(x) * x2 (the down projection reads gate and up)
 //   IN_NORM  rmsnorm(x) * nw: each threadgroup takes the sum of squares
+//   IN_HALF  x as half values
 // flags bit 1 (runtime): y += result (the residual projections).
 // ----------------------------------------------------------------------------
 #ifndef MV_NSG
@@ -301,10 +320,12 @@ kernel void k_norm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
 #endif
 #define IN_X    0
 #define IN_SWI  1
+#define IN_HALF 2
 #define IN_NORM 4
 
 template <int FL>
 static inline float4 mv_in(device const float *x, device const float *x2, device const float *nw, float rs, uint i) {
+    if (FL == IN_HALF) return float4(*(device const half4 *)((device const half *)x + i));
     float4 v = *(device const float4 *)(x + i);
     if (FL == IN_SWI) {
         float4 u = *(device const float4 *)(x2 + i);
@@ -622,8 +643,8 @@ kernel void k_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buff
             if (r >= nr) break;
             device const uchar *blk = w0 + (ulong)r * a.ldw + b * 34;
             const float d = float(*(device const half *)blk);
-            uint q0 = ld4u(blk + 2 + 8 * t), q1 = ld4u(blk + 6 + 8 * t);
-            acc[r] += d * (dot(float4(as_type<char4>(q0)), xa) + dot(float4(as_type<char4>(q1)), xb));
+            const ushort4 q = ushort4(*(device const packed_ushort4 *)(blk + 2 + 8 * t));
+            acc[r] += d * (dot(float4(as_type<char4>(q.xy)), xa) + dot(float4(as_type<char4>(q.zw)), xb));
         }
     }
     MV_EPILOGUE
@@ -643,6 +664,7 @@ MV_INST("k_mv_q6k_n", k_mv_q6k, MV_NR, IN_NORM)
 MV_INST("k_mv_q80",   k_mv_q80, MV_NR, IN_X)
 MV_INST("k_mv_q80_s", k_mv_q80, MV_NR, IN_SWI)
 MV_INST("k_mv_q80_n", k_mv_q80, MV_NR, IN_NORM)
+MV_INST("k_mv_q80_h", k_mv_q80, MV_NR, IN_HALF)
 // two rows per simdgroup: for the narrow matrices (twice the threadgroups,
 // a shorter tail before the next barrier); pack.s picks them by M
 MV_INST("k_mv_q4k_r2",   k_mv_q4k, 2, IN_X)
@@ -1173,6 +1195,7 @@ struct MoeRArgs {               // routing: rt[b] = k expert ids (u32 bits) | k 
     ulong br;                   // the router's bias, f32 [E] in W (0: none)
     MoeIn in;
     ulong xh;                   // one row with a deferred norm: x written here as half values, for the experts (0: not)
+    ulong lg;                   // ... and the logits' place between k_moe_route_l and _k, f32 [E]
 };
 kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                         constant MoeRArgs &a [[buffer(2)]],
@@ -1211,6 +1234,52 @@ kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[b
         const float den = (a.flags & 1) ? sum : all;
         for (uint j = 0; j < a.used; j++) wt[j] = wt[j] / den;
     }
+}
+
+// the same for one row with xh, in two launches: one core reads the router's weights far too slowly.  First a
+// threadgroup that writes xh and one for every four experts, 4 simdgroups each ...
+kernel void k_moe_route_l(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                          constant MoeRArgs &a [[buffer(2)]],
+                          uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                          ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const float rs = moe_rs(A, a.in, lane);
+    if (tg == 0) {
+        for (uint i = 4 * tid; i < a.in.K; i += 512) *(device half4 *)((device half *)(A + a.xh) + i) = half4(moe_x4(W, A, a.in, 0, i, rs));
+        return;
+    }
+    const uint e = 4 * (tg - 1) + sg;
+    if (e >= a.E) return;
+    device const float *w = (device const float *)(W + a.wr) + (ulong)e * a.in.K;
+    float acc = 0.0f;
+    for (uint i = 4 * lane; i + 4 <= a.in.K; i += 128) acc += dot(*(device const float4 *)(w + i), moe_x4(W, A, a.in, 0, i, rs));
+    acc = simd_sum(acc);
+    if (lane == 0) ((device float *)(A + a.lg))[e] = a.br ? acc + ((device const float *)(W + a.br))[e] : acc;
+}
+// ... then the largest of them, by one simdgroup, a lane for every 32nd expert (the first of equals, as k_moe_route)
+kernel void k_moe_route_k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                          constant MoeRArgs &a [[buffer(2)]], uint lane [[thread_index_in_simdgroup]]) {
+    device const float *lg = (device const float *)(A + a.lg);
+    device uint *ids = (device uint *)(A + a.rt);
+    device float *wt = (device float *)ids + a.used;
+    float v[16], top = 0.0f, sum = 0.0f, all = 0.0f, p[16];
+    const uint n = (a.E + 31) / 32;
+    for (uint i = 0; i < n; i++) v[i] = 32 * i + lane < a.E ? lg[32 * i + lane] : -INFINITY;
+    for (uint j = 0; j < a.used; j++) {
+        float m = -INFINITY;
+        uint at = 0;
+        for (uint i = 0; i < n; i++) if (v[i] > m) { m = v[i]; at = i; }
+        const float best = simd_max(m);
+        const uint e = simd_min(m == best ? 32 * at + lane : 0xFFFFFFFFu);
+        if (j == 0) {
+            top = best;
+            if (!(a.flags & 1)) { for (uint i = 0; i < n; i++) all += exp(v[i] - top); all = simd_sum(all); }
+        }
+        if (e % 32 == lane) v[e / 32] = -INFINITY;
+        p[j] = exp(best - top);
+        sum += p[j];
+        if (lane == 0) ids[j] = e;
+    }
+    if (lane == 0) for (uint j = 0; j < a.used; j++) wt[j] = p[j] / ((a.flags & 1) ? sum : all);
 }
 
 // the same for a prompt's half rows and up to 64 experts: 32 rows a threadgroup, the logits by one product
@@ -2064,6 +2133,7 @@ kernel void ko_fa(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(
 
 // One token: k_attn_dec's online softmax with heads of 64.  A threadgroup per (head, chunk of positions),
 // 4 simdgroups; each takes 16 keys at a time, 2 lanes a key (32 dims each), V rows 2 dims a lane.
+// The output, here and in ko_attn_red: half values, for the product that reads it.
 kernel void ko_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                     constant OaArgs &a [[buffer(2)]],
                     uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
@@ -2113,7 +2183,7 @@ kernel void ko_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
         O += ((threadgroup float *)&osum[i][0])[tid] * e;
     }
     if (a.nchunks == 1) {
-        ((device float *)(A + a.o))[hq * OHD + tid] = O / (L + exp(((device const float *)(W + a.snk))[hq] - M));
+        ((device half *)(A + a.o))[hq * OHD + tid] = half(O / (L + exp(((device const float *)(W + a.snk))[hq] - M)));
     } else {
         device float *pp = (device float *)(A + a.part) + ((ulong)hq * a.nchunks + tg.y) * (OHD + 4);
         if (tid == 0) { pp[0] = M; pp[1] = L; }
@@ -2134,11 +2204,11 @@ kernel void ko_attn_red(device const uchar *W [[buffer(0)]], device uchar *A [[b
         L += q[1] * e;
         O += q[4 + tid] * e;
     }
-    ((device float *)(A + a.o))[tg * OHD + tid] = O / L;
+    ((device half *)(A + a.o))[tg * OHD + tid] = half(O / L);
 }
 
 // One token's experts of MXFP4 rows (or a few rows'): k_moe_gu's and k_moe_down's work, four rows a
-// simdgroup, 4 lanes a block, 8 blocks in flight; gate and up read x once.
+// simdgroup, 2 lanes a block, 16 blocks in flight; gate and up read x once.
 #define OM_NR 4
 kernel void ko_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                   constant MoeGArgs &a [[buffer(2)]],
@@ -2150,17 +2220,19 @@ kernel void ko_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(
     const ulong e = ((device const uint *)(A + a.rt))[(ulong)b * a.ldrt + j];
     device const uchar *wg = W + a.wg + e * a.sgu + (ulong)r0 * a.ldgu, *wu = W + a.wu + e * a.sgu + (ulong)r0 * a.ldgu;
     const float rs = moe_rs(A, a.in, lane);
-    const uint nb = a.in.K >> 5, t = lane & 3;
+    const uint nb = a.in.K >> 5, t = lane & 1;
     float g[OM_NR], u[OM_NR];
     for (uint r = 0; r < OM_NR; r++) { g[r] = 0.0f; u[r] = 0.0f; }
-    for (uint k = lane >> 2; k < nb; k += 8) {
-        const half4 xa = half4(moe_x4(W, A, a.in, b, 32 * k + 4 * t, rs)), xb = half4(moe_x4(W, A, a.in, b, 32 * k + 16 + 4 * t, rs));
+    for (uint k = lane >> 1; k < nb; k += 16) {
+        const uint i = 32 * k + 8 * t;
+        const float4 xa = moe_x4(W, A, a.in, b, i, rs), xc = moe_x4(W, A, a.in, b, i + 4, rs);
+        const float4 xb = moe_x4(W, A, a.in, b, i + 16, rs), xd = moe_x4(W, A, a.in, b, i + 20, rs);
         for (uint r = 0; r < OM_NR; r++) {
             if (r >= nr) break;
             device const uchar *pg = wg + r * a.ldgu + 17 * k, *pu = wu + r * a.ldgu + 17 * k;
-            const uchar4 cg = uchar4(*(device const packed_uchar4 *)(pg + 1 + 4 * t)), cu = uchar4(*(device const packed_uchar4 *)(pu + 1 + 4 * t));
-            g[r] += mxscale(pg[0]) * float(dot(mx4(cg & 15), xa) + dot(mx4(cg >> 4), xb));
-            u[r] += mxscale(pu[0]) * float(dot(mx4(cu & 15), xa) + dot(mx4(cu >> 4), xb));
+            const uint2 cg = mxrd8(pg + 1 + 8 * t), cu = mxrd8(pu + 1 + 8 * t);
+            g[r] += mxscale(pg[0]) * 32768.0f * (mxdot(cg.x, xa, xb) + mxdot(cg.y, xc, xd));
+            u[r] += mxscale(pu[0]) * 32768.0f * (mxdot(cu.x, xa, xb) + mxdot(cu.y, xc, xd));
         }
     }
     device float *h = (device float *)(A + a.h) + (ulong)b * a.ldh + j * a.M + r0;
@@ -2182,20 +2254,21 @@ kernel void ko_down(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     const uint nr = min(uint(OM_NR), K - r0);
     device const uint *ids = (device const uint *)(A + a.rt) + (ulong)b * a.ldrt;
     device const float *wt = (device const float *)ids + a.used;
-    const uint nb = a.M >> 5, t = lane & 3;
+    const uint nb = a.M >> 5, t = lane & 1;
     float acc[OM_NR];
     for (uint r = 0; r < OM_NR; r++) acc[r] = 0.0f;
     for (uint j = sg; j < a.used; j += nsg) {
         device const float *h = (device const float *)(A + a.h) + (ulong)b * a.ldh + j * a.M;
         device const uchar *wd = W + a.wd + (ulong)ids[j] * a.sd + (ulong)r0 * a.ldd;
         const float w = wt[j];
-        for (uint k = lane >> 2; k < nb; k += 8) {
-            const half4 xa = half4(w * *(device const float4 *)(h + 32 * k + 4 * t)), xb = half4(w * *(device const float4 *)(h + 32 * k + 16 + 4 * t));
+        for (uint k = lane >> 1; k < nb; k += 16) {
+            device const float4 *hk = (device const float4 *)(h + 32 * k + 8 * t);
+            const float4 xa = w * hk[0], xc = w * hk[1], xb = w * hk[4], xd = w * hk[5];
             for (uint r = 0; r < OM_NR; r++) {
                 if (r >= nr) break;
                 device const uchar *p = wd + r * a.ldd + 17 * k;
-                const uchar4 c = uchar4(*(device const packed_uchar4 *)(p + 1 + 4 * t));
-                acc[r] += mxscale(p[0]) * float(dot(mx4(c & 15), xa) + dot(mx4(c >> 4), xb));
+                const uint2 c = mxrd8(p + 1 + 8 * t);
+                acc[r] += mxscale(p[0]) * 32768.0f * (mxdot(c.x, xa, xb) + mxdot(c.y, xc, xd));
             }
         }
     }

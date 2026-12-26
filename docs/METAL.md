@@ -10,7 +10,7 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 | yes | yes |
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
-| gpt-oss | yes, but it writes more slowly than llama.cpp so far ([below](#gpt-oss-the-gptoss-program)) | yes |
+| gpt-oss | yes ([speeds](#gpt-oss-the-gptoss-program)) | yes |
 
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core
@@ -862,7 +862,7 @@ Checked on the M5 Max on December 25, 2026, with ggml-org's `gpt-oss-20b-MXFP4.g
 |---|---|
 | exact mode against the recorded answers (`tests/exact/answers.py run`), prompts of 79 to 1,514 tokens | 5 of 5, the CPU engines' tokens |
 | fast mode against exact mode: 48 tokens after three chat prompts (77, 84 and 1,522 tokens) | the same tokens |
-| the same, the first two prompts: the logits after 12 to 44 written tokens | KL at most 1.8e-3 |
+| the same, the first two prompts: the logits after 12 to 44 written tokens (with the kernels before the last changes below) | KL at most 1.8e-3 |
 | `tie-serve` with `reasoning_effort` low, a sum and a capital | right in both modes, the same text |
 | memory beside the mapped file, with a context of 8,192 tokens | 0.65 GB in fast mode, 1.05 GB in exact mode |
 
@@ -874,26 +874,31 @@ cores, so these aren't the speeds of a quiet one (exact mode ran afterwards, by 
 |---|---:|---:|---:|
 | reading 512 tokens | 3,516 (3,466-3,560) | 3,270 (3,191-3,319) | 148 |
 | reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) | 144 |
-| writing 128 tokens | 59.6 (59.1-59.7) | 92.0 (82.5-95.4) | 48.0 |
+| writing 128 tokens (six rounds with the kernels below, load 13 to 24) | 145 (127-147) | 129 (83-142) | 48.0 |
 
-TIE wrote more slowly there. What has been found so far:
+At first TIE wrote at two thirds of llama.cpp's speed. A Mac in use gives the GPU full power for some tenths of a second
+only (the counters showed 42 W, then about 10 W at much lower clocks), so the energy a token costs decides the speed.
+What made the difference, in the order found:
 
-- A Mac with busy CPUs gives the GPU full power for some tenths of a second only: the system's counters showed 42 W at
-  first and about 10 W, at much lower clock steps, from then on. `tie-metal --bench` wrote 128 tokens to warm up before
-  the 128 it timed, `llama-bench` one. Now both warm up with one token.
-- The router leaves a written token's normed row as half values for the experts (`MR_XH`), which had each read the row
-  and the norm's weights in 32 bits, and the experts' products within a block are in half precision (`ko_gu`, `ko_down`).
-- With both, on the real file, two rounds: 67 and 69 tok/s against llama.cpp's 102 and 113, and about twice its GPU
-  energy. The kernels as they were: 61 and 60.
-- With a file of 12 layers of the 20B's sizes and random weights TIE isn't behind: 281 tok/s against 252 for the first
-  128 tokens. So it's something that the real file has and that one doesn't.
-- One such thing is its size. The model's file was mapped for the GPU by the first command buffer, and the GPU was on
-  meanwhile, most of the time at its highest clock. In some starts that took seconds: for a single written token the
-  counters gave 18 to 30 J, against 2.3 J for llama.cpp. The engine now asks for the memory beforehand, with a
-  residency set on the queue (`mtl_resident`), and the same start takes 0.7 to 1.9 J.
-- With that, 128 tokens after a fresh start, five rounds in turns on a very busy Mac (load 45 to 67): 61 tok/s and 30 J,
-  against 63 tok/s and 32 J for llama.cpp and 60 tok/s and 39 J without the residency set. On a quiet Mac it hasn't
-  been measured yet.
+- `tie-metal --bench` wrote 128 tokens to warm up before the 128 it timed, `llama-bench` one. Now both write one.
+- The first command buffer mapped the 12 GB file for the GPU, which was on meanwhile, most of the time at its highest
+  clock: 18 to 30 J for a single token in some starts, against 2.3 J for llama.cpp. The engine now asks for the memory
+  beforehand, with a residency set on the queue (`mtl_resident`): 0.7 to 1.9 J.
+- Every four rows of the wide Q8_0 matrices (q | k | v, and the 201,088 rows of the output matrix) read the input, the
+  norm's weights and the partial sums again in 32 bits, more bytes than the weights themselves. Now the normed row is
+  written once, as half values (`args_mvn`, `k_mv_q80_h`), as the router does it for the experts (`MR_XH`), and the
+  attention's output is in half precision too.
+- The MXFP4 kernels (`ko_gu`, `ko_down`) read four codes at a time as bytes. Now a lane takes eight codes as 32-bit
+  words, and decodes them two at a time into the two halves of a register (`mxdot`): a code's bits are a half's
+  exponent and mantissa as they stand.
+- The router ran on one core, which reads its weights slowly. Now nine threadgroups make the logits and one simdgroup
+  chooses (`k_moe_route_l`, `k_moe_route_k`).
+
+For 128 tokens the GPU now takes 27.6 J, llama.cpp 31.3 J (medians of the same six rounds). A run on a quiet Mac is
+still to come. What could be tried next, the largest first: the experts' launches read their weights at about half the
+output matrix's rate, so their arithmetic is the limit; the eleven launches of a layer each wait for the one before
+them, and the attention output's bias could go into the product before it; q | k | v and the attention's output matrix
+could take the RoPE and the residual with them.
 
 And with small files of random weights:
 

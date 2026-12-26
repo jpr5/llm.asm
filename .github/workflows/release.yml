@@ -1328,7 +1328,7 @@ jobs:
           export CERT_IDENTITY_REGEXP
           IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
           sh scripts/dist/verify.sh --raw "$IMG"
-          sh scripts/dist/verify.sh --raw "$IMG.gz"
+          [ ! -f "$IMG.gz" ] || sh scripts/dist/verify.sh --raw "$IMG.gz"    # (a fetch row's image is not packed: raw-image.sh)
 
       - name: Attach to the release
         if: github.ref_type == 'tag'
@@ -1367,8 +1367,9 @@ jobs:
           IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
           {
             echo "### gpu $ROW $GPU_FAMILY v$VERSION"
-            if [ -s "$IMG.gz.sha256" ]; then
-              echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
+            F=$IMG.gz; [ -s "$F.sha256" ] || F=$IMG       # (a fetch row's image is not packed)
+            if [ -s "$F.sha256" ]; then
+              echo "\`$(cat "$F.sha256")\` ($(wc -c < "$F") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached, no AMI"
             else
               echo "no image: the build did not finish"

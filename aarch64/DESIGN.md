@@ -3597,7 +3597,11 @@ template (as `--raw`). Kind 3 CHAT: n bytes, no NUL, wrapped exactly like a
 CLI prompt (`tok_build_chat_prompt`: user turn, assistant header, empty think
 block unless THINK). Kind 7 NAMED: n bytes, the text of one token, such as
 `<tool_call>`: the first token of the vocabulary with exactly this text (ERROR
-7: there is none). Segments are concatenated into the prompt.
+7: there is none). Kind 8 QUOTED: such a text, a byte 0xFF, and then a text in
+which every other byte 0xFF stands for that token; what lies between two of them
+is encoded as a TEXT of its own. It is how Gemma 4's `<|"|>`, which stands
+around every text of a function, takes no segments of its own. (ERROR 6: no byte
+0xFF; 7: there is no such token.) Segments are concatenated into the prompt.
 
 Validation, in order; a failure answers with ERROR and the worker keeps
 serving: fixed part present, flags, max_tokens, temperature, top_p (NaN is

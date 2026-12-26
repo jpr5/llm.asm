@@ -481,6 +481,22 @@ def named(*texts, extra=b"", flags=RESET | SEED, maxtok=4, temp=0.0):
     return frame(1, struct.pack("<IIffQII", flags, maxtok, temp, 0.95, 7, len(texts), 0) + segs + extra)
 
 
+def told(segs, extra=b"", flags=RESET | SEED | 64, maxtok=2):
+    """a GENERATE of (kind, bytes) that says its prompt's ids first"""
+    return frame(1, struct.pack("<IIffQII", flags, maxtok, 0.0, 0.95, 7, len(segs), 0) + b"".join(struct.pack("<II", k, len(b)) + b for k, b in segs) + extra)
+
+
+def quoted_pairs(tok):
+    """a segment that has a token inside its text, and the same prompt as segments of their own"""
+    out = []
+    for parts in ((b"a", b"b"), (b"", b"Hello, world", b""), (b"name:", b"caf\xc3\xa9 \xe6\x9d\xb1", b",x:", b"two\n\nlines ", b"}"), (b"", b"", b"", b""), (b"cut \xe6", b"\x9d", b"!"), (b" one two", tok, b" ")):
+        whole = [(8, b"\xff".join((tok,) + parts))]
+        apart = [x for i, t in enumerate(parts) for x in ([(7, tok)] if i else []) + ([(2, t)] if t else [])]
+        out.append((told(whole), told(apart)))
+        out.append((told([(2, b"before")] + whole * 3 + [(2, b"after")]), told([(2, b"before")] + apart * 3 + [(2, b"after")])))
+    return out
+
+
 def token_id(path, text):
     """a token's id in a GGUF file"""
     with open(path, "rb") as f:
@@ -505,6 +521,10 @@ def tool_frames(forms):
            ("a program, its text chosen", generate(G, grammar(3, form(fs, "auto", 1, 1)), maxtok=30, temp=1.0)), ("a program and an end", generate(G, grammar(3, p) + b"x")),
            ("a program cut short", generate(G, grammar(3, p[:-1]))), ("an empty program", generate(G, grammar(3))),
            ("a program for another model", generate(G, grammar(3, (J.form_qwen3 if forms == "harmony" else J.form_harmony)(fs, "auto", 1, 1))))]
+    out += [("a text without its token", told([(8, tok)])), ("a text of no bytes", told([(8, b"")])), ("a text with no name", told([(8, b"\xffa\xffb")])),
+            ("a text with a token that isn't there", told([(8, b"<nothing>\xffa\xffb")])), ("a text longer than its frame", frame(1, told([(8, tok + b"\xffa\xffb")])[8:-1])),
+            ("a token's name and no text", told([(8, tok + b"\xff")])), ("that and a word", told([(8, tok + b"\xff"), (2, b"a")])), ("more tokens than the context", told([(8, tok + b"\xff" * 300000)])),
+            ("such a text and a grammar", told([(8, tok + b"\xffa\xffb")], grammar(1), G, 4)), ("a segment of kind 9", told([(9, tok)]))]
     rng = random.Random(6)
     for i in range(200):
         q = bytearray(p)
@@ -746,6 +766,18 @@ def main():
                     if (c != g or made != rows.count()) and (a.card or flags & (LP | BI | GR) or temp > 0 or c[-1][0] == 0x84):
                         off.append((what, c[-1], g[-1]))
                 check("%s: %d frames, whole and damaged%s: the CPU engine's answers" % (os.path.basename(m), len(frames), how), not off, "" if not off else repr(off[:3])[:900])
+                if forms:
+                    pairs = quoted_pairs({"qwen3": b"<tool_call>", "xml": b"<tool_call>", "harmony": b"<|call|>", "muse": b"<|eom|>", "gemma": b'<|"|>'}[forms])
+                    good = 0
+                    for x, y in pairs:                                      # (greedy, and so in the null GPU's own way: each with itself; the ids are the same on both)
+                        ids = []
+                        for w in (cw, gw):
+                            rows.clear()
+                            one, two = w.ask(x), w.ask(y)
+                            ids.append([p for t, p in one if t == 0x89])
+                            good += one == two
+                        good -= 2 * (not ids[0] or ids[0] != ids[1])
+                    check("%s: a token inside a text: the ids and the answer of its parts" % os.path.basename(m), good == 2 * len(pairs), "%d of %d" % (good, 2 * len(pairs)))
                 check("%s: both workers end well" % os.path.basename(m), (cw.close(), gw.close()) == (0, 0))
     print("choice_test: %s" % ("%d of %d FAILED" % (bad, done) if bad else "ok, %d checks" % done))
     return 1 if bad else 0

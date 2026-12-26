@@ -47,6 +47,7 @@ const (
 	segCand   = 5 // SCORE: a candidate starts
 	segMark   = 6 // POINT: report the hidden vector of the token before it
 	segNamed  = 7 // the one token whose text this is, such as <tool_call> (tools.go)
+	segQuoted = 8 // such a text, a byte 0xFF, and a text with that token in the place of every other byte 0xFF
 
 	// Engine limits of the scoring and log-probability requests.
 	maxTopLogprobs = 20

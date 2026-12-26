@@ -451,8 +451,12 @@ type toolTurn struct {
 	CallID    string // a tool's: the call it answers
 }
 
+// quoteMark stands for the token gemmaQuote in a text that is being collected.  No text has that byte: pieces.text sees to it.
+const quoteMark = "\xff"
+
 // pieces collects a prompt: everything between two control tokens is one TEXT segment, so the engine encodes it as
-// the reference tokenizer does.
+// the reference tokenizer does.  Gemma 4 has a control token at both ends of every quoted text; those stay inside a
+// segment, or a request with many functions would have more segments than an engine takes.
 type pieces struct {
 	segs []Segment
 	open strings.Builder
@@ -460,13 +464,20 @@ type pieces struct {
 
 func (p *pieces) text(s ...string) {
 	for _, x := range s {
+		if strings.Contains(x, quoteMark) {
+			x = strings.ToValidUTF8(x, "\ufffd")
+		}
 		p.open.WriteString(x)
 	}
 }
 
 func (p *pieces) flush() {
 	if p.open.Len() > 0 {
-		p.segs = append(p.segs, Segment{Kind: segText, Text: []byte(p.open.String())})
+		s := Segment{Kind: segText, Text: []byte(p.open.String())}
+		if strings.Contains(p.open.String(), quoteMark) {
+			s = Segment{Kind: segQuoted, Text: []byte(gemmaQuote + quoteMark + p.open.String())}
+		}
+		p.segs = append(p.segs, s)
 		p.open.Reset()
 	}
 }
@@ -1276,9 +1287,9 @@ func (v *jsonValue) byName() []int {
 }
 
 func (p *pieces) quoted(s string) {
-	p.named(gemmaQuote)
+	p.open.WriteString(quoteMark)
 	p.text(s)
-	p.named(gemmaQuote)
+	p.open.WriteString(quoteMark)
 }
 
 // quotedList is [A,B] of an array's texts.

@@ -1687,6 +1687,8 @@ worker_main:
     mov     r13, rax                    ; -> segment data
     cmp     ecx, SEG_NAMED
     je      .seg_named
+    cmp     ecx, SEG_QUOTED
+    je      .seg_quoted
     cmp     ecx, SEG_GROUP
     jae     .seg_mark
     cmp     rdx, W_MAX_REQUEST
@@ -1835,6 +1837,63 @@ worker_main:
     mov     [rcx + r14*4], eax
     inc     r14
     jmp     .seg_next
+.seg_quoted:                            ; a token's text, 0xFF, and a text in which every other 0xFF is that token
+    lea     r8, [r13 + rdx]
+    cmp     r8, r12
+    ja      .err
+    mov     [rel w_qend], r8
+    call    .seg_mark_at
+    cmp     rax, [rel w_qend]
+    je      .err                        ; (WE_SEGMENT: its text has no end)
+    lea     rdi, [rbx + r13]
+    mov     rsi, rax
+    sub     rsi, r13
+    lea     r13, [rax + 1]
+    call    pick_named
+    mov     edi, WE_TOKEN
+    test    rax, rax
+    js      .err
+    mov     [rel w_quote], eax
+.seg_q:
+    call    .seg_mark_at
+    mov     [rel w_qnext], rax
+    mov     rsi, rax
+    sub     rsi, r13
+    jz      .seg_q1
+    lea     rdi, [rbx + r13]            ; the text up to it, as a TEXT of its own
+    mov     rdx, [rbp + CTX_BUF_PROMPT]
+    lea     rdx, [rdx + r14*4]
+    mov     rcx, [rel g_prompt_cap]
+    sub     rcx, r14
+    call    tok_encode_bpe
+    mov     edi, WE_PROMPT_LEN
+    test    rax, rax
+    js      .err
+    add     r14, rax
+.seg_q1:
+    mov     r13, [rel w_qnext]
+    cmp     r13, [rel w_qend]
+    je      .seg_next
+    mov     edi, WE_PROMPT_LEN
+    cmp     r14, [rel g_prompt_cap]
+    jae     .err
+    mov     rcx, [rbp + CTX_BUF_PROMPT]
+    mov     eax, [rel w_quote]
+    mov     [rcx + r14*4], eax
+    inc     r14
+    inc     r13
+    jmp     .seg_q
+.seg_mark_at:                           ; -> rax: the next byte 0xFF from r13, or w_qend
+    mov     rax, r13
+.seg_ma:
+    cmp     rax, [rel w_qend]
+    jae     .seg_mar
+    cmp     byte [rbx + rax], 0xFF
+    je      .seg_mar
+    inc     rax
+    jmp     .seg_ma
+.seg_mar:
+    ret
     ; SCORE: GROUP / CAND markers, kept with the token offset they stand at
 .seg_mark:
     mov     eax, [rel w_mode]
@@ -6178,6 +6237,10 @@ w_pick:           resb PK_SIZE          ; the running request's record (pickrec.
 w_gram_arenas:    resq WS_MAX           ; each slot's grammar arena (jgram.asm), made at its first
 %endif
 w_nmarks:         resd 1
+w_quote:          resd 1                ; a QUOTED segment's token, where its data end, and its next mark
+alignb 8
+w_qend:           resq 1
+w_qnext:          resq 1
 alignb 8
 rs_gidx:          resd 1
 rs_cidx:          resd 1

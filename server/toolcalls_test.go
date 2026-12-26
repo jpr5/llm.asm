@@ -471,9 +471,7 @@ func withGemma(t *testing.T) {
 //     in both files: each has to be one token there.  The engine finds them by name and refuses a request where one is missing;
 //  3. ask both models for calls;
 //  4. an answer with a text and calls, then the results: the template closes the model's turn there and opens no other.  See
-//     whether the files' own templates do the same, and whether the models go on sensibly from it;
-//  5. every quoted text is about four of the 4,096 segments of a request, so 30 functions of 10 parameters fit and 40
-//     don't.  Say so in docs/TOOLS.md, or put a text and its quotes into one segment.
+//     whether the files' own templates do the same, and whether the models go on sensibly from it.
 func TestToolsGemmaOff(t *testing.T) {
 	b, err := os.ReadFile("../aarch64/tests/gemma4_chat_template.jinja")
 	if err == nil {
@@ -495,10 +493,60 @@ func TestToolsGemmaOff(t *testing.T) {
 	if resp, m := post(t, ts, ask); resp.StatusCode != 200 {
 		t.Errorf("switched on: %d, %v", resp.StatusCode, m)
 	}
-	// every quote is a segment of its own
-	many := `{"messages":[{"role":"user","content":"Q"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string","enum":["x"` +
-		strings.Repeat(`,"x"`, 1100) + `]}}}}}]}`
-	if resp, m := post(t, ts, many); resp.StatusCode != 400 || !strings.Contains(fmt.Sprint(m), "too many messages or functions") {
-		t.Errorf("many quotes: %d, %v", resp.StatusCode, m)
+}
+
+// As many functions as a request may have, each with 10 parameters that have a type and a description: every model's prompt
+// and program for them stay within what an engine takes.
+func TestToolsManyFunctions(t *testing.T) {
+	kinds := []string{`"type":"string"`, `"type":"integer","minimum":0`, `"type":"boolean"`, `"type":"string","enum":["celsius","kelvin"]`, `"type":"array","items":{"type":"string"}`,
+		`"type":"number"`, `"type":"string","format":"date"`, `"type":["string","null"]`, `"type":"object","properties":{"lat":{"type":"number","description":"North"}},"required":["lat"]`, `"type":"string","maxLength":200`}
+	var tools, calls, results []string
+	for i := range maxTools {
+		var params []string
+		for j, k := range kinds {
+			params = append(params, fmt.Sprintf(`"parameter_%d":{%s,"description":"What the parameter \"%d\" of function %d is there for, in a sentence of the usual length."}`, j, k, j, i))
+		}
+		tools = append(tools, fmt.Sprintf(`{"type":"function","function":{"name":"function_number_%d","description":"What function %d does, and when to call it.","strict":true,`+
+			`"parameters":{"type":"object","properties":{%s},"required":["parameter_0","parameter_1","parameter_5"],"additionalProperties":false}}}`, i, i, strings.Join(params, ",")))
+	}
+	for i := range 20 { // and a conversation that has used some
+		calls = append(calls, fmt.Sprintf(`{"id":"c%d","type":"function","function":{"name":"function_number_%d","arguments":"{\"parameter_0\":\"a\",\"parameter_1\":1,\"parameter_5\":2}"}}`, i, i))
+		results = append(results, fmt.Sprintf(`{"role":"tool","tool_call_id":"c%d","content":"done"}`, i))
+	}
+	ask := `{"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"","tool_calls":[` + strings.Join(calls, ",") + `]},` + strings.Join(results, ",") +
+		`],"tools":[` + strings.Join(tools, ",") + `]}`
+	withGemma(t)
+	muse, gemma, effort := museArch, gemmaArch, qwen35IDs
+	effort.KeepThink, effort.SysEffort = true, true
+	for name, set := range map[string]func(*fakeEngine){
+		"qwen3": func(*fakeEngine) {}, "qwen35": func(f *fakeEngine) { f.tmpl = &qwen35IDs }, "qwen38": func(f *fakeEngine) { f.tmpl = &effort },
+		"qwen4": func(f *fakeEngine) {
+			f.arch = &ArchTemplate{Kind: tplQwen4, IDs: [6]uint32{248045, 248046, 248068, 248069}}
+		},
+		"gptoss": func(f *fakeEngine) {
+			f.arch = &ArchTemplate{Kind: tplGptOss, IDs: [6]uint32{200006, 200008, 200007, 200005}}
+		},
+		"muse": func(f *fakeEngine) { f.arch = &muse }, "gemma4": func(f *fakeEngine) { f.arch = &gemma },
+	} {
+		f := newFake("x")
+		set(f)
+		f.events = [][]CallEvent{callFrame(callText, 1)}
+		_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes, c.MaxMessages = 1<<20, 256 })
+		if resp, m := post(t, ts, ask); resp.StatusCode != 200 {
+			t.Errorf("%s: %d, %v", name, resp.StatusCode, m)
+			continue
+		}
+		size := 0
+		for _, s := range f.last.Segments {
+			size += len(s.Text)
+		}
+		p := f.last.Grammar.Schema
+		states, texts, toks := binary.LittleEndian.Uint32(p[4:]), binary.LittleEndian.Uint32(p[8:]), binary.LittleEndian.Uint32(p[12:])
+		if n := len(f.last.Segments); n > maxSegments/4 || size < 100_000 {
+			t.Errorf("%s: %d segments with %d bytes", name, n, size)
+		}
+		if states > 384 || texts > 1024 || toks > 256 { // (shared/jgram.asm: P_STATES, P_TEXTS, P_NAMED)
+			t.Errorf("%s: a program of %d states, %d texts and %d tokens", name, states, texts, toks)
+		}
 	}
 }

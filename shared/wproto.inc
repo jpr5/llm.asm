@@ -51,6 +51,7 @@
 %define SEG_CAND            5           ; SCORE only: a candidate starts (no data)
 %define SEG_MARK            6           ; POINT only: report the token before it (no data)
 %define SEG_NAMED           7           ; the one token whose text this is
+%define SEG_QUOTED          8           ; a token's text, and a text with that token in the place of every byte 0xFF
 %define WS_EOS              1           ; DONE stop reasons
 %define WS_MAX_TOKENS       2
 %define WS_CTX_FULL         3

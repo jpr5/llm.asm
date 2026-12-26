@@ -23,6 +23,7 @@
 %define SEG_CAND        5
 %define SEG_MARK        6
 %define SEG_NAMED       7
+%define SEG_QUOTED      8
 %define MAX_SEGS        4096
 %define MAX_MARKS       1024
 %define PWE_FIELD       5
@@ -159,7 +160,7 @@ seg_parse:
     push r13
     push r14
     push r15
-    sub rsp,8
+    sub rsp,40                          ; [rsp] a QUOTED segment's end, [rsp+8] its next mark, [rsp+16] its token
     mov rbx,rdi
     mov r12,rsi
     mov r13d,edx
@@ -184,6 +185,8 @@ seg_parse:
     mov r13,rcx
     cmp r8d,SEG_NAMED
     je .named
+    cmp r8d,SEG_QUOTED
+    je .quoted
     cmp r8d,SEG_GROUP
     jae .mark
     cmp edx,FRAME_MAX
@@ -297,6 +300,62 @@ seg_parse:
 .no_token:
     mov eax,PWE_TOKEN
     jmp .r
+.quoted:                                ; a token's text, 0xFF, and a text in which every other 0xFF is that token
+    lea r9,[r13+rdx]
+    cmp r9,r12
+    ja .r
+    mov [rsp],r9
+    mov rcx,r13
+    call .mark_at
+    cmp rcx,r9
+    je .r                               ; (its text has no end)
+    lea rdi,[rbx+r13]
+    mov rsi,rcx
+    sub rsi,r13
+    lea r13,[rcx+1]
+    mov rax,[rel g_fe]
+    call [rax+FE_NAMED]
+    test rax,rax
+    js .no_token
+    mov [rsp+16],rax
+.q: mov rcx,r13
+    mov r9,[rsp]
+    call .mark_at
+    mov [rsp+8],rcx
+    mov rsi,rcx
+    sub rsi,r13
+    jz .q1
+    lea rdi,[rbx+r13]                   ; the text up to it, as a TEXT of its own
+    mov rdx,[rel g_ids]
+    lea rdx,[rdx+r14*4]
+    mov ecx,FRAME_MAX
+    sub rcx,r14
+    mov rax,[rel g_fe]
+    call [rax+FE_ENCODE]
+    test rax,rax
+    js .long
+    add r14,rax
+.q1:
+    mov r13,[rsp+8]
+    cmp r13,[rsp]
+    je .seg
+    cmp r14,FRAME_MAX
+    jae .long
+    mov rcx,[rel g_ids]
+    mov rax,[rsp+16]
+    mov [rcx+r14*4],eax
+    inc r14
+    inc r13
+    jmp .q
+.mark_at:                               ; rcx -> the next byte 0xFF from there, or r9
+    cmp rcx,r9
+    jae .mark_r
+    cmp byte [rbx+rcx],0xFF
+    je .mark_r
+    inc rcx
+    jmp .mark_at
+.mark_r:
+    ret
 .mark:                                  ; GROUP, and CAND in a SCORE, MARK in a POINT
     cmp ebp,GK_SCORE
     jb .r
@@ -326,7 +385,7 @@ seg_parse:
 .whole:
     mov [rel g_n],r14
     xor eax,eax
-.r: add rsp,8
+.r: add rsp,40
     pop r15
     pop r14
     pop r13

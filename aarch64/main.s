@@ -107,6 +107,7 @@
         .equ    SEG_CAND,       5               // SCORE only: a candidate starts (no data)
         .equ    SEG_MARK,       6               // POINT only: report the token before it (no data)
         .equ    SEG_NAMED,      7               // the one token whose text this is
+        .equ    SEG_QUOTED,     8               // a token's text, and a text with that token in the place of every byte 0xFF
         .equ    WS_EOS,         1               // DONE stop reasons
         .equ    WS_MAX_TOKENS,  2
         .equ    WS_CTX_FULL,    3
@@ -3359,6 +3360,8 @@ worker_main:
         mov     x25, x10                        // -> segment data
         cmp     w20, #SEG_NAMED
         b.eq    .Lw_seg_named
+        cmp     w20, #SEG_QUOTED
+        b.eq    .Lw_seg_quoted
         cmp     w20, #SEG_GROUP
         b.hs    .Lw_seg_mark
         mov     x10, #W_MAX_REQUEST
@@ -3485,6 +3488,56 @@ worker_main:
         str     w9, [x28, x26, lsl #2]
         add     x26, x26, #1
         b       .Lw_seg_next
+.Lw_seg_quoted:                                 // a token's text, 0xFF, and a text in which every other 0xFF is that token
+        add     x20, x25, x21                   // where it ends
+        cmp     x20, x19
+        b.hi    .Lw_err
+        bl      .Lw_mark_at
+        cmp     x22, x20
+        b.eq    .Lw_err                         // (WE_SEGMENT: its text has no end)
+        add     x3, x24, x25
+        sub     x4, x22, x25
+        add     x25, x22, #1
+        ldr     x0, [x23, #CTX_TOK_OFFS_PTR]
+        ldr     x1, [x23, #CTX_TOK_BYTES_PTR]
+        ldr     x2, [x23, #CTX_VOCAB_SIZE]
+        bl      jg_find_token
+        mov     x21, x0                         // the token
+        mov     w0, #WE_TOKEN
+        tbnz    x21, #63, .Lw_err
+21:     bl      .Lw_mark_at
+        subs    x1, x22, x25
+        b.eq    22f
+        add     x0, x24, x25                    // the text up to it, as a TEXT of its own
+        add     x2, x28, x26, lsl #2
+        LDQ     x3, g_prompt_cap
+        sub     x3, x3, x26
+        bl      tok_encode_bpe
+        mov     x9, x0
+        mov     w0, #WE_PROMPT_LEN
+        tbnz    x9, #63, .Lw_err
+        add     x26, x26, x9
+22:     mov     x25, x22
+        cmp     x25, x20
+        b.eq    .Lw_seg_next
+        mov     w0, #WE_PROMPT_LEN
+        LDQ     x13, g_prompt_cap
+        cmp     x26, x13
+        b.hs    .Lw_err
+        str     w21, [x28, x26, lsl #2]
+        add     x26, x26, #1
+        add     x25, x25, #1
+        b       21b
+.Lw_mark_at:                                    // -> x22: the next byte 0xFF from x25, or x20.  Clobbers x9
+        mov     x22, x25
+23:     cmp     x22, x20
+        b.hs    24f
+        ldrb    w9, [x24, x22]
+        cmp     w9, #0xFF
+        b.eq    24f
+        add     x22, x22, #1
+        b       23b
+24:     ret
         // SCORE: GROUP / CAND markers, kept with the token offset they stand at
 .Lw_seg_mark:
         LDQ     w10, w_mode

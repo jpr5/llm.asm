@@ -29,7 +29,8 @@
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm),
-; TIE_WATCHDOG=N the watchdog (watchdog.asm).
+; TIE_WATCHDOG=N the watchdog (watchdog.asm), TIE_ATTEST_OPEN=1 lets an image that
+; gives evidence give it without the token (http.asm).
 ; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
 ; other value for fast mode, and TIE_OFF_AFTER=MINUTES a power-off that long after
 ; the start (md_gpu; power.asm).
@@ -112,6 +113,12 @@ md_token:
     push    r15
     sub     rsp, 8
     lea     rbx, [rel g_cfg]
+    mov     rdi, [rbx + CFG_TOKEN]      ; does LLM.CFG have one? (http.asm)
+    test    rdi, rdi
+    jz      .no_disk
+    movzx   eax, byte [rdi]
+    mov     [rel g_md_disk_token], rax
+.no_disk:
     xor     r12d, r12d
     mov     rdi, [rbx + CFG_METADATA]
     test    rdi, rdi
@@ -1726,7 +1733,8 @@ md_line:
 ; (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off (1
 ; if "1", else 2); the last such line of each counts, none leaves 0 (tcp.asm,
 ; tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
-; g_md_wd_set (watchdog.asm, wd_start). As metadata.s on ARM.
+; g_md_wd_set (watchdog.asm, wd_start), TIE_ATTEST_OPEN= g_md_attest_open (1 if "1",
+; else 2; http.asm). As metadata.s on ARM.
 md_tcp:
     push    rbx
     push    r12
@@ -1759,6 +1767,22 @@ md_tcp:
 .set:
     mov     [rel g_md_tcp_off], rcx
 .wd:
+    mov     rdi, rbx
+    mov     rsi, r12
+    lea     rdx, [rel s_open]
+    mov     ecx, 16
+    call    md_line
+    test    rax, rax
+    jz      .wd1
+    mov     ecx, 2
+    cmp     rdx, 1
+    jne     .oset
+    cmp     byte [rax], '1'
+    jne     .oset
+    mov     ecx, 1
+.oset:
+    mov     [rel g_md_attest_open], rcx
+.wd1:
     mov     rdi, rbx
     mov     rsi, r12
     lea     rdx, [rel s_wd]
@@ -1954,6 +1978,7 @@ s_key:          db "TIE_TOKEN="
 s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
 s_wd:           db "TIE_WATCHDOG="
+s_open:         db "TIE_ATTEST_OPEN="
 %ifdef ENGINE_LATE
 s_exact:        db "TIE_EXACT="
 s_off_after:    db "TIE_OFF_AFTER="
@@ -1998,7 +2023,9 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 
 section .bss
 alignb 8
-global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set
+global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
+g_md_disk_token: resq 1                 ; not 0: LLM.CFG has a token= with something in it
+g_md_attest_open: resq 1                ; TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        resq 1                  ; TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    resq 1
 %ifdef ENGINE_LATE

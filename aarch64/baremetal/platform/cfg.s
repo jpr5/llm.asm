@@ -171,6 +171,7 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "engine_version"
         .asciz  "engine_commit"
         .asciz  "watchdog"
+        .asciz  "attest_open"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif

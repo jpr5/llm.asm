@@ -140,11 +140,12 @@
 .equ    CFG_VERSION,    232
 .equ    CFG_COMMIT,     240
 .equ    CFG_WATCHDOG,   248             // watchdog=N: seconds without a step (watchdog.s)
+.equ    CFG_ATTEST_OPEN, 256            // attest_open=1: evidence without the token (http.s)
 .ifdef BM_SELFTEST
-.equ    CFG_SELFTEST,   256             // test image only: selftest.s
-.equ    CFG_COUNT,      33
+.equ    CFG_SELFTEST,   264             // test image only: selftest.s
+.equ    CFG_COUNT,      34
 .else
-.equ    CFG_COUNT,      32
+.equ    CFG_COUNT,      33
 .endif
 .equ    CFG_BUF_SIZE,   4096
 

@@ -1920,6 +1920,24 @@ api_cancel_all:
         LEAVE
         .size api_cancel_all, . - api_cancel_all
 
+// api_busy() -> x0 = 1 while there is any job, also one that waits. Leaf.
+        .type api_busy, %function
+        .global api_busy
+api_busy:
+        ADRL    x9, g_jobs
+        mov     x10, #TCP_MAX_CONN
+        mov     x11, #J_SIZE
+1:      ldr     x12, [x9, #J_STATE]
+        cbnz    x12, 2f                         // (JS_FREE is 0)
+        add     x9, x9, x11
+        subs    x10, x10, #1
+        b.ne    1b
+        mov     x0, #0
+        ret
+2:      mov     x0, #1
+        ret
+        .size api_busy, . - api_busy
+
 // api_active() -> x0 = 1 while a job runs or sends its answer. Leaf.
         .type api_active, %function
 api_active:

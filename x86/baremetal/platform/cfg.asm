@@ -151,6 +151,7 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "ple_sha256", 0
     db      "ple_crc", 0
     db      "watchdog", 0
+    db      "attest_open", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif

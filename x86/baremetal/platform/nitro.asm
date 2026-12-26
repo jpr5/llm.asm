@@ -33,6 +33,7 @@
 %define NDIG            4               ; the GPU's firmware too; a Qwen4 model's table fifth
 %endif
 
+extern attest_take
 extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len, g_tsc_stall_hz
 extern acpi_find, kputs, g_ob, ob_s
 extern cb_u32, cb_start, cb_pw, cb_send
@@ -450,6 +451,9 @@ attest_http:
     mov     rsi, r12
     call    which_receipt
     test    rax, rax
+    jnz     .r
+    call    attest_take                 ; evidence without the token: not always
+    test    eax, eax
     jnz     .r
     lea     rdi, [rel g_att_nonce]
     mov     rsi, r13

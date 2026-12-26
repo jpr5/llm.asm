@@ -10,7 +10,7 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 | yes | yes |
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
-| gpt-oss | yes, but it writes more slowly than llama.cpp so far ([below](#gpt-oss-the-gptoss-program)) | yes |
+| gpt-oss | yes ([speeds](#gpt-oss-the-gptoss-program)) | yes |
 
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core

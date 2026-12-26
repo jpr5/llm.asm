@@ -442,7 +442,7 @@ eight tokens, the CPU engine's bytes each time:
 | Qwen3-4B | 6,000 | 8,192, 32,768, 40,960 |
 
 `gen_test.py --prompt N --contexts C,...` is that check with every step's logits.
-`tieops` sizes a context as if 21 GiB were free, whatever the card (`TIE_MAX_SEQ`
+`tieops` sizes a context by the card's free memory, as the container does (`TIE_MAX_SEQ`
 sets it), and refuses a prompt that does not fit.
 `make test-gpu-contexts` records the graphs of every family's small file at
 contexts from 512 to 262,144, without a GPU: a context without a kernel fails.

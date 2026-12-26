@@ -210,6 +210,12 @@ _start:
 %define VRAM_FREE_GIB 21                ; A10G: 24 GB, about 22 free
 %endif                                  ; (ops_sm70.sh: 14, a V100's 16 GB)
     mov rax,VRAM_FREE_GIB << 30
+%ifdef OPS_DRAFT
+    cmp byte [rel nullfam],0
+    jne .free
+    call card_free                      ; what the card has, as the container asks (family.asm nv_vram_free)
+.free:
+%endif
     mov [rel env+QE_VRAM_FREE],rax
     mov qword [rel env+QE_NET_POLL],0
     lea rax,[rel ops]
@@ -667,6 +673,50 @@ null_dma:                               ; (dst, src, bytes): only what differs i
     ret
 null_submit:
     ret
+%ifdef OPS_DRAFT
+; card_free(rax = a guess) -> rax: the driver's free framebuffer heap (NV2080_CTRL_CMD_FB_GET_INFO on nvrm.o's
+; subdevice) less the 512 MiB that nv_vram_free keeps for page tables; the guess if the driver doesn't say, or
+; there is none (the tracing NVRM: g_gpu is empty)
+extern g_gpu
+card_free:
+    push rax
+    sub rsp,64                          ; NVOS54_PARAMETERS, then {u32 count, u64 list}, {u32 index, u32 data}
+    mov eax,[rel g_gpu+16]              ; the client
+    test eax,eax
+    jz .guess
+    mov [rsp],eax
+    mov eax,[rel g_gpu+24]              ; the subdevice
+    mov [rsp+4],eax
+    mov dword [rsp+8],0x20801301
+    mov dword [rsp+12],0
+    lea rax,[rsp+32]
+    mov [rsp+16],rax
+    mov dword [rsp+24],16
+    mov dword [rsp+28],0
+    mov qword [rsp+32],1
+    lea rax,[rsp+48]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0x16             ; HEAP_FREE, KiB
+    mov edi,[rel g_gpu]                 ; /dev/nvidiactl
+    mov esi,0xc020462a                  ; NV_ESC_RM_CONTROL
+    mov rdx,rsp
+    mov eax,16                          ; ioctl
+    syscall
+    test rax,rax
+    js .guess
+    cmp dword [rsp+28],0
+    jne .guess
+    mov eax,[rsp+52]
+    shl rax,10
+    sub rax,512 << 20
+    jbe .guess
+    mov [rsp+64],rax
+.guess:
+    add rsp,64
+    pop rax
+    ret
+%endif
+
 null_wait:
     mov eax,1
     ret

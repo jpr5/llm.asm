@@ -4,7 +4,7 @@
 ; taken back, exact mode's scratch in fast mode, and the argument writers of
 ; the draft block's rows (draft_rows.inc).
 ; ============================================================================
-global pack_run_keep, pack_run_back, pack_state_plain, pack_draft_alloc, pack_lane
+global pack_run_keep, pack_run_back, pack_run_to, pack_state_plain, pack_draft_alloc, pack_lane
 
 ; pack_run_keep(): before a run of two tokens: the two before them (the n-gram rows')
 pack_run_keep:
@@ -17,6 +17,18 @@ pack_run_back:
     mov eax,[rel q4_ple_kept+4]
     mov [rel q4_ple_prev],eax
     mov [rel q4_ple_prev+4],edi
+    ret
+
+; pack_run_to(rdi = a prompt's ids, esi = how many, at least 1): the run goes on behind them (runtime/ops/copies.inc)
+pack_run_to:
+    mov ecx,-1                          ; (before the start)
+    cmp esi,2
+    jb .one
+    mov ecx,[rdi+rsi*4-8]
+.one:
+    mov [rel q4_ple_prev],ecx
+    mov ecx,[rdi+rsi*4-4]
+    mov [rel q4_ple_prev+4],ecx
     ret
 
 ; pack_state_plain(pack_state's arguments): the state block without the n-gram rows

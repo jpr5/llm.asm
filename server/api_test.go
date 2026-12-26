@@ -44,6 +44,7 @@ type fakeEngine struct {
 	started   chan struct{} // closed on first Generate, if set
 	once      sync.Once
 	hold      chan struct{} // Generate waits until it is closed, if set
+	kept      *uint32       // the engine keeps prompts: so many tokens of one that has an owner
 }
 
 func newFake(tokens ...string) *fakeEngine {
@@ -57,7 +58,11 @@ func newFake(tokens ...string) *fakeEngine {
 
 func (f *fakeEngine) Ready() bool { return f.ready.Load() }
 func (f *fakeEngine) Info() ReadyInfo {
-	return ReadyInfo{Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch, Tmpl: f.tmpl}
+	features := uint32(0)
+	if f.kept != nil {
+		features = readyKeepsPrompt
+	}
+	return ReadyInfo{Features: features, Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch, Tmpl: f.tmpl}
 }
 
 func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
@@ -79,6 +84,9 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 		return nil, f.err
 	}
 	d := &Done{Stop: f.stop, NPrompt: 10, PrefillNS: 1e6, DecodeNS: 2e6}
+	if f.kept != nil && req.Owner != nil {
+		d.Kept, d.Cached = true, *f.kept
+	}
 	if f.prompt != nil {
 		d.NPrompt = uint32(len(f.prompt))
 		if req.OnPrompt != nil {

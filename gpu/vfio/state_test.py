@@ -9,6 +9,10 @@ a GPU: the container's engine linked against the tracing NVRM with TRACE_DATA=1 
             is what a new engine gives it: after a request that was cancelled between two of its prompt's chunks or
             between two tokens, after a longer one, after several; fast and exact mode, and with drafts by Qwen4's
             own layer.  (The engine takes one request at a time; the server has the others wait.)
+  owners    a prompt's start is kept for its owner (OWNER, gpu/bm/runtime/ops/prefix.inc): the same owner's next request
+            leaves out what it began with too, and its DONE says how much.  Another one's, or nobody's, gets what a new
+            engine gives it, launch by launch, and so does the owner's own after anybody else's: neither what runs nor
+            what is said shows that something was there
   --card    on a GPU, the container's engine as it is and real files: the last request's tokens,
             sampled with a seed, are a new engine's (a file with MODEL.gguf.ple: with drafts too)
 """
@@ -21,7 +25,8 @@ import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests")]
-from worker_test import (T_CANCEL, T_DONE, T_ERROR, T_GENERATE, T_READY, T_TOKEN, frame, generate_payload, seg_tokens)  # noqa: E402
+from worker_test import (T_CANCEL, T_DONE, T_ERROR, T_GENERATE, T_READY, T_SCORE, T_TOKEN, frame, generate_payload, score_payload,  # noqa: E402
+                         seg_tokens)
 
 BLOCK, LANE, IDS = 16384, 0x800, 0x1000  # alloc_forms (gpu/bm/runtime/ops/prog.asm): the block, a draft's (DR_STATE1), the ids
 
@@ -33,7 +38,7 @@ class Engine:
         self.err = open(os.path.join(cwd, "err"), "w+b")
         self.p = subprocess.Popen([prog, "-m", model, *ple, "-c", str(ctx), "-t", "1", mode, "--slots", "4", "--worker"], cwd=cwd, env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err)
-        t, _ = self.read()
+        t, self.ready = self.read()
         if t != T_READY:
             self.err.seek(0)
             sys.exit("the engine did not start: %s" % self.err.read()[-600:].decode(errors="replace"))
@@ -51,13 +56,14 @@ class Engine:
 
     def done(self):
         """to the end of a request: its tokens, why it stopped; self.said: the answer's frames"""
-        n, self.said = 0, []
+        n, self.said, self.kept = 0, [], None
         while True:
             t, p = self.read()
             if t == T_TOKEN:
                 self.said.append(p)
                 n += 1
             elif t == T_DONE:
+                self.kept = struct.unpack_from("<I", p, 40)[0] if len(p) == 44 else None        # (an owner's alone)
                 return n, struct.unpack_from("<I", p)[0]
             elif t == T_ERROR:
                 return n, p[8:].decode(errors="replace")
@@ -77,8 +83,11 @@ class Engine:
             return f.read()
 
 
-def ask(ids, n, temp=0.0):
-    return frame(T_GENERATE, generate_payload([seg_tokens(ids)], max_tokens=n, temp=temp, seed=1))
+def ask(ids, n, temp=0.0, owner=None):
+    p = generate_payload([seg_tokens(ids)], max_tokens=n, temp=temp, seed=1)
+    if owner:
+        p = struct.pack("<I", struct.unpack_from("<I", p)[0] | 128) + p[4:] + owner
+    return frame(T_GENERATE, p)
 
 
 def block_of(b):
@@ -137,13 +146,15 @@ def differ(new, got):
 
 
 def before_last(e, before):
-    """BEFORE's requests: ("prompt" | "token" | "whole", ids, tokens); what became of each"""
+    """BEFORE's requests: ("prompt" | "token" | "whole", ids, tokens[, owner]); what became of each"""
     notes = []
-    for kind, ids, n in before:
-        if kind == "prompt":                    # ended while it is read
-            e.send(ask(ids, n), frame(T_CANCEL))
+    for kind, ids, n, *owner in before:
+        if kind == "score":
+            e.send(frame(T_SCORE, score_payload([seg_tokens(ids)], [([], [[seg_tokens([5])]])])))
+        elif kind == "prompt":                    # ended while it is read
+            e.send(ask(ids, n, 0.0, *owner), frame(T_CANCEL))
         else:
-            e.send(ask(ids, n))
+            e.send(ask(ids, n, 0.0, *owner))
             if kind == "token":                 # .. after its first token
                 while e.read()[0] != T_TOKEN:
                     pass
@@ -208,6 +219,7 @@ def main():
         bad += bool(why)
         print("%s  %s%s" % ("FAIL" if why else "ok  ", what, "  " + why if why else ""), flush=True)
 
+    kept = []
     with tempfile.TemporaryDirectory() as td:
         ll, q4 = os.path.join(td, "llama.gguf"), os.path.join(td, "q4.gguf")
         with open(ll, "wb") as f:
@@ -221,10 +233,48 @@ def main():
             at = e.at()
             e.send(ask(*last))
             end = e.done()
+            kept.append(e.kept)
             b = e.close()
             va, flags = block_of(b)
             return given(b, at, len(b), va), flags, end, notes
 
+        def owners():
+            """a Llama's requests of 1,300 tokens, with owners"""
+            one, long_ = bytes(31) + b"a", (list(range(3, 200)) * 8)[:1300]
+            other, first = bytes(31) + b"b", b"a" + bytes(31)
+            chat = long_[:1200] + [9, 8, 7]
+            for mode, most in (("--fast", 1024), ("--exact", 1152)):
+                def last(what, before, owner, want, ids=chat):
+                    got = run(a.gpu, ll, mode, 2048, base, before, (ids, 3, 0.0, owner))
+                    new = run(a.gpu, ll, mode, 2048, base, [], (ids, 3))
+                    same = differ(new[0], got[0])
+                    why = "" if kept[-2] == want or callable(want) and want(kept[-2]) else "%s kept" % kept[-2]
+                    why = why or (same if not kept[-2] else "" if same and len(got[0]) <= len(new[0]) else "as many launches as from the start")
+                    check("an owner, %s: %s: %s kept%s" % (mode[2:], what, kept[-2], ", as a new engine" if not kept[-2] else ""), why)
+                was = [("whole", long_, 3, one)]
+                last("the first request", [], one, 0)
+                last("the same owner's next", was, one, most)
+                last("nobody's after it", was, None, None)
+                last("another one's, by the last byte", was, other, 0)
+                last("another one's, by the first byte", was, first, 0)
+                last("the owner's after nobody's", [("whole", long_, 3)], one, 0)
+                last("nobody's after nobody's", [("whole", long_, 3)], None, None)
+                last("the owner's, another one's between", was + [("whole", long_[:20], 3, other)], one, 0)
+                last("the owner's, nobody's between", was + [("whole", long_[:20], 3)], one, 0)
+                last("the owner's, a SCORE between", was + [("score", long_[:20], 0)], one, 0)
+                last("another first token", was, one, 0, [4] + chat[1:])
+                last("ended in its prompt", [("prompt", long_, 3, one)], one, lambda n: n in (0, 512, 1024, most))      # (what was read by then)
+                last("ended behind its first token", [("token", long_, 24, one)], one, most)
+            e = Engine(a.gpu, ll, td, "--fast", 2048, base)
+            check("READY: one slot, and that it keeps prompts", "" if struct.unpack("<II", e.ready[-8:]) == (1, 2) else e.ready.hex())
+            for n in (0, 31):
+                p = struct.pack("<IIffQII", 1 | 4 | 128, 3, 0.0, 1.0, 1, 0, 0) + bytes(n)
+                e.send(frame(T_GENERATE, p))
+                end = e.done()
+                check("a frame with %d bytes of its owner is refused" % n, "" if isinstance(end[1], str) and end[1] != "the engine is gone" else str(end))
+            e.close()
+
+        owners()
         for card, prog, want in (("sm86", a.gpu, 16), ("a V100", a.volta, 16), ("a Blackwell card", a.blackwell, 16)):
             if prog:
                 _, flags, _, _ = run(prog, ll, "--fast", 64, base, [], (list(range(5, 12)), 2))

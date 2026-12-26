@@ -243,6 +243,7 @@ ops_entry:
     call upload_weights
     test rax,rax
     jnz .oom
+    call pfx_init
     call alloc_buffers
     test rax,rax
     jnz .oom
@@ -266,6 +267,7 @@ ops_entry:
     test rax,rax
     jnz .bad_graph
 %ifdef OPS_DRAFT
+    call ck_alloc
     cmp dword [rel dr_on],0
     je .no_draft
     lea rdi,[rel s_dr_on]
@@ -2037,6 +2039,8 @@ eval:
     inc ecx
     shl rax,cl
 .ring_n:
+    mov rcx,[rsp+r13*8]
+    call pfx_room
     cmp rax,rdx
     cmova rax,rdx
     jmp .ring_p
@@ -4087,6 +4091,7 @@ up_one:
     ret
 
 %include "finite.inc"
+%include "prefix.inc"
 %include "recode.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
@@ -4148,7 +4153,7 @@ keep_rows:
     mov r14,[rcx+QE_VRAM_FREE]
     sub r14,r13
     jbe .ok
-    mov eax,[rel ops_keep]              ; the host's limit (TIE_KEEP_MB), + 1
+    mov eax,[rel ops_keep_mb]           ; the host's limit (TIE_KEEP_MB), + 1
     test eax,eax
     jz .room
     dec eax
@@ -6426,6 +6431,13 @@ run_decode:
     call gpu_timeout
 .done:
     inc dword [rel g_pos]
+%if PFX_PLANT == 1
+    push rbx
+    mov rdi,rsp
+    mov esi,1
+    call pfx_add
+    pop rbx
+%endif
 %ifdef OPS_DRAFT
     call dr_one
 %endif
@@ -6456,6 +6468,7 @@ gpu_timeout:
 run_failed:
     push rbx
     mov dword [rel ops_failed],1
+    call pfx_drop
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov rcx,[rel ops_ctx+OC_STATE]
@@ -6472,6 +6485,7 @@ lo_reset:
     push r12
     mov dword [rel g_pos],0
     mov dword [rel ops_failed],0
+    call pfx_reset
     call fin_reset
 %ifdef OPS_DRAFT
     call dr_reset
@@ -6564,6 +6578,11 @@ lo_prefill:
     jbe .sz
     mov r14,[rel g_chunk_max]
 .sz:
+%ifdef OPS_DRAFT
+    mov rax,r14
+    call ck_cut
+    mov r14,rax
+%endif
     mov eax,[rel g_pos]
     add rax,r14
     cmp rax,[rel g_max_seq]
@@ -6667,6 +6686,14 @@ lo_prefill:
     call dr_chunk
 %endif
     add [rel g_pos],r14d
+    mov rdi,r12
+    mov esi,r14d
+    call pfx_add
+%ifdef OPS_DRAFT
+    mov rdi,r13
+    sub rdi,r14
+    call ck_chunk
+%endif
 .next:
     cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
     jne .done
@@ -6986,8 +7013,8 @@ section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
 %ifdef OPS_DRAFT
-global ops_keep
-ops_keep:       dd 0                    ; the MiB that keep_rows may take, + 1 (0: what is free)
+global ops_keep_mb
+ops_keep_mb:    dd 0                    ; the MiB that keep_rows may take, + 1 (0: what is free)
 %endif
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 global g_dn_big

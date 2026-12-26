@@ -741,8 +741,11 @@ prof_collect:
 ; enc_submit(rdi = graph): the tail's release value patched, one pushbuffer:
 ; wait for idle when a segment of the graph is in flight, invalidate (every
 ; cache for a dynamic graph or the first run of a persistent one, else
-; global data), the scheduler's QMD cache, the root. Does not wait.
+; global data), the scheduler's QMD cache, the root. Does not wait. Nothing for
+; a graph whose last launch was the one that enc_maybe_split sent.
 enc_submit:
+    cmp dword [rdi+GRA_N],0
+    je .empty
 %ifdef OPS_DRAFT
     cmp dword [rdi+GRA_LANES],1
     je ln_submit
@@ -756,8 +759,6 @@ enc_submit:
     push rbx
     push r12
     mov rbx,rdi
-    cmp dword [rbx+GRA_N],0
-    je .empty
     inc qword [rel g_seq]
     ; the tail in the device pool: its release payload
     mov r10,[rbx+GRA_TAIL]
@@ -841,9 +842,9 @@ enc_submit:
     lea esi,[rcx+32]
     shr esi,2
     call fam_submit
-.empty:
     pop r12
     pop rbx
+.empty:
     ret
 
 %ifdef SASS_SM120

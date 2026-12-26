@@ -13,9 +13,9 @@ name: GPU
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', '.github/workflows/gpu.yml']
   workflow_dispatch:
 
 concurrency:
@@ -114,6 +114,8 @@ jobs:
           - { what: a machine that switches itself off, make: test-gpu-receipt RECEIPT_PART=off }
           # A request that the GPU cannot compute ends in an error
           - { what: requests that fail, make: test-gpu-fail }
+          # A schema, logprobs and logit_bias: the CPU engine's answers
+          - { what: "schemas, logprobs and logit_bias", make: test-gpu-choice }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6

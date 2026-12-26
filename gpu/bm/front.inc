@@ -18,6 +18,24 @@
 %define FE_REPLY        56              ; (rsi = bytes, rdx = length, ecx = token id) -> rsi, rdx:
                                         ;   a token of the reply to FE_CHAT's conversation, as
                                         ;   the client gets it
+; The next token, chosen on the host out of the logits, by the CPU engine's own
+; code (shared/pick.inc): for a sampled request and for one with a grammar, a
+; logit bias or log-probabilities. All that belongs to the request is in its
+; record of FR_SIZE bytes, zeroed once at the start: rdi, for each of these.
+; They need the engine's stack (call_es).
+%define FE_FIELDS       64              ; (rsi = a GENERATE's payload, rdx = its bytes, ecx = the offset after its
+                                        ;   segments) -> eax 0, or the protocol's error code and rdx = its message,
+                                        ;   0: the code's own. Reads its bias, grammar and LOGPROBS
+%define FE_GRAMMAR      72              ; (esi = 0 none, 1 any JSON object, 2 a schema, rdx = its text, rcx = its
+                                        ;   bytes) -> as FE_FIELDS: a request without a payload
+%define FE_BEGIN        80              ; (rsi = the logits' f32s on the host, rdx = room for as many, rcx = seed,
+                                        ;   r8d = temperature, r9d = top_p, f32 bits) -> eax = FR_HOST: after either
+%define FE_PICK         88              ; -> eax the next token out of those logits, -1: one isn't finite
+%define FE_LOGPROBS     96              ; (esi = that token) -> rax a LOGPROBS payload, rdx its bytes, good until
+                                        ;   the next call
+%define FR_HOST         0               ; u32 1: the host chooses its tokens, 0: the GPU's argmax is the answer
+%define FR_LP           4               ; u32 not 0: its tokens have log-probabilities (FE_LOGPROBS)
+%define FR_SIZE         8288
 %define FI_VOCAB        0               ; u32 token ids
 %define FI_EOS1         4               ; u32 the tokens that end a reply
 %define FI_EOS2         8

@@ -4176,6 +4176,11 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 .PHONY: test-gpu-fail
 test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
+# response_format, logprobs and logit_bias in the GPU container against the CPU
+# engine, the same logits for both, without a GPU, root or a hugepage
+.PHONY: test-gpu-choice
+test-gpu-choice:
+	sh scripts/gpu/test_choice.sh
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage. RECEIPT_PART="plain filters ...": these parts only.

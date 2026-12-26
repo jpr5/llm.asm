@@ -38,6 +38,15 @@ global FE_NAME
 global g_ctx, sys_write_all, str_len
 
 %include "chat.inc"
+%include "wproto.inc"
+%include "pickrec.inc"
+%include "pick.inc"
+; a request's record (front.inc FR_*) goes on with pick.inc's and its bias
+%define FR_PICK         16
+%define FR_BIAS         (FR_PICK + PK_SIZE)
+%if FR_BIAS + W_MAX_BIAS * 8 != FR_SIZE
+%error "front.inc: FR_SIZE"
+%endif
 
 section .text
 ; ---------------------------------------------------------------------------
@@ -435,6 +444,105 @@ fe_reply:
     jmp chat_reply
 
 ; ---------------------------------------------------------------------------
+; The next token, chosen on the host out of the GPU's logits (front.inc
+; FE_FIELDS .. FE_LOGPROBS) by the CPU engine's own code (shared/pick.inc).
+; Nothing of a request is outside its record.
+; ---------------------------------------------------------------------------
+fe_fields:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rdi
+    mov r12,rdx
+    mov r13d,[rsi]
+    xor eax,eax                         ; LOGPROBS: top_n + 1
+    test r13d,WF_LOGPROBS
+    jz .lp
+    mov eax,[rsi+28]
+    inc eax
+.lp:
+    mov [rbx+FR_LP],eax
+    mov [rbx+FR_PICK+PK_LP],eax
+    and r13d,WF_LOGPROBS | WF_BIAS | WF_GRAMMAR
+    setnz al
+    movzx eax,al
+    mov [rbx+FR_HOST],eax
+    lea rdi,[rbx+FR_PICK]
+    call pick_fields
+    test eax,eax
+    jnz .refused
+    mov eax,WE_SEGMENT                  ; no bytes after them
+    cmp rdx,r12
+    jne .own
+    mov ecx,[rbx+FR_PICK+PK_NBIAS]      ; the bias, out of the frame
+    mov rsi,[rbx+FR_PICK+PK_BIAS]
+    lea rdi,[rbx+FR_BIAS]
+    mov [rbx+FR_PICK+PK_BIAS],rdi
+    rep movsq
+    xor eax,eax
+    jmp .own
+.refused:
+    cmp eax,WE_SCHEMA
+    je .r
+.own:
+    xor edx,edx
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+fe_grammar:
+    xor eax,eax
+    mov [rdi+FR_LP],eax
+    mov [rdi+FR_PICK+PK_LP],eax
+    mov [rdi+FR_PICK+PK_NBIAS],eax
+    mov [rdi+FR_PICK+PK_GRAM],rax
+    test esi,esi
+    setnz al
+    mov [rdi+FR_HOST],eax
+    jz .none
+    push rbx
+    lea rdi,[rdi+FR_PICK]
+    call pick_grammar
+    pop rbx
+    cmp eax,WE_SCHEMA
+    je .r
+    xor edx,edx
+.r: ret
+.none:
+    xor eax,eax
+    xor edx,edx
+    ret
+
+fe_begin:
+    mov [rdi+FR_PICK+PK_LOGITS],rsi
+    mov [rdi+FR_PICK+PK_PROBS],rdx
+    mov eax,1                           ; the generator needs a state other than 0
+    test rcx,rcx
+    cmovz rcx,rax
+    mov [rdi+FR_PICK+PK_RNG],rcx
+    mov [rdi+FR_PICK+PK_TEMP],r8d
+    mov [rdi+FR_PICK+PK_TOPP],r9d
+    test r8d,0x7fffffff                 ; sampled: on the host
+    jz .r
+    mov [rdi+FR_HOST],eax
+.r: mov eax,[rdi+FR_HOST]
+    ret
+
+fe_pick:
+    lea rdi,[rdi+FR_PICK]
+    jmp pick_token
+
+fe_logprobs:
+    sub rsp,8
+    lea rdi,[rdi+FR_PICK]
+    call pick_logprobs
+    add rax,8                           ; (after the frame's header)
+    sub rdx,8
+    add rsp,8
+    ret
+
+; ---------------------------------------------------------------------------
 ; What the shared objects call: memory from the platform, never given back
 ; ---------------------------------------------------------------------------
 sys_write_all:                          ; tok_write_stdout: not called here
@@ -481,6 +589,7 @@ align 8
 gguf_ops:       dq gguf_read, gguf_alloc, gguf_free
 FE_NAME:
     dq fe_init, fe_encode, fe_piece, fe_user, fe_chat, fe_ready, info, fe_reply
+    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs
 align 4
 qids:                                   ; Qwen3's (server/template.go); the Qwen3.5
 %ifdef QWEN35                           ; build's from the file, "system" as text

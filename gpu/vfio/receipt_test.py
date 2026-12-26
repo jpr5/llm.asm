@@ -9,7 +9,7 @@ same server in front of the CPU engine. Per model:
   bytes    the receipt of every request is the CPU's, byte for byte, but for "created" and "output"
   replay   scripts/tie replay: a GPU receipt on the GPU server matches; on the CPU server, and a CPU
            receipt on the GPU server, nothing but the output differs
-  refused  in fast mode, in the CPU server's words; a field the GPU engine refuses, with its reason
+  refused  in fast mode, in the CPU server's words
 
 TIE_GPU of scripts/gpu/vfio.sh null needs no GPU, only one 1 GiB hugepage and root; its answers mean
 nothing, so their fingerprints differ from the CPU's. --same: on a GPU; the output is the CPU's too, and
@@ -220,8 +220,9 @@ def main():
                 body = json.dumps(dict(REQUESTS[0][1], receipt=True, logprobs=True)).encode()
                 if a.gpu and not a.record:
                     s, t = gpu.post(body)
-                    check("%s: logprobs beside it: the engine's reason" % name, s == 400 and "are not supported" in t and "logprobs" in t
-                          and "receipt" not in t, t.strip()[:120])
+                    # (Apple's engine refuses them, with its reason)
+                    ok = s == 200 and receipt(t) and '"logprobs":{"content":[' in t or s == 400 and "are not supported" in t and "logprobs" in t and "receipt" not in t
+                    check("%s: logprobs beside it: both, or the engine's reason" % name, ok, t.strip()[:120])
             finally:
                 cpu.close()
                 gpu.close()

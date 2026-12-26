@@ -18,7 +18,8 @@
 ;   jg_feed_bytes(arena, p, n) -> bytes accepted (test hook)
 ;   jg_can_finish(arena) -> 0 / 1
 ;   jg_maskbuf() -> a buffer for jg_mask's bits (made by jg_vocab)
-; Nothing here makes a system call but mmap (jg_new, jg_vocab). Integer code
+; Nothing here makes a system call but mmap (jg_new, jg_vocab), and none with
+; JG_PLAT_ALLOC (the GPU engine: the platform's plat_alloc). Integer code
 ; only, and VEX-encoded 128-bit moves (every build that links it has AVX).
 ; ============================================================================
 
@@ -1354,6 +1355,11 @@ restore_level:
 ; ============================================================================
 
 ; mmap_anon(rdi = bytes) -> rax = zeroed memory or 0
+%ifdef JG_PLAT_ALLOC
+extern plat_alloc
+mmap_anon:
+    jmp     plat_alloc
+%else
 mmap_anon:
     mov     rsi, rdi
     xor     edi, edi
@@ -1368,6 +1374,7 @@ mmap_anon:
     xor     eax, eax
 .ok:
     ret
+%endif
 
 ; tok(edi = id) -> rax = bytes, rdx = length
 tok:

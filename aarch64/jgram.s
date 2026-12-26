@@ -133,6 +133,12 @@
         .equ    S_MIN,          4
         .equ    S_MAX,          8
         .equ    S_RX,           12
+        .equ    S_ROOM,         16              // with a pattern and a length: what they leave (RM_*), or 0
+        .equ    RM_N,           0               // texts under minLength: entries of RM_V, and where they go round
+        .equ    RM_LOOP,        4
+        .equ    RM_U,           8               // u64[64]: the positions from which the text can end in at most so many more characters
+        .equ    RM_V,           520             // u64[]: in at least so many, and maxLength - minLength more at most
+        .equ    MAX_ROOM,       256
         .equ    U_CAP,          4               // NUM: integer digits
         .equ    U_F,            8               //      decimals
         .equ    U_LO,           16              //      i64, in units of 10^-F
@@ -785,7 +791,11 @@ st_str:
         ldr     x1, [x21, #F_C]
         mov     w2, #0x80
         bl      rx_step
-        cbz     x0, .Lstep_rej
+        ldr     w1, [x21, #F_A]
+        add     w1, w1, #1
+        bl      rx_room
+        tst     x0, x2
+        b.eq    .Lstep_rej
         str     x0, [x21, #F_C]
 8:      str     w24, [x21, #F_B]
         ldr     w9, [x21, #F_A]
@@ -798,7 +808,11 @@ st_str:
         ldr     x1, [x21, #F_C]
         mov     w2, w20
         bl      rx_step
-        cbz     x0, .Lstep_rej
+        ldr     w1, [x21, #F_A]
+        add     w1, w1, #1
+        bl      rx_room
+        tst     x0, x2
+        b.eq    .Lstep_rej
         str     x0, [x21, #F_C]
 10:     ldr     w9, [x21, #F_A]
         add     w9, w9, #1
@@ -1198,6 +1212,37 @@ rx_step:
 4:      add     x4, x0, #X_CB
         ldr     x4, [x4, w2, uxtw #3]
         and     x0, x3, x4
+        ret
+
+// rx_room(x22 = string node, w1 = characters) -> x2 = the positions a text
+// of so many may stand at: from the others the pattern can't be completed
+// within minLength and maxLength. Leaf; keeps x0.
+rx_room:
+        mov     x2, #-1
+        ldr     w3, [x22, #S_ROOM]
+        cbz     w3, 9f
+        add     x3, x19, x3
+        ldp     w4, w5, [x22, #S_MIN]           // and S_MAX
+        cmp     w4, w1
+        b.hi    1f
+        sub     w5, w5, w1
+        mov     w4, #63
+        cmp     w5, w4
+        csel    w5, w4, w5, hi
+        add     x3, x3, #RM_U
+        ldr     x2, [x3, x5, lsl #3]
+9:      ret
+1:      sub     w4, w4, w1
+        ldp     w5, w6, [x3, #RM_N]             // and RM_LOOP
+        cmp     w4, w5
+        b.lo    2f
+        sub     w4, w4, w6
+        sub     w5, w5, w6
+        udiv    w7, w4, w5
+        msub    w4, w7, w5, w4
+        add     w4, w4, w6
+2:      add     x3, x3, #RM_V
+        ldr     x2, [x3, x4, lsl #3]
         ret
 
 // rx_accepts(x0 = pattern, x1 = state) -> w0 = 1 if the text may end. Leaf.
@@ -4366,7 +4411,7 @@ cs_typed:
 54:     ADDR    x0, s_e_fmt
         ldp     x1, x2, [sp, #80]
         b       fail_path
-6:      mov     w0, #16
+6:      mov     w0, #24
         bl      node_alloc
         add     x9, x19, x0
         mov     w10, #K_STR
@@ -4376,6 +4421,28 @@ cs_typed:
         str     w23, [x9, #S_MIN]
         str     w24, [x9, #S_MAX]
         str     w26, [x9, #S_RX]
+        cbz     w26, .Lty_ret
+        mvn     w10, w24                        // a pattern, and minLength or maxLength
+        orr     w10, w10, w23
+        cbz     w10, .Lty_ret
+        mov     w21, w0
+        mov     x22, x9
+        bl      rx_make_room
+        add     x9, x19, x26
+        cbnz    w23, 61f                        // can any text be written?
+        ldr     w10, [x9, #X_NULL]
+        cbnz    w10, 62f
+61:     cbz     w24, 63f
+        ldr     x0, [x9, #X_FIRST]
+        mov     w1, #1
+        bl      rx_room
+        tst     x0, x2
+        b.eq    63f
+62:     mov     w0, w21
+        b       .Lty_ret
+63:     ADDR    x0, s_e_rxroom
+        mov     x2, #0
+        b       fail_path
 .Lty_ret:
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
@@ -4383,6 +4450,82 @@ cs_typed:
         ldp     x26, x27, [sp, #64]
         ldp     x29, x30, [sp], #96
         ret
+
+// rx_make_room(x22 = string node with a pattern): its S_ROOM
+// x10 = the pattern, x11 = the table, w12 = minLength, w13 = entries
+rx_make_room:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ldr     w9, [x22, #S_MIN]
+        mov     w10, #MAX_ROOM - 1
+        cmp     w9, w10
+        csel    w9, w9, w10, lo
+        lsl     w0, w9, #3
+        add     w0, w0, #RM_V + 8
+        bl      node_alloc
+        str     w0, [x22, #S_ROOM]
+        add     x11, x19, x0
+        ldr     w10, [x22, #S_RX]
+        add     x10, x19, x10
+        ldr     w12, [x22, #S_MIN]
+        ldr     x0, [x10, #X_LAST]
+        str     x0, [x11, #RM_U]
+        add     x9, x11, #RM_U
+        mov     w13, #1
+1:      bl      .Lrm_before
+        ldr     x1, [x10, #X_LAST]
+        orr     x0, x0, x1
+        str     x0, [x9, x13, lsl #3]
+        add     w13, w13, #1
+        cmp     w13, #64
+        b.lo    1b
+        ldr     w1, [x22, #S_MAX]
+        sub     w1, w1, w12
+        mov     w2, #63
+        cmp     w1, w2
+        csel    w1, w2, w1, hi
+        ldr     x0, [x9, x1, lsl #3]
+        add     x9, x11, #RM_V
+        str     x0, [x9]
+        mov     w13, #1
+2:      TICK
+        cmp     w13, w12
+        b.hi    5f
+        bl      .Lrm_before
+        mov     x1, #0                          // was it there?
+3:      ldr     x2, [x9, x1, lsl #3]
+        cmp     x2, x0
+        b.eq    4f
+        add     x1, x1, #1
+        cmp     x1, x13
+        b.lo    3b
+        cmp     w13, #MAX_ROOM
+        b.eq    6f
+        str     x0, [x9, x13, lsl #3]
+        add     w13, w13, #1
+        b       2b
+4:      str     w1, [x11, #RM_LOOP]
+5:      str     w13, [x11, #RM_N]
+        ldp     x29, x30, [sp], #16
+        ret
+6:      ADDR    x0, s_e_rxlen
+        mov     x2, #0
+        b       fail_path
+.Lrm_before:                                    // x0 -> x0 = the positions that one of them follows
+        ldr     w1, [x10, #X_NPOS]
+        add     x2, x10, #X_FOL
+        mov     x3, x0
+        mov     x0, #0
+        mov     x4, #1
+        cbz     w1, 2f
+1:      ldr     x5, [x2], #8
+        tst     x5, x3
+        csel    x5, x4, xzr, ne
+        orr     x0, x0, x5
+        lsl     x4, x4, #1
+        subs    w1, w1, #1
+        b.ne    1b
+2:      ret
 
 // ============================================================================
 // Patterns: a Glushkov automaton over at most 64 character positions.
@@ -5335,6 +5478,8 @@ s_e_rxbig:      .asciz  "pattern: too complex (at most 64 character positions)"
 s_e_rxdeep:     .asciz  "pattern: groups nested too deeply (at most 32)"
 s_e_npat:       .asciz  "too many patterns (at most 64)"
 s_e_defer:      .asciz  "too many anyOf with a branch in recursion (at most 64)"
+s_e_rxroom:     .asciz  "no string of this length matches the pattern"
+s_e_rxlen:      .asciz  "pattern: too complex for its lengths"
 s_e_rxnone:     .asciz  "pattern: matches no character a JSON string can hold"
 s_e_rxascii:    .asciz  "pattern: only ASCII characters are supported"
 

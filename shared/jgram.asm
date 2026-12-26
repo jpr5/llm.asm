@@ -122,6 +122,12 @@ default rel
 %define S_MIN           4
 %define S_MAX           8
 %define S_RX            12
+%define S_ROOM          16      ; with a pattern and a length: what they leave (RM_*), or 0
+%define RM_N            0       ; texts under minLength: entries of RM_V, and where they go round
+%define RM_LOOP         4
+%define RM_U            8       ; u64[64]: the positions from which the text can end in at most so many more characters
+%define RM_V            520     ; u64[]: in at least so many, and maxLength - minLength more at most
+%define MAX_ROOM        256
 %define U_CAP           4
 %define U_F             8
 %define U_LO            16
@@ -798,7 +804,10 @@ st_str:
     mov     rsi, [r13 + F_C]
     mov     edx, 0x80
     call    rx_step
-    test    rax, rax
+    mov     edx, [r13 + F_A]
+    inc     edx
+    call    rx_room
+    test    rax, r8
     jz      step_rej
     mov     [r13 + F_C], rax
 .u8:
@@ -813,7 +822,10 @@ st_str:
     mov     rsi, [r13 + F_C]
     mov     edx, r12d
     call    rx_step
-    test    rax, rax
+    mov     edx, [r13 + F_A]
+    inc     edx
+    call    rx_room
+    test    rax, r8
     jz      step_rej
     mov     [r13 + F_C], rax
 .cnt:
@@ -1241,6 +1253,40 @@ rx_step:
     mov     eax, edx
     mov     rax, [rdi + rax * 8 + X_CB]
     and     rax, r8
+    ret
+
+; rx_room(r14 = string node, edx = characters) -> r8 = the positions a text of so many may stand at: from the others
+; the pattern can't be completed within minLength and maxLength.  Keeps rax.
+rx_room:
+    mov     r8, -1
+    mov     ecx, [r14 + S_ROOM]
+    test    ecx, ecx
+    jz      .r
+    add     rcx, rbx
+    mov     r8d, [r14 + S_MIN]
+    sub     r8d, edx
+    ja      .min
+    mov     r8d, [r14 + S_MAX]
+    sub     r8d, edx
+    mov     r9d, 63
+    cmp     r8d, r9d
+    cmova   r8d, r9d
+    mov     r8, [rcx + r8 * 8 + RM_U]
+.r: ret
+.min:
+    cmp     r8d, [rcx + RM_N]
+    jb      .v
+    mov     r10, rax
+    mov     eax, r8d
+    sub     eax, [rcx + RM_LOOP]
+    mov     r9d, [rcx + RM_N]
+    sub     r9d, [rcx + RM_LOOP]
+    xor     edx, edx
+    div     r9d
+    add     edx, [rcx + RM_LOOP]
+    mov     r8d, edx
+    mov     rax, r10
+.v: mov     r8, [rcx + r8 * 8 + RM_V]
     ret
 
 ; rx_accepts(rdi = pattern, rsi = state) -> eax = 1 if the text may end
@@ -4632,19 +4678,120 @@ cs_typed:
     mov     rdx, [rsp + 24]
     jmp     fail_path
 .s6:
-    mov     edi, 16
+    mov     edi, 24
     call    node_alloc
     mov     byte [rbx + rax + N_KIND], K_STR
     mov     byte [rbx + rax + N_CLS], C_STR
     mov     [rbx + rax + S_MIN], r12d
     mov     [rbx + rax + S_MAX], r13d
     mov     [rbx + rax + S_RX], r14d
+    test    r14d, r14d
+    jz      .ret
+    mov     ecx, r13d                       ; a pattern, and minLength or maxLength
+    not     ecx
+    or      ecx, r12d
+    jz      .ret
+    mov     ebp, eax
+    lea     r14, [rbx + rax]
+    call    rx_make_room
+    mov     ecx, [r14 + S_RX]
+    test    r12d, r12d                      ; can any text be written?
+    jnz     .s61
+    cmp     dword [rbx + rcx + X_NULL], 0
+    jne     .s62
+.s61:
+    test    r13d, r13d
+    jz      .s63
+    mov     rax, [rbx + rcx + X_FIRST]
+    mov     edx, 1
+    call    rx_room
+    test    rax, r8
+    jz      .s63
+.s62:
+    mov     eax, ebp
+    jmp     .ret
+.s63:
+    lea     rdi, [s_e_rxroom]
+    xor     edx, edx
+    jmp     fail_path
 .ret:
     add     rsp, 40
     pop     r14
     pop     r13
     pop     r12
     pop     rbp
+    ret
+
+; rx_make_room(r14 = string node with a pattern): its S_ROOM
+rx_make_room:
+    push    rbp
+    push    r12
+    push    r13
+    mov     r12d, [r14 + S_MIN]
+    mov     eax, MAX_ROOM - 1
+    cmp     r12d, eax
+    cmovb   eax, r12d
+    lea     edi, [rax * 8 + RM_V + 8]
+    call    node_alloc
+    mov     [r14 + S_ROOM], eax
+    lea     rdi, [rbx + rax]
+    mov     r13d, [r14 + S_RX]
+    add     r13, rbx
+    mov     rax, [r13 + X_LAST]
+    mov     [rdi + RM_U], rax
+    mov     ebp, 1
+.u: call    .before
+    or      rax, [r13 + X_LAST]
+    mov     [rdi + rbp * 8 + RM_U], rax
+    inc     ebp
+    cmp     ebp, 64
+    jb      .u
+    mov     ecx, [r14 + S_MAX]
+    sub     ecx, r12d
+    mov     eax, 63
+    cmp     ecx, eax
+    cmova   ecx, eax
+    mov     rax, [rdi + rcx * 8 + RM_U]
+    mov     [rdi + RM_V], rax
+    mov     ebp, 1
+.v: TICK
+    cmp     ebp, r12d
+    ja      .done
+    call    .before
+    xor     ecx, ecx                        ; was it there?
+.f: cmp     [rdi + rcx * 8 + RM_V], rax
+    je      .loop
+    inc     ecx
+    cmp     ecx, ebp
+    jb      .f
+    cmp     ebp, MAX_ROOM
+    je      .big
+    mov     [rdi + rbp * 8 + RM_V], rax
+    inc     ebp
+    jmp     .v
+.loop:
+    mov     [rdi + RM_LOOP], ecx
+.done:
+    mov     [rdi + RM_N], ebp
+    pop     r13
+    pop     r12
+    pop     rbp
+    ret
+.big:
+    lea     rdi, [s_e_rxlen]
+    xor     edx, edx
+    jmp     fail_path
+.before:                                    ; rax -> rax = the positions that one of them follows (r13 = pattern)
+    mov     r8, rax
+    xor     eax, eax
+    xor     ecx, ecx
+.b: test    [r13 + rcx * 8 + X_FOL], r8
+    jz      .b1
+    bts     rax, rcx
+.b1:
+    inc     ecx
+    cmp     ecx, [r13 + X_NPOS]
+    jb      .b
     ret
 
 ; ============================================================================
@@ -5636,6 +5783,8 @@ s_e_rxbig:      db 'pattern: too complex (at most 64 character positions)', 0
 s_e_rxdeep:     db 'pattern: groups nested too deeply (at most 32)', 0
 s_e_npat:       db 'too many patterns (at most 64)', 0
 s_e_defer:      db 'too many anyOf with a branch in recursion (at most 64)', 0
+s_e_rxroom:     db 'no string of this length matches the pattern', 0
+s_e_rxlen:      db 'pattern: too complex for its lengths', 0
 s_e_rxnone:     db 'pattern: matches no character a JSON string can hold', 0
 s_e_rxascii:    db 'pattern: only ASCII characters are supported', 0
 

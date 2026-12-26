@@ -564,6 +564,43 @@ def rx_step(rx, state, ch):
     return out
 
 
+MAX_ROOM = 256              # texts that still need so many characters are told apart
+
+
+class Room:
+    """What minLength and maxLength leave of a pattern: which positions can still reach its end.
+    U[q]: in at most q more characters (63 are as good as any number: no way to the end is longer that goes through no
+    position twice).  V[r]: in r of them at least, and maxLength - minLength more at most; V[r + 1] follows from V[r], so
+    once one comes again the rest go round from there (loop)."""
+
+    def __init__(self, rx, mn, mx):
+        def before(x):
+            return sum(1 << p for p in range(rx.npos) if rx.follow[p] & x)
+
+        self.mn, self.mx = mn, mx
+        self.U = [rx.last]
+        while len(self.U) < 64:
+            self.U.append(rx.last | before(self.U[-1]))
+        self.V, self.loop = [self.U[min(mx - mn, 63)]], 0
+        while len(self.V) <= mn:
+            x = before(self.V[-1])
+            if x in self.V:
+                self.loop = self.V.index(x)
+                break
+            if len(self.V) == MAX_ROOM:
+                raise SchemaError("pattern: too complex for its lengths")
+            self.V.append(x)
+
+    def at(self, n):
+        """the positions a text of n characters may stand at"""
+        if n >= self.mn:
+            return self.U[min(self.mx - n, 63)]
+        r = self.mn - n
+        if r >= len(self.V):
+            r = self.loop + (r - self.loop) % (len(self.V) - self.loop)
+        return self.V[r]
+
+
 def rx_accepts(rx, state):
     return rx.nullable if state == 0 else (state & rx.last) != 0
 
@@ -839,8 +876,15 @@ class Compiler:
                     self.err('unsupported format "%s"' % f.decode("latin1"))
                 self.count_pattern()
                 rx = compile_pattern(FORMATS[f])
-            n = mk(K_STR, minlen=mn, maxlen=mx, rx=rx)
+            n = mk(K_STR, minlen=mn, maxlen=mx, rx=rx, room=None)
             n.cls = C_STR
+            if rx is not None and (mn or mx != NOLIMIT):
+                try:
+                    n.room = Room(rx, mn, mx)
+                except SchemaError as e:
+                    self.err(str(e))
+                if not (rx.nullable and mn == 0) and not (mx and rx.first & n.room.at(1)):
+                    self.err("no string of this length matches the pattern")
             return n
         if t in (b"number", b"integer"):
             isint = t == b"integer"
@@ -1340,7 +1384,7 @@ class Matcher:
                     return REJECT
                 if n.rx is not None:
                     s = rx_step(n.rx, f.c, 0x80)
-                    if not s:
+                    if not s or n.room and not s & n.room.at(f.a + 1):
                         return REJECT
                     f.c = s
                 f.a += 1
@@ -1348,7 +1392,7 @@ class Matcher:
                 return OK
             if n.rx is not None:
                 s = rx_step(n.rx, f.c, b)
-                if not s:
+                if not s or n.room and not s & n.room.at(f.a + 1):
                     return REJECT
                 f.c = s
             f.a += 1

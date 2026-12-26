@@ -222,6 +222,10 @@ VALID = [
     {"type": "string", "pattern": "^(?:" + "|".join(["."] * 20 + ["[a-f]"] * 20 + ["\\d"] * 21) + ")*$",
      "maxLength": 12},
     {"type": "string", "pattern": "(?:a|b|\\D|[^x])+z", "maxLength": 9},
+    {"type": "string", "pattern": "[0-9]{4}$", "maxLength": 6},
+    {"type": "string", "pattern": "^(ab)+$", "minLength": 21, "maxLength": 23},
+    {"type": "string", "pattern": "^$", "maxLength": 5},
+    {"type": "string", "format": "email", "maxLength": 12},
     {"$defs": dict(("d%d" % i, {"type": "array", "items": {"$ref": "#/$defs/d%d" % (i + 1)}, "maxItems": 2})
                    for i in range(20)) | {"d20": {"type": "integer"}}, "$ref": "#/$defs/d0"},
 ]
@@ -255,6 +259,12 @@ INVALID = [
     b'{"type": "string", "pattern": "\\u00e9"}',
     b'{"type": "string", "pattern": "x", "format": "date"}',
     b'{"type": "string", "format": "hostname"}',
+    b'{"type": "string", "format": "date", "maxLength": 9}',
+    b'{"properties": {"a": {"type": "string", "pattern": "^a{3}$", "minLength": 4}}}',
+    b'{"type": "string", "pattern": "^(ab)+$", "minLength": 301, "maxLength": 301}',
+    b'{"type": "string", "pattern": "^$", "minLength": 1}',
+    b'{"type": "string", "pattern": "a", "maxLength": 0}',
+    b'{"type": "string", "pattern": "^((a{7})+|(b{9})+|(c{11})+|(d{13})+)$", "minLength": 1000, "maxLength": 1000}',
     b'{"type": "string", "minLength": 5, "maxLength": 2}',
     b'{"type": "string", "minLength": -1}',
     b'{"type": "string", "maxLength": 1.5}',
@@ -461,6 +471,110 @@ def bench(args, b):
     return 0
 
 
+def reaches(rx, state, n, mn, mx):
+    """can a text of n characters in this state of the pattern still become one of mn to mx that matches?  By its meaning:
+    all that can follow, a character at a time."""
+    if state == 0:
+        if rx.nullable and mn == 0:
+            return True
+        n, state = 1, rx.first
+    for k in range(min(mx - n, max(0, mn - n) + 64) + 1):
+        if n + k >= mn and state & rx.last:
+            return True
+        nxt = 0
+        for p in range(rx.npos):
+            if state >> p & 1:
+                nxt |= rx.follow[p]
+        state = nxt
+    return False
+
+
+def pattern_walks(bins, voc, rng, fail, cases):
+    """random patterns with minLength and maxLength: refused exactly when no text fits; else no text ends before it does"""
+    import re
+    import fuzz_jgram
+    single = {t[0]: i for i, t in reversed(list(enumerate(voc.toks))) if len(t) == 1 and i in voc.elig_set}
+    refused = cut = done = 0
+    for case in range(cases):
+        fmt = rng.choice(list(R.FORMATS)).decode() if rng.random() < 0.1 else None
+        p = fuzz_jgram.rand_pattern(rng) if not fmt else R.FORMATS[fmt.encode()].decode()
+        s = {"type": "string", **({"format": fmt} if fmt else {"pattern": p})}
+        mn = rng.choice([None, 0, 1, 2, 3, 5, 9, 20, 300])
+        mx = rng.choice([None, 0, 1, 2, 3, 4, 6, 8, 10, 25, 300, 5000])
+        if mn is not None:
+            s["minLength"] = mn
+        if mx is not None:
+            s["maxLength"] = mx
+        src = schema_bytes(s)
+        try:
+            root, want = R.compile_schema(2, src), None
+        except R.SchemaError as e:
+            root, want = None, str(e)
+        for b in bins:
+            got = b.compile(2, src)
+            if got != want:
+                fail("%s: engine %r, reference %r" % (src, got, want))
+                return
+        lo, hi = mn or 0, R.NOLIMIT if mx is None else mx
+        try:
+            rx = R.compile_pattern(p.encode())
+        except R.SchemaError:
+            continue
+        if lo <= hi and "complex" not in (want or "") and (want is None) != reaches(rx, 0, 0, lo, hi):
+            fail("%s: %s, and a text that fits %s" % (src, want or "taken", "exists" if want else "doesn't exist"))
+            return
+        if want:
+            refused += "no string" in want
+            continue
+        m = R.Matcher(root)
+        for w in range(2):
+            m.reset()
+            for b in bins:
+                b.reset()
+            text = b""
+            for step in range(700):
+                ids, fin = R.mask_brute(m, voc)
+                for b in bins:
+                    got, gfin, _ = b.mask(len(voc.toks))
+                    if got != ids or gfin != fin:
+                        fail("%s after %r: mask differs: extra %s missing %s" % (src, text[-40:], sorted(got - ids)[:8], sorted(ids - got)[:8]))
+                        return
+                if m.done:
+                    break
+                if fin or not ids or ids & set(voc.eos):
+                    fail("%s: %r can only end there" % (src, text[-80:]))
+                    return
+                f = m.stack[-1]
+                if text and f.b == 0 and f.st == 1:         # each character, by the meaning of the schema
+                    for c, tid in single.items():
+                        if c == 0x22:
+                            ok = f.a >= lo and bool(R.rx_accepts(rx, f.c))
+                        elif c < 0x20 or c == 0x5C or c >= 0x80:
+                            continue
+                        else:
+                            nxt = R.rx_step(rx, f.c, c)
+                            ok = nxt != 0 and f.a < hi and reaches(rx, nxt, f.a + 1, lo, hi)
+                            cut += nxt != 0 and f.a < hi and not ok
+                        if ok != (tid in ids):
+                            fail("%s: %r, then %r: %s" % (src, text[-80:], chr(c), "refused" if ok else "taken"))
+                            return
+                quote = single.get(0x22)
+                tid = quote if quote in ids and rng.random() < 0.3 else rng.choice(sorted(ids))
+                R.accept_token(m, voc, tid)
+                text += voc.toks[tid]
+                for b in bins:
+                    if b.accept(tid) != 0:
+                        fail("%s: accept %d refused" % (src, tid))
+                        return
+            if m.done:
+                v = json.loads(text.decode("utf-8"))
+                if not validate(v, s, s):
+                    fail("%s: %r doesn't fit" % (src, v))
+                    return
+                done += 1
+    print("ok   patterns with lengths: %d (%d that no string fits, %d characters held back), %d texts written" % (cases, refused, cut, done))
+
+
 def few_steps(b):
     """The compiler counts its steps: what would loop for ever, and what takes
     more than the limit, is refused, and the next schema compiles."""
@@ -497,6 +611,7 @@ def main():
     ap.add_argument("--run", action="append", default=[], help="runner for the matching --bin ('' = none)")
     ap.add_argument("--walks", type=int, default=6, help="random walks per schema")
     ap.add_argument("--steps", type=int, default=120)
+    ap.add_argument("--patterns", type=int, default=0, help="only so many random patterns with lengths")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--vocab-from", default="", help="a .gguf file: its vocabulary instead of the synthetic one")
     ap.add_argument("--bench", type=int, default=0, help="time the mask (N repeats per step) on --vocab-from")
@@ -553,6 +668,12 @@ def main():
         if b.compile(2, big) != "schema too large (at most 16384 bytes)":
             fail("schema over 16384 bytes")
 
+    if args.patterns:
+        pattern_walks(bins, voc, random.Random(args.seed), fail, args.patterns)
+        for b in bins:
+            b.close()
+        print("%d failures" % fails)
+        return 1 if fails else 0
     # ---- texts and walks ----
     schemas = [(2, schema_bytes(s), s) for s in VALID] + [(1, b"", {"type": "object"})]
     for kind, src, sobj in schemas:
@@ -642,6 +763,8 @@ def main():
         if max(took[1:]) > 3 * took[0]:
             fail("the mask is slower after a character of two, three or four bytes: %s times" % [round(t / took[0], 1) for t in took[1:]])
     print("masks after characters outside ASCII: timed")
+    if not args.vocab_from:
+        pattern_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
     for b in bins:
         b.close()
     print("%d failures" % fails)

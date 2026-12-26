@@ -127,6 +127,11 @@ counts are written out, groups at most 32 deep. Not supported:
 backreferences, lookaround, lazy quantifiers, Unicode classes, escapes in
 the pattern's string value.
 
+With `minLength` or `maxLength` beside a `pattern` or `format`, a character is
+allowed only if the pattern can still be completed within the lengths, so the
+text always ends as the schema says.  A schema that no text can satisfy, such as
+`date` with `maxLength` 9, is refused.
+
 Anything else is refused before generation, with a 400 that names the
 place in the schema:
 
@@ -141,7 +146,9 @@ branches must start with different JSON types`, `"$ref" cycle`, `no number
 satisfies the bounds`, `schema nested too deeply` (32 levels of the schema
 text, or 64 schemas inside each other counting the definitions a `$ref`
 leads through), `pattern: groups nested too deeply (at most 32)`, `too many
-patterns (at most 64)`, `schema too large (at most 16384 bytes)`, `schema is
+patterns (at most 64)`, `no string of this length matches the pattern`,
+`pattern: too complex for its lengths` (loops of several unequal lengths beside a
+`minLength` of more than 255), `schema too large (at most 16384 bytes)`, `schema is
 not valid JSON`. The written JSON may nest 64 levels. An envelope that is
 not of the shape above is a 400 with `code` `invalid_value` and `param`
 `response_format`, `response_format.type`, `response_format.json_schema` or

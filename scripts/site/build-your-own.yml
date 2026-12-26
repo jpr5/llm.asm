@@ -75,6 +75,14 @@ archs:
     status: untested
     models: gpt-oss-20b ([page](/models/gptoss/))
     notes: MXFP4 only in the expert matrices, as OpenAI's files have it. We built our gpt-oss-20b image this way (`--row`), not yet a fine-tune.
+  - id: muse-glimmer
+    status: untested
+    models: Muse Glimmer 1.5 30B ([docs](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#muse-glimmer-gguf))
+    notes: Text only. On a GPU from Meta's Q4_K file, on the A10G, L4 and L40S.
+  - id: inkling2_loop
+    status: untested
+    models: Inkling 2 Mini ([docs](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#inkling-2-gguf))
+    notes: Text only, on CPUs.
 
 options:
   - flag: --eval
@@ -82,9 +90,9 @@ options:
     what: The engine-only image, for chat in a terminal (no server).
     notes: Run in our first test fine-tune.
   - flag: --raw arm64,amd64
-    status: tested
+    status: untested
     what: Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.
-    notes: Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.  The build prints about how much memory the machine needs, worked out from the file, as does `tie check --raw`.  Run as printed here with Llama-3.2-1B, on x86-64 and ARM64 Linux hosts with Docker; the images booted on AWS and gave the container's answers.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted there too, on ARM (m7g) and Intel (m7i), and gave the container's answers in exact mode.  `tie build --raw` refuses a file whose chat template TIE doesn't know, and says so ([Chat templates](#templates)).
+    notes: Written to `build/tie/my-model/`, if the release has published its boot files.  The build prints about how much memory the machine needs, worked out from the file, as does `tie check --raw`.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted there too, on ARM (m7g) and Intel (m7i), and gave the container's answers in exact mode.  `tie build --raw` refuses a file whose chat template TIE doesn't know, and says so ([Chat templates](#templates)).
   - flag: --ami
     status: untested
     what: A private AMI of each raw image, in your AWS account. With `--raw`.

@@ -35,6 +35,28 @@ func (s *Server) admit(next, busy http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// whenReady lets a request in once the engine has said which model it runs.  Until then
+// nothing of it is read: the prompt's template, the tokens and the limits are the model's.
+func (s *Server) whenReady(next, loading http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.eng.Ready() && !s.draining.Load() {
+			loading(w, r)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) loadingAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Connection", "close")
+	s.fail(w, r, s.engineFailure(r.Context(), errEngineUnavailable))
+}
+
+func (s *Server) loadingKev(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Connection", "close")
+	s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")
+}
+
 // admitted hands the request's place back; called once its body is parsed.
 func admitted(r *http.Request) {
 	if p, ok := r.Context().Value(admitKey{}).(*place); ok {

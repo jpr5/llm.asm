@@ -603,6 +603,11 @@ Somebody with many addresses is many clients, and people behind one address
 are one.  The no-OS images have a plain queue, but one address can only have 16
 connections there, fewer than the running and waiting requests they take by default.
 
+Until the engine has loaded the model, the routes that need it (`/v1/chat/completions`,
+`/v1/decide`, `/v1/embeddings`, `/v1/rerank`, `/v1/systemone`) answer 503,
+`engine_unavailable`, with `Retry-After`, and don't read the request: how a prompt is
+written depends on the model.  `/healthz` answers 200 in that time, and `/readyz` 503.
+
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
 it exits; `/readyz` fails while it is down and requests get 503.  The one
 exception: exit status 78 before it is ready says that this engine cannot run

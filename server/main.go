@@ -625,6 +625,11 @@ func main() {
 	var why string
 	cfg.EngineArgs, cfg.PromptMode, why = choosePromptMode(cfg, runtime.GOARCH, readCPUInfo())
 	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
+	if cfg.Exact && cfg.PromptMode == "exact" {
+		// -exact is TIE_EXACT=1 for the engine too: a GPU's starts in fast mode unless its arguments or the
+		// variable say otherwise, and without ENGINE_DEFAULT_MODE the arguments don't
+		os.Setenv("TIE_EXACT", "1")
+	}
 
 	// measured before the engine reads the model
 	var att *attDevice

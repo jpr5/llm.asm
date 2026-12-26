@@ -124,6 +124,8 @@ def main():
             check("the image with %s: %s mode" % (name, want), rc == 0 and got == want and 'msg="prompt mode" mode=%s ' % want in t, got)
         rc, got, t = mode(dict(image, TIE_EXACT="1", ENGINE_ARGS="--fast"), [a.server])
         check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
+        rc, got, t = mode(dict(image, ENGINE_DEFAULT_MODE=""), [a.server, "-exact"])
+        check("the server with -exact and no ENGINE_DEFAULT_MODE: the engine runs in exact mode", rc == 0 and got == "exact" and 'msg="prompt mode" mode=exact ' in t, got)
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
         for w, p in (("", new), (" and a UD file's types", ud)):

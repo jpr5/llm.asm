@@ -67,14 +67,14 @@ Environment variables; most have a flag too.
 
 ### Routes
 
-On a cloud every `/v1/` route needs the token, and without one they're all refused.
+On a cloud every `/v1/` route needs the token, and without one they're all refused.  With `TIE_ATTEST_OPEN=1` the evidence doesn't need it.
 
 <!-- checked: image-routes -->
 | route | kinds | what stands in the way | tests |
 |---|---|---|---|
 | `/v1/chat/completions` | 1 2 4 5 | one buffer per connection; at most 256 messages; the queue | `make test-vec-attack-x86` `make test-vec-attack-a64` `aarch64/baremetal/tests/sec_test.py: http` `make test-baremetal-server-x86` `make test-baremetal-sec-a64` |
 | `/v1/embeddings` `/v1/rerank` | 1 2 4 | the list is read as far as it was counted; the answer's length is checked first | `make test-vec-attack-x86` `make test-vec-attack-a64` |
-| `/v1/attestation` | 1 6 10 | one at a time; one waiting place per connection | `make test-baremetal-azure-x86` `make test-baremetal-tdx-x86` |
+| `/v1/attestation` | 1 6 10 | one at a time; one waiting place per connection.  Without the token only with `TIE_ATTEST_OPEN=1`: nothing while a request runs or waits, one stranger at a time, five at once and then one every ten seconds | `make test-baremetal-azure-x86` `make test-baremetal-tdx-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` |
 | `/v1/models` `/v1/internal/boot` | 5 | the token | `make test-baremetal-echo-x86` |
 | `/v1/internal/poweroff` `/v1/internal/reboot` | 3 | the token, and closed on an image without one | `aarch64/baremetal/tests/sec_test.py: token_empty` `make test-baremetal-power-x86` |
 | `/v1/internal/power` `/v1/internal/power/event` | 1 | the token; two waiting places | `make test-baremetal-power-a64` |
@@ -91,6 +91,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `TIE_ALLOW_UNPROTECTED_MEMORY=` `allow_unprotected_memory=` | 3 8 | only a clear `1`, and on a confidential VM not from the user data; said on the console | `make test-baremetal-wx-x86` `make test-baremetal-md-x86` `make test-nic-attack-x86` |
 | `TIE_TCP_PEER_CONNS=` `tcp_peer_conns=` `TIE_ALLOW_UNPROTECTED_TCP=` `allow_unprotected_tcp=` | 1 3 | a value not understood keeps the default limit | `make test-baremetal-net-a64` `make test-baremetal-net-x86` |
 | `TIE_WATCHDOG=` `watchdog=` | 1 3 | a value not understood keeps the other one's, or the default; it decides only when the machine restarts | `make test-baremetal-wd-x86` `make test-baremetal-wd-a64` `make test-baremetal-md-x86` `make test-baremetal-md-a64` |
+| `TIE_ATTEST_OPEN=` `attest_open=` | 1 3 10 | only a clear `1`; opens the evidence and nothing else, and not when `token=` is in `LLM.CFG`, whose hash the evidence has | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `make test-baremetal-md-x86` `make test-baremetal-md-a64` |
 | `metadata=` `metadata_addr=` `ip=` `gw=` | 3 6 | link-local by default | `make test-baremetal-md-x86` |
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
 | `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot; `TIE_FAST=` is for a test on a card, and anything but `t` means no | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` `gpu/vfio/refuse_test.py: TIE_FAST` |

@@ -11,7 +11,8 @@ bearer token the API takes, that /healthz stays open, what the console says,
 and that the token never appears on the console. The TCP_CASES then set the
 TCP per-peer cap through TIE_TCP_PEER_CONNS and TIE_ALLOW_UNPROTECTED_TCP in
 the user data and through LLM.CFG, and check what the console and /readyz
-say and, held from this host's one address, what the cap does.
+say and, held from this host's one address, what the cap does; TIE_ATTEST_OPEN
+and attest_open=, the same way, whether the evidence needs the token.
 
     md_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
     md_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
@@ -237,6 +238,16 @@ TCP_CASES = [
     ("wd_userdata_invalid", "metadata=aws\nwatchdog=300\n", b"TIE_WATCHDOG=2m\n",
      ["watchdog: TIE_WATCHDOG in the user data is not 0 to 86400: ignored",
       "stands still for 300 s"], "16", b"ready\n", None),
+    ("open_userdata", "metadata=aws\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=1 \r\n",
+     ["http: GET /v1/attestation needs no token"], "16", b"ready\n", None),
+    ("open_userdata_wins", "metadata=gcp\nattest_open=1\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=0\n",
+     ["(bearer token required)"], "16", b"ready\n", "closed"),
+    ("open_disk_token", "metadata=gcp\ntoken=disk-tok\n", b"TIE_ATTEST_OPEN=1\n",
+     ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
+    ("open_both_tokens", "metadata=aws\ntoken=disk-tok\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=1\n",
+     ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
+    ("open_cfg", "metadata=gcp\nattest_open=1\n", b"TIE_TOKEN=tok-1\n",
+     ["http: GET /v1/attestation needs no token"], "16", b"ready\n", None),
     ("tcp_cfg_invalid", "tcp_peer_conns=0\n", None,
      ["tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept",
       "tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
@@ -286,7 +297,10 @@ def run_tcp(args, mport, case):
         c.close()
         check(r.status == 200 and got == body and r.getheader("X-TIE-TCP-Peer-Cap") == cap,
               "/readyz %d %r, X-TIE-TCP-Peer-Cap %r" % (r.status, got, r.getheader("X-TIE-TCP-Peer-Cap")))
-        if behave is not None:
+        if behave == "closed":
+            check(b"needs no token" not in m.serial() and get(port, "/v1/attestation") == 401,
+                  "the evidence needs the token")
+        elif behave is not None:
             n = 12 if behave == "off" else behave
             for _ in range(n):                  # connections that send nothing (the
                 idle.append(socket.create_connection(("127.0.0.1", port)))  # image waits 30 s)

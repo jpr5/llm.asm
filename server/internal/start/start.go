@@ -115,9 +115,9 @@ func (s *Server) UpPath() string {
 func (s *Server) UserData() (string, []byte, error) {
 	switch s.Kind {
 	case NoOS: // exact mode is in the image's measured LLM.CFG
-		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\n"), nil
+		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_ATTEST_OPEN=1\n"), nil
 	case GPU:
-		b := "TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\n"
+		b := "TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"
 		if s.OffAfter > 0 {
 			b += fmt.Sprintf("TIE_OFF_AFTER=%d\n", s.OffAfter)
 		}

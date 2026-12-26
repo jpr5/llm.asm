@@ -68,6 +68,7 @@
 %define AKPUB_MAX       1024
 %define QUOTE_MAX       2048
 
+extern attest_take
 extern efi_puts, efi_putu, efi_open, g_efi_systab, g_payload, g_payload_len
 extern g_tsc_stall_hz
 extern kputs, plat_clock_ns
@@ -634,6 +635,9 @@ attest_http:
     mov     [rel g_tq_nonce_len], rax
     call    which_receipt               ; (rdi, rsi: still the request)
     test    rax, rax
+    jnz     .r
+    call    attest_take                 ; evidence without the token: not always
+    test    eax, eax
     jnz     .r
     cmp     qword [rel g_tdx], 0
     jne     .tstart

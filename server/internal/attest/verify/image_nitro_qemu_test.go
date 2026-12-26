@@ -21,7 +21,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -317,6 +320,38 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		mu.Unlock()
 		m.chat(t)
 		wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), exp))
+	})
+
+	t.Run("without the token", func(t *testing.T) {
+		d := right
+		meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "PUT /latest/api/token":
+				io.WriteString(w, "session")
+			case "GET /latest/user-data":
+				io.WriteString(w, "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n")
+			}
+		}))
+		defer meta.Close()
+		d.cfg = strings.Replace(cfg, "metadata=off\ntoken=secret\n", fmt.Sprintf("metadata=aws\nmetadata_addr=10.0.2.2:%d\n",
+			meta.Listener.Addr().(*net.TCPAddr).Port), 1)
+		m, fake, mu := start(t, d)
+		m.openEvidence(ctx, t, expect(d), func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(fake.Vendor)
+		})
+	})
+	t.Run("not with a token in the measured LLM.CFG", func(t *testing.T) { // which could be tried out against the evidence
+		d := right
+		d.cfg += "attest_open=1\n"
+		m, _, _ := start(t, d)
+		m.says("because token= is in LLM.CFG")
+		resp := must(http.Get(m.url + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)))
+		resp.Body.Close()
+		if resp.StatusCode != 401 || strings.Contains(m.text(), "needs no token") {
+			t.Errorf("%d", resp.StatusCode)
+		}
 	})
 
 	// each of these starts, serves and gives evidence, and one check fails

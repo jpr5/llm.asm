@@ -52,7 +52,7 @@ extern sha256_init, sha256_update, sha256_final, rc_known
 %endmacro
 
 section .text
-global tcg2_locate, tcg2_extend, log_copy, ob_hex, ob_b64, ob_events, ob_receipt, ob_end, sha_of, parse_nonce, which_receipt, att_bind, der_len
+global asks_receipt, tcg2_locate, tcg2_extend, log_copy, ob_hex, ob_b64, ob_events, ob_receipt, ob_end, sha_of, parse_nonce, which_receipt, att_bind, der_len
 global ev_config, ev_manifest, ev_model, ev_firmware, ev_ple, hexdig, s_c_failed, s_m_failed, s_c_nonce, s_m_nonce, s_c_notfound, s_m_off
 global g_att_fail, g_att_cfg_absent, g_att_build, g_att_build_len, g_att_build_absent, g_att_model_absent, g_att_fw_absent
 global g_att_log, g_att_log_len, g_att_log_events, g_att_ndig, g_att_dig, g_att_dummy, g_att_nonce, g_att_zero
@@ -498,6 +498,21 @@ parse_receipt:
     jnz     .q
     dec     rax
 .q: ret
+
+; asks_receipt(rdi = request, rsi = header length) -> rax = 1: there is a "receipt=" in the
+; query, whatever it says. Touches nothing of the evidence that is being made
+asks_receipt:
+    sub     rsp, 72
+    lea     r10, [rel s_q_receipt]
+    mov     r11d, 8
+    mov     r9, rsp
+    call    parse_param
+    xor     ecx, ecx
+    cmp     rax, -2
+    setne   cl
+    mov     eax, ecx
+    add     rsp, 72
+    ret
 
 ; att_bind(rdi = SHA-256(nonce), rsi = 32 bytes for what the hardware is to sign):
 ; the same 32 bytes, or, for evidence that names a receipt, SHA-256 of

@@ -836,8 +836,8 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
 		return ok, nil
 	}
-	// The container's evidence needs no token, and the token waits until it has passed. A
-	// no-OS image answers nothing without one, and has no TLS
+	// The evidence needs no token, and the token waits until it has passed. An older no-OS
+	// image, or one started by an older tie, wants the token first: cmdVerify sends it then
 	live := []string{"--attest", serverURL(s), "--save", evidence, "--token"}
 	if s.Kind == start.Container {
 		live = append(live, "", "--insecure-tls") // its key is in the evidence

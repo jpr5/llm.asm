@@ -389,7 +389,8 @@ What this page says of those holds for them. A GPU adds:
    container. 32 random bytes or more, e.g. `openssl rand -hex 32`. With
    the image, treat the path between load balancer and instance as the
    only place the token may travel. An image instance on a cloud started
-   without a token refuses every `/v1/` request.
+   without a token refuses every `/v1/` request, but for the evidence if you
+   [opened it](ATTESTATION.md#evidence-without-a-token).
 4. **Container: use TLS to the server itself** when the network between
    load balancer and container is shared (`-tls-cert`, `-tls-key`,
    optionally `-tls-client-ca`): [server/README.md](../server/README.md#tls).

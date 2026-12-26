@@ -86,6 +86,15 @@ func TestNoProofWantsDigest(t *testing.T) {
 	}
 }
 
+// The images without an operating system, too, show their evidence before they get the token.
+func TestUserData(t *testing.T) {
+	for kind, want := range map[string]string{NoOS: "TIE_TOKEN=x\nTIE_ATTEST_OPEN=1\n", GPU: "TIE_TOKEN=x\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"} {
+		if _, b, err := (&Server{Kind: kind, Token: "x"}).UserData(); err != nil || string(b) != want {
+			t.Errorf("%v: %q, %v", kind, b, err)
+		}
+	}
+}
+
 func TestCloudInit(t *testing.T) {
 	for cloud, device := range map[string]string{"azure": "/dev/tpmrm0", "google": "/dev/sev-guest", "aws": "/dev/sev-guest"} {
 		b, err := CloudInit(&Server{Cloud: cloud, Token: "secret", Secret: "machine-secret", Image: "ghcr.io/x/y:1", Model: "m\nExecStart=/bin/sh"})

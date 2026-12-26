@@ -105,6 +105,7 @@ exists even if the platform's own console does not come up.
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
 | `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)); `TIE_WATCHDOG` in the user data wins over it |
+| `attest_open` | off | `1`: an image that gives evidence gives it without the token ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)), unless `token=` is in this file; `TIE_ATTEST_OPEN` in the user data wins over it |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
@@ -267,7 +268,7 @@ Which token the API requires:
 | not on a cloud (virtio-net), or `metadata=off` | requires `token=` of `LLM.CFG` if there is one, otherwise is open (as before) |
 
 So an instance on a cloud never serves `/v1/` without a token unless its
-image says `metadata=off`. `/healthz` and `/readyz` stay open in every case;
+image says `metadata=off`; the one exception is the evidence, with `TIE_ATTEST_OPEN=1`. `/healthz` and `/readyz` stay open in every case;
 the power routes need the token like the rest of `/v1/`. The token is never
 printed; the console says where it came from, or why there is none, and how
 long the lookup took:
@@ -307,7 +308,7 @@ instance.
 
 ### Settings from the user data
 
-Besides `TIE_TOKEN`, four lines in the user data change a protection at
+Besides `TIE_TOKEN`, five lines in the user data change a protection at
 launch, without a new image. Each is read like `TIE_TOKEN` (a line that
 starts with the name, the last one counting, trailing blanks and CR
 ignored) and wins over its `LLM.CFG` key; without the line the key
@@ -319,6 +320,7 @@ decides, and without either the protection is on:
 | `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
 | `TIE_WATCHDOG=N` | `watchdog=N` | 120 | the machine restarts after N seconds without a step of the engine, 1 to 86400; `0` never; another value is ignored with a console note ([Watchdog](#watchdog)) |
+| `TIE_ATTEST_OPEN=1` | `attest_open=1` | closed | `GET /v1/attestation` needs no token, on an image that gives evidence ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)); any other value in the user data keeps it closed |
 
 The user data isn't measured, so a line changed there doesn't show in `tie verify`.
 A key of `LLM.CFG` does on the images that measure that file

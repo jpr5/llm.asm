@@ -4,8 +4,13 @@
 #
 # hacl  COMMIT              https://github.com/hacl-star/hacl-star (MIT; the assembly and LICENSE: Apache 2.0)
 # h     SHA256 PATH         a file of that commit
+# newer SHA256 PATH         the same file as HACL* has it now, read: it has nothing that we need (scripts/ci/known-holes-tls.py)
+# advisory GHSA-ID          a published hole of HACL*, read: it isn't in what we use
 # rust  VERSION             the compiler (MIT or Apache 2.0). Not in the image, but for its core library
 # r     HOST SHA256 NAME    a package of that version for a build on HOST
+# gcc   VERSION             gcc and binutils for HACL*'s C, as kernel.org builds them for the Linux kernel (GPL v3 or
+#                           later, with the exception for what they compile). Not in the image
+# g     HOST SHA256 PATH    that for a build on HOST. The sha256 is that of kernel.org's signed list beside the file
 # test  COMMIT              https://github.com/C2SP/wycheproof (Apache 2.0). For the tests only
 # t     SHA256 PATH         a file of that commit
 
@@ -73,6 +78,9 @@ r aarch64 acdcdfe09ae1f103aa9a2b7f88903a9588bc2e99288af10e6fbf5514e2e49f25 rustc
 r aarch64 5156832e0c1254e9b49a79edabdc6d4c35f32f8fc1cf3ca700f268ff96087ab0 cargo-1.99.1-aarch64-unknown-linux-gnu
 r aarch64 e25668477083d6a9ddb87b9beb9c00742225f38233ccb4bfba3afa7a07427f52 rust-std-1.99.1-aarch64-unknown-linux-gnu
 r aarch64 ae62c0c5ea47af55eb432dabc8f4a92c1815965633fc3ecf4056c02948f302cf rust-std-1.99.1-x86_64-unknown-none
+gcc 15.2.0
+g x86_64 059275cac54eaf95306246b9d54f1020386abb02aff35357878597614c21fbc7 x86_64/15.2.0/x86_64-gcc-15.2.0-nolibc-x86_64-linux.tar.xz
+g aarch64 703b817b39735267bf69b0c966e4cd0f090a71bc9192fb75d2408bacf286a1ca arm64/15.2.0/arm64-gcc-15.2.0-nolibc-x86_64-linux.tar.xz
 test cb2308fa39a7451e03405ef4796d62dc9924d82d
 t 985e5ecc172e181eaf49e89508b9470dcf478002eb7e8559c707eb42dc97dfe7 testvectors_v1/aes_gcm_test.json
 t 35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d testvectors_v1/x25519_test.json

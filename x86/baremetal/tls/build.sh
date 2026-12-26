@@ -1,26 +1,28 @@
 #!/bin/sh
 # build.sh -- HTTPS for the no-OS image: rustls and HACL* as one object file
 #
-#   build.sh fetch            the sources and the compiler of sources.pins, and the crates of Cargo.lock,
+#   build.sh fetch            the sources and the compilers of sources.pins, and the crates of Cargo.lock,
 #                             into BUILD (default: build/tls at the top), each checked by its sha256
 #   build.sh lib OUT.o        what the image links: src/lib.rs, with everything below it. No network
 #   build.sh test OUT         the same with the test vectors' entry (OUT.o), and tests/tls_test.c linked to it. x86-64 Linux
 #   build.sh hostile OUT      tests/tls_hostile.c linked to it. x86-64 Linux with OpenSSL's headers
 #   build.sh fuzz OUT         that for clang's libFuzzer, with the Rust code reporting what an input reaches
 #
-# Needs curl, gcc and binutils for x86-64 (CROSS=x86_64-linux-gnu- elsewhere), and Linux.
-# The same sources, compiler and binutils give the same bytes, whatever the folder is called.
+# Needs curl and Linux on x86-64 or ARM64, and for the tests x86-64 with a compiler of its own.
+# The same commit should give the same bytes on every such machine, whatever the folder is called.
+# Compared so far: x86-64 with Ubuntu 24.04.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 BUILD=${BUILD:-$here/../../../build/tls}
 mkdir -p "$BUILD"
 BUILD=$(cd "$BUILD" && pwd)
 pins=$here/sources.pins
-CROSS=${CROSS:-}
 host=$(uname -m)
 one() { awk -v k="$1" '$1 == k { print $2 }' "$pins"; }
 version=$(one rust)
 rust=$BUILD/rust-$version-$host
+gccversion=$(one gcc)
+gcc=$BUILD/gcc-$gccversion-$host
 sha() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 die() { echo "tls/build.sh: $*" >&2; exit 1; }
 
@@ -39,7 +41,15 @@ cargo() { # with nothing of the user's
 		CARGO_TARGET_DIR="${t:-$BUILD}/rust" "$rust/bin/cargo" "$@" --quiet --manifest-path "$here/Cargo.toml" --locked)
 }
 
-compiler() { (cd "$rust" && find . -type f ! -name ready -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1); }
+x() { # TOOL ...: of the pinned gcc and binutils, with nothing of the user's
+	_t=$1
+	shift
+	env -i PATH=/usr/bin:/bin LC_ALL=C TMPDIR="${t:-$BUILD}" "$gcc/bin/x86_64-linux-$_t" "$@"
+}
+
+# FOLDER: what a compiler's folder holds, as one number
+compiler() { (cd "$1" && { find . -type f ! -name ready -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; find . -type l -printf '%p %l\n' | LC_ALL=C sort; } | sha256sum | cut -d' ' -f1); }
+there() { [ -s "$1/ready" ] && [ "$(cat "$1/ready")" = "$(compiler "$1")" ]; }
 
 fetch() {
 	c=$(one hacl)
@@ -50,7 +60,7 @@ fetch() {
 	awk '$1 == "t" { print $2, $3 }' "$pins" | while read -r h f; do
 		get "https://raw.githubusercontent.com/C2SP/wycheproof/$c/$f" "$h" "$BUILD/wycheproof/$f"
 	done
-	if [ ! -s "$rust/ready" ] || [ "$(cat "$rust/ready")" != "$(compiler)" ]; then
+	if ! there "$rust"; then
 		grep -q "^r $host " "$pins" || die "no Rust compiler is pinned for a build on $host"
 		rm -rf "$rust"
 		mkdir -p "$rust"
@@ -60,7 +70,21 @@ fetch() {
 				die "$n.tar.xz can't be unpacked"
 		done
 		"$rust/bin/rustc" --version | grep -qF "rustc $version " || die "the compiler does not run"
-		compiler > "$rust/ready"
+		n=$(compiler "$rust")
+		echo "$n" > "$rust/ready"
+	fi
+	if ! there "$gcc"; then
+		grep -q "^g $host " "$pins" || die "no gcc is pinned for a build on $host"
+		rm -rf "$gcc"
+		mkdir -p "$gcc"
+		awk -v h="$host" '$1 == "g" && $2 == h { print $3, $4 }' "$pins" | while read -r h f; do
+			get "https://mirrors.edge.kernel.org/pub/tools/crosstool/files/bin/$f" "$h" "$BUILD/dl/$(basename "$f")"
+			tar -xJf "$BUILD/dl/$(basename "$f")" -C "$gcc" --strip-components=2 --exclude='*/share/*' "gcc-$gccversion-nolibc/x86_64-linux" ||
+				die "$f can't be unpacked"
+		done
+		x gcc --version | grep -qF " $gccversion" || die "gcc does not run"
+		n=$(compiler "$gcc")
+		echo "$n" > "$gcc/ready"
 	fi
 	cargo fetch
 }
@@ -69,7 +93,7 @@ check() { # what is there is what is pinned, every time
 	awk '$1 == "h" { print $2, $3 }' "$pins" | while read -r h f; do
 		[ -f "$BUILD/hacl/$f" ] && [ "$(sha "$BUILD/hacl/$f")" = "$h" ] || die "$f is not here as pinned: build.sh fetch"
 	done
-	[ -s "$rust/ready" ] && [ "$(cat "$rust/ready")" = "$(compiler)" ] || die "the compiler is not here as it was unpacked: build.sh fetch"
+	there "$rust" && there "$gcc" || die "a compiler is not here as it was unpacked: build.sh fetch"
 	awk '$1 == "name" { n = $3 } $1 == "version" { v = $3 } $1 == "checksum" { print $3, n "-" v }' "$here/Cargo.lock" | tr -d '"' | while read -r h c; do
 		f=$(ls "$BUILD"/cargo/registry/cache/*/"$c.crate" 2> /dev/null) && [ "$(sha "$f")" = "$h" ] || die "$c is not here as pinned: build.sh fetch"
 	done
@@ -81,13 +105,14 @@ objects() { # [cargo's options]: into $t
 	trap 'rm -rf "$t"' EXIT
 	cargo build --release --offline --target x86_64-unknown-none "$@"
 	d=$BUILD/hacl/dist
+	own=$(x gcc -print-file-name=include) # stddef.h and the like, and none of this machine's
 	for f in gcc-compatible/Hacl_P256.c gcc-compatible/Hacl_Hash_SHA2.c gcc-compatible/Hacl_HMAC.c gcc-compatible/Hacl_HKDF.c \
 		gcc-compatible/Hacl_Curve25519_51.c gcc-compatible/EverCrypt_AEAD.c vale/aesgcm-x86_64-linux.S; do
 		h=; case $f in *.c) h="-include $here/host.h" ;; esac
 		# shellcheck disable=SC2086
-		"${CROSS}gcc" -c -O2 -std=gnu11 -Wall -Wno-unused -ffreestanding -fPIE -mcmodel=small -mno-red-zone -fno-stack-protector -fcf-protection=none \
+		x gcc -c -O2 -std=gnu11 -Wall -Wno-unused -ffreestanding -fPIE -mcmodel=small -mno-red-zone -fno-stack-protector -fcf-protection=none \
 			-fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -ffile-prefix-map="$BUILD"=/tls $h \
-			-I"$here" -I"$d/gcc-compatible" -I"$d/gcc-compatible/internal" -I"$d/karamel/include" -I"$d/karamel/krmllib/dist/minimal" \
+			-nostdinc -isystem "$own" -isystem "$here/include" -I"$here" -I"$d/gcc-compatible" -I"$d/gcc-compatible/internal" -I"$d/karamel/include" -I"$d/karamel/krmllib/dist/minimal" \
 			"$d/$f" -o "$t/$(basename "$f").o"
 	done
 }
@@ -102,10 +127,10 @@ lib() { # OUT.o [cargo's options]
 	for s in $keep; do roots="$roots -u $s"; globals="$globals --keep-global-symbol=$s"; done
 	# one object with what those need, and no other name in sight
 	# shellcheck disable=SC2086
-	"${CROSS}ld" -r --gc-sections $roots -e tls_start -o "$t/all.o" "$t"/*.o "$t/rust/x86_64-unknown-none/release/libtie_tls.a"
+	x ld -r --gc-sections $roots -e tls_start -o "$t/all.o" "$t"/*.o "$t/rust/x86_64-unknown-none/release/libtie_tls.a"
 	# shellcheck disable=SC2086
-	"${CROSS}objcopy" $globals --strip-unneeded -R .eh_frame -R .rela.eh_frame -R .comment -R .note.gnu.property "$t/all.o" "$t/out.o"
-	wants=$("${CROSS}nm" -u "$t/out.o" | awk '{ print $2 }' | sort | tr '\n' ' ')
+	x objcopy $globals --strip-unneeded -R .eh_frame -R .rela.eh_frame -R .comment -R .note.gnu.property "$t/all.o" "$t/out.o"
+	wants=$(x nm -u "$t/out.o" | awk '{ print $2 }' | sort | tr '\n' ' ')
 	[ "$wants" = "tls_abort tls_alloc tls_free tls_random tls_time " ] || die "it wants more than the image gives: $wants"
 	mkdir -p "$(dirname "$out")"
 	mv "$t/out.o" "$out"
@@ -120,13 +145,13 @@ test)
 	[ $# = 2 ] || die "test OUT"
 	check
 	lib "$2.o" --features vectors
-	"${CROSS}gcc" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_test.c" "$2.o"
+	"${CC:-cc}" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_test.c" "$2.o"
 	;;
 hostile)
 	[ $# = 2 ] || die "hostile OUT"
 	check
 	lib "$2.o"
-	"${CROSS}gcc" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_hostile.c" "$2.o" -lssl -lcrypto
+	"${CC:-cc}" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_hostile.c" "$2.o" -lssl -lcrypto
 	;;
 fuzz)
 	[ $# = 2 ] || die "fuzz OUT"
@@ -138,5 +163,5 @@ fuzz)
 	rm -rf "$t"
 	trap - EXIT
 	;;
-*) sed -n '2,15p' "$0"; exit 2 ;;
+*) sed -n '2,17p' "$0"; exit 2 ;;
 esac

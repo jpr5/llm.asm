@@ -3643,11 +3643,11 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 .PHONY: tls-sources tls test-tls
 TLS_DIR := x86/baremetal/tls
 TLS_BUILD := $(BUILD)/tls
-TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/*)
+TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_DIR)/include/sys/*.h)
 tls-sources:
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fetch
 $(TLS_BUILD)/tls.o: $(TLS_IN)
-	BUILD=$(TLS_BUILD) CROSS=$(if $(filter x86_64,$(HOST_ARCH)),,x86_64-linux-gnu-) sh $(TLS_DIR)/build.sh lib $@
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
 tls: $(TLS_BUILD)/tls.o
 # x86-64 Linux with openssl, curl, go. The same bytes again from another folder, then the tests
 test-tls: tls-sources $(TLS_BUILD)/tls.o

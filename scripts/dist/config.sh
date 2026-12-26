@@ -344,7 +344,7 @@ raw_tools() {
 	*) _need="nasm x86_64-linux-gnu-ld" ;;
 	esac
 	if [ "${NOOS_HTTPS:-0}" = 1 ]; then     # its C and Rust are compiled here, not in the container
-		command -v gcc >/dev/null 2>&1 && [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || [ -n "$DRY_RUN" ] || die "NOOS_HTTPS=1 needs an x86-64 Linux host with gcc"
+		[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || [ -n "$DRY_RUN" ] || die "NOOS_HTTPS=1 needs an x86-64 Linux host"
 	fi
 	_miss=
 	for _t in make $_need mkfs.fat mmd mcopy sgdisk truncate; do command -v "$_t" >/dev/null 2>&1 || _miss="$_miss $_t"; done

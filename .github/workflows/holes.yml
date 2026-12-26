@@ -1,7 +1,8 @@
 name: Known holes
 
 # Published holes in Go and in the modules that our server and tie are built with
-# (scripts/ci/known-holes.sh). For every change; and each night for main and for the newest release,
+# (scripts/ci/known-holes.sh), and in the HTTPS of the no-OS image: rustls, its crates and HACL*
+# (scripts/ci/known-holes-tls.py). For every change; and each night for main and for the newest release,
 # because a hole gets known without a change of ours. Its own workflow: Nightly counts a night as
 # green only when all of it is, and a release with a hole stays red until the next one is out.
 on:
@@ -31,6 +32,10 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - run: sh scripts/ci/known-holes.sh
+      - run: python3 scripts/ci/known-holes-tls.py
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   release:
     name: the newest release
@@ -54,6 +59,9 @@ jobs:
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Go and its modules
         run: sh scripts/ci/known-holes.sh "$RUNNER_TEMP/release"
+      - name: The no-OS image's HTTPS
+        if: always() && env.TAG != ''
+        run: python3 scripts/ci/known-holes-tls.py "$RUNNER_TEMP/release"
       # The one image of ours with a Linux distribution in it. A warning only: Debian fixes much that
       # the image never runs, and a new image comes with the next release
       - name: Debian's packages in the import image

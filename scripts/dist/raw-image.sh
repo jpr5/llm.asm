@@ -16,7 +16,7 @@
 #   NOOS_HTTPS=1   amd64: the image with HTTPS of its own, on port 8443 (x86/baremetal/tls):
 #                  with ATTEST=1 make baremetal-x86-tls, else make baremetal-x86-nitro-tls,
 #                  whose key only AWS vouches for.  Names end in -https.  Needs BUILD_MANIFEST.
-#                  In no release yet. Needs an x86-64 Linux host with gcc
+#                  In no release yet. Needs an x86-64 Linux host
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):

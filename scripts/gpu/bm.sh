@@ -19,7 +19,7 @@
 #                                     with TIE-side glue
 # NOOS_HTTPS=1: the image with HTTPS of its own (x86/baremetal/tls), as
 # build/gpu/bm/FAMILY-https/BOOTX64.EFI. In no release yet. Needs an x86-64
-# Linux host with gcc.
+# Linux host.
 # Upstream's sources are built in a staging tree beside upstream's shared/
 # (gpu/upstream), as build.sh does; nothing here touches the CPU images.
 # Needs nasm, GNU ld / objcopy, python3, make, curl; image: mtools,

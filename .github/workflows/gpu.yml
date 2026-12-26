@@ -112,6 +112,7 @@ jobs:
           - { what: a disk that lies about that model, make: test-gpu-receipt RECEIPT_PART=host }
           # (six minutes of it are waiting)
           - { what: a machine that switches itself off, make: test-gpu-receipt RECEIPT_PART=off }
+          - { what: a context that LLM.CFG asks for, make: test-gpu-receipt RECEIPT_PART=ctx }
           # A request that the GPU cannot compute ends in an error
           - { what: requests that fail, make: test-gpu-fail }
           # A schema, logprobs and logit_bias: the CPU engine's answers

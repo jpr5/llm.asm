@@ -1522,6 +1522,10 @@ shorter, down to 512 tokens, for Qwen4, Gemma 4 and Nemotron too.  If it still d
 so: `ops: context 23040, the most that fits into the GPU's free memory (60000 asked for)`.  It goes by the estimate that its own choice goes by, which
 is more than what it allocates, so a number that just fits can be refused.  `tieops`' `TIE_MAX_SEQ` doesn't ask whether it fits.
 
+The no-OS image takes `ctx=N` from its `LLM.CFG` in the same way (`gpu/bm/engine.asm`, `ctx_cfg`).  Without the line, which is how every image is built, the engine chooses by itself.  When there are fewer tokens than
+asked for, the console says why: they are the model file's own (`gpu engine: ctx=300000: the context is 262144, the model file's own`), or the most that fit.  `/v1/models` and a receipt's `settings.context` have the
+context that there is.  `sh scripts/gpu/test_receipt.sh ctx` holds the image to the container under QEMU, without a GPU.
+
 With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
 recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
 says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.

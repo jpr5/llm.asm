@@ -101,6 +101,26 @@ The Python script that `tie build` replaced, with `--raw arm64,amd64` and the st
 
 Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAME server` with your own key, or keyless from your CI.
 
+### Another context length for a GPU disk
+
+A `--gpu` disk takes as long a context as fits into the card's free memory, up to a limit for each model ([how](GPU-OPS.md#the-context-by-itself)).  To ask for another one, put `ctx=N` into the disk's `LLM.CFG`, in a checkout and with `mtools`:
+
+```bash
+sh scripts/dist/set-config.sh IMAGE.img ctx=32768
+```
+
+`N` is digits alone: with `ctx=32k` the image doesn't start.  If that many tokens don't fit, the engine takes as many as do.  The console, `GET /v1/models` and a receipt say how many there are.
+
+`LLM.CFG` is part of what the image proves, so the disk's `.sha256` and `.expect.json` are no longer right for it.  Make new ones, the second from the files on the disk:
+
+```bash
+sha256sum IMAGE.img > IMAGE.img.sha256
+for f in EFI/BOOT/BOOTX64.EFI LLM.CFG LICENSES/BUILD.JSON; do mcopy -i IMAGE.img@@1M ::/$f .; done
+tie expect --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON > IMAGE.img.expect.json
+```
+
+The new `.expect.json` has the number that was asked for.  How long the context really is stands in the receipt (`settings.context`).
+
 ## An engine that you changed
 
 Compile it in a checkout and give the file to `tie build`:

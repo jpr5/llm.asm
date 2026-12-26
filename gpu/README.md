@@ -149,7 +149,8 @@ docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
 mode. `TIE_EXACT=1` in the instance's user data, or `engine=--exact` in
 `LLM.CFG`, starts it in exact mode: the CPU engines' bytes, with a 32-bit KV
-cache (so a shorter context where memory is what limits it). The user data
+cache (so a shorter context where memory is what limits it; `ctx=N` in
+`LLM.CFG` asks for another one, as `CTX_LEN` does in the container). The user data
 wins over `LLM.CFG`; another value there asks for fast mode. A model with an
 op the pack has no exact row for does not start in exact mode, and the
 console says why: an exact request never gets fast bytes. The op runtime

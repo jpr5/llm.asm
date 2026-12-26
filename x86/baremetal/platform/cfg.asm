@@ -16,7 +16,7 @@
 extern k_streq, k_strlen
 
 section .text
-global cfg_parse, cfg_defaults
+global cfg_parse, cfg_defaults, cfg_check
 
 ; cfg_parse(rdi = buffer, rsi = length); the buffer has room for one more byte
 cfg_parse:
@@ -112,7 +112,111 @@ cfg_defaults:
     mov     [rcx + CFG_PORT], rax
 .r: ret
 
+; cfg_check() -> rax = 0, or the message (NUL-terminated): a key that takes a number has something else, "8k" for
+; example, which k_atou would read as 8. Digits are a number, up to 18 of them; "auto" is the engine's or the
+; platform's own choice where 0 is that (cfg_nums). watchdog= and tcp_peer_conns= say so themselves and keep their default.
+cfg_check:
+    push    rbx
+    push    r12
+    push    r13
+    lea     rbx, [rel cfg_nums]
+.key:
+    movzx   r12d, byte [rbx]            ; the key's place
+    cmp     r12d, 0xFF
+    je      .ok
+    lea     rax, [rel g_cfg]
+    mov     r13, [rax + r12 * 8]
+    test    r13, r13
+    jz      .next
+    cmp     byte [rbx + 1], 0
+    je      .digits
+    cmp     dword [r13], 'auto'
+    jne     .digits
+    cmp     byte [r13 + 4], 0
+    je      .next
+.digits:
+    xor     ecx, ecx
+.d: movzx   eax, byte [r13 + rcx]
+    test    eax, eax
+    jz      .end
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .bad
+    inc     ecx
+    cmp     ecx, 18
+    jbe     .d
+    jmp     .bad
+.end:
+    test    ecx, ecx
+    jz      .bad                        ; nothing after the =
+.next:
+    add     rbx, 2
+    jmp     .key
+.ok:
+    xor     eax, eax
+.r: pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.bad:
+    lea     rdi, [rel cfg_msg]
+    lea     rsi, [rel s_bad_line]
+    mov     ecx, 64
+    call    put
+    lea     rsi, [rel cfg_keys]         ; the key's name
+.name:
+    test    r12d, r12d
+    jz      .named
+.skip:
+    cmp     byte [rsi], 0
+    lea     rsi, [rsi + 1]
+    jne     .skip
+    dec     r12d
+    jmp     .name
+.named:
+    mov     ecx, 64
+    call    put
+    mov     byte [rdi], '='
+    inc     rdi
+    mov     rsi, r13
+    mov     ecx, 40                     ; as much of the value as says which line it is
+    call    put
+    lea     rsi, [rel s_bad_num]
+    lea     rax, [rel s_bad_auto]
+    cmp     byte [rbx + 1], 0
+    cmovne  rsi, rax
+    mov     ecx, 128
+    call    put
+    lea     rax, [rel cfg_msg]
+    jmp     .r
+
+; put(rdi = where, rsi = text, ecx = at most) -> rdi behind it, NUL-terminated
+put:
+    mov     al, [rsi]
+    test    al, al
+    jz      .e
+    mov     [rdi], al
+    inc     rsi
+    inc     rdi
+    dec     ecx
+    jnz     put
+.e: mov     byte [rdi], 0
+    ret
+
 section .rodata
+; the keys that take a number: place, whether "auto" is one
+cfg_nums:
+    db      CFG_CTX / 8, 1
+    db      CFG_THREADS / 8, 1
+    db      CFG_SLOTS / 8, 1
+    db      CFG_MAXTOK / 8, 1
+    db      CFG_QUEUE / 8, 0
+    db      CFG_PORT / 8, 0
+    db      CFG_STOP_MS / 8, 0
+    db      0xFF
+s_bad_line:     db `error: this line of LLM.CFG is unclear: "`, 0
+s_bad_num:      db `": digits alone\n`, 0
+s_bad_auto:     db `": digits alone, or auto\n`, 0
 cfg_keys:                               ; order = CFG_* offsets
     db      "mode", 0
     db      "model", 0
@@ -163,3 +267,4 @@ section .bss
 alignb 8
 global g_cfg
 g_cfg:  resq    CFG_COUNT
+cfg_msg: resb   256

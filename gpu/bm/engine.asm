@@ -135,7 +135,7 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define QE_OS_RUN       216
 %define QE_PLE_BASE     224
 %define QE_PLE_SIZE     232
-%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own); bit 62: CTX_LEN's, as far as it fits
+%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own); bit 62: CTX_LEN's or ctx='s, as far as it fits
 %define QE_HOST_ALLOC   248             ; the op runtime's: (rdi = bytes) -> zeroed host
                                         ; memory or 0, every register but rax kept
 %define QE_SIZE         256
@@ -181,6 +181,7 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
 %define PM_FAST         1
 %define PM_FTEST        8
+%define CTX_CFG_MOST    (1 << 30)       ; ctx= in LLM.CFG: a larger number counts as this one
 %define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
 extern GPU_FAMILY
@@ -258,6 +259,18 @@ engine_init:
     mov rax,[rbx+ENV_PLE_LEN]
     mov [rel g_ple+8],rax
 .one_file:
+    ; ctx= of LLM.CFG: a context for as many tokens, as far as they fit, as the container's CTX_LEN (its worker
+    ; sets g_ctx_ask itself and has no ENV_CTX). None, 0 or no number: the engine's own choice
+    mov rax,[rbx+ENV_CTX]
+    test rax,rax
+    jz .own_ctx
+    mov ecx,CTX_CFG_MOST
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [rel g_ctx_cfg],rax
+    bts rax,62
+    mov [rel g_ctx_ask],rax
+.own_ctx:
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
     ; (0: the whole prompt, the default; the model engines chunk it at 512
     ; themselves). The k_rmsnorm_256 race that made long calls wrong is
@@ -518,6 +531,7 @@ engine_init:
     cmova rax,rcx
 .ctx:
     mov [rel g_ctx],rax
+    call ctx_cfg
     ; the prompt's ids (a frame's at most: one a byte), one group's of a SCORE
     ; or POINT, a CHAT segment's text, a frame of the API's
     mov edi,FRAME_MAX * 4 + 4096
@@ -650,6 +664,36 @@ engine_init:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; ctx_cfg: ctx= of LLM.CFG, held to g_ctx, the context that there is: never more than was asked for (the op runtime
+; makes whole steps of 512), and a line when it is less, as the container's worker does with -c
+ctx_cfg:
+    push rbx
+    mov rbx,[rel g_ctx_cfg]
+    test rbx,rbx
+    jz .r
+    cmp rbx,[rel g_ctx]
+    ja .less
+    mov [rel g_ctx],rbx
+.r: pop rbx
+    ret
+.less:
+    lea rdi,[rel s_ctx_cfg]
+    call kputs
+    mov rdi,rbx
+    call kputu
+    lea rdi,[rel s_ctx_is]
+    call kputs
+    mov rdi,[rel g_ctx]
+    call kputu
+    call engine_file_ctx
+    lea rdi,[rel s_ctx_file]
+    lea rcx,[rel s_ctx_less]
+    cmp rax,[rel g_ctx]
+    cmovne rdi,rcx
+    call kputs
     pop rbx
     ret
 
@@ -1544,6 +1588,10 @@ s_nl:           db 10, 0
 s_blob:         db "gpu engine: model engine blob at ", 0
 s_ready:        db "gpu engine: ready: ", 0
 s_ctx:          db ", context ", 0
+s_ctx_cfg:      db "gpu engine: ctx=", 0
+s_ctx_is:       db ": the context is ", 0
+s_ctx_file:     db ", the model file's own", 10, 0
+s_ctx_less:     db ", the most that the engine has for this model file here", 10, 0
 s_no_model:     db "gpu engine: no model file (model= in LLM.CFG)", 10, 0
 s_bad_blob:     db "gpu engine: the model engine blob is missing or damaged", 10, 0
 s_no_low:       db "gpu engine: no memory below 2 GiB for the model engine", 10, 0
@@ -1639,7 +1687,8 @@ g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 
 global g_draft_ask, g_keep_ask
 g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1)
 g_keep_ask:     resd 1                  ; the host's TIE_KEEP_MB, + 1; 0: it has none
-g_ctx_ask:      resq 1                  ; the context that the host asked for, with bit 62 (the container's worker: -c); 0: it has no such setting
+g_ctx_ask:      resq 1                  ; the context that the host asked for, with bit 62 (the container's worker: -c; the no-OS image: ctx=); 0: none
+g_ctx_cfg:      resq 1                  ; ctx= of LLM.CFG (the no-OS image), 0: none
 g_slots_ask:    resd 1                  ; the requests at a time that it asked for (many.inc)
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens

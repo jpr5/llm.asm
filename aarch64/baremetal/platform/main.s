@@ -120,7 +120,9 @@ plat_main:
         b.ne    2f
         KPUTS   "model check failed\n"
         b       3f
-2:      KPUTS   "engine_load failed\n"
+2:      cmp     x21, #LOAD_FAILED_CFG
+        b.eq    3f
+        KPUTS   "engine_load failed\n"
 3:
         mov     x0, #2
         bl      plat_exit

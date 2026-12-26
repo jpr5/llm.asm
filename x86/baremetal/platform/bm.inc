@@ -206,8 +206,9 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define LOAD_READ       8
 %define LOAD_TICKS      16              ; TSC ticks inside the firmware's read calls
 %define LOAD_MEM        24
-%define LOAD_FAILED     32              ; 1: engine_load returned an error; 2: the model check failed
+%define LOAD_FAILED     32              ; 1: engine_load returned an error; 2: the model check failed; 3: LLM.CFG is unclear
 %define LOAD_FAILED_CHECK 2
+%define LOAD_FAILED_CFG 3
 %define LOAD_PEAK       40              ; the most LOAD_MEM was during the load step
 %define LOAD_WANT       48              ; the last allocation there was no room for, or 0
 %define LOAD_SIZE       56

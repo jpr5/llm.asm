@@ -202,6 +202,8 @@ plat_main:
     KPUTS   `model check failed\n`
     jmp     .lfx
 .lfe:
+    cmp     qword [rel g_load + LOAD_FAILED], LOAD_FAILED_CFG
+    je      .lfx
     mov     rdi, [rel g_load + LOAD_WANT]
     call    mem_note
     KPUTS   `engine_load failed\n`

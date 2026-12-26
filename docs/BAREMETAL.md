@@ -85,12 +85,17 @@ exists even if the platform's own console does not come up.
 
 `key=value` lines, `#` comments. All keys are optional.
 
+A number is digits alone, at most 18 of them.  `ctx`, `threads`, `slots` and `max_tokens` also take `auto`, which is the
+default.  With anything else in one of these four, or in `queue`, `port` or `stop_ms`, the image doesn't start: `ctx=8k` isn't 8.  The console names the line:
+
+    error: this line of LLM.CFG is unclear: "ctx=8k": digits alone, or auto
+
 | key | default | |
 |---|---|---|
 | `mode` | `server` | `server` or `console` |
 | `model` | `MODEL.BIN` | payload file in the volume root |
 | `threads` | engine's choice | the engine uses every core, at most 64 |
-| `ctx` | engine's choice | context length |
+| `ctx` | engine's choice | context length in tokens; `0` or `auto`: the engine's choice.  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
 | `port` | 8080 | HTTP listen port |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |

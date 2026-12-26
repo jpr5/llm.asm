@@ -144,6 +144,19 @@ efi_entry:
         STG     x14, g_rsdp
 8:
         bl      cpu_discover                    // core count, for the engine's load step
+        ADRL    x26, g_load
+        bl      cfg_check                       // a number that is none: nothing is loaded or served
+        cbz     x0, 32f
+        mov     x22, x0
+        bl      env_fill
+        str     x22, [x0, #ENV_ERRMSG]          // said again on the platform's console
+        mov     w9, #LOAD_FAILED_CFG
+        str     x9, [x26, #LOAD_FAILED]
+        mov     x0, x22
+        bl      efi_puts
+        mov     x23, #0                         // no file
+        b       35f
+32:
 
         // ---- payload file: the engine's load step reads what it needs
         // through efi_file_read; an engine that does not gets the whole file
@@ -154,7 +167,6 @@ efi_entry:
         bl      efi_puts
         mov     x0, x22
         bl      efi_puts
-        ADRL    x26, g_load
         mov     x24, #0                         // size
         mov     x0, x22
         bl      efi_open

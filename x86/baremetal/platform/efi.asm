@@ -47,7 +47,7 @@
 %define STALL_US        20000           ; TSC against Stall(): 20 ms
 
 extern _image_base, _rela, _erela
-extern cfg_parse, cfg_defaults, g_cfg, g_rsdp
+extern cfg_parse, cfg_defaults, cfg_check, g_cfg, g_rsdp
 extern cpu_discover, plat_ncpus, env_fill, engine_load
 extern boot_mark, g_boot_t0, g_boot_load_tsc, kernel_main
 extern g_tsc_stall_hz, g_tramp_page, wd_efi
@@ -208,6 +208,9 @@ efi_entry:
     call    tdx_sim_acpi
 %endif
     call    cpu_discover                ; core count, for the engine's load step
+    call    cfg_check                   ; a number that is none: nothing is loaded or served
+    test    rax, rax
+    jnz     .cfg_bad
 
     ; ---- payload file: the engine's load step reads what it needs through
     ; efi_file_read; an engine that does not gets the whole file in memory ----
@@ -435,6 +438,16 @@ efi_entry:
     call    efi_puts
     mov     rdi, [r13 + ENV_ERRMSG]
     call    efi_puts
+    jmp     .load_close
+.cfg_bad:
+    mov     r14, rax
+    call    env_fill
+    mov     r13, rax
+    mov     [r13 + ENV_ERRMSG], r14     ; said again on the platform's console
+    mov     qword [rel g_load + LOAD_FAILED], LOAD_FAILED_CFG
+    mov     rdi, r14
+    call    efi_puts
+    xor     r15d, r15d                  ; no file
     jmp     .load_close
 .load_nl:
     lea     rdi, [rel s_nl]

@@ -1507,8 +1507,36 @@ def token_test(args, model):
     return fails
 
 
-def cmd_echo(args):
+def cfg_numbers(args):
+    """A number in LLM.CFG that is none ("8k" isn't 8): the console names the line, before and after
+    the firmware is left, nothing is served and the machine ends. "auto" and plain digits serve."""
     fails = 0
+    base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
+    for lines, line in (("ctx=8k\n", "ctx=8k"), ("slots=4\nctx=\n", "ctx="), ("threads=-1\n", "threads=-1"), ("slots=two\n", "slots=two"), ("ctx=autos\n", "ctx=autos"),
+                        ("queue=auto\n", "queue=auto"), ("port=80 80\n", "port=80 80"), ("max_tokens=1e3\n", "max_tokens=1e3"), ("stop_ms=2s\n", "stop_ms=2s"),
+                        ("ctx=9999999999999999999\n", "ctx=9999999999999999999"), ("ctx=" + "x" * 300 + "\n", "ctx=" + "x" * 40),
+                        ("ctx=auto\nthreads=auto\nslots=auto\nmax_tokens=auto\n", None), ("ctx=4096\nthreads=0\nslots=2\nmax_tokens=007\nqueue=0\nstop_ms=500\n", None)):
+        port = free_port()
+        m = Machine(args, base + lines, 1, None, args.machine[0], net_port=port)
+        try:
+            if line is None:
+                m.wait_for(b"http: listening")
+                ok = post(port, "/healthz", None, method="GET")[0] == 200 and b"is unclear" not in m.serial()
+            else:
+                want = ('error: this line of LLM.CFG is unclear: "%s": digits alone' % line).encode()
+                s = m.wait_exit()
+                ok = s.count(want) >= 2 and b"http: listening" not in s and b"*** " not in s
+            print("%s LLM.CFG with %s: %s" % ("ok  " if ok else "FAIL", " ".join(lines.split("\n")[:-1])[:60], "refused" if line else "serves"))
+            if not ok:
+                print(m.serial().decode("latin1")[-1500:])
+            fails += not ok
+        finally:
+            m.close()
+    return fails
+
+
+def cmd_echo(args):
+    fails = cfg_numbers(args)
     port = free_port()
     smp = args.smp[-1]
     m = Machine(args, "mode=server\nport=8080\nmodel=LLM.CFG\n", smp, None, args.machine[0], net_port=port)

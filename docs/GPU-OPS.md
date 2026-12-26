@@ -220,6 +220,12 @@ too.  The answers are the same bytes, and no load leaves the matrix: `make test-
 (`test_moe_ahead.py`).  `q_mg_ahead` in `moe_args.inc` says how much later: half as many workgroups as the L4 or the L40S
 runs at once (`MG_GU`, `MG_DN`).  Twice that was no faster.  An A10G has none, its L2 cache doesn't hold them.
 
+One token's gate and up, and the Q6_K down, have a second form that `scripts/gpu/row_ahead.py` makes at the build: a warp first has
+its rows come into the caches in one piece, since memory gives the 144 or 210 bytes that they load at a time far below its rate.
+An L4 takes them.  The Q4_K down (`k_moe_down_q4k_accum`), whose warps read a short row of each expert, was slower that way.  The
+answers are the same bytes: `make test-gpu-row-ahead` compares them with the kernels without those loads, and checks that no load
+leaves a row, here and for [Nemotron's rows](#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h).
+
 Upstream's `prepare_imma_weights` planar Q8_0 copies (`LAY_Q8PLANAR`) are
 made in place: the pack's `pack_derive` says so (`ecx` 1), the runtime
 relayouts each matrix into a scratch (the largest activation buffer if it
@@ -251,7 +257,7 @@ against `llama-bench -p 512 -n 128 -r 3` with flash attention off / on
 | L4 | Qwen3.5-35B-A3B | 2,958 | 1,362 / 1,362 | 78.7 | 74.1 / 74.6 |
 
 The one shortfall: Qwen3-30B-A3B's tg128 on the L4, 101.2 against
-llama.cpp's 103.4 with flash attention (above its 96.1 without). The
+llama.cpp's 103.4 with flash attention (above its 96.1 without); it is ahead with its rows in one piece ([below](#mixture-of-experts-ops-14-16)). The
 emulator (`replay.py`, the synthetic files of `moegpu-run/gen.py` at the
 real shapes) gives the CPU engine's argmax at cosine 0.99975 or more for
 prompts of 1 and 17 ids (Qwen3-30B-A3B's shapes) and 1, 17, 40 (Qwen3.5's).
@@ -336,14 +342,14 @@ the context (`rows_max`, `rows_fit`), else in shorter ones; exact mode's have 51
 |---|---|---|---|---|---|
 | A10G | fast | 4,903 | 6,057 | 5,452 | 172.9 |
 | | llama.cpp | 4,156 ± 392 | 4,411 | 4,208 | 163.1 |
-| L4 | fast | 3,251 | 4,062 | 3,819 | 101.8 |
-| | llama.cpp | 2,997 ± 194 | 3,020 | 2,909 | 103.1 |
+| L4 | fast | 3,251 | 4,062 | 3,819 | 105.1 |
+| | llama.cpp | 2,997 ± 194 | 3,020 | 2,909 | 103.4 |
 | | exact | 1,950 | 1,411 | | 84.8 |
 | L40S | fast | 10,981 | 13,938 | 12,721 | 248.8 |
 | | llama.cpp | 10,779 ± 554 | 10,229 | 9,961 | 239.3 |
 | | exact | 7,201 | 5,054 | | 174.1 |
 
-On the L4 fast mode writes 1% more slowly than llama.cpp. The five recorded answers came out in exact mode on all three.
+The L4's writing, both lines, is from a session of its own, with the rows in one piece. The five recorded answers came out in exact mode on all three.
 
 *Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G, an L4 and an L40S
 (`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there on
@@ -770,6 +776,12 @@ results: one launch squares the experts' rows and the shared expert's (`moe_glu 
 (`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
 share, in as many waves as leave a warp 8 at most.
 
+*A row in one piece.* On an L4, a warp of `k_x_ge_q80` or `k_x_ge_q40` has a row come into the caches whole when it starts
+on it (`XGR_AHEAD` in `exact_gemvr.inc`, `xge_ahead`): a word of each 32 bytes, side by side, to no register.  The codes and the
+scales of 1,024 weights are two pieces that start and end inside a cache line, and memory gives such pieces below its rate.  The
+row after that one as well was slower.  Both modes have it, with the same bytes.  Rows that the loads don't cover whole, those of
+the 4B, stay without, and so do the other cards, where it hasn't been measured.
+
 *Q8_0 rows of a prompt in fast mode.* On Ada they take `k_k80_imma_128`, tiles of 128 rows by 128
 tokens, split between the SMs where whole ones would leave many idle (`p_nh80` in `kq128_args.inc`).
 In the 4B these are the Q5_0 matrices, whose rows the pack stores as Q8_0.
@@ -824,15 +836,17 @@ Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) o
 | tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
 |---|---|---|---|---|---|---|
 | A10G | 4,691 | 3,184 ± 316 | 6,633 | 4,309 | 138.4 | 137.4 |
-| L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
+| L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.9 | 77.8 |
 | L40S | 10,486 | 9,710 ± 604 | 15,777 | 10,037 | 197.6 | 194.7 |
+
+The L4's writing, here and in exact mode, is from a later session, with the rows in one piece.
 
 Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
 | A10G | 4,135 (12%) | 5,034 (24%) | 135.5 (2%) |
-| L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
+| L4 | 2,823 (9%) | 3,454 (22%) | 78.2 (1%) |
 | L40S | 9,852 (6%) | 12,865 (18%) | 192.9 (2%) |
 
 Of a written token of the 4B on the L4 in fast mode, the matrices are 91%: the Q5_0 ones 47%, the
@@ -3487,7 +3501,7 @@ which thread holds what:
   another through the tokens' heads, so a group of 6 has no head twice, and each query
   ends at its own position.  K and V rows come straight from the cache, four at a time
   with the next four on their way.  Caches of up to 32,768 positions.
-- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`), under test (`TIE_EXACT=t`), not on a card yet: the
+- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`; the A10G, the L4 and the L40S have run them): the
   same bytes as `k_x_attn35_q`, and for Gemma 4 as `k_x_attn_gb256` and `_gb512`, with fewer loads.  On the emulator's
   count those wait for the unit that loads: `k_x_attn35_q` loads K and V once a warp, and `k_x_attn_gb*` read K 32
   bytes of a cache line at a time.  Here a CTA has 32 queries of a KV head, eight a warp, and loads every row of K and V once, in
@@ -3870,7 +3884,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_gm_pin`, `k_x_gm_pgate` | `gemma_kernels.inc` | both modes, E2B's and E4B's per-layer inputs and their gate |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
 | `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory |
-| `k_x_attn_gc256`, `_gc512` | `exact_attnc.inc` | the same bytes with eight queries a warp, K and V loaded once for 32 queries, one pass over several chunks; under test |
+| `k_x_attn_gc256`, `_gc512` | `exact_attnc.inc` | the same bytes with eight queries a warp, K and V loaded once for 32 queries, one pass over several chunks |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
@@ -3946,7 +3960,8 @@ Exact mode, against the CPU engine, 26B-A4B and the 31B with the older kernels:
   mode's rows for those still need `TIE_EXACT=t`.
 
 With the newer kernels, all three models on each of their cards: all logits after 1, 3, 40, 600 and
-2,048 tokens of text, the last in one chunk, the same bytes.  The recorded requests haven't run with these, nor with the 12B.
+2,048 tokens of text, the last in one chunk, the same bytes.  The five recorded requests
+through the server and `tie-gpu` gave the recorded texts on each of those cards too.
 
 **How near fast mode is.**  26B-A4B, against the logits that llama.cpp v1.2.0 computes in float32
 on a CPU from the same file, for the same tokens.  16 questions in the chat format with
@@ -4032,13 +4047,13 @@ The 12B:
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
 | L4 | fast | 1,910 | 2,020 | 32.2 |
-| | exact | 1,280 | 1,080 | 29.8 |
+| | exact | 1,630 | 1,510 | 29.8 |
 | | llama.cpp v1.2.0 | 1,940 | 1,890 | 32.4 |
 | A10G | fast | 2,896 | 2,806 | 60.0 |
-| | exact | 1,879 | 1,506 | 54.3 |
+| | exact | 2,450 | 2,215 | 54.3 |
 | | llama.cpp v1.2.0 | 2,789 | 2,686 | 59.2 |
 | L40S | fast | 7,460 | 7,680 | 85.9 |
-| | exact | 4,720 | 4,030 | 78.8 |
+| | exact | 6,220 | 5,790 | 78.8 |
 | | llama.cpp v1.2.0 | 6,992 | 6,831 | 85.0 |
 
 On the L4, prompts of 512 tokens of the 12B are still 2% behind llama.cpp.  The card draws its 72 W there, so its clock falls with
@@ -4049,7 +4064,7 @@ The 31B:
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
 | L40S | fast | 2,930 | 2,950 | 37.3 |
-| | exact | 1,830 | 1,560 | 32.7 |
+| | exact | 2,420 | 2,220 | 32.7 |
 | | llama.cpp v1.2.0 | 2,765 | 2,600 | 35.8 |
 
 **Where exact mode's time goes.**  A prompt of 512 tokens, milliseconds in each kind of kernel (`TIE_PROF`, which slows
@@ -4070,8 +4085,8 @@ both modes a little), exact / fast.  Exact mode took the matrices in tiles of 64
   own.  Fast mode has the tensor cores do them in TF32, whose 10 bits of mantissa exact mode can't take.
 - Fast mode has the GELU in the tile that makes gate and up.  Exact mode writes both to memory and reads them again.
 - Exact attention keeps K and V in 32 bits and adds each score up in the contract's order.
-- The exact speeds of the 12B and the 31B above are from `exact_gemmw.inc`'s tiles of 128 rows.  `exact_gemml.inc`'s, which load whole
-  cache lines and which every matrix of the two fits, take their place now.  Left to gain without another contract: the GELU in the tile.
+- The exact reading speeds of the 12B and the 31B above are from `exact_gemml.inc`'s tiles of 128 rows and `exact_attnc.inc`'s attention
+  (December 25, 2026).  Left to gain without another contract: the GELU in the tile.
 - A longer prompt gives attention more of it: at 2,048 tokens 28% for the 31B on the L40S and 27% for the 12B on the A10G.
 - Loads that tell the L2 cache to give up the weights' lines first (`L2::evict_first`) changed nothing in fast mode for the 12B on the L4.
 

@@ -76,9 +76,9 @@ GEMV_CASES = [  # M, K, B, experts, routes a token, an input row a slot, add: K 
     (7, 448, 2, 4, 2, 1, 0), (3, 3136, 1, 2, 2, 1, 0), (6, 4096, 1, 1, 1, 0, 0)]
 
 
-def run_gemv(K, c, kname, tag, add, rows=0):
+def run_gemv(K, c, kname, tag, add, rows=0, ahead=0, memory=xemu.Memory):
     """a GEMV of 16 rows a CTA, or of `rows` a warp, on Case c; with experts, M counts a gate's rows and an up's"""
-    mem, pair = xemu.Memory(), c.E > 1 and not c.xmode
+    mem, pair = memory(), c.E > 1 and not c.xmode
     M, rs = c.M // 2 if pair else c.M, c.dev.shape[1]
     Y = mem.put(c.y0)
     p = c.params(mem, Y, 0, add).d(0x198, c.ldb).d(0x19c, c.M).q(0x1a0, mem.put(np.concatenate([c.ids, np.zeros_like(c.ids)], 1)))
@@ -87,7 +87,7 @@ def run_gemv(K, c, kname, tag, add, rows=0):
         w = c.dev.reshape(c.E, c.M, rs)
         p.q(0x168, mem.put(np.ascontiguousarray(w[:, :M]))).q(0x1c0, mem.put(np.ascontiguousarray(w[:, M:]))).d(0x1b8, M).d(0x1ac, M * rs)
     if rows:
-        p.d(0x1bc, rows)
+        p.d(0x1bc, rows).d(0x1c8, ahead)                        # (XGR_AHEAD: a row in one piece)
     n = 4 * (rows or 4)
     K.launch(kname, ((c.M + n - 1) // n, c.used, c.B), 128, p.bytes(), mem)
     return xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d a warp" % rows if rows else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
@@ -159,7 +159,7 @@ def t_gemv(K, L, rng):
         for kn in ("k_x_gr_q80", "k_x_gr_q80s"):
             ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), kn, "rows in turn, " + kn[7:], add)
         ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q5r_rows), "k_x_gr_q50", "rows in turn, q50", add, 1 + M % 7)
-        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_ge_q80", "rows in turn, q80", add, 1 + M % 7)
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_ge_q80", "rows in turn, q80", add, 1 + M % 7, M % 3)
     ok &= run_gemv(K, Case(L, rng, 5, 2016, 1, rows=q5r_rows), "k_x_gr_q50", "rows in turn, q50", 0, 3)
     for M, Kd in ((3, 3136), (2, 8224)):
         q80, q5r = q5r_rows(rng, M, Kd)

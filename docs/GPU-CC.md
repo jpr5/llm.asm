@@ -2,7 +2,7 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. On December 25, 2026, our image without an operating system ran there: with NVIDIA's firmware 610.57.04 the recorded answers came out right, and with 595.112.07 the evidence passes every check.  Both with one firmware is [still to be shown](#what-was-shown-and-where).  **Nothing of this is released.** The hang that we had at the start
+schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. On December 25, 2026, our image without an operating system ran there too, with a driver of our own and NVIDIA's firmware 595.112.07: the recorded answers came out right, and [the evidence passes every check](#what-was-shown-and-where).  **Nothing of this is released.** The hang that we had at the start
 of some sessions is gone since we changed one thing ([below](#the-proof)). How somebody else would check it: [step by step](#checking-the-evidence-step-by-step).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
@@ -716,13 +716,13 @@ no Linux, and none of NVIDIA's code on the CPU.  The GPU's own firmware stays NV
 |---|---|---|
 | the start, the session, its keys, encrypted messages to the firmware | yes, at every start | each message changed, cut, repeated or left out: the session ends |
 | page tables, the security engine, the copy engine, compute | yes: a page in and out again, the same bytes; a small kernel with 256 of 256 right | bytes changed on the way, in both directions: the driver stops |
-| answers | with 610.57.04 exact mode's, the same as the CPU engine's: Qwen3-4B's five [recorded answers](EXACT.md#reference-answers), which ARM and x86-64 CPUs, NVIDIA GPUs and an AMD one gave too, token for token, before and after a second start; and three of Qwen3-0.6B, in two starts.  With 595.112.07 **only one short answer** ("The capital of France is Paris."), the same as with 610.57.04: the connection broke before the recorded ones | |
+| answers | exact mode's, the same as the CPU engine's: Qwen3-4B's five [recorded answers](EXACT.md#reference-answers), which ARM and x86-64 CPUs, NVIDIA GPUs and an AMD one gave too, token for token, before and after a second start, with 595.112.07 and with 610.57.04; and three of Qwen3-0.6B, in two starts with 610.57.04 | |
 | fast mode | no | the start and a request; nothing is computed there |
 | the short way for a token | it's in the code that gave those answers, which takes it by itself; nothing on the card counted it | 58 of 60 tokens |
 | new keys for the copy channel | **no**: they come after 370 GB, and no run was that long | yes, after every 8 MB |
-| the evidence, for a nonce and for a receipt | with 595.112.07 yes, every check: Google's word on the start and the encrypted memory, the VM's name, our files, the GPU's certificates and signature, the session, the version of its boot code, and all 41 measurements for which NVIDIA publishes a value.  With 610.57.04 all but [one that this firmware can't pass](#the-one-check-that-fails) | a TPM that gives wrong lengths, a card that doesn't answer |
+| the evidence, for a nonce and for a receipt | with 595.112.07 yes, every check, in both starts: Google's word on the start and the encrypted memory, the VM's name, our files, the GPU's certificates and signature, the session, the version of its boot code, and all 41 measurements for which NVIDIA publishes a value.  With 610.57.04 all but [one that this firmware can't pass](#the-one-check-that-fails) | a TPM that gives wrong lengths, a card that doesn't answer |
 | one bit of that evidence changed | refused, with either firmware, in each of ten places: the quote, its signature, PCR 15, two entries of the boot log, the model's entry, the report, its nonce, its signature, the key exchange.  A letter of the answer changed: refused | |
-| a stop and a second start | with 610.57.04: stopped from the cloud's side, off after 40 s, started again, the same answers and new evidence.  The GPU's report or session of the one start in the evidence of the other is refused.  Whether our driver shut the GPU down in that stop we don't know: Google drops the console when the machine goes off | |
+| a stop and a second start | stopped from the cloud's side, off after 34 s (610.57.04: 40 s), started again, the same answers and new evidence.  The GPU's report or session of the one start in the evidence of the other is refused.  Whether our driver shut the GPU down in that stop we don't know: Google drops the console when the machine goes off | |
 | runs of hours, many clients, a model larger than Qwen3-4B | no | no |
 
 How the first starts on a card went, and what each one taught, is [below](#what-the-first-starts-on-a-card-taught).
@@ -937,7 +937,7 @@ closed: under Linux [the relay gap](#the-relay-gap) rests on the pinned image al
 **The firmware for it.**  NVIDIA publishes reference values for 25 releases of its driver for this chip (as of December 25, 2026), 595.112.07 and 610.57.04 among them, and none for 610.43.02, which our other images have.  So the image for confidential mode
 has one of these two (`gpu/firmware-cc-595.pins`, `gpu/firmware-cc-610.pins`).  Between 610.43.02 and 610.57.04, by NVIDIA's source, nothing that our driver uses is different: the messages, the commands and their layouts, the registers, the heap's size and the checks
 are the same.  What changed for us is the firmware file and its length, the two stages of this mode, and the version's name.  [595.112.07 differs more](#two-releases-of-the-firmware).  The new release also sets a longer time limit for answers on the PCI bus on
-cards for servers; we don't.  The recording on a card was of 610.43.02.  Our driver started a card with these two.
+cards for servers; we don't.  The recording on a card was of 610.43.02.  Our driver started a card with these two, and with 595.112.07.
 
 #### The one check that fails
 
@@ -951,7 +951,6 @@ checks the text against its digest.  A changed letter in another entry's text go
 
 **What is still missing**
 
-- With 595.112.07 on a card: the recorded answers, a stop and a second start.
 - New keys on a card, runs of hours, more than one client at a time, larger models.
 - Fast mode, and sampling at length.
 - The image as something to download.  `GB20X_CC=595 sh scripts/gpu/image.sh nvidia-gb20x` builds it.

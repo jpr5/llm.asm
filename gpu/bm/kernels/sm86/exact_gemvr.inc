@@ -68,6 +68,44 @@
     %endif
 %endmacro
 
+; XGR_AHEAD fm, which: a row of the warp's comes into the caches in the order it lies in memory, a word of
+; each 32 bytes of 1,024 a load; the words go nowhere, and no one waits for them. A chunk's codes and its
+; scales are two pieces that start and end within a cache line, and memory gives such pieces at less than its rate.
+; c0[0x1c8] says which row: 0 none, 1 the one that XGR_LOAD goes on with, 2 the one after it. which 1: that
+; row (the start), 2: the one after it, where c0[0x1c8] is 2 (the start), 0: c0[0x1c8]'s. None past the
+; warp's rows or past the matrix (R37 the row at R8:R9, R83 the warp's rows from there on).
+; R42 = a row's bytes, R44 = c0[0x1b8]; temps R2, R34 .. R36, P2, P6
+%macro XGR_AHEAD 2
+    S_MOV_C0            R2, 0x1c8, CTRL_WAIT(16, 6)
+    %if %2 == 1
+    S_IMIN_S32_I        R2, R2, 1, CTRL_ALU(6)
+    %elif %2 == 2
+    S_ISETP_U32_I       CMP_LT, P2, R2, 2, CTRL_YLD(13)
+    S_MOV_I             R2, 0, CTRL_ALU(6), PRED_P2
+    %endif
+    S_IADD3_I           R2, R2, -1, RZ, CTRL_ALU(1)          ; rows on from R8:R9 (none: 2^32 - 1)
+    S_ISETP_U32_R       CMP_LT, P6, R37, R44, CTRL_ALU(1)      ; in the first of two matrices:
+    S_ISUB_R            R34, R44, R37, CTRL_ALU(1)
+    S_IMAX_S32_R        R35, R83, RZ, CTRL_YLD(12)             ; (R83 goes on below 0 after the last row)
+    S_IMIN_U32_R        R35, R35, R34, CTRL_ALU(6), PRED_P6    ; its rows from here on
+    S_IMAD_I            R36, R3, 32, RZ, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P2, R2, R35, CTRL_YLD(13)
+    S_BRA               %%none, PRED_NP2, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_R   R34, R2, R42, R8, CTRL_ALU(1)
+    S_ISUB_R            R36, R42, R36, CTRL_ALU(6)             ; bytes from the lane's word to the row's end
+    S_IMAD_WIDE_U32_I   R34, R3, 32, R34, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_GT, P2, R36, 0, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_GT, P6, R36, 1024, CTRL_YLD(13)
+    S_LDG_E             255, R34, 0, CTRL_WR_RD_WAIT(7, 4, 0, 1), PRED_P2
+    S_LDG_E             255, R34, 1024, CTRL_WR_RD_WAIT(7, 4, 0, 1), PRED_P6
+    %if %1 == 0                         ; (Q4_0: rows of up to 3,640 weights whole; Q8_0: 2,880)
+    S_ISETP_S32_I       CMP_GT, P6, R36, 2048, CTRL_YLD(13)
+    S_LDG_E             255, R34, 2048, CTRL_WR_RD_WAIT(7, 4, 0, 1), PRED_P6
+    %endif
+    S_NOP               CTRL_ALU(2)
+%%none:
+%endmacro
+
 ; XGR_LOAD fm, set: the chunk of block R6 (P4: the lane has one), then R6, the row
 ; and P4 of the one after it. Temps R16 .. R23, R28 .. R30 until scoreboard 4, R42, R44
 %macro XGR_LOAD 2
@@ -202,6 +240,9 @@
     S_SEL_R             R8, R38, R8, P2, CTRL_ALU(1)
     S_SEL_R             R9, R39, R9, P2, CTRL_ALU(1)
     S_SEL_R             R5, RZ, R5, P4, CTRL_ALU(6)
+    %if _xga
+    XGR_AHEAD           %1, 0
+    %endif
 %%row:
     S_ISETP_U32_R       CMP_LT, P4, R6, R5, CTRL_YLD(13)
 %endmacro
@@ -871,6 +912,16 @@ align 256
     S_MOV_I             R43, 0, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P0, R3, 28, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_LT, P4, R6, R5, CTRL_YLD(13)
+    %assign _xga 0
+    %ifndef SASS_SM120
+    %assign _xga ((%4) && (%2 == 0 || %2 == 7))                ; (XGR_AHEAD)
+    %endif
+    %if _xga
+    S_MOV_C0            R42, 0x190, CTRL_ALU(1)
+    S_MOV_C0            R44, 0x1b8, CTRL_ALU(6)
+    XGR_AHEAD           %2, 1
+    XGR_AHEAD           %2, 2
+    %endif
     %assign _sl 0
     %rep %3
     XGR_LOAD            %2, _sl

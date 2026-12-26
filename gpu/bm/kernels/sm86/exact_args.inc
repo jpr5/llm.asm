@@ -444,6 +444,8 @@ a_x_attn_o:                             ; 32 tokens of a query head a CTA, a war
 a_x_attn_bk:                            ; a_x_attn_b, its chunks' outputs kept in x_kept
     call a_x_attn_b
 x_keep:                                 ; their memory: 16 KB a chunk of 512 positions (heads of 128, else half)
+    mov r9d,16384
+x_keep_n:                               ; r9d bytes a chunk
     push rdi                            ; for each SM, 64 chunks at most, and after it a word a place, 0 before
     push rsi                            ; the first launch.  Asked for with the first of these launches, when all that the
     push rdx                            ; model needs is there.  Without it, or with one chunk: two passes
@@ -461,9 +463,10 @@ x_keep:                                 ; their memory: 16 KB a chunk of 512 pos
     cmp rcx,64
     jbe .k
     mov ecx,64
-.k: shl ecx,14
+.k: mov eax,ecx
+    imul ecx,r9d
     mov [rel x_kept_sm],ecx
-    cmp ecx,16384
+    cmp eax,1
     jbe .none
     mov edi,ecx
     imul rdi,r8
@@ -509,6 +512,35 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call x_att_groups
     GRID eax,r8w,1
     ret
+
+%ifndef SASS_SM120
+; x_attnc(rdi = the bank, rcx = QMD, rsi = OPA): what exact_attnc.inc's kernels take beside it: a warp eight queries of a KV head,
+; a CTA 32, its chunks' outputs kept, r9d bytes a chunk (keeps rcx, rdx)
+x_attnc:
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    push rbx
+    push rdx
+    mov ebx,[rsi+ATA_NKV]
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div ebx
+    mov r8d,eax                         ; the group
+    add eax,32767
+    xor edx,edx
+    div r8d
+    shl eax,16
+    or eax,r8d
+    mov [rdi+0x1b4],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    imul eax,r8d
+    add eax,31
+    shr eax,5
+    pop rdx
+    GRID ebx,ax,1
+    pop rbx
+    jmp x_keep_n
+%endif
 
 %ifndef X_NO_Q35                        ; (sm70 has no such row)
 ; k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)

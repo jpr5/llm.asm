@@ -246,6 +246,14 @@ a_xwv_even:
     mov r9d,r10d
     call xge_rows
     mov [rdi+0x1bc],eax
+    mov r8d,eax
+    xor eax,eax
+    cmp dword [rsi+OPA_K],2880          ; (a longer row's loads, Nemotron 3 Nano 4B's, would leave its end out)
+    ja .far
+    call xge_ahead
+.far:
+    mov [rdi+0x1c8],eax
+    mov eax,r8d
     lea r8d,[rax*4]
     lea eax,[r9+r8-1]
     xor edx,edx
@@ -253,6 +261,34 @@ a_xwv_even:
     pop rdx
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,1,r8w
+    ret
+; xge_ahead -> eax: XGR_AHEAD's word for k_x_ge_q80 and _q40 (exact_gemvr.inc). Keeps all else
+%ifndef XGE_AHEAD
+%define XGE_AHEAD       1
+%endif
+xge_ahead:
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    call kh_sm89
+    imul eax,[rel ops_ctx+OC_SMS]
+    cmp eax,58                          ; an L4
+    mov eax,XGE_AHEAD
+    je .r
+    xor eax,eax
+.r: pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
     ret
 ; xge_rows(r10d = rows of a launch) -> eax: those of a warp, r10d: the CTAs of all the waves.
 ; Clobbers rdx, r8, r11

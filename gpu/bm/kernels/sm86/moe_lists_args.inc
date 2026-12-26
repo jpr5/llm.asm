@@ -590,6 +590,8 @@ x_ml_glu:
     cmp eax,r10d
     ja .gvs
     pop rbx
+    call xge_ahead
+    mov [r15+256+0x1c8],eax
     jmp .gvg
 .gv16:
     add ecx,15

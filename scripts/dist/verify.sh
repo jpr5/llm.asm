@@ -78,6 +78,9 @@ trap 'rm -rf "${TMPD:?}"' EXIT
 # (yet)? cosign 3 finds a signature or attestation of its own format as a
 # referrer of the image and one of cosign 2's by its tag (.sig, .att):
 #   "no signatures found"                 neither
+#   "no valid bundles exist in registry"  neither, or listed but not to be read
+#                                         yet; cosign says it before it looks at
+#                                         any signer (GetBundles)
 #   "no matching attestations: "          neither, with no reason after it (with
 #                                         a reason it is one that did not verify)
 #   "none of the attestations matched the predicate type: T, found: S", S only
@@ -87,7 +90,7 @@ trap 'rm -rf "${TMPD:?}"' EXIT
 #   "image tag not found"                 the registry does not know the digest
 SIGNED=https://sigstore.dev/cosign/sign/v1
 not_yet() {
-	grep -q 'no signatures found\|no matching signatures exist' "$1" && return 0
+	grep -q 'no signatures found\|no matching signatures exist\|no valid bundles exist in registry' "$1" && return 0
 	grep -q 'no matching attestations: *$' "$1" && return 0
 	grep -q "none of the attestations matched the predicate type: .*, found: $SIGNED\(,$SIGNED\)*\$" "$1" && return 0
 	grep -q 'image tag not found\|MANIFEST_UNKNOWN' "$1" && return 0

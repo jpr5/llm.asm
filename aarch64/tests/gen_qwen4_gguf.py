@@ -44,7 +44,7 @@ MAKE = dict(G.MAKE)
 MAKE[T_Q6_K] = G.q6k_tensor
 P = "qwen4exp."
 KVALUES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.int64)
-MULTS = [23703573157769, 20109073645365, 8052911324071]          # the real file's
+MULTS = [23703573157769, 20109073645365, 8052911324071, 31415926535897]  # the real file's three, and one for n-grams of 4
 PRIMES = [1009, 1013, 1019, 1021, 1031, 1033, 1039, 1049, 1051, 1061, 1063, 1069, 1087, 1091, 1093, 1097]
 
 
@@ -89,12 +89,12 @@ def gguf(keys_blob, nkeys, tens, rng, fill):
 
 
 def build(rng, template, vocab, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, rot=32, hk=2, hv=4,
-          E=16, used=4, F=256, Fs=256, interval=4, hc=4, lr=256, ih=2, top_k=16, per=4, mtypes=None, split=False):
+          E=16, used=4, F=256, Fs=256, interval=4, hc=4, lr=256, ih=2, top_k=16, per=4, ngram=3, mtypes=None, split=False):
     tokens, types, merges = vocab
     val, kd = hv * 128, hk * 128
     conv = 2 * kd + val
     hcd = hc * dim
-    n_ple = 2 * per                                  # n-gram sizes 2 and 3
+    n_ple = (ngram - 1) * per                        # n-gram sizes 2 to ngram
     ple_hd = dim // n_ple
     rec = [(l + 1) % interval != 0 for l in range(layers)] + [False]
     ratios = [0 if r else 4 for r in rec]
@@ -117,7 +117,7 @@ def build(rng, template, vocab, dim=256, layers=4, heads=4, kv_heads=2, head_dim
             (P + "hyper_connection.count", U32, hc), (P + "hyper_connection.low_rank", U32, lr),
             (P + "attention.indexer.head_count", U32, ih), (P + "attention.indexer.key_length", U32, 128),
             (P + "attention.indexer.top_k", U32, top_k),
-            (P + "ple.ngram_size", U32, 3), (P + "ple.heads_per_ngram", U32, per), (P + "ple.conv_kernel", U32, 4),
+            (P + "ple.ngram_size", U32, ngram), (P + "ple.heads_per_ngram", U32, per), (P + "ple.conv_kernel", U32, 4),
             (P + "ple.eos_token_id", U32, 248044), (P + "ple.image_token_id", U32, 248056),
             (P + "embedding_length_per_layer_input", U32, ple_hd),
             ("tokenizer.ggml.model", STR, b"gpt2"), ("tokenizer.ggml.pre", STR, b"qwen4"),
@@ -131,7 +131,7 @@ def build(rng, template, vocab, dim=256, layers=4, heads=4, kv_heads=2, head_dim
     blob += arr(P + "attention.recurrent_layers", BOOL, rec)
     blob += arr(P + "attention.compress_ratios", U32, ratios)
     blob += arr(P + "ple.layers", U32, [1])
-    blob += arr(P + "ple.layer_multipliers", U64, MULTS)
+    blob += arr(P + "ple.layer_multipliers", U64, MULTS[:ngram])
     blob += arr(P + "ple.head_offsets", U64, offs)
     blob += arr(P + "ple.head_vocab_sizes", U64, PRIMES[:n_ple])
     nkeys = len(keys) + 7

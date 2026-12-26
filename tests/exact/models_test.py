@@ -314,6 +314,8 @@ CASES.update({
     "inkling-mix": case(lambda: inkling(dim=256, ffn=256, q8_from=0, types=dict(attn_q=Q6K, attn_k=Q4K, attn_output=Q4K, token_embd=Q4K, output=Q6K,
                                                                                 ffn_gate_up_exps=Q4K, ffn_down_exps=Q6K)), n=24),
     "ask-inkling": case(inkling, ask=True),
+    # ssm_alpha and ssm_beta in F32, at a width an Apple GPU runs too
+    "qwen35-moe-f32": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64, ab=F32T), q35=1),
 })
 KV = ("f32", "f16", "q8")
 

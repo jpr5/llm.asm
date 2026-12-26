@@ -25,83 +25,17 @@ default rel
 %define FAST_DEFAULT        0           ; 1: fast mode unless --exact (0: unless --fast)
 
 ; ---- Worker mode (--worker): framed protocol on stdin/stdout ----
-; Same wire protocol as the AArch64 port (aarch64/DESIGN.md, "Worker mode").
-; All integers are little-endian. Frame = 8-byte header {u32 payload_len,
-; u8 version, u8 type, u16 reserved = 0} + payload.
-%define SYS_ppoll           271
-%define W_VERSION           1
-%define W_MAX_PAYLOAD       65536       ; a frame the engine sends (HIDDEN)
-%define W_MAX_REQUEST       1048576     ; a frame the engine reads
-%define W_MAX_SEGMENTS      4096
-%define W_REQ_FIXED         32          ; fixed part of a GENERATE payload
-%define WT_GENERATE         0x01        ; front end -> engine
-%define WT_CANCEL           0x02
-%define WT_SCORE            0x03
-%define WT_POINT            0x04
-%define WT_SPEC             0x05        ; speculative decoding step
-%define WT_SPECD            0x88
-%define SF_PROMPT           4           ; SPEC flags (RESET, THINK as GENERATE)
-%define SF_DRAFT            8
-%define W_SPEC_MAX          16          ; tokens per verify pass / draft
-%define PREFILL_SLICE       128         ; worker mode: prompt tokens between cancel polls
-%define WT_READY            0x81        ; engine -> front end
-%define WT_TOKEN            0x82
-%define WT_DONE             0x83
-%define WT_ERROR            0x84
-%define WT_SCORED           0x85
-%define WT_LOGPROBS         0x86
-%define WT_PROMPT           0x89        ; prompt token ids (WF_PROMPT)
-%define W_PROMPT_IDS        2000        ; the most ids in one PROMPT frame (w_lpb holds it)
-%define WT_HIDDEN           0x87
-%define W_MAX_TOP           20          ; top_logprobs of a GENERATE
-%define W_MAX_BIAS          1024        ; logit bias entries of a GENERATE
-%define W_LP_BYTES          255         ; longest token text in a LOGPROBS frame
-%define W_SCORE_FIXED       16          ; fixed part of a SCORE or POINT payload
-%define W_MAX_MARKS         1024        ; GROUP + CAND segments of one SCORE
-%define WF_RESET            1           ; GENERATE flags
-%define WF_THINK            2
-%define WF_SEED             4
-%define WF_LOGPROBS         8
-%define WF_BIAS             16
-%define WF_GRAMMAR          32          ; a grammar block follows (structured output)
-%define WF_PROMPT           64          ; PROMPT frames with the prompt's token ids first
-%define SEG_TOKENS          1           ; segment kinds
-%define SEG_TEXT            2
-%define SEG_CHAT            3
-%define SEG_GROUP           4           ; SCORE only: a group starts (no data)
-%define SEG_CAND            5           ; SCORE only: a candidate starts (no data)
-%define SEG_MARK            6           ; POINT only: report the token before it (no data)
-%define WS_EOS              1           ; DONE stop reasons
-%define WS_MAX_TOKENS       2
-%define WS_CTX_FULL         3
-%define WS_CANCELLED        4
-%define WS_ERROR            5
-%define WS_SCORED           6
-%define WS_POINTED          7
-%define WS_NOT_FINITE       8           ; never sent: ERROR in place of DONE
-%define WD_CTX_RESET        1           ; DONE flags
-%define WD_KV_DISCARDED     2
-%define WE_FRAME            1           ; ERROR codes (index into w_err_tab)
-%define WE_VERSION          2
-%define WE_TOO_LARGE        3
-%define WE_TYPE             4
-%define WE_FIELD            5
-%define WE_SEGMENT          6
-%define WE_TOKEN            7
-%define WE_PROMPT_LEN       8
-%define WE_EMPTY            9
-%define WE_PROTOCOL         10
-%define WE_TRUNCATED        11
-%define WE_NOMEM            12
-%define WE_BUSY             13          ; --slots: the slot is in use
-%define WE_SCHEMA           14          ; the grammar block's schema is refused
-%define WE_NOT_FINITE       15          ; an infinity or a NaN in the logits or a hidden vector
-%define JG_ERR              1536        ; jgram.asm: the message of a refused schema
-%ifdef QWEN35
-%define CTX_SCORE_N         CTX_SAMPLE_N    ; ids the engine can generate
-%else
-%define CTX_SCORE_N         CTX_VOCAB_SIZE
-%endif
+%include "wproto.inc"
+%include "pickrec.inc"
+; the running request's record; worker slots: put together for each token
+; (ws_pick), a grammar's arena by slot (w_gram_arenas)
+%define opt_temp            w_pick + PK_TEMP
+%define opt_topp            w_pick + PK_TOPP
+%define opt_rng             w_pick + PK_RNG
+%define w_nbias             w_pick + PK_NBIAS
+%define w_bias_ptr          w_pick + PK_BIAS
+%define w_lp_on             w_pick + PK_LP      ; 0, or top_n + 1 of the running GENERATE
+%define w_gram              w_pick + PK_GRAM    ; the grammar pick_next_token follows, or 0
 %define EXIT_WORKER         5           ; exit code after a fatal protocol error
 
 ; ---- Worker slots (--slots N): requests side by side, decoded together ----
@@ -162,7 +96,6 @@ default rel
 
 extern g_ctx
 extern state_bytes, state_copy          ; shared/state.inc
-extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
 extern sys_openat_wr
 %ifdef QWEN35
 extern q35_moe_dump_fd
@@ -220,6 +153,10 @@ extern g_prompt_cap
 extern msg_err_kv16
 extern msg_err_kvq8
 extern matmul_isa_init
+%if FAST_Q8 && AVX1 == 0
+extern g_q8vnni
+extern g_gg_mxg
+%endif
 extern q4k_kernel_lookup
 extern g_q4k_force
 extern matmul_kernel_name
@@ -951,6 +888,10 @@ _start:
     xor     edi, edi
     call    sys_exit_group
 .no_cpuinfo:
+%if FAST_Q8 && AVX1 == 0
+    mov     eax, [rel g_q8vnni]             ; gpt-oss's experts: the rows of its kernel
+    mov     [rel g_gg_mxg], eax             ; (gguf.asm ET_MXG)
+%endif
     ; KV cache precision: --kv, else 16-bit in fast mode, 32-bit in exact
     ; (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16; model_init settles it)
     mov     eax, [rel opt_kv]
@@ -1682,7 +1623,7 @@ worker_main:
     jne     .err
     mov     dword [rel w_mode], 0
     mov     dword [rel w_nbias], 0
-    mov     qword [rel w_gram_new], 0
+    mov     qword [rel w_gram], 0
 %if WS_ON
     cmp     dword [rel w_nslots], 1
     jbe     .gen_fixed
@@ -1901,83 +1842,32 @@ worker_main:
     dec     r15
     jmp     .seg
 .seg_done:
-    ; GENERATE with BIAS: {u32 n, n x {u32 token id, f32 bias}} after the
-    ; segments; |bias| <= 100. The entries stay in w_rx.
-    cmp     dword [rel w_mode], 0
-    jne     .bias_done
-    test    dword [rbx], WF_BIAS
-    jz      .bias_done
-    mov     edi, WE_SEGMENT
-    lea     rax, [r13 + 4]
-    cmp     rax, r12
-    ja      .err
-    mov     edx, [rbx + r13]            ; n
-    mov     r13, rax
-    mov     edi, WE_FIELD
-    test    edx, edx
-    jz      .err
-    cmp     edx, W_MAX_BIAS
-    ja      .err
-    mov     edi, WE_SEGMENT
-    lea     rax, [r13 + rdx*8]
-    cmp     rax, r12
-    ja      .err
-    lea     rsi, [rbx + r13]
-    mov     [rel w_bias_ptr], rsi
-    mov     r13, rax
-    mov     r9, [rbp + CTX_VOCAB_SIZE]
-    mov     r8d, edx
-.bias_lp:
-    mov     ecx, [rsi]
-    mov     eax, [rsi + 4]
-    add     rsi, 8
-    mov     edi, WE_TOKEN
-    cmp     rcx, r9
-    jae     .err
-    mov     edi, WE_FIELD
-    and     eax, 0x7FFFFFFF             ; NaN and infinity are larger
-    cmp     eax, 0x42C80000             ; 100.0f
-    ja      .err
-    dec     r8d
-    jnz     .bias_lp
-    mov     [rel w_nbias], edx
-.bias_done:
-    ; GENERATE with GRAMMAR: {u32 kind (1 any JSON object, 2 a JSON Schema),
-    ; u32 n, n bytes of schema} after the segments and the bias block;
-    ; compiled here (jgram.asm) into the slot's grammar
+    ; GENERATE: the bias and the grammar after the segments (shared/pick.inc);
+    ; the bias entries stay in w_rx, the grammar is in the slot's arena
     cmp     dword [rel w_mode], 0
     jne     .gram_done
-    test    dword [rbx], WF_GRAMMAR
-    jz      .gram_done
-    mov     edi, WE_SEGMENT
-    lea     rax, [r13 + 8]
-    cmp     rax, r12
-    ja      .err
-    mov     ecx, [rbx + r13]            ; kind
-    mov     edx, [rbx + r13 + 4]        ; n
-    mov     edi, WE_FIELD
-    cmp     ecx, 1
-    jne     .gram_k2
-    test    edx, edx                    ; any object: no schema text
+%if WS_ON
+    call    ws_arena
+    mov     rax, [rcx]
+    mov     [rel w_pick + PK_ARENA], rax
+%endif
+    lea     rdi, [rel w_pick]
+    mov     rsi, rbx
+    mov     rdx, r12
+    mov     ecx, r13d
+    call    pick_fields
+    mov     edi, eax
+%if WS_ON
+    call    ws_arena
+    mov     rax, [rel w_pick + PK_ARENA]
+    mov     [rcx], rax
+%endif
+    mov     rsi, rdx
+    cmp     edi, WE_SCHEMA
+    je      .err_schema
+    test    edi, edi
     jnz     .err
-    jmp     .gram_n
-.gram_k2:
-    cmp     ecx, 2
-    jne     .err
-.gram_n:
-    mov     edi, WE_SEGMENT
-    lea     rsi, [rax + rdx]
-    cmp     rsi, r12
-    ja      .err
-    mov     r13, rsi
-    mov     edi, ecx
-    lea     rsi, [rbx + rax]
-    call    w_gram_compile
-    mov     edi, WE_NOMEM
-    cmp     rax, -2
-    je      .err
-    test    rax, rax
-    js      .err_schema
+    mov     r13, rdx
 .gram_done:
     mov     edi, WE_SEGMENT
     cmp     r13, r12                    ; no trailing bytes
@@ -2022,8 +1912,6 @@ worker_main:
     inc     eax
 .lp_set:
     mov     [rel w_lp_on], eax
-    mov     rax, [rel w_gram_new]       ; its grammar, or none
-    mov     [rel w_gram], rax
     test    dword [rbx], WF_SEED        ; reseed (0 -> 1, as --seed)
     jz      .no_seed
     mov     rax, [rbx + 16]
@@ -2217,9 +2105,7 @@ worker_main:
     mov     [rcx + CTX_BUF_PROMPT], rax
 .err_schema_send:
 %endif
-    mov     edi, WE_SCHEMA
-    mov     rsi, [rel w_gram_new]
-    add     rsi, JG_ERR
+    mov     edi, WE_SCHEMA              ; (rsi: its message)
     call    w_send_error_msg
     jmp     .loop
 .eof:                                   ; stdin closed between frames
@@ -3572,75 +3458,46 @@ read_stdin_line:
 .ret:
     ret
 
-; ----------------------------------------------------------------------------
-; uint32 logits_ok(void): eax = 1 when the logits of the last pass, over the ids
-; the engine can generate, are all finite, else 0 (docs/EXACT.md, "Results
-; that are not finite"). hidden_ok: the same of the vector after the final norm.
-; ----------------------------------------------------------------------------
-logits_ok:
+%include "pick.inc"
+
+; What the rest of this file calls, over the logits of the last pass:
+; pick_here() -> rdi = the running request's record with them (keeps the rest,
+; but rax and rcx); logits_ok, pick_next_token, rs_prep: pick_finite,
+; pick_token, pick_lp_prep; rs_lp(token in edi) -> xmm0 = ln p(token) (clobbers
+; only rax, rdi, xmm0, xmm1)
+pick_here:
     lea     rax, [rel g_ctx]
-    mov     rdi, [rax + CTX_BUF_LOGITS]
-    mov     rsi, [rax + CTX_SCORE_N]
-    jmp     all_finite
+    lea     rdi, [rel w_pick]
+    mov     rcx, [rax + CTX_BUF_LOGITS]
+    mov     [rdi + PK_LOGITS], rcx
+    mov     rcx, [rax + CTX_BUF_PROBS]
+    mov     [rdi + PK_PROBS], rcx
+    ret
+logits_ok:
+    call    pick_here
+    jmp     pick_finite
+pick_next_token:
+    call    pick_here
+    jmp     pick_token
+rs_prep:
+    call    pick_here
+    jmp     pick_lp_prep
+rs_lp:
+    push    rsi
+    mov     esi, edi
+    lea     rdi, [rel w_pick]
+    call    pick_lp
+    pop     rsi
+    ret
+
+; ----------------------------------------------------------------------------
+; uint32 hidden_ok(void): eax = 1 when the vector after the final norm is all finite
+; ----------------------------------------------------------------------------
 hidden_ok:
     lea     rax, [rel g_ctx]
     mov     rdi, [rax + CTX_BUF_X]
     mov     rsi, [rax + CTX_DIM]
     jmp     all_finite
-
-; ----------------------------------------------------------------------------
-; uint64 pick_next_token(void) -> rax
-; Greedy argmax when opt_temp <= 0.0f, else temperature + top-p sampling.
-; -1, and no token, when a logit is not finite: checked before the bias and
-; before the grammar's mask, whose -inf is legal.
-; ----------------------------------------------------------------------------
-pick_next_token:
-    call    logits_ok
-    test    eax, eax
-    jnz     .finite
-    mov     rax, -1
-    ret
-.finite:
-    lea     rax, [rel g_ctx]
-    mov     ecx, [rel w_nbias]          ; worker requests with a logit bias
-    test    ecx, ecx
-    jz      .nobias
-    mov     rsi, [rel w_bias_ptr]
-    mov     rdi, [rax + CTX_BUF_LOGITS]
-.bias:
-    mov     edx, [rsi]
-    vmovss  xmm0, [rdi + rdx*4]
-    vaddss  xmm0, xmm0, [rsi + 4]
-    vmovss  [rdi + rdx*4], xmm0
-    add     rsi, 8
-    dec     ecx
-    jnz     .bias
-.nobias:
-    cmp     qword [rel w_gram], 0       ; a worker request with a grammar
-    jne     pick_gram
-    vmovss  xmm0, [rel opt_temp]
-    vxorps  xmm1, xmm1, xmm1
-    vucomiss xmm0, xmm1
-    ja      .sample
-    mov     rdi, [rax + CTX_BUF_LOGITS]
-%ifdef QWEN35
-    mov     rsi, [rax + CTX_SAMPLE_N]   ; ids below the header's argmax_limit
-%else
-    mov     rsi, [rax + CTX_VOCAB_SIZE]
-%endif
-    jmp     argmax_f32
-.sample:
-    mov     rdi, [rax + CTX_BUF_LOGITS]
-    mov     rsi, [rax + CTX_BUF_PROBS]
-%ifdef QWEN35
-    mov     rdx, [rax + CTX_SAMPLE_N]
-%else
-    mov     rdx, [rax + CTX_VOCAB_SIZE]
-%endif
-    vmovss  xmm1, [rel opt_topp]
-    lea     rcx, [rel opt_rng]
-    xor     r9, r9                      ; top_k disabled
-    jmp     sample_top_p
 
 ; ----------------------------------------------------------------------------
 ; void write_tok_csv_stderr(const uint32 *toks, uint64 count)
@@ -3782,179 +3639,6 @@ w_send_prompt:
 w_write_failed:
     mov     edi, EXIT_WORKER
     call    sys_exit_group
-
-; ----------------------------------------------------------------------------
-; pick_gram (the bias already added): the next token under the request's
-; grammar (jgram.asm), as aarch64/main.s does it. Greedy without LOGPROBS:
-; the model's own pick when the grammar allows it (the argmax of the masked
-; logits is then the same id), else the mask; otherwise the mask first (the
-; logits of refused ids -> -inf), then the usual pick. The token is fed to
-; the grammar. rax = the token.
-; ----------------------------------------------------------------------------
-pick_gram:
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    mov     rbx, [rel w_gram]
-    lea     r12, [rel g_ctx]
-    xor     r14d, r14d                  ; sampling
-    vmovss  xmm0, [rel opt_temp]
-    vxorps  xmm1, xmm1, xmm1
-    vucomiss xmm0, xmm1
-    seta    r14b
-    mov     eax, [rel w_lp_on]
-    or      eax, r14d
-    jnz     .mask
-    mov     rdi, [r12 + CTX_BUF_LOGITS]
-    mov     rsi, [r12 + CTX_SCORE_N]
-    call    argmax_f32
-    mov     r13, rax
-    mov     rdi, rbx
-    mov     esi, r13d
-    call    jg_check
-    test    eax, eax
-    jnz     .accept
-.mask:
-    call    jg_maskbuf
-    mov     r15, rax
-    mov     rdi, rbx
-    mov     rsi, rax
-    call    jg_mask
-    mov     rdi, [r12 + CTX_BUF_LOGITS] ; refused ids: -inf
-    mov     rsi, [r12 + CTX_SCORE_N]
-    xor     ecx, ecx                    ; first id of the word
-    vbroadcastss ymm0, [rel gram_ninf]
-.w: cmp     rcx, rsi
-    jae     .pick
-    mov     rdx, [r15]
-    add     r15, 8
-    not     rdx
-    cmp     rdx, -1                     ; 64 refused ids: 8 stores
-    jne     .b
-    lea     rax, [rcx + 64]
-    cmp     rax, rsi
-    ja      .b
-    lea     rax, [rdi + rcx*4]
-%assign i 0
-%rep 8
-    vmovups [rax + i], ymm0
-%assign i i+32
-%endrep
-    jmp     .wn
-.b: test    rdx, rdx
-    jz      .wn
-    bsf     rax, rdx
-    add     rax, rcx
-    cmp     rax, rsi
-    jae     .wn
-    mov     dword [rdi + rax*4], 0xFF800000
-    lea     rax, [rdx - 1]
-    and     rdx, rax
-    jmp     .b
-.wn:
-    add     rcx, 64
-    jmp     .w
-.pick:
-    mov     rdi, [r12 + CTX_BUF_LOGITS]
-    test    r14d, r14d
-    jnz     .sample
-    mov     rsi, [r12 + CTX_SCORE_N]
-    call    argmax_f32
-    jmp     .picked
-.sample:
-    mov     rsi, [r12 + CTX_BUF_PROBS]
-    mov     rdx, [r12 + CTX_SCORE_N]
-    vmovss  xmm0, [rel opt_temp]
-    vmovss  xmm1, [rel opt_topp]
-    lea     rcx, [rel opt_rng]
-    xor     r9, r9                      ; top_k disabled
-    call    sample_top_p
-.picked:
-    mov     r13, rax
-.accept:
-    mov     rdi, rbx
-    mov     esi, r13d
-    call    jg_accept
-    mov     rax, r13
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
-
-; ----------------------------------------------------------------------------
-; int64 w_gram_compile(edi = kind, rsi = schema text, rdx = length) -> rax = 0
-; (w_gram_new = the grammar), -1 (the schema refused: its message at
-; w_gram_new + JG_ERR) or -2 (no memory). The grammar lives in the request's
-; slot's arena, made the first time; jgram.asm's vocabulary tables are made
-; with the first grammar of the process.
-; ----------------------------------------------------------------------------
-w_gram_compile:
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 88
-    mov     r12d, edi
-    mov     r13, rsi
-    mov     r14, rdx
-    lea     rcx, [rel g_ctx]            ; the vocabulary descriptor
-    mov     rax, [rcx + CTX_TOK_OFFS_PTR]
-    mov     [rsp], rax
-    mov     rax, [rcx + CTX_TOK_BYTES_PTR]
-    mov     [rsp + 8], rax
-    mov     rax, [rcx + CTX_VOCAB_SIZE]
-    mov     [rsp + 16], rax
-    mov     rax, [rcx + CTX_SCORE_N]
-    mov     [rsp + 24], rax
-    mov     rax, [rcx + CTX_EOS_1]
-    mov     [rsp + 32], rax
-    mov     [rsp + 48], rax             ; no more excluded ids: eos1 again
-    mov     [rsp + 56], rax
-    mov     [rsp + 64], rax
-    mov     [rsp + 72], rax
-    mov     rax, [rcx + CTX_EOS_2]
-    mov     [rsp + 40], rax
-    mov     rdi, rsp
-    call    jg_vocab
-    test    rax, rax
-    js      .nomem
-    xor     ebx, ebx                    ; the slot's arena
-%if WS_ON
-    cmp     dword [rel w_nslots], 1
-    jbe     .slot
-    mov     ebx, [rel w_tag]
-.slot:
-%endif
-    lea     rcx, [rel w_gram_arenas]
-    mov     rax, [rcx + rbx*8]
-    test    rax, rax
-    jnz     .have
-    call    jg_new
-    test    rax, rax
-    jz      .nomem
-    lea     rcx, [rel w_gram_arenas]
-    mov     [rcx + rbx*8], rax
-.have:
-    mov     [rel w_gram_new], rax
-    mov     rdi, rax
-    mov     esi, r12d
-    mov     rdx, r13
-    mov     rcx, r14
-    call    jg_compile
-    jmp     .ret
-.nomem:
-    mov     rax, -2
-.ret:
-    add     rsp, 88
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
 
 ; ----------------------------------------------------------------------------
 ; void w_send_error(uint32 code in edi): ERROR {u32 code, u32 len, msg}
@@ -4809,146 +4493,20 @@ rs_forward:
     pop     rbx
     ret
 
-; void rs_prep(void): from the logits of the last pass, over the ids the
-; engine can generate: rs_lmax = the largest logit, rs_logz = ln of its
-; probability (softmax_avx2 on a copy in the probability buffer), so that
-; ln p(t) = (logit[t] - rs_lmax) + rs_logz.
-rs_prep:
-    push    rbx                         ; 1 push + ret(8) = 16 -> 16B aligned
-    lea     rbx, [rel g_ctx]
-    mov     rsi, [rbx + CTX_BUF_LOGITS]
-    mov     rdi, [rbx + CTX_BUF_PROBS]
-    mov     rcx, [rbx + CTX_SCORE_N]
-    cld
-    rep movsd
-    mov     rdi, [rbx + CTX_BUF_PROBS]
-    mov     rsi, [rbx + CTX_SCORE_N]
-    call    softmax_avx2
-    mov     rdi, [rbx + CTX_BUF_LOGITS]
-    mov     rsi, [rbx + CTX_SCORE_N]
-    call    argmax_f32
-    mov     rcx, [rbx + CTX_BUF_LOGITS]
-    mov     edx, [rcx + rax*4]
-    mov     [rel rs_lmax], edx
-    mov     rcx, [rbx + CTX_BUF_PROBS]
-    vmovss  xmm0, [rcx + rax*4]
-    vcvtss2sd xmm0, xmm0, xmm0
-    call    log_f64
-    vmovsd  [rel rs_logz], xmm0
-    pop     rbx
-    ret
-
-; double rs_lp(token in edi) -> xmm0 = ln p(token), after rs_prep.
-; Clobbers only rax, rdi, xmm0, xmm1.
-rs_lp:
-    lea     rax, [rel g_ctx]
-    mov     rax, [rax + CTX_BUF_LOGITS]
-    mov     edi, edi
-    vmovss  xmm0, [rax + rdi*4]
-    vcvtss2sd xmm0, xmm0, xmm0
-    vmovss  xmm1, [rel rs_lmax]
-    vcvtss2sd xmm1, xmm1, xmm1
-    vsubsd  xmm0, xmm0, xmm1
-    vaddsd  xmm0, xmm0, [rel rs_logz]
-    ret
-
-; void w_emit_logprobs(token in rdi): LOGPROBS frame for the token about to be
-; sent: {f64 ln p(token), u32 n, u32 0, n x {u32 id, u32 nbytes, f64 ln p,
-; bytes}}, the n = top_n most likely ids in falling order (argmax_f32 with the
-; ids already listed masked out, so ties go to the lower id). Over the ids the
-; engine can generate, from the logits the token was picked from (after the
-; bias, before the temperature). A token text over W_LP_BYTES bytes is sent
-; as 0 bytes. Frame: [rsp] = top_n x {u32 id, u32 logit}.
+; void w_emit_logprobs(token in rdi): its LOGPROBS frame (shared/pick.inc), sent
 w_emit_logprobs:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 168                    ; 6 pushes + 168 + ret(8) = 224 -> 16B aligned
-    mov     r12, rdi
-    lea     rbp, [rel g_ctx]
-    lea     rbx, [rel w_lpb]
-    call    rs_prep
-    mov     edi, r12d
-    call    rs_lp
-    vmovsd  [rbx + 8], xmm0
-    mov     r13d, [rel w_lp_on]
-    dec     r13d                        ; top_n
-    mov     [rbx + 16], r13d
-    mov     dword [rbx + 20], 0
-    mov     r14d, 24                    ; bytes in w_lpb
-    xor     r15d, r15d
-.top:
-    cmp     r15, r13
-    jae     .restore
-    mov     rdi, [rbp + CTX_BUF_LOGITS]
-    mov     rsi, [rbp + CTX_SCORE_N]
-    call    argmax_f32
-    mov     rcx, [rbp + CTX_BUF_LOGITS]
-    mov     edx, [rcx + rax*4]
-    mov     [rsp + r15*8], eax
-    mov     [rsp + r15*8 + 4], edx
-    lea     r8, [rbx + r14]             ; entry
-    mov     [r8], eax
-    mov     rcx, [rbp + CTX_TOK_OFFS_PTR]
-    mov     esi, [rcx + rax*4]          ; text offset
-    mov     ecx, [rcx + rax*4 + 4]
-    xor     edx, edx                    ; text length
-    cmp     ecx, esi
-    jbe     .text
-    mov     edx, ecx
-    sub     edx, esi
-    cmp     edx, W_LP_BYTES
-    jbe     .text
-    xor     edx, edx
-.text:
-    mov     [r8 + 4], edx
-    add     rsi, [rbp + CTX_TOK_BYTES_PTR]
-    lea     rdi, [r8 + 16]
-    mov     ecx, edx
-    cld
-    rep movsb
-    lea     r14, [r14 + rdx + 16]
-    mov     edi, eax
-    call    rs_lp                       ; keeps r8
-    vmovsd  [r8 + 8], xmm0
-    mov     eax, [rsp + r15*8]
-    mov     rcx, [rbp + CTX_BUF_LOGITS]
-    mov     dword [rcx + rax*4], 0xFF800000     ; -inf: not picked again
-    inc     r15
-    jmp     .top
-.restore:
-    mov     rcx, [rbp + CTX_BUF_LOGITS] ; put the logits back, last first
-.restore_lp:
-    test    r15, r15
-    jz      .send
-    dec     r15
-    mov     eax, [rsp + r15*8]
-    mov     edx, [rsp + r15*8 + 4]
-    mov     [rcx + rax*4], edx
-    jmp     .restore_lp
-.send:
-    lea     eax, [r14 - 8]
-    mov     [rbx], eax
-    mov     eax, [rel w_tag]
-    shl     eax, 16
-    or      eax, W_VERSION | (WT_LOGPROBS << 8)
-    mov     [rbx + 4], eax
+    sub     rsp, 8
+    mov     rsi, rdi
+    call    pick_here
+    call    pick_logprobs
+    mov     ecx, [rel w_tag]
+    mov     [rax + 6], cx
     mov     edi, 1
-    mov     rsi, rbx
-    mov     rdx, r14
+    mov     rsi, rax
     call    sys_write_all
     test    rax, rax
     jnz     w_write_failed
-    add     rsp, 168
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
+    add     rsp, 8
     ret
 
 ; int rs_snap_map(void) -> 0, or WE_NOMEM: room for two copies of the state that
@@ -5208,7 +4766,7 @@ ws_begin:
     mov     rsi, [rel w_bias_ptr]
     cld
     rep movsq
-    mov     rax, [rel w_gram_new]
+    mov     rax, [rel w_gram]
     mov     [rbx + SL_GRAM], rax
     mov     [rbx + SL_NPROMPT], r13
     xor     eax, eax
@@ -5228,6 +4786,18 @@ ws_begin:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; ws_arena() -> rcx = where the grammar arena of the slot being read is kept
+; (clobbers rax)
+ws_arena:
+    xor     eax, eax
+    cmp     dword [rel w_nslots], 1
+    jbe     .slot
+    mov     eax, [rel w_tag]
+.slot:
+    lea     rcx, [rel w_gram_arenas]
+    lea     rcx, [rcx + rax*8]
     ret
 
 ; rax = the next token of slot edi from the logits in CTX_BUF_LOGITS, with
@@ -6292,7 +5862,7 @@ w_err_tab:
     dq      w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
     dq      w_e14, w_e15
 w_temp_max:     dd 100.0                ; max temperature
-gram_ninf:      dd 0xFF800000           ; -inf: refused ids (pick_gram)
+
 w_one:          dd 1.0
 w_e0:           db "ok", 0
 w_e1:           db "bad frame header", 0
@@ -6475,15 +6045,12 @@ opt_dump_logits:  resq 1
 opt_embed:        resq 1
 opt_dump_all:     resq 1
 dump_all_fd:      resq 1
-opt_rng:          resq 1
 g_chat_pos:       resq 1
 %if ARCH_GG
 w_close_n:        resq 1                ; --chat: tokens that end an assistant turn (tok_tpl_close)
 w_close_i:        resq 1
 w_close_toks:     resd 16
 %endif
-opt_temp:         resd 1
-opt_topp:         resd 1
 opt_think:        resd 1
 %if ARCH_GG
 alignb 8
@@ -6534,27 +6101,23 @@ w_stop:           resd 1
 w_flags:          resd 1
 w_exit:           resd 1
 w_mode:           resd 1                ; 0 GENERATE, 1 SCORE, 2 POINT
-w_nmarks:         resd 1
-w_nbias:          resd 1
-w_lp_on:          resd 1                ; 0, or top_n + 1 of the running GENERATE
 alignb 8
-w_gram:           resq 1                ; the grammar pick_next_token follows, or 0
-w_gram_new:       resq 1                ; the grammar of the GENERATE being read
-w_gram_arenas:    resq 16               ; each slot's grammar arena (jgram.asm), made at its first
+w_pick:           resb PK_SIZE          ; the running request's record (pickrec.inc)
+%if WS_ON
+w_gram_arenas:    resq WS_MAX           ; each slot's grammar arena (jgram.asm), made at its first
+%endif
+w_nmarks:         resd 1
+alignb 8
 rs_gidx:          resd 1
 rs_cidx:          resd 1
-rs_lmax:          resd 1
 rs_g0e:           resd 1
 rs_multi:         resd 1
 alignb 8
-w_bias_ptr:       resq 1
-w_lpb:            resb 8192             ; LOGPROBS frame
 w_snap:           resq 1                ; 2 x rs_snapb bytes, mapped at the first SCORE or POINT
 rs_snapb:         resq 1                ; one copy of the state outside the KV cache (state_bytes)
 rs_plen:          resq 1
 rs_end:           resq 1
 rs_gpos:          resq 1
-rs_logz:          resq 1
 w_marks:          resb W_MAX_MARKS * 8  ; {u32 kind, u32 token offset}
 w_lps:            resb W_MAX_MARKS * 8  ; f64 log-probability per CAND mark
 alignb 16

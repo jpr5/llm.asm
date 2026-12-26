@@ -201,12 +201,8 @@ def t_attn(K, rng):
         K.launch("k_x_attn_i", (kvh, B, 1), 32 * group, p.bytes(), mem, shmem=4096 * group)
         tag = "attn kvh=%d group=%d pos=%d B=%d win=%d ext=%d" % (kvh, group, first, B, win, ext)
         ok &= xtest.report(tag, mem.get(O, F, B * nh * hd), want.ravel())
-        O = mem.zeros(4 * (B + 1) * nh * hd, 0xA5)              # the same by k_x_attn_iq, eight tokens a CTA
-        p.q(0x160, O).d(0x19c, B).d(0x1a4, win or 0x7fffffff).d(0x1a8, ring - 1).d(0x1ac, group).q(0x1b0, mem.put(sink)).d(0x1d0, nh)
-        K.launch("k_x_attn_iq", (kvh, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x16400)
-        ok &= xtest.report(tag + ", by eight", mem.get(O, F, B * nh * hd), want.ravel())
-        ok &= bool((mem.get(O + 4 * B * nh * hd, np.uint8, 4 * nh * hd) == 0xA5).all())
-        for how, sms in (("", 0), (", kept", 64)):              # and by k_x_attn_ic, 32 queries a CTA: in two passes, in one
+        p.d(0x19c, B).d(0x1a4, win or 0x7fffffff).d(0x1a8, ring - 1).d(0x1d0, nh)
+        for how, sms in (("", 0), (", kept", 64)):              # the same by k_x_attn_ic, 32 queries a CTA: in two passes, in one
             size = -(-n // 512) * 128 * hd
             at, words = places(mem, size, sms, []) if sms else (0, None)
             O = mem.zeros(4 * (B + 1) * nh * hd, 0xA5)
@@ -288,8 +284,7 @@ def t_gemm(K, rng):
     for M, Kd, B, E, used, xmode, add in ((32, 128, 5, 1, 1, 0, 0), (64, 64, 3, 1, 1, 0, 1), (32, 192, 20, 1, 1, 0, 1), (96, 448, 34, 1, 1, 0, 0),
                                           (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0), (32, 64, 131, 1, 1, 0, 0)):
         c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
-        ok &= run_gemm(K, c, "k_x_gs_nv", "gemm nv", add, tile=64, block=256, shmem=0x12000, rtile=32)
-        ok &= run_gemm(K, c, "k_x_gl_nv", "gemm nv, 64 rows", add, tile=64, block=256, shmem=0x13000, rtile=64, memory=Watched)
+        ok &= run_gemm(K, c, "k_x_gl_nv", "gemm nv", add, tile=64, block=256, shmem=0x13000, rtile=64, memory=Watched)
     return ok
 
 

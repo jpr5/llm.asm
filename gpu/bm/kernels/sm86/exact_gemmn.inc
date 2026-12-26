@@ -1,7 +1,7 @@
 ; ============================================================================
 ; kernels/sm86/exact_gemmn.inc - exact mode's prompt GEMM on NVFP4 rows by expert in tiles of 64 rows
-; by 64 tokens that load whole cache lines: k_x_gs_nv's steps, chains and constant bank
-; (exact_gemms.inc), so the same bytes. exact_gemml.inc says what a tile waits for.
+; by 64 tokens that load whole cache lines, with k_x_ge_nv's steps
+; and chains, so its bytes, and exact_gemms.inc's constant bank. exact_gemml.inc says what a tile waits for.
 ;
 ; These rows have a scale for 16 weights and eight chains, F_l of the 16-groups s = l mod 8: twice
 ; what a warp's registers hold for 32 rows by 32 tokens. So two warps share such a piece, one has the

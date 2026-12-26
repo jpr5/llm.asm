@@ -251,7 +251,7 @@ x_ml_glu:
 .tilesx:                                ; (fast mode's: x_tiles)
     test dword [rel ops_mode],PM_FTEST
     jnz .up
-.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40 and k_x_gs_nv
+.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40 and k_x_gl_nv
     QNEW k_x_nm_tiles, 80, 0x400, 32, 0, 0
     test rax,rax
     jz .r

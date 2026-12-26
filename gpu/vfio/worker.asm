@@ -29,7 +29,13 @@
 ;     PROMPT the prompt's ids first (replay receipts, docs/RECEIPTS.md).
 ;   - One request at a time (one slot); READY says so (with --slots: 1).
 ;   - Every request starts from an empty cache: without --slots a GENERATE
-;     must carry RESET (the front end always sets it).
+;     must carry RESET (the front end always sets it). With one exception: a
+;     GENERATE that says whose prompt it is (OWNER: 32 bytes at its end, the
+;     front end's hash of who asks) starts behind what the same owner's last
+;     prompt began with too, with the same bytes as from an empty cache
+;     (gpu/bm/runtime/ops/prefix.inc), and its DONE says how many tokens that
+;     was, a u32 more. One without an owner, or with another one, neither uses
+;     nor learns what is there.
 ;   - Sampling: temperature 0 is the GPU's argmax; above 0 the engine's CPU
 ;     sampler (TIE's sample_top_p) with the request's seed. A request with a
 ;     temperature above 0 must carry SEED (the engine reseeds per request).
@@ -100,6 +106,9 @@
 %define WF_LOGPROBS     8
 %define MAX_TOP         20              ; its top_n at most
 %define WF_PROMPT       64
+%define WF_OWNER        128             ; whose prompt it is: the payload's last 32 bytes
+%define READY_SCORE     1               ; READY's feature word: SCORE and POINT beside the others
+%define READY_KEEPS     2               ; a prompt's start is kept for its owner (WF_OWNER)
 %define RX_MAX          (1 << 20)
 %define TX_MAX          65536
 %define MAX_GEN         8192
@@ -116,7 +125,7 @@
 %define WR_FATAL        3
 
 extern engine_load, engine_init, engine_info, engine_step, engine_cancel
-extern engine_frame, engine_front      ; a frame's request; the front end's table
+extern engine_frame, engine_front, engine_keeps ; a frame's request; the front end's table; a prompt's start is kept
 extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
 extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
 extern g_ctx                           ; the context the engine checks a prompt against
@@ -717,7 +726,8 @@ fatal:
 
 ; send_ready(): as the CPU engine sends it (main.asm worker_main): nine
 ; numbers, then what the chat template needs (fe_ready), and with --slots
-; the slots (one)
+; the slots (one). When a prompt's start is kept: the slots always, and the
+; feature word
 send_ready:
     push rbx
     push r12
@@ -742,10 +752,17 @@ send_ready:
     mov dword [rbx+32],1
     lea rdi,[rbx+36]
     call [r12+FE_READY]
-    lea esi,[rax+36]
-    cmp byte [rel g_slots_mode],0
-    je .s
+    lea r12d,[rax+36]
+    call engine_keeps
+    mov esi,r12d
+    movzx ecx,byte [rel g_slots_mode]
+    or ecx,eax
+    jz .s
     mov dword [rbx+rsi],1               ; slots
+    add esi,4
+    test eax,eax
+    jz .s
+    mov dword [rbx+rsi],READY_KEEPS
     add esi,4
 .s: mov eax,FT_READY
     call send_tx
@@ -920,8 +937,14 @@ generate:
     jb .e_field
     mov eax,[rbx]                       ; flags
     mov [rel g_flags],eax
-    test eax,~127
+    test eax,~255
     jnz .e_field
+    test eax,WF_OWNER                   ; (off the end: what follows sees a payload without it)
+    jz .no_owner
+    sub r15,32
+    cmp r15,32
+    jb .e_field
+.no_owner:
     mov eax,[rbx+4]                     ; max_tokens
     cmp eax,MAX_GEN
     ja .e_field
@@ -983,6 +1006,14 @@ generate:
     jz .no_ids
     mov eax,GRF_PROMPT
 .no_ids:
+    test dword [rel g_flags],WF_OWNER
+    jz .nobodys
+    or eax,GRF_OWNER
+    movdqu xmm0,[rbx+r15]
+    movdqu xmm1,[rbx+r15+16]
+    movdqu [rdi+GR_OWNER],xmm0
+    movdqu [rdi+GR_OWNER+16],xmm1
+.nobodys:
     mov [rdi+GR_FLAGS],rax
     mov dword [rel g_kind],1
 .run:                                   ; rdi = the request, g_kind = its frame's type
@@ -1079,7 +1110,17 @@ generate:
     mov [rdi+32],eax                    ; KV position: the tokens of this request
     mov rax,rcx
     mov [rdi+36],eax
-    SEND FT_DONE, 40
+    mov esi,40
+    cmp dword [rel g_kind],1
+    jne .send
+    test dword [rel g_flags],WF_OWNER   ; its owner hears how much was kept
+    jz .send
+    mov eax,[rel g_req+GR_CACHED]
+    mov [rdi+40],eax
+    mov esi,44
+.send:
+    mov eax,FT_DONE
+    call send_tx
     cmp qword [rel g_reason],WR_EOF
     je .eof
     cmp qword [rel g_reason],WR_FATAL

@@ -3541,7 +3541,7 @@ a front end's optional feature word after it) never coincide.
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT; other bits must be 0 |
+| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT, bit 7 OWNER (NVIDIA container only); other bits must be 0 |
 | 4 | u32 | max_tokens, 0..8192 |
 | 8 | f32 | temperature, 0..100 (0 = greedy) |
 | 12 | f32 | top_p, (0, 1] |
@@ -3600,6 +3600,15 @@ before anything else is sent for it): the prompt as the model reads it, u32
 token ids, at most 2000 a frame, as many frames as it takes. The server hashes
 them for a replay receipt ([docs/RECEIPTS.md](../docs/RECEIPTS.md)). The GPU
 engines do the same; an engine that does not know the flag answers ERROR 5.
+
+**OWNER** (an engine whose READY has feature bit 1; others answer ERROR 5): the
+payload's last 32 bytes, behind everything else, say whose prompt it is. The
+engine starts behind the tokens that the same owner's last prompt in this slot began
+with too, and its DONE is a u32 longer (44 bytes): how many those were. Without the flag, or with
+other bytes, the slot starts empty, as after RESET alone, and nothing says that
+something was there. The server makes the 32 bytes (`server/keep.go`); the engine only
+compares them. The answer's bytes are the same with and without
+([docs/GPU-OPS.md](../docs/GPU-OPS.md#a-prompt-that-begins-like-the-last-one)).
 
 **TOKEN** (one per generated token, written as soon as it is sampled):
 u32 token id, u32 n, n raw token bytes (a token can hold part of a UTF-8
@@ -3769,7 +3778,8 @@ case it says how many it has. Without the flag nothing changes.
   model) reports 1. With more than one slot the ARM
   engine adds a feature word (44 or 84 bytes): bit 0 set, SCORE and POINT
   run in a slot beside the others (below); other bits 0. The x86 engine
-  sends no feature word.
+  sends no feature word. The NVIDIA container's engine sends both u32, also without
+  `--slots`, with bit 1: it knows OWNER.
 - The header's reserved field carries the slot, 0..N-1, both ways: a
   GENERATE, CANCEL, SCORE or POINT names its slot, and every frame the
   engine sends for it (TOKEN, LOGPROBS, DONE, ERROR, SCORED, HIDDEN) carries

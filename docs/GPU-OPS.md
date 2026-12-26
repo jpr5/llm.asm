@@ -544,17 +544,28 @@ The container and the no-OS image have the same runtime.
 ### A prompt that begins like the last one
 
 `runtime/ops/prefix.inc` can start a request behind the tokens that it shares with the one before, whose K and V are still in the
-cache.  So far `tieops MODEL again FILE N ..` alone uses it; the container and the no-OS image read every prompt from its start.
+cache.  The container uses it for requests that say whose they are ([server](../server/README.md#the-next-message-of-a-chat)); `tieops
+MODEL again FILE N ..` tries it.  The no-OS image reads every prompt from its start.
 
+- Each slot's record has an owner, 32 bytes that the server makes.  `ops_keep` compares them first, all of them however many differ.
+  Without an owner, or with another one, it does what `lo_reset` does, the same launches, and returns 0.  What a request without an owner reads is not
+  written down.  A pass that fails drops the records of all slots.
 - `ops_keep` compares the ids itself, sets the position and says how many tokens the caller leaves out.  At least the prompt's last one is read.
-- Every byte of the logits is a fresh start's.  Exact mode goes on from any position that was read as a prompt, but not from one of the
-  answer: a file's Q6_K matrices have another form for those (`wsel`).  Fast mode goes on from the end of a whole chunk, so the
+- Every byte of the logits is a fresh start's.  Exact mode goes on from any multiple of 128 positions that was read as a prompt, but not from one of the
+  answer: a file's Q6_K matrices have another form for those (`wsel`).  It could go on from any position.  The step makes a guess at somebody's prompt show nothing until
+  128 tokens are right (`ops_keep_step`).  Fast mode goes on from the end of a whole chunk, so the
   chunks are the ones that a fresh start has.
 - Muse and Gemma keep their sliding layers in rings.  They go back as long as the window's positions haven't been written over.
-- Qwen3.5, Qwen4, Nemotron, Granite 4 and Inkling have a running state that can't go back, and always start afresh.
+- Qwen3.5, 3.6, 3.8, Qwen4, Nemotron, Granite 4 and Inkling have a running state that can't go back.  On sm86 `runtime/ops/copies.inc` copies it on the card
+  while a prompt is read, and the next one goes on from the last copy before the place where they part.  Copies are taken after the last two whole chunks,
+  and in exact mode at the last multiple of 128 before the place where the last two prompts parted, counted from the end.  There are four, or as many as fit
+  beside the context.  Without one, with drafts (`TIE_DRAFT=1`), and on Volta and Blackwell, these models start afresh.
 
-No card has run it.  `make test-gpu-prefix` compares the logits on the emulator, for each family, and finds four builds that have one
-rule left out.
+An L4 has run Qwen3-4B, Qwen3-8B and gpt-oss-20b (Q4_K_M, MXFP4) with `tieops again`, in both modes: 8,000 tokens, then prompts that part
+from them near the end and in the middle.  Every logit after them had the bytes of a fresh start.  No card has run the copies of a running state, or the
+container with a `prompt_cache_key`.  `make test-gpu-prefix` compares the logits on the emulator, for each family, and finds six builds that have one
+rule left out.  `make test-gpu-state-requests` has the container's engine give the GPU what a new engine does when the last prompt was another
+owner's or nobody's.
 
 ### A chunk's attention after a long prompt on sm86 (fast mode)
 

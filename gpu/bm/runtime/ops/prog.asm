@@ -255,6 +255,7 @@ ops_entry:
     test rax,rax
     jnz .bad_graph
 %ifdef OPS_DRAFT
+    call ck_alloc
     cmp dword [rel dr_on],0
     je .no_draft
     lea rdi,[rel s_dr_on]
@@ -6175,6 +6176,7 @@ gpu_timeout:
 run_failed:
     push rbx
     mov dword [rel ops_failed],1
+    call pfx_drop
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov rcx,[rel ops_ctx+OC_STATE]
@@ -6284,6 +6286,11 @@ lo_prefill:
     jbe .sz
     mov r14,[rel g_chunk_max]
 .sz:
+%ifdef OPS_DRAFT
+    mov rax,r14
+    call ck_cut
+    mov r14,rax
+%endif
     mov eax,[rel g_pos]
     add rax,r14
     cmp rax,[rel g_max_seq]
@@ -6390,6 +6397,11 @@ lo_prefill:
     mov rdi,r12
     mov esi,r14d
     call pfx_add
+%ifdef OPS_DRAFT
+    mov rdi,r13
+    sub rdi,r14
+    call ck_chunk
+%endif
 .next:
     cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
     jne .done

@@ -34,7 +34,9 @@
 ;                                   ops/prefix.inc).  A line each on stdout, "AGAIN
 ;                                   kept of ids: tokens", and how long the rest
 ;                                   took to read on stderr; the logits after the
-;                                   prompt and every token to TIE_DUMP_LOGITS
+;                                   prompt and every token to TIE_DUMP_LOGITS.
+;                                   X:FILE: X's prompt, a letter; -:FILE
+;                                   nobody's; FILE alone a's
 ; ids, bench, score, probe and again end with a line and exit status 1 when the ids do
 ; not fit the context.
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
@@ -42,6 +44,8 @@
 ;                                   upstream qwen35 --bench's measure)
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
+; TIE_STEP=N (again): exact mode goes on from a multiple of N, a power of two (default
+; 128; a test knob);
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..2048; a test knob);
 ; TIE_SMS=N the kernels' work divided among N of the GPU's SMs (a test knob:
 ; fast mode's sums of split tiles round differently, scripts/quality/
@@ -403,6 +407,24 @@ _start:
     jmp .env
 .maxseq14:
 %endif
+    mov rax,'TIE_STEP'                  ; TIE_STEP=N: exact mode goes on from a multiple of N (again)
+    cmp [rsi],rax
+    jne .maxseq15
+    cmp byte [rsi+8],'='
+    jne .env
+    extern ops_keep_step
+    push rcx
+    lea rdi,[rsi+9]
+    call parse_u64
+    pop rcx
+    lea rdx,[rax-1]                     ; a power of two
+    test rax,rdx
+    jnz .env
+    test rax,rax
+    jz .env
+    mov [rel ops_keep_step],eax
+    jmp .env
+.maxseq15:
     mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped
     jne .maxseq11
@@ -1063,6 +1085,35 @@ probe:
     mov dword [rsp],1
     jmp .next
 
+; again_owner(rdi = FILE, or X:FILE) -> rdi = FILE, again_own: whose prompt it
+; is: a's; X's, a letter (32 bytes that differ in the last one, a capital's in
+; the first); or nobody's, X = -
+again_owner:
+    lea rax,[rel again_id]
+    mov [rel again_own],rax
+    pxor xmm0,xmm0
+    movdqu [rax],xmm0
+    movdqu [rax+16],xmm0
+    mov byte [rax+31],'a'
+    cmp byte [rdi],0
+    je .r
+    cmp byte [rdi+1],':'
+    jne .r
+    mov byte [rax+31],0
+    movzx ecx,byte [rdi]
+    add rdi,2
+    cmp ecx,'-'
+    jne .x
+    mov qword [rel again_own],0
+.r: ret
+.x: cmp ecx,'a'
+    jb .high
+    mov [rax+31],cl
+    ret
+.high:
+    mov [rax],cl
+    ret
+
 ; again FILE N ..: the header's
 extern ops_keep, ops_out_clear
 again:
@@ -1084,6 +1135,7 @@ again:
     mov rbp,[rsp]
     mov rax,[rel argv]
     mov rdi,[rax+rbp*8]
+    call again_owner
     lea r9,[rel idbuf]
     call read_ids
     mov [rel nids],rbx
@@ -1101,6 +1153,7 @@ again:
     mov r14,rax
     pop rsi
     pop rdi
+    mov rdx,[rel again_own]
     call ops_keep
     push rax
     push rax
@@ -1699,6 +1752,8 @@ s_us:        db " tokens us ", 0
 s_btg:       db "; decode ", 0
 
 section .bss
+again_own:      resq 1                  ; again: whose prompt it is, 0: nobody's
+again_id:       resb 32
 dump_path:      resq 1
 sc_len:         resq 1
 sc_first:       resq 1

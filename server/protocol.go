@@ -34,8 +34,9 @@ const (
 	flagSeed     = 4
 	flagLogprobs = 8
 	flagBias     = 16
-	flagGrammar  = 32 // a grammar block follows: structured output
-	flagPrompt   = 64 // PROMPT frames first: the prompt's token ids
+	flagGrammar  = 32  // a grammar block follows: structured output
+	flagPrompt   = 64  // PROMPT frames first: the prompt's token ids
+	flagOwner    = 128 // whose prompt it is: 32 bytes at the end; DONE is a u32 longer: the tokens that were kept
 
 	segTokens = 1
 	segText   = 2
@@ -68,6 +69,7 @@ const (
 
 	// READY feature bits (the u32 after the slot count).
 	readyScoreInSlot = 1 // SCORE and POINT run in their own slot beside the others
+	readyKeepsPrompt = 2 // a prompt's start is kept for its owner's next one (flagOwner)
 
 	errFrame     = 1
 	errVersion   = 2
@@ -143,6 +145,20 @@ type GenRequest struct {
 	// OnPrompt receives the prompt's token ids as the model reads them, in
 	// one or more pieces before the first token (receipts); nil: not asked.
 	OnPrompt func([]uint32)
+	// Owner is whose prompt it is (keep.go): the engine starts behind what the same owner's
+	// last one began with too; nil: nobody's, nothing is kept or used. An engine that doesn't
+	// keep prompts (READY) isn't told.
+	Owner *[32]byte
+}
+
+// forEngine is the request as the engine knows it: one that keeps no prompts refuses an owner.
+func (r *GenRequest) forEngine(info ReadyInfo) *GenRequest {
+	if r.Owner == nil || info.Features&readyKeepsPrompt != 0 {
+		return r
+	}
+	c := *r
+	c.Owner = nil
+	return &c
 }
 
 // Grammar is a GENERATE's grammar block: any JSON object, or a JSON Schema
@@ -201,7 +217,7 @@ type ReadyInfo struct {
 	Tmpl                                                                 *TemplateIDs
 	Arch                                                                 *ArchTemplate
 	Slots                                                                uint32 // requests at once (--slots); 1 without
-	Features                                                             uint32 // readyScoreInSlot; 0 when READY has no feature word
+	Features                                                             uint32 // readyScoreInSlot, readyKeepsPrompt; 0 when READY has no feature word
 }
 
 // ScoresInSlot: the engine runs SCORE and POINT in a slot while the other
@@ -213,6 +229,8 @@ type Done struct {
 	Stop, Flags, NPrompt, NGen uint32
 	PrefillNS, DecodeNS        uint64
 	Pos, MaxSeq                uint32
+	Kept                       bool   // the request had an owner, and the engine keeps prompts:
+	Cached                     uint32 // so many of the prompt's tokens were read before
 }
 
 // EngineError is an ERROR frame.
@@ -255,6 +273,9 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	if r.Grammar != nil {
 		n += 8 + len(r.Grammar.Schema)
 	}
+	if r.Owner != nil {
+		n += len(r.Owner)
+	}
 	for _, s := range r.Segments {
 		n += 8
 		if s.Kind == segTokens {
@@ -288,6 +309,9 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	if r.OnPrompt != nil {
 		flags |= flagPrompt
 	}
+	if r.Owner != nil {
+		flags |= flagOwner
+	}
 	b := make([]byte, 0, 8+n)
 	b = appendFrameHeader(b, frameGenerate, n)
 	b = binary.LittleEndian.AppendUint32(b, flags)
@@ -311,6 +335,9 @@ func (r *GenRequest) Encode() ([]byte, error) {
 		b = binary.LittleEndian.AppendUint32(b, r.Grammar.Kind)
 		b = binary.LittleEndian.AppendUint32(b, uint32(len(r.Grammar.Schema)))
 		b = append(b, r.Grammar.Schema...)
+	}
+	if r.Owner != nil {
+		b = append(b, r.Owner[:]...)
 	}
 	return b, nil
 }
@@ -512,8 +539,8 @@ func readFrame(r io.Reader) (frame, error) {
 // Qwen2 GGUF file: 7 more u32 (its chat template's kind, then its special
 // tokens' ids, ArchTemplate). An engine started with --slots adds one u32
 // at the end (40, 80 or 68 bytes): its slots. An engine with features adds
-// one more u32 after that (44, 84 or 72 bytes): bit 0 readyScoreInSlot,
-// other bits ignored.
+// one more u32 after that (44, 84 or 72 bytes): bit 0 readyScoreInSlot, bit 1
+// readyKeepsPrompt, other bits ignored.
 func parseReady(p []byte) (ReadyInfo, error) {
 	slots, features := uint32(1), uint32(0)
 	if len(p) == 44 || len(p) == 84 || len(p) == 72 {
@@ -606,14 +633,20 @@ func parseLogprobs(p []byte) (*TokenLogprob, error) {
 }
 
 func parseDone(p []byte) (Done, error) {
-	if len(p) != 40 {
+	if len(p) != 40 && len(p) != 44 {
 		return Done{}, fmt.Errorf("DONE payload %d bytes", len(p))
 	}
 	le := binary.LittleEndian
-	return Done{
+	d := Done{
 		Stop: le.Uint32(p[0:]), Flags: le.Uint32(p[4:]), NPrompt: le.Uint32(p[8:]), NGen: le.Uint32(p[12:]),
 		PrefillNS: le.Uint64(p[16:]), DecodeNS: le.Uint64(p[24:]), Pos: le.Uint32(p[32:]), MaxSeq: le.Uint32(p[36:]),
-	}, nil
+	}
+	if len(p) == 44 {
+		if d.Kept, d.Cached = true, le.Uint32(p[40:]); d.Cached > d.NPrompt {
+			return Done{}, fmt.Errorf("DONE with %d of %d prompt tokens kept", d.Cached, d.NPrompt)
+		}
+	}
+	return d, nil
 }
 
 func parseError(p []byte) (*EngineError, error) {

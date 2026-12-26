@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_prefix.py TIEOPS MODEL [--fast] [--not-kept] [--plant TIEOPS2 CASE].. [CASE..] -- a prompt that begins like what the cache
+"""test_prefix.py TIEOPS MODEL [--fast] [--copies] [--plant TIEOPS2 CASE].. [CASE..] -- a prompt that begins like what the cache
 holds (gpu/bm/runtime/ops/prefix.inc): the logits after it, and after every token written behind it, are the bytes of a fresh
 start, and as many tokens were kept as the rules allow.
 
@@ -9,13 +9,16 @@ alone.
 
   CASE        N+G,K/N+G[,K/N+G..]: a prompt of N ids with G tokens written after it; then one of N ids that begins with K ids of the
               one before (its written tokens, the tracing NVRM's 0, count behind its N) and has another at K; and so on
+  X.N+G       that prompt is X's (a letter; - nobody's; else a's): what another one's left, or nobody's, is not used, and as many launches
+              run as when all of them are nobody's
+  %S:CASE     exact mode goes on from a multiple of S (TIE_STEP; 1 when it isn't said), a prompt's copy is taken at one
   @C:CASE     in chunks of C tokens (TIE_CHUNK)
   =T:CASE     T tokens are kept, not what the rule for models without rings says
   --fast      fast mode: whole chunks are kept
-  --not-kept  the model has a state that can't go back: nothing is kept
+  --copies    the model has a state that can't go back: a prompt goes on from a copy of it (gpu/bm/runtime/ops/copies.inc)
   --damaged   fast mode and a file whose row of one token's embedding has a NaN: a prompt that has the token in the part that is kept
               gives no token, as a fresh start does (no launch runs); no CASE.  After --plant TIEOPS2 -: TIEOPS is the one with a rule left out
-  --plant TIEOPS2 CASE   TIEOPS2, built with -DPFX_PLANT=.. (a rule left out), has to give other bytes in this case
+  --plant TIEOPS2 CASE   TIEOPS2, built with -DPFX_PLANT=.. (a rule left out), has to give other bytes in this case, or, with X., to keep other tokens
 EXACT=t: exact mode with the rows under test."""
 import os
 import re
@@ -38,19 +41,51 @@ def rows(model):
     return struct.unpack_from("<IQQ", b, i)[2]
 
 
+def copies(prompts, c, fast, step):
+    """the tokens that the last prompt keeps when there is a running state: what copies.inc and prefix.inc do, over again"""
+    at, tail, read, full, was, kept = set(), 0, [], 0, None, 0
+    for ids, _, who in prompts:
+        n, p, last = len(ids), 0, tail
+        tail = 0
+        if who == was != "-":
+            m = min(next((i for i, (a, b) in enumerate(zip(read, ids)) if a != b), min(len(read), n)), n - 1)
+            d = last if m == n - 1 and m < len(read) else len(read) - m + 1       # (0: not known)
+            tail = d if d <= c else 0
+            m = min(m, full) // c * c if fast else m // step * step
+            p = max([x for x in at if x <= m], default=0)
+        at, full, was, kept = {x for x in at if x <= p}, min(full, p), who, p
+        place = 0 if fast or not tail else max(n - tail + 1, 0) // step * step
+        while p < n:
+            r = min(c, n - p)
+            if p < place:
+                r = min(r, place - p)
+            full += r if r == c and p == full else 0
+            p += r
+            left = n - p
+            if who != "-" and p not in at and (left < 2 * c or p == place) and (full == p if fast else p % step == 0):
+                at = set(sorted(at)[-3:]) | {p}
+        read = ids
+    return kept
+
+
 def parse(case, fast, none, vocab):
-    """-> prompts [(ids, steps)], chunk or 0, the tokens that the last one keeps"""
+    """-> prompts [(ids, steps, whose)], chunk or 0, the tokens that the last one keeps"""
     kept = None
     m = re.match(r"=(\d+):", case)
     if m:
         kept, case = int(m[1]), case[m.end():]
-    chunk = 0
+    chunk, step = 0, 1
+    m = re.match(r"%(\d+):", case)
+    if m:
+        step, case = int(m[1]), case[m.end():]
     m = re.match(r"@(\d+):", case)
     if m:
         chunk, case = int(m[1]), case[m.end():]
     rng, out = np.random.default_rng(7), []
     for c in case.split(","):
-        k, n, g = map(int, re.fullmatch(r"(?:(\d+)/)?(\d+)\+(\d+)", c).groups(default="0"))
+        who, *c = re.fullmatch(r"(?:([a-zA-Z-])\.)?(?:(\d+)/)?(\d+)\+(\d+)", c).groups(default="0")
+        k, n, g = map(int, c)
+        who = "a" if who == "0" else who
         ids = [int(x) for x in rng.integers(300, min(vocab, 1300) - 1, n)]
         if out:
             old = out[-1][0] + [0] * (out[-1][1] - 1)
@@ -59,30 +94,34 @@ def parse(case, fast, none, vocab):
                 ids[k] += 1
             same = min(next((i for i, (a, b) in enumerate(zip(old, ids)) if a != b), min(len(old), n)), len(out[-1][0]), n - 1)
             c = chunk or 512
-            keep = 0 if none else min(same, len(out[-1][0]) // c * c) // c * c if fast else same
+            keep = min(same, len(out[-1][0]) // c * c) // c * c if fast else same // step * step
+            if who == "-" or who != out[-1][2]:
+                keep = 0
         else:
             keep = 0
-        out.append((ids, g))
-    return out, chunk, keep if kept is None else kept
+        out.append((ids, g, who))
+    if none:
+        keep = copies(out, chunk or 512, fast, step)
+    return out, chunk, step, keep if kept is None else kept
 
 
-def run(tie, model, prompts, chunk, fast, d, made):
-    """-> the tokens kept of each prompt, [logits of each answer token] of the last"""
+def run(tie, model, prompts, chunk, step, fast, d, made):
+    """-> the tokens kept of each prompt, [logits of each answer token] of the last, the launches"""
     os.makedirs(d)
     args = []
-    for i, (ids, g) in enumerate(prompts):
+    for i, (ids, g, who) in enumerate(prompts):
         with open("%s/ids%d" % (d, i), "w") as f:
             f.write(",".join(map(str, ids)))
-        args += ["ids%d" % i, str(g)]
+        args += [who + ":ids%d" % i, str(g)]
     with open(d + "/all", "w") as f:
-        f.write(",".join(map(str, sorted({t for ids, _ in prompts for t in ids} | {0}))))
-    env = dict(os.environ, TIE_EXACT="0" if fast else os.environ.get("EXACT", "1"), **({"TIE_CHUNK": str(chunk)} if chunk else {}))
+        f.write(",".join(map(str, sorted({t for ids, _, _ in prompts for t in ids} | {0}))))
+    env = dict(os.environ, TIE_EXACT="0" if fast else os.environ.get("EXACT", "1"), **({"TIE_CHUNK": str(chunk)} if chunk else {}), **({"TIE_STEP": str(step)} if step != 128 else {}))
     env.setdefault("TIE_MAX_SEQ", "2048")
     r = subprocess.run([tie, model, "again", *args], cwd=d, env=env, capture_output=True, text=True)
     kept = [int(m[1]) for m in re.finditer(r"^AGAIN (\d+) of \d+: ", r.stdout, re.M)]
     if r.returncode or len(kept) != len(prompts):
         raise SystemExit("test_prefix: tieops failed:\n" + (r.stdout + r.stderr)[-600:])
-    n = sum(g for _, g in prompts)
+    n = sum(g for _, g, _ in prompts)
     r = subprocess.run([sys.executable, TOP + "/scripts/gpu/xemu/replay.py", tie, d + "/trace.bin", "--head-ctas", "64", "--ids", d + "/all", "--made", made,
                         "--jobs", JOBS, "--stop-at-argmax", str(n), "--logits", d + "/z", "--no-noise"], capture_output=True, text=True)
     if r.returncode or "logits at" not in r.stdout:
@@ -92,7 +131,7 @@ def run(tie, model, prompts, chunk, fast, d, made):
     if not all(len(np.unique(x)) > 48 and np.isfinite(x).all() for x in z):       # (a head of a row a workgroup: 64 of them)
         raise SystemExit("test_prefix: logits that nothing wrote, or that say nothing: %s" % [len(np.unique(x)) for x in z])
     os.remove(d + "/trace.bin")
-    return kept, z
+    return kept, z, int(re.search(r"replay: (\d+) launches in", r.stdout)[1])
 
 
 def damaged(tie, model, d, plant):
@@ -132,7 +171,7 @@ def main():
         x = a.pop(0)
         if x == "--fast":
             fast = True
-        elif x == "--not-kept":
+        elif x == "--copies":
             none = True
         elif x == "--plant":
             plants.append((os.path.abspath(a.pop(0)), a.pop(0)))
@@ -144,15 +183,21 @@ def main():
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         for i, (t, case) in enumerate(cases + plants):
-            prompts, chunk, keep = parse(case, fast, none, rows(model))
+            prompts, chunk, step, keep = parse(case, fast, none, rows(model))
             made = tmp + "/made-" + os.path.basename(t)
-            kept, z = run(t, model, prompts, chunk, fast, "%s/%d" % (tmp, i), made)
-            _, alone = run(t, model, prompts[-1:], chunk, fast, "%s/%d-alone" % (tmp, i), made)
+            kept, z, nl = run(t, model, prompts, chunk, step, fast, "%s/%d" % (tmp, i), made)
+            _, alone, _ = run(t, model, prompts[-1:], chunk, step, fast, "%s/%d-alone" % (tmp, i), made)
             off = [k for k, (x, y) in enumerate(zip(z, alone)) if x.tobytes() != y.tobytes()]
             if t != tie:
-                print("%s, a rule left out: %d kept, %s" % (case, kept[-1], "found, at answer token %s" % off if off else "NOT FOUND"), flush=True)
-                bad |= not off
+                seen = any(p[2] != "a" for p in prompts) and kept[-1] != keep      # (somebody else's start gives the right bytes, too)
+                print("%s, a rule left out: %d kept, %s" % (case, kept[-1], "found, at answer token %s" % off if off else "found, by what was kept" if seen else "NOT FOUND"), flush=True)
+                bad |= not off and not seen
                 continue
+            if any(p[2] != "a" for p in prompts):           # nothing kept: nothing of it shows, either
+                each = run(t, model, [(x, g, "-") for x, g, _ in prompts], chunk, step, fast, "%s/%d-nobody" % (tmp, i), made)[2]
+                if not any(kept) and nl != each:
+                    print("%s: %d launches, NOT %d" % (case, nl, each))
+                    bad = 1
             print("%s%s: %d of %d kept%s, %s" % (case, " fast" if fast else "", kept[-1], len(prompts[-1][0]), "" if kept[-1] == keep else ", NOT %d" % keep,
                                                  "the bytes of a fresh start" if not off else "OTHER bytes at answer token %s" % off), flush=True)
             bad |= bool(off) or kept[-1] != keep

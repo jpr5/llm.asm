@@ -2,7 +2,8 @@
 # test_prefix.sh [quick] -- a prompt that begins like the last one is read from where they part (gpu/bm/runtime/ops/prefix.inc),
 # without a GPU: tieops against the tracing NVRM, its launches on the SASS emulator.  The logits are the bytes of a fresh start,
 # in exact and in fast mode, for each family with plain attention, and rings (Muse, Gemma) within their room; families with
-# another state start afresh.  And four tieops, each with one of the rules left out, are found out.  quick: Qwen3's file alone.
+# another state go on from a copy of it.  A prompt whose owner is another one, or that has none, starts afresh.  And six tieops, each with one of the rules left out, are found out.  quick: Qwen3's file alone.
+# PAR=N: N tests at once.
 # scripts/gpu/test_prefix.py has the rest.  x86-64 Linux; needs nasm, GNU ld, python3 with numpy.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -15,22 +16,38 @@ TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/
 o=$top/build/gpu/ops; s=$top/build/gpu/ops-src; k=$s/00-engine/kernels/sm86
 mv "$o/prog.o" "$out/prog-kept.o"
 trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT
-for p in 1 2 3 4; do
+for p in 1 2 3 4 5 6; do
 	nasm -Werror -f elf64 -DOPS_DRAFT -DSTATE_VRAM -DPFX_PLANT=$p -I"$o/" -I"$top/gpu/bm/runtime/ops/" -I"$top/gpu/bm/kernels/sm86/" \
 		-I"$k/dense/" -I"$k/qwen35-moe/" -I"$s/shared/" -o "$o/prog.o" "$top/gpu/bm/runtime/ops/prog.asm"
 	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/plant$p" > /dev/null
 done
-rc=0
-t() { m=$1; shift; f=$out/$m.gguf; [ $m != synth-g4-mix ] || f=$gg/$m.gguf
-	[ -f "$f" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only $m.gguf > /dev/null
-	echo "$m"; python3 "$top/scripts/gpu/test_prefix.py" "$out/tieops-trace" "$f" "$@" || rc=1; }
+rc=0 T=
+mkdir -p "$out/lib" "$out/said"; rm -f "$out"/said/*
+if [ "${1:-}" != quick ]; then	# (all before the first one starts)
+	for m in synth-mu-g16 synth-gm-g16 synth-gptoss synth-ll-g4 synth-q2-g4 synth-gr-g4 synth-phi3-g4 synth-q3moe-g4 synth-q35-g4 synth-nm-g4 synth-q35moe-g4 synth-nl-g4; do
+		[ -f "$out/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only $m.gguf > /dev/null
+	done
+	[ -f "$out/qwen4-ud.gguf" ] || python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only qwen4-ud > /dev/null
+fi
+# t MODEL ARGUMENTS OF test_prefix.py; PAR=N: N of them at once
+n=0 par=${PAR:-1}
+t() { m=$1; shift; f=$out/$m.gguf; [ $m != synth-g4-mix ] || f=$gg/$m.gguf; p=${T:-$out/tieops-trace}; n=$((n + 1)); s=$out/said/$(printf %02d $n)
+	( { echo "$m"; python3 "$top/scripts/gpu/test_prefix.py" "$p" "$f" "$@" || touch "$s.bad"; } > "$s" 2>&1; cat "$s" ) &
+	[ $((n % par)) != 0 ] || wait; }
+over() { wait; [ -z "$(ls "$out"/said/*.bad 2> /dev/null)" ] || rc=1; [ $rc = 0 ] && echo "test_prefix.sh: ok" || echo "test_prefix.sh: FAILED"; exit $rc; }
+
 # parts in the middle of a chunk; at a chunk's end; at once; shorter, one token left; the same; goes on behind the answer; three
 t synth-g4-mix "@16:40+2,21/45+2" "@16:40+1,32/45+1" "40+1,0/20+1" "40+2,12/13+2" "40+1,40/40+2" "@16:40+3,42/50+2" "30+2,20/33+2,25/31+2" \
 	--plant "$out/plant1" "@16:40+3,42/50+2" --plant "$out/plant2" "@16:40+1,21/45+1"
+# in steps: of 8; of 128, as it ships
+t synth-g4-mix "%8:@16:40+2,21/45+2" "%128:150+1,140/170+2" "%128:130+1,127/140+1"
 t synth-g4-mix --fast "@16:40+2,21/45+2" "@64:150+1,140/170+2" "40+1,40/45+1"
+# whose: another's, one that differs in the last byte or in the first, nobody's before and after, back again after another's
+t synth-g4-mix "a.30+1,b.20/33+1" "A.30+1,B.20/33+1" "-.30+1,20/33+1" "a.30+1,-.20/33+1" "-.30+1,-.20/33+1" "a.30+1,b.20/33+1,a.20/33+1" "b.30+1,b.20/33+1" \
+	--plant "$out/plant5" "a.30+1,b.20/33+1"
 t synth-g4-mix --damaged
-python3 "$top/scripts/gpu/test_prefix.py" "$out/plant4" "$gg/synth-g4-mix.gguf" --plant "$out/plant4" - --damaged || rc=1
-[ "${1:-}" != quick ] || exit $rc
+T=$out/plant4; t synth-g4-mix --plant "$out/plant4" - --damaged; T=
+[ "${1:-}" != quick ] || over
 # a window of 6 in a ring of 16: 11 positions can be gone back
 t synth-mu-g16 "=20:@8:30+2,20/34+2" "=0:@8:30+2,19/34+2" --plant "$out/plant3" "@8:30+2,14/20+2"
 EXACT=t; export EXACT
@@ -40,6 +57,17 @@ t synth-mu-g16 --fast "=16:@8:24+2,21/34+2"
 t synth-gptoss "@16:30+3,21/36+2"
 t synth-gptoss --fast "@16:40+2,37/45+2"
 for m in synth-ll-g4 synth-q2-g4 synth-gr-g4 synth-phi3-g4 synth-q3moe-g4; do t $m "@16:30+2,21/33+1"; done
-for m in synth-q35-g4 synth-nm-g4; do t $m --not-kept "14+1,9/12+1"; done
-[ $rc = 0 ] && echo "test_prefix: ok" || echo "test_prefix: FAILED"
-exit $rc
+# from the copy at a chunk's end; at the last one's end; where the two before parted; before every copy; the same again; another's
+for m in synth-q35-g4 synth-nm-g4; do
+	t $m --copies "@8:30+2,26/44+2" "@8:30+2,30/41+1" --plant "$out/plant6" "@8:30+2,26/44+2"
+	t $m --copies "@8:30+1,26/44+1,40/57+2" "%4:@16:30+1,26/45+1,41/60+2"
+	t $m --copies "@8:30+1,10/44+1" "@8:30+1,30/30+1" "@8:a.30+1,b.26/44+1"
+done
+t synth-q35-g4 --copies --fast "@16:60+2,50/75+2" "@16:60+1,20/75+1"
+for m in synth-q35moe-g4 synth-nl-g4; do t $m --copies "@8:20+1,17/27+2"; done
+# Qwen4: the two tokens before the place, for its n-gram rows, too
+export TIE_PLE="$out/qwen4-ud.gguf.ple" TIE_MAX_SEQ=64
+t qwen4-ud --copies "@8:24+1,20/30+1"
+t qwen4-ud --copies "%4:@8:24+1,23/31+1"
+t qwen4-ud --copies --fast "@16:36+1,34/40+1"
+over

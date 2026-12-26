@@ -212,7 +212,7 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("it is no JSON object")
 	}
-	for _, k := range []string{"model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs", "top_logprobs", "reasoning_effort"} {
+	for _, k := range []string{"model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs", "top_logprobs", "reasoning_effort", "prompt_cache_key"} {
 		body.drop(k)
 	}
 	s := rec.get("settings").(*object) // loadReceipt has read fields of it
@@ -312,6 +312,7 @@ func (a *replayer) ask(url string, body []byte) (any, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Cache-Control", "no-cache") // the whole prompt read anew: nothing kept from another request has a part in it
 	if a.token != "" {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}

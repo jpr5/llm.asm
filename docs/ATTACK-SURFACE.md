@@ -56,6 +56,7 @@ Environment variables; most have a flag too.
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
 | `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
 | `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
+| `PROMPT_CACHE` | 3 7 | without a `prompt_cache_key` nothing is kept, and what is kept is for the same token, certificate and key; `token` doesn't start on an open server | `TestOwnerOf` `TestPromptCacheKey` `TestPromptCacheSetting` `gpu/vfio/state_test.py` |
 | `TRUSTED_PROXIES` | 1 3 6 | without it `X-Forwarded-For` isn't looked at; what is no address or range stops the start | `TestClientOf` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |

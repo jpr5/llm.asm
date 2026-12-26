@@ -9,6 +9,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
 
 **Faster**
+- **The next message of a chat is answered sooner on NVIDIA GPUs.**  Send the same `prompt_cache_key` with every message of a chat, and the container reads only what is new.  The answers stay the same, byte for byte.  Use a random key for each chat or user, never one for a whole application.  Without a key, or with another one, nothing is kept or shared.  ([docs](server/README.md#the-next-message-of-a-chat)).
 - Exact mode reads prompts faster with Gemma 4 and Qwen3.5 on NVIDIA's A10G, L4 and L40S, and with Qwen3.8-27B and Qwen4-35B-A3B on the L40S.  Its answers stay the same, byte for byte ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
 - Sampled answers with a JSON Schema, and those with a schema and `logprobs`, are written faster once a text in them has a character outside plain English, such as "é" or "–".  That goes for CPUs as well as GPUs.
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).

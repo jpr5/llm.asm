@@ -73,6 +73,7 @@ type Config struct {
 	APIKey             string // the bearer token itself, from -api-key or the file
 	APIKeyFile         string
 	NoAPIKey           bool   // NO_API_KEY: no bearer token, on purpose
+	PromptCache        string // PROMPT_CACHE: for whom the start of a prompt is kept (keep.go)
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
 	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
 	Attest             bool   // TIE_ATTEST: measure at start, serve GET /v1/attestation (attest.go)
@@ -201,6 +202,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	proxies := os.Getenv("TRUSTED_PROXIES")
 	fs.StringVar(&proxies, "trusted-proxies", proxies, "load balancers in front, as addresses or ranges with commas between them (10.0.0.0/8,192.0.2.7): their X-Forwarded-For says which client a request is from, for the turns that clients take when the queue is full. Without it all that comes from one address is one client (env TRUSTED_PROXIES)")
 	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
+	str(&c.PromptCache, "prompt-cache", "PROMPT_CACHE", keepByKey, "for whom a GPU keeps the start of a prompt, so that the next message of a chat is answered sooner: key (requests with the same prompt_cache_key), token (also those without a key: everyone with the token can then find out, by the time an answer takes, how others' prompts begin) or off")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
@@ -310,6 +312,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("timeouts must be positive")
 	case c.DefaultMode != "" && userMode("--"+c.DefaultMode) != c.DefaultMode:
 		return c, false, errors.New("default-mode must be exact, fast, fast-prompt or fast-native")
+	case c.PromptCache != keepByKey && c.PromptCache != keepByToken && c.PromptCache != keepOff:
+		return c, false, errors.New("prompt-cache must be key, token or off")
 	case c.LogFormat != "text" && c.LogFormat != "json":
 		return c, false, errors.New("log-format must be text or json")
 	case (c.TLSCert == "") != (c.TLSKey == ""):
@@ -339,6 +343,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 			return c, false, fmt.Errorf("api-key-file: %v", err)
 		}
 		c.APIKey = key
+	}
+	if c.PromptCache == keepByToken && c.APIKey == "" && c.TLSClientCA == "" {
+		return c, false, errors.New("prompt-cache=token (PROMPT_CACHE) needs a token or client certificates: without them everyone would share what is kept")
 	}
 	if strings.ContainsAny(c.APIKey, " \t\r\n") {
 		return c, false, errors.New("api-key must not contain blanks or line breaks")

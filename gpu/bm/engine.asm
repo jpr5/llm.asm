@@ -167,6 +167,8 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define BT_PLE_SIZE     80
 %define BT_FAILED       88              ; a u32: not 0 when a graph could not be made or run
 %define BT_DRAFT        96              ; the op runtime's ops_draft; 0: it has none
+                                        ; (104: kept for several requests at once)
+%define BT_KEEP         112             ; the op runtime's ops_keep (runtime/ops/prefix.inc); 0: it has none
 %define BH_NRELOC       32
 %define BH_BASE         40
 %define BH_SIZE         64
@@ -191,7 +193,7 @@ extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> ra
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
-global engine_frame, engine_front
+global engine_frame, engine_front, engine_keeps
 global g_exact_ask, g_ple, g_ctx, g_full
 global g_lhost                          ; (gpu/bm/null: a test's logits)
 
@@ -1184,9 +1186,12 @@ gen_begin:
     mov [rel g_max],rax
     call plat_clock_ns
     mov r14,rax
-    call cache_reset
+    mov rdi,rbx
+    call prompt_start
     mov rdi,[rel g_ids]
+    lea rdi,[rdi+rax*4]
     mov rsi,[rel g_n]
+    sub rsi,rax
     call run_ids                        ; (cancelled: engine_step ends it)
     call graph_failed
     mov eax,TOK_FAILED
@@ -1351,6 +1356,43 @@ cache_reset:
     mov rax,[rel g_ops+LO_RESET]
     jmp call_es
 
+; prompt_start(rdi = request) -> rax = the tokens of its prompt, g_ids, that are
+; in the cache already: its owner's last one began with them (GR_CACHED says so).
+; A request without an owner, or with another one than the last: 0, an empty
+; cache, and the work of a first request
+prompt_start:
+    push rbx
+    mov rbx,rdi
+    mov dword [rbx+GR_CACHED],0
+    test qword [rbx+GR_FLAGS],GRF_OWNER
+    jz .empty
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_KEEP]
+    test rax,rax
+    jz .empty
+    add rax,[rel g_blob]
+    mov byte [rel g_lost],0
+    mov rdi,[rel g_ids]
+    mov rsi,[rel g_n]
+    lea rdx,[rbx+GR_OWNER]
+    call call_es
+    mov [rbx+GR_CACHED],eax
+    pop rbx
+    ret
+.empty:
+    call cache_reset
+    xor eax,eax
+    pop rbx
+    ret
+
+; engine_keeps() -> eax 1: a prompt's start is kept for its owner (GR_OWNER)
+engine_keeps:
+    mov rcx,[rel g_bt]
+    xor eax,eax
+    cmp qword [rcx+BT_KEEP],0
+    setne al
+    ret
+
 ; graph_failed() -> ZF clear when a graph could not be made or run, or the
 ; logits not be read, since cache_reset: whatever stands where the token and
 ; the logits go is no result (upstream's engine does not say it of its graphs)
@@ -1469,6 +1511,7 @@ align 8
 %macro BT_OPS 1                         ; (BT_* order)
     dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
     dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT
+    dq 0, %1_KEEP
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
@@ -1477,7 +1520,7 @@ bt_ops120:      BT_OPS BLOB120
 %endif
 %ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
-                dq 0, 0, 0, 0, 0, 0, 0, 0
+                dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 %endif
 
 section .bss

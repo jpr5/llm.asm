@@ -34,7 +34,7 @@
 %define DR_FIRST        98304           ; (qwen4.asm dshort)
 %define DR_SPECIAL      512             ; the vocabulary's last ids: turns and the like, which say nothing of the text
 
-extern pack_run_keep, pack_run_back, pack_state_plain, pack_draft_alloc, pack_lane
+extern pack_run_keep, pack_run_back, pack_run_to, pack_state_plain, pack_draft_alloc, pack_lane
 extern enc_end_lanes
 global ops_draft, ops_draft_miss, dr_rounds, dr_right
 

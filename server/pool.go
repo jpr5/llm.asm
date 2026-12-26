@@ -22,11 +22,15 @@ type Pool struct {
 	owner []any // the engine each worker runs on (slots of one engine share it)
 	mu    sync.Mutex
 	busy  []bool
+	keeps []*[32]byte // whose prompt each slot read last; nil: nobody's
+	used  []uint64    // when that was, in requests
+	count uint64
 	wake  chan struct{} // closed (and replaced) when a worker is given back
 }
 
 func NewPool(ws []poolWorker) *Pool {
-	p := &Pool{ws: ws, owner: make([]any, len(ws)), busy: make([]bool, len(ws)), wake: make(chan struct{})}
+	p := &Pool{ws: ws, owner: make([]any, len(ws)), busy: make([]bool, len(ws)),
+		keeps: make([]*[32]byte, len(ws)), used: make([]uint64, len(ws)), wake: make(chan struct{})}
 	for i, w := range ws {
 		p.owner[i] = w
 		if o, ok := w.(interface{ Owner() any }); ok {
@@ -89,11 +93,13 @@ func (p *Pool) OnChange(f func()) {
 	}
 }
 
-// take marks an idle, ready worker busy and returns its index: one on the
+// take marks an idle, ready worker busy and returns its index: the one that read
+// the owner's last prompt (keep.go), if there is an owner and it is idle; else one on the
 // engine with the fewest busy slots, so that requests spread over the
-// engines before they share one. While every ready worker is busy it waits
+// engines before they share one, and there the one that nobody has used for the longest
+// time, whose prompt is the least missed. While every ready worker is busy it waits
 // (until ctx ends); with none ready it fails.
-func (p *Pool) take(ctx context.Context) (int, error) {
+func (p *Pool) take(ctx context.Context, owner *[32]byte) (int, error) {
 	load := map[any]int{}
 	for {
 		p.mu.Lock()
@@ -107,13 +113,15 @@ func (p *Pool) take(ctx context.Context) (int, error) {
 		for i, w := range p.ws {
 			if w.Ready() {
 				up = true
-				if !p.busy[i] && (best < 0 || load[p.owner[i]] < load[p.owner[best]]) {
+				if !p.busy[i] && (best < 0 || p.better(i, best, owner, load)) {
 					best = i
 				}
 			}
 		}
 		if best >= 0 {
 			p.busy[best] = true
+			p.count++
+			p.keeps[best], p.used[best] = owner, p.count
 			p.mu.Unlock()
 			return best, nil
 		}
@@ -131,6 +139,21 @@ func (p *Pool) take(ctx context.Context) (int, error) {
 	}
 }
 
+// better: slot i suits the owner's request better than slot j; p.mu held.
+func (p *Pool) better(i, j int, owner *[32]byte, load map[any]int) bool {
+	mine := func(k int) bool { return owner != nil && p.keeps[k] != nil && *p.keeps[k] == *owner }
+	if mine(i) != mine(j) {
+		return mine(i)
+	}
+	if a, b := load[p.owner[i]], load[p.owner[j]]; a != b {
+		return a < b
+	}
+	if (p.keeps[i] == nil) != (p.keeps[j] == nil) {
+		return p.keeps[i] == nil
+	}
+	return p.keeps[i] != nil && p.used[i] < p.used[j]
+}
+
 func (p *Pool) give(i int) {
 	p.mu.Lock()
 	p.busy[i] = false
@@ -140,7 +163,11 @@ func (p *Pool) give(i int) {
 }
 
 func (p *Pool) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
-	i, err := p.take(ctx)
+	owner := req.Owner
+	if p.Info().Features&readyKeepsPrompt == 0 { // nothing is kept: no slot is better for it than another
+		owner = nil
+	}
+	i, err := p.take(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +176,7 @@ func (p *Pool) Generate(ctx context.Context, req *GenRequest, onToken func(uint3
 }
 
 func (p *Pool) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, error) {
-	i, err := p.take(ctx)
+	i, err := p.take(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -158,7 +185,7 @@ func (p *Pool) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, e
 }
 
 func (p *Pool) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
-	i, err := p.take(ctx)
+	i, err := p.take(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}

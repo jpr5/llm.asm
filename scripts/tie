@@ -2094,7 +2094,7 @@ ANSWER_MAX = 64 << 20
 
 def http_json(url, token=None, body=None, timeout=600):
     req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "Cache-Control": "no-cache"})  # (the whole prompt read anew)
     if token:
         req.add_header("Authorization", "Bearer " + token)
     with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as r:
@@ -2429,7 +2429,7 @@ def replay_body(raw, rec):
     if not isinstance(body, dict):
         raise Refused("the request is no JSON object")
     for k in ("model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs",
-              "top_logprobs", "reasoning_effort"):
+              "top_logprobs", "reasoning_effort", "prompt_cache_key"):
         body.pop(k, None)
     s = rec["settings"]
     body.update(temperature=s["temperature"], top_p=s["top_p"], seed=s["seed"], max_tokens=s["max_tokens"],

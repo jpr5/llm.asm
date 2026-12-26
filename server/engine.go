@@ -602,7 +602,7 @@ func (s *Supervisor) Point(ctx context.Context, req *PointRequest) ([]Hidden, *D
 }
 
 func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
-	data, err := req.Encode()
+	data, err := req.forEngine(s.Info()).Encode()
 	if err != nil {
 		return nil, err
 	}

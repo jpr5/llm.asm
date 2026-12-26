@@ -362,6 +362,7 @@ type chatRequest struct {
 	ReasoningEffort     *string             `json:"reasoning_effort"` // none: thinking off; gpt-oss: low, medium, high; Qwen3.8 and Muse Glimmer xhigh too
 	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss and Muse Glimmer: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
+	PromptCacheKey      *string             `json:"prompt_cache_key"` // whose prompt it is: its start is kept for the next request with the same key (keep.go)
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
 	} `json:"chat_template_kwargs"` // vLLM-style switch, same effect as think
@@ -953,6 +954,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, e := s.parseChat(&req)
+	if e == nil {
+		p.gen.Owner, e = s.ownerOf(r, req.PromptCacheKey)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
 	if e == nil && req.Receipt != nil && *req.Receipt {
@@ -1044,7 +1048,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func usage(d *Done) map[string]any {
-	return map[string]any{"prompt_tokens": d.NPrompt, "completion_tokens": d.NGen, "total_tokens": d.NPrompt + d.NGen}
+	u := map[string]any{"prompt_tokens": d.NPrompt, "completion_tokens": d.NGen, "total_tokens": d.NPrompt + d.NGen}
+	if d.Kept { // of the request's own owner, or 0: another one's is never looked at (keep.go)
+		u["prompt_tokens_details"] = map[string]any{"cached_tokens": d.Cached}
+	}
+	return u
 }
 
 // sseChunk renders one chat.completion.chunk event.

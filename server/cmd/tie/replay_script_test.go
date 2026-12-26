@@ -58,7 +58,7 @@ func newReplayServer(t *testing.T) *replayServer {
 	s := &replayServer{status: 200}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		s.asked = append(s.asked, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(b))
+		s.asked = append(s.asked, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+r.Header.Get("Cache-Control")+" "+string(b))
 		w.WriteHeader(s.status)
 		io.WriteString(w, s.answer)
 	}))
@@ -142,7 +142,7 @@ func TestReplayAsTheScript(t *testing.T) {
 		if len(s.asked) == 2 && s.asked[0] != s.asked[1] {
 			t.Errorf("%s: asked for\n%s\n%s", c.what, s.asked[0], s.asked[1])
 		}
-		if !strings.HasPrefix(s.asked[0], "POST /v1/chat/completions Bearer secret {") {
+		if !strings.HasPrefix(s.asked[0], "POST /v1/chat/completions Bearer secret no-cache {") {
 			t.Errorf("%s: asked for %s", c.what, s.asked[0])
 		}
 		// the receipt saved: one after the other, the same bytes

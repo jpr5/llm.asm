@@ -272,7 +272,10 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED and HIDDEN frames
 %define GR_WSTOP        168             ; out: u32 the stop of the engine's DONE frame
 %define GR_DAY          172             ; u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; in: 0: today, out: 0: none
-%define GR_SIZE         176
+%define GR_OWNER        176             ; 32 bytes whose prompt it is (GRF_OWNER): the engine may keep its start for the
+                                        ; same owner's next one, and for nobody else's (gpu/bm/engine.asm)
+%define GR_CACHED       208             ; out: u32 the prompt's tokens that were kept from the owner's last one
+%define GR_SIZE         216             ; (a multiple of 8)
 %define GK_SCORE        3
 %define GK_POINT        4
 %define WT_SCORED       0x85
@@ -283,6 +286,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define WS_POINTED      7
 %define GRF_THINK       1
 %define GRF_PROMPT      2               ; GR_RESULT gets the prompt's ids first (PROMPT frames)
+%define GRF_OWNER       4               ; GR_OWNER is set
 %define MSG_ROLE        0
 %define MSG_TEXT        8
 %define MSG_LEN         16

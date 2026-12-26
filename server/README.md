@@ -51,6 +51,7 @@ of the schema; a schema outside it is a 400 with code `invalid_schema`),
 `receipt` (`true`: a replay receipt with the answer, exact mode only, signed when the server attests,
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the
 prompt carries, `YYYY-MM-DD`, default today),
+`prompt_cache_key` ([below](#the-next-message-of-a-chat)),
 `stop` (only the
 texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
 `["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).
@@ -571,6 +572,47 @@ another, that other one gets its newest whose body is still on its way
 ([Clients take turns](#clients-take-turns)). When `GOMEMLIMIT` is unset and the container has a memory
 limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
+### The next message of a chat
+
+A chat sends its whole history with every message.  With `prompt_cache_key`
+in the request the NVIDIA container reads only what is new: it keeps what the
+last request left in the card's memory, and the next one with the same key
+begins where the two part.
+
+- Send the same key with every request of one chat: a random text such as a
+  UUID, at most 512 bytes.  Use another one for each chat, or at least for each
+  user, and never one for a whole application: its users could find out, by the
+  time an answer takes, how each other's prompts begin.
+- The answer is the same as without a key, byte for byte, in fast and in exact
+  mode.  `usage.prompt_tokens_details.cached_tokens` says how many of the
+  prompt's tokens weren't read again; `prompt_tokens` counts them all.
+- Only what is still there can be used.  Each slot holds one prompt, the last
+  one, so another request in between takes it away.
+- Fast mode goes on from the end of a whole chunk of the prompt (512 tokens or more),
+  exact mode from a multiple of 128 tokens.
+- Qwen3.5, 3.6, 3.8, Qwen4 and Nemotron go on from a copy that the engine keeps
+  on the card (A10G, L4, L40S).  With little memory left beside the context there are
+  fewer copies or none, and the whole prompt is read.
+- The CPU engines, Macs and the no-OS images read every prompt whole and ignore the field.
+- `Cache-Control: no-cache` in the request's header has the whole prompt read;
+  `scripts/tie replay` sends it.
+
+**Who shares it.**  How long an answer takes can tell how much of its prompt was
+there, and so how somebody else's prompt begins.  So nothing is kept or used
+unless the token, the client certificate (if you ask for them) and the
+key are all the same.  A request without a key, or with another one, does the same work as
+the first request after a start, and its answer says nothing about a cache.
+
+- Everybody has the same token, so among them the key is what keeps chats apart.  Don't
+  use one that others can guess, such as a user's name.
+- Without a token and without client certificates (`NO_API_KEY=1`), a key shorter than 32
+  characters is ignored.
+- `PROMPT_CACHE=token` also keeps the prompts of requests without a key, for
+  everybody who has the token.  That's for a server that one person or one
+  program uses, or whose users may find out how each other's prompts begin.  It
+  needs a token or client certificates.
+- `PROMPT_CACHE=off` keeps nothing.
+
 ### Clients take turns
 
 There is one token for everybody, so the server tells clients apart by the
@@ -890,6 +932,7 @@ Every flag has an environment variable; the flag wins.
 | `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
 | `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 and 429 |
 | `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
+| `-prompt-cache` | `PROMPT_CACHE` | `key` | for whom the start of a prompt is kept: `key` (requests with the same `prompt_cache_key`), `token` (also those without one) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
 | `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |
 | `-tls-cert` | `TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
 | `-tls-key` | `TLS_KEY` | empty | private key file (PEM) |

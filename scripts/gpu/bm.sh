@@ -124,11 +124,12 @@ fi
 # SM count, which it writes before the entry (the stream-K GEMM grids), and
 # the op runtime's probe and mode word (exact mode), its copy of the head's
 # output to the host, the id that ends a turn, a second GGUF (Qwen4's), and
-# whether a graph could not be made or run
+# whether a graph could not be made or run, and its call that keeps the start of a
+# prompt
 opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 	for _s in TEXT_END:__tie_text_end LOGITS:logits_va VOCAB:vocab TEMP:temperature SMS:gpu_sm_count PROBE:ops_probe \
 		MODE:ops_mode DUMP:ops_dump_logits IMEND:tok_im_end PLE:ops_ple_base PLE_SIZE:ops_ple_size \
-		FAILED:ops_failed; do
+		FAILED:ops_failed KEEP:ops_keep; do
 		_o=$(sym "$2" ops_entry "${_s#*:}") || exit 1
 		printf ' -D%s_%s=%s' "$1" "${_s%%:*}" "$_o"
 	done

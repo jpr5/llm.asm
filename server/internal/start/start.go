@@ -304,6 +304,10 @@ func Later(err error) bool {
 	return said(err, "ConflictingConcurrentWriteNotAllowed", "RetryableError", "AnotherOperationInProgress")
 }
 
+// Slow reports whether aws gave up waiting for a machine that is on its way out: it asks for ten
+// minutes, and one with a GPU can take longer.
+func Slow(err error) bool { return said(err, "Max attempts exceeded") }
+
 // Optional: the server runs without this command too. It turns on the console's log.
 func Optional(args []string) bool {
 	return len(args) > 2 && args[1] == "vm" && args[2] == "boot-diagnostics"

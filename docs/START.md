@@ -74,6 +74,8 @@ Without `--off-after` a machine runs until you stop it.  With it the machine end
 
 `tie stop NAME` removes what's left.  The answers and proofs in `~/.tie/NAME` stay either way.  A machine that you turn off and on again on AWS counts from its last start.
 
+On December 25, 2026 it was tried on AWS, on a g6.xlarge with `--off-after 10m`: with `--gpu` and with `--no-proof` the machine ended by itself 10 to 11 minutes after its start.  On AWS without a GPU, on Google Cloud and on Azure it hasn't been tried yet.
+
 ## What the proof leaves open
 
 **Whoever has root in the VM can make it say anything about its programs.**  Nobody can log in, but whoever may change machines in your cloud account can get root, and so could someone who changes the machine's disk.

@@ -1069,6 +1069,13 @@ func TestErrorsOnOneLine(t *testing.T) {
 	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-j"); ok || !strings.Contains(errs, "instance-terminated: slow.  STILL THERE on AWS") {
 		t.Errorf("%v %s", ok, errs)
 	}
+	// aws gives up after ten minutes, and the machine isn't gone yet: wait on
+	w = newWorld(t, up)
+	w.started("tie-j", w.own("aws")...)
+	w.write("fail", "ec2 wait|once: Waiter InstanceTerminated failed: Max attempts exceeded")
+	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-j"); !ok || w.things() != "" || !strings.Contains(errs, "it takes longer than usual") {
+		t.Errorf("a slow machine: %v, left %q\n%s", ok, w.things(), errs)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := runner.Run(ctx, "aws", "ec2", "wait"); err == nil || !strings.HasSuffix(err.Error(), ": interrupted") {

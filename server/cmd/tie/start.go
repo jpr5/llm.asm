@@ -1053,7 +1053,7 @@ func stopped(s *start.Server) error {
 // remove deletes everything that carries the server's mark and looks again. The error
 // names what is left.
 func remove(c start.Cloud, s *start.Server) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	defer cancel()
 	sctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1061,7 +1061,12 @@ func remove(c start.Cloud, s *start.Server) error {
 	if err == nil {
 		for _, a := range c.Delete(s, left) {
 			t := time.Now()
-			if _, err = runner.Run(sctx, a...); err != nil {
+			_, err = runner.Run(sctx, a...)
+			for i := 0; i < 2 && start.Slow(err); i++ {
+				say("  wait  %-52s it takes longer than usual", brief(a))
+				_, err = runner.Run(sctx, a...)
+			}
+			if err != nil {
 				break
 			}
 			say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))

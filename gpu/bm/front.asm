@@ -40,6 +40,9 @@ global g_ctx, sys_write_all, str_len
 %include "chat.inc"
 %include "wproto.inc"
 %include "pickrec.inc"
+%ifndef PICK_PLAIN
+%define PICK_FAST       1               ; pickfast.inc
+%endif
 %include "pick.inc"
 ; a request's record (front.inc FR_*) goes on with pick.inc's and its bias
 %define FR_PICK         16
@@ -452,7 +455,8 @@ fe_reply:
 
 ; ---------------------------------------------------------------------------
 ; The next token, chosen on the host out of the GPU's logits (front.inc
-; FE_FIELDS .. FE_LOGPROBS) by the CPU engine's own code (shared/pick.inc).
+; FE_FIELDS .. FE_LOGPROBS) by the CPU engine's own code (shared/pick.inc),
+; with pickfast.inc for its passes over them all.
 ; Nothing of a request is outside its record.
 ; ---------------------------------------------------------------------------
 fe_fields:

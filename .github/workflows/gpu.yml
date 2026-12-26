@@ -116,6 +116,7 @@ jobs:
           - { what: requests that fail, make: test-gpu-fail }
           # A schema, logprobs and logit_bias: the CPU engine's answers
           - { what: "schemas, logprobs and logit_bias", make: test-gpu-choice }
+          - { what: a token out of the logits, make: test-gpu-pick }
           - { what: several requests at a time, make: test-gpu-slots-worker }
           - { what: several requests from the HTTP API on, make: test-gpu-slots-server }
     steps:

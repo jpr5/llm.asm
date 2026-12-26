@@ -4436,7 +4436,11 @@ test-gpu-slots:
 .PHONY: test-gpu-slots-worker
 test-gpu-slots-worker:
 	sh scripts/gpu/test_slots_worker.sh
-# ... and from the HTTP API on: clients at random, their answers against a server with one slot
+# The next token out of the logits on the host: the GPU engine's code (gpu/bm/pickfast.inc) against the CPU engine's
+.PHONY: test-gpu-pick
+test-gpu-pick:
+	sh scripts/gpu/test_pick.sh
+# Several requests from the HTTP API on: clients at random, their answers against a server with one slot
 .PHONY: test-gpu-slots-server
 test-gpu-slots-server:
 	sh scripts/gpu/test_slots_server.sh

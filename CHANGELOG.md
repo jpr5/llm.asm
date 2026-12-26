@@ -33,6 +33,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
 - Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 in fast mode, and Lightning in exact mode too ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
 - gpt-oss-20b writes much faster on a Mac's GPU ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
+- With the GPU containers and no-OS GPU images, choosing a token with a temperature, a schema, `logprobs` or `logit_bias` takes the CPU less time.  The answers stay the same.
 
 **Fixed**
 - **A receipt asked for while the server was still loading its model could belong to a wrong prompt.**  The first receipt waits until the model file has been read once.  If the engine got ready in that time, the prompt was written as for Qwen3, whichever model it was, and the answer could be nonsense.  Now every request gets a 503 with `Retry-After` until the model is loaded, and is only read after that.  `/v1/rerank` no longer says 404, `not_a_reranker`, in that time.  If you keep receipts from the first moments after a start, replay them: a wrong one doesn't match ([docs](server/README.md#concurrency-timeouts-cancellation)).

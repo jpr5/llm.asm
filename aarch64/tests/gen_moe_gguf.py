@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gen_moe_gguf.py -- small Qwen3.6-35B-A3B-shaped (qwen35moe) GGUF files.
 
-  gen_moe_gguf.py --out DIR [--seed N]
+  gen_moe_gguf.py --out DIR [--seed N] [--tiny]
 
 The layout of Unsloth's Qwen3.6-35B-A3B files at a fraction of the width:
 Gated DeltaNet layers with fewer key heads than value heads (llama.cpp's
@@ -77,10 +77,12 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
     if q3m:
         interval, rot = 1, head_dim
     tokens, types, merges = vocab or G.vocabulary(rng, q35=not qv)
-    nvocab = G.VOCAB if qv else G.VOCAB35
+    nvocab = len(tokens)
     val, kd = hv * 128, hk * 128
     conv = 2 * kd + val
     sp = {"eos": 151645, "pad": 151643, "bos": 151643} if qv else {"eos": 248046, "pad": 248055, "bos": 248044}
+    if nvocab < sp["pad"]:                          # tiny(): the ids that it gives them
+        sp = {"eos": tokens.index(b"<|im_end|>"), "pad": tokens.index(b"<|endoftext|>"), "bos": tokens.index(b"<|endoftext|>")}
     keys = [("general.architecture", STR, P[:-1].encode()), ("general.type", STR, b"model"),
             ("general.name", STR, b"synthetic moe"), (P + "block_count", U32, layers + mtp),
             (P + "context_length", U32, ctx), (P + "embedding_length", U32, dim),
@@ -179,12 +181,29 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
     return hdr + b"\0" * (-len(hdr) % 32) + bytes(data)
 
 
+def tiny(rng):
+    """a qwen3moe file with 1,300 tokens (bytes, and the texts that the engines look for): its rows can be made
+    thousands of weights wide, for tests/hostile, without a file of gigabytes"""
+    enc = G.b2u()
+    tokens, types = [b"[PAD%d]" % i for i in range(1300)], [5] * 1300
+    for i, text, t in [(1000 + b, enc[b], 1) for b in range(256)] + [
+            (1, b"<|endoftext|>", 3), (2, b"<|im_start|>", 3), (3, b"<|im_end|>", 3), (4, b"<think>", 4), (5, b"</think>", 4),
+            (6, b"user", 1), (7, b"assistant", 1), (8, enc[10] * 2, 1), (9, enc[32] * 2, 1)]:
+        tokens[i], types[i] = text, t
+    return build(rng, open(os.path.join(HERE, "qwen3_chat_template.jinja"), "rb").read(), dim=768, layers=1, heads=2, kv_heads=1,
+                 head_dim=64, E=2, used=1, F=256, q3m=True, vocab=(tokens, types, [enc[32] + b" " + enc[32]]))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--tiny", action="store_true", help="only synth-q0-tiny.gguf (tests/hostile)")
     ap.add_argument("--seed", type=int, default=11)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    if a.tiny:
+        open(os.path.join(a.out, "synth-q0-tiny.gguf"), "wb").write(tiny(np.random.default_rng(a.seed)))
+        return
     tpl = open(os.path.join(HERE, "qwen36_chat_template.jinja"), "rb").read()
     vocab = G.vocabulary(np.random.default_rng(a.seed), q35=True)
     # loose: files on which the longer prompt (and, for the fast build, every prompt) is not

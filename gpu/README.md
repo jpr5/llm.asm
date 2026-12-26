@@ -445,7 +445,7 @@ one model each:
 | Card | Image tag | In releases | Modes |
 |---|---|---|---|
 | NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
-| NVIDIA A10G, L4, L40S | five larger models, [downloaded at the first start](#images-that-download-their-model) | v0.8.7 and later | fast, exact |
+| NVIDIA A10G, L4, L40S | seven larger models, [downloaded at the first start](#images-that-download-their-model) | v0.8.7 and later | fast, exact |
 | NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
 | NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.7 and later | fast, exact |
 | AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | v0.8.7 and later | fast, exact |
@@ -464,7 +464,7 @@ export API_KEY=$(openssl rand -hex 32)                         # the bearer toke
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-The same command runs on each NVIDIA card of the table, but for the five larger models,
+The same command runs on each NVIDIA card of the table, but for the seven larger models,
 which need a volume (below).  `API_KEY` is the bearer
 token, which every request needs.  For another model, build the image:
 
@@ -526,6 +526,8 @@ engine and the server, a few MB, and downloads the model at the first start:
 | `gpu-qwen3.8-27b-q4_k_m-vVERSION` | LM Studio's Q4_K_M | 16.8 GB | L40S |
 | `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S |
 | `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` | ggml-org's Q4_0 | 18.9 GB | A10G, L4, L40S |
+| `gpu-muse-glimmer-1.5-30b-q4_k-vVERSION`, after v0.8.7 | Meta's Q4_K | 15.7 GB | A10G, L4, L40S |
+| `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, after v0.8.7 | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
 
 ```sh
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY -v tie-models:/models \
@@ -534,7 +536,7 @@ docker logs -f tie                                             # how far the dow
 ```
 
 - **Keep the volume,** `-v tie-models:/models`.  The next start, and the next release, find the
-  model there.  One volume can hold all five.  Without it, every new container downloads again.
+  model there.  One volume can hold all seven.  Without it, every new container downloads again.
 - **The image names one file:** its address, down to the revision, its size and its SHA-256.  The
   server refuses any other, and starts the engine only once the file is the right one.  A
   download that was cut off goes on where it stopped, also after a restart.
@@ -544,16 +546,19 @@ docker logs -f tie                                             # how far the dow
 - It needs `https://huggingface.co` once.  Without a way there, put the file into the volume
   yourself, under the name that the log gives.
 - A card that hasn't run the model refuses it, as with every image.
+- Muse Glimmer comes with Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md).
+  It applies to you, and to those you let use the model.  The weights are under Apache 2.0.
 - Run on December 25, 2026 on an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's
-  driver 595.112.07, Docker 29.1.3, container toolkit 1.20.3), with `--gpus all` and one volume for all five: each
+  driver 595.112.07, Docker 29.1.3, container toolkit 1.20.3), with `--gpus all` and one volume for the first five: each
   downloaded its model, one of them cut off on the way, and served in fast mode.  Started again from the volume with
   `TIE_EXACT=1`, read-only and without capabilities, each gave the CPU engine's recorded answers, 5 of 5.  Qwen3.8-27B
   has none recorded: on the L40S it gave the same tokens twice, each with a receipt, and on the A10G and L4 it stops
   in exact mode and says why.  Those were the images that the release's workflow builds, before a release had them.
+- Run the same way on the same day: Muse Glimmer on all three cards and Gemma 4 31B on the L40S, as `scripts/tie build` makes the
+  images.  In exact mode each gave the CPU engine's recorded answers, 5 of 5.
 
-Muse Glimmer 1.5 30B, Gemma 4 31B and Qwen3.6-35B-A3B can be built the same way, and no
-release has them: `scripts/tie build --row muse-glimmer-1.5-30b-q4_k --form container --gpu nvidia-linux`,
-or the row `gemma-4-31b-it-q4_k_m` or `qwen3.6-35b-a3b-ud-q4_k_m`.
+Qwen3.6-35B-A3B can be built the same way, and no release has it:
+`scripts/tie build --row qwen3.6-35b-a3b-ud-q4_k_m --form container --gpu nvidia-linux`.
 
 ### Tesla V100
 

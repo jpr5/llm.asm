@@ -1363,9 +1363,9 @@ SHA-256, and the server downloads the file into `/models` on first start and che
 `scripts/tie build` reads the header of the real file and holds it against what the GPU engine reads.  To publish them,
 the variable is
 
-    gh variable set DIST_GPU_ROWS --body "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0"
+    gh variable set DIST_GPU_ROWS --body "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0 muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m"
 
-A row that is on `hold` in `models.tsv` (Muse Glimmer, Gemma 4 31B) is built and checked by hand, and a release refuses it.
+A row that is on `hold` in `models.tsv` is built and checked by hand, and a release refuses it.
 
 For each it
 
@@ -1815,7 +1815,7 @@ checks the others.
    | Variable | Without it | On December 24, 2026 |
    |---|---|---|
    | `DIST_ROWS` | no images | 21 rows |
-   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B.  gpu/README.md names five more, so the release stops until they are in it: [the list](#gpu-containers) |
+   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B.  gpu/README.md names seven more, so the release stops until they are in it: [the list](#gpu-containers) |
    | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system | not set |
    | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | **not set** |
    | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | not set |

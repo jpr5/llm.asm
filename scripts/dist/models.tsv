@@ -36,6 +36,6 @@ qwen4-35b-a3b-ud-q4_k_m	qwen4-35b-a3b	ud-q4_k_m	fetch	qwen35	Qwen/Qwen4-35B-A3B	
 gemma-4-26b-a4b-it-ud-q4_k_m	gemma-4-26b-a4b-it	ud-q4_k_m	fetch	qwen3	google/gemma-4-26B-A4B-it	unpinned	unsloth/gemma-4-26B-A4B-it-GGUF	linux/amd64	container-nvidia-linux,gpu-nvidia-ga10x,gpu-nvidia-ad10x	yes
 qwen3.8-27b-q4_k_m	qwen3.8-27b	q4_k_m	fetch	qwen35	Qwen/Qwen3.8-27B	unpinned	lmstudio-community/Qwen3.8-27B-GGUF	linux/amd64	container-nvidia-linux,gpu-nvidia-ad10x	yes
 qwen4-35b-a3b-ud-iq4_xs	qwen4-35b-a3b	ud-iq4_xs	fetch	qwen35	Qwen/Qwen4-35B-A3B	unpinned	unsloth/Qwen4-35B-A3B-GGUF	linux/amd64	container-nvidia-linux,gpu-nvidia-ga10x,gpu-nvidia-ad10x	yes
-nemotron-3.5-lightning-30b-a3b-q4_0	nemotron-3.5-lightning-30b-a3b	q4_0	fetch	qwen3	nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16	unpinned	ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF	linux/amd64	container-nvidia-linux	yes
-muse-glimmer-1.5-30b-q4_k	muse-glimmer-1.5-30b	q4_k	fetch	qwen3	meta-models/Muse-Glimmer-1.5-30B	unpinned	meta-models/Muse-Glimmer-1.5-30B-GGUF	linux/amd64	container-nvidia-linux	hold
-gemma-4-31b-it-q4_k_m	gemma-4-31b-it	q4_k_m	fetch	qwen3	google/gemma-4-31B-it	unpinned	unsloth/gemma-4-31B-it-GGUF	linux/amd64	container-nvidia-linux	hold
+nemotron-3.5-lightning-30b-a3b-q4_0	nemotron-3.5-lightning-30b-a3b	q4_0	fetch	qwen3	nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16	unpinned	ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF	linux/amd64	container-nvidia-linux,gpu-nvidia-ga10x,gpu-nvidia-ad10x	yes
+muse-glimmer-1.5-30b-q4_k	muse-glimmer-1.5-30b	q4_k	fetch	qwen3	meta-models/Muse-Glimmer-1.5-30B	unpinned	meta-models/Muse-Glimmer-1.5-30B-GGUF	linux/amd64	container-nvidia-linux,gpu-nvidia-ga10x,gpu-nvidia-ad10x	yes
+gemma-4-31b-it-q4_k_m	gemma-4-31b-it	q4_k_m	fetch	qwen3	google/gemma-4-31B-it	unpinned	unsloth/gemma-4-31B-it-GGUF	linux/amd64	container-nvidia-linux,gpu-nvidia-ad10x	yes

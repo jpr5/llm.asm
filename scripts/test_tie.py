@@ -365,6 +365,16 @@ def main():
         ok("muse.asm" in tie.gpu_check(muse, disk=False) and "the cards that have run it" in tie.gpu_only(muse) and not tie.gpu_only(dict(architecture="qwen3")),
            "GPU container: Muse Glimmer, and the build says which card takes it")
         ok(tie.gpu_check(muse) == tie.gpu_check(muse, disk=False), "the no-OS GPU image takes Muse Glimmer as the container does")
+
+        light, said = dict(architecture="nemotron_h_moe", bytes=1, tensor_types={"F32": 1, "Q4_0": 1}), []
+        for change, how in (({}, dict(row=True)), ({}, dict(row=True, disk=False)), ({}, {}), (dict(bytes=tie.GPU_MAX + 1), dict(row=True)),
+                            (dict(tensor_types={"Q5_K": 1}), dict(row=True))):
+            try:
+                said.append(tie.gpu_check(dict(light, **change), **how))
+            except tie.Refused as e:
+                said.append(str(e))
+        ok("nemotronmoe.asm" in said[0] and said[0] == said[1] and "GGUFs only" in said[2] and "at most" in said[3] and "type Q5_K" in said[4],
+           "GPU images: Nemotron 3.5 Lightning from our own row alone, as a disk and as a container: %s" % said)
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:
         o.write(i.read())

@@ -216,7 +216,7 @@ class Plan(unittest.TestCase):
                                                                forms={"qwen3.8-27b-q4_k_m": "container-nvidia-linux"}))
         self.assertEqual(self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m")["gpu"], [{"row": "qwen3.8-27b-q4_k_m", "family": "nvidia-ad10x"}])
         self.assertIn("lists no GPU", self.plan(self.R, gpu="qwen3-0.6b-q8_0", fails=True))
-        self.assertIn("on hold", self.plan(self.R, gpu="muse-glimmer-1.5-30b-q4_k", fails=True))
+        self.assertEqual(self.plan(self.R, gpu=small + " muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m")["gpu"], both(small))
 
     def test_gpu_instances(self):
         """gpu-amis.yml starts a row on the types that scripts/dist/gpu-instances.tsv leaves it"""

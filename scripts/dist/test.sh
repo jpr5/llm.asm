@@ -1078,6 +1078,8 @@ CFG
 	check "publish-aws GPU: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
 	check "publish-aws GPU: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws GPU: description names the GPU, NVIDIA's licence and the sha256" calls_re "NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence, raw image sha256 [0-9a-f]\{64\}"
+	runs env GPU_FAMILY=nvidia-ad10x BUCKET=b sh "$D/publish-aws.sh" --dry-run muse-glimmer-1.5-30b-q4_k
+	check "publish-aws GPU: Muse Glimmer's description names Meta's usage policy" out_has "description: .*, under Meta's usage policy, raw image sha256 "
 	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
 	check "publish-aws GPU: left private" calls_lack "Group=all"
 	# a changed licence on the image: refused before anything
@@ -1911,7 +1913,7 @@ if python3 "$SRC/scripts/dist/parts_test.py" > "$T/out" 2>&1; then check "parts.
 if python3 "$SRC/scripts/dist/rehearse_test.py" > "$T/out" 2>&1; then check "rehearse.py: rehearse_test.py" true; else cat "$T/out"; check "rehearse.py: rehearse_test.py" false; fi
 
 # --- check-guide.py ---------------------------------------------------------
-cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0" \
+cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0 muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m" \
 	ATTEST_ROWS=qwen3-0.6b-q8_0 AMI_ROLE=arn:aws:iam::111122223333:role/x "$@"; }
 G="$SRC/scripts/dist/check-guide.py"
 cg python3 "$G"

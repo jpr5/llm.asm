@@ -698,9 +698,7 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	ok := res.OK()
 	if *save != "" {
-		// (a machine of somebody else's that runs the same passes too: then the file isn't written)
-		known := exp.MachineID != "" || len(exp.MachineSecret) > 0
-		if err := saveCertificate(*save, cl.cert, ok && known); err != nil {
+		if err := saveCertificate(*save, cl.cert, ok && whose(exp)); err != nil {
 			return false, fmt.Errorf("--save: %v", err)
 		}
 	}
@@ -755,6 +753,10 @@ func saveEvidence(dir string, raw, nonce []byte, exp verify.Expect) error {
 
 // certificate is the name of what saveCertificate writes.
 const certificate = "server.crt"
+
+// whose: the check was told which machine it has to be. If not, a machine of somebody else's that
+// runs the same has passed too, and its certificate isn't one to trust.
+func whose(e verify.Expect) bool { return e.MachineID != "" || len(e.MachineSecret) > 0 }
 
 // saveCertificate writes the certificate of a server that has passed (ok), for programs that take
 // one to trust in a file. An authority's isn't written: whoever has its key could pass for

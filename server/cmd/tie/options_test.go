@@ -266,17 +266,21 @@ func TestSave(t *testing.T) {
 	}
 
 	// the certificate, for other programs: of a server that has passed, and no authority's
+	// Nor one of a machine that nobody named: --machine-id or --machine-secret
 	leaf, authority := &x509.Certificate{Raw: []byte("leaf")}, &x509.Certificate{Raw: []byte("ca"), IsCA: true}
+	id, secret := verify.Expect{MachineID: "i-1"}, verify.Expect{MachineSecret: []byte("s")}
 	for _, c := range []struct {
 		cert *x509.Certificate
 		ok   bool
+		exp  verify.Expect
 		want bool
-	}{{leaf, true, true}, {leaf, false, false}, {leaf, true, true}, {authority, true, false}, {nil, true, false}} {
-		if err := saveCertificate(dir, c.cert, c.ok); err != nil {
+	}{{leaf, true, id, true}, {leaf, false, id, false}, {leaf, true, secret, true}, {leaf, true, verify.Expect{TLSKey: "aa"}, false},
+		{leaf, true, id, true}, {authority, true, id, false}, {nil, true, id, false}} {
+		if err := saveCertificate(dir, c.cert, c.ok && whose(c.exp)); err != nil {
 			t.Fatal(err)
 		}
 		if exists(filepath.Join(dir, certificate)) != c.want {
-			t.Errorf("%+v, passed %v: written %v", c.cert, c.ok, !c.want)
+			t.Errorf("%+v, passed %v, %+v: written %v", c.cert, c.ok, c.exp, !c.want)
 		}
 	}
 }

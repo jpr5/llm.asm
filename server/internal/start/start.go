@@ -103,13 +103,9 @@ func (s *Server) UpPath() string {
 func (s *Server) UserData() (string, []byte, error) {
 	switch s.Kind {
 	case NoOS: // exact mode is in the image's measured LLM.CFG
-		data := "TIE_TOKEN=" + s.Token + "\n"
-		if s.HTTPS {
-			data += "TIE_ATTEST_OPEN=1\n" // as ATTEST_OPEN in the container
-		}
-		return "user-data.txt", []byte(data), nil
+		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_ATTEST_OPEN=1\n"), nil
 	case GPU:
-		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\n"), nil
+		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"), nil
 	}
 	b, err := CloudInit(s)
 	return "cloud-init.yaml", b, err

@@ -29,9 +29,8 @@
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm),
-; TIE_WATCHDOG=N the watchdog (watchdog.asm).
-; In the image with HTTPS, TIE_ATTEST_OPEN=1 gives the evidence, and nothing else, to
-; whoever asks: a client can check the server before it sends the token (md_open, http.asm).
+; TIE_WATCHDOG=N the watchdog (watchdog.asm), TIE_ATTEST_OPEN=1 lets an image that
+; gives evidence give it without the token (http.asm).
 ; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
 ; other value for fast mode, and TIE_OFF_AFTER=MINUTES a power-off that long after
 ; the start (md_gpu; power.asm).
@@ -234,11 +233,6 @@ md_token:
     mov     rdi, r15
     mov     rsi, rbp
     call    md_tcp
-%ifdef BM_TLS
-    mov     rdi, r15
-    mov     rsi, rbp
-    call    md_open
-%endif
 %ifdef ENGINE_LATE
     mov     rdi, r15
     mov     rsi, rbp
@@ -1733,7 +1727,8 @@ md_line:
 ; (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off (1
 ; if "1", else 2); the last such line of each counts, none leaves 0 (tcp.asm,
 ; tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
-; g_md_wd_set (watchdog.asm, wd_start). As metadata.s on ARM.
+; g_md_wd_set (watchdog.asm, wd_start), TIE_ATTEST_OPEN= g_md_attest_open (1 if "1",
+; else 2; http.asm). As metadata.s on ARM.
 md_tcp:
     push    rbx
     push    r12
@@ -1768,6 +1763,22 @@ md_tcp:
 .wd:
     mov     rdi, rbx
     mov     rsi, r12
+    lea     rdx, [rel s_open]
+    mov     ecx, 16
+    call    md_line
+    test    rax, rax
+    jz      .wd1
+    mov     ecx, 2
+    cmp     rdx, 1
+    jne     .oset
+    cmp     byte [rax], '1'
+    jne     .oset
+    mov     ecx, 1
+.oset:
+    mov     [rel g_md_attest_open], rcx
+.wd1:
+    mov     rdi, rbx
+    mov     rsi, r12
     lea     rdx, [rel s_wd]
     mov     ecx, 13
     call    md_line
@@ -1783,24 +1794,6 @@ md_tcp:
     pop     rbx
     ret
 
-%ifdef BM_TLS
-; md_open(rdi = user data, rsi = length): g_md_open = 1 if the last line
-; TIE_ATTEST_OPEN= says 1, and nothing else does it
-md_open:
-    sub     rsp, 8
-    lea     rdx, [rel s_open]
-    mov     ecx, s_open_end - s_open
-    call    md_line
-    test    rax, rax
-    jz      .r
-    cmp     rdx, 1
-    jne     .r
-    cmp     byte [rax], '1'
-    jne     .r
-    mov     qword [rel g_md_open], 1
-.r: add     rsp, 8
-    ret
-%endif
 
 %ifdef ENGINE_LATE
 extern g_power_after
@@ -1980,15 +1973,12 @@ s_key:          db "TIE_TOKEN="
 s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
 s_wd:           db "TIE_WATCHDOG="
+s_open:         db "TIE_ATTEST_OPEN="
 %ifdef ENGINE_LATE
 s_exact:        db "TIE_EXACT="
 s_off_after:    db "TIE_OFF_AFTER="
 %endif
 s_tcp_off:      db "TIE_ALLOW_UNPROTECTED_TCP="
-%ifdef BM_TLS
-s_open:         db "TIE_ATTEST_OPEN="
-s_open_end:
-%endif
 s_http1:        db "HTTP/1."
 s_h_len:        db "content-length:", 0
 s_h_te:         db "transfer-encoding:", 0
@@ -2028,16 +2018,13 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 
 section .bss
 alignb 8
-global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set
+global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_token
+g_md_attest_open: resq 1                ; TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        resq 1                  ; TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    resq 1
 %ifdef ENGINE_LATE
 global g_md_exact
 g_md_exact:     resq 1                  ; TIE_EXACT (md_gpu)
-%endif
-%ifdef BM_TLS
-global g_md_open
-g_md_open:      resq 1                  ; TIE_ATTEST_OPEN (md_open)
 %endif
 g_md_tcp_cap:   resq 1                  ; TIE_TCP_PEER_CONNS (md_tcp)
 g_md_tcp_off:   resq 1                  ; TIE_ALLOW_UNPROTECTED_TCP (md_tcp)

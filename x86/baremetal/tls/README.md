@@ -27,7 +27,7 @@ It works under QEMU and on confidential VMs, Azure's AMD SEV-SNP and Intel TDX a
 - **Trust the key, not the certificate's name.**  The certificate names the image's own address and `localhost`, and no address that a cloud gives it.
 - Random numbers come from the CPU (RDSEED, or RDRAND).  Without them, or without AES-NI, the image stops and says so.
 - Up to four handshakes go on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.  So a new connection waits for two steps or more while the engine works, and that wait isn't taken off its time.
-- With a line `TIE_ATTEST_OPEN=1` in the user data, `GET /v1/attestation` needs no token, so a client can check the server before it sends one: five at once, then one every ten seconds.  Everything else still needs the token.
+- With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../../docs/ATTESTATION.md#evidence-without-a-token)).
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A client has 30 seconds for its hello, its answer to the handshake and the request, and as many again for each of the two times that it waits for the server: 90 at the most.
 - A client that sends more than 32 records without text, such as new keys over and over, is refused.
 - A connection's keys are cleared when it ends.

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"llm-asm/server/internal/attest"
 )
@@ -38,5 +40,42 @@ func TestClientFollowsNoRedirect(t *testing.T) {
 	defer ts.Close()
 	if _, err := newClient(true).request("GET", ts.URL, "secret", nil); err == nil || !strings.Contains(err.Error(), "redirects to "+plain.URL) || asked {
 		t.Fatalf("followed: %v, %v", asked, err)
+	}
+}
+
+// A server that holds evidence back from strangers is asked again, and gets the token only
+// when patience is over.
+func TestVerifyHeldBack(t *testing.T) {
+	defer func(d time.Duration) { patience = d }(patience)
+	for name, c := range map[string]struct {
+		held     int // how many times without the token
+		again    string
+		patience time.Duration
+		token    string
+		want     []string // what was sent
+	}{
+		"once":            {1, "1", 5 * time.Second, "secret", []string{"", ""}},
+		"for good":        {99, "1", time.Second, "secret", []string{"", "", "Bearer secret"}},
+		"for long":        {99, "4000", time.Minute, "secret", []string{"", "Bearer secret"}},
+		"without a token": {99, "", time.Second, "", []string{"", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			patience = c.patience
+			var sent []string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				a := r.Header.Get("Authorization")
+				if sent = append(sent, a); a == "" && len(sent) <= c.held {
+					w.Header().Set("Retry-After", c.again)
+					http.Error(w, "held back", http.StatusTooManyRequests)
+					return
+				}
+				w.Write([]byte("no evidence"))
+			}))
+			defer ts.Close()
+			_, err := cmdVerify([]string{"--attest", ts.URL, "--token", c.token})
+			if err == nil || strings.Contains(err.Error(), "held back") != (c.token == "") || !slices.Equal(sent, c.want) {
+				t.Errorf("sent %q: %v", sent, err)
+			}
+		})
 	}
 }

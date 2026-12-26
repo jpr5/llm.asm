@@ -70,12 +70,10 @@
 %define AKPUB_MAX       1024
 %define QUOTE_MAX       2048
 
+extern attest_take
 extern efi_puts, efi_putu, efi_open, g_efi_systab, g_payload, g_payload_len
 extern g_tsc_stall_hz
 extern kputs, plat_clock_ns
-%ifdef BM_TLS
-extern tls_unasked
-%endif
 extern g_ob, ob_s, ob_u
 extern cb_u8, cb_u16, cb_u32, cb_mem, cb_start, cb_pw, cb_send, rsp_u16, rsp_u32
 extern tpm_nv_size, tpm_nv_read, tpm_nv_define, tpm_nv_write, tpm_say, g_tpm_rsp, g_tpm_rsplen
@@ -649,6 +647,9 @@ attest_http:
     call    which_receipt               ; (rdi, rsi: still the request)
     test    rax, rax
     jnz     .r
+    call    attest_take                 ; evidence without the token: not always
+    test    eax, eax
+    jnz     .r
     cmp     qword [rel g_tdx], 0
     jne     .tstart
     jmp     .astart
@@ -984,10 +985,6 @@ attest_http:
     lea     rcx, [rel s_m_failed]
     jmp     .r
 .badnonce:
-%ifdef BM_TLS
-    mov     rdi, r15
-    call    tls_unasked
-%endif
     mov     eax, 400
     lea     rdx, [rel s_c_nonce]
     lea     rcx, [rel s_m_nonce]

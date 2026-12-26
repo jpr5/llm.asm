@@ -24,9 +24,8 @@
 %define TL_TEXT         16              ; TCP_RX_SIZE bytes: the request, TL_TEXT_LEN of it so far
 %define TL_TEXT_LEN     24
 %define TL_POOL         32
-%define TL_EVIDENCE     40              ; tls_evidence has let its request through
-%define TL_TURNS        48              ; the turns its handshake has had, up to 2
-%define TL_SEEN         56              ; T_RX_LEN after its last turn: only more is a reason for another
+%define TL_TURNS        40              ; the turns its handshake has had, up to 2
+%define TL_SEEN         48              ; T_RX_LEN after its last turn: only more is a reason for another
 %define H_START         T_APP + 8       ; http.asm: from when READ_TIMEOUT_S counts
 %define TLS_TURNS       4               ; handshakes in one round, each under 1 ms
 %define TL_SHIFT        1               ; a record here is half a TCP record
@@ -47,8 +46,6 @@
 %define TLS_OUT         8192            ; a handshake's answer: under 2 KB
 %define TLS_MORE        534             ; what a record adds to its text at the most (tls_room)
 %define TLS_LAST        2048            ; of T_TX, kept free for tls_bye and an alert
-%define EVIDENCE_BURST  5
-%define EVIDENCE_NS     10000000000
 %define DIED            -2              ; tls_guard: the call ended in tls_abort
 
 ; lib.rs: struct Step, and what tls_step returns
@@ -80,8 +77,7 @@ extern plat_alloc, plat_fatal, plat_unix_time, kputs, kputu
 extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip, plat_clock_ns
 
 section .text
-global tls_turn, tls_evidence, tls_unasked
-global tls_key, tls_init, g_tls_info, tls_new, tls_pump, tls_text, tls_tx, tls_bye, tls_forget
+global tls_key, tls_init, g_tls_info, tls_new, tls_turn, tls_pump, tls_text, tls_tx, tls_bye, tls_forget
 global tls_alloc, tls_free, tls_random, tls_time, tls_abort
 
 ; tls_key() -> rax = 0, or why there can't be any HTTPS (a text for the console). Makes the
@@ -366,7 +362,6 @@ tls_new:
     xor     eax, eax
     mov     [rbx + TL_STATE], rax
     mov     [rbx + TL_TEXT_LEN], rax
-    mov     [rbx + TL_EVIDENCE], rax
     mov     [rbx + TL_TURNS], rax
     mov     [rbx + TL_SEEN], rax
     mov     rdi, [rbx + TL_POOL]
@@ -415,63 +410,6 @@ tls_turn:
     jnz     .l
 .r: mov     [rel g_tls_turn], r11
     ret
-
-; tls_evidence(rdi = tcb): a request for evidence without a token -> rax = 1: go on, 0: too
-; many. EVIDENCE_BURST at once, then one every EVIDENCE_NS, for everybody together: each
-; keeps the hardware busy, up to seconds. As evidenceLimit in server/auth.go. A request is
-; counted once, however often http.asm looks at it.
-tls_evidence:
-    push    rbx
-    call    tl_of
-    mov     rbx, rax
-    mov     eax, 1
-    cmp     qword [rbx + TL_EVIDENCE], 0
-    jne     .r
-    call    plat_clock_ns
-    mov     r8, rax                     ; now
-    mov     r9, [rel g_tls_ev_last]
-    mov     r10, EVIDENCE_NS
-    test    r9, r9
-    jnz     .since
-    mov     [rel g_tls_ev_last], r8
-    mov     qword [rel g_tls_ev_left], EVIDENCE_BURST
-    jmp     .take
-.since:
-    sub     rax, r9
-    xor     edx, edx
-    div     r10                         ; as many more as there were intervals
-    test    rax, rax
-    jz      .take
-    mov     rcx, rax
-    imul    rcx, r10
-    add     [rel g_tls_ev_last], rcx
-    add     rax, [rel g_tls_ev_left]
-    mov     ecx, EVIDENCE_BURST
-    cmp     rax, rcx
-    cmova   rax, rcx
-    mov     [rel g_tls_ev_left], rax
-.take:
-    xor     eax, eax
-    cmp     qword [rel g_tls_ev_left], 0
-    je      .r
-    dec     qword [rel g_tls_ev_left]
-    inc     eax
-    mov     [rbx + TL_EVIDENCE], rax
-.r: pop     rbx
-    ret
-
-; tls_unasked(rdi = tcb): it asked in a way that keeps no hardware busy (attest.asm: a bad
-; nonce), so it doesn't count
-tls_unasked:
-    call    tl_of
-    xor     ecx, ecx
-    cmp     [rax + TL_EVIDENCE], rcx
-    je      .r
-    mov     [rax + TL_EVIDENCE], rcx
-    cmp     qword [rel g_tls_ev_left], EVIDENCE_BURST
-    jae     .r
-    inc     qword [rel g_tls_ev_left]
-.r: ret
 
 ; tls_pump(rdi = tcb): what TCP has, as far as it goes. -> rax = 1: there may be
 ; more of the request (tls_text), 0: not yet, 2: not yet, and not for want of the
@@ -747,8 +685,6 @@ g_tls:          resb TCP_MAX_CONN * TL_SIZE
 g_tls_step:     resb SP_SIZE
 g_tls_turn:     resq 1                  ; tls_turn: a bit for each connection,
 g_tls_last:     resq 1                  ; and the number of the last one
-g_tls_ev_last:  resq 1                  ; tls_evidence: when it was last counted up,
-g_tls_ev_left:  resq 1                  ; and how many are left
 g_tls_server:   resq 1
 g_tls_pool:     resq 1                  ; where tls_alloc takes memory from
 g_tls_back:     resq 1                  ; tls_guard's stack, 0 outside

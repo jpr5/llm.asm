@@ -630,7 +630,9 @@ attest_http:
         ADRL    x0, g_att_rec                   // AWS signs for a receipt that this image
         bl      rc_known                        // wrote, and for no other
         cbz     x0, .Lah_unknown
-1:      ADRL    x0, g_att_nonce
+1:      bl      attest_take                     // evidence without the token: not always
+        cbnz    x0, 9f
+        ADRL    x0, g_att_nonce
         mov     x1, x21
         ADRL    x2, g_sum
         bl      sha_of

@@ -216,10 +216,20 @@ else still answers 401. All such requests together get five at once and then one
 (429, with `Retry-After`), because each keeps the TPM or the secure processor busy. A
 request with the token isn't counted.
 
+**The images without an operating system** do the same with a line `TIE_ATTEST_OPEN=1` in the user data, or
+`attest_open=1` in `LLM.CFG`.  The user data wins.  Two things differ:
+
+- **The owner's requests come first.**  While a chat request runs or waits, there's no evidence without the token:
+  the answer is a 429 with `Retry-After: 1`.  One stranger is served at a time.  A request that arrives while
+  the TPM works for a stranger waits until that's done.
+- **Not with `token=` in `LLM.CFG`.**  The evidence has that file's hash, so a stranger could try out tokens against it at home.
+  The console says so, and the evidence stays closed.  Give the token in the user data.
+
 **What it shows to anybody who reaches the port:** the build manifest, the digests of what runs, the
 settings `mode` and `arch`, the chip's certificate, which names the one chip, on Azure the VM's id, on `google-vtpm` your
-project and the VM's name. Not the token, no request, no answer. It is off unless you turn it on;
-[`tie start`](START.md) turns it on for its container, whose port is open to one address only.
+project and the VM's name, on AWS (`nitrotpm`) the instance's id. Not the token, no request, no answer. A no-OS image also says there whether it wrote a receipt
+with a given SHA-256.  It is off unless you turn it on;
+[`tie start`](START.md) turns it on for its servers, whose port is open to one address only.
 
 ## Verifying
 
@@ -237,7 +247,7 @@ line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;
 `--insecure-tls` accepts a certificate no CA signed (self-signed, in a
 VPC), whose key the attestation then vouches for. The evidence is asked for without the token
-first. Only a server that refuses that gets the token before the check, and a warning says so
+first. Only a server that refuses that, or holds it back for 30 seconds, gets the token before the check, and over https a warning says so
 ([`ATTEST_OPEN=1`](#evidence-without-a-token) avoids it). With a certificate that a CA signed for the
 host, the token goes with the first request. `--save DIR` keeps the evidence, the nonce and the
 connection's TLS key, which `tie offline --evidence FILE --nonce HEX
@@ -1144,7 +1154,7 @@ too. On Azure:
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
-  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`), so a changed value doesn't show in
+  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`, `TIE_ATTEST_OPEN`), so a changed value doesn't show in
   `tie verify`. The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
   user data could read it anyway, as it can read the plain HTTP the image

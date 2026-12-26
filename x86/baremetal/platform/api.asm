@@ -38,7 +38,7 @@ extern g_cfg, g_engine_info, g_power_cut, s_ct_json, s_t_invalid
 
 section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
-global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
+global api_cancel_all, api_busy, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
 global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
 extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, rc_effort, plat_date
 extern sha256_init, sha256_update, sha256_final
@@ -2144,6 +2144,21 @@ api_cancel_all:
     add     rsp, 8
     pop     r12
     pop     rbx
+    ret
+
+; api_busy() -> rax = 1 while there is any job, also one that waits. Leaf.
+api_busy:
+    lea     rcx, [rel g_jobs]
+    mov     edx, TCP_MAX_CONN
+    xor     eax, eax
+.l: cmp     qword [rcx + J_STATE], JS_FREE
+    jne     .yes
+    add     rcx, J_SIZE
+    dec     edx
+    jnz     .l
+    ret
+.yes:
+    mov     eax, 1
     ret
 
 ; api_active() -> rax = 1 while a job runs or sends its answer. Leaf.

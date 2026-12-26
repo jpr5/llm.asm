@@ -133,7 +133,7 @@ func (z *azureHost) host(does func(http.ResponseWriter, []byte)) {
 	z.does, z.asked = does, 0
 }
 
-func newAzureHost(t *testing.T, image, userData string) *azureHost {
+func newAzureHost(t *testing.T, image string) *azureHost {
 	p, _, exp := azureTDX(t)
 	z := &azureHost{paravisor: p, exp: exp, image: image}
 	z.exp.TLSKey, z.exp.Platforms = "", []string{"azure-tdx"}
@@ -146,7 +146,7 @@ func newAzureHost(t *testing.T, image, userData string) *azureHost {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /metadata/instance/compute/userData":
-			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte(userData)))
+			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte("TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n")))
 		case "POST /acc/tdquote":
 			var q struct{ Report string }
 			b, err := io.ReadAll(r.Body)
@@ -210,7 +210,7 @@ func TestAzureTDXImage(t *testing.T) {
 	image := azureImage(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	z := newAzureHost(t, image, "TIE_TOKEN=secret\n")
+	z := newAzureHost(t, image)
 	p, quoted, does := z.paravisor, z.quoted, z.host
 	nonce := hex.EncodeToString(z.exp.Nonce)
 
@@ -241,6 +241,47 @@ func TestAzureTDXImage(t *testing.T) {
 	t.Run("in turn", func(t *testing.T) {
 		does(func(w http.ResponseWriter, q []byte) { time.Sleep(3 * time.Second); quoted(w, q) })
 		h.inTurn(ctx, t, exp)
+	})
+	t.Run("without the token", func(t *testing.T) {
+		does(quoted)
+		signed := func() int {
+			z.mu.Lock()
+			defer z.mu.Unlock()
+			return z.asked
+		}
+		h.openEvidence(ctx, t, exp, signed)
+		// one stranger at a time, and whoever has the token waits for no more than that one
+		time.Sleep(11 * time.Second)
+		does(func(w http.ResponseWriter, q []byte) { time.Sleep(3 * time.Second); quoted(w, q) })
+		first := make(chan int)
+		get := func() (int, string) {
+			resp := must(h.client.Get(h.url + "/v1/attestation?nonce=" + nonce))
+			resp.Body.Close()
+			return resp.StatusCode, resp.Header.Get("Retry-After")
+		}
+		go func() { code, _ := get(); first <- code }()
+		for signed() == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		for range 4 {
+			if code, again := get(); code != 429 || again != "1" {
+				t.Errorf("a second stranger: %d, %q", code, again)
+			}
+		}
+		if r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp); !r.OK() {
+			t.Errorf("%q", failedChecks(r))
+		}
+		select {
+		case code := <-first:
+			if code != 200 {
+				t.Errorf("the first: %d", code)
+			}
+		default:
+			t.Error("the one with the token came first")
+		}
+		if n := signed(); n != 2 {
+			t.Errorf("%d quotes", n)
+		}
 	})
 	stale := func(n int) {
 		z.tpm.Lock()
@@ -329,93 +370,5 @@ func TestAzureTDXImage(t *testing.T) {
 	does(quoted)
 	if r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp); !r.OK() {
 		t.Errorf("after that: %q", failedChecks(r))
-	}
-}
-
-// TIE_ATTEST_OPEN=1 in the user data opens the evidence of the image with HTTPS, and nothing
-// but the evidence.
-func TestAzureImageOpenEvidence(t *testing.T) {
-	image := azureImage(t)
-	if os.Getenv("TIE_IMAGE_TLS") == "" {
-		t.Skip("the image without HTTPS has no such line")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	ask := func(t *testing.T, h *qemuGuest, method, path, auth string) (int, http.Header, []byte) {
-		t.Helper()
-		var body io.Reader
-		if method == "POST" {
-			body = strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`)
-		}
-		req := must(http.NewRequestWithContext(ctx, method, h.url+path, body))
-		if auth != "" {
-			req.Header.Set("Authorization", auth)
-		}
-		resp, err := h.client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, resp.Header, b
-	}
-	for name, userData := range map[string]string{"closed": "TIE_TOKEN=secret\n", "zero": "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=0\n",
-		"open": "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n", "no-token": "TIE_ATTEST_OPEN=1\n"} {
-		t.Run(name, func(t *testing.T) {
-			z := newAzureHost(t, image, userData)
-			nonce := hex.EncodeToString(z.exp.Nonce)
-			evidence := "/v1/attestation?nonce=" + nonce
-			h := z.start(ctx, t, "metadata=azure\n"+receiptCfg())
-			z.exp.TLSKey = h.key
-			for _, auth := range []string{"", "Bearer x", "Bearer "} {
-				for _, r := range []string{"POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models", "GET /v1/internal/boot", "GET /v1/internal/power",
-					"POST /v1/internal/poweroff", "GET /v1/attestationx", "GET /v1/attestation/", "POST " + evidence, "GET " + evidence} {
-					method, path, _ := strings.Cut(r, " ")
-					if auth == "" && r == "GET "+evidence && strings.Contains(userData, "OPEN=1") {
-						continue
-					}
-					if code, _, b := ask(t, h, method, path, auth); code != 401 {
-						t.Errorf("%s with %q: %d %.200s", r, auth, code, b)
-					}
-				}
-			}
-			if !strings.Contains(userData, "OPEN=1") {
-				return
-			}
-			for _, q := range []string{"", "?nonce=", "?nonce=x", "?nonce=00", "?nonce=" + strings.Repeat("0", 1000), "?n=1", "?nonce=zz", "?"} {
-				if code, _, b := ask(t, h, "GET", "/v1/attestation"+q, ""); code != 400 { // and doesn't count
-					t.Errorf("%q: %d %.200s", q, code, b)
-				}
-			}
-			good := 0
-			for {
-				code, head, b := ask(t, h, "GET", evidence, "")
-				if code == 429 && head.Get("Retry-After") == "10" && strings.Contains(string(b), `"code":"rate_limited"`) {
-					break
-				} else if code != 200 {
-					t.Fatalf("%d %.200s", code, b)
-				}
-				if good == 0 {
-					z.pinDrivers(t, b)
-				}
-				if r := verifyBody(t, b, z.exp); !r.OK() {
-					t.Errorf("%q", failedChecks(r))
-				}
-				if good++; good > 12 {
-					t.Fatal("no limit")
-				}
-			}
-			if good < 5 {
-				t.Errorf("only %d at once", good)
-			}
-			if name == "open" { // a request with the token isn't counted
-				h.fetch(ctx, t, nonce, 200)
-				h.chat(t)
-			}
-			time.Sleep(11 * time.Second)
-			if code, _, b := ask(t, h, "GET", evidence, ""); code != 200 {
-				t.Errorf("ten seconds later: %d %.200s", code, b)
-			}
-		})
 	}
 }

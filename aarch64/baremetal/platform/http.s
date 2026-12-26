@@ -18,7 +18,9 @@
 //   POST /v1/internal/poweroff, /v1/internal/reboot   (only with a token)
 //
 // With a token (TIE_TOKEN in the cloud's user data or token= in LLM.CFG,
-// metadata.s) every /v1/ request needs "Authorization: Bearer".
+// metadata.s) every /v1/ request needs "Authorization: Bearer". The one
+// exception: with attest_open=1 or TIE_ATTEST_OPEN=1, GET /v1/attestation without
+// any Authorization header (attest_take).
 // One loop on the boot core: the card, every connection whose request has
 // arrived (answered at once, or a chat request becomes a job, api.s), the jobs
 // (answers out to TCP as the clients take them, never waiting for one), and one
@@ -31,9 +33,12 @@
         .include "bm.inc"
 
         .equ    H_STATE,        T_APP + 0       // 1 = "100 Continue" sent, 2 = waits
-                                                // for the power event
+                                                // for the power event, 3 = evidence without
+                                                // the token, in work
         .equ    H_START,        T_APP + 8       // when this connection was first looked at (ns)
         .equ    MAX_WAITERS,    2
+        .equ    OPEN_BURST,     5               // evidence without the token, all strangers
+        .equ    OPEN_EVERY_S,   10              // together: 5 at once, then one every 10 s
         .equ    HDR_MAX,        16384
         .equ    READ_TIMEOUT_S, 30
         .equ    DRAIN_MS,       500
@@ -92,6 +97,26 @@ http_serve:
         ldrb    w9, [x9]
         cbnz    w9, 1f
         KPUTS   "\nhttp: the token is empty: every /v1/ request is refused"
+1:      ldr     x9, [x19, #CFG_TOKEN]
+        cbz     x9, 1f
+        LDG     x0, g_md_attest_open            // the cloud's user data wins: 1 open, 2 not
+        cbnz    x0, 11f
+        ldr     x0, [x19, #CFG_ATTEST_OPEN]
+        cbz     x0, 1f
+        ADRL    x1, s_one
+        bl      k_streq                         // 1 or 0
+11:     cmp     x0, #1
+        b.ne    1f
+        ldr     x9, [x19, #CFG_TOKEN]           // the evidence has LLM.CFG's hash: with it a
+        ldrb    w10, [x9]                       // stranger could try out tokens at home
+        cbz     w10, 12f
+        ADRL    x10, g_md_token
+        cmp     x9, x10
+        b.eq    12f
+        KPUTS   "\nhttp: GET /v1/attestation needs the token all the same, because token= is in LLM.CFG, whose hash the evidence has"
+        b       1f
+12:     STG     x0, g_open
+        KPUTS   "\nhttp: GET /v1/attestation needs no token"
 1:      KPUTS   "\n"
         mov     w0, #BOOT_LISTEN
         bl      boot_mark
@@ -415,7 +440,19 @@ http_conn:
         b.ne    .Lhc_404
         bl      check_token
         cbnz    x0, 16f
-        bl      ob_reset
+        LDG     x9, g_open
+        cbz     x9, 151f
+        cbnz    x24, 151f                       // a wrong token is a wrong token
+        mov     x0, x26
+        ADRL    x1, s_p_attest
+        bl      k_streq
+        cbz     x0, 151f
+        bl      is_get
+        cbz     x0, 151f
+        mov     x9, #3                          // (nitro.s answers at once: never two of them)
+        str     x9, [x19, #H_STATE]
+        b       .Lhc_evidence
+151:    bl      ob_reset
         mov     w0, #401
         ADRL    x1, s_t_invalid
         ADRL    x2, s_c_key
@@ -466,7 +503,12 @@ http_conn:
         cbz     x0, 170f
         bl      is_get
         cbz     x0, .Lhc_405get
+.Lhc_evidence:
         bl      ob_reset
+        ldr     x9, [x19, #H_STATE]
+        cmp     x9, #3
+        cset    x9, eq
+        STG     x9, g_open_now                  // for attest_take
         mov     x0, x20
         mov     x1, x22
         bl      attest_http                     // the status; else x1 = code, x2 = message
@@ -672,6 +714,56 @@ http_conn:
 .Lhc_ret:
         LEAVE
 
+// attest_take() -> x0 = 0: attest_http, which has read the request and found it good,
+// may ask the TPM; else its answer, as attest_http's: x0 = 429, x1 = code, x2 =
+// message, and g_open_wait = the seconds until another try. Whoever has the token is
+// never held back or counted. Without it: nothing while a chat request runs or waits,
+// and OPEN_BURST at once, then one every OPEN_EVERY_S, for everybody together. Called
+// once a request.
+        .global attest_take
+attest_take:
+        stp     x29, x30, [sp, #-16]!
+        LDG     x9, g_open_now
+        cbz     x9, 8f
+        bl      api_busy
+        cbnz    x0, 6f
+        bl      plat_clock_ns
+        ldr     x10, =OPEN_EVERY_S * 1000000000
+        LDG     x11, g_open_used
+        LDG     x12, g_open_last
+        sub     x13, x0, x12                    // since the last place came back
+        cbz     x11, 2f
+        udiv    x14, x13, x10                   // places that have come back since
+        msub    x13, x14, x10, x13              // and the last of them so long ago
+        subs    x11, x11, x14
+        b.ls    2f
+        sub     x12, x0, x13
+        b       3f
+2:      mov     x11, #0
+        mov     x12, x0
+3:      cmp     x11, #OPEN_BURST
+        b.hs    5f
+        add     x11, x11, #1
+        STG     x11, g_open_used
+        STG     x12, g_open_last
+        b       8f
+5:      sub     x10, x10, x13                   // whole seconds until the next place, 1 to 10
+        ldr     x9, =1000000000
+        add     x10, x10, x9
+        sub     x10, x10, #1
+        udiv    x9, x10, x9
+        ADRL    x2, s_m_open_many
+        b       7f
+6:      mov     x9, #1
+        ADRL    x2, s_m_open_busy
+7:      STG     x9, g_open_wait
+        mov     x0, #429
+        ADRL    x1, s_c_rate
+        b       9f
+8:      mov     x0, #0
+9:      ldp     x29, x30, [sp], #16
+        ret
+
 is_get: stp     x29, x30, [sp, #-16]!
         ADRL    x0, g_http_method
         ADRL    x1, s_get
@@ -869,7 +961,20 @@ http_error:
 2:      cmp     w20, #503
         b.ne    3f
         ADRL    x2, s_h_retry
-3:      mov     w0, w20
+3:      cmp     w20, #429
+        b.ne    4f
+        LDG     x21, g_ob                       // "Retry-After: " and 1 or 2 digits
+        ADRL    x0, g_open_hdr
+        STG     x0, g_ob
+        ADRL    x0, s_h_retry0
+        bl      ob_s
+        LDG     x0, g_open_wait
+        bl      ob_u
+        LDG     x9, g_ob
+        strb    wzr, [x9]
+        STG     x21, g_ob
+        ADRL    x2, g_open_hdr
+4:      mov     w0, w20
         ADRL    x1, s_ct_json
         bl      http_reply
         LEAVE
@@ -1203,6 +1308,11 @@ s_p_event:      .asciz "/v1/internal/power/event"
 s_p_event_end:
 s_p_attest:     .asciz "/v1/attestation"
 s_t_server:     .asciz "server_error"
+s_one:          .asciz "1"
+s_h_retry0:     .asciz "\r\nRetry-After: "
+s_c_rate:       .asciz "rate_limited"
+s_m_open_many:  .asciz "evidence without a token: too many requests"
+s_m_open_busy:  .asciz "evidence without a token: only while the server has nothing else to do; try again"
 s_off:          .asciz "{\"status\":\"powering off\"}\n"
 s_reboot:       .asciz "{\"status\":\"rebooting\"}\n"
 s_c_busy:       .asciz "busy"
@@ -1254,6 +1364,7 @@ s_st_403:       .asciz "Forbidden"
 s_st_404:       .asciz "Not Found"
 s_st_405:       .asciz "Method Not Allowed"
 s_st_413:       .asciz "Request Entity Too Large"
+s_st_429:       .asciz "Too Many Requests"
 s_st_431:       .asciz "Request Header Fields Too Large"
 s_st_500:       .asciz "Internal Server Error"
 s_st_503:       .asciz "Service Unavailable"
@@ -1262,7 +1373,7 @@ s_st_503:       .asciz "Service Unavailable"
         .balign 8
 status_tab:
         .quad   200, s_st_200, 400, s_st_400, 401, s_st_401, 403, s_st_403, 404, s_st_404
-        .quad   405, s_st_405, 413, s_st_413, 431, s_st_431, 503, s_st_503
+        .quad   405, s_st_405, 413, s_st_413, 429, s_st_429, 431, s_st_431, 503, s_st_503
         .quad   0, s_st_500
 
         .bss
@@ -1273,6 +1384,12 @@ g_content:      .quad 0
 g_content_len:  .quad 0
 g_utf:          .quad 0
 g_utf_len:      .quad 0
+g_open:         .quad 0                         // 1: evidence without the token
+g_open_now:     .quad 0                         // the request attest_http has is one of those
+g_open_used:    .quad 0                         // places taken, of OPEN_BURST
+g_open_last:    .quad 0                         // ns: since when the next one comes back
+g_open_wait:    .quad 0                         // seconds for Retry-After on a 429
+g_open_hdr:     .skip 32
 g_http_method:  .skip 8
 g_http_path:    .skip 64
 g_hdr:          .skip 512

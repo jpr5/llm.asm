@@ -101,31 +101,22 @@ else
 fi
 wsha=$(sha "$WEIGHTS")
 sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" >> "$cfg"
-extra=0 plejson=
+plejson=
 if [ -n "${PLE:-}" ]; then
 	command -v go >/dev/null 2>&1 || die "PLE= needs go (tie-crc)"
 	"$top/build/tie-crc" write --part "$split" -o "$tmp/PLE.CRC" "$PLE"
-	plesha=$(sha "$PLE") extra=$(( $(size "$PLE") + $(size "$tmp/PLE.CRC") ))
+	plesha=$(sha "$PLE")
 	KEY=ple sh "$top/scripts/dist/receipt-cfg.sh" "$tmp/PLE.CRC" "$plesha" "" "" >> "$cfg"
 	plejson=",\"ple_file\":\"PLE.GGUF\",\"ple_bytes\":$(size "$PLE"),\"ple_sha256\":\"$plesha\""
 fi
 
-EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) + extra )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+# The model lies first on the disk, so that its blocks are the same in every release's image
+# (mkimage.sh, MODEL_FIRST), and the same files give the same image
+export TZ=UTC0 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-315619200}"
+EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+	MODEL_FIRST=yes PLE_FILE=${PLE:-} PLE_CRC=$tmp/PLE.CRC \
 	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
 sh "$top/scripts/gpu/firmware.sh" install "$img@@1M"
-if [ -n "${PLE:-}" ]; then
-	export MTOOLS_SKIP_CHECK=1
-	mcopy -i "$img@@1M" "$tmp/PLE.CRC" ::/PLE.CRC
-	left=$(size "$PLE") n=1 at=0
-	while [ "$left" -gt 0 ]; do
-		part=$split; [ "$left" -gt "$part" ] || part=$left
-		dst=PLE.GGUF; [ "$n" -eq 1 ] || dst=PLE.GGUF.$n
-		tail -c "+$((at + 1))" "$PLE" | head -c "$part" > "$tmp/ple.part"
-		mcopy -i "$img@@1M" "$tmp/ple.part" "::/$dst"
-		rm "$tmp/ple.part"
-		at=$((at + part)) left=$((left - part)) n=$((n + 1))
-	done
-fi
 
 # what tie verify --expect compares. A token is no part of it: that image proves nothing
 # anybody else could check.

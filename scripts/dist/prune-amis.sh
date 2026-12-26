@@ -28,7 +28,10 @@
 # PROJECT-ROW-vX.Y.Z-ARCH, or that and -FAMILY, are considered; any other name,
 # including a version with a suffix, is left alone. Versions are ordered by number (0.6.0 >
 # 0.5.10 > 0.5.9). An AMI that is not "available" is left alone. A snapshot
-# is deleted only if the account owns it and no other AMI uses it. Every
+# is deleted only if the account owns it and no other AMI uses it, and never one
+# that bases.tsv names or that has the tag tie:base: the images of all releases share
+# its model (share-aws.py). Deleting an image's own snapshot takes nothing from the
+# others: AWS keeps every block that a snapshot still needs. Every
 # action and every AMI left in place is logged; the plan is printed before
 # anything changes.
 . "$(dirname "$0")/config.sh"
@@ -42,6 +45,8 @@ for R in "$@"; do
 	case $R in [a-z][a-z]-*-[0-9]|[a-z][a-z]-gov-*-[0-9]) ;; *) die "'$R' is not an AWS region name" ;; esac
 done
 need_tool aws "the AWS CLI"
+: "${BASES:=$DIST/bases.tsv}"
+[ -f "$BASES" ] || die "no $BASES: which snapshots are shared is not known"
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TAB=$(printf '\t')
 
@@ -53,6 +58,14 @@ support_load
 PLAN=$(mktemp "${TMPDIR:-/tmp}/prune-amis.XXXXXX")
 trap 'rm -f "$PLAN" "$PLAN.seen"' EXIT
 : > "$PLAN.seen"
+
+# is_base REGION SNAP: do the images of other releases share its model? If AWS doesn't say, yes
+is_base() {
+	! grep -v '^#' "$BASES" | cut -f 3 | grep -qxF "$2" || return 0
+	_tag=$(aws ec2 describe-snapshots --region "$1" --snapshot-ids "$2" \
+	       --query "Snapshots[0].Tags[?Key=='tie:base'].Value" --output text 2>/dev/null) || return 0
+	[ -n "$_tag" ] && [ "$_tag" != None ]
+}
 
 # plan: one line per action, REGION<TAB>deregister<TAB>AMI<TAB>NAME<TAB>X.Y.Z or
 # REGION<TAB>delete-snapshot<TAB>SNAP<TAB>NAME<TAB>X.Y.Z
@@ -105,6 +118,7 @@ for R in "$@"; do
 		say "$R: remove $NAME $AMI (version $RANK of $ROW $ARCH)"
 		printf '%s\t%s\t%s\t%s\t%s\n' "$R" deregister "$AMI" "$NAME" "$V" >> "$PLAN"
 		for S in $(printf '%s' "$SNAPS" | tr ',' ' '); do
+			if is_base "$R" "$S"; then say "$R:   snapshot $S kept: a base that other images share"; continue; fi
 			MINE=$(aws ec2 describe-snapshots --region "$R" --owner-ids self --snapshot-ids "$S" \
 			       --query 'Snapshots[0].SnapshotId' --output text 2>/dev/null) || MINE=""
 			if [ "$MINE" != "$S" ]; then say "$R:   snapshot $S kept: not owned by $ACCOUNT"; continue; fi

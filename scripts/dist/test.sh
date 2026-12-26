@@ -189,6 +189,7 @@ case "$1 $2" in
 "ec2 import-snapshot") echo import-snap-1 ;;
 "ec2 describe-import-snapshot-tasks") printf 'completed\tsnap-1\n' ;;
 "ec2 describe-snapshots") case "$*" in
+	*"tie:base"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); if [ -f "$STUB/tags.fail" ]; then exit 254; fi; if grep -qx "$s" "$STUB/bases" 2>/dev/null; then echo some-row; else echo None; fi ;;
 	*"--owner-ids self"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); grep -qx "$s" "$STUB/foreign" 2>/dev/null || echo "$s" ;;
 	*) cat "$STUB/encrypted" 2>/dev/null || echo False ;; esac ;;
 "sts get-caller-identity") echo 111122223333 ;;
@@ -1421,6 +1422,15 @@ check "prune-amis: its snapshots are kept" calls_lack "--snapshot-id snap-x"
 check "prune-amis: the rest still done" calls_have "deregister-image --region us-east-1 --image-id ami-e0.5.6"
 prune_fixture; pr VERSION=0.5.9 PUBLISH=yes KEEP=1
 check "prune-amis: KEEP=1 keeps one version and the release" sh -c "grep -q 'image-id ami-a0.5.10' '$STUB/calls' && ! grep -qE 'image-id (ami-a0.6.0|ami-a0.5.9)' '$STUB/calls'"
+prune_fixture; printf 'qwen3-0.6b-q8_0\tus-west-2\tsnap-x\t1:2:3\n' > "$T/bases.tsv"; pr VERSION=0.5.9 PUBLISH=yes BASES="$T/bases.tsv"
+check "prune-amis: a snapshot that bases.tsv names is kept" calls_lack "delete-snapshot --region us-west-2 --snapshot-id snap-x"
+check "prune-amis: and its old AMI still goes" calls_have "deregister-image --region us-west-2 --image-id ami-old"
+prune_fixture; echo snap-x > "$STUB/bases"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: one with the tag of a base is kept" sh -c "! grep -q 'delete-snapshot .*snap-x' '$STUB/calls' && grep -q 'snapshot snap-x kept: a base that other images share' '$T/out'"
+rm -f "$STUB/bases"; prune_fixture; touch "$STUB/tags.fail"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: tags that can't be read: kept" calls_lack "delete-snapshot"
+rm -f "$STUB/tags.fail"; prune_fixture; pr VERSION=0.5.9 PUBLISH=yes BASES="$T/none.tsv"
+check "prune-amis: without the list of bases nothing goes" sh -c "[ $_rc -ne 0 ] && ! grep -q 'deregister-image\|delete-snapshot' '$STUB/calls'"
 pub_fixture() {   # 0.6.0 and 0.5.9 private (quota), 0.5.8 and 0.5.7 public, 0.5.6 private
 	reset
 	ami us-west-2 qwen3-0.6b-q8_0 0.6.0 arm64 ami-n60; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 arm64 ami-n59

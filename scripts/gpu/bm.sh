@@ -237,6 +237,8 @@ nasm -f elf64 $engflags -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_
 	-DBLOB_FILE="'$out/tops.blob'" $blobsyms \
 	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
+#    and its grammar of a structured answer (shared/jgram.asm)
+nasm -f elf64 -DJG_PLAT_ALLOC -I"$top/shared/" "$top/shared/jgram.asm" -o "$out/jgram.o"
 #    and its front end: the CPU engine's own tokenizers and chat templates
 #    (gpu/bm/front.asm), in its two builds, each one object with only its
 #    table global (fe_base, fe_q35)
@@ -285,7 +287,7 @@ if [ -n "${GB20X_CC:-}" ] && [ "$dir" = gb20x ]; then
 	objs="$objs $out/glue.o $out/cc.o"
 fi
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
-	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/front_base.o" "$out/front_q35.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
+	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/front_base.o" "$out/front_q35.o" "$out/math.o" "$out/jgram.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"
 truncate -s %4096 "$out/BOOTX64.EFI"
 echo "bm: $out/BOOTX64.EFI ($fam, $(stat -c %s "$out/BOOTX64.EFI") bytes, sha256 $(sha "$out/BOOTX64.EFI"))"

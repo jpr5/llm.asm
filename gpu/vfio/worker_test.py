@@ -5,17 +5,17 @@ The worker protocol of tie-gpu (gpu/vfio/worker.asm) against the protocol
 of the CPU engines (aarch64/DESIGN.md, "Worker mode"), on a GPU bound to
 vfio-pci (as root; TIE_FIRMWARE, TIE_GPU and, on a host without an IOMMU,
 TIE_GPU_FULL_HOST_ACCESS=1 from the environment; a Qwen3 or Qwen3.5 model): READY,
-the Go server's template, CHAT, TEXT and token segments, PROMPT, SCORE, max_tokens 0, every
+the Go server's template, CHAT, TEXT and token segments, PROMPT, SCORE, LOGPROBS, BIAS, GRAMMAR, max_tokens 0, every
 refusal (ERROR 5 with the reason), cancel between tokens and in the prompt,
 EOF idle and during a request, unexpected frames, the fatal errors, -c, the
 arguments, and a short pass of mutated frames (exit 0 or 5, never a signal).
 Each start boots the GPU again (vfio-pci resets it on open): about 6 s."""
-import os, random, select, struct, subprocess, sys, time
+import json, os, random, select, struct, subprocess, sys, time
 
 PROG, MODEL = sys.argv[1], sys.argv[2]
 QUICK = "--quick" in sys.argv
 GEN, CANCEL, SCORE, POINT, SPEC = 1, 2, 3, 4, 5
-READY, TOKEN, DONE, ERROR, SCORED, PROMPT = 0x81, 0x82, 0x83, 0x84, 0x85, 0x89
+READY, TOKEN, DONE, ERROR, SCORED, LOGPROB, PROMPT = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x89
 RESET, THINK, SEED, LOGPROBS, BIAS, GRAMMAR, WANT_PROMPT = 1, 2, 4, 8, 16, 32, 64
 fails = []
 
@@ -70,7 +70,7 @@ class W:
 
     def until_done(self):
         """frames up to DONE or ERROR -> (tokens [(id, bytes)], done tuple or None, error (code, msg) or None)"""
-        toks, self.prompt, self.scored = [], [], []
+        toks, self.prompt, self.scored, self.lps = [], [], [], []
         while True:
             t, _, p = self.read()
             if t == TOKEN:
@@ -79,6 +79,15 @@ class W:
                 toks.append((i, p[8:]))
             elif t == PROMPT:
                 self.prompt += struct.unpack("<%dI" % (len(p) // 4), p)
+            elif t == LOGPROB:                  # {f64 ln p, u32 n, u32 0, n x {u32 id, u32 bytes, f64 ln p, text}}
+                own, n = struct.unpack_from("<dI", p)
+                top, at = [], 16
+                for _ in range(n):
+                    i, k, x = struct.unpack_from("<IId", p, at)
+                    top.append((i, x))
+                    at += 16 + k
+                assert at == len(p)
+                self.lps.append((own, top))
             elif t == SCORED:
                 self.scored.append(struct.unpack("<IIIId", p))
             elif t == DONE:
@@ -254,9 +263,9 @@ check("SCORE: ids read: the prefix once, each group, each further id", ds is not
 
 # refusals: ERROR 5 with the reason, the worker serves on
 refusals = [
-    ("LOGPROBS", gen(segs, flags=RESET | SEED | LOGPROBS, topn=2), 5, "logprobs"),
-    ("BIAS", gen(segs, flags=RESET | SEED | BIAS, extra=struct.pack("<IIf", 1, 5, 1.0)), 5, "logit_bias"),
-    ("GRAMMAR", gen(segs, flags=RESET | SEED | GRAMMAR, extra=struct.pack("<II", 1, 0)), 5, "structured output"),
+    ("LOGPROBS of 21", gen(segs, flags=RESET | SEED | LOGPROBS, topn=21), 5, ""),
+    ("BIAS over 100", gen(segs, flags=RESET | SEED | BIAS, extra=struct.pack("<IIf", 1, 5, 100.5)), 5, ""),
+    ("GRAMMAR: a schema out of the subset", gen(segs, flags=RESET | SEED | GRAMMAR, extra=struct.pack("<II", 2, 7) + b'{"x":1}'), 14, "unsupported keyword"),
     ("SCORE without a group", frame(SCORE, struct.pack("<IIQ", 0, 1, 0) + seg_tokens([1])), 6, ""),
     ("SCORE with an empty candidate", score([seg_tokens([1]), G, C]), 9, ""),
     ("SCORE with a MARK", score([seg_tokens([1]), G, struct.pack("<II", 6, 0)]), 6, ""),
@@ -298,6 +307,33 @@ for i, seed in enumerate((42, 42, 43)):
     s[i] = (b"".join(b for _, b in toks), e)
 check("sampling: seed 42 twice the same", s[0][0] == s[1][0] and not s[0][1], repr(s[0][0][:50]))
 check("sampling: seed 43 differs", s[0][0] != s[2][0])
+
+# the host's choice over the GPU's logits: without a bias or a schema it is the GPU's own; log-probabilities, a bias, a schema
+w.send(gen(segs, max_tokens=32, flags=RESET | SEED | LOGPROBS, topn=5))
+toks, d, e = w.until_done()
+check("LOGPROBS: the answer without them, a token's own the first of its list, in falling order", b"".join(b for _, b in toks) == txt1 and len(w.lps) == len(toks)
+      and all(top[0] == (i, own) and [x for _, x in top] == sorted((x for _, x in top), reverse=True) for (i, _), (own, top) in zip(toks, w.lps)),
+      str(w.lps[:1])[:80])
+w.send(gen(segs, max_tokens=32, flags=RESET | SEED | BIAS, extra=struct.pack("<IIf", 1, 5, 0.0)))
+toks, d, e = w.until_done()
+check("BIAS of 0: the answer without it", b"".join(b for _, b in toks) == txt1)
+w.send(gen(segs, max_tokens=4, flags=RESET | SEED | BIAS, extra=struct.pack("<IIf", 1, 4242, 100.0)))
+toks, d, e = w.until_done()
+check("BIAS of 100 on id 4242: every token", [i for i, _ in toks] == [4242] * 4, str(toks)[:80])
+schema = json.dumps({"type": "object", "properties": {"city": {"type": "string", "maxLength": 20}, "big": {"type": "boolean"}, "size": {"enum": ["S", "M", "L"]}},
+                     "required": ["city", "big", "size"], "additionalProperties": False}).encode()
+for what, temp in (("greedy", 0.0), ("sampled", 0.9)):
+    w.send(gen(segs, max_tokens=200, temp=temp, flags=RESET | SEED | GRAMMAR | LOGPROBS, topn=2, extra=struct.pack("<II", 2, len(schema)) + schema))
+    toks, d, e = w.until_done()
+    text = b"".join(b for _, b in toks)
+    try:
+        v = json.loads(text)
+    except ValueError:
+        v = {}
+    check("GRAMMAR, %s: a value of the schema" % what, d is not None and d[0] == 1 and list(v) == ["city", "big", "size"] and v["size"] in "SML" and len(w.lps) == len(toks), repr(text[:80]))
+w.send(gen(segs, max_tokens=32))
+toks, d, e = w.until_done()
+check("after them: the same answer", b"".join(b for _, b in toks) == txt1 and not w.lps)
 
 # cancel between tokens
 w.send(gen(segs, max_tokens=400))

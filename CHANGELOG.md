@@ -42,6 +42,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - A schema whose texts aren't valid UTF-8: refused with a 400, as JSON has to be UTF-8.
   - `maxLength` and `minLength` count an emoji as one character, however it is written.  Half a character, such as `\ud83d` alone, can't come any more; some JSON readers refuse it.
 - A JSON Schema with a long `enum`, or with `minItems` above `maxItems` inside each other many times over, took the server longer to read than it should.
+- An answer that ran into the server's time limit in the very moment it ended could come back as a whole one with its last words missing.  It is the 504 of every other timeout now.
 - On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.

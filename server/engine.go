@@ -723,7 +723,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 	if h.onSent != nil {
 		h.onSent()
 	}
-	cancelled := false
+	cancelled, dropped := false, false
 	var cancelDeadline <-chan time.Time
 	ctxDone := ctx.Done()
 	cancel := func() {
@@ -764,10 +764,10 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 					}
 					lastTok = now
 				}
-				if !cancelled {
-					if err := onToken(id, b); err != nil {
-						cancel()
-					}
+				if cancelled {
+					dropped = true
+				} else if err := onToken(id, b); err != nil {
+					cancel()
 				}
 			case frameLogprobs:
 				lp, err := parseLogprobs(f.payload)
@@ -812,6 +812,9 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 				if err != nil {
 					s.fail(p)
 					return nil, err
+				}
+				if dropped { // it ended by itself before the cancel arrived, but not all of it was passed on: no whole answer
+					d.Stop = stopCancelled
 				}
 				return &d, nil
 			case frameError:

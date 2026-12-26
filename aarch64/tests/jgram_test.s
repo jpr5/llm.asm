@@ -11,6 +11,8 @@
 //   K  u32 id: jg_check                           -> u32
 //   A  u32 id: jg_accept                          -> u32
 //   T  u32 n: the mask n times                    -> u64 nanoseconds
+//   E  the last token's events                    -> bytes
+//   N  the notes of the last compile              -> bytes
 //   Q  exit
 // ============================================================================
 
@@ -119,6 +121,10 @@ _start:
         b.eq    .Laccept
         cmp     w19, #'T'
         b.eq    .Ltime
+        cmp     w19, #'E'
+        b.eq    .Levents
+        cmp     w19, #'N'
+        b.eq    .Lnotes
         b       .Lquit
 
 .Lvocab:
@@ -296,6 +302,17 @@ now_ns:
         str     w0, [x9]
         mov     x0, x9
         mov     x1, #4
+        bl      reply
+        b       .Lloop
+
+.Levents:
+        mov     x0, x22
+        bl      jg_events
+        bl      reply
+        b       .Lloop
+.Lnotes:
+        mov     x0, x22
+        bl      jg_notes
         bl      reply
         b       .Lloop
 

@@ -544,6 +544,10 @@ fe_pick:
     lea rdi,[rdi+FR_PICK]
     jmp pick_token
 
+fe_told:
+    lea rdi,[rdi+FR_PICK]
+    jmp pick_told
+
 fe_logprobs:
     sub rsp,8
     lea rdi,[rdi+FR_PICK]
@@ -600,7 +604,7 @@ align 8
 gguf_ops:       dq gguf_read, gguf_alloc, gguf_free
 FE_NAME:
     dq fe_init, fe_encode, fe_piece, fe_user, fe_chat, fe_ready, info, fe_reply
-    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs
+    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs, fe_told, pick_named
 align 4
 qids:                                   ; Qwen3's (server/template.go); the Qwen3.5
 %ifdef QWEN35                           ; build's from the file, "system" as text

@@ -3500,7 +3500,8 @@ All integers little-endian. Every frame is an 8-byte header plus payload:
 Front end -> engine: `0x01` GENERATE, `0x02` CANCEL (empty payload),
 `0x03` SCORE, `0x04` POINT.
 Engine -> front end: `0x81` READY, `0x82` TOKEN, `0x83` DONE, `0x84` ERROR,
-`0x85` SCORED, `0x86` LOGPROBS, `0x87` HIDDEN.
+`0x85` SCORED, `0x86` LOGPROBS, `0x87` HIDDEN, `0x89` PROMPT, `0x8A` CALL,
+`0x8B` NOTES.
 
 **READY** (sent once after the model is loaded and the pool started;
 36 bytes): u32 protocol version, vocab size, context length (`max_seq`
@@ -3563,18 +3564,33 @@ of it: greedy takes the argmax if the grammar takes all its bytes, else (and
 always when sampling or with LOGPROBS) the logits of the refused ids become
 -inf before the argmax or the sampler; the end-of-text ids are allowed only
 once the value is complete, and only they once it is. LOGPROBS then describe
-the masked logits. A kind other than 1 or 2, or kind 1 with n > 0, is ERROR
+the masked logits. A kind other than 1, 2 or 3, or kind 1 with n > 0, is ERROR
 5; a block that does not fit the payload, ERROR 6; a schema the compiler
 refuses, ERROR 14 with its message (`schema/<path>: <reason>`, at most 239
-bytes); no memory for the slot's 1 MiB arena or the vocabulary tables (built
+bytes); no memory for the slot's arena or the vocabulary tables (built
 once, at the first grammar), ERROR 12.
+
+Kind 3 is a program for tools: the states an answer goes through, in each of
+them free text, or a few fixed texts and control tokens that lead to the next
+one, and around that the functions' schemas. `scripts/jgram_ref.py` ("Tools")
+has its layout and the forms of the models; the front end writes it, and the
+engine checks every number in it (ERROR 14, `tools: not a program`, or
+`tools: no token NAME`). A schema's error is ERROR 14 with `tool N:` in front;
+in a schema whose flag strict is 0 it gives way instead and becomes a line of
+the NOTES frame. A schema's flag 2 says that the model writes the arguments one
+by one (`<parameter=NAME>`, the value, `</parameter>`; Qwen3.5 to Qwen4) and a
+text as it is, without quotes; the engine tells the front end the JSON object
+that they are. A control token of the program never comes as text, and the
+end-of-text ids come only in the states that allow them.
 
 Segment: u32 kind, u32 n, then data (no padding).
 Kind 1 TOKENS: n token ids (u32 each, each < vocab size).
 Kind 2 TEXT: n bytes of UTF-8 (any bytes), encoded with the built-in BPE, no
 template (as `--raw`). Kind 3 CHAT: n bytes, no NUL, wrapped exactly like a
 CLI prompt (`tok_build_chat_prompt`: user turn, assistant header, empty think
-block unless THINK). Segments are concatenated into the prompt.
+block unless THINK). Kind 7 NAMED: n bytes, the text of one token, such as
+`<tool_call>`: the first token of the vocabulary with exactly this text (ERROR
+7: there is none). Segments are concatenated into the prompt.
 
 Validation, in order; a failure answers with ERROR and the worker keeps
 serving: fixed part present, flags, max_tokens, temperature, top_p (NaN is
@@ -3609,6 +3625,18 @@ other bytes, the slot starts empty, as after RESET alone, and nothing says that
 something was there. The server makes the 32 bytes (`server/keep.go`); the engine only
 compares them. The answer's bytes are the same with and without
 ([docs/GPU-OPS.md](../docs/GPU-OPS.md#a-prompt-that-begins-like-the-last-one)).
+
+**NOTES** (type `0x8B`; for a grammar of kind 3, before the first token, and
+only if there is something to say): text, a line each, `tool N: schema/<path>:
+<reason>`, at most 1000 bytes: what the functions' schemas had to give up.
+
+**CALL** (type `0x8A`; for a grammar of kind 3, before the TOKEN frame it
+describes, after its LOGPROBS, and only if there is something to say): what
+the token is to the answer, as entries {u32 op, u32 x}: 1, what the text is
+from here on (x: 0 the form's own, 1 the answer's text, 2 reasoning); 2, a call
+of function x starts; 3, a piece of its arguments, x bytes, which follow; 4, the
+arguments are complete. The first token's frame starts with what the answer
+begins with.
 
 **TOKEN** (one per generated token, written as soon as it is sampled):
 u32 token id, u32 n, n raw token bytes (a token can hold part of a UTF-8

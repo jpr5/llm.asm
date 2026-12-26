@@ -6,7 +6,7 @@ without a GPU: TIE_GPU's graphs are written by a test's model (runtime/ops/null_
 answer hangs on every token before it in its slot.  In exact mode.
 
   crowd    clients at random for N seconds: answers whole and streamed, greedy and sampled, with log-probabilities, a schema, a
-           receipt or the turn's end as a stop; chats whose prompt's start is kept, and is taken by others; decisions, which run alone;
+           receipt or the turn's end as a stop; calls of tools, that have to come or that the model starts itself; chats whose prompt's start is kept, and is taken by others; decisions, which run alone;
            refusals (a stop word, a prompt over the context, no JSON); clients that go away while they wait, while
            their prompt is read, in the middle of an answer, or that stop reading; more requests than the queue holds
            - every answer is the one that a server with one slot and no cache gives, and what a client that left had of
@@ -34,7 +34,10 @@ import tempfile
 import threading
 import time
 
-WAIT, CTX = 20, 512
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from choice_test import TOOLS, calls_fit                                # noqa: E402
+
+WAIT, CTX, CALL = 20, 1536, 151657              # (the id of <tool_call> in synth-q3-tools.gguf)
 END = "<|im_end|>"
 bad = []
 
@@ -113,14 +116,14 @@ class Server:
 
 def plain(body):
     """the request as the server with one slot gets it: whole, nobody's"""
-    return json.dumps({k: v for k, v in body.items() if k not in ("stream", "stream_options", "prompt_cache_key")}, sort_keys=True)
+    return json.dumps({k: v for k, v in body.items() if k not in ("stream", "stream_options", "prompt_cache_key")})      # (the order of tools' keys is in the prompt)
 
 
 def facts(answer):
     """what has to be the same whoever runs beside it"""
     c = answer["choices"][0]
     r = answer.get("receipt")
-    return {"text": c["message"]["content"], "why": c["finish_reason"], "logprobs": (c.get("logprobs") or {}).get("content") or None,
+    return {"text": c["message"]["content"], "calls": [(x["function"]["name"], x["function"]["arguments"]) for x in c["message"].get("tool_calls") or []], "why": c["finish_reason"], "logprobs": (c.get("logprobs") or {}).get("content") or None,
             "n": (answer["usage"]["prompt_tokens"], answer["usage"]["completion_tokens"]),
             "receipt": r and {k: r[k] for k in ("prompt", "settings", "output")}}
 
@@ -131,7 +134,7 @@ class Crowd:
         self.srv, self.lock, self.stop = srv, threading.Lock(), False
         self.count, self.wrong, self.answers, self.parts, self.decided, self.slow = collections.Counter(), [], [], [], [], 0
         self.seed, self.beaten = seed, False    # beaten: the engine is killed, or the server stopped: errors are right
-        self.fine = {"queue_full", "rate_limited"}
+        self.fine = {"queue_full", "rate_limited", "receipt_not_ready"}     # (the last: the model file isn't hashed yet)
 
     def note(self, what, n=1):
         with self.lock:
@@ -158,11 +161,33 @@ class Crowd:
                      "b": {"type": "boolean"}}, "required": ["a", "b"], "additionalProperties": False}}})
         elif x < .55:
             b.update(receipt=True, seed=7)
+        elif x < .7:
+            self.tools(r, b)
         if r.random() < .2:
             b["stop"] = r.choice([END, [END]])
         if r.random() < .4:
             b.update(stream=True, stream_options={"include_usage": True})
         return b
+
+    def tools(self, r, b):
+        """b asks for calls: they have to come, or this model starts one by itself (a bias on <tool_call>)"""
+        b.update(tools=r.sample(TOOLS, r.randrange(1, 4)), max_tokens=r.choice([10, 60, 120, 400]))
+        b["messages"][-1]["content"] = b["messages"][-1]["content"][:60]
+        x = r.random()
+        if x < .5:
+            b["tool_choice"] = "required"
+        elif x < .65:
+            b["tool_choice"] = {"type": "function", "function": {"name": r.choice(b["tools"])["function"]["name"]}}
+        elif x < .9:
+            b["logit_bias"] = {str(CALL): 100}
+        if r.random() < .4:
+            b.update(temperature=r.choice([.5, 1.0]), seed=r.randrange(1, 1 << 30))
+        if r.random() < .2:
+            b.update(logprobs=True, top_logprobs=2)
+        if r.random() < .2:
+            b["parallel_tool_calls"] = False
+        if r.random() < .3:
+            b.update({"receipt": True}, seed=b.get("seed", 7))
 
     def connect(self, r, body, who):
         s = socket.create_connection(("127.0.0.1", self.srv.port), timeout=WAIT)
@@ -190,8 +215,8 @@ class Crowd:
 
     @classmethod
     def stream(cls, raw):
-        """a streamed answer's text so far, how it ended (None: not yet), usage, receipt, logprobs, an error"""
-        text, why, use, receipt, lp, error = "", None, None, None, None, None
+        """a streamed answer's text so far, how it ended (None: not yet), usage, receipt, logprobs, an error, its calls"""
+        text, why, use, receipt, lp, error, calls = "", None, None, None, None, None, []
         for e in cls.content(raw).split(b"\n\n")[:-1]:
             if not e.startswith(b"data: ") or e == b"data: [DONE]":
                 continue
@@ -199,11 +224,16 @@ class Crowd:
             error = d.get("error", error)
             use, receipt = d.get("usage") or use, d.get("receipt") or receipt
             for c in d.get("choices", []):
-                text += c["delta"].get("content", "")
+                text += c["delta"].get("content") or ""
+                for x in c["delta"].get("tool_calls") or []:
+                    while len(calls) <= x["index"]:
+                        calls.append({"function": {"name": "", "arguments": ""}})
+                    for k, v in x["function"].items():
+                        calls[x["index"]]["function"][k] += v
                 why = c["finish_reason"] or why
                 if c.get("logprobs"):
                     lp = (lp or []) + c["logprobs"]["content"]
-        return text, why, use, receipt, lp, error
+        return text, why, use, receipt, lp, error, calls
 
     def whole(self, r, body, who):
         """a request that its client waits for -> the answer, or None"""
@@ -241,19 +271,26 @@ class Crowd:
         if not body.get("stream"):
             answer = json.loads(self.content(raw))
         else:
-            text, why, use, receipt, lp, error = self.stream(raw)
+            text, why, use, receipt, lp, error, calls = self.stream(raw)
             if error or not why or not use:
                 self.note("an error in a stream")
                 code = error and error["code"]
                 if not self.beaten and code not in self.fine and not (code == "context_length_exceeded" and body.get("prompt_cache_key")):
                     self.fault("a stream without its end", error, body)
                 return
-            answer = {"choices": [{"message": {"content": text}, "finish_reason": why}], "usage": use}
+            answer = {"choices": [{"message": {"content": text or None if calls else text, "tool_calls": calls}, "finish_reason": why}], "usage": use}
             if lp is not None:
                 answer["choices"][0]["logprobs"] = {"content": lp, "refusal": None}
             if receipt:
                 answer["receipt"] = receipt
         self.note("streamed" if body.get("stream") else "whole")
+        if "tools" in body:
+            choice = answer["choices"][0]
+            good, calls = calls_fit(choice)
+            if not good or (choice["finish_reason"] == "tool_calls") != (bool(calls) and choice["finish_reason"] != "length"):
+                self.fault("calls that don't fit", choice, body)
+            self.note("with tools")
+            self.note("calls", len(calls))
         with self.lock:
             self.answers.append((plain(body), facts(answer)))
         return answer
@@ -291,10 +328,10 @@ class Crowd:
             return
         self.note("left")
         if raw.startswith(b"HTTP/1.1 200") and b"event-stream" in raw:
-            text = self.stream(raw)[0]
-            if text:
+            text, *_, calls = self.stream(raw)
+            if text or calls:
                 with self.lock:
-                    self.parts.append((plain(body), text))
+                    self.parts.append((plain(body), text, [(x["function"]["name"], x["function"]["arguments"]) for x in calls]))
 
     def refused(self, r, who):
         b, want = r.choice([(dict(messages=[{"role": "user", "content": "x"}], stop=["ab"]), 400), ({"messages": []}, 400), (None, 400),
@@ -318,13 +355,16 @@ class Crowd:
 
     def chat(self, r, who):
         """a chat: each message with all before it, its start kept, while others come between"""
-        key = "%032x" % r.getrandbits(128)
+        key, tools = "%032x" % r.getrandbits(128), r.sample(TOOLS, 2) if r.random() < .4 else None
         msgs = [{"role": "system", "content": self.words(r, 30)}]
         for _ in range(r.randrange(2, 5)):
             msgs.append({"role": "user", "content": self.words(r, r.choice([4, 25]))})
             b = {"messages": list(msgs), "max_tokens": r.choice([5, 20]), "prompt_cache_key": key, "stream": r.random() < .3}
             if b["stream"]:
                 b["stream_options"] = {"include_usage": True}
+            if tools:                               # (the results of its calls are in the next message's prompt)
+                b.update(tools=tools, max_tokens=r.choice([20, 100]))
+                b.update({"tool_choice": "required"} if r.random() < .5 else {"logit_bias": {str(CALL): 100}} if r.random() < .5 else {})
             if r.random() < .2:
                 self.leaves(r, dict(b), who)
             a = self.whole(r, b, who)
@@ -336,7 +376,14 @@ class Crowd:
             self.note("chats' messages")
             self.note("tokens kept", kept or 0)
             self.note("starts kept", bool(kept))
-            msgs.append({"role": "assistant", "content": a["choices"][0]["message"]["content"] or "-"})
+            said = a["choices"][0]["message"]
+            if a["choices"][0]["finish_reason"] == "tool_calls":
+                calls = [dict(x, id="c%d" % i, type="function") for i, x in enumerate(said["tool_calls"])]
+                msgs.append({"role": "assistant", "content": said["content"], "tool_calls": calls})
+                msgs += [{"role": "tool", "tool_call_id": x["id"], "content": self.words(r, 3)} for x in calls]
+                self.note("results of calls", len(calls))
+            else:
+                msgs.append({"role": "assistant", "content": said["content"] or "-"})
             if r.random() < .1:
                 msgs[1]["content"] = "x"            # (an edited one: they part early)
             if self.stop:
@@ -392,9 +439,12 @@ def compare(c, one, most=10 ** 9):
         w = alone(b)
         if f != w:
             off.append((differ(f, w), b))
-    for b, text in c.parts[:most]:
-        if not alone(b)["text"].startswith(text.rstrip("\ufffd")):
-            off.append(("a part", text, want[b]["text"], b))
+    for b, text, calls in c.parts[:most]:
+        w = alone(b)
+        whole = w.get("calls", [])
+        if not (w["text"] or "").startswith(text.rstrip("\ufffd")) or len(calls) > len(whole) or calls[:-1] != whole[:max(0, len(calls) - 1)] or \
+                calls and (calls[-1][0] != whole[len(calls) - 1][0] or not whole[len(calls) - 1][1].startswith(calls[-1][1].rstrip("\ufffd"))):
+            off.append(("a part", text, calls, w, b))
     for b, d in c.decided[:most]:
         st, raw = one.ask("POST", "/v1/decide", b)
         if st != 200 or strip(json.loads(raw)) != strip(d):

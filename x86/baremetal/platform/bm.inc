@@ -283,6 +283,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define WT_LOGPROBS     0x86            ; ln p of the token that follows, and of the likeliest (the worker protocol)
 %define WT_HIDDEN       0x87
 %define WT_PROMPT       0x89
+%define WT_CALL         0x8A
+%define WT_NOTES        0x8B
 %define WS_SCORED       6               ; DONE stops of SCORE and POINT
 %define WS_POINTED      7
 %define GRF_THINK       1

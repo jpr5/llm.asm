@@ -13,7 +13,8 @@
 ;       has one. A GENERATE's fixed part is the caller's to check; its
 ;       sampling comes in the request, as for engine_start; its bias and its
 ;       grammar are read here (front.asm fe_fields), and its log-probabilities
-;       go to GR_RESULT, before their token
+;       go to GR_RESULT, before their token, and so does what a token adds to a
+;       call of a tool (CALL)
 ; ============================================================================
 %define SEG_TOKENS      1
 %define SEG_TEXT        2
@@ -21,6 +22,7 @@
 %define SEG_GROUP       4
 %define SEG_CAND        5
 %define SEG_MARK        6
+%define SEG_NAMED       7
 %define MAX_SEGS        4096
 %define MAX_MARKS       1024
 %define PWE_FIELD       5
@@ -180,6 +182,8 @@ seg_parse:
     mov r8d,[rbx+r13]                   ; kind
     mov edx,[rbx+r13+4]                 ; ids or bytes
     mov r13,rcx
+    cmp r8d,SEG_NAMED
+    je .named
     cmp r8d,SEG_GROUP
     jae .mark
     cmp edx,FRAME_MAX
@@ -272,6 +276,27 @@ seg_parse:
     mov rax,[rel g_fe]
     call [rax+FE_USER]
     jmp .enc
+.named:                                 ; one token, by its text
+    lea r9,[r13+rdx]
+    cmp r9,r12
+    ja .r
+    mov eax,PWE_LONG
+    cmp r14,FRAME_MAX
+    jae .r
+    lea rdi,[rbx+r13]
+    mov rsi,rdx
+    mov r13,r9
+    mov rax,[rel g_fe]
+    call [rax+FE_NAMED]
+    test rax,rax
+    js .no_token
+    mov rcx,[rel g_ids]
+    mov [rcx+r14*4],eax
+    inc r14
+    jmp .seg
+.no_token:
+    mov eax,PWE_TOKEN
+    jmp .r
 .mark:                                  ; GROUP, and CAND in a SCORE, MARK in a POINT
     cmp ebp,GK_SCORE
     jb .r

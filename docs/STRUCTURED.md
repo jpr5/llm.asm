@@ -2,7 +2,7 @@
 
 `POST /v1/chat/completions` takes OpenAI's `response_format`. With a JSON
 Schema the reply is a JSON value of that schema; with `json_object` it is a
-JSON object. The Go front end and the bare-metal images (ARM64 and x86) both
+JSON object.  To let the model call your functions, see [TOOLS.md](TOOLS.md).  The Go front end and the bare-metal images (ARM64 and x86) both
 serve it, with the same answers and the same errors.  It works on CPUs and on
 [NVIDIA GPUs](#on-a-gpu); on a Mac's GPU it's refused.
 
@@ -204,7 +204,8 @@ matcher takes each of its bytes in turn.
   15 characters, for `maxLength`), copied whole, and only the rest are
   walked.
 - The vocabulary tables are built once per process, at the first request
-  with a schema; a grammar lives in a 1 MiB arena per slot.
+  with a schema; a grammar lives in an arena of its own per slot.  It has room
+  for 4 MiB and takes only the memory that the schema needs.
 - A pattern step is the same work in every state: the next state is 16
   table lookups (the follow sets of each 4 positions) and one mask of the
   positions that take the character.

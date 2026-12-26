@@ -17,7 +17,7 @@ rm -rf build/gpu/bm/null build/gpu/vfio/null-linux	# (nothing of the test left i
 m=$(mktemp -d)
 trap 'rm -rf "$m"' EXIT
 set --
-for f in ${CHOICE_MODELS:-phi3-g4 gr-g4 ll-g4 q35-g4 gptoss mu-g16 gm-g16}; do
+for f in ${CHOICE_MODELS:-phi3-g4 gr-g4 ll-g4 q35-g4 gptoss q3-tools q35-tools mu-g16 gm-g16}; do
 	python3 tests/exact/gpu/gen_fam_gguf.py --out "$m" --only synth-$f.gguf
 	set -- "$@" "$m/synth-$f.gguf"
 done

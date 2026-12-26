@@ -37,6 +37,8 @@ NOLIMIT = 0xFFFFFFFF
 
 # node kinds
 K_OBJ, K_ARR, K_STR, K_NUM, K_LIT, K_ANYOF, K_REF = 1, 2, 3, 4, 5, 6, 7
+K_STATE = 8                 # a state of a tools program (below)
+K_XOBJ, K_XSTR, K_XLIT, K_XANY = 9, 10, 11, 12     # arguments written as <parameter=NAME> VALUE </parameter> (below)
 # first-byte classes
 C_OBJ, C_ARR, C_STR, C_NUM, C_TRUE, C_FALSE, C_NULL = 1, 2, 4, 8, 16, 32, 64
 C_ALL = 127
@@ -64,6 +66,10 @@ def byte_class(b):
 
 class SchemaError(Exception):
     pass
+
+
+class Fatal(SchemaError):
+    """refused even where a schema's unknown parts are let through"""
 
 
 # ============================================================================
@@ -699,6 +705,8 @@ class Compiler:
         self.nest = 0        # compile() calls open
         self.npat = 0        # patterns compiled
         self.nodes = []      # what values lie inside of: objects, arrays and choices, those inside first
+        self.loose = False   # a tool without "strict": see compile()
+        self.notes = []
 
     def raw(self, d):
         return self.src[d.start:d.end]
@@ -708,6 +716,12 @@ class Compiler:
         for seg in self.path:
             p += b"/" + seg
         raise SchemaError(p.decode("latin1") + ": " + msg)
+
+    def note(self, msg):
+        try:
+            self.err(msg)
+        except SchemaError as e:
+            self.notes.append(str(e))
 
     def any_node(self):
         if self.anynode is None:
@@ -739,14 +753,48 @@ class Compiler:
         return int(r)
 
     def compile(self, d):
+        """Loose: an error gives way.  A schema that is refused is compiled again from its "type", "properties",
+        "required" and "items" alone, and if that is refused too it is any value of its type, or any value.  Each
+        time the message is noted: what is written there still is JSON, but not held to all of the schema."""
         self.nest += 1
         if self.nest > MAX_NEST:
+            if self.loose:
+                self.nest -= 1
+                self.notes.append("schema nested too deeply")
+                return self.any_node()
             raise SchemaError("schema nested too deeply")
-        r = self.compile1(d)
+        if self.loose:
+            saved = (list(self.path), self.nest, len(self.notes))
+            for bare in (False, True):
+                try:
+                    r = self.compile1(d, bare)
+                    break
+                except Fatal:
+                    raise
+                except SchemaError as e:
+                    self.path, self.nest = list(saved[0]), saved[1]
+                    del self.notes[saved[2] + bare:]
+                    if not bare:
+                        self.notes.append(str(e))
+            else:
+                r = self.of_type(d)
+        else:
+            r = self.compile1(d)
         self.nest -= 1
         return r
 
-    def compile1(self, d):
+    def of_type(self, d):
+        """any value of the schema's "type", if it names one, or any value"""
+        a = self.any_node()
+        if d.t == D_OBJ:
+            for k, v in zip(d.keys, d.kids):
+                if self.raw(k) == b'"type"' and v.t == D_STR:
+                    t = self.raw(v)[1:-1]
+                    if t in TYPES[:4]:
+                        return a.br[TYPES.index(t)]
+        return a
+
+    def compile1(self, d, bare=False):
         if d.t != D_OBJ:
             self.err("schemas must be objects")
         kw = {}
@@ -755,8 +803,21 @@ class Compiler:
             if name in ANNOT:
                 continue
             if name not in HANDLED:
+                if self.loose:
+                    if not bare:
+                        self.note('unsupported keyword "%s"' % name.decode("latin1"))
+                    continue
                 self.err('unsupported keyword "%s"' % name.decode("latin1"))
             kw[name] = v
+        if self.loose:
+            if b"uniqueItems" in kw and kw[b"uniqueItems"].t != D_FALSE:
+                if not bare:
+                    self.note('"uniqueItems" is not supported')
+                del kw[b"uniqueItems"]
+            if b"additionalProperties" in kw and b"properties" in kw and kw[b"properties"].t == D_OBJ and kw[b"properties"].kids:
+                del kw[b"additionalProperties"]         # the names in "properties" alone: an object of the schema all the same
+            if bare:
+                kw = {k: v for k, v in kw.items() if k in (b"type", b"properties", b"required", b"items")}
         others = len([k for k in kw if k not in (b"$defs", b"definitions")])
 
         if b"$ref" in kw:
@@ -1023,7 +1084,11 @@ class Compiler:
         for k in v.kids:
             r = self.raw(k)
             if r not in names:
-                self.err('required property %s is not in "properties"' % r.decode("latin1"))
+                m = 'required property %s is not in "properties"' % r.decode("latin1")
+                if self.loose:
+                    self.note(m)
+                    continue
+                self.err(m)
             mask |= 1 << names.index(r)
         return mask
 
@@ -1126,9 +1191,9 @@ def resolve(n):
 # and so does whatever leads to one, a name or a comma: an answer never comes to a place where nothing may follow.
 def need(n):
     n = resolve(n)
-    if n.kind in (K_STR, K_NUM, K_LIT) or n.kind == K_OBJ and n.anykeys:
-        return 1
-    return n.need
+    if n.kind in (K_ANYOF, K_ARR) or n.kind in (K_OBJ, K_XOBJ) and not n.anykeys:
+        return n.need
+    return 1
 
 
 def need_now(n):
@@ -1166,8 +1231,11 @@ def compile_schema(kind, src):
         return Compiler(b"").gobj()
     if len(src) > MAX_SCHEMA:
         raise SchemaError("schema too large (at most %d bytes)" % MAX_SCHEMA)
+    return compile_doc(Compiler(src), src)
+
+
+def compile_doc(c, src, used=0):
     d = parse_json(src)
-    c = Compiler(src)
     c.defs[None] = [d, None]
     if d.t == D_OBJ:
         for k, v in zip(d.keys, d.kids):
@@ -1193,9 +1261,301 @@ def compile_schema(kind, src):
             seen |= k
         n.cls = seen
     set_needs(c.nodes)
-    if not fits(root, 0):
+    if not fits(root, used):
         raise SchemaError("schema: no value of it ends within %d levels" % MAX_DEPTH)
     return root
+
+
+# ============================================================================
+# Tools: a program of states around the tools' schemas (docs/STRUCTURED.md, "Tools").  The front end writes it (one form
+# a model family), the engine checks it.  In a state the model writes free text, or one of a few fixed texts, or a
+# control token that leads on.  A fixed text with a tool's name in it chooses the tool, and there or further on its
+# arguments start: a value of that tool's schema, after which the program goes on in the next state.
+#
+#   u32 version = 1, states, texts, tokens, values, string bytes, first state, 0
+#   states   {u32 flags, first text, texts, first token, tokens}
+#   texts    {u32 offset, length, next state, T_START | value + 1 or 0}   sorted by bytes in a state, none the start of another
+#   tokens   {u32 offset, length, next state, T_START or 0}               a token of the vocabulary, by its text
+#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML
+#   the strings
+# ============================================================================
+S_FREE, S_END1, S_END2 = 1, 2, 4        # free text; the first / second end-of-text id may come
+T_START = 1 << 31                       # the chosen tool's arguments start here
+S_OUT = 8                               # shift: what the state's text is, 0 structure, 1 content, 2 reasoning
+MAX_STATES, MAX_TEXTS, MAX_NAMED, MAX_VALUES, MAX_TEXTLEN = 64, 1024, 64, 128, 1024
+MAX_NOTES = 1000
+E_OUT, E_CALL, E_ARGS, E_END = 1, 2, 3, 4
+
+
+class Program:
+    def __init__(self, first, controls, values, notes):
+        self.first, self.controls, self.values, self.notes = first, controls, values, notes
+
+
+# ---- arguments as XML ----
+# Qwen3.5 and those after it write a call's arguments one by one, <parameter=NAME>\nVALUE\n</parameter>\n, and
+# </function> after the last.  A VALUE is JSON, but a text stands there as it is, without quotes or escapes, and ends
+# where END_PAR first comes.  What the engine tells of the arguments (E_ARGS) is the JSON object that they are.
+#   A choice between a text and something else: { and [ begin an object and an array if the schema has one there, null alone is null
+#   if it may be, and everything else is a text.
+V_XML = 2
+OPEN_PAR, END_PAR, CLOSE_FN = b"<parameter=", b"\n</parameter>", b"</function>"
+MAX_XTEXT = 1024            # bytes of a name or a value of "enum", as the schema has it
+
+
+def xml_text(raw):
+    """a string of the schema as the text that stands for it, or None: it can't"""
+    try:
+        t = json_text(raw)
+    except UnicodeError:
+        return None
+    return t if END_PAR not in t else None
+
+
+def json_text(raw):
+    """a JSON string token -> its text in UTF-8 (UnicodeError: half a pair of \\u escapes)"""
+    out, i = bytearray(), 1
+    while i < len(raw) - 1:
+        c = raw[i]
+        i += 1
+        if c != 0x5C:
+            out.append(c)
+            continue
+        e = raw[i]
+        i += 1
+        if e != 0x75:
+            out.append({0x62: 8, 0x66: 12, 0x6E: 10, 0x72: 13, 0x74: 9}.get(e, e))
+            continue
+        v = int(raw[i:i + 4], 16)
+        i += 4
+        if 0xD800 <= v < 0xDC00 and raw[i:i + 2] == b"\\u" and 0xDC00 <= int(raw[i + 2:i + 6], 16) < 0xE000:
+            v = 0x10000 + ((v - 0xD800) << 10) + int(raw[i + 2:i + 6], 16) - 0xDC00
+            i += 6
+        out += chr(v).encode("utf-8")
+    return bytes(out)
+
+
+def xml_object(o):
+    if o.anykeys:
+        return mk(K_XOBJ, anykeys=True, props=[], req=0, valnode=xml_value(o.valnode))
+    props = []
+    for name, child in o.props:
+        t = xml_text(name) if len(name) <= MAX_XTEXT else None
+        if not t or min(t) < 0x20 or b">" in t:
+            raise SchemaError("schema: a name in \"properties\" doesn't fit this model's calls")
+        props.append((t, name, xml_value(child)))
+    return mk(K_XOBJ, anykeys=False, props=props, req=o.req, need=o.need)       # (its values need no more than as JSON)
+
+
+def xml_value(n):
+    def leaf(n, c):
+        """the branch that takes values of this class, or None"""
+        n = resolve(n)
+        while n.kind == K_ANYOF:
+            br = [b for b in n.br if node_cls(b) & c]
+            if not br:
+                return None
+            n = resolve(br[0])
+        return n if n.cls & c else None
+
+    n = resolve(n)
+    s = leaf(n, C_STR)
+    if s is None:
+        return n
+    null = leaf(n, C_NULL) is not None
+    if s.kind == K_STR:
+        x = mk(K_XSTR, minlen=s.minlen, maxlen=s.maxlen, rx=s.rx, room=getattr(s, "room", None), null=null)
+    else:
+        lits = []
+        for l in s.lits + ([b"null"] if null and b"null" not in s.lits else []):
+            t = xml_text(l) if l[:1] == b'"' else l
+            if t is None or len(l) > MAX_XTEXT:
+                raise SchemaError("schema: a value of \"enum\" or \"const\" doesn't fit this model's calls")
+            if t + END_PAR not in [x[0] for x in lits]:
+                lits.append((t + END_PAR, l))
+        x = mk(K_XLIT, lits=sorted(lits, key=lambda x: x[0]))
+    # what starts on the third level and has no room to end there isn't offered: { and [ begin a text then
+    o, a = (x if x and fits(x, 2) else None for x in (leaf(n, C_OBJ), leaf(n, C_ARR)))
+    return mk(K_XANY, obj=o, arr=a, str=x) if o or a else x
+
+
+def compile_tools(src, toks):
+    """the program's text -> Program (its notes: what a schema that isn't strict had to give up)"""
+    import struct
+    bad = SchemaError("tools: not a program")
+    if len(src) < 32:
+        raise bad
+    ver, ns, nl, nt, nv, nstr, first, zero = struct.unpack_from("<8I", src)
+    if ver != 1 or zero or not 1 <= ns <= MAX_STATES or nl > MAX_TEXTS or nt > MAX_NAMED or nv > MAX_VALUES or first >= ns:
+        raise bad
+    at = [32, 32 + 20 * ns]
+    at += [at[1] + 16 * nl]
+    at += [at[2] + 16 * nt]
+    at += [at[3] + 12 * nv]
+    if at[4] + nstr != len(src):
+        raise bad
+
+    def string(off, n):
+        if off > nstr or n > nstr - off:
+            raise bad
+        return src[at[4] + off:at[4] + off + n]
+
+    states = [mk(K_STATE, lits=[], toks={}, flags=0) for _ in range(ns)]
+    texts = []
+    for i in range(nl):
+        off, n, nxt, val = struct.unpack_from("<4I", src, at[1] + 16 * i)
+        if not 1 <= n <= MAX_TEXTLEN or nxt >= ns or val & ~T_START > nv:
+            raise bad
+        texts.append((string(off, n), nxt, val))
+    named = []
+    for i in range(nt):
+        off, n, nxt, go = struct.unpack_from("<4I", src, at[2] + 16 * i)
+        if not 1 <= n <= MAX_TOKLEN or nxt >= ns or go & ~T_START:
+            raise bad
+        named.append((string(off, n), nxt, go))
+    for i, st in enumerate(states):
+        fl, l0, ln, t0, tn = struct.unpack_from("<5I", src, 32 + 20 * i)
+        if fl & ~0x307 or fl >> S_OUT > 2 or l0 > nl or ln > nl - l0 or t0 > nt or tn > nt - t0 or (fl & S_FREE and ln):
+            raise bad
+        for a, b in zip(texts[l0:l0 + ln], texts[l0 + 1:l0 + ln]):
+            if a[0] >= b[0] or b[0].startswith(a[0]):
+                raise bad
+        st.flags, st.lits, st.toks = fl, texts[l0:l0 + ln], named[t0:t0 + tn]
+    ids = []
+    for name, _, _ in named:
+        if name not in toks:
+            raise SchemaError("tools: no token %s" % name.split(b"\0")[0].decode("latin1"))      # (the engine's messages end at a zero)
+        ids.append(toks.index(name))
+    values, notes = [], []
+    for i in range(nv):
+        off, n, fl = struct.unpack_from("<3I", src, at[3] + 12 * i)
+        if fl & ~(1 | V_XML):
+            raise bad
+        text = string(off, n)
+        c = Compiler(text)
+        c.loose = not fl & 1
+        try:
+            if n > MAX_SCHEMA:
+                raise SchemaError("schema too large (at most %d bytes)" % MAX_SCHEMA)
+            root = resolve(compile_doc(c, text, 1))      # (the program's state is the first level)
+            if root.kind != K_OBJ:
+                raise SchemaError("schema: the arguments must be an object")
+            if fl & V_XML:
+                root = xml_object(root)
+        except Fatal:
+            raise
+        except SchemaError as e:
+            if fl & 1:
+                raise SchemaError("tool %d: %s" % (i, e))
+            c.notes = [str(e)]
+            root = xml_object(c.gobj()) if fl & V_XML else c.gobj()
+        values.append(root)
+        notes += ["tool %d: %s" % (i, x) for x in c.notes]
+    for st in states:
+        st.lits = [(t, states[nxt], val & ~T_START, val & T_START) for t, nxt, val in st.lits]
+        st.toks = {ids[named.index(x)]: (states[x[1]], x[2]) for x in reversed(st.toks)}
+    return Program(states[first], set(ids), values, "\n".join(notes).encode("latin1")[:MAX_NOTES])
+
+
+def pack_program(states, values, more=()):
+    """states: (flags, [(text, next, tool or None, start)], [(token, next, start)]); values: (schema, strict); more: control
+    tokens that no state takes.  -> the program's text"""
+    import struct
+    strings, where = bytearray(), {}
+
+    def put(x):
+        if x not in where:
+            where[x] = len(strings)
+            strings.extend(x)
+        return where[x]
+
+    st, tx, tk, vl, nt, nk = b"", b"", b"", b"", 0, 0
+    for flags, texts, toks in states:
+        st += struct.pack("<5I", flags, nt, len(texts), nk, len(toks))
+        for text, nxt, tool, start in sorted(texts, key=lambda x: x[0]):
+            tx += struct.pack("<4I", put(text), len(text), nxt, (0 if tool is None else tool + 1) | (T_START if start else 0))
+            nt += 1
+        for name, nxt, start in toks:
+            tk += struct.pack("<4I", put(name), len(name), nxt, T_START if start else 0)
+            nk += 1
+    for name in more:
+        tk += struct.pack("<4I", put(name), len(name), 0, 0)
+        nk += 1
+    for schema, strict in values:
+        vl += struct.pack("<3I", put(schema), len(schema), strict)
+    return struct.pack("<8I", 1, len(states), nt, nk, len(values), len(strings), 0, 0) + st + tx + tk + vl + bytes(strings)
+
+
+# What an answer may be.  tools: (name, schema, strict); choice: "auto", "none", "required" or a tool's number
+O_TEXT, O_WHY = 1 << S_OUT, 2 << S_OUT
+ENDS = S_END1 | S_END2
+
+
+def form_qwen3(tools, choice, parallel, think):
+    """<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>, one or more, after text and thoughts"""
+    call, end, t0, t1 = b"<tool_call>", b"</tool_call>", b"<think>", b"</think>"
+    more, some = [end, t0, t1, call], [i for i in range(len(tools)) if choice in ("auto", "required", i)]
+    forced = choice not in ("auto", "none")
+    # 0 the answer's text, 1 a call's head, 2 its tail, 3 its end, 4 after a call, 5 before the next, 6 thoughts, 7 after them
+    states = [(S_FREE | ENDS | O_TEXT, [], [(t0, 6, 0), (t1, 0, 0)] + ([(call, 1, 0)] if choice != "none" else [])),
+              (0, [(b'\n{"name": "' + tools[i][0] + b'", "arguments": ', 2, i, 1) for i in some], []),
+              (0, [(b"}\n", 3, None, 0)], []),
+              (0, [], [(end, 4, 0)]),
+              (ENDS, [(b"\n", 5, None, 0)] if parallel and type(choice) is str else [], []),
+              (0, [], [(call, 1, 0)]),
+              (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 7 if forced else 0, 0)]),
+              (0, [(b"\n\n", 5, None, 0)], [])]
+    if forced:
+        states[0] = (0, [], [(t0, 6, 0)] if think else [(call, 1, 0)])
+    return pack_program(states, [(x[1], x[2]) for x in tools], more)
+
+
+def form_xml(tools, choice, parallel, think, family):
+    """<tool_call>\\n<function=NAME>\\n ARGUMENTS </function>\\n</tool_call>.  Thinking on: the prompt has left the thoughts open.
+    family: "qwen35" (3.5, 3.6, 3.8), "qwen4", "nemotron" (Nemotron 3.5 Lightning)"""
+    call, end, t0, t1 = b"<tool_call>", b"</tool_call>", b"<think>", b"</think>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    more = parallel and type(choice) is str
+    # 0 the start, 1 a call's head, 2 its tail, 3 its end, 4 after a call, 5 before the next, 6 the answer's text, 7 thoughts, 8 after
+    # them in an answer that must call
+    text = (S_FREE | ENDS | O_TEXT, [], [(t0, 7, 0), (t1, 6, 0)] + ([(call, 1, 0)] if choice != "none" else []))
+    why = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 8 if forced else 6, 0)])
+    go = (0, [], [(call, 1, 0)])
+    gap = {"qwen35": b"\n\n", "qwen4": None, "nemotron": b"\n"}[family]
+    states = [why if think else go if forced else text,
+              (0, [(b"\n<function=" + tools[i][0] + b">\n", 2, i, 1) for i in some], []),
+              (0, [(b"\n", 3, None, 0)], []),
+              (0, [], [(end, 4, 0)]),
+              (ENDS, [(b"\n", 5, None, 0)] if family == "nemotron" or more and family == "qwen35" else [], [(call, 1, 0)] if more and family == "qwen4" else []),
+              (ENDS if family == "nemotron" else 0, [], [(call, 1, 0)] if family != "nemotron" or more else []),
+              text, why,
+              (0, [(gap, 9, None, 0)] if gap else [], [] if family == "qwen35" else [(call, 1, 0)]),
+              go]
+    return pack_program(states, [(x[1], x[2] | V_XML) for x in tools], [end, t0, t1, call])
+
+
+def form_harmony(tools, choice, parallel, think):
+    """gpt-oss: messages, each <|channel|>HEADER<|message|>TEXT.  A call is one to functions.NAME in the commentary channel, and ends the answer"""
+    ch, msg, end, start, con = b"<|channel|>", b"<|message|>", b"<|end|>", b"<|start|>", b"<|constrain|>"
+    some = [i for i in range(len(tools)) if choice in ("auto", "required", i)]
+    free = choice in ("auto", "none")
+    # 0 a message begins, 1 its channel, 2 analysis, 3 commentary, 4 final, 5 to a function, 6 its type, 7 before the
+    # arguments, 8 after them, 9 thoughts, 10 a message has ended, 11 the next one's role, 12 the answer, 13 a word before a call
+    states = [(0, [], [(ch, 1, 0)]),
+              (0, [(b"analysis", 2, None, 0)] + ([(b"commentary", 3, None, 0)] if choice != "none" else []) + ([(b"final", 4, None, 0)] if free else []), []),
+              (0, [], [(msg, 9, 0)]),
+              (0, [(b" to=functions." + tools[i][0] + b" ", 5, i, 0) for i in some], [(msg, 13, 0)] if free else []),
+              (0, [], [(msg, 12, 0)]),
+              (0, [(b"json", 7, None, 0)], [(con, 6, 0)]),
+              (0, [(b"json", 7, None, 0)], []),
+              (0, [], [(msg, 8, 1)]),
+              (S_END2, [], []),
+              (S_FREE | O_WHY, [], [(end, 10, 0)]),
+              (0, [], [(start, 11, 0)]),
+              (0, [(b"assistant", 0, None, 0)], []),
+              (S_FREE | S_END1 | O_TEXT, [], []),
+              (S_FREE | O_TEXT, [], [(end, 10, 0)])]
+    return pack_program(states, [(x[1], x[2]) for x in tools])
 
 
 # ============================================================================
@@ -1216,6 +1576,76 @@ class Frame:
         return f
 
 
+X_START, X_OPEN, X_NAME, X_NL, X_END, X_AFTER, X_CLOSE, X_ANYNAME, X_DONE = range(9)
+
+
+def utf8_first(f, b):
+    if b < 0x80:
+        return OK
+    u = utf8_lead(b)
+    if u is None:
+        return REJECT
+    f.b = (u[0] << 4) | (u[1] << 8) | (u[2] << 16)
+    return OK
+
+
+def utf8_next(f, b):
+    left = f.b >> 4 & 3
+    if not f.b >> 8 & 0xFF <= b <= f.b >> 16 & 0xFF:
+        return REJECT
+    f.b = 0 if left == 1 else (left - 1) << 4 | 0x80 << 8 | 0xBF << 16
+    return OK
+
+
+def narrow(texts, f, b):
+    """of texts[f.a:f.b], which start with what is written (f.c bytes), those with b next: from, to"""
+    lo, hi, p = (f.a, f.b, f.c) if f.st else (0, len(texts), 0)
+    while lo < hi and texts[lo][p] < b:
+        lo += 1
+    j = lo
+    while j < hi and texts[j][p] == b:
+        j += 1
+    return lo, j
+
+
+def escaped(t):
+    return b"".join({0x22: b'\\"', 0x5C: b"\\\\", 9: b"\\t", 10: b"\\n", 13: b"\\r"}.get(c, bytes([c])) for c in t)
+
+
+def xml_piece(m, pre, b):
+    """what a byte of the arguments adds to their JSON; pre: the top frame before it"""
+    n = pre.node
+    if n.kind == K_XANY:
+        n = (n.obj if b == 0x7B else n.arr if b == 0x5B else None) or n.str
+    ended = len(m.stack) == 2 and pre is not None and n.kind != K_XOBJ
+    if n.kind == K_XOBJ:
+        first = b"{" if not pre.ws else b", "
+        if pre.st == X_NL:
+            return b": " if n.anykeys else first + n.props[pre.b][1] + b": "
+        if pre.st == X_ANYNAME:
+            if b == 0x3E and not pre.b >> 4 & 3:
+                return b'"'
+            return (b"" if pre.d else first + b'"') + escaped(bytes([b]))
+        return (b"}" if pre.ws else b"{}") if len(m.stack) == 1 else b""
+    if n.kind == K_XLIT:
+        i, _ = narrow([x[0] for x in n.lits], pre, b)
+        return n.lits[i][1] if ended else b""
+    if n.kind == K_XSTR:
+        if pre.b >> 4 & 3:
+            return bytes([b])
+        k = pre.ws
+        start = b"" if pre.st == 1 else b'"' + b"null"[:pre.a]
+        if ended:
+            return b"null" if n.null and pre.st != 1 and pre.a == 4 else start + b'"'
+        f = m.stack[-1]
+        if f.st != 1 or b == END_PAR[k]:        # it may be null yet, or END_PAR
+            return b""
+        return start + escaped(END_PAR[:k]) + (b"" if b == 0x0A else escaped(bytes([b])))
+    if ended and m.stack[-1].d == 1:            # (a number: this byte is END_PAR's)
+        return b""
+    return bytes([b])
+
+
 def allowed_keys(n, a, used):
     """the property indices that may come next (from index a), with so many levels used"""
     cnt = len(n.props)
@@ -1223,7 +1653,7 @@ def allowed_keys(n, a, used):
         return 0
     req = n.req >> a
     j = a + (req & -req).bit_length() - 1 if req else cnt - 1
-    return sum(1 << i for i in range(a, j + 1) if fits(n.props[i][1], used))
+    return sum(1 << i for i in range(a, j + 1) if fits(n.props[i][-1], used))
 
 
 def can_close(n, a):
@@ -1291,10 +1721,13 @@ def utf8_lead(b):
 
 class Matcher:
     def __init__(self, root):
-        self.root = resolve(root)
+        self.prog = root if isinstance(root, Program) else None
+        self.root = root.first if self.prog else resolve(root)
         self.reset()
 
     def reset(self):
+        self.out = 0                # what the text is, as last told
+        self.events = []
         self.stack = [Frame(self.root)]
         self.done = False
         self.dead = False
@@ -1312,11 +1745,20 @@ class Matcher:
         self.stack.append(Frame(resolve(node)))
         return True
 
+    def arguments(self):
+        """the chosen tool's arguments start"""
+        if not self.stack[0].d:
+            return False
+        self.push(self.prog.values[self.stack[0].d - 1])
+        return True
+
     def child_done(self):
         if not self.stack:
             self.done = True
             return
         p = self.stack[-1]
+        if p.node.kind in (K_STATE, K_XOBJ):    # it moved on when the value started
+            return
         if p.node.kind == K_OBJ:
             if p.st == 4:
                 p.st = 5
@@ -1333,7 +1775,7 @@ class Matcher:
         while True:
             f = self.stack[-1]
             n = f.node
-            if f.st == 0:
+            if f.st == 0 and n.kind < K_STATE:
                 if b in WS:
                     return self.gap_ws(f, b) == OK
                 if n.kind == K_ANYOF:
@@ -1382,6 +1824,44 @@ class Matcher:
 
     def step(self, f, n, b):
         k = n.kind
+        if k == K_XOBJ:
+            return self.x_object(f, n, b)
+        if k == K_XSTR:
+            return self.x_text(f, n, b)
+        if k == K_XLIT:
+            i, j = narrow([x[0] for x in n.lits], f, b)
+            if i == j:
+                return REJECT
+            f.a, f.b, f.c, f.st = i, j, f.c + 1, 1
+            return POP_DONE if len(n.lits[i][0]) == f.c else OK
+        if k == K_XANY:
+            c = n.obj if b == 0x7B else n.arr if b == 0x5B else None
+            if c:                       # JSON: END_PAR is the object's to read
+                self.stack[-2].st = X_END
+            f.node = c or n.str
+            return PUSH_REDO
+        if k == K_STATE:
+            if n.flags & S_FREE:
+                return OK
+            if f.st == 0:
+                f.st, f.a, f.b, f.c = 1, 0, len(n.lits), 0
+            lits, hi, p, i = n.lits, f.b, f.c, f.a
+            while i < hi and lits[i][0][p] < b:
+                i += 1
+            j = i
+            while j < hi and lits[j][0][p] == b:
+                j += 1
+            if i == j:
+                return REJECT
+            f.a, f.b, f.c = i, j, p + 1
+            if len(lits[i][0]) == p + 1:        # (none is the start of another: it is the only one left)
+                _, nxt, tool, start = lits[i]
+                f.node, f.st, f.a, f.b, f.c = nxt, 0, 0, 0, 0
+                if tool:
+                    f.d = tool
+                if start and not self.arguments():
+                    return REJECT
+            return OK
         if k == K_OBJ:
             st = f.st
             if st == 0:
@@ -1615,6 +2095,120 @@ class Matcher:
             return OK
         return REJECT
 
+    def x_object(self, f, n, b):
+        """a = the next property, b = the one being written, c = those its name may be of, d = position, ws: one was written"""
+        def follow(text, st):
+            if text[f.d] != b:
+                return REJECT
+            f.d += 1
+            if f.d == len(text):
+                f.st, f.d = st, 0
+            return OK
+
+        if f.st == X_START:             # a parameter, or the end
+            may = fits(n.valnode, len(self.stack)) if n.anykeys else allowed_keys(n, f.a, len(self.stack)) != 0
+            if f.d == 0:
+                if b != 0x3C:
+                    return REJECT
+                f.d = 1
+                return OK
+            if b == 0x70 and may:
+                f.st, f.d = X_OPEN, 2
+                return OK
+            if b == 0x2F and can_close(n, f.a):
+                f.st, f.d = X_CLOSE, 2
+                return OK
+            return REJECT
+        if f.st == X_OPEN:
+            r = follow(OPEN_PAR, X_ANYNAME if n.anykeys else X_NAME)
+            if f.st == X_NAME:
+                f.c = allowed_keys(n, f.a, len(self.stack))
+            return r
+        if f.st == X_NAME:
+            c = 0
+            for i, (t, _, _) in enumerate(n.props):
+                if f.c >> i & 1:
+                    if len(t) == f.d and b == 0x3E:
+                        f.b, f.st, f.d = i, X_NL, 0
+                        return OK
+                    if f.d < len(t) and t[f.d] == b:
+                        c |= 1 << i
+            f.c, f.d = c, f.d + 1
+            return OK if c else REJECT
+        if f.st == X_ANYNAME:           # b = the UTF-8 bytes to come, as in a string
+            if f.b >> 4 & 3:
+                return utf8_next(f, b)
+            if b == 0x3E and f.d:
+                f.st, f.d = X_NL, 0
+                return OK
+            if b < 0x20 or b == 0x3E:
+                return REJECT
+            f.d = 1
+            return utf8_first(f, b)
+        if f.st == X_NL:
+            if b != 0x0A:
+                return REJECT
+            v = n.valnode if n.anykeys else n.props[f.b][2]
+            f.a, f.ws, f.d = 0 if n.anykeys else f.b + 1, 1, 0
+            f.st = X_AFTER if v.kind >= K_XSTR else X_END
+            f.b = 0
+            return OK if self.push(v) else REJECT
+        if f.st == X_END:
+            return follow(END_PAR, X_AFTER)
+        if f.st == X_AFTER:
+            f.st = X_START
+            return OK if b == 0x0A else REJECT
+        r = follow(CLOSE_FN, X_DONE)    # X_CLOSE
+        return POP_DONE if f.st == X_DONE else r
+
+    def x_text(self, f, n, b):
+        """a = characters, b = UTF-8 bytes to come, c = pattern state, ws = how much of END_PAR may have been written, st 0: so far
+        it's the start of null, and may be that; 2: it can only be null; 1: a text"""
+        if f.b >> 4 & 3:
+            return utf8_next(f, b)
+        k, cnt = f.ws, f.a
+        ends = f.st < 2 and cnt >= n.minlen and (n.rx is None or rx_accepts(n.rx, f.c))
+        ends = ends or n.null and f.st != 1 and cnt == 4
+        if b == END_PAR[k]:
+            if k == len(END_PAR) - 1:
+                return POP_DONE if ends else REJECT
+            if ends or f.st < 2 and n.rx is None and cnt + k + 1 <= n.maxlen:
+                f.ws = k + 1
+                return OK
+            return REJECT
+        null = n.null and f.st != 1 and k == 0 and cnt < 4 and b == b"null"[cnt]
+        if f.st == 2:
+            f.a = cnt + 1
+            return OK if null else REJECT
+        cnt += k                        # it was text after all (no pattern takes a newline)
+        if k and n.rx or cnt > n.maxlen:
+            return REJECT
+        if b == 0x0A:
+            if not (cnt >= n.minlen or cnt < n.maxlen):
+                return REJECT
+            f.a, f.ws, f.st = cnt, 1, 1
+            return OK
+        if b < 0x20 and b not in (9, 13):
+            return REJECT
+        s = 1
+        if cnt >= n.maxlen:
+            s = 0
+        elif n.rx is not None:
+            s = rx_step(n.rx, f.c, min(b, 0x80))
+            if n.room:
+                s = s if s & n.room.at(cnt + 1) else 0
+        if not s:
+            f.st, f.a = 2, cnt + 1
+            return OK if null else REJECT
+        g = f.copy()
+        if utf8_first(g, b) == REJECT:
+            return REJECT
+        if n.rx is not None:
+            f.c = s
+        f.st = 0 if null else 1
+        f.a, f.b, f.ws = cnt + 1, g.b, 0
+        return OK
+
     def can_finish(self):
         if self.done:
             return True
@@ -1622,6 +2216,8 @@ class Matcher:
             return False
         f = self.stack[0]
         n = f.node
+        if n.kind == K_STATE:
+            return f.st == 0 and (n.flags & (S_END1 | S_END2)) != 0
         if n.kind == K_NUM:
             return num_can_end(n, f)
         if n.kind == K_LIT:
@@ -1661,6 +2257,21 @@ class Vocab:
         self.elig_set = set(self.elig)
 
 
+def between(m):
+    """the state of a tools program, where a control token may come, or None"""
+    if m.prog and not m.dead and len(m.stack) == 1 and m.stack[0].st == 0:
+        return m.stack[0].node
+    return None
+
+
+def ends(m, voc):
+    """the end-of-text ids that may come"""
+    n = between(m)
+    if n is not None:
+        return {e for e, f in zip(voc.eos, (S_END1, S_END2)) if n.flags & f}
+    return set(voc.eos) if not m.dead and m.can_finish() else set()
+
+
 def mask_brute(m, voc):
     """the ids allowed next, and whether the end of text may come"""
     out = set()
@@ -1675,11 +2286,14 @@ def mask_brute(m, voc):
             m.restore(s)
             if ok:
                 out.add(i)
+    if m.prog:
+        out -= m.prog.controls
+        if between(m) is not None:
+            out |= {i for i in between(m).toks if i < voc.sample_n}
     fin = (not m.dead) and m.can_finish()
-    if fin or not out:
-        for e in voc.eos:
-            if e < voc.sample_n:
-                out.add(e)
+    for e in ends(m, voc) if fin else voc.eos if not out else ():
+        if e < voc.sample_n:
+            out.add(e)
     return out, fin
 
 
@@ -1687,7 +2301,9 @@ def check_token(m, voc, tid):
     if m.dead:
         return False
     if tid in voc.eos:
-        return m.can_finish()
+        return tid in ends(m, voc)
+    if m.prog and tid in m.prog.controls:
+        return between(m) is not None and tid in between(m).toks
     if tid not in voc.elig_set:
         return False
     s = m.snapshot()
@@ -1697,15 +2313,58 @@ def check_token(m, voc, tid):
 
 
 def accept_token(m, voc, tid):
+    """the token is written.  A tools program tells what it was (m.events): (E_OUT, what the text is from here on),
+    (E_CALL, a tool's number), (E_ARGS, bytes of its arguments), (E_END, 0)"""
+    m.events = ev = []
     if tid in voc.eos:
         return True
     if m.dead or not voc.toks[tid]:
         m.dead = True
         return False
+
+    def told():
+        out = m.stack[0].node.flags >> S_OUT
+        if out != m.out:
+            ev.append((E_OUT, out))
+            m.out = out
+
+    if m.prog:
+        told()                          # (before the first token: what the first state is)
+        if tid in m.prog.controls:
+            n = between(m)
+            if n is None or tid not in n.toks:
+                m.dead = True
+                return False
+            m.stack[0].node, start = n.toks[tid]
+            told()
+            if start:
+                if not m.arguments():
+                    m.dead = True
+                    return False
+                ev.append((E_CALL, m.stack[0].d - 1))
+            return True
     for b in voc.toks[tid]:
+        depth = len(m.stack)
+        gap = depth == 2 and m.stack[1].st == 0 and b in WS
+        xml = depth > 1 and m.stack[1].node.kind == K_XOBJ
+        pre = m.stack[-1].copy()
         if not m.feed(b):
             m.dead = True
             return False
+        if not m.prog:
+            continue
+        piece = b"" if depth == 1 else xml_piece(m, pre, b) if xml else b"" if gap else bytes([b])
+        if piece:
+            if ev and ev[-1][0] == E_ARGS:
+                ev[-1] = (E_ARGS, ev[-1][1] + piece)
+            else:
+                ev.append((E_ARGS, piece))
+        if depth == 1 and len(m.stack) == 2:
+            told()
+            ev.append((E_CALL, m.stack[0].d - 1))
+        elif depth > 1 and len(m.stack) == 1:
+            ev.append((E_END, 0))
+        told()
     return True
 
 

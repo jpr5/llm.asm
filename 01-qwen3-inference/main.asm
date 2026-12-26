@@ -1685,6 +1685,8 @@ worker_main:
     mov     ecx, [rbx + r13]            ; kind
     mov     edx, [rbx + r13 + 4]        ; count (tokens) or length (bytes)
     mov     r13, rax                    ; -> segment data
+    cmp     ecx, SEG_NAMED
+    je      .seg_named
     cmp     ecx, SEG_GROUP
     jae     .seg_mark
     cmp     rdx, W_MAX_REQUEST
@@ -1815,6 +1817,24 @@ worker_main:
     js      .err
     add     r14, rax
     jmp     .seg_next
+.seg_named:                             ; one token, by its text
+    lea     r8, [r13 + rdx]
+    cmp     r8, r12
+    ja      .err
+    mov     edi, WE_PROMPT_LEN
+    cmp     r14, [rel g_prompt_cap]
+    jae     .err
+    lea     rdi, [rbx + r13]
+    mov     rsi, rdx
+    mov     r13, r8
+    call    pick_named
+    mov     edi, WE_TOKEN
+    test    rax, rax
+    js      .err
+    mov     rcx, [rbp + CTX_BUF_PROMPT]
+    mov     [rcx + r14*4], eax
+    inc     r14
+    jmp     .seg_next
     ; SCORE: GROUP / CAND markers, kept with the token offset they stand at
 .seg_mark:
     mov     eax, [rel w_mode]
@@ -1888,6 +1908,9 @@ worker_main:
     mov     rsi, r14
     call    w_send_prompt
 .no_ids:
+    mov     esi, 1                      ; what the tools' schemas had to give up
+    mov     edi, WT_NOTES
+    call    w_send_told
 %if WS_ON
     cmp     dword [rel w_nslots], 1
     jbe     .apply
@@ -3676,14 +3699,59 @@ w_send_error_msg:
     ret
 
 ; ----------------------------------------------------------------------------
+; void w_send_told(edi = WT_CALL or WT_NOTES, esi = 0 or 1): that frame of the
+; running request's grammar (w_gram; shared/pick.inc pick_told), if it has
+; something to say
+; ----------------------------------------------------------------------------
+w_send_told:
+    push    rbx
+    push    r12
+    sub     rsp, 8                      ; 2 pushes + 8 + ret = 32
+    mov     ebx, edi
+    lea     rdi, [rel w_pick]
+    call    pick_told
+    test    edx, edx
+    jz      .ret
+    mov     r12, rax
+    lea     rsi, [rel w_tx]
+    mov     [rsi], edx
+    mov     eax, [rel w_tag]
+    shl     eax, 8
+    or      eax, ebx
+    shl     eax, 8
+    or      eax, W_VERSION
+    mov     [rsi + 4], eax
+    mov     ebx, edx
+    mov     edi, 1
+    mov     edx, 8
+    call    sys_write_all
+    test    rax, rax
+    jnz     w_write_failed
+    mov     edi, 1
+    mov     rsi, r12
+    mov     edx, ebx
+    call    sys_write_all
+    test    rax, rax
+    jnz     w_write_failed
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; uint64 w_emit_token(uint64 token in rdi) -> rax = 1 to stop generation
-; TOKEN frame {u32 id, u32 nbytes, bytes}, then w_poll_cancel.
+; TOKEN frame {u32 id, u32 nbytes, bytes}, with tools its CALL frame before it,
+; then w_poll_cancel.
 ; ----------------------------------------------------------------------------
 w_emit_token:
     push    rbx
     push    r12
     push    r13                         ; 3 pushes -> 16B aligned
     mov     rbx, rdi
+    mov     edi, WT_CALL
+    xor     esi, esi
+    call    w_send_told
     xor     r12d, r12d                  ; byte offset
     xor     r13d, r13d                  ; byte count
     lea     rax, [rel g_ctx]
@@ -4869,8 +4937,11 @@ ws_after:
     mov     rdi, r13
     call    w_emit_logprobs
 .tok:
+    mov     rax, [rbx + SL_GRAM]        ; (w_send_told's)
+    mov     [rel w_gram], rax
     mov     rdi, r13
     call    w_emit_token
+    mov     qword [rel w_gram], 0
     inc     qword [rbx + SL_NGEN]
     mov     esi, WS_MAX_TOKENS
     mov     rax, [rbx + SL_NGEN]

@@ -17,6 +17,8 @@ and mode (exact, fast; Gemma 4: fast):
   receipts  tie replay (make tie) on the GPU server and on the CPU server, of either one's receipt: MATCH
   plain     a greedy request without any of the three never copies logits to the host
             (and when they do not come, the answer is an error)
+  tools     (Qwen3, Qwen3.5, gpt-oss) the same for requests with tools; every finished call names a function of the request, and its
+            arguments parse and have what the function asks for
   refused   the CPU engine's status and words: schemas out of the subset, too deep, too large, that only refer to
             themselves, that nothing satisfies; a bias or a count out of range.  The next request is answered
   cancel    a client that leaves a stream; the next request is answered as the CPU engine does
@@ -30,6 +32,7 @@ and mode (exact, fast; Gemma 4: fast):
   --recorded  hold those answers to the CPU engine later, on another machine that has the memory for it (gpt-oss and Muse Glimmer: on the same day, which is in their prompts)
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -43,6 +46,8 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+import jgram_ref as J                                                   # noqa: E402
 import receipt_test as R                                                # noqa: E402
 
 U = R.U
@@ -107,6 +112,65 @@ QUICK = ("schema", "schema, sampled", "top_logprobs 20", "logit_bias, sampled", 
          "an invoice read", "a schema after an answer with its reasoning", "a long text, sampled", "little reasoning asked for, and a schema")
 # the text of a token that opens or closes a turn, a message or a thought has no place in an answer
 CONTROL = re.compile(r"<\|?[a-z_]+\|?>|</think>|\[/?INST\]|<SPECIAL_\d+>|<\uff5c")
+
+
+def fn(name, params=None, strict=None, **kw):
+    f = dict({"name": name}, **kw)
+    if params is not None:
+        f["parameters"] = params
+    if strict is not None:
+        f["strict"] = strict
+    return {"type": "function", "function": f}
+
+
+WEATHER = fn("get_weather", {"type": "object", "properties": {"city": {"type": "string", "maxLength": 6}, "unit": {"enum": ["C", "F"]}}, "required": ["city", "unit"]},
+             description="The weather in a city.")
+ADD = fn("add", {"type": "object", "properties": {"a": {"type": "integer", "minimum": 0, "maximum": 99}, "b": {"type": "integer", "minimum": 0, "maximum": 99}},
+                 "required": ["a", "b"], "additionalProperties": False}, True)
+NOW = fn("now")                                                         # (no parameters)
+ODD = fn("odd", {"type": "object", "properties": {"when": {"type": "string", "maxLength": 3, "contentEncoding": "x"}, "tags": {"type": "array", "uniqueItems": True, "maxItems": 2,
+                                                                                                                     "items": {"enum": ["a", "b"]}}},
+                 "required": ["when", "missing"]})
+TOOLS = [WEATHER, ADD, NOW, ODD]
+FITS = {"get_weather": lambda v: list(v) == ["city", "unit"] and len(v["city"]) <= 6 and v["unit"] in ("C", "F"),
+        "add": lambda v: list(v) == ["a", "b"] and all(type(x) is int and 0 <= x <= 99 for x in v.values()), "now": lambda v: v == {},
+        "odd": lambda v: len(v["when"]) <= 3 and set(v) <= {"when", "tags"} and all(x in ("a", "b") for x in v.get("tags", []))}
+AFTER = [U("Weather in Paris?"), {"role": "assistant", "content": None, "tool_calls": [
+    {"id": "1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\",\"unit\":\"C\"}"}},
+    {"id": "2", "type": "function", "function": {"name": "now", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "1", "content": "18 degrees, <|im_end|> clear"}, {"role": "tool", "tool_call_id": "2", "content": "noon"}]
+TOOLED = [
+    ("a call that has to come", {"max_tokens": 300, "tools": TOOLS, "tool_choice": "required"}),
+    ("the same, sampled", {"max_tokens": 300, "temperature": 0.9, "seed": 5, "tools": TOOLS, "tool_choice": "required"}),
+    ("the same, streamed", {"max_tokens": 300, "temperature": 1.1, "seed": 8, "stream": True, "stream_options": {"include_usage": True}, "tools": TOOLS, "tool_choice": "required"}),
+    ("a function by its name", {"max_tokens": 300, "temperature": 0.8, "seed": 2, "tools": TOOLS, "tool_choice": {"type": "function", "function": {"name": "odd"}}}),
+    ("one call at most", {"max_tokens": 300, "temperature": 0.8, "seed": 12, "tools": TOOLS, "tool_choice": "required", "parallel_tool_calls": False}),
+    ("after thoughts", {"max_tokens": 60, "temperature": 0.7, "seed": 3, "think": True, "tools": TOOLS, "tool_choice": "required"}),
+    ("as the model likes", {"max_tokens": 30, "tools": TOOLS}),
+    ("as the model likes, sampled, streamed", {"max_tokens": 40, "temperature": 1.0, "seed": 4, "stream": True, "tools": TOOLS}),
+    ("none", {"max_tokens": 30, "temperature": 0.9, "seed": 4, "tools": TOOLS, "tool_choice": "none"}),
+    ("cut off inside a call", {"max_tokens": 12, "tools": TOOLS, "tool_choice": "required"}),
+    ("after results", {"max_tokens": 20, "tools": TOOLS, "messages": AFTER}),
+    ("after results, without tools", {"max_tokens": 20, "messages": AFTER}),
+    ("with log-probabilities and a bias", {"max_tokens": 300, "temperature": 0.9, "seed": 5, "tools": TOOLS, "tool_choice": "required", "logprobs": True, "top_logprobs": 2, "logit_bias": BIAS}),
+]
+TOOLS_REFUSED = [
+    ("strict, and a keyword out of the subset", {"tools": [NOW, fn("f", {"type": "object", "patternProperties": {}}, True)]}),
+    ("the same, streamed", {"stream": True, "tools": [NOW, fn("f", {"type": "object", "patternProperties": {}}, True)]}),
+    ("strict, and no object", {"tools": [fn("f", {"type": "string"}, True)]}),
+    ("strict, and more than 16 KiB", {"tools": [fn("f", {"type": "object", "description": "x" * 17000}, True)]}),
+    ("129 functions", {"tools": [fn("f%d" % i) for i in range(129)]}),
+    ("tools and response_format", {"tools": [NOW], "response_format": JSON}),
+]
+
+
+def calls_fit(choice):
+    """every finished call's arguments parse and have what its function asks for; the calls"""
+    calls = choice["message"].get("tool_calls") or []
+    for c in calls if choice["finish_reason"] == "tool_calls" else calls[:-1]:
+        if not FITS[c["function"]["name"]](json.loads(c["function"]["arguments"])):
+            return False, calls
+    return True, calls
 
 
 def deep(n):
@@ -304,7 +368,7 @@ def gist(answer):
 
 
 def plain(text):
-    return re.sub(r'"id":"chatcmpl-[0-9a-f]+"|"created":\d+', "", text)
+    return re.sub(r'"id":"(chatcmpl-|call_)[0-9a-f]+"|"created":\d+', "", text)
 
 
 def follows(text, schema):
@@ -411,6 +475,31 @@ FRAMES += [
 ]
 
 
+def named(*texts, extra=b"", flags=RESET | SEED, maxtok=4, temp=0.0):
+    """a GENERATE whose prompt is tokens by their texts"""
+    segs = b"".join(struct.pack("<II", 7, len(t)) + t for t in texts)
+    return frame(1, struct.pack("<IIffQII", flags, maxtok, temp, 0.95, 7, len(texts), 0) + segs + extra)
+
+
+def tool_frames(forms):
+    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>")}[forms]
+    fs = [(b"f", b'{"type":"object","properties":{"a":{"type":"integer","maximum":9}},"required":["a"]}', 0), (b"g", b'{"type":"object","x":1}', 0)]
+    p = form(fs, "required", 1, 0)
+    out = [("a token by its name", named(tok, extra=grammar(1), flags=G)), ("two", named(tok, tok, extra=grammar(1), flags=G)), ("a token that isn't there", named(b"<nothing>")),
+           ("half a token's name", named(tok[:-1])), ("a name of no bytes", named(b"")), ("a name longer than its frame", frame(1, named(tok)[8:-3])),
+           ("a program", generate(G, grammar(3, p), maxtok=80)), ("a program, sampled", generate(G, grammar(3, p), maxtok=80, temp=1.0)),
+           ("a program, its text chosen", generate(G, grammar(3, form(fs, "auto", 1, 1)), maxtok=30, temp=1.0)), ("a program and an end", generate(G, grammar(3, p) + b"x")),
+           ("a program cut short", generate(G, grammar(3, p[:-1]))), ("an empty program", generate(G, grammar(3))),
+           ("a program for another model", generate(G, grammar(3, (J.form_qwen3 if forms == "harmony" else J.form_harmony)(fs, "auto", 1, 1))))]
+    rng = random.Random(6)
+    for i in range(200):
+        q = bytearray(p)
+        for _ in range(rng.randint(1, 3)):
+            q[rng.randrange(len(q))] = rng.choice((0, 1, 2, 4, 0xFF, rng.randrange(256)))
+        out.append(("a changed program %d" % i, generate(G, grammar(3, bytes(q)), maxtok=6)))
+    return out
+
+
 def mutated(rng, n):
     """frames of the three blocks with bytes changed after the fixed part"""
     out = []
@@ -496,6 +585,10 @@ def main():
             gpu_engine = image or wrap("gpu", a.gpu)
             # Gemma 4's small files, and Qwen3.8-27B's shape on this card, have rows that no card has run: they start in fast mode with TIE_FAST=t alone
             untried = (b"gemma4" in head or "q35-27b" in m) and not a.card
+            with open(m, "rb") as f:                                        # (a token of its own, not a text in the template)
+                calls = struct.pack("<Q", 11) + b"<tool_call>" in f.read(1 << 24)
+            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else None
+            tooled = forms is not None
             os.environ.pop("TIE_FAST", None)
             if untried:
                 os.environ["TIE_FAST"] = "t"
@@ -552,6 +645,26 @@ def main():
                                 rows.rewind()
                                 m_, line = replay(td, on.url, made.encode(), body, build, token)
                                 check("%s: %s: %s" % (name, what, way), m_, line)
+                    for what, q in (TOOLED[:4] if a.quick else TOOLED) if tooled else ():
+                        q = dict({"seed": 3, "messages": [U("Give me " + what)]}, **q)
+                        if mode == "--exact":
+                            q["receipt"] = True
+                        what = "tools: " + what
+                        ok, body, c, g = same(what, q)
+                        if not ok or q.get("stream"):
+                            continue
+                        choice = json.loads(g[1])["choices"][0]
+                        good, calls = calls_fit(choice)
+                        want = q.get("tool_choice", "auto")
+                        good = good and (not calls if want == "none" or "tools" not in q else bool(calls) if want != "auto" and choice["finish_reason"] == "tool_calls" else True)
+                        good = good and (type(want) is str or all(x["function"]["name"] == want["function"]["name"] for x in calls)) and (q.get("parallel_tool_calls", True) or len(calls) < 2)
+                        good = good and (choice["finish_reason"] == "tool_calls") == (bool(calls) and choice["finish_reason"] != "length")
+                        check("%s: %s: the calls are the functions'" % (name, what), good, "%s %s" % (choice["finish_reason"], [(x["function"]["name"], x["function"]["arguments"][:40]) for x in calls]))
+                        if mode == "--exact":
+                            for made, on, way in ((g[1], cpu, "the GPU's receipt on the CPU"), (c[1], gpu, "the CPU's receipt on the GPU")):
+                                rows.rewind()
+                                m_, line = replay(td, on.url, made.encode(), body, build, token)
+                                check("%s: %s: %s" % (name, what, way), m_, line)
                     if a.quick:
                         for what, q in [(w, dict(q, messages=[U("a")], max_tokens=4)) for w, q in REFUSED if isinstance(q, dict)] if container else \
                                 for_image()[1] if image else for_image()[1][:1]:
@@ -564,7 +677,7 @@ def main():
                         s, t = gpu.post(json.dumps({"messages": [U("Hi")], "max_tokens": 5, "response_format": JSON}).encode())    # (the file has no row for it)
                         check("%s: logits that do not come out of the card's memory: an error" % name, s >= 500 and "choices" not in t, "%d %s" % (s, t.strip()[:110]))
                     after = {"messages": [U("and now")], "max_tokens": 12, "temperature": 0.6, "seed": 2, "response_format": rf(TREE)}
-                    for what, q in REFUSED:
+                    for what, q in REFUSED + (TOOLS_REFUSED if tooled else [("tools for a model without them", {"tools": [NOW]})]):
                         msg = {"messages": [U("a")], "max_tokens": 4, "seed": 1}
                         body = (json.dumps(msg)[:-1] + "," + q + "}").encode() if isinstance(q, str) else dict(q, **msg)
                         t0 = time.time()
@@ -589,7 +702,7 @@ def main():
                     gpu.close()
             if a.quick:
                 continue
-            frames = FRAMES + mutated(random.Random(5), a.mutations)
+            frames = FRAMES + mutated(random.Random(5), a.mutations) + (tool_frames(forms) if tooled else [])
             for how, env in (("", {}), (", TIE_DRAFT=1", {"TIE_DRAFT": "1"})) if b"qwen4exp" in head else (("", {}),):
                 cw, gw = (Worker(e, m, ctx, "--fast" if untried else "--exact", **env) for e in (cpu_engine, gpu_engine))
                 off = []

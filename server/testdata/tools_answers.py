@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""tools_answers.py [--seed N] [--cases N] -- requests with tools: the program the engine should get for each, and an answer that follows it.
+
+Writes one JSON object a line.  model, tools (name, schema, strict), choice, parallel, think; program: the SHA-256 of
+scripts/jgram_ref.py's own program for them; answer: the tokens, each with what the engine says it is (a CALL frame's
+payload), from the same file's matcher; content, reasoning, calls: what a client should get out of that.
+server/toolcalls_test.go holds server/toolcalls.go to them.
+"""
+import argparse
+import functools
+import hashlib
+import json
+import os
+import random
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+import jgram_ref as R                                                   # noqa: E402
+
+NAMES = ["get_weather", "get", "getw", "search-web", "Add2", "x" * 64]
+TEXTS = ["Let me look.", "One\n\ntwo  ", "caf\u00e9 \u6771\u4eac \U0001f642", "  code:\n\tx = 1", "a", "{\"name\": 1}", "ends in a line\n"]
+VALUES = ["", "Paris", "caf\u00e9 \U0001f642", "a \"quoted\" word", "</tool_call>", "two\nlines", "back\\slash"]
+XML = ["qwen35", "qwen4"]
+QWEN = ["<tool_call>", "</tool_call>", "<think>", "</think>"]
+CONTROLS = {"qwen3": QWEN, "qwen35": QWEN, "qwen4": QWEN,
+            "gptoss": ["<|channel|>", "<|message|>", "<|end|>", "<|start|>", "<|constrain|>"]}
+
+
+def arguments(r, xml=False):
+    v = {k: r.choice([r.choice(VALUES), r.randint(-9, 99), True, None, [1, "b"], {"c": {}}]) for k in r.sample(["city", "n", "\u6771"], r.randint(0, 3))}
+    if xml:                             # (without a type, a value is a text unless it is an object, an array or null)
+        v = {k: "7" if type(x) in (int, bool) else x for k, x in v.items()}
+        body = "".join("<parameter=%s>\n%s\n</parameter>\n" % (k, x if type(x) is str else json.dumps(x)) for k, x in v.items())
+        return body + "</function>", "{" + ", ".join(json.dumps(k, ensure_ascii=False) + ": " + json.dumps(x, ensure_ascii=False) for k, x in v.items()) + "}"
+    return json.dumps(v, ensure_ascii=r.random() < 0.4, separators=r.choice([(",", ":"), (", ", ": ")]))
+
+
+def pieces(r, text):
+    """text as tokens: cut anywhere, inside a character too"""
+    b, out = text.encode(), []
+    while b:
+        n = r.choice([1, 2, 3, 5, 9, 17])
+        out.append(b[:n])
+        b = b[n:]
+    return out
+
+
+def answer(r, model, names, choice, parallel, think):
+    """-> tokens, content texts, reasoning texts, calls"""
+    some = [i for i in range(len(names)) if choice in ("auto", "required", i)]
+    forced = choice in ("required",) or type(choice) is int
+    n = 0 if choice == "none" or choice == "auto" and r.random() < 0.3 else 1 if not parallel or type(choice) is int or model == "gptoss" else r.randint(1, 3)
+    calls = [(names[r.choice(some)], arguments(r, model in XML)) for _ in range(n)]
+    why, text = r.choice(["", "I need the tool.", "Two\n\nthoughts"]), r.choice(TEXTS)
+    out, form, content, thoughts = [], [], [], []
+
+    def flush():
+        out.extend(pieces(r, "".join(form)))
+        form.clear()
+
+    def ctl(t):
+        flush()
+        out.append(t.encode())
+
+    if model in XML:
+        if think:                       # the prompt has left the thoughts open
+            form.append(why + "\n")
+            ctl("</think>")
+            thoughts.append(why)
+            if model == "qwen35":
+                form.append("\n\n")
+        if not forced and (not calls or r.random() < 0.6):
+            form.append(text + (r.choice(["", "\n\n"]) if calls else ""))
+            content.append(text)
+        for i, (name, args) in enumerate(calls):
+            if i and model == "qwen35":
+                form.append("\n")
+            ctl("<tool_call>")
+            form.append("\n<function=%s>\n%s\n" % (name, args[0]))
+            ctl("</tool_call>")
+        flush()
+        calls = [(name, args[1]) for name, args in calls]
+    elif model == "qwen3":
+        if think and (forced or r.random() < 0.7):
+            ctl("<think>")
+            form.append("\n" + why + "\n")
+            ctl("</think>")
+            form.append("\n\n")
+            thoughts.append(why)
+        if not forced and (not calls or r.random() < 0.6):
+            form.append(text + (r.choice(["", "\n", "\n\n"]) if calls else ""))
+            content.append(text)
+        for i, (name, args) in enumerate(calls):
+            if i:
+                form.append("\n")
+            ctl("<tool_call>")
+            form.append('\n{"name": "%s", "arguments": %s}\n' % (name, args))
+            ctl("</tool_call>")
+        flush()
+    else:
+        first = True
+
+        def message(channel, body, to=""):
+            nonlocal first
+            if not first:
+                ctl("<|end|>")
+                ctl("<|start|>")
+                form.append("assistant")
+            first = False
+            ctl("<|channel|>")
+            form.append(channel)
+            if to:
+                form.append(" to=functions." + to + " ")
+                if r.random() < 0.7:
+                    ctl("<|constrain|>")
+                form.append("json")
+            ctl("<|message|>")
+            form.append(body)
+            flush()
+        for w in ([why] if why else []) + (["Again."] if r.random() < 0.2 else []):
+            message("analysis", w)
+            thoughts.append(w)
+        if calls:
+            if not forced and r.random() < 0.4:
+                message("commentary", text)
+                content.append(text)
+            message("commentary", calls[0][1], calls[0][0])
+        else:
+            message("final", text)
+            content.append(text)
+    return out, content, thoughts, calls
+
+
+def shown(texts, keep):
+    """what a client gets of them: newlines before a text are the form's, and white space after it when a call or another text follows"""
+    out = [t.lstrip("\n") for t in texts]
+    out = [t if keep and i == len(out) - 1 else t.rstrip(" \t\r\n") for i, t in enumerate(out)]
+    return "\n".join(t for t in out if t)
+
+
+def payload(events):
+    b = b""
+    for op, x in events:
+        b += struct.pack("<2I", op, len(x)) + x if op == R.E_ARGS else struct.pack("<2I", op, x)
+    return b
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("--seed", type=int, default=1)
+    a.add_argument("--cases", type=int, default=16)
+    o = a.parse_args()
+    r = random.Random(o.seed)
+    for _ in range(o.cases):
+        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=m)) for m in XML)):
+            names = r.sample(NAMES, r.randint(1, 4))
+            tools = [(x, r.choice(['{"type":"object"}', '{"type":"object","additionalProperties":true}']), r.random() < 0.4) for x in names]
+            choice = r.choice(["auto", "auto", "auto", "none", "required", r.randrange(len(names))])
+            parallel, think = r.random() < 0.6, r.random() < 0.5
+            prog = form([(x.encode(), s.encode(), int(k)) for x, s, k in tools], choice, parallel, think)
+            toks, content, thoughts, calls = answer(r, model, names, choice, parallel, think)
+            vocab = [c.encode() for c in CONTROLS[model]]
+            vocab += sorted(set(toks) - set(vocab))
+            m = R.Matcher(R.compile_tools(prog, vocab))
+            voc = R.Vocab(vocab + [b"<e1>", b"<e2>"], len(vocab) + 2, len(vocab), len(vocab) + 1)
+            got = []
+            for t in toks:
+                if not R.accept_token(m, voc, vocab.index(t)):
+                    sys.exit("%s: %r refused in %r" % (model, t, toks))
+                got.append([t.hex(), payload(m.events).hex()])
+            if not R.ends(m, voc):
+                sys.exit("%s: no end after %r" % (model, toks))
+            print(json.dumps({"model": model, "tools": tools, "choice": choice, "parallel": parallel, "think": think, "program": hashlib.sha256(prog).hexdigest(),
+                              "answer": got, "content": shown(content, not calls), "reasoning": shown(thoughts, False), "calls": calls}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

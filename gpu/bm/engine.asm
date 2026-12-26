@@ -1160,6 +1160,10 @@ gen_begin:
     mov qword [rbx+GR_ERRMSG],0
     mov byte [rel g_filter],0
     call send_prompt
+    lea rdi,[rel g_rec]
+    mov esi,1                           ; what the tools' schemas had to give up
+    mov r12d,WT_NOTES
+    call send_told
     ; upstream's decode path takes its single-token graph (logits whole in
     ; VRAM) whenever its temperature word is not 0 (the op runtime's word is
     ; read by nothing: its logits are always whole)
@@ -1284,7 +1288,7 @@ engine_step:
     je .finish
     lea rdi,[rel g_rec]
     cmp dword [rdi+FR_LP],0
-    je .piece
+    je .told
     mov esi,r13d                        ; its log-probabilities, before it
     mov rax,[rax+FE_LOGPROBS]
     call call_es
@@ -1293,8 +1297,12 @@ engine_step:
     mov rdi,[rbx+GR_CTX]
     mov esi,WT_LOGPROBS
     call [rbx+GR_RESULT]
+.told:
+    lea rdi,[rel g_rec]
+    xor esi,esi                         ; what it adds to a call of a tool
+    mov r12d,WT_CALL
+    call send_told
     mov rax,[rel g_fe]
-.piece:
     mov edi,r13d                        ; the token's bytes to the client
     call [rax+FE_PIECE]
     mov rsi,rax
@@ -1438,6 +1446,24 @@ graph_failed:
     add rax,[rel g_blob]
     cmp dword [rax],0
 .r: ret
+
+; send_told(rdi = its record, rbx = the request, esi = 0 or 1, r12d = WT_CALL or
+; WT_NOTES): that frame (front.inc FE_TOLD), if there is something to say
+send_told:
+    sub rsp,8
+    mov rax,[rel g_fe]
+    call [rax+FE_TOLD]
+    test edx,edx
+    jz .r
+    cmp qword [rbx+GR_RESULT],0
+    je .r
+    mov ecx,edx
+    mov rdx,rax
+    mov rdi,[rbx+GR_CTX]
+    mov esi,r12d
+    call [rbx+GR_RESULT]
+.r: add rsp,8
+    ret
 
 ; choose(rdi = a request's record (front.inc FR_*), eax = the GPU's own choice,
 ; its argmax) -> eax: its next token. When the host chooses: the logits of the

@@ -84,6 +84,9 @@ CPU engine:
   synth-gm-e2q.gguf, synth-gm-e2b.gguf   gemma4 (E2B's and E4B's): per-layer inputs, 8 heads on 1 KV head, five layers of which
                       the last two read the caches of the two before them, with a wider FFN; every matrix Q8_0, or Q4_K but for the
                       down matrices and those of the per-layer inputs (their table Q4_K)
+  synth-q3-tools.gguf  (with --only) qwen3 (every matrix Q8_0): dim 512, 2 layers, 4 heads of 128 on 2 KV heads, with <tool_call> and
+                      the others in its vocabulary (gpu/vfio/choice_test.py)
+  synth-q35-tools.gguf  (with --only) synth-q35-g4's shape, the same
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
                       the experts' gate | up Q4_K, their down matrices Q5_1 (Q8_0 in 2); the rest as a4b.
                       A seed with which the CPU engine's --fast is at most 0.02 off (g8q too)
@@ -452,6 +455,32 @@ def build_inkling(rng, z=False, every=False):
     return it.build(rng, heads=24, kvh=8, layers=6, core=(2, 4), passes=3, q8_from=5, **kw)
 
 
+def build_q3_tools(rng):
+    """aarch64/tests/gen_gguf.py's Qwen3 file in the shape of Qwen3-0.6B's heads, with the tokens that a conversation with tools has
+    and a context that one fits in"""
+    with open(os.path.join(ROOT, "aarch64", "tests", "qwen3_chat_template.jinja"), "rb") as f:
+        template = f.read()
+    tokens, types, merges = g.vocabulary(rng)
+    for i, t in ((151657, b"<tool_call>"), (151658, b"</tool_call>"), (151665, b"<tool_response>"), (151666, b"</tool_response>")):
+        tokens[i], types[i] = t, 4
+    blob = g.build(rng, template, vocab=(tokens, types, merges), shape=(512, 1024, 2, 4, 2, 128))[0]
+    key = b"qwen3.context_length" + struct.pack("<I", g.U32)
+    assert blob.count(key) == 1
+    at = blob.index(key) + len(key)
+    return blob[:at] + struct.pack("<I", 4096) + blob[at + 4:]
+
+
+def build_q35_tools(rng):
+    """build_q35's file with <tool_call> and the others in its vocabulary"""
+    was = dict(g.USER_DEF35)
+    g.USER_DEF35.update({248058: b"<tool_call>", 248059: b"</tool_call>", 248066: b"<tool_response>", 248067: b"</tool_response>"})
+    try:
+        return build_q35(rng)
+    finally:
+        g.USER_DEF35.clear()
+        g.USER_DEF35.update(was)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -479,7 +508,7 @@ def main():
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
-                       ("synth-q36moe-f4.gguf", build_moe36),
+                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -505,7 +534,7 @@ def main():
                        ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

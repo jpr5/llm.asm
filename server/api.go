@@ -339,6 +339,10 @@ type chatMessage struct {
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`
 	Name    string          `json:"name,omitempty"`
+	// tools (toolcalls.go)
+	ToolCalls        []messageCall `json:"tool_calls"`
+	ToolCallID       string        `json:"tool_call_id"`
+	ReasoningContent string        `json:"reasoning_content"`
 }
 
 type chatRequest struct {
@@ -353,7 +357,11 @@ type chatRequest struct {
 	StreamOptions       *streamOptions      `json:"stream_options"`
 	N                   *int64              `json:"n"`
 	Stop                json.RawMessage     `json:"stop"`
-	Tools               json.RawMessage     `json:"tools"`
+	Tools               json.RawMessage     `json:"tools"` // (toolcalls.go)
+	ToolChoice          json.RawMessage     `json:"tool_choice"`
+	ParallelToolCalls   *bool               `json:"parallel_tool_calls"`
+	Functions           json.RawMessage     `json:"functions"` // the fields before tools: refused
+	FunctionCall        json.RawMessage     `json:"function_call"`
 	Logprobs            *bool               `json:"logprobs"`
 	TopLogprobs         *int64              `json:"top_logprobs"`
 	LogitBias           map[string]*float64 `json:"logit_bias"`
@@ -379,6 +387,7 @@ type parsedChat struct {
 	logprobs     bool
 	trimSpace    bool        // drop the leading space of the reply's first piece (TrimsReplySpace)
 	filter       replyFilter // the template's (gpt-oss), or nil
+	tools        *toolRun    // a conversation with tools: the answer's calls and texts; nil: without
 	date         string      // the date in the prompt, for templates that carry one
 	effort       string      // the reasoning effort, for templates that have one
 	receipt      *receiptRun // nil: none asked for
@@ -494,7 +503,20 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := s.checkModel(req.Model); e != nil {
 		return nil, e
 	}
-	msgs, e := s.parseMessages(req.Messages)
+	if e := toolFields(req); e != nil {
+		return nil, e
+	}
+	var msgs []Message
+	var turns []toolTurn
+	var tools *toolSet
+	var e *apiError
+	if usesTools(req) {
+		if tools, e = parseTools(req); e == nil {
+			turns, e = s.parseToolTurns(req.Messages)
+		}
+	} else {
+		msgs, e = s.parseMessages(req.Messages)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -532,9 +554,6 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := parseStop(req.Stop, endTexts(info)); e != nil {
 		return nil, e
 	}
-	if !isNullOrEmpty(req.Tools) {
-		return nil, badRequest("tools", "unsupported_parameter", "tools are not supported")
-	}
 	logprobs := req.Logprobs != nil && *req.Logprobs
 	var topN uint32
 	if req.TopLogprobs != nil {
@@ -553,6 +572,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	grammar, e := parseResponseFormat(req.ResponseFormat)
 	if e != nil {
 		return nil, e
+	}
+	if grammar != nil && tools != nil {
+		return nil, badRequest("response_format", "unsupported_parameter", "response_format cannot be combined with tools")
 	}
 	if grammar != nil && asked == nil && canOff {
 		think = false // the reasoning would have to be JSON too
@@ -694,10 +716,24 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	} else if req.PromptDate != nil {
 		return nil, badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
 	}
+	var segs []Segment
+	var program *toolProgram
+	if tools != nil {
+		var ok bool
+		var err error
+		if segs, program, ok, err = toolPrompt(info, tools, turns, think); !ok {
+			return nil, badRequest("tools", "unsupported_parameter", "tools are not supported for this model")
+		} else if err != nil {
+			return nil, badRequest("messages", "invalid_value", "the calls in messages: %v", err)
+		}
+		grammar = &Grammar{Kind: grammarTools, Schema: program.pack(tools.funcs)}
+	} else {
+		segs = BuildPromptFor(info, msgs, think)
+	}
 	p := &parsedChat{
 		date: date, effort: effort,
 		gen: GenRequest{
-			Segments: BuildPromptFor(info, msgs, think), MaxTokens: uint32(maxTokens),
+			Segments: segs, MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
 			Reset: true, Think: think, Logprobs: logprobs, TopN: topN, Bias: bias,
 			Grammar: grammar,
@@ -710,6 +746,11 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplInkling || info.Arch.hasDate() {
 			p.effort = info.Arch.effort()
 		}
+	}
+	if tools != nil {
+		p.filter, p.tools = nil, newToolRun(tools, program)
+		p.gen.OnNotes = func(s string) { p.tools.notes = s }
+		p.gen.OnCall = func(e []CallEvent) { p.tools.next = e }
 	}
 	if req.StreamOptions != nil {
 		p.includeUsage = req.StreamOptions.IncludeUsage
@@ -783,6 +824,14 @@ func (s *Server) engineFailure(ctx context.Context, err error) *apiError {
 		s.log.Error("engine failure", "err", err)
 		return &apiError{http.StatusInternalServerError, "server_error", "engine_error", "", "engine failure"}
 	}
+}
+
+// requestFailure is engineFailure for a chat request, whose tools the engine may have refused.
+func (s *Server) requestFailure(ctx context.Context, err error, p *parsedChat) *apiError {
+	if e := p.tools.refused(err); e != nil {
+		return e
+	}
+	return s.engineFailure(ctx, err)
 }
 
 // utf8Stream releases only complete UTF-8 sequences (a token can end inside one).
@@ -986,9 +1035,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	entries := []map[string]any{}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
+	reasoning := ""
+	take := func(ds []toolDelta) {
+		for _, d := range ds {
+			switch d.kind {
+			case 'c':
+				out = append(out, d.text...)
+			case 'r':
+				reasoning += d.text
+			}
+		}
+	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
-		out = append(out, p.cut(&trim, id, b)...)
+		if p.tools != nil {
+			ds, shown := p.tools.token(b)
+			if take(ds); !shown {
+				pending = nil
+			}
+		} else {
+			out = append(out, p.cut(&trim, id, b)...)
+		}
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
@@ -1021,17 +1088,38 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			s.metrics.Request(499)
 			return
 		}
-		s.fail(w, r, s.engineFailure(ctx, err))
+		s.fail(w, r, s.requestFailure(ctx, err, p))
 		return
 	}
-	info.stop = finishReason(done.Stop)
+	reason := finishReason(done.Stop)
+	if p.tools != nil {
+		var ds []toolDelta
+		ds, reason = p.tools.end(done.Stop)
+		take(ds)
+	}
+	info.stop = reason
 	s.metrics.Request(http.StatusOK)
 	text := validUTF8(out)
 	p.receipt.text(text)
+	message := map[string]any{"role": "assistant", "content": text}
+	if p.tools != nil {
+		if len(p.tools.calls) > 0 {
+			message["tool_calls"] = p.tools.message()
+			if text == "" {
+				message["content"] = nil
+			}
+		}
+		if reasoning != "" {
+			message["reasoning_content"] = reasoning
+		}
+		if p.tools.notes != "" {
+			w.Header().Set(notesHeader, p.tools.says(p.tools.notes))
+		}
+	}
 	choice := map[string]any{
 		"index":         0,
-		"message":       map[string]any{"role": "assistant", "content": text},
-		"finish_reason": finishReason(done.Stop),
+		"message":       message,
+		"finish_reason": reason,
 	}
 	if p.logprobs {
 		choice["logprobs"] = map[string]any{"content": entries, "refusal": nil}
@@ -1042,7 +1130,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		"usage":   usage(done),
 	}
 	if p.receipt != nil {
-		answer["receipt"] = p.receipt.finish(done, created)
+		answer["receipt"] = p.receipt.finish(created, reason, p.tools)
 	}
 	writeJSON(w, http.StatusOK, answer)
 }
@@ -1109,6 +1197,9 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		h.Set("Cache-Control", "no-cache")
 		h.Set("Connection", "keep-alive")
 		h.Set("X-Accel-Buffering", "no")
+		if p.tools != nil && p.tools.notes != "" {
+			h.Set(notesHeader, p.tools.says(p.tools.notes))
+		}
 		w.WriteHeader(http.StatusOK)
 		q = newSSEQueue(func(b []byte) error {
 			if _, err := w.Write(b); err != nil {
@@ -1156,8 +1247,31 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
+	pass := func(ds []toolDelta) error {
+		for _, d := range ds {
+			b := []byte(nil)
+			if d.kind == 'c' {
+				p.receipt.text(d.text)
+				b = content(d.text)
+			} else {
+				b = sseChunk(id, created, p.model, p.tools.delta(d), nil, nil)
+			}
+			if err := send(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
+		if p.tools != nil {
+			ds, shown := p.tools.token(b)
+			if shown && pending != nil {
+				entries = append(entries, logprobEntry(b, pending))
+			}
+			pending = nil
+			return pass(ds)
+		}
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
@@ -1204,7 +1318,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	if err != nil && !headSent { // nothing sent yet (a grammar request): a plain error answer
-		s.fail(w, r, s.engineFailure(ctx, err))
+		s.fail(w, r, s.requestFailure(ctx, err, p))
 		return
 	}
 	if err != nil {
@@ -1216,18 +1330,24 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		_ = send(sseDone)
 		return
 	}
+	reason := finishReason(done.Stop)
+	if p.tools != nil {
+		var ds []toolDelta
+		ds, reason = p.tools.end(done.Stop)
+		_ = pass(ds)
+	}
 	if text := u.flush(); text != "" || len(entries) > 0 {
 		p.receipt.text(text)
 		_ = send(content(text))
 	}
-	info.stop = finishReason(done.Stop)
+	info.stop = reason
 	s.metrics.Request(http.StatusOK)
-	_ = send(sseChunk(id, created, p.model, map[string]any{}, finishReason(done.Stop), nil))
+	_ = send(sseChunk(id, created, p.model, map[string]any{}, reason, nil))
 	if p.includeUsage {
 		_ = send(sseChunk(id, created, p.model, nil, nil, usage(done)))
 	}
 	if p.receipt != nil && p.receipt.complete(done) {
-		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(done, created)))
+		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(created, reason, p.tools)))
 	}
 	_ = send(sseDone)
 }

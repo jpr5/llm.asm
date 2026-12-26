@@ -166,12 +166,14 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `settings.kv` | the KV cache's number format (`--kv`): `f32` unless the server was started otherwise |
 | `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen3.8 when it thinks, Qwen4, Muse Glimmer, Inkling 2) |
 | `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |
-| `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop` or `length`) |
+| `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop`, `length` or `tool_calls`) |
 | `output.text_sha256` | SHA-256 of the answer's text ([which bytes](#the-text)).  Receipts from v0.8.6 and earlier don't have it |
+| `output.reasoning_sha256` | only for a request [with tools](TOOLS.md), when the answer has `reasoning_content`: its SHA-256, as for the text |
+| `output.calls_sha256` | only when the answer has `tool_calls`: SHA-256 of each call's name and arguments in order, as UTF-8 with a zero byte after each of the two.  The calls' ids aren't in it: the server makes up new ones for every answer |
 | `created` | the answer's `created`: Unix time in seconds |
 | `signature` | only from a server that attests: [its signature](#the-signature) |
 
-What else a request can hold (`response_format`, `logit_bias`) is covered by `input.sha256` and used again from the request you kept.
+What else a request can hold (`response_format`, `tools`, `logit_bias`) is covered by `input.sha256` and used again from the request you kept.
 
 **Encodings.** Every fingerprint is a SHA-256 in 64 lowercase hex digits. A token sequence is hashed as its ids in order, each as 4 bytes, little-endian, with nothing between, before or after. The receipt itself is JSON with no blanks and the keys in the order above, so the container and the bare-metal images write the same bytes for the same facts (the example is broken into lines for reading).
 
@@ -182,7 +184,8 @@ A receipt can be checked without TIE's tools: hash the request, hash the model f
 `output.text_sha256` is over `choices[0].message.content`: the string after JSON decoding, as UTF-8, with nothing added.  How the JSON was written (`<` or `\u003c`) makes no difference.  The bytes aren't normalized, so an `é` in one code point and one in two give different fingerprints.
 
 - **Streaming**: the `delta.content` strings of all chunks, joined in order.  It's the same text and the same fingerprint as without `stream`.
-- **Thoughts and tool calls**: TIE has no fields of its own for them.  What the model writes, `<think>` and `<tool_call>` blocks included, is in `content`, and so in the fingerprint.  Taking them out before you compare changes it.
+- **Thoughts**: without `tools` in the request, a `<think>` block that the model writes is in `content`, and so in the fingerprint.  Taking it out before you compare changes it.
+- **Tools**: an answer to a request with tools has its calls and its thoughts in fields of their own, `tool_calls` and `reasoning_content`, and the receipt has a fingerprint for each.  `content` is `null` when there is no text beside the calls, and its fingerprint then is that of an empty text.
 - **Stop strings**: TIE refuses them, other than the model's own end of turn, so nothing is cut off the text for them.  The end-of-turn token itself isn't in the text.
 - **Bytes that aren't UTF-8**: a token can hold half a letter, and a model can write bytes that never become one.  Each such byte is one U+FFFD (`EF BF BD`) in the answer, and a letter that the end of the answer cuts off is a single one.  The fingerprint is over what you get, U+FFFD included.
 - **An empty answer** has the SHA-256 of nothing, `e3b0c442…7852b855`.
@@ -223,7 +226,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 - Exact mode only, on the CPU engines, the NVIDIA GPU engine, the AMD Radeon PRO V710 and Apple GPUs.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
-- On Apple's GPU, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.  On an NVIDIA GPU all three work, and such receipts replay both ways.
+- On Apple's GPU, `logprobs`, `logit_bias`, `response_format` and `tools` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last three does not replay there.  On an NVIDIA GPU all three work, and such receipts replay both ways.
 - Only a server that attests signs.  Of the releases, that is the CPU container.  The containers for NVIDIA GPUs and for the V710 and the Mac download don't attest, so their receipts are unsigned.  So are the no-OS images'; on a confidential VM the hardware [vouches for one](#receipts-of-the-no-os-image) when asked.  On Google's g4-standard-48 the CPU container [attests](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) and signs, but computes on the CPU.  Our image for that machine's GPU signs too, and is [not released](GPU-CC.md#the-server-on-this-engine).
 
 ## Tests

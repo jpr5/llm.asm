@@ -210,6 +210,10 @@ many_open:
     mov rax,[r14+ML_IDS]
     mov [rel g_ids],rax
     call send_prompt
+    mov rdi,[r14+ML_REC]
+    mov esi,1                           ; what the tools' schemas had to give up
+    mov r12d,WT_NOTES
+    call send_told
     mov [rel g_ids],r15
     mov rcx,[rel g_ctx]                 ; the answer ends at max_tokens or when the context is full (gen_begin)
     sub rcx,[r14+ML_N]
@@ -299,14 +303,21 @@ ml_send:
     je .ok_end
     mov ecx,[rbx+ML_LPN]
     test ecx,ecx
-    jz .piece
+    jz .told
     mov rdx,[rbx+ML_LP]
     mov r8,[rbx+ML_REQ]
     mov rdi,[r8+GR_CTX]
     mov esi,WT_LOGPROBS
     call [r8+GR_RESULT]
+.told:
+    mov rdi,[rbx+ML_REC]
+    xor esi,esi                         ; what it adds to a call of a tool
+    mov r12d,WT_CALL
+    push rbx
+    mov rbx,[rbx+ML_REQ]
+    call send_told
+    pop rbx
     mov rax,[rel g_fe]
-.piece:
     mov edi,r13d
     call [rax+FE_PIECE]
     mov rsi,rax

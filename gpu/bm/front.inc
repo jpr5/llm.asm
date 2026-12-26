@@ -26,13 +26,18 @@
 %define FE_FIELDS       64              ; (rsi = a GENERATE's payload, rdx = its bytes, ecx = the offset after its
                                         ;   segments) -> eax 0, or the protocol's error code and rdx = its message,
                                         ;   0: the code's own. Reads its bias, grammar and LOGPROBS
-%define FE_GRAMMAR      72              ; (esi = 0 none, 1 any JSON object, 2 a schema, rdx = its text, rcx = its
+%define FE_GRAMMAR      72              ; (esi = 0 none, 1 any JSON object, 2 a schema, 3 a program for tools,
+                                        ;   rdx = its text, rcx = its
                                         ;   bytes) -> as FE_FIELDS: a request without a payload
 %define FE_BEGIN        80              ; (rsi = the logits' f32s on the host, rdx = room for as many, rcx = seed,
                                         ;   r8d = temperature, r9d = top_p, f32 bits) -> eax = FR_HOST: after either
 %define FE_PICK         88              ; -> eax the next token out of those logits, -1: one isn't finite
 %define FE_LOGPROBS     96              ; (esi = that token) -> rax a LOGPROBS payload, rdx its bytes, good until
                                         ;   the next call
+%define FE_TOLD         104             ; (esi = 0) -> rax a CALL payload for the token chosen last, rdx its bytes, 0:
+                                        ;   none; (esi = 1) the NOTES payload of the request
+%define FE_NAMED        112             ; (rdi = a text, rsi = bytes) -> rax the token that is this text, or -1; no
+                                        ;   record
 %define FR_HOST         0               ; u32 1: the host chooses its tokens, 0: the GPU's argmax is the answer
 %define FR_LP           4               ; u32 not 0: its tokens have log-probabilities (FE_LOGPROBS)
 %define FR_SIZE         8288

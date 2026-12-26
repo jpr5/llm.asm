@@ -17,7 +17,7 @@ func TestReceiptManyNames(t *testing.T) {
 	}
 	b.WriteString("}")
 	done := make(chan error)
-	go func() { _, _, _, err := answerText(b.Bytes()); done <- err }()
+	go func() { _, _, err := readAnswer(b.Bytes()); done <- err }()
 	select {
 	case err := <-done:
 		if err != nil {

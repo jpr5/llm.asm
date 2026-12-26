@@ -102,6 +102,8 @@
 %define FT_ERROR        0x84
 %define FT_LOGPROBS     0x86
 %define FT_PROMPT       0x89
+%define FT_CALL         0x8A
+%define FT_NOTES        0x8B
 %define WF_RESET        1
 %define WF_THINK        2
 %define WF_SEED         4
@@ -734,12 +736,16 @@ send_error:
     lea r12,[rel w_e0]
 .m: lea rdi,[rel g_tx+8]
     mov [rdi],ebx
+    mov edx,1024
+    mov eax,239                         ; a schema's: as the CPU engine cuts it
+    cmp ebx,14
+    cmove edx,eax
     xor ecx,ecx
 .len:
     cmp byte [r12+rcx],0
     je .copy
     inc ecx
-    cmp ecx,1024
+    cmp ecx,edx
     jb .len
 .copy:
     mov [rdi+4],ecx
@@ -1499,7 +1505,7 @@ vectors:
 ; also from the model engine between prompt chunks)
 ; w_emit(rdi = ctx, rsi = bytes, rdx = n, ecx = id) -> 0: one TOKEN frame
 ; w_result(rdi = ctx, esi = type, rdx = payload, ecx = bytes): a SCORED, HIDDEN,
-; PROMPT or LOGPROBS frame
+; PROMPT, LOGPROBS, CALL or NOTES frame
 ; ---------------------------------------------------------------------------
 w_emit:
     mov [rel g_tag],di                  ; (GR_CTX: its slot)
@@ -1541,6 +1547,10 @@ w_result:
     cmp ebx,FT_PROMPT
     je .copy
     cmp ebx,FT_LOGPROBS                 ; (its TOKEN counts)
+    je .copy
+    cmp ebx,FT_CALL                     ; (so does a call's)
+    je .copy
+    cmp ebx,FT_NOTES
     je .copy
     inc qword [rel g_ngen]
 .copy:

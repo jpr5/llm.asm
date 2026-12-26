@@ -10,6 +10,8 @@
 ; build), the token table, the two end ids. Needs wproto.inc and pickrec.inc.
 ;
 ;   pick_fields          a GENERATE's bias and grammar, checked and compiled
+;   pick_named           the token with a given text
+;   pick_told            what the last token is to a call of a tool, or the notes
 ;   pick_token           the next token, with both applied
 ;   pick_logprobs        its LOGPROBS frame
 ;   pick_lp_prep, pick_lp    ln p of any token
@@ -22,6 +24,7 @@
 %endif
 
 extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
+extern jg_events, jg_notes, jg_find_token
 extern argmax_f32, all_finite, softmax_avx2, log_f64, sample_top_p
 
 %ifdef PICK_FAST                        ; the GPU engine's: the same bytes with fewer passes over the logits
@@ -93,8 +96,9 @@ pick_fields:
     jnz     .bias_lp
     mov     [r14 + PK_NBIAS], edx
 .bias_done:
-    ; GRAMMAR: {u32 kind (1 any JSON object, 2 a JSON Schema), u32 n, n bytes
-    ; of schema} after the segments and the bias block; compiled here
+    ; GRAMMAR: {u32 kind (1 any JSON object, 2 a JSON Schema, 3 a program for
+    ; tools), u32 n, n bytes of it} after the segments and the bias block;
+    ; compiled here
     test    dword [rbx], WF_GRAMMAR
     jz      .gram_done
     mov     edi, WE_SEGMENT
@@ -111,6 +115,8 @@ pick_fields:
     jmp     .gram_n
 .gram_k2:
     cmp     ecx, 2
+    je      .gram_n
+    cmp     ecx, 3
     jne     .err
 .gram_n:
     mov     edi, WE_SEGMENT
@@ -208,6 +214,33 @@ pick_grammar:
     pop     r12
     pop     rbx
     ret
+
+; ----------------------------------------------------------------------------
+; pick_named(rdi = a text, rsi = its bytes) -> rax = the first token that is
+; this text, or -1
+; ----------------------------------------------------------------------------
+pick_named:
+    mov     rcx, rdi
+    mov     r8, rsi
+    lea     rax, [rel g_ctx]
+    mov     rdi, [rax + CTX_TOK_OFFS_PTR]
+    mov     rsi, [rax + CTX_TOK_BYTES_PTR]
+    mov     rdx, [rax + CTX_VOCAB_SIZE]
+    jmp     jg_find_token
+
+; ----------------------------------------------------------------------------
+; pick_told(rdi = record, esi = 0: a CALL frame's payload for the token picked
+; last, 1: a NOTES frame's) -> rax, rdx = its bytes, 0: there is nothing to say
+; ----------------------------------------------------------------------------
+pick_told:
+    xor     edx, edx
+    mov     rdi, [rdi + PK_GRAM]
+    test    rdi, rdi
+    jz      .r
+    test    esi, esi
+    jz      jg_events
+    jmp     jg_notes
+.r: ret
 
 ; ----------------------------------------------------------------------------
 ; uint32 pick_finite(rdi = record): eax = 1 when the logits, over the ids the

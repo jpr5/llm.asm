@@ -28,13 +28,15 @@ const (
 	frameLogprobs = 0x86
 	frameHidden   = 0x87
 	framePrompt   = 0x89 // 0x88 is SPECD (spec.go)
+	frameCall     = 0x8A // before a TOKEN: what it adds to a call (toolcalls.go)
+	frameNotes    = 0x8B // before the first: what the tools' schemas had to give up
 
 	flagReset    = 1
 	flagThink    = 2
 	flagSeed     = 4
 	flagLogprobs = 8
 	flagBias     = 16
-	flagGrammar  = 32  // a grammar block follows: structured output
+	flagGrammar  = 32  // a grammar block follows: structured output, tools
 	flagPrompt   = 64  // PROMPT frames first: the prompt's token ids
 	flagOwner    = 128 // whose prompt it is: 32 bytes at the end; DONE is a u32 longer: the tokens that were kept
 
@@ -44,6 +46,7 @@ const (
 	segGroup  = 4 // SCORE: a group starts
 	segCand   = 5 // SCORE: a candidate starts
 	segMark   = 6 // POINT: report the hidden vector of the token before it
+	segNamed  = 7 // the one token whose text this is, such as <tool_call> (tools.go)
 
 	// Engine limits of the scoring and log-probability requests.
 	maxTopLogprobs = 20
@@ -90,6 +93,7 @@ const (
 	// Grammar kinds of a GENERATE's grammar block, and the longest schema.
 	grammarJSONObject = 1
 	grammarJSONSchema = 2
+	grammarTools      = 3 // a program (toolcalls.go)
 	maxSchemaBytes    = 16384
 )
 
@@ -149,6 +153,10 @@ type GenRequest struct {
 	// last one began with too; nil: nobody's, nothing is kept or used. An engine that doesn't
 	// keep prompts (READY) isn't told.
 	Owner *[32]byte
+	// With a grammar of kind grammarTools: OnNotes receives what the tools' schemas had to give up, before the first
+	// token; OnCall what the next token is to a call, before the token's onToken call.
+	OnNotes func(string)
+	OnCall  func([]CallEvent)
 }
 
 // forEngine is the request as the engine knows it: one that keeps no prompts refuses an owner.
@@ -161,8 +169,8 @@ func (r *GenRequest) forEngine(info ReadyInfo) *GenRequest {
 	return &c
 }
 
-// Grammar is a GENERATE's grammar block: any JSON object, or a JSON Schema
-// (its text, compiled by the engine).
+// Grammar is a GENERATE's grammar block: any JSON object, a JSON Schema (its text, compiled by the engine), or a program
+// for tools.
 type Grammar struct {
 	Kind   uint32
 	Schema []byte

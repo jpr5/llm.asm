@@ -812,7 +812,7 @@ def g_grammar(cfg):
         check(a["ids"] == b["ids"], "-t 1: ids differ for %s" % src[:40])
     check(w1.stop() == 0, "worker -t 1 exit")
     # errors of the block; the worker serves on
-    for raw, code in ((struct.pack("<II", 3, 0), E_FIELD), (struct.pack("<II", 1, 1) + b"x", E_FIELD),
+    for raw, code in ((struct.pack("<II", 4, 0), E_FIELD), (struct.pack("<II", 0, 0), E_FIELD), (struct.pack("<II", 3, 0), 14), (struct.pack("<II", 1, 1) + b"x", E_FIELD),
                       (struct.pack("<II", 2, 50) + b"{}", E_SEGMENT), (struct.pack("<I", 2), E_SEGMENT),
                       (struct.pack("<II", 2, 2) + b"{}" + b"z", E_SEGMENT)):
         r = w.request(prompt, grammar=raw, max_tokens=4)

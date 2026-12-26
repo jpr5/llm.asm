@@ -34,6 +34,8 @@ type fakeEngine struct {
 	mu       sync.Mutex
 	last     *GenRequest
 	calls    int
+	events   [][]CallEvent // a CALL frame before each token (toolcalls_test.go)
+	notes    string
 	// Score: scores(group, candidate) is the candidate's log-probability
 	// (default -(candidate + 1)); lastScore is the request.
 	scores    func(g, c int) float64
@@ -121,6 +123,12 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 				}
 			}
 			req.OnLogprobs(lp)
+		}
+		if i == 0 && f.notes != "" {
+			req.OnNotes(f.notes)
+		}
+		if i < len(f.events) && len(f.events[i]) > 0 {
+			req.OnCall(f.events[i])
 		}
 		if err := onToken(uint32(i), b); err != nil {
 			d.Stop = stopCancelled
@@ -258,7 +266,7 @@ func TestChatValidation(t *testing.T) {
 		{"unknown model", `{"model":"gpt-4",` + user + `}`, 404, "model_not_found"},
 		{"n=2", `{"n":2,` + user + `}`, 400, "invalid_value"},
 		{"stop", `{"stop":["x"],` + user + `}`, 400, "unsupported_parameter"},
-		{"tools", `{"tools":[{"type":"function"}],` + user + `}`, 400, "unsupported_parameter"},
+		{"tools", `{"tools":[{"type":"function"}],` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs without logprobs", `{"top_logprobs":2,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs 21", `{"logprobs":true,"top_logprobs":21,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs -1", `{"logprobs":true,"top_logprobs":-1,` + user + `}`, 400, "invalid_value"},

@@ -12,7 +12,7 @@ default rel
 %define WALL    65536
 
 extern jg_vocab, jg_new, jg_compile, jg_reset, jg_mask, jg_check, jg_accept
-extern jg_feed_bytes, jg_can_finish
+extern jg_feed_bytes, jg_can_finish, jg_events, jg_notes
 
 section .text
 global _start
@@ -120,6 +120,10 @@ _start:
     je      .accept
     cmp     r12d, 'T'
     je      .time
+    cmp     r12d, 'E'
+    je      .events
+    cmp     r12d, 'N'
+    je      .notes
     jmp     .quit
 
 .vocab:
@@ -284,6 +288,19 @@ _start:
     mov     [out], eax
     lea     rdi, [out]
     mov     esi, 4
+    call    reply
+    jmp     .loop
+
+.events:
+    mov     rdi, r15
+    call    jg_events
+    jmp     .bytes
+.notes:
+    mov     rdi, r15
+    call    jg_notes
+.bytes:
+    mov     rdi, rax
+    mov     rsi, rdx
     call    reply
     jmp     .loop
 

@@ -38,9 +38,9 @@ The engine of the other architecture can run under qemu for testing:
 | `GET /metrics` | Prometheus text format |
 
 Request fields used: `model` (empty or `MODEL_NAME`, otherwise 404),
-`messages` (roles `system`, `developer` = system, `user`, `assistant`;
+`messages` (roles `system`, `developer` = system, `user`, `assistant`, `tool`;
 content as a string or an array of `text` parts; the last message must be
-`user`), `max_tokens` / `max_completion_tokens` (1..8192, default
+`user` or `tool`), `max_tokens` / `max_completion_tokens` (1..8192, default
 `DEFAULT_MAX_TOKENS`), `temperature` (0..2, default 0 = greedy, as the CLI),
 `top_p` ((0, 1], default 0.95, as the CLI), `seed` (default: random),
 `stream`, `stream_options.include_usage`, `logprobs`, `top_logprobs`,
@@ -48,6 +48,8 @@ content as a string or an array of `text` parts; the last message must be
 (`text`, `json_object`, or `json_schema` with a schema of the subset in
 [docs/STRUCTURED.md](../docs/STRUCTURED.md): the reply is then a JSON value
 of the schema; a schema outside it is a 400 with code `invalid_schema`),
+`tools`, `tool_choice` and `parallel_tool_calls` (Qwen3, Qwen3.5 to Qwen4, gpt-oss; any other model answers 400:
+[docs/TOOLS.md](../docs/TOOLS.md)),
 `receipt` (`true`: a replay receipt with the answer, exact mode only, signed when the server attests,
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the
 prompt carries, `YYYY-MM-DD`, default today),
@@ -55,7 +57,7 @@ prompt carries, `YYYY-MM-DD`, default today),
 `stop` (only the
 texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
 `["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).
-Rejected with 400: `n` other than 1, other `stop` sequences, `tools`. Other
+Rejected with 400: `n` other than 1, other `stop` sequences, `functions`. Other
 fields are ignored. Errors use the
 OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 
@@ -65,7 +67,8 @@ Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` f
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
 for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4, `<|eot|>` and `<|end_of_text|>` for Muse Glimmer; neither is in
 `content`) and `length` at
-`max_tokens` or when the context (`CTX_LEN`) is full. `usage` reports the
+`max_tokens` or when the context (`CTX_LEN`) is full. It is `tool_calls` when the answer is
+[calls](../docs/TOOLS.md). `usage` reports the
 engine's prompt and generated token counts.
 
 ### Log-probabilities and logit bias
@@ -595,7 +598,7 @@ begins where the two part.
   fewer copies or none, and the whole prompt is read.
 - The CPU engines, Macs and the no-OS images read every prompt whole and ignore the field.
 - `Cache-Control: no-cache` in the request's header has the whole prompt read;
-  `scripts/tie replay` sends it.
+  `tie replay` sends it.
 
 **Who shares it.**  How long an answer takes can tell how much of its prompt was
 there, and so how somebody else's prompt begins.  So nothing is kept or used

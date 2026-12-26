@@ -104,6 +104,9 @@ func TestReplaySays(t *testing.T) {
 		{"no engine there", `"engine":{`, `"engine":{`, `"engines":{`, 1, "NO MATCH: engine.name"},
 		{"a text only here", `"tokens":2,`, `"tokens":2,"text_sha256":"aa",`, `"tokens":2,`, 0, "MATCH"},
 		{"another text", `"tokens":2,`, `"tokens":2,"text_sha256":"aa",`, `"tokens":2,"text_sha256":"bb",`, 1, "NO MATCH: output.text_sha256"},
+		{"other calls", `"tokens":2,`, `"tokens":2,"calls_sha256":"aa",`, `"tokens":2,"calls_sha256":"bb",`, 1, "NO MATCH: output.calls_sha256"},
+		{"calls only here", `"tokens":2,`, `"tokens":2,"calls_sha256":"aa",`, `"tokens":2,`, 1, "NO MATCH: output.calls_sha256"},
+		{"reasoning only there", `"tokens":2,`, `"tokens":2,`, `"tokens":2,"reasoning_sha256":"aa",`, 1, "NO MATCH: output.reasoning_sha256"},
 		{"signed", `"created":1`, `"created":1,"signature":{}`, `"created":1`, 0, "does not check the receipt's signature"},
 		{"an engine that doesn't know", `"commit":"c"`, `"commit":"unknown"`, `"commit":"unknown"`, 0, "were not compared in full"},
 		{"from before a correction", `"version":"0.8.6"`, `"version":"0.8.5"`, `"version":"0.8.6"`, 1, "the output tokens are the same"},
@@ -137,6 +140,17 @@ func TestReplaySays(t *testing.T) {
 		code, out := replayed(t, "", write(t, dir, "receipt.json", strings.Replace(other, "0.8.6", c[0], 1)), req, "--url", s.URL)
 		if code != 1 || !strings.Contains(out, "the output tokens are different") || strings.Contains(out, "corrected errors") != (c[2] != "") || !strings.Contains(out, c[2]) {
 			t.Errorf("%s: exit %d\n%s", c[0], code, out)
+		}
+	}
+	// a whole answer with calls: their ids are new each time, their names and arguments are not
+	withCall := func(id, args string) string {
+		return `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"` + id +
+			`","type":"function","function":{"name":"f","arguments":"` + args + `"}}]}}],"receipt":` + receipt + `}`
+	}
+	for args, want := range map[string]string{"{}": "MATCH", "{ }": "NO MATCH: tool_calls"} {
+		s.answer = withCall("call_2", "{}")
+		if code, out := replayed(t, "", write(t, dir, "receipt.json", withCall("call_1", args)), req, "--url", s.URL); (code == 0) != (want == "MATCH") || !strings.HasPrefix(out, want) {
+			t.Errorf("calls %s: exit %d\n%s", args, code, out)
 		}
 	}
 	// the receipt from stdin

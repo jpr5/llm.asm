@@ -37,10 +37,11 @@ var receiptFields = []string{"spec", "arithmetic", "mode", "engine.name", "engin
 	"model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
 	"settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
 	"settings.kv", "prompt.tokens", "prompt.sha256",
-	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256"}
+	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.reasoning_sha256", "output.calls_sha256"}
 
 var receiptMayLack = []string{"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
-	"output.text_sha256"} // up to v0.8.6
+	"output.text_sha256",                             // up to v0.8.6
+	"output.reasoning_sha256", "output.calls_sha256"} // an answer without them
 
 var receiptWhy = map[string]string{
 	"arithmetic":  "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
@@ -120,12 +121,38 @@ func answerParts(answer any) []part {
 				if k == "content" {
 					name = "text"
 				}
-				out = append(out, part{at + name, m.get(k)})
+				v := m.get(k)
+				if k == "tool_calls" {
+					v = withoutIDs(v)
+				}
+				out = append(out, part{at + name, v})
 			}
 		} else {
 			out = append(out, part{at + "message", o.get("message")})
 		}
 		out = append(out, part{at + "finish_reason", o.get("finish_reason")})
+	}
+	return out
+}
+
+// withoutIDs: calls without their ids, which the server makes up anew for each answer.
+func withoutIDs(calls any) any {
+	list, ok := calls.([]any)
+	if !ok {
+		return calls
+	}
+	out := make([]any, len(list))
+	for i, c := range list {
+		if o, ok := c.(*object); ok {
+			n := &object{at: map[string]any{}}
+			for _, k := range o.keys {
+				if k != "id" {
+					n.set(k, o.get(k))
+				}
+			}
+			c = n
+		}
+		out[i] = c
 	}
 	return out
 }

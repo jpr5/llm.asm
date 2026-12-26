@@ -28,7 +28,14 @@
 ;                                   another form of it, or it was fused):
 ;                                   nothing, a line that says so, and exit
 ;                                   status 1 at the end
-; ids, bench, score and probe end with a line and exit status 1 when the ids do
+;   tieops MODEL.gguf again FILE N [FILE N ..]   prompts after each other, N
+;                                   tokens written after each: one begins where
+;                                   it parts from what the cache holds (runtime/
+;                                   ops/prefix.inc).  A line each on stdout, "AGAIN
+;                                   kept of ids: tokens", and how long the rest
+;                                   took to read on stderr; the logits after the
+;                                   prompt and every token to TIE_DUMP_LOGITS
+; ids, bench, score, probe and again end with a line and exit status 1 when the ids do
 ; not fit the context.
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
@@ -518,6 +525,8 @@ _start:
     je score
     cmp dword [rax],'prob'
     je probe
+    cmp dword [rax],'agai'
+    je again
     cmp dword [rax],'lben'
     jne .ids
     mov byte [rel lbench],1             ; llama-bench's: the steps from an empty context
@@ -1054,6 +1063,132 @@ probe:
     mov dword [rsp],1
     jmp .next
 
+; again FILE N ..: the header's
+extern ops_keep, ops_out_clear
+again:
+    mov byte [rel dump_steps],1         ; one file for every dump
+    mov ebp,3                           ; argv: FILE
+    cmp qword [rel argc],5
+    jb usage
+.prompt:
+    lea rax,[rbp+1]
+    cmp rax,[rel argc]
+    jae .out
+    push rbp
+    mov rax,[rel argv]
+    mov rdi,[rax+rbp*8+8]
+    call parse_u64
+    mov [rel ngen],rax
+    test rax,rax
+    jz usage
+    mov rbp,[rsp]
+    mov rax,[rel argv]
+    mov rdi,[rax+rbp*8]
+    lea r9,[rel idbuf]
+    call read_ids
+    mov [rel nids],rbx
+    test rbx,rbx
+    jz usage
+    mov rdi,rbx
+    add rdi,[rel ngen]
+    call check_fit
+    call ops_out_clear
+    lea rdi,[rel idbuf]
+    mov rsi,[rel nids]
+    push rdi
+    push rsi
+    call sys_clock_ns
+    mov r14,rax
+    pop rsi
+    pop rdi
+    call ops_keep
+    push rax
+    push rax
+    mov edi,1
+    lea rsi,[rel s_again]
+    call write_cstr
+    mov rsi,[rsp]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_again_of]
+    call write_cstr
+    mov rsi,[rel nids]
+    mov edi,1
+    call write_u64
+    pop rax
+    pop rax
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+rax*4]
+    mov rsi,[rel nids]
+    sub rsi,rax
+    push rsi
+    push rsi
+    call [rel ops+LO_PREFILL]
+    call [rel ops+LO_HEAD]
+    mov r15d,eax
+    call sys_clock_ns
+    sub rax,r14
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov r14,rax
+    mov edi,2
+    lea rsi,[rel s_again_rd]
+    call write_cstr
+    pop rsi
+    pop rsi
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us]
+    call write_cstr
+    mov rsi,r14
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
+    call write_cstr
+    xor ebx,ebx
+    lea r12,[rel s_again_to]
+.tok:
+    cmp qword [rel dump_path],0
+    je .nodump
+    push rbx
+    push r12
+    push r15
+    push r15
+    call dump_logits
+    pop r15
+    pop r15
+    pop r12
+    pop rbx
+.nodump:
+    mov edi,1
+    mov rsi,r12
+    call write_cstr
+    mov edi,1
+    mov esi,r15d
+    call write_u64
+    lea r12,[rel s_comma]
+    inc rbx
+    cmp rbx,[rel ngen]
+    jae .end
+    mov edi,r15d
+    call [rel ops+LO_STEP]
+    mov r15d,eax
+    jmp .tok
+.end:
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    pop rbp
+    add ebp,2
+    jmp .prompt
+.out:
+    xor edi,edi
+    call sys_exit_group
+
 ids:
     cmp qword [rel argc],5
     jb usage
@@ -1525,6 +1660,10 @@ s_stuck_no:  db "; the doorbell again: no answer", 10, 0
 %endif
 s_silent:    db "tieops: no answer from the GPU in 30 s", 10, 0
 s_probe_op:  db "tieops: probe: op ", 0
+s_again:    db "AGAIN ", 0
+s_again_of: db " of ", 0
+s_again_to: db ": ", 0
+s_again_rd: db "again: read ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context, ", 0

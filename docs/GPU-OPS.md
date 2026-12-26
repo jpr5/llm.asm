@@ -541,6 +541,21 @@ The container and the no-OS image have the same runtime.
   `replay.py --host-reads` counts the loads from the computer's memory.  `make test-gpu-state-requests` has the
   engine give the GPU what a new engine does after a request that was ended, after several, and with drafts.
 
+### A prompt that begins like the last one
+
+`runtime/ops/prefix.inc` can start a request behind the tokens that it shares with the one before, whose K and V are still in the
+cache.  So far `tieops MODEL again FILE N ..` alone uses it; the container and the no-OS image read every prompt from its start.
+
+- `ops_keep` compares the ids itself, sets the position and says how many tokens the caller leaves out.  At least the prompt's last one is read.
+- Every byte of the logits is a fresh start's.  Exact mode goes on from any position that was read as a prompt, but not from one of the
+  answer: a file's Q6_K matrices have another form for those (`wsel`).  Fast mode goes on from the end of a whole chunk, so the
+  chunks are the ones that a fresh start has.
+- Muse and Gemma keep their sliding layers in rings.  They go back as long as the window's positions haven't been written over.
+- Qwen3.5, Qwen4, Nemotron, Granite 4 and Inkling have a running state that can't go back, and always start afresh.
+
+No card has run it.  `make test-gpu-prefix` compares the logits on the emulator, for each family, and finds four builds that have one
+rule left out.
+
 ### A chunk's attention after a long prompt on sm86 (fast mode)
 
 Each row of a chunk reads the keys and values of all positions before it. An A10G waits for its

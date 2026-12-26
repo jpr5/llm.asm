@@ -236,6 +236,7 @@ ops_entry:
     call upload_weights
     test rax,rax
     jnz .oom
+    call pfx_init
     call alloc_buffers
     test rax,rax
     jnz .oom
@@ -2006,6 +2007,8 @@ eval:
     inc ecx
     shl rax,cl
 .ring_n:
+    mov rcx,[rsp+r13*8]
+    call pfx_room
     cmp rax,rdx
     cmova rax,rdx
     jmp .ring_p
@@ -3888,6 +3891,7 @@ up_one:
     ret
 
 %include "finite.inc"
+%include "prefix.inc"
 %include "recode.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
@@ -6074,6 +6078,13 @@ run_decode:
     call gpu_timeout
 .done:
     inc dword [rel g_pos]
+%if PFX_PLANT == 1
+    push rbx
+    mov rdi,rsp
+    mov esi,1
+    call pfx_add
+    pop rbx
+%endif
 %ifdef OPS_DRAFT
     call dr_one
 %endif
@@ -6120,6 +6131,7 @@ lo_reset:
     push r12
     mov dword [rel g_pos],0
     mov dword [rel ops_failed],0
+    call pfx_reset
     call fin_reset
 %ifdef OPS_DRAFT
     call dr_reset
@@ -6315,6 +6327,9 @@ lo_prefill:
     call dr_chunk
 %endif
     add [rel g_pos],r14d
+    mov rdi,r12
+    mov esi,r14d
+    call pfx_add
 .next:
     cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
     jne .done

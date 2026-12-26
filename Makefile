@@ -4465,6 +4465,11 @@ test-gpu-draft:
 .PHONY: test-gpu-draft-switch
 test-gpu-draft-switch: build/server/server
 	sh scripts/gpu/draft.sh switch
+# A prompt that begins like the last one is read from where they part, in the bytes of a fresh start, and each rule left out is
+# found: on the emulator, no GPU (QUICK=1: one model). x86-64 Linux with nasm, ld and numpy
+.PHONY: test-gpu-prefix
+test-gpu-prefix:
+	sh scripts/gpu/test_prefix.sh $(if $(QUICK),quick)
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,

@@ -266,7 +266,7 @@ func TestOffAfterUserData(t *testing.T) {
 	for _, c := range []struct {
 		cloud, kind string
 		want        string
-	}{{"aws", Container, `"--on-boot=90min"`}, {"aws", GPULinux, `"--on-boot=90min"`}, {"aws", GPU, "\nTIE_OFF_AFTER=90\n"}, {"google", Container, ""}, {"google", NoOS, ""}, {"azure", Container, ""}} {
+	}{{"aws", Container, "nOnBootSec=90min"}, {"aws", GPULinux, "nOnBootSec=90min"}, {"aws", GPU, "\nTIE_OFF_AFTER=90\n"}, {"google", Container, ""}, {"google", NoOS, ""}, {"azure", Container, ""}} {
 		for _, off := range []int{90, 0} {
 			_, b, err := (&Server{Cloud: c.cloud, Kind: c.kind, OffAfter: off, Image: "x/y:1"}).UserData()
 			if err != nil {

@@ -432,10 +432,11 @@ func cmdStart(args []string) (bool, error) {
 	}
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": map[bool]string{true: "your default network", false: "your subnet " + s.Subnet}[s.Subnet == ""] + ", with the tag " + start.Tag + "=" + s.Name}[id])
-	say("  price    %s, until you run: tie stop %s", price, s.Name)
 	if s.OffAfter > 0 {
+		say("  price    %s", price)
 		say("  ends     %s", c.Ends(s))
 	} else {
+		say("  price    %s, until you run: tie stop %s", price, s.Name)
 		say("           To have it end by itself, for example after 2 hours: --off-after 2h")
 	}
 	if p := s.Once(); p > 0 {

@@ -75,13 +75,18 @@ func CloudInit(s *Server) ([]byte, error) {
 }
 
 // offAfter switches the machine off by itself on AWS, which then deletes it (aws.Create). The other
-// clouds do it from outside. It is the first thing at each start, before anything that could hang;
-// nothing may wait for it there, since systemd starts the timer only when the system is up.
+// clouds do it from outside. It is the first thing at each start, and neither unit waits for
+// anything, so a machine that hangs on its way up ends too. systemctl talks to systemd itself:
+// systemd-run would wait here for the message bus, which starts only after this (seen on AWS).
 func offAfter(s *Server) [][]string {
 	if s.Cloud != "aws" || s.OffAfter == 0 {
 		return nil
 	}
-	return [][]string{{"systemd-run", "--no-block", "--unit=tie-off", fmt.Sprintf("--on-boot=%dmin", s.OffAfter), "/usr/bin/systemctl", "poweroff"}}
+	return [][]string{{"sh", "-c", fmt.Sprintf(`mkdir -p /run/systemd/system && cd /run/systemd/system || exit
+printf '[Unit]\nDefaultDependencies=no\n[Timer]\nOnBootSec=%dmin\n' > tie-off.timer
+printf '[Unit]\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/usr/bin/systemctl poweroff\n' > tie-off.service
+systemctl daemon-reload
+systemctl start --no-block tie-off.timer`, s.OffAfter)}}
 }
 
 // service is what differs between the containers' units.

@@ -316,6 +316,9 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 		return "", err
 	}
 	for _, i := range m {
+		if i.State.Name == "shutting-down" { // it keeps its address until it's gone
+			return "", errors.New("AWS is deleting the machine")
+		}
 		if i.PublicIPAddress != "" {
 			if s.Kind == GPU { // AWS's document names it, and AMD's report doesn't
 				s.Machine = i.InstanceID

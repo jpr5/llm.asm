@@ -257,13 +257,16 @@ func fakeTool() {
 		}
 		put("ec2", opt("--security-groups"), "")
 	case is("ec2 describe-instances"):
-		in := []m{}
+		in, state := []m{}, "running"
+		if _, err := os.Stat(filepath.Join(dir, "ending")); err == nil {
+			state = "shutting-down"
+		}
 		for _, x := range list("ec2") {
 			address := "192.0.2.9"
 			if _, err := os.Stat(filepath.Join(dir, "off")); err == nil {
 				address = ""
 			}
-			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": address, "State": m{"Name": "running"}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
+			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": address, "State": m{"Name": state}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
 		}
 		say(m{"Reservations": []m{{"Instances": in}}})
 	case is("ec2 get-console-output"):
@@ -1044,6 +1047,13 @@ func TestVerifyFindsTheAddress(t *testing.T) {
 	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "no address yet.  It may be turned off") {
 		t.Errorf("turned off: %v %s", ok, errs)
 	}
+	// it has ended by itself
+	w.write("ending", "")
+	s.OffAfter = 120
+	save(s)
+	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "AWS is deleting the machine.  It may be turned off, or gone: tie list.  It was started with --off-after, to end after 2 hours") {
+		t.Errorf("ended: %v %s", ok, errs)
+	}
 	// signed out: it may only be starting
 	w.write("fail", "sts|Unable to locate credentials")
 	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "not signed in") || !strings.Contains(errs, "did not come up within") {
@@ -1094,7 +1104,7 @@ func TestOffAfter(t *testing.T) {
 			t.Errorf("a limit that nobody asked for:\n%s", errs)
 		}
 		b, _ := os.ReadFile(filepath.Join(w.home, "tie-o", "cloud-init.yaml"))
-		if strings.Contains(string(b), "--on-boot=120min") != (c.what == "aws") {
+		if strings.Contains(string(b), "OnBootSec=120min") != (c.what == "aws") {
 			t.Errorf("%s: the machine's own timer:\n%s", c.what, b)
 		}
 	}

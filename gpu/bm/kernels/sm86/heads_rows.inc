@@ -56,8 +56,8 @@ EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm, 
 EROW OP_EMBED, WT_Q8_0, LP, ANY, 0, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q80, 72, 0x400, 256, 1, a_h_embed, 0, 0, 0
 %ifndef XGL_OFF
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
-; (of 128 k + 64 values: under test)
-XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_h, 0, k_x_gl_q80h, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
+; (of 128 k + 64 values: Gemma 4 26B-A4B's, on the GPUs that have run it)
+GXROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_h, 0, k_x_gl_q80h, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
 %endif
 XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_w, 0, k_x_gw_q80, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

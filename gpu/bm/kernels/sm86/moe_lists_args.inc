@@ -646,6 +646,16 @@ x_ml_glu:
     X_TILES
     jnz .words
 %ifndef SASS_SM120
+%ifdef XM_XT
+    cmp r8d,WT_Q4_K                     ; (x_gl_new's: Q4_K blocks and Q8_0 rows)
+    je .gl
+    cmp r8d,WT_Q8_0
+    jne .ngl
+.gl:
+    call x_gl_on
+    jnz .words
+.ngl:
+%endif
     cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)
     je .t64
     call ml_tiles
@@ -694,7 +704,7 @@ x_ml_glu:
     test rax,rax
     jz .kindr
 %ifndef SASS_SM120
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_NEW | PM_EXACT
     jz .fast
 %endif
     cmp r8d,WT_Q4_K

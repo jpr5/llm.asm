@@ -19,7 +19,7 @@
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
 %define XM_LOGITS       (MOE_MAX_E * 4)         ; a token's
-; the experts' tiles that load whole cache lines (exact_gemml.inc: k_x_gl_q4ke, k_x_gl_q80e), under test: beside the
+; the experts' tiles that load whole cache lines (exact_gemml.inc: k_x_gl_q4ke, k_x_gl_q80e; x_gl_on): beside the
 ; words of the lists' tiles they need the inputs' xs and xsum a token after another (k_x_xst), in 2 XM_SCALES
 %ifndef SASS_SM120
 %ifndef XGL_OFF
@@ -169,7 +169,8 @@ x_moe_alloc:
     imul edi,edi,XM_LISTS + XM_WORDS + XM_LOGITS
     add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_WORDS_E + XM_PLACES + XM_CV
 %ifdef XM_XT
-    test dword [rel ops_mode],PM_NEW
+    mov qword [rel xm_xt],0
+    call x_gl_on.may
     jz .size
     add edi,2 * XM_SCALES
 .size:
@@ -201,7 +202,9 @@ x_moe_alloc:
     mov [rel xm_cv],rax
 %ifdef XM_XT
     add rax,XM_CV
-    mov [rel xm_xt],rax                 ; (read in the modes of PM_NEW alone)
+    call x_gl_on.may
+    jz .ok
+    mov [rel xm_xt],rax
 %endif
 .ok:
     xor eax,eax
@@ -386,10 +389,40 @@ x_gm_q4kg:
 .r: add rsp,8
     ret
 
-; x_gm_q80l, x_gm_q4kgl: the same for lists alone, x_gm_lists after them: in the modes of PM_NEW exact_gemml.inc's
+; x_gl_on() -> ZF clear: the lists of experts have the words of k_x_tiles and exact_gemml.inc's tiles: exact mode on a GPU
+; that has run them with this kind of model (x_gl_q3, _q35, _q4; Gemma 4: PM_GMX), or rows under test. Keeps the registers
+x_gl_on:
+%ifdef XM_XT
+    cmp qword [rel xm_xt],0             ; (x_moe_alloc asked first: .may)
+    je .r
+.may:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    test dword [rel ops_mode],PM_EXACT
+    jz .r
+    test dword [rel ops_mode],PM_GMX
+    jnz .r
+    push rcx
+    lea rcx,[rel x_gl_q4]
+    cmp dword [rel g_arch_buf+4],'4exp'
+    je x_new.in
+    lea rcx,[rel x_gl_q3]
+    cmp dword [rel g_arch_buf+4],'3moe'
+    je x_new.in
+    lea rcx,[rel x_gl_q35]
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je x_new.in
+    pop rcx
+    cmp eax,eax                         ; (ZF: no other kind)
+%else
+    X_TILES
+%endif
+.r: ret
+
+; x_gm_q80l, x_gm_q4kgl: the same for lists alone, x_gm_lists after them: exact_gemml.inc's where x_gl_on says so
 x_gm_q80l:
 %ifdef XM_XT
-    X_TILES
+    call x_gl_on
     jz x_gm_q80
     xor edi,edi
     jmp x_gl_new
@@ -398,7 +431,7 @@ x_gm_q80l:
 %endif
 x_gm_q4kgl:
 %ifdef XM_XT
-    X_TILES
+    call x_gl_on
     jz x_gm_q4kg
     mov edi,1
     jmp x_gl_new
@@ -498,7 +531,7 @@ x_gl_done:
 ; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
 x_gm_words:
     mov eax,1
-    X_TILES
+    call x_gl_on
     jnz x_tiles
     ret
 x_gm_lists:
@@ -510,7 +543,7 @@ x_gm_lists:
     imul rax,rcx
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
-    X_TILES
+    call x_gl_on
     jnz .n
     mov eax,r13d
     shl rax,2
@@ -1031,6 +1064,11 @@ x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q3:      dd 1, 58,  1, 142,  -1
 x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1
+%ifdef XM_XT
+x_gl_q4:        dd -1
+x_gl_q3:        dd 1, 58,  1, 142,  -1
+x_gl_q35:       dd 1, 58,  0, 80,  1, 142,  -1
+%endif
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B

@@ -3542,14 +3542,20 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
   blocks' minimums. A load costs by the lines it touches, and `k_x_gw_*` reads each line twice, half of it
   each time, because it holds two of the contract's four chains. These hold all four, with the
   weights in shared memory as they are packed.
-- `k_x_gl_q4ke`, `k_x_gl_q80e` (the same file), under test (`TIE_EXACT=t`), not on a card yet: those tiles for an expert's list of
-  tokens, on the file's Q4_K blocks and on Q8_0 rows.  Gemma 4 26B-A4B, Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4 take them.  They have the bank and the words of
+- `k_x_gl_q4ke`, `k_x_gl_q80e` (the same file): those tiles for an expert's list of
+  tokens, on the file's Q4_K blocks and on Q8_0 rows.  `x_gl_on` in `exact_moe_args.inc` says which cards take them by default:
+  the A10G, the L4 and the L40S for Gemma 4 26B-A4B and for Qwen3.5-35B-A3B and Qwen3.6-35B-A3B, the L4 and the L40S for Qwen3-30B-A3B.
+  With Qwen4, and elsewhere, they're under test (`TIE_EXACT=t`).  They have the bank and the words of
   `k_x_gw_*` (`k_x_tiles`).  A list's tokens are anywhere in the chunk, so their scales, which lie block after block, would cost a
   line for each token and block: `k_x_xst` puts a token's blocks side by side first.  Counted on the emulator, a tile of
   128 rows by 64 tokens of Gemma's experts touches 8,400 lines where two of `k_x_gs_q4kg` touch 19,700, and 3,200 for 5,600 on the down
   rows, with as many instructions.
-- `k_x_gl_q80h` (the same file), under test, not on a card yet: Q8_0 rows of 128 k + 64 values without a list, such as the 2,112 of Gemma 4
-  26B-A4B's dense feed-forward.  The last two blocks have a chain of their own ([EXACT.md](EXACT.md)).
+- `k_x_gl_q80h` (the same file): Q8_0 rows of 128 k + 64 values without a list, such as the 2,112 of Gemma 4
+  26B-A4B's dense feed-forward, by default for that model on the A10G, the L4 and the L40S.  The last two blocks have a chain of their own
+  ([EXACT.md](EXACT.md)).
+- These three ran under test on AWS's g5, g6 and g6e.xlarge (December 25, 2026).  After 40, 600 and 2,048 tokens Gemma 4 26B-A4B's logits
+  were the CPU engine's bytes on all three cards.  Qwen3.5-35B-A3B's, and Qwen3-30B-A3B's on the L4 and the L40S, were the bytes of the older
+  tiles, and the same on every card.
 - `k_x_delta35p` (`exact_delta35.inc`): the gated delta rule of a prompt's chunk with the state in registers, in one pass
   where `k_x_delta35` takes two, by four CTAs a value head.
 

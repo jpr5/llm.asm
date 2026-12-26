@@ -40,7 +40,13 @@
 .equ S_name,                    23
 .equ S_GPUStartTime,            24
 .equ S_GPUEndTime,              25
-.equ NSEL,                      26
+.equ S_alloc,                   26
+.equ S_init,                    27
+.equ S_newResidencySet,         28
+.equ S_addResidencySet,         29
+.equ S_addAllocation,           30
+.equ S_requestResidency,        31
+.equ NSEL,                      32
 
         .text
         .p2align 2
@@ -79,6 +85,31 @@ mtl_init:
         bl      _objc_msgSend
         adrp    x1, g_queue@PAGE
         str     x0, [x1, g_queue@PAGEOFF]
+
+        // a residency set on the queue, for the model and the arena (mtl_resident)
+        LADR    x0, s_rsdesc
+        bl      _objc_getClass
+        SEL     x1, S_alloc
+        bl      _objc_msgSend
+        SEL     x1, S_init
+        bl      _objc_msgSend
+        mov     x22, x0
+        mov     x2, x0
+        mov     x0, x19
+        SEL     x1, S_newResidencySet
+        add     x3, sp, #64
+        bl      _objc_msgSend
+        cbnz    x0, 31f
+        LADR    x0, s_norset
+        b       mtl_fail
+31:     adrp    x1, g_rset@PAGE
+        str     x0, [x1, g_rset@PAGEOFF]
+        mov     x2, x0
+        LDRG    x0, g_queue
+        SEL     x1, S_addResidencySet
+        bl      _objc_msgSend
+        mov     x0, x22
+        bl      _objc_release
 
         // the library: dispatch_data over the embedded metallib (copied by
         // libdispatch, it is small), then newLibraryWithData:error:
@@ -167,6 +198,30 @@ mtl_fail:
 1:      mov     x0, x19
         bl      die
 
+// mtl_resident(x0 = MTLBuffer) -> x0: the buffer in the queue's residency set, and
+// its memory asked for now.  Left to the first command buffer, the GPU is on, most of
+// the time at its highest clock, while the system maps the model's file for it.
+mtl_resident:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        LDRG    x20, g_rset
+        mov     x2, x0
+        mov     x0, x20
+        SEL     x1, S_addAllocation
+        bl      _objc_msgSend
+        mov     x0, x20
+        SEL     x1, S_commit
+        bl      _objc_msgSend
+        mov     x0, x20
+        SEL     x1, S_requestResidency
+        bl      _objc_msgSend
+        mov     x0, x19
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
 // ----------------------------------------------------------------------------
 // mtl_wrap(x0 = page-aligned pointer, x1 = length, page multiple) -> x0
 // MTLBuffer over that memory, no copy (storage mode shared).
@@ -185,7 +240,8 @@ mtl_wrap:
         cbnz    x0, 1f
         LADR    x0, s_nowrap
         bl      die
-1:      ldp     x29, x30, [sp], #16
+1:      bl      mtl_resident
+        ldp     x29, x30, [sp], #16
         ret
 
 // mtl_new(x0 = length) -> x0 MTLBuffer (shared, zeroed), x1 its CPU address
@@ -202,7 +258,8 @@ mtl_new:
         cbnz    x0, 1f
         LADR    x0, s_noarena
         bl      die
-1:      mov     x19, x0
+1:      bl      mtl_resident
+        mov     x19, x0
         SEL     x1, S_contents
         bl      _objc_msgSend
         mov     x1, x0
@@ -629,6 +686,12 @@ sel_names:
         .asciz  "name"
         .asciz  "GPUStartTime"
         .asciz  "GPUEndTime"
+        .asciz  "alloc"
+        .asciz  "init"
+        .asciz  "newResidencySetWithDescriptor:error:"
+        .asciz  "addResidencySet:"
+        .asciz  "addAllocation:"
+        .asciz  "requestResidency"
 
 kernel_names:
         .asciz  "k_embed"
@@ -768,6 +831,8 @@ s_nopso:   .asciz "this Mac's GPU cannot run the kernels (docs/METAL.md, \"Which
 s_says:    .asciz "tie-metal: Metal says: "
 s_nowrap:  .asciz "could not wrap the model file in a Metal buffer"
 s_noarena: .asciz "could not allocate the arena"
+s_rsdesc: .asciz "MTLResidencySetDescriptor"
+s_norset: .asciz "Metal: no residency set"
 s_cbfail:  .asciz "command buffer failed: "
 s_empty:   .asciz ""
 s_prof:    .asciz "TIE_PROF"
@@ -787,6 +852,7 @@ metallib_end:
         .zerofill __DATA,__bss,g_pso,(NKERNELS*8),3
         .zerofill __DATA,__bss,g_dev,8,3
         .zerofill __DATA,__bss,g_queue,8,3
+        .zerofill __DATA,__bss,g_rset,8,3
         .zerofill __DATA,__bss,g_cb,8,3
         .zerofill __DATA,__bss,g_enc,8,3
         .zerofill __DATA,__bss,g_pool,8,3

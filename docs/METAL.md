@@ -438,8 +438,8 @@ less than half its usual decode speed). Interleaved rounds there (Dec 18,
 the loaded machine llama.cpp loses less (0.6 of its quiet figure) than TIE
 (0.4), with TIE's GPU time equal to its wall time (the GPU busy, not
 waiting on the CPU). A residency set for the model and arena buffers
-(llama.cpp's `ggml_metal_buffer_rset_init`) changed nothing there and is not
-kept. The 12-cell table above is the last quiet measurement; Qwen3-4B decode
+(llama.cpp's `ggml_metal_buffer_rset_init`) changed nothing there; since
+December 25 the engine has one, for large files ([gpt-oss](#gpt-oss-the-gptoss-program)). The 12-cell table above is the last quiet measurement; Qwen3-4B decode
 is still to be re-measured against llama.cpp on a quiet machine.
 
 ## Exact mode (roadmap item 10)
@@ -591,7 +591,7 @@ that decay is 0.
 kernels whose threads work together 40 times each (`attn_stress.m`: every
 run must give the same bytes), and the whole-model cases through `tie-metal`
 ([EXACT.md](EXACT.md#golden-suite)). Every golden record it has a kernel for
-passes, and 18 of the 76 model cases run and pass; the others are families,
+passes, and 23 of the 94 model cases run and pass; the others are families,
 types and shapes `tie-metal` refuses, or a 16-bit or 8-bit KV cache.
 `tests/exact/finite_test.py --gpu` (its help has the flags) checks the answers
 that are not finite. The suite found, and fixed:
@@ -650,7 +650,7 @@ The CPU engines' bytes for Qwen3.5 dense files. What exact mode adds:
 | piece | exact |
 |---|---|
 | weight rows | as the CPU loader keeps them for a Qwen3.5 file (`g_x35`, prog.s), in every graph, the head too: Q4_K rows as they are (a gate or up whose partner is of another type: its Q8_0 rows), Q6_K by the integer route, Q5_K (any file) by the float route in `kx_*_q80` (flags 8), Q8_0 as they are; an embedding of Q4_K or Q5_K by the float route |
-| `ssm_alpha`, `ssm_beta` | `x35_ab`: f32 dots of the f32 rows the loader makes (`fl(float(q) * d)`) with the layer's RMSNorm made again from its input (the norm's record keeps its source, weight and eps); the MATMUL with A3 and the Q8_0 MATMUL after it on the same input |
+| `ssm_alpha`, `ssm_beta` | `x35_ab`: f32 dots of the f32 rows the loader makes (`fl(float(q) * d)`), or of the file's own F32 rows, with the layer's RMSNorm made again from its input (the norm's record keeps its source, weight and eps); the MATMUL with A3 and the Q8_0 MATMUL after it on the same input |
 | decay and write strength | `x35_dngate` before `x35_delta`: binary64 in integer arithmetic (`gpu/metal/sf64.h`: fma correctly rounded, add and mul through it, a long division; `exp_f64` and `log_f64` of aarch64/math.s step for step), in place over the alpha and beta rows |
 | RoPE | the host's tables (rope 0: `rot` dims), `fma(-x2, s, fl(x1 c))` |
 | gated norm, attention | their output as FMT_Q8E rows (`EROW`, flags) |
@@ -872,7 +872,7 @@ cores, so these aren't the speeds of a quiet one (exact mode ran afterwards, by 
 | reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) | 144 |
 | writing 128 tokens | 59.6 (59.1-59.7) | 92.0 (82.5-95.4) | 48.0 |
 
-TIE writes more slowly there, and why isn't known yet. What has been found so far:
+TIE wrote more slowly there. What has been found so far:
 
 - A Mac with busy CPUs gives the GPU full power for some tenths of a second only: the system's counters showed 42 W at
   first and about 10 W, at much lower clock steps, from then on. `tie-metal --bench` wrote 128 tokens to warm up before
@@ -883,6 +883,13 @@ TIE writes more slowly there, and why isn't known yet. What has been found so fa
   energy. The kernels as they were: 61 and 60.
 - With a file of 12 layers of the 20B's sizes and random weights TIE isn't behind: 281 tok/s against 252 for the first
   128 tokens. So it's something that the real file has and that one doesn't.
+- One such thing is its size. The model's file was mapped for the GPU by the first command buffer, and the GPU was on
+  meanwhile, most of the time at its highest clock. In some starts that took seconds: for a single written token the
+  counters gave 18 to 30 J, against 2.3 J for llama.cpp. The engine now asks for the memory beforehand, with a
+  residency set on the queue (`mtl_resident`), and the same start takes 0.7 to 1.9 J.
+- With that, 128 tokens after a fresh start, five rounds in turns on a very busy Mac (load 45 to 67): 61 tok/s and 30 J,
+  against 63 tok/s and 32 J for llama.cpp and 60 tok/s and 39 J without the residency set. On a quiet Mac it hasn't
+  been measured yet.
 
 And with small files of random weights:
 

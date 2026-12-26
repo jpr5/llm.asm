@@ -257,3 +257,5 @@ e7e0379dcdb17b3bf2f7aff07c692ea1697a6d9e7b6ec0568756dd0f63f73807  model/ask-inkl
 1a5be4405c3e9c2a3ef0fdef25445a5cc40c93d8e75020eceaa528a3b97adbed  model/ask-inkling.out
 b9e73d735f30ef206ed62fbfffed94d54356c5a0c5fe650698f935dc59b1e120  model/gpt-oss-wide.gguf
 6997ff4ddfcb629d6af4c10f071e40126ae3526547dd8b06d22b100e0f77ce13  model/gpt-oss-wide.out
+d4580bf87eb9d54857d2c04f93f1c13fe582b74bed5dbf26ad77085e51dc4431  model/qwen35-moe-f32.gguf
+c35aeef7656941a6a9844eacc87095f5e8c1be9de55b997322042a9b36be770d  model/qwen35-moe-f32.out

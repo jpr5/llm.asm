@@ -16,14 +16,15 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 
 **1. The glue to the crypto: [src/hacl.rs](src/hacl.rs).**  We write no crypto, but a proven function called wrongly is worth nothing.
 - *Record nonces* (`Direction::encrypt`, `decrypt`): `Nonce::new(iv, seq)` is rustls's, `seq` is counted by rustls, and there's one `Direction` for each key.  Can one key ever see the same `seq` twice, after a new key or a failure too?  `confidentiality_limit` is 2^24 records.
-- *The ECDSA nonce* (`p256_sign_der`): 32 fresh random bytes for each signature, thrown away if out of range.  Whoever can guess one has the server's key.  It isn't derived from the message (RFC 6979), and nothing else is mixed in.  Should it be?
+- *The ECDSA nonce* (`p256_sign_der`): 32 fresh random bytes for each signature, thrown away if out of range.  Whoever can guess one has the server's key.  It isn't derived from the message (RFC 6979), and nothing else is mixed in.  Should it be?  Random numbers that are weak once cost a connection its keys, but here they would cost the server's.
 - *Decryption in place* (`open`): input and output are the same bytes.  EverCrypt's contract allows that.  The text is there before the tag is found to be wrong.  Does it get anywhere?
 - *Failures*: every return value of HACL\* is looked at or can't fail by its contract.  Is that so?  An X25519 result of zero is refused (`x25519`).
 - *Filling up* (`filled`): records are padded to multiples of 512 bytes.  The time of each streamed word still shows.
 
 **2. The way out of a fault: `tls_guard` and `tls_abort` in [platform/tls.asm](../platform/tls.asm).**  Rust can't go on after a panic or without memory, so `tls_abort` puts the stack back to where the call began, over all of Rust's frames, without running their destructors.  Then the connection is reset and its memory starts over.
-- Is there anything outside the connection's own memory that such a call leaves half done?  The server's settings are shared, and their reference count stays one too high.
+- Is there anything outside the connection's own memory that such a call leaves half done?  The server's settings are shared.  Their reference count stays one too high after every connection, not only after a fault: a connection's memory is thrown away as a whole, and `tls_drop` is never called.
 - Can `tls_guard` be entered twice?  Everything runs on one core, and no interrupt handler calls it.
+- After each call it clears 16 kB of the stack, where HACL\* leaves expanded keys, and a signature its nonce.  Is that all that a call uses?  `make test-tls` looks.
 - A CPU fault, such as a bad address, doesn't come here.  It stops the machine, and says so.
 
 **3. Our allocator: `tls_alloc`, `tls_free`, `pool_use`, in the same file.**  A list of blocks in 96 kB for each connection, with headers of 16 bytes and no checks of them.  Freed blocks keep what they had until the connection ends, when all of it is set to zero.
@@ -33,7 +34,7 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 
 **5. The link between the key and the evidence.**  `tls_key` makes the key before the firmware's services end.  SHA-256 of its public half (SubjectPublicKeyInfo) is the last measurement: [platform/attest.asm](../platform/attest.asm) for confidential VMs, [platform/nitro.asm](../platform/nitro.asm) for AWS.  The check is `BeforeTLS` in `server/internal/attest/evidence.go`, and `TLSKey` in `server/internal/attest/verify/verify.go`.
 - Is there evidence that passes and names a key which isn't the image's?
-- Somebody with a machine of their own that runs the same image has good evidence for their key.  Only `--machine-id` tells the machines apart, and `tie start` gives it.  Is it said clearly enough where that is missing?
+- Somebody with a machine of their own that runs the same image has good evidence for their key.  Only `--machine-id` tells the machines apart, and `tie start` gives it.  Without it `tie verify` warns, and doesn't write `server.crt`.  Is that enough?
 - The certificate vouches for nothing.  It names the machine's address, and on the outside the one that the cloud's metadata service says (`md_public` in [platform/metadata.asm](../platform/metadata.asm)).
 
 **6. Strangers before the token.**  32 connections in all and 16 from one address, four handshakes in each round of the server, 32 records without text for each connection, 30 seconds for each wait.  `tls_turn`, `tls_pump`, and `QUIET` in [src/lib.rs](src/lib.rs).  Two addresses can still keep the 32 places busy ([SECURITY.md](../../../docs/SECURITY.md#what-is-not-defended)).
@@ -62,7 +63,8 @@ make test-baremetal-tls-nitro-x86   # its evidence on AWS, with a stand-in for N
 make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 ```
 
-- `tests/tls_hostile.c` runs the image's code as a Linux program, with buffers that end at pages which fault.  A new input goes into `build/tls/corpus`, or by hand into `cases`.
+- `tests/tls_image.c` runs `tls.asm` itself, with rustls and HACL\* below it, as a Linux program: 32 clients at once, some of them broken, buffers that end at pages which fault, and a look for keys and requests that stay behind.  `build/tls/tls_image ROUNDS SEED`.
+- `tests/tls_hostile.c` runs the Rust code and HACL\* the same way, and is what the fuzzer drives.  It has an allocator and a `tls_pump` of its own, so it says nothing about `tls.asm`.  A new input goes into `build/tls/corpus`, or by hand into `cases`.
 - By hand, against an image in QEMU: `x86/baremetal/tests/tls_test.py https --efi FILE`.
 
 ## Known limits
@@ -72,5 +74,6 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 - **Not validated by FIPS 140.**  HACL\* is proven, which is something else.  Who needs the certificate puts a load balancer in front that has it, and then has plain HTTP behind it.
 - **The proofs of HACL\* and Vale don't cover** the C compiler, our glue, nor rustls.
 - **One cipher suite.**  A client without TLS 1.3, AES-128-GCM, X25519 and ECDSA on P-256 is turned away.
+- **The certificate tells strangers two things** before any token: the machine's address inside your network, and, but for an hour, when it started.
 - **A new key at every start**, so clients have to check again after a restart.
 - **Known holes** in rustls, its crates and HACL\* are looked up for every change and each night (`scripts/ci/known-holes-tls.py`).  gcc and the Rust compiler aren't.

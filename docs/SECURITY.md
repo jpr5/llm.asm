@@ -274,8 +274,8 @@ of its own with a limit on time and, on Linux, memory, never in an image
 - **The images with HTTPS of their own**, which are being built and are in no release
   ([x86/baremetal/tls](../x86/baremetal/tls/README.md), [what to review](../x86/baremetal/tls/REVIEW.md)): the private key and the keys of
   open connections are in the same memory as the engine, so a bug that reads anywhere
-  can read them. They are made at each start, are written nowhere, and a connection's
-  are cleared when it ends.
+  can read them. They are made at each start and are written nowhere.  A connection's keys and its request
+  are cleared when it ends, and the stack after each call.
 - **Little isolation in the image.** One address space and one privilege
   level: no address-space randomisation, no separation between the network
   code and the engine, and the page tables are writable memory, so a bug

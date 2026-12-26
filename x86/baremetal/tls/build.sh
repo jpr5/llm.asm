@@ -6,6 +6,7 @@
 #   build.sh lib OUT.o        what the image links: src/lib.rs, with everything below it. No network
 #   build.sh test OUT         the same with the test vectors' entry (OUT.o), and tests/tls_test.c linked to it. x86-64 Linux
 #   build.sh hostile OUT      tests/tls_hostile.c linked to it. x86-64 Linux with OpenSSL's headers
+#   build.sh image OUT        tests/tls_image.c linked to it and to the image's tls.asm. The same, and nasm
 #   build.sh fuzz OUT         that for clang's libFuzzer, with the Rust code reporting what an input reaches
 #
 # Needs curl and Linux on x86-64 or ARM64, and for the tests x86-64 with a compiler of its own.
@@ -153,6 +154,16 @@ hostile)
 	lib "$2.o"
 	"${CC:-cc}" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_hostile.c" "$2.o" -lssl -lcrypto
 	;;
+image)
+	[ $# = 2 ] || die "image OUT"
+	check
+	lib "$2.o"
+	p=$here/../platform
+	nasm -f elf64 -DBM_CVM -DBM_TLS -I"$p/" "$p/tls.asm" -o "$2.asm.o"
+	objcopy --globalize-symbol=g_tls "$2.asm.o"
+	nasm -f elf64 "$here/tests/tls_image.asm" -o "$2.on.o"
+	"${CC:-cc}" -O1 -g -Wall -Wextra -no-pie -z noexecstack -o "$2" "$here/tests/tls_image.c" "$2.on.o" "$2.asm.o" "$2.o" -lssl -lcrypto
+	;;
 fuzz)
 	[ $# = 2 ] || die "fuzz OUT"
 	check
@@ -163,5 +174,5 @@ fuzz)
 	rm -rf "$t"
 	trap - EXIT
 	;;
-*) sed -n '2,17p' "$0"; exit 2 ;;
+*) sed -n '2,18p' "$0"; exit 2 ;;
 esac

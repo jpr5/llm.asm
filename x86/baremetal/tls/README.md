@@ -25,7 +25,7 @@ Being built, and in no release.  It is a build option, off by default, for x86-6
 ## Clients
 
 - **`tie start` and `tie verify`** hold the key of their connection to the evidence, and `curl.conf` pins it.
-- **Everything else can take the certificate from a file.**  When a server has passed, `tie verify --save DIR` writes `DIR/server.crt`, and `tie start` keeps one beside `curl.conf`.  OpenAI's programs for Python and Node take it from an environment variable ([START.md](../../../docs/START.md#using-the-server)).  The certificate is new at every start, so check again then.  That's wanted: what restarted could be something else.
+- **Everything else can take the certificate from a file.**  When a server has passed, and `--machine-id` said which machine it has to be, `tie verify --save DIR` writes `DIR/server.crt`, and `tie start` keeps one beside `curl.conf`.  A program has to be told to trust nothing else beside it, or an authority that the computer trusts can still let somebody in between ([START.md](../../../docs/START.md#using-the-server)).  The certificate is new at every start, so check again then.  That's wanted: what restarted could be something else.
 - **A certificate of your own isn't possible.**  Its private key would have to come through the user data, which people in your cloud account can read, or lie on the disk.  Then the key in the evidence would no longer be one that only this image has.
 
 ## In the image
@@ -40,12 +40,12 @@ Being built, and in no release.  It is a build option, off by default, for x86-6
 - With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../../docs/ATTESTATION.md#evidence-without-a-token)).
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A client has 30 seconds for its hello, its answer to the handshake and the request, and as many again for each of the two times that it waits for the server: 90 at the most.
 - A client that sends more than 32 records without text, such as new keys over and over, is refused.
-- A connection's keys are cleared when it ends.
+- When a connection ends, its memory is cleared, and its request too, in both places where it was.  The stack is cleared after every call into rustls and HACL\*.  The answer's text and what the engine keeps of a conversation are in the engine's memory, as in the images without HTTPS.
 
 ```bash
 make tls-sources    # the sources, the crates and the compiler, each by its sha256
 make tls            # build/tls/tls.o. No network
-make test-tls       # x86-64 Linux: the same bytes from another folder, published vectors, OpenSSL, curl, Python, Go, hostile clients
+make test-tls       # x86-64 Linux: the same bytes from another folder, published vectors, OpenSSL, curl, Python, Go, hostile clients, and tls.asm itself with 32 clients at once
 make fuzz-tls       # x86-64 Linux with clang: more of those, found by libFuzzer (TLS_FUZZ_SECONDS=600)
 make baremetal-x86-tls BMX_ENGINE=asmllm    # build/x86/bm/tls-asmllm/BOOTX64.EFI
 make test-baremetal-tls-x86                 # that image in QEMU: the ordinary images' tests over HTTPS, and more

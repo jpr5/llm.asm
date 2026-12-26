@@ -3650,12 +3650,16 @@ $(TLS_BUILD)/tls.o: $(TLS_IN)
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
 tls: $(TLS_BUILD)/tls.o
 # x86-64 Linux with openssl, curl, go. The same bytes again from another folder, then the tests
+TLS_IMAGE_ROUNDS ?= 20000
+TLS_IMAGE_SEED ?= 1
 test-tls: tls-sources $(TLS_BUILD)/tls.o
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs x86-64 code: x86_64 host only"; exit 1; }
 	sh $(TLS_DIR)/tests/same.sh $(TLS_BUILD)
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh test $(TLS_BUILD)/tls_test
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
 	$(TLS_BUILD)/tls_hostile cases
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh image $(TLS_BUILD)/tls_image
+	$(TLS_BUILD)/tls_image $(TLS_IMAGE_ROUNDS) $(TLS_IMAGE_SEED)
 	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
 # Hostile clients found by libFuzzer (clang). What it learned stays in build/tls/corpus
 .PHONY: fuzz-tls

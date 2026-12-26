@@ -43,6 +43,9 @@
 %define TLS_POOL        98304           ; a connection takes 19 KB; an upload one record of 16 KB more
 %endif
 %define CERT_MAX        1024
+%ifndef TLS_STACK                       ; (tests/tls_image.c)
+%define TLS_STACK       16384           ; more than any call uses: tls_guard clears so much
+%endif
 %define TLS_OUT         8192            ; a handshake's answer: under 2 KB
 %define TLS_MORE        534             ; what a record adds to its text at the most (tls_room)
 %define TLS_LAST        2048            ; of T_TX, kept free for tls_bye and an alert
@@ -326,7 +329,8 @@ tls_random:
 tls_time:
     jmp     plat_unix_time
 
-; tls_guard(rax = function, its arguments in place) -> rax = what it returns, or DIED
+; tls_guard(rax = function, its arguments in place) -> rax = what it returns, or DIED. The stack
+; that the call has used is cleared: HACL* leaves expanded keys there, and a signature its nonce
 tls_guard:
     push    rbx
     push    rbp
@@ -338,6 +342,13 @@ tls_guard:
     mov     [rel g_tls_back], rsp
     call    rax
 .back:
+    mov     r12, rax
+    cld
+    lea     rdi, [rsp - TLS_STACK]
+    mov     ecx, TLS_STACK / 8
+    xor     eax, eax
+    rep     stosq                       ; (an interrupt in here uses the same bytes, and is done with them after)
+    mov     rax, r12
     mov     qword [rel g_tls_back], 0
     add     rsp, 8
     pop     r15
@@ -667,9 +678,13 @@ tls_bye:
     ret
 
 ; tls_forget(rdi = tcb): the connection is over, and the application is done with it
-; (tls_bye, tcp_abort). Its keys go now, not when somebody else takes the place.
+; (tls_bye, tcp_abort). Its keys and its request go now, not when somebody else takes the place.
+; The request is in TL_TEXT, and in T_RX too, where it was decrypted in place.
 tls_forget:
     push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     r12, rdi
     call    tl_of
     mov     rbx, rax
     xor     eax, eax
@@ -679,7 +694,22 @@ tls_forget:
     mov     qword [rbx + TL_STATE], TLS_OVER
     mov     rdi, [rbx + TL_POOL]
     call    pool_use
-.r: pop     rbx
+    mov     rdi, [r12 + T_RX]
+    xor     esi, esi
+    mov     edx, TCP_RAW_SIZE
+    call    k_memset
+    mov     rdx, [rbx + TL_TEXT_LEN]    ; a call that ended in tls_abort may have written more
+    add     rdx, TCP_RAW_SIZE           ; than was counted, but no more than T_RX holds
+    mov     eax, TCP_RX_SIZE
+    cmp     rdx, rax
+    cmova   rdx, rax
+    mov     rdi, [rbx + TL_TEXT]
+    xor     esi, esi
+    call    k_memset
+    mov     qword [rbx + TL_TEXT_LEN], 0
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
     ret
 
 section .rodata

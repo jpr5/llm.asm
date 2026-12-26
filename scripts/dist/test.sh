@@ -32,6 +32,7 @@
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
 #   rehearse_test.py   what a dry run hands from job to job (rehearse.py)
 #   release_test.py    when the release workflow publishes, and what its plan job plans
+#   share_aws_test.py  the no-OS GPU images' models, stored once at AWS
 #   ATTEST=1       the raw image for confidential VMs: raw-image.sh, fetch-raw.sh,
 #                  publish-*.sh, prune-gcp.sh, quota-gcp.sh, boot-*.sh, machines.sh
 #   GPU containers     their notices, their KIND in mirror.sh and sign.sh, and
@@ -189,6 +190,7 @@ case "$1 $2" in
 "ec2 import-snapshot") echo import-snap-1 ;;
 "ec2 describe-import-snapshot-tasks") printf 'completed\tsnap-1\n' ;;
 "ec2 describe-snapshots") case "$*" in
+	*"tie:base"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); if [ -f "$STUB/tags.fail" ]; then exit 254; fi; if grep -qx "$s" "$STUB/bases" 2>/dev/null; then echo some-row; else echo None; fi ;;
 	*"--owner-ids self"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); grep -qx "$s" "$STUB/foreign" 2>/dev/null || echo "$s" ;;
 	*) cat "$STUB/encrypted" 2>/dev/null || echo False ;; esac ;;
 "sts get-caller-identity") echo 111122223333 ;;
@@ -1095,6 +1097,14 @@ CFG
 	reset; runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" qwen3-0.6b-q8_0
 	check "publish-aws GPU: a row without the form gpu-FAMILY: refused" rc_not0
 	check "publish-aws GPU: names the missing form" out_has "no form gpu-nvidia-ga10x"
+	# a fetch row's image is too large for the release: its checks are attached, not the image
+	GF=gemma-4-26b-a4b-it-ud-q4_k_m; _gr=$GR _gd=$GD _gi=$GI
+	GR=$GF GD="$R/build/dist/$GF/gpu"; GI="$GD/tie-$GF-v0.5.0-amd64-nvidia-ga10x.img"
+	reset; gpuimg; runs env GPU_FAMILY=nvidia-ga10x STEPS="pack sign upload" ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GF"
+	check "raw-image GPU, a fetch row: nothing packed" sh -c "[ $_rc -eq 0 ] && [ ! -e '$GI.gz' ]"
+	check "raw-image GPU, a fetch row: the checks are attached, signed, without the image" calls_re "release upload v0.5.0 --repo jpr5/llm.asm .*$GI.sha256 $GI.json $GI.expect.json $GI.sigstore.json $GI.expect.json.sigstore.json\$"
+	check "raw-image GPU, a fetch row: no .gz" calls_lack ".img.gz"
+	rm -rf "$GD"; GR=$_gr GD=$_gd GI=$_gi
 	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
@@ -1421,6 +1431,15 @@ check "prune-amis: its snapshots are kept" calls_lack "--snapshot-id snap-x"
 check "prune-amis: the rest still done" calls_have "deregister-image --region us-east-1 --image-id ami-e0.5.6"
 prune_fixture; pr VERSION=0.5.9 PUBLISH=yes KEEP=1
 check "prune-amis: KEEP=1 keeps one version and the release" sh -c "grep -q 'image-id ami-a0.5.10' '$STUB/calls' && ! grep -qE 'image-id (ami-a0.6.0|ami-a0.5.9)' '$STUB/calls'"
+prune_fixture; printf 'qwen3-0.6b-q8_0\tus-west-2\tsnap-x\t1:2:3\n' > "$T/bases.tsv"; pr VERSION=0.5.9 PUBLISH=yes BASES="$T/bases.tsv"
+check "prune-amis: a snapshot that bases.tsv names is kept" calls_lack "delete-snapshot --region us-west-2 --snapshot-id snap-x"
+check "prune-amis: and its old AMI still goes" calls_have "deregister-image --region us-west-2 --image-id ami-old"
+prune_fixture; echo snap-x > "$STUB/bases"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: one with the tag of a base is kept" sh -c "! grep -q 'delete-snapshot .*snap-x' '$STUB/calls' && grep -q 'snapshot snap-x kept: a base that other images share' '$T/out'"
+rm -f "$STUB/bases"; prune_fixture; touch "$STUB/tags.fail"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: tags that can't be read: kept" calls_lack "delete-snapshot"
+rm -f "$STUB/tags.fail"; prune_fixture; pr VERSION=0.5.9 PUBLISH=yes BASES="$T/none.tsv"
+check "prune-amis: without the list of bases nothing goes" sh -c "[ $_rc -ne 0 ] && ! grep -q 'deregister-image\|delete-snapshot' '$STUB/calls'"
 pub_fixture() {   # 0.6.0 and 0.5.9 private (quota), 0.5.8 and 0.5.7 public, 0.5.6 private
 	reset
 	ami us-west-2 qwen3-0.6b-q8_0 0.6.0 arm64 ami-n60; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 arm64 ami-n59
@@ -1833,12 +1852,14 @@ check "licenses: Nemotron 3.5's own licence" cmp "$T/lic-nemotron-3.5-lightning-
 check "licenses: Qwen4's PLE table" grep -q "^PLE table: not in this image" "$T/lic-qwen4-35b-a3b-ud-iq4_xs/NOTICE.TXT"
 reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" gpt-oss-20b-mxfp4 raw "$T/lic-disk"
 check "licenses: a no-OS GPU image carries the model, and says nothing else" sh -c "[ $_rc -eq 0 ] && ! grep -q 'not in this image' '$T/lic-disk/NOTICE.TXT'"
-reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" qwen3.8-27b-q4_k_m raw "$T/lic-none"
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" nemotron-3-nano-30b-a3b-q4_k_m raw "$T/lic-none"
 check "licenses: a row without a disk image: refused" rc_not0
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" qwen4-35b-a3b-ud-iq4_xs raw "$T/lic-disk4"
+check "licenses: a no-OS GPU image with two model files names the second" sh -c "[ $_rc -eq 0 ] && grep -q '^PLE table: the model' '$T/lic-disk4/NOTICE.TXT' && ! grep -q 'not in this image\|@' '$T/lic-disk4/NOTICE.TXT'"
 reset; runs env FETCH_HERE=1 sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run gpt-oss-20b-mxfp4
 check "fetch-weights FETCH_HERE=1: the file itself, for a no-OS GPU image" out_has "^WEIGHTS=.*/gpt-oss-20b-MXFP4.gguf\$"
 reset; runs env FETCH_HERE=1 sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run qwen4-35b-a3b-ud-iq4_xs
-check "fetch-weights FETCH_HERE=1: a model of two files: refused" rc_not0
+check "fetch-weights FETCH_HERE=1: a model of two files: both" sh -c "[ $_rc -eq 0 ] && grep -q '^WEIGHTS=.*/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf\$' '$T/out' && grep -q '^PLE=.*/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf\$' '$T/out'"
 for _k in gpu gpu-amd-v710; do
 	reset; runs env DIGEST=sha256:aa sh "$D/mirror.sh" qwen3-4b-q4_k_m "$_k"
 	check "mirror: KIND $_k" calls_have "crane copy ghcr.io/jpr5/tie@sha256:aa public.ecr.aws/alias/tie:$_k-qwen3-4b-q4_k_m-v0.5.0"
@@ -1853,6 +1874,12 @@ runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes, and what it plans (release_test.py)" rc_is 0
+if command -v mkfs.fat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1 && command -v sgdisk >/dev/null 2>&1; then
+	runs python3 "$SRC/scripts/dist/share_aws_test.py"
+	check "a model stored once at AWS (share_aws_test.py)" rc_is 0
+else
+	echo "test.sh: share_aws_test.py skipped (needs mkfs.fat, mtools, sgdisk)"
+fi
 runs python3 "$SRC/scripts/dist/start_images_test.py"
 check "start-images.py against a registry on this machine (start_images_test.py)" rc_is 0
 

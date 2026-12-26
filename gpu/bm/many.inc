@@ -1,0 +1,551 @@
+; ============================================================================
+; gpu/bm/many.inc -- several requests at a time (engine.asm).  A host that wants them says how many
+; before engine_init (g_slots_ask); engine_slots says how many there are: 1 where the model or the pack
+; has no passes for more (runtime/ops/slots.inc sl_ask), and then nothing here runs.
+;
+;   many_open     a GENERATE's payload for a slot that has no request: read and checked, its prompt waits its turn
+;   many_cancel   its request ends before the next pass
+;   many_step     what each request chose goes out, those that are done end, and one pass of the model runs: a token of
+;                 each request that writes, and beside them a piece of the prompt that came first
+;   many_prompt   its request ends once its prompt is read
+;   many_full     a request that ended for its length did so because the context was full
+;
+; A request ends as engine_step's does: GR_DONE, GR_STATUS, GR_STOP and the rest in its GR_*.  Its callbacks are GR_EMIT and
+; GR_RESULT; nothing polls: the host looks for frames between two passes.  SCORE and POINT run alone, through
+; engine_frame, while no slot has a request.
+; ============================================================================
+%define MS_N            0               ; the runtime's table ops_slots: u32 requests at a time
+%define MS_ROW          8               ; u32s: who writes, the token each reads, the token each chose (then the piece's)
+%define MS_TOK          16
+%define MS_OUT          24
+%define MS_PC_N         32              ; the piece: ids, whose, 1 it is the prompt's last, u64 where they are
+%define MS_PC_SLOT      40
+%define MS_PC_END       48
+%define MS_PC_IDS       56
+%define MS_SELECT       64
+%define MS_STEP         72
+%define MS_SHOW         80
+%define MS_PIECE        88
+
+%define MANY_MAX        16
+%define MANY_PIECE      64              ; a prompt's ids in a pass beside requests that write
+%define MANY_ALONE      2048            ; and while nobody does
+
+%define ML_REQ          0               ; a slot's record
+%define ML_IDS          8               ; its prompt's ids: ids, and how many are read
+%define ML_N            16
+%define ML_READ         24
+%define ML_NGEN         32
+%define ML_MAX          40
+%define ML_T0           48
+%define ML_DECODE       56
+%define ML_CAME         64              ; the order they came in
+%define ML_REC          72              ; its FR_* record (front.inc)
+%define ML_TOK          80              ; u32 the token chosen, not sent yet
+%define ML_STATE        84              ; u32
+%define ML_CANCEL       88              ; u32
+%define ML_FULL         92              ; u32
+%define ML_SIZE         96
+%define ML_FREE         0
+%define ML_READS        1
+%define ML_WRITES       2
+
+; many_init() -> eax 0 | 1 no memory: after the blob's entry
+many_init:
+    push rbx
+    push r12
+    sub rsp,8
+    mov dword [rel g_nslots],1
+    cmp dword [rel g_slots_ask],2
+    jb .ok
+    mov rcx,[rel g_bt]
+    mov rcx,[rcx+BT_SLOTS]
+    test rcx,rcx
+    jz .ok
+    add rcx,[rel g_blob]
+    mov [rel g_ms],rcx
+    mov rax,[rcx+MS_N]
+    mov eax,[rax]                       ; (0: the model can't)
+    cmp eax,2
+    jb .ok
+    cmp eax,MANY_MAX
+    ja .ok
+    mov [rel g_nslots],eax
+    mov r12d,eax
+    lea rbx,[rel g_many]
+.slot:
+    mov edi,FRAME_MAX * 4 + 4096
+    call plat_alloc
+    test rax,rax
+    jz .no
+    mov [rbx+ML_IDS],rax
+    mov edi,FR_SIZE
+    call plat_alloc
+    test rax,rax
+    jz .no
+    mov [rbx+ML_REC],rax
+    mov rdi,rax
+    mov ecx,FR_SIZE / 8
+    xor eax,eax
+    rep stosq
+    add rbx,ML_SIZE
+    dec r12d
+    jnz .slot
+.ok:
+    xor eax,eax
+    jmp .r
+.no:
+    mov dword [rel g_nslots],1
+    mov eax,1
+.r: add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+; ml_of(edi = slot) -> rax = its record; keeps the rest
+ml_of:
+    imul eax,edi,ML_SIZE
+    push rcx
+    lea rcx,[rel g_many]
+    add rax,rcx
+    pop rcx
+    ret
+
+; many_open(rdi = request, rsi = a GENERATE's payload, rdx = bytes, ecx = slot, below engine_slots)
+; -> eax 0, or the protocol's error code (GR_ERRMSG: its text, or 0)
+many_open:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rdi
+    mov r12,rsi
+    mov r13,rdx
+    mov qword [rbx+GR_ERRMSG],0
+    mov edi,ecx
+    call ml_of
+    mov r14,rax
+    mov eax,PWE_BUSY
+    cmp dword [r14+ML_STATE],ML_FREE
+    jne .r
+    cmp qword [rel g_req],0             ; (a SCORE that runs alone)
+    jne .r
+    lea rcx,[rel s_embed_only]
+    cmp byte [rel g_embed],0
+    jne .why
+    mov eax,PWE_FIELD
+    cmp r13,32
+    jb .r
+    mov r15,[rel g_ids]                 ; its ids to its own place
+    mov rax,[r14+ML_IDS]
+    mov [rel g_ids],rax
+    mov rdi,r12
+    mov rsi,r13
+    mov edx,32
+    mov ecx,[r12+24]
+    mov r8d,1
+    call seg_parse
+    mov [rel g_ids],r15
+    test eax,eax
+    jnz .r
+    mov rdi,[r14+ML_REC]                ; its bias and its grammar
+    mov rsi,r12
+    mov rdx,r13
+    mov ecx,[rel g_segend]
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_FIELDS]
+    call call_es
+    mov [rbx+GR_ERRMSG],rdx
+    test eax,eax
+    jnz .r
+    mov eax,PWE_EMPTY
+    mov rcx,[rel g_n]
+    test rcx,rcx
+    jz .r
+    mov eax,PWE_LONG
+    cmp rcx,[rel g_ctx]
+    ja .r
+    mov [r14+ML_N],rcx
+    mov [rbx+GR_NPROMPT],rcx
+    mov rdi,[r14+ML_REC]                ; who chooses its tokens (gen_begin)
+    mov rsi,[rel g_lhost]
+    mov rdx,[rel g_probs]
+    mov rcx,[rbx+GR_SEED]
+    mov r8d,[rbx+GR_TEMP]
+    mov r9d,[rbx+GR_TOP_P]
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_BEGIN]
+    call call_es
+    test eax,eax
+    jz .chooses
+    lea rcx,[rel s_no_sampling]
+    cmp qword [rel g_lhost],0
+    je .why
+.chooses:
+    xor eax,eax
+    mov [rbx+GR_DONE],eax
+    mov dword [rbx+GR_STATUS],GEN_OK
+    mov [rbx+GR_NGEN],rax
+    mov [rbx+GR_PREFILL_NS],rax
+    mov [rbx+GR_DECODE_NS],rax
+    mov [r14+ML_READ],rax
+    mov [r14+ML_NGEN],rax
+    mov [r14+ML_DECODE],rax
+    mov [r14+ML_CANCEL],eax
+    mov [r14+ML_FULL],eax
+    mov r15,[rel g_ids]
+    mov rax,[r14+ML_IDS]
+    mov [rel g_ids],rax
+    call send_prompt
+    mov [rel g_ids],r15
+    mov rcx,[rel g_ctx]                 ; the answer ends at max_tokens or when the context is full (gen_begin)
+    sub rcx,[r14+ML_N]
+    inc rcx
+    mov rax,[rbx+GR_MAX_TOKENS]
+    xor edx,edx
+    cmp rax,rcx
+    seta dl
+    cmova rax,rcx
+    mov [r14+ML_FULL],edx
+    mov [r14+ML_MAX],rax
+    call plat_clock_ns
+    mov [r14+ML_T0],rax
+    inc qword [rel g_came]
+    mov rax,[rel g_came]
+    mov [r14+ML_CAME],rax
+    mov [r14+ML_REQ],rbx
+    mov dword [r14+ML_STATE],ML_READS
+    xor eax,eax
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.why:
+    mov [rbx+GR_ERRMSG],rcx
+    mov eax,PWE_FIELD
+    jmp .r
+
+; many_cancel(edi = slot)
+many_cancel:
+    call ml_of
+    mov dword [rax+ML_CANCEL],1
+    ret
+
+; many_prompt(edi = slot): its request ends once its prompt is read (max_tokens 0)
+many_prompt:
+    call ml_of
+    mov qword [rax+ML_MAX],0
+    mov dword [rax+ML_FULL],0
+    ret
+
+; many_full(edi = slot) -> eax 1: its answer's length was the context's
+many_full:
+    call ml_of
+    mov eax,[rax+ML_FULL]
+    ret
+
+; ml_end(rbx = slot's record, r12d = GS_*, ecx = GEN_*): its request is over
+ml_end:
+    mov rdx,[rbx+ML_REQ]
+    mov [rdx+GR_STATUS],ecx
+    mov eax,r12d
+    mov [rdx+GR_STOP],rax
+    mov rax,[rbx+ML_NGEN]
+    mov [rdx+GR_NGEN],rax
+    mov rax,[rbx+ML_DECODE]
+    mov [rdx+GR_DECODE_NS],rax
+    mov dword [rdx+GR_DONE],1
+    mov dword [rbx+ML_STATE],ML_FREE
+    mov qword [rbx+ML_REQ],0
+    ret
+
+; ml_send(rbx = a slot that writes): the token it chose to its client, as engine_step sends one; or its end
+ml_send:
+    push r12
+    push r13
+    sub rsp,8
+    mov r13d,[rbx+ML_TOK]
+    mov r12d,GS_CANCELLED
+    mov ecx,GEN_NOT_FINITE
+    cmp r13d,-1
+    je .end
+    mov ecx,GEN_FAILED
+    cmp r13d,TOK_FAILED
+    je .end
+    mov r12d,GS_LENGTH
+    cmp qword [rbx+ML_MAX],0
+    je .ok_end
+    mov r12d,GS_STOP
+    mov rax,[rel g_fe]
+    mov rcx,[rax+FE_DATA]
+    cmp r13d,[rcx+FI_EOS1]
+    je .ok_end
+    cmp r13d,[rcx+FI_EOS2]
+    je .ok_end
+    mov rdi,[rbx+ML_REC]
+    cmp dword [rdi+FR_LP],0
+    je .piece
+    mov esi,r13d
+    mov rax,[rax+FE_LOGPROBS]
+    call call_es
+    mov rcx,rdx
+    mov rdx,rax
+    mov r8,[rbx+ML_REQ]
+    mov rdi,[r8+GR_CTX]
+    mov esi,WT_LOGPROBS
+    call [r8+GR_RESULT]
+    mov rax,[rel g_fe]
+.piece:
+    mov edi,r13d
+    call [rax+FE_PIECE]
+    mov rsi,rax
+    mov r8,[rbx+ML_REQ]
+    mov rdi,[r8+GR_CTX]
+    mov ecx,r13d
+    call [r8+GR_EMIT]
+    mov r12d,GS_CANCELLED
+    test rax,rax
+    jnz .ok_end
+    inc qword [rbx+ML_NGEN]
+    mov rax,[rbx+ML_NGEN]
+    mov r12d,GS_LENGTH
+    cmp rax,[rbx+ML_MAX]
+    jb .r
+.ok_end:
+    mov ecx,GEN_OK
+.end:
+    call ml_end
+.r: add rsp,8
+    pop r13
+    pop r12
+    ret
+
+; ml_choose(rbx = a slot's record, edi = its row in the pass, eax = the GPU's own choice): ML_TOK
+ml_choose:
+    push r12
+    push r13
+    sub rsp,8
+    mov r12d,edi
+    mov r13d,eax
+    mov rdi,[rbx+ML_REC]
+    cmp dword [rdi+FR_HOST],0
+    je .has
+    mov edi,r12d                        ; its logits
+    mov rax,[rel g_ms]
+    mov rax,[rax+MS_SHOW]
+    call call_es
+    mov rdi,[rbx+ML_REC]
+    mov eax,r13d
+    call choose
+    mov r13d,eax
+    mov edi,-1
+    mov rax,[rel g_ms]
+    mov rax,[rax+MS_SHOW]
+    call call_es
+.has:
+    mov [rbx+ML_TOK],r13d
+    add rsp,8
+    pop r13
+    pop r12
+    ret
+
+; many_step() -> eax: slots that still have a request.  Those that ended have GR_DONE
+many_step:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,56                          ; [rsp] writers, +4 the piece's ids, +8 its slot's record, +16 clock, +24 busy
+    ; ---- what was chosen goes out; who ends
+    xor ebp,ebp
+.out:
+    mov edi,ebp
+    call ml_of
+    mov rbx,rax
+    cmp dword [rbx+ML_STATE],ML_FREE
+    je .out_n
+    cmp dword [rbx+ML_CANCEL],0
+    je .goes
+    mov r12d,GS_CANCELLED
+    mov ecx,GEN_OK
+    call ml_end
+    jmp .out_n
+.goes:
+    cmp dword [rbx+ML_STATE],ML_WRITES
+    jne .out_n
+    call ml_send
+.out_n:
+    inc ebp
+    cmp ebp,[rel g_nslots]
+    jb .out
+    ; ---- the pass: the writers' rows, the prompt that came first
+    xor eax,eax
+    mov [rsp],rax
+    mov [rsp+8],rax
+    mov [rsp+24],eax
+    mov r15,[rel g_ms]
+    mov r12,-1                          ; came
+    xor ebp,ebp
+.who:
+    mov edi,ebp
+    call ml_of
+    mov ecx,[rax+ML_STATE]
+    cmp ecx,ML_FREE
+    je .who_n
+    inc dword [rsp+24]
+    cmp ecx,ML_WRITES
+    jne .reads
+    mov ecx,[rsp]
+    inc dword [rsp]
+    mov rdx,[r15+MS_ROW]
+    mov [rdx+rcx*4],ebp
+    mov rdx,[r15+MS_TOK]
+    mov r8d,[rax+ML_TOK]
+    mov [rdx+rcx*4],r8d
+    jmp .who_n
+.reads:
+    cmp r12,[rax+ML_CAME]
+    jbe .who_n
+    mov r12,[rax+ML_CAME]
+    mov [rsp+8],rax
+    mov r13d,ebp
+.who_n:
+    inc ebp
+    cmp ebp,[rel g_nslots]
+    jb .who
+    cmp dword [rsp+24],0
+    je .idle
+    mov rbx,[rsp+8]
+    test rbx,rbx
+    jz .piece
+    cmp qword [rbx+ML_READ],0           ; a new one: its cache is empty
+    jne .size
+    mov edi,r13d
+    mov rax,[r15+MS_SELECT]
+    call call_es
+    call cache_reset
+.size:
+    mov rcx,[rbx+ML_N]
+    sub rcx,[rbx+ML_READ]
+    cmp dword [rsp],0
+    je .alone
+    mov edi,ecx
+    mov esi,MANY_PIECE
+    mov rax,[r15+MS_PIECE]
+    call call_es
+    test eax,eax
+    jnz .is
+    mov rcx,[rbx+ML_N]                  ; (one that can't be read beside others: they wait for a pass)
+    sub rcx,[rbx+ML_READ]
+    mov dword [rsp],0
+.alone:
+    mov eax,MANY_ALONE
+    cmp rcx,rax
+    cmovb eax,ecx
+.is:
+    mov [rsp+4],eax
+.piece:
+    mov eax,[rsp+4]
+    mov rdx,[r15+MS_PC_N]
+    mov [rdx],eax
+    test eax,eax
+    jz .run
+    mov rcx,[rbx+ML_READ]
+    mov rdx,[rbx+ML_IDS]
+    lea rdx,[rdx+rcx*4]
+    mov r8,[r15+MS_PC_IDS]
+    mov [r8],rdx
+    add rcx,rax
+    xor eax,eax
+    cmp rcx,[rbx+ML_N]
+    sete al
+    mov rdx,[r15+MS_PC_END]
+    mov [rdx],eax
+    mov rdx,[r15+MS_PC_SLOT]
+    mov [rdx],r13d
+.run:
+    call plat_clock_ns
+    mov [rsp+16],rax
+    mov byte [rel g_lost],0
+    mov edi,[rsp]
+    mov rax,[r15+MS_STEP]
+    call call_es
+    mov r12d,eax                        ; -1: nobody in it has a token
+    call plat_clock_ns
+    mov r14,rax
+    sub rax,[rsp+16]
+    mov [rsp+16],rax
+    ; ---- each writer's next token
+    xor ebp,ebp
+.tok:
+    cmp ebp,[rsp]
+    jae .toks
+    mov rdx,[r15+MS_ROW]
+    mov edi,[rdx+rbp*4]
+    call ml_of
+    mov rbx,rax
+    mov rax,[rsp+16]
+    add [rbx+ML_DECODE],rax
+    mov dword [rbx+ML_TOK],TOK_FAILED
+    test r12d,r12d
+    jnz .tok_n
+    mov edi,ebp
+    mov rdx,[r15+MS_OUT]
+    mov eax,[rdx+rbp*4]
+    call ml_choose
+.tok_n:
+    inc ebp
+    jmp .tok
+.toks:
+    ; ---- and the prompt's: further, or its first one
+    mov ecx,[rsp+4]
+    test ecx,ecx
+    jz .done
+    mov rbx,[rsp+8]
+    add [rbx+ML_READ],rcx
+    test r12d,r12d
+    jz .read
+    mov dword [rbx+ML_TOK],TOK_FAILED
+    mov dword [rbx+ML_STATE],ML_WRITES
+    jmp .done
+.read:
+    mov rax,[rbx+ML_READ]
+    cmp rax,[rbx+ML_N]
+    jb .done
+    mov edi,[rsp]
+    mov rdx,[r15+MS_OUT]
+    mov eax,[rdx+rdi*4]
+    call ml_choose
+    mov dword [rbx+ML_STATE],ML_WRITES
+    call plat_clock_ns
+    sub rax,[rbx+ML_T0]
+    mov rdx,[rbx+ML_REQ]
+    mov [rdx+GR_PREFILL_NS],rax
+.done:
+    mov eax,[rsp+24]
+    jmp .r
+.idle:
+    xor eax,eax
+.r: add rsp,56
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+section .data
+align 4
+g_nslots:       dd 1
+section .bss
+alignb 8
+g_ms:           resq 1                  ; the runtime's ops_slots
+g_came:         resq 1
+g_many:         resb ML_SIZE * MANY_MAX
+section .text

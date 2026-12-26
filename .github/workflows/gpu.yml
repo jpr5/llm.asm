@@ -116,6 +116,7 @@ jobs:
           - { what: requests that fail, make: test-gpu-fail }
           # A schema, logprobs and logit_bias: the CPU engine's answers
           - { what: "schemas, logprobs and logit_bias", make: test-gpu-choice }
+          - { what: several requests at a time, make: test-gpu-slots-worker }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6

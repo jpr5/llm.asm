@@ -16,7 +16,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On the L4, fast mode reads prompts faster with the Q4_K_M files of Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B, long ones most ([docs](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
 - Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 in fast mode, and Lightning in exact mode too ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
-- gpt-oss-20b writes faster on a Mac's GPU.  It still writes more slowly than llama.cpp there ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - gpt-oss-20b writes much faster on a Mac's GPU ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 
 **Fixed**

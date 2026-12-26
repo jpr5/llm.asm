@@ -1,0 +1,20 @@
+# nasm from scripts/ci/cache for the steps after this one: what the workflow's first job assembled isn't assembled again.
+# For tests alone: nothing that is published is built with it.
+name: nasm, from a cache
+description: puts scripts/ci/cache/nasm ahead of nasm, with the newest cache of this kind of machine
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v4
+      with:
+        path: ~/.nasm-cache
+        key: nasm-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          nasm-${{ runner.arch }}-${{ github.run_id }}-
+          nasm-${{ runner.arch }}-
+    - shell: bash
+      run: |
+        mkdir -p ~/.nasm-cache
+        echo "$PWD/scripts/ci/cache" >> "$GITHUB_PATH"
+        echo "NASM_CACHE=$HOME/.nasm-cache" >> "$GITHUB_ENV"
+        echo "NASM_CACHE_LOG=$HOME/nasm-cache.log" >> "$GITHUB_ENV"

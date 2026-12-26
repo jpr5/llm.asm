@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""nasm, from a cache: ahead of the real one on the PATH, it gives an earlier run's output for the same arguments, the
+same folder and the same bytes of every file that run read, and assembles otherwise.  For CI's tests alone
+(scripts/ci/cached.sh turns it on); what a release publishes is assembled by nasm itself.
+
+  NASM_CACHE       the cache's folder (needed)
+  NASM_REAL        the real nasm (default: the next one on the PATH)
+  NASM_CACHE_LOG   a file that gets a line for each call: hit, made or plain
+
+A run that isn't one source to one output (-E, -M, a list, no -o, macros from the environment), one that fails, one that
+says anything and one that reads the clock go to nasm as they are and are not kept.  Every place where nasm looks for an
+include ahead of where it is counts too: a new file there would be another answer."""
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+VERSION = b"nasm-cache 1\n"
+CLOCK = re.compile(rb"(?im)^[^;\n]*(%![\w'\"`]|__\??(DATE|TIME|UTC|POSIX))")       # outside a comment
+NAMES = re.compile(rb"(?im)^[^;\n]*?(%include|\bincbin|%pathsearch|%depend)\b[ \t]*([^\n]*)")
+QUOTED = re.compile(rb"""\s*(?:"([^"\n]*)"|'([^'\n]*)'|`([^`\\\n]*)`)""")
+
+
+def real():
+    me = os.path.realpath(__file__)
+    if os.environ.get("NASM_REAL"):
+        return os.environ["NASM_REAL"]
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        p = os.path.join(d or ".", "nasm")
+        if os.access(p, os.X_OK) and os.path.realpath(p) != me:
+            return p
+    sys.exit("nasm (scripts/ci/cache): no nasm on the PATH")
+
+
+def log(what, src):
+    if os.environ.get("NASM_CACHE_LOG"):
+        with open(os.environ["NASM_CACHE_LOG"], "a") as f:
+            f.write("%s %s\n" % (what, src))
+
+
+def plain(nasm, args, why):
+    log("plain (%s)" % why, " ".join(args)[-120:])
+    os.execv(nasm, [nasm] + args)
+
+
+def digest(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return "-"
+
+
+def put(path, data):
+    """whole or not at all: jobs of one make write side by side"""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def parse(args):
+    """-> (source, output, [include folders]), or why this call isn't kept"""
+    src = out = None
+    inc, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-o", "-f", "-I", "-i", "-D", "-d", "-U", "-u", "-O", "-w", "-W", "-P", "-p"):
+            if i + 1 == len(args):
+                return "an option without its value"
+            if a == "-o":
+                out = args[i + 1]
+            elif a in ("-I", "-i"):
+                inc.append(args[i + 1])
+            elif a in ("-P", "-p"):
+                return "a file ahead of the source"
+            i += 2
+            continue
+        if a.startswith("-o"):
+            out = a[2:]
+        elif a.startswith(("-I", "-i")):
+            inc.append(a[2:])
+        elif a.startswith(("-D", "-d", "-U", "-u", "-f", "-O", "-w", "-W")) or a == "-g":
+            pass
+        elif a.startswith(("-", "@")):
+            return "the option " + a[:12]
+        elif src is not None:
+            return "two sources"
+        else:
+            src = a
+        i += 1
+    if not src or not out or out.startswith("/dev/") or not os.path.isfile(src):
+        return "no source or no output"
+    return src, out, inc
+
+
+def inputs(text, inc):
+    """Every file that the source and its includes name, whether the assembly takes that branch or not, each at every place
+    ahead of where nasm finds it, and that place; or why this can't be told.  (nasm's own lists won't do: -MD beside the
+    output, as 2.16 has it, leaves out every %include, and -M refuses a source with $ in a condition.)"""
+    seen, todo = set(), [text]
+    while todo:
+        t = todo.pop()
+        if CLOCK.search(t):
+            return "the clock or the environment"
+        for m in NAMES.finditer(t):
+            if m[1].lower() in (b"%pathsearch", b"%depend"):
+                return m[1].decode()
+            lit = QUOTED.match(m[2])
+            if not lit:
+                return "a file's name from a macro"
+            name = os.fsdecode(lit[1] or lit[2] or lit[3])
+            for i in [""] + inc:
+                f = i + name if not i or i.endswith("/") else i + "/" + name
+                if f in seen:
+                    if os.path.isfile(f):
+                        break
+                    continue
+                seen.add(f)
+                if os.path.isfile(f):
+                    if m[1].lower() != b"incbin":
+                        with open(f, "rb") as g:
+                            todo.append(g.read())
+                    break
+    return sorted(seen)
+
+
+def main():
+    nasm, args = real(), sys.argv[1:]
+    cache = os.environ.get("NASM_CACHE")
+    if not cache:
+        plain(nasm, args, "no NASM_CACHE")
+    if os.environ.get("NASMENV"):
+        plain(nasm, args, "NASMENV")
+    got = parse(args)
+    if isinstance(got, str):
+        plain(nasm, args, got)
+    src, out, inc = got
+    text = open(src, "rb").read()
+    maps = re.findall(rb"(?im)^\s*\[map\s+[^\]\n]*?(\S+)\s*\]", text)
+    # a source in a folder that is new in each run (a Python test's): its name and its map's are not part of the key
+    d = os.path.dirname(os.path.abspath(src))
+    passing = "-fbin" in "".join(args) and (d.startswith(tempfile.gettempdir() + os.sep) or bool(re.match(r"/(tmp|var/tmp)/", d)))
+    if maps and not (passing and len(maps) == 1 and os.path.dirname(os.fsdecode(maps[0])) == d):
+        plain(nasm, args, "a map")
+    fields, skip = [], False
+    for a in args:
+        if skip or a.startswith("-o"):
+            skip = a == "-o"
+            continue
+        fields.append(a if a != src or not passing else "SOURCE")
+    if passing:
+        if any(os.fsencode(d) in m[0] for m in NAMES.finditer(text)):
+            plain(nasm, args, "a folder of this run")
+        text = text.replace(os.fsencode(d) + b"/", b"HERE/")
+        if any(d in f for f in fields):
+            plain(nasm, args, "a folder of this run")
+    with open(nasm, "rb") as f:
+        tool = hashlib.sha256(f.read()).digest()
+    h = hashlib.sha256(VERSION + tool)
+    for f in [os.getcwd() if not passing or any(not i.startswith("/") for i in inc) else "-"] + fields:
+        h.update(os.fsencode(f) + b"\0")
+    h.update(text)
+    base = os.path.join(cache, h.hexdigest()[:2], h.hexdigest())
+
+    def state(files):
+        return "".join("%s %s\n" % (digest(f), f) for f in files)
+    files = inputs(text, inc)
+    if isinstance(files, str):
+        plain(nasm, args, files)
+    kept = base + "." + hashlib.sha256(state(files).encode()).hexdigest()[:32]
+    try:
+        data = open(kept + ".out", "rb").read()
+        m = open(kept + ".map", "rb").read() if maps else None
+    except OSError:
+        pass
+    else:
+        with open(out, "wb") as f:
+            f.write(data)
+        if maps:
+            with open(maps[0], "wb") as f:
+                f.write(m)
+        os.utime(kept + ".out")
+        log("hit", src)
+        return 0
+    r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    sys.stderr.buffer.write(r.stdout)
+    if r.returncode or r.stdout:
+        log("plain (%s)" % ("it fails" if r.returncode else "it says something"), src)
+        return r.returncode
+    try:                                # a cache that can't be written costs time and nothing else
+        os.makedirs(os.path.dirname(base), exist_ok=True)
+        if maps:
+            put(kept + ".map", open(maps[0], "rb").read())
+        put(kept + ".out", open(out, "rb").read())
+    except OSError as e:
+        log("plain (%s)" % e, src)
+        return 0
+    log("made", src)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

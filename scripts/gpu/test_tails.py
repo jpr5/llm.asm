@@ -162,6 +162,7 @@ def main():
     # Qwen3.5's decode attention from position 1024 on: a one-token tail there, steps across it, and
     # chunks of 2 to 4 tokens past 512
     head256(OUT + "/q35-256.gguf")
+    longer(OUT + "/q35-256.gguf", 4096)
     for gpu, prog in (("ga10x", a10), ("ada", l4)):
         n, wrong = 0, []
         for m, c, gen in ((1025, 512, 1), (1024, 512, 3), (1020, 512, 8), (1537, 512, 2), (514, 512, 1), (516, 512, 1), (1028, 512, 1)):

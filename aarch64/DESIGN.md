@@ -3581,8 +3581,14 @@ the NOTES frame. A schema's flag 2 says that the model writes the arguments one
 by one (`<parameter=NAME>`, the value, `</parameter>`; Qwen3.5 to Qwen4) and a
 text as it is, without quotes; the engine tells the front end the JSON object
 that they are. Flag 4 beside it: the same in Muse Glimmer's tags
-(`<atem:parameter name="NAME">`), for all the schemas of a program or none. A control token of the program never comes as text, and the
-end-of-text ids come only in the states that allow them.
+(`<atem:parameter name="NAME">`), for all the schemas of a program or none.
+Flag 8, alone but for strict, is Gemma 4's way: `NAME:VALUE,NAME:VALUE}` after a
+`{` that ends the program's text, objects inside alike, names without quotes and
+in order, `None` for null, no white space, and a text as it is between two
+tokens `<|"|>`. The engine finds that token by its name, and its matcher takes
+it as the byte 0xFF, which no text has. The front end has that form switched
+off. A control token of the program never comes as text, and the end-of-text ids
+come only in the states that allow them.
 
 Segment: u32 kind, u32 n, then data (no padding).
 Kind 1 TOKENS: n token ids (u32 each, each < vocab size).

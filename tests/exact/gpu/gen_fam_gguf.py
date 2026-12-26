@@ -87,6 +87,7 @@ CPU engine:
   synth-q3-tools.gguf  (with --only) qwen3 (every matrix Q8_0): dim 512, 2 layers, 4 heads of 128 on 2 KV heads, with <tool_call> and
                       the others in its vocabulary (gpu/vfio/choice_test.py)
   synth-q35-tools.gguf  (with --only) synth-q35-g4's shape, the same
+  synth-gm-tools.gguf  (with --only) synth-gm-g16's shape, with Gemma 4's own tokens for calls: <|tool_call>, <|"|> and the others
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
                       the experts' gate | up Q4_K, their down matrices Q5_1 (Q8_0 in 2); the rest as a4b.
                       A seed with which the CPU engine's --fast is at most 0.02 off (g8q too)
@@ -481,6 +482,20 @@ def build_q35_tools(rng):
         g.USER_DEF35.update(was)
 
 
+def build_gm_tools(rng):
+    """build_gemma's file with <|tool_call> and the others in its vocabulary (their ids and types in the real files are still to be
+    compared)"""
+    import gemma_test as gt
+    was, more = list(gt.SPECIALS), ["<|tool>", "<tool|>", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", '<|"|>']
+    gt.SPECIALS += more
+    gt.USER_DEFINED.update(more)
+    try:
+        return build_gemma(rng, 16, dict(emb=g.T_Q4_K))
+    finally:
+        gt.SPECIALS[:] = was
+        gt.USER_DEFINED.difference_update(more)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -508,7 +523,7 @@ def main():
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
-                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools),
+                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools), ("synth-gm-tools.gguf", build_gm_tools),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -534,7 +549,7 @@ def main():
                        ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

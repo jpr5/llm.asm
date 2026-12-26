@@ -496,7 +496,7 @@ def token_id(path, text):
 
 
 def tool_frames(forms):
-    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>"), "muse": (J.form_muse, b"<|eom|>")}[forms]
+    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>"), "muse": (J.form_muse, b"<|eom|>"), "gemma": (J.form_gemma, b"<|tool_call>")}[forms]
     fs = [(b"f", b'{"type":"object","properties":{"a":{"type":"integer","maximum":9}},"required":["a"]}', 0), (b"g", b'{"type":"object","x":1}', 0)]
     p = form(fs, "required", 1, 0)
     out = [("a token by its name", named(tok, extra=grammar(1), flags=G)), ("two", named(tok, tok, extra=grammar(1), flags=G)), ("a token that isn't there", named(b"<nothing>")),
@@ -602,9 +602,10 @@ def main():
             # Gemma 4's small files, and Qwen3.8-27B's shape on this card, have rows that no card has run: they start in fast mode with TIE_FAST=t alone
             untried = (b"gemma4" in head or "q35-27b" in m) and not a.card
             with open(m, "rb") as f:                                        # (a token of its own, not a text in the template)
-                calls = struct.pack("<Q", 11) + b"<tool_call>" in f.read(1 << 24)
-            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else None
-            tooled = forms is not None
+                head24 = f.read(1 << 24)
+            calls, gemma = (struct.pack("<Q", len(t)) + t in head24 for t in (b"<tool_call>", b"<|tool_call>"))
+            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else "gemma" if gemma and b"gemma4" in head else None
+            tooled = forms not in (None, "gemma")                           # (the server has Gemma 4's form switched off)
             # random weights never end a message of Muse Glimmer's by themselves, and so never get to a call
             ends = {str(token_id(m, b"<|eom|>")): 100} if forms == "muse" and not a.card else {}
             os.environ.pop("TIE_FAST", None)
@@ -731,7 +732,7 @@ def main():
                     gpu.close()
             if a.quick:
                 continue
-            frames = FRAMES + mutated(random.Random(5), a.mutations) + (tool_frames(forms) if tooled else [])
+            frames = FRAMES + mutated(random.Random(5), a.mutations) + (tool_frames(forms) if forms else [])
             for how, env in (("", {}), (", TIE_DRAFT=1", {"TIE_DRAFT": "1"})) if b"qwen4exp" in head else (("", {}),):
                 cw, gw = (Worker(e, m, ctx, "--fast" if untried else "--exact", **env) for e in (cpu_engine, gpu_engine))
                 off = []

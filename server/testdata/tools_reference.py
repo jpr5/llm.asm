@@ -2,7 +2,8 @@
 """tools_reference.py [--seed N] [--cases N] -- conversations with tools, and what the models' own chat templates make of them.
 
 Writes one JSON object a line: model, tools (the text of the request's "tools"), messages, think, prompt.  The templates
-are the files' (aarch64/tests/*_chat_template.jinja), rendered as Hugging Face does (trim_blocks, lstrip_blocks, tojson is
+are the files' (aarch64/tests/*_chat_template.jinja; Gemma 4's is llama.cpp's copy of the 31B's, and not yet compared with the
+files we serve), rendered as Hugging Face does (trim_blocks, lstrip_blocks, tojson is
 json.dumps with ensure_ascii off).  server/tools_test.go holds server/tools.go to these texts.  Exit status 3: no jinja2.
 
 A client sends a call's arguments as a text.  Qwen3's template takes it as it is; the others' get the object, as every
@@ -138,6 +139,24 @@ def tool(r):
     return {"type": "function", "function": f}
 
 
+def for_gemma(r, t):
+    """what only Gemma 4's template looks at"""
+    f = t["function"]
+    if r.random() < 0.3:
+        f.pop("description")
+        if r.random() < 0.5:
+            f["description"] = None
+    if "parameters" in f:
+        for n in r.sample(["Zed", "type", "description", "Unit", "nullable", "K"], r.randrange(0, 4)):
+            f["parameters"]["properties"][n] = r.choice([schema(r), {}, True, {"type": "object", "additionalProperties": False, "x": {"type": "string"}},
+                                                         {"type": "array", "items": {"type": "object", "properties": {"b": {}, "A": schema(r, 2)}, "required": ["b"], "description": None, "x": value(r)}}])
+        if r.random() < 0.2:
+            f["parameters"].pop("type")
+    if r.random() < 0.3:
+        f["response"] = r.choice([{}, {"type": "object"}, {"description": "It.", "type": "OBJECT"}, {"description": "It.", "type": "string"}])
+    return t
+
+
 def conversation(r, model):
     msgs, n = [], 0
     say = lambda role, **kw: msgs.append(dict({"role": role, "content": r.choice(WORDS)}, **kw))
@@ -151,6 +170,8 @@ def conversation(r, model):
         say("user")
         for _ in range(r.randrange(0, 3)):
             m = {"role": "assistant", "content": r.choice(["", "", "Let me look.", "\nI will", "<think>\nhm\n</think>\n\nLooking."])}
+            if model == "gemma4":
+                m["content"] = r.choice(["", "", " \n", "Let me look. ", "<|channel>thought\nhm<channel|> Looking.", "a<channel|>b<|channel>c"])
             if r.random() < 0.5:
                 m["reasoning_content"] = r.choice(["They ask.", "\nTwo\nlines\n", "\u6771"])
             if model == "gptoss":           # its template takes one call a message, and either a text or reasoning beside it
@@ -162,7 +183,9 @@ def conversation(r, model):
                 n += 1
                 m["tool_calls"].append({"id": "call_%d" % n, "type": "function", "function": {"name": r.choice(NAMES), "arguments": written(r, {k: value(r) for k in r.sample(["a", "b", "c"], r.randrange(0, 4))})}})
             msgs.append(m)
-            for c in r.sample(m["tool_calls"], len(m["tool_calls"])) if model in ("qwen4", "muse") else m["tool_calls"]:
+            for c in r.sample(m["tool_calls"], len(m["tool_calls"])) if model in ("qwen4", "muse", "gemma4") else m["tool_calls"]:
+                if model == "gemma4" and r.random() < 0.15:
+                    continue
                 say("tool", tool_call_id=c["id"], content=r.choice(WORDS + ['{"temperature": 21.5}', "<tool_response>x</tool_response>"]))
         if turn < 2 and r.random() < 0.6:
             say("assistant", content=r.choice(["It is warm.", "It is so." if model in ("qwen38", "qwen4", "muse") else "<think>\nwhy\n</think>\n\nIt is."]))
@@ -177,10 +200,10 @@ def main():
     ap.add_argument("--cases", type=int, default=6)
     a = ap.parse_args()
     r = random.Random(a.seed)
-    known = {m: template(m + "_chat_template.jinja") for m in ("qwen3", "gptoss", "qwen35", "qwen36", "qwen38", "qwen4", "muse")}
+    known = {m: template(m + "_chat_template.jinja") for m in ("qwen3", "gptoss", "qwen35", "qwen36", "qwen38", "qwen4", "muse", "gemma4")}
     for i in range(a.cases):
         for model, t in known.items():
-            text = "[" + ", ".join(written(r, tool(r)) for _ in range(r.randrange(0 if i % 6 == 5 else 1, 4))) + "]"
+            text = "[" + ", ".join(written(r, for_gemma(r, tool(r)) if model == "gemma4" else tool(r)) for _ in range(r.randrange(0 if i % 6 == 5 else 1, 4))) + "]"
             tools, msgs, think = json.loads(text), conversation(r, model), r.random() < 0.5
             if i == 0:                      # a name that comes twice
                 text = text[:-1] + (', ' if tools else '') + '{"type": "x", "function": {"name": "f", "description": "", "name": "g"}, "type": "function"}]'
@@ -195,7 +218,7 @@ def main():
                 if model != "qwen3":
                     for c in m.get("tool_calls", ()):
                         c["function"]["arguments"] = json.loads(c["function"]["arguments"])
-            kw = dict(bos_token="<|begin_of_text|>") if model == "muse" else dict(enable_thinking=think) if model != "gptoss" else {}
+            kw = dict(bos_token="<|begin_of_text|>") if model == "muse" else dict(bos_token="<bos>") if model == "gemma4" else dict(enable_thinking=think) if model != "gptoss" else {}
             effort = r.choice({"qwen38": ["low", "medium", "high", "xhigh"], "qwen4": ["low", "high", "xhigh"]}.get(model, [""])) if think else "off" if model == "qwen4" else ""
             if model == "muse":                 # (it always thinks)
                 effort = r.choice(["low", "medium", "high", "xhigh"])

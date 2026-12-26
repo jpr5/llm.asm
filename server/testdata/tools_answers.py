@@ -27,11 +27,26 @@ WRITTEN = {"qwen35": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "qwe
 QWEN = ["<tool_call>", "</tool_call>", "<think>", "</think>"]
 CONTROLS = {"qwen3": QWEN, "qwen35": QWEN, "qwen4": QWEN,
             "gptoss": ["<|channel|>", "<|message|>", "<|end|>", "<|start|>", "<|constrain|>"],
-            "muse": ["<|message|>", "<|start|>", "<|eom|>"]}
+            "muse": ["<|message|>", "<|start|>", "<|eom|>"],
+            "gemma4": ["<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|tool_call>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>"]}
+
+
+def gemma_value(v):
+    """as Gemma 4's template writes it"""
+    if type(v) is str:
+        return '<|"|>' + v + '<|"|>'
+    if type(v) is dict:
+        return "{" + ",".join(k + ":" + gemma_value(x) for k, x in sorted(v.items(), key=lambda p: p[0].lower())) + "}"
+    if type(v) is list:
+        return "[" + ",".join(map(gemma_value, v)) + "]"
+    return str(v).lower() if type(v) is bool else str(v)
 
 
 def arguments(r, model):
     v = {k: r.choice([r.choice(VALUES), r.randint(-9, 99), True, None, [1, "b"], {"c": {}}]) for k in r.sample(["city", "n", "\u6771"], r.randint(0, 3))}
+    if model == "gemma4":
+        v = dict(sorted(v.items()))
+        return gemma_value(v), json.dumps(v, ensure_ascii=False, separators=(",", ":"))
     if model in WRITTEN:                             # (without a type, a value is a text unless it is an object, an array or null)
         v = {k: "7" if type(x) in (int, bool) else x for k, x in v.items()}
         body = "".join(WRITTEN[model][0] % (k, x if type(x) is str else json.dumps(x)) for k, x in v.items())
@@ -101,6 +116,27 @@ def answer(r, model, names, choice, parallel, think):
             form.append('\n{"name": "%s", "arguments": %s}\n' % (name, args))
             ctl("</tool_call>")
         flush()
+    elif model == "gemma4":
+        if r.random() < 0.4:
+            ctl("<|channel>")
+            form.append("thought\n" + why + "\n")
+            ctl("<channel|>")
+            thoughts.append(why)
+        if not forced and (not calls or r.random() < 0.6):
+            form.append(text)
+            content.append(text)
+        for name, args in calls:
+            ctl("<|tool_call>")
+            form.append("call:" + name)
+            for i, x in enumerate(args[0].split('<|"|>')):
+                if i:
+                    ctl('<|"|>')
+                form.append(x)
+            ctl("<tool_call|>")
+        flush()
+        if calls and r.random() < 0.7:
+            ctl("<|tool_response>")
+        calls = [(name, args[1]) for name, args in calls]
     elif model == "muse":
         first = True
 
@@ -183,11 +219,12 @@ def main():
     o = a.parse_args()
     r = random.Random(o.seed)
     for _ in range(o.cases):
-        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=m)) for m in XML), ("muse", R.form_muse)):
+        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=m)) for m in XML), ("muse", R.form_muse), ("gemma4", R.form_gemma)):
             names = r.sample(NAMES, r.randint(1, 4))
             tools = [(x, r.choice(['{"type":"object"}', '{"type":"object","additionalProperties":true}']), r.random() < 0.4) for x in names]
             choice = r.choice(["auto", "auto", "auto", "none", "required", r.randrange(len(names))])
             parallel, think = r.random() < 0.6, r.random() < 0.5
+            think = think and model != "gemma4"                  # (it can't be turned on there)
             prog = form([(x.encode(), s.encode(), int(k)) for x, s, k in tools], choice, parallel, think)
             toks, content, thoughts, calls = answer(r, model, names, choice, parallel, think)
             vocab = [c.encode() for c in CONTROLS[model]]

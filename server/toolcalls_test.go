@@ -50,6 +50,10 @@ func (c *answerCase) engine(t *testing.T) *fakeEngine {
 	case "muse":
 		a := museArch
 		f.arch = &a
+	case "gemma4":
+		withGemma(t)
+		a := gemmaArch
+		f.arch = &a
 	case "qwen35":
 		f.tmpl = &qwen35IDs
 	case "qwen4":
@@ -198,7 +202,7 @@ func TestToolAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := all(want); n != 80 {
+	if n := all(want); n != 96 {
 		t.Fatalf("%d cases in %s", n, record)
 	}
 	if _, err := os.Stat("../scripts/jgram_ref.py"); err != nil {
@@ -449,5 +453,52 @@ func TestToolsMuseNames(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Errorf("%s: %d, %v", name, resp.StatusCode, m)
 		}
+	}
+}
+
+// withGemma switches Gemma 4's form on for a test.
+func withGemma(t *testing.T) {
+	gemmaForm = true
+	t.Cleanup(func() { gemmaForm = false })
+}
+
+// Gemma 4's form is written, and off.  What it's made of is one template, llama.cpp's copy of the 31B's (SHA-256 in the
+// test).  STILL TO DO on the machine with the model files, before gemmaForm goes on and the docs name the model:
+//
+//  1. compare tokenizer.chat_template in the 26B-A4B's and the 31B's GGUF files that we serve with that copy, and run
+//     tools_reference.py on theirs if they differ;
+//  2. compare the ids and types of <|tool>, <tool|>, <|tool_call>, <tool_call|>, <|tool_response>, <tool_response|> and <|"|>
+//     in both files: each has to be one token there.  The engine finds them by name and refuses a request where one is missing;
+//  3. ask both models for calls;
+//  4. an answer with a text and calls, then the results: the template closes the model's turn there and opens no other.  See
+//     whether the files' own templates do the same, and whether the models go on sensibly from it;
+//  5. every quoted text is about four of the 4,096 segments of a request, so 30 functions of 10 parameters fit and 40
+//     don't.  Say so in docs/TOOLS.md, or put a text and its quotes into one segment.
+func TestToolsGemmaOff(t *testing.T) {
+	b, err := os.ReadFile("../aarch64/tests/gemma4_chat_template.jinja")
+	if err == nil {
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98" {
+			t.Errorf("another template: %x", sum)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Error(err)
+	}
+	f, a := newFake("x"), gemmaArch
+	f.arch = &a
+	_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
+	const ask = `{"messages":[{"role":"user","content":"Q"}],` + oneTool + `}`
+	if resp, m := post(t, ts, ask); resp.StatusCode != 400 {
+		t.Errorf("switched off: %d, %v", resp.StatusCode, m)
+	}
+	withGemma(t)
+	f.events = [][]CallEvent{callFrame(callText, 1)}
+	if resp, m := post(t, ts, ask); resp.StatusCode != 200 {
+		t.Errorf("switched on: %d, %v", resp.StatusCode, m)
+	}
+	// every quote is a segment of its own
+	many := `{"messages":[{"role":"user","content":"Q"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string","enum":["x"` +
+		strings.Repeat(`,"x"`, 1100) + `]}}}}}]}`
+	if resp, m := post(t, ts, many); resp.StatusCode != 400 || !strings.Contains(fmt.Sprint(m), "too many messages or functions") {
+		t.Errorf("many quotes: %d, %v", resp.StatusCode, m)
 	}
 }

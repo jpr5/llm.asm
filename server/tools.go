@@ -15,6 +15,9 @@ package main
 //             "to=functions.NAME" in the commentary channel, a result as a message from functions.NAME
 //   Muse Glimmer  the functions as JSON in the system message, a call as a message "to=NAME" with an
 //             <atem:parameter name="NAME"> for each argument, a result as a message "tool NAME"
+//   Gemma 4   not switched on yet (gemmaForm).  The functions as declaration:NAME{...} between <|tool> and <tool|> in the
+//             system turn, a call as call:NAME{A:VALUE,...} between <|tool_call> and <tool_call|>, a result as
+//             response:NAME{value:TEXT} right after it, a text between two tokens <|"|>
 //
 // A control token without an id in READY goes as segNamed, by its text.  A TEXT segment never becomes one, whatever a
 // client writes into it.
@@ -1171,5 +1174,378 @@ func (t *ArchTemplate) museTools(tools []*jsonValue, msgs []toolTurn) ([]Segment
 	}
 	p.tok(start)
 	p.text("assistant")
+	return p.done(), nil
+}
+
+// ---- Gemma 4 ----
+
+// gemmaForm switches tools on for Gemma 4.  The form is out of one template, the 31B's
+// (aarch64/tests/gemma4_chat_template.jinja).  Before it goes on, the templates in the files we serve have to be compared
+// with it, and the tokens' ids and types: see TestToolsGemmaOff.
+var gemmaForm = false
+
+const gemmaQuote = `<|"|>`
+
+// pythonUpper is a template's "x | upper" of a value: of its text as Python's str writes it.
+func (v *jsonValue) pythonUpper() string { return strings.ToUpper(v.python()) }
+
+// python is str(v).
+func (v *jsonValue) python() string {
+	if v.kind == '"' {
+		return v.text
+	}
+	var b strings.Builder
+	v.repr(&b)
+	return b.String()
+}
+
+// repr is Python's repr(v); nothing for an absent value.
+func (v *jsonValue) repr(b *strings.Builder) {
+	switch v.kind {
+	case '{', '[':
+		b.WriteByte(v.kind)
+		for i, m := range v.items {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			if v.kind == '{' {
+				reprString(b, v.keys[i])
+				b.WriteString(": ")
+			}
+			m.repr(b)
+		}
+		b.WriteByte(v.kind + 2)
+	case '"':
+		reprString(b, v.text)
+	case '0':
+		b.WriteString(strings.Replace(v.text, "Infinity", "inf", 1))
+	case 't':
+		b.WriteString("True")
+	case 'f':
+		b.WriteString("False")
+	case 'n':
+		b.WriteString("None")
+	}
+}
+
+func reprString(b *strings.Builder, s string) {
+	quote := '\''
+	if strings.Contains(s, "'") && !strings.Contains(s, `"`) {
+		quote = '"'
+	}
+	hex := func(form string, r rune) {
+		h := strconv.FormatInt(int64(r), 16)
+		b.WriteString(form[:2] + strings.Repeat("0", len(form)-2-len(h)) + h)
+	}
+	b.WriteRune(quote)
+	for _, r := range s {
+		switch {
+		case r == quote || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsPrint(r):
+			b.WriteRune(r)
+		case r < 0x100:
+			hex(`\x00`, r)
+		case r < 0x10000:
+			hex(`\u0000`, r)
+		default:
+			hex(`\U00000000`, r)
+		}
+	}
+	b.WriteRune(quote)
+}
+
+// byName are the places of an object's members in the order of Jinja's dictsort: by name, whatever its capitals.
+func (v *jsonValue) byName() []int {
+	if v.kind != '{' {
+		return nil
+	}
+	low, at := make([]string, len(v.keys)), make([]int, len(v.keys))
+	for i, k := range v.keys {
+		low[i], at[i] = strings.ToLower(k), i
+	}
+	slices.SortStableFunc(at, func(a, b int) int { return strings.Compare(low[a], low[b]) })
+	return at
+}
+
+func (p *pieces) quoted(s string) {
+	p.named(gemmaQuote)
+	p.text(s)
+	p.named(gemmaQuote)
+}
+
+// quotedList is [A,B] of an array's texts.
+func (p *pieces) quotedList(v *jsonValue) {
+	p.text("[")
+	if v.kind == '[' {
+		for i, m := range v.items {
+			if i > 0 {
+				p.text(",")
+			}
+			p.quoted(m.python())
+		}
+	}
+	p.text("]")
+}
+
+// gemmaValue is a value as the template's format_argument writes it; keys: the names in an object are quoted too.
+func (p *pieces) gemmaValue(v *jsonValue, keys bool) {
+	switch v.kind {
+	case '"':
+		p.quoted(v.text)
+	case 't':
+		p.text("true")
+	case 'f':
+		p.text("false")
+	case '{':
+		p.text("{")
+		for i, at := range v.byName() {
+			if i > 0 {
+				p.text(",")
+			}
+			if keys {
+				p.quoted(v.keys[at])
+			} else {
+				p.text(v.keys[at])
+			}
+			p.text(":")
+			p.gemmaValue(v.items[at], keys)
+		}
+		p.text("}")
+	case '[':
+		p.text("[")
+		for i, m := range v.items {
+			if i > 0 {
+				p.text(",")
+			}
+			p.gemmaValue(m, keys)
+		}
+		p.text("]")
+	default:
+		p.text(v.python())
+	}
+}
+
+// gemmaParameters are the declarations of an object's properties.  Those named like one of the schema's own words are left
+// out, as the template does.
+func (p *pieces) gemmaParameters(props *jsonValue) {
+	first := true
+	for _, at := range props.byName() {
+		k, v := props.keys[at], props.items[at]
+		switch k {
+		case "description", "type", "properties", "required", "nullable":
+			continue
+		}
+		if !first {
+			p.text(",")
+		}
+		first = false
+		p.text(k, ":{")
+		if d := v.get("description"); d.truthy() {
+			p.text("description:")
+			p.quoted(d.python())
+			p.text(",")
+		}
+		kind := v.get("type").pythonUpper()
+		switch kind {
+		case "STRING":
+			if e := v.get("enum"); e.truthy() {
+				p.text("enum:")
+				p.gemmaValue(e, true)
+				p.text(",")
+			}
+		case "ARRAY":
+			if it := v.get("items"); it.kind == '{' && len(it.items) > 0 {
+				p.text("items:{")
+				p.gemmaItems(it)
+				p.text("},")
+			}
+		}
+		if v.get("nullable").truthy() {
+			p.text("nullable:true,")
+		}
+		if kind == "OBJECT" {
+			inner := v.get("properties")
+			if inner.kind != '{' {
+				inner = v
+			}
+			p.text("properties:{")
+			p.gemmaParameters(inner)
+			p.text("},")
+			if r := v.get("required"); r.truthy() {
+				p.text("required:")
+				p.quotedList(r)
+				p.text(",")
+			}
+		}
+		p.text("type:")
+		p.quoted(kind)
+		p.text("}")
+	}
+}
+
+// gemmaItems is the schema of an array's items.
+func (p *pieces) gemmaItems(it *jsonValue) {
+	first := true
+	for _, at := range it.byName() {
+		k, v := it.keys[at], it.items[at]
+		if v.kind == 'n' {
+			continue
+		}
+		if !first {
+			p.text(",")
+		}
+		first = false
+		p.text(k, ":")
+		switch {
+		case k == "properties":
+			p.text("{")
+			p.gemmaParameters(v)
+			p.text("}")
+		case k == "required":
+			p.quotedList(v)
+		case k == "type" && v.kind == '[':
+			up := &jsonValue{kind: '['}
+			for _, m := range v.items {
+				up.items = append(up.items, &jsonValue{kind: '"', text: m.pythonUpper()})
+			}
+			p.gemmaValue(up, true)
+		case k == "type":
+			p.quoted(v.pythonUpper())
+		default:
+			p.gemmaValue(v, true)
+		}
+	}
+}
+
+func (p *pieces) gemmaDeclaration(f *jsonValue) {
+	p.text("declaration:", f.get("name").text, "{description:")
+	p.quoted(f.get("description").python())
+	if s := f.get("parameters"); s.truthy() {
+		p.text(",parameters:{")
+		if props := s.get("properties"); props.truthy() {
+			p.text("properties:{")
+			p.gemmaParameters(props)
+			p.text("},")
+		}
+		if r := s.get("required"); r.truthy() {
+			p.text("required:")
+			p.quotedList(r)
+			p.text(",")
+		}
+		if t := s.get("type"); t.truthy() {
+			p.text("type:")
+			p.quoted(t.pythonUpper())
+			p.text("}")
+		}
+	}
+	if r := f.get("response"); r != absent {
+		p.text(",response:{")
+		if d := r.get("description"); d.truthy() {
+			p.text("description:")
+			p.quoted(d.python())
+			p.text(",")
+		}
+		if t := r.get("type").pythonUpper(); t == "OBJECT" {
+			p.text("type:")
+			p.quoted(t)
+			p.text("}")
+		}
+	}
+	p.text("}")
+}
+
+// gemmaTools renders a conversation with tools for Gemma 4, as the template does without thinking.  The results of an
+// answer's calls stand right after them, before the answer's own text, and the model goes on in the same turn.  (After a
+// text it doesn't: there the template closes the turn and opens no other.)
+func (t *ArchTemplate) gemmaTools(tools []*jsonValue, msgs []toolTurn) ([]Segment, error) {
+	var p pieces
+	turn, eot, ch, ech := t.IDs[1], t.IDs[2], t.IDs[3], t.IDs[4]
+	p.tok(t.IDs[0])
+	if system := len(msgs) > 0 && msgs[0].Role == "system"; system || len(tools) > 0 {
+		p.tok(turn)
+		p.text("system\n")
+		if system {
+			p.text(trimmed(msgs[0].Content))
+			msgs = msgs[1:]
+		}
+		for _, x := range tools {
+			p.named("<|tool>")
+			p.gemmaDeclaration(x.get("function"))
+			p.named("<tool|>")
+		}
+		p.tok(eot)
+		p.text("\n")
+	}
+	query := -1 // the last thing the user said: reasoning since then stays
+	for i, m := range msgs {
+		if m.Role == "user" {
+			query = i
+		}
+	}
+	before, open := "", false // the message before that isn't a result; the model's turn goes on
+	for i := range msgs {
+		m := &msgs[i]
+		if m.Role == "tool" {
+			continue
+		}
+		role, content := m.Role, trimmed(m.Content)
+		if role == "assistant" {
+			role, content = "model", trimmed(gemmaStripThought(m.Content))
+		}
+		if role != "model" || before != "assistant" {
+			p.tok(turn)
+			p.text(role, "\n")
+		}
+		before, open = m.Role, false
+		if m.Reasoning != "" && i > query && len(m.Calls) > 0 {
+			p.tok(ch)
+			p.text("thought\n", m.Reasoning, "\n")
+			p.tok(ech)
+		}
+		names := map[string]string{}
+		for _, c := range m.Calls {
+			args, err := parseJSON(c.Args)
+			if err != nil {
+				return nil, err
+			}
+			p.named("<|tool_call>")
+			p.text("call:", c.Name)
+			p.gemmaValue(args, false)
+			p.named("<tool_call|>")
+			names[c.ID] = c.Name
+		}
+		results := false
+		for j := i + 1; len(m.Calls) > 0 && j < len(msgs) && msgs[j].Role == "tool"; j++ {
+			p.named("<|tool_response>")
+			p.text("response:", names[msgs[j].CallID], "{value:")
+			p.quoted(msgs[j].Content)
+			p.text("}")
+			p.named("<tool_response|>")
+			results = true
+		}
+		p.text(content)
+		open = len(m.Calls) > 0
+		if open && !results {
+			p.named("<|tool_response>")
+		} else if !results || m.Content != "" {
+			p.tok(eot)
+			p.text("\n")
+		}
+	}
+	if !open {
+		p.tok(turn)
+		p.text("model\n")
+		p.tok(ch)
+		p.text("thought\n")
+		p.tok(ech)
+	}
 	return p.done(), nil
 }

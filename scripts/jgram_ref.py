@@ -44,6 +44,7 @@ C_OBJ, C_ARR, C_STR, C_NUM, C_TRUE, C_FALSE, C_NULL = 1, 2, 4, 8, 16, 32, 64
 C_ALL = 127
 
 WS = b" \t\n\r"
+QUOTE = 0xFF        # the token that stands around a text in Gemma 4's calls, to the matcher: a byte that no text has
 
 
 def byte_class(b):
@@ -51,7 +52,7 @@ def byte_class(b):
         return C_OBJ
     if b == 0x5B:
         return C_ARR
-    if b == 0x22:
+    if b == 0x22 or b == QUOTE:
         return C_STR
     if b == 0x2D or 0x30 <= b <= 0x39:
         return C_NUM
@@ -59,7 +60,7 @@ def byte_class(b):
         return C_TRUE
     if b == 0x66:
         return C_FALSE
-    if b == 0x6E:
+    if b == 0x6E or b == 0x4E:                          # (N: None, as Gemma 4 has it)
         return C_NULL
     return 0
 
@@ -704,6 +705,7 @@ class Compiler:
         self.deferred = []   # anyOf nodes with a branch in recursion
         self.nest = 0        # compile() calls open
         self.npat = 0        # patterns compiled
+        self.gemma = False   # names and values as Gemma 4 writes them
         self.nodes = []      # what values lie inside of: objects, arrays and choices, those inside first
         self.loose = False   # a tool without "strict": see compile()
         self.notes = []
@@ -735,7 +737,7 @@ class Compiler:
             garr.cls = C_ARR
             gnum = mk(K_NUM, isint=False, cap=NUM_INT, F=NUM_FRAC, lo=-MAXMAG, hi=MAXMAG)
             gnum.cls = C_NUM
-            glit = mk(K_LIT, lits=[b"false", b"null", b"true"])
+            glit = mk(K_LIT, lits=[b"None", b"false", b"true"] if self.gemma else [b"false", b"null", b"true"])
             glit.cls = lit_cls(glit.lits)
             a.br = [gobj, garr, gstr, gnum, glit]
             a.cls = C_ALL
@@ -877,7 +879,7 @@ class Compiler:
                             self.err('a value of "%s" can\'t be checked against the keywords beside it' % name)
                         ok = takes(judge[t], r)
                 if ok:
-                    lits.append(self.raw(x))
+                    lits.append(self.written(self.raw(x)))
             if not lits:
                 self.err('no value of "%s" is allowed by the keywords beside it' % name)
             lits.sort()
@@ -898,6 +900,15 @@ class Compiler:
         if len(br) == 1:
             return br[0]
         return self.anyof(br)
+
+    def written(self, raw):
+        """a value of "enum" as the answer has it"""
+        if not self.gemma or raw[:1] != b'"':
+            return b"None" if self.gemma and raw == b"null" else raw
+        t = xml_text(raw, GEMMA_WORDS) if len(raw) <= MAX_XTEXT else None
+        if t is None or any(c < 0x20 and c not in (9, 10, 13) for c in t):
+            raise SchemaError("schema: a value of \"enum\" or \"const\" doesn't fit this model's calls")
+        return bytes([QUOTE]) + t + bytes([QUOTE])
 
     def types(self, v):
         if v.t == D_STR:
@@ -975,10 +986,19 @@ class Compiler:
                 req = self.check_required(kw[b"required"], names)
             plist = []
             for k, v in zip(props.keys, props.kids):
+                name = self.raw(k)
+                if self.gemma:
+                    name = xml_text(name, GEMMA_WORDS) if len(name) <= MAX_XTEXT else None
+                    if not name or min(name) < 0x20 or set(name) & set(GEMMA_WORDS.no):
+                        raise SchemaError("schema: a name in \"properties\" doesn't fit this model's calls")
+                    name += b":"
                 self.path += [b"properties", self.raw(k)[1:-1]]
                 child = self.compile(v)
                 del self.path[-2:]
-                plist.append((self.raw(k), child))
+                plist.append((name, child))
+            if self.gemma:                      # (in the order that the template gives them)
+                order = sorted(range(len(plist)), key=lambda i: bytes(c + 32 if 0x41 <= c <= 0x5A else c for c in plist[i][0][:-1]))
+                plist, req = [plist[i] for i in order], sum(1 << j for j, i in enumerate(order) if req >> i & 1)
             n = mk(K_OBJ, anykeys=False, props=plist, req=req, need=0)
             self.nodes.append(n)
             n.cls = C_OBJ
@@ -1068,7 +1088,7 @@ class Compiler:
         if t == b"boolean":
             n = mk(K_LIT, lits=[b"false", b"true"])
         else:
-            n = mk(K_LIT, lits=[b"null"])
+            n = mk(K_LIT, lits=[self.written(b"null")])
         n.cls = lit_cls(n.lits)
         return n
 
@@ -1276,7 +1296,7 @@ def compile_doc(c, src, used=0):
 #   states   {u32 flags, first text, texts, first token, tokens}
 #   texts    {u32 offset, length, next state, T_START | value + 1 or 0}   sorted by bytes in a state, none the start of another
 #   tokens   {u32 offset, length, next state, T_START or 0}               a token of the vocabulary, by its text
-#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML, 4: V_ATEM beside it
+#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML, 4: V_ATEM beside it, 8: V_GEMMA
 #   the strings
 # ============================================================================
 S_FREE, S_END1, S_END2 = 1, 2, 4        # free text; the first / second end-of-text id may come
@@ -1288,8 +1308,8 @@ E_OUT, E_CALL, E_ARGS, E_END = 1, 2, 3, 4
 
 
 class Program:
-    def __init__(self, first, controls, values, notes):
-        self.first, self.controls, self.values, self.notes = first, controls, values, notes
+    def __init__(self, first, controls, values, notes, quote=None):
+        self.first, self.controls, self.values, self.notes, self.quote = first, controls, values, notes, quote
 
 
 # ---- arguments as XML ----
@@ -1301,6 +1321,12 @@ class Program:
 #   Muse Glimmer writes them the same way in other words, <atem:parameter name="NAME">VALUE</atem:parameter>\n and </atem:invoke>:
 # a VALUE has no newlines of the form's around it.  One program's tools are all written the same way.
 V_XML, V_ATEM = 2, 4
+# ---- arguments as Gemma 4 writes them ----
+# {NAME:VALUE,NAME:VALUE}, and objects inside alike: names stand without quotes and in order, whatever their capitals; a text
+# stands as it is between two tokens <|"|>, null is None, and there is no white space around anything.  The program's text
+# before the arguments ends with their {.
+V_GEMMA = 8
+QUOTE_TOKEN = b'<|"|>'
 
 
 class Words:
@@ -1310,6 +1336,7 @@ class Words:
 
 
 XML_WORDS = Words(b"<parameter=", b">\n", b"\n</parameter>", b"</function>", b">")
+GEMMA_WORDS = Words(b"", b"", bytes([QUOTE]), b"", b":,{}[]")
 ATEM_WORDS = Words(b'<atem:parameter name="', b'">', b"</atem:parameter>", b"</atem:invoke>", b"\"&'<>")
 MAX_XTEXT = 1024            # bytes of a name or a value of "enum", as the schema has it
 
@@ -1440,17 +1467,21 @@ def compile_tools(src, toks):
         if name not in toks:
             raise SchemaError("tools: no token %s" % name.split(b"\0")[0].decode("latin1"))      # (the engine's messages end at a zero)
         ids.append(toks.index(name))
-    values, notes = [], []
+    values, notes, quote = [], [], None
     for i in range(nv):
         off, n, fl = struct.unpack_from("<3I", src, at[3] + 12 * i)
-        if fl & ~(1 | V_XML | V_ATEM) or fl & V_ATEM and not fl & V_XML:
+        if fl & ~1 not in (0, V_XML, V_XML | V_ATEM, V_GEMMA):
             raise bad
-        if i and (fl ^ first_fl) & (V_XML | V_ATEM):
+        if i and (fl ^ first_fl) & ~1:
             raise bad
+        if fl & V_GEMMA:
+            if QUOTE_TOKEN not in toks:
+                raise SchemaError("tools: no token %s" % QUOTE_TOKEN.decode())
+            quote = toks.index(QUOTE_TOKEN)
         first_fl, w = fl, ATEM_WORDS if fl & V_ATEM else XML_WORDS
         text = string(off, n)
         c = Compiler(text)
-        c.loose = not fl & 1
+        c.loose, c.gemma = not fl & 1, fl & V_GEMMA != 0
         try:
             if n > MAX_SCHEMA:
                 raise SchemaError("schema too large (at most %d bytes)" % MAX_SCHEMA)
@@ -1471,7 +1502,7 @@ def compile_tools(src, toks):
     for st in states:
         st.lits = [(t, states[nxt], val & ~T_START, val & T_START) for t, nxt, val in st.lits]
         st.toks = {ids[named.index(x)]: (states[x[1]], x[2]) for x in reversed(st.toks)}
-    return Program(states[first], set(ids), values, "\n".join(notes).encode("latin1")[:MAX_NOTES])
+    return Program(states[first], set(ids), values, "\n".join(notes).encode("latin1")[:MAX_NOTES], quote)
 
 
 def pack_program(states, values, more=()):
@@ -1573,6 +1604,25 @@ def form_harmony(tools, choice, parallel, think):
               (S_FREE | S_END1 | O_TEXT, [], []),
               (S_FREE | O_TEXT, [], [(end, 10, 0)])]
     return pack_program(states, [(x[1], x[2]) for x in tools])
+
+
+def form_gemma(tools, choice, parallel, think):
+    """Gemma 4: <|tool_call>call:NAME{ARGUMENTS}<tool_call|>, one directly after the other, after text and thoughts.  After the last
+    one the model writes <|tool_response>, where its result would stand; that ends the answer too"""
+    call, end, wait, t0, t1 = b"<|tool_call>", b"<tool_call|>", b"<|tool_response>", b"<|channel>", b"<channel|>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    # 0 the answer's text, 1 a call's head, 2 its end, 3 after a call, 4 the model waits for results, 5 thoughts' head, 6 thoughts,
+    # 7 after them, in an answer that must call
+    states = [(0, [], [(call, 1, 0), (t0, 5, 0)]) if forced else (S_FREE | ENDS | O_TEXT, [], [(t0, 5, 0)] + ([(call, 1, 0)] if choice != "none" else [])),
+              (0, [(b"call:" + tools[i][0] + b"{", 2, i, 1) for i in some], []),
+              (0, [], [(end, 3, 0)]),
+              (ENDS, [], [(wait, 4, 0)] + ([(call, 1, 0)] if parallel and type(choice) is str else [])),
+              (ENDS, [], []),
+              (0, [(b"thought\n", 6, None, 0)], []),
+              (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 7 if forced else 0, 0)]),
+              (0, [], [(call, 1, 0)])]
+    return pack_program(states, [(x[1], x[2] | V_GEMMA) for x in tools],
+                        [end, wait, b"<tool_response|>", t0, t1, call, b"<|turn>", b"<|tool>", b"<tool|>"])
 
 
 def form_muse(tools, choice, parallel, think):
@@ -1704,6 +1754,22 @@ def xml_piece(m, pre, b):
     return bytes([b])
 
 
+def gemma_piece(m, pre, b):
+    """what a byte of Gemma 4's arguments is in their JSON; pre: the top frame before it"""
+    k, st = pre.node.kind, pre.st
+    if k == K_OBJ and (st in (1, 6) and b != 0x7D or st in (2, 8)):
+        if b == 0x3A:
+            return b'":'
+        return (b'"' if st in (1, 6) else b"") + escaped(bytes([b]))
+    if k == K_LIT and st == 1 and pre.node.lits[pre.a][:1] == b"N" and pre.c < 4:
+        return b"null"[pre.c:pre.c + 1]
+    if b == QUOTE:
+        return b'"'
+    if b == 0x4E and (st == 0 or k == K_ARR):
+        return b"n"
+    return escaped(bytes([b]))
+
+
 def allowed_keys(n, a, used):
     """the property indices that may come next (from index a), with so many levels used"""
     cnt = len(n.props)
@@ -1780,6 +1846,7 @@ def utf8_lead(b):
 class Matcher:
     def __init__(self, root):
         self.prog = root if isinstance(root, Program) else None
+        self.gemma = self.prog is not None and self.prog.quote is not None
         self.root = root.first if self.prog else resolve(root)
         self.reset()
 
@@ -1808,6 +1875,8 @@ class Matcher:
         if not self.stack[0].d:
             return False
         self.push(self.prog.values[self.stack[0].d - 1])
+        if self.gemma:                          # (their { stands in the program's text)
+            self.stack[-1].st = 1
         return True
 
     def child_done(self):
@@ -1834,6 +1903,8 @@ class Matcher:
             f = self.stack[-1]
             n = f.node
             if f.st == 0 and n.kind < K_STATE:
+                if b in WS and self.gemma:
+                    return False
                 if b in WS:
                     return self.gap_ws(f, b) == OK
                 if n.kind == K_ANYOF:
@@ -1920,6 +1991,10 @@ class Matcher:
                 if start and not self.arguments():
                     return REJECT
             return OK
+        if self.gemma and k in (K_OBJ, K_ARR, K_STR):
+            r = self.gemma_step(f, n, b)
+            if r is not None:
+                return r
         if k == K_OBJ:
             st = f.st
             if st == 0:
@@ -2153,6 +2228,62 @@ class Matcher:
             return OK
         return REJECT
 
+    def gemma_step(self, f, n, b):
+        """what Gemma 4 writes otherwise, or None.  An object's state 8: a name that may be any, b = the UTF-8 bytes to come,
+        d: it has begun"""
+        if n.kind == K_STR:
+            if f.st == 0:
+                if b != QUOTE:
+                    return REJECT
+                f.st = 1
+                return OK
+            if f.b >> 4 & 3:
+                return None
+            if b == QUOTE:
+                return POP_DONE if f.a >= n.minlen and (n.rx is None or rx_accepts(n.rx, f.c)) else REJECT
+            if b < 0x20 and b not in (9, 10, 13) or f.a >= n.maxlen:
+                return REJECT
+            if n.rx is not None:
+                s = rx_step(n.rx, f.c, min(b, 0x80))
+                if not s or n.room and not s & n.room.at(f.a + 1):
+                    return REJECT
+                f.c = s
+            f.a += 1
+            return utf8_first(f, b)
+        if n.kind == K_ARR or f.st in (0, 5):
+            return REJECT if b in WS else None
+        if f.st in (1, 6):
+            if b == 0x7D:
+                return None if f.st == 1 else REJECT
+            if n.anykeys:
+                if not fits(n.valnode, len(self.stack)):
+                    return REJECT
+                f.st = 8
+            else:
+                f.c = allowed_keys(n, f.a, len(self.stack))
+                f.st = 2
+                if not f.c:
+                    return REJECT
+            f.b = f.d = 0
+        if f.st == 8:
+            if f.b >> 4 & 3:
+                return utf8_next(f, b)
+            if b == 0x3A and f.d:
+                f.st = 4
+                return OK if self.push(n.valnode) else REJECT
+            if b < 0x20 or b in GEMMA_WORDS.no:
+                return REJECT
+            f.d = 1
+            return utf8_first(f, b)
+        if f.st == 2:
+            c = sum(1 << i for i, (t, _) in enumerate(n.props) if f.c >> i & 1 and t[f.d] == b)
+            f.c, f.d = c, f.d + 1
+            if b != 0x3A or not c:              # (no name has a colon: this one ends it)
+                return OK if c else REJECT
+            f.b, f.st = c.bit_length() - 1, 4
+            return OK if self.push(n.props[f.b][1]) else REJECT
+        return None
+
     def x_object(self, f, n, b):
         """a = the next property, b = the one being written, c = those its name may be of, d = position, ws: one was written"""
         w = n.w
@@ -2309,7 +2440,7 @@ class Vocab:
         for i, t in enumerate(toks):
             if i >= sample_n or i >= lim or i in ex:
                 continue
-            if not (1 <= len(t) <= MAX_TOKLEN):
+            if not (1 <= len(t) <= MAX_TOKLEN) or QUOTE in t:
                 continue
             if len(t) >= 4 and t[:2] == b"<|" and t[-2:] == b"|>":
                 continue
@@ -2332,6 +2463,15 @@ def ends(m, voc):
     return set(voc.eos) if not m.dead and m.can_finish() else set()
 
 
+def quote_fits(m):
+    if not m.gemma or m.dead or len(m.stack) == 1:
+        return False
+    s = m.snapshot()
+    ok = m.feed(QUOTE)
+    m.restore(s)
+    return ok
+
+
 def mask_brute(m, voc):
     """the ids allowed next, and whether the end of text may come"""
     out = set()
@@ -2347,6 +2487,8 @@ def mask_brute(m, voc):
             if ok:
                 out.add(i)
     if m.prog:
+        if quote_fits(m) and m.prog.quote < voc.sample_n:
+            out.add(m.prog.quote)
         out -= m.prog.controls
         if between(m) is not None:
             out |= {i for i in between(m).toks if i < voc.sample_n}
@@ -2364,6 +2506,8 @@ def check_token(m, voc, tid):
         return tid in ends(m, voc)
     if m.prog and tid in m.prog.controls:
         return between(m) is not None and tid in between(m).toks
+    if m.gemma and tid == m.prog.quote:
+        return quote_fits(m)
     if tid not in voc.elig_set:
         return False
     s = m.snapshot()
@@ -2402,8 +2546,13 @@ def accept_token(m, voc, tid):
                     m.dead = True
                     return False
                 ev.append((E_CALL, m.stack[0].d - 1))
+                if m.gemma:
+                    ev.append((E_ARGS, b"{"))
             return True
-    for b in voc.toks[tid]:
+    if m.gemma and tid == m.prog.quote and len(m.stack) == 1:
+        m.dead = True
+        return False
+    for b in bytes([QUOTE]) if m.gemma and tid == m.prog.quote else voc.toks[tid]:
         depth = len(m.stack)
         gap = depth == 2 and m.stack[1].st == 0 and b in WS
         xml = depth > 1 and m.stack[1].node.kind == K_XOBJ
@@ -2413,7 +2562,7 @@ def accept_token(m, voc, tid):
             return False
         if not m.prog:
             continue
-        piece = b"" if depth == 1 else xml_piece(m, pre, b) if xml else b"" if gap else bytes([b])
+        piece = b"" if depth == 1 else xml_piece(m, pre, b) if xml else gemma_piece(m, pre, b) if m.gemma else b"" if gap else bytes([b])
         if piece:
             if ev and ev[-1][0] == E_ARGS:
                 ev[-1] = (E_ARGS, ev[-1][1] + piece)
@@ -2422,6 +2571,8 @@ def accept_token(m, voc, tid):
         if depth == 1 and len(m.stack) == 2:
             told()
             ev.append((E_CALL, m.stack[0].d - 1))
+            if m.gemma:
+                ev.append((E_ARGS, b"{"))
         elif depth > 1 and len(m.stack) == 1:
             ev.append((E_END, 0))
         told()

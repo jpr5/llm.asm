@@ -288,6 +288,11 @@ func toolPrompt(info ReadyInfo, set *toolSet, turns []toolTurn, think bool) ([]S
 		case tplQwen4:
 			segs, err := a.qwen4Tools(set.defs, turns)
 			return segs, xmlProgram(set, a.qwen4Effort() != "off", "", ""), true, err
+		case tplGemma4:
+			if gemmaForm {
+				segs, err := a.gemmaTools(set.defs, turns)
+				return segs, gemmaProgram(set), true, err
+			}
 		}
 		return nil, nil, false, nil
 	}
@@ -333,14 +338,15 @@ type toolState struct {
 }
 
 const (
-	argsXML  = 2 // <parameter=NAME>
-	argsAtem = 6 // <atem:parameter name="NAME">
+	argsXML   = 2 // <parameter=NAME>
+	argsAtem  = 6 // <atem:parameter name="NAME">
+	argsGemma = 8 // {NAME:VALUE,...}
 )
 
 type toolProgram struct {
 	states   []toolState
 	controls []string // control tokens that no state takes: never text either
-	written  uint32   // how the arguments are: as JSON, or one by one and texts among them as they are (argsXML, argsAtem)
+	written  uint32   // how the arguments are: as JSON, or in a model's own way (argsXML, argsAtem, argsGemma)
 }
 
 // pack is the program as the engine reads it.
@@ -594,6 +600,44 @@ func museProgram(set *toolSet) *toolProgram {
 	return &toolProgram{states, nil, argsAtem}
 }
 
+// gemmaProgram: Gemma 4 writes <|tool_call>call:NAME{ARGUMENTS}<tool_call|>, one directly after the other, after text and
+// thoughts.  After the last one it writes <|tool_response>, where the result would stand; that ends the answer too.
+func gemmaProgram(set *toolSet) *toolProgram {
+	const call, end, wait, t0, t1 = "<|tool_call>", "<tool_call|>", "<|tool_response>", "<|channel>", "<channel|>"
+	const ends = psEnd1 | psEnd2
+	c := set.choice
+	start := toolState{psFree | ends | psText, nil, []toolToken{{t0, 5, false}}}
+	if c.word != "none" {
+		start.toks = append(start.toks, toolToken{call, 1, false})
+	}
+	why := toolState{psFree | psWhy | ends, nil, []toolToken{{t1, 0, false}}}
+	only := toolState{0, nil, []toolToken{{call, 1, false}}}
+	if c.forced() {
+		start = toolState{0, nil, []toolToken{{call, 1, false}, {t0, 5, false}}}
+		why = toolState{psFree | psWhy, nil, []toolToken{{t1, 7, false}}}
+	}
+	var heads []toolText
+	for i, f := range set.funcs {
+		if c.takes(i) {
+			heads = append(heads, toolText{"call:" + f.name + "{", 2, i, true})
+		}
+	}
+	after := toolState{ends, nil, []toolToken{{wait, 4, false}}}
+	if set.parallel && c.word != "" {
+		after.toks = append(after.toks, only.toks...)
+	}
+	return &toolProgram{[]toolState{
+		start,                                  // 0: the answer's text
+		{0, heads, nil},                        // 1: a call's head
+		{0, nil, []toolToken{{end, 3, false}}}, // 2: its end
+		after,                                  // 3
+		{ends, nil, nil},                       // 4: it waits for the results
+		{0, say("thought\n", 6), nil},          // 5: the head of its thoughts
+		why,                                    // 6
+		only,                                   // 7: after them, in an answer that must call
+	}, []string{end, wait, "<tool_response|>", t0, t1, call, "<|turn>", "<|tool>", "<tool|>"}, argsGemma}
+}
+
 // ---- the answer ----
 
 // CallEvent is one entry of a CALL frame: what the next token is to a call.
@@ -749,6 +793,12 @@ func (r *toolRun) token(b []byte) (out []toolDelta, shown bool) {
 			}
 			c.args.WriteString(s)
 			add('a', s)
+		}
+	}
+	if was == textForm && r.kind != textForm && !r.controls[string(b)] { // the end of Gemma 4's "thought\n", and maybe more
+		if _, rest, ok := bytes.Cut(b, []byte("\n")); ok {
+			t := &r.texts[r.kind]
+			add(deltaKind[r.kind], t.push(t.u.push(rest)))
 		}
 	}
 	if was != textForm && was == r.kind && !r.controls[string(b)] {

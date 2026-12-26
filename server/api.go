@@ -758,6 +758,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		p.includeUsage = req.StreamOptions.IncludeUsage
 	}
 	if len(p.gen.Segments) > maxSegments {
+		if tools != nil && len(tools.defs) > 0 {
+			return nil, badRequest("messages", "invalid_value", "too many messages or functions")
+		}
 		return nil, badRequest("messages", "invalid_value", "too many messages")
 	}
 	if _, err := p.gen.Encode(); err != nil {

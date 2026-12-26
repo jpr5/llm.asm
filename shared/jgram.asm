@@ -91,10 +91,12 @@ default rel
 %define H_EVN           116     ; bytes of events
 %define H_EVLAST        120     ; the event that takes more of the arguments, or -1
 %define H_PRE           128     ; the top frame before a byte of arguments written as XML (32 bytes)
-%define H_XML           160     ; the tool being compiled has its arguments written as XML
+%define H_XML           160     ; how the tool being compiled has its arguments written: 0 JSON, 1 and 3 XML, 4 as Gemma 4
 %define H_NLIST         168     ; the nodes that values lie inside of (link_node), those inside first
 %define H_NTAIL         172
-%define H_WORDS         176     ; u64: which words the arguments as XML are written in (s_words + 0 or W_SZ)
+%define H_WORDS         176     ; u64: which words the arguments as XML are written in (s_words + 0, W_SZ, or Gemma 4's)
+%define H_LEX           184     ; the arguments are written as Gemma 4 does (H_QUOTE, from when the program is compiled)
+%define H_QUOTE         188     ; the token that stands around a text then, + 1, or 0
 %define H_DEFER         1152
 %define H_ERR           JG_ERR
 %define H_ERRMAX        500
@@ -177,6 +179,9 @@ default rel
 %define W_NAMED         75      ; the two bytes after a name
 %define W_NO            77      ; what a name can't have, and 0
 %define W_SZ            88
+; arguments as Gemma 4 writes them (scripts/jgram_ref.py, "arguments as Gemma 4 writes them"): {NAME:VALUE,NAME:VALUE}, a text between
+; two tokens <|"|>, each of which is this byte to the matcher: no text has it
+%define QUOTE           0xFF
 %macro WORDS 1                  ; %1 = the words
     lea     %1, [s_words]
     add     %1, [rbx + H_WORDS]
@@ -344,6 +349,8 @@ byte_class:
     mov     eax, C_STR
     cmp     edi, '"'
     je      .r
+    cmp     edi, QUOTE
+    je      .r
     mov     eax, C_NUM
     cmp     edi, '-'
     je      .r
@@ -358,6 +365,8 @@ byte_class:
     je      .r
     mov     eax, C_NULL
     cmp     edi, 'n'
+    je      .r
+    cmp     edi, 'N'                        ; None, as Gemma 4 has it
     je      .r
     xor     eax, eax
 .r: ret
@@ -535,6 +544,8 @@ feed1:
     mov     [r13 + F_NODE], edi
     jmp     .loop
 .vws:
+    cmp     dword [rbx + H_LEX], 0
+    jne     .rej
     call    ws_step
     test    eax, eax
     jnz     .acc
@@ -581,6 +592,8 @@ feed1:
 
 ; the steps run inside feed1 (its registers and stack) and end at feed1.res
 gap_ws:
+    cmp     dword [rbx + H_LEX], 0
+    jne     step_rej
     call    ws_step
     test    eax, eax
     jz      step_rej
@@ -1073,6 +1086,8 @@ x_text:
 
 ; x_piece(edi = the byte just fed, the frame before it at H_PRE): what it adds to the arguments' JSON, as events
 x_piece:
+    cmp     dword [rbx + H_LEX], 0
+    jne     g_piece
     push    rbp
     push    r12
     push    r13
@@ -1269,6 +1284,69 @@ x_escaped:
 .p: pop     rdi
     jmp     ev_byte
 
+; g_piece: the same of a byte of Gemma 4's arguments
+g_piece:
+    movzx   edi, dil
+    mov     eax, [rbx + H_PRE + F_NODE]
+    movzx   ecx, byte [rbx + rax + N_KIND]
+    movzx   edx, word [rbx + H_PRE + F_ST]
+    cmp     ecx, K_OBJ
+    je      .obj
+    cmp     edi, QUOTE
+    je      .quote
+    cmp     edi, 'N'                        ; at a value's start: None
+    jne     .in
+    cmp     ecx, K_ARR
+    je      .null
+    test    edx, edx
+    jnz     .in
+.null:
+    mov     edi, 'n'
+    jmp     ev_byte
+.in:
+    cmp     ecx, K_LIT
+    jne     x_escaped
+    test    edx, edx
+    jz      x_escaped
+    mov     rdx, [rbx + H_PRE + F_C]
+    cmp     rdx, 4
+    jae     x_escaped
+    mov     ecx, [rbx + H_PRE + F_A]
+    lea     ecx, [rax + rcx * 8 + T_ENT]
+    mov     ecx, [rbx + rcx]
+    cmp     byte [rbx + rcx], 'N'
+    jne     x_escaped
+    lea     rcx, [s_null]
+    movzx   edi, byte [rcx + rdx]
+    jmp     ev_byte
+.obj:
+    cmp     edx, 2
+    je      .name
+    cmp     edx, 8
+    je      .name
+    cmp     edx, 1
+    je      .first
+    cmp     edx, 6
+    jne     ev_byte
+.first:
+    cmp     edi, '}'
+    je      ev_byte
+    push    rdi
+    mov     edi, '"'
+    call    ev_byte
+    pop     rdi
+    jmp     x_escaped
+.name:
+    cmp     edi, ':'
+    jne     x_escaped
+    mov     edi, '"'
+    call    ev_byte
+    mov     edi, ':'
+    jmp     ev_byte
+.quote:
+    mov     edi, '"'
+    jmp     ev_byte
+
 ; args_start() -> eax = 0: the chosen tool's arguments start; 1: no tool is chosen
 args_start:
     mov     eax, [rbx + H_STACK + F_D]
@@ -1277,7 +1355,11 @@ args_start:
     mov     ecx, [rbx + H_VALS]
     add     rcx, rbx
     mov     edi, [rcx + rax * 4 - 4]
-    jmp     push_node
+    call    push_node
+    cmp     dword [rbx + H_LEX], 0
+    je      .r
+    mov     word [rbx + H_STACK + 32 + F_ST], 1     ; (their { stands in the program's text)
+.r: ret
 .no:
     mov     eax, 1
     ret
@@ -1376,6 +1458,9 @@ ev_told:
 ; a = next property index ----
 st_obj:
     movzx   eax, word [r13 + F_ST]
+    cmp     dword [rbx + H_LEX], 0
+    jne     g_obj
+.json:
     test    eax, eax
     jnz     .s1
     cmp     r12d, '{'
@@ -1461,7 +1546,9 @@ st_obj:
     js      .kmore
     mov     [r13 + F_B], r11d
     mov     word [r13 + F_ST], 3
-    jmp     step_ok
+    cmp     dword [rbx + H_LEX], 0          ; (Gemma 4's name has its ":" with it)
+    je      step_ok
+    jmp     .value
 .kmore:
     mov     [r13 + F_C], r10
     jmp     step_ok
@@ -1471,6 +1558,7 @@ st_obj:
     ISWS    r12d, gap_ws
     cmp     r12d, ':'
     jne     step_rej
+.value:
     mov     word [r13 + F_WS], 0
     mov     word [r13 + F_ST], 4
     mov     edi, [r14 + O_VALN]
@@ -1513,6 +1601,52 @@ st_obj:
     call    obj_can_close
     test    eax, eax
     jnz     step_pdone
+    jmp     step_rej
+
+; Gemma 4's: 1 after '{' and 6 after ',' a name begins; 2 in a name of the schema (they are stored with their ":"); 8 in any name
+; (b = the UTF-8 bytes to come, as in a string, d = 1: it has begun)
+g_obj:
+    mov     rdx, [r13 + F_D]
+    cmp     eax, 2
+    je      st_obj.key
+    cmp     eax, 8
+    je      .any
+    cmp     eax, 1
+    je      .open
+    cmp     eax, 6
+    jne     st_obj.json
+    cmp     r12d, '}'
+    je      step_rej
+.open:
+    cmp     r12d, '}'
+    je      st_obj.json
+    mov     dword [r13 + F_B], 0
+    mov     qword [r13 + F_D], 0
+    test    byte [r14 + N_FLAGS], 1
+    jnz     .gen
+    mov     edi, [r13 + F_A]
+    call    obj_allowed
+    test    rax, rax
+    jz      step_rej
+    mov     [r13 + F_C], rax
+    mov     word [r13 + F_ST], 2
+    mov     eax, 2
+    jmp     st_obj.key
+.gen:
+    mov     edi, [r14 + O_VALN]             ; if there is room for its value
+    mov     ecx, [rbx + H_DEPTH]
+    call    fits
+    jc      step_rej
+    mov     word [r13 + F_ST], 8
+    xor     edx, edx
+.any:
+    test    dword [r13 + F_B], 0x30
+    jnz     st_str.s1                       ; (the rest of a character)
+    WORDS   rsi
+    cmp     r12d, ':'
+    jne     st_xml.a1
+    test    rdx, rdx
+    jnz     st_obj.value
     jmp     step_rej
 
 ; obj_allowed(edi = a), r14 = node -> rax: property indices that may come next
@@ -1645,10 +1779,13 @@ st_arr:
 ; 0-2) | UTF-8 continuation bytes left << 4 | lowest next byte << 8 |
 ; highest << 16, c = pattern state ----
 st_str:
+    cmp     dword [rbx + H_LEX], 0
+    jne     g_str
     cmp     word [r13 + F_ST], 0
     jne     .s1
     cmp     r12d, '"'
     jne     step_rej
+.begin:
     mov     word [r13 + F_ST], 1
     mov     word [r13 + F_WS], 0
     jmp     step_ok
@@ -1766,6 +1903,7 @@ st_str:
 .plain:
     cmp     r12d, '"'
     jne     .ch
+.close:
     mov     eax, [r13 + F_A]
     cmp     eax, [r14 + S_MIN]
     jb      step_rej
@@ -1833,6 +1971,32 @@ st_str:
 .cnt:
     inc     dword [r13 + F_A]
     jmp     step_ok
+
+; Gemma 4's: what stands between the two quotes is the text itself
+g_str:
+    cmp     word [r13 + F_ST], 0
+    jne     .s1
+    cmp     r12d, QUOTE
+    je      st_str.begin
+    jmp     step_rej
+.s1:
+    test    dword [r13 + F_B], 0x30
+    jnz     st_str.s1
+    cmp     r12d, QUOTE
+    je      st_str.close
+    cmp     r12d, 0x20
+    jae     .ch
+    cmp     r12d, 9
+    je      .ch
+    cmp     r12d, 10
+    je      .ch
+    cmp     r12d, 13
+    jne     step_rej
+.ch:
+    mov     eax, [r13 + F_A]
+    cmp     eax, [r14 + S_MAX]
+    jae     step_rej
+    jmp     st_str.nb
 
 ; ws_step(): whitespace byte r12d in the gap of frame r13 -> eax = 1 taken.
 ; A gap holds nothing, one space, or a newline and up to WS_INDENT spaces /
@@ -2739,6 +2903,13 @@ jg_vocab:
     cmp     word [rax + rdx - 2], 0x3E7C
     je      .next
 .el:
+    xor     ecx, ecx                        ; no text has a byte QUOTE
+.eq:
+    cmp     byte [rax + rcx], QUOTE
+    je      .next
+    inc     ecx
+    cmp     rcx, rdx
+    jb      .eq
     mov     rcx, [rbp + G_ELIG]
     bts     [rcx], r15
     mov     rcx, [rbp + G_SRT]
@@ -3107,6 +3278,15 @@ jg_mask:
 .fin:
     cmp     dword [rbx + H_PROG], 0
     je      .fin1
+    call    quote_fits
+    test    eax, eax
+    jz      .c
+    mov     eax, [rbx + H_QUOTE]
+    dec     rax
+    cmp     rax, [r13 + G_SAMPLE]
+    jae     .c
+    bts     [r12], rax
+.c:
     mov     ecx, [rbx + H_NTOK]             ; a control token is never text
     mov     edx, [rbx + H_TOKS]
     add     rdx, rbx
@@ -3170,6 +3350,23 @@ jg_mask:
     pop     r12
     pop     rbx
     ret
+
+; quote_fits() -> eax = 1: the token around Gemma 4's texts may come next.  Nothing may be saved on the first level.
+quote_fits:
+    xor     eax, eax
+    cmp     [rbx + H_LEX], eax
+    je      .r
+    cmp     dword [rbx + H_DEPTH], 1        ; (not between the arguments)
+    je      .r
+    xor     edi, edi
+    call    save_level
+    mov     edi, QUOTE
+    call    feed1
+    push    rax
+    xor     edi, edi
+    call    restore_level
+    pop     rax
+.r: ret
 
 ; set_eos(ecx = PS_END1, PS_END2 or both): r12 = out, r13 = g_v: the end-of-text ids that can be sampled
 set_eos:
@@ -3255,6 +3452,12 @@ jg_check:
     movzx   eax, al
     jmp     .ret
 .text:
+    lea     eax, [r12 + 1]
+    cmp     eax, [rbx + H_LEX]
+    jne     .word
+    call    quote_fits
+    jmp     .ret
+.word:
     lea     rcx, [g_v]                      ; eligible?
     mov     rcx, [rcx + G_ELIG]
     bt      [rcx], r12
@@ -3343,7 +3546,7 @@ jg_accept:
     mov     edi, r12d
     call    is_ctl
     test    eax, eax
-    jz      .p
+    jz      .q
     mov     edi, r12d
     call    edge
     test    rax, rax
@@ -3359,6 +3562,13 @@ jg_accept:
     jnz     .bad
     call    .call
     jmp     .ok
+.q: inc     r12d
+    cmp     r12d, [rbx + H_LEX]
+    jne     .p
+    cmp     dword [rbx + H_DEPTH], 1
+    je      .bad
+    lea     r13, [s_quote]
+    mov     r14d, 1
 .p: test    r14, r14
     jz      .ok
     mov     r15d, [rbx + H_DEPTH]
@@ -3376,9 +3586,12 @@ jg_accept:
     mov     edi, eax
     cmp     r15d, 1
     je      .p11
+    cmp     dword [rbx + H_LEX], 0
+    jne     .pre
     mov     ecx, [rbx + H_STACK + 32 + F_NODE]
     cmp     byte [rbx + rcx], K_XOBJ
     jne     .p11
+.pre:
     mov     ecx, r15d
     shl     ecx, 5
     lea     rsi, [rbx + rcx + H_STACK - 32]
@@ -3423,7 +3636,13 @@ jg_accept:
     mov     edi, EV_CALL
     mov     esi, [rbx + H_STACK + F_D]
     dec     esi
-    jmp     ev_put
+    call    ev_put
+    cmp     dword [rbx + H_LEX], 0
+    je      .callr
+    mov     edi, '{'
+    call    ev_byte
+.callr:
+    ret
 .ok:
     xor     eax, eax
     jmp     .ret
@@ -4260,6 +4479,7 @@ jg_compile:
     mov     [rbx + H_LOOSE], rax            ; and H_BARE
     mov     [rbx + H_TOOL], rax             ; and H_NOTEN
     mov     [rbx + H_NTOK], rax             ; and H_PROG
+    mov     [rbx + H_LEX], rax              ; and H_QUOTE
     mov     dword [rbx + H_STEPS], MAX_STEPS
     mov     byte [rbx + H_ERR], 0
     mov     r15, rdx
@@ -4731,8 +4951,8 @@ prog_compile:
     mov     eax, [rsp + 40]
     add     rax, r15
     add     rbp, rax
-    mov     eax, [rbp + 8]                  ; 1 strict, 2 arguments as XML
-    cmp     eax, 7                          ; (4: in the other words, and all the tools alike)
+    mov     eax, [rbp + 8]                  ; 1 strict, 2 arguments as XML (4: in the other words), 8 as Gemma 4 writes them
+    cmp     eax, 9                          ; (and all the tools alike)
     ja      .bad
     mov     ecx, eax
     shr     ecx, 1
@@ -4744,14 +4964,33 @@ prog_compile:
     jne     .bad
 .vf:
     mov     [rbx + H_XML], ecx
-    xor     edx, edx
-    cmp     ecx, 3
-    mov     ecx, W_SZ
-    cmove   edx, ecx
-    mov     [rbx + H_WORDS], rdx
     not     eax
     and     eax, 1
     mov     [rbx + H_LOOSE], eax
+    xor     edx, edx
+    cmp     ecx, 1
+    jbe     .vw
+    mov     edx, W_SZ
+    cmp     ecx, 3
+    je      .vw
+    mov     edx, 2 * W_SZ
+.vw:
+    mov     [rbx + H_WORDS], rdx
+    cmp     ecx, 4
+    jne     .vq
+    lea     rcx, [s_quotetok]
+    mov     r8d, 5
+    lea     rax, [g_v]
+    mov     rdi, [rax + G_OFFS]
+    mov     rsi, [rax + G_BYTES]
+    mov     rdx, [rax + G_V]
+    call    jg_find_token
+    mov     r13d, r8d
+    test    rax, rax
+    js      .notok1
+    inc     eax
+    mov     [rbx + H_QUOTE], eax
+.vq:
     mov     edi, [rbp]
     mov     esi, [rbp + 4]
     call    .string
@@ -4767,8 +5006,8 @@ prog_compile:
     lea     rdi, [s_e_args]
     jmp     fail_raw
 .vx:
-    cmp     dword [rbx + H_XML], 0
-    je      .vn
+    test    dword [rbx + H_XML], 1
+    jz      .vn
     mov     edi, eax
     call    x_object
     jmp     .vn
@@ -4785,8 +5024,8 @@ prog_compile:
     call    note_add
     call    any_node
     mov     eax, [rbx + rax + Y_ENT]        ; any object
-    cmp     dword [rbx + H_XML], 0
-    je      .vn
+    test    dword [rbx + H_XML], 1
+    jz      .vn
     mov     edi, eax
     call    x_object
 .vn:
@@ -4801,6 +5040,8 @@ prog_compile:
     jmp     .v
 .vd:
     mov     dword [rbx + H_PROG], 1
+    mov     eax, [rbx + H_QUOTE]
+    mov     [rbx + H_LEX], eax
     mov     edi, [rsp + 28]
     call    .state
     add     rsp, 80
@@ -4832,13 +5073,15 @@ prog_compile:
     lea     rdi, [s_e_prog]
     jmp     fail_raw
 .notok:
+    mov     r13d, [rbp + 4]
+.notok1:                                    ; rcx, r13d = its text
     lea     r8, [rbx + H_ERR]
     xor     r9d, r9d
     mov     r12, rcx
     lea     rdi, [s_e_notok]
     call    err_cstr
     mov     rdi, r12
-    mov     esi, [rbp + 4]
+    mov     esi, r13d
     call    err_mem
     mov     byte [r8 + r9], 0
     jmp     jg_unwind
@@ -4900,21 +5143,9 @@ x_object:
     dec     r13d
     mov     edi, [r12 + O_ENT]
     mov     esi, [r12 + O_ENT + 4]
-    call    x_unquoted
-    test    edx, edx
-    jle     .bad
+    call    x_name
     mov     [r14 + O_ENT], eax
     mov     [r14 + O_ENT + 4], edx
-    lea     rcx, [rbx + rax]
-.c: cmp     byte [rcx], 0x20                ; no control character, and nothing that the words bar
-    jb      .bad
-    movzx   edi, byte [rcx]
-    WORDS   rsi
-    call    x_barred
-    je      .bad
-    inc     rcx
-    dec     edx
-    jnz     .c
     mov     edi, [r12 + O_ENT + 4]          ; the name as JSON
     add     edi, 4
     call    node_alloc
@@ -4939,9 +5170,157 @@ x_object:
     pop     r12
     pop     rbp
     ret
+
+; x_name(edi = a name as JSON in the arena, esi = its bytes) -> eax = the text that it is, with END_PAR after it, edx = the text's length
+x_name:
+    call    x_unquoted
+    test    edx, edx
+    jle     .bad
+    push    rax
+    push    rdx
+    lea     rcx, [rbx + rax]
+.c: cmp     byte [rcx], 0x20                ; no control character, and nothing that the words bar
+    jb      .bad
+    movzx   edi, byte [rcx]
+    WORDS   rsi
+    call    x_barred
+    je      .bad
+    inc     rcx
+    dec     edx
+    jnz     .c
+    pop     rdx
+    pop     rax
+    ret
 .bad:
     lea     rdi, [s_e_xname]
     jmp     fail_raw
+
+; g_lit(eax = a value of "enum" as JSON in the arena, edx = its bytes) -> eax, edx: as Gemma 4 writes it
+g_lit:
+    cmp     byte [rbx + rax], 'n'
+    jne     .s
+    mov     dword [rbx + rax], 'None'
+    ret
+.s: cmp     byte [rbx + rax], '"'
+    jne     .r
+    push    r12
+    push    r13
+    mov     edi, eax
+    mov     esi, edx
+    call    x_unquoted                      ; (with a QUOTE after it)
+    mov     r12d, eax
+    mov     r13d, edx
+    test    edx, edx
+    js      .bad
+    lea     rcx, [rbx + rax]
+.c: mov     al, [rcx]
+    inc     rcx
+    cmp     al, 0x20
+    jae     .c1
+    cmp     al, 9
+    je      .c1
+    cmp     al, 10
+    je      .c1
+    cmp     al, 13
+    jne     .bad
+.c1:
+    dec     edx
+    jns     .c
+    lea     edi, [r13 + 2]
+    call    node_alloc
+    lea     rdi, [rbx + rax]
+    mov     byte [rdi], QUOTE
+    inc     rdi
+    lea     rsi, [rbx + r12]
+    lea     ecx, [r13 + 1]
+    cld
+    rep movsb
+    lea     edx, [r13 + 2]
+    pop     r13
+    pop     r12
+.r: ret
+.bad:
+    lea     rdi, [s_e_xenum]
+    jmp     fail_raw
+
+; g_order(r13d = a K_OBJ node): its properties in the order in which Gemma 4 has them: by name, whatever its capitals
+g_order:
+    push    rbp
+    push    r12
+    push    r14
+    lea     r14, [rbx + r13 + O_ENT]
+    mov     r12d, [rbx + r13 + O_N]
+    mov     rax, [rbx + r13 + O_REQ]
+    xor     ecx, ecx
+.q: xor     edx, edx                        ; which are required goes with them
+    shr     rax, 1
+    setc    dl
+    mov     esi, ecx
+    shl     esi, 4
+    mov     [r14 + rsi + 12], edx
+    inc     ecx
+    cmp     ecx, r12d
+    jb      .q
+    mov     ebp, 1
+.i: cmp     ebp, r12d
+    jae     .d
+    mov     ecx, ebp
+.j: TICK
+    mov     esi, ecx
+    shl     esi, 4
+    add     rsi, r14                        ; entry ecx, and the one before it
+    mov     r8d, [rsi]
+    mov     r9d, [rsi - 16]
+    add     r8, rbx
+    add     r9, rbx
+.c: movzx   eax, byte [r8]
+    call    .low
+    mov     edx, eax
+    movzx   eax, byte [r9]
+    call    .low
+    cmp     edx, eax
+    jb      .swap
+    ja      .n
+    test    eax, eax
+    jz      .n
+    inc     r8
+    inc     r9
+    jmp     .c
+.swap:
+    vmovdqu xmm0, [rsi]
+    vmovdqu xmm1, [rsi - 16]
+    vmovdqu [rsi], xmm1
+    vmovdqu [rsi - 16], xmm0
+    dec     ecx
+    jnz     .j
+.n: inc     ebp
+    jmp     .i
+.d: xor     eax, eax
+    mov     ecx, r12d
+.w: dec     ecx
+    mov     esi, ecx
+    shl     esi, 4
+    xor     edx, edx
+    xchg    edx, [r14 + rsi + 12]
+    lea     rax, [rax * 2 + rdx]
+    test    ecx, ecx
+    jnz     .w
+    mov     [rbx + r13 + O_REQ], rax
+    pop     r14
+    pop     r12
+    pop     rbp
+    ret
+.low:                                       ; eax: a small letter for a capital; the ":" at the end is before everything
+    lea     edi, [rax - 'A']
+    cmp     edi, 26
+    jae     .l1
+    add     eax, 32
+.l1:
+    cmp     eax, ':'
+    jne     .l2
+    xor     eax, eax
+.l2:
+    ret
 
 ; x_unquoted(edi = a JSON string in the arena, esi = its bytes) -> eax = the text that it is, with END_PAR after it, edx = the text's length;
 ; edx -1: too long, no UTF-8 (half a pair of \u), or END_PAR is in it
@@ -5591,6 +5970,9 @@ any_node:
     mov     [rbx + rbp + Y_ENT + 24], eax
     mov     dword [rbx + rbp + Y_ENT + 28], C_NUM
     lea     rdi, [lits_fnt]                 ; false, null, true
+    lea     rax, [lits_nft]
+    cmp     dword [rbx + H_QUOTE], 0
+    cmovne  rdi, rax
     call    lit_static
     mov     [rbx + rbp + Y_ENT + 32], eax
     movzx   ecx, byte [rbx + rax + N_CLS]
@@ -6783,6 +7165,10 @@ cs_lit:
     mov     rdi, rax
     mov     rsi, rdx
     call    lit_copy
+    cmp     dword [rbx + H_QUOTE], 0
+    je      .kept
+    call    g_lit
+.kept:
     lea     rcx, [rbx + rbp + T_ENT]
     mov     [rcx + r14 * 8], eax
     mov     [rcx + r14 * 8 + 4], edx
@@ -7420,6 +7806,9 @@ cs_typed:
     jmp     .ret
 .null:
     lea     rdi, [lits_n]
+    lea     rax, [lits_none]
+    cmp     dword [rbx + H_QUOTE], 0
+    cmovne  rdi, rax
     call    lit_static
     jmp     .ret
 
@@ -7547,6 +7936,15 @@ cs_typed:
     sub     esi, eax
     lea     rdi, [r15 + rax]                ; the key, quotes included
     call    lit_copy
+    cmp     dword [rbx + H_QUOTE], 0
+    je      .o61
+    mov     edi, eax                        ; Gemma 4: the name and ":"
+    mov     esi, edx
+    call    x_name
+    lea     ecx, [rax + rdx]
+    mov     byte [rbx + rcx], ':'
+    inc     edx
+.o61:
     mov     ecx, r14d
     shl     ecx, 4
     add     rcx, r13
@@ -7574,6 +7972,10 @@ cs_typed:
     mov     r12d, [rbx + r12 + D_NEXT]
     jmp     .o6
 .o7:
+    cmp     dword [rbx + H_QUOTE], 0
+    je      .o71
+    call    g_order
+.o71:
     mov     eax, r13d
     call    link_node
     jmp     .ret
@@ -8826,6 +9228,13 @@ s_words:                                                ; W_*: Qwen3.5's and tho
     WORD24  '</atem:invoke>'
     db      21, 16, 13, '">', '"&', "'<>", 0
     times 2 * W_SZ - ($ - s_words) db 0
+    WORD24  0                                           ; Gemma 4's: what ends a text, and what a name can't have
+    WORD24  QUOTE
+    WORD24  0
+    db      0, 0, 0, 0, 0, ':,{}[]', 0
+    times 3 * W_SZ - ($ - s_words) db 0
+s_quote:        db QUOTE
+s_quotetok:     db '<|"|>'
 s_x_empty:      db '{}'
 s_x_comma:      db ', '
 s_x_colon:      db ': '
@@ -8941,6 +9350,8 @@ type_table:
 lits_fnt:       db 3, 5, 'false', 4, 'null', 4, 'true'
 lits_ft:        db 2, 5, 'false', 4, 'true'
 lits_n:         db 1, 4, 'null'
+lits_nft:       db 3, 4, 'None', 5, 'false', 4, 'true'
+lits_none:      db 1, 4, 'None'
 
 ; formats: {u8 name length, name, u8 pattern length, pattern}
 %macro FMT 2

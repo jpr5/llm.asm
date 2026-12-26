@@ -380,6 +380,18 @@ def validate(v, s, root):
     return any(validate_t(v, x, s, root) for x in ts)
 
 
+def names_sorted(s):
+    """a schema with its properties in the order in which Gemma 4 has them"""
+    if type(s) is list:
+        return [names_sorted(x) for x in s]
+    if type(s) is not dict:
+        return s
+    out = {k: names_sorted(x) for k, x in s.items()}
+    if type(s.get("properties")) is dict:
+        out["properties"] = dict(sorted(out["properties"].items(), key=lambda p: p[0].encode().lower()))
+    return out
+
+
 def validate_t(v, t, s, root):
     if t == "object":
         if not isinstance(v, dict):
@@ -449,7 +461,8 @@ TOOL_TOKENS = ["<tool_call>", "</tool_call>", "<|channel|>", "<|message|>", "<|s
                "\n\n", "}\n\n", "<function=", "\n<function=", "\n<function=get", ">\n", "<parameter=", "</parameter>", "\n</parameter>\n", "\n</", "parameter", "</function>",
                "</function>\n", "</", "null\n", "\n</parameter>\n<parameter=", "\n</parameter>\n</function>\n",
                "<|eom|>", " to=get", " to=self", " to=user", "to=commentary", "<atem:", "atem", ":function_calls", ">\n<", "invoke", " name=\"", "\">", "\">\n", "</atem:parameter>", "</atem:parameter>\n",
-               "</atem:", "\n</atem:function_calls>", "</atem:parameter>\n</atem:invoke>\n", "a</atem"]
+               "</atem:", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>",
+               "call:", "call", ":get", "{a", "thought\n", "thought", "None", "v:", ",n:", ":{", "}}", "}]", "\n</atem:function_calls>", "</atem:parameter>\n</atem:invoke>\n", "a</atem"]
 
 
 def tools_vocab(voc):
@@ -460,7 +473,7 @@ def tools_vocab(voc):
     return R.Vocab(toks, n, n - 1, n - 2, [n - 1] * 4), [n - 1] * 4
 
 
-FORMS = [R.form_qwen3, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse]
+FORMS = [R.form_qwen3, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse, R.form_gemma]
 # values that arguments written as XML have to tell apart (R.form_xml)
 XML_VALUES = [{}, {"type": "string"}, {"type": ["string", "null"]}, {"type": ["string", "null"], "maxLength": 3}, {"type": ["null", "string"], "minLength": 6, "maxLength": 9},
               {"type": ["string", "null"], "pattern": "^nu[^l]*l?$"}, {"type": ["string", "null"], "pattern": "^x{2,3}$", "maxLength": 2}, {"type": ["string", "object", "array"], "maxLength": 4},
@@ -547,6 +560,90 @@ def xml_texts(bins, voc, rng, fail, cases):
     print("ok   arguments as XML: %d texts told as the JSON they stand for" % cases)
 
 
+def gemma_texts(bins, voc, rng, fail, cases):
+    """arguments as Gemma 4's template writes them, fed a byte at a time: what the engine tells of them is the value they were made of"""
+    single = {t[0]: i for i, t in reversed(list(enumerate(voc.toks))) if len(t) == 1}
+    by_name = {t: i for i, t in enumerate(voc.toks)}
+    words = ["", "a", "None", "null", "true", "5", "\n", "\"", "\\", "\t", "\r", "caf\u00e9", "\u6771\u4eac", "\U0001f642", " ", "{", "}", "[1]", ",b:", ":", "N", "<|\"|>", "\x7f", "<tool_call|>"]
+    text = lambda: "".join(rng.choice(words) for _ in range(rng.randint(0, 4)))
+    names = ["b", "A", "a_1", "Zed", "\u6771 x", "caf\u00e9", "N", "None", "q\"'\\", "<x>", "a"]
+
+    def value(depth):
+        k = rng.randrange(8 if depth < 3 else 5)
+        if k < 2:
+            return text()
+        if k < 5:
+            return rng.choice([True, False, None, rng.randint(-99, 99), 1.5, 0])
+        if k == 5:
+            return [value(depth + 1) for _ in range(rng.randint(0, 3))]
+        return {n: value(depth + 1) for n in rng.sample(names, rng.randint(0, 3))}
+
+    def schema(v, top=False):
+        if type(v) is dict and (top or rng.random() < 0.7):
+            return {"type": "object", "properties": {k: schema(x) for k, x in v.items()}, "required": list(v)} if v else {"type": "object", "properties": {}}
+        if type(v) is list and rng.random() < 0.7:
+            return {"type": "array", "items": {}}
+        return rng.choice([{}, {"enum": [v, "x", None, 7.5]} if type(v) not in (dict, list) else {}, {"type": {str: "string", bool: "boolean", type(None): "null", int: "integer", float: "number", dict: "object", list: "array"}[type(v)]}])
+
+    def written(v):
+        if type(v) is str:
+            return b"\xff" + v.encode() + b"\xff"
+        if type(v) is dict:
+            return b"{" + b",".join(k.encode() + b":" + written(x) for k, x in sorted(v.items(), key=lambda p: p[0].encode().lower())) + b"}"
+        if type(v) is list:
+            return b"[" + b",".join(written(x) for x in v) + b"]"
+        return str(v).lower().encode() if type(v) is bool else str(v).encode()
+    for case in range(cases):
+        v = {n: value(0) for n in rng.sample(names, rng.randint(0, 5))}
+        src = schema_bytes(schema(v, True) if case % 4 else {"type": "object"})
+        prog = R.form_gemma([(b"f", src, 1)], "required", False, False)
+        m = R.Matcher(R.compile_tools(prog, voc.toks))
+        for b in bins:
+            if b.compile(3, prog) is not None:
+                fail("gemma: %s refused" % src)
+                return
+        body = b"call:f" + written(v)
+        ids = [by_name[b"<|tool_call>"]] + [m.prog.quote if c == R.QUOTE else single[c] for c in body] + [by_name[b"<tool_call|>"], by_name[b"<|tool_response>"], voc.eos[0]]
+        for who in ["reference"] + bins:
+            out, ended = b"", 0
+            for at, tid in enumerate(ids):
+                if who == "reference":
+                    ok = R.check_token(m, voc, tid) and R.accept_token(m, voc, tid)
+                    ev = m.events
+                else:
+                    ok = who.check(tid) and who.accept(tid) == 0
+                    ev = who.events()
+                if not ok:
+                    fail("gemma: %s: %r refused at %d by %s" % (src, body, at, who))
+                    return
+                for op, x in ev:
+                    out += x if op == R.E_ARGS else b""
+                    ended += op == R.E_END
+            try:
+                same = json.loads(out.decode("utf-8")) == v and ended == 1
+            except ValueError:
+                same = False
+            if not same:
+                fail("gemma: %r was %r, told as %r" % (body, v, out))
+                return
+    # what can't be written so: a name with a sign of the form, a control character that JSON alone could escape
+    odd = [{"properties": {n: {}}} for n in ("", "a:b", "a,b", "{a", "a}", "[a", "a]", "a\nb", "n" * 1030, "\ud800")] + [{"properties": {"a": {"enum": ["x", e]}}} for e in ("a\x01", "\ud800", "n" * 1030)]
+    for s in odd + [{"properties": {"b": {}, "B": {"enum": ["\n\t\r", "\x7f"]}, "a": {}, "\u00c9": {}, "Ab": {}, "ab": {}, "a!": {}}, "required": ["B", "a!", "\u00c9"]}]:
+        for strict in (0, 1):
+            prog = R.form_gemma([(b"f", json.dumps({"type": "object", **s}).encode(), strict)], "auto", True, True)
+            try:
+                m, want = R.compile_tools(prog, voc.toks), None
+            except R.SchemaError as e:
+                m, want = None, str(e)
+            if (want is not None and "fit this model's calls" in want) != (s in odd and strict == 1) or m and bool(m.notes) != (s in odd):
+                fail("gemma: %s, strict %d: %s" % (s, strict, want or m.notes))
+            for b in bins:
+                got = b.compile(3, prog)
+                if got != want or m and b.notes() != m.notes:
+                    fail("gemma: %s: engine %r, reference %r" % (s, got, want))
+    print("ok   Gemma 4's arguments: %d texts told as the JSON they stand for" % cases)
+
+
 def tools_walks(bins, voc, rng, fail, walks, steps):
     pool = [(schema_bytes(s), s) for s in VALID + XML_VALUES] + [(b, None) for b in INVALID]
     names = [b"get", b"get_weather", b"getw", b"a-b", b"x" * 64, b"Z_9"]
@@ -604,8 +701,8 @@ def tools_walks(bins, voc, rng, fail, walks, steps):
                         return
                 if len(raws) > 1:
                     fail("binaries disagree on a mask")
-                marks = [t for t in want if t in prog.controls or t in voc.eos]
-                for tid in rng.sample(range(len(voc.toks)), 8) + sorted(prog.controls) + list(voc.eos) + list(want)[:4]:
+                marks = [t for t in want if t in prog.controls or t in voc.eos or t == prog.quote]
+                for tid in rng.sample(range(len(voc.toks)), 8) + sorted(prog.controls) + [prog.quote] * (prog.quote is not None) + list(voc.eos) + list(want)[:4]:
                     wc = R.check_token(m, voc, tid)
                     for b in bins:
                         if b.check(tid) != wc:
@@ -637,7 +734,8 @@ def tools_walks(bins, voc, rng, fail, walks, steps):
                         continue
                     held = len(prog.notes) < R.MAX_NOTES and b"\ntool %d: " % now not in b"\n" + prog.notes  # strict, or nothing let go
                     full += held and bool(tools[now][3])
-                    if type(v) is not dict or held and tools[now][3] and not validate(v, tools[now][3], tools[now][3]):
+                    whole = names_sorted(tools[now][3]) if m.gemma else tools[now][3]
+                    if type(v) is not dict or held and whole and not validate(v, whole, whole):
                         fail("tools %d: arguments that fail the schema: %r" % (case, text[:200]))
                     now = None
             seen = {x for op, x in events if op == R.E_CALL}
@@ -1135,7 +1233,7 @@ def deep_calls(bins, voc, rng, fail, cases):
                 ids, fin = R.mask_brute(m, voc)
                 marks = [t for t in ids if t in prog.controls or t in voc.eos]
             may = []
-            for c in ([0x0A] + [0x20] * (m.stack[-1].node.kind in (R.K_STATE, R.K_XOBJ)) + list(range(0x21, 0x7F))) if not marks else []:
+            for c in ([0x0A] + [0x20] * (m.stack[-1].node.kind in (R.K_STATE, R.K_XOBJ)) + list(range(0x21, 0x7F)) + [R.QUOTE] * m.gemma) if not marks else []:
                 z = m.snapshot()
                 if m.feed(c):
                     may.append((len(m.stack), c))
@@ -1156,13 +1254,16 @@ def deep_calls(bins, voc, rng, fail, cases):
             if marks:
                 tid = rng.choice(marks)
             else:
-                if f.node.kind == R.K_XSTR and rng.random() < 0.7:
+                if m.gemma and f.node.kind == R.K_STR and f.st == 1 and rng.random() < 0.5:
+                    good = [c for d, c in may if c == R.QUOTE]
+                elif f.node.kind == R.K_XSTR and rng.random() < 0.7:
                     good = [c for d, c in may if c == f.node.w.end_par[f.ws]]
                 elif len(args) < turn:
                     good = [c for d, c in may if c in b"{[" or d > len(m.stack)] or [c for d, c in may if c not in b"]}\n"]
                 else:
-                    good = [c for d, c in may if d < len(m.stack)] or [c for d, c in may if c in b'"tfn0/']
-                tid = single[rng.choice(good or [c for d, c in may])]
+                    good = [c for d, c in may if d < len(m.stack)] or [c for d, c in may if c in b'"tfn0/\xff:']
+                c = rng.choice(good or [c for d, c in may])
+                tid = prog.quote if c == R.QUOTE else single[c]
             R.accept_token(m, voc, tid)
             for b in bins:
                 if b.accept(tid) != 0 or b.events() != m.events:
@@ -1174,7 +1275,8 @@ def deep_calls(bins, voc, rng, fail, cases):
                 break
         if ended:
             v = json.loads(args.decode("utf-8"))
-            if type(v) is not dict or not prog.notes and not validate(v, s, s):
+            whole = names_sorted(s) if m.gemma else s
+            if type(v) is not dict or not prog.notes and not validate(v, whole, whole):
                 fail("%s: %r doesn't fit" % (text, args[:300]))
                 return
             done += 1
@@ -1284,6 +1386,7 @@ def main():
                 fail("vocab")
         tools_walks(bins, voc, rng, fail, args.tools, args.steps)
         xml_texts(bins, voc, random.Random(args.seed), fail, 5 * args.tools)
+        gemma_texts(bins, voc, random.Random(args.seed), fail, 5 * args.tools)
         deep_calls(bins, voc, random.Random(args.seed), fail, args.tools)
         many_functions(bins, voc, fail)
         for b in bins:
@@ -1426,6 +1529,7 @@ def main():
                 fail("vocab")
         tools_walks(bins, voc, rng, fail, 12 * args.walks, args.steps)
         xml_texts(bins, voc, random.Random(args.seed), fail, 40 * args.walks)
+        gemma_texts(bins, voc, random.Random(args.seed), fail, 40 * args.walks)
         deep_calls(bins, voc, random.Random(args.seed), fail, 15 * args.walks)
         many_functions(bins, voc, fail)
     for b in bins:

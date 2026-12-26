@@ -52,7 +52,7 @@ jobs:
           - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-nic-attack-x86 test-nvme-attack-x86 test-baremetal-tdx-x86 test-baremetal-sev-x86 }
           - { suite: azure,   accel: kvm, targets: test-baremetal-azure-x86 test-baremetal-nitro-x86 }
           # the image with HTTPS of its own (x86/baremetal/tls)
-          - { suite: tls,        accel: kvm, targets: test-tls test-baremetal-tls-wire-x86 }
+          - { suite: tls,        accel: kvm, targets: test-tls test-baremetal-tls-wire-x86 test-baremetal-tls-nitro-x86 }
           - { suite: tls-server, accel: tcg, targets: test-baremetal-tls-server-x86 test-baremetal-tls-evidence-x86 }
     steps:
       - uses: actions/checkout@v7

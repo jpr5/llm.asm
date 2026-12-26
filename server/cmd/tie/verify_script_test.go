@@ -30,7 +30,22 @@ rm) ;;
 esac
 `
 
-func TestVerifyAsTheScript(t *testing.T) {
+// The server can be anybody's: it can't lead the token on to another one, or to one on this computer.
+func TestVerifyFollowsNoRedirect(t *testing.T) {
+	asked := make(chan string, 9)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked <- r.Header.Get("Authorization") }))
+	defer other.Close()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		s := httptest.NewServer(http.RedirectHandler(other.URL+"/x", status))
+		code, out := runTie(t, "verify", "--url", s.URL, "--token", "secret")
+		s.Close()
+		if code != 2 || !strings.Contains(out, "redirects") || strings.Contains(out, "secret") || len(asked) != 0 {
+			t.Errorf("%d: exit %d, asked elsewhere %d times\n%s", status, code, len(asked), out)
+		}
+	}
+}
+
+func TestVerify(t *testing.T) {
 	dir := t.TempDir()
 	image := filepath.Join(dir, "image")
 	os.Mkdir(image, 0o755)
@@ -87,6 +102,14 @@ func TestVerifyAsTheScript(t *testing.T) {
 		{"another schema", func() { served = strings.Replace(manifest, "tie-build/v1", "x", 1) }, []string{"--url", s.URL}, 1, "FAIL GET /v1/build: schema x\n"},
 		{"no schema", func() { served = `{}` }, []string{"--url", s.URL}, 1, "FAIL GET /v1/build: schema None\n"},
 		{"another answer", func() { answer = strings.Repeat("é\n\x1b", 60) }, []string{"--url", s.URL}, 1, "a server not in exact mode answers otherwise"},
+		{"a server of one's own", func() {
+			served = strings.Replace(manifest, `"n":1.0`, `"engine":{"version":"9.8.7+own","own":{"server linux/amd64":"abcd"}}`, 1)
+		}, []string{"--url", s.URL}, 0, "note: the server (linux/amd64) is NOT release 9.8.7's: whoever built this put in a program of their own, sha256 abcd\n"},
+		{"an engine of one's own", func() {
+			m := strings.Replace(manifest, `"n":1.0`, `"engine":{"version":"9.8.7+own","own":{"engine linux/amd64":"abcd"}}`, 1)
+			put("BUILD.JSON", m)
+			put("labels", fmt.Sprintf(`{"x.build.manifest.sha256":%q}`, hexSum([]byte(m))))
+		}, []string{"--image", "x"}, 0, "note: the engine (linux/amd64) is NOT release 9.8.7's: whoever built this put in a program of their own, sha256 abcd\n"},
 		{"an image", nil, []string{"--image", "x"}, 0, "ok   engine binary is the one the reference was recorded with"},
 		{"an image and its manifest", nil, []string{"--image", "x", "--manifest", good, "--rerun"}, 0, "ok   re-run on linux/amd64: chat text identical"},
 		{"an image and another manifest", nil, []string{"--image", "x", "--manifest", none}, 1, "FAIL /licenses/BUILD.JSON equals"},
@@ -97,7 +120,7 @@ func TestVerifyAsTheScript(t *testing.T) {
 		{"no labels", func() { put("labels", "null") }, []string{"--image", "x"}, 1, "FAIL label build.manifest.sha256"},
 		{"another chat", func() { put("chat", "Hi\n") }, []string{"--image", "x", "--rerun"}, 1, "FAIL re-run on linux/amd64: chat text identical"},
 		{"no manifest inside", func() { os.Remove(image + "/BUILD.JSON") }, []string{"--image", "x", "--manifest", good}, 0, "note: x has no build manifest; checking it against"},
-		{"no manifest at all", func() { os.Remove(image + "/BUILD.JSON") }, []string{"--image", "x"}, 2, "x has no /licenses/BUILD.JSON (built before scripts/tie): give --manifest"},
+		{"no manifest at all", func() { os.Remove(image + "/BUILD.JSON") }, []string{"--image", "x"}, 2, "x has no /licenses/BUILD.JSON: give --manifest"},
 		{"no model inside", func() {
 			m := strings.Replace(manifest, `"model":{`, `"model":{"url":"https://x",`, 1)
 			put("BUILD.JSON", m)
@@ -117,19 +140,19 @@ func TestVerifyAsTheScript(t *testing.T) {
 		}
 		asked = ""
 		mu.Unlock()
-		code, out := checkBoth(t, append([]string{"verify", "--token", "secret"}, c.args...)...)
+		code, out := runTie(t, append([]string{"verify", "--token", "secret"}, c.args...)...)
 		if code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q\n%s", c.what, code, c.code, c.want, out)
 		}
 		mu.Lock()
 		asked := asked
 		mu.Unlock()
-		if l := strings.SplitAfter(asked, "\n"); asked != "" && len(l) > 4 && (l[0] != l[2] || l[1] != l[3] || !strings.HasPrefix(asked, "GET /v1/build Bearer secret ")) {
+		if asked != "" && !strings.HasPrefix(asked, "GET /v1/build Bearer secret ") {
 			t.Errorf("%s: asked\n%s", c.what, asked)
 		}
 	}
 
-	// what only this program says with a line
+	// what stops it
 	for _, c := range []struct {
 		what   string
 		change func()

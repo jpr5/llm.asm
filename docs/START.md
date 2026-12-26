@@ -101,7 +101,7 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 ## An image of your own
 
 ```bash
-scripts/tie build --row qwen3-4b-q4_k_m --form server --attest       # or a model of your own
+tie build --row qwen3-4b-q4_k_m --form server --attest       # or a model of your own
 tie start azure --image REGISTRY/NAME@sha256:… --manifest BUILD.JSON [--server-sha256 HEX]
 ```
 

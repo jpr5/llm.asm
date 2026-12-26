@@ -18,17 +18,22 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
-// Build makes the container images of a model file: what `scripts/tie build FILE` makes,
-// from the engine and the server that a release published instead of from their sources.
+// Build makes the images of a model file, from the engine and the server that a release
+// published, or that the user compiled.
 type Build struct {
 	Model, Name, Base, License string // as given
 	SHA256, Notice, TemplateAs string
-	Platforms, Raw             []string // Raw: arm64, amd64
+	Platforms, Raw             []string // Raw: arm64, amd64, amd64-attest (for confidential VMs)
 	Eval, Attest               bool
-	GPU                        bool   // also the container for NVIDIA GPUs, on NVIDIA's driver
-	PLE                        string // with GPU: a Qwen4 model's second file
+	GPU                        bool     // also the container for NVIDIA GPUs, on NVIDIA's driver
+	Compiled                   []string // also the containers for these families, whose programs no release publishes: in a checkout
+	Disks                      []string // also a disk without an operating system for each of these families of GPUs
+	PLE                        string   // with GPU or Disks: a Qwen4 model's second file
+	AMI                        bool     // also a private machine image at AWS of each disk
+	Engines, Servers           []string // programs that the user compiled, in place of the release's
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
+	EnginePlatforms            bool   // Platforms only stands for what Engines are for, if there are some
 	Command                    string // for BUILD.JSON
 	Say                        func(format string, a ...any)
 
@@ -36,6 +41,7 @@ type Build struct {
 	license, notes []byte
 	report         *Report
 	names          names
+	amazon         *amazon
 }
 
 type names struct{ project, owner, registry, image, source, labels string }
@@ -44,7 +50,7 @@ const (
 	// Schema is that of BUILD.JSON.
 	Schema       = "tie-build/v1"
 	engineSource = "https://github.com/jpr5/llm.asm"
-	verifyText   = "scripts/tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode " +
+	verifyText   = "tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode " +
 		"(TIE_EXACT=1 for a server) every chip and thread count must give the reference's bytes"
 )
 
@@ -102,23 +108,65 @@ func (b *Build) prepare() error {
 	if b.SHA256 != "" && !hex64.MatchString(b.SHA256) {
 		return refuse("--sha256 %s: want 64 hex digits, in lower case", b.SHA256)
 	}
+	if b.EnginePlatforms && len(b.Platforms) > 0 {
+		l, err := b.ownPlatforms()
+		if err != nil {
+			return err
+		}
+		if l != nil {
+			b.Platforms = l
+		}
+	}
 	for _, p := range b.Platforms {
 		if p != "linux/arm64" && p != "linux/amd64" {
 			return refuse("--platforms: linux/arm64 and/or linux/amd64")
 		}
 	}
-	if len(b.Platforms) == 0 && !b.GPU {
-		return refuse("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
+	if len(b.Platforms) == 0 && !b.forGPU() && len(b.Raw) == 0 {
+		return refuse("--platforms is empty: nothing to build (with --raw or --gpu: the disks and GPU images only)")
 	}
 	if len(b.Platforms) == 0 && (b.Eval || b.Attest || b.Push != "") {
 		return refuse("--eval, --attest and --push are for the container images (--platforms)")
 	}
-	for _, r := range b.Raw {
-		if r != "arm64" && r != "amd64" {
-			return refuse("--raw takes arm64 and/or amd64")
+	for i, f := range b.Disks {
+		if !slices.Contains(GPUDisks, f) {
+			return refuse("--gpu takes %s", strings.Join(GPUDisks, ", "))
 		}
-		if !slices.Contains(b.Platforms, "linux/"+r) {
-			return refuse("--raw %s needs linux/%s in --platforms", r, r)
+		if slices.Contains(b.Disks[:i], f) {
+			return refuse("--gpu names one twice")
+		}
+	}
+	for i, f := range b.Compiled {
+		if f != "nvidia-ga10x" && f != "nvidia-ad10x" && f != gpuAMD {
+			return refuse("--gpu takes nvidia-ga10x, nvidia-ad10x, %s, %s with --form container", GPULinux, gpuAMD)
+		}
+		if slices.Contains(b.Compiled[:i], f) {
+			return refuse("--gpu names one twice")
+		}
+		if i == 0 {
+			if _, err := Checkout("."); err != nil {
+				return refuse("--form container --gpu %s: no release publishes that program.  Run this in a checkout, which compiles it", strings.Join(b.Compiled, ","))
+			}
+		}
+	}
+	for _, r := range b.Raw {
+		if r != "arm64" && r != "amd64" && r != "amd64"+forCVM {
+			return refuse("--raw takes arm64, amd64 and amd64%s, the one for confidential VMs", forCVM)
+		}
+		if m := strings.TrimSuffix(r, forCVM); len(b.Platforms) > 0 && !slices.Contains(b.Platforms, "linux/"+m) {
+			return refuse("--raw %s needs linux/%s in --platforms", r, m)
+		}
+	}
+	if b.AMI {
+		if len(b.Raw)+len(b.Disks) == 0 {
+			return refuse("--ami makes an AMI of a disk: give --raw or --gpu FAMILY too")
+		}
+		if slices.Contains(b.Raw, "amd64"+forCVM) || slices.Contains(b.Disks, gpuBlackwell) {
+			return refuse("--ami is for the disks arm64, amd64, nvidia-ga10x and nvidia-ad10x")
+		}
+		var err error
+		if b.amazon, err = newAmazon(); err != nil {
+			return err
 		}
 	}
 	if s := os.Getenv("HTTP_PORT"); s != "" && !portNumber.MatchString(s) {
@@ -235,6 +283,9 @@ func place(src, to string) error {
 	return writeFile(to, func(w io.Writer) error { _, err := io.Copy(w, f); return err })
 }
 
+// forGPU: something of it runs on a GPU.
+func (b *Build) forGPU() bool { return b.GPU || len(b.Disks)+len(b.Compiled) > 0 }
+
 type program struct {
 	layer  *blob
 	sha256 string
@@ -247,7 +298,13 @@ func (b *Build) Run() error {
 		return err
 	}
 	parts, err := ReleaseParts(b.Parts)
+	if errors.Is(err, errNoParts) && (len(b.Engines)+len(b.Servers) > 0 || len(b.Compiled) > 0 && len(b.Platforms)+len(b.Raw)+len(b.Disks) == 0 && !b.GPU && b.SkipReference) {
+		parts, err = checkoutParts() // nothing is taken from a release
+	}
 	if err != nil {
+		return err
+	}
+	if parts.own, err = b.own(parts); err != nil {
 		return err
 	}
 	when, err := time.Parse(time.RFC3339, parts.Created)
@@ -296,16 +353,25 @@ func (b *Build) Run() error {
 		b.Say("# note: %s", n)
 	}
 	gpuEngine, gpuShape := "", (*shape)(nil)
-	if b.GPU {
+	if b.forGPU() {
 		gpuShape = report.shape(g)
 		if gpuEngine, err = gpuShape.gpuCheck(); err != nil {
 			return err
 		}
 	}
-	if b.PLE != "" && !(b.GPU && report.Arch == "qwen4exp") {
-		return refuse("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
+	if slices.Contains(b.Compiled, gpuAMD) && !gpuShape.v710(report, g) {
+		return refuse(notV710)
 	}
-	if st, err := os.Stat(b.PLE); b.GPU && report.Arch == "qwen4exp" && (err != nil || !st.Mode().IsRegular()) {
+	if len(b.Disks) > 0 {
+		if err := gpuShape.diskCheck(b.Disks, g.Size); err != nil {
+			return err
+		}
+		b.Say("# note: a machine that starts the image from a disk that isn't NVMe needs about %.0f GB of memory, for the whole model", float64(g.Size)/1e9+1.5)
+	}
+	if b.PLE != "" && !(b.forGPU() && report.Arch == "qwen4exp") {
+		return refuse("--ple is a Qwen4 model's second file, for --gpu FAMILY")
+	}
+	if st, err := os.Stat(b.PLE); b.forGPU() && report.Arch == "qwen4exp" && (err != nil || !st.Mode().IsRegular()) {
 		return refuse("a Qwen4 model needs its PLE table: --ple FILE")
 	}
 	weights := filepath.Join(out, b.Name+".gguf")
@@ -359,6 +425,9 @@ func (b *Build) Run() error {
 		return err
 	}
 	b.Say("# engine and server of release %s (%s)", parts.Version, parts.Revision)
+	for _, k := range parts.own.keys {
+		b.Say("# not the release's, but yours: %s (sha256 %s)", k, parts.own.Get(k))
+	}
 	arch := archBuild[report.Arch]
 	server := "server"
 	if b.Attest {
@@ -390,8 +459,15 @@ func (b *Build) Run() error {
 		}
 	}
 	for _, r := range b.Raw {
-		if _, err := parts.find("boot", "linux/"+r, arch); err != nil {
+		if _, err := findBoot(parts, r, arch); err != nil {
 			return err
+		}
+	}
+	for _, f := range b.Disks {
+		for _, n := range []string{"boot-gpu-" + f, firmwarePart} {
+			if _, err := parts.find(n, "linux/amd64", ""); err != nil {
+				return err
+			}
 		}
 	}
 	for _, p := range b.Platforms {
@@ -452,9 +528,12 @@ func (b *Build) Run() error {
 	var results []string
 	for _, form := range forms {
 		m.Set("form", form)
+		has := []string{"engine"}
 		if m.Drop("attest"); form == "server" {
 			m.Set("attest", b.Attest)
+			has = append(has, server)
 		}
+		parts := parts.marked(m, has...)
 		text, err := b.writeManifest(m, out, form)
 		if err != nil {
 			return err
@@ -463,7 +542,7 @@ func (b *Build) Run() error {
 		if err != nil {
 			return err
 		}
-		tag := form + "-" + b.Name + "-v" + parts.Version
+		tag := form + "-" + b.Name + "-v" + parts.tag()
 		var platforms []platformImage
 		for _, p := range b.Platforms {
 			i := platformImage{arch: strings.TrimPrefix(p, "linux/"), config: b.config(form, tag, sha, st.Size(), digestOf(text), parts)}
@@ -517,26 +596,87 @@ func (b *Build) Run() error {
 	m.Drop("attest")
 	for _, r := range b.Raw {
 		m.Set("form", "raw-"+r)
+		machine, attests := strings.CutSuffix(r, forCVM)
+		parts := parts.marked(m, map[bool]string{true: "boot-attest", false: "boot"}[attests]+" linux/"+machine)
+		if strings.HasSuffix(r, forCVM) {
+			m.Set("attest", true)
+		}
 		text, err := b.writeManifest(m, out, "raw-"+r)
 		if err != nil {
 			return err
 		}
-		img, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
+		img, sum, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
 		if err != nil {
 			return err
 		}
+		m.Drop("attest")
 		results = append(results, fmt.Sprintf("  raw image (%s): %s", r, img))
+		if b.AMI {
+			id, err := b.machineImage(b.amazon, img, sum, r, "", parts.version())
+			if err != nil {
+				return err
+			}
+			results = append(results, fmt.Sprintf("  AMI (%s): %s in %s, private", r, id, b.amazon.region))
+		}
 	}
 	first := "server"
 	if len(b.Platforms) == 0 {
-		first = "gpu-container-" + GPULinux
+		switch {
+		case len(b.Raw) > 0:
+			first = "raw-" + b.Raw[0]
+		case b.GPU:
+			first = "gpu-container-" + GPULinux
+		case len(b.Disks) > 0:
+			first = "gpu-" + b.Disks[0]
+		default:
+			first = "gpu-container-" + b.Compiled[0]
+		}
+	}
+	var ple *pleFile
+	if b.PLE != "" && len(b.Disks) > 0 {
+		if ple, err = readPLE(b.PLE); err != nil {
+			return err
+		}
+	}
+	for _, f := range b.Disks {
+		parts := parts.marked(m, "boot-gpu-"+f)
+		img, sum, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts)
+		if err != nil {
+			return err
+		}
+		results = append(results, fmt.Sprintf("  GPU image (%s): %s", f, img))
+		if b.AMI {
+			id, err := b.machineImage(b.amazon, img, sum, "amd64", gpuCards[f], parts.version())
+			if err != nil {
+				return err
+			}
+			results = append(results, fmt.Sprintf("  AMI (%s): %s in %s, private", f, id, b.amazon.region))
+		}
 	}
 	if b.GPU {
-		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts, when)
+		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts.marked(m, "gpu-"+GPULinux, "server"), when)
 		if err != nil {
 			return err
 		}
 		results = append(results, line)
+	}
+	if len(b.Compiled) > 0 {
+		if b.PLE != "" {
+			sum, err := fileSHA256(b.PLE)
+			if err != nil {
+				return err
+			}
+			st, err := os.Stat(b.PLE)
+			if err != nil {
+				return err
+			}
+			m.Get("model").(*Object).Set("ple", (&Object{}).Set("file", filepath.Base(b.PLE)).Set("sha256", sum).Set("bytes", st.Size()))
+		}
+		lines, err := b.fromCheckout(b.Compiled, out, weights, m, gpuEngine, gpuShape)
+		if err != nil {
+			return err
+		}
+		results = append(results, lines...)
 	}
 	b.Say("")
 	b.Say("built %s: model sha256 %s", b.Name, sha)
@@ -574,6 +714,9 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 	if b.GPU {
 		gpu = append(gpu, GPULinux)
 	}
+	for _, f := range slices.Concat(b.Disks, b.Compiled) {
+		gpu = append(gpu, f)
+	}
 	return (&Object{}).Set("schema", Schema).Set("name", b.Name).Set("row", b.Name).
 		Set("engine", (&Object{}).Set("version", parts.Version).Set("revision", parts.Revision).Set("source", b.names.source)).
 		Set("model", (&Object{}).Set("upstream", b.base).Set("upstream_revision", b.baseRev).Set("extra_upstream", "").
@@ -597,7 +740,7 @@ func (b *Build) config(form, tag, sha string, size int64, manifestDigest string,
 		upstream += "@" + b.baseRev
 	}
 	labels := map[string]string{oci + "title": n.project + "-" + form, oci + "source": n.source, oci + "revision": parts.Revision,
-		oci + "version": parts.Version, oci + "created": parts.Created, oci + "licenses": licenses, oci + "ref.name": tag,
+		oci + "version": parts.version(), oci + "created": parts.Created, oci + "licenses": licenses, oci + "ref.name": tag,
 		ns + "model.name": b.Name, ns + "model.quant": b.report.Quant, ns + "model.sha256": sha, ns + "model.bytes": fmt.Sprint(size),
 		ns + "model.format": "gguf", ns + "model.upstream": upstream, ns + "build.manifest.sha256": strings.TrimPrefix(manifestDigest, "sha256:")}
 	if id, repo := os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_REPOSITORY"); id != "" && repo != "" {

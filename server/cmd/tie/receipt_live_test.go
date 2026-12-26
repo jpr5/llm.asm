@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,10 +17,6 @@ import (
 )
 
 func TestReceiptIsAskedFor(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
 	var mu sync.Mutex
 	var asked []url.Values
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +42,7 @@ func TestReceiptIsAskedFor(t *testing.T) {
 		mu.Lock()
 		asked = nil
 		mu.Unlock()
-		code, out := runWith(t, python, "../../../scripts/tie", "verify", "--attest", ts.URL, "--receipt", c.file)
+		code, out := runWith(t, os.Args[0], "verify", "--attest", ts.URL, "--receipt", c.file)
 		if code != 2 || !strings.Contains(out, c.out) {
 			t.Errorf("%s: exit %d\n%s", c.what, code, out)
 		}
@@ -61,7 +56,7 @@ func TestReceiptIsAskedFor(t *testing.T) {
 			t.Errorf("%s: asked for %v", c.what, asked)
 		}
 	}
-	if code, out := runWith(t, python, "../../../scripts/tie", "verify", "--attest", ts.URL, "--request", file("x")); code != 2 || !strings.Contains(out, "--request needs --receipt FILE") {
+	if code, out := runWith(t, os.Args[0], "verify", "--attest", ts.URL, "--request", file("x")); code != 2 || !strings.Contains(out, "--request goes with --receipt") {
 		t.Errorf("a request alone: exit %d\n%s", code, out)
 	}
 }

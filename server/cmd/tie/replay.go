@@ -1,8 +1,7 @@
 package main
 
 // tie replay RECEIPT REQUEST: run a request again with its receipt's settings and
-// say match or no match (docs/RECEIPTS.md). It prints what scripts/tie replay
-// prints; TestReplayAsTheScript holds one to the other.
+// say match or no match (docs/RECEIPTS.md).
 
 import (
 	"bytes"
@@ -26,6 +25,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"llm-asm/server/internal/attest/verify"
 )
 
 const receiptSpec = "replay-receipt/0"
@@ -464,6 +465,14 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		if f == "arithmetic" && (exact0.MatchString(plain(want)) || exact0.MatchString(plain(have))) {
 			why += "\n  a version 0.N is from before the final release: the arithmetic can change in any release, and an " +
 				"answer replays only on the same 0.N"
+		}
+		if f == "engine.version" {
+			const compiled = "an image whose engine or server somebody compiled, not release"
+			if v, own := strings.CutSuffix(plain(want), verify.OwnMark); own {
+				why = fmt.Sprintf("the receipt is from %s %s's: replay with that image", compiled, v)
+			} else if v, own := strings.CutSuffix(plain(have), verify.OwnMark); own {
+				why += fmt.Sprintf(".  The server is %s %s's", compiled, v)
+			}
 		}
 		if why != "" {
 			say("  %s", why)

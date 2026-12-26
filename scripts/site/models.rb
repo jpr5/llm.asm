@@ -907,15 +907,15 @@ FileUtils.mkdir_p(File.join(out, 'models'))
 File.write(File.join(out, 'models', 'index.html'), render('index.html.erb', Page.new({}, release, families)))
 puts 'models/index.html'
 
-# "Bring your own model" (models/build-your-own/): the steps of scripts/tie build.
-# The architectures it takes and the fidelity bounds are read from scripts/tie
+# "Bring your own model" (models/build-your-own/): the steps of tie build.
+# The architectures it takes and the fidelity bounds are read from its rules.go
 # and scripts/tie_fidelity.py, so the page cannot list others; the words and
 # what we ran are in build-your-own.yml.
 BYO_SLUG = 'build-your-own'
 BYO_LLAMA_CPP = 'b12855'
 
 class ByoPage < Page
-  TIE = File.expand_path('../tie', __dir__)
+  TIE = File.expand_path('../../server/internal/imagebuild/rules.go', __dir__)
   FIDELITY = File.expand_path('../tie_fidelity.py', __dir__)
 
   def byo
@@ -923,10 +923,10 @@ class ByoPage < Page
   end
 
   def byo_archs
-    src = File.read(TIE)[/^ARCH_BUILD = \{(.*?)\}/m, 1] or abort "#{TIE}: no ARCH_BUILD"
+    src = File.read(TIE)[/^var archBuild = map\[string\]string\{(.*?)\}/m, 1] or abort "#{TIE}: no archBuild"
     ids = src.scan(/"([a-z0-9_-]+)":/).flatten.uniq
     known = byo['archs'].map { |a| a['id'] }
-    abort "build-your-own.yml: archs #{(ids - known).join(', ')} missing, #{(known - ids).join(', ')} not in scripts/tie" unless ids.sort == known.sort
+    abort "build-your-own.yml: archs #{(ids - known).join(', ')} missing, #{(known - ids).join(', ')} not in tie" unless ids.sort == known.sort
     byo['archs']
   end
 

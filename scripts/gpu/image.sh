@@ -1,5 +1,5 @@
 #!/bin/sh
-# image.sh FAMILY OUT.img -- TIE's no-OS GPU disk image (scripts/tie build
+# image.sh FAMILY OUT.img -- TIE's no-OS GPU disk image (tie build
 # --gpu FAMILY): one GPT disk, one FAT32 EFI system partition holding
 #   \EFI\BOOT\BOOTX64.EFI   TIE's x86 bare-metal platform with the GPU engine
 #                           and the FAMILY adapter (scripts/gpu/bm.sh)
@@ -29,7 +29,7 @@
 #                       OUT.img.expect.json without a BUILD.JSON in it
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
 #   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
-#   VERSION, REVISION   the release and the commit (scripts/tie sets both);
+#   VERSION, REVISION   the release and the commit (tie sets both);
 #                       REVISION's default: this checkout's
 #   HTTP_PORT (8080), EXTRA_CFG="key=value ..." (no token= there)
 #   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG

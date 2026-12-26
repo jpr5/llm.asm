@@ -14,7 +14,7 @@ and mode (exact, fast; Gemma 4: fast):
   answers   the whole answer is the CPU's, byte for byte, but for its id and time: text, log-probabilities, counts, and
             in exact mode the receipt; the GPU engine asked for the logits once a token.  A schema's answer that ended by
             itself parses and has the schema's members
-  receipts  scripts/tie replay on the GPU server and on the CPU server, of either one's receipt: MATCH
+  receipts  tie replay (make tie) on the GPU server and on the CPU server, of either one's receipt: MATCH
   plain     a greedy request without any of the three never copies logits to the host
             (and when they do not come, the answer is an error)
   refused   the CPU engine's status and words: schemas out of the subset, too deep, too large, that only refer to
@@ -230,11 +230,11 @@ def at_once(server, some):
 
 
 def replay(td, url, answer, request, build, token=""):
-    """scripts/tie replay -> (it matches, its first line)"""
+    """tie replay -> (it matches, its first line)"""
     for n, b in (("answer", answer), ("request", request)):
         with open(os.path.join(td, n), "wb") as f:
             f.write(b)
-    r = subprocess.run([sys.executable, R.TIE, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), "--url", url],
+    r = subprocess.run([R.TIE, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), "--url", url],
                        capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build, TIE_TOKEN=token))
     line = (r.stdout + r.stderr).strip().split("\n")[0]
     return r.returncode == 0 and line.startswith("MATCH"), line[:70]

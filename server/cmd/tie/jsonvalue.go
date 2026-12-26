@@ -1,8 +1,7 @@
 package main
 
 // JSON as tie replay needs it: what was sent and answered, compared value by value
-// and shown the way scripts/tie shows it (Python's json), so that both print the
-// same lines. An object keeps its order, and a number how it was written.
+// and shown as Python's json shows it. An object keeps its order, and a number how it was written.
 
 import (
 	"bytes"

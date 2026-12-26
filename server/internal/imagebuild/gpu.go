@@ -14,7 +14,7 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
-// The GPU container on NVIDIA's own kernel driver, as scripts/tie build --gpu nvidia-linux
+// The GPU container on NVIDIA's own kernel driver, as tie build --gpu nvidia-linux
 // --form container makes it: the server, the GPU program as its engine, the model.
 
 // GPULinux is the one GPU family that this program builds for.
@@ -22,7 +22,7 @@ const GPULinux = "nvidia-linux"
 
 // The graph programs of TIE's op runtime: for each GGUF architecture the tensor types the
 // program reads, and of each tensor it declares (gpu/bm/runtime/ops/families/*.asm).
-// TestGPURules compares them with scripts/tie, which reads those files.
+// TestGPUPrograms compares them with those files.
 //
 //go:embed known/gpu.json
 var gpuJSON []byte
@@ -327,7 +327,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	}
 	p.layers, p.names = append(p.layers, lic), append(p.names, "/licenses")
 
-	tag := "gpu-" + GPULinux + "-" + b.Name + "-v" + parts.Version
+	tag := "gpu-" + GPULinux + "-" + b.Name + "-v" + parts.tag()
 	c := b.config("server", tag, sha, size, digestOf(text), parts)
 	port := env("HTTP_PORT", "8080")
 	c["Env"] = append([]string{c["Env"].([]string)[0]}, "LISTEN=:"+port, "ENGINE_PATH=/tie-gpu", "ENGINE_DEFAULT_MODE=fast", "MODEL_PATH=/model/model.gguf",

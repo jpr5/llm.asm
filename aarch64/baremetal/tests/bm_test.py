@@ -1316,7 +1316,7 @@ def cmd_receipt(args):
             for n, d in (("req", req), ("ans", post(made, "/v1/chat/completions", req)[2])):
                 with open(os.path.join(tmp, n), "wb") as f:
                     f.write(d)
-            r = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "..", "scripts", "tie"), "replay",
+            r = subprocess.run([os.path.join(HERE, "..", "..", "..", "build", "tie"), "replay",      # (make tie)
                                 os.path.join(tmp, "ans"), os.path.join(tmp, "req"), "--url", "http://127.0.0.1:%d" % on],
                                capture_output=True, text=True)
             says = (r.stdout + r.stderr).strip()

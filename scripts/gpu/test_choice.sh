@@ -8,7 +8,7 @@
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
-make -s build/server/server
+make -s build/server/server tie
 make -s BUILD=build/choice AFLAGS="-f elf64 -DFAST_Q8=1 -DAVX1=0 -DAVX_VNNI=0 -Ishared/ -DPICK_TEE" \
 	Q35_AFLAGS="-f elf64 -DFAST_Q8=1 -DQWEN35=1 -Ishared/ -DPICK_TEE" build/choice/asm-llm build/choice/asm-llm-qwen35
 BM_FAMFLAGS="-DNULL_LOGITS -DNULL_SMS=80" sh scripts/gpu/null_linux.sh

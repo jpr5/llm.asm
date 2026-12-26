@@ -237,7 +237,7 @@ func cmdStart(args []string) (bool, error) {
 	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in, and there is no TLS")
 	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, with the image without an operating system")
 	oneVar(fs, &s.Name, "name", "the server's name, tie-...; default: made from the model's")
-	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with scripts/tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect")
+	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect")
 	manifest := oneOf(fs, "manifest", "with --image: its BUILD.JSON")
 	expect := oneOf(fs, "expect", "with --image and --no-os or --gpu: its IMAGE.img.expect.json")
 	oneVar(fs, &s.ServerSHA256, "server-sha256", "with --image: the sha256 of its /server for x86-64")

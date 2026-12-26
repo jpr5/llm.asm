@@ -141,7 +141,7 @@ A reply ends at the tokens the engine has for the family.
 
 An engine that names a kind the image has no program for is refused chat, never answered from
 another template: the console says so at start, and `POST /v1/chat/completions` gives a 400 with
-the same reason. `scripts/tie check --raw` and `scripts/tie build --raw` name the template they found
+the same reason. `tie check --raw` and `tie build --raw` name the template they found
 and refuse such a file. `/v1/rerank` is for files with Qwen3's template and refused for others,
 here and in `server/`.
 
@@ -399,7 +399,7 @@ zeros, a flipped bit) can load without any error from the format checks and
 then answer with confident garbage. The image compares the file with its
 check file before the engine starts: `MODEL.CRC` beside `MODEL.BIN` (the
 model's name with the extension replaced) holds one CRC32C for every 64 KiB
-of the file. `raw-image.sh`, `scripts/tie build` and `make tie-crc` write it
+of the file. `raw-image.sh`, `tie build` and `make tie-crc` write it
 (`build/tie-crc write -o MODEL.CRC model.asmbin`; `scripts/tiecrc.py` writes
 the same file without Go). The model file's format is not changed.
 
@@ -440,7 +440,7 @@ one shorter, up to 99. A model under 4 GiB is one file, as before.
 The check file holds the length of a part (its u32 at offset 24, 0 for one
 file; `tie-crc write --part 4194304000`) beside the size and the CRCs of
 the whole file, so the number and the lengths of the parts are known before
-anything is read. `raw-image.sh`, `scripts/tie build --raw` and
+anything is read. `raw-image.sh`, `tie build --raw` and
 `buildusb-writeusb.sh` write it; `mkimage.sh` makes one itself for a model
 of 4 GiB or more that comes without. `efi_file_read` turns an offset of the
 whole file into a part and an offset in it (`platform/parts.s`,
@@ -463,8 +463,8 @@ its line, then `model check failed`, exit status 2:
 their contents. Only the number after the last part is looked for: a stray
 `MODEL.BIN.7` beside three parts goes unseen, and unread.
 
-Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate for each
-architecture from the file's header (`raw_memory` in `scripts/tie`): the rows the kernels
+Memory: `raw-image.sh` and `tie check --raw` print an estimate for each
+architecture from the file's header (`server/internal/imagebuild/memory.go`): the rows the kernels
 read for the types and shapes of its tensors, the KV caches at 2,048 tokens, and what the
 firmware keeps. For the eight families under [Models on the image](#models-on-the-image)
 it is never under what was in use and at most a sixth over (`make test-tie`,
@@ -490,7 +490,7 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
 
 - The receipts of both machines name the whole file's SHA-256 and differ from
   the Linux server's only in `created` and, where the request gave none, the
-  seed. `scripts/tie replay` of the ARM64 machine's two answers on an x86-64 one (the
+  seed. `tie replay` of the ARM64 machine's two answers on an x86-64 one (the
   image of Dec 22): `MATCH`.
 - m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
   the model does not fit in 8 GiB.

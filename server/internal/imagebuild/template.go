@@ -14,7 +14,7 @@ import (
 )
 
 // Whether a template that is not known by its hash renders as a known one takes a
-// jinja2, and it has to be the one that Hugging Face and scripts/tie use: another
+// jinja2, and it has to be the one that Hugging Face uses: another
 // implementation could render the unknown one differently, and "the same" would then
 // mean nothing. So this step, and no other, needs Python.
 //

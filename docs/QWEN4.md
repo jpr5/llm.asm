@@ -87,7 +87,7 @@ Other files of that repository, from their headers:
 | UD-Q4_K_S (22.7 GB) | does not start: the engine has no kernel for its IQ4_NL embedding |
 | UD-Q4_K_M (23.7 GB) | does not start: Q5_K gate and up experts in layers 32 to 39, a Q8_0 output matrix |
 
-`scripts/tie build --gpu` reads the header and refuses such a file, naming the tensor.
+`tie build --gpu` reads the header and refuses such a file, naming the tensor.
 
 Run on an A10G (AWS g5.2xlarge, 32 GB of memory, driver 610.43.02, December 23, 2026) with `docker run --gpus all`, both files mounted:
 

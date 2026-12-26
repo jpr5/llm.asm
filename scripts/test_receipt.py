@@ -10,7 +10,7 @@ prints for the same prompt; the streamed receipt is the same; tie replay says
 match for a sampled answer, and names the field for a changed version, seed,
 request and model file; no receipt in a fast mode. --long: a model whose
 context holds over 2000 tokens, so the prompt's ids come in several frames.
---tie: the compiled tie, which has to say what scripts/tie says in every replay.
+--tie: tie itself (make tie).
 """
 import argparse
 import hashlib
@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-TIE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tie")
+TIE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "tie")
 FAILS = []
 
 
@@ -92,7 +92,7 @@ def main():
         ap.add_argument("--" + k, required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--long")
-    ap.add_argument("--tie")
+    ap.add_argument("--tie", default=TIE)
     a = ap.parse_args()
     tmp = tempfile.TemporaryDirectory()
     at = lambda n: os.path.join(tmp.name, n)
@@ -102,13 +102,8 @@ def main():
             json.dump(rec, f)
         with open(at("req"), "wb") as f:
             f.write(req)
-        both = []
-        for cmd in [[sys.executable, TIE]] + ([[a.tie]] if a.tie else []):
-            r = subprocess.run(cmd + ["replay", at("rec"), at("req"), "--url", url], capture_output=True, text=True)
-            both.append((r.returncode, r.stdout + r.stderr))
-        if both[0] != both[-1]:
-            ok(False, "the compiled tie says what scripts/tie says: %r, %r" % (both[-1], both[0]))
-        return both[0]
+        r = subprocess.run([a.tie, "replay", at("rec"), at("req"), "--url", url], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
 
     s = Server(a, a.model)
     try:

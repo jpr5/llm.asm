@@ -42,7 +42,7 @@ if [ -n "$huge" ] && [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; 
 	echo $(($(cat $hp/nr_hugepages 2>/dev/null || echo 0) + 1)) > $hp/nr_hugepages 2>/dev/null || :
 	[ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" != 0 ] || { echo "test_receipt: no 1 GiB hugepage ($hp; root)" >&2; exit 1; }
 fi
-make -s build/asm-llm build/asm-llm-qwen35 build/server/server
+make -s build/asm-llm build/asm-llm-qwen35 build/server/server build/tie
 gpu=build/gpu/vfio/null/tie-gpu
 m=$(mktemp -d)
 trap 'rm -rf "$m"' EXIT

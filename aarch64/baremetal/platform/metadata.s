@@ -24,7 +24,8 @@
 // The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 // serve without memory protection (md_allow, main.s); TIE_TCP_PEER_CONNS=N
 // and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.s),
-// TIE_WATCHDOG=N the watchdog (watchdog.s).
+// TIE_WATCHDOG=N the watchdog (watchdog.s), TIE_ATTEST_OPEN=1 lets an image that
+// gives evidence give it without the token (http.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
 // machine (tcp.s only accepts connections): active open, the request in one
@@ -1209,7 +1210,8 @@ md_line:
 // (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off
 // (1 if "1", else 2); the last such line of each counts, none leaves 0
 // (tcp.s, tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
-// g_md_wd_set (watchdog.s, wd_start).
+// g_md_wd_set (watchdog.s, wd_start), TIE_ATTEST_OPEN= g_md_attest_open (1 if "1",
+// else 2; http.s).
 md_tcp:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
@@ -1237,6 +1239,20 @@ md_tcp:
         mov     x9, #1
 2:      STG     x9, g_md_tcp_off
 3:      mov     x0, x19
+        mov     x1, x20
+        ADRL    x2, s_open
+        mov     x3, #16
+        bl      md_line
+        cbz     x0, 5f
+        mov     x9, #2
+        cmp     x1, #1
+        b.ne    4f
+        ldrb    w10, [x0]
+        cmp     w10, #'1'
+        b.ne    4f
+        mov     x9, #1
+4:      STG     x9, g_md_attest_open
+5:      mov     x0, x19
         mov     x1, x20
         ADRL    x2, s_wd
         mov     x3, #13
@@ -1351,6 +1367,7 @@ s_allow:        .ascii "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      .ascii "TIE_TCP_PEER_CONNS="
 s_wd:           .ascii "TIE_WATCHDOG="
 s_tcp_off:      .ascii "TIE_ALLOW_UNPROTECTED_TCP="
+s_open:         .ascii "TIE_ATTEST_OPEN="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
 s_h_te:         .asciz "transfer-encoding:"
@@ -1373,7 +1390,8 @@ why_text:       .quad s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
         .bss
         .balign 8
 g_md_cloud:     .quad 0
-        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set
+        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_token
+g_md_attest_open: .quad 0                       // TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        .quad 0                         // TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    .quad 0
 g_md_tcp_cap:   .quad 0                         // TIE_TCP_PEER_CONNS (md_tcp)

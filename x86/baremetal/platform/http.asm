@@ -16,7 +16,10 @@
 ;   POST /v1/internal/poweroff, /v1/internal/reboot   (only with a token)
 ;
 ; With a token (token= in LLM.CFG; TIE_TOKEN from the cloud's user data comes
-; with phase 5) every /v1/ request needs "Authorization: Bearer".
+; with phase 5) every /v1/ request needs "Authorization: Bearer". The one
+; exception, in an image that gives evidence: with attest_open=1 or
+; TIE_ATTEST_OPEN=1, GET /v1/attestation without any Authorization header
+; (attest_take).
 ; One loop on the boot core: the card, every connection whose request has
 ; arrived (answered at once, or a chat request becomes a job, api.asm), the
 ; jobs (answers out to TCP as the clients take them, never waiting for one),
@@ -31,9 +34,12 @@
 %include "bm.inc"
 
 %define H_STATE         T_APP + 0       ; 1 = "100 Continue" sent, 2 = waits
-                                        ; for the power event
+                                        ; for the power event, 3 = evidence without
+                                        ; the token, in work
 %define H_START         T_APP + 8       ; when this connection was first looked at (ns)
 %define MAX_WAITERS     2
+%define OPEN_BURST      5               ; evidence without the token, all strangers
+%define OPEN_EVERY_S    10              ; together: 5 at once, then one every 10 s
 %define HDR_MAX         16384
 %define READ_TIMEOUT_S  30
 %define DRAIN_MS        500
@@ -46,12 +52,13 @@ extern plat_alloc, plat_clock_ns, plat_unix_time, plat_fatal, k_memcpy, k_streq,
 extern kputs, kputu, net_poll, net_put_ip, cfg_num, boot_mark, boot_print, boot_json
 extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat, api_vec
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
-extern api_abort_all, job_out, engine_step, power_late, g_reply_job
+extern api_busy, api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
 extern g_unprot, g_tcp_cap_off, g_tcp_hdr, wd_start, g_wd_beat
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 %ifdef BM_ATTEST
-extern attest_http
+extern attest_http, g_md_attest_open, g_md_token
+global attest_take
 %endif
 
 section .text
@@ -103,8 +110,33 @@ http_serve:
     KPUTS   " (bearer token required)"
     mov     rax, [rel g_cfg + CFG_TOKEN]
     cmp     byte [rax], 0
-    jne     .said
+    jne     .token
     KPUTS   `\nhttp: the token is empty: every /v1/ request is refused`
+.token:
+%ifdef BM_ATTEST
+    mov     rax, [rel g_md_attest_open] ; the cloud's user data wins: 1 open, 2 not
+    test    rax, rax
+    jnz     .open
+    mov     rdi, [rel g_cfg + CFG_ATTEST_OPEN]
+    test    rdi, rdi
+    jz      .said
+    lea     rsi, [rel s_one]
+    call    k_streq                     ; 1 or 0
+.open:
+    cmp     rax, 1
+    jne     .said
+    mov     rcx, [rel g_cfg + CFG_TOKEN] ; the evidence has LLM.CFG's hash: with it a
+    cmp     byte [rcx], 0               ; stranger could try out tokens at home
+    je      .open_ok
+    lea     rdx, [rel g_md_token]
+    cmp     rcx, rdx
+    je      .open_ok
+    KPUTS   `\nhttp: GET /v1/attestation needs the token all the same, because token= is in LLM.CFG, whose hash the evidence has`
+    jmp     .said
+.open_ok:
+    mov     [rel g_open], rax
+    KPUTS   `\nhttp: GET /v1/attestation needs no token`
+%endif
 .said:
     KPUTS   `\n`
     mov     edi, BOOT_LISTEN
@@ -245,7 +277,7 @@ http_serve:
 ; flags (bit 0 Expect: 100-continue, bit 1 Transfer-Encoding)
 ; ----------------------------------------------------------------------------
 %define HC_AUTH         0
-%define HC_FLAGS        8
+%define HC_FLAGS        8               ; (and bit 2 evidence without the token)
 %define HC_TMP          16
 http_conn:
     push    rbx
@@ -478,6 +510,32 @@ http_conn:
     call    check_token
     test    rax, rax
     jnz     .models
+%ifdef BM_ATTEST
+    cmp     qword [rel g_open], 0
+    je      .e401
+    cmp     qword [rsp + HC_AUTH], 0    ; a wrong token is a wrong token
+    jne     .e401
+    lea     rdi, [rel g_http_path]
+    lea     rsi, [rel s_p_attest]
+    call    k_streq
+    test    rax, rax
+    jz      .e401
+    call    is_get
+    test    rax, rax
+    jz      .e401
+    or      qword [rsp + HC_FLAGS], 4
+    mov     rdi, rbx
+    call    open_other                  ; one of them at a time: whoever has the token
+    test    rax, rax                    ; never waits behind more than one
+    jnz     .open_busy
+    mov     qword [rbx + H_STATE], 3
+    jmp     .evidence
+.open_busy:
+    call    ob_reset
+    call    open_wait1
+    jmp     .open_error
+.e401:
+%endif
     call    ob_reset
     mov     edi, 401
     lea     rsi, [rel s_t_invalid]
@@ -530,7 +588,11 @@ http_conn:
     call    is_get
     test    rax, rax
     jz      .e405get
+.evidence:
     call    ob_reset
+    mov     rax, [rsp + HC_FLAGS]
+    and     eax, 4
+    mov     [rel g_open_now], rax       ; for attest_take
     mov     rdi, r12
     mov     rsi, r14
     mov     rdx, rbx
@@ -539,6 +601,7 @@ http_conn:
     je      .json200
     test    eax, eax                    ; not yet: the next pass of the loop asks again
     jz      .ret
+.open_error:
     mov     ebp, eax
     mov     [rsp + HC_TMP], rcx
     mov     r15, rdx
@@ -753,6 +816,98 @@ http_conn:
     pop     rbx
     ret
 
+%ifdef BM_ATTEST
+; open_other(rdi = connection) -> rax = 1 if another one has evidence without the
+; token in work. Leaf.
+open_other:
+    lea     rdx, [rel g_tcbs]
+    xor     eax, eax
+    mov     ecx, TCP_MAX_CONN
+.l: cmp     rdx, rdi
+    je      .n
+    cmp     dword [rdx + T_STATE], TS_OPEN
+    jne     .n
+    cmp     qword [rdx + H_STATE], 3
+    jne     .n
+    test    dword [rdx + T_FLAGS], TF_DEAD | TF_APP_DONE
+    jnz     .n
+    mov     eax, 1
+.n: add     rdx, T_SIZE
+    dec     ecx
+    jnz     .l
+    ret
+
+; attest_take() -> rax = 0: attest_http, which has read the request and found it good,
+; may ask the TPM; else its answer, as attest_http's: rax = 429, rdx = code, rcx =
+; message, and g_open_wait = the seconds until another try. Whoever has the token is
+; never held back or counted. Without it: nothing while a chat request runs or waits,
+; and OPEN_BURST at once, then one every OPEN_EVERY_S, for everybody together. Called
+; once a request.
+attest_take:
+    cmp     qword [rel g_open_now], 0
+    je      .go
+    sub     rsp, 8
+    call    api_busy
+    test    rax, rax
+    jnz     .busy
+    call    plat_clock_ns
+    mov     rcx, OPEN_EVERY_S * 1000000000
+    mov     r8, rax
+    sub     r8, [rel g_open_last]       ; since the last place came back
+    cmp     qword [rel g_open_used], 0
+    je      .fresh
+    cmp     r8, rcx
+    jb      .count
+    mov     r9, rax
+    mov     rax, r8
+    xor     edx, edx
+    div     rcx                         ; rax places have come back since, rdx ns ago
+    cmp     rax, [rel g_open_used]
+    jae     .all
+    sub     [rel g_open_used], rax
+    sub     r9, rdx
+    mov     [rel g_open_last], r9
+    mov     r8, rdx
+    jmp     .count
+.all:
+    mov     rax, r9
+.fresh:
+    mov     qword [rel g_open_used], 0
+    mov     [rel g_open_last], rax
+.count:
+    cmp     qword [rel g_open_used], OPEN_BURST
+    jae     .full
+    inc     qword [rel g_open_used]
+    add     rsp, 8
+.go:
+    xor     eax, eax
+    ret
+.full:
+    lea     rax, [rcx + 999999999]      ; whole seconds until the next place, 1 to 10
+    sub     rax, r8
+    xor     edx, edx
+    mov     ecx, 1000000000
+    div     rcx
+    mov     [rel g_open_wait], rax
+    lea     rcx, [rel s_m_open_many]
+    jmp     .no
+.busy:
+    call    open_wait1
+.no:
+    mov     eax, 429
+    lea     rdx, [rel s_c_rate]
+    add     rsp, 8
+    ret
+
+; open_wait1() -> the answer "not now, in a second" as attest_take's
+open_wait1:
+    mov     qword [rel g_open_wait], 1
+    mov     eax, 429
+    lea     rdx, [rel s_c_rate]
+    lea     rcx, [rel s_m_open_busy]
+    ret
+%endif
+
 is_get:
     lea     rdi, [rel g_http_method]
     lea     rsi, [rel s_get]
@@ -954,7 +1109,24 @@ http_error:
 .b: cmp     r12d, 503
     jne     .c
     lea     rdx, [rel s_h_retry]
-.c: mov     edi, r12d
+.c:
+%ifdef BM_ATTEST
+    cmp     r12d, 429
+    jne     .d
+    push    qword [rel g_ob]            ; "Retry-After: " and 1 or 2 digits
+    lea     rax, [rel g_open_hdr]
+    mov     [rel g_ob], rax
+    lea     rdi, [rel s_h_retry0]
+    call    ob_s
+    mov     rdi, [rel g_open_wait]
+    call    ob_u
+    mov     rax, [rel g_ob]
+    mov     byte [rax], 0
+    pop     qword [rel g_ob]
+    lea     rdx, [rel g_open_hdr]
+.d:
+%endif
+    mov     edi, r12d
     lea     rsi, [rel s_ct_json]
     call    http_reply
     pop     r12
@@ -1298,6 +1470,11 @@ s_p_event:      db "/v1/internal/power/event", 0
 s_p_event_end:
 %ifdef BM_ATTEST
 s_p_attest:     db "/v1/attestation", 0
+s_one:          db "1", 0
+s_h_retry0:     db `\r\nRetry-After: `, 0
+s_c_rate:       db "rate_limited", 0
+s_m_open_many:  db "evidence without a token: too many requests", 0
+s_m_open_busy:  db "evidence without a token: only while the server has nothing else to do; try again", 0
 s_t_server:     db "server_error", 0
 %endif
 s_off:          db `{"status":"powering off"}\n`, 0
@@ -1350,6 +1527,7 @@ s_st_403:       db "Forbidden", 0
 s_st_404:       db "Not Found", 0
 s_st_405:       db "Method Not Allowed", 0
 s_st_413:       db "Request Entity Too Large", 0
+s_st_429:       db "Too Many Requests", 0
 s_st_431:       db "Request Header Fields Too Large", 0
 s_st_500:       db "Internal Server Error", 0
 s_st_503:       db "Service Unavailable", 0
@@ -1358,7 +1536,7 @@ section .data
 align 8
 status_tab:
     dq      200, s_st_200, 400, s_st_400, 401, s_st_401, 403, s_st_403, 404, s_st_404
-    dq      405, s_st_405, 413, s_st_413, 431, s_st_431, 503, s_st_503
+    dq      405, s_st_405, 413, s_st_413, 429, s_st_429, 431, s_st_431, 503, s_st_503
     dq      0, s_st_500
 
 section .bss
@@ -1372,3 +1550,12 @@ g_utf_len:      resq 1
 g_http_method:  resb 8
 g_http_path:    resb 64
 g_hdr:          resb 512
+%ifdef BM_ATTEST
+alignb 8
+g_open:         resq 1                  ; 1: evidence without the token
+g_open_now:     resq 1                  ; the request attest_http has is one of those
+g_open_used:    resq 1                  ; places taken, of OPEN_BURST
+g_open_last:    resq 1                  ; ns: since when the next one comes back
+g_open_wait:    resq 1                  ; seconds for Retry-After on a 429
+g_open_hdr:     resb 32
+%endif

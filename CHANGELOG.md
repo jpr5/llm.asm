@@ -11,11 +11,18 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Faster**
 - Exact mode reads long prompts faster with Qwen3 on an RTX PRO 4500 Blackwell and an A10G.
+||||||| 7d29de70
+- Exact mode reads prompts faster with Gemma 4 and Qwen3.5 on NVIDIA's A10G, L4 and L40S, and with Qwen3.8-27B and Qwen4-35B-A3B on the L40S.  Its answers stay the same, byte for byte ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G, fast mode reads prompts faster with the Q4_K_M files of Qwen2.5, Granite and Phi too.
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
 - Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 in fast mode, and Lightning in exact mode too ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
 - gpt-oss-20b writes faster on a Mac's GPU.  It still writes more slowly than llama.cpp there ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
+
+**Fixed**
+- On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
+- A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
+- On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
 
 **If you build it yourself**
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
@@ -92,6 +99,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **It writes faster there too,** after a prompt of more than a few hundred tokens, and the longer the prompt, the more it gains: Llama, Mistral, Qwen2.5, Qwen3, Phi and Granite models, Qwen3-30B-A3B, and Qwen3.5 and 3.6 ([speeds](docs/GPU-OPS.md#one-token-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G and L4, Qwen3.5-35B-A3B reads long prompts faster in both modes, if the card has room for it beside the context.  A context that the container finds by itself may be up to an eighth smaller for it.
 - Qwen4-35B-A3B can write faster on these cards with `TIE_DRAFT=1` in the GPU container: it guesses the token after the next one with an extra layer in its file, and computes two tokens in one pass.  It's off otherwise, and the answers are the same with it.  It gains most on code and arithmetic, and little on a story, which an A10G writes more slowly with it in fast mode ([docs](docs/QWEN4.md#drafting)).
+- **Mixtures of experts on CPUs** read prompts much faster, in fast mode and in exact mode: Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B, Qwen4-35B-A3B, Gemma 4 26B-A4B, gpt-oss-20b and Nemotron 3 Nano 30B-A3B.  That's on AWS Graviton, and on Intel and AMD CPUs with AVX-512 VNNI ([speeds](docs/BENCHMARKS.md#mixtures-of-experts-on-cpus)).  Exact mode's answers are the same.  In fast mode an answer can now differ in places from an earlier release's.
+- Qwen4-35B-A3B on a CPU reads its second file, the n-gram table, into memory when it starts, if there's room for it.  Before, the first prompts had to wait for the disk.  Starting takes longer when the file isn't in memory yet ([docs](docs/QWEN4.md)).
+- Qwen3.5, Qwen3.6, Qwen3-Next and Qwen4 write faster on ARM CPUs, with the same answers.
+- Qwen4-35B-A3B on a CPU writes faster once the conversation is longer than about 2,050 tokens.  On Intel and AMD CPUs it reads prompts faster too.  The answers are the same.
 - On Azure's Cobalt 100 (Neoverse N2: the Dpsv6, Dplsv6 and Epsv6 sizes), prompts are read faster and answers written faster, most of all prompts of 4-bit files in exact mode.  The engine didn't know the chip and took the kernels it keeps for unknown ones.  The answers are the same.  Exact mode takes somewhat more memory for a Q4_K_M file.  It was measured with up to 4 threads on GitHub's runners, not on Azure's own sizes ([speeds](docs/BENCHMARKS.md#neoverse-n2-azure-cobalt-100-december-24-2026)).
 - The no-OS GPU image reads the model faster on AWS: with its own disk driver, many requests at a time, up to what the disk and the machine give.  It then measures it itself, with the same values as before, so `tie verify` and your expected values work as they did ([which disk to order](gpu/README.md#the-bare-metal-gpu-image-bm_gpu), [what is measured when](docs/ATTESTATION.md#on-awss-gpu-instances)).
 

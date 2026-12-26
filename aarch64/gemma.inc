@@ -789,6 +789,54 @@ gm_moe:
         mov     x3, x25
         ldr     s0, [x19, #CTX_RMS_EPS]
         bl      rmsnorm_avx2
+        .ifndef A64_PORTABLE
+        ldrb    w9, [x27, #LT_MOE_WT_GU]        // rows in groups: as a chunk of one row
+        cmp     w9, #8
+        b.lo    7f
+        ADDR    x9, gmc_msel                    // its route (sel, w)
+        ldp     x9, x10, [x9]
+        ADDR    x11, gm_sel
+        ADDR    x12, gm_w
+        mov     x13, #0
+11:
+        ldr     q0, [x11, x13]
+        str     q0, [x9, x13]
+        ldr     q0, [x12, x13]
+        str     q0, [x10, x13]
+        add     x13, x13, #16
+        cmp     x13, #(4 * GM_MAX_KX)
+        b.lo    11b
+        ADDR    x0, gm_xe
+        ldr     x0, [x0]
+        mov     x1, #0
+        bl      gm_xq
+        mov     x0, x27
+        mov     x1, #1
+        bl      gm_xchunk
+        ADDR    x9, gmc_mys                     // gm_mo = y_0 + y_1 + ...
+        ldr     x20, [x9]
+        ADDR    x9, gm_mo
+        ldr     x21, [x9]
+        mov     x9, #0
+12:
+        ldr     q0, [x20, x9]
+        str     q0, [x21, x9]
+        add     x9, x9, #16
+        cmp     x9, x25, lsl #2
+        b.lo    12b
+        ADDR    x9, g_gm_nk
+        ldr     x22, [x9]
+13:
+        subs    x22, x22, #1
+        b.eq    6f
+        add     x20, x20, x25, lsl #2
+        mov     x0, x21
+        mov     x1, x20
+        mov     x2, x25
+        bl      vec_add_avx2
+        b       13b
+7:
+        .endif
         // bytes of an expert's gate | up rows (2F of dim) and down rows (dim of F)
         ADDR    x9, g_gm_nf
         ldr     x24, [x9]                       // F
@@ -884,6 +932,25 @@ gm_moe:
         ldp     x29, x30, [sp], #96
         ret
         .size gm_moe, . - gm_moe
+
+        .ifndef A64_PORTABLE
+// gm_xq(x0 xe, x1 row b): it quantized into GMX_SX's row b (VS(dim) bytes)
+        .type gm_xq, %function
+gm_xq:
+        ADDR    x9, g_ctx
+        ldr     x9, [x9, #CTX_DIM]
+        add     x10, x9, x9, lsr #1
+        sub     x10, x10, x9, lsr #3
+        ADDR    x11, gmx_job
+        ldr     x11, [x11, #GMX_SX]
+        madd    x2, x1, x10, x11
+        lsr     x1, x9, #5
+        add     x3, x2, x9
+        add     x4, x3, x9, lsr #3
+        add     x5, x4, x9, lsr #3
+        b       q8_quant_to
+        .size gm_xq, . - gm_xq
+        .endif
 
 // gm_setup: once per model (g_gm_ready): the global layers' q | k | v,
 // attention output and score / merge buffers, their RoPE inverse frequencies
@@ -1073,6 +1140,12 @@ gm_setup2:
         ldr     x14, [x9, #8]                   // decode: the k experts' gate | up
         lsl     x15, x10, #1
         madd    x23, x14, x15, x23
+        mul     x15, x14, x10                   // chunk rows: xe quantized, each pair's h (rows
+        add     x15, x15, x11                   // in groups: gm_xg)
+        mov     x12, #11
+        mul     x15, x15, x12
+        lsl     x15, x15, #(GM_CB_SHIFT - 5)
+        add     x23, x23, x15
         // chunk rows (GM_CB each): router input, logits, experts' input, sel | w | lv
         // (16 each), gate | up, the k outputs; the list (16); counts, cursors
         mov     x12, #3
@@ -1200,6 +1273,15 @@ gm_setup2:
         add     x0, x0, x10, lsl #2
         add     x0, x0, #4
         str     x0, [x9, #80]                   // gmc_mcur
+        add     x0, x0, x10, lsl #2
+        add     x0, x0, #64
+        and     x0, x0, #~63
+        ADDR    x9, gmx_job
+        str     x0, [x9, #GMX_SX]
+        add     x13, x11, x11, lsr #1
+        sub     x13, x13, x11, lsr #3           // VS(dim)
+        add     x0, x0, x13, lsl #GM_CB_SHIFT
+        str     x0, [x9, #GMX_SH]
         scvtf   s3, x11                         // the router's input scale 1 / sqrtf(dim)
         fsqrt   s3, s3
         fmov    s1, #1.0
@@ -2330,6 +2412,11 @@ gm_xchunk:
         add     x10, x10, #1
         b       6b
 8:
+        .ifndef A64_PORTABLE
+        ldrb    w10, [x27, #LT_MOE_WT_GU]
+        cmp     w10, #8
+        b.hs    .Lgx_grp
+        .endif
         // bytes of an expert's gate | up rows (2F of dim) and down rows (dim of F)
         ldrb    w10, [x27, #LT_MOE_WT_GU]
         cmp     w10, #2
@@ -2513,7 +2600,304 @@ gm_xchunk:
         ldr     x28, [sp, #80]
         ldp     x29, x30, [sp], #112
         ret
+        .ifndef A64_PORTABLE
+        // rows in groups (q40.inc, q4g.inc): the experts with rows (gmx_act), then
+        // one job for their gate and up rows and each pair's h, one for their down
+        // rows, times scale[e], times w
+.Lgx_grp:
+        ADDR    x9, gmc_mcnt
+        ldr     x9, [x9]
+        ADDR    x10, gmx_act
+        mov     x11, #0                         // e
+        mov     x12, #0
+        ldr     w13, [x9]
+31:
+        add     x15, x11, #1
+        ldr     w14, [x9, x15, lsl #2]
+        cmp     w14, w13
+        b.eq    32f
+        str     w11, [x10, x12, lsl #2]
+        add     x12, x12, #1
+32:
+        mov     w13, w14
+        mov     x11, x15
+        cmp     x11, x20
+        b.lo    31b
+        ADDR    x23, gmx_job
+        str     x12, [x23, #GMX_NA]
+        ldr     x9, [x27, #LT_MOE_GU]
+        ldr     x10, [x27, #LT_MOE_DOWN]
+        stp     x9, x10, [x23, #GMX_GU]
+        stp     x22, x25, [x23, #GMX_F]
+        ldr     x9, [x27, #LT_GM_DS]
+        str     x9, [x23, #GMX_DS]
+        ldrb    w0, [x27, #LT_MOE_WT_GU]
+        MOE_RS  x9, x25, w0
+        str     x9, [x23, #GMX_RSGU]
+        bl      moe_gfn
+        str     x0, [x23, #GMX_FGU]
+        ldrb    w0, [x27, #LT_MOE_WT_DOWN]
+        MOE_RS  x9, x22, w0
+        str     x9, [x23, #GMX_RSDN]
+        bl      moe_gfn
+        str     x0, [x23, #GMX_FDN]
+        ADDR    x0, gm_j_gu
+        mov     x1, #0
+        mov     x2, #6                          // (gqa_attn_range: the function in x0)
+        ldr     x3, [x23, #GMX_NA]
+        lsr     x9, x22, #5
+        mul     x3, x3, x9
+        bl      tp_gqa_attn
+        ADDR    x0, gm_j_dn
+        mov     x1, #0
+        mov     x2, #6
+        ldr     x3, [x23, #GMX_NA]
+        lsr     x9, x25, #5
+        mul     x3, x3, x9
+        bl      tp_gqa_attn
+        b       .Lgx_done
+        .endif
         .size gm_xchunk, . - gm_xchunk
+
+        .ifndef A64_PORTABLE
+// ----------------------------------------------------------------------------
+// gm_xg's pool jobs, over the experts with rows side by side (item i: expert
+// gmx_act[i mod NA], block of 32 rows i / NA), so that every thread's range has
+// rows of each; a block of rows against GMX_P of the expert's pairs at a time
+//   gm_j_gu(x0 i0, x1 i1)  the gate and up rows [32 b, 32 b + 32), h =
+//                          gelu(gate) * up, quantized as block b of the pair's h
+//   gm_j_dn(x0 i0, x1 i1)  down rows into the row's slot of its rank in gmc_mys,
+//                          times scale[e], times w
+// x19 gmx_job, x20 i, x21 i1, x22 the pairs' first, x23 end, x24 the rows, x25
+// up rows (gm_j_dn: e), x26 b, x27 F, x28 dim
+// ----------------------------------------------------------------------------
+        .equ    GMX_P,          8
+        .equ    GMX_IT,         96              // items, then gate | up of the block, a pair 256 bytes
+        .equ    GMX_BUF,        GMX_IT + GMX_P * Q40_IT
+        .equ    GMX_FRAME,      GMX_BUF + GMX_P * 256
+.macro  GMX_IN
+        sub     sp, sp, #GMX_FRAME
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x19, gmx_job
+        mov     x20, x0
+        mov     x21, x1
+        ldp     x27, x28, [x19, #GMX_F]
+.endm
+.macro  GMX_OUT
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #GMX_FRAME
+        ret
+.endm
+// item x20: x10 = e, x26 = b, x22, x23 its pairs
+.macro  GMX_ITEM
+        ldr     x9, [x19, #GMX_NA]
+        udiv    x26, x20, x9
+        msub    x10, x26, x9, x20
+        ADDR    x9, gmx_act
+        ldr     w10, [x9, x10, lsl #2]
+        ADDR    x9, gmc_mcnt
+        ldr     x9, [x9]
+        add     x9, x9, x10, lsl #2
+        ldp     w22, w23, [x9]
+.endm
+        .type gm_j_gu, %function
+gm_j_gu:
+        GMX_IN
+1:
+        cmp     x20, x21
+        b.hs    9f
+        GMX_ITEM
+        mul     x11, x10, x27
+        lsl     x11, x11, #1
+        add     x11, x11, x26, lsl #5           // gate: row e 2F + 32 b; up: F further
+        add     x12, x11, x27
+        ldr     x13, [x19, #GMX_RSGU]
+        ldr     x14, [x19, #GMX_GU]
+        madd    x24, x11, x13, x14
+        madd    x25, x12, x13, x14
+2:
+        add     x9, sp, #GMX_IT                 // up to GMX_P pairs: their rows' x
+        add     x10, sp, #GMX_BUF
+        ADDR    x11, gmc_mlst
+        ldr     x11, [x11]
+        ldr     x12, [x19, #GMX_SX]
+        add     x13, x28, x28, lsr #1
+        sub     x13, x13, x28, lsr #3           // VS(dim)
+        mov     x2, #0
+3:
+        add     x14, x22, x2
+        ldr     w14, [x11, x14, lsl #2]
+        lsr     x14, x14, #4                    // its row
+        madd    x14, x14, x13, x12
+        add     x15, x14, x28
+        stp     x14, x15, [x9], #16
+        str     x10, [x9], #16
+        add     x10, x10, #256
+        add     x2, x2, #1
+        add     x14, x22, x2
+        cmp     x14, x23
+        b.hs    4f
+        cmp     x2, #GMX_P
+        b.lo    3b
+4:
+        add     x23, x23, x2, lsl #32           // (kept: the pairs of this call)
+        mov     x0, x24
+        add     x1, sp, #GMX_IT
+        mov     x3, x28
+        mov     x4, #2
+        ldr     x9, [x19, #GMX_FGU]
+        blr     x9
+        lsr     x2, x23, #32
+        add     x9, sp, #GMX_IT
+        mov     x10, x2
+5:
+        ldr     x11, [x9, #16]
+        add     x11, x11, #128
+        str     x11, [x9, #16]
+        add     x9, x9, #Q40_IT
+        subs    x10, x10, #1
+        b.ne    5b
+        mov     x0, x25
+        add     x1, sp, #GMX_IT
+        mov     x3, x28
+        mov     x4, #2
+        ldr     x9, [x19, #GMX_FGU]
+        blr     x9
+        // h of each pair, quantized
+        lsr     x9, x23, #32
+        add     x9, x9, x22
+        str     x9, [sp, #GMX_IT]               // (the call's end)
+        add     x10, sp, #GMX_BUF
+        str     x10, [sp, #GMX_IT + 8]
+6:
+        ldr     x0, [sp, #GMX_IT + 8]
+        add     x1, x0, #128
+        mov     x2, #32
+        bl      gm_gelu_mul
+        ldr     x0, [sp, #GMX_IT + 8]
+        add     x9, x0, #256
+        str     x9, [sp, #GMX_IT + 8]
+        add     x9, x27, x27, lsr #1
+        sub     x9, x9, x27, lsr #3             // VS(F)
+        ldr     x10, [x19, #GMX_SH]
+        madd    x10, x22, x9, x10
+        add     x2, x10, x26, lsl #5
+        add     x3, x10, x27
+        add     x3, x3, x26, lsl #2
+        add     x4, x3, x27, lsr #3
+        add     x5, x4, x27, lsr #3
+        mov     x1, #1
+        bl      q8_quant_to
+        add     x22, x22, #1
+        ldr     x9, [sp, #GMX_IT]
+        cmp     x22, x9
+        b.lo    6b
+        and     x23, x23, #0xFFFFFFFF
+        cmp     x22, x23
+        b.lo    2b
+        add     x20, x20, #1
+        b       1b
+9:
+        GMX_OUT
+        .size gm_j_gu, . - gm_j_gu
+
+        .type gm_j_dn, %function
+gm_j_dn:
+        GMX_IN
+1:
+        cmp     x20, x21
+        b.hs    9f
+        GMX_ITEM
+        mov     x25, x10
+        mul     x11, x10, x28
+        add     x11, x11, x26, lsl #5
+        ldr     x13, [x19, #GMX_RSDN]
+        ldr     x14, [x19, #GMX_DN]
+        madd    x24, x11, x13, x14
+2:
+        add     x9, sp, #GMX_IT
+        ADDR    x11, gmc_mlst
+        ldr     x11, [x11]
+        ADDR    x16, gmc_mys
+        ldr     x16, [x16]
+        add     x16, x16, x26, lsl #7           // (the block's place)
+        ADDR    x17, g_gm_nk
+        ldr     x17, [x17]
+        ldr     x12, [x19, #GMX_SH]
+        add     x13, x27, x27, lsr #1
+        sub     x13, x13, x27, lsr #3           // VS(F)
+        mov     x2, #0
+3:
+        add     x14, x22, x2
+        madd    x15, x14, x13, x12              // its h
+        ldr     w10, [x11, x14, lsl #2]
+        lsr     x14, x10, #4
+        and     x10, x10, #15
+        madd    x14, x14, x17, x10              // row b * k + j of gmc_mys
+        mul     x14, x14, x28
+        add     x14, x16, x14, lsl #2
+        add     x10, x15, x27
+        stp     x15, x10, [x9], #16
+        str     x14, [x9], #16
+        add     x2, x2, #1
+        add     x14, x22, x2
+        cmp     x14, x23
+        b.hs    4f
+        cmp     x2, #GMX_P
+        b.lo    3b
+4:
+        str     x2, [sp, #GMX_BUF]
+        mov     x0, x24
+        add     x1, sp, #GMX_IT
+        mov     x3, x27
+        mov     x4, #2
+        ldr     x9, [x19, #GMX_FDN]
+        blr     x9
+        ldr     x2, [sp, #GMX_BUF]
+        add     x9, sp, #GMX_IT
+        ldr     x10, [x19, #GMX_DS]
+        ldr     s0, [x10, x25, lsl #2]          // scale[e]
+        ADDR    x11, gmc_mlst
+        ldr     x11, [x11]
+        ADDR    x12, gmc_mw
+        ldr     x12, [x12]
+5:
+        ldr     x13, [x9, #16]
+        add     x9, x9, #Q40_IT
+        ldr     w14, [x11, x22, lsl #2]
+        ldr     s1, [x12, x14, lsl #2]          // w
+        mov     x14, #4
+6:
+        ldp     q2, q3, [x13]
+        fmul    v2.4s, v2.4s, v0.s[0]
+        fmul    v3.4s, v3.4s, v0.s[0]
+        fmul    v2.4s, v2.4s, v1.s[0]
+        fmul    v3.4s, v3.4s, v1.s[0]
+        stp     q2, q3, [x13], #32
+        subs    x14, x14, #1
+        b.ne    6b
+        add     x22, x22, #1
+        subs    x2, x2, #1
+        b.ne    5b
+        cmp     x22, x23
+        b.lo    2b
+        add     x20, x20, #1
+        b       1b
+9:
+        GMX_OUT
+        .size gm_j_dn, . - gm_j_dn
+        .endif
 
 // ----------------------------------------------------------------------------
 // gm_phase(x0 row b): one row's work between gemma_chunk's matmuls, as
@@ -2726,6 +3110,20 @@ gm_phase:
         ADDR    x9, gmp_ent
         ldr     x0, [x9]
         bl      gm_moe_rt
+        .ifndef A64_PORTABLE
+        ADDR    x9, gmp_ent
+        ldr     x9, [x9]
+        ldrb    w9, [x9, #LT_MOE_WT_GU]
+        cmp     w9, #8
+        b.lo    .Lgp_ret
+        ldr     x10, [x19, #CTX_DIM]            // rows in groups: xe quantized here
+        mul     x10, x10, x20
+        ADDR    x9, gmc_mxe
+        ldr     x9, [x9]
+        add     x0, x9, x10, lsl #2
+        mov     x1, x20
+        bl      gm_xq
+        .endif
         b       .Lgp_ret
 .Lgp_mc:                                        // xb += rmsnorm(sum of the k outputs, w2),
         ADDR    x9, g_gm_nk                     // xb = rmsnorm(xb, w1) first
@@ -2871,6 +3269,20 @@ gm_hall:      .skip 8                           // decode: the k experts' gate |
 gmj_rt:       .skip 8                           // gm_range's jobs: the router, the experts' gate | up
 gmj_egu:      .skip 8                           // rows, bytes of an expert's (these two in this order)
 gmj_rsgu:     .skip 8
+        .equ    GMX_GU,         0               // gm_xg's jobs: the experts' gate | up rows, down
+        .equ    GMX_DN,         8               // rows, bytes of a row, their kernels (moe_gfn)
+        .equ    GMX_RSGU,       16
+        .equ    GMX_RSDN,       24
+        .equ    GMX_FGU,        32
+        .equ    GMX_FDN,        40
+        .equ    GMX_F,          48
+        .equ    GMX_DIM,        56
+        .equ    GMX_NA,         64              // experts with rows (gmx_act)
+        .equ    GMX_SX,         72              // each row's xe quantized, each pair's h (gm_setup2)
+        .equ    GMX_SH,         80
+        .equ    GMX_DS,         88              // the experts' output scales
+gmx_job:      .skip 96
+gmx_act:      .skip 4 * 512
 gmc_mxr:      .skip 8                           // chunks (per row; gm_setup2, these eleven in
 gmc_mxe:      .skip 8                           // this order): the router's input, the experts'
 gmc_mys:      .skip 8                           // input, the k outputs (rank order), the logits,

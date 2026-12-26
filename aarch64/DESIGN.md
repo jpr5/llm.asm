@@ -2904,13 +2904,13 @@ Files: `aarch64/moe.inc` (included by `transformer.s`), `aarch64/gguf.s`
   its width, the dense code's weight types.
 - The router and the shared expert's gate stay F32 (items, `LT_MOE_ROUTER`,
   `LT_MOE_SHG`).
-- The experts are two matrices per layer, never repacked: `LT_MOE_GU` holds
-  every expert's gate rows (E x F, expert-major), then every expert's up
-  rows; `LT_MOE_DOWN` the down rows (E x dim, K = F). Q4_K stays Q4_K where
-  gate and up both are; every other type becomes Q8_0 rows at load (Q5_K,
-  Q6_K through the existing conversions). A plain-row matrix is what every
-  build's kernels take at any row offset (`q8_miss_fn`), so an expert is a
-  pointer and a row count.
+- The experts are two matrices per layer: `LT_MOE_GU` holds every expert's
+  gate rows (E x F, expert-major), then every expert's up rows; `LT_MOE_DOWN`
+  the down rows (E x dim, K = F). Q4_K stays Q4_K where gate and up both are;
+  every other type becomes Q8_0 rows at load (Q5_K, Q6_K through the existing
+  conversions). Both are laid out in groups of 16 rows
+  ([below](#the-experts-in-groups-of-16-rows)); only the ARMv8.0 build keeps
+  plain rows, which its kernels take at any row offset (`q8_miss_fn`).
 - Prompts are read in chunks (`tfb_moe`, below); `--batch` / `--slots`
   refuse a mixture of experts (`tfb_setup`, decode 1).
 
@@ -2929,17 +2929,18 @@ Per token and layer, on the post-attention-normed `x`:
 4. `x` quantized once; one pool job (`gqa_attn_range` packed argument 2,
    `moe_range`) computes the k experts' gate and up rows in blocks of 4 rows,
    each row one `matmul_q8_0_range` dot; then `h = silu(gate) * up` per expert.
+   With rows in groups: blocks of 32 rows (`moe_q40_range`).
 5. `y_e = down_e . h_e`: one `tp_matmul_q8_0` per expert (h_e quantized on
-   its own, as one token's activations are).
+   its own, as one token's activations are). With rows in groups: one job for
+   all k.
 6. Shared expert: the dense FFN into its own buffer; `gs = (float)(1 / (1 +
    exp_f64(-(shg . x))))`.
 7. `out[r] = fma(gs, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0)))`,
    the experts in ascending id (not rank), the shared one last, every term
    an `fmla` on its own output lane. The caller adds the residual.
 
-Dispatches per layer: router, gate | up, k downs, the shared expert's two;
-fusing the downs into one job (activations per expert) is the next step for
-speed.
+Dispatches per layer: router, gate | up, down (k of them with plain rows), the
+shared expert's two.
 
 ### Prompt chunks (`tfb_moe`)
 
@@ -2953,12 +2954,13 @@ the chunk's tokens that picked it:
    slot order).
 2. The shared expert runs as a dense model's chunk FFN (`tfb_mm` on the
    inputs `PH_POST` quantized, `PH_SILU`, down) into a buffer of its own.
-3. One pool job over (expert with tokens, block of 32 gate | up rows): each
-   tile of 16 rows runs on each of the expert's tokens in turn (up to 8
-   while it is in cache) through `q8_xfn`, the kernel entry `q8b_plain`
-   would call for one vector anywhere in memory; `h = silu(gate) * up` of
-   the block is quantized as that block of the pair's input to down (a
-   block of 32 quantizes on its own).
+3. One pool job over (block of 32 gate | up rows, expert with tokens): the
+   block's groups of rows run on up to 8 of the expert's tokens at a time;
+   `h = silu(gate) * up` of the block is quantized as that block of the pair's
+   input to down (a block of 32 quantizes on its own). The items go through the
+   experts first, then the blocks: one expert can have many times the tokens
+   of another, and in expert order one thread was left with it while the
+   others waited.
 4. One pool job over blocks of R output rows (R = 64, halved down to 8 to
    give each thread 4 items): `acc_t = 0`, then for each expert with tokens
    in ascending id, its R down rows on each of its tokens' `h`, `acc_t =
@@ -2973,12 +2975,13 @@ token (on Graviton3 at 8 threads, the workers' spin time in a 512-token
 prompt fell from ~19% to ~4% of the profile). A mixture takes `q8b_pf_q4` in
 `tfb_setup` (`pf_q4_sel`) whatever its types, so the shared expert's inputs
 are each vector's plain codes (il8mmla would otherwise write its pair
-layout). Where `q8_xfn` has no one-vector entry (fast mode's Q4_K chunks,
-`q4kb`, which quantize inputs per 256; builds without `q8b_plain`), steps 3
-and 4 run per expert as before: their x quantized as vectors 0 .. n-1
-(`q8b_quant`), one batched matmul each for gate, up and down, then the fma
-chain. `q4kb` is the exception every Q4_K model has; with `--no-q4k-batch`
-it matches too.
+layout). In fast mode the experts run the same kernels as in exact mode; the
+dense Q4_K matrices of a chunk take `q4kb`, which quantizes its inputs per
+256, as in every Q4_K model. The ARMv8.0 build's plain rows go through
+`q8_xfn`, the kernel entry `q8b_plain` would call for one vector anywhere in
+memory, or, where that has none, expert by expert: their x quantized as
+vectors 0 .. n-1 (`q8b_quant`), one batched matmul each for gate, up and
+down, then the fma chain.
 
 ### Verified, and how
 
@@ -3395,35 +3398,14 @@ Keys under `nemotron_h_moe.` are read as `granitehybrid.` keys
 more than 512 experts or 16 per token, an expert or shared width not a
 multiple of 32, dim over 8192. The Q4_K_M file keeps the experts as Q5_0 /
 Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
-with no arithmetic, the shared expert's up rows Q5_1 (through float32,
-`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory.
+with no arithmetic (in groups of 16, below), the shared expert's up rows Q5_1
+(through float32, `gg_d_q5_1`, then the exporter's rule): about 31 GB in
+memory.
 
 Nemotron 3.5 Lightning's file has them as Q4_0, and both engines keep them in
-4 bits, 16.5 GB as in the file: groups of 16 rows, one row a lane of the
-kernel, each block's scales beside its codes. The integer totals are those of
-the codes c - 8 and the float steps those of the Q8_0 rows in their order, so
-the bytes are those of the same weights as Q8_0 rows.
-
-- ARM64: `aarch64/q40.inc`, weight type 8 (`gg_q40g_rows`). With i8mm a vector
-  has 8 bytes of two rows, for `smmla` on two or four tokens at a time and
-  `sdot` on a lone one. Without i8mm (`g_q40_mm` 0, known before the load) it
-  has 4 bytes of four rows, for `sdot` by element on up to four tokens: a lane is
-  a row, so nothing is added across. A group of rows meets all its tokens before
-  the next group. A chunk's jobs are those of `tfb_moe` (`moe_bgu_range`,
-  `moe_bdn_range`), with up to 8 pairs a call. The up job's items go through the
-  experts first, then the blocks of rows: one expert can have many times the
-  tokens of another, and in expert order one thread was left with it while the
-  others waited. One token: a job for the selected experts' up rows, one for their
-  down rows (`moe_q40_range`). The ARMv8.0 build has no `sdot` and keeps Q8_0
-  rows (`gg_q40_rows`).
-- x86-64: `shared/matmul_q40.inc`, `GHL_EWT` 2 (`gg_q40g_row`). `vpdpbusd` on
-  AVX-512 VNNI for up to four tokens at a time, also on CPUs with AMX;
-  `vpmaddubsw` on AVX2 for two. A chunk (`nme_chunk_g`) takes five pool jobs
-  with every expert in each: the routes and the tokens' quantized x, the up
-  rows, h, the down rows, each token's fma chain.
-
-A file with one stack Q4_0 and the other not: Q8_0 rows on ARM64, and on
-x86-64 the Q4_0 one as Q5_0 rows (`gg_q40_q50`: the codes c + 8).
+4 bits, 16.5 GB as in the file, in groups of 16 rows. A file with one stack
+Q4_0 and the other not: Q8_0 rows on ARM64, and on x86-64 the Q4_0 one as Q5_0
+rows (`gg_q40_q50`: the codes c + 8).
 
 The x86 engine runs them in `shared/nemoe.inc`, in the default build beside
 `granite.inc` (its `moe.inc` belongs to the Qwen3.5 build, which has no
@@ -3436,13 +3418,54 @@ chunk routes its tokens in one pool job, then goes expert by expert, the
 expert's tokens through one batched matmul, so every row's bytes are those
 of one token at a time on both engines. Where the file has Q5_0 the x86
 engine keeps it (as llama.cpp does: about 25.6 GB resident against the ARM
-engine's 32.7), its bits rearranged at load (`gg_q5p_row`: four blocks'
-nibbles in 64 bytes, the high bits inverted beside them, then the scales)
-and its integer block sums those of the Q8_0 rows: `sum(q * x) - 16 *
-sum(x)`. One token reads it with `matmul_q5_0_range_px` (AVX-512 VNNI or
-AVX2), a chunk with `q5f_amx_range` (the A5 AMX kernel, the A tiles loaded
-from a staging of decoded blocks) or rows widened for the other batched
-kernels.
+engine's 32.7), with the integer block sums of the Q8_0 rows: `sum(q * x) - 16
+* sum(x)`. On AVX-512 VNNI the experts are in groups of 16 rows, whatever
+their type, and so are the rows of a Mamba-2 layer's input matrix where the
+file has them as Q5_0 (`granite.inc` `gh_win`). On other CPUs the Q5_0 rows'
+bits are rearranged at load (`gg_q5p_row`: four blocks' nibbles in 64 bytes,
+the high bits inverted beside them, then the scales); one token reads them with
+`matmul_q5_0_range_px`, a chunk widens them for the batched kernels.
+
+## The experts in groups of 16 rows
+
+A prompt chunk reads an expert's rows once for all its tokens, and a row at a
+time a kernel decodes the same codes and scales again for each few tokens. In a
+group of 16 rows, one row is one lane of the kernel, each block's scales lie
+beside its codes, and both are decoded once for up to 8 tokens. The numbers are
+the file's, rearranged at load, and take as many bytes as before. The integer
+totals are exact, and the float steps are those of the plain rows in their
+order, so the bytes are those of the plain rows, on every chip and in both
+modes.
+
+| rows | ARM64: engine type, kernel | x86-64: engine type, kernel | which experts |
+|---|---|---|---|
+| Q4_0 | 8, `q40_rows` | 7, `q40_rows` | Nemotron 3.5 Lightning |
+| MXFP4 | 9, `mxg_rows` | 8, `mxg_rows` | gpt-oss |
+| Q4_K | 10, `q4g_rows` | 10, `q4g_rows` | Qwen3, 3.5, 3.6 and 4 mixtures, Qwen3-Next, Gemma 4 26B-A4B |
+| Q8_0 | 11, `q8g_rows` | 9, `q8g_rows` | the same models' stacks of other types; Nemotron 3 Nano 30B-A3B |
+| Q5_0 | (as Q8_0) | 11, `q5g_rows` | Nemotron 3 Nano 30B-A3B |
+
+- ARM64: `aarch64/q40.inc`, `aarch64/q4g.inc`; at load `gg_q40g_rows`,
+  `gg_mxg_rows`, and `q8g_put`, `q4g_put` after a row's usual conversion. With
+  i8mm a vector has 8 bytes of two rows, for `smmla` on two or four tokens at a
+  time and `sdot` on a lone one. Without i8mm (`g_q40_mm` 0, known before the
+  load) it has 4 bytes of four rows, for `sdot` by element on up to four tokens: a
+  lane is a row, so nothing is added across. `g_xgrp` is 1 in the CPU engine
+  alone; the GPU engines that share the loader get plain rows. The ARMv8.0 build
+  has no `sdot` and keeps plain rows too.
+- x86-64: `shared/matmul_q40.inc`, `shared/matmul_q4g.inc`; at load
+  `gg_q40g_row`, `gg_e_mx`, `gg_q8g_row`, `gg_q4g_row`, `gg_q5g_row`. `vpdpbusd` on
+  AVX-512 VNNI for up to four tokens at a time, also on CPUs with AMX. Only the
+  Q4_0 rows have an AVX2 kernel (`vpmaddubsw`, two tokens at a time); with `--kernel
+  avx2` and on CPUs without AVX-512 VNNI the others stay plain rows (`g_gg_mxg`).
+- A chunk's experts take a few pool jobs with every expert in each, the experts
+  side by side: ARM64 `tfb_moe`, `gm_xchunk` (`.Lgx_grp`), `go_moe_chunk_g`; x86-64
+  `moe_pjg`, `gmx_run`, `go_moe_chunk_g`, `nme_chunk_g`. One token runs the same
+  kernels on one item.
+
+A prompt chunk's convolution of a Mamba-2 or DeltaNet layer runs on every thread
+too (`tfb_conv`): the channels in blocks of 64, each block over the chunk's tokens
+in order.
 
 ## Not tested, or open
 
@@ -4670,7 +4693,10 @@ text only. The forward pass is llama.cpp's `gemma4` graph
   it (their inputs in batch slots 0 .. n_e - 1, x86 `.experts` /
   `bb_matmul`, ARM `gm_xchunk` / `q8b_out`), each output into its row's slot
   of its rank, and sums each row on the pool (`GMP_MC`): every row the bytes
-  it gets one token at a time. The experts are plain rows, never copies, so
+  it gets one token at a time. With the experts in groups of 16 rows
+  ([above](#the-experts-in-groups-of-16-rows)) both take two pool jobs, one for
+  the gate and up rows, one for the down rows (x86 `gmx_run`, ARM `.Lgx_grp`).
+  Plain rows are never copies, so
   a chunk reads them through the kernel's one-vector entry for any W
   (`q8_miss_xfn`); il8mmla has none, so with experts `pf_q4_sel` counts the
   layer as it counts Qwen's (`q8b_pf_q4`: inputs one vector at a time, the

@@ -67,6 +67,13 @@ global g_gm_plnrm
 extern fast_expf_avx2
 extern exp_f64
 extern q35_rows_xp
+%if PREFILL_BATCHED
+extern q8g_rows
+extern q4g_rows
+extern q40_slot
+extern q4g_slot
+%endif
+%define GM_WTG      9                   ; GM_WT + 6, + 7 from here on: rows in groups (gguf.asm ET_Q8G, ET_Q4G)
 extern rope_pairs
 extern arch_logits
 extern silu_mul_avx2
@@ -430,6 +437,49 @@ gm_moe:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
+%if PREFILL_BATCHED
+    cmp     byte [r12 + GM_WT + 6], GM_WTG ; rows in groups: as a chunk of one row
+    jb      .rows
+    lea     rsi, [rel gm_sel]
+    mov     rdi, [rel gmc_msel]
+    mov     ecx, 16
+    rep     movsd
+    lea     rsi, [rel gm_w]
+    mov     rdi, [rel gmc_mw]
+    mov     ecx, 16
+    rep     movsd
+    mov     rdi, [rel gm_xe]
+    xor     esi, esi
+    mov     rdx, r12
+    call    gmx_xq
+    mov     rdi, r12
+    mov     esi, 1
+    call    gmx_run
+    mov     r14, [rel gmc_mys]          ; gm_mo = y_0 + y_1 + ...
+    mov     rsi, r14
+    mov     rdi, [rel gm_mo]
+    mov     rcx, [rbx + CTX_DIM]
+    rep     movsd
+    mov     ebp, 1
+.gsum:
+    cmp     rbp, [rel g_gm_nk]
+    jae     .gdone
+    mov     rdx, [rbx + CTX_DIM]
+    lea     r14, [r14 + rdx*4]
+    mov     rdi, [rel gm_mo]
+    mov     rsi, r14
+    call    vec_add_avx2
+    inc     ebp
+    jmp     .gsum
+.gdone:
+    pop     rbp
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+.rows:
+%endif
     ; bytes of an expert's gate | up rows (2F of dim) and down rows (dim of F)
     movzx   eax, byte [r12 + GM_WT + 6]
     mov     rcx, [rbx + CTX_DIM]
@@ -1046,6 +1096,18 @@ gm_setup2:
     add     r13, rax
     mov     rax, [rel g_gm_ne]
     lea     r13, [r13 + rax*2 + 16]     ; counts, cursors
+    mov     rax, [rbx + CTX_DIM]        ; rows in groups: a slot (Q40S_*) for each row's
+    lea     rax, [rax + Q40S_X + 63]    ; xe, one for each pair's h
+    and     rax, -64
+    mov     [rel gmx_sxb], rax
+    mov     rcx, [rel g_gm_nf]
+    lea     rcx, [rcx + Q40S_X + 63]
+    and     rcx, -64
+    mov     [rel gmx_shb], rcx
+    imul    rcx, [rel g_gm_nk]
+    add     rax, rcx
+    shl     rax, GM_CB_SHIFT - 2
+    lea     r13, [r13 + rax + 16]
 %endif
 .sz:
     lea     rdi, [r12 + r13]
@@ -1194,6 +1256,13 @@ gm_setup2:
     mov     rcx, [rel g_gm_ne]
     lea     rax, [rax + rcx*4 + 4]
     mov     [rel gmc_mcur], rax
+    lea     rax, [rax + rcx*4 + 63]
+    and     rax, -64
+    mov     [rel gmx_sx], rax
+    mov     rcx, [rel gmx_sxb]
+    shl     rcx, GM_CB_SHIFT
+    add     rax, rcx
+    mov     [rel gmx_sh], rax
 %endif
     ; the router's input scale 1 / sqrtf(dim)
     vcvtsi2ss xmm0, xmm0, dword [rbx + CTX_DIM]
@@ -2659,6 +2728,10 @@ gemma_chunk:
 ; w, into the row's slot of its rank in gmc_mys (gm_moe's operations, so
 ; each row gets decode's bytes). Frame 8 deeper.
 .experts:
+    mov     rdi, [rsp + 24 + 8]
+    mov     rsi, [rsp + 72 + 8]
+    cmp     byte [rdi + GM_WT + 6], GM_WTG
+    jae     gmx_run
     push    rbp
     push    r12
     push    r13
@@ -2974,6 +3047,402 @@ gemma_chunk:
     add     rsp, 8
     ret
 
+; ----------------------------------------------------------------------------
+; The experts as rows in groups of 16 (GM_WT + 6, + 7: 9 Q8_0, 10 Q4_K;
+; matmul_q40.inc q8g_rows, matmul_q4g.inc q4g_rows).
+;   gmx_xq(rdi xe, rsi row, rdx entry)   xe quantized into the row's slot
+;   gmx_run(rdi entry, rsi n)            n rows, routed (gmc_msel, gmc_mw), their
+;     xe quantized: each choice's y * scale[e] * w into the row's slot of its rank
+;     in gmc_mys, as .experts, in two pool jobs over the experts with rows side by
+;     side (item i: expert gmx_act[i mod gmx_na], block of 32 rows i / gmx_na):
+;   gmx_j_gu(i0, i1)  the block of the gate and of the up rows against the
+;     expert's pairs, GMX_P at a time, h = gelu(gate) * up, quantized as that
+;     block of the pair's h
+;   gmx_j_dn(i0, i1)  down rows, times scale[e], times w
+; Same operations per row as gm_moe's: decode's bytes. rbx = g_ctx.
+; ----------------------------------------------------------------------------
+%define GMX_P       8
+%define GMX_BUF     (16 * GMX_P)        ; frame: the items, then gate | up of the block, a pair 256 bytes
+%define GMX_V       (GMX_BUF + 256 * GMX_P)
+%define GMX_E       GMX_V               ; the expert, its pairs, the block, the gate (down) rows, r0
+%define GMX_P0      (GMX_V + 8)
+%define GMX_P1      (GMX_V + 16)
+%define GMX_B       (GMX_V + 24)
+%define GMX_W       (GMX_V + 32)
+%define GMX_N       (GMX_V + 40)        ; pairs of the call
+%define GMX_SP      (GMX_V + 48)
+%define GMX_FRAME   (GMX_V + 64)
+
+; GMX_FN type (a register): rax = its kernel
+%macro GMX_FN 1
+    lea     rax, [rel q8g_rows]
+    lea     rcx, [rel q4g_rows]
+    cmp     %1, GM_WTG
+    cmovne  rax, rcx
+%endmacro
+; %1 = bytes of a row of %1 weights of type %2 (32-bit); clobbers rax
+%macro GMX_RB 2
+    mov     rax, %1
+    shr     rax, 4
+    cmp     %2, GM_WTG
+    je      %%q8
+    shr     %1, 1
+%%q8:
+    add     %1, rax
+%endmacro
+
+gmx_xq:
+    imul    rsi, [rel gmx_sxb]
+    add     rsi, [rel gmx_sx]
+    cmp     byte [rdx + GM_WT + 6], GM_WTG
+    mov     rdx, rsi
+    mov     rsi, [rbx + CTX_DIM]
+    je      q40_slot
+    jmp     q4g_slot
+
+gmx_run:
+    push    r12
+    push    r13
+    push    r14
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     [rel gmx_ent], rdi
+    ; rows by expert: counts, offsets, the list of (row << 4 | rank)
+    mov     rdi, [rel gmc_mcnt]
+    mov     rcx, [rel g_gm_ne]
+    inc     rcx
+    xor     eax, eax
+    rep     stosd
+    mov     r8, [rel gmc_mcnt]
+    mov     r9, [rel gmc_msel]
+    xor     r10d, r10d                  ; row
+.c:
+    xor     r11d, r11d
+.cj:
+    mov     eax, [r9 + r11*4]
+    inc     dword [r8 + rax*4 + 4]
+    inc     r11
+    cmp     r11, [rel g_gm_nk]
+    jb      .cj
+    add     r9, 64
+    inc     r10
+    cmp     r10, r13
+    jb      .c
+    mov     r11, [rel gmc_mcur]
+    lea     r9, [rel gmx_act]
+    xor     ecx, ecx
+    xor     r10d, r10d                  ; experts with rows
+.o:
+    mov     eax, [r8 + rcx*4]
+    mov     [r11 + rcx*4], eax
+    mov     edx, [r8 + rcx*4 + 4]
+    test    edx, edx
+    jz      .o1
+    mov     [r9 + r10*4], ecx
+    inc     r10d
+.o1:
+    add     [r8 + rcx*4 + 4], eax
+    inc     rcx
+    cmp     rcx, [rel g_gm_ne]
+    jb      .o
+    mov     [rel gmx_na], r10
+    mov     r9, [rel gmc_msel]
+    mov     rdi, [rel gmc_mlst]
+    xor     r10d, r10d
+.l:
+    xor     edx, edx
+.lj:
+    mov     eax, [r9 + rdx*4]
+    mov     ecx, [r11 + rax*4]
+    inc     dword [r11 + rax*4]
+    mov     eax, r10d
+    shl     eax, 4
+    or      eax, edx
+    mov     [rdi + rcx*4], eax
+    inc     rdx
+    cmp     rdx, [rel g_gm_nk]
+    jb      .lj
+    add     r9, 64
+    inc     r10
+    cmp     r10, r13
+    jb      .l
+    lea     rdi, [rel gmx_j_gu]
+    mov     rsi, [rel g_gm_nf]
+    shr     rsi, 5
+    imul    rsi, [rel gmx_na]
+    call    tp_run
+    lea     rdi, [rel gmx_j_dn]
+    mov     rsi, [rbx + CTX_DIM]
+    shr     rsi, 5
+    imul    rsi, [rel gmx_na]
+    call    tp_run
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+
+%macro GMX_IN 0
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rax, rsp
+    sub     rsp, GMX_FRAME
+    and     rsp, -64
+    mov     [rsp + GMX_SP], rax
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     rbp, [rel gmx_ent]
+%endmacro
+%macro GMX_OUT 0
+    vzeroupper
+    mov     rsp, [rsp + GMX_SP]
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endmacro
+; item r12 -> its expert, block, pairs in the frame
+%macro GMX_ITEM 0
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rel gmx_na]
+    mov     [rsp + GMX_B], rax
+    lea     rcx, [rel gmx_act]
+    mov     eax, [rcx + rdx*4]
+    mov     [rsp + GMX_E], rax
+    mov     rcx, [rel gmc_mcnt]
+    mov     edx, [rcx + rax*4]
+    mov     [rsp + GMX_P0], rdx
+    mov     edx, [rcx + rax*4 + 4]
+    mov     [rsp + GMX_P1], rdx
+%endmacro
+; r15 = the pairs of the call, at most GMX_P
+%macro GMX_NP 0
+    mov     r15, [rsp + GMX_P1]
+    sub     r15, [rsp + GMX_P0]
+    mov     eax, GMX_P
+    cmp     r15, rax
+    cmova   r15, rax
+    mov     [rsp + GMX_N], r15
+%endmacro
+
+gmx_j_gu:
+    GMX_IN
+.lp:
+    cmp     r12, r13
+    jae     .done
+    GMX_ITEM
+    mov     rcx, [rbx + CTX_DIM]        ; the expert's rows: [gate F | up F]
+    movzx   edx, byte [rbp + GM_WT + 6]
+    GMX_RB  rcx, edx
+    imul    rcx, [rel g_gm_nf]
+    add     rcx, rcx
+    imul    rcx, [rsp + GMX_E]
+    add     rcx, [rbp + GM_EGU]
+    mov     [rsp + GMX_W], rcx
+.p:
+    GMX_NP
+    mov     r8, [rel gmc_mlst]
+    mov     rax, [rsp + GMX_P0]
+    lea     r8, [r8 + rax*4]
+    mov     r10, [rsp + GMX_B]          ; out - 4 r0: the kernel writes row r at out + 4 r
+    shl     r10, 7
+    neg     r10
+    lea     r10, [rsp + r10 + GMX_BUF]
+    xor     ecx, ecx
+.i:
+    mov     eax, [r8 + rcx*4]
+    shr     eax, 4                      ; its row's xe
+    imul    rax, [rel gmx_sxb]
+    add     rax, [rel gmx_sx]
+    mov     rdx, rcx
+    shl     rdx, 4
+    mov     [rsp + rdx], rax
+    mov     [rsp + rdx + 8], r10
+    add     r10, 256
+    inc     ecx
+    cmp     rcx, r15
+    jb      .i
+    movzx   edx, byte [rbp + GM_WT + 6]
+    GMX_FN  edx
+    mov     rdi, [rsp + GMX_W]
+    mov     rsi, rsp
+    mov     rdx, r15
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8, [rsp + GMX_B]
+    shl     r8, 5
+    lea     r9, [r8 + 32]
+    mov     r14, rax
+    call    rax
+    mov     r8, [rel g_gm_nf]           ; up: F rows on, 32 floats on
+    lea     rax, [r8*4 - 128]
+    xor     ecx, ecx
+.iu:
+    mov     rdx, rcx
+    shl     rdx, 4
+    sub     [rsp + rdx + 8], rax
+    inc     ecx
+    cmp     rcx, r15
+    jb      .iu
+    mov     rdi, [rsp + GMX_W]
+    mov     rsi, rsp
+    mov     rdx, r15
+    mov     rcx, [rbx + CTX_DIM]
+    mov     rax, [rsp + GMX_B]
+    shl     rax, 5
+    add     r8, rax
+    lea     r9, [r8 + 32]
+    call    r14
+    xor     r14d, r14d                  ; h of each pair
+.h:
+    mov     r15, r14
+    shl     r15, 8
+    lea     r15, [rsp + r15 + GMX_BUF]
+    mov     rdi, r15
+    lea     rsi, [r15 + 128]
+    mov     edx, 32
+    call    gm_gelu_mul
+    mov     r9, [rsp + GMX_P0]
+    add     r9, r14
+    imul    r9, [rel gmx_shb]
+    add     r9, [rel gmx_sh]            ; its slot
+    mov     r10, [rsp + GMX_B]
+    mov     r11, r10
+    shl     r11, 5
+    mov     rdi, r15
+    mov     esi, 32
+    lea     rdx, [r9 + r11 + Q40S_X]
+    lea     rcx, [r9 + r10*4 + Q40S_XS]
+    lea     r8, [r9 + r10*4 + Q40S_SUM]
+    push    rdx
+    push    r8
+    call    quantize_x_q8_0_to
+    pop     r8
+    pop     rdx
+    cmp     byte [rbp + GM_WT + 7], GM_WTG
+    jne     .hn
+    vpcmpeqb ymm3, ymm3, ymm3           ; Q8_0 rows: -8 * the codes' sum (q40_slot)
+    vpabsb  ymm3, ymm3
+    vpsrlw  ymm4, ymm3, 8               ; (words of 1)
+    vpmaddubsw ymm0, ymm3, [rdx]
+    vpmaddwd ymm0, ymm0, ymm4
+    vextracti128 xmm1, ymm0, 1
+    vpaddd  xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0x4E
+    vpaddd  xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0xB1
+    vpaddd  xmm0, xmm0, xmm1
+    vmovd   eax, xmm0
+    neg     eax
+    shl     eax, 3
+    mov     [r8], eax
+.hn:
+    inc     r14
+    cmp     r14, [rsp + GMX_N]
+    jb      .h
+    mov     rax, [rsp + GMX_N]
+    add     rax, [rsp + GMX_P0]
+    mov     [rsp + GMX_P0], rax
+    cmp     rax, [rsp + GMX_P1]
+    jb      .p
+    inc     r12
+    jmp     .lp
+.done:
+    GMX_OUT
+
+gmx_j_dn:
+    GMX_IN
+.lp:
+    cmp     r12, r13
+    jae     .done
+    GMX_ITEM
+    mov     rcx, [rel g_gm_nf]
+    movzx   edx, byte [rbp + GM_WT + 7]
+    GMX_RB  rcx, edx
+    imul    rcx, [rbx + CTX_DIM]
+    imul    rcx, [rsp + GMX_E]
+    add     rcx, [rbp + GM_EDN]
+    mov     [rsp + GMX_W], rcx
+.p:
+    GMX_NP
+    mov     r8, [rel gmc_mlst]
+    mov     r9, [rsp + GMX_P0]
+    lea     r8, [r8 + r9*4]
+    imul    r9, [rel gmx_shb]
+    add     r9, [rel gmx_sh]            ; the first pair's h
+    xor     ecx, ecx
+.i:
+    mov     eax, [r8 + rcx*4]           ; row << 4 | rank: slot row * k + rank of gmc_mys
+    mov     r10d, eax
+    shr     eax, 4
+    and     r10d, 15
+    imul    rax, [rel g_gm_nk]
+    add     rax, r10
+    imul    rax, [rbx + CTX_DIM]
+    shl     rax, 2
+    add     rax, [rel gmc_mys]
+    mov     rdx, rcx
+    shl     rdx, 4
+    mov     [rsp + rdx], r9
+    mov     [rsp + rdx + 8], rax
+    add     r9, [rel gmx_shb]
+    inc     ecx
+    cmp     rcx, r15
+    jb      .i
+    movzx   edx, byte [rbp + GM_WT + 7]
+    GMX_FN  edx
+    mov     rdi, [rsp + GMX_W]
+    mov     rsi, rsp
+    mov     rdx, r15
+    mov     rcx, [rel g_gm_nf]
+    mov     r8, [rsp + GMX_B]
+    shl     r8, 5
+    lea     r9, [r8 + 32]
+    call    rax
+    mov     rax, [rbp + GM_DS]
+    mov     rcx, [rsp + GMX_E]
+    vbroadcastss ymm4, [rax + rcx*4]    ; scale[e]
+    mov     r8, [rel gmc_mlst]
+    mov     rax, [rsp + GMX_P0]
+    lea     r8, [r8 + rax*4]
+    mov     r9, [rel gmc_mw]
+    mov     r10, [rsp + GMX_B]
+    shl     r10, 7
+    xor     ecx, ecx
+.s:
+    mov     eax, [r8 + rcx*4]
+    vbroadcastss ymm5, [r9 + rax*4]     ; w
+    mov     rdx, rcx
+    shl     rdx, 4
+    mov     rax, [rsp + rdx + 8]
+    add     rax, r10
+%assign gx_i 0
+%rep 4
+    vmulps  ymm0, ymm4, [rax + 32 * gx_i]
+    vmulps  ymm0, ymm0, ymm5
+    vmovups [rax + 32 * gx_i], ymm0
+%assign gx_i gx_i + 1
+%endrep
+    inc     ecx
+    cmp     rcx, r15
+    jb      .s
+    mov     rax, r15
+    add     rax, [rsp + GMX_P0]
+    mov     [rsp + GMX_P0], rax
+    cmp     rax, [rsp + GMX_P1]
+    jb      .p
+    inc     r12
+    jmp     .lp
+.done:
+    GMX_OUT
+
 ; gm_attr_job(i0, i1) (tp_run): items r * heads + h of gemma_chunk's first
 ; rows (gmr_*): gqa_attn_ctx's item h of row r, on a copy of g_ctx with the
 ; row's q and output and a score buffer of its own (positions below
@@ -3219,7 +3688,13 @@ gm_phase:
     mov     rsi, r13
     mov     rdi, [rel gmp_ent]
     call    gm_moe_rt
-    add     rsp, 16
+    add     rsp, 8
+    pop     rdi                         ; xe
+    mov     rdx, [rel gmp_ent]
+    cmp     byte [rdx + GM_WT + 6], GM_WTG
+    jb      .ret
+    mov     rsi, r12                    ; rows in groups: quantized here
+    call    gmx_xq
     jmp     .ret
 .mc:                                    ; xb += rmsnorm(sum of the k outputs, w2), xb
     mov     r15, [rbx + CTX_DIM]        ; = rmsnorm(xb, w1) first
@@ -3381,6 +3856,13 @@ gmj_rsgu:       resq 1
 gmj_rsdn:       resq 1
 gmj_ds:         resq 1
 gmc_mxr:        resq 1                  ;   chunks (per row): the router's input, the experts'
+gmx_ent:        resq 1                  ; gmx_run: the layer entry, experts with rows, the slots of
+gmx_na:         resq 1                  ;   the rows' xe, of the pairs' h, bytes of a slot
+gmx_sx:         resq 1
+gmx_sh:         resq 1
+gmx_sxb:        resq 1
+gmx_shb:        resq 1
+gmx_act:        resd 512
 gmc_mxe:        resq 1                  ;   input, an expert's output (per slot), the k outputs
 gmc_myt:        resq 1                  ;   (row-major, rank order), the logits, the route
 gmc_mys:        resq 1                  ;   (sel, w, lv: 16 each), gate | up (per slot), the

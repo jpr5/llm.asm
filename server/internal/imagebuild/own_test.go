@@ -1,0 +1,82 @@
+package imagebuild
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The head of a Linux program, and of a boot file, as far as they say what they are.
+func elfHead(machine uint16) []byte {
+	b := make([]byte, 64)
+	copy(b, "\x7fELF\x02\x01\x01")
+	for at, v := range map[int]uint16{16: 2, 18: machine, 52: 64, 54: 56, 58: 64} {
+		binary.LittleEndian.PutUint16(b[at:], v)
+	}
+	binary.LittleEndian.PutUint32(b[20:], 1)
+	return b
+}
+
+func peHead(machine uint16) []byte {
+	b := make([]byte, 512)
+	copy(b, "MZ")
+	b[0x3c] = 0x40
+	copy(b[0x40:], "PE\x00\x00")
+	binary.LittleEndian.PutUint16(b[0x44:], machine)
+	return b
+}
+
+func TestOwnPrograms(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	x86, arm := elfHead(62), elfHead(183)
+	engine, engineArm, server, gpu := file("asm-llm", x86), file("asm-llm-a64", arm), file("server", append(x86, 's')), file("tie-gpu", append(x86, 'g'))
+	efi := file("BOOTX64.EFI", peHead(0x8664))
+	release := func() *Parts {
+		return &Parts{List: []Part{{Name: "engine", Platform: "linux/amd64", SHA256: "release"}}}
+	}
+
+	b := &Build{Engines: []string{engine, engineArm, gpu, efi}, Servers: []string{server}, Raw: []string{"amd64"}, Say: func(string, ...any) {}}
+	p := release()
+	said, err := b.own(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, platform string
+		want           []byte
+	}{{"engine", "linux/amd64", x86}, {"engine", "linux/arm64", arm}, {"server", "linux/amd64", append(x86, 's')}, {"gpu-" + GPULinux, "linux/amd64", append(x86, 'g')},
+		{"boot", "linux/amd64", peHead(0x8664)}} {
+		part, err := p.find(c.name, c.platform, "qwen35") // whatever the model needs: nobody but its owner knows how it was built
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := part.fetch(b.Say); err != nil || !bytes.Equal(got, c.want) {
+			t.Errorf("%s for %s: %v", c.name, c.platform, err)
+		}
+		if sum := strings.TrimPrefix(digestOf(c.want), "sha256:"); said.Get(c.name+" "+c.platform) != sum {
+			t.Errorf("BUILD.JSON says of the %s: %v", c.name, said.Get(c.name+" "+c.platform))
+		}
+	}
+	for want, b := range map[string]*Build{
+		"is no engine":                    {Engines: []string{file("text", []byte("hello"))}},
+		"none is no program":              {Engines: []string{dir + "/none"}},
+		"two of the same kind":            {Engines: []string{engine, server}},
+		"goes with one disk image":        {Engines: []string{efi}},
+		"or --gpu FAMILY":                 {Engines: []string{efi}, Raw: []string{"amd64"}, Disks: []string{"nvidia-ga10x"}},
+		"no Linux program for ARM64 or x": {Servers: []string{efi}},
+	} {
+		if _, err := b.own(release()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+}

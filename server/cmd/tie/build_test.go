@@ -721,6 +721,48 @@ func TestBuildGPUDisks(t *testing.T) {
 	}
 }
 
+// Programs that the user compiled take the place of the release's, for their machine alone.
+func TestBuildOwnPrograms(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "model.gguf", string(qwen3Model(t).bytes()))
+	head := make([]byte, 64)
+	copy(head, "\x7fELF\x02\x01\x01")
+	for at, v := range map[int]byte{16: 2, 18: 62, 20: 1, 52: 64, 54: 56, 58: 64} {
+		head[at] = v
+	}
+	engine, server := write(t, b.dir, "asm-llm", string(head)+"mine"), write(t, b.dir, "my-server", string(head)+"my server")
+	o := filepath.Join(b.dir, "out")
+	code, out := b.run(model, "--skip-reference", "--engine", engine)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	_, files, _ := archive(t, filepath.Join(o, "my-model-server.oci.tar"), "amd64")
+	if files["asm-llm"] != string(head)+"mine" || files["server"] != "server linux/amd64" || !strings.Contains(files["licenses/BUILD.JSON"], `"engine linux/amd64": "`+hexSum([]byte(files["asm-llm"]))+`"`) ||
+		!strings.Contains(files["licenses/BUILD.JSON"], `"platforms": [
+   "linux/amd64"
+  ]`) {
+		t.Errorf("another engine: %.300s\n%s", files["asm-llm"], files["licenses/BUILD.JSON"])
+	}
+	// this tie knows no release: the version is the checkout's, which this test is in
+	args := []string{"build", model, "--name", "my-model", "--base", "o/r", "--license", filepath.Join(b.dir, "LICENSE"), "--out", o, "--skip-reference", "--engine", engine}
+	run := func(more ...string) (int, string) {
+		c := exec.Command(os.Args[0], append(slices.Clone(args), more...)...)
+		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "VERSION=7.7.7")
+		out, _ := c.CombinedOutput()
+		return c.ProcessState.ExitCode(), string(out)
+	}
+	if code, out := run(); code != 2 || !strings.Contains(out, "release 7.7.7 has no published server for linux/amd64.  Compile it in a checkout, and give it with --server") {
+		t.Errorf("no server: exit %d\n%s", code, out)
+	}
+	if code, out := run("--server", server); code != 0 || !strings.Contains(out, "server-my-model-v7.7.7") {
+		t.Errorf("both: exit %d\n%s", code, out)
+	}
+	if code, out := b.run(model, "--skip-reference", "--engine", model); code != 2 || !strings.Contains(out, "is no engine that TIE's make writes") {
+		t.Errorf("a model as the engine: exit %d\n%s", code, out)
+	}
+}
+
 // The disk for confidential VMs has the boot file for them, and disks alone need no container image.
 func TestBuildAttestedDisk(t *testing.T) {
 	s := newFakeRegistry(t)

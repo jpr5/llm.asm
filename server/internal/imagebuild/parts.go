@@ -34,6 +34,7 @@ type Part struct {
 	Size     int64  `json:"size"`
 	SHA256   string `json:"sha256"`            // of the program itself
 	Version  string `json:"version,omitempty"` // of firmware: its maker's
+	own      []byte // the layer, of a program that the user compiled
 }
 
 func (p *Part) file() string {
@@ -65,7 +66,7 @@ var (
 )
 
 var errNoParts = errors.New("this tie was built from source, and knows no published engine.  Take tie from a release, " +
-	"or compile the engine: --from-source, in a checkout")
+	"or compile the engine and the server in a checkout, and give them there: --engine FILE --server FILE")
 
 // ReleaseParts reads the program's own list, or a file of the same form.
 func ReleaseParts(file string) (*Parts, error) {
@@ -102,11 +103,15 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 		}
 	}
 	if f, ok := strings.CutPrefix(name, "boot-gpu-"); ok {
-		return nil, fmt.Errorf("release %s has no published boot file for a disk with %s.  Compile it: --from-source, in a checkout", p.Version, f)
+		return nil, fmt.Errorf("release %s has no published boot file for a disk with %s.  Compile it (sh scripts/gpu/bm.sh %s, in a checkout), and give it with --engine", p.Version, f, f)
 	}
-	what := map[string]string{firmwarePart: "firmware of NVIDIA's", "engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
+	if name == firmwarePart {
+		return nil, fmt.Errorf("release %s has not published NVIDIA's firmware, which the disk needs.  Get it with sh scripts/gpu/firmware.sh fetch in a checkout, and build there", p.Version)
+	}
+	what := map[string]string{"engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
 		"boot": "boot file for " + arch, "boot-attest": "boot file with attestation for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
-	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it: --from-source, in a checkout", p.Version, what, platform)
+	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it in a checkout, and give it with %s", p.Version, what, platform,
+		map[bool]string{true: "--server", false: "--engine"}[strings.HasPrefix(name, "server")])
 }
 
 // CacheDir is where downloads are kept: TIE_CACHE, or ~/.cache/tie.
@@ -149,7 +154,10 @@ func (p *Part) layer(say func(string, ...any)) (*blob, map[string][]byte, error)
 		return nil, nil, err
 	}
 	kept := filepath.Join(dir, strings.Replace(p.Layer, ":", "-", 1))
-	b, err := os.ReadFile(kept)
+	b := p.own
+	if b == nil {
+		b, err = os.ReadFile(kept)
+	}
 	if err != nil || digestOf(b) != p.Layer {
 		say("# fetching the %s for %s (%.1f MB) from %s", p.Name, p.Platform, float64(p.Size)/1e6, p.Repo)
 		r, err := newRegistry(p.Repo, false)

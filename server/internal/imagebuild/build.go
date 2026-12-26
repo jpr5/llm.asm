@@ -30,8 +30,10 @@ type Build struct {
 	Disks                      []string // also a disk without an operating system for each of these families of GPUs
 	PLE                        string   // with GPU or Disks: a Qwen4 model's second file
 	AMI                        bool     // also a private machine image at AWS of each disk
+	Engines, Servers           []string // programs that the user compiled, in place of the release's
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
+	EnginePlatforms            bool   // Platforms only stands for what Engines are for, if there are some
 	Command                    string // for BUILD.JSON
 	Say                        func(format string, a ...any)
 
@@ -105,6 +107,15 @@ func (b *Build) prepare() error {
 	}
 	if b.SHA256 != "" && !hex64.MatchString(b.SHA256) {
 		return refuse("--sha256 %s: want 64 hex digits, in lower case", b.SHA256)
+	}
+	if b.EnginePlatforms && len(b.Platforms) > 0 {
+		l, err := b.ownPlatforms()
+		if err != nil {
+			return err
+		}
+		if l != nil {
+			b.Platforms = l
+		}
 	}
 	for _, p := range b.Platforms {
 		if p != "linux/arm64" && p != "linux/amd64" {
@@ -287,9 +298,13 @@ func (b *Build) Run() error {
 		return err
 	}
 	parts, err := ReleaseParts(b.Parts)
-	if errors.Is(err, errNoParts) && len(b.Compiled) > 0 && len(b.Platforms)+len(b.Raw)+len(b.Disks) == 0 && !b.GPU && b.SkipReference {
+	if errors.Is(err, errNoParts) && (len(b.Engines)+len(b.Servers) > 0 || len(b.Compiled) > 0 && len(b.Platforms)+len(b.Raw)+len(b.Disks) == 0 && !b.GPU && b.SkipReference) {
 		parts, err = checkoutParts() // nothing is taken from a release
 	}
+	if err != nil {
+		return err
+	}
+	own, err := b.own(parts)
 	if err != nil {
 		return err
 	}
@@ -501,6 +516,9 @@ func (b *Build) Run() error {
 	}
 
 	m := b.manifest(parts, sha, st.Size(), inSHA, ref)
+	if len(own.keys) > 0 {
+		m.Get("engine").(*Object).Set("own", own)
+	}
 	forms := []string{"server"}
 	if len(b.Platforms) == 0 {
 		forms = nil

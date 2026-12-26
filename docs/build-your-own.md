@@ -31,11 +31,9 @@ There are two programs, and they build the same image from the same model.
 | Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | yes, in a checkout | yes |
 | An AMI, `--ami` | yes, also of the disks for NVIDIA GPUs | yes, of the raw images |
 | Rows of our own releases, `--row` | yes, in a checkout | yes |
-| An engine or a server that you changed | no | yes |
+| An engine or a server that you changed | yes, the files that you compiled ([below](#an-engine-that-you-changed)) | yes |
 
-**The program `tie` is attached to each release from v0.8.7 on.**  For an earlier one, use `scripts/tie build` in a checkout of its tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so.  `check`, `raw-memory`, `chip` and `verify` work.
-
-`tie build --from-source`, in the folder of a checkout, runs `scripts/tie build` with the same options.
+**The program `tie` is attached to each release from v0.8.7 on.**  For an earlier one, use `scripts/tie build` in a checkout of its tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so, unless you give it [programs of your own](#an-engine-that-you-changed).  `check`, `raw-memory`, `chip` and `verify` work.
 
 ## Before you start
 
@@ -103,7 +101,7 @@ The options are the same for `scripts/tie build`, but where the table names one 
 | `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--out DIR` | another folder than `build/tie/NAME/` |
 | `--skip-reference` | no reference answer |
-| `--from-source` | `tie` only: compile, with `scripts/tie build` |
+| `--engine FILE`, `--server FILE` | `tie` only: programs that you compiled, in place of the release's ([below](#an-engine-that-you-changed)) |
 | `--attest` | the server image can attest on an AMD SEV-SNP or Intel TDX confidential VM, or on AWS Graviton, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
 | `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. In a checkout with Docker also `amd-v710`, for AMD's Radeon PRO V710 ([docs](GPU-AMD.md)), and `nvidia-ga10x` and `nvidia-ad10x`, which run without NVIDIA's driver: no release publishes their programs, so they are compiled |
 | `--gpu FAMILY` | also the disk without an operating system for an NVIDIA GPU: `nvidia-ga10x` (A10G), `nvidia-ad10x` (L4, L40S), `nvidia-gb20x` (Blackwell), or several with commas.  With `--form gpu` the disks alone.  They carry NVIDIA's firmware for the GPU, unmodified, with NVIDIA's licence beside it: whoever you give a disk to has to get both |
@@ -125,6 +123,26 @@ The same input gives the same image from `tie build`, bit for bit: the times in 
 `scripts/tie build` with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
 
 Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAME server` with your own key, or keyless from your CI.
+
+## An engine that you changed
+
+Compile it in a checkout and give the file to `tie build`:
+
+```bash
+make -C llm.asm
+tie build FILE.gguf --name NAME --base REPO --license FILE --engine llm.asm/build/asm-llm
+```
+
+`tie` sees in the file which machine it's for, and builds for that machine alone unless you say otherwise with `--platforms`.  What you don't give is the release's.  Give the option once for each file.
+
+| What you changed | What to give |
+|---|---|
+| the engine for x86-64 or ARM64 | `--engine asm-llm` |
+| the engine of the container for NVIDIA GPUs | `--engine tie-gpu`, under that name |
+| the engine in a disk without an operating system | `--engine BOOTX64.EFI` or `BOOTAA64.EFI`, with the one `--raw` or `--gpu` disk it's for |
+| the server | `--server FILE` |
+
+`BUILD.JSON` then has the sha256 of each of your programs, under `own` in `engine`, beside the version and commit of the release.  A `tie` that you built from source knows no release.  In a checkout it takes the version and commit from there, needs `--server` too for a container, and takes NVIDIA's firmware from where `sh scripts/gpu/firmware.sh fetch` puts it.
 
 ## What is checked
 

@@ -1,16 +1,12 @@
 package main
 
 // tie build MODEL.gguf: a container image of a model of the user's own, from the engine
-// and the server that this release published. scripts/tie build compiles them, in a
-// checkout; the images have the same files, settings and labels
-// (scripts/dist/test_tie_build.py compares them).
+// and the server that this release published, or that the user compiled.
 
 import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -46,7 +42,8 @@ func cmdBuild(args []string) (bool, error) {
 	fs.BoolVar(&b.SkipReference, "skip-reference", false, "no reference answer: nothing here runs the engine")
 	fs.BoolVar(&b.EmuCheck, "emulated-check", false, "also load the file with the other platform's engine, under emulation (slow)")
 	oneVar(fs, &b.Parts, "parts", "take the engine and the server from this list instead of the release's own (scripts/dist/parts.py)")
-	source := fs.Bool("from-source", false, "compile the engine and the server: runs scripts/tie build in the checkout you are in")
+	fs.Var((*list)(&b.Engines), "engine", "an engine that you compiled, in place of the release's: asm-llm, tie-gpu, or a disk's BOOTX64.EFI or BOOTAA64.EFI; give the option once for each")
+	fs.Var((*list)(&b.Servers), "server", "a server that you compiled, in place of the release's; once for each platform")
 	gpu := fs.String("gpu", "", "also a disk without an operating system for these GPUs: nvidia-ga10x (A10G), nvidia-ad10x (L4, L40S), nvidia-gb20x (RTX PRO 6000 Blackwell); "+
 		"with --form container the container for NVIDIA GPUs instead, nvidia-linux, or in a checkout nvidia-ga10x, nvidia-ad10x (without NVIDIA's driver) and amd-v710")
 	form := fs.String("form", "server", "raw or gpu: the disks alone, without container images; container: what --gpu makes")
@@ -57,15 +54,12 @@ func cmdBuild(args []string) (bool, error) {
 	dry := fs.Bool("dry-run", false, "with --row: say what the scripts would do")
 	args = barePush(args)
 	l := files(fs, args)
-	if *source {
-		return fromSource(args)
-	}
 	list := func(s string) []string {
 		return slices.DeleteFunc(strings.Split(s, ","), func(x string) bool { return x == "" })
 	}
 	if *row != "" {
-		if len(l) != 0 || *raw != "" || b.AMI || given(fs, "platforms") || b.Push != "" && b.Push != ownRepository {
-			return false, errors.New("--row builds a row of models.tsv in the one form that --form names: it takes no model file, --raw, --platforms, --ami or a name for --push " +
+		if len(l) != 0 || *raw != "" || b.AMI || given(fs, "platforms") || given(fs, "engine") || given(fs, "server") || b.Push != "" && b.Push != ownRepository {
+			return false, errors.New("--row builds a row of models.tsv in the one form that --form names: it takes no model file, --raw, --platforms, --engine, --server, --ami or a name for --push " +
 				"(REGISTRY, OWNER and IMAGE_NAME say where: docs/DISTRIBUTION.md)")
 		}
 		r := &imagebuild.Row{Name: *row, Form: *form, GPU: list(*gpu), Attest: b.Attest, Push: b.Push != "", SkipReference: b.SkipReference, DryRun: *dry, Say: b.Say}
@@ -110,6 +104,7 @@ func cmdBuild(args []string) (bool, error) {
 	}
 	b.Model, b.TemplateAs = l[0], *as
 	b.Platforms, b.Raw = list(*platforms), list(*raw)
+	b.EnginePlatforms = !given(fs, "platforms")
 	err := b.Run()
 	return err == nil, err
 }
@@ -132,19 +127,4 @@ func barePush(args []string) []string {
 		}
 	}
 	return args
-}
-
-// fromSource hands over to the checkout this is run in, which compiles.
-func fromSource(args []string) (bool, error) {
-	if _, err := os.Stat("scripts/tie"); err != nil {
-		return false, errors.New("--from-source compiles what is in a checkout: run it in the folder that has scripts/tie")
-	}
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--from-source" || a == "-from-source" })
-	c := exec.Command("python3", append([]string{"scripts/tie", "build"}, args...)...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err := c.Run()
-	if x := new(exec.ExitError); errors.As(err, &x) {
-		os.Exit(x.ExitCode())
-	}
-	return err == nil, err
 }

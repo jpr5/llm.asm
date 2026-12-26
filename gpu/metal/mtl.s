@@ -822,6 +822,7 @@ kernel_names:
         .asciz  "k_moe_gath"
         .asciz  "k_moe_route_t"
         .asciz  "ko_bias"
+        .asciz  "k_mv_q80_h"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

@@ -294,6 +294,7 @@ kernel void k_norm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
 //   IN_X     x as it is
 //   IN_SWI   silu(x) * x2 (the down projection reads gate and up)
 //   IN_NORM  rmsnorm(x) * nw: each threadgroup takes the sum of squares
+//   IN_HALF  x as half values
 // flags bit 1 (runtime): y += result (the residual projections).
 // ----------------------------------------------------------------------------
 #ifndef MV_NSG
@@ -301,10 +302,12 @@ kernel void k_norm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
 #endif
 #define IN_X    0
 #define IN_SWI  1
+#define IN_HALF 2
 #define IN_NORM 4
 
 template <int FL>
 static inline float4 mv_in(device const float *x, device const float *x2, device const float *nw, float rs, uint i) {
+    if (FL == IN_HALF) return float4(*(device const half4 *)((device const half *)x + i));
     float4 v = *(device const float4 *)(x + i);
     if (FL == IN_SWI) {
         float4 u = *(device const float4 *)(x2 + i);
@@ -643,6 +646,7 @@ MV_INST("k_mv_q6k_n", k_mv_q6k, MV_NR, IN_NORM)
 MV_INST("k_mv_q80",   k_mv_q80, MV_NR, IN_X)
 MV_INST("k_mv_q80_s", k_mv_q80, MV_NR, IN_SWI)
 MV_INST("k_mv_q80_n", k_mv_q80, MV_NR, IN_NORM)
+MV_INST("k_mv_q80_h", k_mv_q80, MV_NR, IN_HALF)
 // two rows per simdgroup: for the narrow matrices (twice the threadgroups,
 // a shorter tail before the next barrier); pack.s picks them by M
 MV_INST("k_mv_q4k_r2",   k_mv_q4k, 2, IN_X)
@@ -2064,6 +2068,7 @@ kernel void ko_fa(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(
 
 // One token: k_attn_dec's online softmax with heads of 64.  A threadgroup per (head, chunk of positions),
 // 4 simdgroups; each takes 16 keys at a time, 2 lanes a key (32 dims each), V rows 2 dims a lane.
+// The output, here and in ko_attn_red: half values, for the product that reads it.
 kernel void ko_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                     constant OaArgs &a [[buffer(2)]],
                     uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
@@ -2113,7 +2118,7 @@ kernel void ko_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
         O += ((threadgroup float *)&osum[i][0])[tid] * e;
     }
     if (a.nchunks == 1) {
-        ((device float *)(A + a.o))[hq * OHD + tid] = O / (L + exp(((device const float *)(W + a.snk))[hq] - M));
+        ((device half *)(A + a.o))[hq * OHD + tid] = half(O / (L + exp(((device const float *)(W + a.snk))[hq] - M)));
     } else {
         device float *pp = (device float *)(A + a.part) + ((ulong)hq * a.nchunks + tg.y) * (OHD + 4);
         if (tid == 0) { pp[0] = M; pp[1] = L; }
@@ -2134,7 +2139,7 @@ kernel void ko_attn_red(device const uchar *W [[buffer(0)]], device uchar *A [[b
         L += q[1] * e;
         O += q[4 + tid] * e;
     }
-    ((device float *)(A + a.o))[tg * OHD + tid] = O / L;
+    ((device half *)(A + a.o))[tg * OHD + tid] = half(O / L);
 }
 
 // One token's experts of MXFP4 rows (or a few rows'): k_moe_gu's and k_moe_down's work, four rows a

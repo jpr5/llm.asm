@@ -29,7 +29,7 @@
 pack_rows:
         // gpt-oss: biases, heads of 64, a window, sinks
         ROW  OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_MH,  PC_ANY,  K_OROPE, PF_OSS, args_orope
-        ROW  OP_ATTENTION,  WT_ANY, FMT_MH,  FMT_F32, PC_ONE,  K_OATTN, PF_OSS, args_oattn
+        ROW  OP_ATTENTION,  WT_ANY, FMT_MH,  FMT_MH,  PC_ONE,  K_OATTN, PF_OSS, args_oattn
         ROW  OP_ATTENTION,  WT_ANY, FMT_MH,  FMT_F32, PC_MANY, K_OFA,   PF_OSS, args_oattn
         EROW OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_XOROPE, PF_OSS, args_orope
         EROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_Q8E, PC_ANY,  K_XOATTN, PF_OSS, args_xoattn
@@ -96,7 +96,8 @@ pack_rows:
         ROW OP_MATMUL,    WT_Q5_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q5K+2), 0, args_mv
         ROW OP_MATMUL,    WT_Q8_0, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q80,     PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q8_0, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q80+1), PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q8_0, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q80+2), 0, args_mv
+        ROW OP_MATMUL,    WT_Q8_0, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q80+2), 0, args_mvn
+        ROW OP_MATMUL,    WT_Q8_0, FMT_MH,    FMT_F32, PC_ONE, K_MV_Q80H, PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q4_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q4K,  PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q4_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q4K, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q6_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q6K,  PF_ADDT, args_mm
@@ -350,6 +351,79 @@ args_norm:
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
+
+// one token's product of a deferred norm.  With many rows (gpt-oss's q | k | v, a Q8_0
+// head): the normed row first, as half values, in the activation's own row, then the
+// product.  Else every simdgroup reads x, the norm's weights and the partial sums of x^2
+// in f32 again: more bytes than its four rows of weights have.
+args_mvn:
+        ldr     w9, [x0, #OPA_M]
+        mov     w10, #MVN_MINM
+        cmp     w9, w10
+        b.lo    args_mv
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        str     x23, [sp, #48]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        ldr     w0, [x19, #OPA_IN]
+        bl      ops_actrec
+        mov     x23, x0
+        ldr     w0, [x23, #AR_SRC]
+        bl      ops_actrec
+        add     x9, x22, #LD_ARGS
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x9, #NA_X]
+        str     x1, [x9, #NA_T]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x9, #NA_LDX]
+        ldr     x1, [x23, #AR_OFF]
+        str     x1, [x9, #NA_Y]
+        ldr     w1, [x23, #AR_LD]
+        lsl     w1, w1, #1
+        str     w1, [x9, #NA_LDY]
+        ldr     x1, [x23, #AR_W]
+        str     x1, [x9, #NA_W]
+        ldr     w1, [x19, #OPA_K]
+        str     w1, [x9, #NA_N]
+        mov     w1, #1
+        str     w1, [x9, #NA_ROWS]
+        str     w1, [x9, #NA_FLAGS]             // y in half
+        str     w1, [x22, #LD_GX]
+        str     w1, [x22, #LD_GY]
+        ldr     w1, [x23, #AR_EPS]
+        str     w1, [x9, #NA_EPS]
+        str     wzr, [x9, #NA_ROW0]
+        mov     w1, #K_NORM
+        str     w1, [x22, #LD_KERNEL]
+        str     wzr, [x22, #LD_TGM]
+        mov     w1, #NA_SIZE
+        str     w1, [x22, #LD_BYTES]
+        mov     w1, #256
+        str     w1, [x22, #LD_TPT]
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x21
+        add     x3, x22, #LD_SIZE
+        bl      args_mv
+        add     x9, x22, #LD_SIZE               // it reads that row instead
+        ldr     x1, [x23, #AR_OFF]
+        str     x1, [x9, #(LD_ARGS + MV_X)]
+        str     xzr, [x9, #(LD_ARGS + MV_NW)]
+        str     xzr, [x9, #(LD_ARGS + MV_SSQ)]
+        str     wzr, [x9, #(LD_ARGS + MV_NSS)]
+        mov     w1, #K_MV_Q80H
+        str     w1, [x9, #LD_KERNEL]
+        mov     x0, #2
+        ldr     x23, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
 
 args_mv:
         AW_ENTER

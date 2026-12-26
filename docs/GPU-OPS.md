@@ -392,8 +392,8 @@ after one chunk of 1,999 0.003.
 
 A prompt goes in chunks of up to 2,048 tokens if their buffers fit beside the model and the
 context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.  A
-context that `CTX_LEN=auto` finds gives up at most an eighth of itself for larger chunks
-(`rows_fit` in `prog.asm`), one that you ask for gives up nothing:
+context that `CTX_LEN=auto` finds leaves room for larger chunks ([how](#the-context-by-itself)),
+one that you ask for gives up nothing (`rows_fit` in `prog.asm`).  The engine found these at the time:
 
 | card | mode | context | chunks of up to |
 |---|---|---|---|
@@ -1054,7 +1054,7 @@ The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
 `k_moe_grouped_iq4xs_hmma` for a chunk of 16 or more) with Q4_K or Q5_K downs,
 and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
-which `size_context` rounds down to 2,048.
+which `size_context` rounds down to 2,048 by itself.
 
 *Past them:* the A10G and the L4 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
 The L40S hasn't run that yet and ends at 2,048, as any other card does; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
@@ -1404,9 +1404,9 @@ bytes for both families, the sample and 900 random programs, with NASM
 2. plan the tensors (types checked, layouts placed: the pack's in
    declaration order, layer-major; GGUF's in place), size the context (a
    host's, `bm_env` `QE_MAX_SEQ`, as asked, bounded by the program's cap:
-   `tieops` `TIE_MAX_SEQ=N` gives N positions, not rounded; else the cap
-   rounded down to a power of two, halved until the KV cache fits), upload,
-   derive layouts.
+   `tieops` `TIE_MAX_SEQ=N` gives N positions, not rounded; else the most
+   that fit, in steps of 512 ([the context](#the-context-by-itself))),
+   upload, derive layouts.
 3. allocate activations, states, RoPE tables, the forms the family's rows
    read (`pack_forms`; the dense rows keep the one-row Q8_1 form in the
    prompt rows' storage, `PF_SHARE_Q81`, as the dense engine does), the
@@ -1495,6 +1495,28 @@ When a pass fails, each request in it ends with ERROR 16.
 Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in pieces.  In fast mode only whole chunks count, and a piece is none.
 Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
 `make test-gpu-slots-worker` checks the frames without a GPU.
+
+### The context by itself
+
+Without `TIE_MAX_SEQ` (the container: `CTX_LEN=auto`) `size_context` takes the most positions that fit the card's
+free memory beside the model, its buffers and the rows that the pack makes, in steps of 512 (`ctx_best`), 2,048 at
+least, and says how many (`ops: context N`).  It takes no more than
+
+- the model's own context, and 262,144 (`CTX_OWN`).  Phi's stays at 4,096: the engine doesn't read its factors for longer ones;
+- in exact mode what the kernels for shorter caches read: 40,960 (`CTX_X`), 32,768 for Gemma 4, 48,128 for Muse Glimmer and
+  Nemotron 3.5 Lightning, which have none past it.  gpt-oss, Inkling 2, Qwen3.5-4B and Qwen3.8-27B have 65,536, which older kernels
+  read.  `CTX_LEN` may ask for more, up to `pack_ctx_max`, and the engine's line says how many;
+- 32,768 for Qwen4, and for Qwen3.5's and 3.6's mixtures in exact mode.
+
+Fast mode's kernels are the same at every length.  A file that can have larger chunks (`g_rows_fit`) gets the largest
+that leave seven eighths of the power of two that fits beside the whole reserve with chunks of 512, so that a longer
+context makes no chunk of fast mode's smaller.  In exact mode they also have to leave 16,384
+positions, or 8,192 with chunks below the largest (`CTX_WANT`, `CTX_LEAST`).  Exact mode's kept experts'
+rows take what's free after the context.  `make test-gpu-contexts` records the graphs.
+
+With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
+recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
+says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both.
 
 ## Kernel packs
 

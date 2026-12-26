@@ -13,7 +13,7 @@
 ;   tieops MODEL.gguf bench PP TG R prefill of PP tokens and TG decoded
 ;                                   tokens after them, R runs, times
 ;                                   (stderr)
-;   tieops MODEL.gguf encode FILE   FILE's bytes through the tokenizer: IDS
+;   tieops MODEL.gguf encode FILE [FILE ..]  each FILE's bytes (64 KiB at most) through the tokenizer: IDS, a line a file
 ;   tieops MODEL.gguf score FILE LEN FIRST STEP [FIRST STEP ..]
 ;                                   FILE's ids as sequences of LEN, each from
 ;                                   an empty context: a prompt call of FIRST
@@ -113,7 +113,7 @@ default rel
 %define LO_STEP         40
 %define LO_INFO         56
 %define LI_CTX_MAX      24
-%define MAX_IDS         65536
+%define MAX_IDS         262144
 %define PROF_BYTES      (64 << 20)      ; TIE_PROF's buffer: the encoder's per-slot
                                         ; table (enc_prof_meta bytes), then records
 
@@ -876,11 +876,15 @@ null_wait:
     ret
 
 ; ---------------------------------------------------------------------------
-; encode FILE: the file's bytes through the model's tokenizer (llm_ops
-; encode, no template); prints IDS:a,b,c
+; encode FILE [FILE ..]: each file's bytes through the model's tokenizer (llm_ops
+; encode, no template; 64 KiB of text at most); prints IDS:a,b,c, a line a file
 encode:
+    mov r14d,3                          ; argv: FILE
+.file:
     mov rax,[rel argv]
-    mov rdi,[rax+24]
+    mov rdi,[rax+r14*8]
+    push r14
+    push r14
     call sys_openat_ro
     test rax,rax
     js usage
@@ -928,6 +932,11 @@ encode:
 .d: mov edi,1
     lea rsi,[rel s_nl]
     call write_cstr
+    pop r14
+    pop r14
+    inc r14
+    cmp r14,[rel argc]
+    jb .file
     xor edi,edi
     call sys_exit_group
 

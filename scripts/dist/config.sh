@@ -183,10 +183,6 @@ EOF
 	[ "$PLE_FILE" != "$PIN_FILE" ] || die "$_pins: the model and its PLE table have one file name"
 	return 0
 }
-# row_ctx: the default context (CTX_LEN) of a fetch row's image. The server's
-# own default is 2,048 tokens, small because every slot holds a cache of it. Qwen4 runs
-# one sequence and needs a 64 GB machine anyway: 8,192 take it to 32.2 GiB.
-row_ctx() { case $R_MODEL in qwen4-35b-a3b) echo 8192 ;; *) echo 2048 ;; esac; }
 # weights_license: the licence of the row's weights, as the labels name it
 weights_license() {
 	case $R_KIND:$R_MODEL in

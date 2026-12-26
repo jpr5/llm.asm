@@ -210,12 +210,12 @@ copy. The copy also adds load time: 0.18-0.37 s instead of 0.08-0.15 s for a
 16-token run.
 
 The KV cache is an anonymous mapping sized for the full context (`-c`,
-`CTX_LEN`, default 2048: about 470 MB for Qwen3-0.6B); its pages become
+`CTX_LEN`: about 470 MB for Qwen3-0.6B at 2,048 tokens); its pages become
 resident as the context fills, so a long conversation adds up to that much
 to the numbers above.
 
-Larger models (estimates: the mapped file, plus the KV cache at the default
-context of 2048, plus the embedding again when the weights are copied;
+Larger models (estimates: the mapped file, plus the KV cache at a
+context of 2,048, plus the embedding again when the weights are copied;
 measured short-prompt figures are in [docs/MODELS.md](../docs/MODELS.md)):
 
 | model | no copy, short prompt | no copy, full context | with copy, full context |
@@ -231,7 +231,7 @@ reserves 2048 MiB.
 
 The server listens on port 8080 (`LISTEN`, default `:8080`). Every setting
 is a flag or an environment variable; the ones most often changed are
-`THREADS` (0 = automatic), `CTX_LEN` (2048), `QUEUE_SIZE` (4),
+`THREADS` (0 = automatic), `CTX_LEN` (8192, or what the free memory holds), `QUEUE_SIZE` (4),
 `REQUEST_TIMEOUT` (5m), `DEFAULT_MAX_TOKENS` (512), `MODEL_NAME`
 (`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. The engine's mode flags change only how prompt chunks read Q4_K weights; with the Q8_0 weights of the released images every mode gives exact output ([server/README.md](../server/README.md#engine-mode)). `TIE_EXACT=1` keeps exact mode for Q4_K weights. Keep `QUEUE_SIZE` short
 behind a load balancer and make it long for a single instance:

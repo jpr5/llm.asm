@@ -1280,10 +1280,10 @@ check "build-push ple: the table's URL, with its folder" out_has "PLE_URL=https:
 check "build-push ple: its file name, sha256 and size" sh -c "grep -q 'PLE_FILE=Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf' '$T/out' && grep -q 'PLE_SHA256=419b9385' '$T/out' && grep -q 'PLE_SIZE=11520258240' '$T/out'"
 check "build-push ple: the label of the table's sha256" out_has "model.ple.sha256=419b9385"
 check "build-push ple: the x86 engine's Qwen3.5 build" out_has "MODEL_ARCH=qwen35"
-check "build-push ple: an 8,192-token context" out_has "CTX_LEN=8192"
 reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push ple: nothing of it in another fetch row" sh -c "! grep -q 'PLE_' '$T/out'"
-check "build-push fetch: the server's default context" out_has "CTX_LEN=2048"
+check "build-push fetch: the default context is the Dockerfile's" sh -c "! grep -q CTX_LEN '$T/out'"
+check "Dockerfile: the default context is the server's" sh -c "grep -qx 'ARG CTX_LEN=8192' '$SRC/Dockerfile' && grep -q '\"CTX_LEN\", 8192,' '$SRC/server/main.go'"
 reset; runs sh "$D/licenses.sh" "$QR" server "$T/lic-q4"
 check "licenses ple: written" rc_is 0
 check "licenses ple: the model" grep -q '^Model weights: Qwen/Qwen4-35B-A3B (Alibaba Cloud, Qwen team)' "$T/lic-q4/NOTICE.TXT"

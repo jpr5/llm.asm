@@ -1055,10 +1055,13 @@ The loader reads the weights into memory once, in the layout the selected kernel
 | | Qwen3-0.6B | Qwen3-1.7B | Qwen3-4B |
 |---|---:|---:|---:|
 | KV cache per position | 224 KiB | 224 KiB | 288 KiB |
-| KV cache at the default `-c 2048` | 448 MiB | 448 MiB | 576 MiB |
+| KV cache at the engine's default, `-c 2048` | 448 MiB | 448 MiB | 576 MiB |
+| KV cache at the server's default, `CTX_LEN=8192` | 1.75 GiB | 1.75 GiB | 2.25 GiB |
 | Estimate, full context of 2048 | 1.1 GB | 2.3 GB | 4.9 GB |
 | Measured on Graviton with the file mapped, short prompt, kernel without a copy | 0.63 GB (631 MB) | 1.8 GB | 4.2 GB |
 | The same, kernel that copied the weights | 0.85 GB (849 MB) | 2.2 GB | 4.7 GB |
+
+The server's 8,192 tokens take 2.25 GiB a slot with Qwen3-8B, 2 GiB with Llama 3.1 8B and Mistral 7B, 1.5 GiB with Qwen3-30B-A3B, 768 MiB with gpt-oss-20b, 512 MiB with Qwen3.5-4B, and 320 MiB with Qwen3.5-35B-A3B, 3.6-35B-A3B and Qwen4-35B-A3B, once a request fills them.  Where less memory is free, the engine takes a shorter context ([USAGE.md](USAGE.md#context-length)).
 
 The KV figures are for 32-bit floats (exact mode); `--kv f16`, the default with `--fast` and `--fast-prompt`, halves them, and `--kv q8` takes 17/64 of them. Peak RSS after a 6,100-token prompt at `-c 8192` on c7i.4xlarge, `--kv f32` / `--kv f16`: Qwen3-0.6B Q8_0 2.08 / 1.40 GB, Qwen3-1.7B Q8_0 3.25 / 2.57 GB, Mistral-7B Q4_K_M 6.69 / 5.83 GB, Qwen3-8B Q8_0 10.44 / 9.56 GB (c7a within 0.01 GB).
 

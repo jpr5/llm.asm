@@ -207,7 +207,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
-	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens; auto: the model's own, as far as memory holds its KV cache (the engine lowers any context to that, and READY and /v1/models report it)")
+	num(&c.CtxLen, "ctx", "CTX_LEN", 8192, "context length (KV cache) in tokens; auto: the model's own; the engine lowers any context to the model's own and to what the free memory holds of its KV cache, and READY and /v1/models report it")
 	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")

@@ -257,7 +257,6 @@ if [ "$R_KIND" = fetch ]; then
 	flag --build-arg; flag "MODEL_SHA256=$PIN_SHA"
 	flag --build-arg; flag "MODEL_SIZE=$PIN_SIZE"
 	flag --build-arg; flag "MODEL_FILE=$PIN_FILE"
-	flag --build-arg; flag "CTX_LEN=$(row_ctx)"
 	if [ -n "$PLE_URL" ]; then
 		label "$LABEL_NS.model.ple.sha256" "$PLE_SHA"
 		label "$LABEL_NS.model.ple.bytes" "$PLE_SIZE"

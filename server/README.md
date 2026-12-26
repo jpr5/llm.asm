@@ -499,7 +499,7 @@ asked alone.
   request must fit one engine frame (1 MiB) and the engine's prompt buffer
   (the larger of 8,192 tokens and `CTX_LEN`); every delimiter takes one slot
   and every piece of text as many as it has tokens. The state plus any one
-  question must also fit the context (`CTX_LEN`, default 2048 tokens; the
+  question must also fit the context (`CTX_LEN`, default 8,192 tokens; the
   export's `--max-seq-len`, default 4096, is the ceiling). Longer requests
   get 422.
 - At most 1024 markers per request: one per question, one per option and one
@@ -713,7 +713,7 @@ request's timeout or when its client goes away.
 
 Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
 floats where the server starts the engine with `--fast`, `--fast-prompt` or
-`--fast-native` (Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
+`--fast-native` (Qwen3-0.6B 112 KiB per token, 896 MiB at 8,192 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
 `--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
 follows the requests that are running. The engine lowers its context to
@@ -918,7 +918,7 @@ Every flag has an environment variable; the flag wins.
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
-| `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
+| `-ctx` | `CTX_LEN` | 8192 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
 | `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |

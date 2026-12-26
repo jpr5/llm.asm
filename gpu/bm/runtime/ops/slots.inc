@@ -53,6 +53,8 @@ section .rodata
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
 s_sl_gm_fast:   db "ops: several requests at a time: not yet for Gemma in fast mode (exact mode has them; for a test: TIE_SLOTS_UNTRIED=t)", 10, 0
+s_sl_few:       db "ops: requests at a time: ", 0
+s_sl_few2:      db ", as many as fit with 2048 tokens each", 10, 0
 s_sl_shared:    db "@attention.shared_kv_layers", 0
 s_sl_fit:       db "ops: a pass that doesn't fit: too many requests or rows, one twice, or one past its context", 10, 0
 
@@ -184,6 +186,33 @@ sl_times:
     mov eax,[rel sl_n]
     imul rdi,rax
     pop rax
+.r: ret
+
+; sl_fewer() -> CF clear: one request at a time fewer, or CF set: it's one already
+sl_fewer:
+    cmp dword [rel sl_n],2
+    jb .r
+    dec dword [rel sl_n]
+    cmp dword [rel sl_n],2
+    jae .r
+    mov dword [rel sl_n],0
+    clc
+.r: ret
+
+; sl_said(edi = sl_n before the context was chosen): a line when there are fewer now.  Keeps rbx
+sl_said:
+    cmp edi,[rel sl_n]
+    je .r
+    sub rsp,8
+    lea rdi,[rel s_sl_few]
+    call say
+    mov edi,[rel sl_n]
+    cmp edi,1
+    adc edi,0                           ; (0: one)
+    call say_dec
+    lea rdi,[rel s_sl_few2]
+    call say
+    add rsp,8
 .r: ret
 
 %define SL_HEADS        (48 << 20)

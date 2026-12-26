@@ -695,16 +695,16 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	if c.QueueSize != 3 || c.Threads != 16 || c.RequestTimeout != 7*time.Second || c.ModelPath != "/m.asmbin" || c.DefaultTopP != 0.5 {
 		t.Fatalf("%+v", c)
 	}
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 2048 -t 16 --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 8192 -t 16 --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = "--fast-prompt"
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 2048 -t 16 --fast-prompt --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 8192 -t 16 --fast-prompt --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = ""
 	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
-	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 2048 -t %d --worker", defaultThreads(cpuCount()))
+	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 8192 -t %d --worker", defaultThreads(cpuCount()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
 	}

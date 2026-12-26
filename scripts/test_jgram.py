@@ -239,6 +239,8 @@ INVALID = [
     b'{"properties": {"a": {"type": "string"}}, "additionalProperties": true}',
     b'{"properties": {"a": {"type": "string"}}, "additionalProperties": {"type": "string"}}',
     b'{"properties": {"a": {"type": "string"}}, "required": ["b"]}',
+    b'{"properties": {"a": {"$ref": "#"}}, "required": ["a"]}',             # no value ends
+    b'{"$ref": "#/$defs/a", "$defs": {"a": {"type": "array", "items": {"$ref": "#/$defs/a"}, "minItems": 1}}}',
     b'{"properties": {"a": {"type": "string"}}, "required": "a"}',
     b'{"anyOf": [{"type": "string"}, {"enum": ["x"]}]}',
     b'{"anyOf": []}',
@@ -575,6 +577,147 @@ def pattern_walks(bins, voc, rng, fail, cases):
     print("ok   patterns with lengths: %d (%d that no string fits, %d characters held back), %d texts written" % (cases, refused, cut, done))
 
 
+def shallowest(s, root):
+    """the fewest levels that a value of the schema nests, by the meaning of the schema; None: more than MAX_DEPTH, or no end"""
+    known = {}
+
+    def can(s, k):
+        if k == 0:
+            return False
+        key = id(s), k
+        if key not in known:
+            known[key] = False                  # (a reference that leads back here without a level is no way to end)
+            if "$ref" in s:
+                known[key] = can(root["$defs"][s["$ref"][8:]] if s["$ref"] != "#" else root, k)
+            elif "anyOf" in s:
+                known[key] = any(can(b, k) for b in s["anyOf"])
+            elif s["type"] == "object":
+                known[key] = all(can(s["properties"][r], k - 1) for r in s.get("required", []))
+            elif s["type"] == "array":
+                known[key] = s.get("minItems", 0) == 0 or can(s["items"], k - 1)
+            else:
+                known[key] = True
+        return known[key]
+    return next((k for k in range(1, R.MAX_DEPTH + 1) if can(s, k)), None)
+
+
+def deep_schema(rng):
+    """definitions that lead to each other, more or less often without a way out"""
+    names = ["a", "b", "c", "d"][:rng.randint(1, 4)]
+    way = rng.choice([0.2, 0.5, 0.8])           # how often something need not be there
+
+    def ref():
+        return {"$ref": "#/$defs/" + rng.choice(names)}
+
+    def boxes(s, k):
+        for _ in range(k):
+            s = {"type": "array", "items": s, "minItems": 1, "maxItems": 1}
+        return s
+
+    def value(depth):
+        k = rng.random()
+        if k < 0.35:
+            return ref()
+        if k < 0.5 or depth > 3:
+            return {"type": rng.choice(["boolean", "null", "string", "integer"]), **({} if k > 0.1 else {"description": "x"})}
+        if k < 0.6:
+            return boxes(ref(), rng.randint(1, 20))
+        if k < 0.75:
+            return {"anyOf": rng.sample([{"type": "null"}, {"type": "boolean"}, {"type": "string"}, thing(depth + 1, "object"), thing(depth + 1, "array")], rng.randint(2, 3))}
+        return thing(depth + 1)
+
+    def thing(depth, t=None):
+        if (t or rng.choice(["object", "array"])) == "object":
+            props = {n: value(depth) for n in rng.sample(["k", "key", "v", "next", "w"], rng.randint(1, 4))}
+            return {"type": "object", "properties": props, "required": [n for n in props if rng.random() > way]}
+        s = {"type": "array", "items": value(depth)}
+        if rng.random() > way:
+            s["minItems"] = rng.randint(1, 2)
+        if rng.random() < 0.7:
+            s["maxItems"] = rng.randint(s.get("minItems", 0), 3)
+        return s
+    defs = {n: thing(0) for n in names}
+    if rng.random() < 0.3:                      # a value that ends just at the limit, or just beyond it
+        defs["y"] = boxes({"type": "null"}, rng.randint(25, 28))
+        defs["z"] = boxes({"$ref": "#/$defs/y"}, rng.randint(18, 26))
+        defs[names[0]] = {"type": "object", "properties": {"z": {"$ref": "#/$defs/z"}, "v": boxes({"$ref": "#/$defs/z"}, rng.randint(5, 20)), "w": defs[names[0]]},
+                          "required": rng.sample(["z", "v", "w"], rng.randint(0, 3))}
+    return {"$defs": defs, **(ref() if rng.random() < 0.7 else thing(0))}
+
+
+def deep_walks(bins, voc, rng, fail, cases):
+    """schemas that lead back to themselves: refused exactly when no value ends within MAX_DEPTH levels, and a value that
+    goes as deep as it may comes to its end from everywhere"""
+    refused = done = deepest = held = 0
+    for case in range(cases):
+        s = deep_schema(rng)
+        src = schema_bytes(s)
+        try:
+            root, want = R.compile_schema(2, src), None
+        except R.SchemaError as e:
+            root, want = None, str(e)
+        for b in bins:
+            got = b.compile(2, src)
+            if got != want:
+                fail("%s: engine %r, reference %r" % (src, got, want))
+                return
+        if want and "levels" not in want:
+            continue
+        k = shallowest(s, s)
+        if (R.need(root) if root else None) != k:
+            fail("%s: %s, and its shallowest value has %s levels" % (src, want or "%d levels" % R.need(root), k))
+            return
+        if want:
+            refused += 1
+            continue
+        m = R.Matcher(root)
+        for w in range(2):
+            m.reset()
+            for b in bins:
+                b.reset()
+            text, turn, masks = b"", rng.choice([20, 200, 600]), 0
+            while not m.done and len(text) < 6000:
+                may = []
+                for c in range(0x21, 0x7F):
+                    z = m.snapshot()
+                    if m.feed(c):
+                        may.append((len(m.stack), c))
+                    m.restore(z)
+                if not may:
+                    fail("%s: nothing may follow %r" % (src, text[-80:]))
+                    return
+                if (len(m.stack) >= R.MAX_DEPTH - 2 or rng.random() < 0.02) and masks < 12:
+                    masks += 1
+                    ids, fin = R.mask_brute(m, voc)
+                    for b in bins:
+                        got, gfin, _ = b.mask(len(voc.toks))
+                        if got != ids or gfin != fin:
+                            fail("%s after %r: mask differs: extra %s missing %s" % (src, text[-40:], sorted(got - ids)[:8], sorted(ids - got)[:8]))
+                            return
+                deepest = max(deepest, len(m.stack))
+                held += len(m.stack) >= R.MAX_DEPTH - 2
+                if len(text) < turn:            # down: what opens, or a name; seldom the end of something
+                    good = [c for d, c in may if c in b"{[" or d > len(m.stack)] or [c for d, c in may if c not in b"]}"]
+                    if rng.random() < 0.1:
+                        good = []
+                else:                           # and out again
+                    good = [c for d, c in may if d < len(m.stack)] or [c for d, c in may if c in b'"tfn0']
+                c = bytes([rng.choice(good or [c for d, c in may])])
+                m.feed(c[0])
+                text += c
+                for b in bins:
+                    if b.feed(c) != (1, int(m.done), int(m.can_finish())):
+                        fail("%s: %r, then %r: the engine doesn't follow" % (src, text[-80:], c))
+                        return
+            if m.done:
+                v = json.loads(text.decode("utf-8"))
+                if not validate(v, s, s):
+                    fail("%s: %r doesn't fit" % (src, text[:200]))
+                    return
+                done += 1
+    print("ok   recursion: %d schemas (%d without an end), %d texts written, down to level %d, %d steps at the last three" % (cases, refused, done, deepest, held))
+
+
 def few_steps(b):
     """The compiler counts its steps: what would loop for ever, and what takes
     more than the limit, is refused, and the next schema compiles."""
@@ -612,6 +755,7 @@ def main():
     ap.add_argument("--walks", type=int, default=6, help="random walks per schema")
     ap.add_argument("--steps", type=int, default=120)
     ap.add_argument("--patterns", type=int, default=0, help="only so many random patterns with lengths")
+    ap.add_argument("--deep", type=int, default=0, help="only so many random schemas that lead back to themselves")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--vocab-from", default="", help="a .gguf file: its vocabulary instead of the synthetic one")
     ap.add_argument("--bench", type=int, default=0, help="time the mask (N repeats per step) on --vocab-from")
@@ -668,8 +812,11 @@ def main():
         if b.compile(2, big) != "schema too large (at most 16384 bytes)":
             fail("schema over 16384 bytes")
 
-    if args.patterns:
-        pattern_walks(bins, voc, random.Random(args.seed), fail, args.patterns)
+    if args.patterns or args.deep:
+        if args.patterns:
+            pattern_walks(bins, voc, random.Random(args.seed), fail, args.patterns)
+        if args.deep:
+            deep_walks(bins, voc, random.Random(args.seed), fail, args.deep)
         for b in bins:
             b.close()
         print("%d failures" % fails)
@@ -697,6 +844,8 @@ def main():
             raw0 = None
             while steps < args.steps:
                 want, wfin = R.mask_brute(m, voc)
+                if not wfin and not m.done and want <= set(voc.eos):
+                    fail("%s: nothing may follow %r" % (src[:80], text[-60:]))
                 answers = []
                 for b in bins:
                     ids, fin, raw = b.mask(len(voc.toks))
@@ -765,6 +914,7 @@ def main():
     print("masks after characters outside ASCII: timed")
     if not args.vocab_from:
         pattern_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
+        deep_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
     for b in bins:
         b.close()
     print("%d failures" % fails)

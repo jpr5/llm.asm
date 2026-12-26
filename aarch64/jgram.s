@@ -85,6 +85,8 @@
         .equ    H_RXDEP,        60              // u32 pattern groups open
         .equ    H_NPAT,         64              // u32 patterns compiled
         .equ    H_STEPS,        68              // u32 steps this compile may still take (TICK)
+        .equ    H_NLIST,        168             // u32 the nodes that values lie inside of (link_node), those inside first
+        .equ    H_NTAIL,        172             // u32
         .equ    H_DEFER,        1152            // MAX_DEFER x u32
         .equ    H_ERR,          JG_ERR          // 512 bytes
         .equ    H_ERRMAX,       500
@@ -122,10 +124,12 @@
         .equ    N_KIND,         0               // u8
         .equ    N_FLAGS,        1               // u8: OBJ 1 any keys; NUM 1 integer
         .equ    N_CLS,          2               // u8 first-byte classes
+        .equ    N_NEED,         3               // u8 the levels its shallowest value takes, 0: none ends within MAX_DEPTH (need_of)
         .equ    O_N,            4               // OBJ: properties
         .equ    O_REQ,          8               //      u64 required
         .equ    O_KEYN,         16              //      any keys: key node
         .equ    O_VALN,         20              //      any keys: value node
+        .equ    O_DEEP,         20              //      names: the most levels a value of them needs, 256: one never ends
         .equ    O_ENT,          24              //      n x {u32 key, u32 key length, u32 node, u32 0}
         .equ    A_ITEM,         4
         .equ    A_MIN,          8
@@ -321,14 +325,47 @@ node_cls:
 2:      ldrb    w0, [x9, #N_CLS]
         ret
 
-// push(w0 = node) -> x0 = 0, or 1: too deep
+// need_of(w0 = node) -> w14: how many levels its shallowest value takes, 0:
+// none ends; w0: the node, through references. Leaf; clobbers x9.
+need_of:
+        add     x9, x19, x0
+        ldrb    w14, [x9, #N_KIND]
+        cmp     w14, #K_REF
+        b.ne    1f
+        ldr     w0, [x9, #R_TGT]
+        b       need_of
+1:      cmp     w14, #K_ANYOF
+        b.eq    2f
+        cmp     w14, #K_ARR
+        b.eq    2f
+        cmp     w14, #K_OBJ
+        b.ne    3f
+        ldrb    w14, [x9, #N_FLAGS]
+        tbnz    w14, #0, 3f
+2:      ldrb    w14, [x9, #N_NEED]
+        ret
+3:      mov     w14, #1
+        ret
+
+// fits(w0 = node, w13 = levels used) -> w14 = 1 if its values have room above
+// them, 0 if not; w0 as need_of. Clobbers x9, x16.
+fits:
+        mov     x16, x30
+        bl      need_of
+        add     w9, w14, w13
+        cmp     w9, #MAX_DEPTH
+        ccmp    w14, #0, #4, ls
+        cset    w14, ne
+        ret     x16
+
+// push(w0 = node) -> x0 = 0, or 1: too deep, now or before a value of it could end
 push:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        bl      resolve
-        ldr     w10, [x19, #H_DEPTH]
-        cmp     w10, #MAX_DEPTH
-        b.hs    9f
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, 9f
+        mov     w10, w13
         add     x11, x19, #H_STACK
         add     x11, x11, x10, lsl #5
         stp     xzr, xzr, [x11]
@@ -413,7 +450,10 @@ feed1:
         sub     w10, w10, #1
         b       1b
 2:      mov     w0, w12
-        bl      resolve
+        ldr     w13, [x19, #H_DEPTH]
+        sub     w13, w13, #1
+        bl      fits
+        cbz     w14, .Lf_rej
         str     w0, [x21, #F_NODE]
         b       .Lf_loop
 .Lf_vws:
@@ -606,7 +646,8 @@ st_obj:
         cbnz    w0, .Lstep_pdone
         b       .Lstep_rej
 
-// obj_allowed(w0 = a), x22 = node -> x0: property indices that may come next. Leaf.
+// obj_allowed(w0 = a), x22 = node -> x0: property indices that may come next.
+// Clobbers x9-x17.
 obj_allowed:
         ldr     w9, [x22, #O_N]
         cmp     w0, w9
@@ -629,7 +670,31 @@ obj_allowed:
         lsl     x13, x13, x0
         sub     x13, x13, #1
         bic     x0, x12, x13
+        ldr     w13, [x19, #H_DEPTH]
+        ldr     w9, [x22, #O_DEEP]
+        add     w9, w9, w13
+        cmp     w9, #MAX_DEPTH
+        b.hi    3f
         ret
+3:      // near the last level, or a value here never ends: only names whose values have room
+        mov     x17, x30
+        mov     x10, x0
+        mov     x11, x0
+4:      cbz     x11, 5f
+        rbit    x12, x11
+        clz     x12, x12
+        sub     x9, x11, #1
+        and     x11, x11, x9
+        add     x9, x22, x12, lsl #4
+        ldr     w0, [x9, #O_ENT + 8]
+        bl      fits
+        cbnz    w14, 4b
+        mov     x9, #1
+        lsl     x9, x9, x12
+        bic     x10, x10, x9
+        b       4b
+5:      mov     x0, x10
+        ret     x17
 8:      mov     x0, #0
         ret
 
@@ -2387,6 +2452,24 @@ node_alloc:
         b       1b
 2:      mov     w0, w9
         ret
+// inner_alloc(w0 = bytes) -> w0: as node_alloc, for a node that link_node
+// takes (its link lies in front of it)
+inner_alloc:
+        mov     x17, x30
+        add     w0, w0, #8
+        bl      node_alloc
+        add     w0, w0, #8
+        ret     x17
+// link_node(w0 = node) -> w0: its need is to be found. Leaf.
+link_node:
+        ldr     w9, [x19, #H_NTAIL]
+        str     w0, [x19, #H_NTAIL]
+        cbz     w9, 1f
+        add     x9, x19, x9
+        stur    w0, [x9, #-8]
+        ret
+1:      str     w0, [x19, #H_NLIST]
+        ret
 .Lnomem:
         ADDR    x0, s_e_big
         b       fail_raw
@@ -2778,6 +2861,7 @@ jg_compile:
         stp     wzr, wzr, [x19, #H_ANY]         // and H_NDEF
         stp     wzr, wzr, [x19, #H_NPATH]       // and H_NDEFER
         str     wzr, [x19, #H_PBASE]
+        stp     wzr, wzr, [x19, #H_NLIST]       // and H_NTAIL
         stp     wzr, wzr, [x19, #H_NEST]        // and H_RXDEP
         str     wzr, [x19, #H_NPAT]
         ldr     w9, =MAX_STEPS
@@ -2915,7 +2999,14 @@ jg_compile:
 6:      strb    w26, [x23, #N_CLS]
         add     w22, w22, #1
         b       4b
-7:      mov     w0, w20
+7:      bl      set_needs
+        mov     w0, w20
+        mov     w13, #0
+        bl      fits
+        cbnz    w14, .Lc_root
+        ADDR    x0, s_e_noend
+        mov     x2, #0
+        b       fail_path
 .Lc_root:
         bl      resolve
         str     w0, [x19, #H_ROOT]
@@ -2929,6 +3020,102 @@ jg_compile:
         ldp     x27, x28, [sp, #80]
         ldp     x29, x30, [sp], #96
         ret
+
+// set_needs(): N_NEED of every linked node, from "none ends" on until nothing
+// changes, then each object's O_DEEP. What a schema requires may lead back to
+// itself. Clobbers x0-x17, x21-x23.
+set_needs:
+        mov     x15, x30
+1:      mov     w21, #0                         // something changed
+        ldr     w22, [x19, #H_NLIST]
+2:      TICK
+        cbz     w22, 4f
+        add     x23, x19, x22
+        bl      need_now
+        ldrb    w9, [x23, #N_NEED]
+        cmp     w9, w0
+        b.eq    3f
+        strb    w0, [x23, #N_NEED]
+        mov     w21, #1
+3:      ldur    w22, [x23, #-8]
+        b       2b
+4:      cbnz    w21, 1b
+        ldr     w22, [x19, #H_NLIST]
+5:      TICK
+        cbz     w22, 9f
+        add     x23, x19, x22
+        ldrb    w9, [x23, #N_KIND]
+        cmp     w9, #K_OBJ
+        b.ne    8f
+        mov     w12, #0
+        ldr     w10, [x23, #O_N]
+        add     x11, x23, #O_ENT + 8
+6:      TICK
+        cbz     w10, 7f
+        ldr     w0, [x11], #16
+        bl      need_of
+        cmp     w14, #0                         // (never: the most)
+        mov     w9, #256
+        csel    w14, w9, w14, eq
+        cmp     w14, w12
+        csel    w12, w14, w12, hi
+        sub     w10, w10, #1
+        b       6b
+7:      str     w12, [x23, #O_DEEP]
+8:      ldur    w22, [x23, #-8]
+        b       5b
+9:      ret     x15
+
+// need_now(x23 = a linked node) -> w0: its need, by those of the values
+// inside it as far as they are known. Clobbers x9-x14, x16, x17.
+need_now:
+        mov     x17, x30
+        mov     w12, #0
+        ldrb    w9, [x23, #N_KIND]
+        cmp     w9, #K_ANYOF
+        b.eq    5f
+        cmp     w9, #K_ARR
+        b.eq    3f
+        ldr     x10, [x23, #O_REQ]
+1:      TICK
+        cbz     x10, 4f
+        rbit    x9, x10
+        clz     x9, x9
+        sub     x11, x10, #1
+        and     x10, x10, x11
+        add     x9, x23, x9, lsl #4
+        ldr     w0, [x9, #O_ENT + 8]
+        bl      need_of
+        cbz     w14, 2f
+        cmp     w14, w12
+        csel    w12, w14, w12, hi
+        b       1b
+2:      mov     w0, #0
+        ret     x17
+3:      ldr     w9, [x23, #A_MIN]
+        cbz     w9, 4f
+        ldr     w0, [x23, #A_ITEM]
+        bl      need_of
+        cbz     w14, 2b
+        mov     w12, w14
+4:      add     w0, w12, #1                     // the level of its own
+        cmp     w0, #MAX_DEPTH
+        b.hi    2b
+        ret     x17
+5:      ldr     w10, [x23, #Y_N]
+        add     x11, x23, #Y_ENT
+6:      TICK
+        cbz     w10, 7f
+        ldr     w0, [x11], #8
+        sub     w10, w10, #1
+        bl      need_of
+        cbz     w14, 6b
+        cmp     w12, #0
+        ccmp    w14, w12, #0, ne
+        csel    w12, w14, w12, lo
+        b       6b
+7:      mov     w0, w12
+        ret     x17
 
 // def_add(w0 = name start, w1 = name end, w2 = kind, w3 = document node);
 // the same kind and name again: the later one counts
@@ -3006,6 +3193,8 @@ any_node:
         strb    w10, [x9, #N_KIND]
         mov     w10, #C_ALL
         strb    w10, [x9, #N_CLS]
+        mov     w10, #1
+        strb    w10, [x9, #N_NEED]
         mov     w10, #5
         str     w10, [x9, #Y_N]
         mov     w0, #16                         // string
@@ -3042,6 +3231,8 @@ any_node:
         strb    w10, [x9, #N_KIND]
         mov     w10, #C_ARR
         strb    w10, [x9, #N_CLS]
+        mov     w10, #1
+        strb    w10, [x9, #N_NEED]
         str     w20, [x9, #A_ITEM]
         mov     w10, #NOLIMIT
         str     w10, [x9, #A_MAX]
@@ -3518,7 +3709,7 @@ cs_anyof:
         mov     w21, w1
         lsl     w0, w21, #3
         add     w0, w0, #Y_ENT
-        bl      node_alloc
+        bl      inner_alloc
         mov     w22, w0
         add     x9, x19, x22
         mov     w10, #K_ANYOF
@@ -3569,6 +3760,7 @@ cs_anyof:
         add     w9, w9, #1
         str     w9, [x19, #H_NDEFER]
 6:      mov     w0, w22
+        bl      link_node
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldp     x24, x25, [sp, #48]
@@ -4208,6 +4400,8 @@ cs_typed:
         strb    w10, [x9, #N_KIND]
         mov     w10, #C_OBJ
         strb    w10, [x9, #N_CLS]
+        mov     w10, #1
+        strb    w10, [x9, #N_NEED]
         b       .Lty_ret
 5:      cbz     w22, 51f
         ldrb    w9, [x19, x22]
@@ -4229,7 +4423,7 @@ cs_typed:
         mov     x26, x0
 53:     lsl     w0, w24, #4
         add     w0, w0, #O_ENT
-        bl      node_alloc
+        bl      inner_alloc
         mov     w23, w0
         add     x9, x19, x23
         mov     w10, #K_OBJ
@@ -4274,6 +4468,7 @@ cs_typed:
         ldr     w20, [x9, #D_NEXT]
         b       6b
 7:      mov     w0, w23
+        bl      link_node
         b       .Lty_ret
 
 .Lty_arr:
@@ -4323,7 +4518,7 @@ cs_typed:
         mov     x2, #0
         b       fail_path
 6:      mov     w0, #16
-        bl      node_alloc
+        bl      inner_alloc
         add     x9, x19, x0
         mov     w10, #K_ARR
         strb    w10, [x9, #N_KIND]
@@ -4332,6 +4527,7 @@ cs_typed:
         str     w22, [x9, #A_ITEM]
         str     w23, [x9, #A_MIN]
         str     w24, [x9, #A_MAX]
+        bl      link_node
         b       .Lty_ret
 
 .Lty_str:
@@ -5472,6 +5668,7 @@ s_e_refform:    .asciz  "\"$ref\" must be \"#\", \"#/$defs/NAME\" or \"#/definit
 s_e_refunk:     .asciz  "unknown \"$ref\": %"
 s_e_defsobj:    .asciz  "\"%\" must be an object"
 s_e_defs:       .asciz  "too many definitions (at most 127)"
+s_e_noend:      .asciz  "no value of it ends within 64 levels"
 s_e_cycle:      .asciz  "\"$ref\" cycle"
 s_e_rxsyn:      .asciz  "pattern: unsupported syntax at offset %"
 s_e_rxbig:      .asciz  "pattern: too complex (at most 64 character positions)"

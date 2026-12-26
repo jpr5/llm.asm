@@ -646,6 +646,7 @@ class Compiler:
         self.deferred = []   # anyOf nodes with a branch in recursion
         self.nest = 0        # compile() calls open
         self.npat = 0        # patterns compiled
+        self.nodes = []      # what values lie inside of: objects, arrays and choices, those inside first
 
     def raw(self, d):
         return self.src[d.start:d.end]
@@ -672,6 +673,7 @@ class Compiler:
             glit.cls = lit_cls(glit.lits)
             a.br = [gobj, garr, gstr, gnum, glit]
             a.cls = C_ALL
+            a.need = garr.need = 1
         return self.anynode
 
     def gobj(self):
@@ -777,7 +779,8 @@ class Compiler:
         check then waits for the end (reported at the root)."""
         if len(br) == 1:
             return br[0]
-        n = mk(K_ANYOF, br=br)
+        n = mk(K_ANYOF, br=br, need=0)
+        self.nodes.append(n)
         seen = 0
         defer = False
         for b in br:
@@ -807,7 +810,7 @@ class Compiler:
                 if ap is not None and ap.t == D_FALSE:
                     if b"required" in kw:
                         self.check_required(kw[b"required"], [])
-                    n = mk(K_OBJ, anykeys=False, props=[], req=0)
+                    n = mk(K_OBJ, anykeys=False, props=[], req=0, need=1)
                     n.cls = C_OBJ
                     return n
                 if b"required" in kw:
@@ -827,7 +830,8 @@ class Compiler:
                 child = self.compile(v)
                 del self.path[-2:]
                 plist.append((self.raw(k), child))
-            n = mk(K_OBJ, anykeys=False, props=plist, req=req)
+            n = mk(K_OBJ, anykeys=False, props=plist, req=req, need=0)
+            self.nodes.append(n)
             n.cls = C_OBJ
             return n
         if t == b"array":
@@ -847,7 +851,8 @@ class Compiler:
             u = kw.get(b"uniqueItems")
             if u is not None and u.t != D_FALSE:
                 self.err('"uniqueItems" is not supported')
-            n = mk(K_ARR, item=item, mn=mn, mx=mx)
+            n = mk(K_ARR, item=item, mn=mn, mx=mx, need=0)
+            self.nodes.append(n)
             n.cls = C_ARR
             return n
         if t == b"string":
@@ -1027,6 +1032,46 @@ def resolve(n):
     return n
 
 
+# ---- levels ----
+# The JSON written nests at most MAX_DEPTH levels.  A node's need is how many of them its shallowest value takes, 0 if
+# none ends within MAX_DEPTH: what a schema requires may lead back to itself.  A value starts only where its need fits,
+# and so does whatever leads to one, a name or a comma: an answer never comes to a place where nothing may follow.
+def need(n):
+    n = resolve(n)
+    if n.kind in (K_STR, K_NUM, K_LIT) or n.kind == K_OBJ and n.anykeys:
+        return 1
+    return n.need
+
+
+def need_now(n):
+    """a node's need by those of the values inside it, as far as they are known"""
+    if n.kind == K_ANYOF:
+        return min([k for k in map(need, n.br) if k], default=0)
+    if n.kind == K_ARR:
+        inner = [need(n.item)] if n.mn else []
+    else:
+        inner = [need(child) for i, (_, child) in enumerate(n.props) if n.req >> i & 1]
+    if 0 in inner:
+        return 0
+    k = 1 + max(inner, default=0)
+    return k if k <= MAX_DEPTH else 0
+
+
+def set_needs(nodes):
+    again = True
+    while again:
+        again = False
+        for n in nodes:
+            k = need_now(n)
+            if k != n.need:
+                n.need, again = k, True
+
+
+def fits(n, used):
+    """has a value of the node room above the levels used?"""
+    return 0 < need(n) <= MAX_DEPTH - used
+
+
 def compile_schema(kind, src):
     """kind 1: any JSON object; kind 2: JSON Schema text -> root node"""
     if kind == 1:
@@ -1059,6 +1104,9 @@ def compile_schema(kind, src):
                 raise SchemaError("schema: anyOf branches must start with different JSON types")
             seen |= k
         n.cls = seen
+    set_needs(c.nodes)
+    if not fits(root, 0):
+        raise SchemaError("schema: no value of it ends within %d levels" % MAX_DEPTH)
     return root
 
 
@@ -1080,14 +1128,14 @@ class Frame:
         return f
 
 
-def allowed_keys(n, a):
-    """the property indices that may come next (from index a)"""
+def allowed_keys(n, a, used):
+    """the property indices that may come next (from index a), with so many levels used"""
     cnt = len(n.props)
     if a >= cnt:
         return 0
     req = n.req >> a
     j = a + (req & -req).bit_length() - 1 if req else cnt - 1
-    return ((1 << (j + 1)) - 1) & ~((1 << a) - 1)
+    return sum(1 << i for i in range(a, j + 1) if fits(n.props[i][1], used))
 
 
 def can_close(n, a):
@@ -1171,7 +1219,7 @@ class Matcher:
         self.done = s[1]
 
     def push(self, node):
-        if len(self.stack) >= MAX_DEPTH:
+        if not fits(node, len(self.stack)):
             return False
         self.stack.append(Frame(resolve(node)))
         return True
@@ -1204,6 +1252,8 @@ class Matcher:
                     c = byte_class(b)
                     for br in n.br:
                         if node_cls(br) & c:
+                            if not fits(br, len(self.stack) - 1):
+                                return False
                             f.node = resolve(br)
                             break
                     else:
@@ -1264,7 +1314,7 @@ class Matcher:
                     if not self.push(n.keynode):
                         return REJECT
                     return PUSH_REDO     # the quote opens the key's string
-                m = allowed_keys(n, f.a)
+                m = allowed_keys(n, f.a, len(self.stack))
                 if not m:
                     return REJECT
                 f.c, f.d, f.st = m, 1, 2
@@ -1300,7 +1350,7 @@ class Matcher:
                 if b in WS:
                     return self.gap_ws(f, b)
                 if b == 0x2C:
-                    if n.anykeys or allowed_keys(n, f.a):
+                    if n.anykeys or allowed_keys(n, f.a, len(self.stack)):
                         f.ws, f.st = 0, 6
                         return OK
                     return REJECT

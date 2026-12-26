@@ -132,6 +132,7 @@ REFUSED = [
     ("nothing satisfies it: a member it doesn't have", {"response_format": rf({"type": "object", "properties": {}, "required": ["a"]})}),
     ("choices that only refer to themselves", {"response_format": rf({"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}]}}, "$ref": "#/$defs/a"})}),
     ("a circle of references", {"response_format": rf({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"})}),
+    ("an object that always requires another one", {"response_format": rf({"type": "object", "properties": {"a": {"$ref": "#"}}, "required": ["a"]})}),
     ("40 levels", {"response_format": rf(deep(40))}),
     ("1,500 levels", '"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":' + '{"items":' * 1500 + "{}" + "}" * 1500 + "}}"),
     ("100 definitions inside each other", {"response_format": rf(chain(100))}),

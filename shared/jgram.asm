@@ -75,6 +75,8 @@ default rel
 %define H_RXDEP         60      ; pattern groups open
 %define H_NPAT          64      ; patterns compiled
 %define H_STEPS         68      ; steps this compile may still take (TICK)
+%define H_NLIST         168     ; the nodes that values lie inside of (link_node), those inside first
+%define H_NTAIL         172
 %define H_DEFER         1152
 %define H_ERR           JG_ERR
 %define H_ERRMAX        500
@@ -111,10 +113,12 @@ default rel
 %define N_KIND          0
 %define N_FLAGS         1
 %define N_CLS           2
+%define N_NEED          3       ; the levels its shallowest value takes, 0: none ends within MAX_DEPTH (need_of)
 %define O_N             4
 %define O_REQ           8
 %define O_KEYN          16
 %define O_VALN          20
+%define O_DEEP          20      ; with names: the most levels a value of them needs, 256: one never ends
 %define O_ENT           24
 %define A_ITEM          4
 %define A_MIN           8
@@ -298,12 +302,47 @@ node_cls:
 .c: movzx   eax, byte [rbx + rax + N_CLS]
     ret
 
-; push(edi = node) -> eax = 0, or 1: too deep
+; need_of(edi = node) -> eax: how many levels its shallowest value takes, 0: none ends; edi: the node, through references.
+; Keeps the other registers.
+need_of:
+    movzx   eax, byte [rbx + rdi + N_KIND]
+    cmp     eax, K_REF
+    jne     .k
+    mov     edi, [rbx + rdi + R_TGT]
+    jmp     need_of
+.k: cmp     eax, K_ANYOF
+    je      .n
+    cmp     eax, K_ARR
+    je      .n
+    cmp     eax, K_OBJ
+    jne     .1
+    test    byte [rbx + rdi + N_FLAGS], 1
+    jnz     .1
+.n: movzx   eax, byte [rbx + rdi + N_NEED]
+    ret
+.1: mov     eax, 1
+    ret
+
+; fits(edi = node, ecx = levels used) -> carry: its values have no room above them; edi as need_of.  Keeps all but eax.
+fits:
+    call    need_of
+    test    eax, eax
+    jz      .no
+    add     eax, ecx
+    cmp     eax, MAX_DEPTH
+    ja      .no
+    clc
+    ret
+.no:
+    stc
+    ret
+
+; push(edi = node) -> eax = 0, or 1: too deep, now or before a value of it could end
 push_node:
-    call    resolve
     mov     ecx, [rbx + H_DEPTH]
-    cmp     ecx, MAX_DEPTH
-    jae     .full
+    call    fits
+    jc      .full
+    mov     eax, edi
     mov     edx, ecx
     shl     edx, 5
     lea     rdx, [rbx + rdx + H_STACK]
@@ -390,8 +429,11 @@ feed1:
     jmp     .br
 .found:
     mov     edi, [rdx]
-    call    resolve
-    mov     [r13 + F_NODE], eax
+    mov     ecx, [rbx + H_DEPTH]
+    dec     ecx
+    call    fits
+    jc      .rej
+    mov     [r13 + F_NODE], edi
     jmp     .loop
 .vws:
     call    ws_step
@@ -621,6 +663,29 @@ obj_allowed:
     dec     rdx
     not     rdx
     and     rax, rdx
+    mov     ecx, [rbx + H_DEPTH]
+    mov     edx, [r14 + O_DEEP]
+    add     edx, ecx
+    cmp     edx, MAX_DEPTH
+    ja      .deep
+    ret
+.deep:                                      ; near the last level, or a value here never ends: only names whose values have room
+    mov     r8, rax
+    mov     r9, rax
+.f: test    r9, r9
+    jz      .fd
+    bsf     rsi, r9
+    lea     rdx, [r9 - 1]
+    and     r9, rdx
+    mov     edi, esi
+    shl     edi, 4
+    mov     edi, [r14 + rdi + O_ENT + 8]
+    call    fits
+    jnc     .f
+    btr     r8, rsi
+    jmp     .f
+.fd:
+    mov     rax, r8
     ret
 .none:
     xor     eax, eax
@@ -2509,6 +2574,22 @@ node_alloc:
     dec     ecx
     jmp     .z
 .r: ret
+; inner_alloc(edi = bytes) -> eax: as node_alloc, for a node that link_node takes (its link lies in front of it)
+inner_alloc:
+    add     edi, 8
+    call    node_alloc
+    add     eax, 8
+    ret
+; link_node(eax = node) -> eax: its need is to be found
+link_node:
+    mov     ecx, [rbx + H_NTAIL]
+    mov     [rbx + H_NTAIL], eax
+    test    ecx, ecx
+    jz      .1
+    mov     [rbx + rcx - 8], eax
+    ret
+.1: mov     [rbx + H_NLIST], eax
+    ret
 nomem:
     lea     rdi, [s_e_big]
     jmp     fail_raw
@@ -2893,6 +2974,8 @@ jg_compile:
     mov     [rbx + H_NDEF], eax
     mov     [rbx + H_NPATH], eax
     mov     [rbx + H_NDEFER], eax
+    mov     [rbx + H_NLIST], eax
+    mov     [rbx + H_NTAIL], eax
     mov     [rbx + H_PBASE], eax
     mov     [rbx + H_NEST], eax
     mov     [rbx + H_RXDEP], eax
@@ -3043,7 +3126,15 @@ jg_compile:
     inc     r12d
     jmp     .df
 .done:
+    call    set_needs
+    mov     edi, ebp
+    xor     ecx, ecx
+    call    fits
     mov     eax, ebp
+    jnc     .root
+    lea     rdi, [s_e_noend]
+    xor     edx, edx
+    jmp     fail_path
 .root:
     mov     edi, eax
     call    resolve
@@ -3058,6 +3149,111 @@ jg_compile:
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; set_needs(): N_NEED of every linked node, from "none ends" on until nothing changes, then each object's O_DEEP.
+; What a schema requires may lead back to itself.  (r12-r15 are lost)
+set_needs:
+    xor     r15d, r15d                      ; something changed
+    mov     r12d, [rbx + H_NLIST]
+.n: TICK
+    test    r12d, r12d
+    jz      .p
+    lea     r13, [rbx + r12]
+    call    need_now
+    cmp     al, [r13 + N_NEED]
+    je      .s
+    mov     [r13 + N_NEED], al
+    mov     r15d, 1
+.s: mov     r12d, [r13 - 8]
+    jmp     .n
+.p: test    r15d, r15d
+    jnz     set_needs
+    mov     r12d, [rbx + H_NLIST]
+.o: TICK
+    test    r12d, r12d
+    jz      .r
+    lea     r13, [rbx + r12]
+    cmp     byte [r13 + N_KIND], K_OBJ
+    jne     .on
+    xor     edx, edx
+    mov     ecx, [r13 + O_N]
+    lea     rsi, [r13 + O_ENT + 8]
+.v: TICK
+    test    ecx, ecx
+    jz      .od
+    mov     edi, [rsi]
+    call    need_of
+    dec     eax                             ; (never: the most)
+    movzx   eax, al
+    inc     eax
+    cmp     eax, edx
+    cmova   edx, eax
+    add     rsi, 16
+    dec     ecx
+    jmp     .v
+.od:
+    mov     [r13 + O_DEEP], edx
+.on:
+    mov     r12d, [r13 - 8]
+    jmp     .o
+.r: ret
+
+; need_now(r13 = a linked node) -> eax: its need, by those of the values inside it as far as they are known
+need_now:
+    xor     edx, edx
+    cmp     byte [r13 + N_KIND], K_ANYOF
+    je      .any
+    cmp     byte [r13 + N_KIND], K_ARR
+    je      .arr
+    mov     r8, [r13 + O_REQ]
+.o: TICK
+    test    r8, r8
+    jz      .1
+    bsf     rcx, r8
+    lea     rax, [r8 - 1]
+    and     r8, rax
+    shl     ecx, 4
+    mov     edi, [r13 + rcx + O_ENT + 8]
+    call    need_of
+    test    eax, eax
+    jz      .r
+    cmp     eax, edx
+    cmova   edx, eax
+    jmp     .o
+.arr:
+    cmp     dword [r13 + A_MIN], 0
+    je      .1
+    mov     edi, [r13 + A_ITEM]
+    call    need_of
+    test    eax, eax
+    jz      .r
+    mov     edx, eax
+.1: lea     eax, [rdx + 1]                  ; the level of its own
+    cmp     eax, MAX_DEPTH
+    jbe     .r
+    xor     eax, eax
+.r: ret
+.any:
+    mov     ecx, [r13 + Y_N]
+    lea     rsi, [r13 + Y_ENT]
+.b: TICK
+    test    ecx, ecx
+    jz      .bd
+    mov     edi, [rsi]
+    call    need_of
+    add     rsi, 8
+    dec     ecx
+    test    eax, eax
+    jz      .b
+    test    edx, edx
+    jz      .t
+    cmp     eax, edx
+    jae     .b
+.t: mov     edx, eax
+    jmp     .b
+.bd:
+    mov     eax, edx
     ret
 
 ; def_add(edi = name start, esi = name end, edx = kind, ecx = document node);
@@ -3145,6 +3341,7 @@ any_node:
     mov     [rbx + H_ANY], eax
     mov     byte [rbx + rbp + N_KIND], K_ANYOF
     mov     byte [rbx + rbp + N_CLS], C_ALL
+    mov     byte [rbx + rbp + N_NEED], 1
     mov     dword [rbx + rbp + Y_N], 5
     mov     edi, 16                         ; string
     call    node_alloc
@@ -3168,6 +3365,7 @@ any_node:
     call    node_alloc
     mov     byte [rbx + rax + N_KIND], K_ARR
     mov     byte [rbx + rax + N_CLS], C_ARR
+    mov     byte [rbx + rax + N_NEED], 1
     mov     [rbx + rax + A_ITEM], ebp
     mov     dword [rbx + rax + A_MAX], NOLIMIT
     mov     [rbx + rbp + Y_ENT + 8], eax
@@ -3679,7 +3877,7 @@ cs_anyof:
     mov     r12, rdi
     mov     r13d, esi
     lea     edi, [rsi * 8 + Y_ENT]
-    call    node_alloc
+    call    inner_alloc
     mov     ebp, eax
     mov     byte [rbx + rbp + N_KIND], K_ANYOF
     mov     [rbx + rbp + Y_N], r13d
@@ -3722,6 +3920,7 @@ cs_anyof:
     inc     eax
     mov     [rbx + H_NDEFER], eax
 .r: mov     eax, ebp
+    call    link_node
     add     rsp, 16
     pop     r15
     pop     r14
@@ -4440,6 +4639,7 @@ cs_typed:
     call    node_alloc
     mov     byte [rbx + rax + N_KIND], K_OBJ
     mov     byte [rbx + rax + N_CLS], C_OBJ
+    mov     byte [rbx + rax + N_NEED], 1
     jmp     .ret
 .o5:
     test    r13d, r13d
@@ -4468,7 +4668,7 @@ cs_typed:
     mov     edi, r14d
     shl     edi, 4
     add     edi, O_ENT
-    call    node_alloc
+    call    inner_alloc
     mov     r13d, eax                       ; the node
     mov     byte [rbx + r13 + N_KIND], K_OBJ
     mov     byte [rbx + r13 + N_CLS], C_OBJ
@@ -4513,6 +4713,7 @@ cs_typed:
     jmp     .o6
 .o7:
     mov     eax, r13d
+    call    link_node
     jmp     .ret
 
 .arr:
@@ -4574,12 +4775,13 @@ cs_typed:
     jmp     fail_path
 .a6:
     mov     edi, 16
-    call    node_alloc
+    call    inner_alloc
     mov     byte [rbx + rax + N_KIND], K_ARR
     mov     byte [rbx + rax + N_CLS], C_ARR
     mov     [rbx + rax + A_ITEM], r13d
     mov     [rbx + rax + A_MIN], r14d
     mov     [rbx + rax + A_MAX], ebp
+    call    link_node
     jmp     .ret
 
 .str:
@@ -5777,6 +5979,7 @@ s_e_refform:    db '"$ref" must be "#", "#/$defs/NAME" or "#/definitions/NAME"',
 s_e_refunk:     db 'unknown "$ref": %', 0
 s_e_defsobj:    db '"%" must be an object', 0
 s_e_defs:       db 'too many definitions (at most 127)', 0
+s_e_noend:      db 'no value of it ends within 64 levels', 0
 s_e_cycle:      db '"$ref" cycle', 0
 s_e_rxsyn:      db 'pattern: unsupported syntax at offset %', 0
 s_e_rxbig:      db 'pattern: too complex (at most 64 character positions)', 0

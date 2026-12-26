@@ -132,6 +132,12 @@ allowed only if the pattern can still be completed within the lengths, so the
 text always ends as the schema says.  A schema that no text can satisfy, such as
 `date` with `maxLength` 9, is refused.
 
+The JSON of an answer nests at most 64 levels, where a text or a number inside
+an object or array counts as a level too.  With recursive definitions, a value,
+a property that isn't required, or another item is allowed only if it can still
+be finished in the levels that are left.  A schema that can't end within them,
+such as an object that always requires another one like itself, is refused.
+
 Anything else is refused before generation, with a 400 that names the
 place in the schema:
 
@@ -149,7 +155,7 @@ leads through), `pattern: groups nested too deeply (at most 32)`, `too many
 patterns (at most 64)`, `no string of this length matches the pattern`,
 `pattern: too complex for its lengths` (loops of several unequal lengths beside a
 `minLength` of more than 255), `schema too large (at most 16384 bytes)`, `schema is
-not valid JSON`. The written JSON may nest 64 levels. An envelope that is
+not valid JSON`, `no value of it ends within 64 levels`. An envelope that is
 not of the shape above is a 400 with `code` `invalid_value` and `param`
 `response_format`, `response_format.type`, `response_format.json_schema` or
 `response_format.json_schema.schema`.
@@ -170,8 +176,9 @@ byte matcher interprets directly: a stack of 32-byte frames, one per value
 being written, with the object's required-property mask, the string's
 character count and pattern state (a bit set over the pattern's positions,
 a Glushkov automaton), the number's digits and the exact bounds check of
-what can still follow. A token is allowed when the matcher takes each of
-its bytes in turn.
+what can still follow. Each node knows how many levels its shallowest value
+takes, so none is begun that has no room to end. A token is allowed when the
+matcher takes each of its bytes in turn.
 
 - Greedy decoding checks only the model's first choice; the mask is built
   only when the schema refuses it.

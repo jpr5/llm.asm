@@ -89,7 +89,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.admit(s.handleChat, s.busyAPI)(w, r)
+		s.whenReady(s.admit(s.handleChat, s.busyAPI), s.loadingAPI)(w, r)
 	})
 	mux.HandleFunc("/v1/decide", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -97,7 +97,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.admit(s.handleDecide, s.busyAPI)(w, r)
+		s.whenReady(s.admit(s.handleDecide, s.busyAPI), s.loadingAPI)(w, r)
 	})
 	mux.HandleFunc("/v1/systemone", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -105,7 +105,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.admit(s.handleSystemOne, s.busyKev)(w, r)
+		s.whenReady(s.admit(s.handleSystemOne, s.busyKev), s.loadingKev)(w, r)
 	})
 	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -113,7 +113,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.admit(s.handleEmbeddings, s.busyAPI)(w, r)
+		s.whenReady(s.admit(s.handleEmbeddings, s.busyAPI), s.loadingAPI)(w, r)
 	})
 	mux.HandleFunc("/v1/rerank", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -121,7 +121,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.admit(s.handleRerank, s.busyAPI)(w, r)
+		s.whenReady(s.admit(s.handleRerank, s.busyAPI), s.loadingAPI)(w, r)
 	})
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /v1/build", s.handleBuild)

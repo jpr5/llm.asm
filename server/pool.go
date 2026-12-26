@@ -187,6 +187,11 @@ func (p *Pool) Info() ReadyInfo {
 			return w.Info()
 		}
 	}
+	for _, w := range p.ws { // all down: of one that has been ready
+		if i := w.Info(); i.Vocab != 0 {
+			return i
+		}
+	}
 	return p.ws[0].Info()
 }
 

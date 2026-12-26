@@ -28,7 +28,16 @@
 ;                                   another form of it, or it was fused):
 ;                                   nothing, a line that says so, and exit
 ;                                   status 1 at the end
-; ids, bench, score and probe end with a line and exit status 1 when the ids do
+;   tieops MODEL.gguf slots START P FILE [START P FILE ..]   up to 16 requests in
+;                                   one pass of the model (runtime/ops/
+;                                   slots.inc; Qwen3): each one's first P ids of
+;                                   FILE are its prompt, read alone before pass
+;                                   START, the rest its generated tokens, one a
+;                                   pass; the logits after the prompt and every
+;                                   token to TIE_DUMP_LOGITS, in the order of the
+;                                   lines "SLOT request ids-read token" on stdout.
+;                                   TIE_MAX_SEQ: the context of each
+; ids, bench, score, slots and probe end with a line and exit status 1 when the ids do
 ; not fit the context.
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
@@ -483,6 +492,32 @@ _start:
     shr rax,4
     mov [rel enc_prof_cap],rax
 .noprof:
+%ifdef OPS_SLOTS
+    mov rax,[rel argv]                  ; "slots": as many as there are, before the buffers are made
+    mov rax,[rax+16]
+    cmp dword [rax],'slot'
+    jne .one
+    mov rax,[rel argc]
+    sub rax,3
+    xor edx,edx
+    mov ecx,3
+    div rcx
+    test edx,edx
+    jnz usage
+    test eax,eax
+    jz usage
+    cmp eax,16
+    ja usage
+    extern sl_n, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
+    extern ops_failed
+    mov [rel sl_n],eax
+    mov [rel ngot],rax                  ; (the requests)
+    xor eax,eax
+    cmp [rel dump_path],rax
+    setne al
+    mov [rel sl_keep],eax
+.one:
+%endif
     call sys_clock_ns
     mov r14,rax
     lea rdi,[rel env]
@@ -518,6 +553,10 @@ _start:
     je score
     cmp dword [rax],'prob'
     je probe
+%ifdef OPS_SLOTS
+    cmp dword [rax],'slot'
+    je slots
+%endif
     cmp dword [rax],'lben'
     jne .ids
     mov byte [rel lbench],1             ; llama-bench's: the steps from an empty context
@@ -960,6 +999,240 @@ score:
 .out:
     xor edi,edi
     call sys_exit_group
+
+%ifdef OPS_SLOTS
+; slots START P FILE ..: the header's
+slots:
+    cmp qword [rel ngot],1              ; (one alone is every model's)
+    je .can
+    call sl_room
+    test eax,eax
+    jz .fail                            ; (it said why)
+.can:
+    mov byte [rel dump_steps],1         ; one file for every dump
+    xor r14d,r14d                       ; the requests
+    xor r15d,r15d                       ; ids of all
+.arg:
+    imul ebp,r14d,3
+    mov rax,[rel argv]
+    lea rbp,[rax+rbp*8+24]
+    mov rdi,[rbp]
+    call parse_u64
+    lea rcx,[rel sr_start]
+    mov [rcx+r14*4],eax
+    mov rdi,[rbp+8]
+    call parse_u64
+    test rax,rax
+    jz usage
+    lea rcx,[rel sr_p]
+    mov [rcx+r14*4],eax
+    push rax
+    mov rdi,[rbp+16]
+    lea r9,[rel genbuf]
+    push r14
+    push r15
+    call read_ids
+    pop r15
+    pop r14
+    pop rax
+    cmp rax,rbx
+    ja usage
+    lea rax,[r15+rbx]
+    cmp rax,MAX_IDS
+    ja usage
+    lea rcx,[rel sr_at]
+    mov [rcx+r14*4],r15d
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+r15*4]
+    lea rsi,[rel genbuf]
+    mov ecx,ebx
+    rep movsd
+    add r15d,ebx
+    lea rcx,[rel sr_end]
+    mov [rcx+r14*4],r15d
+    lea rdi,[rbx+1]                     ; (every id is read)
+    call check_fit
+    inc r14
+    cmp r14,[rel ngot]
+    jb .arg
+    xor r13d,r13d                       ; the pass
+.pass:
+    ; prompts of the requests that start here
+    xor r12d,r12d
+.in:
+    lea rcx,[rel sr_start]
+    cmp [rcx+r12*4],r13d
+    jne .in_n
+    mov edi,r12d
+    call sl_select
+    call [rel ops+LO_RESET]
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
+    lea rdx,[rel sr_p]
+    mov esi,[rdx+r12*4]
+    add [rcx+r12*4],esi
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+rax*4]
+    call [rel ops+LO_PREFILL]
+    cmp dword [rel ops_failed],0
+    jne .fail
+    call [rel ops+LO_HEAD]
+    mov edi,r12d
+    mov esi,eax
+    call slots_said
+    lea rcx,[rel sr_live]
+    mov byte [rcx+r12],1
+.in_n:
+    inc r12d
+    cmp r12,[rel ngot]
+    jb .in
+    ; a token of each that has one left
+    xor r12d,r12d
+    xor ebx,ebx                         ; rows
+    xor ebp,ebp                         ; requests still to come
+.row:
+    lea rcx,[rel sr_start]
+    cmp [rcx+r12*4],r13d
+    jbe .here
+    inc ebp
+.here:
+    lea rcx,[rel sr_live]
+    cmp byte [rcx+r12],0
+    je .row_n
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
+    lea rdx,[rel sr_end]
+    cmp eax,[rdx+r12*4]
+    jae .ended
+    inc dword [rcx+r12*4]
+    lea rcx,[rel idbuf]
+    mov eax,[rcx+rax*4]
+    lea rcx,[rel sl_tok]
+    mov [rcx+rbx*4],eax
+    lea rcx,[rel sl_row]
+    mov [rcx+rbx*4],r12d
+    inc ebx
+    jmp .row_n
+.ended:
+    lea rcx,[rel sr_live]
+    mov byte [rcx+r12],0
+.row_n:
+    inc r12d
+    cmp r12,[rel ngot]
+    jb .row
+    test ebx,ebx
+    jnz .go
+    test ebp,ebp
+    jz .out
+    jmp .next
+.go:
+    call sys_clock_ns
+    push rax
+    push rax
+    mov edi,ebx
+    call sl_step
+    test eax,eax
+    jnz .fail
+    call sys_clock_ns
+    pop rcx
+    pop rcx
+    sub rax,rcx
+    add [rel t_dec],rax
+    add [rel ngen],rbx
+    inc qword [rel nrep]
+    xor r12d,r12d
+.say:
+    mov edi,r12d
+    call sl_show
+    lea rcx,[rel sl_row]
+    mov edi,[rcx+r12*4]
+    lea rcx,[rel sl_out]
+    mov esi,[rcx+r12*4]
+    call slots_said
+    mov edi,-1
+    call sl_show
+    inc r12d
+    cmp r12d,ebx
+    jb .say
+.next:
+    inc r13d
+    jmp .pass
+.out:
+    mov edi,2
+    lea rsi,[rel s_sl_pass]
+    call write_cstr
+    mov rsi,[rel nrep]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sl_rows]
+    call write_cstr
+    mov rsi,[rel ngen]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_tok_in]
+    call write_cstr
+    mov rax,[rel t_dec]
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov rsi,rax
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us_nl]
+    call write_cstr
+    call prof_dump
+    xor edi,edi
+    call sys_exit_group
+.fail:
+    mov edi,1
+    call sys_exit_group
+
+; slots_said(edi = request, esi = the token chosen after what it has read): the line, the logits
+slots_said:
+    push rbx
+    push r12
+    sub rsp,8
+    mov ebx,edi
+    mov r12d,esi
+    mov edi,1
+    lea rsi,[rel s_sl_slot]
+    call write_cstr
+    mov esi,ebx
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    xor ecx,ecx                         ; ids read: from its first one
+    test ebx,ebx
+    jz .f
+    lea rdx,[rel sr_end]
+    mov ecx,[rdx+rbx*4-4]
+.f: lea rdx,[rel sr_at]
+    mov esi,[rdx+rbx*4]
+    sub esi,ecx
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov esi,r12d
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    cmp qword [rel dump_path],0
+    je .r
+    call dump_logits
+.r: add rsp,8
+    pop r12
+    pop rbx
+    ret
+%endif
 
 ; probe FILE OPS: FILE's ids as one prompt, once for each pair N F in the file
 ; OPS (the N-th op call the prompt's graph makes, as TIE_XSTOP counts): the
@@ -1529,7 +1802,12 @@ s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context, ", 0
 s_no_fit2:   db " positions (TIE_MAX_SEQ=N sets it, up to what the model's engine takes)", 10, 0
-s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R]", 10, 0
+s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R] | slots START P FILE [START P FILE ..]", 10, 0
+%ifdef OPS_SLOTS
+s_sl_slot:   db "SLOT ", 0
+s_sl_pass:   db "slots: ", 0
+s_sl_rows:   db " passes, ", 0
+%endif
 s_no_model:  db "tieops: cannot map the model", 10, 0
 s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
@@ -1562,6 +1840,13 @@ s_btg:       db "; decode ", 0
 section .bss
 dump_path:      resq 1
 sc_len:         resq 1
+%ifdef OPS_SLOTS
+sr_start:       resd 16                 ; slots: a request's first pass, prompt length, next id and end in
+sr_p:           resd 16                 ; idbuf, whether it runs
+sr_at:          resd 16
+sr_end:         resd 16
+sr_live:        resb 16
+%endif
 sc_first:       resq 1
 sc_step:        resq 1
 dump_buf:       resq 1

@@ -1371,6 +1371,24 @@ layout, mode, B class, family, condition and predicate match. Adjacent
 stacked matmuls of one type merge into one call (q|k, gate|up) when their
 rows are adjacent in device memory.
 
+### Several requests in one pass (`tieops slots`)
+
+`runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests.  Only `tieops MODEL slots START P FILE [START P FILE ..]`
+uses it, for Qwen3; the container and the images still run one request at a time.  It hasn't run on a card.
+
+- The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
+- An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request, with the kernels for one token: on its row, on its part of
+  the caches (`g_st_bytes` apart), and with a state block of its own, 64 bytes each from 0x400 on (`OPA_STATE`).  RoPE and attention of one request follow each other, so
+  fast mode's fused kernel takes them.  The head runs once a request.
+- Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`): a prompt's tokens read the Q8_0 rows of a Q6_K matrix, a generated
+  one the Q6_K rows, also beside others.  `newx_rows.inc` has a row for that: `k_x_gr_q6k`, a workgroup row for each token.
+- So a request's logits in exact mode are the bytes that it has alone.  Fast mode uses a prompt's kernels for the matrices, which round differently from a step's.
+- Prompts are read alone, before the pass in which their request joins.  A graph is recorded for every pass.
+- A request that is alone in a pass takes the ordinary decode graph.
+
+`make test-gpu-slots` checks the bytes on the emulator, with requests that come and end at different passes, against each request alone and against the contract's own model.
+It also builds the runtime with the choice of rows made by their number, and has to find that.
+
 ## Kernel packs
 
 A pack row (`ops.inc` `PE_*`, 96 bytes): op, weight type, input form, output

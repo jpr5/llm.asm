@@ -128,6 +128,13 @@ default rel
 %define MAX_SC          128
 %define MAX_ACT         64
 %define MAX_ST          16
+%ifdef OPS_SLOTS
+%define MAX_VIEWS       256             ; (graph.asm MAX_ACTS has room for them)
+%define REC_CALL        sl_record       ; slots.inc: ops_record, a pass's rows apart where they have to be
+%else
+%define MAX_VIEWS       64
+%define REC_CALL        ops_record
+%endif
 %define MAX_RO          4
 %define MAX_LAYERS      128
 %define MAX_TDECL       64              ; tensor declarations tensor_rec remembers
@@ -228,6 +235,9 @@ ops_entry:
 %ifdef OPS_DRAFT
     call dr_ask
 %endif
+%ifdef OPS_SLOTS
+    call sl_ask
+%endif
     call rows_max
     call size_context
     call alloc_runtime
@@ -243,6 +253,9 @@ ops_entry:
     call dr_alloc
     test rax,rax
     jnz .oom
+%endif
+%ifdef OPS_SLOTS
+    call sl_alloc
 %endif
     call derive_weights
     test rax,rax
@@ -3265,6 +3278,11 @@ ctx_bytes:
 .z: xor eax,eax
     call visit_at0
 .d: mov rax,rbx
+%ifdef OPS_SLOTS
+    xchg rax,rdi
+    call sl_times
+    xchg rax,rdi
+%endif
     pop r13
     pop r12
     pop rbx
@@ -4273,6 +4291,9 @@ alloc_buffers:
     mov [rcx+rbx*8],rdi
     test rdi,rdi
     jz .s_n
+%ifdef OPS_SLOTS
+    call sl_times                       ; one after the other, a request's each
+%endif
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -5401,6 +5422,12 @@ wsel:
     je .alt                             ; rows are all exact mode reads
     cmp dword [rel g_head_mode],0
     jne .r
+%ifdef OPS_SLOTS
+%ifndef SL_PLANT                        ; (test_slots.sh: without this its test has to fail)
+    cmp dword [rel sl_on],0             ; a pass's rows are generated tokens, however many
+    jne .r
+%endif
+%endif
     cmp esi,1
     ja .alt
     cmp dword [rel ops_many],0
@@ -5468,6 +5495,9 @@ do_op:
     lea r12,[rel g_opa]
     mov rdi,r12
     call opa_clear
+%ifdef OPS_SLOTS
+    mov dword [rel sl_nf],0
+%endif
     movzx eax,byte [rbx+1]
     mov [r12+OPA_OP],eax
     mov eax,[rel g_lay]
@@ -5591,6 +5621,9 @@ do_op:
     je .bad
     lea rdx,[rel g_st_va]
     add rax,[rdx+rdi*8]
+%ifdef OPS_SLOTS
+    call sl_state
+%endif
     mov [r12+r15],rax
 %ifdef OPS_DRAFT
     cmp dword [rel dr_noting],0
@@ -5676,7 +5709,7 @@ do_op:
     mov dword [r12+OPA_STATE],HEAD_STATE
 .rec3:
     mov rdi,r12
-    call ops_record
+    call REC_CALL
     jmp .ret
 .stacked:
     call record_stacked
@@ -5818,7 +5851,7 @@ record_stacked:
     mov [rdi+OPA_OUT],eax
 .rec:
     lea rdi,[rel g_opa2]
-    call ops_record
+    call REC_CALL
     pop rdx
     pop rcx
     test rax,rax
@@ -5858,7 +5891,7 @@ view_of:
 .n: inc ebx
     jmp .l
 .new:
-    cmp ebx,64
+    cmp ebx,MAX_VIEWS
     jae .full
     lea rax,[rel g_views]
     mov [rax+rbx*8],edi
@@ -6140,6 +6173,9 @@ lo_reset:
     je .n
     lea rcx,[rel g_st_va]
     mov rdi,[rcx+rbx*8]
+%ifdef OPS_SLOTS
+    call sl_zero_at
+%endif
     call zero_dev
 .n: inc ebx
     jmp .s
@@ -6537,6 +6573,9 @@ ops_vocab:
 %ifdef OPS_DRAFT
 %include "draft.inc"
 %endif
+%ifdef OPS_SLOTS
+%include "slots.inc"
+%endif
 
 section .rodata
 s_hello:        db "ops: ", 0
@@ -6659,8 +6698,8 @@ g_st_off:       resq MAX_ST * MAX_LAYERS ; a layer's part of the state (-1: none
 g_ro_cos:       resq MAX_RO
 g_ro_sin:       resq MAX_RO
 g_stk:          resq 3
-g_views:        resq 64
-g_view_h:       resd 64
+g_views:        resq MAX_VIEWS
+g_view_h:       resd MAX_VIEWS
 inv_freq:       resb MAX_ROPE * 4       ; binary64, dims / 2
 rope_freq:      resd MAX_ROPE           ; (binary64, dims / 2, in exact mode)
 rope_cache:     resd ROPE_CACHE_N * MAX_ROPE

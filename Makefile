@@ -4402,6 +4402,11 @@ test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts
 test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_exact_prompts.sh
+# Several requests in one pass of the model (tieops slots, gpu/bm/runtime/ops/slots.inc), the same way: in exact mode
+# each one's logits are the bytes it has alone
+.PHONY: test-gpu-slots
+test-gpu-slots:
+	sh scripts/gpu/test_slots.sh
 # The same for Qwen3.5, on synth-q35-g4.gguf (the types of Unsloth's
 # Qwen3.5-4B Q4_K_M), and the logits of a decode step (about ten minutes:
 # most of it the weight rows made at load)

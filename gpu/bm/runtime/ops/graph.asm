@@ -22,7 +22,11 @@ default rel
 
 %include "ops.inc"
 
+%ifdef OPS_SLOTS
+%define MAX_ACTS        448             ; (slots.inc: a view a row)
+%else
 %define MAX_ACTS        192
+%endif
 %define CBUF_BYTES      768
 
 ; act record
@@ -38,6 +42,9 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_short, ops_reset_acts, ops_reset
+%ifdef OPS_SLOTS
+global ops_act_wrote, ops_has_f32, ops_want_f32
+%endif
 global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
 ; Lanes (OPS_LANES: the sm86 pack's engines).  The calls between two OP_LANEs are in one
@@ -645,6 +652,25 @@ disown:
     mov dword [rel g_own_q8e],-1
 .f: ret
 
+%ifdef OPS_SLOTS
+; ops_act_wrote(edi = handle): its float32 values were written behind its back (through views)
+ops_act_wrote:
+    call act_ptr
+    test rax,rax
+    jz disown
+    mov dword [rax+AC_F32],1
+    jmp disown
+
+; ops_want_f32(edi = handle, edx = row length) -> rax 0 | -1: its float32 values, for OC_B rows (a
+; held producer goes out in a row that writes them, not in its default one)
+ops_want_f32:
+    mov esi,FMT_F32
+    jmp ensure_fmt
+
+; ops_has_f32(edi = handle) -> eax 1 | 0
+ops_has_f32:
+    mov esi,FMT_F32
+%endif
 ; has_fmt(edi = handle, esi = FMT_*) -> eax 1 | 0
 has_fmt:
     cmp esi,FMT_F32

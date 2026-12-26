@@ -10,7 +10,7 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 | yes | yes |
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
-| gpt-oss | yes; writing is still slower than llama.cpp's on a busy Mac ([below](#gpt-oss-the-gptoss-program)) | yes |
+| gpt-oss | yes, but it writes more slowly than llama.cpp so far ([below](#gpt-oss-the-gptoss-program)) | yes |
 
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core
@@ -872,8 +872,17 @@ cores, so these aren't the speeds of a quiet one (exact mode ran afterwards, by 
 | reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) | 144 |
 | writing 128 tokens | 59.6 (59.1-59.7) | 92.0 (82.5-95.4) | 48.0 |
 
-TIE writes more slowly there. The GPU is busy all that time. Qwen3-4B lost as much on a loaded Mac and was level on a
-quiet one ([Dec 18](#dec-18-decode-gemvs-by-block-count-argmax-in-two-launches)); gpt-oss hasn't been measured on a quiet one.
+TIE writes more slowly there, and why isn't known yet. What has been found so far:
+
+- A Mac with busy CPUs gives the GPU full power for some tenths of a second only: the system's counters showed 42 W at
+  first and about 10 W, at much lower clock steps, from then on. `tie-metal --bench` wrote 128 tokens to warm up before
+  the 128 it timed, `llama-bench` one. Now both warm up with one token.
+- The router leaves a written token's normed row as half values for the experts (`MR_XH`), which had each read the row
+  and the norm's weights in 32 bits, and the experts' products within a block are in half precision (`ko_gu`, `ko_down`).
+- With both, on the real file, two rounds: 67 and 69 tok/s against llama.cpp's 102 and 113, and about twice its GPU
+  energy. The kernels as they were: 61 and 60.
+- With a file of 12 layers of the 20B's sizes and random weights TIE isn't behind: 281 tok/s against 252 for the first
+  128 tokens. So it's something that the real file has and that one doesn't.
 
 And with small files of random weights:
 

@@ -438,14 +438,13 @@ one model each:
 | Card | Image tag | In releases | Modes |
 |---|---|---|---|
 | NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
-| NVIDIA A10G, L4, L40S | five larger models, [downloaded at the first start](#images-that-download-their-model) | later than v0.8.6 | fast, exact |
+| NVIDIA A10G, L4, L40S | five larger models, [downloaded at the first start](#images-that-download-their-model) | v0.8.7 and later | fast, exact |
 | NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
-| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
-| AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
+| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.7 and later | fast, exact |
+| AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | v0.8.7 and later | fast, exact |
 
-"Later than v0.8.6" means that v0.8.6 itself doesn't have it: until a newer
-release is out, build the image from this repository.  For another model,
-build it too (below).  Releases later than v0.8.6 also have every GPU container at
+For another model,
+build the image from this repository (below).  Releases from v0.8.7 on also have every GPU container at
 `public.ecr.aws/jpr5/tie`, under the same tags.  How to check a signature:
 [docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md#gpu-containers).
 

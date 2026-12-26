@@ -3068,15 +3068,19 @@ hostile-asmbin:
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 
-test-hostile-files: $(HOSTILE_DEPS)
+HOSTILE_TINY := $(BUILD)/hostile/synth-q0-tiny.gguf
+$(HOSTILE_TINY): $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py
+	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --tiny --out $(BUILD)/hostile
+test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(FAULT_DIR)/inkling --only none
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
 		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
 
-fuzz-files: $(HOSTILE_DEPS) gguf-faults-files hostile-asmbin
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
 		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL)
 	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
@@ -3514,7 +3518,8 @@ BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot m
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu,$(BMX_BUILD)/$(d)/nitro.o): $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
@@ -3634,6 +3639,25 @@ $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform
 	$(BMX_NASM) -DBM_NITRO $< -o $@
 .PHONY: baremetal-gpu-objs
 baremetal-gpu-objs: $(BMX_GPU_OBJS)
+# The same for a confidential VM with a GPU in confidential mode (docs/GPU-CC.md, being
+# built): with what the confidential VM image has for encrypted and shared memory, and what
+# attests on Google Cloud (google.asm) in nitro.asm's place.
+BMX_GPU_CC_SRC := $(filter-out nitro,$(BMX_GPU_SRC)) google tis cvm hv_tdcall tdx sev
+BMX_GPU_CC_OBJS := $(foreach o,$(BMX_GPU_CC_SRC),$(BMX_BUILD)/platform-gpu-cc/$(o).o)
+$(BMX_BUILD)/platform-gpu-cc/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_TIS $(BM_GPU_FLAGS) $< -o $@
+.PHONY: baremetal-gpu-cc-objs baremetal-gpu-ccsim-objs
+baremetal-gpu-cc-objs: $(BMX_GPU_CC_OBJS)
+# and for its test (make test-gpu-gb20x-cc), with sev_sim.asm: "encrypted" is a bit that the CPU ignores
+BMX_GPU_CCSIM_OBJS := $(foreach o,$(BMX_GPU_CC_SRC) sev_sim,$(BMX_BUILD)/platform-gpu-ccsim/$(o).o)
+$(BMX_BUILD)/platform-gpu-ccsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_TIS -DBM_SEVSIM -DBM_SIM $(BM_GPU_FLAGS) $< -o $@
+$(BMX_BUILD)/platform-gpu-ccsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+baremetal-gpu-ccsim-objs: $(BMX_GPU_CCSIM_OBJS)
 $(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
@@ -4184,6 +4208,11 @@ test-gpu-blackwell:
 .PHONY: test-gpu-gb20x
 test-gpu-gb20x:
 	sh scripts/gpu/test_gb20x.sh
+# The same driver on a card in confidential mode (docs/GPU-CC.md; being built); also needs what
+# gpu/cc/session/build.sh needs
+.PHONY: test-gpu-gb20x-cc
+test-gpu-gb20x-cc:
+	sh scripts/gpu/test_gb20x_cc.sh
 # The GPU container's engine for the Radeon PRO V710 (scripts/gpu/vfio.sh
 # amd-v710) without the card: what it refuses and takes. V710_OPTS=--emulate:
 # also the whole program on the wave32 emulator against the CPU engine;
@@ -4529,6 +4558,7 @@ test-gpu-prompts-q35moe: $(Q35_TARGET)
 test-gpu-prompts-q4idx: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_xheads.py list256
 	sh scripts/gpu/test_fast_lists.sh q4idx
+	sh scripts/gpu/test_fast_lists.sh ends
 # The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
 # without a switch for tests, only those that a card has run start
 .PHONY: test-gpu-mamba-server

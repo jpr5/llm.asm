@@ -272,8 +272,8 @@ me_range:   .asciz "error: a value out of range\n"
         .zerofill __DATA,__bss,g_ld,LD_END,6
         .zerofill __DATA,__bss,g_tokfile,8,3
         .zerofill __DATA,__bss,g_chat_pos,8,3
-        .zerofill __DATA,__bss,ld_desc,(MODEL_MAX_LAYERS * 64),6
-        .zerofill __DATA,__bss,ld_layer_tab,(MODEL_MAX_LAYERS * 64),6
+        .zerofill __DATA,__bss,ld_desc,(MODEL_MAX_LAYERS * DESC_STRIDE),6
+        .zerofill __DATA,__bss,ld_layer_tab,(MODEL_MAX_LAYERS * LT_STRIDE),6
         .zerofill __DATA,__bss,ld_mats,(LD_MAX_MATS * 256),6
         .zerofill __DATA,__bss,ld_msg,256,6
         .zerofill __DATA,__bss,g_gm_on,8,3

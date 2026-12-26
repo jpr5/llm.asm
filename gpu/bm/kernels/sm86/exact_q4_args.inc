@@ -974,6 +974,18 @@ p_q4_att:
     xor eax,eax
     ret
 
+; a prompt's tokens, eight query heads a KV head (q4_attn.inc)
+p_q4_att_p:
+    xor eax,eax
+    cmp dword [rdi+ATA_NH],16
+    je p_q4_att
+    ret
+a_q4_att_p:
+    call a_q4_att
+    mov r9d,[rsi+OPA_ROWS]
+    GRID 2,r9w,1
+    ret
+
 a_q4_att:
     call a_hl_256
     mov rax,[rsi+OPA_A3_VA+8]

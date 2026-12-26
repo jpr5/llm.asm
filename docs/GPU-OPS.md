@@ -545,8 +545,8 @@ memory there: with 16 rows of one or two heads in a workgroup, a chunk of 512 re
 - `k_h_attn_q16`: 16 rows, for a GPU with as many SMs as the first one has workgroups.
 - `k_h_attn_q256`, Qwen3.5's gated heads of 256: 16 rows, tiles of 16 keys.
 - `k_h_attn_qw`, `k_h_attn_qw16`: the first two with a sliding window over a ring of rows and groups
-  of up to 16, for Muse Glimmer on an A10G. On an L4 and an L40S they are under test (`TIE_FAST=t`), and `k_g_attn_128`
-  serves it: it shares the cache among as many rows, but computes each score twice.
+  of up to 16, for Muse Glimmer. `k_g_attn_128` has its chunks of up to 32 rows: it shares the cache among as many,
+  but computes each score twice.
 
 The next tile of keys and values is on its way while the warps compute. `k_h_attn_q` and `_q16` write f32 rows; where
 the next product reads int8 rows, `k_quant_q8_batch` follows in a second launch. That costs an L4 more than it gains
@@ -558,19 +558,23 @@ one machine (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver 595.112.07
 
 | Q4_K_M | A10G | L4 | L40S |
 |---|---|---|---|
-| Qwen3-4B | 5,946 / 5,544 | 4,438 / 4,437 | 12,611 / 13,480 |
-| Qwen3-8B | 3,587 / 3,576 | 2,707 / 2,736 | 8,672 / 9,346 |
-| Llama 3.1 8B | 3,875 / 3,693 | 2,709 / 2,742 | 9,011 / 9,640 |
-| Qwen2.5-7B | 4,055 / 4,099 | | |
-| Granite 4.1 8B | 3,174 / 3,152 | | |
-| Phi-4-mini | 7,263 / 6,922 | 5,713 / 5,573 | |
-| Qwen3.5-4B | 6,618 / 6,036 | 4,467 / 4,706 | 13,644 / 14,450 |
+| Qwen3-4B | 5,946 / 5,544 | 4,438 / 4,437 | 14,294 / 13,480 |
+| Qwen3-8B | 3,587 / 3,576 | 2,564 / 2,596 | 8,672 / 9,346 |
+| Llama 3.1 8B | 3,875 / 3,693 | 2,628 / 2,658 | 9,011 / 9,640 |
+| Qwen2.5-7B | 4,424 / 4,096 | | |
+| Granite 4.1 8B | 3,357 / 3,152 | | |
+| Phi-4-mini | 7,704 / 6,925 | 5,713 / 5,573 | |
+| Qwen3.5-4B | 6,762 / 6,036 | 4,315 / 4,575 | 14,980 / 14,450 |
 | Qwen3.8-27B | | | 2,912 / 2,900 |
+| Muse Glimmer 1.5 30B, Q4_K | 1,324 / 1,283 | 910 / 850 | 3,353 / 3,299 |
 | Qwen3-30B-A3B | 3,421 / 3,699 | 2,497 / 2,759 | 7,247 / 8,993 |
 
-The A10G's Qwen3-4B and Llama 3.1 8B are from runs with the state block on the card and the 128 x 128 tiles, which
-that card takes for the Q4_K and Q6_K matrices of Qwen3, Llama and Mistral files, Muse Glimmer and Gemma 4's (`kh_tiles`); for
-other dense models there they are under test. The other numbers were taken with the block in the computer's memory.
+On the A10G all but Qwen3-8B and Qwen3-30B-A3B had the state block on the card, as it is now; so had Qwen3-8B, Llama 3.1 8B,
+Qwen3.5-4B and Muse Glimmer on the L4, and Qwen3-4B, Qwen3.5-4B and Muse Glimmer on the L40S. The others had it in the
+computer's memory. On the L40S, Muse Glimmer was ahead in each of five rounds, by 0.4 to 2.6%.
+
+An A10G takes the 128 x 128 tiles for the Q4_K and Q6_K matrices of Qwen3, Qwen2.5, Llama, Mistral, Granite and Phi files, Muse
+Glimmer and Gemma 4 (`kh_tiles`), as Ada does for every dense model. Its numbers above for these are with them, but for Qwen3-8B's.
 
 After prompts of 300, 1,020, 4,000 and 7,000 made-up tokens the logits were as near to exact mode's as with the kernels before,
 KL 1e-4 to 9e-4, for Phi-4-mini up to 3e-3 and for the mixtures up to 7e-3. After 1,500 and 6,000 tokens of text Qwen3.5-4B's was below 1e-4.
@@ -953,7 +957,7 @@ pack's code image) where an op reads part of a wider row:
 | `hc_add` 23 | `k_q4_hc_add` (the inject at column 256 of those rows), `flags=1` `k_hc_broadcast` |
 | `ple_rows` 24 | the host: each token's 2- and 3-gram hashes, the table's 16 IQ4_NL rows decoded to f32 into a host-visible buffer when the state block is written (`q4_ple_stage`, from `pack_state`; upstream's `qwen4_ple_stage`), then `k_vram_copy_128` to the GPU |
 | `ple_mix` 25 | five launches: `k_hc_norm4` (keys, in place), `k_hc_norm4` (the streams into A4), `k_ple_gate_bcast` (the gated value into the keys' rows), `k_hc_norm4` (its norm into A4), `k_ple_conv_add` (conv over the 9-row history, SiLU, both into the streams) |
-| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends.  Rows for longer contexts are under test, below.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
+| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; the decode graph's regime changes there (`pack_regime`).  Longer contexts: below.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
 | `matmul` BF16 | `k_q4_mv_bf16` (the indexer's q_proj / k_proj: a warp a row, any B) |
 | `matmul` M = 64 n + 4 | a chunk of 16 or more: the Q8_0 IMMA GEMM on the first M - 4 rows, the B-row GEMV on the last 4 (upstream's lo and inject slices of `hc_*_down_inject`) |
 | `matmul` BF16, a chunk of 16 or more | the Q8_0 GEMMs, on Q8_0 rows made once at the start (`pack_derive_alt`), as exact mode has them |
@@ -977,15 +981,24 @@ and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
 which `size_context` rounds down to 2,048.
 
-*Past them, under test:* no card has run this yet, so only `TIE_FAST=t` and `TIE_EXACT=t` start with a longer
-context, of up to 32,768 tokens.  Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
+*Past them:* the A10G and the L4 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
+The L40S hasn't run that yet and ends at 2,048, as any other card does; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
+That goes for files of Qwen4-35B-A3B's shapes, for which there are kernels (`q4_long`); any other file with an indexer keeps
+the cap of `top_k + 3`.  A context past the cap is a multiple of four: `size_context` rounds down what `CTX_LEN` asks for.
+Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
 the queries and keys, `k_x_ipool` the key of each block of four cells, `k_x_iscore` a token's scores and `k_x_isel` the
 512 best blocks in their order.  The attention then reads those blocks and the last, incomplete one as if they
-stood side by side: `k_x_attn35_l` in exact mode, `k_q4_attn_l2` (`heads_long256.inc`) in fast mode.  One token's cells are shared
-out to several CTAs, a prompt's token has one CTA for each four query heads.  An attention row that reads
+stood side by side: `k_x_attn35_l` in exact mode.  In fast mode a prompt's tokens take `k_q4_attn_p` (`q4_attn.inc`: a warp
+for a token and KV head, scores and sums on the matrix units), and one token `k_q4_attn_l2` (`heads_long256.inc`), whose
+cells several CTAs share.  An attention row that reads
 every cell refuses a call that needs the lists (`q4_lists`), so a shape without a row for them stops there too.
-With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`): it reads the keys that one writes.
+With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`), whose keys it reads, and each
+of the two has its own rows of angles.  The draft block attends every cell, however long the context is: it's a guess.
 `make test-gpu-prompts-q4idx` and `make test-exact-gpu-prompts-q4idx` run small files past the limit on the emulator.
+
+The rows of a chunk that fill whole sixteens of positions take the flash attention (`k_flash256_half*`), those before
+and after them `k_attn_gate_256_prefill_half`, as launches of their own (`q_flash_ends`).  That goes for every file with gated
+heads of 256: Qwen3.5's, 3.6's and 3.8's too.  `scripts/gpu/test_fast_lists.sh ends` runs such chunks on the emulator.
 
 A prompt goes through in chunks of up to 2,048 tokens in fast mode (`rows_max` in
 `prog.asm`), not 512 as elsewhere: a chunk reads nearly all of a layer's 256 experts, and a
@@ -1046,8 +1059,7 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and a card that has run the indexer's
-selection past 2,050 positions.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and contexts past 2,048 tokens on the L40S.
 
 #### Qwen4 in exact mode
 
@@ -1073,7 +1085,7 @@ other GPU `TIE_EXACT=1` refuses a Qwen4 file, and `TIE_EXACT=t` runs it for a ch
 A prompt goes through in chunks of up to 2,048 tokens here too (`OC_MAX_CHUNK`), so the rows
 of IQ4_XS experts are made once for all of it.
 
-The context ends at `top_k` (2,048), not at `top_k + 3`: one token's attention has a faster
+On the L40S the context ends at `top_k` (2,048), not at `top_k + 3`: one token's attention has a faster
 kernel for caches of whole tiles of 32 positions.  One that `TIE_MAX_SEQ` sets can be any
 length up to that.
 
@@ -1116,6 +1128,29 @@ and files, tokens/s:
 | A10G | 2,412 | 2,888 | 97.7 |
 | L4 (AWS; the long prompt on Google's g2-standard-4) | 2,089 ± 156 | 2,469 | 66.4 |
 | L40S | 6,279 ± 339 | 7,722 | 138.8 |
+
+*Longer contexts* (December 25, 2026; AWS g5.xlarge and g6.xlarge, driver 595).  Exact mode's 248,320 logits after 2,051,
+2,052, 2,100, 4,000 and 8,000 tokens were the CPU engine's bytes on both cards, in chunks that end at position 2,051, cross
+it or begin behind it, and with the last tokens one at a time: eleven runs on each.  So were the tokens written after 2,040
+and after 4,000.  Tokens/s, from the second run on:
+
+| card | after | fast: reading | writing | llama.cpp v1.2.0: reading | writing | exact: reading | writing |
+|---|---|---|---|---|---|---|---|
+| L4 | 512 | 2,483 | 69.0 | 1,965 ± 163 | 66.0 | 1,167 | 57.9 |
+| | 1,900 | 2,681 | 69.0 | 2,577 | 64.9 | 1,564 | 57.9 |
+| | 4,000 | 2,666 | 68.9 | 2,620 | 64.3 | 1,515 | 57.6 |
+| | 8,000 | 2,622 | 68.8 | 2,594 | 64.3 | 1,480 | 57.5 |
+| | 32,000 | 1,666 | 69.1 | | | 1,147 | 57.8 |
+| A10G | 512 | 3,555 | 109.8 | 2,477 ± 188 | 93.8 | 1,626 | 77.6 |
+| | 1,900 | 4,471 | 109.7 | 3,212 | 94.6 | 2,240 | 77.5 |
+| | 4,000 | 4,486 | 109.8 | 3,302 | 93.4 | 2,163 | 77.6 |
+| | 8,000 | 4,432 | 109.8 | 3,283 | 94.2 | 2,127 | 77.5 |
+| | 32,000 | 2,702 | 110.2 | | | 1,547 | 77.7 |
+
+The contexts were 32,768 in fast mode and 16,384 in exact mode (32,768 for the last line, one run, before `k_q4_attn_p`, whose
+prompt is read faster now).  Fast mode's logits, on 6,000 tokens of [USAGE.md](USAGE.md), were as near to exact mode's past the
+limit as before it: a KL of 0.013 in the mean from there on, 0.024 to 0.026 before, the first choice the same at 119 (L4, before
+`k_q4_attn_p`) and 120 (A10G, with it) of 123 places.  At 32,768 tokens the card had 21,423 MiB in use in fast mode and 22,159 MiB in exact mode.
 
 Fast mode's distance from exact mode on an L4, KL after the same text: a token at a time
 (2,040 places) the median is 0.045 and the mean 0.218, in chunks of 16 (899 places) the mean
@@ -4152,8 +4187,8 @@ and Gemma 4's `gemma_args.inc`.
 | `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows |
 | `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
 | `k_x_attn_q128` | `muse_attn.inc` | a prompt's exact attention with four query heads a warp |
-| `k_g_norm_add13` | `muse_kernels.inc` | on an A10G, a chunk's norm after attention and feed-forward, added to the residual: the row in registers from one round of loads |
-| `k_h_attn_qw`, `k_h_attn_qw16` | `heads_wide.inc` | on an A10G, a chunk's fast attention ([above](#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)) |
+| `k_g_norm_add13` | `muse_kernels.inc` | a chunk's norm after attention and feed-forward, added to the residual: the row in registers from one round of loads |
+| `k_h_attn_qw`, `k_h_attn_qw16` | `heads_wide.inc` | a chunk's fast attention ([above](#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)) |
 | `k_x_norm_q13` | `muse_norm.inc` | the exact norm that quantizes too, for the model's rows of 6,656 values |
 
 The sliding layers' caches are rings of 4,096 rows ("Shorter caches"); the RoPE and
@@ -4189,16 +4224,16 @@ Speed, with `lbench` at a context of 4,096 tokens, llama.cpp v1.2.0 with `-ngl 9
 | A10G, fast | 1,402 | 1,377 | 31.6 |
 | A10G, llama.cpp v1.2.0 | 1,159 ± 52 | 1,309 ± 2 | 30.3 |
 | L4, exact | 577 | 502 | 14.2 |
-| L4, fast | 960 | 955 | 16.7 |
-| L4, llama.cpp v1.2.0 | 832 ± 19 | 911 ± 3 | 16.1 |
+| L4, fast | 941 | 935 | 16.6 |
+| L4, llama.cpp v1.2.0 | 802 ± 7 | 877 ± 10 | 16.0 |
 | L40S, exact | 2,070 | 1,760 | 39.2 |
-| L40S, fast | 3,570 | 3,440 | 44.4 |
-| L40S, llama.cpp v1.2.0 | 3,458 ± 11 | 3,385 ± 33 | 43.9 |
+| L40S, fast | 3,718 | 3,499 | 44.5 |
+| L40S, llama.cpp v1.2.0 | 3,493 ± 19 | 3,409 ± 23 | 44.1 |
 
-The A10G's fast prompts and llama.cpp's beside them are from December 25: five rounds in turns on one machine at a
-context of 8,704 tokens, writing too. A prompt of 8,000 there:
-1,324 and 1,283.4 ± 0.1. An A10G takes the 128 x 128 tiles for this model's Q4_K products (`kh_tiles`), with
-the SwiGLU in the gate and up matrices' launch.
+Fast mode's and llama.cpp's are from December 25: in turns on one machine at a context of 8,704 tokens, five rounds on the A10G
+and the L40S and three on the L4, writing in two on those.  Prompts of 8,000 tokens are in [the table
+above](#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode).  The three cards take the 128 x 128 tiles for this model's
+Q4_K products (`kh_tiles`), with the SwiGLU in the gate and up matrices' launch.
 
 TIE's are from the second run on.  Most of the time goes to the Q4_K products: 89 to 94%
 of a written token in exact mode, 86 to 88% of an exact prompt of 512.  Attention is 15 to

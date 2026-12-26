@@ -1704,6 +1704,18 @@ args_moeroute:
         cmp     w2, #4096
         b.hi    8f
         bl      moe_in
+        str     xzr, [x23, #MR_XH]              // gpt-oss, one token: the router leaves x (a deferred
+        ldr     w0, [x23, #(MR_IN + MI_MODE)]   // norm) as half values in the activation's own row,
+        cmp     w0, #2                          // and the experts read that
+        b.ne    2f
+        ldr     x0, [x23, #MR_BR]
+        cbz     x0, 2f
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MR_XH]
+        mov     w0, #FMT_MH
+        str     w0, [x24, #AR_FMT]
+2:
         mov     w0, #MR_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #1024
@@ -2622,11 +2634,13 @@ args_hcadd:
         str     w0, [x22, #LD_GY]
         AW_LEAVE 1
 
-// ple_arr(x0 = key after "<arch>.") -> x0 the file offset of the u64 array's
-// first element; dies when the key is absent or not an array of 64-bit values
+// ple_arr(x0 = key after "<arch>.", w1 = entries the kernel reads) -> x0 the file
+// offset of the u64 array's first element; dies when the key is absent, not an
+// array of 64-bit values or shorter than that
 ple_arr:
-        stp     x29, x30, [sp, #-16]!
+        stp     x29, x30, [sp, #-32]!
         mov     x29, sp
+        str     x1, [sp, #16]
         bl      gguf_archkey
         bl      gguf_kv
         cbz     x0, 9f
@@ -2637,11 +2651,15 @@ ple_arr:
         b.lo    9f
         cmp     w1, #11
         b.hi    9f
+        ldur    x1, [x0, #4]                    // its entries
+        ldr     w2, [sp, #16]
+        cmp     x1, x2
+        b.lo    9f
         add     x0, x0, #12
         LADR    x1, g_m
         ldr     x1, [x1, #M_FILE]
         sub     x0, x0, x1
-        ldp     x29, x30, [sp], #16
+        ldp     x29, x30, [sp], #32
         ret
 9:      LADR    x0, s_plekey
         bl      die
@@ -2691,14 +2709,21 @@ args_plerows:
         LDRG    x0, g_plemul                    // the hash keys: looked up once
         cbnz    x0, 1f
         LADR    x0, k_plemul
+        ldr     w1, [x23, #PL_N]                // one a token of the longest n-gram
         bl      ple_arr
         adrp    x1, g_plemul@PAGE
         str     x0, [x1, g_plemul@PAGEOFF]
         LADR    x0, k_pleoff
+        ldp     w2, w1, [x23, #PL_N]            // a head an entry
+        sub     w2, w2, #1
+        mul     w1, w1, w2
         bl      ple_arr
         adrp    x1, g_pleoffs@PAGE
         str     x0, [x1, g_pleoffs@PAGEOFF]
         LADR    x0, k_plevoc
+        ldp     w2, w1, [x23, #PL_N]            // a head an entry
+        sub     w2, w2, #1
+        mul     w1, w1, w2
         bl      ple_arr
         adrp    x1, g_plevoc@PAGE
         str     x0, [x1, g_plevoc@PAGEOFF]
@@ -2950,7 +2975,7 @@ xremap_tab:
 k_plemul: .asciz "ple.layer_multipliers"
 k_pleoff: .asciz "ple.head_offsets"
 k_plevoc: .asciz "ple.head_vocab_sizes"
-s_plekey: .asciz "PLE: the GGUF lacks ple.layer_multipliers, ple.head_offsets or ple.head_vocab_sizes (u64 arrays)"
+s_plekey: .asciz "PLE: the GGUF lacks ple.layer_multipliers, ple.head_offsets or ple.head_vocab_sizes (u64 arrays, an entry a head)"
 s_plerows: .asciz "PLE: needs IQ4_NL rows of 128, n-grams of 2 to 4 and at most 32 hash heads"
 s_qsa:    .asciz "QSA: needs indexer heads of 128, rotary dims up to 128 and a budget a multiple of the block"
 s_plemix: .asciz "PLE: conv of at most 8 taps and a history of at most 16 rows"

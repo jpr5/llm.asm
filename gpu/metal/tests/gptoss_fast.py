@@ -37,7 +37,9 @@ def check(tie, path, out):
     g, bad = gptoss_test.G(path), 0
     for n in (1, 5, 24, 33, 70, 130, 300):
         for steps in (1, 4):
-            ids = [(i * 7919 + 13) % 250 + 3 for i in range(n)]
+            # (from 13 on: after the one token 16 two experts are within 9e-4 of each other for the last place,
+            # and any rounding may take the other)
+            ids = [(i * 7919 + 10) % 250 + 3 for i in range(n)]
             got, toks = engine(tie, path, ids, steps, out)
             if len(toks) < steps:               # an end of turn
                 continue

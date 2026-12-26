@@ -41,6 +41,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "heads_long.inc"
 %include "heads_long256.inc"
+%include "q4_attn.inc"
 %include "heads_wide.inc"
 %ifndef SASS_SM120
 %include "exact_scanp.inc"             ; ... its scan of a chunk, in stages

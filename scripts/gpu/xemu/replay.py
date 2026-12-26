@@ -556,7 +556,7 @@ def main():
             if host_reads:
                 mem.count = [[0, 0, 0], [0, 0, 0]]
             wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
-                                     params=bytes(cb[0x160:0x300]), shmem=max(smem, 0x400),
+                                     params=bytes(cb[0x160:0x300]), shmem=(smem + 255) & ~255,
                                      audit=audit and name.startswith(("k_x_", "k_h_")))
             if host_reads:
                 c, mem.count = mem.count, None

@@ -3139,11 +3139,16 @@ gg_parse:
         b.ne    2f
         cmp     x11, #MOE_MAX_F
         b.hi    2f
+        ldr     x13, [x20, #GG_EMB]             // (moe.inc's buffers are that wide; x86-64
+        cmp     x13, #MOE_MAX_DIM               // takes wider models, one token at a time)
+        b.hi    3f
         ldr     x13, [x20, #GG_Q3M]             // (qwen3moe: no shared expert; hidden_dim is
         cmp     x13, #0                         // the experts' width)
         csel    x12, x11, x12, ne
         str     x12, [x20, #GG_FF]
         b       1f
+3:
+        FAIL    gg_e_moew
 2:
         FAIL    gg_e_moe
 1:
@@ -9063,6 +9068,7 @@ gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
 gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
+gg_e_moew:      .asciz  "error: unsupported mixture of experts (on ARM64 the model can be up to 8192 wide)\n"
 gg_e_gh:        .asciz  "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)\n"
 gg_e_nmmoe:     .asciz  "error: unsupported nemotron_h_moe file (needs up to 512 experts, up to 16 per token, expert and shared expert widths a multiple of 32)\n"
 gg_e_nm:        .asciz  "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)\n"

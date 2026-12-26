@@ -1099,37 +1099,6 @@ quote_ok:
 .r: add     rsp, 8
     ret
 
-; der_len(rdi = DER, rsi = bytes available) -> rax = the first element's
-; length (rsi if it does not parse or does not fit)
-der_len:
-    mov     rax, rsi
-    cmp     rsi, 4
-    jb      .r
-    cmp     byte [rdi], 0x30
-    jne     .r
-    movzx   ecx, byte [rdi + 1]
-    cmp     ecx, 0x80
-    jb      .short
-    cmp     ecx, 0x81
-    je      .one
-    cmp     ecx, 0x82
-    jne     .r
-    movzx   ecx, word [rdi + 2]
-    xchg    cl, ch
-    add     ecx, 4
-    jmp     .fit
-.one:
-    movzx   ecx, byte [rdi + 2]
-    add     ecx, 3
-    jmp     .fit
-.short:
-    add     ecx, 2
-.fit:
-    cmp     rcx, rsi
-    ja      .r
-    mov     rax, rcx
-.r: ret
-
 section .rodata
 sel_0_7:        db 0xFF, 0x00, 0x00
 sel_15:         db 0x00, 0x80, 0x00

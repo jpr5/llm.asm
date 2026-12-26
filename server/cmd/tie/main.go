@@ -180,7 +180,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
 	oneVar(fs, &c.expectFile, "expect", "bare metal: the boot image, the LLM.CFG and the build manifest expected, in one file (tie expect writes it), in place of --efi, --image-digest, --config and --manifest")
-	oneVar(fs, &c.machine, "machine-id", "the machine it has to be, as the cloud names it, and not the server: on Azure the VM's vmId, on AWS (nitrotpm) the instance's id, on Google Cloud (tdx) PROJECTNUMBER/ZONE/INSTANCEID")
+	oneVar(fs, &c.machine, "machine-id", "the machine it has to be, as the cloud names it, and not the server: on Azure the VM's vmId, on AWS (nitrotpm) the instance's id, on Google Cloud (tdx, google-vtpm) PROJECTNUMBER/ZONE/INSTANCEID")
 	oneVar(fs, &c.secretFile, "machine-secret", "file with the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or the server.json that tie start keeps: shows that this is that machine")
 	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
@@ -622,9 +622,21 @@ func cmdVerify(args []string) (bool, error) {
 			raw = b
 		}
 	}
+	if c.fetch && ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM && ev.Platform.Chain == "" {
+		if err := verify.FillGoogleCA(&ev, attest.FetchGoogleCA); err != nil { // the same with Google's
+			fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
+		} else if b, err := json.Marshal(&ev); err == nil {
+			raw = b
+		}
+	}
 	exp, err := c.expect(nonce)
 	if err != nil {
 		return false, err
+	}
+	if *save != "" { // before anything else can fail
+		if err := saveEvidence(*save, raw, nonce, exp); err != nil {
+			return false, fmt.Errorf("--save: %v", err)
+		}
 	}
 	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
 		return false, err

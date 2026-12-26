@@ -425,6 +425,9 @@ x_ml_glu:
     mov [rdi+0x198],eax                 ; slots K apart
     mov [rdi+0x1a0],ebp
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
+%ifdef XM_XT
+    call x_gl_done
+%endif
     ; the sum: in ascending expert id, or by rank
 .sum:
     mov rax,r15
@@ -620,6 +623,9 @@ x_ml_glu:
     mov [rdi+0x1a0],eax
     pop rax
     mov dword [rdi+0x1bc],1             ; the input row is the token's
+%ifdef XM_XT
+    call x_gl_done
+%endif
 .gr:
     ret
 ; .gm(rax = the matrix, ecx = Y's first float in a slot, esi = an expert's rows, r9d
@@ -695,13 +701,23 @@ x_ml_glu:
     je .q4w
     cmp r8d,WT_MXFP4
     je .mxw
+%ifdef XM_XT
+    xor edi,edi
+    call x_gl_new                       ; (x_gl_done: when the bank is written)
+%else
     QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
+%endif
     jmp .kindr
 .mxw:
     QNEW k_x_gw_mx, 252, 0x15800, 256, 26, 0
     jmp .kindr
 .q4w:
+%ifdef XM_XT
+    mov edi,1
+    call x_gl_new
+%else
     QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
+%endif
     jmp .kindr
 %ifndef SASS_SM120
 .fast:

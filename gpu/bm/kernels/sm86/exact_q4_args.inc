@@ -519,7 +519,7 @@ x4_gu:
     call x_gm_words
     test rax,rax
     jz .r
-    call x_gm_q80
+    call x_gm_q80l
     jmp .made
 .one:
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0

@@ -19,6 +19,13 @@
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
 %define XM_LOGITS       (MOE_MAX_E * 4)         ; a token's
+; the experts' tiles that load whole cache lines (exact_gemml.inc: k_x_gl_q4ke, k_x_gl_q80e), under test: beside the
+; words of the lists' tiles they need the inputs' xs and xsum a token after another (k_x_xst), in 2 XM_SCALES
+%ifndef SASS_SM120
+%ifndef XGL_OFF
+%define XM_XT
+%endif
+%endif
 ; groups of 64 rows that a CTA of k_x_gd_q40 takes in turn
 %ifndef XGS_ROWS
 %define XGS_ROWS 2
@@ -161,6 +168,12 @@ x_moe_alloc:
     mov edi,[rel ops_ctx+OC_MAX_CHUNK]
     imul edi,edi,XM_LISTS + XM_WORDS + XM_LOGITS
     add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_WORDS_E + XM_PLACES + XM_CV
+%ifdef XM_XT
+    test dword [rel ops_mode],PM_NEW
+    jz .size
+    add edi,2 * XM_SCALES
+.size:
+%endif
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -186,6 +199,10 @@ x_moe_alloc:
     mov [rel xm_places],rax
     add rax,XM_PLACES
     mov [rel xm_cv],rax
+%ifdef XM_XT
+    add rax,XM_CV
+    mov [rel xm_xt],rax                 ; (read in the modes of PM_NEW alone)
+%endif
 .ok:
     xor eax,eax
     add rsp,8
@@ -369,6 +386,113 @@ x_gm_q4kg:
 .r: add rsp,8
     ret
 
+; x_gm_q80l, x_gm_q4kgl: the same for lists alone, x_gm_lists after them: in the modes of PM_NEW exact_gemml.inc's
+x_gm_q80l:
+%ifdef XM_XT
+    X_TILES
+    jz x_gm_q80
+    xor edi,edi
+    jmp x_gl_new
+%else
+    jmp x_gm_q80
+%endif
+x_gm_q4kgl:
+%ifdef XM_XT
+    X_TILES
+    jz x_gm_q4kg
+    mov edi,1
+    jmp x_gl_new
+%else
+    jmp x_gm_q4kg
+%endif
+%ifdef XM_XT
+; x_gl_new(edi = 1: Q4_K blocks, 0: Q8_0 rows) -> rax the GEMM's launch or 0, after those of k_x_xst for its xs and Q4_K's
+; xsum; x_gl_done(r15 = the GEMM's launch, its bank written; rbx = OPA) writes theirs, and does nothing for other GEMMs.
+; Keeps the registers
+x_gl_new:
+    push rdi
+    mov qword [rel xm_xtl],0
+    mov qword [rel xm_xtl+8],0
+    QNEW k_x_xst, 68, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov [rel xm_xtl],rax
+    cmp dword [rsp],0
+    je .q8
+    QNEW k_x_xst, 68, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov [rel xm_xtl+8],rax
+    QNEW k_x_gl_q4ke, 254, 0x13000, 256, 26, 0
+    jmp .r
+.q8:
+    QNEW k_x_gl_q80e, 254, 0xd800, 256, 26, 0
+.r: pop rdi
+    ret
+x_gl_done:
+    cmp qword [rel xm_xtl],0
+    je .r
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    lea rdi,[r15+256]
+    mov r8d,[rdi+0x18c]
+    shr r8d,5                           ; blocks
+    lea r9d,[r8+3]
+    and r9d,-4
+    mov [rdi+0x1d0],r9d                 ; a row of k_x_xst's
+    mov edx,[rbx+OPA_ROWS]
+    cmp dword [rdi+0x1bc],0
+    jne .tok
+    imul edx,[rbx+MOA_USED]             ; the slots'
+.tok:
+    mov ecx,[rdi+0x1a0]
+    mov r10,[rel xm_xt]
+    mov rsi,[rel xm_xtl]
+    mov rax,[rdi+0x178]
+    mov [rdi+0x178],r10
+    call .one
+    mov rsi,[rel xm_xtl+8]
+    test rsi,rsi
+    jz .d
+    add r10,XM_SCALES
+    mov rax,[rdi+0x180]
+    mov [rdi+0x180],r10
+    call .one
+.d: mov qword [rel xm_xtl],0
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+.r: ret
+.one:                                   ; rsi the launch, rax in, r10 out
+    mov [rsi+256+0x160],r10
+    mov [rsi+256+0x168],rax
+    mov [rsi+256+0x170],edx
+    mov [rsi+256+0x174],ecx
+    mov [rsi+256+0x178],r8d
+    mov [rsi+256+0x17c],r9d
+    push rcx
+    push rdx
+    lea ecx,[r8+15]
+    shr ecx,4
+    add edx,127
+    shr edx,7
+    QG rsi, ecx, edx, 1
+    pop rdx
+    pop rcx
+    ret
+%endif
+
 ; the lists of experts r13d on, ebp of them (rbx = OPA). x_gm_words, before x_gm_q80 or x_gm_q4kg:
 ; their tiles' words when the GEMM takes those (x_tiles) -> rax 0: no room for the launch.
 ; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
@@ -408,7 +532,11 @@ x_gm_lists:
     add edx,127
     shr edx,7
     QG r15, ecx, edx, 1
+%ifdef XM_XT
+    jmp x_gl_done
+%else
     ret
+%endif
 
 ; x_tiles(r13d = the first expert, ebp = experts, rbx = OPA) -> rax 0: no room: k_x_tiles's
 ; words for those lists, at xm_tiles, xm_ntiles of them, unless the op has just made them
@@ -869,6 +997,14 @@ P_GL p_x_mm, 256
 P_GL p_x35_mm, 256
 P_GL p_x35_glub, 256
 P_GL p_h_gs, 128
+p_h_gs_h:                               ; ... of 128 k + 64 values (k_x_gl_q80h)
+    test dword [rdi+OPA_K],64
+    jz .no
+    test dword [rdi+OPA_K],63
+    jz p_h_gs
+.no:
+    xor eax,eax
+    ret
 P_NEW p_x_mm_l
 P_NEW p_x35_mm_l
 P_NEW p_x35_glub_l
@@ -1453,7 +1589,7 @@ x_mg_grp:
     call x_cvq
     call .words
     jz .r
-    call x_gm_q80
+    call x_gm_q80l
     test rax,rax
     jz .r
     mov r15,rax
@@ -1462,7 +1598,7 @@ x_mg_grp:
 .q4:
     call .words
     jz .r
-    call x_gm_q4kg
+    call x_gm_q4kgl
     test rax,rax
     jz .r
     mov r15,rax
@@ -1529,7 +1665,7 @@ x_mg_grp:
     call x_gm_words
     test rax,rax
     jz .nw
-    call x_gm_q4kg
+    call x_gm_q4kgl
 .nw:
     add rsp,8
     pop rcx
@@ -1586,4 +1722,8 @@ xm_ntiles:      resq 1
 xm_tiled:       resd 2
 xm_logits:      resq 1
 xm_cv:          resq 1
+%ifdef XM_XT
+xm_xt:          resq 1
+xm_xtl:         resq 2                  ; k_x_xst's launches of the GEMM that x_gl_new gave
+%endif
 section .text

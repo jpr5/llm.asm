@@ -366,8 +366,6 @@ byte_class:
     mov     eax, C_NULL
     cmp     edi, 'n'
     je      .r
-    cmp     edi, 'N'                        ; None, as Gemma 4 has it
-    je      .r
     xor     eax, eax
 .r: ret
 
@@ -1293,31 +1291,8 @@ g_piece:
     cmp     ecx, K_OBJ
     je      .obj
     cmp     edi, QUOTE
-    je      .quote
-    cmp     edi, 'N'                        ; at a value's start: None
-    jne     .in
-    cmp     ecx, K_ARR
-    je      .null
-    test    edx, edx
-    jnz     .in
-.null:
-    mov     edi, 'n'
-    jmp     ev_byte
-.in:
-    cmp     ecx, K_LIT
     jne     x_escaped
-    test    edx, edx
-    jz      x_escaped
-    mov     rdx, [rbx + H_PRE + F_C]
-    cmp     rdx, 4
-    jae     x_escaped
-    mov     ecx, [rbx + H_PRE + F_A]
-    lea     ecx, [rax + rcx * 8 + T_ENT]
-    mov     ecx, [rbx + rcx]
-    cmp     byte [rbx + rcx], 'N'
-    jne     x_escaped
-    lea     rcx, [s_null]
-    movzx   edi, byte [rcx + rdx]
+    mov     edi, '"'
     jmp     ev_byte
 .obj:
     cmp     edx, 2
@@ -1342,9 +1317,6 @@ g_piece:
     mov     edi, '"'
     call    ev_byte
     mov     edi, ':'
-    jmp     ev_byte
-.quote:
-    mov     edi, '"'
     jmp     ev_byte
 
 ; args_start() -> eax = 0: the chosen tool's arguments start; 1: no tool is chosen
@@ -5197,11 +5169,7 @@ x_name:
 
 ; g_lit(eax = a value of "enum" as JSON in the arena, edx = its bytes) -> eax, edx: as Gemma 4 writes it
 g_lit:
-    cmp     byte [rbx + rax], 'n'
-    jne     .s
-    mov     dword [rbx + rax], 'None'
-    ret
-.s: cmp     byte [rbx + rax], '"'
+    cmp     byte [rbx + rax], '"'
     jne     .r
     push    r12
     push    r13
@@ -5970,9 +5938,6 @@ any_node:
     mov     [rbx + rbp + Y_ENT + 24], eax
     mov     dword [rbx + rbp + Y_ENT + 28], C_NUM
     lea     rdi, [lits_fnt]                 ; false, null, true
-    lea     rax, [lits_nft]
-    cmp     dword [rbx + H_QUOTE], 0
-    cmovne  rdi, rax
     call    lit_static
     mov     [rbx + rbp + Y_ENT + 32], eax
     movzx   ecx, byte [rbx + rax + N_CLS]
@@ -7806,9 +7771,6 @@ cs_typed:
     jmp     .ret
 .null:
     lea     rdi, [lits_n]
-    lea     rax, [lits_none]
-    cmp     dword [rbx + H_QUOTE], 0
-    cmovne  rdi, rax
     call    lit_static
     jmp     .ret
 
@@ -9350,8 +9312,6 @@ type_table:
 lits_fnt:       db 3, 5, 'false', 4, 'null', 4, 'true'
 lits_ft:        db 2, 5, 'false', 4, 'true'
 lits_n:         db 1, 4, 'null'
-lits_nft:       db 3, 4, 'None', 5, 'false', 4, 'true'
-lits_none:      db 1, 4, 'None'
 
 ; formats: {u8 name length, name, u8 pattern length, pattern}
 %macro FMT 2

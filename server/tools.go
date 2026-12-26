@@ -15,9 +15,9 @@ package main
 //             "to=functions.NAME" in the commentary channel, a result as a message from functions.NAME
 //   Muse Glimmer  the functions as JSON in the system message, a call as a message "to=NAME" with an
 //             <atem:parameter name="NAME"> for each argument, a result as a message "tool NAME"
-//   Gemma 4   not switched on yet (gemmaForm).  The functions as declaration:NAME{...} between <|tool> and <tool|> in the
-//             system turn, a call as call:NAME{A:VALUE,...} between <|tool_call> and <tool_call|>, a result as
-//             response:NAME{value:TEXT} right after it, a text between two tokens <|"|>
+//   Gemma 4   the functions as declaration:NAME{...} between <|tool> and <tool|> in the system turn, a call as
+//             call:NAME{A:VALUE,...} between <|tool_call> and <tool_call|>, a result as response:NAME{value:TEXT}
+//             right after it, a text between two tokens <|"|>
 //
 // A control token without an id in READY goes as segNamed, by its text.  A TEXT segment never becomes one, whatever a
 // client writes into it.
@@ -614,9 +614,9 @@ func qwen3Tools(ids *TemplateIDs, tools []*jsonValue, msgs []toolTurn, think boo
 // ---- Qwen3.5 to 3.8, Qwen4 ----
 
 // trimmed is Python's str.strip.
-func trimmed(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f })
-}
+func trimmed(s string) string { return strings.TrimFunc(s, pythonSpace) }
+
+func pythonSpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
 
 var errLateSystem = errors.New("a system message must come before the others for this model")
 
@@ -651,6 +651,21 @@ func (p *pieces) xmlCall(c *toolCall, python bool) error {
 	return nil
 }
 
+// xmlHowTo ends the list of functions, and says how to call one.
+func (p *pieces) xmlHowTo() {
+	p.text("\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n")
+	p.named("<tool_call>")
+	p.text("\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n" +
+		"<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n")
+	p.named("</tool_call>")
+	p.text("\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within ")
+	p.named("<tool_call>")
+	p.named("</tool_call>")
+	p.text(" XML tags\n- Required parameters MUST be specified\n" +
+		"- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n" +
+		"- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>")
+}
+
 // qwen35Tools renders a conversation with tools for Qwen3.5 and 3.6, and with ids.KeepThink for 3.8.
 func qwen35Tools(ids *TemplateIDs, tools []*jsonValue, msgs []toolTurn, think bool) ([]Segment, error) {
 	var p pieces
@@ -678,17 +693,7 @@ func qwen35Tools(ids *TemplateIDs, tools []*jsonValue, msgs []toolTurn, think bo
 		for _, t := range tools {
 			p.text("\n", t.String())
 		}
-		p.text("\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n")
-		p.named("<tool_call>")
-		p.text("\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n" +
-			"<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n")
-		p.named("</tool_call>")
-		p.text("\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within ")
-		p.named("<tool_call>")
-		p.named("</tool_call>")
-		p.text(" XML tags\n- Required parameters MUST be specified\n" +
-			"- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n" +
-			"- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>")
+		p.xmlHowTo()
 		if head != "" {
 			p.text("\n\n", head)
 		}
@@ -1190,10 +1195,8 @@ func (t *ArchTemplate) museTools(tools []*jsonValue, msgs []toolTurn) ([]Segment
 
 // ---- Gemma 4 ----
 
-// gemmaForm switches tools on for Gemma 4.  The form is out of one template, the 31B's
-// (aarch64/tests/gemma4_chat_template.jinja).  Before it goes on, the templates in the files we serve have to be compared
-// with it, and the tokens' ids and types: see TestToolsGemmaOff.
-var gemmaForm = false
+// The form is that of the template in Unsloth's files of the 26B-A4B and the 31B, which have the same one
+// (aarch64/tests/gemma4_chat_template.jinja).
 
 const gemmaQuote = `<|"|>`
 
@@ -1315,6 +1318,8 @@ func (p *pieces) gemmaValue(v *jsonValue, keys bool) {
 		p.text("true")
 	case 'f':
 		p.text("false")
+	case 'n':
+		p.text("null")
 	case '{':
 		p.text("{")
 		for i, at := range v.byName() {
@@ -1344,15 +1349,17 @@ func (p *pieces) gemmaValue(v *jsonValue, keys bool) {
 	}
 }
 
-// gemmaParameters are the declarations of an object's properties.  Those named like one of the schema's own words are left
-// out, as the template does.
-func (p *pieces) gemmaParameters(props *jsonValue) {
+// gemmaParameters are the declarations of an object's properties; bare: of an object without "properties", whose other
+// members the template takes for them.
+func (p *pieces) gemmaParameters(props *jsonValue, bare bool) {
 	first := true
 	for _, at := range props.byName() {
 		k, v := props.keys[at], props.items[at]
-		switch k {
-		case "description", "type", "properties", "required", "nullable":
-			continue
+		if bare {
+			switch k {
+			case "description", "type", "properties", "required", "nullable":
+				continue
+			}
 		}
 		if !first {
 			p.text(",")
@@ -1383,12 +1390,12 @@ func (p *pieces) gemmaParameters(props *jsonValue) {
 			p.text("nullable:true,")
 		}
 		if kind == "OBJECT" {
-			inner := v.get("properties")
+			inner, bare := v.get("properties"), false
 			if inner.kind != '{' {
-				inner = v
+				inner, bare = v, true
 			}
 			p.text("properties:{")
-			p.gemmaParameters(inner)
+			p.gemmaParameters(inner, bare)
 			p.text("},")
 			if r := v.get("required"); r.truthy() {
 				p.text("required:")
@@ -1418,7 +1425,7 @@ func (p *pieces) gemmaItems(it *jsonValue) {
 		switch {
 		case k == "properties":
 			p.text("{")
-			p.gemmaParameters(v)
+			p.gemmaParameters(v, false)
 			p.text("}")
 		case k == "required":
 			p.quotedList(v)
@@ -1443,7 +1450,7 @@ func (p *pieces) gemmaDeclaration(f *jsonValue) {
 		p.text(",parameters:{")
 		if props := s.get("properties"); props.truthy() {
 			p.text("properties:{")
-			p.gemmaParameters(props)
+			p.gemmaParameters(props, false)
 			p.text("},")
 		}
 		if r := s.get("required"); r.truthy() {
@@ -1474,8 +1481,8 @@ func (p *pieces) gemmaDeclaration(f *jsonValue) {
 }
 
 // gemmaTools renders a conversation with tools for Gemma 4, as the template does without thinking.  The results of an
-// answer's calls stand right after them, before the answer's own text, and the model goes on in the same turn.  (After a
-// text it doesn't: there the template closes the turn and opens no other.)
+// answer's calls stand right after them, before the answer's own text, and the model goes on in the same turn.  After a
+// text it doesn't: there the template closes the turn and opens no other, and so the prompt ends (docs/TOOLS.md).
 func (t *ArchTemplate) gemmaTools(tools []*jsonValue, msgs []toolTurn) ([]Segment, error) {
 	var p pieces
 	turn, eot, ch, ech := t.IDs[1], t.IDs[2], t.IDs[3], t.IDs[4]
@@ -1516,7 +1523,7 @@ func (t *ArchTemplate) gemmaTools(tools []*jsonValue, msgs []toolTurn) ([]Segmen
 			p.text(role, "\n")
 		}
 		before, open = m.Role, false
-		if m.Reasoning != "" && i > query && len(m.Calls) > 0 {
+		if m.Reasoning != "" && i > query {
 			p.tok(ch)
 			p.text("thought\n", m.Reasoning, "\n")
 			p.tok(ech)
@@ -1543,10 +1550,18 @@ func (t *ArchTemplate) gemmaTools(tools []*jsonValue, msgs []toolTurn) ([]Segmen
 			results = true
 		}
 		p.text(content)
+		next := "" // the next message that isn't a result
+		for j := i + 1; j < len(msgs) && next == ""; j++ {
+			if msgs[j].Role != "tool" {
+				next = msgs[j].Role
+			}
+		}
 		open = len(m.Calls) > 0
-		if open && !results {
+		switch {
+		case open && !results:
 			p.named("<|tool_response>")
-		} else if !results || m.Content != "" {
+		case role == "model" && next == "assistant": // its turn goes on
+		case !results || content != "" || next != "":
 			p.tok(eot)
 			p.text("\n")
 		}

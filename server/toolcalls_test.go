@@ -51,7 +51,6 @@ func (c *answerCase) engine(t *testing.T) *fakeEngine {
 		a := museArch
 		f.arch = &a
 	case "gemma4":
-		withGemma(t)
 		a := gemmaArch
 		f.arch = &a
 	case "qwen35":
@@ -456,42 +455,43 @@ func TestToolsMuseNames(t *testing.T) {
 	}
 }
 
-// withGemma switches Gemma 4's form on for a test.
-func withGemma(t *testing.T) {
-	gemmaForm = true
-	t.Cleanup(func() { gemmaForm = false })
-}
-
-// Gemma 4's form is written, and off.  What it's made of is one template, llama.cpp's copy of the 31B's (SHA-256 in the
-// test).  STILL TO DO on the machine with the model files, before gemmaForm goes on and the docs name the model:
+// Tools for Gemma 4.  The form is that of the template in files that we serve (its SHA-256 in the test), the same in
+// Unsloth's file of the 26B-A4B and of the 31B.  In both each of <|tool>, <tool|>, <|tool_call>, <tool_call|>, <|tool_response>,
+// <tool_response|> and <|"|> is one token, 46 to 52.  STILL TO DO, on a machine with the files:
 //
-//  1. compare tokenizer.chat_template in the 26B-A4B's and the 31B's GGUF files that we serve with that copy, and run
-//     tools_reference.py on theirs if they differ;
-//  2. compare the ids and types of <|tool>, <tool|>, <|tool_call>, <tool_call|>, <|tool_response>, <tool_response|> and <|"|>
-//     in both files: each has to be one token there.  The engine finds them by name and refuses a request where one is missing;
-//  3. ask both models for calls;
-//  4. an answer with a text and calls, then the results: the template closes the model's turn there and opens no other.  See
-//     whether the files' own templates do the same, and whether the models go on sensibly from it.
-func TestToolsGemmaOff(t *testing.T) {
+//  1. ask the models for calls;
+//  2. an answer with a text and calls, then the results: the template closes the model's turn there and opens no other.
+//     See whether the models go on sensibly from it.
+func TestToolsGemma(t *testing.T) {
 	b, err := os.ReadFile("../aarch64/tests/gemma4_chat_template.jinja")
 	if err == nil {
-		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98" {
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != "845f1ee48e39fc942fe190da9df6a1c5db229e17a96ea08966ad1c9274e73d1b" {
 			t.Errorf("another template: %x", sum)
 		}
 	} else if !os.IsNotExist(err) {
 		t.Error(err)
 	}
-	f, a := newFake("x"), gemmaArch
-	f.arch = &a
-	_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
-	const ask = `{"messages":[{"role":"user","content":"Q"}],` + oneTool + `}`
-	if resp, m := post(t, ts, ask); resp.StatusCode != 400 {
-		t.Errorf("switched off: %d, %v", resp.StatusCode, m)
+	for _, c := range []struct {
+		arch ArchTemplate
+		want int
+	}{{gemmaArch, 200}, {ArchTemplate{Kind: tplGemma4N, IDs: [6]uint32{2, 105, 106}}, 400}} {
+		f := newFake("x")
+		f.arch, f.events = &c.arch, [][]CallEvent{callFrame(callText, 1)}
+		_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
+		if resp, m := post(t, ts, `{"messages":[{"role":"user","content":"Q"}],`+oneTool+`}`); resp.StatusCode != c.want {
+			t.Errorf("template %d: %d, %v", c.arch.Kind, resp.StatusCode, m)
+		}
 	}
-	withGemma(t)
-	f.events = [][]CallEvent{callFrame(callText, 1)}
-	if resp, m := post(t, ts, ask); resp.StatusCode != 200 {
-		t.Errorf("switched on: %d, %v", resp.StatusCode, m)
+	// results after a text and a call: the prompt ends with the model's turn closed
+	for text, end := range map[string]string{"": "}<tool_response|>", "Wait.": "}<tool_response|>Wait.<turn|>\n"} {
+		c := toolsCase{Model: "gemma4", Tools: "[]"}
+		if err := json.Unmarshal([]byte(`[{"role":"user","content":"Q"},{"role":"assistant","content":"`+text+`","tool_calls":[{"id":"1","function":{"name":"f","arguments":"{}"}}]},`+
+			`{"role":"tool","tool_call_id":"1","content":"R"}]`), &c.Messages); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.flat(t, c.render(t)); !strings.HasSuffix(got, end) {
+			t.Errorf("%q: %q", text, got)
+		}
 	}
 }
 
@@ -515,7 +515,6 @@ func TestToolsManyFunctions(t *testing.T) {
 	}
 	ask := `{"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"","tool_calls":[` + strings.Join(calls, ",") + `]},` + strings.Join(results, ",") +
 		`],"tools":[` + strings.Join(tools, ",") + `]}`
-	withGemma(t)
 	muse, gemma, effort := museArch, gemmaArch, qwen35IDs
 	effort.KeepThink, effort.SysEffort = true, true
 	for name, set := range map[string]func(*fakeEngine){

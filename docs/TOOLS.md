@@ -2,7 +2,7 @@
 
 `POST /v1/chat/completions` takes OpenAI's `tools`.  The model can then answer with calls of your functions instead of text, your program runs them, and you send the results back in the next request.  Every finished call names one of your functions, and its arguments are JSON that parses and fits that function's schema.
 
-It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, gpt-oss and Muse Glimmer 1.5, on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next and Qwen3-Coder among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
+It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, gpt-oss, Muse Glimmer 1.5 and Gemma 4 (26B-A4B and 31B), on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next and Qwen3-Coder among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -74,6 +74,12 @@ These models write each argument by itself, and a text without quotes.  You get 
 That goes for a function's own parameters, not for what lies inside an object or an array.  With these models a parameter's name can't contain `>` or a control character, and has at most 1,024 bytes.  A text can't contain a line that starts with `</parameter>`.  A schema that asks for one of these is treated like any other part that can't be enforced.
 
 Muse Glimmer has other tags, and so other exceptions.  A parameter's name can't contain `"`, `&`, `'`, `<`, `>` or a control character.  A text can't contain `</atem:parameter>`, and one with a `pattern` never contains `<`.  A function can't be named `self`, `commentary` or `user`: those are the names that this model sends its other messages to.
+
+### Gemma 4: names, and a text beside a call
+
+Gemma 4 writes names without quotes, and an object's members in the order of their names.  So no name in a schema, at any depth, can contain `:`, `,`, `{`, `}`, `[`, `]` or a control character, or have more than 1,024 bytes.  A text can't contain a control character other than a tab or a line's end.  A schema that asks for one of these is treated like any other part that can't be enforced.
+
+When Gemma 4 writes a text and then calls, and you send that message back with the results, its template puts the text after the results and closes the model's turn.  The prompt ends there, without the start of a new turn.  TIE writes what the template writes.  To have the model go on in its turn, leave that message's `content` empty.
 
 ## How it works
 

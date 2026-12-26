@@ -392,8 +392,6 @@ byte_class:
         mov     w0, #C_NULL
         cmp     w9, #'n'
         b.eq    1f
-        cmp     w9, #'N'                        // None, as Gemma 4 has it
-        b.eq    1f
         mov     w0, #0
 1:      ret
 
@@ -1308,28 +1306,8 @@ g_piece:
         cmp     w10, #K_OBJ
         b.eq    3f
         cmp     w0, #QUOTE
-        b.eq    6f
-        cmp     w0, #'N'                        // at a value's start: None
-        b.ne    2f
-        cmp     w10, #K_ARR
-        b.eq    1f
-        cbnz    w11, 2f
-1:      mov     w0, #'n'
-        b       ev_byte
-2:      cmp     w10, #K_LIT
         b.ne    x_escaped
-        cbz     w11, x_escaped
-        ldr     x12, [x19, #H_PRE + F_C]
-        cmp     x12, #4
-        b.hs    x_escaped
-        ldr     w13, [x19, #H_PRE + F_A]
-        add     x13, x9, x13, lsl #3
-        ldr     w13, [x13, #T_ENT]
-        ldrb    w13, [x19, x13]
-        cmp     w13, #'N'
-        b.ne    x_escaped
-        ADDR    x13, s_null
-        ldrb    w0, [x13, x12]
+        mov     w0, #'"'
         b       ev_byte
 3:      cmp     w11, #2
         b.eq    5f
@@ -1355,8 +1333,6 @@ g_piece:
         bl      ev_byte
         ldp     x29, x30, [sp], #16
         mov     w0, #':'
-        b       ev_byte
-6:      mov     w0, #'"'
         b       ev_byte
 
 // args_start() -> x0 = 0: the chosen tool's arguments start; 1: no tool is chosen
@@ -5034,13 +5010,7 @@ x_name:
 // w1: as Gemma 4 writes it
 g_lit:
         ldrb    w9, [x19, x0]
-        cmp     w9, #'n'
-        b.ne    1f
-        ADDR    x9, s_none
-        ldr     w9, [x9]
-        str     w9, [x19, x0]
-        ret
-1:      cmp     w9, #'"'
+        cmp     w9, #'"'
         b.eq    2f
         ret
 2:      stp     x29, x30, [sp, #-32]!
@@ -5758,10 +5728,6 @@ any_node:
         mov     w10, #C_NUM
         stp     w0, w10, [x9, #Y_ENT + 24]
         ADDR    x0, lits_fnt                    // false, null, true
-        ADDR    x9, lits_nft
-        ldr     w10, [x19, #H_QUOTE]
-        cmp     w10, #0
-        csel    x0, x0, x9, eq
         bl      lit_static
         ldrb    w10, [x19, x0]
         add     x9, x19, x0
@@ -7464,10 +7430,6 @@ cs_typed:
         b       .Lty_ret
 .Lty_null:
         ADDR    x0, lits_n
-        ADDR    x9, lits_none
-        ldr     w10, [x19, #H_QUOTE]
-        cmp     w10, #0
-        csel    x0, x0, x9, eq
         bl      lit_static
         b       .Lty_ret
 
@@ -8815,7 +8777,6 @@ s_words:                                                // W_*: Qwen3.5's and th
         .space  3 * W_SZ - (. - s_words)
 s_quote:        .byte   QUOTE
 s_quotetok:     .ascii  "<|\"|>"
-s_none:         .ascii  "None"
 s_x_empty:      .ascii  "{}"
 s_x_comma:      .ascii  ", "
 s_x_colon:      .ascii  ": "
@@ -8985,16 +8946,6 @@ lits_ft:
 lits_n:
         .byte 1, 4
         .ascii "null"
-lits_nft:
-        .byte 3, 4
-        .ascii "None"
-        .byte 5
-        .ascii "false"
-        .byte 4
-        .ascii "true"
-lits_none:
-        .byte 1, 4
-        .ascii "None"
 
 // formats: {u8 name length, name, u8 pattern length, pattern}
 fmt_table:

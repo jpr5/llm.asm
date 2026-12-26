@@ -289,10 +289,8 @@ func toolPrompt(info ReadyInfo, set *toolSet, turns []toolTurn, think bool) ([]S
 			segs, err := a.qwen4Tools(set.defs, turns)
 			return segs, xmlProgram(set, a.qwen4Effort() != "off", "", ""), true, err
 		case tplGemma4:
-			if gemmaForm {
-				segs, err := a.gemmaTools(set.defs, turns)
-				return segs, gemmaProgram(set), true, err
-			}
+			segs, err := a.gemmaTools(set.defs, turns)
+			return segs, gemmaProgram(set), true, err
 		}
 		return nil, nil, false, nil
 	}

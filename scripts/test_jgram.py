@@ -592,7 +592,7 @@ def gemma_texts(bins, voc, rng, fail, cases):
             return b"{" + b",".join(k.encode() + b":" + written(x) for k, x in sorted(v.items(), key=lambda p: p[0].encode().lower())) + b"}"
         if type(v) is list:
             return b"[" + b",".join(written(x) for x in v) + b"]"
-        return str(v).lower().encode() if type(v) is bool else str(v).encode()
+        return json.dumps(v).encode()
     for case in range(cases):
         v = {n: value(0) for n in rng.sample(names, rng.randint(0, 5))}
         src = schema_bytes(schema(v, True) if case % 4 else {"type": "object"})

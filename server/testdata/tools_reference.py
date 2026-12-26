@@ -2,8 +2,7 @@
 """tools_reference.py [--seed N] [--cases N] -- conversations with tools, and what the models' own chat templates make of them.
 
 Writes one JSON object a line: model, tools (the text of the request's "tools"), messages, think, prompt.  The templates
-are the files' (aarch64/tests/*_chat_template.jinja; Gemma 4's is llama.cpp's copy of the 31B's, and not yet compared with the
-files we serve), rendered as Hugging Face does (trim_blocks, lstrip_blocks, tojson is
+are the files' (aarch64/tests/*_chat_template.jinja), rendered as Hugging Face does (trim_blocks, lstrip_blocks, tojson is
 json.dumps with ensure_ascii off).  server/tools_test.go holds server/tools.go to these texts.  Exit status 3: no jinja2.
 
 A client sends a call's arguments as a text.  Qwen3's template takes it as it is; the others' get the object, as every
@@ -183,6 +182,8 @@ def conversation(r, model):
                 n += 1
                 m["tool_calls"].append({"id": "call_%d" % n, "type": "function", "function": {"name": r.choice(NAMES), "arguments": written(r, {k: value(r) for k in r.sample(["a", "b", "c"], r.randrange(0, 4))})}})
             msgs.append(m)
+            if model == "gemma4" and r.random() < 0.2:      # an answer without a call before it
+                msgs.insert(-1, {"role": "assistant", "content": r.choice(["", "Wait. "]), **({"reasoning_content": "First."} if r.random() < 0.7 else {})})
             for c in r.sample(m["tool_calls"], len(m["tool_calls"])) if model in ("qwen4", "muse", "gemma4") else m["tool_calls"]:
                 if model == "gemma4" and r.random() < 0.15:
                     continue

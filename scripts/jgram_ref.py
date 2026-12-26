@@ -60,7 +60,7 @@ def byte_class(b):
         return C_TRUE
     if b == 0x66:
         return C_FALSE
-    if b == 0x6E or b == 0x4E:                          # (N: None, as Gemma 4 has it)
+    if b == 0x6E:
         return C_NULL
     return 0
 
@@ -737,7 +737,7 @@ class Compiler:
             garr.cls = C_ARR
             gnum = mk(K_NUM, isint=False, cap=NUM_INT, F=NUM_FRAC, lo=-MAXMAG, hi=MAXMAG)
             gnum.cls = C_NUM
-            glit = mk(K_LIT, lits=[b"None", b"false", b"true"] if self.gemma else [b"false", b"null", b"true"])
+            glit = mk(K_LIT, lits=[b"false", b"null", b"true"])
             glit.cls = lit_cls(glit.lits)
             a.br = [gobj, garr, gstr, gnum, glit]
             a.cls = C_ALL
@@ -904,7 +904,7 @@ class Compiler:
     def written(self, raw):
         """a value of "enum" as the answer has it"""
         if not self.gemma or raw[:1] != b'"':
-            return b"None" if self.gemma and raw == b"null" else raw
+            return raw
         t = xml_text(raw, GEMMA_WORDS) if len(raw) <= MAX_XTEXT else None
         if t is None or any(c < 0x20 and c not in (9, 10, 13) for c in t):
             raise SchemaError("schema: a value of \"enum\" or \"const\" doesn't fit this model's calls")
@@ -1323,7 +1323,7 @@ class Program:
 V_XML, V_ATEM = 2, 4
 # ---- arguments as Gemma 4 writes them ----
 # {NAME:VALUE,NAME:VALUE}, and objects inside alike: names stand without quotes and in order, whatever their capitals; a text
-# stands as it is between two tokens <|"|>, null is None, and there is no white space around anything.  The program's text
+# stands as it is between two tokens <|"|>, and there is no white space around anything.  The program's text
 # before the arguments ends with their {.
 V_GEMMA = 8
 QUOTE_TOKEN = b'<|"|>'
@@ -1761,12 +1761,8 @@ def gemma_piece(m, pre, b):
         if b == 0x3A:
             return b'":'
         return (b'"' if st in (1, 6) else b"") + escaped(bytes([b]))
-    if k == K_LIT and st == 1 and pre.node.lits[pre.a][:1] == b"N" and pre.c < 4:
-        return b"null"[pre.c:pre.c + 1]
     if b == QUOTE:
         return b'"'
-    if b == 0x4E and (st == 0 or k == K_ARR):
-        return b"n"
     return escaped(bytes([b]))
 
 

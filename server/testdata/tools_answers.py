@@ -39,7 +39,7 @@ def gemma_value(v):
         return "{" + ",".join(k + ":" + gemma_value(x) for k, x in sorted(v.items(), key=lambda p: p[0].lower())) + "}"
     if type(v) is list:
         return "[" + ",".join(map(gemma_value, v)) + "]"
-    return str(v).lower() if type(v) is bool else str(v)
+    return json.dumps(v)
 
 
 def arguments(r, model):

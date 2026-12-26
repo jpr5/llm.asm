@@ -625,7 +625,7 @@ def main():
                 head24 = f.read(1 << 24)
             calls, gemma = (struct.pack("<Q", len(t)) + t in head24 for t in (b"<tool_call>", b"<|tool_call>"))
             forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else "gemma" if gemma and b"gemma4" in head else None
-            tooled = forms not in (None, "gemma")                           # (the server has Gemma 4's form switched off)
+            tooled = forms is not None
             # random weights never end a message of Muse Glimmer's by themselves, and so never get to a call
             ends = {str(token_id(m, b"<|eom|>")): 100} if forms == "muse" and not a.card else {}
             os.environ.pop("TIE_FAST", None)
@@ -696,6 +696,8 @@ def main():
                         q = dict({"seed": 3, "messages": [U("Give me " + what)]}, **q)
                         if mode == "--exact":
                             q["receipt"] = True
+                        if forms == "gemma" and q.pop("think", None):       # (it can't be turned on there)
+                            continue
                         if ends:
                             q["logit_bias"] = {**q.get("logit_bias", {}), **ends}
                             q["max_tokens"] *= 3 if q["max_tokens"] == 300 else 1       # (its small file writes nearly byte by byte)

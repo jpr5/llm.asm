@@ -483,12 +483,11 @@ def build_q35_tools(rng):
 
 
 def build_gm_tools(rng):
-    """build_gemma's file with <|tool_call> and the others in its vocabulary (their ids and types in the real files are still to be
-    compared)"""
+    """build_gemma's file with <|tool_call> and the others in its vocabulary, of the real files' types"""
     import gemma_test as gt
     was, more = list(gt.SPECIALS), ["<|tool>", "<tool|>", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", '<|"|>']
     gt.SPECIALS += more
-    gt.USER_DEFINED.update(more)
+    gt.USER_DEFINED.update(more[2:])
     try:
         return build_gemma(rng, 16, dict(emb=g.T_Q4_K))
     finally:

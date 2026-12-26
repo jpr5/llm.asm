@@ -71,7 +71,9 @@ the optional subtotal and tax, and files the claim's burst pipe under
 schema either way. `"think": true` (or `enable_thinking`) together with a
 `response_format` other than text is refused (400, `unsupported_parameter`):
 the reasoning would have to be JSON too. Without the switch, a model that
-thinks by default (Nemotron, Granite 4.2) doesn't think for such a request.
+thinks by default (Nemotron, Granite 4.2) doesn't think for such a request,
+and gpt-oss, Muse Glimmer and Inkling 2, whose replies otherwise begin with
+messages of reasoning, start with the answer.
 
 ## What the reply guarantees
 
@@ -220,7 +222,9 @@ files, 128 to 192 tokens a run, the median of four or five:
 The first schema after a start takes 40 to 70 ms longer, because the tables of the vocabulary are made then.
 
 In exact mode the three models gave the CPU engine's bytes there for schemas, `logprobs` and `logit_bias`, alone and
-together, and the receipts replay both ways.
+together, and the receipts replay both ways.  So did gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B
+and Muse Glimmer on an L4 (g6.xlarge), and Qwen3.8-27B on an L40S (g6e.xlarge).  Each of the six read an invoice into a
+schema with every value right.
 
 On a Radeon PRO V710 the CPU does read the scores out of the card's memory, which takes longer, as for every
 [sampled answer there](GPU-AMD.md); schemas haven't been tried on that card.

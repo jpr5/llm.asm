@@ -717,8 +717,10 @@ st_str:
     cmp     r12d, edx
     ja      step_rej
     dec     ecx
-    shl     ecx, 4
+    jz      .last                           ; the character is whole: 0, as jg_mask's
+    shl     ecx, 4                          ; shortcut for plain text wants it
     or      ecx, 0xBF8000
+.last:
     mov     [r13 + F_B], ecx
     jmp     step_ok
 .noc:

@@ -672,6 +672,17 @@ p_x_mm_few:
     jbe p_x_mm_f
     xor eax,eax
     ret
+; ... and of 8 tokens (k_x_gf8_*)
+p_x_mm_eight:
+    cmp dword [rdi+OPA_ROWS],8
+    jbe p_x_mm_f
+    xor eax,eax
+    ret
+p_x_mm_eight8:
+    cmp dword [rdi+OPA_ROWS],8
+    jbe p_x_mm_few8
+    xor eax,eax
+    ret
 p_x_mm_few8:                            ; (Q8_0: K of 32)
     xor eax,eax
     cmp dword [rdi+OPA_ROWS],16
@@ -701,26 +712,6 @@ a_xgf:
     mov eax,[rsi+OPA_ROWS]
     add eax,15
     shr eax,4
-    push rcx
-    push rdx
-    push rax
-    xor edx,edx                         ; ahead: whole chunks of a row's weights
-    mov eax,[rel xgf_ahead]
-    mov ecx,128
-    cmp dword [rsi+OPA_WT],WT_Q6_K
-    jne .chunk
-    mov ecx,192
-.chunk:
-    div ecx
-    imul ecx,eax
-    mov [rdi+0x1d0],ecx
-    mov ecx,0x10000                     ; (none)
-    test eax,eax
-    cmovz eax,ecx
-    mov [rdi+0x1d4],eax
-    pop rax
-    pop rdx
-    pop rcx
     GRID eax,r8w,1
     ret
 
@@ -1328,8 +1319,6 @@ p_xwv_few:                              ; p_xwv, p_xmg, but no prompt's chunk (p
     jmp p_xmg_few.few
 section .data
 align 4
-global xgf_ahead
-xgf_ahead:      dd 1024                 ; exact_gemmf.inc: so many bytes of each row come into the caches ahead (0, 1,024 or 2,048)
 global x_list_rows                      ; the experts' lists from so many tokens on, a GEMV for each token and route below
 x_list_rows:    dd XM_GEMM_ROWS         ; (runtime/ops/slots.inc: fewer, where they are of several requests)
 section .text

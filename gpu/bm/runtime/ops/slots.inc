@@ -41,7 +41,7 @@ global sl_fits, sl_pos, sl_cur, sl_who, sl_ids, sl_sig, g_pos
 section .data
 align 4
 sl_n:           dd 0                    ; the host's: requests at a time at most (below 2: one, as ever)
-sl_lists:       dd 8                    ; mixtures: an expert's weights once for all rows that go to it, from so many rows on
+sl_lists:       dd 4                    ; mixtures: an expert's weights once for all rows that go to it, from so many rows on
 sl_keep:        dd 0                    ; the host's: 1: a pass keeps each row's logits (sl_show)
 ; what a host of several requests reads and calls (gpu/bm/many.inc, MS_*): the runtime's one symbol for it
 global ops_slots
@@ -736,8 +736,18 @@ sl_part:
     cmp edi,NO_ACT
     je .n
     push r8
+    xor edx,edx
+    cmp ebx,2
+    jae .lies
+    cmp dword [r13+OPA_OP],OP_SWIGLU    ; (gate | up: the call says how they lie; its output is often in their place)
+    je .pair
+    cmp dword [r13+OPA_OP],OP_GEGLU
+    jne .lies
+.pair:
+    mov edx,[r13+OPA_LDY]
+.lies:
     mov esi,r12d
-    call sl_view
+    call sl_view_at
     pop r8
     cmp eax,NO_ACT
     je .bad
@@ -936,16 +946,21 @@ sl_flush:
 
 ; sl_view(edi = handle, esi = row) -> eax = a handle on the rows from that one on, or NO_ACT
 sl_view:
+    xor edx,edx
+sl_view_at:                             ; (edx: how far apart its rows are, in floats; 0: as they were written)
     push rbx
     push r12
     push r13
     mov ebx,edi
     mov r12d,esi
+    mov r13d,edx
     call sl_base
     cmp edi,NO_ACT
     je .no
     lea rax,[rel sl_now]
     mov rsi,[rax+rdi*8]
+    test r13d,r13d
+    cmovnz rsi,r13
     test rsi,rsi
     jz .no
     imul rsi,r12

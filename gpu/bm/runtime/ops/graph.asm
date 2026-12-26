@@ -1066,11 +1066,15 @@ select:
     jmp .l
 .none:
 %ifdef OPS_SLOTS
-    mov eax,[rsp]                       ; (no exact row for the file's form of a matrix: fast mode's own)
+    mov ecx,r13d                        ; no exact row for the file's form of a matrix: fast mode's own (not for a
+    or ecx,r14d                         ; form or a pair that exact rows alone make here)
+    jnz .no_row
+    mov eax,[rsp]
     lea rbx,[rel pack_table]
     cmp eax,[rel ops_mode]
     mov [rel ops_mode],eax
     jne .l
+.no_row:
 %endif
     xor ebx,ebx
 .r: mov rax,rbx

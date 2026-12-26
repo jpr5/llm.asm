@@ -1414,12 +1414,13 @@ The container asks for one slot, so it still runs one request at a time.
 - The writers' own calls run side by side (`encoders/qmd3_side.inc`): a lane a request, each lane's launches a chain with a semaphore, and the channel goes on when all have
   released theirs.  What such a kernel keeps in scratch memory until it is done is a part of its own for each lane.  `TIE_LANES=0` leaves them one after the other.
 - The head runs once, on a row of each request that has a token to choose (`sl_head`).  Each token is then chosen on its own.
-- Matrix products take `exact_gemmf.inc`'s tiles of 64 matrix rows by 16 tokens, for Q4_K, Q6_K and Q8_0: with so few tokens the time goes into reading the matrix, and a tile reads
-  each weight once.  Fast mode takes them too, with exact mode's norm, SwiGLU and int8 rows (`ops_rows_x`).  So only attention is fast mode's own there, and what a request gets from the
-  other ops doesn't depend on who runs beside it.  No card has run these tiles yet: `TIE_EXACT=t` or `TIE_FAST=t` takes them.
+- Matrix products take `exact_gemmf.inc`'s tiles of 64 matrix rows by 16 tokens, or by 8, for Q4_K, Q6_K and Q8_0: with so few tokens the time goes into reading the matrix, and a tile
+  reads each weight once.  Fast mode takes them too, with exact mode's norm, SwiGLU and int8 rows (`ops_rows_x`).  So only attention is fast mode's own there, and what a request gets from the
+  other ops doesn't depend on who runs beside it.  They're under test: `TIE_EXACT=t` or `TIE_FAST=t` takes them.  On an L4 ten requests of Qwen3-4B, gpt-oss-20b and Gemma 4 26B-A4B,
+  their prompts read in pieces, had in exact mode the bytes that each has alone.
 - A matrix that no tile takes, for example the head's when the vocabulary isn't a multiple of 64, is read once a token.
 - How far apart an activation's rows are goes by the op that wrote them last (`sl_now`), not by the size that the program declares: Gemma 4's q | k | v has another width in each kind of layer.
-- A mixture's experts are read by lists from 8 rows on (`TIE_LISTS=N`), an expert's weights once for all the rows that go to it.  With fewer rows each token's own product reads them.
+- A mixture's experts are read by lists from 4 rows on (`TIE_LISTS=N`), an expert's weights once for all the rows that go to it.  With fewer rows each token's own product reads them.
 - Qwen3.5's and Qwen3.6's recurrent layers have a state for each request, zeroed when a new one comes.  RoPE by angles: a request's rows have theirs behind each other in the table that the
   host writes (`sl_angles`, `sl_rope`).  An activation without rows, attention's scratch there, exists once for each request (`sl_whole`).
 - In fast mode a call that no exact row takes, for example a planar Q8_0 matrix, goes to fast mode's own rows.

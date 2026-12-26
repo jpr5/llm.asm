@@ -5,8 +5,7 @@
 ;
 ; With so few tokens a product's time is that of reading the matrix once: what a tile adds up is
 ; small beside it.  So each weight is loaded once, in whole lines, a chunk is always on its way while
-; one is added up, and the tokens' codes are loaded once for 64 rows.  Further ahead the rows come into the caches (c0[0x1d0]
-; bytes, c0[0x1d4] the same in chunks).  Q4_K's second sum
+; one is added up, and the tokens' codes are loaded once for 64 rows.  Q4_K's second sum
 ; (the minimums) goes with the first one.
 ;
 ; Four warps, each 16 rows by 16 tokens: a lane 4 g + t has rows g and g + 8 of tokens 2 t, 2 t + 1,
@@ -15,6 +14,10 @@
 ;
 ;   grid = (ceil(tokens / 16), ceil(M / 64)), M a multiple of 16, K of 256 (Q8_0: 32), block 128; regs 232,
 ;   shared memory XGF_SHM_Q4K (Q6_K: 200, XGF_SHM_Q6K; Q8_0: 208, XGF_SHM_Q80); c0 as exact_gemml.inc's
+;
+; k_x_gf8_*: the same for at most 8 tokens: a lane has rows g and g + 8 of tokens 2 t, 2 t + 1.  What limits a tile is the traffic with
+; shared memory (an L4: two tiles on an SM take twice the time of one), and of a step's 16-byte loads three are the tokens':
+; half of each is enough here.
 ;
 ; Q6_K's 32 weights have two scales, sixteen each: the product of a block is made twice, each with the
 ; other sixteen's lanes at 0, and T = sc0 T0 + sc1 T1 (an int32), of codes less 32.
@@ -36,7 +39,7 @@
 %define XGF_D       0x4400
 %define XGF_Q       0x4500
 
-; Registers kept: R1 = 1, R2, R3 what comes ahead (XGF_START), R4 .. R7 magic; the loads' pointers R8 weights, R10 header (Q6_K: scales), R12 Q6_K's d,
+; Registers kept: R1 = 1, R4 .. R7 magic; the loads' pointers R8 weights, R10 header (Q6_K: scales), R12 Q6_K's d,
 ; R14 its high bits, R16 codes, R18 xs; R20 a row's bytes, R21 K, R22 eight blocks of xs, R23 chunks left,
 ; R24 to the other half; where the loads go, R25 weights, R26 codes, R27 xs, R28 scales, R29 high bits, R30 d; what the
 ; warp adds up, R31 codes, R32 weights, R33 xs, R34 scales, R35 d; R36 the tile's first token, R37 the warp's first row;
@@ -53,48 +56,7 @@
 %define XGF_XS(i)   (112 + 4 * ((i) & 1))
 %define XGF_XU(i)   (120 + 4 * ((i) & 1))      ; (Q6_K: R120, R121 d)
 
-; XGF_START f: the first R3 bytes (1,024 or 2,048; 0: none) of the weights of each of the warp's rows come into the caches, a
-; row after the other in the order they lie in memory, a word of each 32 bytes, and then what a row has behind its
-; weights.  The words go nowhere and no one waits for them (exact_gemvr.inc XGR_AHEAD: memory gives whole rows at its rate, and
-; pieces of 128 bytes from 64 rows at about three quarters of it).  Temps R40 .. R44, R56, R57, R80 .. R111, R128 .. R159, P6
-%macro XGF_START 1
-    %if %1 == 1
-    S_IMAD_I            44, 23, 192, RZ, CTRL_ALU(1)           ; a row's weights
-    S_IMAD_I            57, 23, 18, RZ, CTRL_ALU(1)            ; behind them
-    S_IMAD_I            56, 23, 192, RZ, CTRL_ALU(1)           ; where that starts
-    %elif %1 == 2
-    S_MOV_R             44, 21, CTRL_ALU(1)
-    S_SHF_R_U32_I       57, 21, 4, CTRL_ALU(1)
-    S_MOV_R             56, 21, CTRL_ALU(1)
-    %else
-    S_IMAD_I            44, 23, 128, RZ, CTRL_ALU(1)
-    S_IMAD_I            57, 23, 16, RZ, CTRL_ALU(1)
-    S_IMAD_I            56, 23, 160, RZ, CTRL_ALU(1)           ; (the groups between them: no one reads them)
-    %endif
-    S_IMAD_WIDE_U32_R   40, 37, 20, 46, CTRL_ALU(1)
-    S_IMAD_I            42, 54, 32, RZ, CTRL_ALU(5)
-    S_IMIN_U32_R        44, 44, R3, CTRL_ALU(1)
-    S_ISETP_U32_I       CMP_NE, P6, R3, 0, CTRL_YLD(13)
-    S_SEL_R             57, 57, RZ, P6, CTRL_ALU(6)
-    S_SEL_R             44, 44, RZ, P4, CTRL_ALU(1)
-    S_SEL_R             57, 57, RZ, P4, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_R   40, 42, R1, 40, CTRL_ALU(6)
-    XGL_E 16, S_IMAD_WIDE_U32_I (128 + 2 * _ew), 20, _ew, 40, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_R   40, 56, R1, 40, CTRL_ALU(6)
-    XGL_E 16, S_IMAD_WIDE_U32_I (80 + 2 * _ew), 20, _ew, 40, CTRL_ALU(1)
-    S_ISETP_U32_R       CMP_LT, P6, 42, 44, CTRL_YLD(13)
-    XGL_E 16, S_LDG_E   255, (128 + 2 * _ew), 0, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P6
-    S_IADD3_I           43, 42, 1024, RZ, CTRL_ALU(6)
-    S_ISETP_U32_R       CMP_LT, P6, 43, 44, CTRL_YLD(13)
-    XGL_E 16, S_LDG_E   255, (128 + 2 * _ew), 1024, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P6
-    S_ISETP_U32_R       CMP_LT, P6, 42, 57, CTRL_YLD(13)
-    XGL_E 16, S_LDG_E   255, (80 + 2 * _ew), 0, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P6
-    S_NOP               CTRL_ALU(2)
-    S_NOP               CTRL_WAIT(32, 2)
-%endmacro
-
-; XGF_LOAD f: the chunk at the pointers, on scoreboards 2 and 4; and the weights of the one R3 bytes on, where there is one
-; (R2 of them left; no lane's twice), into the caches
+; XGF_LOAD f: the chunk at the pointers, on scoreboards 2 and 4
 %macro XGF_LOAD 1
     S_IMAD_WIDE_U32_I   44, 20, 8, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   48, 20, 4, R8, CTRL_ALU(1)
@@ -119,14 +81,6 @@
     S_IMAD_WIDE_U32_I   R12, R1, 2, R12, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R14, R1, 192, R14, CTRL_ALU(1)
     %endif
-    S_ISETP_S32_I       CMP_GT, P6, R2, 0, CTRL_WAIT(32, 1)
-    S_IADD3_I           R2, R2, -1, RZ, CTRL_YLD(12)
-    XGL_E 4, S_IMAD_WIDE_U32_R (80 + 2 * _ew), R3, R1, (40 + 4 * _ew), CTRL_ALU(1)
-    %if %1 == 1
-    XGL_E 2, S_IMAD_WIDE_U32_R (88 + 2 * _ew), R3, R1, (64 + 4 * _ew), CTRL_ALU(1)
-    %endif
-    S_NOP               CTRL_ALU(5)
-    XGL_E (4 + 2 * (%1 == 1)), S_LDG_E 255, (80 + 2 * _ew), 0, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P6
     S_IMAD_WIDE_U32_I   R8, R1, (128 + 64 * (%1 == 1)), R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R1, (16 >> (%1 == 2)), R10, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   16, R1, (256 >> (%1 == 2)), 16, CTRL_ALU(1)
@@ -226,6 +180,21 @@
     S_NOP               CTRL_WAIT(8, 2)
 %endmacro
 
+; XGF_LDS: what the lane has of 16 tokens, or of 8: the first half; XGF_PAD: with half the sums the results of the ones before
+; aren't there yet
+%macro XGF_LDS 4
+    %if XGF_N == 8
+    S_LDS_128           %1, %2, %3, %4
+    %else
+    S_LDS_64            %1, %2, %3, %4
+    %endif
+%endmacro
+%macro XGF_PAD 0
+    %if XGF_N == 4
+    S_NOP               CTRL_ALU(4)
+    %endif
+%endmacro
+
 ; XGF_GET f, n: the operands of the chunk's n-th product, scoreboard n & 1
 %macro XGF_GET 2
     %define _lc CTRL_WR((%2) & 1, 1)
@@ -249,10 +218,10 @@
     S_LDS_128           XGF_WS((%2) >> 1), 34, (XGF_S + 512 * ((%2) >> 1)), _lc
     S_LDS_128           XGF_MN((%2) >> 1), 34, (XGF_M + 512 * ((%2) >> 1)), _lc
     %endif
-    S_LDS_128           XGF_XU(%2), 33, (XGF_U + 64 * _b), _lc
+    XGF_LDS             XGF_XU(%2), 33, (XGF_U + 64 * _b), _lc
     %endif
-    S_LDS_128           XGF_CB(%2), 31, (XGF_C + 512 * _b), _lc
-    S_LDS_128           XGF_XS(%2), 33, (XGF_X + 64 * _b), CTRL_WR((%2) & 1, 2)
+    XGF_LDS             XGF_CB(%2), 31, (XGF_C + 512 * _b), _lc
+    XGF_LDS             XGF_XS(%2), 33, (XGF_X + 64 * _b), CTRL_WR((%2) & 1, 2)
     %undef _lc
 %endmacro
 
@@ -284,16 +253,21 @@
     XGL_E 4, S_LOP3_I   (128 + _ew), (128 + _ew), 0x80808080, LOP3_XOR, CTRL_ALU((1 + 5 * (_ew / 3)))        ; between bytes
     XGL_E 4, S_LOP3_R   (132 + _ew), (128 + _ew), 39, LOP3_AND, CTRL_ALU(1)    ; the second sixteen's
     XGL_E 4, S_LOP3_R   (128 + _ew), (128 + _ew), 38, LOP3_AND, CTRL_ALU((1 + 5 * (_ew / 3)))
-    XGL_E 4, S_IMMA_16832_S8 (136 + 4 * _ew), (128 + 4 * (_ew >> 1)), (_cb + 2 * (_ew & 1)), 255, CTRL_ALU(2)
-    XGL_E 8, S_FMUL_R   (152 + _ew), (120 + ((_ew >> 1) & 1)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)
+    XGL_E (XGF_N >> 1), S_IMMA_16832_S8 (136 + 32 / XGF_N * _ew), (128 + 4 * (_ew * 4 / XGF_N)), (_cb + 2 * (_ew & (XGF_N >> 3))), 255, CTRL_ALU(2)
+    XGL_E XGF_N, S_FMUL_R (152 + _ew), (120 + ((_ew >> 1) & 1)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)
+    XGF_PAD
     S_NOP               CTRL_YLD(15)
-    XGL_E 8, S_IMAD_R   (136 + _ew), (136 + _ew), (_sc + (_ew & 2)), RZ, CTRL_ALU(1)
-    XGL_E 8, S_IMAD_R   (136 + _ew), (144 + _ew), (_sc + 1 + (_ew & 2)), (136 + _ew), CTRL_ALU(1)
+    XGL_E XGF_N, S_IMAD_R (136 + _ew), (136 + _ew), (_sc + (_ew & 2)), RZ, CTRL_ALU(1)
+    XGF_PAD
+    XGL_E XGF_N, S_IMAD_R (136 + _ew), (144 + _ew), (_sc + 1 + (_ew & 2)), (136 + _ew), CTRL_ALU(1)
+    XGF_PAD
     %if (%2) < 6
     XGF_GET             %1, ((%2) + 2)
     %endif
-    XGL_E 8, S_I2F_S32  (136 + _ew), (136 + _ew), CTRL_ALU(2)
-    XGL_E 8, S_FFMA_R   (_fr + _ew), (136 + _ew), (152 + _ew), (_fr + _ew), CTRL_ALU(1)
+    XGL_E XGF_N, S_I2F_S32 (136 + _ew), (136 + _ew), CTRL_ALU(2)
+    XGF_PAD
+    XGF_PAD
+    XGL_E XGF_N, S_FFMA_R (_fr + _ew), (136 + _ew), (152 + _ew), (_fr + _ew), CTRL_ALU(1)
     %elif %1 == 2
     %assign _ws (XGF_WS((%2) >> 1) + ((%2) & 1))
     %if %3
@@ -302,14 +276,16 @@
     %assign _fr (160 + 8 * (%2))
     %endif
     S_NOP               CTRL_WAIT((1 << ((%2) & 1)), 1)
-    XGL_E 2, S_IMMA_16832_S8 (136 + 4 * _ew), XGF_RAW(%2), (_cb + 2 * _ew), R4, CTRL_ALU(2)
-    XGL_E 8, S_FMUL_R   (152 + _ew), (_ws + (_ew & 2)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)        ; S = fl(ws xs)
-    S_NOP               CTRL_YLD(14)
+    XGL_E (XGF_N >> 2), S_IMMA_16832_S8 (136 + 4 * _ew), XGF_RAW(%2), (_cb + 2 * _ew), R4, CTRL_ALU(2)
+    XGL_E XGF_N, S_FMUL_R (152 + _ew), (_ws + (_ew & 2)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)      ; S = fl(ws xs)
+    XGF_PAD
+    S_NOP               CTRL_YLD(15)
     %if (%2) < 2
     XGF_GET             %1, ((%2) + 2)
     %endif
-    XGL_E 8, S_FADD_I   (136 + _ew), (136 + _ew), XG_MAGIC_NEG, CTRL_ALU(1)    ; float(T)
-    XGL_E 8, S_FFMA_R   (_fr + _ew), (136 + _ew), (152 + _ew), (_fr + _ew), CTRL_ALU(1)
+    XGL_E XGF_N, S_FADD_I (136 + _ew), (136 + _ew), XG_MAGIC_NEG, CTRL_ALU(1)  ; float(T)
+    XGF_PAD
+    XGL_E XGF_N, S_FFMA_R (_fr + _ew), (136 + _ew), (152 + _ew), (_fr + _ew), CTRL_ALU(1)
     %else
     %assign _ws (XGF_WS((%2) >> 1) + ((%2) & 1))
     %assign _mn (XGF_MN((%2) >> 1) + ((%2) & 1))
@@ -322,16 +298,19 @@
     %else
     XGL_E 4, S_LOP3_I   (128 + _ew), (_wr + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU((1 + 5 * (_ew / 3)))
     %endif
-    XGL_E 2, S_IMMA_16832_S8 (136 + 4 * _ew), 128, (_cb + 2 * _ew), R4, CTRL_ALU(2)
+    XGL_E (XGF_N >> 2), S_IMMA_16832_S8 (136 + 4 * _ew), 128, (_cb + 2 * _ew), R4, CTRL_ALU(2)
     ; output e of tokens' tile n: row g + 8 (e >> 1), token 2 t + (e & 1) + 8 n
-    XGL_E 8, S_FMUL_R   (152 + _ew), (_ws + (_ew & 2)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)        ; S = fl(ws xs)
-    XGL_E 8, S_FFMA_R   (_fr + 32 + _ew), (_mn + (_ew & 2)), (_xu + 2 * (_ew >> 2) + (_ew & 1)), (_fr + 32 + _ew), CTRL_ALU(1)
+    XGL_E XGF_N, S_FMUL_R (152 + _ew), (_ws + (_ew & 2)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)      ; S = fl(ws xs)
+    XGF_PAD
+    XGL_E XGF_N, S_FFMA_R (_fr + 32 + _ew), (_mn + (_ew & 2)), (_xu + 2 * (_ew >> 2) + (_ew & 1)), (_fr + 32 + _ew), CTRL_ALU(1)
     %if (%2) < 6
     XGF_GET             %1, ((%2) + 2)
     %endif
-    S_NOP               CTRL_ALU(6)
-    XGL_E 8, S_FADD_I   (136 + _ew), (136 + _ew), XG_MAGIC_NEG, CTRL_ALU(1)    ; float(T)
-    XGL_E 8, S_FFMA_R   (_fr + _ew), (136 + _ew), (152 + _ew), (_fr + _ew), CTRL_ALU(1)
+    XGF_PAD
+    S_NOP               CTRL_ALU(8)
+    XGL_E XGF_N, S_FADD_I (136 + _ew), (136 + _ew), XG_MAGIC_NEG, CTRL_ALU(1)  ; float(T)
+    XGF_PAD
+    XGL_E XGF_N, S_FFMA_R (_fr + _ew), (136 + _ew), (152 + _ew), (_fr + _ew), CTRL_ALU(1)
     %endif
 %endmacro
 
@@ -344,8 +323,9 @@
     %endif
 %endmacro
 
-; XGF name, f: 0 Q4_K, 1 Q6_K, 2 Q8_0
-%macro XGF 2
+; XGF name, f, n: 0 Q4_K, 1 Q6_K, 2 Q8_0; n 8: for 16 tokens, 4: for the first 8 alone
+%macro XGF 3
+%assign XGF_N %3
 %if %2 == 1
 %assign XGF_HALF 0x5800
 %elif %2 == 2
@@ -535,21 +515,6 @@ align 256
     S_LOP3_I            38, 39, 0xffffffff, LOP3_XOR, CTRL_ALU(1)
     %endif
     XGL_E (64 - 32 * (%2 == 1) - 24 * (%2 == 2)), S_MOV_I (160 + _ew), 0, CTRL_ALU(1)          ; F, G; Q8_0: F and t
-    ; ---- what comes into the caches ahead: R3 bytes, R2 chunks that have one so far on (0: this lane, or this warp, asks for none)
-    S_MOV_C0            R3, 0x1d0, CTRL_ALU(1)
-    S_MOV_C0            R2, 0x1d4, CTRL_ALU(1)
-    S_LOP3_I            42, 54, 1, LOP3_AND, CTRL_ALU(1)
-    %if %2 == 2
-    S_SHF_R_U32_I       43, 21, 7, CTRL_ALU(6)
-    S_ISUB_R            R2, 43, R2, CTRL_ALU(1)
-    %else
-    S_NOP               CTRL_ALU(5)
-    S_ISUB_R            R2, 23, R2, CTRL_ALU(1)
-    %endif
-    S_ISETP_U32_I       CMP_EQ, P6, 42, 0, CTRL_YLD(13)
-    S_SEL_R             R2, R2, RZ, P6, CTRL_ALU(6)
-    S_SEL_R             R2, R2, RZ, P4, CTRL_ALU(1)
-    XGF_START           %2
     ; ---- the first chunk, and the second one on its way
     XGF_LOAD            %2
     XGF_PUT             %2
@@ -567,7 +532,7 @@ align 256
     S_BRA               .add, PRED_P6, CTRL_ALU(5)
     XGF_LOAD            %2
 .add:
-    S_BRA               .added, PRED_NP4, CTRL_WAIT(32, 5)
+    S_BRA               .added, PRED_NP4, CTRL_ALU(5)
     XGF_GET             %2, 0
     %if %2 == 1
     S_LDS_64            120, 35, XGF_D, CTRL_WR(0, 1)
@@ -651,7 +616,10 @@ align 256
 %endmacro
 
 %ifndef SASS_SM120                      ; (no row of that build takes them yet)
-XGF k_x_gf_q4k, 0
-XGF k_x_gf_q6k, 1
-XGF k_x_gf_q80, 2
+XGF k_x_gf_q4k, 0, 8
+XGF k_x_gf_q6k, 1, 8
+XGF k_x_gf_q80, 2, 8
+XGF k_x_gf8_q4k, 0, 4
+XGF k_x_gf8_q6k, 1, 4
+XGF k_x_gf8_q80, 2, 4
 %endif

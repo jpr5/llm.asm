@@ -196,6 +196,34 @@ null_wait:
     jmp .hang
 .done:
 %endif
+%ifdef NULL_FAIL                        ; a test under Linux (gpu/vfio/slots_test.py --fails): file descriptor 9 has a
+    push rbx                            ; byte, 0 or how many answers from now on the GPU gives up: at 1 it doesn't answer
+    sub rsp,16
+    mov dword [rsp],0
+    mov edi,9
+    mov rsi,rsp
+    mov edx,1
+    xor r10d,r10d
+    mov eax,17                          ; pread64
+    syscall
+    mov ebx,[rsp]
+    test ebx,ebx
+    jz .answers
+    dec dword [rsp]
+    mov edi,9
+    mov rsi,rsp
+    mov edx,1
+    xor r10d,r10d
+    mov eax,18                          ; pwrite64
+    syscall
+.answers:
+    xor eax,eax
+    cmp ebx,1
+    setne al
+    add rsp,16
+    pop rbx
+    ret
+%endif
     mov eax,1
     ret
 null_fill_qmd:                          ; NULL_ADA: the pack takes it for an Ada card (kh_sm89)

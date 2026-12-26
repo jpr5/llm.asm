@@ -202,7 +202,7 @@ class Lines(xemu.Memory):
         return super().read(va, n)
 
 
-def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2="", ahead=0):
+def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
     """Run the exact GEMM of typ on M rows x B tokens (kern2: exact_gemms.inc's); -> (got, want) [B, M]."""
     import xlayout as XL
     k, L = kern(), xtest.ref()
@@ -231,16 +231,14 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2="", ahead=0):
             row = np.ascontiguousarray(refrows[r])
             want[b, r] = L.ref_row_dot(wt, xtest.ptr(row), xtest.ptr(qb), xtest.ptr(sb), xtest.ptr(ub), K_)
     ldy = M + ldy_pad
-    mem = Lines() if kern2.startswith(("k_x_gl", "k_x_gf")) else xemu.Memory()
+    mem = Lines() if kern2.startswith(("k_x_gl", "k_x_gf", "k_x_gf8")) else xemu.Memory()
     W = mem.put(np.ascontiguousarray(dev))
     Xq, Xs, Xu = mem.put(q), mem.put(s), mem.put(u)
     y0 = rng.standard_normal((B, ldy)).astype(np.float32)
     Y = mem.put(y0) if add else mem.zeros(4 * B * ldy, 0xA5)
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
          .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
-    if kern2.startswith("k_x_gf"):
-        chunk = 192 if typ == "q6k" else 128    # (what comes into the caches ahead, as a_xgf has it)
-        p.d(0x1d0, ahead // chunk * chunk).d(0x1d4, ahead // chunk or 0x10000)
+    if kern2.startswith(("k_x_gf", "k_x_gf8")):
         shm, regs = {"q4k": (0x8800, 226), "q6k": (0xb000, 194), "q80": (0x7000, 202)}[typ]
         k.launch(kern2, ((B + 15) // 16, (M + 63) // 64, 1), 128, p.bytes(), mem, shmem=shm, regs=regs)
     elif kern2:
@@ -290,15 +288,15 @@ def t_gemms(rng):
 
 def t_gemmf(rng):
     """tiles of 16 tokens (exact_gemmf.inc): one to nine super-blocks, tokens that end in each pair of a lane's, rows that
-    end inside a tile, both ways to give the output; 0, 1,024 and 2,048 bytes of a row ahead"""
-    ok, n = True, 0
+    end inside a tile, both ways to give the output; with at most 8 tokens the tiles for so many too"""
+    ok = True
     for typ in "q4k", "q6k", "q80":
         for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 64, 16, 1, 0), (768, 80, 2, 0, 48), (1280, 192, 9, 0, 0), (1024, 16, 31, 1, 0),
                                    (2304, 128, 8, 0, 0), (2560, 64, 1, 0, 0)] + (typ == "q80") * [
                 (32, 64, 5, 0, 0), (64, 48, 16, 1, 0), (96, 64, 3, 0, 0), (128, 64, 9, 0, 0), (2880, 64, 8, 0, 0), (416, 32, 17, 0, 0), (608, 64, 2, 1, 0)]:
-            got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_gf_" + typ, 1024 * (n % 3))
-            ok &= xtest.report("gemmf %s K=%d M=%d B=%d%s, %d ahead" % (typ, K_, M, B, " add" if add else "", 1024 * (n % 3)), got.ravel(), want.ravel())
-            n += 1
+            for k in ("k_x_gf_", "k_x_gf8_")[:1 + (B <= 8)]:
+                got, want = gemm_case(rng, typ, K_, M, B, add, pad, k + typ)
+                ok &= xtest.report("gemmf %s K=%d M=%d B=%d%s" % (k + typ, K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     return ok
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""slots_test.py TIE_GPU MODEL.gguf [--slots N] [--card] [--exact|--fast]
+"""slots_test.py TIE_GPU MODEL.gguf [--slots N] [--card | --fails] [--exact|--fast]
 
 Several requests at a time in the GPU container's worker (tie-gpu --slots N: gpu/vfio/worker.asm serve_many, gpu/bm/many.inc)
 over the worker protocol (aarch64/DESIGN.md, "Slots").  Without a GPU TIE_GPU is a test's build whose GPU is none
@@ -14,6 +14,8 @@ the answers too, against each request alone; in exact mode they have to be the s
   cancel     one of them, while it writes and while its prompt is read; the slot takes a new request at once
   max_tokens 0, the context full, PROMPT's ids, SCORE alone in a slot other than 0
   end        EOF: a DONE for each, exit 0; a damaged header: DONEs, ERROR 2, exit 5
+  --fails    (a build with -DNULL_FAIL) the GPU doesn't answer the first pass, the second and so on, while some write, one's prompt
+             is read and one waits: ERROR 16 for each that was in it, and the slots take new requests, which end as they have to
   random     600 events at random: every request ends once, as it has to
 """
 import os
@@ -49,7 +51,8 @@ def gen(slot, ids, n, flags=RESET | SEED, temp=0.0, seed=1):
 class Worker:
     def __init__(self, prog, model, slots, mode):
         self.p = subprocess.Popen([prog, "-m", model, "-c", os.environ.get("CTX", "512"), "-t", "1", mode, "--slots", str(slots), "--worker"],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if "QUIET" in os.environ else None)
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if "QUIET" in os.environ else None,
+                                  pass_fds=[9] if "--fails" in sys.argv else [])
         self.b, self.log = b"", []
         t, _, p = self.read(300)
         assert t == READY, "the first frame is %r" % t
@@ -141,6 +144,10 @@ def right(g, ids, n, ctx, eos, stop=None):
 
 def main():
     a = sys.argv[1:]
+    if "--fails" in a:
+        os.dup2(os.memfd_create("fails"), 9)
+        os.write(9, b"\0")
+        os.set_inheritable(9, True)
     n = int(a[a.index("--slots") + 1]) if "--slots" in a else 4
     card, mode = "--card" in a, "--fast" if "--fast" in a else "--exact"
     prog, model = os.path.abspath(a[0]), os.path.abspath(a[1])
@@ -267,6 +274,31 @@ def main():
         if run[slot][0].over():
             del run[slot]
     check("random: %d requests, each ended once and as it has to" % count, not wrong, str(wrong[:1]) if wrong else "")
+
+    # a pass that fails: the first, the second ..  (A new worker each time: without a GPU the token that a failed pass
+    # leaves, the end of a turn, is what every later one finds)
+    hit = 0
+    for k in list(range(n + 12)) + [n + 40, 2 * n + 90] if "--fails" in a else []:
+        w.close()
+        w = Worker(prog, model, n, mode)
+        got = {s: Got() for s in range(n)}
+        reqs = [(some(r.choice([1, 20, 150])), 300) for _ in range(n)]
+        os.pwrite(9, bytes([k + 1]), 0)
+        w.send(b"".join(gen(s, *reqs[s]) for s in range(n)))
+        w.take(got, lambda: all(g.over() for g in got.values()))
+        ends = [g.error if g.done is None else "right" if right(g, *reqs[s], ctx, eos) else g.done for s, g in got.items()]
+        failed = os.pread(9, 1, 0) == b"\0"
+        hit += failed
+        if (ends.count(16) > 0) != failed or ends.count(16) + ends.count("right") != n:
+            wrong.append((k, ends))
+        os.pwrite(9, b"\0", 0)
+        g = {0: Got()}
+        w.send(gen(0, *reqs[0]))
+        w.take(g, g[0].over)
+        if not right(g[0], *reqs[0], ctx, eos):
+            wrong.append((k, "after it", g[0].done or g[0].error))
+    if "--fails" in a:
+        check("a pass without an answer: ERROR 16 for who was in it, and on it goes", hit > 1 and not wrong, str(wrong[:2]) if wrong else "%d times" % hit)
 
     # the end: before the first pass, and while they write
     for busy in (False, True):

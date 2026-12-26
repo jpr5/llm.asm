@@ -66,8 +66,7 @@
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them). TIE_LANES=0: no launches side by side
 ; (runtime/ops/graph.asm "Lanes"), 1: not in a prompt's chunk. TIE_LISTS=N (slots):
-; a mixture's experts by lists from N rows on (8), else by a GEMV a row; TIE_AHEAD=N
-; (slots): bytes of a matrix' row that come into the caches ahead (0, 1024, 2048). TIE_PLE=PATH: a second GGUF mapped beside
+; a mixture's experts by lists from N rows on (4), else by a GEMV a row. TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
 ; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
 ; docs/QWEN4.md "Drafting").
@@ -488,19 +487,6 @@ _start:
     mov [rel sl_lists],eax
     jmp .env
 .lists_no:
-    mov rax,'TIE_AHEA'                  ; TIE_AHEAD=N (slots)
-    cmp [rsi],rax
-    jne .ahead_no
-    cmp word [rsi+8],'D='
-    jne .env
-    push rcx
-    lea rdi,[rsi+10]
-    call parse_u64
-    pop rcx
-    extern xgf_ahead
-    mov [rel xgf_ahead],eax
-    jmp .env
-.ahead_no:
 %endif
     mov rax,'TIE_LANE'                  ; TIE_LANES=0
     cmp [rsi],rax

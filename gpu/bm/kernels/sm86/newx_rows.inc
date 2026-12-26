@@ -5,8 +5,13 @@
 ; GPUs that have run the kernel (x_new, x_newe, exact_moe_args.inc). Experts: x_mgr, x_gm_*
 ; (exact_moe_args.inc, x_newe), and gptoss_rows.inc's by XGV_Q80 and XGV_MX (tie_rows.inc)
 ; ============================================================================
-; ---- a few tokens: tiles of 16 that load each weight once (exact_gemmf.inc)
+; ---- a few tokens: tiles of 8 and of 16 that load each weight once (exact_gemmf.inc)
 %ifndef XGF_OFF
+XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight, 0, k_x_gf8_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight, 0, k_x_gf8_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight8, 0, k_x_gf8_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight8, 0, k_x_gf8_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q6_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight, 0, k_x_gf8_q6k, 200, XGF_SHM_Q6K, 128, 1, a_xgf, 0, 26, 0
 XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few, 0, k_x_gf_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
 XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few, 0, k_x_gf_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
 XROW OP_MATMUL, WT_Q8_0, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few8, 0, k_x_gf_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0

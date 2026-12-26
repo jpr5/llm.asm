@@ -1,9 +1,9 @@
 # gpu-instances.tsv -- on which NVIDIA card at AWS a row of models.tsv has run, by the kind of machine: g5 (A10G), g6 (L4), g6e (L40S).
 # tie start takes the first one by itself, and refuses the cards that aren't named (start-images.py puts this into images.json).  First: the cheapest
-# card on which the model writes 20 tokens a second or more.  -: none yet.
-#   no_os      the image without an operating system, started and checked, exact mode
+# card on which the model writes 20 tokens a second or more.  -: none yet.  A line is the row of models.tsv, no_os and container, tab-separated:
+#   no_os      the image without an operating system, only where the row has run in exact mode, which the image proves.  gpu-amis.yml starts and
+#              checks it on these cards; with - it stays private.  A row without a line is started on every card of its GPU families
 #   container  the GPU container on Linux, fast mode
-# row	no_os	container
 qwen3-4b-q4_k_m	g6 g5 g6e	g6 g5 g6e
 qwen3.5-4b-q4_k_m	g6 g5 g6e	g6 g5 g6e
 gpt-oss-20b-mxfp4	g6 g5 g6e	g6 g5 g6e

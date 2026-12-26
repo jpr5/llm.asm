@@ -534,7 +534,7 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 		return false, err
 	}
 	if s.Kind == start.GPULinux {
-		say("\nThe machine runs at %s.  It now installs NVIDIA's driver and Docker, and fetches the image and the model: 5 to 15 minutes.", s.Address)
+		say("\nThe machine runs at %s.  It now installs NVIDIA's driver and Docker, and fetches the image and the model: about 2 to 5 minutes.", s.Address)
 	} else if s.Kind == start.Container {
 		say("\nThe machine runs at %s.  It now installs Docker, fetches the image and loads the model: some minutes.", s.Address)
 	} else {

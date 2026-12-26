@@ -90,11 +90,11 @@ This starts [the GPU container](../gpu/README.md#images-that-download-their-mode
 | It proves what it runs, and which answers are its own | yes, by AWS's word | **no** |
 | Others on the way can read the chats and the token | **yes** | no, it has HTTPS |
 | Mode | exact | fast |
-| Start | about a minute | 5 to 15 minutes, most of it the model's download |
+| Start | about a minute | about 2 to 5 minutes, most of it the model's download |
 
 - **You still know whose machine answers.**  The machine makes its TLS key itself and shows its fingerprint on its console, which only your AWS account can read.  `start` compares it with the connection before it sends the token, and `curl.conf` holds it.  `tie verify NAME` does the same again, says `NOT verified` and ends with status 1: status 0 is for a proof that passed.
 - **You trust your account and the image.**  `start` names the image by its digest, so nobody can swap it in the registry.  Nothing shows what runs on the machine later.
-- There is no ssh and no login here either.  The model stays on the machine's disk, so a restart doesn't download it again.
+- There is no ssh and no login here either.  The model stays on the machine's disk.
 - Without `--gpu TYPE` it takes these machines:
 
 | model | machine | about |
@@ -104,6 +104,8 @@ This starts [the GPU container](../gpu/README.md#images-that-download-their-mode
 
   With `--gpu g6e.xlarge` they all run on an L40S, faster, for $1.89 an hour.
 - A GPU container of your own: `--image REGISTRY/NAME@sha256:… --gpu g6.xlarge`.
+
+Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and a `tie` built from source that knows them: gpt-oss-20b on a g6.xlarge, Qwen3.8-27B on a g5.xlarge and Qwen4-35B-A3B on a g6e.xlarge, each answered its question 2 to 5 minutes after the command.  With Qwen3-4B on a g6.xlarge the machine was turned off and on again, and `tie verify` found it at its new address with its new key.  `tie stop` left nothing of the four.
 
 ## Options
 

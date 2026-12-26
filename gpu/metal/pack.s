@@ -78,6 +78,7 @@ pack_rows:
         ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_ONE,  K_MV_BF16, 0, args_mv
         ROW OP_MATMUL,    WT_BF16, FMT_MH,  FMT_F32, PC_MANY, K_MM_BF16, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_MANY, K_MMF_BF16, PF_ADDT, args_mm
+        ROW OP_MATMUL,    WT_F32, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MV_BF16, 0, args_nof32
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
@@ -122,6 +123,7 @@ pack_rows:
         EROW OP_MATMUL,    WT_Q6_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q6K, 0, args_xmv
         EROW OP_MATMUL,    WT_Q8_0, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv
         EROW OP_MATMUL,    WT_Q5_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv      // its Q8_0 rows (float route)
+        EROW OP_MATMUL,    WT_F32,  FMT_Q8E, FMT_F32, PC_ANY, K_X35AB,   0, args_xmv      // Qwen3.5's alpha / beta only
         EROW OP_ROPE_KV,   WT_ANY,  FMT_F32, FMT_F32, PC_ANY, K_XROPE,   0, args_xrope
         EROW OP_ATTENTION, WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XATTN,   0, args_xattn
         EROW OP_SWIGLU,    WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XSWIGLU, 0, args_xswiglu
@@ -847,7 +849,11 @@ args_xmv:
         b       2f
 1:      str     x10, [x12, g_abin@PAGEOFF]
         b       args_x35ab
-2:      AW_ENTER
+2:      ldr     w9, [x0, #OPA_WT]               // (the CPU engines make 8-bit rows of the others)
+        cbnz    w9, 3f
+        LADR    x0, s_xf32
+        b       die
+3:      AW_ENTER
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #XM_W]
         ldr     w0, [x19, #OPA_M]
@@ -941,13 +947,19 @@ args_xmv:
         str     w0, [x22, #LD_BYTES]
         AW_LEAVE 1
 
+// a MATMUL with F32 rows in fast mode: no kernel
+args_nof32:
+        LADR    x0, s_nof32
+        b       die
+
 // Qwen3.5's alpha / beta in exact mode: a threadgroup per row, the norm of
 // the layer's input again (IN's record: its source, weight and eps)
 args_x35ab:
         AW_ENTER
         XNSRC   OPA_IN, X35B_X, X35B_G, X35B_EPS, X35B_LDX
-        ldr     w0, [x19, #OPA_WT]              // the loader's f32 rows of Q8_0 or Q4_K
+        ldr     w0, [x19, #OPA_WT]              // the file's F32 rows; the loader's f32 rows of Q8_0 or Q4_K
         str     w0, [x23, #X35B_WT]
+        cbz     w0, 1f                          // WT_F32
         cmp     w0, #WT_Q8_0
         b.eq    1f
         cmp     w0, #WT_Q4_K
@@ -2984,7 +2996,9 @@ s_moex:   .asciz "mixture of experts, grouped: more than 4096 entries or 512 exp
 s_moet:   .asciz "mixture of experts, grouped: expert weights not Q4_K, Q5_K, Q6_K, Q8_0 or MXFP4"
 s_ohd:    .asciz "gpt-oss: attention shape not supported (needs head dim 64, at most 64 query heads)"
 s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
-s_xab:    .asciz "exact mode: Qwen3.5's alpha / beta must be Q8_0 or Q4_K"
+s_xab:    .asciz "exact mode: Qwen3.5's alpha / beta must be F32, Q8_0 or Q4_K"
+s_xf32:   .asciz "exact mode: no kernels for the type of a matrix: F32"
+s_nof32:  .asciz "fast mode: no kernels for the type of a matrix: F32 (exact mode reads Qwen3.5's ssm_alpha and ssm_beta in F32)"
 s_xemb:   .asciz "exact mode: the embedding must be Q8_0, Q6_K, Q5_K or Q4_K"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
 s_xglu:   .asciz "exact mode: feed-forward width above 16384"

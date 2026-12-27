@@ -14,14 +14,13 @@ type card struct {
 	kind   string // the first half of a machine type
 	name   string
 	gb     int
-	family string  // of the image without an operating system
-	price  float64 // of KIND.xlarge: dollars an hour in us-west-2, us-east-1 and us-east-2, on demand, December 2026
+	family string // of the image without an operating system
 }
 
 var cards = []card{
-	{"g5", "NVIDIA A10G", 24, "nvidia-ga10x", 1.006},
-	{"g6", "NVIDIA L4", 24, "nvidia-ad10x", 0.8048},
-	{"g6e", "NVIDIA L40S", 48, "nvidia-ad10x", 1.861},
+	{"g5", "NVIDIA A10G", 24, "nvidia-ga10x"},
+	{"g6", "NVIDIA L4", 24, "nvidia-ad10x"},
+	{"g6e", "NVIDIA L40S", 48, "nvidia-ad10x"},
 }
 
 func cardOf(kind string) (card, bool) {
@@ -156,12 +155,12 @@ const OwnDiskGB = 100
 
 func gpuPrice(s *Server) (float64, string) {
 	kind, n, _ := strings.Cut(s.Size, ".")
-	c, ok := cardOf(kind)
-	if !ok || n != "xlarge" || !slices.Contains([]string{"us-west-2", "us-east-1", "us-east-2"}, s.Region) {
+	price, gp3 := cardPrice(kind, s.Region), awsPrices[s.Region].gp3
+	if price == 0 || n != "xlarge" {
 		return 0, ""
 	}
-	disk := (float64(s.DiskGB)*0.08 + math.Max(0, float64(diskMBs(s)-125))*0.04) / 730 // gp3: 125 MB/s are free, each one more is $0.04 a month
-	return c.price + 0.005 + disk, fmt.Sprintf("AWS's list price of December 2026, with the address and the disk at %d MB/s", diskMBs(s))
+	disk := gp3 * (float64(s.DiskGB) + math.Max(0, float64(diskMBs(s)-125))/2) / 730 // 125 MB/s are free, each one more costs half a GB
+	return price + 0.005 + disk, fmt.Sprintf("AWS's list price of December 2026, with the address and the disk at %d MB/s", diskMBs(s))
 }
 
 // gpuDriver gets NVIDIA's driver from Ubuntu for the kernel that runs, also after an update

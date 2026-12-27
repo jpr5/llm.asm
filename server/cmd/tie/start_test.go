@@ -218,8 +218,39 @@ func fakeTool() {
 		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
 	case is("ec2 describe-images"):
 		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
-		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm), "RootDeviceName": "/dev/xvda",
-			"BlockDeviceMappings": []m{{"DeviceName": "/dev/sdb", "Ebs": m{"VolumeSize": 500}}, {"DeviceName": "/dev/xvda", "Ebs": m{"VolumeSize": 13}}}}}})
+		state := "available"
+		if b, err := os.ReadFile(filepath.Join(dir, "images")); err == nil { // REGION OWNER STATE, a line each; without the file it is everywhere
+			i := strings.Index("\n"+string(b), "\n"+opt("--region")+" "+opt("--owners")+" ")
+			if i < 0 {
+				say(m{"Images": []m{}})
+				return
+			}
+			state = strings.Fields(string(b)[i:])[2]
+		}
+		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm), "RootDeviceName": "/dev/xvda", "State": state,
+			"BlockDeviceMappings": []m{{"DeviceName": "/dev/sdb", "Ebs": m{"VolumeSize": 500}}, {"DeviceName": "/dev/xvda", "Ebs": m{"VolumeSize": 13, "SnapshotId": "snap-1"}}}}}})
+	case is("ec2 describe-snapshots"):
+		if _, err := os.Stat(filepath.Join(dir, "open")); err != nil || opt("--region") != "us-west-2" {
+			die("An error occurred (InvalidSnapshot.NotFound) when calling the DescribeSnapshots operation: The snapshot 'snap-1' does not exist.")
+		}
+		say(m{"Snapshots": []m{{"SnapshotId": opt("--snapshot-ids")}}})
+	case is("ec2 copy-image"):
+		f, _ := os.OpenFile(filepath.Join(dir, "images"), os.O_APPEND|os.O_WRONLY, 0o644)
+		fmt.Fprintln(f, opt("--region"), "self available")
+		f.Close()
+		fmt.Println("ami-0c0c0c0c")
+	case is("configure get region"):
+		b, err := os.ReadFile(filepath.Join(dir, "region"))
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Stdout.Write(b)
+	case is("ec2 describe-instance-type-offerings"):
+		o := []m{{"InstanceType": "x"}}
+		if b, err := os.ReadFile(filepath.Join(dir, "lacks")); err == nil && strings.HasSuffix(opt("--filters"), "="+string(b)) {
+			o = []m{}
+		}
+		say(m{"InstanceTypeOfferings": o})
 	case is("service-quotas get-service-quota"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		say(m{"Quota": m{"Value": len(b) * 8}})
@@ -247,6 +278,9 @@ func fakeTool() {
 		}
 	case is("ec2 authorize-security-group-ingress"):
 	case is("ec2 run-instances"):
+		if strings.HasPrefix(opt("--image-id"), "TIE-") {
+			die("InvalidAMIID.Malformed")
+		}
 		needFile(strings.TrimPrefix(opt("--user-data"), "file://"))
 		if g := opt("--security-group-ids"); g != "" {
 			if g != "sg-0c0c0c0c" || opt("--subnet-id") == "" {
@@ -330,7 +364,9 @@ func newWorld(t *testing.T, h http.Handler) *world {
 	t.Setenv("FAKE_CLOUD", w.dir)
 	t.Setenv("FAKE_PROJECT", "test-project")
 	t.Setenv("TIE_HOME", w.home)
-	t.Setenv("AWS_PROFILE", "")
+	for _, k := range []string{"AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION"} {
+		t.Setenv(k, "")
+	}
 	w.write("quota", "4")
 	w.build = w.write("BUILD.JSON", `{"engine":{"version":"1","revision":"r"}}`)
 
@@ -1177,4 +1213,159 @@ func TestQuotaOnAWS(t *testing.T) {
 	}
 	wants(t, "a new account", errs, "may have 0 vCPUs of G machines in us-west-2, and this needs 8", "https://us-west-2.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-DB2E81BA ",
 		"request-service-quota-increase --service-code ec2 --quota-code L-DB2E81BA --desired-value 8 --region us-west-2")
+}
+
+// Where on AWS a server goes when nobody said: to the user's own region if that has what it needs, else
+// it says where and why, and with --yes it doesn't leave their part of the world.
+func TestRegionOnAWS(t *testing.T) {
+	defer func(b []byte) { start.ImagesJSON = b }(start.ImagesJSON)
+	const digest = "@sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+	w := newWorld(t, up)
+	expect, err := os.ReadFile(w.gpu()[7])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ami := func(model, regions string) string {
+		return `{"model":"` + model + `","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-x","owner":"111122223333","cards":["g6"],"expect":` + string(expect) + regions + `}`
+	}
+	start.ImagesJSON = []byte(`{"images":[{"model":"small","image":"ghcr.io/x/small` + digest + `","manifest":"{}"},` +
+		ami("big", "") + `,` + ami("two", `,"regions":["us-west-2","eu-north-1"]`) + `,
+{"model":"big","kind":"gpu-container","cloud":"aws","image":"ghcr.io/x/big` + digest + `","cards":["g6","g5"],"disk_gb":50}]}`)
+	small, big := []string{"--model", "small"}, []string{"--model", "big", "--gpu", "auto", "--plain-http"}
+	two, plain := []string{"--model", "two", "--gpu", "auto", "--plain-http"}, []string{"--model", "big", "--no-proof"}
+	yes := []string{"--yes", "--account", accounts["aws"]}
+	const stay = "In eu-central-1 it can run on g6.xlarge, encrypted, but without any proof of what runs: --region eu-central-1 --gpu g6.xlarge --no-proof, in place of --plain-http"
+	for _, c := range []struct {
+		what, own string // the region of the user's aws command
+		args      []string
+		in        string // where it goes; empty: nowhere
+		want      []string
+	}{
+		{"none set", "", big, "us-west-2", nil},
+		{"none set, a container", "", small, "us-east-2", nil},
+		{"their own", "eu-west-1", small, "eu-west-1", []string{"about $0.11 an hour"}},
+		{"the image is elsewhere", "us-east-1", big, "us-west-2", []string{"The server goes to us-west-2, not to us-east-1, which your aws command is set to: TIE has this image only in us-west-2.\n"}},
+		{"and with --yes", "us-east-1", append(big, yes...), "us-west-2", nil},
+		{"on another continent", "eu-central-1", big, "us-west-2", []string{"So your chats go there too", stay}},
+		{"never with --yes", "eu-central-1", append(big, yes...), "", []string{"--yes needs --region here", stay}},
+		{"but when asked to", "eu-central-1", append(big, append(yes, "--region", "us-west-2")...), "us-west-2", nil},
+		{"a region without the image", "", append(big, "--region", "eu-central-1"), "", []string{"in us-west-2, not in eu-central-1: --region us-west-2", stay}},
+		{"the near one of two", "eu-central-1", two, "eu-north-1", []string{"only in us-west-2 and eu-north-1.\n", "about $0.89 an hour"}},
+		{"a container near by", "eu-central-1", small, "eu-west-1", []string{"AMD SEV-SNP only in us-east-2 and eu-west-1"}},
+		{"no proof is anywhere", "eu-central-1", append(plain, yes...), "eu-central-1", []string{"about $1.05 an hour"}},
+		{"the zone's", "eu-central-1", append(plain, "--zone", "us-east-1b"), "us-east-1", nil},
+		{"no such card", "eu-west-1", plain, "", []string{"AWS has no g6.xlarge in eu-west-1.  The model also runs on g5.xlarge there: --gpu g5.xlarge.  AWS has it in eu-central-1, "}},
+	} {
+		w := newWorld(t, up)
+		w.gpu() // its TPM
+		w.write("images", "us-west-2 111122223333 available\neu-north-1 111122223333 available\n")
+		if c.own != "" {
+			w.write("region", c.own+"\n")
+		}
+		w.write("lacks", map[bool]string{true: "g6.xlarge"}[c.own == "eu-west-1"])
+		args := append([]string{"aws", "--allow", "203.0.113.5", "--name", "tie-r"}, c.args...)
+		if c.in != "" && !slices.Contains(args, "--yes") {
+			args = append(args, "--dry-run")
+		}
+		_, out, errs := w.run(cmdStart, "", args...)
+		wants(t, c.what, errs, c.want...)
+		if len(c.want) == 0 && strings.Contains(errs, "The server goes to") && c.what != "and with --yes" {
+			t.Errorf("%s: says where, unasked\n%s", c.what, errs)
+		}
+		if log := w.log(); c.in == "" && strings.Contains(log, "create") || c.in != "" && (!strings.Contains(out+log, "--region "+c.in+" ") && !strings.Contains(out+log, "--region "+c.in+"\n") || !strings.Contains(errs, "  where    "+c.in)) {
+			t.Errorf("%s: want it in %q\n%s%s%s", c.what, c.in, out, errs, log)
+		}
+	}
+	w = newWorld(t, up)
+	t.Setenv("AWS_REGION", "ap-south-1")
+	if w.run(cmdList, "", "aws"); !strings.Contains(w.log(), "--region ap-south-1") {
+		t.Error("list aws doesn't look in the user's own region")
+	}
+}
+
+// A new server beside the old one, for the same programs: it takes the token over, and the old one keeps it.
+func TestTokenOf(t *testing.T) {
+	w := newWorld(t, up)
+	old := w.started("tie-a", w.own("google")...)
+	s := w.started("tie-b", w.own("google", "--token-of", "tie-a")...)
+	if s.Token != old.Token || s.Secret == old.Secret || len(s.Token) != 48 {
+		t.Errorf("token %q, before %q", s.Token, old.Token)
+	}
+	if s := w.started("tie-c", w.own("google")...); s.Token == old.Token {
+		t.Error("the same token, unasked")
+	}
+	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-a"); !ok {
+		t.Error(errs)
+	}
+	w.log()
+	for _, n := range []string{"tie-a", "tie-nobody"} {
+		if ok, _, errs := w.run(cmdStart, "", w.own("google", "--token-of", n, "--dry-run")...); ok || !strings.Contains(errs, "--token-of "+n) || w.log() != "" {
+			t.Errorf("%s: %v\n%s", n, ok, errs)
+		}
+	}
+}
+
+// A GPU image in a region where the release has none: said before anything is created, with what a copy costs, if one
+// can be made at all; and the next start takes the copy that is there.
+func TestCopyImageOnAWS(t *testing.T) {
+	defer func(b []byte) { start.ImagesJSON = b }(start.ImagesJSON)
+	w := newWorld(t, up)
+	expect, err := os.ReadFile(w.gpu()[7])
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.ImagesJSON = []byte(`{"images":[{"model":"big","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-x","owner":"111122223333","cards":["g6"],"expect":` + string(expect) + `}]}`)
+	const here = "us-west-2 111122223333 available\n"
+	w.write("images", here)
+	args := []string{"aws", "--model", "big", "--gpu", "auto", "--plain-http", "--allow", "203.0.113.5", "--name", "tie-c", "--yes", "--account", accounts["aws"], "--region", "eu-central-1"}
+	copying := append(args, "--copy-image")
+	refused := func(what string, args []string, want ...string) {
+		t.Helper()
+		ok, _, errs := w.run(cmdStart, "", args...)
+		if log := w.log(); ok || strings.Contains(log, "create-") || strings.Contains(log, "copy-image") {
+			t.Errorf("%s: %v\n%s", what, ok, log)
+		}
+		wants(t, what, errs, want...)
+	}
+	const only = "TIE has this image only in us-west-2, not in eu-central-1"
+	refused("no copying", copying, only+", and its owner doesn't let other accounts copy it.  Nothing was created.  Start it where it is: --region us-west-2")
+	if ok, _, errs := w.run(cmdStart, "", args...); ok || strings.Contains(errs, "--copy-image") {
+		t.Errorf("offers a copy that can't be made\n%s", errs)
+	}
+	w.log()
+	w.write("open", "")
+	refused("an offer", args, only+": --region us-west-2.  Or add --copy-image: AWS then copies it into your account in eu-central-1, up to 13 GB, for about $0.70 a month, until you delete the copy")
+	w.write("quota", "")
+	refused("no quota, then no copy", copying, "may have 0 vCPUs of G machines in eu-central-1")
+	w.write("quota", "4")
+	w.write("images", here+"eu-central-1 self pending\n")
+	refused("a copy on its way", copying, "isn't finished yet")
+	w.write("images", here+"eu-central-1 self failed\n")
+	refused("a copy that failed", copying, "didn't become usable (failed)", "deregister-image --image-id ami-77 --delete-associated-snapshots --region eu-central-1")
+	w.write("images", here)
+	refused("not for a container", []string{"aws", "--model", "big", "--copy-image"}, "--copy-image is for aws with --gpu")
+
+	ok, out, errs := w.run(cmdStart, "", append(copying, "--dry-run")...)
+	if !ok || strings.Contains(w.log(), "copy-image") {
+		t.Errorf("dry run: %v\n%s", ok, errs)
+	}
+	if runtime.GOOS != "windows" {
+		wants(t, "dry run", out, "TIE_IMAGE=$(aws ec2 copy-image --source-region us-west-2 --source-image-id ami-77 --name tie-x ", "--image-ids $TIE_IMAGE ", "--image-id $TIE_IMAGE ")
+	}
+	// ("up" is no TIE server, so the server goes again, and the copy stays)
+	w.write("fail", "ec2 wait image-available|once: Waiter ImageAvailable failed: Max attempts exceeded")
+	_, _, errs = w.run(cmdStart, "", copying...)
+	wants(t, "start", errs, "up to 13 GB, from us-west-2 into your account in eu-central-1", "It costs about $0.70 a month, until you delete it", "AWS is still copying",
+		"The copy of the image stays in your account in eu-central-1", "deregister-image --image-id ami-0c0c0c0c --delete-associated-snapshots --region eu-central-1")
+	log := w.log()
+	wants(t, "run", log, "wait image-available --image-ids ami-0c0c0c0c", "--image-id ami-0c0c0c0c")
+	if strings.Contains(errs, "Nothing of it is left") || w.things() != "" || strings.Contains(log, "deregister") || strings.Index(log, "wait image-available") > strings.Index(log, "create-security-group") {
+		t.Errorf("left %q\n%s%s", w.things(), errs, log)
+	}
+	args[9] = "tie-d"
+	_, _, errs = w.run(cmdStart, "", args...)
+	wants(t, "the copy that is there", errs, "it runs from your account's own copy of the image, ami-77, which is there already and costs about $0.70 a month")
+	if strings.Contains(w.log(), "copy-image") {
+		t.Error("copied again")
+	}
 }

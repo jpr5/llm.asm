@@ -146,6 +146,12 @@ class Test(unittest.TestCase):
         self.assertEqual((gpu["image"], gpu["owner"], gpu["family"], gpu["expect"]), ("tie-gpt-oss-20b-mxfp4-v1-amd64-nvidia-ad10x", "111122223333", "nvidia-ad10x", e))
         self.assertEqual(gpu["cards"], ["g6", "g5", "g6e"])
         self.assertEqual((noos["cloud"], "owner" in noos), ("azure", False))
+        self.assertNotIn("regions", gpu)
+        two = ["--machine", "gpt-oss-20b:gpu:aws:nvidia-ad10x:tie-gpt-oss-20b-mxfp4-v1-amd64-nvidia-ad10x:111122223333=" + name, "--machine", "m:no-os:azure::x=" + name]
+        self.assertEqual(self.run_it(*two, "--regions", "us-west-2 eu-central-1")[0], 0)
+        with open(self.out) as f:
+            self.assertEqual([i.get("regions") for i in json.load(f)["images"]], [["us-west-2", "eu-central-1"], None])
+        self.assertEqual(self.run_it(*two, "--regions", "us-west-2,eu-central-1")[0], 1)
         for spec in ("m:gpu:aws::x:111122223333", "m:gpu:aws:nvidia-ad10x:tie-m-v1:111122223333", "m:gpu:aws:f:x", "m:gpu:azure:f:x:111122223333", "m:other:aws:f:x"):
             self.assertEqual(self.run_it("--machine", spec + "=" + name)[0], 1, spec)
         write({k: v for k, v in e.items() if k != "image_digest_sha256"})

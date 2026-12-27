@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -31,10 +32,10 @@ func (aws) Defaults(s *Server) error {
 		return err
 	}
 	if s.Region == "" {
-		s.Region = "us-east-2"
+		s.Region = snpRegions[0]
 	}
-	if s.Region != "us-east-2" && s.Region != "eu-west-1" {
-		return errors.New("on aws --region is us-east-2 or eu-west-1: AWS has AMD SEV-SNP in no other")
+	if !slices.Contains(snpRegions, s.Region) {
+		return fmt.Errorf("on aws --region is %s: AWS has AMD SEV-SNP in no other", strings.Join(snpRegions, " or "))
 	}
 	if s.Zone != "" {
 		return errors.New("--zone is for google, and for aws with --gpu")
@@ -79,6 +80,10 @@ func (w aws) SignedIn(ctx context.Context, r *Runner, s *Server) error {
 		return errors.New("AWS's command-line tool, aws, is not here.  Install it (https://aws.amazon.com/cli/), run \"aws login\" or \"aws configure sso\", then try again")
 	} else if said(err, "Unable to locate credentials", "aws login", "aws sso login", "ExpiredToken", "expired") {
 		return errors.New("aws is not signed in.  Run \"aws login\" (or \"aws sso login\"; AWS_PROFILE names the profile), then try again")
+	} else if said(err, "InvalidClientTokenId") {
+		return fmt.Errorf("AWS doesn't take this sign-in in %s.  Some regions are off until an account switches them on: aws account enable-region --region-name %s", s.Region, s.Region)
+	} else if said(err, "Could not connect to the endpoint") {
+		return fmt.Errorf("AWS doesn't answer in %s: is there such a region, and is this computer online?", s.Region)
 	} else if err != nil {
 		return err
 	}
@@ -95,13 +100,23 @@ func (w aws) Ready(ctx context.Context, r *Runner, s *Server) error {
 	if s.HasGPU() {
 		code, kind, name, need = "L-DB2E81BA", "G", "Running On-Demand G and VT instances", vCPUs(s.Size)
 	}
+	if s.HasGPU() {
+		if err := w.offered(ctx, r, s); err != nil {
+			return err
+		}
+	}
+	if foreign(s) { // else somebody would ask for a limit in a region that has no image for them
+		if err := w.image(ctx, r, s); err != nil {
+			return err
+		}
+	}
 	if err := w.quota(ctx, r, s, code, kind, name, need); err != nil {
 		return err
 	}
 	if err := w.network(ctx, r, s); err != nil {
 		return err
 	}
-	if s.Kind == GPU {
+	if s.Kind == GPU && !foreign(s) {
 		return w.image(ctx, r, s)
 	}
 	return nil
@@ -188,39 +203,65 @@ func (w aws) network(ctx context.Context, r *Runner, s *Server) error {
 	return fmt.Errorf("the subnet %s has no internet gateway (no route from 0.0.0.0/0 to an igw-...), so this computer couldn't reach a machine in it: name another --subnet", s.Subnet)
 }
 
-// image finds the AMI and holds it to what it needs: a TPM, which an AMI has from its
-// registration or never.
-func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
-	var d struct {
-		Images []struct {
-			ImageID, Name, OwnerID, TpmSupport, State, RootDeviceName string
-			BlockDeviceMappings                                       []struct {
-				DeviceName string
-				Ebs        struct{ VolumeSize int }
-			}
+type ami struct {
+	ImageID, Name, OwnerID, TpmSupport, State, RootDeviceName string
+	BlockDeviceMappings                                       []struct {
+		DeviceName string
+		Ebs        struct {
+			VolumeSize int
+			SnapshotID string
 		}
 	}
+}
+
+func (a ami) snapshot() string {
+	for _, b := range a.BlockDeviceMappings {
+		if b.DeviceName == a.RootDeviceName {
+			return b.Ebs.SnapshotID
+		}
+	}
+	return ""
+}
+
+func (w aws) images(ctx context.Context, r *Runner, s *Server, region, owner string) ([]ami, error) {
 	args := []string{"ec2", "describe-images", "--output", "json"}
 	if strings.HasPrefix(s.Image, "ami-") {
 		args = append(args, "--image-ids", s.Image)
 	} else {
-		owner := s.Owner
 		if owner == "" { // an image of the user's own: anybody can give a public one its name
 			owner = "self"
 		}
 		args = append(args, "--owners", owner, "--filters", "Name=name,Values="+s.Image)
 	}
-	if err := r.JSON(ctx, &d, w.with(s, args...)...); err != nil {
+	at := *s
+	at.Region = region
+	var d struct{ Images []ami }
+	err := r.JSON(ctx, &d, w.with(&at, args...)...)
+	return d.Images, err
+}
+
+// image finds the AMI.
+func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
+	if foreign(s) {
+		return w.copied(ctx, r, s)
+	}
+	l, err := w.images(ctx, r, s, s.Region, s.Owner)
+	if err != nil {
 		return err
 	}
-	if len(d.Images) != 1 {
-		return fmt.Errorf("%s has %d images named %s, and this needs one: try another --region", s.Region, len(d.Images), s.Image)
+	if len(l) != 1 {
+		return fmt.Errorf("%s has %d images named %s, and this needs one: try another --region", s.Region, len(l), s.Image)
 	}
-	if d.Images[0].TpmSupport != "v2.0" {
+	return s.take(l[0])
+}
+
+// take holds an AMI to what it needs: a TPM, which an AMI has from its registration or never.
+func (s *Server) take(a ami) error {
+	if a.TpmSupport != "v2.0" {
 		return fmt.Errorf("the image %s has no TPM, so it can't prove anything.  TIE's images up to v0.8.6 have none: take a later release", s.Image)
 	}
-	s.ImageID, s.Disk, s.DiskGB = d.Images[0].ImageID, d.Images[0].RootDeviceName, 0
-	for _, b := range d.Images[0].BlockDeviceMappings {
+	s.ImageID, s.Disk, s.DiskGB = a.ImageID, a.RootDeviceName, 0
+	for _, b := range a.BlockDeviceMappings {
 		if b.DeviceName == s.Disk {
 			s.DiskGB = b.Ebs.VolumeSize
 		}
@@ -235,11 +276,12 @@ func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	if s.HasGPU() {
 		return gpuPrice(s)
 	}
-	if s.Region != "us-east-2" {
+	p := awsPrices[s.Region]
+	if p.m6a == 0 {
 		return 0, ""
 	}
-	const machine, address, disk = 0.0864 * 1.1, 0.005, 0.0033 // 10% on top for SEV-SNP; 30 GB of gp3
-	return machine + address + disk, "AWS's list price of December 2026, with the disk and the address"
+	// 10% on top for SEV-SNP, the address, 30 GB of disk
+	return p.m6a*1.1 + 0.005 + 30*p.gp3/730, "AWS's list price of December 2026, with the disk and the address"
 }
 
 // Once is what a GPU image's disk costs when it is made, in dollars, for fetching it at
@@ -281,11 +323,11 @@ func (w aws) Create(s *Server, init string) ([][]string, error) {
 	if s.Zone != "" { // (Defaults: only with a GPU)
 		vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
 	}
-	return [][]string{
+	return append(w.copyFirst(s),
 		w.with(s, group...),
 		w.with(s, append(append([]string{"ec2", "authorize-security-group-ingress"}, in...), "--protocol", "tcp", "--port", fmt.Sprint(s.Port()), "--cidr", s.Allow)...),
 		w.with(s, vm...),
-	}, nil
+	), nil
 }
 
 type ec2Instance struct {

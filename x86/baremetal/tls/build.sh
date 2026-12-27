@@ -11,6 +11,7 @@
 #
 # TLS_ARCH: x86_64 (default) or aarch64, whose images it is for. fetch takes several, "x86_64 aarch64".
 # Needs curl and Linux on x86-64 or ARM64, and for the tests the machine itself has to be that one, with a compiler of its own.
+# get.sh says how it waits for a server, and what TLS_CACHE is.
 # The same commit should give the same bytes on every such machine, whatever the folder is called.
 # Compared so far: x86-64 with Ubuntu 24.04.
 set -eu
@@ -33,16 +34,11 @@ for_arch() { # x86_64|aarch64: whose compiler x is
 	esac
 	cross=$1-linux
 }
-sha() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 die() { echo "tls/build.sh: $*" >&2; exit 1; }
 
-get() { # URL SHA256 FILE
-	if [ -f "$3" ] && [ "$(sha "$3")" = "$2" ]; then return; fi
-	mkdir -p "$(dirname "$3")"
-	curl -fsSL --retry 5 --retry-connrefused -o "$3.part" "$1" || die "can't get $1"
-	[ "$(sha "$3.part")" = "$2" ] || die "$1 is not the file that sources.pins names"
-	mv "$3.part" "$3"
-}
+TLS_ARCHIVES=$BUILD/dl
+# shellcheck source=x86/baremetal/tls/get.sh
+. "$here/get.sh"
 
 cargo() { # with nothing of the user's
 	# from /, as it reads .cargo/config.toml in every folder above where it runs
@@ -64,18 +60,18 @@ there() { [ -s "$1/ready" ] && [ "$(cat "$1/ready")" = "$(compiler "$1")" ]; }
 fetch() {
 	c=$(one hacl)
 	awk '$1 == "h" { print $2, $3 }' "$pins" | while read -r h f; do
-		get "https://raw.githubusercontent.com/hacl-star/hacl-star/$c/$f" "$h" "$BUILD/hacl/$f"
+		get "$h" "$BUILD/hacl/$f" "https://raw.githubusercontent.com/hacl-star/hacl-star/$c/$f" "https://codeload.github.com/hacl-star/hacl-star/tar.gz/$c#hacl-star-$c/$f"
 	done
 	c=$(one test)
 	awk '$1 == "t" { print $2, $3 }' "$pins" | while read -r h f; do
-		get "https://raw.githubusercontent.com/C2SP/wycheproof/$c/$f" "$h" "$BUILD/wycheproof/$f"
+		get "$h" "$BUILD/wycheproof/$f" "https://raw.githubusercontent.com/C2SP/wycheproof/$c/$f" "https://codeload.github.com/C2SP/wycheproof/tar.gz/$c#wycheproof-$c/$f"
 	done
 	if ! there "$rust"; then
 		grep -q "^r $host " "$pins" || die "no Rust compiler is pinned for a build on $host"
 		rm -rf "$rust"
 		mkdir -p "$rust"
 		awk -v h="$host" '$1 == "r" && $2 == h { print $3, $4 }' "$pins" | while read -r h n; do
-			get "https://static.rust-lang.org/dist/$n.tar.xz" "$h" "$BUILD/dl/$n.tar.xz"
+			get "$h" "$BUILD/dl/$n.tar.xz" "https://static.rust-lang.org/dist/$n.tar.xz" "https://cloudfront-static.rust-lang.org/dist/$n.tar.xz" "https://fastly-static.rust-lang.org/dist/$n.tar.xz"
 			tar -xJf "$BUILD/dl/$n.tar.xz" -C "$rust" --strip-components=2 --exclude='*/share/*' --exclude=manifest.in "$n/" 2> /dev/null ||
 				die "$n.tar.xz can't be unpacked"
 		done
@@ -90,7 +86,8 @@ fetch() {
 		rm -rf "$gcc"
 		mkdir -p "$gcc"
 		awk -v h="$host" -v t="-$cross." '$1 == "g" && $2 == h && index($4, t) { print $3, $4 }' "$pins" | while read -r h f; do
-			get "https://mirrors.edge.kernel.org/pub/tools/crosstool/files/bin/$f" "$h" "$BUILD/dl/$(basename "$f")"
+			k=pub/tools/crosstool/files/bin/$f
+			get "$h" "$BUILD/dl/$(basename "$f")" "https://mirrors.edge.kernel.org/$k" "https://cdn.kernel.org/$k" "https://mirrors.kernel.org/$k"
 			tar -xJf "$BUILD/dl/$(basename "$f")" -C "$gcc" --strip-components=2 --exclude='*/share/*' "gcc-$gccversion-nolibc/$cross" ||
 				die "$f can't be unpacked"
 		done
@@ -98,7 +95,20 @@ fetch() {
 		n=$(compiler "$gcc")
 		echo "$n" > "$gcc/ready"
 	done
-	cargo fetch
+	crates
+}
+
+crates() { # those of Cargo.lock, from crates.io. check looks at each one's sha256 before it's used
+	kept=${TLS_CACHE:+$TLS_CACHE/crates-$(sha "$here/Cargo.lock")}
+	if [ -n "$kept" ] && [ -d "$kept" ] && [ ! -d "$BUILD/cargo/registry" ]; then mkdir -p "$BUILD/cargo"; cp -R "$kept" "$BUILD/cargo/registry"; fi
+	if cargo fetch --offline 2> /dev/null; then return; fi
+	until=$(($(date +%s) + ${TLS_FETCH_SECONDS:-600})) turn=0
+	until cargo fetch; do
+		turn=$((turn + 1))
+		[ "$(date +%s)" -lt "$until" ] || die "can't get the crates from crates.io in ${TLS_FETCH_SECONDS:-600} s"
+		pause "$turn"
+	done
+	[ -z "$kept" ] || [ -d "$kept" ] || { mkdir -p "$kept.$$" && cp -R "$BUILD/cargo/registry/index" "$BUILD/cargo/registry/cache" "$kept.$$/" && mv "$kept.$$" "$kept"; }
 }
 
 check() { # what is there is what is pinned, every time

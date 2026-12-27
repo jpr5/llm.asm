@@ -36,6 +36,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `tie verify` over plain HTTP now fails when the server's proof names a key of its HTTPS.  Before, somebody in between could pass such a proof on, and only a warning said that the connection wasn't encrypted.
 
 **If you build it yourself**
+- A build with HTTPS no longer stops when a download server is down for a moment.  It asks a second address and tries again for ten minutes.
 - The images without an operating system get HTTPS by default.  `NOOS_HTTPS=0` builds one without, and its name ends in `-http` ([docs](docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).
 
 ## v0.8.9 (December 26, 2026)

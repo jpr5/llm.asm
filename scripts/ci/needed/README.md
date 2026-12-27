@@ -28,6 +28,10 @@ The memo travels in the same artifact.  An entry that no run has used for two we
 
 `scripts/ci/cache/nasm` gives an earlier output for the same bytes of every file that nasm would read.  The first job of the GPU workflow assembles the kernels, and the others take them from there.  At night nasm itself assembles all of them as well, and other bytes are an error.
 
+## The sources of the images' HTTPS
+
+The jobs that build it (`tls: true`) keep what `make tls-sources` fetches in a cache of GitHub's.  It isn't in `build/`, so they still leave records, and every file is checked by its sha256 when it's taken from there.  At night, and in a release, all of it is fetched.
+
 ## When a job is added
 
 Use `.github/actions/test` with a name of its own under `job`, make the job wait for `records`, and add it to the list that `record` waits for.  A job whose result depends on something outside the repository, such as a download without a checksum, needs `record: false`.

@@ -95,6 +95,7 @@ jobs:
           make: ${{ matrix.suite == 'gguf' && 'golden-q35-models' || '' }} ${{ matrix.targets }} 'BMX_QEMU=$QEMU_X86' ${{ matrix.accel == 'kvm' && 'BMX_VEC_SPLIT=--vec-split' || '' }}
           packages: nasm python3-numpy qemu-system-x86 qemu-user ovmf ipxe-qemu mtools dosfstools gdisk swtpm libssl-dev
           go: true
+          tls: ${{ startsWith(matrix.suite, 'tls') }}
           before: |
             qemu-system-x86_64 --version | head -1
             sh scripts/ci_qemu_accel.sh x86 "${{ matrix.accel }}" >> "$GITHUB_ENV"
@@ -154,6 +155,7 @@ jobs:
           make: ${{ (matrix.suite == 'models' || matrix.suite == 'load') && 'golden-q35-models' || '' }} ${{ matrix.targets }}
           packages: python3-numpy qemu-system-arm qemu-efi-aarch64 ipxe-qemu mtools dosfstools gdisk libssl-dev
           go: true
+          tls: ${{ startsWith(matrix.suite, 'tls') }}
           before: |
             qemu-system-aarch64 --version | head -1
             sh scripts/ci_qemu_accel.sh a64 tcg >> "$GITHUB_ENV"

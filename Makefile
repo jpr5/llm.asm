@@ -3690,7 +3690,7 @@ $(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 # HTTPS for that image (x86/baremetal/tls: rustls and HACL*, pinned by hash). tls-sources is the one step that needs a network.
-.PHONY: tls-sources tls test-tls
+.PHONY: tls-sources tls test-tls test-tls-get
 TLS_DIR := x86/baremetal/tls
 TLS_BUILD := $(BUILD)/tls
 TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_DIR)/include/sys/*.h)
@@ -3705,11 +3705,14 @@ $(TLS_BUILD)/tls-aarch64.o: $(TLS_IN)
 TLS_OBJ_x86_64 := $(TLS_BUILD)/tls.o
 TLS_OBJ_aarch64 := $(TLS_BUILD)/tls-aarch64.o
 tls: $(foreach a,$(TLS_ARCHS),$(TLS_OBJ_$(a)))
+# how tls-sources waits for a server that doesn't answer, and what it takes from one (curl, python3)
+test-tls-get:
+	sh $(TLS_DIR)/tests/test_get.sh
 # x86-64 or ARM64 Linux with openssl, curl, go: the machine's own. The same bytes again from another folder, then the tests
 TLS_HERE = TLS_ARCH=$(HOST_ARCH) BUILD=$(TLS_BUILD) sh $(TLS_DIR)
 TLS_IMAGE_ROUNDS ?= 20000
 TLS_IMAGE_SEED ?= 1
-test-tls: tls-sources $(TLS_OBJ_$(HOST_ARCH))
+test-tls: test-tls-get tls-sources $(TLS_OBJ_$(HOST_ARCH))
 	$(TLS_HERE)/tests/same.sh $(TLS_BUILD)
 	$(TLS_HERE)/build.sh test $(TLS_BUILD)/tls_test
 	$(TLS_HERE)/build.sh hostile $(TLS_BUILD)/tls_hostile

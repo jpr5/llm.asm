@@ -24,6 +24,9 @@ inputs:
   before:
     description: shell commands after the packages and ahead of make (what they put into GITHUB_ENV is there for it)
     default: ""
+  tls:
+    description: with what the no-OS image's HTTPS is built from, out of a cache (true)
+    default: ""
   record:
     description: "false: always run, without a record (a test that traces processes itself)"
     default: "true"
@@ -65,6 +68,16 @@ runs:
     - if: steps.look.outputs.run && inputs.before
       shell: bash
       run: ${{ inputs.before }}
+    # Outside of build/, which has to be empty for a record. Every file is checked by its sha256 again (x86/baremetal/tls/get.sh).
+    # With every job, at night, it is all fetched
+    - if: steps.look.outputs.run && inputs.tls == 'true' && !env.NEEDED_ALL
+      uses: actions/cache@v4
+      with:
+        path: ~/.tls-cache
+        key: tls-${{ runner.arch }}-${{ hashFiles('x86/baremetal/tls/sources.pins', 'x86/baremetal/tls/Cargo.lock') }}
+    - if: steps.look.outputs.run && inputs.tls == 'true' && !env.NEEDED_ALL
+      shell: bash
+      run: echo "TLS_CACHE=$HOME/.tls-cache" >> "$GITHUB_ENV"
     - if: steps.look.outputs.run && inputs.kernels
       uses: ./.github/actions/nasm-cache
     - if: steps.look.outputs.run

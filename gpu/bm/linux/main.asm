@@ -47,8 +47,6 @@
 ;                                   letter: it begins where it parts from X's last one in
 ;                                   its place (again), and "KEPT request place kept" on
 ;                                   stdout says so; -:FILE, or FILE alone, nobody's.
-;                                   TIE_SLOTS_UNTRIED=t: for a test, also what the
-;                                   runtime refuses until its numbers are settled
 ;   tieops MODEL.gguf again FILE N [FILE N ..]   prompts after each other, N
 ;                                   tokens written after each: one begins where
 ;                                   it parts from what the cache holds (runtime/
@@ -562,7 +560,7 @@ _start:
     cmp [rsi],rax
     jne .places_no
     cmp word [rsi+8],'S='
-    jne .places_no                      ; (TIE_SLOTS_UNTRIED)
+    jne .places_no
     push rcx
     lea rdi,[rsi+10]
     call parse_u64
@@ -577,18 +575,6 @@ _start:
 %endif
 %ifdef OPS_DRAFT
 %ifdef OPS_SLOTS
-    mov rax,'TIE_SLOT'                  ; TIE_SLOTS_UNTRIED=t
-    cmp [rsi],rax
-    jne .untried_no
-    mov rax,'S_UNTRIE'
-    cmp [rsi+8],rax
-    jne .env
-    cmp dword [rsi+16],'D=t'            ; (and the 0 at its end)
-    jne .env
-    extern sl_untried
-    mov dword [rel sl_untried],1
-    jmp .env
-.untried_no:
     mov rax,'TIE_LIST'                  ; TIE_LISTS=N (slots)
     cmp [rsi],rax
     jne .lists_no

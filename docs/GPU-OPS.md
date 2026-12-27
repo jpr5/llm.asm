@@ -1481,8 +1481,9 @@ The container asks for one slot, so it still runs one request at a time.
 - While the same requests write and nobody's prompt is read, the graph stays.  Only state blocks and ids change.  `enc_again` first makes one graph of its two segments.  It's recorded again
   when a request comes or ends, when attention's kernels change (`pack_regime`), or after any other graph recorded per run, which takes its place.
 - A request that is alone in a pass takes the ordinary decode graph.
-- `sl_ask` says no before anything runs, and the engine starts for one request at a time: for an architecture that isn't in `s_sl_archs`; for Gemma's E2B and E4B, whose last layers, with attention, are in the head's
-  graph; and for Gemma in fast mode, until a card has shown how far its answers together lie from those alone.  `TIE_SLOTS_UNTRIED=t` lets `tieops` try the last one.
+- `sl_ask` says no before anything runs, and the engine starts for one request at a time: for an architecture that isn't in `s_sl_archs`, and for Gemma's E2B and E4B, whose last layers, with attention, are in the head's
+  graph.
+- In fast mode a request's logits beside others aren't the bytes that it has alone, but they are as near to exact mode's ([below](#fast-mode-beside-others)).
 - A pass that doesn't fit is refused before anything is written (`sl_fits`): more than 16 requests with the piece's, more than 512 rows, a request twice, one that isn't there, a position past the context.
 
 `make test-gpu-slots` checks the bytes on the emulator against each request alone and against the contract's own model: requests that come and end at different passes, prompts that join in the middle and end
@@ -1496,6 +1497,21 @@ When a pass fails, each request in it ends with ERROR 16.
 Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in pieces.  In fast mode only whole chunks count, and a piece is none.
 Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
 `make test-gpu-slots-worker` checks the frames without a GPU.
+
+#### Fast mode beside others
+
+On an L4, December 27, 2026: ten questions in the chat format, each with the answer that exact mode writes, all tokens given.  The logits after the prompt and after every token, in fast mode, each request alone and all
+ten together, against exact mode's: the mean KL divergence, and how often the first choice is the same.  The longer prompts were read in pieces of 40 tokens beside the other requests.
+
+| | prompt, tokens | places | alone | together |
+|---|---|---|---|---|
+| Gemma 4 26B-A4B UD-Q4_K_M | 20 to 30 | 1,386 | 0.0056, 99.1% | 0.0041, 99.3% |
+| Gemma 4 26B-A4B UD-Q4_K_M | 100 to 140 | 1,089 | 0.0041, 98.1% | 0.0044, 98.3% |
+| Gemma 4 12B Q4_K_M, answers of up to 300 tokens | 100 to 140 | 661 | 0.0041, 98.0% | 0.0018, 98.8% |
+| gpt-oss-20b MXFP4 | 150 to 190 | 1,110 | 0.0017, 98.4% | 0.0016, 98.4% |
+| Qwen3-4B Q4_K_M | about 100 | 1,085 | 0.0035, 98.3% | 0.0012, 99.0% |
+
+In exact mode all of these places had the same bytes together as alone.  Gemma 4 31B hasn't been measured beside others, and no other card has.
 
 ### The context by itself
 

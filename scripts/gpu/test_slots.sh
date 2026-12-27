@@ -35,8 +35,8 @@ ask() { # WANTED MODEL VAR=VALUE..: does it take two requests?
 	(cd "$out" && env TIE_CACHED=1 TIE_MAX_SEQ=64 "$@" ./tieops-trace "$fam/$m.gguf" slots 0 2 ids 0 3 ids > ask.txt 2>&1) && r=yes || r=no
 	[ $r = $w ] && { [ $r = yes ] || grep -q "several requests at a time: not" "$out/ask.txt"; } || { echo "test_slots.sh: $m $*: $r, not $w"; cat "$out/ask.txt"; exit 1; }
 }
-ask no synth-gm-e2q TIE_EXACT=t; ask no synth-gm-e2q TIE_FAST=t TIE_SLOTS_UNTRIED=t
-ask no synth-gm-a4q TIE_FAST=t; ask yes synth-gm-a4q TIE_FAST=t TIE_SLOTS_UNTRIED=t; ask yes synth-gm-a4q TIE_EXACT=t
+ask no synth-gm-e2q TIE_EXACT=t; ask no synth-gm-e2q TIE_FAST=t
+ask yes synth-gm-a4q TIE_FAST=t; ask yes synth-gm-a4q TIE_EXACT=t
 echo "test_slots.sh: which files are turned down: ok"
 mv "$o/prog.o" "$out/prog-kept.o"
 trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT

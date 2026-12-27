@@ -32,7 +32,7 @@
 
 extern ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n, ops_rows_x
 extern enc_prof_buf, enc_side, enc_lane, ops_lane, ops_side_part, ops_side_q8e, ops_lanes_off, x_q8e_n, hl_lanes, hl_lane, hl_among, x_list_rows
-global sl_n, sl_lists, sl_untried, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
+global sl_n, sl_lists, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
 global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
 %ifdef SL_FITS                          ; (scripts/gpu/slots_fits.asm)
 global sl_fits, sl_pos, sl_cur, sl_who, sl_ids, sl_sig, g_pos
@@ -42,7 +42,6 @@ section .data
 align 4
 sl_n:           dd 0                    ; the host's: requests at a time at most (below 2: one, as ever)
 sl_lists:       dd 4                    ; mixtures: an expert's weights once for all rows that go to it, from so many rows on
-sl_untried:     dd 0                    ; the host's, for a test (TIE_SLOTS_UNTRIED=t): 1: also what sl_ask refuses for no card's numbers
 sl_keep:        dd 0                    ; the host's: 1: a pass keeps each row's logits (sl_show)
 ; what a host of several requests reads and calls (gpu/bm/many.inc, MS_*): the runtime's one symbol for it
 global ops_slots
@@ -52,7 +51,6 @@ ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end,
 section .rodata
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
-s_sl_gm_fast:   db "ops: several requests at a time: not yet for Gemma in fast mode (exact mode has them; for a test: TIE_SLOTS_UNTRIED=t)", 10, 0
 s_sl_few:       db "ops: requests at a time: ", 0
 s_sl_few2:      db ", as many as fit with 2048 tokens each", 10, 0
 s_sl_shared:    db "@attention.shared_kv_layers", 0
@@ -147,18 +145,8 @@ sl_ask:
     lea rsp,[rsp+8]
     pop rdi
     pop rsi
-    jc .kv_ok
+    jc .yes
     jnz .no
-.kv_ok:
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .yes
-    cmp dword [rel sl_untried],0
-    jne .yes
-    sub rsp,8
-    lea rdi,[rel s_sl_gm_fast]
-    call say
-    add rsp,8
-    jmp .one
 .yes:
     ret
 .skip:

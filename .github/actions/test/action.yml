@@ -10,7 +10,7 @@ inputs:
     description: targets, NAME=VALUE and env:NAME=VALUE (reads.py), as in a shell
     required: true
   packages:
-    description: Ubuntu packages, beside binutils, make and strace
+    description: Ubuntu packages, beside binutils, make and a C compiler
     default: ""
   go:
     description: with Go (true)
@@ -61,7 +61,7 @@ runs:
       shell: bash
       run: |
         sudo sh scripts/ci/apt-update.sh
-        sudo apt-get install -y --no-install-recommends binutils make strace ${{ inputs.packages }}
+        sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev ${{ inputs.packages }}
     - if: steps.look.outputs.run && inputs.before
       shell: bash
       run: ${{ inputs.before }}

@@ -4,7 +4,7 @@ A job of the workflows GPU, Bare metal, Models, Worker and Exact contract runs o
 
 ## Records of what a job read
 
-`.github/actions/test` runs a job's make targets under `reads.py`, which follows every process with strace.  A green job leaves a record: the files of the repository that it opened with their hashes, the folders that it listed, the names that it looked for and didn't find, and what `make -n` says it runs.  `needed.py` leaves a job out only if a record has all of that as it is in this checkout.
+`.github/actions/test` runs a job's make targets under `reads.py`, which follows every process with `trace.c`: a small program that asks the kernel to stop only the calls that name a file.  If that fails, the job runs without it and leaves no record.  A green job leaves a record: the files of the repository that it opened with their hashes, the folders that it listed, the names that it looked for and didn't find, and what `make -n` says it runs.  `needed.py` leaves a job out only if a record has all of that as it is in this checkout.
 
 A job always runs when there is no record of it, when its record can't be read, when its arguments or the kind of machine differ, and when it is one of those that leave no record: a job that failed, that read git's history, or that started with something already built.
 

@@ -70,7 +70,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make strace gcc libc6-dev python3-numpy
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
       - run: sh scripts/ci/cache/test_nasm_cache.sh
       - run: sh scripts/ci/needed/test_needed.sh
       - uses: ./.github/actions/nasm-cache
@@ -268,7 +268,7 @@ jobs:
           make: ${{ matrix.make }}
           packages: nasm binutils-aarch64-linux-gnu qemu-user gcc libc6-dev python3-numpy
           kernels: true
-          # (scripts/guard_run.c traces the engine itself, and strace can't then)
+          # (scripts/guard_run.c traces the engine itself, and nothing else can then)
           record: false
 
   finite:

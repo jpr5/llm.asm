@@ -1,7 +1,8 @@
 #!/bin/sh
 # test_needed.sh -- needed.py leaves a job out only while everything it read is as it was, on a small repository made here:
 # what a program, Python, nasm and make itself look at, new files that would be taken ahead of others, and what leaves no
-# record at all.  Needs strace, make, nasm, python3, git
+# record at all.  And that following a job costs next to
+# nothing, however many threads, calls and folders it has, and never holds it up.  Needs cc, make, nasm, python3, git
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d); trap 'rm -rf "${t:?}"' EXIT
@@ -15,7 +16,7 @@ cat > Makefile <<'M'
 FLAGS := -Iinc/ -Isrc/
 T := $(wildcard src/*.asm)
 export SOME = 1
-.PHONY: one list link dirlink below history other fails
+.PHONY: one list link dirlink below history other fails folders threads status
 one: build/a.o
 	python3 src/run.py
 	cat $(T) > /dev/null
@@ -34,11 +35,29 @@ history:
 	git log --oneline
 number:
 	git rev-parse HEAD
+	git -c log.showsignature=false log -1 --format=%H:%ct
 other:
 	echo other
 fails:
 	false
+folders:
+	mkdir -p build; cp src/a.asm build/x.asm; cp src/in.inc src/deep.inc build/
+	for i in $$(seq 60); do mkdir -p build/x/y/$$i/z; (cd build && cd x && cd y && test -d $$i && ls $$i nothing > /dev/null 2>&1; cd $$i && cat ../../../../data/used > /dev/null); done
+threads: build/threads
+	build/threads
+build/threads: src/threads.c
+	mkdir -p build
+	cc -O2 -pthread -o $@ src/threads.c
+status:
+	exit 7
 M
+cat > src/threads.c <<'C'
+#include <pthread.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static void *f(void *a) { for (int i = 0; i < 1000000; i++) syscall(SYS_getppid); return a; }
+int main(void) { pthread_t t[4]; for (int i = 0; i < 4; i++) pthread_create(t + i, 0, f, 0); for (int i = 0; i < 4; i++) pthread_join(t[i], 0); return access("data/perhaps", 0) == 0; }
+C
 g() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
 git init -q; git add -A; g commit -qm one
 bad=0; rec=$t/rec/records.json; mkdir "$t/rec"; echo '[]' > "$rec"
@@ -80,6 +99,27 @@ echo 'dd 4' >> src/in.inc; g commit -qam two; is run one one "a second commit"; 
 g revert --no-edit HEAD > /dev/null; is skip one one "back to what was green before"
 for x in '' '{' '[{"job": "one"}]' '[1]'; do printf '%s' "$x" > "$t/broken"; rc=0; python3 scripts/ci/needed/needed.py check "$t/broken" one one > /dev/null 2>&1 || rc=$?; [ $rc != 3 ] || { echo "FAIL a broken record leaves a job out"; bad=1; }; done; echo "ok   a broken record leaves nothing out"
 python3 scripts/ci/needed/reads.py "$t/one.json" fails fails > /dev/null 2>&1 && { echo "FAIL a failure's status is lost"; bad=1; } || echo "ok   a failure's status"
+# what following costs.  (strace stops every thread at every call: four million took it minutes; and a reader of its lines
+# that keeps all the folders it might be in came to 200,000 of them after some mkdir -p, with the job waiting for it)
+quick() { # JOB SECONDS WHAT
+	rc=0; rm -rf build; rm -f "$t/one.json"; s=$(date +%s); timeout -k 5 60 python3 scripts/ci/needed/reads.py "$t/one.json" "$1" "$1" > "$t/out" 2>&1 || rc=$?
+	if [ $rc = 0 ] && [ -f "$t/one.json" ] && [ $(($(date +%s) - s)) -le "$2" ]; then echo "ok   $3"; else echo "FAIL $3: status $rc, $(($(date +%s) - s)) s: $(tail -3 "$t/out")"; bad=1; fi; }
+quick threads 15 "threads with four million calls cost nothing"
+grep -q '"data/perhaps"' "$t/one.json" || { echo "FAIL what a program with threads looked for isn't seen"; bad=1; }
+quick folders 15 "hundreds of changes of folder cost nothing"
+grep -q '"data/used"' "$t/one.json" || { echo "FAIL a file by a path from another folder isn't seen"; bad=1; }
+# the way out: the job runs all the same, with its own status, and leaves no record
+out() { # STATUS WHAT, and what is wrong is in place
+	for j in one status; do rc=0; rm -rf build; rm -f "$t/one.json"; timeout -k 5 60 python3 scripts/ci/needed/reads.py "$t/one.json" x $j > "$t/out" 2>&1 || rc=$?
+	want=0; [ $j = one ] || want=2; grep -q "without a record\|no record" "$t/out" || [ $j = status ] || rc=none
+	if [ "$rc" = $want ] && [ ! -e "$t/one.json" ]; then echo "ok   $1, $j: it runs, without a record"; else echo "FAIL $1, $j: status $rc: $(tail -3 "$t/out")"; bad=1; fi; done; }
+c=scripts/ci/needed/trace.c; cp $c "$t/trace.c"; cp scripts/ci/needed/reads.py "$t/reads.py"
+CC=false out "no compiler"
+echo 'int main(void) { return 125; }' > $c; out "no process can be followed"
+printf '%s\n' '#include <unistd.h>' '#include <string.h>' '#include <signal.h>' 'int main(int n, char **v) { (void)n; if (strcmp(v[3], "true")) raise(SIGKILL); execl("'"$t"'/real", "trace", v[1], v[2], v[3], (char *)0); return 125; }' > $c
+cc -O2 -o "$t/real" "$t/trace.c"; out "what follows is killed on the way"
+sed 's/.0end.0" "1.0.0.0", 1, 10/", 1, 0/' "$t/trace.c" > $c; ! cmp -s $c "$t/trace.c"; out "a trace without its end"; cp "$t/trace.c" $c
+sed 's/^MOST = .*/MOST = 2000/' "$t/reads.py" > scripts/ci/needed/reads.py; out "a trace too long"; cp "$t/reads.py" scripts/ci/needed/reads.py
 # what the emulator came to: carried from run to run while it is used, and gone some weeks after
 k=$(printf %064d 7) l=$(printf %064d 8) o=$(printf %064d 9)
 rm -rf "$t/got"; mkdir -p "$t/got/needed-records/memo" "$t/got/reads-a/memo"; echo '[]' > "$t/got/needed-records/records.json"

@@ -259,6 +259,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(boots("gpt-oss-20b-mxfp4"), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m"), ["g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m", ""), [])
+        self.assertEqual(boots("qwen3.8-27b-q4_k_m", "none"), [])
         self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\t-\tg5 g6\n"), [])
         self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\tg6\n"), ["g6.xlarge"])
         self.assertIn("gpu-instances.tsv", boots("qwen3.8-27b-q4_k_m", "nvidia-ad10x=g6.xlarge", fails=True))

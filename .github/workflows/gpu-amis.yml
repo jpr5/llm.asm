@@ -29,7 +29,7 @@ on:
         type: string
         default: ""
       instances:
-        description: "FAMILY=INSTANCE_TYPE pairs to boot, space separated (empty: no boots)"
+        description: "FAMILY=INSTANCE_TYPE pairs to boot, space separated (none: no boots, for AMIs that a run before showed; GitHub fills an empty one in)"
         type: string
         default: "nvidia-ga10x=g5.xlarge nvidia-ad10x=g6.xlarge nvidia-ad10x=g6e.xlarge"
       make_public:
@@ -77,7 +77,7 @@ jobs:
           python3 - "$IN_ROWS" "$IN_INSTANCES" <<'PY'
           import csv, json, os, re, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
-          pairs = [p.split("=", 1) for p in sys.argv[2].split()]
+          pairs = [p.split("=", 1) for p in sys.argv[2].split() if p != "none"]
           for p in pairs:
               if len(p) != 2 or p[0] not in ("nvidia-ga10x", "nvidia-ad10x") or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", p[1]):
                   sys.exit("::error::instances: FAMILY=INSTANCE_TYPE pairs, FAMILY nvidia-ga10x or nvidia-ad10x")
@@ -299,7 +299,7 @@ jobs:
           done
       - name: No boots asked for
         if: needs.boot.result == 'skipped'
-        run: echo "::warning::made public without a GPU boot in this run (instances was empty)"
+        run: echo "::warning::made public without a GPU boot in this run (instances: none)"
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}

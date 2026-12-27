@@ -154,7 +154,7 @@ gpu_large:
     cards: "an L40S, the only card that runs it"
     exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
     notes:
-      - "From v0.8.8 on."
+      - "From v0.8.9 on."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

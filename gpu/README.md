@@ -525,8 +525,8 @@ engine and the server, a few MB, and downloads the model at the first start:
 | `gpu-qwen3.8-27b-q4_k_m-vVERSION` | LM Studio's Q4_K_M | 16.8 GB | L40S |
 | `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S |
 | `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` | ggml-org's Q4_0 | 18.9 GB | A10G, L4, L40S |
-| `gpu-muse-glimmer-1.5-30b-q4_k-vVERSION`, from v0.8.8 on | Meta's Q4_K | 15.7 GB | A10G, L4, L40S |
-| `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, from v0.8.8 on | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
+| `gpu-muse-glimmer-1.5-30b-q4_k-vVERSION`, from v0.8.9 on | Meta's Q4_K | 15.7 GB | A10G, L4, L40S |
+| `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, from v0.8.9 on | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
 
 ```sh
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY -v tie-models:/models \

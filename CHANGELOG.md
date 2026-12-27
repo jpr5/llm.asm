@@ -2,7 +2,9 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## v0.8.8 (December 26, 2026)
+## v0.8.9 (December 26, 2026)
+
+There's no release v0.8.8.  It stopped halfway, because signing the largest images took more memory than the build machine had.  Some of its images are out.  They have v0.8.9's engine and server, but use v0.8.9.
 
 **Before you upgrade**
 - **`scripts/tie` is gone: use the program [`tie`](docs/START.md#get-tie).**  It has the same commands: `build`, `check`, `verify`, `replay`, `chip` and `raw-memory`.  `tie build` compiles nothing.  It takes the engine and the server of its release, or [files that you compiled](docs/build-your-own.md#an-engine-that-you-changed), and writes everything into `build/tie/NAME/`.

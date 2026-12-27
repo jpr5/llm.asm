@@ -576,9 +576,24 @@ MODEL again FILE N ..` tries it.  The no-OS image reads every prompt from its st
   and in exact mode at the last multiple of 128 before the place where the last two prompts parted, counted from the end.  There are four, or as many as fit
   beside the context.  Without one, with drafts (`TIE_DRAFT=1`), and on Volta and Blackwell, these models start afresh.
 
-An L4 has run Qwen3-4B, Qwen3-8B and gpt-oss-20b (Q4_K_M, MXFP4) with `tieops again`, in both modes: 8,000 tokens, then prompts that part
-from them near the end and in the middle.  Every logit after them had the bytes of a fresh start.  No card has run the copies of a running state, or the
-container with a `prompt_cache_key`.  `make test-gpu-prefix` compares the logits on the emulator, for each family, and finds six builds that have one
+An L4 (g6.xlarge, December 27, 2026) has run it with `tieops again`: a history of 8,000 tokens, a next message of about 200, one more, then prompts that part
+in the middle and come back.  The logits of the first eight tokens after each had the bytes of a fresh start, also with the models that go on from copies.
+Milliseconds to read the second prompt (8,200 tokens) and the third (8,390), the median of three:
+
+| | mode | second: kept | from the start | third: kept | from the start |
+|---|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | fast | 232 | 1,932 | 208 | 1,910 |
+| | exact | 333 | 5,653 | 408 | 5,854 |
+| Qwen3.5-4B Q4_K_M | fast | 479 | 1,668 | 482 | 1,673 |
+| | exact | 259 | 2,860 | 175 | 2,913 |
+| Nemotron 3 Nano 4B Q4_K_M | fast | 458 | 1,692 | 481 | 1,712 |
+| | exact | 781 | 2,601 | 153 | 2,666 |
+| Gemma 4 26B-A4B UD-Q4_K_M | fast | 758 | 2,486 | 815 | 2,545 |
+
+With chunks of 2,048 tokens fast mode goes on from 6,144 of the 8,000.  Beside the context that the engine takes by itself, 262,144 tokens for
+Qwen3.5-4B and Nemotron 3 Nano 4B in fast mode, there was room for the copies too.  Qwen3-8B and gpt-oss-20b had a fresh start's bytes in both modes on December 25, with
+an engine whose exact mode went on from any position.  Not run: Gemma 4 in exact mode, the copies on an A10G or an L40S, and the
+container with a `prompt_cache_key` on a card.  `make test-gpu-prefix` compares the logits on the emulator, for each family, and finds six builds that have one
 rule left out.  `make test-gpu-state-requests` has the container's engine give the GPU what a new engine does when the last prompt was another
 owner's or nobody's.
 
@@ -1056,8 +1071,8 @@ and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
 which `size_context` rounds down to 2,048 by itself.
 
-*Past them:* the A10G and the L4 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
-The L40S hasn't run that yet and ends at 2,048, as any other card does; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
+*Past them:* the A10G, the L4 and the L40S take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
+Any other card ends at 2,048; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
 That goes for files of Qwen4-35B-A3B's shapes, for which there are kernels (`q4_long`); any other file with an indexer keeps
 the cap of `top_k + 3`.  A context past the cap is a multiple of four: `size_context` rounds down what `CTX_LEN` asks for.
 Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
@@ -1134,7 +1149,7 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and contexts past 2,048 tokens on the L40S.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S).
 
 #### Qwen4 in exact mode
 
@@ -1229,6 +1244,24 @@ The contexts were 32,768 in fast mode and 16,384 in exact mode (32,768 for the l
 prompt is read faster now).  Fast mode's logits, on 6,000 tokens of [USAGE.md](USAGE.md), were as near to exact mode's past the
 limit as before it: a KL of 0.013 in the mean from there on, 0.024 to 0.026 before, the first choice the same at 119 (L4, before
 `k_q4_attn_p`) and 120 (A10G, with it) of 123 places.  At 32,768 tokens the card had 21,423 MiB in use in fast mode and 22,159 MiB in exact mode.
+
+On an L40S (g6e.xlarge, December 27, 2026) exact mode's logits after 2,051, 2,052, 2,100, 4,000 and 8,000 tokens were the CPU
+engine's bytes in a context of 32,768.  They were the same in other chunk sizes (512 for 8,000 tokens, 100 for 4,000),
+in a context of 8,192, and with the last tokens of 2,100 and 4,000 one at a time.  Fast mode's KL from exact mode, on the same text as above, was 0.011
+in the mean past the limit and 0.018 before, the first choice the same at 120 of 123 places.  Tokens/s in a context of 32,768,
+the median from the second run on (after 32,000 tokens: one run):
+
+| after | fast: reading | writing | exact: reading | writing |
+|---|---|---|---|---|
+| 512 | 7,285 | 156.5 | 5,500 | 116.6 |
+| 1,920 | 9,318 | 155.0 | 7,570 | 115.9 |
+| 4,000 | 8,928 | 150.0 | 6,954 | 62.2 |
+| 8,000 | 8,710 | 149.9 | 6,571 | 62.1 |
+| 32,000 | 5,868 | 148.8 | 6,208 | 61.9 |
+
+Exact mode writes at about half the speed there once the indexer chooses blocks, past 2,051 tokens.  The A10G and the L4 don't lose any.
+The first prompts after a start are read more slowly, because the second file's rows come from the disk: the first one of 32,618 tokens in fast mode took 32 s.
+With 32,768 tokens the card had 21,691 MiB in use in fast mode and 43,656 MiB in exact mode, the experts' kept rows among them.
 
 Fast mode's distance from exact mode on an L4, KL after the same text: a token at a time
 (2,040 places) the median is 0.045 and the mean 0.218, in chunks of 16 (899 places) the mean
@@ -1529,6 +1562,42 @@ context that there is.  `sh scripts/gpu/test_receipt.sh ctx` holds the image to 
 With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
 recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
 says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
+
+#### Contexts that ran
+
+On AWS's g6.xlarge (L4), g5.xlarge (A10G) and g6e.xlarge (L40S), December 27, 2026, driver 595, one request at a time and nothing else on the card: the context that the engine takes
+by itself.  The bold ones were filled: a text with ten numbers all along it, the last one near its end, then the question for all ten.
+
+| | L4, fast | exact | A10G, fast | exact | L40S, fast | exact |
+|---|---|---|---|---|---|---|
+| Qwen3.5-4B Q4_K_M | **262,144** | **65,536** | **262,144** | **65,536** | **262,144** | **65,536** |
+| Llama 3.1 8B Q4_K_M | **123,392** | **40,960** | **126,464** | **40,960** | **131,072** | **40,960** |
+| gpt-oss-20b MXFP4 | 131,072 | 65,536 |  |  |  |  |
+| Qwen4-35B-A3B UD-IQ4_XS | 27,648 | 14,336 | 28,672 | 14,848 | **32,768** | **32,768** |
+| Qwen3-4B Q4_K_M | 40,960 | 40,960 | 40,960 | 40,960 | 40,960 | 40,960 |
+| Qwen3.8-27B Q4_K_M | 86,016 | refused | 86,528 | refused | 262,144 | 65,024 |
+| Qwen3.5-35B-A3B Q4_K_M | 19,968 | 12,800 | 20,992 | 13,312 | 262,144 | 32,768 |
+| Gemma 4 26B-A4B UD-Q4_K_M |  |  | 175,616 | 19,968 | 262,144 | 32,768 |
+| Muse Glimmer 1.5 30B Q4_K | 210,432 | 48,128 | 212,480 | 48,128 | 262,144 | 48,128 |
+| Nemotron 3.5 Lightning Q4_0 | 262,144 | 48,128 |  |  | 262,144 | 48,128 |
+
+The others started with the file's header and zeros for its weights.  That shows the size and that it's allocated, not the answers.
+
+- *The answers.*  Qwen4 had all ten numbers right in both modes.  Qwen3.5-4B had all ten in fast mode on each card.  In exact mode it had nine, and the same wrong digits in the tenth on all three cards.
+  Llama 3.1 8B had all ten in exact mode.  In fast mode, at two to three times the length, it had eight or nine, the one near the end among them, and it repeated some cities.
+  gpt-oss-20b had none in fast mode after 130,922 tokens on the L4, a passage of 2,500 repeated.  The CPU engine had all ten after 4,000 tokens of the same.  We don't know yet
+  whether it's the model or the engine, so don't count on answers from so far back with it.  In exact mode the L4 hadn't read 65,386 tokens after nine minutes, when the session ended.
+- *Asked for.*  Llama 3.1 8B in exact mode on the L4, with `CTX_LEN=100000`: the engine made 56,832, the most that fit, and all ten numbers were right.
+- *Other chunk sizes.*  Exact mode's logits after 20,000 tokens were the same bytes in the engine's own chunks and in chunks of 512 and 300 on the L4, with Qwen3.5-4B and gpt-oss-20b: the CPU engine's.
+- *Memory.*  In use with a full context, fast / exact: Qwen3.5-4B 11,656 / 10,661 MiB on the L4, Llama 3.1 8B 21,479 / 17,296 on the L4 and 22,095 / 17,380 on the L40S.  An empty context takes as much: all of it is allocated at the start.
+- *A longer context costs no speed by itself.*  Fast mode read 512 and 4,000 tokens, and wrote, as quickly in the engine's own context as in one of 32,768.  What costs is a long prompt.  Reading it whole, tokens/s:
+
+| | tokens | mode | L4 | A10G | L40S |
+|---|---|---|---|---|---|
+| Qwen3.5-4B | 261,994 | fast | 1,492 | 1,602 | 4,458 |
+| | 65,386 | exact | 732 | 1,047 | 2,651 |
+| Llama 3.1 8B | 123,242 / 126,314 / 130,922 | fast | 1,036 | 1,013 | 2,851 |
+| | 40,810 | exact | 332 | 500 | 1,169 |
 
 ## Kernel packs
 

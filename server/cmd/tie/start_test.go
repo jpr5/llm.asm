@@ -282,6 +282,11 @@ func fakeTool() {
 			die("InvalidAMIID.Malformed")
 		}
 		needFile(strings.TrimPrefix(opt("--user-data"), "file://"))
+		if to, err := os.ReadFile(filepath.Join(dir, "serve")); err == nil { // start_image_test.go: a machine that reads them
+			b, _ := os.ReadFile(strings.TrimPrefix(opt("--user-data"), "file://"))
+			os.WriteFile(string(to)+".new", b, 0o600)
+			os.Rename(string(to)+".new", string(to))
+		}
 		if g := opt("--security-group-ids"); g != "" {
 			if g != "sg-0c0c0c0c" || opt("--subnet-id") == "" {
 				die("InvalidGroup.NotFound: " + g)
@@ -296,11 +301,14 @@ func fakeTool() {
 			state = "shutting-down"
 		}
 		for _, x := range list("ec2") {
-			address := "192.0.2.9"
+			id, address := "i-1", "192.0.2.9"
+			if b, err := os.ReadFile(filepath.Join(dir, "machine")); err == nil {
+				id, address, _ = strings.Cut(string(b), " ")
+			}
 			if _, err := os.Stat(filepath.Join(dir, "off")); err == nil {
 				address = ""
 			}
-			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": address, "State": m{"Name": state}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
+			in = append(in, m{"InstanceId": id, "PublicIpAddress": address, "State": m{"Name": state}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
 		}
 		say(m{"Reservations": []m{{"Instances": in}}})
 	case is("ec2 get-console-output"):
@@ -394,7 +402,7 @@ func newWorld(t *testing.T, h http.Handler) *world {
 	old, oldPoll, oldUp, oldLook, oldFull := serverURL, pollEvery, upWithin, lookAfter, fullEvery
 	fullEvery = time.Millisecond
 	serverURL, pollEvery, upWithin, lookAfter = func(s *start.Server) string {
-		if s != nil && s.NoSystem() {
+		if s != nil && !s.Encrypted() {
 			return plain.URL
 		}
 		return ts.URL
@@ -884,6 +892,45 @@ func TestStartNoOS(t *testing.T) {
 	}
 }
 
+// An image without an operating system that has HTTPS: its port, no warning, and evidence
+// for whoever asks, so that the token can wait for the check.
+func TestStartNoOSWithHTTPS(t *testing.T) {
+	image := func(config string) string {
+		b, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n" + config, Manifest: "{}", HTTPS: true}).JSON()
+		return string(b)
+	}
+	for cloud, kind := range map[string][]string{"azure": {"--no-os"}, "google": {"--no-os"}, "aws": {"--gpu", "g6.xlarge"}} {
+		w := newWorld(t, up)
+		w.write("tpm", "v2.0")
+		args := append([]string{cloud, "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", "proj/img", "--expect", w.write("e", image("port=8443\n"))}, kind...)
+		ok, out, errs := w.run(cmdStart, "", args...)
+		if !ok || strings.Contains(errs, "NOT ENCRYPTED") {
+			t.Errorf("%s: %v\n%s", cloud, ok, errs)
+		}
+		wants(t, cloud, errs, "port 8443 (https)")
+		wants(t, cloud, out, "8443", "user-data.txt")
+		s, err := load("tie-n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Address = "203.0.113.9"; s.URL() != "https://203.0.113.9:8443" {
+			t.Error(s.URL())
+		}
+		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+map[bool]string{true: "\nTIE_EXACT=1"}[cloud == "aws"]+"\nTIE_ATTEST_OPEN=1\n" {
+			t.Errorf("%q", b)
+		}
+		os.RemoveAll(filepath.Join(w.home, "tie-n"))
+		if ok, _, errs := w.run(cmdStart, "", append(args, "--plain-http")...); !ok || !strings.Contains(errs, "--plain-http changes nothing") || !strings.Contains(errs, "port 8443 (https)") {
+			t.Errorf("an option from before: %v\n%s", ok, errs)
+		}
+		os.RemoveAll(filepath.Join(w.home, "tie-n"))
+		w.write("e", image("port=8080\n"))
+		if ok, _, errs := w.run(cmdStart, "", args...); ok || !strings.Contains(errs, "port=8443 in its LLM.CFG") {
+			t.Errorf("another port: %v\n%s", ok, errs)
+		}
+	}
+}
+
 // The GPU container on Linux: HTTPS and no proof. The token goes only to the machine whose
 // console names the connection's key.
 func TestStartNoProof(t *testing.T) {
@@ -962,7 +1009,7 @@ func TestStartNoProof(t *testing.T) {
 	}{
 		{"which way", aws("--model", "big"), []string{"tie start aws --model big --gpu auto --plain-http\n      on g6e.xlarge", "tie start aws --model big --no-proof\n      on g6.xlarge"}},
 		{"one way", aws("--model", "box"), []string{"tie start aws --model box --no-proof\n      on g5.xlarge"}},
-		{"no proof of this one", aws("--model", "box", "--gpu", "auto", "--plain-http"), []string{"box runs with --no-proof in place of --plain-http, on g5.xlarge"}},
+		{"no proof of this one", aws("--model", "box", "--gpu", "auto", "--plain-http"), []string{"box runs with --no-proof, on g5.xlarge"}},
 		{"another card", aws("--model", "box", "--gpu", "g6.xlarge", "--no-proof"), []string{"box has not run on an NVIDIA L4 this way", "g5.xlarge (NVIDIA A10G)"}},
 		{"a proof all the same", aws("--model", "box", "--no-proof", "--expect", "x"), []string{"it proves nothing"}},
 		{"plain", aws("--model", "box", "--no-proof", "--plain-http"), []string{"this server has HTTPS"}},
@@ -1234,7 +1281,7 @@ func TestRegionOnAWS(t *testing.T) {
 	small, big := []string{"--model", "small"}, []string{"--model", "big", "--gpu", "auto", "--plain-http"}
 	two, plain := []string{"--model", "two", "--gpu", "auto", "--plain-http"}, []string{"--model", "big", "--no-proof"}
 	yes := []string{"--yes", "--account", accounts["aws"]}
-	const stay = "In eu-central-1 it can run on g6.xlarge, encrypted, but without any proof of what runs: --region eu-central-1 --gpu g6.xlarge --no-proof, in place of --plain-http"
+	const stay = "In eu-central-1 it can run on g6.xlarge, encrypted, but without any proof of what runs: --region eu-central-1 --gpu g6.xlarge --no-proof"
 	for _, c := range []struct {
 		what, own string // the region of the user's aws command
 		args      []string

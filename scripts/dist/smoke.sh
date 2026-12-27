@@ -25,12 +25,16 @@
 # (default 600) between tries. A question that the server refuses (400) is
 # an error at once: no wait changes that.
 #   TOKEN   the bearer token, if the server wants one
+#   PIN     https: the SHA-256 of the key that the server has to have, in base64, as curl's
+#           --pinnedpubkey takes it. The token goes to no other (config.sh, prove and
+#           console_pin, get it from the evidence or the console)
 #   TAIL    the lengths in tokens of a chat row's further prompts (none if unset)
 . "$(dirname "$0")/config.sh"
 [ $# -eq 2 ] || die "usage: smoke.sh ROW URL   (TOKEN, WAIT, TAIL)"
 row "$1"
 URL=${2%/}
 : "${WAIT:=600}"
+case $URL in https:*) [ -n "${PIN:-}" ] || die "PIN: the key that $URL has to have" ;; *) PIN="" ;; esac
 need_tool curl
 need_tool python3
 OUT=$(mktemp "${TMPDIR:-/tmp}/smoke.XXXXXX")
@@ -46,6 +50,7 @@ esac
 
 ask() {
 	set -- -fsS -m 120 -o "$OUT" -w '%{http_code}'
+	[ -z "$PIN" ] || set -- "$@" -k --pinnedpubkey "sha256//$PIN"
 	[ -z "${TOKEN:-}" ] || set -- "$@" -H "Authorization: Bearer $TOKEN"
 	case $WHAT in
 	models) curl "$@" "$URL/v1/models" ;;

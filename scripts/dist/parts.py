@@ -21,11 +21,11 @@ above). Its layers are the same bytes, so a registry holds them once, and they s
 model's image is deleted. Only there are the boot files of the images without an operating system:
 
   --boot arm64=build/a64/bm/asmllm-dual/BOOTAA64.EFI     both engine builds
-  --boot amd64:qwen3=build/x86/bm/asmllm/BOOTX64.EFI
-  --boot amd64:qwen35=build/x86/bm/asmllm-qwen35/BOOTX64.EFI
+  --boot amd64:qwen3=build/x86/bm/nitro-tls-asmllm/BOOTX64.EFI
+  --boot amd64:qwen35=build/x86/bm/nitro-tls-asmllm-qwen35/BOOTX64.EFI
   --boot gpu-nvidia-linux=build/gpu/vfio/nvidia-linux/tie-gpu     no boot file: the GPU container's program
-  --boot amd64:qwen3:attest=build/x86/bm/cvm-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
-  --boot gpu-nvidia-ga10x:disk=build/gpu/bm/nvidia-ga10x/BOOTX64.EFI     a GPU's (and nvidia-ad10x, nvidia-gb20x)
+  --boot amd64:qwen3:attest=build/x86/bm/tls-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
+  --boot gpu-nvidia-ga10x:disk=build/gpu/bm/nvidia-ga10x-https/BOOTX64.EFI     a GPU's (and nvidia-ad10x, nvidia-gb20x)
   --boot firmware-nvidia=build/gpu/firmware/VERSION     what those load into the GPU: NVIDIA's file, unmodified,
       with NVIDIA's licence and a README beside it, checked against gpu/firmware.pins
 

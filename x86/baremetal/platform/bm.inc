@@ -417,3 +417,17 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %endif
 %define TCP_RX_SIZE     1114112         ; one request: a 1 MiB GENERATE frame's text and the JSON around it
 %define TCP_TX_SIZE     65536
+%ifdef BM_TLS                           ; what TCP received is encrypted, and the request a copy
+%define TCP_RAW_SIZE    131072          ; (tls.asm): room for a window and a record
+%else
+%define TCP_RAW_SIZE    TCP_RX_SIZE
+%endif
+; what an image measures through the firmware: LLM.CFG, the manifest, the model; and last of all,
+; in every image that has it, the key of its HTTPS
+%ifdef BM_TLS
+%define ATT_TLS         1
+%define TLS_INFO        91              ; the public key as a SubjectPublicKeyInfo
+%else
+%define ATT_TLS         0
+%endif
+%define ATT_EVENTS      3 + ATT_TLS

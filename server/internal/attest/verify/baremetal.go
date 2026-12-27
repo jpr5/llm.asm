@@ -170,7 +170,7 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 	}
 
 	if !google {
-		// PCR 15: the image's three EV_IPL events, and nothing else
+		// PCR 15: the image's EV_IPL events, and nothing else
 		var ipl []LogEvent
 		other := 0
 		for _, e := range log {
@@ -187,8 +187,11 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 		for i := 0; match && i < len(ipl); i++ {
 			match = string(ipl[i].Data) == "tie:"+ev.Events[i].Name && hex.EncodeToString(ipl[i].Digest) == ev.Events[i].SHA256
 		}
-		r.add(match, "event log's PCR %d events are the measurements, in order (tie:%s)", ev.PCR,
-			strings.Join(attest.BareMetalEvents, ", tie:"))
+		names := make([]string, len(ev.Events))
+		for i, e := range ev.Events {
+			names[i] = "tie:" + e.Name
+		}
+		r.add(match, "event log's PCR %d events are the measurements, in order (%s)", ev.PCR, strings.Join(names, ", "))
 	}
 
 	// PCR 4: what the firmware booted

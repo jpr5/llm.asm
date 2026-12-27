@@ -27,6 +27,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **A server started by hand with `-exact` in front of the GPU engine ran in fast mode and gave receipts as if it were exact.**  `TIE_EXACT=1` worked, and so did the containers, which name the mode to the engine.  `-exact` does the same as `TIE_EXACT=1` now.
 - **The no-OS images don't start with a number in `LLM.CFG` that isn't one.**  `threads=8k` counted as 8 until now, and a word as 0.  That goes for `ctx`, `threads`, `slots`, `max_tokens`, `queue`, `port` and `stop_ms`, and the console names the line ([docs](docs/BAREMETAL.md#llmcfg)).  The files that our tools write have only plain numbers there.
 - `tie replay` says so when an answer differs only because the server's context was full before the answer's end.  It used to say just "NO MATCH".
+- `tie verify` over plain HTTP now fails when the server's proof names a key of its HTTPS.  Before, somebody in between could pass such a proof on, and only a warning said that the connection wasn't encrypted.
+
+**If you build it yourself**
+- **HTTPS inside the no-OS image, to try out and review.**  `NOOS_HTTPS=1` builds it into the x86-64 images that prove what they run: a GPU's, the one for AWS, and the one for confidential VMs.  The key is made at each start, and the proof names it.  Nobody outside has audited it, so no released image has it ([docs](x86/baremetal/tls/README.md)).
 
 ## v0.8.9 (December 26, 2026)
 

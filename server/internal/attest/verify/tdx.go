@@ -145,7 +145,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 	base, err := hex.DecodeString(ev.PCRBase)
 	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
 	if bare {
-		r.events(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents), ev.Events)
+		r.events(attest.CheckBareMetalEvents(ev.Events), ev.Events)
 	} else {
 		r.events(attest.CheckEventNames(ev.Events), ev.Events)
 	}

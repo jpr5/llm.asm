@@ -287,6 +287,11 @@ of its own with a limit on time and, on Linux, memory, never in an image
   for receipts, neither of which protects traffic. Between that load balancer and the instance the token
   and every prompt and completion cross the network in clear text; anyone
   who can read that traffic has the token.
+- **The images with HTTPS of their own**, which are being built and are in no release
+  ([x86/baremetal/tls](../x86/baremetal/tls/README.md), [what to review](../x86/baremetal/tls/REVIEW.md)): the private key and the keys of
+  open connections are in the same memory as the engine, so a bug that reads anywhere
+  can read them. They are made at each start and are written nowhere.  A connection's keys and its request
+  are cleared when it ends, and the stack after each call.
 - **Little isolation in the image.** One address space and one privilege
   level: no address-space randomisation, no separation between the network
   code and the engine, and the page tables are writable memory, so a bug
@@ -453,7 +458,7 @@ receipts.
 | connection table exhaustion by a SYN flood, no SYN cookies | `platform/tcp.s` | fixed (SYN cookies, 32 records) |
 | connection table exhaustion by completed connections from one host | `platform/tcp.s`, `tcp.asm` | fixed (TCP per-peer cap, 16 per address, `TIE_TCP_PEER_CONNS`) |
 | connection table exhaustion by completed connections from several hosts | `platform/tcp.s` | open: deployment (above) |
-| no TLS, one address space | image | open: by design |
+| no TLS, one address space | image | open: by design.  HTTPS is a build option for the x86-64 images that attest, in no release |
 | memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
 | initial sequence numbers from a counter and the clock | `platform/tcp.s` | fixed (SipHash-2-4, RFC 6528) |
 | DHCP answers taken by transaction id alone; any ARP reply for the next hop | `platform/net.s`, `metadata.s` | fixed (`chaddr`, server identifier, outstanding request) |

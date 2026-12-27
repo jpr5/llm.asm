@@ -115,7 +115,7 @@ func PickRegion(ctx context.Context, r *Runner, s *Server) (why string, away boo
 // stay says how the model of a GPU image can run in a region without that image.
 func stay(s *Server, region string) string {
 	if on := here(&Server{Kind: GPULinux, Cloud: s.Cloud, Model: s.Model}, region); len(on) > 0 {
-		return fmt.Sprintf(".  In %s it can run on %s, encrypted, but without any proof of what runs: --region %s --gpu %s --no-proof, in place of --plain-http", region, on[0], region, on[0])
+		return fmt.Sprintf(".  In %s it can run on %s, encrypted, but without any proof of what runs: --region %s --gpu %s --no-proof", region, on[0], region, on[0])
 	}
 	return ""
 }

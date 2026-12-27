@@ -1149,6 +1149,15 @@ jobs:
           path: build/dist/${{ matrix.row }}/raw/*.img.expect.json
           if-no-files-found: error
           retention-days: 7
+      # (another name: the tie job reads every expect-*)
+      - name: Keep what the x86-64 image has to prove on AWS (for the boot job)
+        if: matrix.arch == 'amd64' && !matrix.attest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: proof-${{ matrix.row }}-amd64
+          path: build/dist/${{ matrix.row }}/raw/*.img.expect.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: The raw image as it was built before, and what differs (dry run, compare_ref)
         if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
@@ -1550,9 +1559,10 @@ jobs:
   # Boots the new us-west-2 AMI of one row per boot file (arm64; amd64 Qwen3
   # and amd64 Qwen3.5 builds), the raw row that needs the most memory, on that
   # row's instance type (scripts/dist/
-  # raw-sizes.tsv), with a token in the user data and port 8080 open to this
+  # raw-sizes.tsv), with a token in the user data and its port open to this
   # runner only, and waits for the answer smoke.sh asks of the row
-  # (scripts/dist/smoke.sh). boot-azure and boot-gcp boot the same row on its
+  # (scripts/dist/smoke.sh). The amd64 one has HTTPS, and first proves what it runs
+  # and whose key that is (ask-aws.sh). boot-azure and boot-gcp boot the same row on its
   # Azure and Google Cloud sizes. The instance and its security group are removed
   # whatever happens.
   boot:
@@ -1585,6 +1595,21 @@ jobs:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
           aws-region: us-west-2
 
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.arch == 'amd64'
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: What the image has to prove
+        if: matrix.arch == 'amd64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: proof-${{ matrix.row }}-amd64
+          path: proof
+      - name: The program that checks it
+        if: matrix.arch == 'amd64'
+        run: make tie
+
       # by name in this account, public or not (a row the quota left
       # private is still booted)
       - name: AMI of the row
@@ -1605,8 +1630,8 @@ jobs:
                --description "release boot test: HTTP from the runner" --vpc-id "$VPC" \
                --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" --query GroupId --output text)
           echo "SG=$SG" >> "$GITHUB_ENV"
-          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8080 --cidr "$MYIP/32" > /dev/null
-          printf 'TIE_TOKEN=%s\n' "$TOKEN" > userdata.txt
+          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port "$([ "$ARCH" = amd64 ] && echo 8443 || echo 8080)" --cidr "$MYIP/32" > /dev/null
+          printf 'TIE_TOKEN=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > userdata.txt
           ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --security-group-ids "$SG" \
                --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
                --user-data file://userdata.txt \
@@ -1621,10 +1646,13 @@ jobs:
 
       - name: Answer
         run: |
-          if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080"; then
+          if [ "$ARCH" = amd64 ]; then
+            ask() { EXPECT="proof/$PROJECT-$ROW-v$VERSION-amd64.img.expect.json" sh scripts/dist/ask-aws.sh "$ROW" "$IP" "$ID"; }
+          else ask() { sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080"; }; fi
+          if ask; then
             echo "### boot $ROW $ARCH v$VERSION: $AMI answered on $INSTANCE_TYPE" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::error::$AMI gave no answer in 10 minutes"
+            echo "::error::$AMI gave no proof or no answer in 10 minutes"
             aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -40 || true
             exit 1
           fi
@@ -1926,7 +1954,7 @@ jobs:
       SUFFIX: ${{ matrix.attest }}
       GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
       ZONE: ${{ vars.DIST_GCP_ZONE || 'us-central1-a' }}
-      FIREWALL_TAG: tie-boot      # the standing rule that admits IAP's range on 8080
+      FIREWALL_TAG: tie-boot      # the standing rule that admits IAP's range on 8080 and 8443
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -2375,8 +2403,9 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends make nasm binutils binutils-aarch64-linux-gnu
           make baremetal-a64 BM_ENGINE=asmllm
-          for e in asmllm asmllm-qwen35; do make baremetal-x86 "BMX_ENGINE=$e"; make baremetal-x86-cvm "BMX_ENGINE=$e"; done
-          for f in $GPU_DISKS; do sh scripts/gpu/bm.sh "$f"; done
+          make tls-sources              # HTTPS (x86/baremetal/tls)
+          for e in asmllm asmllm-qwen35; do make baremetal-x86-nitro-tls "BMX_ENGINE=$e"; make baremetal-x86-tls "BMX_ENGINE=$e"; done
+          for f in $GPU_DISKS; do NOOS_HTTPS=1 sh scripts/gpu/bm.sh "$f"; done
       # downloads NVIDIA's driver package from NVIDIA, and checks it and the two files it keeps against gpu/firmware.pins.
       # parts.py checks those again, and puts the licence beside the firmware
       - name: NVIDIA's GSP firmware and licence (pinned download)
@@ -2392,9 +2421,9 @@ jobs:
           # shellcheck disable=SC2046,SC2086
           python3 scripts/dist/parts.py --out parts.json --layout parts \
             --boot arm64=build/a64/bm/asmllm-dual/BOOTAA64.EFI \
-            --boot "amd64:qwen3=$X/asmllm/BOOTX64.EFI" --boot "amd64:qwen35=$X/asmllm-qwen35/BOOTX64.EFI" \
-            --boot "amd64:qwen3:attest=$X/cvm-asmllm/BOOTX64.EFI" --boot "amd64:qwen35:attest=$X/cvm-asmllm-qwen35/BOOTX64.EFI" \
-            $(for f in $GPU_DISKS; do echo "--boot gpu-$f:disk=build/gpu/bm/$f/BOOTX64.EFI"; done) --boot "firmware-nvidia=$FIRMWARE" \
+            --boot "amd64:qwen3=$X/nitro-tls-asmllm/BOOTX64.EFI" --boot "amd64:qwen35=$X/nitro-tls-asmllm-qwen35/BOOTX64.EFI" \
+            --boot "amd64:qwen3:attest=$X/tls-asmllm/BOOTX64.EFI" --boot "amd64:qwen35:attest=$X/tls-asmllm-qwen35/BOOTX64.EFI" \
+            $(for f in $GPU_DISKS; do echo "--boot gpu-$f:disk=build/gpu/bm/$f-https/BOOTX64.EFI"; done) --boot "firmware-nvidia=$FIRMWARE" \
             $IMAGES
       - name: Log in to the registry
         if: github.ref_type == 'tag'

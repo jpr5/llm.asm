@@ -210,7 +210,7 @@ log_walk:
     test    r11d, r11d
     jz      .a
     mov     r12, [rel g_att_ndig]
-    cmp     r12, 3
+    cmp     r12, ATT_EVENTS
     jae     .a
     shl     r12, 5
     lea     rax, [rel g_att_dig]
@@ -390,23 +390,32 @@ ob_events:
     mov     edx, 2
     mov     rcx, [rel g_att_model_absent]
     call    ob_event
-    cmp     qword [rel g_att_ndig], 4   ; a GPU image: the GPU's firmware
-    jb      .end
+    cmp     qword [rel g_att_ndig], 4 + ATT_TLS ; a GPU image: the GPU's firmware
+    jb      .tls
     OBS     `,`
     lea     rdi, [rel s_n_firmware]
     lea     rsi, [rel s_p_firmware]
     mov     edx, 3
     mov     rcx, [rel g_att_fw_absent]
     call    ob_event
-    cmp     qword [rel g_att_ndig], 5   ; and a Qwen4 model's PLE table
-    jb      .end
+    cmp     qword [rel g_att_ndig], 5 + ATT_TLS ; and a Qwen4 model's PLE table
+    jb      .tls
     OBS     `,`
     lea     rdi, [rel s_n_ple]
     mov     rsi, [rel g_cfg + CFG_PLE]
     mov     edx, 4
     xor     ecx, ecx
     call    ob_event
-.end:
+.tls:
+%ifdef BM_TLS                           ; the last one: the key of its HTTPS
+    OBS     `,`
+    lea     rdi, [rel s_n_tls]
+    lea     rsi, [rel s_p_tls]
+    mov     rdx, [rel g_att_ndig]
+    dec     rdx
+    xor     ecx, ecx
+    call    ob_event
+%endif
     OBS     `]`
     add     rsp, 8
     ret
@@ -705,6 +714,12 @@ TCGEV   ev_manifest, "tie:manifest"
 TCGEV   ev_model, "tie:model"
 TCGEV   ev_firmware, "tie:firmware"
 TCGEV   ev_ple, "tie:ple"
+%ifdef BM_TLS
+global ev_tls
+TCGEV   ev_tls, "tie:tls"
+s_n_tls:        db "tls", 0
+s_p_tls:        db "HTTPS key", 0
+%endif
 hexdig:         db "0123456789abcdef"
 b64dig:         db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 s_n_config:     db "config", 0
@@ -746,7 +761,7 @@ g_att_log_len:      resq 1
 g_att_log_events:   resq 1
 g_att_log_trunc:    resq 1
 g_att_ndig:         resq 1
-g_att_dig:          resb 5 * 32
+g_att_dig:          resb (5 + ATT_TLS) * 32
 g_att_dummy:        resq 1
 g_att_nonce:        resb 64
 g_att_rec:          resb 32             ; the receipt that the evidence is for,

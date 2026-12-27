@@ -612,16 +612,20 @@ func (r *Row) texts(form, folder, manifest string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest}, "scripts/dist/licenses.sh", r.Name, form, dir)
+	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest, "NOOS_HTTPS": env("NOOS_HTTPS", "1")}, "scripts/dist/licenses.sh", r.Name, form, dir)
 }
 
 // gpuDisk is the no-OS GPU disk image: the boot file first (its sha256 goes into the manifest), then
 // the licences with that manifest, then the disk.
 func (r *Row) gpuDisk(family string, m *Object, engine string) error {
-	if err := r.script(nil, "scripts/gpu/bm.sh", family); err != nil {
+	https, dir, suffix := env("NOOS_HTTPS", "1"), family+"-https", "" // 0: without HTTPS (x86/baremetal/tls)
+	if https != "1" {
+		dir, suffix = family, "-http"
+	}
+	if err := r.script(map[string]string{"NOOS_HTTPS": https}, "scripts/gpu/bm.sh", family); err != nil {
 		return err
 	}
-	efi := filepath.Join(r.root, "build", "gpu", "bm", family, "BOOTX64.EFI")
+	efi := filepath.Join(r.root, "build", "gpu", "bm", dir, "BOOTX64.EFI")
 	sum, err := fileSHA256(efi)
 	if err != nil {
 		return err
@@ -640,8 +644,8 @@ func (r *Row) gpuDisk(family string, m *Object, engine string) error {
 	if err != nil {
 		return err
 	}
-	img := filepath.Join(r.work, "gpu", fmt.Sprintf("%s-%s-v%s-amd64-%s.img", env("PROJECT", "tie"), r.Name, r.version, family))
-	more := map[string]string{"WEIGHTS": r.weights, "MODEL_NAME": r.model, "LICENSES_DIR": lic, "BUILD_MANIFEST": path, "GPU_EFI": efi, "REVISION": r.commit, "PLE": r.ple}
+	img := filepath.Join(r.work, "gpu", fmt.Sprintf("%s-%s-v%s-amd64-%s%s.img", env("PROJECT", "tie"), r.Name, r.version, family, suffix))
+	more := map[string]string{"WEIGHTS": r.weights, "MODEL_NAME": r.model, "LICENSES_DIR": lic, "BUILD_MANIFEST": path, "GPU_EFI": efi, "REVISION": r.commit, "PLE": r.ple, "NOOS_HTTPS": https}
 	if err := r.script(more, "scripts/gpu/image.sh", family, img); err != nil {
 		return err
 	}

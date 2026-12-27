@@ -23,7 +23,7 @@ func (h *qemuGuest) openEvidence(ctx context.Context, t *testing.T, exp Expect, 
 		t.Helper()
 		req := must(http.NewRequestWithContext(ctx, method, h.url+path, nil))
 		req.Header["Authorization"] = auth
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +77,7 @@ func (h *qemuGuest) openEvidence(ctx context.Context, t *testing.T, exp Expect, 
 	req := must(http.NewRequestWithContext(ctx, "POST", h.url+"/v1/chat/completions",
 		strings.NewReader(`{"stream":true,"max_tokens":20000,"messages":[{"role":"user","content":"`+strings.Repeat("a", 250000)+`"}]}`)))
 	req.Header.Set("Authorization", "Bearer "+h.token)
-	chat, err := http.DefaultClient.Do(req)
+	chat, err := h.client.Do(req)
 	if err != nil || chat.StatusCode != 200 {
 		t.Fatalf("%v, %v", chat, err)
 	}

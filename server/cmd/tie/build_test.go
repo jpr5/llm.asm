@@ -644,7 +644,7 @@ func TestBuildGPUDisks(t *testing.T) {
 			p["parts"] = append(p["parts"].([]any), l)
 		}
 		add("boot-gpu-nvidia-ga10x", s.addLayer("BOOTX64.EFI", bootFile("for GA10x")))
-		add("boot-gpu-nvidia-ad10x", s.addLayer("BOOTX64.EFI", bootFile("for AD10x")))
+		add("boot-gpu-nvidia-ad10x", s.addLayer("BOOTX64.EFI", bootFile("for AD10x, tie:tls")))
 		fw := s.addLayer(append([]string{"GSP.DAT", gsp, "NVIDIA/LICENSE.txt", "NVIDIA's licence", "NVIDIA/README.txt", "what it is"}, more...)...)
 		fw["version"], fw["sha256"] = "610.43", hexSum([]byte("the firmware"))
 		add("firmware-nvidia", fw)
@@ -662,7 +662,7 @@ func TestBuildGPUDisks(t *testing.T) {
 		t.Errorf("--form gpu made %q", l)
 	}
 	var images [][]byte
-	for f, boot := range map[string]string{"nvidia-ga10x": bootFile("for GA10x"), "nvidia-ad10x": bootFile("for AD10x")} {
+	for f, boot := range map[string]string{"nvidia-ga10x": bootFile("for GA10x"), "nvidia-ad10x": bootFile("for AD10x, tie:tls")} {
 		disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64-"+f+".img")
 		img, err := os.ReadFile(disk)
 		if err != nil || !strings.Contains(out, "  GPU image ("+f+"): "+disk+"\n") {
@@ -670,7 +670,13 @@ func TestBuildGPUDisks(t *testing.T) {
 		}
 		images = append(images, img)
 		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-gpu-"+f+".json"))
-		for _, want := range []string{boot, string(manifest), "the firmware", "NVIDIA's licence", "mode=server\nmodel=MODEL.GGUF\nport=8080\nname=my-model\nmodel_sha256=" + hexSum(raw) + "\n", string(raw)} {
+		// the boot file says whether it has HTTPS, and the port and the notice follow it
+		https := strings.Contains(boot, "tie:tls")
+		port := map[bool]string{true: "8443", false: "8080"}[https]
+		if bytes.Contains(img, []byte("rustls-webpki")) != https {
+			t.Errorf("%s: HTTPS %v, and the notice says otherwise", f, https)
+		}
+		for _, want := range []string{boot, string(manifest), "the firmware", "NVIDIA's licence", "mode=server\nmodel=MODEL.GGUF\nport=" + port + "\nname=my-model\nmodel_sha256=" + hexSum(raw) + "\n", string(raw)} {
 			if want == "" || !bytes.Contains(img, []byte(want)) {
 				t.Errorf("%s: no %.40q on the disk", f, want)
 			}

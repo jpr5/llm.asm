@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/modelcrc"
 )
 
@@ -37,9 +38,21 @@ func rawFiles(boot string, efi, cfg []byte, model string, side *modelcrc.Sidecar
 	return append(append(l, pieces("MODEL.BIN", model, side)...), diskBytes("", "MODEL.CRC", side.Marshal()))
 }
 
+// diskPort is where the image of this boot file listens: 8443 with HTTPS, where tie start looks for it, 8080
+// without. HTTP_PORT changes only the second.
+func diskPort(efi []byte) (string, error) {
+	if !verify.HasHTTPS(efi) {
+		return env("HTTP_PORT", "8080"), nil
+	}
+	if p := env("HTTP_PORT", "8443"); p != "8443" {
+		return "", refuse("HTTP_PORT=%s: this image has HTTPS, and tie start looks for it at port 8443", p)
+	}
+	return "8443", nil
+}
+
 // rawConfig is LLM.CFG. It has no token: on a cloud the image takes one from the
 // instance's user data, and without one it refuses every request.
-func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, parts *Parts) []byte {
+func (b *Build) rawConfig(machine, port, modelSHA string, side *modelcrc.Sidecar, parts *Parts) []byte {
 	engine := "--exact" // runs on every CPU with AVX2; --fast needs AVX-512 VNNI
 	if machine == "arm64" {
 		engine = "--fast"
@@ -47,7 +60,7 @@ func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, part
 	return []byte(fmt.Sprintf("mode=server\nmodel=MODEL.BIN\nport=%s\nname=%s\nengine=%s\n"+
 		// what a replay receipt says of the image (docs/RECEIPTS.md, "The model's fingerprint")
 		"model_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
-		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.version(), parts.Revision))
+		port, b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.version(), parts.Revision))
 }
 
 // raw writes the image, and beside it IMAGE.sha256, IMAGE.json and IMAGE.expect.json (what it has to prove where
@@ -67,7 +80,11 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 			return "", "", err
 		}
 	}
-	cfg := b.rawConfig(machine, modelSHA, &side, parts)
+	port, err := diskPort(efi)
+	if err != nil {
+		return "", "", err
+	}
+	cfg := b.rawConfig(machine, port, modelSHA, &side, parts)
 	expect, err := expectation(efi, cfg, manifest)
 	if err != nil {
 		return "", "", err
@@ -77,7 +94,7 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	id := sha256.New()
 	fmt.Fprintf(id, "%s %s ", part.SHA256, modelSHA)
 	id.Write(manifest)
-	for _, f := range b.licenses("raw", manifest) {
+	for _, f := range b.diskLicenses(efi, manifest) {
 		files = append(files, diskBytes("LICENSES", f.name, f.b))
 	}
 	d := newFatDisk(bytes, [16]byte(id.Sum(nil)), when)

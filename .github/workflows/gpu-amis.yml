@@ -6,9 +6,9 @@ name: GPU AMIs
 # the GPU instance types of its family (on-demand, us-west-2, one instance
 # per AMI and type, terminated whatever happens), waits for the answer
 # smoke.sh asks of the row (GPU images read their model from EBS cold: up to
-# 25 minutes), has it prove with NitroTPM that it is the image of this release,
+# 25 minutes), and before that has it prove with NitroTPM that it is the image of this release,
 # with this model and these settings, on the instance just started (tie verify
-# with IMG.expect.json, a file of the release), and only with make_public, once every row and family answered
+# with IMG.expect.json, a file of the release), and whose key the HTTPS has (ask-aws.sh), and only with make_public, once every row and family answered
 # on at least one of its instance types, makes them public as the account's
 # public AMI quota allows (scripts/dist/public-amis.sh) and attaches the AMI
 # lists to the release. An instance type without capacity counts as not
@@ -187,11 +187,11 @@ jobs:
           MYIP=$(curl -fsS --retry 5 --retry-all-errors https://checkip.amazonaws.com)
           VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
           SG=$(aws ec2 create-security-group --group-name "tie-boot-gpu-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ROW-$FAMILY-$INSTANCE_TYPE" \
-               --description "GPU AMI boot test: HTTP from the runner" --vpc-id "$VPC" \
+               --description "GPU AMI boot test: HTTPS from the runner" --vpc-id "$VPC" \
                --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" --query GroupId --output text)
           echo "SG=$SG" >> "$GITHUB_ENV"
-          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8080 --cidr "$MYIP/32" > /dev/null
-          printf 'TIE_TOKEN=%s\n' "$TOKEN" > userdata.txt
+          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8443 --cidr "$MYIP/32" > /dev/null
+          printf 'TIE_TOKEN=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > userdata.txt
           # every subnet of the default VPC in turn: GPU capacity differs by zone
           # (listed first: an error here fails the job, it is not "no capacity")
           ID=""
@@ -230,15 +230,13 @@ jobs:
           WAIT: "1500"   # the model is read cold from EBS at boot
           TAIL: "513 1025"   # and prompts that end in a chunk of one token, one past position 1,024
         run: |
-          WHAT="gave no answer"
-          if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080" && WHAT="does not prove what it runs" &&
-             sh scripts/ci/retry.sh build/tie verify --attest "http://$IP:8080" --token "$TOKEN" --attest-platform nitrotpm \
-               --expect "expect/$PROJECT-$ROW-v$VERSION-amd64-$FAMILY.img.expect.json" --machine-id "$ID"; then
+          # its proof first, over HTTPS; then the token goes to the key that the proof names
+          if EXPECT="expect/$PROJECT-$ROW-v$VERSION-amd64-$FAMILY.img.expect.json" sh scripts/dist/ask-aws.sh "$ROW" "$IP" "$ID"; then
             echo "$ROW $FAMILY $INSTANCE_TYPE answered" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
             echo "### $ROW $FAMILY v$VERSION: $AMI answered on $INSTANCE_TYPE, and proved what it runs" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "$ROW $FAMILY $INSTANCE_TYPE failed" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
-            echo "::error::$AMI $WHAT on $INSTANCE_TYPE"
+            echo "::error::$AMI gave no proof or no answer on $INSTANCE_TYPE"
             aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -60 || true
             exit 1
           fi

@@ -10,7 +10,8 @@
 ; reads the model (late.asm).  The value is the same.  In the SHA-384 bank,
 ; the only one that AWS signs, that is PCR = SHA-384(PCR || SHA-384(digest)), the rule
 ; of the server (server/internal/attest/nitrotpm.go). The firmware has measured
-; the image itself into PCR 4.
+; the image itself into PCR 4. With HTTPS (BM_TLS) the last digest in PCR 15 is that of the key
+; that tls.asm made at this start (SubjectPublicKeyInfo).
 ;
 ; GET /v1/attestation?nonce=HEX[&receipt=HEX] asks NitroTPM for an attestation document
 ; over all PCRs, signed by AWS. Its nonce field is 32 bytes that att_bind makes:
@@ -42,6 +43,9 @@ extern g_pg_on, g_pg_sha, g_ple_mem, g_ple_len, g_load, late_sha
 extern tpm_pcr_event, tpm_pcr_read, clock_ms, kputu, kputx
 %endif
 extern tpm_nv_read, tpm_nv_define, tpm_nv_undefine, tpm_nv_write, tpm_say
+%ifdef BM_TLS
+extern ev_tls, g_tls_info
+%endif
 
 %ifdef BM_NITRO_CPU
 ; EXTEND i, event: digest i into PCR 15
@@ -163,7 +167,14 @@ attest_efi_files:
     EXTEND  0, ev_config
     EXTEND  1, ev_manifest
     EXTEND  2, ev_model
-    mov     qword [rel g_ndig], NDIG
+%ifdef BM_TLS
+    lea     rdi, [rel g_tls_info]
+    mov     esi, TLS_INFO
+    lea     rdx, [rel g_dig + 32 * NDIG]
+    call    sha_of
+    EXTEND  NDIG, ev_tls
+%endif
+    mov     qword [rel g_ndig], NDIG + ATT_TLS
     call    log_copy
     call    keep
     EPUTS   "attest: PCR 15: config, manifest and model, in "
@@ -198,7 +209,7 @@ attest_efi_files:
 keep:
     lea     rsi, [rel g_dig]
     lea     rdi, [rel g_att_dig]
-    mov     ecx, (NDIG + 1) * 32
+    mov     ecx, (NDIG + 1 + ATT_TLS) * 32
     rep     movsb
     mov     rax, [rel g_ndig]
     mov     [rel g_att_ndig], rax
@@ -262,6 +273,16 @@ attest_late:
     lea     rdx, [rel g_dig + 128]
     call    sha_of
 .pcr:
+%ifdef BM_TLS
+    lea     rdi, [rel g_tls_info]
+    mov     esi, TLS_INFO
+    mov     rdx, [rel g_ndig]
+    shl     rdx, 5
+    lea     rax, [rel g_dig]
+    add     rdx, rax
+    call    sha_of
+    inc     qword [rel g_ndig]
+%endif
     call    pcr_used                    ; whatever is in it already is not ours
     test    eax, eax
     js      .fail
@@ -437,7 +458,7 @@ attest_http:
     push    rbx
     push    r12
     push    r13
-    cmp     qword [rel g_att_ndig], NDIG ; measured before ExitBootServices
+    cmp     qword [rel g_att_ndig], NDIG + ATT_TLS ; measured before ExitBootServices
     jb      .off
     cmp     qword [rel g_att_fail], 0
     jne     .off
@@ -523,7 +544,7 @@ g_req_len       equ $ - g_req
 
 section .bss
 alignb 16
-g_dig:          resb (NDIG + 1) * 32    ; SHA-256 of config, manifest, model, firmware, PLE table
+g_dig:          resb (NDIG + 1 + ATT_TLS) * 32 ; SHA-256 of config, manifest, model, firmware, PLE table, HTTPS key
 g_ndig:         resq 1
 alignb 16
 g_sum:          resb 32

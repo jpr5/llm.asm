@@ -20,7 +20,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "41 12 * * *"   # 04:41 Pacific standard time: every job
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Every job, also those whose files are as they were when they were last green"
+        type: boolean
+        default: false
 
 concurrency:
   group: exact-contract-${{ github.ref }}
@@ -29,7 +36,32 @@ concurrency:
 permissions:
   contents: read
 
+# A job runs if anything that it reads has changed since it was last green (scripts/ci/needed): `records` fetches what
+# earlier runs left, each job looks for its own, and `record` keeps what the green ones of this run read
+env:
+  NEEDED_ALL: ${{ (inputs.full || github.event_name == 'schedule') && '1' || '' }}
+
 jobs:
+  records:
+    name: What the jobs read when they were last green
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-exact
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-records
+          path: needed/
+          retention-days: 2
   exact:
     name: exact contract (${{ matrix.arch }})
     strategy:
@@ -42,35 +74,44 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
             tools: ""
+    needs: records
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install build tools
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends gcc make python3 python3-numpy binutils ${{ matrix.tools }}
       - name: CPU
         run: lscpu | sed -n '1,20p'; grep -m1 -o 'avx512_vnni\|amx_int8\|i8mm\|asimddp' /proc/cpuinfo | sort -u || true
-      - name: Reference goldens as recorded
-        run: make test-exact-ref
+      # Reference goldens as recorded, every exact-mode kernel against them, planted violations are caught, certification in
+      # dispatch, every build with an exact mode gives the same bytes, which Q6_K rows generating reads (every loader path),
+      # whole models by the reference (every family), results that are not finite end in an error
+      - uses: ./.github/actions/test
+        with:
+          job: ${{ matrix.arch }}
+          make: test-exact-ref test-exact-contract test-exact-plant test-exact-cert test-exact-builds test-exact-steps test-exact-models test-exact-finite EXACT_STEPS_A64=1
+          packages: gcc python3 python3-numpy ${{ matrix.tools }}
       - name: Reference answers unchanged under the same version
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -n "$BASE" ] && git fetch -q --depth=1 origin "$BASE"; then make test-exact-answers ANSWERS_BASE="$BASE"
           else echo "no earlier revision to compare with"; fi
-      - name: Every exact-mode kernel against the goldens
-        run: make test-exact-contract
-      - name: Planted contract violations are caught
-        run: make test-exact-plant
-      - name: Certification in dispatch
-        run: make test-exact-cert
-      - name: Every build with an exact mode gives the same bytes
-        run: make test-exact-builds
-      - name: Which Q6_K rows generating reads, every loader path
-        run: make test-exact-steps EXACT_STEPS_A64=1
-      - name: Whole models by the reference, every family
-        run: make test-exact-models
-      - name: Results that are not finite end in an error
-        run: make test-exact-finite
+
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records, exact]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: "{needed-records,reads-*}"
+          path: got
+      - run: python3 scripts/ci/needed/needed.py merge needed got
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-exact
+          path: needed/
+          retention-days: 14

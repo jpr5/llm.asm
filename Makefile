@@ -4189,6 +4189,12 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
+# The synthetic models alone (plain numpy) for suites that need no recordings of the x86 engine's
+.PHONY: golden-q35-models golden-e2e-models
+golden-q35-models:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --arch qwen35 --out $(BUILD)/golden-q35/models
+golden-e2e-models:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/golden-e2e/models
 .PHONY: test-gpu-fail
 test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
@@ -4429,6 +4435,17 @@ test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts
 test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_exact_prompts.sh
+# What replay.py keeps of an emulator run (scripts/gpu/xemu/memo.py) is taken only for the same launches of the same
+# kernels on the same data: a small model's trace, changed byte by byte (x86-64 Linux; needs nasm, GNU ld, numpy)
+.PHONY: test-gpu-memo
+test-gpu-memo:
+	@rm -rf build/gpu/memo; mkdir -p build/gpu/memo
+	sh scripts/gpu/ops.sh > /dev/null
+	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops build/gpu/memo/tie > /dev/null
+	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out build/gpu/memo --only synth-ll-g4.gguf > /dev/null
+	echo 5,9,11 > build/gpu/memo/ids
+	cd build/gpu/memo && TIE_EXACT=t TIE_MAX_SEQ=128 ./tie synth-ll-g4.gguf ids ids 2 > run.log 2>&1
+	$(PYTHON) scripts/gpu/xemu/test_memo.py build/gpu/memo/tie build/gpu/memo/trace.bin
 # The same for Qwen3.5, on synth-q35-g4.gguf (the types of Unsloth's
 # Qwen3.5-4B Q4_K_M), and the logits of a decode step (about ten minutes:
 # most of it the weight rows made at load)

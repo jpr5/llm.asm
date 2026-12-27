@@ -67,6 +67,11 @@ python3 "$here/long_source.py" > long.i; cp long.i long.was
 run made "a long source, folded" -f elf64 long.i
 grep -q '^folded long.i' "$t/log" || { echo "FAIL the long source was not folded: $(tail -n 2 "$t/log")"; fail=1; }
 cmp -s long.i long.was && [ ! -e long.i.long ] || { echo "FAIL the long source is not as it was"; fail=1; }
+# the nightly run's check: right bytes pass, and wrong ones in the cache are an error
+rm -rf "$t/cache"; mkdir "$t/cache"
+if NASM_CACHE_CHECK=1 "$here/nasm" -f elf64 long.i -o out.o && [ "$(last)" = checked ]; then echo "ok   checked against nasm: the same"; else echo "FAIL the check of right bytes: $(tail -n 1 "$t/log")"; fail=1; fi
+for f in "$t"/cache/*/*.out; do printf x >> "$f"; done
+if NASM_CACHE_CHECK=1 "$here/nasm" -f elf64 long.i -o out.o 2> "$t/err" || ! grep -q 'other bytes' "$t/err"; then echo "FAIL wrong bytes pass the check"; fail=1; else echo "ok   checked against nasm: wrong bytes are an error"; fi
 mkdir "$t/ro"; : > "$t/ro/file"
 "$real" $F s.asm -o ref.o
 if NASM_CACHE="$t/ro/file" "$here/nasm" $F s.asm -o out.o && cmp -s out.o ref.o; then echo "ok   a cache that can't be written: nasm's bytes"; else echo "FAIL a cache that can't be written"; fail=1; fi

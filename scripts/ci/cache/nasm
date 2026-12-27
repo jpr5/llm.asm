@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """nasm, from a cache: ahead of the real one on the PATH, it gives an earlier run's output for the same arguments, the
 same folder and the same bytes of every file that run read, and assembles otherwise.  For CI's tests alone
-(scripts/ci/cached.sh turns it on); what a release publishes is assembled by nasm itself.
+(.github/actions/nasm-cache turns it on); what a release publishes is assembled by nasm itself.
 
   NASM_CACHE       the cache's folder (needed)
   NASM_REAL        the real nasm (default: the next one on the PATH)
   NASM_CACHE_LOG   a file that gets a line for each call: hit, made or plain
   NASM_CACHE_LONG  from how many bytes a source out of nasm -E goes through fold() (default 20 MiB)
+  NASM_CACHE_CHECK 1: nasm itself assembles all the same, and other bytes than its own are an error (the nightly run)
 
 A run that isn't one source to one output (-E, -M, a list, no -o, macros from the environment), one that fails, one that
 says anything and one that reads the clock go to nasm as they are and are not kept.  Every place where nasm looks for an
@@ -227,6 +228,22 @@ def assemble(nasm, args, src, out):
     return subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
+def checked(nasm, args, src, out):
+    """0 if NASM_CACHE_CHECK isn't set, or if nasm's own bytes are the ones in `out`"""
+    if not os.environ.get("NASM_CACHE_CHECK"):
+        return 0
+    with open(out, "rb") as f:
+        mine = f.read()
+    subprocess.run([nasm] + args, check=True)           # (to the same place: nothing of it can differ but the bytes)
+    with open(out, "rb") as f:
+        if f.read() == mine:
+            log("checked", src)
+            return 0
+    log("WRONG", src)
+    print("nasm (scripts/ci/cache): %s: the cache has other bytes than nasm's own" % src, file=sys.stderr)
+    return 1
+
+
 def main():
     nasm, args = real(), sys.argv[1:]
     cache = os.environ.get("NASM_CACHE")
@@ -284,7 +301,7 @@ def main():
                 f.write(m)
         os.utime(kept + ".out")
         log("hit", src)
-        return 0
+        return checked(nasm, args, src, out)
     r = assemble(nasm, args, src, out)
     sys.stderr.buffer.write(r.stdout)
     if r.returncode or r.stdout:
@@ -299,7 +316,7 @@ def main():
         log("plain (%s)" % e, src)
         return 0
     log("made", src)
-    return 0
+    return checked(nasm, args, src, out)
 
 
 if __name__ == "__main__":

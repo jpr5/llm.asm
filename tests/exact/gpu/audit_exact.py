@@ -18,10 +18,13 @@ CTAs of a launch are apart on a card; hazards, advisories and coverage are those
 --part: a share of the dynamic cases (PARTS below; gpu.yml runs each in a job of its own), after the static pass.
 Exit status 1 on any hazard site or a failed case."""
 import argparse
+import hashlib
 import os
 import pickle
 import sys
+import tempfile
 import time
+import traceback
 
 import numpy as np
 
@@ -83,8 +86,75 @@ extend(emu.Cta)
 def kernels(src, defines=()):
     code, syms = xemu.assemble(src, defines, extra_inc=[xtest.HERE + "/"])
     k = emu.Kernels(code, syms, MACROS, collect=True)
+    k.of, k.raw = (src, tuple(defines)), code
     MADE.append(k)
     return k
+
+
+class Kept:
+    """What a share of the cases came to in an earlier run (scripts/gpu/xemu/memo.py), while these are as they were: the bytes
+    of each kernel that it ran, in the image it was in; the Python that it is made of; the files that it opened."""
+
+    def __init__(self, *settings):
+        import memo
+        self.memo, self.images, self.launched, self.opened, self.odd = memo, {}, set(), set(), False
+        self.settings = settings
+        if memo.on():
+            sys.addaudithook(self.hook)
+
+    def hook(self, event, args):
+        if event == "open" and isinstance(args[0], str):
+            p = os.path.realpath(args[0])
+            if p.startswith(xtest.ROOT + os.sep) and not p.startswith(xtest.BUILD) and not p.endswith((".py", ".pyc")):
+                self.opened.add(os.path.relpath(p, xtest.ROOT))
+        elif event == "subprocess.Popen" and os.path.basename(str(args[0])) not in ("nasm", "cc", "nm"):
+            self.odd = True                 # (another program: what it reads isn't known)
+
+    def shas(self, src, defines, code=None, syms=None):
+        """{name: hash} of an image's kernels"""
+        if (src, defines) not in self.images:
+            if code is None:
+                code, syms = xemu.assemble(src, defines, extra_inc=[xtest.HERE + "/"])
+            own = sorted((o, n) for n, o in syms.items() if "." not in n)
+            ends = sorted({o for o, _ in own} | {len(code)})
+            self.images[src, defines] = {n: hashlib.sha256(code[o:next((e for e in ends if e > o), len(code))]).hexdigest() for o, n in own}
+        return self.images[src, defines]
+
+    def files(self, names):
+        out = {}
+        for f in names:
+            try:
+                with open(os.path.join(xtest.ROOT, f), "rb") as g:
+                    out[f] = hashlib.sha256(g.read()).hexdigest()
+            except OSError:
+                out[f] = None
+        return out
+
+    def key(self, mod, names):
+        ref = os.path.join(xtest.ROOT, "tests", "exact", "ref")
+        import replay
+        m = self.memo.sources(mod.__file__, xtest.__file__, replay.__file__, emu.__file__)
+        m.update(self.files([os.path.relpath(__file__, xtest.ROOT)] + [os.path.relpath(f, xtest.ROOT) for f in MACROS] +
+                            sorted(os.path.relpath(os.path.join(d, f), xtest.ROOT) for d, _, fs in os.walk(ref) for f in fs if f.endswith((".c", ".h")))))
+        return self.memo.key("audit 1", mod.__name__, list(names), self.settings, sorted(m.items()))
+
+    def get(self, mod, names):
+        v = self.memo.get(self.key(mod, names)) if self.memo.on() else None
+        if v and all(self.shas(*of).get(n) == h for of, n, h in v["kernels"]) and self.files(v["files"]) == v["files"]:
+            return v
+        return None
+
+    def put(self, mod, names, v):
+        if self.memo.on() and not self.odd:
+            # (and what they branch to: every kernel of those images that an instruction ran of)
+            of = {(k, n) for k, n in self.launched} | {(k, n) for k in {k for k, _ in self.launched} for n in {n for n, _ in v["ran"]} if n in k.syms}
+            v["kernels"] = [(k.of, n, self.shas(*k.of, k.raw, k.syms).get(n)) for k, n in of]
+            v["files"] = self.files(sorted(self.opened))
+            if all(h for _, _, h in v["kernels"]):
+                self.memo.put(self.key(mod, names), v)
+
+
+KEPT = None
 
 
 def static(k):
@@ -190,7 +260,7 @@ def top(k, pc):
 def share(jobs, ran, atomics):
     """emu.Kernels.launch in `jobs` processes.  ran: the coverage set, atomics: a list that an atomic's exec adds to"""
     import replay
-    whole = emu.Kernels.launch
+    whole, takes = emu.Kernels.launch, {}
 
     def launch(self, name, grid, block, params, mem, shmem=0x400, regs=255, ctas=None, audit=True):
         gx, gy, gz = (tuple(grid) + (1, 1))[:3]
@@ -199,33 +269,34 @@ def share(jobs, ran, atomics):
         def run(part):
             return whole(self, name, grid, block, params, mem, shmem, regs, part, audit)
 
-        def add(a, b):
-            return {"insns": a["insns"] + b["insns"], "cycles": max(a["cycles"], b["cycles"])}
-        del atomics[:]
-        t = time.monotonic()
-        st = run(order[:1])
-        rest = order[1:]
-        n = min(jobs, len(rest))
-        # (a process costs about as much as a small launch)
-        if n < 2 or atomics or (time.monotonic() - t) * len(rest) < 1:
-            return add(st, run(rest)) if rest else st
+        def alone():
+            t = time.monotonic()
+            st = run(order)
+            takes[name] = (time.monotonic() - t) / max(len(order), 1)
+            return st
+        n = min(jobs, len(order))
+        # (a process costs about as much as a small launch; a kernel's first one is taken for a large one)
+        KEPT.launched.add((self, name))
+        if n < 2 or takes.get(name, 9) * len(order) < 0.5:
+            return alone()
         sys.stdout.flush()
-        kids, got = [], []
+        kids, got, t = [], [], time.monotonic()
         for i in range(n):
-            part = rest[len(rest) * i // n:len(rest) * (i + 1) // n]
+            part = order[len(order) * i // n:len(order) * (i + 1) // n]
             r, w = os.pipe()
             pid = os.fork()
             if pid == 0:
                 os.close(r)
-                hz, adv, was, err, s1 = dict(self.hazards), dict(self.advisories), set(ran), None, None
-                with replay.Tap(mem, None) as tap:
+                hz, adv, was, err, s1, t = dict(self.hazards), dict(self.advisories), set(ran), None, None, time.monotonic()
+                del atomics[:]
+                with replay.Own(mem) as own:
                     try:
                         s1 = run(part)
                     except BaseException as e:
                         err = "%s: %s" % (type(e).__name__, e)
                 with os.fdopen(w, "wb") as p:
-                    pickle.dump((s1, tap.wrote, bool(atomics) or tap.atomic, ran - was, [x for x in self.hazards.items() if x[0] not in hz],
-                                 [x for x in self.advisories.items() if x[0] not in adv], err), p)
+                    pickle.dump((s1, own.changed(), bool(atomics), ran - was, [x for x in self.hazards.items() if x[0] not in hz],
+                                 [x for x in self.advisories.items() if x[0] not in adv], err, (time.monotonic() - t) / len(part)), p, 5)
                 os._exit(0)
             os.close(w)
             kids.append((pid, r))
@@ -233,25 +304,92 @@ def share(jobs, ran, atomics):
             with os.fdopen(r, "rb") as p:
                 b = p.read()
             os.waitpid(pid, 0)
-            got.append(pickle.loads(b) if b else (None, [], False, (), (), (), "a process of the audit ended early"))
-        if any(g[2] for g in got):              # an atomic after the first CTA: all of it again, in one
-            return add(st, run(rest))
-        for s1, wrote, _, seen, hz, adv, err in got:
+            got.append(pickle.loads(b) if b else (None, [], False, (), (), (), "a process of the audit ended early", 0))
+        if any(g[2] for g in got):              # an atomic: all of it again, in one (this memory is as it was)
+            return alone()
+        takes[name] = max(g[7] for g in got)
+        st = {"insns": 0, "cycles": 0}
+        for s1, changed, _, seen, hz, adv, err, _ in got:
             if err:
                 raise RuntimeError(err)
-            for va, size, what in wrote:
-                if isinstance(what, bytes):
-                    mem.write(va, what)
-                else:
-                    mem.scatter(va, size, what)
+            replay.Own.put(mem, changed)
             ran.update(seen)
             for k, v in hz:
                 self.hazards.setdefault(k, v)
             for k, v in adv:
                 self.advisories.setdefault(k, v)
-            st = add(st, s1)
+            st = {"insns": st["insns"] + s1["insns"], "cycles": max(st["cycles"], s1["cycles"])}
         return st
     emu.Kernels.launch = launch
+
+
+def side_by_side(jobs, todo, one, ran, made):
+    """one(*item) for each item, `jobs` of them at a time, each in a process of its own; its words come out whole, and its
+    kernels' hazards and advisories and the coverage are added to ours.  -> whether every one returned 0"""
+    ok, going, left = True, {}, []
+    if jobs < 2:
+        return all([one(*x) == 0 for x in todo])
+    for x in todo:
+        v = KEPT.get(*x)
+        if not v:
+            left.append(x)
+            continue
+        sys.stdout.write(v["words"])
+        print("(kept from an earlier run: %s %s, the same kernels and the same test)" % (x[0].__name__, " ".join(x[1])))
+        ran.update(v["ran"])
+        made[0].hazards.update(v["hz"])
+        made[0].advisories.update(v["adv"])
+    # (the images that a module's groups share are made once, ahead of the processes)
+    for mod in dict.fromkeys(m for m, _ in left):
+        if hasattr(mod, "kern"):
+            mod.kern()
+    xtest.ref()
+    while left or going:
+        while left and len(going) < jobs:
+            x = left.pop(0)
+            sys.stdout.flush()
+            out, back = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile()
+            pid = os.fork()
+            if pid == 0:
+                rc = 1
+                KEPT.launched.clear()
+                ran.clear()                     # (this process's copy: what this share runs itself)
+                try:
+                    os.dup2(out.fileno(), 1)
+                    os.dup2(out.fileno(), 2)
+                    rc = one(*x)
+                    # (by its whole line: two images can have the same words at the same place)
+                    hz = {(pc, line): line for k in made for (pc, _), line in k.hazards.items()}
+                    adv = {(pc, line): line for k in made for (pc, _), line in k.advisories.items()}
+                    pickle.dump((rc, hz, adv, ran), back, 5)
+                    back.flush()
+                    if rc == 0:
+                        sys.stdout.flush()
+                        out.seek(0)
+                        KEPT.put(*x, {"words": out.read(), "hz": hz, "adv": adv, "ran": ran})
+                except BaseException:
+                    traceback.print_exc()
+                finally:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    os._exit(0)
+            going[pid] = x, out, back
+        pid, st = os.wait()
+        x, out, back = going.pop(pid)
+        out.seek(0)
+        sys.stdout.write(out.read())
+        back.seek(0)
+        b = back.read()
+        if not b:
+            print("FAIL %s %s: its process ended early" % (x[0].__name__, " ".join(x[1])))
+            ok = False
+            continue
+        rc, hz, adv, seen = pickle.loads(b)
+        ok &= rc == 0
+        ran.update(seen)
+        made[0].hazards.update(hz)
+        made[0].advisories.update(adv)
+    return ok
 
 
 def k_x_copy():
@@ -278,6 +416,8 @@ def main():
     ap.add_argument("--only", default="", help="these test modules alone (comma-separated)")
     ap.add_argument("--part", choices=sorted(PARTS), help="this share of the test modules alone")
     a = ap.parse_args()
+    global KEPT
+    KEPT = Kept(a.int_lat)
     emu.MEM_READ_WINDOW = None
     emu.INT_LAT = a.int_lat
     ok = True
@@ -336,17 +476,26 @@ def main():
     if sorted(sum(PARTS.values(), [])) != sorted(m.__name__ for m in mods if m not in own):
         sys.exit("audit_exact.py: PARTS are not the modules of the whole run, each once")
     only = a.only.split(",") if a.only else (PARTS[a.part] or [{"attn64": "test_xattn", "wide": "test_xheads"}[a.part]]) if a.part else []
+    todo = []
     for mod in mods:
         if mod.__name__ not in only if only else mod in own:
             continue                    # (scripts/gpu/test_gemma.sh kernels, test_muse.sh kernels)
-        sys.argv = [mod.__file__] + ([g for g in mod.GROUPS if g.endswith("_h64") == (a.part == "attn64")] if a.part and mod is test_xattn else
-                                       [g for g in mod.GROUPS if g.startswith("attnq") == (a.part == "wide")] if a.part and mod is test_xheads else [])
+        names = ([g for g in mod.GROUPS if g.endswith("_h64") == (a.part == "attn64")] if a.part and mod is test_xattn else
+                 [g for g in mod.GROUPS if g.startswith("attnq") == (a.part == "wide")] if a.part and mod is test_xheads else [])
         # (k_x_gate35's, k_x_route's, k_x_gate_add's, k_x_ssm_dt's, k_x_nm_route's and some of Qwen4's binary64 instructions are xemu's alone:
         # XEMU_COLLECT=1 test_x35.py gate, test_xmoe.py route gate, test_xmamba.py dt, test_xnmoe.py route, test_xink.py; Qwen4's: test_x4.py f64)
-        rc = (mod.main([g for g in mod.GROUPS if g != "gate"]) if mod is test_x35 else
-              mod.main([g for g in mod.TESTS if g not in mod.F64]) if mod is test_xmoe else
-              mod.main([g for g in mod.GROUPS if g not in mod.F64]) if mod in (test_xmamba, test_xnmoe, test_xink, test_x4) else mod.main())
-        ok &= rc == 0
+        names = ([g for g in mod.GROUPS if g != "gate"] if mod is test_x35 else [g for g in mod.TESTS if g not in mod.F64] if mod is test_xmoe else
+                 [g for g in mod.GROUPS if g not in mod.F64] if mod in (test_xmamba, test_xnmoe, test_xink, test_x4) else names)
+        # (a group has random numbers of its own, but in those two modules; one without kern() would make its images in each process)
+        apart = a.jobs > 1 and mod not in (test_xrows, test_x4i) and hasattr(mod, "GROUPS") and hasattr(mod, "kern")
+        todo += [(mod, [g]) for g in names or mod.GROUPS] if apart else [(mod, names)]
+
+    def one(mod, names):
+        if mod in (test_x35, test_xmoe, test_xmamba, test_xnmoe, test_xink, test_x4):
+            return mod.main(names)
+        sys.argv = [mod.__file__] + names
+        return mod.main()
+    ok &= side_by_side(a.jobs, todo, one, ran, MADE)
     ok &= k_x_copy()
 
     hz, adv = {}, {}

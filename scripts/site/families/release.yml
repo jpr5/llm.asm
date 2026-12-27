@@ -29,6 +29,10 @@ azure_public_x86_status: tested
 gcp_public_status: tested
 gcp_public_x86_status: tested
 
+# rows of models.tsv whose image without an operating system the releases have for NVIDIA GPUs, beside those of `gpu:` in a
+# family's file: what DIST_GPU_DISK_ROWS names and gpu-amis.yml has made public
+gpu_proof_rows: [gpt-oss-20b-mxfp4, gemma-4-26b-a4b-it-ud-q4_k_m, qwen3.8-27b-q4_k_m]
+
 images:
   server-qwen3-0.6b-q8_0:
     kind: API server

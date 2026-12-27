@@ -26,9 +26,10 @@ const Tag = "tie-start"
 
 // The kinds of server.
 const (
-	Container = ""      // Ubuntu, Docker and the attesting container
-	NoOS      = "no-os" // the no-OS image, on a confidential VM
-	GPU       = "gpu"   // the no-OS GPU image, on AWS with NitroTPM
+	Container = ""              // Ubuntu, Docker and the attesting container
+	NoOS      = "no-os"         // the no-OS image, on a confidential VM
+	GPU       = "gpu"           // the no-OS GPU image, on AWS with NitroTPM
+	GPULinux  = "gpu-container" // Ubuntu, NVIDIA's driver, Docker and the GPU container, on AWS: it proves nothing
 )
 
 // Server is one that start made, or is about to. It is kept in server.json.
@@ -53,12 +54,22 @@ type Server struct {
 	TDX     string `json:"tdx_measurement,omitempty"`
 	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
-	// Disk is that AMI's root disk, and DiskGB its size
+	// TLSKey is the key of a GPULinux server's certificate, as the machine's console has it (KeyOnConsole)
+	TLSKey string `json:"tls_key,omitempty"`
+	// Disk is that AMI's root disk, and DiskGB its size, or that of the disk to order
 	Disk   string `json:"disk,omitempty"`
 	DiskGB int    `json:"disk_gb,omitempty"`
 	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
 	// Azure's vmId, an AWS instance's id, on Google Cloud PROJECTNUMBER/ZONE/INSTANCEID
 	Machine string `json:"machine,omitempty"`
+
+	// OffAfter: so many minutes after its start the machine ends, by itself or by the cloud. 0: never
+	OffAfter int `json:"off_after_minutes,omitempty"`
+	// AWS: a subnet of the user's instead of the default network, its network, and the security
+	// group made there, which has to be named by its id outside the default network
+	Subnet string `json:"subnet,omitempty"`
+	VPC    string `json:"vpc,omitempty"`
+	Group  string `json:"group,omitempty"`
 
 	Allow   string `json:"allow"` // CIDR that may connect
 	Address string `json:"address,omitempty"`
@@ -71,9 +82,15 @@ type Server struct {
 	Stopped time.Time `json:"stopped,omitzero"`
 }
 
-// Encrypted: the server speaks HTTPS, with a key that its evidence names, and gives the
-// evidence without a token. So the token waits until the evidence has passed.
-func (s *Server) Encrypted() bool { return s.Kind == Container || s.HTTPS }
+// NoSystem: the image has no operating system.
+func (s *Server) NoSystem() bool { return s.Kind == NoOS || s.Kind == GPU }
+
+// Encrypted: the server speaks HTTPS. One that proves what it runs names the key in its evidence, and
+// gives the evidence without a token: so the token waits until the evidence has passed.
+func (s *Server) Encrypted() bool { return !s.NoSystem() || s.HTTPS }
+
+// HasGPU: a machine with an NVIDIA card.
+func (s *Server) HasGPU() bool { return s.Kind == GPU || s.Kind == GPULinux }
 
 // Port is where the server listens, the only port opened, and only to Allow.
 func (s *Server) Port() int {
@@ -93,7 +110,7 @@ func (s *Server) URL() string {
 
 // UpPath answers 200, without a token, once the server takes requests.
 func (s *Server) UpPath() string {
-	if s.Kind == Container {
+	if !s.NoSystem() {
 		return "/readyz"
 	}
 	return "/healthz"
@@ -105,7 +122,14 @@ func (s *Server) UserData() (string, []byte, error) {
 	case NoOS: // exact mode is in the image's measured LLM.CFG
 		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_ATTEST_OPEN=1\n"), nil
 	case GPU:
-		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"), nil
+		b := "TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"
+		if s.OffAfter > 0 {
+			b += fmt.Sprintf("TIE_OFF_AFTER=%d\n", s.OffAfter)
+		}
+		return "user-data.txt", []byte(b), nil
+	case GPULinux:
+		b, err := gpuCloudInit(s)
+		return "cloud-init.yaml", b, err
 	}
 	b, err := CloudInit(s)
 	return "cloud-init.yaml", b, err
@@ -142,6 +166,8 @@ type Cloud interface {
 	// Ready says what would stop Create: quota, a service that is off, an image that
 	// isn't there or can't prove anything.
 	Ready(context.Context, *Runner, *Server) error
+	// Ends says what happens after OffAfter, and who does it.
+	Ends(*Server) string
 	// Price is the list price in dollars an hour, 0 when it is not known, and where it is from.
 	Price(context.Context, *Server) (float64, string)
 	// Create: init is the file of UserData.
@@ -283,6 +309,10 @@ func Later(err error) bool {
 	return said(err, "ConflictingConcurrentWriteNotAllowed", "RetryableError", "AnotherOperationInProgress")
 }
 
+// Slow reports whether aws gave up waiting for a machine that is on its way out: it asks for ten
+// minutes, and one with a GPU can take longer.
+func Slow(err error) bool { return said(err, "Max attempts exceeded") }
+
 // Optional: the server runs without this command too. It turns on the console's log.
 func Optional(args []string) bool {
 	return len(args) > 2 && args[1] == "vm" && args[2] == "boot-diagnostics"
@@ -320,6 +350,7 @@ func line(args []string, goos string) string {
 }
 
 var (
+	subnetRE = regexp.MustCompile(`^subnet-[0-9a-f]{8,17}$`)
 	nameRE   = regexp.MustCompile(`^tie-[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 	regionRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,39}$`)
 	imageRE  = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*(@sha256:[0-9a-f]{64})?$`)
@@ -344,9 +375,14 @@ func (s *Server) Check() error {
 			return fmt.Errorf("%s %q: that is no region or zone", f.what, f.v)
 		}
 	}
-	if s.Kind == Container && !imageRE.MatchString(s.Image) {
+	if s.Subnet != "" && (s.Cloud != "aws" || !subnetRE.MatchString(s.Subnet)) {
+		return fmt.Errorf("--subnet %q: a subnet's id on aws, for example subnet-0123456789abcdef0.  On Azure and Google Cloud start makes a network of its own", s.Subnet)
+	}
+	if !s.NoSystem() && !imageRE.MatchString(s.Image) {
 		return fmt.Errorf("--image %q: that is no container image", s.Image)
-	} else if !diskRE.MatchString(s.Image) && s.Kind != Container {
+	} else if s.Kind == GPULinux && !strings.Contains(s.Image, "@sha256:") {
+		return fmt.Errorf("--image %s: with --no-proof give it with its digest, NAME@sha256:...: nothing else would show that the registry has another image under that name by now", s.Image)
+	} else if !diskRE.MatchString(s.Image) && s.NoSystem() {
 		return fmt.Errorf("--image %q: that is no machine image", s.Image)
 	}
 	return nil

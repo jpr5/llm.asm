@@ -1,20 +1,16 @@
-# Published with the first release that ships the row
-# qwen4-35b-a3b-ud-q4_k_m (models.tsv: hold until then).
-# At that point: `next` becomes `shipped` / `untested`, and the image gets its
-# line in release.yml and an `images:` list here.
 slug: qwen4
 order: 3
 name: Qwen4
 title: Qwen4-35B-A3B
-summary: Alibaba's Qwen4, a mixture of experts of 35B with about 3B at work per token, from Unsloth's standard 4-bit GGUF files. Runs on both engines, and on an NVIDIA GPU with 24 GB.
-card: Qwen4-35B-A3B, 4-bit, 35.2 GB to download. Both engines, and NVIDIA GPUs with 24 GB.
+summary: Alibaba's Qwen4, a mixture of experts of 35B with about 3B at work per token, from Unsloth's standard 4-bit GGUF files. Ready-made as a container for NVIDIA GPUs. On ARM64 and x86-64 processors you build it from source.
+card: Qwen4-35B-A3B, 4-bit. A container for NVIDIA GPUs with 24 GB or more, 32 GB to download. On both CPU engines from source.
 lede: >-
   Qwen4-35B-A3B is a mixture of experts: 35 billion weights in all, of which each token uses about 3 billion. TIE
   runs it from Unsloth's published 4-bit file on ARM64 and x86-64 processors, and a smaller 4-bit file on an NVIDIA GPU with 24 GB. Text in and text out.
 glance:
   What it is: "Qwen4-35B-A3B, from Alibaba's Qwen team. Apache-2.0."
   Good for: "A bigger model than most here, on a machine without a GPU but with 64 GB of memory, or on an NVIDIA GPU with 24 GB."
-  Shipped: "From the next release, as a Docker image that downloads the model on first start."
+  Shipped: "As a container for NVIDIA's A10G, L4 and L40S, which downloads the model at the first start: `gpu-qwen4-35b-a3b-ud-iq4_xs`. For a CPU, build it from source."
   Endpoints: "`/v1/chat/completions`."
   Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
 what:
@@ -22,21 +18,21 @@ what:
     The model comes as two files: the weights (23.7 GB) and a lookup table (11.5 GB) that adds information about
     each pair and triple of words. [Details](https://github.com/jpr5/llm.asm/blob/main/docs/QWEN4.md)
   - >-
-    The weights are loaded into memory. The table stays on disk, and TIE reads 16 small rows of it per token.
+    The weights are loaded into memory. TIE reads 16 small rows of the table per token, from memory if there's room for it, or else from the disk.
   - >-
     Each token uses 8 of 256 small experts plus a shared one, so about 3 of the 35 billion weights are at work at
     a time.
 variants:
   - name: "[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), UD-Q4_K_M"
     recipe: qwen4-q4
-    status: next
+    status: source
     size: 23.7 GB + 11.5 GB
     notes: "[Unsloth's](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) 4-bit file and its table, for a CPU."
   - name: "[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), UD-IQ4_XS"
     recipe: qwen4-gpu
-    status: source
+    status: shipped
     size: 20.5 GB + 11.5 GB
-    notes: "[Unsloth's](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) smaller 4-bit file and the same table, for an NVIDIA GPU with 24 GB, in the container and in fast mode.  Run on an A10G.  Over 2,040 positions its predictions were as close to the full-precision model's as llama.cpp's on the same card ([how it was measured](https://github.com/jpr5/llm.asm/blob/main/docs/QWEN4.md#on-an-nvidia-gpu))."
+    notes: "[Unsloth's](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) smaller 4-bit file and the same table, for an NVIDIA GPU with 24 GB or more, in the container, in fast and exact mode.  Run on an A10G, an L4 and an L40S.  Over 2,040 positions its predictions were as close to the full-precision model's as llama.cpp's on the same card ([how it was measured](https://github.com/jpr5/llm.asm/blob/main/docs/QWEN4.md#on-an-nvidia-gpu))."
 source:
   text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch both files. On x86-64, run `make inference MODEL_ARCH=qwen35 server` instead (needs `nasm`) and use `build/asm-llm-qwen35`."
   code: |-
@@ -55,36 +51,16 @@ source:
         build/a64/asm-llm -m models/qwen4-35b-a3b.gguf --ple models/qwen4-table.gguf \
           -p "Write a Python function that reverses a string." -n 128
     - id: qwen4-gpu
-      title: "Qwen4-35B-A3B, UD-IQ4_XS, on an NVIDIA GPU"
+      title: "Qwen4-35B-A3B, UD-IQ4_XS, your own container for an NVIDIA GPU"
       status: untested
       text: "Both files, pinned, and a container of them, built on x86-64 Linux with Docker. The host that runs it needs an A10G, L4 or L40S, NVIDIA's driver and its container toolkit.  Both files ran in the container on an A10G, mounted from the host."
       code: |-
         U=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad
         curl -L --create-dirs -o models/qwen4-gpu.gguf $U/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
         curl -L -o models/qwen4-gpu-table.gguf $U/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
-        scripts/tie build models/qwen4-gpu.gguf --ple models/qwen4-gpu-table.gguf --name qwen4-gpu \
+        tie build models/qwen4-gpu.gguf --ple models/qwen4-gpu-table.gguf --name qwen4-gpu \
           --base REPO@COMMIT --license FILE --form container --gpu nvidia-linux
 recipes:
-  - id: docker
-    title: Docker
-    platform: docker
-    status: next
-    text: >-
-      Any x86-64 (AVX2) or ARM64 host with Docker, 40 GB of free disk and 36 GiB of free memory; it was run
-      on 64 GB machines. On first start the image downloads both files (35.2 GB) into the `tie-models` volume, continues a cut transfer, checks
-      each file's size and sha256, and only then serves. `API_KEY` turns on the bearer token.
-    code: |-
-      TOKEN=$(openssl rand -hex 24)
-      docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -e ENGINE_STARTUP_TIMEOUT=15m \
-        -v tie-models:/models ghcr.io/jpr5/tie:server-qwen4-35b-a3b-ud-q4_k_m
-      until curl -fs localhost:8080/readyz >/dev/null; do sleep 5; done   # the download and the load come first
-      HOST=localhost
-    gotchas:
-      - "The first start takes as long as the 35.2 GB download: about 3 minutes on AWS, load included. Later starts reuse the volume and take 1 to 2 minutes."
-      - "The context is 8,192 tokens, prompt and answer together. A longer prompt gets an HTTP 400; `-e CTX_LEN=` changes it."
-      - "One request at a time. Others wait their turn, up to four; after that the server answers 503."
-      - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
-    teardown: "docker rm -f tie     # and docker volume rm tie-models, to free the disk"
   - id: server
     title: Your own server
     status: untested
@@ -97,6 +73,15 @@ recipes:
     gotchas:
       - "Without `-ple` the server stops and says which file is missing."
       - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer."
+gpu_large:
+  - row: qwen4-35b-a3b-ud-iq4_xs
+    model: qwen4-35b-a3b
+    label: Qwen4-35B-A3B (4-bit)
+    download: 32.0 GB
+    cards: "an A10G, L4 or L40S"
+    exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
+    notes:
+      - "From v0.8.9 on, contexts of up to 32,768 tokens on the A10G and L4 (`-e CTX_LEN=32768`)."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
@@ -115,11 +100,10 @@ licence:
   - "Qwen4-35B-A3B is Apache-2.0, and so are Unsloth's converted files."
   - TIE itself is MIT.
 limits:
-  - "On a GPU: fast mode only, and a context of 2,048 tokens, prompt and answer together. An answer ends when the context is full."
+  - "On an NVIDIA A10G or L4 the context goes up to 32,768 tokens, prompt and answer together: 16,384 by itself in fast mode, and 8,192 in exact mode on the L4. `CTX_LEN` sets it. On an L40S it's 2,048. An answer ends when the context is full."
   - One request at a time.
-  - "Docker only: no bare-metal image and no ready-made cloud image."
+  - "No bare-metal image and no ready-made cloud image yet."
   - "Text only: no images or video. Tool calls are not supported, and thinking has not been tested."
-  - "Prompts longer than 2,050 tokens are read more slowly from that point on: a 3,186-token prompt took about a minute on Graviton4 and two on Sapphire Rapids, 8 vCPUs, in exact mode."
 docs:
   - label: Qwen4 in QWEN4.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/QWEN4.md

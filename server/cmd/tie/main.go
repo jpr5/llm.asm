@@ -1,6 +1,5 @@
 // Command tie checks a TIE server's attestation (docs/ATTESTATION.md)
 // and the replay receipts an attesting server signs (docs/RECEIPTS.md).
-// scripts/tie verify --attest and --receipt run it.
 //
 //	tie start azure|google|aws --model M [--dry-run]     (start.go)
 //	tie list [CLOUD], tie stop NAME [--dry-run], tie verify NAME
@@ -327,11 +326,6 @@ func fileSHA256(name string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// checks counts up with every release that checks more. scripts/tie asks for it
-// (tie checks) and runs no tie with another number: one left over
-// from an earlier release would pass what this one refuses.
-const checks = 10
-
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
 
@@ -385,9 +379,6 @@ func main() {
 	var ok bool
 	var err error
 	switch os.Args[1] {
-	case "checks":
-		fmt.Println(checks)
-		return
 	case "version":
 		ok, err = true, cmdVersion()
 	case "start":
@@ -537,7 +528,7 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 	return b, nil
 }
 
-var errUnauthorized = errors.New("the server wants its token")
+var errUnauthorized = errors.New("the server wants its token (--token, or TIE_TOKEN)")
 
 // heldBack: not now, but again in after. A server gives strangers only so much evidence,
 // and a no-OS image none while it works on a request.

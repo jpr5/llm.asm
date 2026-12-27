@@ -87,7 +87,7 @@ Other files of that repository, from their headers:
 | UD-Q4_K_S (22.7 GB) | does not start: the engine has no kernel for its IQ4_NL embedding |
 | UD-Q4_K_M (23.7 GB) | does not start: Q5_K gate and up experts in layers 32 to 39, a Q8_0 output matrix |
 
-`scripts/tie build --gpu` reads the header and refuses such a file, naming the tensor.
+`tie build --gpu` reads the header and refuses such a file, naming the tensor.
 
 Run on an A10G (AWS g5.2xlarge, 32 GB of memory, driver 610.43.02, December 23, 2026) with `docker run --gpus all`, both files mounted:
 
@@ -97,7 +97,7 @@ Run on an A10G (AWS g5.2xlarge, 32 GB of memory, driver 610.43.02, December 23, 
 - 1,400 to 1,490 tokens/s on a 512-token prompt, 106 tokens/s writing.  The engine is ready in 5 s when the file is in the page cache, in 46 s when it is read from local disk.
 - The context was 2,048 tokens then: an answer ends when it is full.
 
-*Longer contexts:* on an A10G or an L4 the container now finds a context of 16,384 tokens by itself in fast mode, and 8,192 in exact mode.  With `CTX_LEN` it can have up to 32,768 there, in either mode, which takes 21,423 MiB of the card's memory in fast mode and 22,159 MiB in exact mode.  On the L40S it stays at 2,048 tokens: longer ones haven't run there.  Speeds: [GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode).
+*Longer contexts:* on an A10G or an L4 the container now finds a context of 16,384 tokens by itself in fast mode, and 8,192 in exact mode.  With `CTX_LEN` it can have up to 32,768 there, in either mode, as far as the card's free memory holds them.  In the test program 32,768 took 21,423 MiB of the card's memory in fast mode and 22,159 MiB in exact mode.  On the L40S it stays at 2,048 tokens: longer ones haven't run there.  Speeds: [GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode).
 
 How close fast mode is, over 4,096 tokens of wikitext-2 in sequences of 512 (scored: positions 256 to 510, 2,040 in all; TIE's prompt 256 tokens, then a token at a time).  KL and agreement are against a float32 run of the same file (upstream's NumPy reference, every weight dequantized, nothing else rounded):
 

@@ -89,7 +89,7 @@ RUN mkdir -p /out && case "$TARGETARCH" in \
       *) echo "unsupported TARGETARCH '$TARGETARCH' (amd64 or arm64)" >&2; exit 1 ;; \
     esac
 
-# The engine binary alone, for scripts/tie build: it runs the model once in
+# The engine binary alone, for tie build: it runs the model once in
 # exact mode to record the reference answer before the images are made
 # (docker buildx build --target engine-bin --output type=local,dest=DIR).
 FROM scratch AS engine-bin
@@ -97,7 +97,7 @@ COPY --from=engine /out/asm-llm /asm-llm
 
 # ---- (c) front end: static Go binary, cross-compiled on the build platform ----
 # ATTEST=1 builds it with -tags attest: attestation (vTPM, SEV-SNP;
-# docs/ATTESTATION.md, scripts/tie build --attest). Default 0: standard
+# docs/ATTESTATION.md, tie build --attest). Default 0: standard
 # library only, no attestation code in the image.
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS frontend
 ARG TARGETOS
@@ -178,8 +178,8 @@ ENTRYPOINT ["/server"]
 # downloads the pinned file (MODEL_URL, MODEL_SHA256, MODEL_SIZE) into
 # /models on first start and checks it (server/fetch.go): for a model too
 # large to carry in an image. PLE_*: the second file of a Qwen4 model, its
-# PLE table, fetched the same way. CTX_LEN: the image's default context
-# (config.sh, row_ctx). Mount a volume on /models to keep it:
+# PLE table, fetched the same way. CTX_LEN: the image's default context,
+# the server's own. Mount a volume on /models to keep it:
 #   docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models IMAGE
 FROM tools AS fetchdir
 RUN mkdir -p /models /fetch-licenses \
@@ -196,7 +196,7 @@ ARG PLE_FILE=""
 ARG PLE_URL=""
 ARG PLE_SHA256=""
 ARG PLE_SIZE=""
-ARG CTX_LEN=2048
+ARG CTX_LEN=8192
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm

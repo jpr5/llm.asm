@@ -124,6 +124,8 @@ def main():
             check("the image with %s: %s mode" % (name, want), rc == 0 and got == want and 'msg="prompt mode" mode=%s ' % want in t, got)
         rc, got, t = mode(dict(image, TIE_EXACT="1", ENGINE_ARGS="--fast"), [a.server])
         check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
+        rc, got, t = mode(dict(image, ENGINE_DEFAULT_MODE=""), [a.server, "-exact"])
+        check("the server with -exact and no ENGINE_DEFAULT_MODE: the engine runs in exact mode", rc == 0 and got == "exact" and 'msg="prompt mode" mode=exact ' in t, got)
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
         for w, p in (("", new), (" and a UD file's types", ud)):
@@ -138,6 +140,15 @@ def main():
         rc, got, t = mode({}, [a.gpu, "-m", f32, "-c", "auto", "-t", "1", "--worker"])
         check("F32 ssm_alpha in a shape that has run: upstream's engine, as before",
               rc == 0 and "upstream's Qwen3.5 engine instead" in t and "tie-gpu: READY" in t, "%d: %s" % (rc, t.rstrip().split("\n")[-1]))
+        with open(f32, "rb") as f:
+            head = f.read(4096)
+        own, ctx = struct.unpack_from("<I", head, head.index(b".context_length") + 19)[0], re.search(r"READY: vocabulary \d+, context (\d+)", t)
+        check("... with a context of the file's own at most", ctx and own < 65536 and int(ctx[1]) == own, "%s of %d" % (ctx and ctx[1], own))
+        for asked, says in ((own + 1, True), (65536, True), (own, False), (own - 1, False)):
+            rc, got, t = mode({}, [a.gpu, "-m", f32, "-c", str(asked), "-t", "1", "--worker"])
+            line = "tie-gpu: -c %d: the context is %d, the model file's own\n" % (asked, own)
+            check("... and says so with -c %d: %s" % (asked, says), rc == 0 and (line in t) == says and ("tie-gpu: -c " in t) == says
+                  and "context %d (the engine's" % min(asked, own) in t, t.rstrip().split("\n")[-1])
         prog = open(a.gpu, "rb").read()
         at = prog.find(b"NULLVRAM") + 8
         small = os.path.join(td, "tie-gpu")
@@ -158,6 +169,24 @@ def main():
                     n = max(n + 1, int(m.group(1)) + int(m.group(2)) - 1) if m else n + 1
                 check("too little GPU memory, %s: said at every allocation" % mode_[2:], up and last and not wrong,
                       "; ".join(wrong[:3]) or "%s; starts with %d MiB" % (last, n - 1))
+            # -c N (CTX_LEN) reaches the engine: a context for as many, longer than its own choice too; without room for them, what fits
+            long = os.path.join(td, "long.gguf")
+            q = b.index(b".context_length") + len(b".context_length")
+            with open(long, "wb") as f:
+                f.write(b[:q + 4] + struct.pack("<I", 262144) + b[q + 8:])
+            for mib, asked, want, line in (
+                    (9000, "auto", 40960, "ops: context 40960; CTX_LEN can ask for up to 262144, at a lower speed\n"),
+                    (9000, "100000", 100000, None), (9000, "262144", 262144, None), (9000, "3001", 3001, None),
+                    (9000, "300000", 262144, "tie-gpu: -c 300000: the context is 262144, the model file's own\n"),
+                    (1400, "262144", None, ", the most that fits into the GPU's free memory (262144 asked for)\n")):
+                with open(small, "wb") as f:
+                    f.write(prog[:at] + struct.pack("<Q", mib << 20) + prog[at + 8:])
+                rc, got, t = mode({}, [small, "-m", long, "-c", asked, "-t", "1", "--exact", "--worker"])
+                ctx = re.search(r"READY: vocabulary \d+, context (\d+)", t)
+                ctx = ctx and int(ctx[1])
+                check("-c %s with %d MiB free: %s" % (asked, mib, want or "less"), rc == 0 and (ctx == want if want else ctx and 2048 <= ctx < 262144)
+                      and (line in t if line else "the most" not in t and "tie-gpu: -c" not in t),
+                      "%s: %s" % (ctx, " / ".join(l for l in t.split("\n") if "context" in l)))
         env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
                    CTX_LEN="auto", SLOTS="1", WORKERS="1")
         with open(os.path.join(td, "log"), "w+") as log:

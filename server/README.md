@@ -31,16 +31,16 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3, gemma4 or muse-glimmer GGUF file its file name without `.gguf`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
-| `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
+| `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
 | `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: the engine, server, manifest and model digests, the receipt key's (and with TLS the certificate's key) measured at start, and evidence over the nonce (16 to 64 bytes) rooted in AMD's chain: on an Azure confidential VM a vTPM quote and the SEV-SNP report that ties the vTPM to it, on AWS and Google Cloud an SEV-SNP report carrying the nonce and the measurements, on Google Cloud's Intel TDX VMs a TD quote with the same, rooted in Intel's chain; on AWS Graviton a NitroTPM document rooted in AWS's chain instead ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off or not built in |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
 | `GET /metrics` | Prometheus text format |
 
 Request fields used: `model` (empty or `MODEL_NAME`, otherwise 404),
-`messages` (roles `system`, `developer` = system, `user`, `assistant`;
+`messages` (roles `system`, `developer` = system, `user`, `assistant`, `tool`;
 content as a string or an array of `text` parts; the last message must be
-`user`), `max_tokens` / `max_completion_tokens` (1..8192, default
+`user` or `tool`), `max_tokens` / `max_completion_tokens` (1..8192, default
 `DEFAULT_MAX_TOKENS`), `temperature` (0..2, default 0 = greedy, as the CLI),
 `top_p` ((0, 1], default 0.95, as the CLI), `seed` (default: random),
 `stream`, `stream_options.include_usage`, `logprobs`, `top_logprobs`,
@@ -48,13 +48,16 @@ content as a string or an array of `text` parts; the last message must be
 (`text`, `json_object`, or `json_schema` with a schema of the subset in
 [docs/STRUCTURED.md](../docs/STRUCTURED.md): the reply is then a JSON value
 of the schema; a schema outside it is a 400 with code `invalid_schema`),
+`tools`, `tool_choice` and `parallel_tool_calls` (Qwen3, Qwen3.5 to Qwen4, gpt-oss, Muse Glimmer, Gemma 4, Nemotron 3.5 Lightning; any other model answers 400:
+[docs/TOOLS.md](../docs/TOOLS.md)),
 `receipt` (`true`: a replay receipt with the answer, exact mode only, signed when the server attests,
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the
 prompt carries, `YYYY-MM-DD`, default today),
+`prompt_cache_key` ([below](#the-next-message-of-a-chat)),
 `stop` (only the
 texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
 `["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).
-Rejected with 400: `n` other than 1, other `stop` sequences, `tools`. Other
+Rejected with 400: `n` other than 1, other `stop` sequences, `functions`. Other
 fields are ignored. Errors use the
 OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 
@@ -64,7 +67,8 @@ Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` f
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
 for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4, `<|eot|>` and `<|end_of_text|>` for Muse Glimmer; neither is in
 `content`) and `length` at
-`max_tokens` or when the context (`CTX_LEN`) is full. `usage` reports the
+`max_tokens` or when the context (`CTX_LEN`) is full. It is `tool_calls` when the answer is
+[calls](../docs/TOOLS.md). `usage` reports the
 engine's prompt and generated token counts.
 
 ### Log-probabilities and logit bias
@@ -495,7 +499,7 @@ asked alone.
   request must fit one engine frame (1 MiB) and the engine's prompt buffer
   (the larger of 8,192 tokens and `CTX_LEN`); every delimiter takes one slot
   and every piece of text as many as it has tokens. The state plus any one
-  question must also fit the context (`CTX_LEN`, default 2048 tokens; the
+  question must also fit the context (`CTX_LEN`, default 8,192 tokens; the
   export's `--max-seq-len`, default 4096, is the ceiling). Longer requests
   get 422.
 - At most 1024 markers per request: one per question, one per option and one
@@ -571,6 +575,47 @@ another, that other one gets its newest whose body is still on its way
 ([Clients take turns](#clients-take-turns)). When `GOMEMLIMIT` is unset and the container has a memory
 limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
+### The next message of a chat
+
+A chat sends its whole history with every message.  With `prompt_cache_key`
+in the request the NVIDIA container reads only what is new: it keeps what the
+last request left in the card's memory, and the next one with the same key
+begins where the two part.
+
+- Send the same key with every request of one chat: a random text such as a
+  UUID, at most 512 bytes.  Use another one for each chat, or at least for each
+  user, and never one for a whole application: its users could find out, by the
+  time an answer takes, how each other's prompts begin.
+- The answer is the same as without a key, byte for byte, in fast and in exact
+  mode.  `usage.prompt_tokens_details.cached_tokens` says how many of the
+  prompt's tokens weren't read again; `prompt_tokens` counts them all.
+- Only what is still there can be used.  Each slot holds one prompt, the last
+  one, so another request in between takes it away.
+- Fast mode goes on from the end of a whole chunk of the prompt (512 tokens or more),
+  exact mode from a multiple of 128 tokens.
+- Qwen3.5, 3.6, 3.8, Qwen4 and Nemotron go on from a copy that the engine keeps
+  on the card (A10G, L4, L40S).  With little memory left beside the context there are
+  fewer copies or none, and the whole prompt is read.
+- The CPU engines, Macs and the no-OS images read every prompt whole and ignore the field.
+- `Cache-Control: no-cache` in the request's header has the whole prompt read;
+  `tie replay` sends it.
+
+**Who shares it.**  How long an answer takes can tell how much of its prompt was
+there, and so how somebody else's prompt begins.  So nothing is kept or used
+unless the token, the client certificate (if you ask for them) and the
+key are all the same.  A request without a key, or with another one, does the same work as
+the first request after a start, and its answer says nothing about a cache.
+
+- Everybody has the same token, so among them the key is what keeps chats apart.  Don't
+  use one that others can guess, such as a user's name.
+- Without a token and without client certificates (`NO_API_KEY=1`), a key shorter than 32
+  characters is ignored.
+- `PROMPT_CACHE=token` also keeps the prompts of requests without a key, for
+  everybody who has the token.  That's for a server that one person or one
+  program uses, or whose users may find out how each other's prompts begin.  It
+  needs a token or client certificates.
+- `PROMPT_CACHE=off` keeps nothing.
+
 ### Clients take turns
 
 There is one token for everybody, so the server tells clients apart by the
@@ -602,6 +647,11 @@ looked at then, because anybody can write one.
 Somebody with many addresses is many clients, and people behind one address
 are one.  The no-OS images have a plain queue, but one address can only have 16
 connections there, fewer than the running and waiting requests they take by default.
+
+Until the engine has loaded the model, the routes that need it (`/v1/chat/completions`,
+`/v1/decide`, `/v1/embeddings`, `/v1/rerank`, `/v1/systemone`) answer 503,
+`engine_unavailable`, with `Retry-After`, and don't read the request: how a prompt is
+written depends on the model.  `/healthz` answers 200 in that time, and `/readyz` 503.
 
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
 it exits; `/readyz` fails while it is down and requests get 503.  The one
@@ -663,7 +713,7 @@ request's timeout or when its client goes away.
 
 Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
 floats where the server starts the engine with `--fast`, `--fast-prompt` or
-`--fast-native` (Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
+`--fast-native` (Qwen3-0.6B 112 KiB per token, 896 MiB at 8,192 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
 `--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
 follows the requests that are running. The engine lowers its context to
@@ -868,7 +918,7 @@ Every flag has an environment variable; the flag wins.
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
-| `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
+| `-ctx` | `CTX_LEN` | 8192 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
 | `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
@@ -891,6 +941,7 @@ Every flag has an environment variable; the flag wins.
 | `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
 | `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 and 429 |
 | `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
+| `-prompt-cache` | `PROMPT_CACHE` | `key` | for whom the start of a prompt is kept: `key` (requests with the same `prompt_cache_key`), `token` (also those without one) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
 | `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |
 | `-tls-cert` | `TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
 | `-tls-key` | `TLS_KEY` | empty | private key file (PEM) |

@@ -40,7 +40,7 @@ scratch max(max(dim, ff), max(vd, qd))
 
 ; 2048 .. 65536 positions of KV, as many as fit beside the weights and
 ; the engine's 610 MiB of activations, DeltaNet state and planar copies
-context cap=65536 per_pos=nfull*2*kvb*kvd reserve=WTS+639631360
+context cap=min(meta_or(@context_length,65536),65536) per_pos=nfull*2*kvb*kvd reserve=WTS+639631360
 
 ; the types the sm86 rows serve (others: the file is not served here); Q8_0
 ; only where the pack derives its planar rows (K up to 8,192). After test: types that

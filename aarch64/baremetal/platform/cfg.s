@@ -60,7 +60,7 @@
         .include "bm.inc"
 
         .text
-        .global cfg_parse, cfg_defaults
+        .global cfg_parse, cfg_defaults, cfg_check
 
 // cfg_parse(x0 = buffer, x1 = length); the buffer has room for one more byte
         .type cfg_parse, %function
@@ -137,7 +137,106 @@ cfg_defaults:
 3:      ret
         .size cfg_defaults, . - cfg_defaults
 
+// cfg_check() -> x0 = 0, or the message (NUL-terminated): a key that takes a
+// number has something else, "8k" for example, which k_atou would read as 8.
+// Digits are a number, up to 18 of them; "auto" is the engine's or the
+// platform's own choice where 0 is that (cfg_nums). watchdog= and
+// tcp_peer_conns= say so themselves and keep their default. (A leaf but for
+// put, which leaves x10 to x15 alone.)
+        .type cfg_check, %function
+cfg_check:
+        ADRL    x10, cfg_nums
+1:      ldrb    w11, [x10]                      // the key's place
+        cmp     w11, #0xFF
+        b.eq    6f
+        ldrb    w12, [x10, #1]                  // whether "auto" is one
+        ADRL    x9, g_cfg
+        ldr     x13, [x9, x11, lsl #3]
+        cbz     x13, 5f
+        cbz     w12, 2f
+        ldrb    w9, [x13]
+        cmp     w9, #'a'
+        b.ne    2f
+        ldrb    w9, [x13, #1]
+        cmp     w9, #'u'
+        b.ne    7f
+        ldrb    w9, [x13, #2]
+        cmp     w9, #'t'
+        b.ne    7f
+        ldrb    w9, [x13, #3]
+        cmp     w9, #'o'
+        b.ne    7f
+        ldrb    w9, [x13, #4]
+        cbz     w9, 5f
+        b       7f
+2:      mov     x14, #0
+3:      ldrb    w9, [x13, x14]
+        cbz     w9, 4f
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.hi    7f
+        add     x14, x14, #1
+        cmp     x14, #18
+        b.ls    3b
+        b       7f
+4:      cbz     x14, 7f                         // nothing after the =
+5:      add     x10, x10, #2
+        b       1b
+6:      mov     x0, #0
+        ret
+7:      mov     x15, x30
+        ADRL    x0, cfg_msg
+        ADRL    x1, s_bad_line
+        mov     x2, #64
+        bl      put
+        ADRL    x1, cfg_keys                    // the key's name
+8:      cbz     x11, 10f
+9:      ldrb    w9, [x1], #1
+        cbnz    w9, 9b
+        sub     x11, x11, #1
+        b       8b
+10:     mov     x2, #64
+        bl      put
+        mov     w9, #'='
+        strb    w9, [x0], #1
+        mov     x1, x13
+        mov     x2, #40                         // as much of the value as says which line it is
+        bl      put
+        ADRL    x1, s_bad_num
+        ADRL    x9, s_bad_auto
+        cmp     w12, #0
+        csel    x1, x9, x1, ne
+        mov     x2, #128
+        bl      put
+        ADRL    x0, cfg_msg
+        ret     x15
+        .size cfg_check, . - cfg_check
+
+// put(x0 = where, x1 = text, x2 = at most) -> x0 behind it, NUL-terminated
+        .type put, %function
+put:
+1:      ldrb    w9, [x1], #1
+        cbz     w9, 2f
+        strb    w9, [x0], #1
+        subs    x2, x2, #1
+        b.ne    1b
+2:      strb    wzr, [x0]
+        ret
+        .size put, . - put
+
         .section .rodata
+cfg_nums:                                       // the keys that take a number: place, whether "auto" is one
+        .byte   CFG_CTX / 8, 1
+        .byte   CFG_THREADS / 8, 1
+        .byte   CFG_SLOTS / 8, 1
+        .byte   CFG_MAXTOK / 8, 1
+        .byte   CFG_QUEUE / 8, 0
+        .byte   CFG_PORT / 8, 0
+        .byte   CFG_STOP_MS / 8, 0
+        .byte   0xFF
+s_bad_line:     .asciz "error: this line of LLM.CFG is unclear: \""
+s_bad_num:      .asciz "\": digits alone\n"
+s_bad_auto:     .asciz "\": digits alone, or auto\n"
 cfg_keys:                                       // order = CFG_* offsets
         .asciz  "mode"
         .asciz  "model"
@@ -183,3 +282,4 @@ s_def_port:     .asciz "8080"
         .balign 8
         .global g_cfg
 g_cfg:  .skip   8 * CFG_COUNT
+cfg_msg: .skip  256

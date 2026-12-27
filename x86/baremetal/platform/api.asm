@@ -1143,8 +1143,8 @@ api_chat:
 %define J_AB            96              ; which answer buffer pair
 %define J_ID            104             ; 32 bytes
 %define J_GR            136             ; the engine request (GR_SIZE)
-%define J_VKIND         312             ; 0 chat; 1 embeddings, 2 rerank (vec.asm)
-%define J_MSGS          320             ; MAX_MESSAGES * MSG_SIZE; vec.asm's state
+%define J_VKIND         352             ; 0 chat; 1 embeddings, 2 rerank (vec.asm)
+%define J_MSGS          360             ; MAX_MESSAGES * MSG_SIZE; vec.asm's state
 %if J_GR + GR_SIZE > J_VKIND
 %error "J_GR"
 %endif

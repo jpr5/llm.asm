@@ -55,7 +55,7 @@ grids:
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: released}
       - name: Qwen4-35B-A3B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: released}
-        notes: {cpu: from source, nvidia: "exact, and longer contexts on the A10G and L4, in the next release", apple: "needs PLE_PATH set"}
+        notes: {cpu: from source, nvidia: "32,768 tokens on the A10G and L4", apple: "needs PLE_PATH set"}
       - name: Qwen3.8-27B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: none}
         notes: {nvidia: "exact on the L40S"}
@@ -65,11 +65,11 @@ grids:
         cells: {cpu: released, nvidia: released, v100: none, blackwell: progress, v710: none, apple: progress}
         notes: {apple: "both modes run, not fast enough yet"}
       - name: Gemma 4
-        cells: {cpu: released, nvidia: released, v100: none, blackwell: progress, v710: none, apple: none}
-        notes: {nvidia: "26B, and 31B on the L40S"}
+        cells: {cpu: released, nvidia: released, v100: none, blackwell: released, v710: none, apple: none}
+        notes: {nvidia: "26B, and 31B on the L40S", blackwell: "26B on the RTX PRO 4500"}
       - name: Nemotron 3.5 Lightning 30B
-        cells: {cpu: released, nvidia: released, v100: none, blackwell: progress, v710: none, apple: none}
-        notes: {nvidia: "A10G and L40S; the L4 in the next release"}
+        cells: {cpu: released, nvidia: released, v100: none, blackwell: released, v710: none, apple: none}
+        notes: {blackwell: "RTX PRO 4500"}
       - name: Nemotron 3, Granite 4.0-H
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3-Next, Kev
@@ -95,7 +95,8 @@ grids:
       - name: No-OS image, NVIDIA A10G, L4 or L40S
         cells: {aws: released, gcp: released, azure: none, own: none}
       - name: No-OS image, NVIDIA Blackwell
-        cells: {aws: none, gcp: next, azure: none, own: none}
+        cells: {aws: none, gcp: released, azure: none, own: none}
+        notes: {gcp: "build it with tie build"}
       - name: Container, AMD Radeon PRO V710
         cells: {aws: na, gcp: na, azure: released, own: none}
       - name: Native Mac download
@@ -114,7 +115,8 @@ grids:
       - name: Chat, streaming
         cells: {cpu: released, nvidia: released, v710: released, apple: released}
       - name: JSON Schema, logprobs, logit_bias
-        cells: {cpu: released, nvidia: progress, v710: none, apple: none}
+        cells: {cpu: released, nvidia: released, v710: none, apple: none}
+        notes: {nvidia: "no-OS image: schema only"}
       - name: Several requests at once
         cells: {cpu: released, nvidia: progress, v710: none, apple: none}
         notes: {cpu: not for mixtures of experts}

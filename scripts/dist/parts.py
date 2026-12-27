@@ -25,6 +25,9 @@ model's image is deleted. Only there are the boot files of the images without an
   --boot amd64:qwen35=build/x86/bm/asmllm-qwen35/BOOTX64.EFI
   --boot gpu-nvidia-linux=build/gpu/vfio/nvidia-linux/tie-gpu     no boot file: the GPU container's program
   --boot amd64:qwen3:attest=build/x86/bm/cvm-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
+  --boot gpu-nvidia-ga10x:disk=build/gpu/bm/nvidia-ga10x/BOOTX64.EFI     a GPU's (and nvidia-ad10x, nvidia-gb20x)
+  --boot firmware-nvidia=build/gpu/firmware/VERSION     what those load into the GPU: NVIDIA's file, unmodified,
+      with NVIDIA's licence and a README beside it, checked against gpu/firmware.pins
 
 parts.py --rows MATRIX REGISTRY/NAME VERSION [GPU_ROWS] prints the images to give it, for the release
 workflow's matrix of images.
@@ -36,12 +39,14 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(os.path.dirname(os.path.dirname(HERE)), "server", "internal", "imagebuild", "parts.json")
+ROOT = os.path.dirname(os.path.dirname(HERE))
+OUT = os.path.join(ROOT, "server", "internal", "imagebuild", "parts.json")
 spec = importlib.util.spec_from_file_location("start_images", os.path.join(HERE, "start-images.py"))
 si = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(si)
@@ -114,18 +119,41 @@ def image(ref):
     return release, parts
 
 
-def made_here(name, data, magic, mode, repository, path):
-    """A layer with one file: what is known of the part, and the layer's bytes."""
+def made_here(name, data, magic, mode, repository, path, more=()):
+    """A layer with one file, and those that have to be beside it: what is known of the part, and the layer's bytes."""
     if not data.startswith(magic):
         raise Refused("%s is no boot file or program" % path)
     flat = io.BytesIO()
     with tarfile.open(fileobj=flat, mode="w", format=tarfile.USTAR_FORMAT) as t:
-        i = tarfile.TarInfo(name)
-        i.size, i.mode = len(data), mode
-        t.addfile(i, io.BytesIO(data))
+        for n, d in ((name, data),) + tuple(more):
+            i = tarfile.TarInfo(n)
+            i.size, i.mode = len(d), mode
+            t.addfile(i, io.BytesIO(d))
     b = gzip.compress(flat.getvalue(), 9, mtime=0)
     return {"repository": repository, "layer": "sha256:" + si.sha256(b), "diff_id": "sha256:" + si.sha256(flat.getvalue()), "size": len(b),
             "sha256": si.sha256(data)}, b
+
+
+def firmware(folder, repository):
+    """NVIDIA's firmware as firmware.sh puts it on a disk: the pinned files, unmodified, and the README."""
+    pins, version = {}, None
+    with open(os.path.join(ROOT, "gpu", "firmware.pins")) as f:
+        for l in f:
+            w = l.split()
+            if w[:1] == ["version"]:
+                version = w[1]
+            elif w[:1] == ["file"]:
+                pins[os.path.basename(w[1])] = (int(w[2]), w[3])
+    data = {}
+    for name in ("gsp_ga10x.bin", "LICENSE"):
+        with open(os.path.join(folder, name), "rb") as f:
+            data[name] = f.read()
+        if (len(data[name]), si.sha256(data[name])) != pins[name]:
+            raise Refused("%s/%s is not NVIDIA's of %s: gpu/firmware.pins has another sha256" % (folder, name, version))
+    readme = subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "firmware.sh"), "readme"], check=True, capture_output=True).stdout
+    part, b = made_here("GSP.DAT", data["gsp_ga10x.bin"], b"", 0o644, repository, folder,
+                        (("NVIDIA/LICENSE.txt", data["LICENSE"]), ("NVIDIA/README.txt", readme)))
+    return dict(part, name="firmware-nvidia", platform="linux/amd64", version=version), b
 
 
 def boot(spec, repository):
@@ -135,9 +163,18 @@ def boot(spec, repository):
         with open(gpu[2], "rb") as f:
             part, b = made_here("tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
         return [dict(part, name=gpu[1], platform="linux/amd64")], b
+    disk = re.fullmatch(r"gpu-(nvidia-(?:ga10x|ad10x|gb20x)):disk=(.+)", spec)
+    if disk:
+        with open(disk[2], "rb") as f:
+            part, b = made_here("BOOTX64.EFI", f.read(), b"MZ", 0o644, repository, disk[2])
+        return [dict(part, name="boot-gpu-" + disk[1], platform="linux/amd64")], b
+    if spec.startswith("firmware-nvidia="):
+        part, b = firmware(spec.split("=", 1)[1], repository)
+        return [part], b
     m = re.fullmatch(r"(arm64|amd64:(qwen3|qwen35)(:attest)?)=(.+)", spec)
     if not m:
-        raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE or amd64:BUILD:attest=FILE" % spec)
+        raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE, amd64:BUILD:attest=FILE, "
+                      "gpu-nvidia-linux=FILE, gpu-FAMILY:disk=FILE or firmware-nvidia=FOLDER" % spec)
     machine = m[1].split(":")[0]
     with open(m[4], "rb") as f:
         part, b = made_here({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine], f.read(), b"MZ", 0o644, repository, m[4])
@@ -166,7 +203,8 @@ def layout(out, release, parts, made):
             layers.append(dict(put(b), mediaType="application/vnd.oci.image.layer.v1.tar+gzip", annotations={"io.github.jpr5.tie.parts": ", ".join(what)}))
         arch = platform.split("/")[1]
         labels = {OCI + k: v for k, v in release.items()}
-        labels.update({OCI + "title": "tie-parts", OCI + "licenses": "MIT AND BSD-3-Clause AND Apache-2.0"})
+        labels.update({OCI + "title": "tie-parts", OCI + "licenses": "MIT AND BSD-3-Clause AND Apache-2.0" +
+                       (" AND LicenseRef-NVIDIA-Driver" if any(x["name"] == "firmware-nvidia" for x, _ in names.values()) else "")})
         config = put({"architecture": arch, "os": "linux", "created": release["created"], "config": {"Labels": labels},
                       "rootfs": {"type": "layers", "diff_ids": [names[l["digest"]][0]["diff_id"] for l in layers]}})
         m = put({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "layers": layers,
@@ -229,7 +267,7 @@ def main():
                 parts[x["name"], x["platform"], x.get("arch", "")] = x
         if a.layout:
             layout(a.layout, release, [parts[k] for k in sorted(parts)], made)
-    except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError) as e:
+    except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as e:
         sys.exit("parts.py: %s" % e)
     for (name, platform, arch), x in sorted(parts.items()):
         print("%s %s: %s, %.1f MB" % (" ".join(filter(None, (name, arch))), platform, x["layer"], x["size"] / 1e6))

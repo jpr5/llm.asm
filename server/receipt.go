@@ -86,7 +86,9 @@ type receiptOutput struct {
 	SHA256       string `json:"sha256"`
 	Tokens       uint64 `json:"tokens"`
 	FinishReason string `json:"finish_reason"`
-	Text         string `json:"text_sha256"` // of message.content's UTF-8; receipts up to v0.8.6 have none
+	Text         string `json:"text_sha256"`                // of message.content's UTF-8; receipts up to v0.8.6 have none
+	Reasoning    string `json:"reasoning_sha256,omitempty"` // of message.reasoning_content's, and
+	Calls        string `json:"calls_sha256,omitempty"`     // of message.tool_calls (toolRun.fingerprints); an answer without them has none
 }
 
 type receipt struct {
@@ -366,11 +368,12 @@ func (rr *receiptRun) text(s string) {
 func (rr *receiptRun) complete(d *Done) bool { return rr.prompt.n == uint64(d.NPrompt) }
 
 // finish is the receipt's bytes, signed on a server that attests.
-func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
+func (rr *receiptRun) finish(created int64, reason string, tools *toolRun) json.RawMessage {
 	rr.r.Prompt = rr.prompt.sum()
 	o := rr.output.sum()
-	rr.r.Output = receiptOutput{SHA256: o.SHA256, Tokens: o.Tokens, FinishReason: finishReason(d.Stop),
-		Text: hex.EncodeToString(rr.words.Sum(nil))}
+	reasoning, calls := tools.fingerprints()
+	rr.r.Output = receiptOutput{SHA256: o.SHA256, Tokens: o.Tokens, FinishReason: reason,
+		Text: hex.EncodeToString(rr.words.Sum(nil)), Reasoning: reasoning, Calls: calls}
 	rr.r.Created = created
 	var b bytes.Buffer
 	if err := json.NewEncoder(&b).Encode(rr.r); err != nil {

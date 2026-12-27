@@ -170,8 +170,9 @@
 .equ    LOAD_READ,      8               // bytes read from it
 .equ    LOAD_TICKS,     16              // timer ticks inside the firmware's read calls
 .equ    LOAD_MEM,       24              // bytes the engine's load step allocated and kept
-.equ    LOAD_FAILED,    32              // 1: engine_load returned an error; 2: the model check failed
+.equ    LOAD_FAILED,    32              // 1: engine_load returned an error; 2: the model check failed; 3: LLM.CFG is unclear
 .equ    LOAD_FAILED_CHECK, 2
+.equ    LOAD_FAILED_CFG, 3
 .equ    LOAD_PEAK,      40              // the most LOAD_MEM was during the load step
 .equ    LOAD_WANT,      48              // the last allocation there was no room for, or 0
 .equ    LOAD_SIZE,      56

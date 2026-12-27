@@ -22,13 +22,14 @@ against the CPU engine on a small file.
                       Q8_0); named on a line of its own
   --made FILE         rows made at load (k_x_cv_*kg, k_x_ip_q80) kept from one replay to
                       the next, by kernel and source bytes: each different row
-                      is run once
+                      is run once.  And whole matrices (the other k_x_cv_*, on
+                      a small file most of a replay's time), by those of all rows
   --jobs N            the CTAs of a launch shared among N processes (default 1);
                       a launch with an atomic runs in one
   --last-first        chains of launches that one submit starts side by side (two
-                      lanes, encoders/qmd3_lanes.inc) in the other order: the
+                      lanes, encoders/qmd3_lanes.inc; a request each, qmd3_side.inc) in the other order: the
                       last started runs first, whole.  In either order a launch
-                      that touches what a launch of the chain beside it wrote is
+                      that touches what a launch of a chain beside it wrote is
                       an error: on a GPU the two run at the same time.  The one
                       exception is said where it is made
   --no-noise          MUFU without the emulator's 0 .. 2 ulp of its own: for two traces whose bytes are compared (the
@@ -48,6 +49,7 @@ against the CPU engine on a small file.
                       an address in the CPU's state block among their constants
 """
 import bisect
+import hashlib
 import os
 import pickle
 import struct
@@ -153,6 +155,7 @@ class Side:
             w = np.unique(np.concatenate(w))
             self.parts.append((w, np.full(len(w), len(self.names))))
             self.names.append(name)
+            self.words = None
 
     def find(self, w):
         """{kernel: an address} of those among the words w that the chain wrote"""
@@ -275,7 +278,7 @@ def run_launch(k, jobs, order, mem, beside=None, **how):
 
 def records(b, last_first):
     """Where the trace's records start, in the order to run them; with each launch that has a chain beside its own,
-    the pair's number and which of the two this one is in, as they run."""
+    their group's number and which of them this one is in, as they run."""
     p, out, roots, held, pairs = 0, [], [], [], [0]
 
     def flush():
@@ -323,7 +326,7 @@ def records(b, last_first):
             raise SystemExit("bad record %r at %d" % (t, p))
     flush()
     if pairs[0]:
-        print("replay: %d times two chains side by side" % pairs[0], flush=True)
+        print("replay: %d times chains side by side" % pairs[0], flush=True)
     return out
 
 
@@ -538,6 +541,16 @@ def main():
                     else:
                         keys[x] = key
                 rows = list(keys)
+            whole = None
+            if name.startswith("k_x_cv_") and not cv and madef and not lane and grid[2] == 1:
+                d, w, *how = struct.unpack_from("<QQIII", cb, 0x160)    # (exact_args.inc a_x_cv: a row a y; K, the strides)
+                whole = (name, grid, *how, hashlib.sha256(mem.get(w, np.uint8, grid[1] * how[1])).digest())
+                if whole in made:
+                    mem.write(d, made[whole])
+                    nl += 1
+                    if verbose:
+                        print("%5d %-24s g%s made before" % (nl, name, grid), flush=True)
+                    continue
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff
             order = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in rows]
@@ -552,7 +565,11 @@ def main():
             k.syms = {"e": off}
             st = time.time()
             if lane and lane[0] != pair:
-                beside, pair = Side(), lane[0]
+                beside, pair, own = Side(), lane[0], [0]
+            if lane and lane[1] != own[0]:              # the chain before this one is whole
+                for x in own[1:]:
+                    beside.add(*x)
+                own = [lane[1]]
             if host_reads:
                 mem.count = [[0, 0, 0], [0, 0, 0]]
             wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
@@ -566,8 +583,8 @@ def main():
                 r = seen.setdefault(name, [0] * 6)
                 for i, v in enumerate((1, len(order), *c[0][:2], *c[1][:2])):
                     r[i] += v
-            if lane and not lane[1]:
-                beside.add(name, wrote)
+            if lane:
+                own.append((name, wrote))
             for (other, how), va in hits.items():
                 # (attention reads its last tile of keys and values whole and gives the positions after its own no
                 # weight: the first token's may see the second's there or not, as a row of a chunk does)
@@ -575,6 +592,8 @@ def main():
                     continue
                 clash += 1
                 print("replay: launch %d %s %s %#x, which %s beside it wrote" % (nl + 1, name, how, va, other), flush=True)
+            if whole:
+                made[whole] = bytes(mem.get(d, np.uint8, grid[1] * how[2]))
             for x, key in keys.items():
                 made[key] = bytes(mem.get(d + x * ds, np.uint8, ds))
             nl += 1

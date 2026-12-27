@@ -2,3 +2,8 @@
 # (share-aws.py; docs/DISTRIBUTION.md, "A model stored once").
 # ROW, REGION, SNAPSHOT, and where the model lies in it: OFFSET:BYTES:SHA256[,...], tab-separated.
 # A row without a line has its images written whole. The clean-up never deletes what is named here.
+# The snapshot of each was read whole on a volume at AWS before (share-aws.py base --read: tie:compared=read), and so were
+# the images made on top of it: each had its image's sha256 (December 25, 2026).
+gpt-oss-20b-mxfp4	us-west-2	snap-05567c347f053231b	2752512:12109566624:27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901
+gemma-4-26b-a4b-it-ud-q4_k_m	us-west-2	snap-00fab35436f3d516e	3407872:16947541728:f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f
+qwen3.8-27b-q4_k_m	us-west-2	snap-0cd2272da68cd5c70	3407872:16810714336:e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520

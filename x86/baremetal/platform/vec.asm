@@ -24,8 +24,11 @@
 %define J_OUTV          40
 %define J_TEXTV         64
 %define J_GRV           136
-%define J_VKIND         312
-%define J_V             320
+%define J_VKIND         352
+%define J_V             360
+%if J_GRV + GR_SIZE > J_VKIND
+%error "J_GRV"
+%endif
 %define V_N             0
 %define V_NEXT          8
 %define V_END           16

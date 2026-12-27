@@ -33,7 +33,7 @@
 #                     365; 0: leave AWS's own). A deprecated AMI still
 #                     launches by id; it only drops out of default listings.
 #   GPU_FAMILY        nvidia-ga10x or nvidia-ad10x: the row's no-OS GPU image
-#                     of that family (scripts/tie build --form gpu; config.sh
+#                     of that family (tie build --form gpu; config.sh
 #                     gpu_family), amd64, as the AMI PROJECT-ROW-vVERSION-
 #                     amd64-FAMILY; refused unless it carries NVIDIA's
 #                     firmware, licence and README unmodified (gpu_gate). The

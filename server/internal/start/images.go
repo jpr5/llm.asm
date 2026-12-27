@@ -9,10 +9,10 @@ import (
 
 // The images start can run and what each has to prove, built into the program.
 // A release writes images.json (scripts/dist/start-images.py) before it builds tie; in
-// a checkout it is empty, since a checkout has published nothing.
+// a checkout it is empty, since a checkout has published nothing. (Exported for tests.)
 //
 //go:embed images.json
-var imagesJSON []byte
+var ImagesJSON []byte
 
 // Image is one published image with attestation.
 type Image struct {
@@ -22,6 +22,11 @@ type Image struct {
 	Cloud  string `json:"cloud,omitempty"`
 	Family string `json:"family,omitempty"`
 	Owner  string `json:"owner,omitempty"` // AWS: the account that owns the AMI
+	// Cards are the kinds of machine (g5, g6, g6e) whose card has run the model with this kind of
+	// image, the one that start takes by itself first (scripts/dist/gpu-instances.tsv).
+	Cards []string `json:"cards,omitempty"`
+	// DiskGB is the disk that a GPU container needs, with its model and Ubuntu.
+	DiskGB int `json:"disk_gb,omitempty"`
 	// Expect is the no-OS image's IMAGE.img.expect.json (tie expect). It has the manifest in it.
 	Expect json.RawMessage `json:"expect,omitempty"`
 	// Image is the reference with its digest, so the registry can't hand out another; of
@@ -37,30 +42,35 @@ type Image struct {
 // Images lists what this program was released with.
 func Images() ([]Image, error) {
 	var l struct{ Images []Image }
-	if err := json.Unmarshal(imagesJSON, &l); err != nil {
+	if err := json.Unmarshal(ImagesJSON, &l); err != nil {
 		return nil, fmt.Errorf("images.json: %v", err)
 	}
 	return l.Images, nil
 }
 
-// ImageOf finds the image for a server: its model, kind, cloud and machine.
+// noImage: this release has none of the kind.
+func noImage(s *Server) error {
+	own := map[string]string{Container: " --manifest BUILD.JSON", NoOS: " --expect IMAGE.img.expect.json", GPU: " --gpu TYPE --expect IMAGE.img.expect.json", GPULinux: " --gpu TYPE"}[s.Kind]
+	if l, _ := Images(); len(l) == 0 {
+		return fmt.Errorf("this tie was built from source, and knows no published image.  Take tie from a release, or name an image of your own: --image IMAGE%s", own)
+	}
+	return fmt.Errorf("this release has no such image for %s.  Name one of your own: --image IMAGE%s", s.Cloud, own)
+}
+
+// ImageOf finds the image for a server: its model, kind and cloud, and the machine if
+// it has a GPU. It fills in the machine for Auto.
 func ImageOf(s *Server) (Image, error) {
 	l, err := Images()
 	if err != nil {
 		return Image{}, err
-	}
-	family, own := "", "--manifest BUILD.JSON"
-	if s.Kind == GPU {
-		if family, _, _, err = Family(s.Size); err != nil {
-			return Image{}, err
-		}
-	}
-	if s.Kind != Container {
-		own = "--expect IMAGE.img.expect.json"
+	} else if len(l) == 0 {
+		return Image{}, noImage(s)
+	} else if s.HasGPU() {
+		return gpuImage(l, s)
 	}
 	var names []string
 	for _, i := range l {
-		if i.Kind != s.Kind || s.Kind != Container && (i.Cloud != s.Cloud || i.Family != family) {
+		if i.Kind != s.Kind || s.Kind != Container && i.Cloud != s.Cloud {
 			continue
 		}
 		if i.Model == s.Model {
@@ -68,16 +78,8 @@ func ImageOf(s *Server) (Image, error) {
 		}
 		names = append(names, i.Model)
 	}
-	switch {
-	case len(l) == 0:
-		return Image{}, fmt.Errorf("this tie was built from source, and knows no published image.  Take tie from a release, or name an image of your own: --image IMAGE %s", own)
-	case len(names) == 0:
-		return Image{}, fmt.Errorf("this release has no such image for %s.  Name one of your own: --image IMAGE %s", s.Cloud, own)
+	if len(names) == 0 {
+		return Image{}, noImage(s)
 	}
-	also := ""
-	if s.Kind == GPU {
-		also = ".  TIE's GPU container runs more models, on a machine with NVIDIA's driver that you set up, and proves nothing: " +
-			"https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#the-gpu-container"
-	}
-	return Image{}, fmt.Errorf("--model %q: for this, start has %s%s", s.Model, strings.Join(names, ", "), also)
+	return Image{}, fmt.Errorf("--model %q: for this, start has %s", s.Model, strings.Join(names, ", "))
 }

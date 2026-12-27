@@ -602,11 +602,12 @@ func (s *Supervisor) Point(ctx context.Context, req *PointRequest) ([]Hidden, *D
 }
 
 func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
-	data, err := req.Encode()
+	data, err := req.forEngine(s.Info()).Encode()
 	if err != nil {
 		return nil, err
 	}
-	return s.run(ctx, slot, false, data, handlers{onToken: onToken, onLogprobs: req.OnLogprobs, onPrompt: req.OnPrompt})
+	return s.run(ctx, slot, false, data, handlers{onToken: onToken, onLogprobs: req.OnLogprobs, onPrompt: req.OnPrompt,
+		onNotes: req.OnNotes, onCall: req.OnCall})
 }
 
 func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]Scored, *Done, error) {
@@ -643,6 +644,8 @@ type handlers struct {
 	onToken    func(uint32, []byte) error
 	onLogprobs func(*TokenLogprob)
 	onPrompt   func([]uint32)
+	onNotes    func(string)
+	onCall     func([]CallEvent)
 	onScored   func(Scored)
 	onHidden   func(Hidden)
 	onSpecd    func(SpecD)
@@ -723,7 +726,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 	if h.onSent != nil {
 		h.onSent()
 	}
-	cancelled := false
+	cancelled, dropped := false, false
 	var cancelDeadline <-chan time.Time
 	ctxDone := ctx.Done()
 	cancel := func() {
@@ -764,10 +767,10 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 					}
 					lastTok = now
 				}
-				if !cancelled {
-					if err := onToken(id, b); err != nil {
-						cancel()
-					}
+				if cancelled {
+					dropped = true
+				} else if err := onToken(id, b); err != nil {
+					cancel()
 				}
 			case frameLogprobs:
 				lp, err := parseLogprobs(f.payload)
@@ -785,6 +788,21 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 					return nil, fmt.Errorf("unexpected or malformed PROMPT frame (%d bytes)", len(f.payload))
 				}
 				h.onPrompt(ids)
+			case frameNotes:
+				if h.onNotes == nil {
+					s.fail(p)
+					return nil, errors.New("unexpected NOTES frame")
+				}
+				h.onNotes(string(f.payload))
+			case frameCall:
+				ev, err := parseCall(f.payload)
+				if err != nil || h.onCall == nil {
+					s.fail(p)
+					return nil, fmt.Errorf("unexpected or malformed CALL frame (%d bytes)", len(f.payload))
+				}
+				if !cancelled {
+					h.onCall(ev)
+				}
 			case frameScored:
 				sc, err := parseScored(f.payload)
 				if err != nil || onScored == nil {
@@ -812,6 +830,9 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 				if err != nil {
 					s.fail(p)
 					return nil, err
+				}
+				if dropped { // it ended by itself before the cancel arrived, but not all of it was passed on: no whole answer
+					d.Stop = stopCancelled
 				}
 				return &d, nil
 			case frameError:

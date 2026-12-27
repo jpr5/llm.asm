@@ -334,6 +334,22 @@ log_walk:
         mov     \reg, w14
         .endm
 
+// asks_receipt(x0 = request, x1 = header length) -> x0 = 1: there is a "receipt=" in the
+// query, whatever it says. Touches nothing of the evidence
+        .type asks_receipt, %function
+        .global asks_receipt
+asks_receipt:
+        stp     x29, x30, [sp, #-80]!
+        ADRL    x2, s_q_receipt
+        mov     x3, #8
+        add     x4, sp, #16
+        bl      parse_param
+        cmn     x0, #2
+        cset    x0, ne
+        ldp     x29, x30, [sp], #80
+        ret
+        .size asks_receipt, . - asks_receipt
+
 // parse_param(x0 = request, x1 = header length, x2 = "NAME=", x3 = its length, x4 = 64
 // bytes) -> x0 = how many bytes NAME=HEX in the request line's query has, now at x4;
 // -1: no whole bytes of hex, or more than 64; -2: no such parameter

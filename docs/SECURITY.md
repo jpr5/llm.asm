@@ -41,7 +41,7 @@ memory, hang, or let the file's text control a terminal. What the model then
 answers is up to whoever made the file: nothing here tells a good model from a
 bad one.
 
-Attestation (container, optional: an image built with `scripts/tie build
+Attestation (container, optional: an image built with `tie build
 --attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM,
 verified on Azure, AWS and Google Cloud, or an Intel TDX one, verified on
 Azure and Google Cloud) takes the
@@ -191,6 +191,22 @@ Container (`server/`):
   ([server/README.md](../server/README.md#clients-take-turns)). It doesn't hold
   against somebody with many addresses, and a request that runs isn't stopped:
   the others wait until one of them ends. Test: `TestOneClientCantKeepOthersOut`.
+- What one client's prompt leaves for the next (`prompt_cache_key`, NVIDIA
+  container): how long an answer takes, or a count in it, could tell how somebody else's prompt
+  begins. So a prompt's start is used again only for the same owner: the
+  token, the client certificate and the key of the request, hashed under a
+  key that the server draws when it starts. Without an owner nothing is kept; with another
+  one the GPU gets the same launches as after a start, and the answer names no
+  cache. A kept start ends at a whole chunk (fast mode) or a multiple of 128 tokens (exact
+  mode), so a guess must be right for that many tokens at once to show anything. An address is no owner. With `NO_API_KEY=1` a key of less than 32
+  characters doesn't count. What shows still: one's own prompt was dropped,
+  so somebody asked something in between, which the queue shows too. And `/metrics`
+  adds up all requests' tokens and prompt times, so whoever may read it before and after somebody's
+  request sees that it was read quickly; with `NO_API_KEY=1` and no client
+  certificates that is everybody. Whoever knows
+  the token and guesses a key can ask how that chat begins, and with
+  `PROMPT_CACHE=token` everyone with the token can. Tests: `TestOwnerOf`, `TestPromptCacheKey`,
+  `gpu/vfio/state_test.py`.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's
   nesting, number of objects, values and array elements are checked
@@ -214,7 +230,7 @@ Container (`server/`):
   Go's standard library is linked (CI checks `go version -m` and the
   symbol table). The attestation code (go-tpm, go-sev-guest,
   `server/internal/attest`) is linked
-  only into a server built with `-tags attest` (`scripts/tie build
+  only into a server built with `-tags attest` (`tie build
   --attest`); the default build refuses `TIE_ATTEST` at start. The published images are default builds.
 - Attestation (images built with `--attest`; `TIE_ATTEST=1`, off by default): the engine, the server,
   the build manifest, the model and, with TLS, the certificate's public key
@@ -256,7 +272,7 @@ match stops the start ([server/README.md](../server/README.md#model-check-at-sta
 
 Chat templates: neither engine nor server interprets one. The engine
 renders its own built-in templates and refuses a Qwen file whose template
-is not on its list of hashes. `scripts/tie build` may put a known
+is not on its list of hashes. `tie build` may put a known
 template's text into a user's file in place of an unknown one that renders
 the same; that rendering runs once, at build time, on the builder's own
 machine, in jinja2's sandbox (a version with a known hole is refused) and in a process
@@ -320,7 +336,7 @@ of its own with a limit on time and, on Linux, memory, never in an image
   its check file too. Against that stand the sha256 and the signature of
   the release, to be checked when the file is copied; `GET /v1/build` and
   `/licenses/BUILD.JSON` record the sha256 and an exact-mode reference
-  answer (`scripts/tie verify`). A file without a check file is served
+  answer (`tie verify`). A file without a check file is served
   and reported as unverified, and `TIE_VERIFY=0` (container) or
   `verify=0` (`LLM.CFG`) turns the check off. A container built with
   `--attest` and run with `TIE_ATTEST=1` hashes the file at start and
@@ -501,7 +517,7 @@ didn't cover:
 | the server, `tie` and the GPU containers' front end were built with Go 1.24.7 (releases up to v0.8.6), for which holes in `net/http`, `crypto/tls` and `crypto/x509` have been published since, and which gets no fixes any more.  Nothing looked for that.  Test: `scripts/ci/known-holes.sh` | `server/go.mod`, `Dockerfile` | fixed (Go 1.26.12; every change is held against Go's list of holes, and each night main and the newest release) |
 | the import image was built on a Debian image and packages of the day its digest was written down | `docker/import/Dockerfile` | fixed (it takes Debian's updates when it's built) |
 | the import image has coldsnap 0.12.0, the newest, whose TLS library (rustls 0.23.43) and a few other crates have published holes, the worst of them rated moderate.  It runs on the customer's machine, when `tie-import` uploads the image to their AWS account, and talks to AWS only; nothing of it is in what we build or serve | `docker/import/Dockerfile` | open: waits for a coldsnap with newer crates |
-| `scripts/tie verify --url` and `replay --url` followed a server's redirect and took the token along, to any address and also over plain HTTP, and read an answer without end into memory (releases up to v0.8.6).  Test: `make test-tie`, `hostile_server` | `scripts/tie` | fixed (a redirect is an error, an answer has 64 MiB) |
+| `scripts/tie verify --url` and `replay --url` followed a server's redirect and took the token along, to any address and also over plain HTTP, and read an answer without end into memory (releases up to v0.8.6).  Test: `TestVerifyFollowsNoRedirect`, `TestReplayHTTPS` | `scripts/tie` | fixed (a redirect is an error, an answer has 64 MiB) |
 | `tie replay` compared two numbers of a million digits, and `tie verify --receipt` a receipt with 100,000 names, in a time that grew with the square of them (not in a release).  Test: `TestReplayLongNumber`, `TestReceiptManyNames` | `server/cmd/tie/jsonvalue.go`, `server/internal/attest/verify/receipt.go` | fixed |
 | `tie build --push`: the check that no registry leads to a server on your own computer didn't know `[::1]` without a port, `LOCALHOST.`, `x.localhost` and `0.0.0.0` (not in a release).  Test: `TestRegistryLeadsNowhereElse` | `server/internal/imagebuild/registry.go` | fixed |
 | an NVFP4 tensor (Inkling 2) near the end of its file: the check that a file is whole didn't know this type's size, so the loader read the host's memory past the file and crashed (GPU containers and no-OS GPU images, not in a release).  Test: `make test-gpu-hostile-files`, which now attacks Inkling too, and moves a tensor of each type past the end | `gpu/bm/gguf_whole.inc` | fixed |

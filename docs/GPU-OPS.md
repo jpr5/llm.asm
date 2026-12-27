@@ -392,8 +392,8 @@ after one chunk of 1,999 0.003.
 
 A prompt goes in chunks of up to 2,048 tokens if their buffers fit beside the model and the
 context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.  A
-context that `CTX_LEN=auto` finds gives up at most an eighth of itself for larger chunks
-(`rows_fit` in `prog.asm`), one that you ask for gives up nothing:
+context that `CTX_LEN=auto` finds leaves room for larger chunks ([how](#the-context-by-itself)),
+one that you ask for gives up nothing (`rows_fit` in `prog.asm`).  The engine found these at the time:
 
 | card | mode | context | chunks of up to |
 |---|---|---|---|
@@ -555,6 +555,32 @@ The container and the no-OS image have the same runtime.
 - `make test-gpu-state` runs each family in both modes with the two builds on the emulator: the same logits, and
   `replay.py --host-reads` counts the loads from the computer's memory.  `make test-gpu-state-requests` has the
   engine give the GPU what a new engine does after a request that was ended, after several, and with drafts.
+
+### A prompt that begins like the last one
+
+`runtime/ops/prefix.inc` can start a request behind the tokens that it shares with the one before, whose K and V are still in the
+cache.  The container uses it for requests that say whose they are ([server](../server/README.md#the-next-message-of-a-chat)); `tieops
+MODEL again FILE N ..` tries it.  The no-OS image reads every prompt from its start.
+
+- Each slot's record has an owner, 32 bytes that the server makes.  `ops_keep` compares them first, all of them however many differ.
+  Without an owner, or with another one, it does what `lo_reset` does, the same launches, and returns 0.  What a request without an owner reads is not
+  written down.  A pass that fails drops the records of all slots.
+- `ops_keep` compares the ids itself, sets the position and says how many tokens the caller leaves out.  At least the prompt's last one is read.
+- Every byte of the logits is a fresh start's.  Exact mode goes on from any multiple of 128 positions that was read as a prompt, but not from one of the
+  answer: a file's Q6_K matrices have another form for those (`wsel`).  It could go on from any position.  The step makes a guess at somebody's prompt show nothing until
+  128 tokens are right (`ops_keep_step`).  Fast mode goes on from the end of a whole chunk, so the
+  chunks are the ones that a fresh start has.
+- Muse and Gemma keep their sliding layers in rings.  They go back as long as the window's positions haven't been written over.
+- Qwen3.5, 3.6, 3.8, Qwen4, Nemotron, Granite 4 and Inkling have a running state that can't go back.  On sm86 `runtime/ops/copies.inc` copies it on the card
+  while a prompt is read, and the next one goes on from the last copy before the place where they part.  Copies are taken after the last two whole chunks,
+  and in exact mode at the last multiple of 128 before the place where the last two prompts parted, counted from the end.  There are four, or as many as fit
+  beside the context.  Without one, with drafts (`TIE_DRAFT=1`), and on Volta and Blackwell, these models start afresh.
+
+An L4 has run Qwen3-4B, Qwen3-8B and gpt-oss-20b (Q4_K_M, MXFP4) with `tieops again`, in both modes: 8,000 tokens, then prompts that part
+from them near the end and in the middle.  Every logit after them had the bytes of a fresh start.  No card has run the copies of a running state, or the
+container with a `prompt_cache_key`.  `make test-gpu-prefix` compares the logits on the emulator, for each family, and finds six builds that have one
+rule left out.  `make test-gpu-state-requests` has the container's engine give the GPU what a new engine does when the last prompt was another
+owner's or nobody's.
 
 ### A chunk's attention after a long prompt on sm86 (fast mode)
 
@@ -1028,7 +1054,7 @@ The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
 `k_moe_grouped_iq4xs_hmma` for a chunk of 16 or more) with Q4_K or Q5_K downs,
 and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
-which `size_context` rounds down to 2,048.
+which `size_context` rounds down to 2,048 by itself.
 
 *Past them:* the A10G and the L4 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
 The L40S hasn't run that yet and ends at 2,048, as any other card does; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
@@ -1378,9 +1404,9 @@ bytes for both families, the sample and 900 random programs, with NASM
 2. plan the tensors (types checked, layouts placed: the pack's in
    declaration order, layer-major; GGUF's in place), size the context (a
    host's, `bm_env` `QE_MAX_SEQ`, as asked, bounded by the program's cap:
-   `tieops` `TIE_MAX_SEQ=N` gives N positions, not rounded; else the cap
-   rounded down to a power of two, halved until the KV cache fits), upload,
-   derive layouts.
+   `tieops` `TIE_MAX_SEQ=N` gives N positions, not rounded; else the most
+   that fit, in steps of 512 ([the context](#the-context-by-itself))),
+   upload, derive layouts.
 3. allocate activations, states, RoPE tables, the forms the family's rows
    read (`pack_forms`; the dense rows keep the one-row Q8_1 form in the
    prompt rows' storage, `PF_SHARE_Q81`, as the dense engine does), the
@@ -1422,6 +1448,87 @@ type, stride, layout, M and K; activations to handles), `OPA_ROWS` = B, and
 layout, mode, B class, family, condition and predicate match. Adjacent
 stacked matmuls of one type merge into one call (q|k, gate|up) when their
 rows are adjacent in device memory.
+
+### Several requests in one pass (`tieops slots`)
+
+`runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Two
+programs use it, for the architectures in `s_sl_archs`: `tieops MODEL slots START P FILE [START P FILE ..]`, and the container's worker when it's started with `--slots N` (`gpu/bm/many.inc`, below).
+The container asks for one slot, so it still runs one request at a time.
+
+- The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
+- An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request: on its rows, on its part of the caches (`g_st_bytes` apart), and with a
+  state block of its own, `SL_BLOCK` bytes each from 0x400 on (`OPA_STATE`).  A request that writes takes the kernels for one token; RoPE and attention follow each other, so
+  fast mode's fused kernel takes them.  A piece takes a chunk's.
+- The writers' own calls run side by side (`encoders/qmd3_side.inc`): a lane a request, each lane's launches a chain with a semaphore, and the channel goes on when all have
+  released theirs.  What such a kernel keeps in scratch memory until it is done is a part of its own for each lane.  `TIE_LANES=0` leaves them one after the other.
+- The head runs once, on a row of each request that has a token to choose (`sl_head`).  Each token is then chosen on its own.
+- Matrix products take `exact_gemmf.inc`'s tiles of 64 matrix rows by 16 tokens, or by 8, for Q4_K, Q6_K and Q8_0: with so few tokens the time goes into reading the matrix, and a tile
+  reads each weight once.  Fast mode takes them too, with exact mode's norm, SwiGLU and int8 rows (`ops_rows_x`).  So only attention is fast mode's own there, and what a request gets from the
+  other ops doesn't depend on who runs beside it.  They're under test: `TIE_EXACT=t` or `TIE_FAST=t` takes them.  On an L4 ten requests of Qwen3-4B, gpt-oss-20b and Gemma 4 26B-A4B,
+  their prompts read in pieces, had in exact mode the bytes that each has alone.
+- A matrix that no tile takes, for example the head's when the vocabulary isn't a multiple of 64, is read once a token.
+- How far apart an activation's rows are goes by the op that wrote them last (`sl_now`), not by the size that the program declares: Gemma 4's q | k | v has another width in each kind of layer.
+- A mixture's experts are read by lists from 4 rows on (`TIE_LISTS=N`), an expert's weights once for all the rows that go to it.  With fewer rows each token's own product reads them.
+- Qwen3.5's and Qwen3.6's recurrent layers have a state for each request, zeroed when a new one comes.  RoPE by angles: a request's rows have theirs behind each other in the table that the
+  host writes (`sl_angles`, `sl_rope`).  An activation without rows, attention's scratch there, exists once for each request (`sl_whole`).
+- In fast mode a call that no exact row takes, for example a planar Q8_0 matrix, goes to fast mode's own rows.
+- Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`, `sl_kind`).  In exact mode a prompt's tokens read the Q8_0 rows of a layer that has Q6_K
+  matrices, a generated one the file's own rows, also beside others.
+  In a pass with both kinds such a matrix is two products (`sl_mat2`).  Its input is made for each when the op before it writes int8 rows alone, as exact mode's SwiGLU does.
+- So a request's logits in exact mode are the bytes that it has alone.
+- A prompt that comes while others write is read beside them, `TIE_PIECE` tokens a pass (64; 0: alone, before the others go on), one prompt at a time.  In fast mode a piece has at least 33 tokens:
+  attention's kernels for fewer don't write float32 rows.  A shorter prompt is read alone there.
+- While the same requests write and nobody's prompt is read, the graph stays.  Only state blocks and ids change.  `enc_again` first makes one graph of its two segments.  It's recorded again
+  when a request comes or ends, when attention's kernels change (`pack_regime`), or after any other graph recorded per run, which takes its place.
+- A request that is alone in a pass takes the ordinary decode graph.
+- `sl_ask` says no before anything runs, and the engine starts for one request at a time: for an architecture that isn't in `s_sl_archs`; for Gemma's E2B and E4B, whose last layers, with attention, are in the head's
+  graph; and for Gemma in fast mode, until a card has shown how far its answers together lie from those alone.  `TIE_SLOTS_UNTRIED=t` lets `tieops` try the last one.
+- A pass that doesn't fit is refused before anything is written (`sl_fits`): more than 16 requests with the piece's, more than 512 rows, a request twice, one that isn't there, a position past the context.
+
+`make test-gpu-slots` checks the bytes on the emulator against each request alone and against the contract's own model: requests that come and end at different passes, prompts that join in the middle and end
+inside a piece or on a piece of one token, a graph that is run again.  The lanes run in both orders, and a launch that touches what one beside it wrote is an error.  It also builds the runtime with the
+choice of rows made by their number, and has to find that; and it asks for passes that don't fit.
+`make fuzz-gpu-slots` does it at random, for every family: requests that come, write and end at any pass, and take each other's places (`TIE_SLOTS`), with what the last one left there or without (`X:FILE`, whose prompt it is).
+
+`gpu/bm/many.inc` keeps a record for each slot: its prompt, how much of it is read, who chooses its tokens, its counts.  `many_step` sends what each request chose, ends those that are done and runs one pass.
+The worker looks for frames between two passes, so a request comes, or is cancelled, within one pass.  A SCORE or a POINT runs alone, when no slot has a request; else it gets ERROR 13, as a GENERATE for a busy slot does.
+When a pass fails, each request in it ends with ERROR 16.
+Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in pieces.  In fast mode only whole chunks count, and a piece is none.
+Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
+`make test-gpu-slots-worker` checks the frames without a GPU.
+
+### The context by itself
+
+Without `TIE_MAX_SEQ` (the container: `CTX_LEN=auto`) `size_context` takes the most positions that fit the card's
+free memory beside the model, its buffers and the rows that the pack makes, in steps of 512 (`ctx_best`), 2,048 at
+least, and says how many (`ops: context N`).  It takes no more than
+
+- the model's own context, and 262,144 (`CTX_OWN`).  Phi's stays at 4,096: the engine doesn't read its factors for longer ones;
+- in exact mode what the kernels for shorter caches read: 40,960 (`CTX_X`), 32,768 for Gemma 4, 48,128 for Muse Glimmer and
+  Nemotron 3.5 Lightning, which have none past it.  gpt-oss, Inkling 2, Qwen3.5-4B and Qwen3.8-27B have 65,536, which older kernels
+  read.  `CTX_LEN` can ask for more, up to `pack_ctx_max`, and the engine's line says how many;
+- 32,768 for Qwen4, and for Qwen3.5's and 3.6's mixtures in exact mode.
+
+Fast mode's kernels are the same at every length.  A file that can have larger chunks (`g_rows_fit`) gets the largest
+that leave seven eighths of the power of two that fits beside the whole reserve with chunks of 512, so that a longer
+context makes no chunk of fast mode's smaller.  In exact mode they also have to leave 16,384
+positions, or 8,192 with chunks below the largest (`CTX_WANT`, `CTX_LEAST`).  Exact mode's kept experts'
+rows take what's free after the context.  `make test-gpu-contexts` records the graphs.
+
+*A number of your own.*  The container's `CTX_LEN=N` goes to `size_context` as `QE_MAX_SEQ` with bit 62 (`QE_SEQ_FIT`; `tieops`: `TIE_CTX_LEN=N`).
+The engine makes a context for N tokens, in whole steps of 512, if it fits, and no longer one: what a short context leaves goes to larger
+chunks and to exact mode's kept rows.  A long one gives up nothing for large chunks.  Where it doesn't fit beside them, they get
+shorter, down to 512 tokens, for Qwen4, Gemma 4 and Nemotron too.  If it still doesn't fit, the engine takes the longest that does and says
+so: `ops: context 23040, the most that fits into the GPU's free memory (60000 asked for)`.  It goes by the estimate that its own choice goes by, which
+is more than what it allocates, so a number that just fits can be refused.  `tieops`' `TIE_MAX_SEQ` doesn't ask whether it fits.
+
+The no-OS image takes `ctx=N` from its `LLM.CFG` in the same way (`gpu/bm/engine.asm`, `ctx_cfg`).  Without the line, which is how every image is built, the engine chooses by itself.  When there are fewer tokens than
+asked for, the console says why: they are the model file's own (`gpu engine: ctx=300000: the context is 262144, the model file's own`), or the most that fit.  `/v1/models` and a receipt's `settings.context` have the
+context that there is.  `sh scripts/gpu/test_receipt.sh ctx` holds the image to the container under QEMU, without a GPU.
+
+With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
+recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
+says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
 
 ## Kernel packs
 
@@ -2940,7 +3047,7 @@ has run a row, it becomes a `ROW` or an `EROW`. Today these are the Mamba-2 mode
 fast rows but Nemotron 3 Nano 4B's. `GROW` and `GXROW` are such rows too, which some GPUs
 take with some of Gemma 4's models ([there](#gemma-4-12b-31b-26b-a4b)). Gemma 4's other rows have run, but not with every
 model of the family: `gm_ran` (`gemma_args.inc`) lists the ones that start,
-`GPU_RAN` in `scripts/tie` the ones that it builds.
+`gpuRan` in `server/internal/imagebuild/gpu.go` the ones that it builds.
 A model that ran on some GPUs only is kept to them by `x_ran`
 (`exact_moe_args.inc`): the mixtures of experts and Nemotron 3 Nano 4B in exact
 mode, Muse Glimmer and gpt-oss in both.
@@ -3187,7 +3294,7 @@ of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
 shape, `synth-q35-27b.gguf`, with the CPU engine.  The engine starts with a 27B
 file where one has run, fast mode on the A10G, L4 and L40S and exact mode on the
 L40S, and only if its `ssm_alpha` is quantized (`q35_untried` and `q35_ran` in
-`runtime/ops/prog.asm`).  It refuses other files with an MTP block everywhere, and `scripts/tie build --gpu` refuses what no card starts with.  For a
+`runtime/ops/prog.asm`).  It refuses other files with an MTP block everywhere, and `tie build --gpu` refuses what no card starts with.  For a
 test, `TIE_FAST=t` starts fast mode (tieops, tie-gpu) and `TIE_EXACT=t` exact mode
 (tieops).  F32 `ssm_alpha` and
 `ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
@@ -4162,7 +4269,7 @@ took at most 21,236 MiB.
 E2B and E4B are refused at the start, because no card has run them.  `TIE_FAST=t` and `TIE_EXACT=t` start them for a test.  On the
 emulator small files with their layers give the CPU engine's bytes in exact mode, and files with the
 real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack has none of these kernels, so Gemma 4 does not start there either; on Blackwell
-26B-A4B is under test ([above](#mixtures-on-blackwell)), and the others don't start.
+26B-A4B runs on an RTX PRO 4500 ([above](#mixtures-on-blackwell)), and the others don't start.
 
 Memory: a tieops without a GPU was given files with the models' shapes and
 an assumed Q4_K_M mix of types.  It asked for this much:

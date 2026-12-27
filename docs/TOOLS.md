@@ -1,0 +1,108 @@
+# Tools
+
+`POST /v1/chat/completions` takes OpenAI's `tools`.  The model can then answer with calls of your functions instead of text, your program runs them, and you send the results back in the next request.  Every finished call names one of your functions, and its arguments are JSON that parses and fits that function's schema.
+
+It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, gpt-oss, Muse Glimmer 1.5, Gemma 4 (26B-A4B and 31B) and Nemotron 3.5 Lightning, on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next, Qwen3-Coder, Nemotron 3 and Granite among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
+
+```bash
+curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "messages": [{"role": "user", "content": "What is the weather in Paris?"}],
+  "tools": [{"type": "function", "function": {
+    "name": "get_weather",
+    "description": "The current weather in a city",
+    "parameters": {"type": "object",
+      "properties": {"city": {"type": "string"}, "unit": {"enum": ["celsius", "fahrenheit"]}},
+      "required": ["city"]}}}]}'
+```
+
+An answer with a call has `finish_reason` `"tool_calls"`:
+
+```json
+{"role": "assistant", "content": null, "tool_calls": [
+  {"id": "call_5467fa3aa7034069af3f3d8e", "type": "function",
+   "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}
+```
+
+Send that message back as it is, and after it one message for each call: `{"role": "tool", "tool_call_id": "call_5467…", "content": "18 degrees"}`.
+
+## Request
+
+| Field | |
+|---|---|
+| `tools` | up to 128 functions.  A name has at most 64 letters, digits, `_` and `-`.  A function without `parameters` takes none |
+| `tool_choice` | `auto` (the default): the model decides.  `required`: at least one call.  `{"type": "function", "function": {"name": …}}`: one call of this function.  `none`: no call, and the model doesn't read the functions either |
+| `parallel_tool_calls` | `false`: at most one call in an answer.  gpt-oss never makes more than one |
+| `strict`, in a function | `true`: a schema with a part that TIE [can't enforce](#the-schema) is refused |
+| `messages` | an assistant message may have `tool_calls`, and `reasoning_content`.  A `tool` message must follow the message whose call it answers |
+
+`tools` can't be combined with `response_format`.  The older `functions`, custom tools, a provider's built-in tools and `allowed_tools` are refused.
+
+## What the answer guarantees
+
+- A finished call has the name of one of your functions, and arguments that parse and fit its schema.  That holds for every `tool_choice`.  Without `strict`, a header names each part of a schema that the answer [isn't held to](#the-schema).
+- With `required` or a function's name, the answer doesn't end before there is a call.  With `none`, there is none.
+- `finish_reason` `"length"` means that `max_tokens` or the context ended the answer.  Its last call may be cut off then, so don't run it before you have parsed its arguments.
+- What the model says before a call is in `content`, which is `null` when there is nothing.  What it thought is in `reasoning_content`.  Send that back too: gpt-oss reads its thoughts again until it has answered.
+
+That the arguments fit doesn't mean that they are right, or that the call is a good idea.  Treat them like any other input.
+
+Streaming sends a call in pieces, as OpenAI does: first its `index`, `id` and name, then its arguments.  `logprobs` cover the text in `content`, not the calls.
+
+## The schema
+
+A function's schema is held to the subset in [STRUCTURED.md](STRUCTURED.md#the-schema-subset).  What isn't in it depends on `strict`:
+
+- With `"strict": true` the request is a 400 that names the function and the place.
+- Without, that part is let go and everything else still holds.  A keyword TIE doesn't know is ignored.  If a part can't be compiled at all, any value of its type may stand there.  The answer has a header that says so:
+
+```
+Tie-Tools-Notes: get_weather: schema/when: unsupported keyword "contentEncoding"
+```
+
+A schema of more than 16 KiB counts as such a part: without `strict`, the arguments are then any JSON object.  So does one that can't end within 63 levels, one less than in [STRUCTURED.md](STRUCTURED.md#the-schema-subset).
+
+An object never gets names that aren't in its `properties`, whatever `additionalProperties` says.  One without `properties` takes any, and a schema in `additionalProperties` holds for each of their values.  A name in `required` that isn't in `properties` is a part that can't be enforced.
+
+### Qwen3.5 to Qwen4, Nemotron 3.5 Lightning and Muse Glimmer: give every parameter a type
+
+These models write each argument by itself, and a text without quotes.  You get JSON all the same.  But where the schema allows a text and something else, the model's `5` could be either.  TIE then takes it as follows:
+
+- What starts with `{` or `[` is an object or an array, if the schema allows one there.
+- `null` alone is null, if the schema allows it.
+- Everything else is a text.  With `{"type": ["string", "integer"]}`, or without any `type`, you get `"5"` and not `5`.
+
+That goes for a function's own parameters, not for what lies inside an object or an array.  With these models a parameter's name can't contain `>` or a control character, and has at most 1,024 bytes.  A text can't contain a line that starts with `</parameter>`.  A schema that asks for one of these is treated like any other part that can't be enforced.
+
+Muse Glimmer has other tags, and so other exceptions.  A parameter's name can't contain `"`, `&`, `'`, `<`, `>` or a control character.  A text can't contain `</atem:parameter>`, and one with a `pattern` never contains `<`.  A function can't be named `self`, `commentary` or `user`: those are the names that this model sends its other messages to.
+
+### Gemma 4: names, and a text beside a call
+
+Gemma 4 writes names without quotes, and an object's members in the order of their names.  So no name in a schema, at any depth, can contain `:`, `,`, `{`, `}`, `[`, `]` or a control character, or have more than 1,024 bytes.  A text can't contain a control character other than a tab or a line's end.  A schema that asks for one of these is treated like any other part that can't be enforced.
+
+When Gemma 4 writes a text and then calls, and you send that message back with the results, its template puts the text after the results and closes the model's turn.  The prompt ends there, without the start of a new turn.  TIE writes what the template writes.  To have the model go on in its turn, leave that message's `content` empty.
+
+## How it works
+
+The functions go into the prompt in the words of the model's own chat template, byte for byte what the template writes.  With Nemotron 3.5 Lightning there is one exception: an earlier answer that you send back with only one of the tags `<think>` and `</think>` in its `content`.  Send thoughts in `reasoning_content` instead.  Text from you or a tool can't pass for the template's control tokens.
+
+The model's text and thoughts are free.  From the token on that starts a call, the engine allows only what continues that call: the model's own form, then a value of the chosen function's schema.  It's the engine that also takes the answer apart, so nothing is searched for in the text afterwards, and a call that is merely quoted in the text stays text.
+
+In exact mode the CPU engines and the GPU give the same bytes, calls included.
+
+## Receipts
+
+A [receipt](RECEIPTS.md) covers the tokens as the model wrote them.  For an answer with calls or reasoning it also has `output.calls_sha256` and `output.reasoning_sha256`, so a changed argument is found without running the model.  A call's `id` is made up by the server for each answer and isn't covered.
+
+## Limits
+
+- The functions are part of the prompt and take room in the context.  A handful of functions with descriptions is easily a thousand tokens, and results come on top.
+- The model decides which function fits.  A small one can choose badly; what it can't do is write a call that doesn't parse.
+
+## Tests
+
+| | |
+|---|---|
+| `server/tools_test.go` | the prompts against the models' own templates, run by jinja2: recorded conversations, and new random ones |
+| `server/toolcalls_test.go` | programs and answers against `scripts/jgram_ref.py`, whole and streamed; refusals; receipts |
+| `make test-jgram` | the grammar on x86 and ARM64 against the same reference: every mask, check and event of random programs, and damaged ones |
+| `scripts/gpu/test_choice.sh` | the GPU container's engine against the CPU engine, without a GPU: the same answers, receipts and refusals |

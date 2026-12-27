@@ -931,12 +931,11 @@ REQUESTS = [
     ("no messages", {"messages": []}),
     ("missing messages", {"max_tokens": 5}),
     ("last not user", {"messages": [U("a"), {"role": "assistant", "content": "b"}]}),
-    ("bad role", {"messages": [U("a"), {"role": "tool", "content": "x"}, U("b")]}),
+    ("bad role", {"messages": [U("a"), {"role": "wizard", "content": "x"}, U("b")]}),
     ("content missing", {"messages": [{"role": "user"}]}),
     ("content a number", {"messages": [U("a"), {"role": "user", "content": 5}]}),
     ("n = 2", {"messages": [U("a")], "n": 2}),
     ("stop", {"messages": [U("a")], "stop": ["x"]}),
-    ("tools", {"messages": [U("a")], "tools": [{"type": "function"}]}),
     ("max_tokens 0", {"messages": [U("a")], "max_tokens": 0}),
     ("max_tokens too large", {"messages": [U("a")], "max_tokens": 100000}),
     ("temperature 3", {"messages": [U("a")], "temperature": 3}),
@@ -1124,12 +1123,17 @@ def cmd_server(args):
         fails += vec_compare(args, bport, gport)
         if args.vec_only:
             return fails
-        # logprobs: the Go front end answers them, the image refuses them
-        a = post(bport, "/v1/chat/completions", {"messages": [U("a")], "logprobs": True})
-        da = digest(a[0], a[1], a[2], False)
-        ok = da == (400, "invalid_request_error", "unsupported_parameter", "logprobs")
-        print("%s logprobs refused by the image          %s" % ("ok  " if ok else "FAIL", da))
-        fails += 0 if ok else 1
+        # what the Go front end answers and the image refuses: logprobs, and calls of functions (docs/TOOLS.md)
+        f = [{"type": "function", "function": {"name": "now"}}]
+        for name, body, code, param in (
+                ("logprobs", {"messages": [U("a")], "logprobs": True}, "unsupported_parameter", "logprobs"),
+                ("tools", {"messages": [U("a")], "tools": f}, "unsupported_parameter", "tools"),
+                ("a function's result", {"messages": [U("a"), {"role": "tool", "tool_call_id": "1", "content": "x"}]}, "invalid_value", "messages[1].role")):
+            a = post(bport, "/v1/chat/completions", body)
+            da = digest(a[0], a[1], a[2], False)
+            ok = da == (400, "invalid_request_error", code, param)
+            print("%s %-40s %s" % ("ok  " if ok else "FAIL", name + " refused by the image", da))
+            fails += not ok
         fails += server_only(args, bport)
         # curl, as a client we did not write (sends Expect: 100-continue for large bodies)
         if shutil.which("curl"):
@@ -1316,7 +1320,7 @@ def cmd_receipt(args):
             for n, d in (("req", req), ("ans", post(made, "/v1/chat/completions", req)[2])):
                 with open(os.path.join(tmp, n), "wb") as f:
                     f.write(d)
-            r = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "..", "scripts", "tie"), "replay",
+            r = subprocess.run([os.path.join(HERE, "..", "..", "..", "build", "tie"), "replay",      # (make tie)
                                 os.path.join(tmp, "ans"), os.path.join(tmp, "req"), "--url", "http://127.0.0.1:%d" % on],
                                capture_output=True, text=True)
             says = (r.stdout + r.stderr).strip()
@@ -1507,8 +1511,36 @@ def token_test(args, model):
     return fails
 
 
-def cmd_echo(args):
+def cfg_numbers(args):
+    """A number in LLM.CFG that is none ("8k" isn't 8): the console names the line, before and after
+    the firmware is left, nothing is served and the machine ends. "auto" and plain digits serve."""
     fails = 0
+    base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
+    for lines, line in (("ctx=8k\n", "ctx=8k"), ("slots=4\nctx=\n", "ctx="), ("threads=-1\n", "threads=-1"), ("slots=two\n", "slots=two"), ("ctx=autos\n", "ctx=autos"),
+                        ("queue=auto\n", "queue=auto"), ("port=80 80\n", "port=80 80"), ("max_tokens=1e3\n", "max_tokens=1e3"), ("stop_ms=2s\n", "stop_ms=2s"),
+                        ("ctx=9999999999999999999\n", "ctx=9999999999999999999"), ("ctx=" + "x" * 300 + "\n", "ctx=" + "x" * 40),
+                        ("ctx=auto\nthreads=auto\nslots=auto\nmax_tokens=auto\n", None), ("ctx=4096\nthreads=0\nslots=2\nmax_tokens=007\nqueue=0\nstop_ms=500\n", None)):
+        port = free_port()
+        m = Machine(args, base + lines, 1, None, args.machine[0], net_port=port)
+        try:
+            if line is None:
+                m.wait_for(b"http: listening")
+                ok = post(port, "/healthz", None, method="GET")[0] == 200 and b"is unclear" not in m.serial()
+            else:
+                want = ('error: this line of LLM.CFG is unclear: "%s": digits alone' % line).encode()
+                s = m.wait_exit()
+                ok = s.count(want) >= 2 and b"http: listening" not in s and b"*** " not in s
+            print("%s LLM.CFG with %s: %s" % ("ok  " if ok else "FAIL", " ".join(lines.split("\n")[:-1])[:60], "refused" if line else "serves"))
+            if not ok:
+                print(m.serial().decode("latin1")[-1500:])
+            fails += not ok
+        finally:
+            m.close()
+    return fails
+
+
+def cmd_echo(args):
+    fails = cfg_numbers(args)
     port = free_port()
     smp = args.smp[-1]
     m = Machine(args, "mode=server\nport=8080\nmodel=LLM.CFG\n", smp, None, args.machine[0], net_port=port)

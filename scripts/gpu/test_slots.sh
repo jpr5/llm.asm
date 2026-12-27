@@ -1,0 +1,49 @@
+#!/bin/sh
+# test_slots.sh [CASE..] -- several requests in one pass of the model (gpu/bm/runtime/ops/slots.inc), without a GPU: tieops
+# against the tracing NVRM, its launches on the SASS emulator, on aarch64/tests/gen_gguf.py's synth-g4-turns.gguf (a Q4_K_M
+# file's types, layer after layer).  In exact mode each request's logits are the bytes it has alone and the contract's; and a tieops built
+# with -DSL_PLANT, which reads a prompt's rows for several generated tokens, is found out.  scripts/gpu/test_slots.py has the rest.
+# SLOTS_DIR: a folder with synth-g4-turns.gguf (else it is made).
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+out=$top/build/gpu/slots; mkdir -p "$out"
+gg=${SLOTS_DIR:-$out/gguf}
+[ -f "$gg/synth-g4-turns.gguf" ] || python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
+sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+# (the planted one: prog.asm again, linked in the other's place, which then comes back)
+o=$top/build/gpu/ops; s=$top/build/gpu/ops-src; k=$s/00-engine/kernels/sm86
+prog() {
+	nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS -DSTATE_VRAM "$1" -I"$o/" -I"$top/gpu/bm/runtime/ops/" -I"$top/gpu/bm/kernels/sm86/" \
+		-I"$k/dense/" -I"$k/qwen35-moe/" -I"$s/shared/" -o "$2" "$top/gpu/bm/runtime/ops/prog.asm"
+}
+prog -DSL_PLANT "$out/prog-plant.o"
+# (what sl_step refuses: slots_fits.asm in the place of tieops' main)
+prog -DSL_FITS "$out/prog-fits.o"
+nasm -Werror -f elf64 -I"$top/gpu/bm/runtime/ops/" -o "$out/fits.o" "$top/scripts/gpu/slots_fits.asm"
+d=$k/dense/build
+ld -static -nostdlib -z noexecstack -z muldefs -o "$out/slots-fits" "$out/fits.o" "$o/linux_main.o" "$out/prog-fits.o" "$o/graph.o" "$o/qmd3.o" \
+	"$o/ops_pack.o" "$o/tok.o" "$o/programs.o" "$d/kernels_sm86.o" "$o/q35_kernels.o" "$o/ma_kernels.o" "$o/ma_moe.o" "$d/gguf_loader.o" \
+	"$d/tokenizer_gguf.o" "$d/pretok.o" "$d/math.o" "$d/tokenizer.o" "$d/nvrm.o" "$d/syscalls.o"
+python3 "$top/scripts/gpu/test_slots.py" --fits "$out/slots-fits"
+# (which files sl_ask turns down: nothing runs then)
+fam=${FAM_DIR:-$out}
+for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
+echo 300,301,302,303 > "$out/ids"
+ask() { # WANTED MODEL VAR=VALUE..: does it take two requests?
+	w=$1 m=$2; shift 2
+	(cd "$out" && env TIE_CACHED=1 TIE_MAX_SEQ=64 "$@" ./tieops-trace "$fam/$m.gguf" slots 0 2 ids 0 3 ids > ask.txt 2>&1) && r=yes || r=no
+	[ $r = $w ] && { [ $r = yes ] || grep -q "several requests at a time: not" "$out/ask.txt"; } || { echo "test_slots.sh: $m $*: $r, not $w"; cat "$out/ask.txt"; exit 1; }
+}
+ask no synth-gm-e2q TIE_EXACT=t; ask no synth-gm-e2q TIE_FAST=t TIE_SLOTS_UNTRIED=t
+ask no synth-gm-a4q TIE_FAST=t; ask yes synth-gm-a4q TIE_FAST=t TIE_SLOTS_UNTRIED=t; ask yes synth-gm-a4q TIE_EXACT=t
+echo "test_slots.sh: which files are turned down: ok"
+mv "$o/prog.o" "$out/prog-kept.o"
+trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT
+cp "$out/prog-plant.o" "$o/prog.o"
+TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-plant" > /dev/null
+python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$gg/synth-g4-turns.gguf" --planted "$out/tieops-plant" "$@"
+# (a sliding layer's ring has room for a prompt's chunk and no more: a piece may not be longer)
+TIE_CHUNK=40 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gm-a4q.gguf" --alone 0:3:4,1:130:1@64
+# (a pass of exactly as many launches as go out while the rest is recorded, qmd3.asm enc_split_at, some of them side by side: it runs once)
+TIE_LISTS=64 TIE_LANES=1 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss-q8.gguf" --alone 0:1:4,1:3:1,1:5:1@2

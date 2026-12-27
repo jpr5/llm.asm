@@ -13,7 +13,7 @@
 ;   tieops MODEL.gguf bench PP TG R prefill of PP tokens and TG decoded
 ;                                   tokens after them, R runs, times
 ;                                   (stderr)
-;   tieops MODEL.gguf encode FILE   FILE's bytes through the tokenizer: IDS
+;   tieops MODEL.gguf encode FILE [FILE ..]  each FILE's bytes (64 KiB at most) through the tokenizer: IDS, a line a file
 ;   tieops MODEL.gguf score FILE LEN FIRST STEP [FIRST STEP ..]
 ;                                   FILE's ids as sequences of LEN, each from
 ;                                   an empty context: a prompt call of FIRST
@@ -28,13 +28,46 @@
 ;                                   another form of it, or it was fused):
 ;                                   nothing, a line that says so, and exit
 ;                                   status 1 at the end
-; ids, bench, score and probe end with a line and exit status 1 when the ids do
+;   tieops MODEL.gguf slots START P FILE [START P FILE ..]   up to 16 requests in
+;                                   one pass of the model (runtime/ops/
+;                                   slots.inc; Qwen3): each one's first P ids of
+;                                   FILE are its prompt, the rest its generated
+;                                   tokens, one a pass. It comes before pass START;
+;                                   when others write then, its prompt is read
+;                                   beside them, TIE_PIECE=N tokens a pass (1..400;
+;                                   64), after the prompts that came before it, or
+;                                   (TIE_PIECE=0, or fast mode and fewer than 33
+;                                   tokens) alone; the logits after the prompt and every
+;                                   token to TIE_DUMP_LOGITS, in the order of the
+;                                   lines "SLOT request ids-read token" on stdout.
+;                                   TIE_MAX_SEQ: the context of each.  TIE_SLOTS=N (2..16):
+;                                   only N places, and a request waits until one is free
+;                                   and takes what the one before it left there; without
+;                                   it each has a place of its own.  X:FILE: X's prompt, a
+;                                   letter: it begins where it parts from X's last one in
+;                                   its place (again), and "KEPT request place kept" on
+;                                   stdout says so; -:FILE, or FILE alone, nobody's.
+;                                   TIE_SLOTS_UNTRIED=t: for a test, also what the
+;                                   runtime refuses until its numbers are settled
+;   tieops MODEL.gguf again FILE N [FILE N ..]   prompts after each other, N
+;                                   tokens written after each: one begins where
+;                                   it parts from what the cache holds (runtime/
+;                                   ops/prefix.inc).  A line each on stdout, "AGAIN
+;                                   kept of ids: tokens", and how long the rest
+;                                   took to read on stderr; the logits after the
+;                                   prompt and every token to TIE_DUMP_LOGITS.
+;                                   X:FILE: X's prompt, a letter; -:FILE
+;                                   nobody's; FILE alone a's
+; ids, bench, score, slots, probe and again end with a line and exit status 1 when the ids do
 ; not fit the context.
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
 ;                                   upstream qwen35 --bench's measure)
-; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
+; Environment: TIE_MAX_SEQ=N sizes the context to N positions, fit or not; TIE_CTX_LEN=N as the container's CTX_LEN
+; does, as far as they fit; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
+; TIE_STEP=N (again): exact mode goes on from a multiple of N, a power of two (default
+; 128; a test knob);
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..2048; a test knob);
 ; TIE_SMS=N the kernels' work divided among N of the GPU's SMs (a test knob:
 ; fast mode's sums of split tiles round differently, scripts/quality/
@@ -44,6 +77,7 @@
 ; TIE_EMBED=PATH (ids, an embedding program: qwen3e) the head's output there,
 ; L2-normalised as the CPU engines' --embed (the ids end with the token the
 ; CPU's --embed appends, <|endoftext|>);
+; TIE_FREE_MB=N: the engine takes the card to have N MiB free (a test knob);
 ; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_CACHED=1 asks for system
 ; memory that the CPU caches, as the container does (family.asm: the model's
 ; upload takes seconds, not most of a minute); TIE_EXACT=1 records in exact
@@ -52,7 +86,8 @@
 ; fast ones (PM_FTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them). TIE_LANES=0: no launches side by side
-; (runtime/ops/graph.asm "Lanes"), 1: not in a prompt's chunk. TIE_PLE=PATH: a second GGUF mapped beside
+; (runtime/ops/graph.asm "Lanes"), 1: not in a prompt's chunk. TIE_LISTS=N (slots):
+; a mixture's experts by lists from N rows on (4), else by a GEMV a row. TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
 ; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
 ; docs/QWEN4.md "Drafting").
@@ -85,7 +120,7 @@ default rel
 %define LO_STEP         40
 %define LO_INFO         56
 %define LI_CTX_MAX      24
-%define MAX_IDS         65536
+%define MAX_IDS         262144
 %define PROF_BYTES      (64 << 20)      ; TIE_PROF's buffer: the encoder's per-slot
                                         ; table (enc_prof_meta bytes), then records
 
@@ -233,12 +268,23 @@ _start:
     mov rax,'TIE_ALLO'                  ; TIE_ALLOC_LOG=1: every GPU allocation
     cmp [rsi],rax                       ; on stderr
     jne .maxseq
-    cmp byte [rel nullfam],0
-    jne .env
     lea rax,[rel log_alloc]
     mov [rel env+QE_GPU_ALLOC],rax
     jmp .env
 .maxseq:
+    mov rax,'TIE_FREE'                  ; TIE_FREE_MB=N
+    cmp [rsi],rax
+    jne .free_no
+    cmp dword [rsi+8],'_MB='
+    jne .env
+    push rcx
+    lea rdi,[rsi+12]
+    call parse_u64
+    pop rcx
+    shl rax,20
+    mov [rel env+QE_VRAM_FREE],rax
+    jmp .env
+.free_no:
     mov rax,'TIE_SPLI'                  ; TIE_SPLIT=N: a chunk graph's first
     cmp [rsi],rax                       ; segment (0: one segment)
     jne .maxseq3
@@ -353,6 +399,19 @@ _start:
     mov [rel env+QE_MAX_SEQ],rax
     jmp .env
 .maxseq9:
+    mov rax,'TIE_CTX_'                  ; TIE_CTX_LEN=N: as the container asks for one (0: the engine's choice)
+    cmp [rsi],rax
+    jne .maxseq9b
+    cmp dword [rsi+8],'LEN='
+    jne .env
+    push rcx
+    lea rdi,[rsi+12]
+    call parse_u64
+    pop rcx
+    bts rax,62
+    mov [rel env+QE_MAX_SEQ],rax
+    jmp .env
+.maxseq9b:
     mov rax,'TIE_EMBE'                  ; TIE_EMBED=PATH: as TIE_DUMP_LOGITS,
     cmp [rsi],rax                       ; the head's output L2-normalised
     jne .maxseq10                       ; first (an embedding program's)
@@ -404,7 +463,7 @@ _start:
 .maxseq14:
     mov rax,'TIE_KEEP'                  ; TIE_KEEP_MB=N
     cmp [rsi],rax
-    jne .maxseq15
+    jne .keep_no
     cmp dword [rsi+8],'_MB='
     jne .env
     push rcx
@@ -415,11 +474,29 @@ _start:
     cmp rax,rdx
     cmova rax,rdx
     inc eax
-    extern ops_keep
-    mov [rel ops_keep],eax
+    extern ops_keep_mb
+    mov [rel ops_keep_mb],eax
+    jmp .env
+.keep_no:
+%endif
+    mov rax,'TIE_STEP'                  ; TIE_STEP=N: exact mode goes on from a multiple of N (again)
+    cmp [rsi],rax
+    jne .maxseq15
+    cmp byte [rsi+8],'='
+    jne .env
+    extern ops_keep_step
+    push rcx
+    lea rdi,[rsi+9]
+    call parse_u64
+    pop rcx
+    lea rdx,[rax-1]                     ; a power of two
+    test rax,rdx
+    jnz .env
+    test rax,rax
+    jz .env
+    mov [rel ops_keep_step],eax
     jmp .env
 .maxseq15:
-%endif
     mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped
     jne .maxseq11
@@ -466,7 +543,66 @@ _start:
     mov [rel env+QE_GPU_ALLOC],rax
     jmp .env
 .maxseq12:
+%ifdef OPS_SLOTS
+    mov rax,'TIE_PIEC'                  ; TIE_PIECE=N (slots)
+    cmp [rsi],rax
+    jne .piece_no
+    cmp word [rsi+8],'E='
+    jne .env
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    cmp rax,400                         ; (a chunk has 512 rows: with 32 more, and the writers)
+    ja .env
+    mov [rel sr_piece],eax
+    jmp .env
+.piece_no:
+    mov rax,'TIE_SLOT'                  ; TIE_SLOTS=N (slots)
+    cmp [rsi],rax
+    jne .places_no
+    cmp word [rsi+8],'S='
+    jne .places_no                      ; (TIE_SLOTS_UNTRIED)
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    cmp rax,16
+    ja .env
+    cmp eax,2
+    jb .env
+    mov [rel sr_places],eax
+    jmp .env
+.places_no:
+%endif
 %ifdef OPS_DRAFT
+%ifdef OPS_SLOTS
+    mov rax,'TIE_SLOT'                  ; TIE_SLOTS_UNTRIED=t
+    cmp [rsi],rax
+    jne .untried_no
+    mov rax,'S_UNTRIE'
+    cmp [rsi+8],rax
+    jne .env
+    cmp dword [rsi+16],'D=t'            ; (and the 0 at its end)
+    jne .env
+    extern sl_untried
+    mov dword [rel sl_untried],1
+    jmp .env
+.untried_no:
+    mov rax,'TIE_LIST'                  ; TIE_LISTS=N (slots)
+    cmp [rsi],rax
+    jne .lists_no
+    cmp word [rsi+8],'S='
+    jne .env
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    extern sl_lists
+    mov [rel sl_lists],eax
+    jmp .env
+.lists_no:
+%endif
     mov rax,'TIE_LANE'                  ; TIE_LANES=0
     cmp [rsi],rax
     jne .lanes_no
@@ -507,6 +643,39 @@ _start:
     shr rax,4
     mov [rel enc_prof_cap],rax
 .noprof:
+%ifdef OPS_SLOTS
+    mov rax,[rel argv]                  ; "slots": as many as there are, before the buffers are made
+    mov rax,[rax+16]
+    lea rcx,[rax+4]
+    cmp byte [rel nullfam],0
+    cmovne rax,rcx                      ; ("nullslots")
+    cmp dword [rax],'slot'
+    jne .one
+    mov rax,[rel argc]
+    sub rax,3
+    xor edx,edx
+    mov ecx,3
+    div rcx
+    test edx,edx
+    jnz usage
+    test eax,eax
+    jz usage
+    cmp eax,16
+    ja usage
+    extern sl_n, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
+    extern sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
+    extern ops_failed
+    mov [rel ngot],rax                  ; (the requests)
+    mov ecx,[rel sr_places]
+    cmp eax,ecx
+    cmova eax,ecx
+    mov [rel sl_n],eax
+    xor eax,eax
+    cmp [rel dump_path],rax
+    setne al
+    mov [rel sl_keep],eax
+.one:
+%endif
     call sys_clock_ns
     mov r14,rax
     lea rdi,[rel env]
@@ -542,6 +711,12 @@ _start:
     je score
     cmp dword [rax],'prob'
     je probe
+%ifdef OPS_SLOTS
+    cmp dword [rax],'slot'
+    je slots
+%endif
+    cmp dword [rax],'agai'
+    je again
     cmp dword [rax],'lben'
     jne .ids
     mov byte [rel lbench],1             ; llama-bench's: the steps from an empty context
@@ -740,11 +915,15 @@ null_wait:
     ret
 
 ; ---------------------------------------------------------------------------
-; encode FILE: the file's bytes through the model's tokenizer (llm_ops
-; encode, no template); prints IDS:a,b,c
+; encode FILE [FILE ..]: each file's bytes through the model's tokenizer (llm_ops
+; encode, no template; 64 KiB of text at most); prints IDS:a,b,c, a line a file
 encode:
+    mov r14d,3                          ; argv: FILE
+.file:
     mov rax,[rel argv]
-    mov rdi,[rax+24]
+    mov rdi,[rax+r14*8]
+    push r14
+    push r14
     call sys_openat_ro
     test rax,rax
     js usage
@@ -792,6 +971,11 @@ encode:
 .d: mov edi,1
     lea rsi,[rel s_nl]
     call write_cstr
+    pop r14
+    pop r14
+    inc r14
+    cmp r14,[rel argc]
+    jb .file
     xor edi,edi
     call sys_exit_group
 
@@ -1029,6 +1213,443 @@ score:
     xor edi,edi
     call sys_exit_group
 
+%ifdef OPS_SLOTS
+; slots START P FILE ..: the header's
+slots:
+    cmp qword [rel ngot],1              ; (one alone is every model's)
+    je .can
+    call sl_room
+    test eax,eax
+    jz .fail                            ; (it said why)
+.can:
+    mov byte [rel dump_steps],1         ; one file for every dump
+    xor r14d,r14d                       ; the requests
+    xor r15d,r15d                       ; ids of all
+.arg:
+    imul ebp,r14d,3
+    mov rax,[rel argv]
+    lea rbp,[rax+rbp*8+24]
+    mov rdi,[rbp]
+    call parse_u64
+    lea rcx,[rel sr_start]
+    mov [rcx+r14*4],eax
+    mov rdi,[rbp+8]
+    call parse_u64
+    test rax,rax
+    jz usage
+    lea rcx,[rel sr_p]
+    mov [rcx+r14*4],eax
+    push rax
+    mov rdi,[rbp+16]
+    push r14
+    push r15
+    call slots_whose
+    lea r9,[rel genbuf]
+    call read_ids
+    pop r15
+    pop r14
+    pop rax
+    cmp rax,rbx
+    ja usage
+    lea rax,[r15+rbx]
+    cmp rax,MAX_IDS
+    ja usage
+    lea rcx,[rel sr_at]
+    mov [rcx+r14*4],r15d
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+r15*4]
+    lea rsi,[rel genbuf]
+    mov ecx,ebx
+    rep movsd
+    add r15d,ebx
+    lea rcx,[rel sr_end]
+    mov [rcx+r14*4],r15d
+    lea rdi,[rbx+1]                     ; (every id is read)
+    call check_fit
+    inc r14
+    cmp r14,[rel ngot]
+    jb .arg
+    xor r13d,r13d                       ; the pass
+.pass:
+    ; the requests that have come: the prompt read whole when nobody writes (or it can't be in
+    ; pieces), else it is the reader, when there is none
+    xor r12d,r12d
+.in:
+    lea rcx,[rel sr_live]
+    cmp byte [rcx+r12],0
+    jne .in_n
+    lea rcx,[rel sr_start]
+    cmp [rcx+r12*4],r13d
+    ja .in_n
+    cmp dword [rel sr_reader],0
+    jne .in_n
+    mov ebx,r12d                        ; its place: its own, or the first that no one has any more
+    cmp dword [rel sr_places],16
+    ja .place
+    xor ebx,ebx
+.free:
+    xor eax,eax
+.has:
+    lea rcx,[rel sr_live]
+    movzx edx,byte [rcx+rax]
+    dec edx
+    cmp edx,1                           ; (it writes, or its prompt is read)
+    ja .has_n
+    lea rcx,[rel sr_slot]
+    cmp [rcx+rax*4],ebx
+    jne .has_n
+    lea rcx,[rel sr_at]                 ; (and has a token left)
+    mov ecx,[rcx+rax*4]
+    lea rdx,[rel sr_end]
+    cmp ecx,[rdx+rax*4]
+    jb .taken
+.has_n:
+    inc eax
+    cmp rax,[rel ngot]
+    jb .has
+    jmp .place
+.taken:
+    inc ebx
+    cmp ebx,[rel sl_n]
+    jb .free
+    jmp .in_n
+.place:
+    lea rcx,[rel sr_slot]
+    mov [rcx+r12*4],ebx
+    lea rcx,[rel sr_of]
+    mov [rcx+rbx*4],r12d
+    mov edi,ebx
+    call sl_select
+    imul eax,r12d,3                     ; whose prompt it is
+    mov rcx,[rel argv]
+    mov rdi,[rcx+rax*8+24+16]
+    call slots_whose
+    test rdx,rdx
+    jnz .owned
+    call [rel ops+LO_RESET]
+    jmp .empty
+.owned:
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+rax*4]
+    lea rcx,[rel sr_p]
+    mov esi,[rcx+r12*4]
+    extern ops_keep
+    call ops_keep
+    lea rcx,[rel sr_p]
+    sub [rcx+r12*4],eax
+    lea rcx,[rel sr_at]
+    add [rcx+r12*4],eax
+    push rax
+    push rbx
+    mov edi,1
+    lea rsi,[rel s_sl_of]
+    call write_cstr
+    mov esi,r12d
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov rsi,[rsp]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov rsi,[rsp+8]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    pop rbx
+    pop rax
+.empty:
+    xor eax,eax                         ; does anyone write?
+    xor edx,edx
+.any:
+    lea rcx,[rel sr_live]
+    cmp byte [rcx+rax],1
+    jne .any_n
+    lea rcx,[rel sr_at]                 ; (and has a token left)
+    mov ecx,[rcx+rax*4]
+    lea r8,[rel sr_end]
+    cmp ecx,[r8+rax*4]
+    jae .any_n
+    inc edx
+.any_n:
+    inc eax
+    cmp rax,[rel ngot]
+    jb .any
+    lea rcx,[rel sr_p]
+    mov edi,[rcx+r12*4]
+    test edx,edx
+    jz .whole
+    mov esi,[rel sr_piece]
+    test esi,esi
+    jz .whole
+    call sl_piece
+    test eax,eax
+    jz .whole
+    lea eax,[r12+1]
+    mov [rel sr_reader],eax
+    lea rcx,[rel sr_live]
+    mov byte [rcx+r12],2
+    jmp .in_n
+.whole:
+    lea rdx,[rel sr_p]
+    mov esi,[rdx+r12*4]
+    mov dword [rdx+r12*4],0
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
+    add [rcx+r12*4],esi
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+rax*4]
+    call [rel ops+LO_PREFILL]
+    cmp dword [rel ops_failed],0
+    jne .fail
+    call [rel ops+LO_HEAD]
+    mov edi,r12d
+    mov esi,eax
+    call slots_said
+    lea rcx,[rel sr_live]
+    mov byte [rcx+r12],1
+.in_n:
+    inc r12d
+    cmp r12,[rel ngot]
+    jb .in
+    ; a token of each that writes and has one left
+    xor r12d,r12d
+    xor ebx,ebx                         ; rows
+    xor ebp,ebp                         ; requests still to come
+.row:
+    lea rcx,[rel sr_live]
+    cmp byte [rcx+r12],1
+    je .live
+    cmp byte [rcx+r12],0
+    jne .row_n
+    inc ebp
+    jmp .row_n
+.live:
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
+    lea rdx,[rel sr_end]
+    cmp eax,[rdx+r12*4]
+    jae .ended
+    inc dword [rcx+r12*4]
+    lea rcx,[rel idbuf]
+    mov eax,[rcx+rax*4]
+    lea rcx,[rel sl_tok]
+    mov [rcx+rbx*4],eax
+    lea rcx,[rel sr_slot]
+    mov eax,[rcx+r12*4]
+    lea rcx,[rel sl_row]
+    mov [rcx+rbx*4],eax
+    inc ebx
+    jmp .row_n
+.ended:
+    lea rcx,[rel sr_live]
+    mov byte [rcx+r12],3
+.row_n:
+    inc r12d
+    cmp r12,[rel ngot]
+    jb .row
+    ; and a piece of the reader's prompt: all that is left when nobody writes
+    mov dword [rel sl_pc_n],0
+    mov eax,[rel sr_reader]
+    test eax,eax
+    jz .no_piece
+    dec eax
+    mov r12d,eax
+    lea rcx,[rel sr_slot]
+    mov eax,[rcx+rax*4]
+    mov [rel sl_pc_slot],eax
+    lea rcx,[rel sr_p]
+    mov eax,[rcx+r12*4]
+    test ebx,ebx
+    jz .take
+    mov edi,eax
+    mov esi,[rel sr_piece]
+    call sl_piece
+.take:
+    mov [rel sl_pc_n],eax
+    lea rcx,[rel sr_p]
+    sub [rcx+r12*4],eax
+    sete dl
+    movzx edx,dl
+    mov [rel sl_pc_end],edx
+    lea rcx,[rel sr_at]
+    mov edx,[rcx+r12*4]
+    add [rcx+r12*4],eax
+    lea rcx,[rel idbuf]
+    lea rcx,[rcx+rdx*4]
+    mov [rel sl_pc_ids],rcx
+    jmp .go
+.no_piece:
+    test ebx,ebx
+    jnz .go
+    test ebp,ebp
+    jz .out
+    jmp .next
+.go:
+    call sys_clock_ns
+    push rax
+    push rax
+    mov edi,ebx
+    call sl_step
+    test eax,eax
+    jnz .fail
+    call sys_clock_ns
+    pop rcx
+    pop rcx
+    sub rax,rcx
+    add [rel t_dec],rax
+    add [rel ngen],rbx
+    inc qword [rel nrep]
+    xor r12d,r12d
+.say:
+    cmp r12d,ebx
+    jae .said
+    mov edi,r12d
+    call sl_show
+    lea rcx,[rel sl_row]
+    mov edi,[rcx+r12*4]
+    lea rcx,[rel sr_of]
+    mov edi,[rcx+rdi*4]
+    call .one
+    inc r12d
+    jmp .say
+.said:
+    cmp dword [rel sl_pc_n],0
+    je .next
+    mov eax,[rel sl_pc_n]
+    add [rel sr_pieces],rax
+    cmp dword [rel sl_pc_end],0
+    je .next
+    mov dword [rel sr_reader],0         ; its prompt is read: it writes from the next pass on
+    mov ebp,[rel sl_pc_slot]
+    lea rcx,[rel sr_of]
+    mov ebp,[rcx+rbp*4]
+    lea rcx,[rel sr_live]
+    mov byte [rcx+rbp],1
+    mov edi,r12d
+    call sl_show
+    mov edi,ebp
+    call .one
+.next:
+    inc r13d
+    jmp .pass
+.one:                                   ; (edi = request, r12 = its place in the pass)
+    lea rcx,[rel sl_out]
+    mov esi,[rcx+r12*4]
+    sub rsp,8
+    call slots_said
+    mov edi,-1
+    call sl_show
+    add rsp,8
+    ret
+.out:
+    mov edi,2
+    lea rsi,[rel s_sl_pass]
+    call write_cstr
+    mov rsi,[rel nrep]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sl_rows]
+    call write_cstr
+    mov rsi,[rel ngen]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sl_read]
+    call write_cstr
+    mov rsi,[rel sr_pieces]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sl_in]
+    call write_cstr
+    mov rax,[rel t_dec]
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov rsi,rax
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sl_kept]
+    call write_cstr
+    mov esi,[rel sl_kept]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
+    call write_cstr
+    call prof_dump
+    xor edi,edi
+    call sys_exit_group
+.fail:
+    mov edi,1
+    call sys_exit_group
+
+; slots_whose(rdi = FILE or X:FILE) -> rdi = FILE, rdx: whose, 32 bytes; 0: nobody's, FILE alone's too
+slots_whose:
+    xor edx,edx
+    cmp byte [rdi],0
+    je .r
+    cmp byte [rdi+1],':'
+    jne .r
+    call again_owner
+    mov rdx,[rel again_own]
+.r: ret
+
+; slots_said(edi = request, esi = the token chosen after what it has read): the line, the logits
+slots_said:
+    push rbx
+    push r12
+    sub rsp,8
+    mov ebx,edi
+    mov r12d,esi
+    mov edi,1
+    lea rsi,[rel s_sl_slot]
+    call write_cstr
+    mov esi,ebx
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    xor ecx,ecx                         ; ids read: from its first one
+    test ebx,ebx
+    jz .f
+    lea rdx,[rel sr_end]
+    mov ecx,[rdx+rbx*4-4]
+.f: lea rdx,[rel sr_at]
+    mov esi,[rdx+rbx*4]
+    sub esi,ecx
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov esi,r12d
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    cmp qword [rel dump_path],0
+    je .r
+    call dump_logits
+.r: add rsp,8
+    pop r12
+    pop rbx
+    ret
+%endif
+
 ; probe FILE OPS: FILE's ids as one prompt, once for each pair N F in the file
 ; OPS (the N-th op call the prompt's graph makes, as TIE_XSTOP counts): the
 ; first F floats of its output appended to TIE_DUMP_LOGITS
@@ -1121,6 +1742,163 @@ probe:
     call write_cstr
     mov dword [rsp],1
     jmp .next
+
+; again_owner(rdi = FILE, or X:FILE) -> rdi = FILE, again_own: whose prompt it
+; is: a's; X's, a letter (32 bytes that differ in the last one, a capital's in
+; the first); or nobody's, X = -
+again_owner:
+    lea rax,[rel again_id]
+    mov [rel again_own],rax
+    pxor xmm0,xmm0
+    movdqu [rax],xmm0
+    movdqu [rax+16],xmm0
+    mov byte [rax+31],'a'
+    cmp byte [rdi],0
+    je .r
+    cmp byte [rdi+1],':'
+    jne .r
+    mov byte [rax+31],0
+    movzx ecx,byte [rdi]
+    add rdi,2
+    cmp ecx,'-'
+    jne .x
+    mov qword [rel again_own],0
+.r: ret
+.x: cmp ecx,'a'
+    jb .high
+    mov [rax+31],cl
+    ret
+.high:
+    mov [rax],cl
+    ret
+
+; again FILE N ..: the header's
+extern ops_keep, ops_out_clear
+again:
+    mov byte [rel dump_steps],1         ; one file for every dump
+    mov ebp,3                           ; argv: FILE
+    cmp qword [rel argc],5
+    jb usage
+.prompt:
+    lea rax,[rbp+1]
+    cmp rax,[rel argc]
+    jae .out
+    push rbp
+    mov rax,[rel argv]
+    mov rdi,[rax+rbp*8+8]
+    call parse_u64
+    mov [rel ngen],rax
+    test rax,rax
+    jz usage
+    mov rbp,[rsp]
+    mov rax,[rel argv]
+    mov rdi,[rax+rbp*8]
+    call again_owner
+    lea r9,[rel idbuf]
+    call read_ids
+    mov [rel nids],rbx
+    test rbx,rbx
+    jz usage
+    mov rdi,rbx
+    add rdi,[rel ngen]
+    call check_fit
+    call ops_out_clear
+    lea rdi,[rel idbuf]
+    mov rsi,[rel nids]
+    push rdi
+    push rsi
+    call sys_clock_ns
+    mov r14,rax
+    pop rsi
+    pop rdi
+    mov rdx,[rel again_own]
+    call ops_keep
+    push rax
+    push rax
+    mov edi,1
+    lea rsi,[rel s_again]
+    call write_cstr
+    mov rsi,[rsp]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_again_of]
+    call write_cstr
+    mov rsi,[rel nids]
+    mov edi,1
+    call write_u64
+    pop rax
+    pop rax
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+rax*4]
+    mov rsi,[rel nids]
+    sub rsi,rax
+    push rsi
+    push rsi
+    call [rel ops+LO_PREFILL]
+    call [rel ops+LO_HEAD]
+    mov r15d,eax
+    call sys_clock_ns
+    sub rax,r14
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov r14,rax
+    mov edi,2
+    lea rsi,[rel s_again_rd]
+    call write_cstr
+    pop rsi
+    pop rsi
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us]
+    call write_cstr
+    mov rsi,r14
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
+    call write_cstr
+    xor ebx,ebx
+    lea r12,[rel s_again_to]
+.tok:
+    cmp qword [rel dump_path],0
+    je .nodump
+    push rbx
+    push r12
+    push r15
+    push r15
+    call dump_logits
+    pop r15
+    pop r15
+    pop r12
+    pop rbx
+.nodump:
+    mov edi,1
+    mov rsi,r12
+    call write_cstr
+    mov edi,1
+    mov esi,r15d
+    call write_u64
+    lea r12,[rel s_comma]
+    inc rbx
+    cmp rbx,[rel ngen]
+    jae .end
+    mov edi,r15d
+    call [rel ops+LO_STEP]
+    mov r15d,eax
+    jmp .tok
+.end:
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    pop rbp
+    add ebp,2
+    jmp .prompt
+.out:
+    xor edi,edi
+    call sys_exit_group
 
 ids:
     cmp qword [rel argc],5
@@ -1473,7 +2251,11 @@ log_alloc:
     sub rsp,8
     mov r12,rdi
     mov r13d,esi
-    call gpu_alloc
+    lea rax,[rel gpu_alloc]
+    lea rcx,[rel null_alloc]
+    cmp byte [rel nullfam],0
+    cmovne rax,rcx
+    call rax
     mov rbx,rax
     mov r14,rdx
     mov edi,2
@@ -1593,11 +2375,24 @@ s_stuck_no:  db "; the doorbell again: no answer", 10, 0
 %endif
 s_silent:    db "tieops: no answer from the GPU in 30 s", 10, 0
 s_probe_op:  db "tieops: probe: op ", 0
+s_again:    db "AGAIN ", 0
+s_again_of: db " of ", 0
+s_again_to: db ": ", 0
+s_again_rd: db "again: read ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context, ", 0
 s_no_fit2:   db " positions (TIE_MAX_SEQ=N sets it, up to what the model's engine takes)", 10, 0
-s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R]", 10, 0
+s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R] | slots START P FILE [START P FILE ..]", 10, 0
+%ifdef OPS_SLOTS
+s_sl_slot:   db "SLOT ", 0
+s_sl_of:     db "KEPT ", 0
+s_sl_pass:   db "slots: ", 0
+s_sl_rows:   db " passes, ", 0
+s_sl_read:   db " tokens written and ", 0
+s_sl_in:     db " read in pieces, in ", 0
+s_sl_kept:   db " us; graphs run again: ", 0
+%endif
 s_no_model:  db "tieops: cannot map the model", 10, 0
 s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
@@ -1627,9 +2422,30 @@ s_bpp:       db "bench: prefill ", 0
 s_us:        db " tokens us ", 0
 s_btg:       db "; decode ", 0
 
+%ifdef OPS_SLOTS
+section .data
+align 4
+sr_piece:       dd 64
+sr_places:      dd 17                   ; (no TIE_SLOTS: each its own)
+%endif
+
 section .bss
+again_own:      resq 1                  ; again: whose prompt it is, 0: nobody's
+again_id:       resb 32
 dump_path:      resq 1
 sc_len:         resq 1
+%ifdef OPS_SLOTS
+sr_start:       resd 16                 ; slots: a request's first pass, prompt length, next id and end in
+sr_p:           resd 16                 ; idbuf (the prompt: what is left of it), where it stands
+sr_at:          resd 16
+sr_end:         resd 16
+sr_slot:        resd 16                 ; the place it has, and who has a place
+sr_of:          resd 16
+sr_live:        resb 16                 ; 0 to come, 2 its prompt is read, 1 it writes, 3 it has ended
+sr_reader:      resd 1                  ; 1 + the request whose prompt is read beside the others
+                resd 1
+sr_pieces:      resq 1
+%endif
 sc_first:       resq 1
 sc_step:        resq 1
 dump_buf:       resq 1

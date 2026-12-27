@@ -6,18 +6,18 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 
 | Family | CPU | NVIDIA GPU images |
 |---|---|---|
-| Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build` |
-| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only.  Qwen3.8-27B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)) |
-| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
-| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G, the L4 and the L40S, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
-| Qwen4-35B-A3B | ARM64, x86-64, from source | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
-| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
-| Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
+| Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
+| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only.  Qwen3.8-27B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)) |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`; exact mode on the A10G, L4 and L40S |
+| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `tie build`, Unsloth's UD-Q4_K_M, on the A10G, the L4 and the L40S, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
+| Qwen4-35B-A3B | ARM64, x86-64, from source | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
+| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |
+| Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `tie build` |
 | Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the A10G, L4 and L40S ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
 | Nemotron 3.5 Lightning 30B-A3B | ARM64, x86-64 | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/gpu/container.sh`; on the A10G, L4, L40S and RTX PRO 4500, ggml-org's Q4_0 file, in exact and fast mode ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
-| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B, and after v0.8.7 the 31B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)); container with `scripts/tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S; the 26B-A4B on an RTX PRO 4500 too, in both modes ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
-| Muse Glimmer 1.5 30B | ARM64, x86-64 | on the A10G, L4 and L40S, Meta's Q4_K file, in exact and fast mode: after v0.8.7 a ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/tie build` ([more](GPU-OPS.md#muse-glimmer)) |
-| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
+| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B, and from v0.8.9 on the 31B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)); container with `tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S; the 26B-A4B on an RTX PRO 4500 too, in both modes ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
+| Muse Glimmer 1.5 30B | ARM64, x86-64 | on the A10G, L4 and L40S, Meta's Q4_K file, in exact and fast mode: from v0.8.9 on a ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build` ([more](GPU-OPS.md#muse-glimmer)) |
+| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
 | Qwen3-Next, Gemma 4 E2B and E4B, Inkling 2 Mini, Nemotron 3 Nano 30B-A3B, Nemotron 3.5 Lightning 30B-A3B, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 
@@ -77,7 +77,7 @@ by `build/tie-crc write FILE` (`make tie-crc`; `scripts/tiecrc.py write FILE`
 without Go): `FILE.crc`, one CRC32C per 64 KiB. The server and the
 bare-metal image (`MODEL.CRC`) compare the model with it before the engine
 loads it and refuse a damaged file ([VERIFICATION.md](VERIFICATION.md#the-model-check)).
-The model file itself is not changed. `scripts/tie build`, `raw-image.sh`
+The model file itself is not changed. `tie build`, `raw-image.sh`
 and the Dockerfile write one for every image.
 
 ## Qwen3 with 4-bit weights (Q4_0, Q4_K)
@@ -1055,10 +1055,13 @@ The loader reads the weights into memory once, in the layout the selected kernel
 | | Qwen3-0.6B | Qwen3-1.7B | Qwen3-4B |
 |---|---:|---:|---:|
 | KV cache per position | 224 KiB | 224 KiB | 288 KiB |
-| KV cache at the default `-c 2048` | 448 MiB | 448 MiB | 576 MiB |
+| KV cache at the engine's default, `-c 2048` | 448 MiB | 448 MiB | 576 MiB |
+| KV cache at the server's default, `CTX_LEN=8192` | 1.75 GiB | 1.75 GiB | 2.25 GiB |
 | Estimate, full context of 2048 | 1.1 GB | 2.3 GB | 4.9 GB |
 | Measured on Graviton with the file mapped, short prompt, kernel without a copy | 0.63 GB (631 MB) | 1.8 GB | 4.2 GB |
 | The same, kernel that copied the weights | 0.85 GB (849 MB) | 2.2 GB | 4.7 GB |
+
+The server's 8,192 tokens take 2.25 GiB a slot with Qwen3-8B, 2 GiB with Llama 3.1 8B and Mistral 7B, 1.5 GiB with Qwen3-30B-A3B, 768 MiB with gpt-oss-20b, 512 MiB with Qwen3.5-4B, and 320 MiB with Qwen3.5-35B-A3B, 3.6-35B-A3B and Qwen4-35B-A3B, once a request fills them.  Where less memory is free, the engine takes a shorter context ([USAGE.md](USAGE.md#context-length)).
 
 The KV figures are for 32-bit floats (exact mode); `--kv f16`, the default with `--fast` and `--fast-prompt`, halves them, and `--kv q8` takes 17/64 of them. Peak RSS after a 6,100-token prompt at `-c 8192` on c7i.4xlarge, `--kv f32` / `--kv f16`: Qwen3-0.6B Q8_0 2.08 / 1.40 GB, Qwen3-1.7B Q8_0 3.25 / 2.57 GB, Mistral-7B Q4_K_M 6.69 / 5.83 GB, Qwen3-8B Q8_0 10.44 / 9.56 GB (c7a within 0.01 GB).
 

@@ -9,8 +9,8 @@ import (
 )
 
 // What the engines accept, for a program that has no checkout beside it. The sources
-// they are assembled from have the word: TestRulesAreTheEngines reads those and
-// scripts/tie, and fails when one says something else.
+// they are assembled from have the word: TestRulesAreTheEngines reads those, and
+// fails when one says something else.
 
 // archBuild: the architectures the engines read (docs/MODELS.md), and the engine build
 // each needs on x86-64 (the ARM64 engine is one binary for all).

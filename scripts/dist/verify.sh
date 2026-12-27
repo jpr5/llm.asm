@@ -10,7 +10,8 @@
 #      model, quantization, sha256 of the weights, upstream, licences;
 # and then lists the provenance and SBOM attestations buildx attached, if
 # docker is at hand. --raw checks FILE against FILE.sha256 and against the
-# signature bundle FILE.sigstore.json. The checksum shows that the download is
+# signature bundle FILE.sigstore.json, or, for a file of 12 GB and more, the
+# bundle of its checksum, FILE.sha256.sigstore.json. The checksum shows that the download is
 # whole; only the signature shows who made the file. So without the bundle
 # --raw fails, unless CHECKSUM_ONLY=1 says that the checksum is enough (an image
 # you built yourself).
@@ -39,7 +40,7 @@ if [ "${1:-}" = --raw ]; then MODE=raw; shift; fi
 if [ -z "${SOURCE_URL:-}" ]; then dist_names; fi
 cert_identity
 if [ -n "${COSIGN_PUBKEY:-}" ]; then
-	IDARGS="--key $COSIGN_PUBKEY"
+	IDARGS="--key $COSIGN_PUBKEY${COSIGN_NO_LOG:+ --insecure-ignore-tlog=true}"     # (COSIGN_NO_LOG=1: a rehearsal's key, not in the public log)
 else
 	IDARGS="--certificate-identity-regexp $CERT_IDENTITY_REGEXP --certificate-oidc-issuer $CERT_ISSUER"
 fi
@@ -56,6 +57,12 @@ if [ "$MODE" = raw ]; then
 		need_tool cosign
 		# shellcheck disable=SC2086
 		run cosign verify-blob --bundle "$F.sigstore.json" $IDARGS "$F"
+	elif [ -f "$F.sha256.sigstore.json" ]; then
+		need_tool cosign
+		_n=$(sed -n '1s/^[0-9a-f]*  //p' "$F.sha256")
+		[ "$_n" = "$(basename "$F")" ] || die "$F.sha256 is the checksum of $_n"     # (another image of the same signer)
+		# shellcheck disable=SC2086
+		run cosign verify-blob --bundle "$F.sha256.sigstore.json" $IDARGS "$F.sha256"
 	elif [ "${CHECKSUM_ONLY:-}" = 1 ]; then
 		say "$F: no signature bundle ($F.sigstore.json) beside it: checksum only, which does not show who made it"
 	else

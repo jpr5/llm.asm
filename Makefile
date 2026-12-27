@@ -1628,10 +1628,10 @@ test-rt-sel-a64: $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(GOLDEN_E2E_DEP)
 test-rt-a64: test-rt-sel-a64 test-rt-kernels-a64 test-rt-e2e-a64
 
 # The startup line of both engines (docs/USAGE.md "The cpu line") against one
-# grammar (scripts/tie parse_cpu_line): ARM64 chips through --midr (and
+# grammar (parse in cpu_line_test.py): ARM64 chips through --midr (and
 # RT_RUN_NOI8MM), x86-64 natively on an x86_64 host (and X86_RUN_NOVNNI: a
 # runner for a CPU without AVX-512 VNNI). test-tie-chip: tie chip and tie chip
-# --bench, scripts/tie and the compiled one, on a small GGUF file, with the x86 engine natively (x86_64 host) and
+# --bench on a small GGUF file, with the x86 engine natively (x86_64 host) and
 # the ARM64 one (A64_RUN: under qemu-user), and on a CPU without i8mm
 # (RT_RUN_NOI8MM: il8mmla refused).
 CPU_LINE_PY    := $(A64_DIR)/tests/cpu_line_test.py
@@ -1647,14 +1647,12 @@ test-cpu-line: $(A64_DUAL_TARGET) $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(CPU_
 		--model $(GOLDEN_E2E)/models/synth-s3-v2.asmbin --q4-model $(GOLDEN_E2E)/models/synth-q0-q40e.asmbin
 
 test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) $(GGUF_DIR)/gguf.json $(BUILD)/tie
-	for t in scripts/tie $(BUILD)/tie; do \
-		$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(TARGET) \
-			--model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1;) \
-		$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
-			--model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1; \
-		$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(A64_DUAL_TARGET) \
-			--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1;) \
-	done
+	$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --tie $(BUILD)/tie --engine $(TARGET) \
+		--model $(GGUF_DIR)/synth-g4-mix.gguf)
+	$(PYTHON) $(CPU_LINE_PY) bench --tie $(BUILD)/tie --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+		--model $(GGUF_DIR)/synth-g4-mix.gguf
+	$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --tie $(BUILD)/tie --engine $(A64_DUAL_TARGET) \
+		--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf)
 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
@@ -2040,7 +2038,7 @@ test-spec-x86: $(TARGET) $(WORKER_DEP)
 	$(call spec_run,$(TARGET),"" $(if $(shell grep -m1 -o avx512_vnni /proc/cpuinfo 2>/dev/null),--fast),$(X86_RUN))
 
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
-# Replay receipts (docs/RECEIPTS.md): the server and an engine end to end, scripts/tie replay and the compiled one
+# Replay receipts (docs/RECEIPTS.md): the server and an engine end to end, and tie replay
 .PHONY: test-receipt-x86 test-receipt-a64
 test-receipt-x86: $(TARGET) $(BUILD)/server/server $(BUILD)/tie $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_receipt.py --server $(BUILD)/server/server --bin $(TARGET) --run "$(X86_RUN)" \
@@ -2229,7 +2227,7 @@ $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-crc
 
 # tie: the program for whoever runs a server, for this host: tie start, list and stop, and
-# the attestation verifier, tie verify (scripts/tie verify --attest runs it too).
+# the attestation verifier, tie verify.
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
 # simulator; needs cgo and libcrypto headers, e.g. libssl-dev) and
 # go-sev-guest's test-only AMD signer.
@@ -2369,7 +2367,7 @@ image-server-multi: image-multi-check
 test-dist:
 	sh scripts/dist/test.sh
 
-# tie build and scripts/tie build make the same images of two small models (Docker with buildx, a clean checkout)
+# tie build and the release's own scripts make the same images of two small models (Docker with buildx, a clean checkout)
 test-tie-build: $(BUILD)/tie $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/dist/test_tie_build.py --tie $(BUILD)/tie --dir $(GGUF_DIR)
 
@@ -3019,7 +3017,7 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 # lines. GGUF_IMAGE=1 (needs gdb) also compares the image the loader builds with that .asmbin.
 #   make test-gguf-x86 [GGUF_IMAGE=1] [GGUF_A64=1: Qwen3.5 Q4_K files byte for byte against the ARM64 exact build]
 #   make test-gguf-real-x86 GGUF=x.gguf [GGUF_ASMBIN=export.asmbin] [GGUF_IMAGE=1]
-# scripts/tie check on the generated files: what it refuses, the chat
+# tie check on the generated files: what it refuses, the chat
 # template test and rewrite, and the engine on a rewritten file (same bytes).
 .PHONY: test-tie
 test-tie: $(TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/tie
@@ -3401,7 +3399,7 @@ test-baremetal-chat-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET)
 
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-a64
-test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
+test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) receipt --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) \
 		--go-server $(BUILD)/server/server
@@ -3963,7 +3961,7 @@ test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP
 BMX_VEC_SPLIT ?=
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-x86
-test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
+test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) receipt $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
 		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
 
@@ -4555,6 +4553,31 @@ test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts
 test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_exact_prompts.sh
+# Several requests in one pass of the model (tieops slots, gpu/bm/runtime/ops/slots.inc), the same way: in exact mode
+# each one's logits are the bytes it has alone
+.PHONY: test-gpu-slots
+test-gpu-slots:
+	sh scripts/gpu/test_slots.sh
+# ... and the context that fits for so many
+.PHONY: test-gpu-slots-memory
+test-gpu-slots-memory:
+	sh scripts/gpu/test_slots_memory.sh
+# ... at random, for every family that has such passes: SLOTS_SECONDS=600, JOBS=N at a time (a GB or two each)
+.PHONY: fuzz-gpu-slots
+fuzz-gpu-slots:
+	sh scripts/gpu/fuzz_slots.sh $(or $(SLOTS_SECONDS),600)
+# ... and in the GPU container's worker (tie-gpu --slots N), without a GPU: each request's frames
+.PHONY: test-gpu-slots-worker
+test-gpu-slots-worker:
+	sh scripts/gpu/test_slots_worker.sh
+# The next token out of the logits on the host: the GPU engine's code (gpu/bm/pickfast.inc) against the CPU engine's
+.PHONY: test-gpu-pick
+test-gpu-pick:
+	sh scripts/gpu/test_pick.sh
+# Several requests from the HTTP API on: clients at random, their answers against a server with one slot
+.PHONY: test-gpu-slots-server
+test-gpu-slots-server:
+	sh scripts/gpu/test_slots_server.sh
 # The same for Qwen3.5, on synth-q35-g4.gguf (the types of Unsloth's
 # Qwen3.5-4B Q4_K_M), and the logits of a decode step (about ten minutes:
 # most of it the weight rows made at load)
@@ -4616,6 +4639,11 @@ test-gpu-draft:
 .PHONY: test-gpu-draft-switch
 test-gpu-draft-switch: build/server/server
 	sh scripts/gpu/draft.sh switch
+# A prompt that begins like the last one is read from where they part, in the bytes of a fresh start, and each rule left out is
+# found: on the emulator, no GPU (QUICK=1: one model). x86-64 Linux with nasm, ld and numpy
+.PHONY: test-gpu-prefix
+test-gpu-prefix:
+	sh scripts/gpu/test_prefix.sh $(if $(QUICK),quick)
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,

@@ -53,7 +53,12 @@ for M in $MIRRORS; do
 	if [ -n "$DRY_RUN" ]; then
 		say "+ check that $DST has digest $DIGEST"
 	else
-		GOT=$(digest_of "$DST") || GOT=""
+		# (ECR Public may not know the tag yet in the second after the copy: v0.8.9.  Another digest is an answer)
+		for W in 2 5 10 20 40 60 0; do
+			GOT=$(digest_of "$DST") || GOT=""
+			[ -z "$GOT" ] && [ "$W" -gt 0 ] || break
+			sleep "$W"
+		done
 		[ "$GOT" = "$DIGEST" ] || die "$DST has digest '$GOT' after the copy, expected $DIGEST"
 		say "$DST = $DIGEST"
 	fi

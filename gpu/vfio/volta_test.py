@@ -44,9 +44,9 @@ def ids_of(n):
     return [(i * 7919 + 1013) % 150000 + 300 for i in range(n)]
 
 
-def run(gpu, model, mode, ids, cwd):
+def run(gpu, model, mode, ids, cwd, ctx="1024"):
     """gpu (a tie-gpu) reads ids and writes one token: its log; trace.bin in cwd"""
-    p = subprocess.Popen([gpu, "-m", model, "-c", "1024", "-t", "1", mode, "--worker"], cwd=cwd,
+    p = subprocess.Popen([gpu, "-m", model, "-c", ctx, "-t", "1", mode, "--worker"], cwd=cwd,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     f = struct.pack("<IIffQII", RESET | SEED, 1, 0.0, 1.0, 1, 1, 0) + struct.pack("<II%dI" % len(ids), 1, len(ids), *ids)
     out, err = p.communicate(struct.pack("<IBBH", len(f), 1, GEN, 0) + f, timeout=300)

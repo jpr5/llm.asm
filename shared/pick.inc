@@ -10,6 +10,8 @@
 ; build), the token table, the two end ids. Needs wproto.inc and pickrec.inc.
 ;
 ;   pick_fields          a GENERATE's bias and grammar, checked and compiled
+;   pick_named           the token with a given text
+;   pick_told            what the last token is to a call of a tool, or the notes
 ;   pick_token           the next token, with both applied
 ;   pick_logprobs        its LOGPROBS frame
 ;   pick_lp_prep, pick_lp    ln p of any token
@@ -22,7 +24,19 @@
 %endif
 
 extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
+extern jg_events, jg_notes, jg_find_token
 extern argmax_f32, all_finite, softmax_avx2, log_f64, sample_top_p
+
+%ifdef PICK_FAST                        ; the GPU engine's: the same bytes with fewer passes over the logits
+%include "pickfast.inc"
+%define PICK_FINITE         pf_finite
+%define PICK_ARGMAX         pf_argmax
+%define PICK_SAMPLE         pf_sample
+%else
+%define PICK_FINITE         all_finite
+%define PICK_ARGMAX         argmax_f32
+%define PICK_SAMPLE         sample_top_p
+%endif
 
 section .text
 ; ----------------------------------------------------------------------------
@@ -82,8 +96,9 @@ pick_fields:
     jnz     .bias_lp
     mov     [r14 + PK_NBIAS], edx
 .bias_done:
-    ; GRAMMAR: {u32 kind (1 any JSON object, 2 a JSON Schema), u32 n, n bytes
-    ; of schema} after the segments and the bias block; compiled here
+    ; GRAMMAR: {u32 kind (1 any JSON object, 2 a JSON Schema, 3 a program for
+    ; tools), u32 n, n bytes of it} after the segments and the bias block;
+    ; compiled here
     test    dword [rbx], WF_GRAMMAR
     jz      .gram_done
     mov     edi, WE_SEGMENT
@@ -100,6 +115,8 @@ pick_fields:
     jmp     .gram_n
 .gram_k2:
     cmp     ecx, 2
+    je      .gram_n
+    cmp     ecx, 3
     jne     .err
 .gram_n:
     mov     edi, WE_SEGMENT
@@ -199,6 +216,33 @@ pick_grammar:
     ret
 
 ; ----------------------------------------------------------------------------
+; pick_named(rdi = a text, rsi = its bytes) -> rax = the first token that is
+; this text, or -1
+; ----------------------------------------------------------------------------
+pick_named:
+    mov     rcx, rdi
+    mov     r8, rsi
+    lea     rax, [rel g_ctx]
+    mov     rdi, [rax + CTX_TOK_OFFS_PTR]
+    mov     rsi, [rax + CTX_TOK_BYTES_PTR]
+    mov     rdx, [rax + CTX_VOCAB_SIZE]
+    jmp     jg_find_token
+
+; ----------------------------------------------------------------------------
+; pick_told(rdi = record, esi = 0: a CALL frame's payload for the token picked
+; last, 1: a NOTES frame's) -> rax, rdx = its bytes, 0: there is nothing to say
+; ----------------------------------------------------------------------------
+pick_told:
+    xor     edx, edx
+    mov     rdi, [rdi + PK_GRAM]
+    test    rdi, rdi
+    jz      .r
+    test    esi, esi
+    jz      jg_events
+    jmp     jg_notes
+.r: ret
+
+; ----------------------------------------------------------------------------
 ; uint32 pick_finite(rdi = record): eax = 1 when the logits, over the ids the
 ; engine can generate, are all finite, else 0 (docs/EXACT.md, "Results that are
 ; not finite")
@@ -206,7 +250,7 @@ pick_grammar:
 pick_finite:
     mov     rdi, [rdi + PK_LOGITS]
     mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    jmp     all_finite
+    jmp     PICK_FINITE
 
 ; ----------------------------------------------------------------------------
 ; uint64 pick_token(rdi = record) -> rax
@@ -251,7 +295,7 @@ pick_token:
     ja      pick_sample
     mov     rdi, [rdi + PK_LOGITS]
     mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    jmp     argmax_f32
+    jmp     PICK_ARGMAX
 pick_sample:
     vmovss  xmm0, [rdi + PK_TEMP]
     vmovss  xmm1, [rdi + PK_TOPP]
@@ -260,7 +304,7 @@ pick_sample:
     mov     rdi, [rdi + PK_LOGITS]
     mov     rdx, [rel g_ctx + CTX_SCORE_N]
     xor     r9, r9                      ; top_k disabled
-    jmp     sample_top_p
+    jmp     PICK_SAMPLE
 
 %ifdef PICK_TEE
 ; A test's build (gpu/vfio/choice_test.py): the logits a token is chosen from
@@ -320,7 +364,7 @@ pick_gram:
     jnz     .mask
     mov     rdi, [r12 + PK_LOGITS]
     mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    call    argmax_f32
+    call    PICK_ARGMAX
     mov     r13, rax
     mov     rdi, rbx
     mov     esi, r13d
@@ -372,7 +416,7 @@ pick_gram:
     jnz     .sample
     mov     rdi, [r12 + PK_LOGITS]
     mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    call    argmax_f32
+    call    PICK_ARGMAX
     jmp     .picked
 .sample:
     mov     rdi, r12
@@ -400,6 +444,17 @@ pick_gram:
 pick_lp_prep:
     push    rbx                         ; 1 push + ret(8) = 16 -> 16B aligned
     mov     rbx, rdi
+%ifdef PICK_FAST
+    mov     rdi, [rbx + PK_LOGITS]
+    mov     rsi, [rel g_ctx + CTX_SCORE_N]
+    call    pf_logz
+    jc      .plain
+    mov     rcx, [rbx + PK_LOGITS]
+    mov     edx, [rcx + rax*4]
+    mov     [rbx + PK_LMAX], edx
+    jmp     .ln
+.plain:
+%endif
     mov     rsi, [rbx + PK_LOGITS]
     mov     rdi, [rbx + PK_PROBS]
     mov     rcx, [rel g_ctx + CTX_SCORE_N]
@@ -416,6 +471,7 @@ pick_lp_prep:
     mov     [rbx + PK_LMAX], edx
     mov     rcx, [rbx + PK_PROBS]
     vmovss  xmm0, [rcx + rax*4]
+.ln:
     vcvtss2sd xmm0, xmm0, xmm0
     call    log_f64
     vmovsd  [rbx + PK_LOGZ], xmm0
@@ -469,12 +525,29 @@ pick_logprobs:
     mov     dword [rbx + 20], 0
     mov     r14d, 24                    ; bytes in w_lpb
     xor     r15d, r15d
+%ifdef PICK_FAST
+    mov     dword [rsp + 160], 0        ; 1: the frame has all of them already
+    test    r13d, r13d
+    jz      .top
+    mov     rdi, [rbp + PK_LOGITS]
+    mov     rsi, [rel g_ctx + CTX_SCORE_N]
+    mov     edx, r13d
+    mov     rcx, rsp
+    call    pf_top
+    mov     [rsp + 160], eax
+%endif
 .top:
     cmp     r15, r13
     jae     .restore
+%ifdef PICK_FAST
+    mov     eax, [rsp + r15*8]
+    cmp     dword [rsp + 160], 0
+    jne     .found
+%endif
     mov     rdi, [rbp + PK_LOGITS]
     mov     rsi, [rel g_ctx + CTX_SCORE_N]
     call    argmax_f32
+.found:
     mov     rcx, [rbp + PK_LOGITS]
     mov     edx, [rcx + rax*4]
     mov     [rsp + r15*8], eax

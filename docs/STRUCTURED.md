@@ -2,7 +2,7 @@
 
 `POST /v1/chat/completions` takes OpenAI's `response_format`. With a JSON
 Schema the reply is a JSON value of that schema; with `json_object` it is a
-JSON object. The Go front end and the bare-metal images (ARM64 and x86) both
+JSON object.  To let the model call your functions, see [TOOLS.md](TOOLS.md).  The Go front end and the bare-metal images (ARM64 and x86) both
 serve it, with the same answers and the same errors.  It works on CPUs and on
 [NVIDIA GPUs](#on-a-gpu); on a Mac's GPU it's refused.
 
@@ -71,7 +71,9 @@ the optional subtotal and tax, and files the claim's burst pipe under
 schema either way. `"think": true` (or `enable_thinking`) together with a
 `response_format` other than text is refused (400, `unsupported_parameter`):
 the reasoning would have to be JSON too. Without the switch, a model that
-thinks by default (Nemotron, Granite 4.2) doesn't think for such a request.
+thinks by default (Nemotron, Granite 4.2) doesn't think for such a request,
+and gpt-oss, Muse Glimmer and Inkling 2, whose replies otherwise begin with
+messages of reasoning, start with the answer.
 
 ## What the reply guarantees
 
@@ -104,12 +106,12 @@ schema allowed: the others count as probability 0 (-9999 in the answer).
 | keyword | |
 |---|---|
 | `type` | `object`, `array`, `string`, `number`, `integer`, `boolean`, `null`, or an array of them (as `anyOf`) |
-| `properties`, `required` | at most 64 properties; every `required` name must be in `properties` |
-| `additionalProperties` | `false` (or absent) with `properties`; without `properties` an object takes any keys unless it is `false` |
+| `properties`, `required` | at most 64 properties, each name once; every `required` name must be in `properties` |
+| `additionalProperties` | `false` (or absent) with `properties`; without `properties` an object takes any keys, and a schema here holds for each of their values; `false`: no keys |
 | `items`, `minItems`, `maxItems` | `items` one schema (absent: any value) |
 | `minLength`, `maxLength`, `pattern`, `format` | `format`: `date`, `time`, `date-time`, `uuid`, `email` (as patterns); not `pattern` and `format` together; at most 64 patterns and formats in a schema |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | numbers (draft 2020-12) or booleans (draft 4) |
-| `enum`, `const` | strings, numbers, booleans, null; at most 1024 values |
+| `enum`, `const` | strings, numbers, booleans, null; at most 1024 values; with `type` or a limit beside it, the values that those allow |
 | `anyOf`, `oneOf` | 1 to 16 branches that start with different JSON types (string or object or number ...): the first byte decides; at most 64 with a branch that is a recursive `$ref` |
 | `allOf` | one schema, nothing next to it |
 | `$ref`, `$defs`, `definitions` | `#`, `#/$defs/NAME`, `#/definitions/NAME`; recursion is allowed, a cycle of plain references is not; at most 127 definitions |
@@ -125,6 +127,29 @@ counts are written out, groups at most 32 deep. Not supported:
 backreferences, lookaround, lazy quantifiers, Unicode classes, escapes in
 the pattern's string value.
 
+Limits without a `type`, such as `{"minimum": 5}`, hold for the values that
+they concern: a number is then 5 or more, and a text is free.
+
+`{"type": "string", "enum": ["a", null]}` allows `"a"` only, because `null` is
+no string.  If no value is left, the schema is refused.  So is one with a value
+that can't be checked: beside `minimum` and the like a number with an exponent
+or more than 6 decimals, beside `pattern` or `format` a text with an escape such as `\"`.
+
+`minLength` and `maxLength` count characters, an emoji such as 😀 as one, also
+when it is written as the two escapes `\ud83d\ude00`.  An answer never has half
+of such a pair.
+
+With `minLength` or `maxLength` beside a `pattern` or `format`, a character is
+allowed only if the pattern can still be completed within the lengths, so the
+text always ends as the schema says.  A schema that no text can satisfy, such as
+`date` with `maxLength` 9, is refused.
+
+The JSON of an answer nests at most 64 levels, where a text or a number inside
+an object or array counts as a level too.  With recursive definitions, a value,
+a property that isn't required, or another item is allowed only if it can still
+be finished in the levels that are left.  A schema that can't end within them,
+such as an object that always requires another one like itself, is refused.
+
 Anything else is refused before generation, with a 400 that names the
 place in the schema:
 
@@ -139,8 +164,12 @@ branches must start with different JSON types`, `"$ref" cycle`, `no number
 satisfies the bounds`, `schema nested too deeply` (32 levels of the schema
 text, or 64 schemas inside each other counting the definitions a `$ref`
 leads through), `pattern: groups nested too deeply (at most 32)`, `too many
-patterns (at most 64)`, `schema too large (at most 16384 bytes)`, `schema is
-not valid JSON`. The written JSON may nest 64 levels. An envelope that is
+patterns (at most 64)`, `no string of this length matches the pattern`,
+`pattern: too complex for its lengths` (loops of several unequal lengths beside a
+`minLength` of more than 255), `schema too large (at most 16384 bytes)`, `schema is
+not valid JSON`, `no value of it ends within 64 levels`, `no value of "enum" is allowed by the
+keywords beside it`, `a value of "enum" can't be checked against the keywords
+beside it`, `"properties" has the name "a" twice`. An envelope that is
 not of the shape above is a 400 with `code` `invalid_value` and `param`
 `response_format`, `response_format.type`, `response_format.json_schema` or
 `response_format.json_schema.schema`.
@@ -161,8 +190,9 @@ byte matcher interprets directly: a stack of 32-byte frames, one per value
 being written, with the object's required-property mask, the string's
 character count and pattern state (a bit set over the pattern's positions,
 a Glushkov automaton), the number's digits and the exact bounds check of
-what can still follow. A token is allowed when the matcher takes each of
-its bytes in turn.
+what can still follow. Each node knows how many levels its shallowest value
+takes, so none is begun that has no room to end. A token is allowed when the
+matcher takes each of its bytes in turn.
 
 - Greedy decoding checks only the model's first choice; the mask is built
   only when the schema refuses it.
@@ -174,7 +204,8 @@ its bytes in turn.
   15 characters, for `maxLength`), copied whole, and only the rest are
   walked.
 - The vocabulary tables are built once per process, at the first request
-  with a schema; a grammar lives in a 1 MiB arena per slot.
+  with a schema; a grammar lives in an arena of its own per slot.  It has room
+  for 4 MiB and takes only the memory that the schema needs.
 - A pattern step is the same work in every state: the next state is 16
   table lookups (the follow sets of each 4 positions) and one mask of the
   positions that take the character.
@@ -220,7 +251,9 @@ files, 128 to 192 tokens a run, the median of four or five:
 The first schema after a start takes 40 to 70 ms longer, because the tables of the vocabulary are made then.
 
 In exact mode the three models gave the CPU engine's bytes there for schemas, `logprobs` and `logit_bias`, alone and
-together, and the receipts replay both ways.
+together, and the receipts replay both ways.  So did gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B
+and Muse Glimmer on an L4 (g6.xlarge), and Qwen3.8-27B on an L40S (g6e.xlarge).  Each of the six read an invoice into a
+schema with every value right.
 
 On a Radeon PRO V710 the CPU does read the scores out of the card's memory, which takes longer, as for every
 [sampled answer there](GPU-AMD.md); schemas haven't been tried on that card.

@@ -207,6 +207,11 @@ jobs:
       - name: Free disk space for the weights
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.have.outputs.digest == ''
+        with:
+          go-version-file: server/go.mod
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
       - name: Tools, and a registry on this runner
         if: steps.have.outputs.digest == ''
         run: |
@@ -231,11 +236,13 @@ jobs:
 
       # into the runner's registry, as 127.0.0.1/OWNER/IMAGE_NAME:KIND-ROW-vVERSION;
       # the digest in build/dist/ROW/KIND.digest
-      - name: Build (scripts/tie build)
+      - name: Build (tie build --row)
         if: steps.have.outputs.digest == ''
         env:
           LOCAL_REGISTRY: 127.0.0.1
-        run: python3 scripts/tie build --row "$ROW" --form container --gpu "$FAMILY"
+        run: |
+          make tie
+          build/tie build --row "$ROW" --form container --gpu "$FAMILY"
 
       - name: The finished image has the files, licences, notices and labels it should
         env:

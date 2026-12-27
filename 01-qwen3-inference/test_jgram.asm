@@ -8,9 +8,11 @@ bits 64
 default rel
 
 %define RX_MAX  8388608
+%define TEXT_MAX 1048576         ; a text to compile stands right before a page that can't be read
+%define WALL    65536
 
 extern jg_vocab, jg_new, jg_compile, jg_reset, jg_mask, jg_check, jg_accept
-extern jg_feed_bytes, jg_can_finish
+extern jg_feed_bytes, jg_can_finish, jg_events, jg_notes
 
 section .text
 global _start
@@ -84,6 +86,11 @@ now_ns:
 _start:
     call    jg_new
     mov     [arena], rax
+    lea     rdi, [wall]
+    mov     esi, WALL
+    xor     edx, edx
+    mov     eax, 10                         ; mprotect
+    syscall
 .loop:
     lea     rdi, [hdr]
     mov     esi, 5
@@ -113,6 +120,10 @@ _start:
     je      .accept
     cmp     r12d, 'T'
     je      .time
+    cmp     r12d, 'E'
+    je      .events
+    cmp     r12d, 'N'
+    je      .notes
     jmp     .quit
 
 .vocab:
@@ -168,10 +179,20 @@ _start:
     jmp     .loop
 
 .compile:
-    mov     rdi, r15
-    mov     esi, [r14]
     lea     rdx, [r14 + 4]
     lea     ecx, [r13 - 4]
+    cmp     ecx, TEXT_MAX
+    ja      .c1
+    mov     rsi, rdx
+    lea     rdi, [wall]
+    sub     rdi, rcx
+    mov     rdx, rdi
+    mov     eax, ecx
+    rep movsb
+    mov     ecx, eax
+.c1:
+    mov     rdi, r15
+    mov     esi, [r14]
     call    jg_compile
     xor     ecx, ecx
     test    rax, rax
@@ -270,13 +291,28 @@ _start:
     call    reply
     jmp     .loop
 
+.events:
+    mov     rdi, r15
+    call    jg_events
+    jmp     .bytes
+.notes:
+    mov     rdi, r15
+    call    jg_notes
+.bytes:
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    reply
+    jmp     .loop
+
 .quit:
     xor     edi, edi
     mov     eax, 60
     syscall
 
 section .bss
-alignb 16
+alignb WALL
+        resb    TEXT_MAX
+wall:   resb    WALL
 hdr:    resb    16
 arena:  resq    1
 jv:     resq    10

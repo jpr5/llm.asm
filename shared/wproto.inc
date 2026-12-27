@@ -28,6 +28,8 @@
 %define WT_SCORED           0x85
 %define WT_LOGPROBS         0x86
 %define WT_PROMPT           0x89        ; prompt token ids (WF_PROMPT)
+%define WT_CALL             0x8A        ; before a TOKEN: what it adds to a call (jgram.asm's events)
+%define WT_NOTES            0x8B        ; before the first: what the tools' schemas had to give up
 %define W_PROMPT_IDS        2000        ; the most ids in one PROMPT frame (w_lpb holds it)
 %define WT_HIDDEN           0x87
 %define W_MAX_TOP           20          ; top_logprobs of a GENERATE
@@ -40,7 +42,7 @@
 %define WF_SEED             4
 %define WF_LOGPROBS         8
 %define WF_BIAS             16
-%define WF_GRAMMAR          32          ; a grammar block follows (structured output)
+%define WF_GRAMMAR          32          ; a grammar block follows (structured output, tools)
 %define WF_PROMPT           64          ; PROMPT frames with the prompt's token ids first
 %define SEG_TOKENS          1           ; segment kinds
 %define SEG_TEXT            2
@@ -48,6 +50,8 @@
 %define SEG_GROUP           4           ; SCORE only: a group starts (no data)
 %define SEG_CAND            5           ; SCORE only: a candidate starts (no data)
 %define SEG_MARK            6           ; POINT only: report the token before it (no data)
+%define SEG_NAMED           7           ; the one token whose text this is
+%define SEG_QUOTED          8           ; a token's text, and a text with that token in the place of every byte 0xFF
 %define WS_EOS              1           ; DONE stop reasons
 %define WS_MAX_TOKENS       2
 %define WS_CTX_FULL         3

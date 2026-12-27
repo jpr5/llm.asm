@@ -117,6 +117,8 @@ a_attn_fused_bw:                        ; r8 = the attention's
     push rdx
     mov eax,[rel ops_ctx+OC_SMS]        ; the CTAs a KV head has then: a CTA an SM, 16 at most
     xor edx,edx
+    div dword [rel hl_among]            ; (heads_args.inc)
+    xor edx,edx
     div dword [rsi+ATA_NKV]
     cmp eax,HF_SPLIT_CTAS
     jbe .s

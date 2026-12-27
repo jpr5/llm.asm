@@ -7,7 +7,9 @@
 #                     ranked first, scored above 0.5
 #   Kev row           GET /v1/models
 #   gpt-oss           POST /v1/chat/completions with reasoning_effort low and
-#                     256 tokens (it reasons first): a non-empty answer
+#                     256 tokens (it reasons first): a non-empty answer. The
+#                     no-OS images take no reasoning_effort: asked again
+#                     without it, with 1,024 tokens
 #   any other row     POST /v1/chat/completions: a non-empty answer; with
 #                     TAIL="N ...", then a prompt of exactly N tokens for
 #                     each. A GPU engine
@@ -19,7 +21,8 @@
 #                     hung there
 # URL is where the server listens, e.g. http://127.0.0.1:8080. While the
 # image starts, tries again every 10 s, until it has waited WAIT seconds
-# (default 600) between tries.
+# (default 600) between tries. A question that the server refuses (400) is
+# an error at once: no wait changes that.
 #   TOKEN   the bearer token, if the server wants one
 #   TAIL    the lengths in tokens of a chat row's further prompts (none if unset)
 . "$(dirname "$0")/config.sh"
@@ -41,7 +44,7 @@ kev:*) WHAT=models ;;
 esac
 
 ask() {
-	set -- -fsS -m 120 -o "$OUT"
+	set -- -fsS -m 120 -o "$OUT" -w '%{http_code}'
 	[ -z "${TOKEN:-}" ] || set -- "$@" -H "Authorization: Bearer $TOKEN"
 	case $WHAT in
 	models) curl "$@" "$URL/v1/models" ;;
@@ -55,7 +58,7 @@ ask() {
 		-d "$(python3 -c 'import json, sys
 print(json.dumps({"messages": [{"role": "user", "content": "Say hello." + " word" * int(sys.argv[1])}], "max_tokens": 16, "temperature": 0}))' "$WORDS")" ;;
 	reasoning) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
-		-d '{"messages":[{"role":"user","content":"Say hello."}],"reasoning_effort":"low","max_tokens":256}' ;;
+		-d "{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],$EFFORT}" ;;
 	esac
 }
 
@@ -95,12 +98,14 @@ else:
 PY
 }
 
+EFFORT='"reasoning_effort":"low","max_tokens":256'
+
 # tail: the prompt of TAIL tokens. " word" is one token to these models'
 # tokenizers; the count the server gives back sets how many
 tail_prompt() {
 	WHAT=tail WORDS=$((TAIL - 50))
 	for _ in 1 2 3 4; do
-		ask || die "$ROW: no answer to a prompt of about $TAIL tokens"
+		ask > /dev/null || die "$ROW: no answer to a prompt of about $TAIL tokens"
 		n=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["usage"]["prompt_tokens"])' "$OUT")
 		if [ "$n" -eq "$TAIL" ]; then
 			check || die "$ROW: a prompt of $TAIL tokens: the answer is wrong: $(head -c 400 "$OUT")"
@@ -115,11 +120,15 @@ tail_prompt() {
 say "smoke $ROW at $URL: $WHAT"
 t0=$(date +%s) waited=0
 while :; do
-	if ask 2>/dev/null; then
+	if CODE=$(ask 2>/dev/null); then
 		check || die "$ROW: $WHAT: the answer is wrong: $(head -c 400 "$OUT")"
 		say "$ROW answered after $(( $(date +%s) - t0 )) s"
 		[ "$WHAT" != chat ] || [ -z "${TAIL:-}" ] || for TAIL in $TAIL; do tail_prompt; done
 		exit 0
+	fi
+	if [ "$CODE" = 400 ]; then
+		case $WHAT:$EFFORT in reasoning:*reasoning_effort*) EFFORT='"max_tokens":1024'; continue ;; esac
+		die "$ROW: $URL refuses the question (400)"
 	fi
 	[ "$waited" -lt "$WAIT" ] || die "$ROW: no answer from $URL in $WAIT s"
 	sleep 10; waited=$((waited + 10))

@@ -22,7 +22,11 @@ default rel
 
 %include "ops.inc"
 
+%ifdef OPS_SLOTS
+%define MAX_ACTS        448             ; (slots.inc: a view a row)
+%else
 %define MAX_ACTS        192
+%endif
 %define CBUF_BYTES      768
 
 ; act record
@@ -38,6 +42,10 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_short, ops_reset_acts, ops_reset
+%ifdef OPS_SLOTS
+global ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n
+extern enc_again
+%endif
 global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
 ; Lanes (OPS_LANES: the sm86 pack's engines).  The calls between two OP_LANEs are in one
@@ -48,6 +56,10 @@ global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_re
 ; other: no lanes then.
 %ifdef OPS_LANES
 extern enc_lane, enc_forks, enc_prof_buf, x_q8e_n
+%ifdef OPS_SLOTS
+extern enc_side, hl_lane, hl_lane_bytes
+global ops_lane, ops_side_part, ops_side_q8e
+%endif
 global ops_lanes_off
 %endif
 
@@ -123,6 +135,9 @@ ops_act_va:
 ; ops_begin(rdi = graph record, esi = GK_*, edx = 1 dynamic | 0 persistent)
 ; with OC_B / OC_START already set for the graph
 ops_begin:
+%ifdef OPS_SLOTS
+    add [rel ops_dyn_n],edx             ; (dynamic graphs recorded: each is written over the one before)
+%endif
     mov dword [rel g_pending],0
     mov dword [rel g_own_q81],-1
     mov dword [rel g_own_f16p],-1
@@ -169,6 +184,10 @@ lane_call:
     xor eax,eax
     cmp dword [rel g_lanes_ok],0
     je .r
+%ifdef OPS_SLOTS
+    cmp dword [rel enc_side],0          ; (the lanes are requests': a model's own branches are one after the other)
+    jne .r
+%endif
     mov eax,[rdi+OPA_M]
     mov [rel g_lane],eax
     cmp eax,2
@@ -203,7 +222,12 @@ lane_go:
     test eax,eax
     jz .s
     mov dword [rel enc_forks],1
-.s: cmp eax,2
+.s:
+%ifdef OPS_SLOTS
+    cmp dword [rel enc_side],0          ; (a request's: its part of the scratch)
+    jne .side
+%endif
+    cmp eax,2
     je .swap
     cmp ecx,2
     jne .r
@@ -218,6 +242,19 @@ lane_go:
     LANE_XCHG           rax, ops_ctx+OC_Q8E_XSUM, g_q8e2+16
     LANE_XCHG           eax, g_own_q8e, g_own_q8e2
 .r: ret
+%ifdef OPS_SLOTS
+.side:
+    sub eax,1
+    adc eax,0                           ; (0: the graph's own, from the start)
+    mov ecx,[rel hl_lane_bytes]
+    imul ecx,eax
+    mov [rel hl_lane],ecx
+    mov ecx,[rel ops_side_part]
+    imul rax,rcx
+    add rax,[rel ops_side_q8e]
+    mov [rel ops_ctx+OC_Q8E],rax
+    ret
+%endif
 %endif
 
 ; ---------------------------------------------------------------------------
@@ -645,6 +682,62 @@ disown:
     mov dword [rel g_own_q8e],-1
 .f: ret
 
+%ifdef OPS_SLOTS
+; ops_act_wrote(edi = handle): its float32 values were written behind its back (through views)
+ops_act_wrote:
+    call act_ptr
+    test rax,rax
+    jz disown
+    mov dword [rax+AC_F32],1
+    jmp disown
+
+; ops_take(edi = handle, rsi = room for a call) -> eax 1: its held producer, which has no row that
+; writes float32, is the caller's to record now (its rows apart); 0: there is none such
+ops_take:
+    push rbx
+    push r12
+    sub rsp,8
+    mov r12,rsi
+    call act_ptr
+    test rax,rax
+    jz .no
+    mov rbx,rax
+    cmp dword [rbx+AC_PEND],0
+    je .no
+    lea rdi,[rbx+AC_OPA]
+    mov esi,FMT_F32
+    xor edx,edx
+    xor ecx,ecx
+    call select
+    test rax,rax
+    jnz .no
+    mov dword [rbx+AC_PEND],0
+    lea rsi,[rbx+AC_OPA]
+    mov rdi,r12
+    mov ecx,OPA_SIZE
+    rep movsb
+    mov eax,1
+    jmp .r
+.no:
+    xor eax,eax
+.r: add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+ops_again:
+    jmp enc_again
+
+; ops_want_f32(edi = handle, edx = row length) -> rax 0 | -1: its float32 values, for OC_B rows (a
+; held producer goes out in a row that writes them, not in its default one)
+ops_want_f32:
+    mov esi,FMT_F32
+    jmp ensure_fmt
+
+; ops_has_f32(edi = handle) -> eax 1 | 0
+ops_has_f32:
+    mov esi,FMT_F32
+%endif
 ; has_fmt(edi = handle, esi = FMT_*) -> eax 1 | 0
 has_fmt:
     cmp esi,FMT_F32
@@ -822,6 +915,9 @@ conv_row:
     test [rbx+PE_OUT_FMT],r13d
     jz .n
     mov ecx,[rel ops_mode]
+%ifdef OPS_SLOTS
+    or ecx,[rel ops_rows_x]
+%endif
     test [rbx+PE_MODE],ecx
     jz .n
     call bclass_fam_ok
@@ -923,6 +1019,10 @@ select:
     push r15
     push qword [rel ops_ctx+OC_B]       ; B classes go by this call's rows
     mov r12,rdi
+%ifdef OPS_SLOTS
+    push qword [rel ops_mode]           ; (slots.inc: what goes by row, in exact mode's rows)
+    call ops_by_row
+%endif
     mov eax,[r12+OPA_ROWS]
     mov [rel ops_ctx+OC_B],eax
     mov r13d,esi
@@ -965,8 +1065,23 @@ select:
 .n: add rbx,PE_SIZE
     jmp .l
 .none:
+%ifdef OPS_SLOTS
+    mov ecx,r13d                        ; no exact row for the file's form of a matrix: fast mode's own (not for a
+    or ecx,r14d                         ; form or a pair that exact rows alone make here)
+    jnz .no_row
+    mov eax,[rsp]
+    lea rbx,[rel pack_table]
+    cmp eax,[rel ops_mode]
+    mov [rel ops_mode],eax
+    jne .l
+.no_row:
+%endif
     xor ebx,ebx
 .r: mov rax,rbx
+%ifdef OPS_SLOTS
+    pop rcx
+    mov [rel ops_mode],ecx
+%endif
     pop qword [rel ops_ctx+OC_B]
     pop r15
     pop r14
@@ -974,6 +1089,31 @@ select:
     pop r12
     pop rbx
     ret
+
+%ifdef OPS_SLOTS
+; ops_by_row(r12 = OPA): ops_mode for the call, where a pass has rows of several requests in fast mode
+; (ops_rows_x): products, norms and activations take exact mode's rows, whose kernels are for any
+; number of tokens and give each the same bytes in any company.  A form that only fast rows read (the
+; attention's) is still theirs, and so is a call that no exact row takes.  Keeps the registers but rax, r8
+ops_by_row:
+    mov r8d,[rel ops_rows_x]
+    test r8d,r8d
+    jz .r
+    mov eax,[r12+OPA_OP]
+    cmp eax,OP_QUANT
+    je .both
+    cmp eax,OP_NORM
+    je .x
+    cmp eax,OP_MATMUL
+    je .x
+    cmp eax,OP_SWIGLU
+    jne .r
+.x: mov [rel ops_mode],r8d
+.r: ret
+.both:
+    or [rel ops_mode],r8d
+    ret
+%endif
 
 ; ops_row_in(rdi = OPA, esi = PM_* modes) -> rax: a row for the call in these modes, or
 ; 0 (why ops_mode has none: ops_err stays)
@@ -1509,10 +1649,18 @@ out_slots:
 section .data
 align 4
 ops_mode:       dd PM_FAST
+%ifdef OPS_SLOTS
+global ops_rows_x
+ops_rows_x:     dd 0                    ; slots.inc: PM_* that calls by row take in this pass, 0: ops_mode's
+%endif
 ops_many:       dd 0                    ; 1: B = 1 takes the B > 1 rows (pack_tail_batch)
 ops_share_q81:  dd 0                    ; 1: FMT_Q8_1 is kept in FMT_Q8's storage (pack_forms)
 
 section .bss
+%ifdef OPS_SLOTS
+alignb 4
+ops_dyn_n:      resd 1
+%endif
 alignb 64
 ops_ctx:        resb OC_SIZE
 g_acts:         resb MAX_ACTS * AC_SIZE
@@ -1520,7 +1668,13 @@ alignb 16
 %ifdef OPS_LANES
 ops_lanes_off:  resd 1                  ; 1: in a prompt's chunk every launch after the one before it, 2: always
 g_lanes_ok:     resd 1                  ; the graph being recorded may have lanes
+ops_lane:
 g_lane:         resd 1                  ; the lane of the calls from here on
+%ifdef OPS_SLOTS
+ops_side_part:  resd 1                  ; slots.inc: a request's part of FMT_Q8E's scratch, bytes
+alignb 8
+ops_side_q8e:   resq 1                  ; ... and the first one
+%endif
 g_call_lane:    resd 1                  ; ... of the call whose launches go out
 g_own_q8e2:     resd 1                  ; the other half's g_own_q8e
 alignb 8

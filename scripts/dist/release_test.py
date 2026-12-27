@@ -159,6 +159,22 @@ class Publish(unittest.TestCase):
         self.assertFalse(runs("r", gcp="cancelled"))
         self.assertTrue(runs("", azure="failure", gcp="failure"))
 
+    def test_a_release_makes_the_parts_only_with_every_gpu_container(self):
+        # their tag is never moved: a short list would stop the run that completes it (v0.8.9)
+        needs, cond = publish_job(name="parts")
+
+        def runs(containers, rows="r", ref="tag", tag_jobs=False, dry="false"):
+            n = {"cancelled": False, "github.ref_type": ref, "vars.DIST_PARTS": "yes", "inputs.tag_jobs": tag_jobs,
+                 "needs.plan.outputs.attest": "m=r", "needs.plan.outputs.gpu_rows": rows, "needs.plan.outputs.dry": dry}
+            n.update({"needs.%s.result" % j: "success" for j in needs})
+            n["needs.gpu-container.result"] = containers
+            return evaluate(cond, n)
+        self.assertTrue(runs("success"))
+        self.assertTrue(runs("skipped", rows=""))
+        for r in ("failure", "cancelled", "skipped"):
+            self.assertFalse(runs(r), r)
+            self.assertTrue(runs(r, ref="branch", tag_jobs=True, dry="true"), r)
+
 
 class Plan(unittest.TestCase):
     def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", fails=False, forms=None):
@@ -243,6 +259,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(boots("gpt-oss-20b-mxfp4"), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m"), ["g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m", ""), [])
+        self.assertEqual(boots("qwen3.8-27b-q4_k_m", "none"), [])
         self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\t-\tg5 g6\n"), [])
         self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\tg6\n"), ["g6.xlarge"])
         self.assertIn("gpu-instances.tsv", boots("qwen3.8-27b-q4_k_m", "nvidia-ad10x=g6.xlarge", fails=True))

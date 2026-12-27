@@ -75,20 +75,20 @@ func TestPoolRunsOnePerWorker(t *testing.T) {
 	}
 	// a fourth request while all three are busy waits for one to be given back
 	for i := range 3 {
-		if _, err := p.take(context.Background()); err != nil {
+		if _, err := p.take(context.Background(), nil); err != nil {
 			t.Fatalf("take %d: %v", i, err)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := p.take(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := p.take(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("take with every worker busy: %v", err)
 	}
 	go func() {
 		time.Sleep(30 * time.Millisecond)
 		p.give(1)
 	}()
-	if i, err := p.take(context.Background()); err != nil || i != 1 {
+	if i, err := p.take(context.Background(), nil); err != nil || i != 1 {
 		t.Fatalf("take after a give: %d %v", i, err)
 	}
 }
@@ -296,7 +296,7 @@ func TestPoolSpreadsOverEngines(t *testing.T) {
 	p := NewPool(ws)
 	var got []int
 	for range 6 {
-		i, err := p.take(context.Background())
+		i, err := p.take(context.Background(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +307,7 @@ func TestPoolSpreadsOverEngines(t *testing.T) {
 	}
 	p.give(2)
 	p.give(3) // engine 1 idle
-	if i, _ := p.take(context.Background()); i != 2 {
+	if i, _ := p.take(context.Background(), nil); i != 2 {
 		t.Fatalf("take after engine 1 went idle: %d, want 2", i)
 	}
 }

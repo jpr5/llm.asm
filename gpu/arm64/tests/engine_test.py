@@ -45,6 +45,8 @@ import model    # noqa: E402
 import tape     # noqa: E402
 sys.path.append(os.path.join(ROOT, "00-engine", "tools", "trace"))
 import synth_gguf   # noqa: E402
+sys.path.append(os.path.join(ROOT, "scripts", "gpu"))
+from longer import longer   # noqa: E402
 
 NATIVE = os.uname().machine == "aarch64"
 TOOL = os.environ.get("TOOL", "" if NATIVE else "aarch64-linux-gnu-")
@@ -481,6 +483,7 @@ def launches(a, work):
         if a.only and a.only != name:
             continue
         tape.model(family, os.path.join(work, name + ".gguf"), types)
+        longer(os.path.join(work, name + ".gguf"), 4096)
     for name, n, steps, context in RUNS if not a.only else [r for r in RUNS if r[0] == a.only]:
         file = os.path.join(work, name + ".gguf")
         if name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")):     # (the x86-64 engine starts them on such a card under test alone)

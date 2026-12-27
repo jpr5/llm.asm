@@ -217,6 +217,9 @@ echo "crane $*" >> "$STUB/calls"
 f="$STUB/crane.$(printf '%s' "$2" | tr '/:' '__')"
 case $1 in
 digest) l=$(cat "$f" 2>/dev/null || echo '!MANIFEST_UNKNOWN: manifest unknown')
+	# ($STUB/crane.late: so many questions after a copy the tag isn't known yet)
+	n=$(cat "$STUB/crane.late" 2>/dev/null || echo 0)
+	if [ -f "$f" ] && [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/crane.late"; l='!MANIFEST_UNKNOWN: manifest unknown'; fi
 	case $l in '!'*) echo "Error: ${l#?}" >&2; exit 1 ;; esac; echo "$l" ;;
 copy) echo "${2#*@}" > "$STUB/crane.$(printf '%s' "$3" | tr '/:' '__')" ;;
 esac
@@ -278,7 +281,8 @@ esac
 exit 0
 EOF
 # curl: writes the URL and a newline as the file's content, or
-# $STUB/curl.json if there is one; fails while $STUB/curl.fail counts down
+# $STUB/curl.json if there is one; fails while $STUB/curl.fail counts down;
+# answers 400 to what $STUB/curl.refuse is part of
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >> "$STUB/calls"
@@ -287,6 +291,7 @@ for a in "$@"; do [ "$prev" = -o ] && out=$a; case $a in http*) url=$a ;; esac; 
 if [ -s "$STUB/curl.fail" ]; then
 	n=$(cat "$STUB/curl.fail"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/curl.fail"; exit 7; fi
 fi
+if [ -s "$STUB/curl.refuse" ] && printf '%s\n' "$*" | grep -qF -f "$STUB/curl.refuse"; then printf 400; exit 22; fi
 if [ -f "$STUB/curl.json" ]; then cat "$STUB/curl.json" > "$out"; else printf '%s\n' "$url" > "$out"; fi
 EOF
 chmod +x "$T/bin/"*
@@ -419,6 +424,15 @@ echo '{}' > "$T/dl.img.sigstore.json"
 reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
 check "verify --raw with a bundle" rc_is 0
 check "verify --raw with a bundle: cosign checks it against the release workflow" calls_re "verify-blob --bundle .*dl.img.sigstore.json --certificate-identity-regexp .*release"
+# (an image too large for cosign: its checksum is signed)
+mv "$T/dl.img.sigstore.json" "$T/dl.img.sha256.sigstore.json"
+reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw with its checksum's bundle" rc_is 0
+check "verify --raw with its checksum's bundle: cosign checks the checksum" calls_re "verify-blob --bundle .*dl.img.sha256.sigstore.json --certificate-identity-regexp .*release.* .*dl.img.sha256\$"
+sed 's/dl.img/other.img/' "$T/dl.img.sha256" > "$T/x" && mv "$T/x" "$T/dl.img.sha256"
+runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw with another image's checksum: refused" rc_not0
+rm "$T/dl.img.sha256.sigstore.json"
 # fetch-raw.sh, whose image becomes public cloud images: a gh that has what $T/rel holds
 _row=$(awk -F '\t' 'NR > 1 && $11 == "yes" && ("," $10 ",") ~ /,raw,/ {print $1; exit}' "$D/models.tsv")
 _img="tie-$_row-v0.5.0-arm64.img"
@@ -452,6 +466,11 @@ reset; mi
 check "mirror: a tag that is not there: copied" sh -c "[ $_rc -eq 0 ] && grep -q 'crane copy ghcr.io/jpr5/tie@sha256:aa public.ecr.aws/alias/tie:server-qwen3-0.6b-q8_0-v0.5.0' '$STUB/calls'"
 mi
 check "mirror: there already: not copied" sh -c "[ $_rc -eq 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
+reset; echo 2 > "$STUB/crane.late"; mi
+check "mirror: the registry knows the tag a little later: waited for" sh -c "[ $_rc -eq 0 ] && [ '$(sleeps)' = '2 5' ]"
+reset; echo 99 > "$STUB/crane.late"; mi
+check "mirror: the registry never knows it: fails" rc_not0
+rm "$STUB/crane.late"
 echo sha256:bb > "$STUB/crane.$MT"; mi
 check "mirror: there with another digest: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
 echo '!read: connection reset by peer' > "$STUB/crane.$MT"; mi
@@ -1126,9 +1145,14 @@ CFG
 	GR=$GF GD="$R/build/dist/$GF/gpu"; GI="$GD/tie-$GF-v0.5.0-amd64-nvidia-ga10x.img"
 	reset; gpuimg; runs env GPU_FAMILY=nvidia-ga10x STEPS="pack sign upload" ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GF"
 	check "raw-image GPU, a fetch row: nothing packed" sh -c "[ $_rc -eq 0 ] && [ ! -e '$GI.gz' ]"
-	check "raw-image GPU, a fetch row: the checks are attached, signed, without the image" calls_re "release upload v0.5.0 --repo jpr5/llm.asm .*$GI.sha256 $GI.json $GI.expect.json $GI.sigstore.json $GI.expect.json.sigstore.json\$"
+	check "raw-image GPU, a fetch row: the checks are attached, signed, without the image" calls_re "release upload v0.5.0 --repo jpr5/llm.asm .*$GI.sha256 $GI.json $GI.expect.json $GI.sha256.sigstore.json $GI.expect.json.sigstore.json\$"
+	check "raw-image GPU, a fetch row: cosign gets the checksum, never the image" sh -c "grep -q 'sign-blob .* $GI.sha256\$' '$STUB/calls' && ! grep -q 'sign-blob .* $GI\$' '$STUB/calls'"
 	check "raw-image GPU, a fetch row: no .gz" calls_lack ".img.gz"
 	rm -rf "$GD"; GR=$_gr GD=$_gd GI=$_gi
+	# (and nothing else of that size gets to cosign: a file with a hole of 5 GiB)
+	reset; gpuimg; truncate -s 5G "$GI"; runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU sign: 5 GiB for cosign: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q sign-blob '$STUB/calls'"
+	rm -rf "$GD"; reset; gpuimg
 	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
@@ -1302,10 +1326,10 @@ check "build-push ple: the table's URL, with its folder" out_has "PLE_URL=https:
 check "build-push ple: its file name, sha256 and size" sh -c "grep -q 'PLE_FILE=Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf' '$T/out' && grep -q 'PLE_SHA256=419b9385' '$T/out' && grep -q 'PLE_SIZE=11520258240' '$T/out'"
 check "build-push ple: the label of the table's sha256" out_has "model.ple.sha256=419b9385"
 check "build-push ple: the x86 engine's Qwen3.5 build" out_has "MODEL_ARCH=qwen35"
-check "build-push ple: an 8,192-token context" out_has "CTX_LEN=8192"
 reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push ple: nothing of it in another fetch row" sh -c "! grep -q 'PLE_' '$T/out'"
-check "build-push fetch: the server's default context" out_has "CTX_LEN=2048"
+check "build-push fetch: the default context is the Dockerfile's" sh -c "! grep -q CTX_LEN '$T/out'"
+check "Dockerfile: the default context is the server's" sh -c "grep -qx 'ARG CTX_LEN=8192' '$SRC/Dockerfile' && grep -q '\"CTX_LEN\", 8192,' '$SRC/server/main.go'"
 reset; runs sh "$D/licenses.sh" "$QR" server "$T/lic-q4"
 check "licenses ple: written" rc_is 0
 check "licenses ple: the model" grep -q '^Model weights: Qwen/Qwen4-35B-A3B (Alibaba Cloud, Qwen team)' "$T/lic-q4/NOTICE.TXT"
@@ -1544,6 +1568,17 @@ reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.jso
 sm sh "$D/smoke.sh" gpt-oss-20b-mxfp4 http://h:8080
 check "smoke gpt-oss: answered" rc_is 0
 check "smoke gpt-oss: low reasoning effort, room to reason" sh -c "grep -q 'reasoning_effort\":\"low\"' '$STUB/calls' && grep -q 'max_tokens\":256' '$STUB/calls'"
+check "smoke gpt-oss: asked once" [ "$(count '/v1/chat/completions')" = 1 ]
+reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"; echo reasoning_effort > "$STUB/curl.refuse"
+sm sh "$D/smoke.sh" gpt-oss-20b-mxfp4 http://h:8080
+check "smoke gpt-oss, no-OS: answered" rc_is 0
+check "smoke gpt-oss, no-OS: asked again without the effort, more room" calls_have '"content":"Say hello."}],"max_tokens":1024}'
+check "smoke gpt-oss, no-OS: at once" [ "$(count '/v1/chat/completions') $(sleeps)" = "2 " ]
+reset; echo messages > "$STUB/curl.refuse"
+sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
+check "smoke: a refused question fails" rc_not0
+check "smoke: says that it was refused" out_has "refuses the question (400)"
+check "smoke: does not ask it again" [ "$(count '/v1/chat/completions')" = 1 ]
 
 # --- images.sh: the site's list of images ----------------------------------------
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \

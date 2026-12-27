@@ -5,12 +5,27 @@
 ; GPUs that have run the kernel (x_new, x_newe, exact_moe_args.inc). Experts: x_mgr, x_gm_*
 ; (exact_moe_args.inc, x_newe), and gptoss_rows.inc's by XGV_Q80 and XGV_MX (tie_rows.inc)
 ; ============================================================================
+; ---- a few tokens: tiles of 8 and of 16 that load each weight once (exact_gemmf.inc)
+%ifndef XGF_OFF
+XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight, 0, k_x_gf8_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight, 0, k_x_gf8_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight8, 0, k_x_gf8_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight8, 0, k_x_gf8_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q6_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_eight, 0, k_x_gf8_q6k, 200, XGF_SHM_Q6K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few, 0, k_x_gf_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few, 0, k_x_gf_q4k, 232, XGF_SHM_Q4K, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few8, 0, k_x_gf_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_few8, 0, k_x_gf_q80, 208, XGF_SHM_Q80, 128, 1, a_xgf, 0, 26, 0
+XROW OP_MATMUL, WT_Q6_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_f, 0, k_x_gf_q6k, 200, XGF_SHM_Q6K, 128, 1, a_xgf, 0, 26, 0
+%endif
 ; ---- one token
 EROW OP_MATMUL, WT_Q8_0, LAY_PACK, ANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_gr_few_n, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_gr_n, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q6_K, LAY_PACK, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0, k_x_gr_q6k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+; (and one token of each of several requests, runtime/ops/slots.inc: a prompt's read the Q8_0 rows)
+EROW OP_MATMUL, WT_Q6_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0, k_x_gr_q6k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv_few_ne, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_x35_glu1r, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1_n, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_x35_glu1q8r, 0, 0, 0

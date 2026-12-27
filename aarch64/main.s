@@ -83,6 +83,8 @@
         .equ    WT_SCORED,      0x85
         .equ    WT_LOGPROBS,    0x86
         .equ    WT_PROMPT,      0x89            // prompt token ids (WF_PROMPT)
+        .equ    WT_CALL,        0x8A            // before a TOKEN: what it adds to a call (jgram.s's events)
+        .equ    WT_NOTES,       0x8B            // before the first: what the tools' schemas had to give up
         .equ    W_PROMPT_IDS,   2000            // the most ids in one PROMPT frame (w_lpb holds it)
         .equ    WT_HIDDEN,      0x87
         .equ    W_MAX_TOP,      20              // top_logprobs of a GENERATE
@@ -96,7 +98,7 @@
         .equ    WF_SEED,        4
         .equ    WF_LOGPROBS,    8
         .equ    WF_BIAS,        16
-        .equ    WF_GRAMMAR,     32              // a grammar block follows (structured output)
+        .equ    WF_GRAMMAR,     32              // a grammar block follows (structured output, tools)
         .equ    WF_PROMPT,      64              // PROMPT frames with the prompt's token ids first
         .equ    SEG_TOKENS,     1               // segment kinds
         .equ    SEG_TEXT,       2
@@ -104,6 +106,8 @@
         .equ    SEG_GROUP,      4               // SCORE only: a group starts (no data)
         .equ    SEG_CAND,       5               // SCORE only: a candidate starts (no data)
         .equ    SEG_MARK,       6               // POINT only: report the token before it (no data)
+        .equ    SEG_NAMED,      7               // the one token whose text this is
+        .equ    SEG_QUOTED,     8               // a token's text, and a text with that token in the place of every byte 0xFF
         .equ    WS_EOS,         1               // DONE stop reasons
         .equ    WS_MAX_TOKENS,  2
         .equ    WS_CTX_FULL,    3
@@ -3354,6 +3358,10 @@ worker_main:
         ldr     w20, [x9]                       // kind
         ldr     w21, [x9, #4]                   // count (tokens) or length (bytes)
         mov     x25, x10                        // -> segment data
+        cmp     w20, #SEG_NAMED
+        b.eq    .Lw_seg_named
+        cmp     w20, #SEG_QUOTED
+        b.eq    .Lw_seg_quoted
         cmp     w20, #SEG_GROUP
         b.hs    .Lw_seg_mark
         mov     x10, #W_MAX_REQUEST
@@ -3459,6 +3467,77 @@ worker_main:
 1:
         add     x26, x26, x0
         b       .Lw_seg_next
+.Lw_seg_named:                                  // one token, by its text
+        add     x12, x25, x21
+        cmp     x12, x19
+        b.hi    .Lw_err
+        mov     w0, #WE_PROMPT_LEN
+        LDQ     x13, g_prompt_cap
+        cmp     x26, x13
+        b.hs    .Lw_err
+        add     x3, x24, x25
+        mov     x4, x21
+        mov     x25, x12
+        ldr     x0, [x23, #CTX_TOK_OFFS_PTR]
+        ldr     x1, [x23, #CTX_TOK_BYTES_PTR]
+        ldr     x2, [x23, #CTX_VOCAB_SIZE]
+        bl      jg_find_token
+        mov     x9, x0
+        mov     w0, #WE_TOKEN
+        tbnz    x9, #63, .Lw_err
+        str     w9, [x28, x26, lsl #2]
+        add     x26, x26, #1
+        b       .Lw_seg_next
+.Lw_seg_quoted:                                 // a token's text, 0xFF, and a text in which every other 0xFF is that token
+        add     x20, x25, x21                   // where it ends
+        cmp     x20, x19
+        b.hi    .Lw_err
+        bl      .Lw_mark_at
+        cmp     x22, x20
+        b.eq    .Lw_err                         // (WE_SEGMENT: its text has no end)
+        add     x3, x24, x25
+        sub     x4, x22, x25
+        add     x25, x22, #1
+        ldr     x0, [x23, #CTX_TOK_OFFS_PTR]
+        ldr     x1, [x23, #CTX_TOK_BYTES_PTR]
+        ldr     x2, [x23, #CTX_VOCAB_SIZE]
+        bl      jg_find_token
+        mov     x21, x0                         // the token
+        mov     w0, #WE_TOKEN
+        tbnz    x21, #63, .Lw_err
+21:     bl      .Lw_mark_at
+        subs    x1, x22, x25
+        b.eq    22f
+        add     x0, x24, x25                    // the text up to it, as a TEXT of its own
+        add     x2, x28, x26, lsl #2
+        LDQ     x3, g_prompt_cap
+        sub     x3, x3, x26
+        bl      tok_encode_bpe
+        mov     x9, x0
+        mov     w0, #WE_PROMPT_LEN
+        tbnz    x9, #63, .Lw_err
+        add     x26, x26, x9
+22:     mov     x25, x22
+        cmp     x25, x20
+        b.eq    .Lw_seg_next
+        mov     w0, #WE_PROMPT_LEN
+        LDQ     x13, g_prompt_cap
+        cmp     x26, x13
+        b.hs    .Lw_err
+        str     w21, [x28, x26, lsl #2]
+        add     x26, x26, #1
+        add     x25, x25, #1
+        b       21b
+.Lw_mark_at:                                    // -> x22: the next byte 0xFF from x25, or x20.  Clobbers x9
+        mov     x22, x25
+23:     cmp     x22, x20
+        b.hs    24f
+        ldrb    w9, [x24, x22]
+        cmp     w9, #0xFF
+        b.eq    24f
+        add     x22, x22, #1
+        b       23b
+24:     ret
         // SCORE: GROUP / CAND markers, kept with the token offset they stand at
 .Lw_seg_mark:
         LDQ     w10, w_mode
@@ -3524,8 +3603,9 @@ worker_main:
         STQ     w11, w_nbias
 16:
         // GENERATE with GRAMMAR: {u32 kind (1 any JSON object, 2 a JSON
-        // Schema), u32 n, n bytes of schema} after the segments and the bias
-        // block; compiled here (jgram.s) into the slot's grammar
+        // Schema, 3 a program for tools), u32 n, n bytes of it} after the
+        // segments and the bias block; compiled here (jgram.s) into the
+        // slot's grammar
         LDQ     w10, w_mode
         cbnz    w10, 17f
         ldr     w10, [x24, #0]
@@ -3542,6 +3622,8 @@ worker_main:
         cbnz    w12, .Lw_err                    // any object: no schema text
         b       162f
 161:    cmp     w11, #2
+        b.eq    162f
+        cmp     w11, #3
         b.ne    .Lw_err
 162:    mov     w0, #WE_SEGMENT
         add     x14, x10, x12
@@ -3577,6 +3659,12 @@ worker_main:
         mov     x1, x26
         bl      w_send_prompt
 20:
+        LDQ     x0, w_gram_new                  // what the tools' schemas had to give up
+        cbz     x0, 22f
+        bl      jg_notes
+        mov     w2, #WT_NOTES
+        bl      w_send_told
+22:
         LDQ     w10, w_nslots
         cmp     w10, #1
         b.ls    21f
@@ -4130,8 +4218,11 @@ ws_after:
         mov     x0, x21
         bl      w_emit_logprobs
 1:
+        ldr     x10, [x20, #SL_GRAM]
+        STQ     x10, w_gram
         mov     x0, x21
         bl      w_emit_token
+        STQ     xzr, w_gram
         ldr     x10, [x20, #SL_NGEN]
         add     x10, x10, #1
         str     x10, [x20, #SL_NGEN]
@@ -5051,8 +5142,39 @@ w_send_error_msg:
         .size w_send_error, . - w_send_error
 
 // ----------------------------------------------------------------------------
+// void w_send_told(x0 = bytes, x1 = how many, w2 = type): that frame, if it
+// has something to say
+// ----------------------------------------------------------------------------
+        .type w_send_told, %function
+w_send_told:
+        cbz     x1, 1f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        mov     x9, x1
+        ADDR    x1, w_tx
+        str     w9, [x1]
+        mov     w10, #W_VERSION
+        orr     w10, w10, w2, lsl #8
+        LDQ     w11, w_tag
+        orr     w10, w10, w11, lsl #16
+        str     w10, [x1, #4]
+        mov     x0, #1
+        mov     x2, #8
+        bl      sys_write_all
+        cbnz    x0, w_write_failed
+        ldp     x1, x2, [sp, #16]
+        mov     x0, #1
+        bl      sys_write_all
+        cbnz    x0, w_write_failed
+        ldp     x29, x30, [sp], #32
+1:      ret
+        .size w_send_told, . - w_send_told
+
+// ----------------------------------------------------------------------------
 // uint64 w_emit_token(uint64 token in x0) -> x0 = 1 to stop generation
-// TOKEN frame {u32 id, u32 nbytes, bytes}, then w_poll_cancel.
+// TOKEN frame {u32 id, u32 nbytes, bytes}, with tools its CALL frame before
+// it, then w_poll_cancel.
 // ----------------------------------------------------------------------------
         .type w_emit_token, %function
 w_emit_token:
@@ -5061,6 +5183,12 @@ w_emit_token:
         stp     x19, x20, [sp, #16]
         str     x21, [sp, #32]
         mov     x19, x0
+        LDQ     x0, w_gram
+        cbz     x0, 4f
+        bl      jg_events
+        mov     w2, #WT_CALL
+        bl      w_send_told
+4:
         mov     x20, #0                         // byte offset
         mov     x21, #0                         // byte count
         ADDR    x9, g_ctx

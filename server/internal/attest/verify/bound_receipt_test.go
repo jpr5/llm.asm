@@ -95,12 +95,38 @@ func TestBoundReceipt(t *testing.T) {
 		container.Receipt = hexSHA(receipt)
 		mustFail(t, check(receipt, container, live), "only the no-OS image gives that")
 	})
+	t.Run("the answer's calls and reasoning", func(t *testing.T) {
+		with := strings.Replace(receipt, hexSHA(text)+`"`, hexSHA("")+`","reasoning_sha256":"`+hexSHA("I need it.")+`","calls_sha256":"`+hexSHA("f\x00{\"a\": 1}\x00g\x00{}\x00")+`"`, 1)
+		with = strings.Replace(with, `"finish_reason":"stop"`, `"finish_reason":"tool_calls"`, 1)
+		const said = `{"choices":[{"message":{"role":"assistant","content":null,"reasoning_content":"I need it.","tool_calls":[` +
+			`{"id":"1","type":"function","function":{"name":"f","arguments":"{\"a\": 1}"}},{"id":"2","type":"function","function":{"name":"g","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"receipt":`
+		ev := evidence(with)
+		r := check(said+with+"}", ev, live)
+		wantNone(t, r)
+		hasCheck(t, r, "ok", "the answer's calls, their names and arguments, are the ones it was made for")
+		wantNone(t, check(strings.Replace(said, `"id":"1"`, `"id":"7"`, 1)+with+"}", ev, live))
+		for _, c := range [][3]string{
+			{`"name":"f"`, `"name":"h"`, "the answer's calls"}, {`\"a\": 1`, `\"a\":1`, "the answer's calls"}, {`"I need it."`, `"I need it"`, "the answer's reasoning"},
+			{`{"id":"2","type":"function","function":{"name":"g","arguments":"{}"}}`, `{"id":"2","type":"function","function":{"name":"g","arguments":"{}\u0000"}}`, "the answer's calls"},
+			{`"id":"2",`, `"id":"2","custom":{},`, `a call has "custom"`}, {`"name":"g",`, `"name":"g","x":1,`, "a call is not a function's name and arguments"},
+			{`"name":"g",`, `"name":"g","name":"h",`, `"name" is there twice`}, {`"id":"2","type":"function"`, `"id":"2","type":"custom"`, "a call is not a function's"},
+			{`"content":null`, `"content":"x"`, "the answer's text"},
+		} {
+			a := strings.Replace(said, c[0], c[1], 1)
+			if a == said {
+				t.Fatal("nothing changed: ", c[0])
+			}
+			onlyFail(t, check(a+with+"}", ev, live), c[2])
+		}
+	})
 	t.Run("the answer's text", func(t *testing.T) {
 		for _, c := range []struct{ what, old, new, want string }{
 			{"a word", "Rhine", "Rhone", "the answer's text, and why it ends"},
 			{"a blank", "Rhine,", "Rhine, ", "the answer's text, and why it ends"},
 			{"why it ends", `"finish_reason":"stop"}]`, `"finish_reason":"length"}]`, "the answer's text, and why it ends"},
-			{"a thought nobody had", `"role":"assistant"`, `"role":"assistant","reasoning_content":"trust me"`, `the message has "reasoning_content"`},
+			{"a thought nobody had", `"role":"assistant"`, `"role":"assistant","reasoning_content":"trust me"`, `the answer's reasoning is the one`},
+			{"a call nobody made", `"role":"assistant"`, `"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"f","arguments":"{}"}}]`, `the answer's calls, their names and arguments`},
+			{"a refusal nobody gave", `"role":"assistant"`, `"role":"assistant","refusal":"no"`, `the message has "refusal"`},
 			{"a second text", `"role":"assistant"`, `"content":"The Po","role":"assistant"`, `"content" is there twice`},
 			{"a second text, by another spelling", `"role":"assistant"`, `"Content":"The Po","role":"assistant"`, "is there twice"},
 			{"a second answer", `"finish_reason":"stop"}]`, `"finish_reason":"stop"},{"index":1,"message":{"content":"The Po"}}]`, "there are 2 answers"},

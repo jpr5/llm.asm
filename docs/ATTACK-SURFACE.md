@@ -197,7 +197,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | host | kinds | what for, and how it's checked | tests |
 |---|---|---|---|
 | `github.com` `awscli.amazonaws.com` `dl.k8s.io` `get.helm.sh` | 6 | tools, by a sha256 in the script.  The benchmark scripts take llama.cpp by its tag | `scripts/dist/test.sh: cosign` |
-| `raw.githubusercontent.com` `codeload.github.com` `static.rust-lang.org` `cloudfront-static.rust-lang.org` `fastly-static.rust-lang.org` `mirrors.edge.kernel.org` `cdn.kernel.org` `mirrors.kernel.org` | 6 | HACL\*, the Rust compiler and gcc for the image with HTTPS, each file by its sha256 (`x86/baremetal/tls/sources.pins`), whichever address gave it.  Its crates come from crates.io, by the sha256 in `Cargo.lock` | `make test-tls` `make test-tls-get` |
+| `raw.githubusercontent.com` `static.rust-lang.org` `cloudfront-static.rust-lang.org` `fastly-static.rust-lang.org` `mirrors.edge.kernel.org` `cdn.kernel.org` `mirrors.kernel.org` | 6 | HACL\*, the Rust compiler and gcc for the image with HTTPS, each file by its sha256 (`x86/baremetal/tls/sources.pins`), whichever address gave it (HACL\* from `codeload.github.com` too).  Its crates come from crates.io, by the sha256 in `Cargo.lock` | `make test-tls` `make test-tls-get` |
 | `huggingface.co` | 6 9 | models, by commit and sha256 (`scripts/dist/pins`) | `scripts/dist/test.sh: sha256` |
 | `git.kernel.org` | 6 | GPU firmware, by commit and sha256 | `make test-gpu-firmware` |
 | `codeload.github.com` | 6 | TIE's own source of one commit, on a test machine | none: the commit's hash is in the address, and the machine is deleted after the test |

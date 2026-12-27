@@ -2266,6 +2266,7 @@ jobs:
       - name: Build
         env:
           AMI_ROLE: ${{ vars.DIST_AMI_ROLE_ARN }}
+          AMI_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
         run: |
           # what tie holds a server to is read out of these: only images that this release signed.
           # A dry run signs nothing, and its images are on this runner

@@ -833,9 +833,11 @@ Still open for AWS, because no document was found or read for it here:
   `iam:PassRole` on it;
 - whether another account can copy a public AMI whose snapshot is not
   shared: AWS documents that copying an AMI *shared with* an account needs
-  read access to its snapshot, and says nothing of public AMIs. The script
-  shares only the AMI; anyone can launch it in us-west-2. The `copy-image`
-  line above depends on the answer; the import image does not;
+  read access to its snapshot, and says nothing of public AMIs. Without
+  `SHARE_SNAPSHOTS` (next paragraph) the scripts share only the AMI; anyone
+  can launch it in us-west-2. The `copy-image` line above depends on the
+  answer, and `tie start --copy-image` takes it for a no; the import image
+  does not depend on it;
 
 The test rigs (`scripts/baremetal/`, `azure/`, `gcp/`) are not the
 publication path. They build an image with a random token and `trace=1`
@@ -1510,7 +1512,12 @@ What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py
 
 With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system, and what a GPU's disk needs: a boot file for each family of cards, and NVIDIA's GSP firmware, unmodified, in a layer with NVIDIA's licence and a README.  `parts.py` takes no other firmware than the one that `gpu/firmware.pins` names.  Only then do `tie build --raw` and `tie build --gpu FAMILY` work, because the boot files are nowhere else but inside whole disks.  It is not set.  The job has run in dry runs only.
 
-The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
+The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.  The program also knows which regions have them, from `DIST_AMI_REGIONS`, the first one first, and sends nobody to another.
+
+**Two ways to other regions,** neither of them switched on:
+
+- **Users copy the GPU images themselves** ([`tie start --copy-image`](START.md#an-image-in-another-region)).  With the repository variable `DIST_AMI_SHARE_SNAPSHOTS` set to `yes`, `public-amis.sh` also shares the snapshot of each AMI that it makes public (`SHARE_SNAPSHOTS=yes`).  The release's role needs `ec2:ModifySnapshotAttribute` for that, and "block public access for snapshots" has to be off in the region.  The user pays for the copy's storage.  AWS charges the transfer between regions to the owner of the original, so to us, each time somebody copies.  A shared snapshot can also be made into a disk and read, by anyone; there's nothing in it that the image and the release don't show already.
+- **The release puts them there:** another region in `DIST_AMI_REGIONS`.  Each release then has a whole copy of every AMI there, the CPU images included, because a copy in another region doesn't share the model with a base.  We pay for all of it, for as many releases as `DIST_AMI_KEEP` says.  The role's policy names the regions it may use, and "block public access for AMIs" has to be off there.
 
 So do the release's GPU containers, by digest and with the size of disk they need, for [`tie start aws --no-proof`](START.md#with-an-nvidia-gpu-without-a-proof).  Both get the cards on which the model has run from [`gpu-instances.tsv`](../scripts/dist/gpu-instances.tsv): a card that isn't in it is refused, and the first one is what `start` takes by itself.  A new card goes into that file once the model has run on it.
 

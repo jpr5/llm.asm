@@ -54,7 +54,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	DIGEST FORCE_TAG OCI_OUT PUSH DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH ATTEST CVM_ROWS TIE EXPECT AMI_OWNER TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
+	RAW_ARCH ATTEST CVM_ROWS TIE EXPECT AMI_OWNER TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING SHARE_SNAPSHOTS 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -203,6 +203,7 @@ case "$1 $2" in
 	*"block-device-mapping.snapshot-id"*) s=$(printf '%s\n' "$*" | sed -n 's/.*snapshot-id,Values=\([^ ]*\).*/\1/p'); cat "$STUB/used.$s" 2>/dev/null ;;
 	*"[ImageId,Description]"*) cat "$STUB/have.$region" 2>/dev/null || echo None ;;
 	*"[ImageId,Public"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" 2>/dev/null || echo None ;;
+	*Ebs.SnapshotId*) cat "$STUB/ami-snapshot" 2>/dev/null || echo None ;;
 	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
 "service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
 "iam get-role") echo '{}' ;;
@@ -1398,6 +1399,14 @@ printf 'ami-g5\tFalse\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' 9 > "$
 runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
 check "public-amis GPU: public" calls_have "--image-id ami-g5 --launch-permission"
 check "public-amis GPU: looked up by the GPU name" calls_have "Values=tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x"
+check "public-amis: no snapshot shared unasked" calls_lack "modify-snapshot-attribute"
+echo snap-g5 > "$STUB/ami-snapshot"; : > "$STUB/calls"
+runs env PUBLISH=yes SHARE_SNAPSHOTS=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
+check "public-amis SHARE_SNAPSHOTS: shared, then public" sh -c "grep -A1 'modify-snapshot-attribute --region us-west-2 --snapshot-id snap-g5 --attribute createVolumePermission --operation-type add --group-names all' '$STUB/calls' | grep -q -- '--image-id ami-g5 --launch-permission'"
+rm "$STUB/ami-snapshot"; : > "$STUB/calls"
+runs env PUBLISH=yes SHARE_SNAPSHOTS=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
+check "public-amis SHARE_SNAPSHOTS: no snapshot: refused, and not public" sh -c "[ $_rc -ne 0 ] && ! grep -q 'launch-permission' '$STUB/calls'"
+runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
 check "public-amis GPU: list beside the GPU image" grep -q "^us-west-2 ami-g5\$" "$R/build/dist/qwen3-4b-q4_k_m/gpu/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x.img.aws.txt"
 reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:amd64:nvidia-ga10x
 check "public-amis GPU: a row without that GPU form: refused" rc_not0

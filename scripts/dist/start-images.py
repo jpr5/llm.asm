@@ -15,6 +15,9 @@ cloud, and the file that its build wrote beside it (scripts/gpu/image.sh):
   --machine qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v1.2.3-amd64-nvidia-ad10x:035136508051=IMAGE.img.expect.json
   --machine qwen3-4b:no-os:azure::/CommunityGalleries/G/Images/I/Versions/V=IMAGE.img.expect.json
 
+--regions "us-west-2 eu-central-1" names the AWS regions that have the AMIs of --machine, the first one
+first.  Without it tie takes us-west-2.
+
 A GPU container, which proves nothing (tie start aws --no-proof), goes in by its row of models.tsv:
 
   --container gpt-oss-20b-mxfp4=ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-v1.2.3
@@ -161,7 +164,7 @@ def image(model, ref):
     return out
 
 
-def machine(spec):
+def machine(spec, regions):
     """MODEL:KIND:CLOUD:FAMILY:IMAGE[:OWNER]=FILE"""
     names, eq, path = spec.partition("=")
     f = names.split(":")
@@ -183,6 +186,8 @@ def machine(spec):
             raise Refused("--machine %s: gpu-instances.tsv names no card for it" % spec)
     if len(f) == 6:
         out["owner"] = f[5]
+    if f[1] == "gpu" and regions:
+        out["regions"] = regions
     return out
 
 
@@ -190,11 +195,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--out", default=OUT)
     p.add_argument("--machine", action="append", default=[], metavar="MODEL:KIND:CLOUD:FAMILY:IMAGE[:OWNER]=FILE")
+    p.add_argument("--regions", default="", help="the AWS regions with the AMIs, space separated")
     p.add_argument("--container", action="append", default=[], metavar="ROW=REF")
     p.add_argument("images", nargs="*", metavar="MODEL=REF")
     a = p.parse_args()
     try:
         l = []
+        regions = a.regions.split()
+        for r in regions:
+            if not re.fullmatch(r"[a-z]{2,}(-[a-z]+)+-[0-9]+", r):
+                raise Refused("--regions: %r is no region of AWS" % r)
         for i in a.images:
             model, eq, ref = i.partition("=")
             if not eq or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", model):
@@ -202,7 +212,7 @@ def main():
             l.append(image(model, ref))
             print("%s: %s" % (model, l[-1]["image"]))
         for m in a.machine:
-            l.append(machine(m))
+            l.append(machine(m, regions))
             print("%s, %s on %s: %s" % tuple(l[-1][k] for k in ("model", "kind", "cloud", "image")))
         for c in a.container:
             i = container(c)

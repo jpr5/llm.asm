@@ -54,9 +54,41 @@ If anything fails on the way, `start` deletes what it created.  If it can't, it 
 |---|---|---|---|
 | azure | Standard_DC2as_v5 | $0.11 an hour | westus |
 | google | n2d-standard-2 | $0.10 an hour | us-central1-a |
-| aws | m6a.large | $0.10 an hour | us-east-2 |
+| aws | m6a.large | $0.10 an hour | [your region](#where-it-runs-on-aws), or us-east-2 |
 
-These are list prices of December 2026, with the disk and the address.  On Azure `start` asks for the price of the day.
+These are list prices of December 2026, with the disk and the address.  On Azure `start` asks for the price of the day.  In other regions AWS often charges more, and `start` shows that region's price.
+
+## Where it runs on AWS
+
+Without `--region`, `start` takes the region that your `aws` command is set to, if that has what the server needs.  If not, it takes one that has, in your part of the world if there is one, and says so before anything else.
+
+| | regions |
+|---|---|
+| `--gpu`, with a proof | us-west-2, where our images are, or [with a copy of your own](#an-image-in-another-region) |
+| `--no-proof` | every region where AWS has the machine |
+| neither, on a confidential VM | us-east-2 and eu-west-1: AWS has AMD SEV-SNP in no other |
+
+- **To stay in the EU:** without a GPU it runs in eu-west-1, with its proof.  With a GPU only `--no-proof` runs there so far, for example in eu-central-1 or eu-north-1.  eu-west-1 has g5 machines only: add `--gpu g5.xlarge`.
+- **The machine is where your chats are.**  When `start` can't stay in your part of the world, it says that too.  With `--yes` it then refuses, unless you name the `--region` yourself.
+- Your account's limit for machines with a GPU is one per region, and 0 in most.
+- **`start` finds out first, and creates nothing** when the region doesn't have the image or the machine, or your account's limit there is too small.  It says which of these it is, where the image or the machine is, and how to ask AWS for a larger limit.
+
+### An image in another region
+
+The images without an operating system for GPUs are in our AWS account, in us-west-2.  AWS starts a machine only from an image in the same region, so elsewhere a copy has to be there first.
+
+```bash
+tie start aws --model qwen3-4b --gpu auto --plain-http --region eu-central-1 --copy-image
+```
+
+**It doesn't work with our images yet.**  AWS lets another account copy an image only if the snapshot behind it is shared too, and ours aren't.  `start` looks, says so, and creates nothing.  The rest of this section is for the day when they are.
+
+- **What happens:** AWS copies the image into your own account in that region.  Then the machine starts from the copy.  Before you say yes, `start` shows the size and what the copy costs a month.
+- **What it costs:** AWS's price for a snapshot, by the GB, for as long as the copy is there.  In eu-central-1 that's $0.054 a GB each month: at most $0.16 for Qwen3-4B (3 GB) and $0.92 for Gemma 4 26B-A4B (17 GB).
+- **It stays.**  `tie stop` deletes the server and leaves the copy, and the next `start` there takes it, without `--copy-image`.  `stop` prints the command that deletes it.  A newer release needs a copy of its own.
+- **You don't have to trust the copy.**  The machine proves what it runs, against the values of our release that are built into `tie`.
+
+Without a copy, `--no-proof` runs in every region that has the machine.  Or [build the image yourself](build-your-own.md) as an AMI in your region (`tie build --ami`), and start it with `--image`.
 
 ## A machine that ends by itself
 
@@ -108,7 +140,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 |---|---|---|---|
 | azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
-| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.84 an hour | us-west-2 |
+| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.84 an hour | [us-west-2](#where-it-runs-on-aws) |
 | aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.03 an hour | us-west-2 |
 | aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.89 an hour | us-west-2 |
 
@@ -155,7 +187,9 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 | `--yes` | don't ask.  For `start` it needs `--account` |
 | `--off-after TIME` | [end the machine by itself](#a-machine-that-ends-by-itself), for example after `2h` |
 | `--subnet ID` | aws: a subnet of yours, [for an account without a default network](#in-a-companys-aws-account) |
-| `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
+| `--region`, `--zone` | where ([on AWS](#where-it-runs-on-aws)).  `--zone` is for google, and for aws with `--gpu` or `--no-proof` |
+| `--copy-image` | aws with `--gpu`: [copy the image into your account](#an-image-in-another-region), in a region where TIE has none |
+| `--token-of NAME` | take over the access token of a server of yours, [to replace it](#a-newer-release) |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
 | `--wait` | aws: when your account's limit is used up, or AWS has no such machine free, ask again every 15 seconds until there is room.  Ctrl-C stops it and deletes what was made.  The machine costs money as soon as it starts, also if you have gone away by then |
@@ -173,16 +207,67 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 
 **After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
 
+**To keep a server for weeks,** see [below](#a-server-that-you-keep).
+
 **When your own address has changed,** the server doesn't let you in any more.  `tie verify NAME` says so, and on AWS it prints the command that lets the new address in.  A company's network can have several addresses and use another one each time: give their range with `--allow`.
 
 **A name is for one server.**  After `tie stop` its directory keeps the proofs, so `start` doesn't take the name again, unless it was only for a `--dry-run`.
+
+## A server that you keep
+
+| | |
+|---|---|
+| Turn it off and on again | works.  On AWS it has a new address then, unless you give it [one of its own](#an-address-that-stays).  Run `tie verify NAME` afterwards |
+| Another access token | [start another server](#a-newer-release), without `--token-of`.  A server's token can't be changed from outside, because nobody can log in to it |
+| A newer release | [start another server](#a-newer-release) beside it.  A running one is never changed |
+
+While a machine is off, AWS charges for its disk and for an address of its own, not for the machine:
+
+```bash
+R=us-west-2                                             # its region, from "tie list"
+I=$(aws ec2 describe-instances --region $R --filters Name=tag:tie-start,Values=NAME \
+    Name=instance-state-name,Values=running,stopped --query 'Reservations[].Instances[].InstanceId' --output text)
+aws ec2 stop-instances --region $R --instance-ids $I    # off
+aws ec2 start-instances --region $R --instance-ids $I   # on again
+tie verify NAME
+```
+
+Don't use `aws ec2 terminate-instances`: that deletes it.  With `--off-after` the time starts anew.
+
+### An address that stays
+
+On AWS, take an address (an "Elastic IP"), and give it to the server:
+
+```bash
+A=$(aws ec2 allocate-address --region $R --query AllocationId --output text)
+aws ec2 associate-address --region $R --allocation-id $A --instance-id $I
+tie verify NAME                                         # finds it there
+```
+
+It's yours until you give it back, and `tie stop` doesn't: `aws ec2 release-address --region $R --allocation-id $A`.  AWS charges $0.005 an hour for it, also while the server is off.
+
+### A newer release
+
+Get the new `tie`, start a second server with it, and stop the old one when the new one is good:
+
+```bash
+tie start aws --model qwen3-4b --name tie-new --token-of tie-old
+aws ec2 associate-address --region $R --allocation-id $A --instance-id $NEW --allow-reassociation   # with an address of its own
+tie verify tie-new
+tie stop tie-old
+```
+
+- `$NEW` is the new machine's id, found like `$I` above.  Until you move the address, the old server answers there.
+- With `--token-of` your programs go on with the same token.  Leave it out to change the token.
+- **With HTTPS they also need the new server's key:** each server makes its own, and a new one at each start.  It's in the new `curl.conf`.
+- For a while both servers cost money, and with a GPU your account's limit has to have room for both.
 
 ## In a company's AWS account
 
 - **It uses the region's default VPC,** and the machine gets a public address.  When there's no default VPC, name a subnet of yours: `--subnet subnet-0123456789abcdef0`.  It needs an internet gateway, which `start` checks.  Where a company forbids public addresses, `start` doesn't work.  Azure and Google Cloud need no such option: there `start` makes a network of its own.
 - **The limit for machines with a GPU is 0 in a new account.**  `start` looks at it first, and prints the number to ask for, the page to ask on and the command.
-- **If your account allows only approved images,** allow the owner of ours, `035136508051`.  With `--gpu` they're only in us-west-2.  Without it the machine starts from Canonical's Ubuntu 24.04.
-- **The rights.**  With these and no others, `tie start aws --gpu` and `tie stop` ran, on December 25, 2026.  With `--subnet` it also needs `ec2:DescribeSubnets`, and reads `ec2:DescribeRouteTables` if it may.  `start` without `--gpu` also reads one public parameter, for Ubuntu's newest image (`ssm:GetParameters`); that wasn't tried with so few rights.
+- **If your account allows only approved images,** allow the owner of ours, `035136508051`.  They're only in us-west-2.  Without `--gpu` the machine starts from Canonical's Ubuntu 24.04.
+- **The rights.**  With these and no others, `tie start aws --gpu` and `tie stop` ran, on December 25, 2026.  `ec2:DescribeInstanceTypeOfferings` came later: with it `start` says when a region has no such machine, and without it AWS says so, after the first step.  With `--subnet` it also needs `ec2:DescribeSubnets`, and reads `ec2:DescribeRouteTables` if it may.  `start` without `--gpu` also reads one public parameter, for Ubuntu's newest image (`ssm:GetParameters`); that wasn't tried with so few rights.
 
 ```json
 {
@@ -190,7 +275,8 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
   "Statement": [
     {"Sid": "Look", "Effect": "Allow", "Resource": "*",
      "Action": ["ec2:DescribeVpcs", "ec2:DescribeImages", "ec2:DescribeInstances", "ec2:DescribeVolumes",
-                "ec2:DescribeSecurityGroups", "servicequotas:GetServiceQuota"]},
+                "ec2:DescribeSecurityGroups", "ec2:DescribeInstanceTypeOfferings",
+                "servicequotas:GetServiceQuota"]},
     {"Sid": "Create", "Effect": "Allow", "Resource": "*",
      "Action": ["ec2:CreateSecurityGroup", "ec2:RunInstances"]},
     {"Sid": "Mark", "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
@@ -202,6 +288,8 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
   ]
 }
 ```
+
+For `--copy-image` it also needs `ec2:DescribeSnapshots` and `ec2:CopyImage`, and `ec2:CreateTags` when `ec2:CreateAction` is `CopyImage`.  To delete the copy: `ec2:DeregisterImage` and `ec2:DeleteSnapshot`.  Those weren't tried with so few rights.
 
 The last part covers only what has the mark `tie-start`.  `Create` lets its holder start any machine; your administrator may want to narrow it to a region and to machine types.
 

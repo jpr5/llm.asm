@@ -1235,7 +1235,7 @@ It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` ta
 - **The document names your instance** (`module_id`), and AWS's signature covers that.  Whoever gets the evidence can read it.
 
 ```bash
-tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm \
+tie verify --attest https://HOST:8443 --insecure-tls --token "$TOKEN" --attest-platform nitrotpm \
     --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--receipt answer.json --request request.json]
 ```
 
@@ -1318,7 +1318,7 @@ tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platfor
 
 `--insecure-tls` because no CA signed the certificate: the evidence names its key.  When everything passes, `proof/server.crt` is the certificate, [for other programs](START.md#using-the-server).  Without `--machine-id` it isn't written.
 
-**Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.  The GPU's image with Qwen3-4B also ran on a g6.xlarge, on December 27, 2026
+**Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.  The GPU's images with Qwen3-4B also ran on a g6.xlarge and a g5.xlarge, and the CPU's with Qwen3-0.6B on a c7i.large, on December 27, 2026
 ([what was tried](../x86/baremetal/tls/REVIEW.md#what-has-run)).
 
 ### On Google Cloud's Intel TDX

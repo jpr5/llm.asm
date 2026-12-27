@@ -5,8 +5,8 @@ Every x86-64 image that proves what it runs has it, and the evidence names the k
 | image | build it with | where it ran |
 |---|---|---|
 | for confidential VMs | `tie build --row ROW --form raw --attest` with `RAW_ARCH=amd64`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
-| for CPUs, attests on AWS | `tie build --row ROW --form raw` with `RAW_ARCH=amd64`, or `make baremetal-x86-nitro-tls` | QEMU |
-| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge), with Qwen3-4B |
+| for CPUs, attests on AWS | `tie build --row ROW --form raw` with `RAW_ARCH=amd64`, or `make baremetal-x86-nitro-tls` | QEMU, AWS (c7i.large), Azure (Standard_D2as_v7), Google Cloud (n2-standard-2) |
+| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge) and A10G (g5.xlarge), with Qwen3-4B |
 
 | part | whose code | checked how |
 |---|---|---|

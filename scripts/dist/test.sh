@@ -1550,6 +1550,17 @@ reset; runs env VERSION=0.5.9 sh "$D/prune-amis.sh" "us-west-2;x"
 check "prune-amis: a region that is not a region name refused" rc_not0
 check "prune-amis: refused before any aws call" [ ! -s "$STUB/calls" ]
 
+# --- the key of an image with HTTPS on the console of its machine: lines, or Azure's one line of JSON ---
+H1=$(printf '%064d' 1) H2=$(printf '%064d' 2)
+printf "tls: the key's SHA-256: %s\r\nhttp: x\r\ntls: the key's SHA-256: %s\r\n" "$H1" "$H2" > "$T/con1"
+printf '"a\\r\\ntls: the key'"'"'s SHA-256: %s\\r\\nhttp: x\\u0000"\n' "$H2" > "$T/con2"
+printf "tls: the key's SHA-256: 0123\n" > "$T/con3"
+cpin() { (cd "$R" && sh -c '. "$1/config.sh"; [ "$(console_pin < "$2" && echo "$PIN")" = "$3" ]' x "$D" "$1" "$2"); }
+B2=$(python3 -c 'import base64; print(base64.b64encode(bytes(31) + b"\2").decode())')
+check "console_pin: the newest start's key" cpin "$T/con1" "$B2"
+check "console_pin: Azure's one line of JSON" cpin "$T/con2" "$B2"
+check "console_pin: a number cut off is no key" cpin "$T/con3" ""
+
 # --- smoke.sh: the request for each kind of row ---------------------------------------
 sm() { runs env WAIT=60 "$@"; }
 reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"

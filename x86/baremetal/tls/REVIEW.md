@@ -86,9 +86,10 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 ## What has run
 
 - **In QEMU and as a Linux program:** everything under "Attack it", and `fuzz-tls` for ten minutes, on December 27, 2026.  It found nothing.
-- **On AWS's L4** (g6.xlarge, December 27, 2026): the GPU's image with Qwen3-4B, started by `tie start` as a user would.  Its evidence, a chat and the receipt passed.  Refused were another machine's id, another image's digest, somebody in between with a key of their own, TLS 1.2, a wrong token, and after a restart the old certificate.  Damaged records ended their own connection, and nobody else's.
-- That run found a mistake in `tie start`: it asked for the evidence of an answer without the token, and gave a good server up.  `test-baremetal-tls-nitro-x86` runs `tie start` and `tie verify` to their end since then.
-- **Not on a real machine:** clients that say nothing or hold all the places, and floods.  Those ran in QEMU alone.  So did the CPU's image for AWS.  The A10G and the L40S haven't run this image.  Azure and Google Cloud ran the image for confidential VMs, in earlier builds.
+- **On AWS's L4 and A10G** (g6.xlarge and g5.xlarge, December 27, 2026): the GPU's image with Qwen3-4B, started by `tie start` as a user would.  Its evidence, a chat and the receipt passed.  Refused were another machine's id, another image's digest, somebody in between with a key of their own, TLS 1.2, a wrong token, and after a restart the old certificate.  Damaged records ended their own connection, and nobody else's.
+- **The CPU's images on real machines,** with Qwen3-0.6B, on the same day: the ordinary one on AWS (c7i.large), where NitroTPM's evidence named its key, and on Azure (Standard_D2as_v7) and Google Cloud (n2-standard-2), where the console did.  The one for confidential VMs on Azure's AMD SEV-SNP and Google Cloud's Intel TDX, with the evidence.  Each gave an answer over the checked connection and refused a request without the token.
+- The first run on the L4 found a mistake in `tie start`: it asked for the evidence of an answer without the token, and gave a good server up.  `test-baremetal-tls-nitro-x86` runs `tie start` and `tie verify` to their end since then.
+- **Not on a real machine:** clients that say nothing or hold all the places, and floods.  Those ran in QEMU alone.  The L40S hasn't run an image with HTTPS, nor has Google Cloud's L4.  On Azure's Intel TDX an earlier build ran.
 
 ## Known limits
 

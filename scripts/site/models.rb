@@ -429,7 +429,7 @@ class Page
     return "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" + bm_probe(row, '$HOST') unless console
     "until curl -fsk -m 5 https://$HOST:8443/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
       "# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late\n" \
-      "until K=$(#{console} | sed -n 's/.*key.s SHA-256: \\([0-9a-f]*\\).*/\\1/p' | tail -1); [ -n \"$K\" ]; do sleep 10; done\n" \
+      "until K=$(#{console} | sed -n 's/.*key.s SHA-256: \\([0-9a-f]\\{64\\}\\).*/\\1/p' | tail -1); [ -n \"$K\" ]; do sleep 10; done\n" \
       "PIN=$(printf %s $K | xxd -r -p | base64)\n" + bm_probe(row, '$HOST', true)
   end
 

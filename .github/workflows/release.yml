@@ -115,7 +115,7 @@ name: Release images
 # with IMG.expect.json, what the image has to prove. The `azure` and `gcp` jobs publish
 # them beside the ordinary ones, the boot jobs start one of each boot file on AMD SEV-SNP
 # and on Intel TDX and check its evidence, and the `tie` job, which waits for the clouds
-# then, puts their names into the program. They have no HTTPS of their own yet.
+# then, puts their names into the program.
 #
 # GPU containers (DIST_GPU_ROWS): the `gpu-container` job calls
 # gpu-container.yml, which builds and checks each row's container on NVIDIA's

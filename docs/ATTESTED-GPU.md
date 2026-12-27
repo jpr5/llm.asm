@@ -21,9 +21,9 @@ tie start aws --gpu g6.xlarge --model qwen3-4b --name tie-proof
 It shows what it will create and the price, and waits for your `yes`.  To see the commands first, add `--dry-run`.  If you've used the name `tie-proof` for a server before, take another one, on the rest of this page too.  If AWS has no such machine free just now, add `--wait`.  A minute later it has checked the machine, asked it a question and checked the answer.  Shortened:
 
 ```
-The server is up, after 31s.
-The server: 23 checks passed
-The answer: 29 checks passed
+The server is up, after 16s.
+The server: 24 checks passed
+The answer: 30 checks passed
 
 AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer.
 ```

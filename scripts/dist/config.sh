@@ -427,9 +427,9 @@ up() {
 }
 
 # console_pin: PIN from the console of an image with HTTPS (on stdin), where nobody signs evidence: only the cloud
-# writes there, so it shows whose machine answers
+# writes there, so it shows whose machine answers.  Azure's tool gives it as one line of JSON
 console_pin() {
-	_h=$(tr -d '\r' | sed -n "s/.*tls: the key's SHA-256: \([0-9a-f]\{64\}\)\$/\1/p" | tail -n 1)
+	_h=$(tr -d '\r' | sed -n "s/.*tls: the key's SHA-256: \([0-9a-f]\{64\}\).*/\1/p" | tail -n 1)
 	[ -n "$_h" ] && PIN=$(hex_pin "$_h")
 }
 

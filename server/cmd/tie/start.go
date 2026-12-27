@@ -823,9 +823,10 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		showTo = os.Stdout
 		os.WriteFile(filepath.Join(kept, "check.txt"), lines.Bytes(), 0o644)
 	}()
+	var pin []byte // the server's key, once its evidence has passed
 	step := func(what string, args ...string) (bool, error) {
 		from := lines.Len()
-		ok, err := cmdVerify(append(args, expect...))
+		ok, err := verifyWith(append(args, expect...), pin)
 		if err != nil {
 			return false, err
 		}
@@ -855,7 +856,6 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	} else if err != nil || !ok {
 		return false, err
 	}
-	var pin []byte
 	if s.Encrypted() {
 		key, err := os.ReadFile(filepath.Join(evidence, "tls-key.hex"))
 		if err != nil {
@@ -891,10 +891,11 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	}
 	fmt.Printf("\n  Q: %s\n  A: %s\n\n", indented(ask), indented(text))
 	// The container signs with a key that the evidence names. A no-OS image has none:
-	// the hardware is asked to sign for this receipt, and that evidence replaces the first
+	// the hardware is asked to sign for this receipt, and that evidence replaces the first.
+	// That takes the token, which now goes to the key that has passed and to no other
 	from := []string{"--evidence", evidence}
 	if s.Kind != start.Container {
-		from = live
+		from = append(slices.Clone(live), "--token", s.Token)
 	}
 	if ok, err := step("The answer", append(from, "--receipt", answer, "--request", request)...); err != nil || !ok {
 		return false, err

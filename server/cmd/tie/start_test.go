@@ -358,7 +358,7 @@ func newWorld(t *testing.T, h http.Handler) *world {
 	old, oldPoll, oldUp, oldLook, oldFull := serverURL, pollEvery, upWithin, lookAfter, fullEvery
 	fullEvery = time.Millisecond
 	serverURL, pollEvery, upWithin, lookAfter = func(s *start.Server) string {
-		if s != nil && s.NoSystem() {
+		if s != nil && !s.Encrypted() {
 			return plain.URL
 		}
 		return ts.URL

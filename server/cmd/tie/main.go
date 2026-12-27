@@ -541,7 +541,11 @@ type heldBack struct {
 var patience = 30 * time.Second
 
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
-func cmdVerify(args []string) (bool, error) {
+func cmdVerify(args []string) (bool, error) { return verifyWith(args, nil) }
+
+// verifyWith: known is the key (TLSKeyDigest) of an https server that has passed already. It gets the
+// token at once, for what it doesn't tell strangers, and a server with another key gets nothing.
+func verifyWith(args []string, known []byte) (bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	var c common
 	c.flags(fs)
@@ -604,8 +608,9 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	cl := newClient(*insecure)
 	https, early := strings.HasPrefix(strings.ToLower(base), "https://"), false
+	cl.peer = known
 	first := "" // a server that a CA vouches for may have the token, any other has to ask for it
-	if https && !*insecure {
+	if https && (!*insecure || known != nil) {
 		first = *token
 	}
 	raw, err := cl.request("GET", ask, first, nil)

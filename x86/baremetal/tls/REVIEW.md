@@ -89,7 +89,7 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 
 ## What has run
 
-- **In QEMU and as a Linux program:** everything under "Attack it", and `fuzz-tls` for ten minutes, on December 27, 2026.  It found nothing.
+- **In QEMU and as a Linux program:** everything under "Attack it", and `fuzz-tls` for ten minutes on each kind of CPU, x86-64 and ARM64, on December 27, 2026.  It found nothing.
 - **On AWS's L4 and A10G** (g6.xlarge and g5.xlarge, December 27, 2026): the GPU's image with Qwen3-4B, started by `tie start` as a user would.  Its evidence, a chat and the receipt passed.  Refused were another machine's id, another image's digest, somebody in between with a key of their own, TLS 1.2, a wrong token, and after a restart the old certificate.  Damaged records ended their own connection, and nobody else's.
 - **The CPU's images on real machines,** with Qwen3-0.6B, on the same day: the ordinary one on AWS (c7i.large), where NitroTPM's evidence named its key, and on Azure (Standard_D2as_v7) and Google Cloud (n2-standard-2), where the console did.  The one for confidential VMs on Azure's AMD SEV-SNP and Google Cloud's Intel TDX, with the evidence.  Each gave an answer over the checked connection and refused a request without the token.
 - **The ARM64 image on real machines,** with Qwen3-0.6B, on the same day.  On AWS's Graviton2 (c6g.large) the random numbers came from the firmware, on Graviton3 (c7g.large) from the CPU.  NitroTPM's evidence named the key on both, and a restart gave a new one, which passed too.  On Azure (Standard_D2pls_v7) the console named the key.  Each gave an answer over the checked connection.

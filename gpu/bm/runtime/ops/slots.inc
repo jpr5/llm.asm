@@ -1755,6 +1755,10 @@ sl_side_on:
     mov [rel ops_side_part],eax
     mov rcx,[rel ops_ctx+OC_Q8E]
     mov [rel ops_side_q8e],rcx
+    mov rcx,[rel ops_ctx+OC_Q8E_XS]
+    mov [rel ops_side_q8e+8],rcx
+    mov rcx,[rel ops_ctx+OC_Q8E_XSUM]
+    mov [rel ops_side_q8e+16],rcx
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .on
     mov rcx,[rel g_st_bytes]
@@ -1778,6 +1782,10 @@ sl_side_off:
     push rax
     mov rax,[rel ops_side_q8e]
     mov [rel ops_ctx+OC_Q8E],rax
+    mov rax,[rel ops_side_q8e+8]
+    mov [rel ops_ctx+OC_Q8E_XS],rax
+    mov rax,[rel ops_side_q8e+16]
+    mov [rel ops_ctx+OC_Q8E_XSUM],rax
     pop rax
 .r: ret
 

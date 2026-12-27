@@ -28,7 +28,7 @@ ld -static -nostdlib -z noexecstack -z muldefs -o "$out/slots-fits" "$out/fits.o
 python3 "$top/scripts/gpu/test_slots.py" --fits "$out/slots-fits"
 # (which files sl_ask turns down: nothing runs then)
 fam=${FAM_DIR:-$out}
-for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
+for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8 synth-gptoss; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
 echo 300,301,302,303 > "$out/ids"
 ask() { # WANTED MODEL VAR=VALUE..: does it take two requests?
 	w=$1 m=$2; shift 2
@@ -45,5 +45,8 @@ TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-plant" > /dev/
 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$gg/synth-g4-turns.gguf" --planted "$out/tieops-plant" "$@"
 # (a sliding layer's ring has room for a prompt's chunk and no more: a piece may not be longer)
 TIE_CHUNK=40 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gm-a4q.gguf" --alone 0:3:4,1:130:1@64
+# (fast mode: the requests' attention side by side, on both sides of the 256th position, from where on gpt-oss's shares a head's positions out among CTAs:
+# no launch touches what one beside it wrote)
+python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss.gguf" --fast --alone 0:254:4,0:257:3
 # (a pass of exactly as many launches as go out while the rest is recorded, qmd3.asm enc_split_at, some of them side by side: it runs once)
 TIE_LISTS=64 TIE_LANES=1 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss-q8.gguf" --alone 0:1:4,1:3:1,1:5:1@2

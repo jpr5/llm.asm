@@ -277,40 +277,40 @@
     S_LOP3_I            R15, R12, 96, LOP3_XOR, CTRL_ALU(6) ; ep3 (m0+24)
 
     ; 32 back-to-back bank-conflict-free STS to smem_ep[0x0000..0x3FFF]!
-    S_STS               R12, 0,    R64, CTRL_ALU(1)
-    S_STS               R12, 256,  R65, CTRL_ALU(1)
-    S_STS               R13, 0,    R66, CTRL_ALU(1)
-    S_STS               R13, 256,  R67, CTRL_ALU(1)
-    S_STS               R12, 2048, R68, CTRL_ALU(1)
-    S_STS               R12, 2304, R69, CTRL_ALU(1)
-    S_STS               R13, 2048, R70, CTRL_ALU(1)
-    S_STS               R13, 2304, R71, CTRL_ALU(1)
-    S_STS               R12, 4096, R72, CTRL_ALU(1)
-    S_STS               R12, 4352, R73, CTRL_ALU(1)
-    S_STS               R13, 4096, R74, CTRL_ALU(1)
-    S_STS               R13, 4352, R75, CTRL_ALU(1)
-    S_STS               R12, 6144, R76, CTRL_ALU(1)
-    S_STS               R12, 6400, R77, CTRL_ALU(1)
-    S_STS               R13, 6144, R78, CTRL_ALU(1)
-    S_STS               R13, 6400, R79, CTRL_ALU(1)
+    S_STS               R12, 0,    R64, CTRL_RD(4, 1)
+    S_STS               R12, 256,  R65, CTRL_RD(4, 1)
+    S_STS               R13, 0,    R66, CTRL_RD(4, 1)
+    S_STS               R13, 256,  R67, CTRL_RD(4, 1)
+    S_STS               R12, 2048, R68, CTRL_RD(4, 1)
+    S_STS               R12, 2304, R69, CTRL_RD(4, 1)
+    S_STS               R13, 2048, R70, CTRL_RD(4, 1)
+    S_STS               R13, 2304, R71, CTRL_RD(4, 1)
+    S_STS               R12, 4096, R72, CTRL_RD(4, 1)
+    S_STS               R12, 4352, R73, CTRL_RD(4, 1)
+    S_STS               R13, 4096, R74, CTRL_RD(4, 1)
+    S_STS               R13, 4352, R75, CTRL_RD(4, 1)
+    S_STS               R12, 6144, R76, CTRL_RD(4, 1)
+    S_STS               R12, 6400, R77, CTRL_RD(4, 1)
+    S_STS               R13, 6144, R78, CTRL_RD(4, 1)
+    S_STS               R13, 6400, R79, CTRL_RD(4, 1)
 
-    S_STS               R14, 0,    R80, CTRL_ALU(1)
-    S_STS               R14, 256,  R81, CTRL_ALU(1)
-    S_STS               R15, 0,    R82, CTRL_ALU(1)
-    S_STS               R15, 256,  R83, CTRL_ALU(1)
-    S_STS               R14, 2048, R84, CTRL_ALU(1)
-    S_STS               R14, 2304, R85, CTRL_ALU(1)
-    S_STS               R15, 2048, R86, CTRL_ALU(1)
-    S_STS               R15, 2304, R87, CTRL_ALU(1)
-    S_STS               R14, 4096, R88, CTRL_ALU(1)
-    S_STS               R14, 4352, R89, CTRL_ALU(1)
-    S_STS               R15, 4096, R90, CTRL_ALU(1)
-    S_STS               R15, 4352, R91, CTRL_ALU(1)
-    S_STS               R14, 6144, R92, CTRL_ALU(1)
-    S_STS               R14, 6400, R93, CTRL_ALU(1)
-    S_STS               R15, 6144, R94, CTRL_ALU(1)
-    S_STS               R15, 6400, R95, CTRL_ALU(6)
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R14, 0,    R80, CTRL_RD(4, 1)
+    S_STS               R14, 256,  R81, CTRL_RD(4, 1)
+    S_STS               R15, 0,    R82, CTRL_RD(4, 1)
+    S_STS               R15, 256,  R83, CTRL_RD(4, 1)
+    S_STS               R14, 2048, R84, CTRL_RD(4, 1)
+    S_STS               R14, 2304, R85, CTRL_RD(4, 1)
+    S_STS               R15, 2048, R86, CTRL_RD(4, 1)
+    S_STS               R15, 2304, R87, CTRL_RD(4, 1)
+    S_STS               R14, 4096, R88, CTRL_RD(4, 1)
+    S_STS               R14, 4352, R89, CTRL_RD(4, 1)
+    S_STS               R15, 4096, R90, CTRL_RD(4, 1)
+    S_STS               R15, 4352, R91, CTRL_RD(4, 1)
+    S_STS               R14, 6144, R92, CTRL_RD(4, 1)
+    S_STS               R14, 6400, R93, CTRL_RD(4, 1)
+    S_STS               R15, 6144, R94, CTRL_RD(4, 1)
+    S_STS               R15, 6400, R95, CTRL_RD(4, 6)
+    S_BAR_SYNC          CTRL_WAIT(16, 6)                    ; the STS have read R12..R15 before they are reused
 
     ; Load Y_va, state_va -> batch_B, M (or optional ldY at 0x190), add_res
     S_MOV_C0            R12, 0x160, CTRL_ALU(1)             ; Y_va
@@ -598,7 +598,7 @@ k_gemm_q4_k_hmma_sm86:
     S_ISETP_U32_I       CMP_EQ, P5, R0, 0, CTRL_YLD(13)
 
     ; Advance pointers: if P5 -> blk += 144, qs += 48 (skip next header); else qs += 32!
-    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_ALU(1), PRED_P5
+    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_WAIT(2, 1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 48, R108, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
 

@@ -133,8 +133,8 @@ KERNEL k_gemv_f32_4w
 
     S_ISETP_U32_I       CMP_EQ, P0, R0, 0, CTRL_YLD(13)
     S_SHL_I             R14, R38, 2, CTRL_ALU(6)
-    S_STS               R14, 0, R29, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R14, 0, R29, CTRL_RD(4, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(16, 6)
 
     S_ISETP_U32_I       CMP_NE, P0, R38, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
@@ -207,9 +207,9 @@ KERNEL k_moe_router_topk_256
     ; 3. Lane 0 of each warp writes (w_val, w_id) to smem[warp*8 + 0/4]
     S_ISETP_U32_I       CMP_EQ, P0, R2, 0, CTRL_YLD(13)
     S_SHL_I             R20, R3, 3, CTRL_ALU(6)
-    S_STS               R20, 0, R17, CTRL_ALU(1), PRED_P0
-    S_STS               R20, 4, R18, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R20, 0, R17, CTRL_RD(3, 1), PRED_P0
+    S_STS               R20, 4, R18, CTRL_RD(3, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(8, 6)
 
     ; 4. Warp 0 reduces the 8 warp winners -> global (g_val, g_id)
     S_ISETP_U32_I       CMP_EQ, P1, R3, 0, CTRL_YLD(13)
@@ -247,12 +247,12 @@ KERNEL k_moe_router_topk_256
     S_SHL_I             R21, R14, 2, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P0, R2, 0, CTRL_YLD(13)
     S_FADD_R            R16, R16, R20, CTRL_WAIT(4, 6)  ; sum_p += p (uniform in Warp 0)
-    S_STS               R21, 64,  R18, CTRL_ALU(1), PRED_P0 ; smem[64 + r*4] = win_id
-    S_STS               R21, 192, R20, CTRL_ALU(1), PRED_P0 ; smem[192 + r*4] = p
-    S_STS               RZ,  320, R18, CTRL_ALU(4), PRED_P0 ; smem[320] = broadcast win_id
+    S_STS               R21, 64,  R18, CTRL_RD(3, 1), PRED_P0 ; smem[64 + r*4] = win_id
+    S_STS               R21, 192, R20, CTRL_RD(3, 1), PRED_P0 ; smem[192 + r*4] = p
+    S_STS               RZ,  320, R18, CTRL_RD(3, 4), PRED_P0 ; smem[320] = broadcast win_id
 
 .rt_bcast:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(8, 6)
     S_LDS               R21, RZ, 320, CTRL_WR(0, 4)
     S_ISETP_U32_R       CMP_EQ, P0, R0, R21, CTRL_WAIT_YLD(1, 13)
     S_MOV_I             R13, F32_NEG_INF, CTRL_ALU(1), PRED_P0
@@ -631,7 +631,7 @@ KERNEL k_moe_down_q4k
     S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
 
-    S_MOV_C0 R6,0x170,CTRL_ALU(1)
+    S_MOV_C0 R6,0x170,CTRL_WAIT(1,1)                        ; the loads have read R6, R7
     S_MOV_C0 R7,0x174,CTRL_ALU(1)
     S_MOV_C0 R2,0x178,CTRL_ALU(1)
     S_MOV_C0 R48,0x190,CTRL_ALU(1)

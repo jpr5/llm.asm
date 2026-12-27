@@ -3,6 +3,10 @@ from collections import deque
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dense"))
+from audit_sass import check_late_reads, parse_disassembly
 
 
 def output(*argv):
@@ -54,13 +58,15 @@ def verify_object(obj):
             re.findall(r"/\*([0-9a-f]+)\*/\s*([^;\n]+);", decoded)}
     assert starts and starts[0] == 0 and set(inst) == set(range(0, len(raw), 16))
     illegal = [pc for pc in inst if control(raw, pc)[0] >= 12 and control(raw, pc)[1]]
-    collisions = []
+    collisions, late = [], []
+    plain = parse_disassembly(decoded)
     for start, end in zip(starts, starts[1:] + [len(raw)]):
         collisions.extend(hazards(inst, raw, start, end))
+        late.extend((hex(a), hex(b), f"R{r}") for a, b, r in check_late_reads(plain, raw, start, end))
     print(f"{obj}: {len(starts)} kernels, {len(inst)} slots, "
-          f"{len(illegal)} illegal slots, {len(collisions)} XU barrier reuses")
-    if illegal or collisions:
-        raise ValueError((illegal, collisions))
+          f"{len(illegal)} illegal slots, {len(collisions)} XU barrier reuses, {len(late)} late register reads")
+    if illegal or collisions or late:
+        raise ValueError((illegal, collisions, late))
     return raw
 
 

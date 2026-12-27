@@ -103,14 +103,16 @@ def unmasked_early_waits(name, sites):
     return sites if len(sites) > EARLY_WAITS_MASKED.get(name, 0) else []
 
 
-# SM120 decoupled instructions (memory, SHFL, MUFU, conversions, LDC, ...; Mesa NAK
+# Decoupled instructions (memory, SHFL, MUFU, conversions, LDC, ...; Mesa NAK
 # sm120_instr_latencies.rs) read their source registers when their pipe serves
 # them, not at issue. NVIDIA's SM100 register tables (reg_war.csv) give "1 & sb"
 # for every decoupled reader: a later write to such a register must first wait on
 # the reader's read barrier, or on its write barrier, which retires after the read.
+# SM86 and SM70 need the same: with several streams on an L4, k_fused_qk_rope_gqa_f16's
+# load of the position went through a pointer already overwritten (Xid 31).
 LATE_READER = re.compile(r"(?:STG|STS|ST|LDG|LDS|LDSM|LD|LDC|SHFL|ATOMG|ATOMS|ATOM|REDG|RED|REDUX|"
                          r"MUFU|F2F|F2I|I2F|FRND|POPC|FLO|BREV|MATCH)(?:\.|$)")
-# The operand grammar nvdisasm -b SM120 (CUDA 12.8 to 13.5) prints for the forms these
+# The operand grammar nvdisasm -b SM120 (CUDA 12.8 to 13.5), and -b SM86 and SM70, print for the forms these
 # packs use. Anything else stops the audit, so a new form cannot be read as no
 # destination or no source. A register may be negated (-R2), inverted (~R2) or
 # absolute (|R2|, -|R2|), may carry .reuse and then a half or layout selector
@@ -141,9 +143,9 @@ FAMILIES = {
     "FMNMX": (0, True, 1),
     **dict.fromkeys(("STG", "ST", "STS", "REDG", "BAR", "BRA", "EXIT", "CCTL", "NOP", "MEMBAR",
                      "ERRBAR", "CGAERRBAR", "WARPSYNC", "BSSY", "BSYNC", "DEPBAR", "PREEXIT", "ACQBULK", "UMOV"), NONE),
-    **dict.fromkeys(("MOV", "S2R", "CS2R", "P2R", "LDC", "LDS", "LDSM", "ATOMS", "MUFU", "F2I",
+    **dict.fromkeys(("MOV", "S2R", "CS2R", "P2R", "LDC", "LDS", "LDSM", "ATOMS", "MUFU", "F2F", "F2I",
                      "I2FP", "F2FP", "I2IP", "SHF", "PRMT", "SEL", "FSEL", "FADD", "FMUL", "FFMA",
-                     "HADD2", "HFMA2", "HMUL2", "HMMA", "IMMA", "IDP", "VIMNMX", "POPC",
+                     "HADD2", "HFMA2", "HMUL2", "HMMA", "IMMA", "IDP", "IMNMX", "VIMNMX", "POPC",
                      "FLO", "BREV"), REG),
 }
 # Global and generic memory take a 64-bit address under .E: [R2.64], or [R2] in the
@@ -287,9 +289,11 @@ def decode(text):
     elif op.startswith(("HMMA.16816", "IMMA.16832")):
         dest = 2 if op.endswith(".F16") else 4
         widths = [4, 2, dest]
-    elif op.startswith(("HMMA.1688", "IMMA.16816")):
+    elif op.startswith(("HMMA.1688", "HMMA.1684.F32.TF32", "IMMA.16816")):
         dest = 2 if op.endswith(".F16") else 4
         widths = [2, 1, dest]
+    elif op.startswith("HMMA.884.F32.F32.STEP"):            # SM70: one step of four
+        dest, widths = 2, [2, 1, 2]
     elif op.startswith("IMAD.WIDE"):
         dest, widths = 2, [1, 1, 2]
     elif family in ("HMMA", "IMMA"):
@@ -464,7 +468,7 @@ def audit(obj, executable, sm120=False):
             waits[name] = found
         else:
             masked += len(found)
-        races = check_late_reads(instructions, raw, start, end) if sm120 else []
+        races = check_late_reads(instructions, raw, start, end)
         if races:
             late[name] = races
         sites = guard_distances(instructions, raw, start, end) if sm120 else {}
@@ -496,8 +500,8 @@ def audit(obj, executable, sm120=False):
     print(f"{executable}: {len(entries)} kernels, {len(instructions)} "
           f"{'SM120' if sm120 else 'SM86'} slots, {len(raw)} bytes, zero illegal stall/yield "
           f"slots, zero XU write-barrier reuses and zero waits on a barrier set the cycle before "
-          f"({masked} masked, see EARLY_WAITS_MASKED)"
-          + (f", zero late register reads, zero guards under {GUARD_CYCLES} cycles after their "
+          f"({masked} masked, see EARLY_WAITS_MASKED), zero late register reads"
+          + (f", zero guards under {GUARD_CYCLES} cycles after their "
              f"predicate write ({at_limit} at {GUARD_CYCLES}, minimum "
              f"{closest if closest is not None else f'over {GUARD_CYCLES}'})" if sm120 else ""))
 

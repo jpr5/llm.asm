@@ -906,38 +906,38 @@ k_swiglu_quant_q8_xs_batch:
 ; Accumulators -> epilogue SMEM [64 tok][TM rows] f32 (the Q8_0 kernel's
 ; EMIT_IMMA64x128_EP_STS with the token stride as a parameter).
 %macro KQ_EP_STS 0
-    S_STS               R48, (0 + 0) * KQ_TM * 4, R64, CTRL_ALU(1)
-    S_STS               R48, (0 + 1) * KQ_TM * 4, R65, CTRL_ALU(1)
-    S_STS               R49, (0 + 0) * KQ_TM * 4, R66, CTRL_ALU(1)
-    S_STS               R49, (0 + 1) * KQ_TM * 4, R67, CTRL_ALU(1)
-    S_STS               R48, (8 + 0) * KQ_TM * 4, R68, CTRL_ALU(1)
-    S_STS               R48, (8 + 1) * KQ_TM * 4, R69, CTRL_ALU(1)
-    S_STS               R49, (8 + 0) * KQ_TM * 4, R70, CTRL_ALU(1)
-    S_STS               R49, (8 + 1) * KQ_TM * 4, R71, CTRL_ALU(1)
-    S_STS               R48, (16 + 0) * KQ_TM * 4, R72, CTRL_ALU(1)
-    S_STS               R48, (16 + 1) * KQ_TM * 4, R73, CTRL_ALU(1)
-    S_STS               R49, (16 + 0) * KQ_TM * 4, R74, CTRL_ALU(1)
-    S_STS               R49, (16 + 1) * KQ_TM * 4, R75, CTRL_ALU(1)
-    S_STS               R48, (24 + 0) * KQ_TM * 4, R76, CTRL_ALU(1)
-    S_STS               R48, (24 + 1) * KQ_TM * 4, R77, CTRL_ALU(1)
-    S_STS               R49, (24 + 0) * KQ_TM * 4, R78, CTRL_ALU(1)
-    S_STS               R49, (24 + 1) * KQ_TM * 4, R79, CTRL_ALU(1)
-    S_STS               R50, (0 + 0) * KQ_TM * 4, R80, CTRL_ALU(1)
-    S_STS               R50, (0 + 1) * KQ_TM * 4, R81, CTRL_ALU(1)
-    S_STS               R51, (0 + 0) * KQ_TM * 4, R82, CTRL_ALU(1)
-    S_STS               R51, (0 + 1) * KQ_TM * 4, R83, CTRL_ALU(1)
-    S_STS               R50, (8 + 0) * KQ_TM * 4, R84, CTRL_ALU(1)
-    S_STS               R50, (8 + 1) * KQ_TM * 4, R85, CTRL_ALU(1)
-    S_STS               R51, (8 + 0) * KQ_TM * 4, R86, CTRL_ALU(1)
-    S_STS               R51, (8 + 1) * KQ_TM * 4, R87, CTRL_ALU(1)
-    S_STS               R50, (16 + 0) * KQ_TM * 4, R88, CTRL_ALU(1)
-    S_STS               R50, (16 + 1) * KQ_TM * 4, R89, CTRL_ALU(1)
-    S_STS               R51, (16 + 0) * KQ_TM * 4, R90, CTRL_ALU(1)
-    S_STS               R51, (16 + 1) * KQ_TM * 4, R91, CTRL_ALU(1)
-    S_STS               R50, (24 + 0) * KQ_TM * 4, R92, CTRL_ALU(1)
-    S_STS               R50, (24 + 1) * KQ_TM * 4, R93, CTRL_ALU(1)
-    S_STS               R51, (24 + 0) * KQ_TM * 4, R94, CTRL_ALU(1)
-    S_STS               R51, (24 + 1) * KQ_TM * 4, R95, CTRL_ALU(6)
+    S_STS               R48, (0 + 0) * KQ_TM * 4, R64, CTRL_RD(5, 1)
+    S_STS               R48, (0 + 1) * KQ_TM * 4, R65, CTRL_RD(5, 1)
+    S_STS               R49, (0 + 0) * KQ_TM * 4, R66, CTRL_RD(5, 1)
+    S_STS               R49, (0 + 1) * KQ_TM * 4, R67, CTRL_RD(5, 1)
+    S_STS               R48, (8 + 0) * KQ_TM * 4, R68, CTRL_RD(5, 1)
+    S_STS               R48, (8 + 1) * KQ_TM * 4, R69, CTRL_RD(5, 1)
+    S_STS               R49, (8 + 0) * KQ_TM * 4, R70, CTRL_RD(5, 1)
+    S_STS               R49, (8 + 1) * KQ_TM * 4, R71, CTRL_RD(5, 1)
+    S_STS               R48, (16 + 0) * KQ_TM * 4, R72, CTRL_RD(5, 1)
+    S_STS               R48, (16 + 1) * KQ_TM * 4, R73, CTRL_RD(5, 1)
+    S_STS               R49, (16 + 0) * KQ_TM * 4, R74, CTRL_RD(5, 1)
+    S_STS               R49, (16 + 1) * KQ_TM * 4, R75, CTRL_RD(5, 1)
+    S_STS               R48, (24 + 0) * KQ_TM * 4, R76, CTRL_RD(5, 1)
+    S_STS               R48, (24 + 1) * KQ_TM * 4, R77, CTRL_RD(5, 1)
+    S_STS               R49, (24 + 0) * KQ_TM * 4, R78, CTRL_RD(5, 1)
+    S_STS               R49, (24 + 1) * KQ_TM * 4, R79, CTRL_RD(5, 1)
+    S_STS               R50, (0 + 0) * KQ_TM * 4, R80, CTRL_RD(5, 1)
+    S_STS               R50, (0 + 1) * KQ_TM * 4, R81, CTRL_RD(5, 1)
+    S_STS               R51, (0 + 0) * KQ_TM * 4, R82, CTRL_RD(5, 1)
+    S_STS               R51, (0 + 1) * KQ_TM * 4, R83, CTRL_RD(5, 1)
+    S_STS               R50, (8 + 0) * KQ_TM * 4, R84, CTRL_RD(5, 1)
+    S_STS               R50, (8 + 1) * KQ_TM * 4, R85, CTRL_RD(5, 1)
+    S_STS               R51, (8 + 0) * KQ_TM * 4, R86, CTRL_RD(5, 1)
+    S_STS               R51, (8 + 1) * KQ_TM * 4, R87, CTRL_RD(5, 1)
+    S_STS               R50, (16 + 0) * KQ_TM * 4, R88, CTRL_RD(5, 1)
+    S_STS               R50, (16 + 1) * KQ_TM * 4, R89, CTRL_RD(5, 1)
+    S_STS               R51, (16 + 0) * KQ_TM * 4, R90, CTRL_RD(5, 1)
+    S_STS               R51, (16 + 1) * KQ_TM * 4, R91, CTRL_RD(5, 1)
+    S_STS               R50, (24 + 0) * KQ_TM * 4, R92, CTRL_RD(5, 1)
+    S_STS               R50, (24 + 1) * KQ_TM * 4, R93, CTRL_RD(5, 1)
+    S_STS               R51, (24 + 0) * KQ_TM * 4, R94, CTRL_RD(5, 1)
+    S_STS               R51, (24 + 1) * KQ_TM * 4, R95, CTRL_RD(5, 6)
 %endmacro
 
 ; The 64x128 Q8_0 GEMM's EMIT_IMMA64x128_EP_BLAST without the early loop exit:
@@ -1027,14 +1027,14 @@ k_swiglu_quant_q8_xs_batch:
     S_BRA               %%p0_sync, PRED_NP4, CTRL_ALU(5)
     KQ_EP_STS
 %%p0_sync:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(32, 6)                    ; the STS have read R48..R51, R64..R95
     KQ_BLAST            %1_p0, 0
     S_BAR_SYNC          CTRL_ALU(6)
     S_IADD3_I           R22, R22, 64, RZ, CTRL_ALU(4)
     S_BRA               %%p1_sync, PRED_P4, CTRL_ALU(5)
     KQ_EP_STS
 %%p1_sync:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(32, 6)                    ; the STS have read R48..R51, R64..R95
     KQ_BLAST            %1_p1, 64
 %endmacro
 

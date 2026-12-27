@@ -193,8 +193,8 @@ k_rmsnorm:
 
     S_ISETP_U32_I       CMP_EQ, P0, R1, 0, CTRL_YLD(13)
     S_SHL_I             R28, R2, 2, CTRL_ALU(6)
-    S_STS               R28, 0, R13, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R28, 0, R13, CTRL_RD(3, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(8, 6)
 
     ; Warp 0 reduces 8 warp partials via 1 LDS + 3 SHFL.BFLY -> inv_rms -> smem[0]!
     S_ISETP_U32_I       CMP_NE, P0, R2, 0, CTRL_YLD(13)
@@ -211,10 +211,10 @@ k_rmsnorm:
     S_FFMA_R            R13, R13, R12, R11, CTRL_ALU(6)
     S_MUFU              MUFU_RSQ, R13, R13, CTRL_WR(0, 4)
     S_ISETP_U32_I       CMP_EQ, P1, R0, 0, CTRL_YLD(13)
-    S_STS               RZ, 0, R13, CTRL_WAIT(1, 4), PRED_P1
+    S_STS               RZ, 0, R13, CTRL_RD_WAIT(3, 1, 4), PRED_P1
 
 .rms_after_inv:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(8, 6)
     S_LDS               R13, RZ, 0, CTRL_WR(0, 4)   ; inv_rms (bar 0)
     S_BRA               .rms_gen_wr, PRED_NP3, CTRL_ALU(5)
 
@@ -231,13 +231,13 @@ k_rmsnorm:
     S_EXIT              PRED_PT, CTRL_ALU(5)
 
 .rms_gen_wr:
-    S_SHL_I             R3, R0, 2, CTRL_WAIT(1, 6)
+    S_SHL_I             R3, R0, 2, CTRL_WAIT(5, 6)
 .rms_wr_lp:
     S_ISETP_U32_R       CMP_GE, P0, R3, R10, CTRL_YLD(13)
     S_BRA               .rms_done, PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R14, R3, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R24, R3, 4, R8, CTRL_ALU(2)
-    S_IMAD_WIDE_U32_I   R26, R3, 4, R4, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R26, R3, 4, R4, CTRL_WAIT(8, 6)        ; last trip's STG read R26, R16..R19
     S_LDG_E_128         R16, R14, 0, CTRL_WR(1, 2)
     S_LDG_E_128         R20, R24, 0, CTRL_WR(2, 4)
     S_IADD3_I           R3, R3, 1024, RZ, CTRL_ALU(2)
@@ -249,7 +249,7 @@ k_rmsnorm:
     S_FMUL_R            R17, R17, R21, CTRL_ALU(1)
     S_FMUL_R            R18, R18, R22, CTRL_ALU(1)
     S_FMUL_R            R19, R19, R23, CTRL_ALU(6)
-    S_STG_E_128         R26, 0, R16, CTRL_ALU(6)
+    S_STG_E_128         R26, 0, R16, CTRL_RD(3, 6)
     S_BRA               .rms_wr_lp, PRED_PT, CTRL_ALU(5)
 
 .rms_done:
@@ -439,8 +439,8 @@ k_matvec_q8_0:
     ; Lane 0 writes warp partial to smem[0x1000 + warp*4]
     S_ISETP_U32_I       CMP_EQ, P0, R15, 0, CTRL_YLD(13)
     S_SHL_I             R13, R5, 2, CTRL_ALU(6)
-    S_STS               R13, 0x1000, R12, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R13, 0x1000, R12, CTRL_RD(5, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(32, 6)
 
     ; Warp 0 (uniform branch) sums 4 warp partials -> inv_rms -> smem[0x1010]
     S_ISETP_U32_I       CMP_NE, P0, R5, 0, CTRL_YLD(13)
@@ -455,9 +455,9 @@ k_matvec_q8_0:
     S_FFMA_R            R12, R12, R11, R10, CTRL_ALU(6)
     S_MUFU              MUFU_RSQ, R12, R12, CTRL_WR(0, 4)
     S_ISETP_U32_I       CMP_EQ, P1, R0, 0, CTRL_YLD(13)
-    S_STS               RZ, 0x1010, R12, CTRL_WAIT(1, 4), PRED_P1
+    S_STS               RZ, 0x1010, R12, CTRL_RD_WAIT(5, 1, 4), PRED_P1
 %1:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(32, 6)
 
     ; All 128 threads load inv_rms (bar 0), wait nw0..7 (bar 3+4 = mask 24 -> total 25), write xb to smem!
     S_LDS               R12, RZ, 0x1010, CTRL_WR(0, 4)
@@ -477,9 +477,9 @@ k_matvec_q8_0:
     S_FMUL_R            R21, R21, R29, CTRL_ALU(1)
     S_FMUL_R            R22, R22, R30, CTRL_ALU(1)
     S_FMUL_R            R23, R23, R31, CTRL_ALU(6)
-    S_STS_128           R14, 0,  R16, CTRL_ALU(1)
-    S_STS_128           R14, 16, R20, CTRL_ALU(4)
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS_128           R14, 0,  R16, CTRL_RD(5, 1)
+    S_STS_128           R14, 16, R20, CTRL_RD(5, 4)
+    S_BAR_SYNC          CTRL_WAIT(32, 6)
     S_MOV_R             R0, R15, CTRL_ALU(4)        ; R0 = lane (0..31)
 %endmacro
 
@@ -675,8 +675,8 @@ k_matvec_q8_0_4w:
     ; Lane 0 of each warp writes smem[warp * 4], 1 BAR.SYNC, warp 0 lane 0 sums 4 partials!
     S_ISETP_U32_I       CMP_EQ, P0, R0, 0, CTRL_YLD(13)
     S_SHL_I             R5, R32, 2, CTRL_ALU(6)
-    S_STS               R5, 0, R29, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R5, 0, R29, CTRL_RD(4, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(16, 6)
 
     S_ISETP_U32_I       CMP_NE, P0, R32, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
@@ -954,7 +954,7 @@ k_fused_qk_rope_gqa:
     S_MOV_C0            R3,  0x1bc, CTRL_ALU(4)     ; gqa_recip
 
     ; Load pos = [state_va + 4] -> R38 (bar 2)
-    S_LDG_E             R38, R10, 4, CTRL_WR(2, 4)
+    S_LDG_E             R38, R10, 4, CTRL_WR_RD_WAIT(2, 3, 0, 4)
 
     ; Wait bar 0+1 (mask=3): R36 = lane (0..31), R37 = warp (0..15)
     S_LOP3_I            R36, R0, 31, LOP3_AND, CTRL_WAIT(3, 2)
@@ -979,7 +979,7 @@ k_fused_qk_rope_gqa:
     S_MOV_C0            R7,  0x184, CTRL_ALU(1)     ; q_norm_va hi
     S_MOV_C0            R8,  0x170, CTRL_ALU(1)     ; k_va lo
     S_MOV_C0            R9,  0x174, CTRL_ALU(1)     ; k_va hi
-    S_MOV_C0            R10, 0x188, CTRL_ALU(1)     ; k_norm_va lo
+    S_MOV_C0            R10, 0x188, CTRL_WAIT(8, 1)     ; k_norm_va lo
     S_MOV_C0            R11, 0x18c, CTRL_ALU(4)     ; k_norm_va hi
 
     ; Select local_h (h for warp 0, kv_h for warp 1), vec_va, norm_va
@@ -1020,7 +1020,7 @@ k_fused_qk_rope_gqa:
     S_IMAD_I            R15, R38, 256, R14, CTRL_WAIT(4, 6)
     S_IMAD_WIDE_U32_I   R8,  R15, 1, R8,  CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R10, R15, 1, R10, CTRL_ALU(6)
-    S_LDG_E_64          R24, R8,  0, CTRL_WR(2, 1)  ; cos0, cos1 (bar 2)
+    S_LDG_E_64          R24, R8,  0, CTRL_WR_RD_WAIT(2, 3, 0, 1)  ; cos0, cos1 (bar 2)
     S_LDG_E_64          R26, R10, 0, CTRL_WR(5, 4)  ; sin0, sin1 (bar 5)
 
     S_MOV_C0 R33,0x1d0,CTRL_ALU(6)
@@ -1082,18 +1082,18 @@ k_fused_qk_rope_gqa:
     S_FMUL_R            R29, R29, R34, CTRL_ALU(1)
     S_FMUL_R            R30, R30, R34, CTRL_ALU(1)
     S_FMUL_R            R31, R31, R34, CTRL_ALU(6)
-    S_STS               R14, 0x2080, R28, CTRL_ALU(1)
-    S_STS               R14, 0x2084, R29, CTRL_ALU(1)
-    S_STS               R14, 0x2180, R30, CTRL_ALU(1)
-    S_STS               R14, 0x2184, R31, CTRL_ALU(4)
+    S_STS               R14, 0x2080, R28, CTRL_RD(4, 1)
+    S_STS               R14, 0x2084, R29, CTRL_RD(4, 1)
+    S_STS               R14, 0x2180, R30, CTRL_RD(4, 1)
+    S_STS               R14, 0x2184, R31, CTRL_RD(4, 4)
     S_BRA               .fqk_bar, PRED_PT, CTRL_ALU(5)
 
 .fqk_w1_kv:
     ; Warp 1: store K_cur -> smem_k_cur (0x2280), load V -> smem_v_cur (0x2480)
-    S_STS               R14, 0x2280, R28, CTRL_ALU(1)
-    S_STS               R14, 0x2284, R29, CTRL_ALU(1)
-    S_STS               R14, 0x2380, R30, CTRL_ALU(1)
-    S_STS               R14, 0x2384, R31, CTRL_ALU(1)
+    S_STS               R14, 0x2280, R28, CTRL_RD(4, 1)
+    S_STS               R14, 0x2284, R29, CTRL_RD(4, 1)
+    S_STS               R14, 0x2380, R30, CTRL_RD(4, 1)
+    S_STS               R14, 0x2384, R31, CTRL_RD(4, 1)
 
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)     ; v_va lo
     S_MOV_C0            R11, 0x17c, CTRL_ALU(6)     ; v_va hi
@@ -1113,10 +1113,10 @@ k_fused_qk_rope_gqa:
     S_FADD_R R23,R23,R45,CTRL_ALU(6)
 %endif
     ; Wait bar 0+1 (mask=3): store V_cur -> smem_v_cur (0x2480)
-    S_STS               R14, 0x2480, R20, CTRL_WAIT(3, 1)
-    S_STS               R14, 0x2484, R21, CTRL_ALU(1)
-    S_STS               R14, 0x2580, R22, CTRL_ALU(1)
-    S_STS               R14, 0x2584, R23, CTRL_ALU(2)
+    S_STS               R14, 0x2480, R20, CTRL_RD_WAIT(4, 3, 1)
+    S_STS               R14, 0x2484, R21, CTRL_RD(4, 1)
+    S_STS               R14, 0x2580, R22, CTRL_RD(4, 1)
+    S_STS               R14, 0x2584, R23, CTRL_RD(4, 2)
 
     ; Primary Q head (P4 == 1) also persists K_cur & V_cur to global KV cache[pos]!
     S_BRA               .fqk_bar, PRED_NP4, CTRL_ALU(5)
@@ -1132,24 +1132,24 @@ k_fused_qk_rope_gqa:
     S_IMAD_WIDE_U32_I   R6,  R24, 1, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8,  R24, 1, R8, CTRL_ALU(6)
 %if CACHE_HALF
-    S_F32_TO_F16_PACK R28,R29,R28,CTRL_ALU(1)
+    S_F32_TO_F16_PACK R28,R29,R28,CTRL_WAIT(16, 1)
     S_F32_TO_F16_PACK R30,R31,R30,CTRL_ALU(1)
     S_F32_TO_F16_PACK R20,R21,R20,CTRL_ALU(1)
     S_F32_TO_F16_PACK R22,R23,R22,CTRL_ALU(6)
-    S_STG_E R6,0,R28,CTRL_ALU(1)
-    S_STG_E R6,128,R30,CTRL_ALU(1)
-    S_STG_E R8,0,R20,CTRL_ALU(1)
-    S_STG_E R8,128,R22,CTRL_ALU(4)
+    S_STG_E R6,0,R28,CTRL_RD(4, 1)
+    S_STG_E R6,128,R30,CTRL_RD(4, 1)
+    S_STG_E R8,0,R20,CTRL_RD(4, 1)
+    S_STG_E R8,128,R22,CTRL_RD(4, 4)
 %else
-    S_STG_E_64          R6, 0,   R28, CTRL_ALU(1)
-    S_STG_E_64          R6, 256, R30, CTRL_ALU(1)
-    S_STG_E_64          R8, 0,   R20, CTRL_ALU(1)
-    S_STG_E_64          R8, 256, R22, CTRL_ALU(4)
+    S_STG_E_64          R6, 0,   R28, CTRL_RD(4, 1)
+    S_STG_E_64          R6, 256, R30, CTRL_RD(4, 1)
+    S_STG_E_64          R8, 0,   R20, CTRL_RD(4, 1)
+    S_STG_E_64          R8, 256, R22, CTRL_RD(4, 4)
 
 %endif
 .fqk_bar:
     ; Synchronize all 16 warps: smem_q, smem_k_cur, smem_v_cur ready & pos (bar 2) ready!
-    S_BAR_SYNC          CTRL_WAIT(4, 6)
+    S_BAR_SYNC          CTRL_WAIT(20, 6)
 
     ; === PHASE 2: 16-Warp Flash-Decoding Attention (t = 0 .. pos) ===
     ; Load scaled q0..q3 from smem_q via LDS.128!
@@ -1266,16 +1266,16 @@ k_fused_qk_rope_gqa:
 .att_loop_done:
     S_SHL_I             R10, R36, 2, CTRL_ALU(6)
     S_IMAD_I            R10, R37, 512, R10, CTRL_ALU(6)
-    S_STS               R10, 0,   R24, CTRL_ALU(1)
-    S_STS               R10, 128, R25, CTRL_ALU(1)
-    S_STS               R10, 256, R26, CTRL_ALU(1)
-    S_STS               R10, 384, R27, CTRL_ALU(2)
+    S_STS               R10, 0,   R24, CTRL_RD(4, 1)
+    S_STS               R10, 128, R25, CTRL_RD(4, 1)
+    S_STS               R10, 256, R26, CTRL_RD(4, 1)
+    S_STS               R10, 384, R27, CTRL_RD(4, 2)
 
     S_ISETP_U32_I       CMP_EQ, P0, R36, 0, CTRL_YLD(13)
     S_SHL_I             R11, R37, 2, CTRL_ALU(6)
-    S_STS               R11, 0x2000, R30, CTRL_ALU(2), PRED_P0
-    S_STS               R11, 0x2040, R31, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R11, 0x2000, R30, CTRL_RD(4, 2), PRED_P0
+    S_STS               R11, 0x2040, R31, CTRL_RD(4, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(16, 6)
 
     S_ISETP_U32_I       CMP_NE, P0, R37, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
@@ -1298,7 +1298,7 @@ k_fused_qk_rope_gqa:
     S_MOV_I             R27, F32_ZERO, CTRL_ALU(1)
     S_MOV_I             R31, F32_ZERO, CTRL_ALU(1)
     S_MOV_I             R29, 0, CTRL_ALU(1)
-    S_MOV_I             R11, 0, CTRL_ALU(1)
+    S_MOV_I             R11, 0, CTRL_WAIT(4, 1)
     S_SHL_I             R10, R36, 2, CTRL_ALU(6)
 
 .att_mrg_lp:
@@ -1411,9 +1411,9 @@ k_argmax_p1:
 
     S_ISETP_U32_I       CMP_EQ, P0, R10, 0, CTRL_YLD(13)
     S_SHL_I             R12, R11, 2, CTRL_ALU(6)
-    S_STS               R12, 0,  R7, CTRL_ALU(2), PRED_P0
-    S_STS               R12, 32, R8, CTRL_ALU(4), PRED_P0
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R12, 0,  R7, CTRL_RD(4, 2), PRED_P0
+    S_STS               R12, 32, R8, CTRL_RD(4, 4), PRED_P0
+    S_BAR_SYNC          CTRL_WAIT(16, 6)
 
     ; Warp 0 reduces 8 warps via 1 LDS + 3 SHFL.BFLY (zero loop!)
     S_ISETP_U32_I       CMP_NE, P0, R11, 0, CTRL_YLD(13)

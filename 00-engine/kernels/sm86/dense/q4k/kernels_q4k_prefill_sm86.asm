@@ -365,17 +365,12 @@
 ; followed by 100% coalesced global write Y[b, m] (+ optional add_res!).
 ; Parameter %1 = unique label prefix!
 ; ============================================================================
-; SM120 stores read their address and data registers when the memory pipe
-; serves them, not at issue, and BAR.SYNC does not wait for that. The epilogue
-; reuses R12..R15 for Y_va/state_va right after the barrier, so on SM120 the
-; STS set read scoreboard 4 and the barrier waits on it.
-%ifdef SASS_SM120
+; Stores read their address and data registers when the memory pipe serves
+; them, not at issue, and BAR.SYNC does not wait for that. The epilogue
+; reuses R12..R15 for Y_va/state_va right after the barrier, so the STS set
+; read scoreboard 4 and the barrier waits on it.
 %define EP_STS_CTRL(st) CTRL_RD(4, st)
 %define EP_STS_WAIT 16
-%else
-%define EP_STS_CTRL(st) CTRL_ALU(st)
-%define EP_STS_WAIT 0
-%endif
 %macro EMIT_GEMM_64x64_EP_TRANSPOSE 0
     S_NOP               SASS_CTRL(12, 0, 7, 7, KQ_MMA_WT)   ; ensure final HMMAs >= 24c done
     S_BAR_SYNC          CTRL_ALU(6)                         ; all warps done reading SMEM!
@@ -443,7 +438,7 @@
     S_STS               R14, 6400, R93, EP_STS_CTRL(1)
     S_STS               R15, 6144, R94, EP_STS_CTRL(1)
     S_STS               R15, 6400, R95, EP_STS_CTRL(6)
-    S_BAR_SYNC          CTRL_WAIT(EP_STS_WAIT, 6)          ; SM120: STS read R12..R15 before they are reused
+    S_BAR_SYNC          CTRL_WAIT(EP_STS_WAIT, 6)          ; the STS have read R12..R15 before they are reused
 %endmacro
 
 %macro EMIT_GEMM_64x64_EPILOGUE 1

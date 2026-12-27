@@ -512,7 +512,7 @@ KERNEL k_gemv_q8_4w
     S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
 
-    S_LDS_128           R20, RZ, 0, CTRL_WR(0, 1)
+    S_LDS_128           R20, RZ, 0, CTRL_WR(0, 2)
     S_MOV_C0            R6, 0x170, CTRL_WAIT(WB120(1), 1)          ; y_va
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
     S_MOV_C0            R2, 0x178, CTRL_ALU(1)          ; M

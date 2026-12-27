@@ -233,17 +233,14 @@
 %define CTRL_RD_WAIT(bar, wt, st)   SASS_CTRL(st, 1, 7, bar, wt)
 %define CTRL_WR_RD_WAIT(w, r, wt, st) SASS_CTRL(st, 1, w, r, wt)
 
-; SM120 decoupled instructions (STS/STG data, LDG/LDS/LDSM address, SHFL source) read
-; their registers when their pipe serves them, not at issue. An instruction that may
-; overwrite such a register sets a read barrier with RB120 and the overwriting
-; instruction waits on it with WB120. Both are no-ops on SM86 (7 = no barrier, 0 = no wait).
-%ifdef SASS_SM120
+; Memory instructions (STS/STG address and data, LDG/LDS/LDSM address, SHFL source) read their
+; registers when their pipe serves them, not at issue. An instruction that may overwrite such a
+; register sets a read barrier with RB120 and the overwriting instruction waits on it with WB120.
+; The names are from the SM120 port, where this showed first. SM86 needs it too: with several of
+; k_fused_qk_rope_gqa_f16 running at once, an L4 read the position through an already overwritten
+; pointer (Xid 31).
 %define RB120(bar)  (bar)
 %define WB120(mask) (mask)
-%else
-%define RB120(bar)  7
-%define WB120(mask) 0
-%endif
 
 ; Constant bank 0 offset encoding: byte_off (4-byte aligned) -> lo[53:40]
 %define CBUF0_ENC(off) ((((off) >> 2) & 0x3fff) << 40)

@@ -155,7 +155,7 @@ def test_global_addresses_and_wide_data_are_pairs():
     rejects("FADD.F32x2 R2, R4, R6", "unsupported width modifier")
     rejects("ATOMG.CAS.64.STRONG.GPU PT, R4, [R2], R4, R6", "without .E")
     rejects("ISETP.GE.U64.AND P0, PT, R2, R4, PT", "unsupported width modifier")
-    rejects("IMNMX.U64 PT, PT, R2, R2, R4, !PT, !PT", "unsupported opcode")
+    rejects("IMNMX.U64 PT, PT, R2, R2, R4, !PT, !PT", "unrecognised leading predicate")
 
 
 def test_wide_operand_upper_halves_are_late_reads():
@@ -411,6 +411,17 @@ def test_sm120_pdl_and_umov_decode():
 def early_waits(*lines):
     instructions, raw = stream(*lines)
     return check_early_waits(instructions, raw, 0, len(raw))
+
+
+def test_sm86_late_reads():
+    # k_fused_qk_rope_gqa_f16 before the read barriers: the position's load, then
+    # k_norm's address in the same registers, with no wait on the load between.
+    load, norm, end = "LDG.E R38, [R10.64+0x4]", "@!P5 IMAD.MOV.U32 R10, RZ, RZ, c[0x0][0x188]", ("EXIT", NONE, NONE, 0)
+    assert late_reads((load, 2, NONE, 0), (norm, NONE, NONE, 0), end) == [(0, 0x10, 10)]
+    assert late_reads((load, 2, 3, 0), (norm, NONE, NONE, 1 << 3), end) == []
+    assert late_reads((load, 2, NONE, 0), (norm, NONE, NONE, 1 << 2), end) == []
+    assert decode("IMNMX.U32 R18, R18, R20, PT")[1:3] == ([18], [18, 20])
+    assert decode("HMMA.1684.F32.TF32 R64, R0, R4, R64")[1:3] == ([64, 65, 66, 67], [0, 1, 4, 64, 65, 66, 67])
 
 
 def test_wait_right_after_barrier_set():

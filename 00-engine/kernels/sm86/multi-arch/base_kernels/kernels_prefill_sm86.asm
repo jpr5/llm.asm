@@ -168,8 +168,8 @@ k_rmsnorm_quant_q8_batch:
     ; Lane 0 of each warp writes smem[warp * 4]
     S_SHF_R_U32_I       R23, R0, 5, CTRL_ALU(6)         ; warp = tid >> 5 (0..7)
     S_SHL_I             R24, R23, 2, CTRL_ALU(6)        ; warp * 4
-    S_STS               R24, 0, R18, CTRL_ALU(6), PRED_P5
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R24, 0, R18, CTRL_RD(2, 6), PRED_P5
+    S_BAR_SYNC          CTRL_WAIT(4, 6)
 
     ; Warp 0 (100% warp-uniform! ZERO divergence before BAR.SYNC!) reduces 8 warp sums -> rrms -> smem[0]
     S_ISETP_U32_I       CMP_GE, P1, R0, 32, CTRL_YLD(13)
@@ -193,9 +193,9 @@ k_rmsnorm_quant_q8_batch:
     S_MOV_C0            R27, 0x18c, CTRL_ALU(6)         ; rms_eps
     S_FFMA_R            R18, R18, R26, R27, CTRL_ALU(6) ; mean_sq + eps
     S_MUFU              MUFU_RSQ, R18, R18, CTRL_WR(1, 4)
-    S_STS               RZ, 0, R18, CTRL_WAIT(2, 6), PRED_P5
+    S_STS               RZ, 0, R18, CTRL_RD_WAIT(2, 2, 6), PRED_P5
 .rq_skip_t0:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(4, 6)
     S_LDS               R18, RZ, 0, CTRL_WR(0, 4)       ; R18 = rrms
     ; Wait bar 0 before loop starts (stall into R19 setup)
     S_MOV_R             R19, R0, CTRL_WAIT(1, 6)        ; off = tid
@@ -2097,14 +2097,14 @@ k_causal_gqa_batch:
 %endif
 
 .gqa_st_t0:
-    S_STS_128           R40, 0x0000, R28, CTRL_WAIT(1, 2)
-    S_STS_128           R40, 0x2000, R32, CTRL_WAIT(2, 2)
+    S_STS_128           R40, 0x0000, R28, CTRL_RD_WAIT(5, 1, 2)
+    S_STS_128           R40, 0x2000, R32, CTRL_RD_WAIT(5, 2, 2)
     S_BRA               .gqa_skip_ld, PRED_NP5, CTRL_ALU(5)
-    S_STS_128           R40, 0x1000, R44, CTRL_WAIT(4, 2)
-    S_STS_128           R40, 0x3000, R48, CTRL_WAIT(8, 2)
+    S_STS_128           R40, 0x1000, R44, CTRL_RD_WAIT(5, 4, 2)
+    S_STS_128           R40, 0x3000, R48, CTRL_RD_WAIT(5, 8, 2)
 
 .gqa_skip_ld:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(44, 6)
 
     ; Inner causal loop (100% warp-uniform skip if !P_VALID or q_pos < kv_tile!)
     S_BRA               .gqa_after_inner, PRED_NP0, CTRL_ALU(5)
@@ -3289,13 +3289,13 @@ k_embed_batch_q4_k:
     S_IMAD_I            R16, R16, 32, R17, CTRL_ALU(6)
     S_IADD3_I           R16, R16, 16, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R18, R16, 1, R2, CTRL_ALU(6)
-    S_LDG_E_U8          R20, R18, 0, CTRL_WR(1, 1)
+    S_LDG_E_U8          R20, R18, 0, CTRL_WR_RD_WAIT(1, 3, 0, 1)
 
     S_SHF_R_U32_I       R16, R0, 5, CTRL_ALU(6)
     S_LOP3_I            R17, R16, 1, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P1, R17, 0, CTRL_ALU(2)
     S_ISETP_U32_I       CMP_GE, P2, R16, 4, CTRL_ALU(2)
-    S_LOP3_I            R18, R16, 2, LOP3_AND, CTRL_ALU(6)
+    S_LOP3_I            R18, R16, 2, LOP3_AND, CTRL_WAIT(8, 6) ; the load has read R18, R19
     S_ISETP_U32_I       CMP_NE, P3, R18, 0, CTRL_YLD(13)
 
     S_NOP               CTRL_WAIT(2, 1)
@@ -3469,8 +3469,8 @@ k_rmsnorm_batch_f32:
 
     S_SHF_R_U32_I       R23, R0, 5, CTRL_ALU(6)
     S_SHL_I             R23, R23, 2, CTRL_ALU(6)
-    S_STS               R23, 0, R18, CTRL_ALU(6), PRED_P5
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R23, 0, R18, CTRL_RD(2, 6), PRED_P5
+    S_BAR_SYNC          CTRL_WAIT(4, 6)
 
     S_ISETP_U32_I       CMP_GE, P1, R0, 32, CTRL_YLD(13)
     S_BRA               .rnf_skip_t0, PRED_P1, CTRL_ALU(5)
@@ -3493,9 +3493,9 @@ k_rmsnorm_batch_f32:
     S_MOV_C0            R27, 0x184, CTRL_ALU(6)             ; rms_eps
     S_FFMA_R            R18, R18, R26, R27, CTRL_ALU(6)
     S_MUFU              MUFU_RSQ, R18, R18, CTRL_WR(1, 4)
-    S_STS               RZ, 0, R18, CTRL_WAIT(2, 6), PRED_P5
+    S_STS               RZ, 0, R18, CTRL_RD_WAIT(2, 2, 6), PRED_P5
 .rnf_skip_t0:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(4, 6)
     S_LDS               R18, RZ, 0, CTRL_WR(0, 4)           ; rrms
     S_SHL_I             R19, R0, 2, CTRL_WAIT(1, 6)         ; off = tid * 4
 

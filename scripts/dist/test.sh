@@ -1552,6 +1552,11 @@ sm sh "$D/smoke.sh" gpt-oss-20b-mxfp4 http://h:8080
 check "smoke gpt-oss, no-OS: answered" rc_is 0
 check "smoke gpt-oss, no-OS: asked again without the effort, more room" calls_have '"content":"Say hello."}],"max_tokens":1024}'
 check "smoke gpt-oss, no-OS: at once" [ "$(count '/v1/chat/completions') $(sleeps)" = "2 " ]
+reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"; echo reasoning_effort > "$STUB/curl.refuse"
+sm TAIL="513 1025" sh "$D/smoke.sh" muse-glimmer-1.5-30b-q4_k http://h:8080
+check "smoke Muse Glimmer, no-OS: answered" rc_is 0
+check "smoke Muse Glimmer, no-OS: room to think, no effort" calls_have '"content":"Say hello."}],"max_tokens":1024}'
+check "smoke Muse Glimmer, no-OS: no question of 16 tokens" calls_lack '"max_tokens":16}'
 reset; echo messages > "$STUB/curl.refuse"
 sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
 check "smoke: a refused question fails" rc_not0

@@ -47,12 +47,11 @@ jobs:
         # worker, q35-worker, export (worker.yml) and pretok (models.yml) run elsewhere.
         # targets: with the recordings too, after the suites
         include:
-          - part: files and server
-            suites: gguf slots server q35-server
-            targets: test-nemotron-a64 test-spec-a64 test-long-prompt-a64 test-math-a64
-          - part: kernels and answers
-            suites: kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress batch rss bigfile q35-e2e q35-fast q35-rt q35-ref v3-cross cli portable portable-e2e
-            targets: test-e2e-a64-tiny test-rt-plant-a64 test-q4-plant-a64 test-fast-bugs-a64
+          - { part: files, suites: gguf slots, targets: test-nemotron-a64 test-spec-a64 }
+          - { part: server, suites: server q35-server, targets: test-long-prompt-a64 test-math-a64 }
+          - { part: kernels, suites: kernels cpus e2e fast dual rt q4, targets: test-rt-plant-a64 test-q4-plant-a64 test-fast-bugs-a64 }
+          - { part: threads and memory, suites: numa tune repack-e2e tp-stress batch rss bigfile, targets: test-e2e-a64-tiny }
+          - { part: Qwen3.5 and older CPUs, suites: q35-e2e q35-fast q35-rt q35-ref v3-cross cli portable portable-e2e, targets: "" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -70,6 +69,7 @@ jobs:
       - name: make test-a64-native
         run: make test-a64-native GOLDEN="$PWD/golden/golden-a64.tar.gz" NATIVE_SUITES="${{ matrix.suites }}"
       - name: Run ${{ matrix.targets }}
+        if: matrix.targets
         run: |
           set +e
           g=$PWD/build/golden-native

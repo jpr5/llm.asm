@@ -259,6 +259,7 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       smoke: ${{ steps.matrix.outputs.smoke }}
       raw: ${{ steps.matrix.outputs.raw }}
+      ami: ${{ steps.matrix.outputs.ami }}
       public: ${{ steps.matrix.outputs.public }}
       boot: ${{ steps.matrix.outputs.boot }}
       boot_clouds: ${{ steps.matrix.outputs.boot_clouds }}
@@ -434,7 +435,7 @@ jobs:
               if mine:
                   clouds.append({"row": max(mine, key=lambda r: int(sizes[r][2])), "arch": "amd64", "attest": "-attest"})
           open("cvm.txt", "w").write(" ".join(cvm))
-          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu)):
+          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("ami", [x for x in raw if "attest" not in x]), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
           # those of them with a container for AMD's V710
@@ -444,6 +445,7 @@ jobs:
             echo "matrix=$(cat matrix.json)"
             echo "smoke=$(cat smoke.json)"
             echo "raw=$(cat raw.json)"
+            echo "ami=$(cat ami.json)"
             echo "public=$(cat public.txt)"
             echo "boot=$(cat boot.json)"
             echo "boot_clouds=$(cat boot_clouds.json)"
@@ -1197,29 +1199,6 @@ jobs:
           export CERT_IDENTITY_REGEXP
           STEPS=upload sh scripts/dist/raw-image.sh "$ROW"
 
-      # (AWS has no confidential VM that the image attests on: no AMI of that one)
-      - name: AWS credentials for the AMIs
-        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' && !matrix.attest
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
-        with:
-          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
-          aws-region: us-west-2
-          role-duration-seconds: 7200
-
-      # The AMI and its copies, checked for being able to go public, but
-      # left private: the `public` job makes the release's AMIs public in
-      # one place, as many as the account's quota allows, so the rows do not
-      # race each other for the last free places.
-      - name: AMIs (private until the public job)
-        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' && !matrix.attest
-        env:
-          BUCKET: ${{ vars.DIST_AMI_BUCKET }}
-          REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
-        run: |
-          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
-          AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
-            IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
-
       - name: Summary
         if: always()
         run: |
@@ -1233,6 +1212,65 @@ jobs:
               echo "no image: the build did not finish"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Each raw image as an AMI, from the draft release and not from the job that built it: the importing takes as long
+  # as the building, and Azure and Google Cloud don't have to wait for it.  (AWS has no confidential VM that the
+  # image attests on: no AMI of that one)
+  ami:
+    name: AMI ${{ matrix.row }} ${{ matrix.arch }}
+    needs: [plan, raw]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
+      needs.raw.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write      # read the draft release's assets
+      id-token: write      # the role for the AMIs
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.ami) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      RAW_ARCH: ${{ matrix.arch }}
+      ATTEST: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
+      - name: Tools (mtools reads LLM.CFG)
+        run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools dosfstools gdisk
+      - name: The raw image from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sh scripts/dist/fetch-raw.sh "$ROW"
+      - name: Made and signed by this run
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          sh scripts/dist/verify.sh --raw "build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+          role-duration-seconds: 7200
+      # The AMI and its copies, checked for being able to go public, but
+      # left private: the `public` job makes the release's AMIs public in
+      # one place, as many as the account's quota allows, so the rows do not
+      # race each other for the last free places.
+      - name: AMIs (private until the public job)
+        env:
+          BUCKET: ${{ vars.DIST_AMI_BUCKET }}
+          REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+        run: |
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+          AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
+            IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
 
   # The no-OS GPU disk image of each row of DIST_GPU_ROWS and each GPU family
   # it lists (a form gpu-FAMILY in models.tsv): TIE's x86 bare-metal platform
@@ -1518,10 +1556,10 @@ jobs:
   # the release. Uploads the AMI list of each public row to the release.
   public:
     name: make the AMIs public
-    needs: [plan, raw]
+    needs: [plan, ami]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
-      needs.raw.result == 'success'
+      needs.ami.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency: public-amis   # one release at a time counts the quota
@@ -1567,10 +1605,10 @@ jobs:
   # whatever happens.
   boot:
     name: boot the AMI ${{ matrix.row }} ${{ matrix.arch }}
-    needs: [plan, raw, public]
+    needs: [plan, public]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
-      needs.raw.result == 'success' && needs.public.result == 'success'
+      needs.public.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -2085,7 +2123,7 @@ jobs:
   # notes. scripts/dist/release_test.py works the condition out.
   publish:
     name: publish the release
-    needs: [plan, image, smoke, importer, draft, raw, gpu, mac, tie, gpu-container, gpu-container-amd, public, boot, azure, boot-azure, gcp, boot-gcp]
+    needs: [plan, image, smoke, importer, draft, raw, ami, gpu, mac, tie, gpu-container, gpu-container-amd, public, boot, azure, boot-azure, gcp, boot-gcp]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
@@ -2097,6 +2135,7 @@ jobs:
       (needs.gpu.result == 'success' || (needs.gpu.result == 'skipped' && needs.plan.outputs.gpu == '[]') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
       (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu_rows == '')) &&
       (needs.gpu-container-amd.result == 'success' || (needs.gpu-container-amd.result == 'skipped' && needs.plan.outputs.v710_rows == '') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
+      (needs.ami.result == 'success' || (needs.ami.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.azure.result == 'success' || (needs.azure.result == 'skipped' && vars.DIST_AZURE_CLIENT_ID == '')) &&

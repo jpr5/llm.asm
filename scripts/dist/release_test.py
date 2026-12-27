@@ -196,7 +196,7 @@ class Plan(unittest.TestCase):
             if fails:
                 return p.stderr
             out = {}
-            for f in ("matrix.json", "raw.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json"):
+            for f in ("matrix.json", "raw.json", "ami.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json"):
                 with open(os.path.join(d, f), encoding="utf-8") as h:
                     out[f[:f.index(".")]] = json.load(h) if f.endswith(".json") else h.read()
             return out
@@ -217,7 +217,7 @@ class Plan(unittest.TestCase):
         new = [{"row": r, "arch": "amd64", "attest": "-attest"} for r in ("qwen3-4b-q4_k_m", "qwen3.5-4b-q4_k_m", "qwen3-0.6b-q8_0")]
         self.assertEqual(b["raw"], a["raw"] + new)
         self.assertEqual(b["cvm"], "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0")
-        self.assertEqual((b["boot"], b["public"]), (a["boot"], a["public"]))      # AWS has none of them
+        self.assertEqual((b["boot"], b["public"], b["ami"]), (a["boot"], a["public"], a["raw"]))      # AWS has none of them
         self.assertEqual(b["boot_clouds"], a["boot"] + new[:2])                   # one of each boot file, the largest
 
     def test_gpu_rows(self):

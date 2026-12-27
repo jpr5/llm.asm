@@ -24,7 +24,8 @@ import sys
 import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests")]
+sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests"), os.path.join(ROOT, "scripts", "gpu")]
+from longer import longer  # noqa: E402
 from worker_test import (T_CANCEL, T_DONE, T_ERROR, T_GENERATE, T_READY, T_SCORE, T_TOKEN, frame, generate_payload, score_payload,  # noqa: E402
                          seg_tokens)
 
@@ -224,6 +225,7 @@ def main():
         ll, q4 = os.path.join(td, "llama.gguf"), os.path.join(td, "q4.gguf")
         with open(ll, "wb") as f:
             f.write(gen_fam_gguf.build(np.random.default_rng(7), arch="llama", heads=4, kv_heads=1))
+        longer(ll, 2048)
         test_draft.save(q4)
 
         def run(prog, model, mode, ctx, env, before, last):

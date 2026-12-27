@@ -251,8 +251,15 @@ lane_go:
     mov [rel hl_lane],ecx
     mov ecx,[rel ops_side_part]
     imul rax,rcx
+    mov rcx,rax
     add rax,[rel ops_side_q8e]
     mov [rel ops_ctx+OC_Q8E],rax
+    shr rcx,3                           ; (a scale and a sum, 4 bytes each, for 32 of its bytes)
+    mov rax,[rel ops_side_q8e+8]
+    add rax,rcx
+    mov [rel ops_ctx+OC_Q8E_XS],rax
+    add rcx,[rel ops_side_q8e+16]
+    mov [rel ops_ctx+OC_Q8E_XSUM],rcx
     ret
 %endif
 %endif
@@ -1673,7 +1680,7 @@ g_lane:         resd 1                  ; the lane of the calls from here on
 %ifdef OPS_SLOTS
 ops_side_part:  resd 1                  ; slots.inc: a request's part of FMT_Q8E's scratch, bytes
 alignb 8
-ops_side_q8e:   resq 1                  ; ... and the first one
+ops_side_q8e:   resq 3                  ; ... and the first one, with its xs and xsum
 %endif
 g_call_lane:    resd 1                  ; ... of the call whose launches go out
 g_own_q8e2:     resd 1                  ; the other half's g_own_q8e

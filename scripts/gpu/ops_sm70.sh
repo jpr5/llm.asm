@@ -37,6 +37,8 @@ make -s -C "$dense" LD="$LD" build/gguf_loader.o build/tokenizer_gguf.o build/sy
 	build/pretok.o build/math.o build/tokenizer.o
 d=$dense/build
 v=$v70/build
+# (no register that a load still has to read is written, as in ops.sh)
+python3 "$top/scripts/gpu/load_barriers.py" --isa sm70 "$v/kernels_sm70.o"
 
 # 2. TIE's objects (programs.o: the graph programs); the Volta nvrm_consts.inc
 # first on the path, for the encoder's QMD v02_02 and C3C0 / C36F methods;

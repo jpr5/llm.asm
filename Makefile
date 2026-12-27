@@ -2064,9 +2064,11 @@ test-qwen4-ready-x86: $(Q35_TARGET)
 # Qwen4 in exact mode on an x86-64 host: the x86 engine with its AVX-512 VNNI (where the CPU has them) and
 # AVX2 kernels, both ARM64 builds under qemu, the second also as a CPU without i8mm; byte for byte.
 .PHONY: test-qwen4-cross
+# QWEN4_CROSS_PART=1/2: every second of the files, from the first (models.yml runs the halves side by side)
+QWEN4_CROSS_PART ?= 1/1
 test-qwen4-cross: $(Q35_TARGET) $(A64_TARGET) $(A64_EXACT_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
+	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --part $(QWEN4_CROSS_PART) --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
 		--bin "$(A64_RUN) $(A64_EXACT_TARGET)" --bin "$(A64_RUN) $(A64_TARGET)" --bin "qemu-aarch64 -cpu neoverse-n1 $(A64_TARGET)"
 
 # SCORE and LOGPROBS frames: the exact A64 build and the x86 build give the same
@@ -4375,6 +4377,12 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
+# The synthetic models alone (plain numpy) for suites that need no recordings of the x86 engine's
+.PHONY: golden-q35-models golden-e2e-models
+golden-q35-models:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --arch qwen35 --out $(BUILD)/golden-q35/models
+golden-e2e-models:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/golden-e2e/models
 .PHONY: test-gpu-fail
 test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
@@ -4459,6 +4467,7 @@ test-gpu-packregs:
 	sh scripts/gpu/ops_sm120.sh > /dev/null
 	sh scripts/gpu/ops_sm70.sh > /dev/null
 	$(PYTHON) tests/exact/gpu/test_packregs.py
+	$(PYTHON) tests/exact/gpu/test_load_barriers.py
 # The mixtures' kernels (gpt-oss, Qwen3.5 and 3.6, Qwen4) as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
 # hazard under Blackwell's distances ends it (needs nasm, python3 with numpy, cc)
 .PHONY: test-exact-gpu-moe120
@@ -4512,6 +4521,15 @@ test-gpu-attnkv:
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
+# Every kernel of the NVIDIA packs as they are built (sm86, sm120, sm70): no register that a load or a store may still have to read
+# is written without a wait for it.  An L4 stopped over one (Xid 31), several requests side by side: scripts/gpu/load_barriers.py
+# (x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy). test-gpu-packregs, which has the same builds, runs it too
+.PHONY: test-gpu-load-barriers
+test-gpu-load-barriers:
+	sh scripts/gpu/ops.sh > /dev/null
+	sh scripts/gpu/ops_sm120.sh > /dev/null
+	sh scripts/gpu/ops_sm70.sh > /dev/null
+	$(PYTHON) tests/exact/gpu/test_load_barriers.py
 # The sm86 pack's own products with IQ4_XS and IQ4_NL matrices (gpu/bm/
 # kernels/sm86/iq4.inc: dense UD files) on the same emulator: the static pass,
 # then against the CPU engines' reference decoder (needs nasm, python3 with numpy)
@@ -4615,6 +4633,11 @@ test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts
 test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_exact_prompts.sh
+# What replay.py keeps of an emulator run (scripts/gpu/xemu/memo.py) is taken only for the same launches of the same
+# kernels on the same data: a small model's trace, changed byte by byte (x86-64 Linux; needs nasm, GNU ld, numpy)
+.PHONY: test-gpu-memo
+test-gpu-memo:
+	sh scripts/gpu/test_memo.sh
 # Several requests in one pass of the model (tieops slots, gpu/bm/runtime/ops/slots.inc), the same way: in exact mode
 # each one's logits are the bytes it has alone
 .PHONY: test-gpu-slots
@@ -4690,7 +4713,7 @@ test-exact-gpu-prompts-q4: $(Q35_TARGET)
 test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_x4i.py
 	sh scripts/gpu/test_exact_prompts.sh q4idx
-	CARD=l40s CASES='24:8+2' sh scripts/gpu/test_exact_prompts.sh q4idx
+	sh scripts/gpu/test_exact_prompts.sh q4idx l40s 24:8+2
 # Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
 # CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)

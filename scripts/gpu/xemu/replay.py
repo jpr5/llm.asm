@@ -45,6 +45,9 @@ against the CPU engine on a small file.
                       launches, CTAs, loads (an instruction of one warp) and the 32-byte pieces they ask for; the same
                       for memory of the card that the CPU writes. A launch that writes into either without being an
                       argmax is an error
+  --bounds            a kernel that reads or writes a byte that no allocation was asked for is an error, also when a card's
+                      pages, or the next allocation, would have it: with a trace of link.sh's TRACE_GUARD=1
+  --short N           each allocation counts as N bytes shorter there, which has to be found (the check's own test)
   --names             run nothing: each launch's kernel and grid up to the argmax; with --host-reads also which have
                       an address in the CPU's state block among their constants
 """
@@ -61,6 +64,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import memo  # noqa: E402
 import xemu  # noqa: E402
 
 IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_code_end",
@@ -116,6 +120,7 @@ class DevMemory(xemu.Memory):
     def __init__(self):
         super().__init__()
         self.ranges = []
+        self.exact, self.out = None, {}         # --bounds: the allocations' first bytes and ends, sorted; what lies outside
         self.watch, self.count = [], None       # --host-reads: (first, end, which), and [loads, pieces, writes] of each
 
     def loaded(self, va, n, cta):
@@ -127,7 +132,22 @@ class DevMemory(xemu.Memory):
                 self.count[which][0] += len(np.unique(by))
                 self.count[which][1] += len(np.unique(np.concatenate([by << 44 | at >> 5, by << 44 | (at + n - 1) >> 5])))
 
+    def inside(self, va, n, how):
+        a, e = self.exact
+        i = np.searchsorted(a, va, "right") - 1
+        bad = (i < 0) | (va + n > e[np.maximum(i, 0)])
+        if bad.any():
+            x = int(va[bad][0])
+            self.out.setdefault(how, [x, x - int(e[max(int(i[bad][0]), 0)]), 0])[2] += int(bad.sum())
+
+    def gather(self, va, n):
+        if self.exact is not None:
+            self.inside(va, n, "reads")
+        return super().gather(va, n)
+
     def scatter(self, va, n, val):
+        if self.exact is not None:
+            self.inside(va, n, "writes")
         for a, e, which in self.watch if self.count is not None else ():
             if ((va >= a) & (va < e)).any():
                 self.count[which][2] += 1
@@ -230,10 +250,67 @@ class Tap:
         self.atomic = self.mem.atomic
 
 
-def run_launch(k, jobs, order, mem, beside=None, **how):
-    """The launch's CTAs in `jobs` processes, each on its own copy of the memory; what they wrote is written here in
-    the CTAs' order, as one process would have.  -> its writes, and where it touches `beside`"""
-    jobs = min(jobs, len(order) // 2)
+class Own:
+    """What a process changes in its own copy of the memory: a page as it was is kept at the first store into it, and
+    changed() gives the bytes that differ, page by page.  (Two CTAs of a launch that store different bytes in one place
+    race on a card; here the later one's stay, unless they are what was there before.)"""
+
+    def __init__(self, mem):
+        self.mem, self.was = mem, {}
+
+    def note(self, pages):
+        for p in pages:
+            if p not in self.was:
+                self.was[p] = bytes(self.mem.pages[p]) if p in self.mem.pages else None
+
+    def __enter__(self):
+        mem = self.mem
+        write, scatter, size = mem.write, getattr(mem, "scatter", None), mem.PAGE
+
+        def write_(va, data):
+            self.note(range(va // size, (va + max(len(data), 1) - 1) // size + 1))
+            write(va, data)
+
+        def scatter_(va, n, val):
+            if len(va):
+                lo, hi = int(va.min()) // size, (int(va.max()) + n - 1) // size
+                self.note((lo,) if lo == hi else np.unique(np.concatenate([va // size, (va + n - 1) // size])).tolist())
+            scatter(va, n, val)
+        mem.write = write_
+        if scatter:
+            mem.scatter = scatter_
+        return self
+
+    def __exit__(self, *a):
+        for n in ("write", "scatter"):
+            self.mem.__dict__.pop(n, None)
+
+    def changed(self):
+        out = []
+        for p, was in self.was.items():
+            now = np.frombuffer(self.mem._page(p), np.uint8)
+            at = np.nonzero(now != (np.frombuffer(was, np.uint8) if was is not None else 0))[0]
+            if len(at) or was is None:
+                out.append((p, at.astype(np.uint16), now[at]))
+        return out
+
+    @staticmethod
+    def put(mem, changed):
+        for p, at, what in changed:
+            np.frombuffer(mem._page(p), np.uint8)[at] = what
+
+
+TAKES = {}                      # seconds a CTA, of each kernel's latest launch
+
+
+def run_launch(k, jobs, order, mem, beside=None, log=False, kind=None, **how):
+    """The launch's CTAs in `jobs` processes, each on its own copy of the memory; what they changed is changed here in
+    the CTAs' order, as one process would have.  -> with `log` each of its writes, and where it touches `beside`"""
+    jobs = min(jobs, len(order))
+    log = log or beside is not None
+    t = time.monotonic()
+    if TAKES.get(kind, 9) * len(order) < 0.2:           # (a process costs about as much as a small launch)
+        jobs = 1
     kids = []
     sys.stdout.flush()
     for i in range(jobs if jobs > 1 else 0):
@@ -243,6 +320,16 @@ def run_launch(k, jobs, order, mem, beside=None, **how):
         if pid == 0:
             os.close(r)
             err = None
+            if not log:
+                mem.atomic = False
+                with Own(mem) as own:
+                    try:
+                        k.launch(ctas=part, mem=mem, **how)
+                    except BaseException as e:
+                        err = "%s: %s" % (type(e).__name__, e)
+                with os.fdopen(w, "wb") as p:
+                    pickle.dump((own.changed() if not mem.atomic else [], mem.atomic, {}, err), p, 5)
+                os._exit(0)
             with Tap(mem, beside) as tap:
                 try:
                     k.launch(ctas=part, mem=mem, **how)
@@ -260,23 +347,32 @@ def run_launch(k, jobs, order, mem, beside=None, **how):
         os.waitpid(pid, 0)
         got.append(pickle.loads(b) if b else ([], False, {}, "a process of the replay ended early"))
     if not got or any(g[1] for g in got):
-        with Tap(mem, beside) as tap:
+        t = time.monotonic()
+        if log:
+            with Tap(mem, beside) as tap:
+                k.launch(ctas=order, mem=mem, **how)
+        else:
             k.launch(ctas=order, mem=mem, **how)
-        return tap.wrote, tap.hits
+        TAKES[kind] = (time.monotonic() - t) / max(len(order), 1)
+        return (tap.wrote, tap.hits) if log else ([], {})
+    TAKES[kind] = (time.monotonic() - t) * len(got) / len(order)
     hits = {}
     for wrote, _, h, err in got:
         if err:
             raise RuntimeError(err)
+        if not log:
+            Own.put(mem, wrote)
+            continue
         for va, n, what in wrote:
             if isinstance(what, bytes):
                 mem.write(va, what)
             else:
                 mem.scatter(va, n, what)
         hits.update(h)
-    return [x for g in got for x in g[0]], hits
+    return [x for g in got for x in g[0]] if log else [], hits
 
 
-def records(b, last_first):
+def records(b, last_first, tell=True):
     """Where the trace's records start, in the order to run them; with each launch that has a chain beside its own,
     their group's number and which of them this one is in, as they run."""
     p, out, roots, held, pairs = 0, [], [], [], [0]
@@ -325,13 +421,105 @@ def records(b, last_first):
         else:
             raise SystemExit("bad record %r at %d" % (t, p))
     flush()
-    if pairs[0]:
+    if pairs[0] and tell:
         print("replay: %d times chains side by side" % pairs[0], flush=True)
     return out
 
 
 def opt(name, default, conv=int):
     return conv(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default
+
+
+def kernels_of(engine):
+    """{name: (its image's first symbol, offset in the image, bytes)} of an engine's kernels, and {that symbol: the image}"""
+    b = open(engine, "rb").read()
+    syms = sorted((int(p[0], 16), p[2]) for p in map(str.split, subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n")) if len(p) == 3)
+    at_of = {n: a for a, n in syms}
+    at, n = struct.unpack_from("<Q", b, 40)[0], struct.unpack_from("<H", b, 60)[0]
+    secs = [struct.unpack_from("<IIQQQQ", b, at + 64 * i) for i in range(n)]
+    out, images = {}, {}
+    for st, en in IMAGES.items():
+        if st not in at_of:
+            continue
+        x, y = at_of[st], at_of[en]
+        a, o = next((s[3], s[4]) for s in secs if s[1] == 1 and s[3] <= x < s[3] + s[5])
+        images[st] = b[o + x - a:o + y - a]
+        # (a kernel ends where the next one's name is; the labels inside have a dot)
+        own = [(v, m) for v, m in syms if x <= v < y and "." not in m and m not in IMAGES]
+        for i, (v, m) in enumerate(own):
+            end = next((w for w, _ in own[i + 1:] if w > v), y)
+            out[m] = st, v - x, images[st][v - x:end - x]
+    return out, images
+
+
+def identity(engine, trace, stop_n, code):
+    """All that the launches up to the Nth argmax are made of, wherever the trace has its memory: every allocation by the
+    order in which it is first used, the bytes that the CPU put into each, and of each launch its kernel's bytes, its shape
+    and its constants.  -> (that, the kernels), or (None, why not)"""
+    b = open(trace, "rb").read()
+    mine, images = kernels_of(engine)
+    from_ = kernels_of(code)[0] if code else mine
+    where = {}                                      # (image, offset) -> name
+    for n, (st, off, _) in mine.items():
+        where.setdefault((st, off), n)
+    sizes = [(st, len(i)) for st, i in images.items()]
+    allocs, starts, number, used, out = [], [], {}, {}, []
+
+    def of(v):
+        i = bisect.bisect_right(starts, v) - 1
+        return allocs[i] if i >= 0 and v < allocs[i][0] + allocs[i][1] else None
+
+    def name_of(al):
+        if al[0] not in number:
+            number[al[0]] = len(number)
+            out.append(("allocation", number[al[0]], al[1] if image_in(al[1], sizes) is None or al[0] not in holds else 0, al[2]))
+        return number[al[0]]
+    holds, nargmax = {}, 0
+    for p, lane in records(b, "--last-first" in sys.argv, False):
+        t = chr(b[p])
+        x, y, z = struct.unpack_from("<QQQ", b, p + 8)
+        if t == "A":
+            i = bisect.bisect_left(starts, x)
+            starts.insert(i, x)
+            allocs.insert(i, (x, y, z))
+        elif t in "DH":
+            d, al = b[p + 32:p + 32 + y], of(x)
+            if al is None:
+                return None, "bytes outside every allocation"
+            img = image_in(al[1], sizes)
+            if t == "D" and x == al[0] and img and d[:img[1]] == images[img[0]][:len(d)] and len(d) >= img[1]:
+                holds[al[0]] = img[0]               # the kernels: by the launches that use them
+                continue
+            out.append((t, name_of(al), x - al[0], hashlib.sha256(d).hexdigest()))
+        elif t == "L":
+            q, cb = struct.unpack_from("<64I", b, p + 16), b[p + 16 + 256 + 0x160:p + 16 + 256 + 0x300]
+            pa = q[48] | (q[49] & 0x1ffff) << 32
+            al = of(pa)
+            n = al and where.get((holds.get(al[0]), pa - al[0]))
+            if not n or n not in from_:
+                return None, "a kernel without a name"
+            nargmax += is_argmax(n)
+            used.setdefault(n, from_[n][2])
+            c, i = [], 0
+            while i < len(cb):
+                v = struct.unpack_from("<Q", cb, i)[0] if i + 8 <= len(cb) else 0
+                al = of(v) if v >> 32 else None
+                c.append((name_of(al), v - al[0]) if al else struct.unpack_from("<I", cb, i)[0])
+                i += 8 if al else 4
+            out.append(("L", n, hashlib.sha256(used[n]).hexdigest(), q[12:15], q[17], q[18], lane, c))
+            if nargmax == stop_n:
+                return out, used
+    return None, "no such argmax"
+
+
+def stays_inside(used):
+    """whether no kernel of these can leave its own bytes: then those are all that it runs"""
+    for n, b in used.items():
+        k = xemu.Kernels(b, {})
+        for i in k.code.values():
+            if i.target is not None and not 0 <= i.target < len(b) or any(x in i.name for x in ("CALL", "RET", "BRX", "JMP", "JMX", "LEPC")):
+                return False
+    return True
 
 
 def count_loads(mem):
@@ -356,6 +544,42 @@ def told(seen):
 
 
 def main():
+    """run(), or what it came to when all that goes into it was the same (memo.py)"""
+    if not memo.on() or "--names" in sys.argv or "-v" in sys.argv:
+        return run()
+    engine, trace, a = sys.argv[1], sys.argv[2], sys.argv[3:]
+    what, used = identity(engine, trace, opt("--stop-at-argmax", 1), opt("--code", None, str))
+    if what is None:
+        print("replay: not kept: %s" % used)
+        return run()
+    for n in ("--logits", "--made", "--jobs", "--code"):        # where to, or how fast
+        if n in a:
+            a[a.index(n):a.index(n) + 2] = [n] if n == "--logits" else []
+    if "--ids" in a:
+        i = a.index("--ids")
+        a[i + 1] = open(a[i + 1]).read()
+    k = memo.key("replay 1", memo.sources(__file__), [(os.path.basename(f), hashlib.sha256(open(f, "rb").read()).hexdigest()) for f in xemu.MACRO_FILES], a, what)
+    was, out = memo.get(k), opt("--logits", None, str)
+    if was:
+        sys.stdout.write(was["words"])
+        print("replay: (kept from an earlier run: the same launches of the same kernels on the same data)")
+        for end, b in was["logits"].items():
+            with open(out + end, "wb") as f:
+                f.write(b)
+        return 0
+    words, whole = [], sys.stdout.write
+    sys.stdout.write = lambda s: (words.append(s), whole(s))[1]
+    try:
+        rc = run()
+    finally:
+        del sys.stdout.write
+    ends = [""] + [".%d" % i for i in range(1, opt("--stop-at-argmax", 1))] if out else []
+    if not rc and all(os.path.exists(out + e) for e in ends) and stays_inside(used):
+        memo.put(k, {"words": "".join(words), "logits": {e: open(out + e, "rb").read() for e in ends}})
+    return rc
+
+
+def run():
     engine, trace = sys.argv[1], sys.argv[2]
     stop_n = opt("--stop-at-argmax", 1)
     out = opt("--logits", None, str)
@@ -373,7 +597,10 @@ def main():
     host_reads = "--host-reads" in sys.argv
     if host_reads and (jobs > 1 or "--last-first" in sys.argv):
         raise SystemExit("replay: --host-reads counts in one process, in one order")
-    seen, wrong = {}, 0
+    bounds, short = "--bounds" in sys.argv, opt("--short", 0, int)
+    if bounds and jobs > 1:
+        raise SystemExit("replay: --bounds looks in one process")
+    seen, wrong, asked = {}, 0, []
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
     for line in subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n"):
@@ -467,6 +694,10 @@ def main():
                 allocs.append((x, y))
                 allocs.sort()
                 mem.ranges.append((x, y))
+                if bounds:
+                    asked.append((x, x + y - (z >> 32) - short))
+                    asked.sort()
+                    ends = np.array(asked, np.int64)
                 if z & 3:                               # system memory; the card's that the CPU writes
                     mem.watch.append((x, x + y, not z & 1))
             elif t in "DH":
@@ -572,9 +803,16 @@ def main():
                 own = [lane[1]]
             if host_reads:
                 mem.count = [[0, 0, 0], [0, 0, 0]]
-            wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
+            if bounds:
+                mem.exact = ends[:, 0], ends[:, 1]
+            wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, log=bool(lane), kind=name, name="e", grid=grid, block=block,
                                      params=bytes(cb[0x160:0x300]), shmem=(smem + 255) & ~255,
                                      audit=audit and name.startswith(("k_x_", "k_h_")))
+            for how, (va, past, n) in mem.out.items():
+                wrong += 1
+                print("replay: launch %d %s grid %s %s %d words outside every allocation, the first at %#x, %d bytes behind the end of the one before" % (
+                    nl + 1, name, grid, how, n, va, past), flush=True)
+            mem.exact, mem.out = None, {}
             if host_reads:
                 c, mem.count = mem.count, None
                 if (c[1][2] or c[0][2]) and "argmax" not in name:

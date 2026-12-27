@@ -26,17 +26,25 @@ ld -static -nostdlib -z noexecstack -z muldefs -o "$out/slots-fits" "$out/fits.o
 	"$o/ops_pack.o" "$o/tok.o" "$o/programs.o" "$d/kernels_sm86.o" "$o/q35_kernels.o" "$o/ma_kernels.o" "$o/ma_moe.o" "$d/gguf_loader.o" \
 	"$d/tokenizer_gguf.o" "$d/pretok.o" "$d/math.o" "$d/tokenizer.o" "$d/nvrm.o" "$d/syscalls.o"
 python3 "$top/scripts/gpu/test_slots.py" --fits "$out/slots-fits"
+# (sixteen requests at once in a context that the last one fills: no launch reads or writes outside what was allocated for it)
+TRACE_DATA=1 TRACE_GUARD=1 CARD=l4 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-guard" > /dev/null
+full=0:2:2,0:1:2,0:3:2,0:2:2,0:5:2,0:1:2,0:4:2,0:2:2,0:3:2,0:1:2,0:2:2,0:5:2,0:3:2,0:2:2,0:4:2,0:62:2
+for mode in "" --fast; do SLOTS_CTX=64 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-guard" "$gg/synth-g4-turns.gguf" --bounds $mode $full; done
+# (and with the last 64 bytes of each allocation taken as outside, that is said)
+if SLOTS_SHORT=64 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-guard" "$gg/synth-g4-turns.gguf" --bounds --fast 0:2:2,0:1:2 > "$out/short.txt" 2>&1 ||
+	! grep -q "outside every allocation" "$out/short.txt"; then echo "test_slots.sh: a read past an allocation is not found"; cat "$out/short.txt"; exit 1; fi
+echo "test_slots.sh: a read past an allocation: found"
 # (which files sl_ask turns down: nothing runs then)
 fam=${FAM_DIR:-$out}
-for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
+for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8 synth-gptoss; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
 echo 300,301,302,303 > "$out/ids"
 ask() { # WANTED MODEL VAR=VALUE..: does it take two requests?
 	w=$1 m=$2; shift 2
 	(cd "$out" && env TIE_CACHED=1 TIE_MAX_SEQ=64 "$@" ./tieops-trace "$fam/$m.gguf" slots 0 2 ids 0 3 ids > ask.txt 2>&1) && r=yes || r=no
 	[ $r = $w ] && { [ $r = yes ] || grep -q "several requests at a time: not" "$out/ask.txt"; } || { echo "test_slots.sh: $m $*: $r, not $w"; cat "$out/ask.txt"; exit 1; }
 }
-ask no synth-gm-e2q TIE_EXACT=t; ask no synth-gm-e2q TIE_FAST=t TIE_SLOTS_UNTRIED=t
-ask no synth-gm-a4q TIE_FAST=t; ask yes synth-gm-a4q TIE_FAST=t TIE_SLOTS_UNTRIED=t; ask yes synth-gm-a4q TIE_EXACT=t
+ask no synth-gm-e2q TIE_EXACT=t; ask no synth-gm-e2q TIE_FAST=t
+ask yes synth-gm-a4q TIE_FAST=t; ask yes synth-gm-a4q TIE_EXACT=t
 echo "test_slots.sh: which files are turned down: ok"
 mv "$o/prog.o" "$out/prog-kept.o"
 trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT
@@ -45,5 +53,8 @@ TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-plant" > /dev/
 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$gg/synth-g4-turns.gguf" --planted "$out/tieops-plant" "$@"
 # (a sliding layer's ring has room for a prompt's chunk and no more: a piece may not be longer)
 TIE_CHUNK=40 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gm-a4q.gguf" --alone 0:3:4,1:130:1@64
+# (fast mode: the requests' attention side by side, on both sides of the 256th position, from where on gpt-oss's shares a head's positions out among CTAs:
+# no launch touches what one beside it wrote)
+python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss.gguf" --fast --alone 0:254:4,0:257:3
 # (a pass of exactly as many launches as go out while the rest is recorded, qmd3.asm enc_split_at, some of them side by side: it runs once)
 TIE_LISTS=64 TIE_LANES=1 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss-q8.gguf" --alone 0:1:4,1:3:1,1:5:1@2

@@ -172,7 +172,8 @@ p_go_there:
 
 ; go_split(rsi = the attention's OPA) -> rax the memory where a KV head's CTAs join their sums, r8d
 ; the positions from which on they share them out (k_h_attn_1bw's HF_SPLIT): none for a head alone
-; in its group, for more heads than the memory has places, or without the memory
+; in its group, for more heads than the memory has places, or without the memory.  Requests whose launches run side by side
+; (heads_args.inc hl_lanes) have a part each: the arrivals of one KV head are counted there
 extern zero_dev
 go_split:
     mov r8d,-1
@@ -189,14 +190,18 @@ go_split:
     push rdx
     push rcx
     sub rsp,8
-    mov edi,HF_SPLIT_BYTES
+    mov edi,[rel hl_lanes]              ; (one more than that, as hl_size)
+    inc edi
+    imul edi,edi,HF_SPLIT_BYTES
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .a
     mov [rel go_split_va],rax
     mov rdi,rax
-    mov edx,HF_SPLIT_BYTES
+    mov edx,[rel hl_lanes]
+    inc edx
+    imul edx,edx,HF_SPLIT_BYTES
     call zero_dev                       ; the arrivals: 0 between launches
 .a: add rsp,8
     pop rcx
@@ -207,7 +212,19 @@ go_split:
     mov r8d,-1
     test rax,rax
     jz .no
-.r: mov r8d,HF_SPLIT_MIN
+.r: cmp dword [rel hl_lane],0           ; this launch's part
+    je .one
+    push rdx
+    push rax
+    mov eax,[rel hl_lane]
+    xor edx,edx
+    div dword [rel hl_lane_bytes]
+    imul edx,eax,HF_SPLIT_BYTES
+    pop rax
+    add rax,rdx
+    pop rdx
+.one:
+    mov r8d,HF_SPLIT_MIN
 .no: ret
 section .data
 align 8

@@ -9,7 +9,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "31 12 * * *"   # 04:31 Pacific standard time: every job
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Every job, also those whose files are as they were when they were last green"
+        type: boolean
+        default: false
 
 concurrency:
   group: worker-${{ github.ref }}
@@ -18,53 +25,73 @@ concurrency:
 permissions:
   contents: read
 
+# A job runs if anything that it reads has changed since it was last green (scripts/ci/needed): `records` fetches what
+# earlier runs left, each job looks for its own, and `record` keeps what the green ones of this run read
+env:
+  NEEDED_ALL: ${{ (inputs.full || github.event_name == 'schedule') && '1' || '' }}
+
 jobs:
+  records:
+    name: What the jobs read when they were last green
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-worker
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-records
+          path: needed/
+          retention-days: 2
   x86:
     name: worker suites (x86)
+    needs: records
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7   # shallow: test-export fetches the history it needs
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: x86
+          make: test-worker-x86 test-q35-worker-x86 test-qwen4-ready-x86 test-receipt-x86
+          packages: nasm python3-numpy binutils-aarch64-linux-gnu qemu-user
+          go: true
       - uses: actions/setup-go@v6
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy \
-            binutils-aarch64-linux-gnu qemu-user
-      - name: make test-worker-x86
-        run: make test-worker-x86
-      - name: make test-q35-worker-x86
-        run: make test-q35-worker-x86
-      - name: make test-qwen4-ready-x86
-        run: make test-qwen4-ready-x86
-      - name: make test-export
-        run: make test-export
-      - name: make test-receipt-x86
-        run: make test-receipt-x86
+      - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy binutils-aarch64-linux-gnu qemu-user
+      # (it fetches the history it needs)
+      - run: make test-export
 
   arm64:
     name: worker suites (arm64)
+    needs: records
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # (the Qwen3.5 fixtures without the x86 recordings: the worker test reads only the models)
+      - uses: ./.github/actions/test
+        with:
+          job: arm64
+          make: golden-q35-models test-worker-a64 test-qwen4-ready-a64 test-receipt-a64 test-q35-worker-a64 GOLDEN_Q35_DEP=
+          packages: gcc libc6-dev python3-numpy
+          go: true
+      # What the next steps need too, whether those tests ran or not
       - uses: actions/setup-go@v6
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy
-      - name: make test-worker-a64
-        run: make test-worker-a64
-      - name: make test-qwen4-ready-a64
-        run: make test-qwen4-ready-a64
-      - name: make test-receipt-a64
-        run: make test-receipt-a64
+      - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy
       - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
         run: make test-hostile-files
       - name: The CPU engine's answers and receipts, for the Mac
@@ -77,12 +104,6 @@ jobs:
           path: metal-receipts/
           retention-days: 3
           compression-level: 1
-      # The Qwen3.5 fixtures without the x86 recordings: the worker test reads
-      # only the models.
-      - name: make test-q35-worker-a64
-        run: |
-          python3 aarch64/tests/gen_synth_model.py --arch qwen35 --out build/golden-q35/models
-          make test-q35-worker-a64 GOLDEN_Q35_DEP=
 
   # The Apple GPU's engine on GitHub's Macs, whose GPU can't run the kernels: its worker,
   # loader and tokenizer with made-up tokens (scripts/metal/build.sh null). On a GPU, by
@@ -106,3 +127,23 @@ jobs:
           path: metal-receipts
       - run: make test-metal-receipt-null DIR=metal-receipts
       - run: make test-metal-ngram-kernels
+
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records, x86, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: "{needed-records,reads-*}"
+          path: got
+      - run: python3 scripts/ci/needed/needed.py merge needed got
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-worker
+          path: needed/
+          retention-days: 14

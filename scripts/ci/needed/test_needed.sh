@@ -16,7 +16,8 @@ cat > Makefile <<'M'
 FLAGS := -Iinc/ -Isrc/
 T := $(wildcard src/*.asm)
 export SOME = 1
-.PHONY: one list link dirlink below history other fails folders threads status
+TOOL := $(shell command -v a-tool)
+.PHONY: tool one list link dirlink below history other fails folders threads status
 one: build/a.o
 	python3 src/run.py
 	cat $(T) > /dev/null
@@ -50,6 +51,8 @@ build/threads: src/threads.c
 	cc -O2 -pthread -o $@ src/threads.c
 status:
 	exit 7
+tool:
+	echo $(TOOL)
 M
 cat > src/threads.c <<'C'
 #include <pthread.h>
@@ -99,6 +102,11 @@ echo 'dd 4' >> src/in.inc; g commit -qam two; is run one one "a second commit"; 
 g revert --no-edit HEAD > /dev/null; is skip one one "back to what was green before"
 for x in '' '{' '[{"job": "one"}]' '[1]'; do printf '%s' "$x" > "$t/broken"; rc=0; python3 scripts/ci/needed/needed.py check "$t/broken" one one > /dev/null 2>&1 || rc=$?; [ $rc != 3 ] || { echo "FAIL a broken record leaves a job out"; bad=1; }; done; echo "ok   a broken record leaves nothing out"
 python3 scripts/ci/needed/reads.py "$t/one.json" fails fails > /dev/null 2>&1 && { echo "FAIL a failure's status is lost"; bad=1; } || echo "ok   a failure's status"
+# the job's packages come between the check and the job: make says something else then, and the next check is ahead of them again
+export NEEDED_SAYS="$t/says"; mkdir "$t/bin"
+is run tool tool "a job that installs a tool"; printf '#!/bin/sh\n' > "$t/bin/a-tool"; chmod +x "$t/bin/a-tool"
+rm -f "$t/one.json"; (PATH=$t/bin:$PATH; python3 scripts/ci/needed/reads.py "$t/one.json" tool tool > /dev/null 2>&1); python3 scripts/ci/needed/needed.py merge "$t/rec" "$t/rec" "$t/one.json" > /dev/null
+is skip tool tool "the same job, on a machine without the tool yet"; unset NEEDED_SAYS
 # what following costs.  (strace stops every thread at every call: four million took it minutes; and a reader of its lines
 # that keeps all the folders it might be in came to 200,000 of them after some mkdir -p, with the job waiting for it)
 quick() { # JOB SECONDS WHAT

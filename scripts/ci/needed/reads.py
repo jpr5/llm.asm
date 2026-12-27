@@ -183,6 +183,9 @@ def main():
         try:
             tree = Tree()
             says = make_says(args)
+            if os.path.isfile(os.environ.get("NEEDED_SAYS", "")):       # as it was asked before the packages were installed (needed.py check)
+                with open(os.environ["NEEDED_SAYS"]) as f:
+                    says = f.read()
             subprocess.run([os.environ.get("CC") or "cc", "-O2", "-o", tracer, TRACE], check=True)
             subprocess.run([tracer, trace, ROOT, "true"], check=True, timeout=60)
             next(events(trace))

@@ -169,6 +169,9 @@ def main():
             memo[tuple(a)] = reads.make_says(a)
         return memo[tuple(a)]
     if what == "check":
+        if os.environ.get("NEEDED_SAYS"):       # for reads.py: later, with the job's packages there, make can say something else
+            with open(os.environ["NEEDED_SAYS"], "w") as f:
+                f.write(says(args[2:]))
         if os.environ.get("NEEDED_ALL"):
             print("needed.py: %s runs: everything does" % args[1])
             return 0

@@ -4502,6 +4502,7 @@ test-exact-gpu-prompts-q4: $(Q35_TARGET)
 test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_x4i.py
 	sh scripts/gpu/test_exact_prompts.sh q4idx
+	CARD=l40s CASES='24:8+2' sh scripts/gpu/test_exact_prompts.sh q4idx
 # Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
 # CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)

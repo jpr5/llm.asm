@@ -166,7 +166,37 @@ def t_attn(rng):
     return ok
 
 
-GROUPS = {"key": t_key, "score": t_score, "choice": t_choice, "attn": t_attn}
+def t_one(rng):
+    """one token, a CTA a chunk of 512 of the chosen cells, then the merge (k_x_attn35_cl, _ml): k_x_attn35_l's bytes"""
+    k, L, HD, ok, g = kern(), ref(), 256, True, 8
+    for nkv, start, ctx, keep in ((1, 0, 64, 16), (2, 62, 128, 16), (1, 511, 2048, 128), (2, 2051, 4096, 512), (1, 2300, 2304, 512), (1, 2301, 4096, 512), (1, 3998, 4096, 512), (2, 9001, 16384, 256)):
+        nh, ld, ch, n = g * nkv, keep + 4, (4 * keep + 3 + 511) // 512, start + 1
+        q, qg = noise(rng, (nh, HD), -2, 2), noise(rng, (nh, 2, HD), -3, 5)
+        kc, vc = noise(rng, (nkv, ctx, HD), -2, 2), noise(rng, (nkv, ctx, HD), -4, 4)
+        kc[:, n:], vc[:, n:] = np.nan, np.nan
+        w = chosen(np.abs(noise(rng, n // 4 + 1, -3, 3)), n // 4, keep)
+        lists = np.full(ld, 1 << 20, np.uint32)
+        lists[:len(w)] = w
+        cells = [4 * j + i for j in w for i in range(4) if 4 * j + i < n]
+        mem = xemu.Memory()
+        O, X = mem.zeros(4 * nh * HD + 4096, 0xA5), mem.zeros(2 * nkv * ch * 4128, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, 1)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ctx * HD * 4 // 2).d(0x1b4, 1)
+             .f(0x194, 0.0625).q(0x1a0, mem.put(qg)).d(0x1a8, 2 * nh * HD).d(0x1b0, ch).q(0x1b8, X).q(0x1c0, X + 2 * nkv * ch * 4096).q(0x1c8, mem.put(lists)).d(0x1d0, 4 * keep))
+        k.launch("k_x_attn35_cl", (2 * nkv, ch, 1), 128, p.bytes(), mem, shmem=0x6000)
+        k.launch("k_x_attn35_ml", (2 * nkv, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+        want = []
+        for h in range(nh):
+            o = np.zeros(HD, F)
+            L.ref_attend_head(P(c(q[h])), P(c(kc[h // g, cells])), P(c(vc[h // g, cells])), len(cells), HD, F(0.0625), 512, P(o))
+            L.ref_sigmoid_mul(P(o), P(c(qg[h, 1])), HD)
+            want.append(o)
+        ok &= xtest.report("one token nkv=%d start=%d keep=%d (%d cells)" % (nkv, start, keep, len(cells)), mem.get(O, F, nh * HD), np.concatenate(want))
+        ok &= bool((mem.get(O + 4 * nh * HD, np.uint8, 4096) == 0xA5).all())
+    return ok
+
+
+GROUPS = {"key": t_key, "score": t_score, "choice": t_choice, "attn": t_attn, "one": t_one}
 
 
 def main(groups=()):

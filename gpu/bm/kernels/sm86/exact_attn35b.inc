@@ -468,8 +468,12 @@ k_x_attn35_b:
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 
+; XATTN35C name, list; XATTN35M name, list.  list: the cells that Qwen4's indexer chose (exact_q4i.inc), as if they stood side
+; by side: c0[0x1c8] the token's list, u32: the blocks of four cells to read, one after the other, [0x1d0] u32 the cells chosen at
+; most.  n is the number of cells then; R18:R19 the chunk's part of the list, R106:R107 the rows' second block
+%macro XATTN35C 2
 align 256
-k_x_attn35_c:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
@@ -478,7 +482,12 @@ k_x_attn35_c:
     S_MOV_C0            R5, 0x184, CTRL_ALU(6)
     S_LDG_E             R7, R4, 20, CTRL_WR(3, 2)
     S_NOP               CTRL_WAIT(15, 6)
+    %if %2
+    S_IADD3_I           R7, R7, 1, RZ, CTRL_ALU(6)
+    X35_CELLS           R7, R8, R9
+    %else
     S_IADD3_I           R7, R7, 1, RZ, CTRL_ALU(1)             ; n
+    %endif
     S_SHL_I             R16, R15, 9, CTRL_ALU(6)               ; t0
     S_ISUB_R            R17, R7, R16, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_GE, P0, R16, R7, CTRL_YLD(13)
@@ -535,6 +544,11 @@ k_x_attn35_c:
     S_NOP               CTRL_ALU(2)
     S_NOP               CTRL_WAIT(2, 2)
     S_IADD3_I           R20, R17, 31, RZ, CTRL_ALU(6)
+    %if %2
+    S_MOV_C0            R4, 0x1c8, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x1cc, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R18, R16, 1, R4, CTRL_ALU(6)           ; (four cells an entry of four bytes)
+    %endif
     S_SHF_R_U32_I       R20, R20, 5, CTRL_ALU(1)               ; tiles
     S_MOV_R             R21, R1, CTRL_ALU(1)
     S_NOP               CTRL_ALU(5)
@@ -542,11 +556,31 @@ k_x_attn35_c:
 .sc_lp:
     S_ISETP_U32_R       CMP_GE, P0, R21, R20, CTRL_YLD(13)
     S_BRA               .sc_done, PRED_P0, CTRL_ALU(5)
+    %if %2
+    S_IMAD_I            R4, R21, 4, R30, CTRL_ALU(6)           ; rows 32 it + 8 g .. + 7: entries 2 (4 it + g), + 1, the last one at most
+    S_IADD3_I           R5, R17, -1, RZ, CTRL_ALU(6)
+    S_IMAD_I            R4, R4, 2, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I       R5, R5, 2, CTRL_ALU(6)
+    S_IADD3_I           R109, R4, 1, RZ, CTRL_ALU(6)
+    S_IMIN_U32_R        R108, R4, R5, CTRL_ALU(6)
+    S_IMIN_U32_R        R109, R109, R5, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R108, 4, R18, CTRL_ALU(6)
+    S_LDG_E             R106, R4, 0, CTRL_WR(0, 2)
+    S_IMAD_WIDE_U32_I   R108, R109, 4, R18, CTRL_ALU(6)
+    S_LDG_E             R107, R108, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_IMAD_WIDE_U32_I   R108, R31, 4, R10, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R106, 4096, R108, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R106, R107, 4096, R108, CTRL_ALU(6)
+    XB_DOTS 7
+    %else
     S_IMAD_I            R4, R21, 32, R16, CTRL_ALU(6)          ; rows t0 + 32 it + 8 g
     S_IMAD_I            R4, R30, 8, R4, CTRL_ALU(6)
     S_IMAD_I            R4, R4, 256, R31, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R4, 4, R10, CTRL_ALU(6)
     XB_DOTS 3
+    %endif
     S_IMAD_I            R4, R21, 512, R6, CTRL_ALU(6)
     S_IMAD_I            R4, R0, 16, R4, CTRL_ALU(6)
     S_STS_128           R4, 0, 128, CTRL_RD(1, 2)
@@ -596,8 +630,13 @@ k_x_attn35_c:
     S_BAR_SYNC          CTRL_ALU(6)
     ; o: values d = lane + 32 warp and d + 128; p_t of the 4 queries
     S_IMAD_I            228, R1, 32, R0, CTRL_ALU(6)           ; d
+    %if %2
+    S_IMAD_WIDE_U32_I   R12, 228, 4, R12, CTRL_ALU(1)
+    S_MOV_I             229, 0, CTRL_ALU(1)                    ; a row after the whole tiles
+    %else
     S_IMAD_I            R4, R16, 256, 228, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R12, R4, 4, R12, CTRL_ALU(1)
+    %endif
     S_MOV_R             226, R6, CTRL_ALU(1)
     S_SHF_R_U32_I       224, R17, 5, CTRL_ALU(1)               ; whole tiles
     S_LOP3_I            227, R17, 31, LOP3_AND, CTRL_ALU(1)    ; rows after them
@@ -611,12 +650,31 @@ k_x_attn35_c:
 .v_lp:
     S_ISETP_U32_I       CMP_EQ, P0, 224, 0, CTRL_YLD(13)
     S_BRA               .v_rest, PRED_P0, CTRL_ALU(5)
+    %if %2
+    S_LDG_E_128         240, R18, 0, CTRL_WR(0, 1)             ; the tile's eight blocks
+    S_LDG_E_128         244, R18, 16, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 2)
+    %assign _k 0
+    %rep 8
+    S_IMAD_WIDE_U32_I   X35_P(_k), (240 + _k), 4096, R12, CTRL_ALU(2)
+    %assign _k (_k + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R18, 225, 32, R18, CTRL_ALU(6)
+    %assign _k 0
+    %rep 32
+    S_LDG_E             (32 + _k), X35_P(_k >> 2), (1024 * (_k & 3)), CTRL_WR(0, 1)
+    S_LDG_E             (64 + _k), X35_P(_k >> 2), (1024 * (_k & 3) + 512), CTRL_WR(0, 1)
+    %assign _k (_k + 1)
+    %endrep
+    %else
     %assign _k 0
     %rep 32
     S_LDG_E             (32 + _k), R12, (1024 * _k), CTRL_WR(0, 1)
     S_LDG_E             (64 + _k), R12, (1024 * _k + 512), CTRL_WR(0, 1)
     %assign _k (_k + 1)
     %endrep
+    %endif
     %assign _k 0
     %rep 32
     S_LDS_128           (96 + 4 * _k), 226, (16 * _k), CTRL_WR(1, 1)
@@ -634,14 +692,30 @@ k_x_attn35_c:
     %endrep
     %assign _k (_k + 1)
     %endrep
+    %if %2 == 0
     S_IMAD_WIDE_U32_I   R12, 225, 32768, R12, CTRL_ALU(1)
+    %endif
     S_IADD3_I           226, 226, 512, RZ, CTRL_ALU(5)
     S_BRA               .v_lp, PRED_PT, CTRL_ALU(5)
 .v_rest:
     S_ISETP_U32_I       CMP_EQ, P0, 227, 0, CTRL_YLD(13)
     S_BRA               .v_done, PRED_P0, CTRL_ALU(5)
+    %if %2
+    S_SHF_R_U32_I       230, 229, 2, CTRL_ALU(1)
+    S_LOP3_I            231, 229, 3, LOP3_AND, CTRL_ALU(1)
+    S_IADD3_I           229, 229, 1, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R20, 230, 4, R18, CTRL_ALU(6)
+    S_LDG_E             230, R20, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_IMAD_WIDE_U32_I   R20, 230, 4096, R12, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R20, 231, 1024, R20, CTRL_ALU(6)
+    S_LDG_E             R32, R20, 0, CTRL_WR(0, 1)
+    S_LDG_E             R33, R20, 512, CTRL_WR(0, 1)
+    %else
     S_LDG_E             R32, R12, 0, CTRL_WR(0, 1)
     S_LDG_E             R33, R12, 512, CTRL_WR(0, 1)
+    %endif
     S_LDS_128           R64, 226, 0, CTRL_WR(1, 2)
     S_IADD3_I           227, 227, -1, RZ, CTRL_ALU(2)
     S_NOP               CTRL_WAIT(3, 2)
@@ -651,7 +725,9 @@ k_x_attn35_c:
     S_FFMA_R            (236 + _q), (64 + _q), R33, (236 + _q), CTRL_ALU(1)
     %assign _q (_q + 1)
     %endrep
+    %if %2 == 0
     S_IMAD_WIDE_U32_I   R12, 225, 1024, R12, CTRL_ALU(1)
+    %endif
     S_IADD3_I           226, 226, 16, RZ, CTRL_ALU(5)
     S_BRA               .v_rest, PRED_PT, CTRL_ALU(5)
 .v_done:
@@ -669,9 +745,11 @@ k_x_attn35_c:
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
 
+%macro XATTN35M 2
 align 256
-k_x_attn35_m:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
@@ -688,6 +766,11 @@ k_x_attn35_m:
     S_NOP               CTRL_WAIT(7, 6)
     S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)                 ; query
     S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(1)      ; lane
+    %if %2
+    S_IADD3_I           R7, R7, 1, RZ, CTRL_ALU(6)
+    X35_CELLS           R7, R8, R9
+    S_IADD3_I           R7, R7, -1, RZ, CTRL_ALU(6)
+    %endif
     S_IADD3_I           R8, R7, 512, RZ, CTRL_ALU(1)
     S_IMAD_R            R41, R2, R40, RZ, CTRL_ALU(6)          ; kv chunks
     S_SHF_R_U32_I       R8, R8, 9, CTRL_ALU(1)                 ; chunks (n = R7 + 1)
@@ -835,3 +918,17 @@ k_x_attn35_m:
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+; X35_CELLS n, t, t2: n positions -> the cells of the list: min(n, the most chosen + n mod 4)
+%macro X35_CELLS 3
+    S_MOV_C0            %2, 0x1d0, CTRL_ALU(1)
+    S_LOP3_I            %3, %1, 3, LOP3_AND, CTRL_ALU(6)
+    S_IADD3_R           %2, %2, %3, RZ, CTRL_ALU(6)
+    S_IMIN_U32_R        %1, %1, %2, CTRL_ALU(6)
+%endmacro
+; the pointers of a tile's eight blocks: R8, R10, R20 .. R30
+%define X35_P(k)        (8 + 2 * (k) + 8 * (((k) + 6) >> 3))
+
+XATTN35C k_x_attn35_c, 0
+XATTN35M k_x_attn35_m, 0

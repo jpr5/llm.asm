@@ -330,7 +330,7 @@
 ; first), or (1) from the cache (R4:R5 its first: row 8 g, value l). + 2: heads
 ; of 256, a row two of 128, q from shared as the tile has a row (R112)
 %macro XB_DOTS 1
-    %assign _hn (1 + (%1 >> 1))
+    %assign _hn (1 + ((%1 >> 1) & 1))
     %assign _m 0
     %rep 4
     %assign _h 0
@@ -340,7 +340,11 @@
     %if %1 & 1
     %assign _s 0
     %rep xb_nv
+    %if (%1 & 4) && _r >= 4                         ; (the second four rows are somewhere else)
+    S_LDG_E             (32 + 4 * _r + _s), R106, (128 * xb_nv * (_hn * (_r - 4) + _h) + 32 * _m + 128 * _s), CTRL_WR(0, 1)
+    %else
     S_LDG_E             (32 + 4 * _r + _s), R4, (128 * xb_nv * (_hn * _r + _h) + 32 * _m + 128 * _s), CTRL_WR(0, 1)
+    %endif
     %assign _s (_s + 1)
     %endrep
     %else

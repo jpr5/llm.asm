@@ -2064,9 +2064,11 @@ test-qwen4-ready-x86: $(Q35_TARGET)
 # Qwen4 in exact mode on an x86-64 host: the x86 engine with its AVX-512 VNNI (where the CPU has them) and
 # AVX2 kernels, both ARM64 builds under qemu, the second also as a CPU without i8mm; byte for byte.
 .PHONY: test-qwen4-cross
+# QWEN4_CROSS_PART=1/2: every second of the files, from the first (models.yml runs the halves side by side)
+QWEN4_CROSS_PART ?= 1/1
 test-qwen4-cross: $(Q35_TARGET) $(A64_TARGET) $(A64_EXACT_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
+	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --part $(QWEN4_CROSS_PART) --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
 		--bin "$(A64_RUN) $(A64_EXACT_TARGET)" --bin "$(A64_RUN) $(A64_TARGET)" --bin "qemu-aarch64 -cpu neoverse-n1 $(A64_TARGET)"
 
 # SCORE and LOGPROBS frames: the exact A64 build and the x86 build give the same

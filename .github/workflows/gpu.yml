@@ -13,9 +13,9 @@ name: GPU
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
   schedule:
     - cron: "11 12 * * *"   # 04:11 Pacific standard time: every job, from nothing kept
   workflow_dispatch:

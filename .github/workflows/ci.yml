@@ -695,7 +695,7 @@ jobs:
           tie*)
             go test -race -c -o tie.test ./cmd/tie
             (cd cmd/tie && ../../tie.test -test.list . | grep '^\(Test\|Fuzz\|Example\)' | grep -Ev '^(TestCheck|TestVerify|TestReplaySays|TestReplayNotes|TestReplayNotRun|TestBuildRefusals)$' | sort) > all.txt
-            awk -v n=$(echo "${{ matrix.what }}" | cut -d ' ' -f 2) 'NR % 4 == n' all.txt > mine.txt
+            awk -v n="$(echo "${{ matrix.what }}" | cut -d ' ' -f 2)" 'NR % 4 == n' all.txt > mine.txt
             echo "$(wc -l < mine.txt) of $(wc -l < all.txt) tests"; [ -s mine.txt ]
             (cd cmd/tie && ../../tie.test -test.count=1 -test.timeout 30m -test.v -test.run "^($(paste -s -d '|' ../../mine.txt))$") > log.txt 2>&1 || { grep -v '^=== \|^ *--- PASS' log.txt | tail -n 200; exit 1; }
             grep -c '^--- PASS' log.txt; grep '^--- PASS' log.txt | sed 's/.*: \(.*\) (\(.*\)s)/\2 \1/' | sort -rn | head -n 12 ;;

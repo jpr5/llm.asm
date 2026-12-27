@@ -4,8 +4,8 @@ name: Models
 # Gemma 4, Muse Glimmer, gpt-oss, the MoE files, SentencePiece, the pre-tokenizers) and the
 # cpu line: the x86 engine natively and the ARM64 builds natively on an arm64
 # runner, plus the x86-host cross checks (x86 and ARM exact builds byte for
-# byte). Nothing is downloaded. test-gemma-cross, test-muse-cross, test-qwen4-cross and
-# test-moe-cross (9 minutes or more each under qemu) run nightly and by hand only.
+# byte). Nothing is downloaded. test-qwen4-cross and test-moe-cross, the longest under qemu,
+# run nightly, and by hand with `full`.
 
 on:
   push:
@@ -91,11 +91,12 @@ jobs:
     needs: records
     if: github.event_name == 'schedule' || inputs.full
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        models: [test-qwen4-cross, test-moe-cross]
+        # (Qwen4's files in two halves: aarch64/tests/qwen4_same.py --part)
+        models: [test-qwen4-cross QWEN4_CROSS_PART=1/2, test-qwen4-cross QWEN4_CROSS_PART=2/2, test-moe-cross]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test

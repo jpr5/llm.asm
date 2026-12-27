@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """qwen4_same.py -- Qwen4 (qwen4exp) in exact mode: every engine, thread count and prompt path gives the same bytes.
 
-  qwen4_same.py --bin "ENGINE [ARGS]" [--bin ...] [--dir DIR]
+  qwen4_same.py --bin "ENGINE [ARGS]" [--bin ...] [--dir DIR] [--part K/N]
 
 Generates gen_qwen4_gguf.py's files and compares, for prompts of 1, 6, 40 and 150 tokens (the
 longer ones go through the indexer's selection), the logits after the prompt: 1, 3 and 8 threads
@@ -89,14 +89,23 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bin", action="append", required=True)
     ap.add_argument("--dir", default="", help="keep the generated files here (default: a temporary directory)")
+    ap.add_argument("--part", default="1/1", help="K/N: every Nth of the files, from the Kth")
     a = ap.parse_args()
+    k, n = map(int, a.part.split("/"))
+    if not 1 <= k <= n:
+        ap.error("--part %s: K/N, K from 1 to N" % a.part)
     fails = 0
     with tempfile.TemporaryDirectory() as tmp:
         d = a.dir or tmp
         if not glob.glob(os.path.join(d, "synth-q*.gguf")):
             subprocess.run([sys.executable, os.path.join(HERE, "gen_qwen4_gguf.py"), "--out", d], check=True, stdout=subprocess.DEVNULL)
         ple = os.path.join(d, "synth-ple-iq4nl.gguf")
-        for model in sorted(glob.glob(os.path.join(d, "synth-q*.gguf"))):
+        models = sorted(glob.glob(os.path.join(d, "synth-q*.gguf")))
+        mine = models[k - 1::n]
+        print("part %s: %s of %d files" % (a.part, ", ".join(map(os.path.basename, mine)) or "none", len(models)), flush=True)
+        if not mine:
+            sys.exit("qwen4_same: no files in this part")
+        for model in mine:
             for n in (1, 6, 40, 150):
                 ids = ",".join(str((i * 7919 + 13) % 3000 + 5) for i in range(n))
                 got = {}

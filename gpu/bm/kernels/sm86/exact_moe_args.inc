@@ -1114,6 +1114,10 @@ x_new:
     pop rax
 .r: ret
 %else
+x_newf:                                 ; the same for exact_gemmf.inc's tiles of a few tokens (x_newf_ran)
+    push rcx
+    lea rcx,[rel x_newf_ran]
+    jmp x_new.in
 x_newa:                                 ; the same for k_x_attn_bk_h64 and k_x_attn_o_h64 (x_newa_ran)
     push rcx
     lea rcx,[rel x_newa_ran]
@@ -1192,6 +1196,13 @@ x_new:
     xor eax,eax
     ret
 %endmacro
+%macro P_NEWF 1                         ; p_nf: ... that have run the tiles of a few tokens
+%1_nf:
+    call x_newf
+    jnz %1
+    xor eax,eax
+    ret
+%endmacro
 %macro P_NEWE 1
 %1_ne:
     call x_newe
@@ -1221,6 +1232,11 @@ P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs
 P_NEW p_h_gv64
+P_NEWF p_x_mm_eight
+P_NEWF p_x_mm_eight8
+P_NEWF p_x_mm_few
+P_NEWF p_x_mm_few8
+P_NEWF p_x_mm_f
 P_NEW p_go_few
 P_NEW p_go_norm_qf
 
@@ -1321,6 +1337,7 @@ align 4
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
 x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
+x_newf_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q3:      dd 1, 58,  1, 142,  -1
 x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1

@@ -1464,7 +1464,8 @@ The container asks for one slot, so it still runs one request at a time.
 - The head runs once, on a row of each request that has a token to choose (`sl_head`).  Each token is then chosen on its own.
 - Matrix products take `exact_gemmf.inc`'s tiles of 64 matrix rows by 16 tokens, or by 8, for Q4_K, Q6_K and Q8_0: with so few tokens the time goes into reading the matrix, and a tile
   reads each weight once.  Fast mode takes them too, with exact mode's norm, SwiGLU and int8 rows (`ops_rows_x`).  So only attention is fast mode's own there, and what a request gets from the
-  other ops doesn't depend on who runs beside it.  They're under test: `TIE_EXACT=t` or `TIE_FAST=t` takes them.  On an L4 ten requests of Qwen3-4B, gpt-oss-20b and Gemma 4 26B-A4B,
+  other ops doesn't depend on who runs beside it.  The A10G, the L4 and the L40S, which have run them, take them by themselves
+  (`x_newf_ran`, `exact_moe_args.inc`); another GPU does with `TIE_EXACT=t` or `TIE_FAST=t`.  On an L4 ten requests of Qwen3-4B, gpt-oss-20b, Gemma 4 12B and 26B-A4B,
   their prompts read in pieces, had in exact mode the bytes that each has alone.
 - A matrix that no tile takes, for example the head's when the vocabulary isn't a multiple of 64, is read once a token.
 - How far apart an activation's rows are goes by the op that wrote them last (`sl_now`), not by the size that the program declares: Gemma 4's q | k | v has another width in each kind of layer.
@@ -1510,8 +1511,24 @@ ten together, against exact mode's: the mean KL divergence, and how often the fi
 | Gemma 4 12B Q4_K_M, answers of up to 300 tokens | 100 to 140 | 661 | 0.0041, 98.0% | 0.0018, 98.8% |
 | gpt-oss-20b MXFP4 | 150 to 190 | 1,110 | 0.0017, 98.4% | 0.0016, 98.4% |
 | Qwen3-4B Q4_K_M | about 100 | 1,085 | 0.0035, 98.3% | 0.0012, 99.0% |
+| Qwen3-8B Q4_K_M | about 100 | 548 | 0.0028, 98.5% | 0.0007, 98.7% |
 
-In exact mode all of these places had the same bytes together as alone.  Gemma 4 31B hasn't been measured beside others, and no other card has.
+In exact mode all of these places had the same bytes together as alone.  Qwen3-4B and gpt-oss-20b had them on an A10G and an L40S too, and in fast mode a mean of 0.0011 to 0.0016 together.  Gemma 4 beside others has run
+on the L4 alone, and the 31B not at all.
+
+What requests write together, tokens a second, 128 tokens each behind a prompt of 512, the median of three runs of `tieops slots` (December 27, 2026).
+The A10G and the L40S ran with `TIE_FAST=t` and `TIE_EXACT=t`, before they took the tiles by themselves; gpt-oss-20b's exact mode isn't in the table there, since other rows under test slow it down:
+
+| | requests | L4, fast | L4, exact | A10G, fast | A10G, exact | L40S, fast | L40S, exact |
+|---|---|---|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 1 | 88 | 74 | | | | |
+| | 4 | 263 | 211 | | | | |
+| | 8 | 456 | 323 | 770 | 431 | 1,091 | 589 |
+| | 16 | 748 | 434 | 1,227 | 537 | 1,765 | 732 |
+| gpt-oss-20b MXFP4 | 1 | 87 | 83 | | | | |
+| | 4 | 194 | 179 | | | | |
+| | 8 | 321 | 280 | 516 | | 877 | |
+| | 16 | 518 | 423 | 846 | | 1,447 | |
 
 ### The context by itself
 

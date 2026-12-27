@@ -12,6 +12,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Gemma 4 12B and 26B-A4B can answer several requests side by side in fast mode too,** in the NVIDIA container, when you ask for it with `SLOTS`, for example `SLOTS=8`.  Until now they did so in exact mode alone.  Without `SLOTS` the container still answers one request after the other ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
 
 **Faster**
+- **Qwen3 writes much faster on NVIDIA's A10G, L4 and L40S when several requests run side by side,** in fast mode and in exact mode (`SLOTS` above 1).  Exact mode's answers stay the same ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
 - **The next message of a chat is answered sooner on NVIDIA GPUs.**  Send the same `prompt_cache_key` with every message of a chat, and the container reads only what is new.  The answers stay the same, byte for byte.  Use a random key for each chat or user, never one for a whole application.  Without a key, or with another one, nothing is kept or shared.  ([docs](server/README.md#the-next-message-of-a-chat)).
 - With the GPU containers and no-OS GPU images, choosing a token with a temperature, a schema, `logprobs` or `logit_bias` takes the CPU less time.  The answers stay the same.
 

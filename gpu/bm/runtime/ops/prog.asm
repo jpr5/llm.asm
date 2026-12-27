@@ -3185,6 +3185,7 @@ mark_muse:
 %define CTX_OWN         262144          ; the most a file gets of its own context
 %define CTX_X           40960           ; exact mode's choice: past it older kernels read the cache
 %define CTX_X_GEMMA     32768           ; (Gemma's)
+%define CTX_X_GO        49152           ; (gpt-oss's: 96 chunks of 512, heads_args.inc p_h_att_bw; past them, whatever the prompt, those of a token a CTA)
 %define CTX_X_MOST      48128           ; (Muse's and Lightning's: ops_pack.asm pack_ctx_max, there are none past it)
 %define CTX_WANT        16384
 %define CTX_LEAST       8192
@@ -3584,7 +3585,7 @@ fit_over:
 ; ctx_own(rax = the program's cap) -> rax: the positions a host may ask for: the model's own context, CTX_OWN of it at
 ; most, not phi3's (its long factors aren't read: the cap); and g_ctx_auto, what the engine takes by itself: in fast
 ; mode as many, whose kernels are the same at every length; in exact mode as many as the kernels for shorter caches read,
-; and never fewer than the cap
+; and never fewer than the cap, but for gpt-oss
 ctx_own:
     push rbx
     mov rbx,rax
@@ -3605,6 +3606,11 @@ ctx_own:
     mov ecx,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .auto
+    mov ecx,CTX_X_GO                    ; (fewer than the cap)
+    cmp rcx,rax
+    cmova rcx,rax
+    cmp dword [r8],'gpt-'
+    je .auto
     mov ecx,CTX_X_MOST
     cmp dword [r8],'muse'
     je .least

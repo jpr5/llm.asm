@@ -4324,6 +4324,11 @@ test-gpu-attnkv:
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
+# The same images: no register that a load or a store may still have to read is written without a wait for it.  An L4 stopped
+# over one (Xid 31), several requests side by side: scripts/gpu/load_barriers.py. Needs nasm, make, awk, python3
+.PHONY: test-gpu-load-barriers
+test-gpu-load-barriers:
+	$(PYTHON) tests/exact/gpu/test_load_barriers.py
 # The sm86 pack's own products with IQ4_XS and IQ4_NL matrices (gpu/bm/
 # kernels/sm86/iq4.inc: dense UD files) on the same emulator: the static pass,
 # then against the CPU engines' reference decoder (needs nasm, python3 with numpy)

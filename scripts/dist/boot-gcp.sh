@@ -25,9 +25,9 @@
 #                  Unset: a rule for this run only
 #   WAIT           seconds smoke.sh waits for the answer (default 600)
 #
-# The port is 8443 (https) for an amd64 image and 8080 for an arm64 one.  With HTTPS the token waits until the
+# The port is 8443 (https).  With HTTPS the token waits until the
 # key of the connection is known to be the image's: from its evidence with ATTEST=1, else from the
-# instance's console.  NOOS_HTTPS=0: an amd64 image without HTTPS, as before v0.9.0.
+# instance's console.  NOOS_HTTPS=0: an image without HTTPS, on 8080, as before v0.9.0.
 #
 # The instance: no service account, no SSH key, Secure Boot off (the image
 # is not signed), TIE_TOKEN=<random> in the user-data attribute, and a

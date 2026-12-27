@@ -30,9 +30,9 @@
 # type Standard (the image is not signed for Secure Boot), accelerated
 # networking off (the image drives the synthetic NIC), the NVMe disk
 # controller on v6 and v7 sizes, and TIE_TOKEN=<random> as user data. The
-# port, 8443 (https) for an amd64 image and 8080 for an arm64 one, is open to MYIP only.
+# port, 8443 (https), is open to MYIP only.
 # With HTTPS the token waits until the key of the connection is known to be the image's: from its evidence
-# with ATTEST=1, else from the VM's console.  NOOS_HTTPS=0: an amd64 image without HTTPS, as before v0.9.0
+# with ATTEST=1, else from the VM's console.  NOOS_HTTPS=0: an image without HTTPS, on 8080, as before v0.9.0
 . "$(dirname "$0")/config.sh"
 [ $# -eq 2 ] || die "usage: boot-azure.sh ROW IMAGE"
 row "$1"

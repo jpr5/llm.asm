@@ -150,12 +150,12 @@ aws ec2 create-tags --region "$REGION" --resources "$AMI" "$SNAP" --tags \
 	2>/dev/null || say "note: could not tag $AMI and $SNAP (ec2:CreateTags); the AMI works without tags"
 aws ec2 wait image-available --region "$REGION" --image-ids "$AMI" 2>/dev/null || true
 
-# (the release's file of what an image has to prove says whether it has HTTPS: from v0.9.0 on those for amd64)
-TYPE=c7g.large OPEN="TCP 8080 open to your clients only; no TLS"
-if [ "$ARCH" = amd64 ]; then
-	TYPE=c7i.large
-	case $VERSION in 0.[0-8].*) ;; *) OPEN="TCP 8443, HTTPS, open to your clients only.  Whose key it is: tie verify, docs/ATTESTATION.md" ;; esac
-fi
+TYPE=c7g.large
+[ "$ARCH" = arm64 ] || TYPE=c7i.large
+case $VERSION in
+0.[0-8].*) OPEN="TCP 8080 open to your clients only; no TLS" ;;
+*) OPEN="TCP 8443, HTTPS, open to your clients only.  Whose key it is: tie verify, docs/ATTESTATION.md" ;;
+esac
 cat >&2 <<EOF
 
 AMI $AMI ($AWS_ARCH) in $REGION, private to account $ID.

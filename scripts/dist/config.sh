@@ -292,21 +292,18 @@ raw_arch() {
 	*) die "ATTEST is 0 or 1" ;;
 	esac
 	noos_https
-	# an amd64 image without HTTPS says so in its names: no release has one
-	[ "$RAW_ARCH$NOOS_HTTPS" != amd640 ] || GPU_SUFFIX="$GPU_SUFFIX-http"
+	# an image without HTTPS says so in its names: no release has one
+	[ "$NOOS_HTTPS" = 1 ] || GPU_SUFFIX="$GPU_SUFFIX-http"
 }
 
 # noos_https: NOOS_HTTPS, whether a no-OS image has HTTPS of its own (x86/baremetal/tls), on port
-# 8443: 1 for amd64, the one for confidential VMs, a GPU's and the ordinary one, which attests
-# on AWS; 0 for arm64, which has none. NOOS_HTTPS=0: an amd64 image without, on HTTP_PORT (8080).
+# 8443: all have. NOOS_HTTPS=0: an image without, on HTTP_PORT (8080).
 # SCHEME and PORT: where such an image answers.
 noos_https() {
-	: "${NOOS_HTTPS:=$([ "$RAW_ARCH" != amd64 ] || echo 1)}"
-	: "${NOOS_HTTPS:=0}"
+	: "${NOOS_HTTPS:=1}"
 	case $NOOS_HTTPS in
 	0) SCHEME=http PORT=${HTTP_PORT:-8080} ;;
-	1) [ "$RAW_ARCH" = amd64 ] || die "NOOS_HTTPS=1 is for amd64 images (RAW_ARCH=$RAW_ARCH)"
-	   SCHEME=https PORT=${HTTP_PORT:=8443} ;;
+	1) SCHEME=https PORT=${HTTP_PORT:=8443} ;;
 	*) die "NOOS_HTTPS is 0 or 1" ;;
 	esac
 	export NOOS_HTTPS
@@ -351,7 +348,7 @@ raw_tools() {
 	*) _need="nasm x86_64-linux-gnu-ld" ;;
 	esac
 	if [ "${NOOS_HTTPS:-0}" = 1 ]; then     # its C and Rust are compiled here, not in the container
-		[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || [ -n "$DRY_RUN" ] || die "an amd64 image with HTTPS needs an x86-64 Linux host.  NOOS_HTTPS=0 builds one without"
+		case $(uname -s)-$(uname -m) in Linux-x86_64|Linux-aarch64) ;; *) [ -n "$DRY_RUN" ] || die "an image with HTTPS needs a Linux host, x86-64 or ARM64.  NOOS_HTTPS=0 builds one without" ;; esac
 	fi
 	_miss=
 	for _t in make $_need mkfs.fat mmd mcopy sgdisk truncate; do command -v "$_t" >/dev/null 2>&1 || _miss="$_miss $_t"; done

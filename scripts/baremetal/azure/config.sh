@@ -36,7 +36,7 @@ x64)   : "${VM_SIZES:=Standard_D2s_v7 Standard_D2as_v7 Standard_D2s_v5 Standard_
 esac
 [ "$ARCH" = x64 ] && AZ_ARCH=x64 || AZ_ARCH=Arm64
 : "${SECURITY_TYPE:=Standard}"                  # not Trusted Launch: the image is not signed for Secure Boot
-: "${HTTPS:=0}"               # 1: an x86-64 image with HTTPS of its own, as the released ones are from v0.9.0 on
+: "${HTTPS:=0}"               # 1: an image with HTTPS of its own, as the released ones are from v0.9.0 on
 if [ "$HTTPS" = 1 ]; then SCHEME=https; : "${HTTP_PORT:=8443}"; else SCHEME=http; : "${HTTP_PORT:=8080}"; fi
 # with HTTPS=1 the token goes only to the key that the machine's console names (console_pin sets PIN)
 PIN=""

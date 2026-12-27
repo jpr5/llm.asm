@@ -27,7 +27,7 @@ set -eu
 : "${HELPER_IMAGE_FAMILY:=debian-12-arm64}"
 : "${HELPER_IMAGE_PROJECT:=debian-cloud}"
 : "${MAX_RUN:=7200s}"                           # every instance of the rig is deleted by Compute Engine after this; empty: no limit
-: "${HTTPS:=0}"               # 1: an x86-64 image with HTTPS of its own, as the released ones are from v0.9.0 on
+: "${HTTPS:=0}"               # 1: an image with HTTPS of its own, as the released ones are from v0.9.0 on
 if [ "$HTTPS" = 1 ]; then SCHEME=https; : "${HTTP_PORT:=8443}"; else SCHEME=http; : "${HTTP_PORT:=8080}"; fi
 # with HTTPS=1 the token goes only to the key that the machine's console names (console_pin sets PIN)
 PIN=""

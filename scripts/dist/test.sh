@@ -147,9 +147,10 @@ for a in "$@"; do
 	[ "$prev" = -C ] && dir=$a; prev=$a
 done
 case " $* " in
-*" baremetal-a64 "*)
-	mkdir -p "$dir/build/a64/bm/asmllm-dual"
-	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
+*" baremetal-a64 "*|*" baremetal-a64-tls "*)
+	e=asmllm-dual; case " $* " in *" baremetal-a64-tls "*) e=tls-$e ;; esac
+	mkdir -p "$dir/build/a64/bm/$e"
+	head -c 4096 /dev/zero > "$dir/build/a64/bm/$e/BOOTAA64.EFI" ;;
 *" baremetal-x86 "*|*" baremetal-x86-cvm "*|*" baremetal-x86-tls "*|*" baremetal-x86-nitro-tls "*)
 	e=echo; for a in "$@"; do case $a in BMX_ENGINE=*) e=${a#BMX_ENGINE=} ;; esac; done
 	case " $* " in
@@ -743,7 +744,8 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	head -c 5000 /dev/urandom > "$RAWW"
 	RAWD="$WORK/raw"
 	RI="$RAWD/tie-$ROW-v0.5.0-arm64.img"
-	ri() { runs env WEIGHTS="$RAWW" "$@" sh "$D/raw-image.sh" "$ROW"; }
+	echo '{}' > "$T/https.json"
+	ri() { runs env WEIGHTS="$RAWW" BUILD_MANIFEST="$T/https.json" "$@" sh "$D/raw-image.sh" "$ROW"; }
 	cfg_has() { MTOOLS_SKIP_CHECK=1 mtype -i "$RI@@1048576" ::/LLM.CFG | grep -q "$1"; }
 	up() { : > "$STUB/calls"; runs env WEIGHTS="$RAWW" STEPS=upload sh "$D/raw-image.sh" "$ROW"; }
 
@@ -754,11 +756,11 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image --dry-run: shows the gzip" out_has "gzip -9 -n"
 
 	reset; ri RAW_TOOLS=tie-raw-tools STEPS=build
-	check "raw-image, a host without the tools: make runs in the container" calls_re "docker run --rm --network none --user .* tie-raw-tools make -C .* baremetal-a64"
+	check "raw-image, a host without the tools: make runs in the container" calls_re "docker run --rm --network none --user .* tie-raw-tools make -C .* baremetal-a64-tls"
 	check "raw-image, a host without the tools: not on the host" [ "$(grep -c "^make .*baremetal-a64" "$STUB/calls")" = 0 ]
 	# a model in parts, as one of 4 GiB or more is stored (PART_BYTES: small ones)
 	head -c 200000 /dev/urandom > "$T/parts.asmbin"
-	reset; runs env WEIGHTS="$T/parts.asmbin" PART_BYTES=65536 STEPS=build sh "$D/raw-image.sh" "$ROW"
+	reset; runs env WEIGHTS="$T/parts.asmbin" BUILD_MANIFEST="$T/https.json" PART_BYTES=65536 STEPS=build sh "$D/raw-image.sh" "$ROW"
 	check "raw-image, parts: built" rc_is 0
 	check "raw-image, parts: says how much memory" out_has "the machine needs about 3 GiB of memory (arm64"
 	check "raw-image, parts: in the manifest" grep -q '"model_parts":4,"model_part_bytes":65536}' "$RI.json"
@@ -773,7 +775,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image build pack" rc_is 0
 	check "raw-image: a small model is one file" sh -c "! MTOOLS_SKIP_CHECK=1 mdir -b -i '$RI@@1048576' ::/ | grep -q 'MODEL.BIN.2'"
 	check "raw-image: no parts in the manifest" sh -c "! grep -q model_parts '$RI.json'"
-	check "raw-image: built through make baremetal-a64" calls_have "baremetal-a64 BM_ENGINE=asmllm"
+	check "raw-image: built through make baremetal-a64-tls" calls_have "baremetal-a64-tls BM_ENGINE=asmllm"
 	check "raw-image: image" [ -s "$RI" ]
 	check "raw-image: manifest" [ -s "$RI.json" ]
 	check "raw-image: checksum matches" [ "$(cut -d ' ' -f 1 < "$RI.sha256")" = "$(sha256sum "$RI" | cut -d ' ' -f 1)" ]
@@ -857,7 +859,6 @@ CFG
 
 	# --- raw-image.sh and publish-aws.sh: the x86-64 image ---------------------
 	RX="$RAWD/tie-$ROW-v0.5.0-amd64.img"
-	echo '{}' > "$T/https.json"
 	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	check "raw-image amd64: built" rc_is 0
 	check "raw-image amd64: through make baremetal-x86-nitro-tls" calls_have "baremetal-x86-nitro-tls BMX_ENGINE=asmllm"
@@ -869,7 +870,7 @@ CFG
 	check "raw-image amd64: manifest says amd64" grep -q '"arch":"amd64"' "$RX.json"
 	check "raw-image amd64: .gz checksum names it" grep -q "  tie-$ROW-v0.5.0-amd64.img.gz\$" "$RX.gz.sha256"
 	check "raw-image arm64: manifest says arm64" sh -c "! [ -f '$RI.json' ] || grep -q '\"arch\":\"arm64\"' '$RI.json'"
-	# HTTPS of its own: every amd64 image has it
+	# HTTPS of its own: every image has it
 	reset; ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
 	check "raw-image ATTEST=1: dry run" rc_is 0
 	check "raw-image ATTEST=1: the sources of HTTPS first, then the image with it" sh -c "tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-x86-tls BMX_ENGINE=asmllm'"
@@ -878,12 +879,14 @@ CFG
 	check "raw-image amd64: the image for AWS, with HTTPS" sh -c "[ $_rc -eq 0 ] && tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-x86-nitro-tls BMX_ENGINE=asmllm' && grep -q '^ *port=8443$' '$T/out' && grep -q 'v0.5.0-amd64.img' '$T/out'"
 	reset; ri RAW_ARCH=amd64 ATTEST=1 NOOS_HTTPS=0 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
 	check "raw-image NOOS_HTTPS=0: without, and its name says so" sh -c "[ $_rc -eq 0 ] && grep -q 'baremetal-x86-cvm' '$T/out' && grep -q '^ *port=8080$' '$T/out' && grep -q 'v0.5.0-amd64-attest-http.img' '$T/out' && ! grep -q 'tls-sources' '$T/out'"
-	reset; ri RAW_ARCH=arm64 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
-	check "raw-image arm64: has none" sh -c "[ $_rc -eq 0 ] && grep -q '^ *port=8080$' '$T/out' && grep -q 'v0.5.0-arm64.img' '$T/out'"
-	reset; ri RAW_ARCH=amd64 DRY_RUN=1 STEPS=build
-	check "raw-image amd64 without a manifest: refused" rc_not0
-	reset; ri RAW_ARCH=arm64 NOOS_HTTPS=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
-	check "raw-image NOOS_HTTPS=1 for ARM: refused" rc_not0
+	reset; ri RAW_ARCH=arm64 DRY_RUN=1 STEPS=build
+	check "raw-image arm64: the image with HTTPS" sh -c "[ $_rc -eq 0 ] && tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-a64-tls BM_ENGINE=asmllm' && grep -q '^ *port=8443$' '$T/out' && grep -q 'v0.5.0-arm64.img' '$T/out'"
+	reset; ri RAW_ARCH=arm64 NOOS_HTTPS=0 DRY_RUN=1 STEPS=build
+	check "raw-image arm64 NOOS_HTTPS=0: without, and its name says so" sh -c "[ $_rc -eq 0 ] && grep -q 'baremetal-a64 BM_ENGINE' '$T/out' && grep -q '^ *port=8080$' '$T/out' && grep -q 'v0.5.0-arm64-http.img' '$T/out' && ! grep -q 'tls-sources' '$T/out'"
+	for _a in amd64 arm64; do
+		reset; ri RAW_ARCH=$_a BUILD_MANIFEST= DRY_RUN=1 STEPS=build
+		check "raw-image $_a without a manifest: refused" rc_not0
+	done
 	reset; ri RAW_ARCH=amd64 HTTP_PORT=8080 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
 	check "raw-image with HTTPS on another port: refused" rc_not0
 	reset; runs env NOOS_HTTPS=1 sh "$D/licenses.sh" "$ROW" raw "$T/lic-https"
@@ -899,8 +902,8 @@ CFG
 	check "raw-image amd64: a qwen35 row" rc_is 0
 	check "raw-image amd64: a qwen35 row: the Qwen3.5 build" calls_have "baremetal-x86-nitro-tls BMX_ENGINE=asmllm-qwen35"
 	check "raw-image amd64: a qwen35 row: boots it" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$R/build/dist/qwen3.5-4b-q4_k_m/raw/tie-qwen3.5-4b-q4_k_m-v0.5.0-amd64.img@@1048576' ::/EFI/BOOT | grep -q BOOTX64.EFI"
-	reset; runs env WEIGHTS="$RAWW" STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
-	check "raw-image arm64: a qwen35 row: the one ARM image" calls_have "baremetal-a64 BM_ENGINE=asmllm"
+	reset; runs env WEIGHTS="$RAWW" BUILD_MANIFEST="$T/https.json" STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
+	check "raw-image arm64: a qwen35 row: the one ARM image" calls_have "baremetal-a64-tls BM_ENGINE=asmllm"
 
 	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$ROW"
@@ -996,7 +999,7 @@ CFG
 	# --- the raw image for confidential VMs (ATTEST=1) ---
 	RA="$RAWD/tie-$ROW-v0.5.0-amd64-attest.img"
 	echo '{"attest": true}' > "$T/build.json"
-	reset; ri RAW_ARCH=amd64 ATTEST=1 STEPS=build
+	reset; ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST= STEPS=build
 	check "raw-image ATTEST=1 without a build manifest: refused" rc_not0
 	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/build.json" KEYLESS_INTERACTIVE=1 STEPS="build pack sign"

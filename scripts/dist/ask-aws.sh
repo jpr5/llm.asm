@@ -1,13 +1,13 @@
 #!/bin/sh
 # ask-aws.sh ROW IP INSTANCE-ID -- a no-OS image of the row that runs on an AWS instance has to prove
 # with NitroTPM that it is that image, on that instance (tie verify), and to answer
-# (smoke.sh).  With HTTPS (amd64) the proof comes first, and the token goes only to
+# (smoke.sh).  With HTTPS the proof comes first, and the token goes only to
 # the key that it names.
 #
 #   TOKEN     the instance's TIE_TOKEN (required); its user data have TIE_ATTEST_OPEN=1 too
 #   TIE       the program tie (default build/tie)
 #   EXPECT    IMG.expect.json, what the image has to prove (required)
-#   RAW_ARCH  amd64 (default) or arm64;  NOOS_HTTPS=0: an amd64 image without HTTPS
+#   RAW_ARCH  amd64 (default) or arm64;  NOOS_HTTPS=0: an image without HTTPS
 #   WAIT      seconds until it answers (default 600);  TAIL: smoke.sh's
 . "$(dirname "$0")/config.sh"
 [ $# -eq 3 ] || die "usage: ask-aws.sh ROW IP INSTANCE-ID   (TOKEN, EXPECT, TIE, WAIT, TAIL)"

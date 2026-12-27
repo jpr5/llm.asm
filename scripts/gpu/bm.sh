@@ -275,7 +275,7 @@ case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0
 cvm= cvmsrc=	# with a card in confidential mode: a confidential VM (the test's: sev_sim.asm)
 [ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || cvm=-cc cvmsrc="google tis cvm hv_tdcall tdx sev"
 [ -z "$cvm" ] || [ -z "${GB20X_SIM:-}" ] || cvm=-ccsim cvmsrc="$cvmsrc sev_sim"
-[ -z "$tls" ] || make -s -C "$top" tls-sources
+[ -z "$tls" ] || make -s -C "$top" tls-sources TLS_ARCHS=x86_64
 make -s -C "$top" baremetal-gpu$cvm$tls-objs > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
 plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile") $cvmsrc"

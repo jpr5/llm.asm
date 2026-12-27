@@ -13,10 +13,10 @@
 #   ATTEST=1       amd64: the image for confidential VMs, PROJECT-ROW-vVERSION-amd64-attest.img
 #                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
 #                  it has to prove (tie verify --expect, tie start --no-os). Needs go
-#   NOOS_HTTPS=0   amd64: without HTTPS, on port 8080, PROJECT-ROW-vVERSION-amd64[-attest]-http.img.  By default
-#                  such an image has HTTPS of its own, on port 8443 (x86/baremetal/tls): with ATTEST=1
-#                  make baremetal-x86-tls, else make baremetal-x86-nitro-tls.  It needs a
-#                  BUILD_MANIFEST and an x86-64 Linux host.  arm64 has none
+#   NOOS_HTTPS=0   without HTTPS, on port 8080, PROJECT-ROW-vVERSION-ARCH[-attest]-http.img.  By default
+#                  an image has HTTPS of its own, on port 8443 (x86/baremetal/tls): arm64 make
+#                  baremetal-a64-tls; amd64 with ATTEST=1 make baremetal-x86-tls, else make
+#                  baremetal-x86-nitro-tls.  It needs a BUILD_MANIFEST and a Linux host, x86-64 or ARM64
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
@@ -30,7 +30,7 @@
 #                  pack does nothing, and upload attaches its .sha256, .json,
 #                  .expect.json and their bundles, not the image
 #
-# build    the boot file (arm64: BOOTAA64.EFI, make baremetal-a64, both
+# build    the boot file (arm64: BOOTAA64.EFI, make baremetal-a64-tls, both
 #          engine modes; amd64: BOOTX64.EFI, make baremetal-x86, AVX2 with the
 #          faster kernels picked at run time, BMX_ENGINE=asmllm-qwen35 for a
 #          row of arch qwen35), an LLM.CFG, the licence texts
@@ -150,8 +150,13 @@ step_build() {
 	fi
 
 	if [ "$RAW_ARCH" = arm64 ]; then
-		in_tools make -C "$REPO" baremetal-a64 BM_ENGINE=asmllm
-		EFI="$REPO/build/a64/bm/asmllm-dual/BOOTAA64.EFI" BOOT=BOOTAA64.EFI
+		_form= _tls=
+		if [ "$NOOS_HTTPS" = 1 ]; then
+			_form=-tls _tls=tls-
+			run make -C "$REPO" tls-sources TLS_ARCHS=aarch64
+		fi
+		in_tools make -C "$REPO" "baremetal-a64$_form" BM_ENGINE=asmllm
+		EFI="$REPO/build/a64/bm/${_tls}asmllm-dual/BOOTAA64.EFI" BOOT=BOOTAA64.EFI
 	else
 		# the x86 engine is two builds: Qwen3 (and the GGUF families), and the
 		# QWEN35 one for Qwen3.5; the ARM image holds both
@@ -162,7 +167,7 @@ step_build() {
 		_form=${_cvm:+-cvm}
 		if [ "$NOOS_HTTPS" = 1 ]; then
 			if [ "$ATTEST" = 1 ]; then _cvm=tls- _form=-tls; else _cvm=nitro-tls- _form=-nitro-tls; fi
-			run make -C "$REPO" tls-sources
+			run make -C "$REPO" tls-sources TLS_ARCHS=x86_64
 		fi
 		in_tools make -C "$REPO" "baremetal-x86$_form" "BMX_ENGINE=$BMX" "$@"
 		EFI="$REPO/build/x86/bm/$_cvm$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI

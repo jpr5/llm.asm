@@ -70,6 +70,8 @@
 # missing). x86-64 Linux (the traced tieops is an x86-64 program); needs
 # nasm, GNU ld, make, python3 with numpy.
 set -eu
+# (a second argument is CARD, a third one CASES: as `make` gives them)
+[ -z "${2:-}" ] || { CARD=$2 CASES=${3:-${CASES:-}}; export CARD CASES; }
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/xprompts
 gg=${GGUF_DIR:-$top/build/gguf}

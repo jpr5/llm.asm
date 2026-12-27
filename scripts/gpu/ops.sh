@@ -12,7 +12,8 @@
 # prefixed q35_; kernels/sm86/multi-arch: kernels_sm86, kernels_moe, prefixed
 # ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified but for a cycle
-# of stall where a kernel reads a maximum too early (fmnmx_stalls.py), the
+# of stall where a kernel reads a maximum too early (fmnmx_stalls.py), scoreboards for the registers that
+# loads and stores still have to read (load_barriers.py), the
 # Qwen3.5 attention's KV head, for any group of query heads (kv_group.py), the
 # loads ahead of the experts' prompt GEMMs (moe_ahead.py), a second form of their one-token
 # kernels that loads its rows whole (row_ahead.py), and
@@ -47,6 +48,8 @@ python3 "$top/scripts/gpu/row_ahead.py" "$ma"
 make -s -C "$ma" build/kernels_sm86.o build/kernels_moe.o
 python3 "$top/scripts/gpu/fmnmx_stalls.py" "$dense/build/kernels_sm86.o" "$q35/build/kernels.o" \
 	"$ma/build/kernels_sm86.o" "$ma/build/kernels_moe.o"
+python3 "$top/scripts/gpu/load_barriers.py" "$dense/build/kernels_sm86.o" "$q35/build/kernels.o" \
+	"$ma/build/kernels_sm86.o" "$ma/build/kernels_moe.o"
 d=$dense/build
 # The Qwen3.5 engine's kernels share names with the dense image's: q35_*;
 # the multi-architecture engine's (Qwen3-30B-A3B's attention and experts): ma_*
@@ -68,6 +71,8 @@ nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS $inc -o "$out/qmd3.o" "$ops/encode
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)
 nasm -E -DOPS_DRAFT $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/ops_pack.o" "$out/ops_pack.i"
+# (the pack's kernels that are made of upstream's macros)
+python3 "$top/scripts/gpu/load_barriers.py" --but k_x_,k_h_,k_g_,k_gm_t "$out/ops_pack.o"
 rm "$out/ops_pack.i"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"

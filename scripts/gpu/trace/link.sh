@@ -24,6 +24,8 @@
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 # CARD=a10g (the default), l4 or l40s, for ops: the card's SMs, and on the last two
 # (Ada) the kernels the pack has for those alone.
+# TRACE_GUARD=1: each allocation apart from the next, and its exact size in the trace (replay.py --bounds).
+# TRACE_FB_MB=N: the GPU has so much memory (gpu86: how many requests at a time fit goes by it).
 # TRACE_SMS=58: the GPU has that many SMs (an L4's; 80, the A10G's, without it).
 set -eu
 case ${CARD:-a10g} in a10g) sms=80 ada= ;; l4) sms=58 ada=1 ;; l40s) sms=142 ada=1 ;; *) echo "link.sh: CARD is a10g, l4 or l40s" >&2; exit 2 ;; esac
@@ -33,7 +35,7 @@ LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70 | gpu70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; gpu120) v02=-DSASS_SM120 ;; esac
-nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SHORT:+-DTRACE_SHORT} -DTRACE_SMS=${TRACE_SMS:-$sms} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SHORT:+-DTRACE_SHORT} ${TRACE_GUARD:+-DTRACE_GUARD} ${TRACE_FB_MB:+-DTRACE_FB_MB=$TRACE_FB_MB} -DTRACE_SMS=${TRACE_SMS:-$sms} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops)

@@ -1320,7 +1320,8 @@ tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platfor
 
 `--insecure-tls` because no CA signed the certificate: the evidence names its key.  When everything passes, `proof/server.crt` is the certificate, [for other programs](START.md#using-the-server).  Without `--machine-id` it isn't written.
 
-**Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.
+**Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.  The GPU's image with Qwen3-4B also ran on a g6.xlarge, on December 27, 2026
+([what was tried](../x86/baremetal/tls/REVIEW.md#what-has-run)).
 
 ### On Google Cloud's Intel TDX
 

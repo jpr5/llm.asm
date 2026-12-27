@@ -6,7 +6,7 @@ Being built, and in no release.  It is a build option, off by default, for x86-6
 |---|---|---|
 | for confidential VMs | `NOOS_HTTPS=1 ATTEST=1 scripts/dist/raw-image.sh`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
 | for CPUs, attests on AWS | `NOOS_HTTPS=1 scripts/dist/raw-image.sh`, or `make baremetal-x86-nitro-tls` | QEMU |
-| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `NOOS_HTTPS=1 tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine |
+| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `NOOS_HTTPS=1 tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge), with Qwen3-4B |
 
 | part | whose code | checked how |
 |---|---|---|

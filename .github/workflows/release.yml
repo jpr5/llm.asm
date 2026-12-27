@@ -2327,12 +2327,15 @@ jobs:
   # The engine, the server and the boot files of the release as an image of their own,
   # parts-vVERSION, for `tie build`: only with the variable DIST_PARTS (above). A dry run
   # with tag_jobs makes it from the images that the image jobs kept (scripts/dist/rehearse.py).
+  # A release waits for all its GPU containers: made without them, the list is short, and
+  # its tag, which is never moved, stops the run that makes them up (v0.8.9).
   parts:
     name: the parts for tie build
     needs: [plan, image, gpu-container]
     if: >-
       !cancelled() && ((vars.DIST_PARTS == 'yes' && github.ref_type == 'tag') || (inputs.tag_jobs && needs.plan.outputs.dry == 'true')) &&
-      needs.plan.result == 'success' && needs.image.result == 'success' && needs.plan.outputs.attest != ''
+      needs.plan.result == 'success' && needs.image.result == 'success' && needs.plan.outputs.attest != '' &&
+      (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu_rows == '') || needs.plan.outputs.dry == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45     # (three GPU boot files, minutes each)
     permissions:

@@ -62,7 +62,8 @@
 ; word is not 0.)
 ;
 ; Requests run one at a time (one slot): the platform's API queues the others
-; (queue= in LLM.CFG) and starts each when the slot is free.
+; (queue= in LLM.CFG) and starts each when the slot is free.  The container's worker can
+; ask for more (many.inc).
 ;
 ; An embedding model (Qwen3-Embedding) answers POINT alone: its program ends
 ; in a vector, not in logits. Every other model answers GENERATE and SCORE.
@@ -134,7 +135,7 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define QE_OS_RUN       216
 %define QE_PLE_BASE     224
 %define QE_PLE_SIZE     232
-%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own)
+%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own); bit 62: CTX_LEN's or ctx='s, as far as it fits
 %define QE_HOST_ALLOC   248             ; the op runtime's: (rdi = bytes) -> zeroed host
                                         ; memory or 0, every register but rax kept
 %define QE_SIZE         256
@@ -167,6 +168,9 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define BT_PLE_SIZE     80
 %define BT_FAILED       88              ; a u32: not 0 when a graph could not be made or run
 %define BT_DRAFT        96              ; the op runtime's ops_draft; 0: it has none
+%define BT_SLOTS        104             ; ... ops_slots (many.inc); 0: none
+%define BT_KEEP         112             ; the op runtime's ops_keep (runtime/ops/prefix.inc); 0: it has none
+%define BT_KEEP_MB      120             ; its ops_keep_mb, how much exact mode may keep on the card; 0: it has none
 %define BH_NRELOC       32
 %define BH_BASE         40
 %define BH_SIZE         64
@@ -177,6 +181,7 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
 %define PM_FAST         1
 %define PM_FTEST        8
+%define CTX_CFG_MOST    (1 << 30)       ; ctx= in LLM.CFG: a larger number counts as this one
 %define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
 extern GPU_FAMILY
@@ -191,11 +196,13 @@ extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> ra
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
-global engine_frame, engine_front
+global engine_frame, engine_front, engine_keeps, engine_file_ctx
 global g_exact_ask, g_ple, g_ctx, g_full
+global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask, g_ctx_ask
 global g_lhost                          ; (gpu/bm/null: a test's logits)
 
 %include "frames.inc"
+%include "many.inc"
 
 ; engine_load(rdi = env) -> LOAD_WHOLE, or negative: the family reads its
 ; firmware while the firmware's services exist
@@ -252,6 +259,18 @@ engine_init:
     mov rax,[rbx+ENV_PLE_LEN]
     mov [rel g_ple+8],rax
 .one_file:
+    ; ctx= of LLM.CFG: a context for as many tokens, as far as they fit, as the container's CTX_LEN (its worker
+    ; sets g_ctx_ask itself and has no ENV_CTX). None, 0 or no number: the engine's own choice
+    mov rax,[rbx+ENV_CTX]
+    test rax,rax
+    jz .own_ctx
+    mov ecx,CTX_CFG_MOST
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [rel g_ctx_cfg],rax
+    bts rax,62
+    mov [rel g_ctx_ask],rax
+.own_ctx:
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
     ; (0: the whole prompt, the default; the model engines chunk it at 512
     ; themselves). The k_rmsnorm_256 race that made long calls wrong is
@@ -392,6 +411,19 @@ engine_init:
     mov eax,[rel g_draft_ask]
     mov [r13+rcx],eax
 .no_draft:
+    mov rcx,[rbx+BT_KEEP_MB]            ; how much exact mode may keep on the card
+    test rcx,rcx
+    jz .no_keep
+    mov eax,[rel g_keep_ask]
+    mov [r13+rcx],eax
+.no_keep:
+    mov rcx,[rbx+BT_SLOTS]              ; several requests in one pass (many.inc)
+    test rcx,rcx
+    jz .no_slots
+    mov rcx,[r13+rcx+MS_N]
+    mov eax,[rel g_slots_ask]
+    mov [rcx],eax
+.no_slots:
 %ifdef BLOB_FAM_SEND
     lea rax,[rel cc_send]
     mov [r13+BLOB_FAM_SEND],rax
@@ -487,8 +519,19 @@ engine_init:
     lea rdi,[rel g_info]
     mov rax,[rel g_ops+56]              ; get_info
     call call_es
+    ; its context, and never more than the file's own, as on a CPU (the graph programs keep to that by themselves,
+    ; upstream's Qwen3.5 engine doesn't)
     mov rax,[rel g_info+LI_CTX_MAX]
+    mov rcx,[rel g_fe]
+    mov rcx,[rcx+FE_DATA]
+    mov ecx,[rcx+FI_CTX]
+    test ecx,ecx
+    jz .ctx
+    cmp rax,rcx
+    cmova rax,rcx
+.ctx:
     mov [rel g_ctx],rax
+    call ctx_cfg
     ; the prompt's ids (a frame's at most: one a byte), one group's of a SCORE
     ; or POINT, a CHAT segment's text, a frame of the API's
     mov edi,FRAME_MAX * 4 + 4096
@@ -555,6 +598,9 @@ engine_init:
     lea rdi,[rel s_no_sampler]
     call kputs
 .sampler:
+    call many_init
+    test eax,eax
+    jnz .no_mem
     lea rdi,[rel s_ready]
     call kputs
     mov rdi,[rel g_info+LI_NAME]
@@ -618,6 +664,36 @@ engine_init:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; ctx_cfg: ctx= of LLM.CFG, held to g_ctx, the context that there is: never more than was asked for (the op runtime
+; makes whole steps of 512), and a line when it is less, as the container's worker does with -c
+ctx_cfg:
+    push rbx
+    mov rbx,[rel g_ctx_cfg]
+    test rbx,rbx
+    jz .r
+    cmp rbx,[rel g_ctx]
+    ja .less
+    mov [rel g_ctx],rbx
+.r: pop rbx
+    ret
+.less:
+    lea rdi,[rel s_ctx_cfg]
+    call kputs
+    mov rdi,rbx
+    call kputu
+    lea rdi,[rel s_ctx_is]
+    call kputs
+    mov rdi,[rel g_ctx]
+    call kputu
+    call engine_file_ctx
+    lea rdi,[rel s_ctx_file]
+    lea rcx,[rel s_ctx_less]
+    cmp rax,[rel g_ctx]
+    cmovne rdi,rcx
+    call kputs
     pop rbx
     ret
 
@@ -732,7 +808,8 @@ fill_env:
     mov [rdi+QE_PLE_BASE],rax
     mov rax,[rel g_ple+8]
     mov [rdi+QE_PLE_SIZE],rax
-    mov qword [rdi+QE_MAX_SEQ],0
+    mov rax,[rel g_ctx_ask]
+    mov [rdi+QE_MAX_SEQ],rax
     lea rax,[rel hook_host_alloc]
     mov [rdi+QE_HOST_ALLOC],rax
     ret
@@ -978,7 +1055,14 @@ engine_info:
     ret
 
 engine_slots:
-    mov eax,1
+    mov eax,[rel g_nslots]
+    ret
+
+; engine_file_ctx() -> rax = the model file's own context (0: it has none)
+engine_file_ctx:
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_DATA]
+    mov eax,[rax+FI_CTX]
     ret
 
 ; engine_beats() -> rax = a number that moves while a step is under way: the
@@ -1137,29 +1221,11 @@ gen_begin:
     mov dword [rbx+GR_STATUS],GEN_OK
     mov qword [rbx+GR_ERRMSG],0
     mov byte [rel g_filter],0
-    ; the prompt's ids first, for who asks (PROMPT)
-    test qword [rbx+GR_FLAGS],GRF_PROMPT
-    jz .no_ids
-    cmp qword [rbx+GR_RESULT],0
-    je .no_ids
-    xor r12d,r12d
-.ids:
-    mov rcx,[rel g_n]
-    sub rcx,r12
-    jz .no_ids
-    mov eax,PROMPT_IDS
-    cmp rcx,rax
-    cmova rcx,rax
-    mov r13,rcx
-    mov rdi,[rbx+GR_CTX]
-    mov esi,WT_PROMPT
-    mov rdx,[rel g_ids]
-    lea rdx,[rdx+r12*4]
-    shl ecx,2
-    call [rbx+GR_RESULT]
-    add r12,r13
-    jmp .ids
-.no_ids:
+    call send_prompt
+    lea rdi,[rel g_rec]
+    mov esi,1                           ; what the tools' schemas had to give up
+    mov r12d,WT_NOTES
+    call send_told
     ; upstream's decode path takes its single-token graph (logits whole in
     ; VRAM) whenever its temperature word is not 0 (the op runtime's word is
     ; read by nothing: its logits are always whole)
@@ -1184,9 +1250,14 @@ gen_begin:
     mov [rel g_max],rax
     call plat_clock_ns
     mov r14,rax
-    call cache_reset
+    mov rdi,rbx
+    mov rsi,[rel g_ids]
+    mov rdx,[rel g_n]
+    call prompt_start
     mov rdi,[rel g_ids]
+    lea rdi,[rdi+rax*4]
     mov rsi,[rel g_n]
+    sub rsi,rax
     call run_ids                        ; (cancelled: engine_step ends it)
     call graph_failed
     mov eax,TOK_FAILED
@@ -1214,6 +1285,38 @@ gen_begin:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; send_prompt(rbx = request): the prompt's ids (g_ids, g_n) to who asks for them (PROMPT)
+send_prompt:
+    push r12
+    push r13
+    sub rsp,8
+    test qword [rbx+GR_FLAGS],GRF_PROMPT
+    jz .no_ids
+    cmp qword [rbx+GR_RESULT],0
+    je .no_ids
+    xor r12d,r12d
+.ids:
+    mov rcx,[rel g_n]
+    sub rcx,r12
+    jz .no_ids
+    mov eax,PROMPT_IDS
+    cmp rcx,rax
+    cmova rcx,rax
+    mov r13,rcx
+    mov rdi,[rbx+GR_CTX]
+    mov esi,WT_PROMPT
+    mov rdx,[rel g_ids]
+    lea rdx,[rdx+r12*4]
+    shl ecx,2
+    call [rbx+GR_RESULT]
+    add r12,r13
+    jmp .ids
+.no_ids:
+    add rsp,8
+    pop r13
+    pop r12
     ret
 
 ; ---------------------------------------------------------------------------
@@ -1247,7 +1350,7 @@ engine_step:
     je .finish
     lea rdi,[rel g_rec]
     cmp dword [rdi+FR_LP],0
-    je .piece
+    je .told
     mov esi,r13d                        ; its log-probabilities, before it
     mov rax,[rax+FE_LOGPROBS]
     call call_es
@@ -1256,8 +1359,12 @@ engine_step:
     mov rdi,[rbx+GR_CTX]
     mov esi,WT_LOGPROBS
     call [rbx+GR_RESULT]
+.told:
+    lea rdi,[rel g_rec]
+    xor esi,esi                         ; what it adds to a call of a tool
+    mov r12d,WT_CALL
+    call send_told
     mov rax,[rel g_fe]
-.piece:
     mov edi,r13d                        ; the token's bytes to the client
     call [rax+FE_PIECE]
     mov rsi,rax
@@ -1351,6 +1458,43 @@ cache_reset:
     mov rax,[rel g_ops+LO_RESET]
     jmp call_es
 
+; prompt_start(rdi = request, rsi = its prompt's ids, rdx = how many) -> rax = the tokens of it that are
+; in the cache already: its owner's last one began with them (GR_CACHED says so).
+; A request without an owner, or with another one than the last: 0, an empty
+; cache, and the work of a first request
+prompt_start:
+    push rbx
+    mov rbx,rdi
+    mov dword [rbx+GR_CACHED],0
+    test qword [rbx+GR_FLAGS],GRF_OWNER
+    jz .empty
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_KEEP]
+    test rax,rax
+    jz .empty
+    add rax,[rel g_blob]
+    mov byte [rel g_lost],0
+    mov rdi,rsi
+    mov rsi,rdx
+    lea rdx,[rbx+GR_OWNER]
+    call call_es
+    mov [rbx+GR_CACHED],eax
+    pop rbx
+    ret
+.empty:
+    call cache_reset
+    xor eax,eax
+    pop rbx
+    ret
+
+; engine_keeps() -> eax 1: a prompt's start is kept for its owner (GR_OWNER)
+engine_keeps:
+    mov rcx,[rel g_bt]
+    xor eax,eax
+    cmp qword [rcx+BT_KEEP],0
+    setne al
+    ret
+
 ; graph_failed() -> ZF clear when a graph could not be made or run, or the
 ; logits not be read, since cache_reset: whatever stands where the token and
 ; the logits go is no result (upstream's engine does not say it of its graphs)
@@ -1364,6 +1508,24 @@ graph_failed:
     add rax,[rel g_blob]
     cmp dword [rax],0
 .r: ret
+
+; send_told(rdi = its record, rbx = the request, esi = 0 or 1, r12d = WT_CALL or
+; WT_NOTES): that frame (front.inc FE_TOLD), if there is something to say
+send_told:
+    sub rsp,8
+    mov rax,[rel g_fe]
+    call [rax+FE_TOLD]
+    test edx,edx
+    jz .r
+    cmp qword [rbx+GR_RESULT],0
+    je .r
+    mov ecx,edx
+    mov rdx,rax
+    mov rdi,[rbx+GR_CTX]
+    mov esi,r12d
+    call [rbx+GR_RESULT]
+.r: add rsp,8
+    ret
 
 ; choose(rdi = a request's record (front.inc FR_*), eax = the GPU's own choice,
 ; its argmax) -> eax: its next token. When the host chooses: the logits of the
@@ -1426,6 +1588,10 @@ s_nl:           db 10, 0
 s_blob:         db "gpu engine: model engine blob at ", 0
 s_ready:        db "gpu engine: ready: ", 0
 s_ctx:          db ", context ", 0
+s_ctx_cfg:      db "gpu engine: ctx=", 0
+s_ctx_is:       db ": the context is ", 0
+s_ctx_file:     db ", the model file's own", 10, 0
+s_ctx_less:     db ", the most that the engine has for this model file here", 10, 0
 s_no_model:     db "gpu engine: no model file (model= in LLM.CFG)", 10, 0
 s_bad_blob:     db "gpu engine: the model engine blob is missing or damaged", 10, 0
 s_no_low:       db "gpu engine: no memory below 2 GiB for the model engine", 10, 0
@@ -1468,7 +1634,7 @@ blob120:        incbin BLOB120_FILE
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
     dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
-    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT
+    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT, %1_SLOTS, %1_KEEP, %1_KEEP_MB
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
@@ -1477,7 +1643,7 @@ bt_ops120:      BT_OPS BLOB120
 %endif
 %ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
-                dq 0, 0, 0, 0, 0, 0, 0, 0
+                dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 %endif
 
 section .bss
@@ -1518,8 +1684,12 @@ g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 3 fast with the rows
                                         ; that no card has run (TIE_FAST=t), 0 none
-global g_draft_ask
+global g_draft_ask, g_keep_ask
 g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1)
+g_keep_ask:     resd 1                  ; the host's TIE_KEEP_MB, + 1; 0: it has none
+g_ctx_ask:      resq 1                  ; the context that the host asked for, with bit 62 (the container's worker: -c; the no-OS image: ctx=); 0: none
+g_ctx_cfg:      resq 1                  ; ctx= of LLM.CFG (the no-OS image), 0: none
+g_slots_ask:    resd 1                  ; the requests at a time that it asked for (many.inc)
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens
 g_pack:         resb 1                  ; the kernel pack the GPU takes (PACK_*)

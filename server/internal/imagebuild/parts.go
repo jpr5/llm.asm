@@ -25,14 +25,16 @@ var partsJSON []byte
 
 // Part is one program for one platform.
 type Part struct {
-	Name     string `json:"name"`           // engine, server, server-attest, boot, boot-attest or gpu-FAMILY
+	Name     string `json:"name"`           // engine, server, server-attest, boot, boot-attest, gpu-FAMILY, boot-gpu-FAMILY or firmware-nvidia
 	Platform string `json:"platform"`       // linux/amd64 or linux/arm64
 	Arch     string `json:"arch,omitempty"` // of an engine or a boot file: the build (qwen3, qwen35)
 	Repo     string `json:"repository"`
 	Layer    string `json:"layer"`   // the digest of the layer, gzip
 	DiffID   string `json:"diff_id"` // the same unpacked
 	Size     int64  `json:"size"`
-	SHA256   string `json:"sha256"` // of the program itself
+	SHA256   string `json:"sha256"`            // of the program itself
+	Version  string `json:"version,omitempty"` // of firmware: its maker's
+	own      []byte // the layer, of a program that the user compiled
 }
 
 func (p *Part) file() string {
@@ -49,19 +51,28 @@ func (p *Part) file() string {
 
 // Parts is what a release published.
 type Parts struct {
-	Version  string `json:"version"`
-	Revision string `json:"revision"`
-	Created  string `json:"created"` // the commit's date
-	List     []Part `json:"parts"`
+	Version  string  `json:"version"`
+	Revision string  `json:"revision"`
+	Created  string  `json:"created"` // the commit's date
+	List     []Part  `json:"parts"`
+	own      *Object // the user's programs, as BUILD.JSON names them (own.go)
+	mark     string  // of an image that has some of them: OwnMark
 }
 
-const partMax = 64 << 20
+// version is what an image says it is of, in BUILD.JSON, LLM.CFG and so in receipts; tag is the same for names.
+func (p *Parts) version() string { return p.Version + p.mark }
+func (p *Parts) tag() string     { return p.Version + strings.Replace(p.mark, "+", "-", 1) }
+
+const partMax = 128 << 20 // the largest is NVIDIA's firmware
 
 var (
 	hex64    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	hex40    = regexp.MustCompile(`^[0-9a-f]{40}(-dirty)?$`)
 	versions = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9][A-Za-z0-9.-]*$`)
 )
+
+var errNoParts = errors.New("this tie was built from source, and knows no published engine.  Take tie from a release, " +
+	"or compile the engine and the server in a checkout, and give them there: --engine FILE --server FILE")
 
 // ReleaseParts reads the program's own list, or a file of the same form.
 func ReleaseParts(file string) (*Parts, error) {
@@ -78,8 +89,7 @@ func ReleaseParts(file string) (*Parts, error) {
 		return nil, fmt.Errorf("%s: %v", name, err)
 	}
 	if len(p.List) == 0 {
-		return nil, errors.New("this tie was built from source, and knows no published engine.  Take tie from a release, " +
-			"or compile the engine: --from-source, in a checkout")
+		return nil, errNoParts
 	}
 	if !versions.MatchString(p.Version) || !hex40.MatchString(p.Revision) {
 		return nil, fmt.Errorf("%s: version %q, revision %q", name, p.Version, p.Revision)
@@ -98,9 +108,16 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 			return x, nil
 		}
 	}
+	if f, ok := strings.CutPrefix(name, "boot-gpu-"); ok {
+		return nil, fmt.Errorf("release %s has no published boot file for a disk with %s.  Compile it (sh scripts/gpu/bm.sh %s, in a checkout), and give it with --engine", p.Version, f, f)
+	}
+	if name == firmwarePart {
+		return nil, fmt.Errorf("release %s has not published NVIDIA's firmware, which the disk needs.  Get it with sh scripts/gpu/firmware.sh fetch in a checkout, and build there", p.Version)
+	}
 	what := map[string]string{"engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
-		"boot": "boot file for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
-	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it: --from-source, in a checkout", p.Version, what, platform)
+		"boot": "boot file for " + arch, "boot-attest": "boot file with attestation for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
+	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it in a checkout, and give it with %s", p.Version, what, platform,
+		map[bool]string{true: "--server", false: "--engine"}[strings.HasPrefix(name, "server")])
 }
 
 // CacheDir is where downloads are kept: TIE_CACHE, or ~/.cache/tie.
@@ -118,13 +135,35 @@ func CacheDir() (string, error) {
 
 // fetch gets a part's layer, from the cache or the registry, and the program in it.
 // Whatever comes has to have the digests of the list.
-func (p *Part) fetch(say func(string, ...any)) (layer *blob, program []byte, err error) {
+func (p *Part) fetch(say func(string, ...any)) (*blob, []byte, error) {
+	layer, files, err := p.layer(say)
+	if err != nil {
+		return nil, nil, err
+	}
+	program, there := files[p.file()]
+	if !there {
+		return nil, nil, fmt.Errorf("%s: no /%s in it", p.Layer, p.file())
+	}
+	if digestOf(program) != "sha256:"+p.SHA256 {
+		return nil, nil, fmt.Errorf("%s: /%s is not the program that the release lists", p.Layer, p.file())
+	}
+	if len(files) != 1 {
+		return nil, nil, fmt.Errorf("%s: more than /%s in it", p.Layer, p.file())
+	}
+	return layer, program, nil
+}
+
+// layer gets the layer and the files in it.
+func (p *Part) layer(say func(string, ...any)) (*blob, map[string][]byte, error) {
 	dir, err := CacheDir()
 	if err != nil {
 		return nil, nil, err
 	}
 	kept := filepath.Join(dir, strings.Replace(p.Layer, ":", "-", 1))
-	b, err := os.ReadFile(kept)
+	b := p.own
+	if b == nil {
+		b, err = os.ReadFile(kept)
+	}
 	if err != nil || digestOf(b) != p.Layer {
 		say("# fetching the %s for %s (%.1f MB) from %s", p.Name, p.Platform, float64(p.Size)/1e6, p.Repo)
 		r, err := newRegistry(p.Repo, false)
@@ -146,22 +185,21 @@ func (p *Part) fetch(say func(string, ...any)) (layer *blob, program []byte, err
 	if err != nil || digestOf(flat) != p.DiffID {
 		return nil, nil, fmt.Errorf("%s: not the layer that the release lists (%v)", p.Layer, err)
 	}
-	t := tar.NewReader(bytes.NewReader(flat))
-	h, err := t.Next()
-	if err != nil || h.Typeflag != tar.TypeReg || strings.TrimPrefix(h.Name, "./") != p.file() {
-		return nil, nil, fmt.Errorf("%s: no /%s in it", p.Layer, p.file())
-	}
-	if program, err = io.ReadAll(t); err != nil {
-		return nil, nil, err
-	}
-	if digestOf(program) != "sha256:"+p.SHA256 {
-		return nil, nil, fmt.Errorf("%s: /%s is not the program that the release lists", p.Layer, p.file())
-	}
-	if _, err := t.Next(); err != io.EOF {
-		return nil, nil, fmt.Errorf("%s: more than /%s in it", p.Layer, p.file())
+	files := map[string][]byte{}
+	for t := tar.NewReader(bytes.NewReader(flat)); ; {
+		h, err := t.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil || h.Typeflag != tar.TypeReg || len(files) > 8 {
+			return nil, nil, fmt.Errorf("%s: more in it than files (%v)", p.Layer, err)
+		}
+		if files[strings.TrimPrefix(h.Name, "./")], err = io.ReadAll(t); err != nil {
+			return nil, nil, err
+		}
 	}
 	return &blob{Type: typeLayer + "+gzip", Digest: p.Layer, Size: int64(len(b)), diffID: p.DiffID,
-		open: func() io.ReadCloser { return io.NopCloser(bytes.NewReader(b)) }}, program, nil
+		open: func() io.ReadCloser { return io.NopCloser(bytes.NewReader(b)) }}, files, nil
 }
 
 // PutEngine writes the release's engine for a machine into a folder, as asm-llm.

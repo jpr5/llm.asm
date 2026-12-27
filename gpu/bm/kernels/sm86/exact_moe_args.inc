@@ -162,6 +162,9 @@ x_moe_alloc:
     sub rsp,8
     mov qword [rel xm_q8],0
     mov qword [rel xm_cv],0
+%ifdef OPS_DRAFT
+    mov dword [rel x_nkept],0
+%endif
     call x_experts
     test rax,rax
     jz .ok
@@ -665,6 +668,56 @@ a_xgw:                                  ; a_xgm for exact_gemmw.inc's tiles of 1
     GRID eax,r8w,1
     ret
 
+; ---- exact_gemmf.inc's tiles of 64 rows by 16 tokens: one matrix, the pack's rows, any number of tokens
+; (p_x_mm_few: one tile of them; more go to the tiles that take them together)
+p_x_mm_few:
+    cmp dword [rdi+OPA_ROWS],16
+    jbe p_x_mm_f
+    xor eax,eax
+    ret
+; ... and of 8 tokens (k_x_gf8_*)
+p_x_mm_eight:
+    cmp dword [rdi+OPA_ROWS],8
+    jbe p_x_mm_f
+    xor eax,eax
+    ret
+p_x_mm_eight8:
+    cmp dword [rdi+OPA_ROWS],8
+    jbe p_x_mm_few8
+    xor eax,eax
+    ret
+p_x_mm_few8:                            ; (Q8_0: K of 32)
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja p_x_mm_f.r
+    cmp dword [rdi+OPA_M1],0
+    jne p_x_mm_f.r
+    test dword [rdi+OPA_M],15
+    jnz p_x_mm_f.r
+    test dword [rdi+OPA_K],31
+    setz al
+    ret
+p_x_mm_f:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],15
+    jnz .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+a_xgf:
+    call a_xgm
+    mov r8d,[rsi+OPA_M]
+    add r8d,63
+    shr r8d,6
+    mov eax,[rsi+OPA_ROWS]
+    add eax,15
+    shr eax,4
+    GRID eax,r8w,1
+    ret
+
 ; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
 ; k_x_cvf_q5kg), then k_x_gm_q80
 p_xgm6:
@@ -684,6 +737,164 @@ p_xgm6:
     mov eax,0
     setbe al
 .r: ret
+
+%ifdef OPS_DRAFT
+; ---- the experts' Q8_0 rows made once, at load, where the card has the room (prog.asm keep_rows): Q5_K and Q6_K
+; down matrices (x_mg_grp), IQ4_XS gate and up ones (exact_q4_args.inc x4_gu); in a file of Qwen's
+%define KEEP_MAX        160
+global pack_keep_of, pack_keep_add
+; pack_keep_of(rdi = tensor record) -> eax 1, rdx the rows' bytes, ecx a row's; or 0
+pack_keep_of:
+    call x_keep_on
+    jz .no
+    cmp dword [rdi+TR_LAY],LAY_GGUF
+    jne .no
+    mov eax,[rdi+TR_NLEN]
+    cmp eax,24
+    jb .no
+    add rax,[rdi+TR_NAME]
+    cmp dword [rax-12],'_exp'           ; "blk.N.ffn_down_exps.weight"
+    jne .no
+    cmp dword [rdi+TR_TYPE],WT_IQ4_XS
+    je .gu
+    cmp dword [rdi+TR_TYPE],WT_Q5_K
+    je .down
+    cmp dword [rdi+TR_TYPE],WT_Q6_K
+    jne .no
+.down:
+    cmp dword [rax-16],'down'
+    jne .no
+    jmp .k
+.gu:
+    cmp dword [rax-16],'down'
+    je .no
+.k: call x_mtp                          ; (Qwen4's own layer for drafts: a few tokens at a time)
+    jnz .no
+    mov rax,[rdi+TR_NE0]
+    test rax,rax
+    jz .no
+    test eax,255
+    jnz .no
+    call x_q8_stride
+    mov ecx,eax
+    mov rdx,[rdi+TR_NE1]
+    imul rdx,rax
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+; x_mtp(rdi = a tensor record, "blk.N.ffn_*_exps.weight") -> ZF clear: block N is the one after the model's
+; layers (it has a "blk.N.nextn.eh_proj.weight").  Keeps rdi
+x_mtp:
+    push rdi
+    push rbx
+    sub rsp,72
+    mov rsi,[rdi+TR_NAME]
+    mov ecx,[rdi+TR_NLEN]
+    cmp ecx,40
+    ja .no
+    mov rdi,rsp
+    mov eax,4                           ; to the second dot
+.c: movzx edx,byte [rsi+rax]
+    inc eax
+    cmp edx,'.'
+    je .n
+    cmp eax,ecx
+    jb .c
+    jmp .no
+.n: mov ecx,eax
+    mov ebx,eax
+    rep movsb
+    lea rsi,[rel x_eh]
+    mov ecx,x_eh_n
+    rep movsb
+    mov rdi,rsp
+    lea esi,[rbx+x_eh_n]
+    call t_find
+    test rax,rax
+    jmp .r
+.no:
+    xor eax,eax
+.r: lea rsp,[rsp+72]
+    pop rbx
+    pop rdi
+    ret
+x_eh:       db "nextn.eh_proj.weight"
+x_eh_n      equ $ - x_eh
+; pack_keep_add(rdi = a matrix's VA, rsi = its rows')
+pack_keep_add:
+    mov eax,[rel x_nkept]
+    cmp eax,KEEP_MAX
+    jae .r
+    lea rcx,[rel x_kepts]
+    shl eax,4
+    mov [rcx+rax],rdi
+    mov [rcx+rax+8],rsi
+    inc dword [rel x_nkept]
+.r: ret
+; x_keep_on() -> ZF clear: exact mode on a GPU that has read this kind of file so, or rows under test.  Keeps the registers
+x_keep_on:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    test dword [rel ops_mode],PM_EXACT
+    jz .r
+    push rcx
+    lea rcx,[rel x_keep_q4]
+    cmp dword [rel g_arch_buf+4],'4exp'
+    je x_new.in
+    lea rcx,[rel x_keep_q3]
+    cmp dword [rel g_arch_buf+4],'3moe'
+    je x_new.in
+    lea rcx,[rel x_keep_q35]
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je x_new.in
+    pop rcx
+    cmp eax,eax                         ; (ZF: no other kind)
+.r: ret
+; x_rkept(rax = a matrix's VA) -> rax its rows' or 0.  Keeps the others
+x_rkept:
+    push rcx
+    push rdx
+    lea rdx,[rel x_kepts]
+    mov ecx,[rel x_nkept]
+.l: dec ecx
+    js .no
+    cmp [rdx],rax
+    je .y
+    add rdx,16
+    jmp .l
+.y: mov rax,[rdx+8]
+    jmp .r
+.no:
+    xor eax,eax
+.r: pop rdx
+    pop rcx
+    ret
+; the launch that makes them: the experts' kernels, over a whole matrix
+p_x_keep:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],1
+    sete al
+    ret
+a_x_keep:
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W1]
+    mov [rdi+0x168],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x170],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x174],eax
+    mov eax,[rsi+OPA_LDY]
+    mov [rdi+0x178],eax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x17c],eax
+    add eax,15
+    shr eax,4
+    QG rcx, eax, 1, 1
+    ret
+%endif
 
 ; x_q8_stride(eax = K) -> rax: a Q8_0 row's bytes (K codes, K / 32 fp16), 16-aligned
 x_q8_stride:
@@ -1013,6 +1224,19 @@ P_NEW p_h_gv64
 P_NEW p_go_few
 P_NEW p_go_norm_qf
 
+; p_sl_gr, p_sl_mv: with several requests at a time (hl_lanes, runtime/ops/slots.inc) a matrix that no tile
+; takes (a vocabulary that isn't a multiple of 64, in the head for all of them): a token after the other
+p_sl_gr:
+    cmp dword [rel hl_lanes],2
+    jae p_gr_n
+    xor eax,eax
+    ret
+p_sl_mv:
+    cmp dword [rel hl_lanes],2
+    jae p_x_mv_n
+    xor eax,eax
+    ret
+
 ; p_gw_fit(rdi = OPA) -> ZF clear: a prompt's matrix takes exact_gemmw.inc's tiles of 128 rows
 ; sooner than exact_gemms.inc's of 64, by the rounds in which the SMs, one tile each, are
 ; done: a tile of 128 takes 1.54 of the other's time. Keeps the registers but the flags
@@ -1100,6 +1324,11 @@ x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q3:      dd 1, 58,  1, 142,  -1
 x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1
+%ifdef OPS_DRAFT
+x_keep_q4:      dd 1, 142,  -1          ; (the L40S: a card of 24 GB has no room for them)
+x_keep_q3:      dd -1
+x_keep_q35:     dd 1, 142,  -1
+%endif
 %ifdef XM_XT
 x_gl_q4:        dd 1, 58,  0, 80,  1, 142,  -1
 x_gl_q3:        dd 1, 58,  1, 142,  -1
@@ -1136,7 +1365,9 @@ x_newn_ran:
     dd '35mo', 1, 142
     dd 0
 %ifdef SASS_SM120
-x_ran120:                               ; Blackwell's cards, the same way (2)
+x_ran120:                               ; Blackwell's cards, the same way (2): an RTX PRO 4500 (82)
+    dd 'tron', 2, 82                    ; Nemotron 3.5 Lightning (not Nemotron 3 Nano 4B: mamba_args.inc p_nh)
+    dd 'a4', 2, 82                      ; Gemma 4 26B-A4B (gm_ran120 has its width)
     dd 0
 %endif
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
@@ -1254,13 +1485,19 @@ p_xmg:
 p_xwv_few:                              ; p_xwv, p_xmg, but no prompt's chunk (p_xgm, p_xmg_grp)
     call p_xwv
     jmp p_xmg_few.few
+section .data
+align 4
+global x_list_rows                      ; the experts' lists from so many tokens on, a GEMV for each token and route below
+x_list_rows:    dd XM_GEMM_ROWS         ; (runtime/ops/slots.inc: fewer, where they are of several requests)
+section .text
 p_xmg_few:
     call p_xmg
 .few:
     test eax,eax
     jz .r
     xor eax,eax
-    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    mov ecx,[rel x_list_rows]
+    cmp [rdi+OPA_ROWS],ecx
     setb al
 .r: ret
 
@@ -1524,7 +1761,8 @@ p_xmg_grp:
     test eax,eax
     jz .r
     xor eax,eax
-    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    mov ecx,[rel x_list_rows]
+    cmp [rdi+OPA_ROWS],ecx
     jb .r
     mov ecx,[rdi+OPA_M]
     or ecx,[rdi+OPA_K]
@@ -1617,11 +1855,20 @@ x_mg_grp:
     mov eax,[rbx+MOA_NEXP]
     mov [rsp+12],eax                    ; experts a pass
     mov dword [rsp+16],0                ; the pass's first
+    mov qword [rsp+24],0                ; the rows kept (x_rkept)
     cmp dword [rbx+OPA_WT2],WT_Q4_K
     je .pass
     mov eax,[rbx+OPA_M]
     call x_q8_stride
     mov [rsp+8],eax
+%ifdef OPS_DRAFT
+    mov rax,[rbx+OPA_W2]
+    call x_rkept
+    mov [rsp+24],rax
+    test rax,rax
+    jnz .pass                           ; (every expert in one)
+    mov eax,[rsp+8]
+%endif
     mov ecx,[rbx+OPA_K]
     imul rcx,rax
     mov eax,XM_CV
@@ -1640,6 +1887,8 @@ x_mg_grp:
 .n: mov [rsp+20],eax                    ; the pass's experts
     cmp dword [rbx+OPA_WT2],WT_Q4_K
     je .q4
+    cmp qword [rsp+24],0
+    jne .kept
     cmp dword [rbx+OPA_WT2],WT_Q5_K
     je .cv5
     QNEW k_x_cvf_q6kg, 136, 0x400, 128, 0, 0
@@ -1668,6 +1917,15 @@ x_mg_grp:
     jz .r
     mov r15,rax
     mov rax,[rel xm_cv]
+    jmp .dn
+.kept:
+    call .words
+    jz .r
+    call x_gm_q80l
+    test rax,rax
+    jz .r
+    mov r15,rax
+    mov rax,[rsp+24]
     jmp .dn
 .q4:
     call .words
@@ -1782,13 +2040,17 @@ x_mg_grp:
 
 section .bss
 xm_q8:          resq 1
+%ifdef OPS_DRAFT
+x_kepts:        resq 2 * KEEP_MAX       ; a matrix's VA, its rows'
+x_nkept:        resd 2
+%endif
 xm_gr:          resq 1                  ; x_mgr's
 xm_xs:          resq 1
 xm_xsum:        resq 1
 xm_cnt:         resq 1
 xm_tile:        resq 1                  ; the lists' GEMM: tokens a tile, rows a tile
 xm_rtile:       resq 1
-xm_placed:      resq 1                  ; .. 1: its CTAs are k_x_nm_tiles' places
+xm_placed:      resq 1                  ; .. 1, 4: its CTAs are k_x_nm_tiles' places
 xm_places:      resq 1
 xm_list:        resq 1
 xm_tiles:       resq 1                  ; their tiles' words, how many, and the experts they're of

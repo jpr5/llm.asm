@@ -52,6 +52,13 @@ What the fragments state, and where it was read:
   models safely and responsibly and comply with all applicable law),
   which the notice passes on. The `USAGE_POLICY` file was read through a
   summarising fetch; the model card itself was not read here.
+- Muse Glimmer 1.5 30B (`meta-models/Muse-Glimmer-1.5-30B`, GGUF file from
+  `meta-models/Muse-Glimmer-1.5-30B-GGUF` at 916bf4e): both repositories have
+  the Apache License 2.0 as their `LICENSE`, word for word, no `NOTICE` file,
+  and the same `USAGE_POLICY.md`: a list of uses that Meta forbids, for
+  whoever uses the model or lets others use it. Both files and the model
+  card were read on December 25, 2026. The notice links to the policy, and
+  so does `gpu/README.md`; an AMI's description names it.
 - Granite 4.0-H, 4.1 and 4.2 (`ibm-granite/granite-4.0-h-micro-GGUF` and
   the other `ibm-granite/granite-4.*-GGUF` repositories): `license:
   apache-2.0` in the cards and `general.license` `apache-2.0` in the GGUF

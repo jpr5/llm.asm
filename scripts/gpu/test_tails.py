@@ -20,6 +20,7 @@ gave it one row of v, 16 KB of the 528 KB Qwen3.5-4B needs, and an L4 took a
 page fault.)
 """
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -27,6 +28,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "trace"))
 from as_ada import as_ada  # noqa: E402
+sys.path.insert(0, HERE)
+from longer import longer  # noqa: E402
 OUT, Q3, Q35, Q35X = [os.path.abspath(a) for a in sys.argv[1:5]]
 IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_code_end",
           "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
@@ -40,15 +43,6 @@ bad = 0
 def symbols(prog):
     r = subprocess.run(["nm", "-n", prog], capture_output=True, text=True, check=True).stdout
     return [(int(a, 16), n) for a, _, n in (x.split() for x in r.splitlines()) if "." not in n]
-
-
-def long_context(gguf, key, out):
-    """the file with 4096 positions (the synthetic Qwen3 file has 512)"""
-    b = bytearray(open(gguf, "rb").read())
-    i = b.index(key.encode())
-    assert b.count(key.encode()) == 1 and struct.unpack_from("<I", b, i + len(key))[0] == 4     # a u32
-    struct.pack_into("<I", b, i + len(key) + 4, 4096)
-    open(out, "wb").write(b)
 
 
 def ids(n):
@@ -142,30 +136,33 @@ def check(name, ok, info=""):
 
 
 def main():
-    long_context(Q3, "qwen3.context_length", OUT + "/q3.gguf")
+    for f, to in ((Q3, "q3"), (Q35, "q35"), (Q35X, "q35x")):       # (the generated files have 512 positions)
+        shutil.copyfile(f, OUT + "/%s.gguf" % to)
+        longer(OUT + "/%s.gguf" % to, 4096)
     a10, l4 = OUT + "/tieops-trace", OUT + "/tieops-trace-ada"
     as_ada(a10, l4)
     syms = symbols(a10)
     prompts = [(1, 512), (513, 512), (1025, 512), (1537, 512)] + [(k * c + 1, c) for c in (1, 2, 7, 8, 9, 64, 100, 256, 511) for k in (1, 2)]
     near = [(512, 512), (514, 512), (1024, 512), (1026, 512)]
-    for fam, model in (("qwen3", OUT + "/q3.gguf"), ("qwen35", Q35)):
+    for fam, model in (("qwen3", OUT + "/q3.gguf"), ("qwen35", OUT + "/q35.gguf")):
         for gpu, prog in (("ga10x", a10), ("ada", l4)):
             for mode in (0, 1):
                 pairs, wrong = 0, []
                 for n, c in prompts + near:
-                    trace(prog, Q35X if fam == "qwen35" and mode else model, n, c, mode)
+                    trace(prog, OUT + "/q35x.gguf" if fam == "qwen35" and mode else model, n, c, mode)
                     p, w = misread(launches(syms))
                     pairs += p
                     wrong += ["%d tokens in chunks of %d: %s" % (n, c, x) for x in w]
                 check("%s %s %s: %d prompts, %d fused products" % (fam, gpu, "exact" if mode else "fast", len(prompts + near), pairs), not wrong, "; ".join(wrong[:3]))
                 if fam == "qwen3" and gpu == "ada" and not mode:
                     check("  (the fused product is in these streams)", pairs > 0)
-    for fam, model, at in (("qwen3", OUT + "/q3.gguf", 8), ("qwen35", Q35X, 12)):
+    for fam, model, at in (("qwen3", OUT + "/q3.gguf", 8), ("qwen35", OUT + "/q35x.gguf", 12)):
         trace(a10, model, 3, 512, 1, 2)
         check("%s exact: the next id is where the host reads it" % fam, next_token(launches(syms), at))
     # Qwen3.5's decode attention from position 1024 on: a one-token tail there, steps across it, and
     # chunks of 2 to 4 tokens past 512
     head256(OUT + "/q35-256.gguf")
+    longer(OUT + "/q35-256.gguf", 4096)
     for gpu, prog in (("ga10x", a10), ("ada", l4)):
         n, wrong = 0, []
         for m, c, gen in ((1025, 512, 1), (1024, 512, 3), (1020, 512, 8), (1537, 512, 2), (514, 512, 1), (516, 512, 1), (1028, 512, 1)):

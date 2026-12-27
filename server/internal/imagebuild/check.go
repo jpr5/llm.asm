@@ -1,5 +1,5 @@
-// Package imagebuild checks a model file and builds images of it, as scripts/tie does
-// with a checkout, Python and Docker, but from what a release has published.
+// Package imagebuild checks a model file and builds images of it, from what a
+// release has published (Build), or in a checkout what a release publishes (Row).
 package imagebuild
 
 import (
@@ -20,7 +20,7 @@ type Report struct {
 	Quant  string
 	Layers int64
 	Notes  []string
-	JSON   *Object // the report as scripts/tie prints it (check --json) and BUILD.JSON has it
+	JSON   *Object // the report as tie prints it (check --json) and BUILD.JSON has it
 	// Fixed is the known chat template that has to take the place of the file's own.
 	Fixed []byte
 }

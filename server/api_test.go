@@ -34,6 +34,8 @@ type fakeEngine struct {
 	mu       sync.Mutex
 	last     *GenRequest
 	calls    int
+	events   [][]CallEvent // a CALL frame before each token (toolcalls_test.go)
+	notes    string
 	// Score: scores(group, candidate) is the candidate's log-probability
 	// (default -(candidate + 1)); lastScore is the request.
 	scores    func(g, c int) float64
@@ -44,6 +46,7 @@ type fakeEngine struct {
 	started   chan struct{} // closed on first Generate, if set
 	once      sync.Once
 	hold      chan struct{} // Generate waits until it is closed, if set
+	kept      *uint32       // the engine keeps prompts: so many tokens of one that has an owner
 }
 
 func newFake(tokens ...string) *fakeEngine {
@@ -57,7 +60,11 @@ func newFake(tokens ...string) *fakeEngine {
 
 func (f *fakeEngine) Ready() bool { return f.ready.Load() }
 func (f *fakeEngine) Info() ReadyInfo {
-	return ReadyInfo{Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch, Tmpl: f.tmpl}
+	features := uint32(0)
+	if f.kept != nil {
+		features = readyKeepsPrompt
+	}
+	return ReadyInfo{Features: features, Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch, Tmpl: f.tmpl}
 }
 
 func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
@@ -79,6 +86,9 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 		return nil, f.err
 	}
 	d := &Done{Stop: f.stop, NPrompt: 10, PrefillNS: 1e6, DecodeNS: 2e6}
+	if f.kept != nil && req.Owner != nil {
+		d.Kept, d.Cached = true, *f.kept
+	}
 	if f.prompt != nil {
 		d.NPrompt = uint32(len(f.prompt))
 		if req.OnPrompt != nil {
@@ -113,6 +123,12 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 				}
 			}
 			req.OnLogprobs(lp)
+		}
+		if i == 0 && f.notes != "" {
+			req.OnNotes(f.notes)
+		}
+		if i < len(f.events) && len(f.events[i]) > 0 {
+			req.OnCall(f.events[i])
 		}
 		if err := onToken(uint32(i), b); err != nil {
 			d.Stop = stopCancelled
@@ -250,7 +266,7 @@ func TestChatValidation(t *testing.T) {
 		{"unknown model", `{"model":"gpt-4",` + user + `}`, 404, "model_not_found"},
 		{"n=2", `{"n":2,` + user + `}`, 400, "invalid_value"},
 		{"stop", `{"stop":["x"],` + user + `}`, 400, "unsupported_parameter"},
-		{"tools", `{"tools":[{"type":"function"}],` + user + `}`, 400, "unsupported_parameter"},
+		{"tools", `{"tools":[{"type":"function"}],` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs without logprobs", `{"top_logprobs":2,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs 21", `{"logprobs":true,"top_logprobs":21,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs -1", `{"logprobs":true,"top_logprobs":-1,` + user + `}`, 400, "invalid_value"},
@@ -679,16 +695,16 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	if c.QueueSize != 3 || c.Threads != 16 || c.RequestTimeout != 7*time.Second || c.ModelPath != "/m.asmbin" || c.DefaultTopP != 0.5 {
 		t.Fatalf("%+v", c)
 	}
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 2048 -t 16 --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 8192 -t 16 --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = "--fast-prompt"
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 2048 -t 16 --fast-prompt --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 8192 -t 16 --fast-prompt --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = ""
 	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
-	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 2048 -t %d --worker", defaultThreads(cpuCount()))
+	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 8192 -t %d --worker", defaultThreads(cpuCount()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
 	}

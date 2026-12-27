@@ -12,8 +12,8 @@ import (
 	"llm-asm/server/internal/decimal"
 )
 
-// Text as scripts/tie writes it, so that both programs print the same lines and
-// write the same BUILD.JSON.
+// Text as Python writes it: BUILD.JSON was a Python script's first, and the same input
+// still gives the same bytes.
 
 // decode reads UTF-8 as Python's errors="replace" does: one U+FFFD for each
 // longest piece that could have begun a character (Go would write one a byte).

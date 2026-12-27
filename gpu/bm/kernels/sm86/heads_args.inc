@@ -620,6 +620,11 @@ section .data
 align 8
 hl_join:        dq 0                    ; the join's memory (HL_BYTES); hl_asked: asked for before
 hl_asked:       dd 0
+global hl_lanes, hl_lane, hl_lane_bytes, hl_among
+hl_lane_bytes:  dd HL_LANE
+hl_lanes:       dd 1                    ; as many may run side by side (two tokens of one request, or runtime/ops/slots.inc's
+hl_lane:        dd 0                    ; requests), and which one's the launch at hand is, times HL_LANE
+hl_among:       dd 1                    ; the requests that share the GPU's SMs (runtime/ops/slots.inc: theirs run side by side)
 hl_from:        dd -1                   ; the position from which the model recorded last takes them
 section .text
 ; hl_regime(edi = position) -> eax 1: from here on (pack_regime)
@@ -696,14 +701,16 @@ p_hl:
     push rdx
     push rcx
     sub rsp,8
-    mov edi,HL_BYTES + HL_LANE
+    call hl_size
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .a
     mov [rel hl_join],rax
-    mov rdi,rax
-    mov edx,HL_BYTES + HL_LANE
+    mov rcx,rax
+    call hl_size
+    mov edx,edi
+    mov rdi,rcx
     call zero_dev                       ; the arrivals: 0 between launches
 .a: add rsp,8
     pop rcx
@@ -717,6 +724,12 @@ p_hl:
 .r: ret
 .no:
     xor eax,eax
+    ret
+
+; hl_size() -> edi: the join's memory for hl_lanes tokens
+hl_size:
+    imul edi,[rel hl_lanes],HL_LANE
+    add edi,HL_BYTES
     ret
 
 %macro P_HL 2                           ; %1: %2 (one token's fused rows before these) and p_hl
@@ -800,7 +813,8 @@ a_hl_256:
     shr eax,1
     add r8d,r8d
 .h: mov [rdi+0x198],eax
-    mov rax,[rel hl_join]
+    mov eax,[rel hl_lane]
+    add rax,[rel hl_join]
     mov [rdi+0x1a0],rax
     jmp hl_share
 
@@ -849,13 +863,16 @@ a_hl:
 .f: mov [rdi+0x1ec],eax
     pop r12
     pop rbx
-    mov rax,[rel hl_join]
+    mov eax,[rel hl_lane]
+    add rax,[rel hl_join]
     mov [rdi+0x1a0],rax
     mov r8d,[rsi+ATA_NKV]
 hl_share:                               ; r8d parts, each S CTAs: a CTA an SM, HL_CTAS at most
     push rdx
     push r8
     mov eax,[rel ops_ctx+OC_SMS]
+    xor edx,edx
+    div dword [rel hl_among]
     xor edx,edx
     div r8d
     cmp eax,HL_CTAS

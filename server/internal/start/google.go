@@ -49,6 +49,10 @@ func (google) Machine(s *Server) string {
 	return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk"
 }
 
+func (google) Ends(s *Server) string {
+	return fmt.Sprintf("Google Cloud deletes it %s after its start, with its disk, whatever runs on it.  tie stop %s then removes its network, which costs nothing", s.Off(), s.Name)
+}
+
 func mark(s *Server) string { return Tag + "=" + s.Name }
 
 // with adds the project and the user to a command, so that neither is a silent default.
@@ -166,6 +170,9 @@ func (google) Price(_ context.Context, s *Server) (float64, string) {
 func (g google) Create(s *Server, init string) ([][]string, error) {
 	vm := []string{"compute", "instances", "create", s.Name, "--zone=" + s.Zone, "--machine-type=" + s.Size, "--maintenance-policy=TERMINATE",
 		"--boot-disk-type=pd-balanced", "--no-service-account", "--no-scopes", "--labels=" + mark(s), "--metadata-from-file=user-data=" + init}
+	if s.OffAfter > 0 {
+		vm = append(vm, fmt.Sprintf("--max-run-duration=%dm", s.OffAfter), "--instance-termination-action=DELETE")
+	}
 	if s.Kind == NoOS {
 		vm = append(vm, "--image="+base(s.Image), "--confidential-compute-type=TDX", "--no-shielded-secure-boot", "--network-interface=subnet="+s.Name+",nic-type=GVNIC")
 		if i := strings.Index(s.Image, "/"); i > 0 { // PROJECT/IMAGE

@@ -27,9 +27,17 @@
 ;     (/v1/embeddings) for an embedding model, which answers nothing else.
 ;   - One TOKEN frame per generated token, with its id and its bytes; with
 ;     PROMPT the prompt's ids first (replay receipts, docs/RECEIPTS.md).
-;   - One request at a time (one slot); READY says so (with --slots: 1).
+;   - One request at a time (one slot), or up to N of them with --slots N where
+;     the model engine has passes for several (gpu/bm/many.inc); READY says how
+;     many there are.  A SCORE or a POINT runs alone, when no slot has a request.
 ;   - Every request starts from an empty cache: without --slots a GENERATE
-;     must carry RESET (the front end always sets it).
+;     must carry RESET (the front end always sets it). With one exception: a
+;     GENERATE that says whose prompt it is (OWNER: 32 bytes at its end, the
+;     front end's hash of who asks) starts behind what the same owner's last
+;     prompt in this slot began with too, with the same bytes as from an empty cache
+;     (gpu/bm/runtime/ops/prefix.inc), and its DONE says how many tokens that
+;     was, a u32 more. One without an owner, or with another one, neither uses
+;     nor learns what is there.
 ;   - Sampling: temperature 0 is the GPU's argmax; above 0 the engine's CPU
 ;     sampler (TIE's sample_top_p) with the request's seed. A request with a
 ;     temperature above 0 must carry SEED (the engine reseeds per request).
@@ -94,12 +102,17 @@
 %define FT_ERROR        0x84
 %define FT_LOGPROBS     0x86
 %define FT_PROMPT       0x89
+%define FT_CALL         0x8A
+%define FT_NOTES        0x8B
 %define WF_RESET        1
 %define WF_THINK        2
 %define WF_SEED         4
 %define WF_LOGPROBS     8
 %define MAX_TOP         20              ; its top_n at most
 %define WF_PROMPT       64
+%define WF_OWNER        128             ; whose prompt it is: the payload's last 32 bytes
+%define READY_SCORE     1               ; READY's feature word: SCORE and POINT beside the others
+%define READY_KEEPS     2               ; a prompt's start is kept for its owner (WF_OWNER)
 %define RX_MAX          (1 << 20)
 %define TX_MAX          65536
 %define MAX_GEN         8192
@@ -110,15 +123,24 @@
 %define WS_CANCELLED    4
 %define WS_ERROR        5
 ; why a running request was stopped from the front end's side
+; with several slots, each one's request: GR_*, then these
+%define SQ_BUSY         GR_SIZE         ; u32
+%define SQ_MAXTOK       (GR_SIZE + 4)   ; u32 as the frame says it
+%define SQ_SIZE         (GR_SIZE + 16)
 %define WR_NONE         0
 %define WR_CANCEL       1
 %define WR_EOF          2
 %define WR_FATAL        3
 
 extern engine_load, engine_init, engine_info, engine_step, engine_cancel
-extern engine_frame, engine_front      ; a frame's request; the front end's table
+extern engine_file_ctx                 ; the model file's own context
+extern engine_frame, engine_front, engine_keeps ; a frame's request; the front end's table; a prompt's start is kept
 extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
 extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
+extern g_keep_ask                      ; how much exact mode may keep on the card
+extern g_ctx_ask                       ; the context asked for (gpu/bm/engine.asm)
+extern g_slots_ask, engine_slots       ; requests at a time: asked for, and there are
+extern many_open, many_cancel, many_prompt, many_full, many_step
 extern g_ctx                           ; the context the engine checks a prompt against
 extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
 extern g_ple                           ; Qwen4's second file: address, bytes
@@ -251,6 +273,7 @@ lv_main:
     cmp rax,MAX_SLOTS
     jg .bad_num
     mov byte [rel g_slots_mode],1
+    mov [rel g_slots_ask],eax
     jmp .arg
 .a_fast:
     mov dword [rel g_exact_ask],2
@@ -320,6 +343,24 @@ lv_main:
     jne .draft_ok
     mov dword [rel g_draft_ask],1
 .draft_ok:
+    ; TIE_KEEP_MB=N: exact mode keeps at most N MiB of converted weights on the card, for people who share it
+    ; between containers (docs/GPU-OPS.md; the answers are the same); what is no number: none
+    lea rdi,[rel s_env_keep]
+    call lv_env_get
+    test rax,rax
+    jz .keep_ok
+    cmp byte [rax],0
+    je .keep_ok
+    mov rdi,rax
+    call atou
+    mov ecx,1 << 20
+    test rax,rax
+    cmovs rax,[rel k_zero]
+    cmp rax,rcx
+    cmova rax,rcx
+    inc eax
+    mov [rel g_keep_ask],eax
+.keep_ok:
     cmp byte [rel g_worker],0
     jne .have_worker
     lea rdi,[rel s_usage]
@@ -345,6 +386,9 @@ lv_main:
     KPUTS `: the GPU engine drives the GPU from one CPU thread\n`
 .t_ok:
     call map_ple
+    mov rax,[rel g_ctx_arg]             ; -c: the engine makes a context for as many, if they fit (0: its own choice)
+    bts rax,62
+    mov [rel g_ctx_ask],rax
     call load_model
     ; the engine's context and the largest answer; -c caps the context
     lea rdi,[rel g_info]
@@ -356,6 +400,25 @@ lv_main:
     jz .cap
     cmp rcx,rax
     cmovb rax,rcx
+    jbe .cap
+    push rax
+    push rax
+    KPUTS "tie-gpu: -c "
+    mov rdi,[rel g_ctx_arg]
+    call kputu
+    KPUTS ": the context is "
+    mov rdi,[rel g_engine_ctx]
+    call kputu
+    call engine_file_ctx
+    cmp rax,[rel g_engine_ctx]
+    jne .less
+    KPUTS `, the model file's own\n`
+    jmp .said
+.less:
+    KPUTS `, the most that the engine has for this model file here\n`
+.said:
+    pop rax
+    pop rax
 .cap:
     mov [rel g_cap],rax
     mov [rel g_ctx],rax                 ; the engine's own checks: that context
@@ -374,8 +437,18 @@ lv_main:
     KPUTS "), answers up to "
     mov rdi,[rel g_maxgen]
     call kputu
+    call engine_slots
+    cmp eax,1
+    ja .several
     KPUTS ` tokens, one request at a time\n`
     call serve                          ; does not return
+.several:
+    mov [rel g_many],eax
+    KPUTS " tokens, requests at a time: "
+    mov edi,[rel g_many]
+    call kputu
+    KPUTS `\n`
+    call serve_many                     ; does not return
 
 ; die_arg(rdi = message, rsi = a word to name, or 0): exit 2
 die_arg:
@@ -655,7 +728,8 @@ send_tx:
     mov [rdi],esi
     mov byte [rdi+4],PROTO
     mov [rdi+5],al
-    mov word [rdi+6],0
+    mov ax,[rel g_tag]
+    mov [rdi+6],ax
     add esi,8
     call write_all
     add rsp,8
@@ -686,12 +760,16 @@ send_error:
     lea r12,[rel w_e0]
 .m: lea rdi,[rel g_tx+8]
     mov [rdi],ebx
+    mov edx,1024
+    mov eax,239                         ; a schema's: as the CPU engine cuts it
+    cmp ebx,14
+    cmove edx,eax
     xor ecx,ecx
 .len:
     cmp byte [r12+rcx],0
     je .copy
     inc ecx
-    cmp ecx,1024
+    cmp ecx,edx
     jb .len
 .copy:
     mov [rdi+4],ecx
@@ -717,7 +795,8 @@ fatal:
 
 ; send_ready(): as the CPU engine sends it (main.asm worker_main): nine
 ; numbers, then what the chat template needs (fe_ready), and with --slots
-; the slots (one)
+; the slots (one). When a prompt's start is kept: the slots always, and the
+; feature word
 send_ready:
     push rbx
     push r12
@@ -742,10 +821,24 @@ send_ready:
     mov dword [rbx+32],1
     lea rdi,[rbx+36]
     call [r12+FE_READY]
-    lea esi,[rax+36]
-    cmp byte [rel g_slots_mode],0
-    je .s
-    mov dword [rbx+rsi],1               ; slots
+    lea r12d,[rax+36]
+    call engine_keeps
+    mov esi,r12d
+    movzx ecx,byte [rel g_slots_mode]
+    or ecx,eax
+    jz .s
+    mov r12d,eax
+    push rsi
+    push rsi
+    call engine_slots
+    pop rsi
+    pop rsi
+    mov [rbx+rsi],eax                   ; slots
+    mov eax,r12d
+    add esi,4
+    test eax,eax
+    jz .s
+    mov dword [rbx+rsi],READY_KEEPS
     add esi,4
 .s: mov eax,FT_READY
     call send_tx
@@ -920,8 +1013,14 @@ generate:
     jb .e_field
     mov eax,[rbx]                       ; flags
     mov [rel g_flags],eax
-    test eax,~127
+    test eax,~255
     jnz .e_field
+    test eax,WF_OWNER                   ; (off the end: what follows sees a payload without it)
+    jz .no_owner
+    sub r15,32
+    cmp r15,32
+    jb .e_field
+.no_owner:
     mov eax,[rbx+4]                     ; max_tokens
     cmp eax,MAX_GEN
     ja .e_field
@@ -983,8 +1082,18 @@ generate:
     jz .no_ids
     mov eax,GRF_PROMPT
 .no_ids:
+    test dword [rel g_flags],WF_OWNER
+    jz .nobodys
+    or eax,GRF_OWNER
+    movdqu xmm0,[rbx+r15]
+    movdqu xmm1,[rbx+r15+16]
+    movdqu [rdi+GR_OWNER],xmm0
+    movdqu [rdi+GR_OWNER+16],xmm1
+.nobodys:
     mov [rdi+GR_FLAGS],rax
     mov dword [rel g_kind],1
+    cmp dword [rel g_many],0
+    jne .many
 .run:                                   ; rdi = the request, g_kind = its frame's type
     lea rax,[rel w_result]
     mov [rdi+GR_RESULT],rax
@@ -1079,7 +1188,17 @@ generate:
     mov [rdi+32],eax                    ; KV position: the tokens of this request
     mov rax,rcx
     mov [rdi+36],eax
-    SEND FT_DONE, 40
+    mov esi,40
+    cmp dword [rel g_kind],1
+    jne .send
+    test dword [rel g_flags],WF_OWNER   ; its owner hears how much was kept
+    jz .send
+    mov eax,[rel g_req+GR_CACHED]
+    mov [rdi+40],eax
+    mov esi,44
+.send:
+    mov eax,FT_DONE
+    call send_tx
     cmp qword [rel g_reason],WR_EOF
     je .eof
     cmp qword [rel g_reason],WR_FATAL
@@ -1094,6 +1213,36 @@ generate:
     KPUTS `tie-gpu: the GPU engine stopped\n`
     mov edi,5
     call plat_exit
+.many:                                  ; its slot's request (many.inc): many_run does the rest
+    mov rsi,rdi
+    movzx edi,word [rel g_tag]
+    call slot_of
+    mov r12,rax
+    mov rdi,rax
+    mov ecx,GR_SIZE / 8
+    rep movsq
+    lea rax,[rel w_result]
+    mov [r12+GR_RESULT],rax
+    lea rax,[rel w_emit]
+    mov [r12+GR_EMIT],rax
+    movzx ecx,word [rel g_tag]
+    mov [r12+GR_CTX],rcx
+    mov rdi,r12
+    mov rsi,rbx
+    mov rdx,r15
+    call many_open
+    mov edi,eax
+    mov rsi,[r12+GR_ERRMSG]
+    test eax,eax
+    jnz .refuse
+    mov dword [r12+SQ_BUSY],1
+    mov eax,[rel g_maxtok]
+    mov [r12+SQ_MAXTOK],eax
+    test eax,eax
+    jnz .ret
+    movzx edi,word [rel g_tag]          ; max_tokens 0: the prompt alone
+    call many_prompt
+    jmp .ret
 .e_field:   REFUSE 5, 0
 .no_continue: REFUSE 5, s_no_continue
 .no_seed:   REFUSE 5, s_no_seed
@@ -1106,6 +1255,251 @@ generate:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; Several slots (--slots N, and the engine has them): a frame names its slot, and between two passes of the
+; model the frames that have come are taken
+; ---------------------------------------------------------------------------
+; slot_of(edi = slot) -> rax = its SQ_*; keeps the rest
+slot_of:
+    imul eax,edi,SQ_SIZE
+    push rcx
+    lea rcx,[rel g_sq]
+    add rax,rcx
+    pop rcx
+    ret
+
+; serve_many(): until EOF (exit 0) or a fatal error
+serve_many:
+    sub rsp,40
+.next:
+    xor eax,eax                         ; anybody busy?
+    xor edi,edi
+.busy:
+    mov ecx,eax
+    call slot_of
+    mov eax,[rax+SQ_BUSY]
+    or eax,ecx
+    inc edi
+    cmp edi,[rel g_many]
+    jb .busy
+    test eax,eax
+    jz .read                            ; nobody: wait for a frame
+    mov dword [rsp],0                   ; stdin, POLLIN, no wait
+    mov dword [rsp+4],1
+    mov qword [rsp+8],0
+    mov qword [rsp+16],0
+    mov rdi,rsp
+    mov esi,1
+    lea rdx,[rsp+8]
+    xor r10d,r10d
+    xor r8d,r8d
+    mov eax,SYS_PPOLL
+    syscall
+    test rax,rax
+    jle .pass
+.read:
+    lea rdi,[rel g_hdr]
+    mov esi,8
+    call read_exact
+    test rax,rax
+    jz .eof
+    mov edi,11
+    cmp rax,8
+    jb .fatal
+    mov edi,2
+    cmp byte [rel g_hdr+4],PROTO
+    jne .fatal
+    mov edi,3
+    mov eax,[rel g_hdr]
+    cmp eax,RX_MAX
+    ja .fatal
+    mov [rel g_rx_len],rax
+    lea rdi,[rel g_rx]
+    mov rsi,rax
+    call read_exact
+    mov edi,11
+    cmp rax,[rel g_rx_len]
+    jb .fatal
+    movzx edi,word [rel g_hdr+6]
+    mov [rel g_tag],di
+    cmp edi,[rel g_many]
+    jae .bad_header
+    call slot_of
+    mov ecx,[rax+SQ_BUSY]
+    movzx eax,byte [rel g_hdr+5]
+    cmp eax,FT_CANCEL
+    je .cancel
+    cmp eax,FT_SPEC
+    je .spec
+    cmp eax,FT_GENERATE
+    je .generate
+    cmp eax,FT_SCORE
+    je .alone
+    cmp eax,FT_POINT
+    je .alone
+    mov edi,4
+    jmp .refuse
+.cancel:
+    cmp qword [rel g_rx_len],0
+    jne .bad_header
+    test ecx,ecx
+    jz .next                            ; its request ended just before
+    movzx edi,word [rel g_tag]
+    call many_cancel
+    jmp .next
+.generate:
+    mov edi,13
+    test ecx,ecx
+    jnz .refuse
+    call generate
+    jmp .next
+.alone:                                 ; SCORE, POINT: no slot has a request
+    xor edi,edi
+.free:
+    call slot_of
+    cmp dword [rax+SQ_BUSY],0
+    jne .not_now
+    inc edi
+    cmp edi,[rel g_many]
+    jb .free
+    movzx edi,byte [rel g_hdr+5]        ; (FT_SCORE, FT_POINT: GK_SCORE, GK_POINT)
+    call vectors
+    jmp .next
+.not_now:
+    mov edi,13
+    jmp .refuse
+.spec:
+    lea rsi,[rel s_no_spec]
+    mov edi,5
+    call send_error
+    jmp .next
+.bad_header:
+    mov edi,1
+.refuse:
+    xor esi,esi
+    call send_error
+    jmp .next
+.pass:
+    call many_step
+    call many_ended
+    jmp .next
+.eof:
+    mov qword [rel g_reason],WR_EOF
+    call .stop
+    xor edi,edi
+    call plat_exit
+.fatal:
+    mov [rel g_fatal_code],edi
+    mov qword [rel g_reason],WR_FATAL
+    call .stop
+    mov word [rel g_tag],0
+    mov edi,[rel g_fatal_code]
+    jmp fatal
+.stop:                                  ; every request ends here
+    push rbx
+    xor ebx,ebx
+.s: mov edi,ebx
+    call slot_of
+    cmp dword [rax+SQ_BUSY],0
+    je .s_n
+    mov edi,ebx
+    call many_cancel
+.s_n:
+    inc ebx
+    cmp ebx,[rel g_many]
+    jb .s
+    call many_step
+    call many_ended
+    pop rbx
+    ret
+
+; many_ended(): DONE, or ERROR, for each request that has ended
+many_ended:
+    push rbx
+    push r12
+    sub rsp,8
+    xor r12d,r12d
+.l: mov edi,r12d
+    call slot_of
+    mov rbx,rax
+    cmp dword [rbx+SQ_BUSY],0
+    je .n
+    cmp dword [rbx+GR_DONE],0
+    je .n
+    mov dword [rbx+SQ_BUSY],0
+    mov [rel g_tag],r12w
+    mov edi,WE_NOT_FINITE
+    lea rsi,[rel s_not_finite]
+    cmp dword [rbx+GR_STATUS],GEN_NOT_FINITE
+    je .error
+    mov edi,WE_FAILED
+    lea rsi,[rel s_failed]
+    cmp dword [rbx+GR_STATUS],GEN_FAILED
+    je .error
+    mov rax,[rbx+GR_STOP]
+    mov ecx,WS_EOS
+    cmp eax,GS_STOP
+    je .stop
+    cmp eax,GS_LENGTH
+    jne .cancelled
+    mov edi,r12d
+    call many_full                      ; the context was full before max_tokens
+    mov ecx,WS_MAXTOK
+    test eax,eax
+    jz .stop
+    mov ecx,WS_CTX_FULL
+    jmp .stop
+.cancelled:
+    mov ecx,WS_CANCELLED
+    cmp qword [rel g_reason],WR_FATAL
+    jne .stop
+    mov ecx,WS_ERROR
+.stop:
+    lea rdi,[rel g_tx+8]
+    mov [rdi],ecx
+    xor eax,eax
+    cmp ecx,WS_CANCELLED
+    jb .flags
+    cmp qword [rbx+GR_NGEN],0
+    jne .flags
+    mov eax,2                           ; stopped in the prompt: nothing kept
+.flags:
+    mov [rdi+4],eax
+    mov rax,[rbx+GR_NPROMPT]
+    mov [rdi+8],eax
+    mov rcx,[rbx+GR_NGEN]
+    mov [rdi+12],ecx
+    mov rdx,[rbx+GR_PREFILL_NS]
+    mov [rdi+16],rdx
+    mov rdx,[rbx+GR_DECODE_NS]
+    mov [rdi+24],rdx
+    add eax,ecx
+    mov rcx,[rel g_cap]                 ; (a full context's last token is not in it)
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [rdi+32],eax
+    mov rax,rcx
+    mov [rdi+36],eax
+    mov esi,40
+    test qword [rbx+GR_FLAGS],GRF_OWNER ; (as in generate)
+    jz .send
+    mov eax,[rbx+GR_CACHED]
+    mov [rdi+40],eax
+    mov esi,44
+.send:
+    mov eax,FT_DONE
+    call send_tx
+    jmp .n
+.error:
+    call send_error
+.n: inc r12d
+    cmp r12d,[rel g_many]
+    jb .l
+    add rsp,8
+    pop r12
     pop rbx
     ret
 
@@ -1126,6 +1520,8 @@ vectors:
     xor eax,eax
     rep stosb
     lea rdi,[rel g_req]
+    movzx eax,word [rel g_tag]          ; (its slot: 0 but with several)
+    mov [rdi+GR_CTX],rax
     jmp generate.run
 
 ; ---------------------------------------------------------------------------
@@ -1133,9 +1529,10 @@ vectors:
 ; also from the model engine between prompt chunks)
 ; w_emit(rdi = ctx, rsi = bytes, rdx = n, ecx = id) -> 0: one TOKEN frame
 ; w_result(rdi = ctx, esi = type, rdx = payload, ecx = bytes): a SCORED, HIDDEN,
-; PROMPT or LOGPROBS frame
+; PROMPT, LOGPROBS, CALL or NOTES frame
 ; ---------------------------------------------------------------------------
 w_emit:
+    mov [rel g_tag],di                  ; (GR_CTX: its slot)
     push rbx
     push r12
     push r13
@@ -1150,7 +1547,8 @@ w_emit:
     mov [rbx],eax
     mov byte [rbx+4],PROTO
     mov byte [rbx+5],FT_TOKEN
-    mov word [rbx+6],0
+    mov ax,[rel g_tag]
+    mov [rbx+6],ax
     mov [rbx+12],r13d
     lea rdi,[rbx+16]
     mov rsi,r12
@@ -1167,11 +1565,16 @@ w_emit:
     ret
 
 w_result:
+    mov [rel g_tag],di
     push rbx
     mov ebx,esi
     cmp ebx,FT_PROMPT
     je .copy
     cmp ebx,FT_LOGPROBS                 ; (its TOKEN counts)
+    je .copy
+    cmp ebx,FT_CALL                     ; (so does a call's)
+    je .copy
+    cmp ebx,FT_NOTES
     je .copy
     inc qword [rel g_ngen]
 .copy:
@@ -1225,7 +1628,8 @@ w_poll:
     jne .fatal
     cmp dword [rbx],0
     jne .fatal
-    cmp word [rbx+6],0
+    mov ax,[rel g_tag]
+    cmp [rbx+6],ax
     jne .fatal
     mov qword [rel g_reason],WR_CANCEL
     jmp .yes
@@ -1307,6 +1711,8 @@ s_e_num:        db "not a number in range", 0
 s_env_exact:    db "TIE_EXACT=", 0
 s_env_fast:     db "TIE_FAST=", 0
 s_env_draft:    db "TIE_DRAFT=", 0
+s_env_keep:     db "TIE_KEEP_MB=", 0
+k_zero:         dq 0
 s_e_exact:      db "tie-gpu: not starting: TIE_EXACT=1 asks for exact mode and ENGINE_ARGS names a fast one: leave one of them out", 10, 0
 s_e_memshare:   db "one worker drives one GPU: more than one worker (WORKERS above 1) is not supported", 0
 s_e_nomodel:    db "no model: -m FILE.gguf", 0
@@ -1375,3 +1781,8 @@ g_flags:        resd 1
 g_kind:         resd 1                  ; the running request's frame: 1, GK_SCORE, GK_POINT
 g_worker:       resb 1
 g_slots_mode:   resb 1
+alignb 8
+g_many:         resd 1                  ; slots, when there are more than one; else 0
+g_tag:          resw 1                  ; the slot that the frames sent now are for
+alignb 8
+g_sq:           resb SQ_SIZE * MAX_SLOTS

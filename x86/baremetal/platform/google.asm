@@ -38,6 +38,7 @@
 %define PCRS            0xFBFF          ; 0-9 and 11-15
 %define NDIG            4
 
+extern attest_take
 extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len, g_tsc_stall_hz
 extern acpi_find, kputs, g_ob, ob_s, ob_u, ob_json, k_memeq
 extern g_pg_on, g_pg_sha, g_ple_mem, g_ple_len
@@ -636,6 +637,9 @@ attest_http:
     mov     rsi, r12
     call    which_receipt
     test    rax, rax
+    jnz     .r
+    call    attest_take                 ; evidence without the token: not always
+    test    eax, eax
     jnz     .r
     lea     rdi, [rel g_att_nonce]
     mov     rsi, r13

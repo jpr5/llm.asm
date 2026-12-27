@@ -564,32 +564,23 @@ a_ink_attn1:
     mov eax,[rsi+ATA_NH]
     GRID eax,1,1
     ret
-; k_x_attn_iq: a group of four query heads or fewer, caches of whole eights of rows and 64 chunks at most
-p_ink_attq:
+; k_x_attn_ic: caches of 32,768 positions at most
+p_ink_attc:
     call p_ink_att
     test eax,eax
     jz .r
     xor eax,eax
-    test dword [rdi+ATA_KVSTRIDE],8 * 512 - 1
-    jnz .r
-    cmp dword [rdi+ATA_KVSTRIDE],64 * 512 * 512
-    ja .r
-    mov ecx,[rdi+ATA_NKV]
-    shl ecx,2
-    cmp [rdi+ATA_NH],ecx
+    cmp dword [rdi+ATA_KVSTRIDE],32768 * 512
     setbe al
 .r: ret
-a_ink_attq:
+a_ink_attc:
     call a_ink_attnf
-    mov eax,[rdi+0x198]
-    mov [rdi+0x1ac],eax                 ; the group
-    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
-    mov eax,[rsi+ATA_NKV]
-    mov r8d,[rsi+OPA_ROWS]
-    add r8d,7
-    shr r8d,3
-    GRID eax,r8w,1
-    ret
+    mov rax,[rsi+OPA_IN2_VA]            ; the sinks
+    mov [rdi+0x1c8],rax
+    mov eax,[rsi+OPA_M]                 ; the table's rows
+    mov [rdi+0x1ac],eax
+    mov r9d,128 * 128
+    jmp x_attnc
 a_ink_attn:
     call a_x_attn
     mov eax,[rdi+0x18c]                 ; the q rows alone

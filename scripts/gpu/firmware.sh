@@ -10,6 +10,8 @@
 # firmware.sh check ESP -- the three files on an image, read back and checked
 #   against the pins alone (the release checks every GPU image it publishes:
 #   NVIDIA's firmware and licence byte for byte, and the README as written).
+# firmware.sh readme -- that README.txt, on stdout (scripts/dist/parts.py puts it beside
+#   the files in the parts image).
 # firmware.sh test -- install onto a scratch FAT image and check it.
 # GB20X_CC=595 or 610: the ones for a GPU in confidential mode, gpu/firmware-cc-595.pins or -610.
 # firmware.sh fetch-amd -- AMD's CP and MES firmware for the V710 VF from
@@ -131,6 +133,7 @@ EOF
 case ${1:-} in
 fetch) shift; fetch "$@" ;;
 fetch-amd) fetch_amd ;;
+readme) readme ;;
 dir-amd) echo "$amd_out" ;;
 install) [ $# -eq 2 ] || { echo "usage: firmware.sh install ESP" >&2; exit 2; }; install_esp "$2" ;;
 check) [ $# -eq 2 ] || { echo "usage: firmware.sh check ESP" >&2; exit 2; }; check_esp "$2" ;;
@@ -145,5 +148,5 @@ test)
 	{ cat "$out/LICENSE"; echo; } > "$tmp/LICENSE.changed"
 	mcopy -o -i "$tmp/esp.img" "$tmp/LICENSE.changed" ::/NVIDIA/LICENSE.txt
 	if (check_esp "$tmp/esp.img") 2>/dev/null; then echo "firmware.sh: check passed a changed licence" >&2; exit 1; fi ;;
-*) echo "usage: firmware.sh fetch [RUN] | install ESP | check ESP | test | fetch-amd | dir-amd" >&2; exit 2 ;;
+*) echo "usage: firmware.sh fetch [RUN] | install ESP | check ESP | readme | test | fetch-amd | dir-amd" >&2; exit 2 ;;
 esac

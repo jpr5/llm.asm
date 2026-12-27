@@ -8,7 +8,7 @@
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
-make -s build/server/server
+make -s build/server/server tie
 make -s BUILD=build/choice AFLAGS="-f elf64 -DFAST_Q8=1 -DAVX1=0 -DAVX_VNNI=0 -Ishared/ -DPICK_TEE" \
 	Q35_AFLAGS="-f elf64 -DFAST_Q8=1 -DQWEN35=1 -Ishared/ -DPICK_TEE" build/choice/asm-llm build/choice/asm-llm-qwen35
 BM_FAMFLAGS="-DNULL_LOGITS -DNULL_SMS=80" sh scripts/gpu/null_linux.sh
@@ -17,7 +17,7 @@ rm -rf build/gpu/bm/null build/gpu/vfio/null-linux	# (nothing of the test left i
 m=$(mktemp -d)
 trap 'rm -rf "$m"' EXIT
 set --
-for f in ${CHOICE_MODELS:-phi3-g4 gr-g4 ll-g4 q35-g4 gptoss mu-g16 gm-g16}; do
+for f in ${CHOICE_MODELS:-phi3-g4 gr-g4 ll-g4 q35-g4 gptoss q3-tools q35-tools mu-g16 gm-g16 gm-tools nl-tools}; do
 	python3 tests/exact/gpu/gen_fam_gguf.py --out "$m" --only synth-$f.gguf
 	set -- "$@" "$m/synth-$f.gguf"
 done
@@ -25,4 +25,5 @@ if [ -z "${CHOICE_MODELS:-}" ]; then	# Qwen4, with its second file
 	mkdir "$m/lib"; python3 tests/exact/models_test.py --lib-dir "$m/lib" --save "$m" --only qwen4-ud > /dev/null
 	set -- "$@" "$m/qwen4-ud.gguf"
 fi
-python3 gpu/vfio/choice_test.py --server build/server/server --cpu build/choice/asm-llm --cpu35 build/choice/asm-llm-qwen35 --gpu build/choice/tie-gpu "$@"
+# (Muse Glimmer's prompt with tools is longer than 2,048 tokens there)
+python3 gpu/vfio/choice_test.py --ctx 4096 --server build/server/server --cpu build/choice/asm-llm --cpu35 build/choice/asm-llm-qwen35 --gpu build/choice/tie-gpu "$@"

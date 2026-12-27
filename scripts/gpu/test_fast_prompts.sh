@@ -46,9 +46,7 @@ for m in $models; do
 done > "$out/gguf.log"
 # (long: files for 2,048 positions, not 512)
 case $fam in long*) for m in $models; do
-	python3 -c 'import struct, sys
-b = bytearray(open(sys.argv[1], "rb").read()); k = b".context_length" + struct.pack("<I", 4); i = b.index(k) + len(k)
-struct.pack_into("<I", b, i, 2048); open(sys.argv[1], "wb").write(b)' "$out/$m.gguf"
+	python3 "$top/scripts/gpu/longer.py" 2048 "$out/$m.gguf"
 done ;; esac
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 if [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form

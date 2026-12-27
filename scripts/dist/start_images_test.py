@@ -114,6 +114,24 @@ class Test(unittest.TestCase):
         for arg in ("m", "M X=y:z", "m=no-tag/at-all"):
             self.assertEqual(self.run_it(arg)[0], 1, arg)
 
+    def test_containers(self):
+        def push(tag, env):
+            layer_ = {"digest": "sha256:" + "0" * 64, "size": 3 * 10**9}            # never asked for
+            man = self.put(json.dumps({"config": self.put(json.dumps({"config": {"Env": env}}).encode()), "layers": [layer_]}).encode())
+            man["platform"] = {"os": "linux", "architecture": "amd64"}
+            Registry.tags[tag] = self.put(json.dumps({"manifests": [man]}).encode())["digest"]
+            return Registry.tags[tag]
+        digest = push("big", ["ENGINE_PATH=/tie-gpu", "MODEL_SIZE=12100000001", "PLE_SIZE=5"])
+        push("cpu", ["ENGINE_PATH=/asm-llm"])
+        code, said = self.run_it("--container", "gpt-oss-20b-mxfp4=%s/o/tie:big" % self.host, "--container", "qwen3-0.6b-q8_0=%s/o/tie:big" % self.host)
+        self.assertEqual((code, "left out" in said), (0, True), said)
+        with open(self.out) as f:
+            i, = json.load(f)["images"]
+        self.assertEqual(i, {"model": "gpt-oss-20b", "kind": "gpu-container", "cloud": "aws", "image": "%s/o/tie@%s" % (self.host, digest),
+                             "cards": ["g6", "g5", "g6e"], "disk_gb": 39})
+        for spec in ("gpt-oss-20b-mxfp4=%s/o/tie:cpu" % self.host, "gpt-oss-20b=%s/o/tie:big" % self.host, "gpt-oss-20b-mxfp4"):
+            self.assertEqual(self.run_it("--container", spec)[0], 1, spec)
+
     def test_machines(self):
         e = {"image_digest_sha384": "a", "image_digest_sha256": "b", "config": "c", "manifest": "m"}
         name = os.path.join(self.dir, "x.expect.json")
@@ -121,18 +139,19 @@ class Test(unittest.TestCase):
             with open(name, "w") as f:
                 json.dump(d, f)
         write(e)
-        code, said = self.run_it("--machine", "m:gpu:aws:nvidia-ad10x:tie-m-v1:111122223333=" + name, "--machine", "m:no-os:azure::/CommunityGalleries/g/Images/i/Versions/1.0.0=" + name)
+        code, said = self.run_it("--machine", "gpt-oss-20b:gpu:aws:nvidia-ad10x:tie-gpt-oss-20b-mxfp4-v1-amd64-nvidia-ad10x:111122223333=" + name, "--machine", "m:no-os:azure::/CommunityGalleries/g/Images/i/Versions/1.0.0=" + name)
         self.assertEqual(code, 0, said)
         with open(self.out) as f:
             gpu, noos = json.load(f)["images"]
-        self.assertEqual((gpu["image"], gpu["owner"], gpu["family"], gpu["expect"]), ("tie-m-v1", "111122223333", "nvidia-ad10x", e))
+        self.assertEqual((gpu["image"], gpu["owner"], gpu["family"], gpu["expect"]), ("tie-gpt-oss-20b-mxfp4-v1-amd64-nvidia-ad10x", "111122223333", "nvidia-ad10x", e))
+        self.assertEqual(gpu["cards"], ["g6", "g5", "g6e"])
         self.assertEqual((noos["cloud"], "owner" in noos), ("azure", False))
-        for spec in ("m:gpu:aws::x:111122223333", "m:gpu:aws:f:x", "m:gpu:azure:f:x:111122223333", "m:other:aws:f:x"):
+        for spec in ("m:gpu:aws::x:111122223333", "m:gpu:aws:nvidia-ad10x:tie-m-v1:111122223333", "m:gpu:aws:f:x", "m:gpu:azure:f:x:111122223333", "m:other:aws:f:x"):
             self.assertEqual(self.run_it("--machine", spec + "=" + name)[0], 1, spec)
         write({k: v for k, v in e.items() if k != "image_digest_sha256"})
         self.assertEqual(self.run_it("--machine", "m:no-os:azure::x=" + name)[0], 1)
         write({"config": "c"})
-        self.assertEqual(self.run_it("--machine", "m:gpu:aws:f:x:111122223333=" + name)[0], 1)
+        self.assertEqual(self.run_it("--machine", "gpt-oss-20b:gpu:aws:nvidia-ad10x:tie-gpt-oss-20b-mxfp4-v1:111122223333=" + name)[0], 1)
 
 
 if __name__ == "__main__":

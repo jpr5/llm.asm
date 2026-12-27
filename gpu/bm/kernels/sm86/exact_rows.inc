@@ -86,6 +86,11 @@ EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_nor
 EROW OP_NORM,   WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm16, 0, k_x_norm_16, 80, 0x400, 32, 1, a_x_norm, 0, 0, 0
 %endif
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
+%ifdef OPS_DRAFT                       ; an expert matrix's Q8_0 rows, made once (prog.asm keep_rows)
+EROW OP_QUANT,  WT_Q5_K, LQ8, ONE, F35, 0, 0, PC_ANY, p_x_keep, 0, k_x_cvf_q5kg, 136, 0x400, 128, 1, a_x_keep, 0, 0, 0
+EROW OP_QUANT,  WT_Q6_K, LQ8, ONE, F35, 0, 0, PC_ANY, p_x_keep, 0, k_x_cvf_q6kg, 136, 0x400, 128, 1, a_x_keep, 0, 0, 0
+EROW OP_QUANT,  WT_IQ4_XS, LQ8, ONE, F35, 0, 0, PC_ANY, p_x_keep, 0, k_x_cvg_iq4xs, 120, 0x400, 128, 1, a_x_keep, 0, 0, 0
+%endif
 EROW OP_QUANT,  WT_NONE, LA, ANY, F35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm, 0, k_x_gm_q4kg, 248, 0x400, 128, 1, a_xgm, 0, 0, 0
 EROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm6, 0, k_x_cvf_q6kg, 136, 0x400, 128, 1, q_xgm6, 0, 0, 0

@@ -184,6 +184,13 @@ ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_
 %include "exact_q4_rows.inc"
 %include "exact_q35_rows.inc"
 %include "dense_rows.inc"
+%ifndef SASS_SM120
+; several requests at a time: a matrix that none of those tiles takes, by a token each
+EROW OP_MATMUL, WT_Q8_0, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+%endif
 %ifdef OPS_DRAFT
 %include "draft_rows.inc"
 %endif
@@ -1570,7 +1577,9 @@ pack_tail_batch:
 ; kpool - 1 (exact mode: whole tiles of 32, as k_x_attn35_c's cache has them: top_k);
 ; in exact mode a qwen35moe file, whose groups of 8 query heads only
 ; k_x_attn35_b and k_x_attn35_c read: the largest context whose logits were
-; compared with the CPU engine's (p_x35_att_c has room for 127 chunks of 512)
+; compared with the CPU engine's (p_x35_att_c has room for 127 chunks of 512);
+; and there the files whose attention has no kernel further on: Gemma 4, Muse
+; Glimmer, Nemotron 3.5 Lightning
 extern prog_gguf_meta
 %ifndef SASS_SM120
 extern g_ctx_fours
@@ -1612,8 +1621,21 @@ pack_ctx_max:
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     cmp dword [rel g_arch_buf+4],'35mo'
-    jne .r
+    jne .x1
     mov eax,32768
+    ret
+.x1:                                    ; the others' last kernels: gm_chunks' 128 and 256 records
+    cmp dword [rel g_arch_buf],'gemm'
+    jne .x2
+    mov eax,131072
+    ret
+.x2:
+    cmp dword [rel g_arch_buf],'muse'
+    je .x3
+    cmp dword [rel g_arch_buf+10],'_moe' ; nemotron_h_moe
+    jne .r
+.x3:
+    mov eax,48128
 .r: ret
 %ifndef SASS_SM120
 ; q4_long(rax = top_k + 3) -> CF clear: rows for longer contexts, in the mode asked for (exact_q4_args.inc p_x4_idx, p_x4_att,
@@ -1688,7 +1710,7 @@ k_q4_nh:    db "@attention.head_count", 0
 k_q4_nkv:   db "@attention.head_count_kv", 0
 %endif
 align 4
-q4_sms:     dd 58, 80, 0                ; SMs (L4 58, A10G 80, L40S 142), then 0
+q4_sms:     dd 58, 80, 142, 0           ; SMs (L4 58, A10G 80, L40S 142), then 0
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the

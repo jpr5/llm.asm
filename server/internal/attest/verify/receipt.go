@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 
@@ -102,6 +103,9 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 			Tokens uint64 `json:"tokens"`
 			Finish string `json:"finish_reason"`
 			Text   string `json:"text_sha256"`
+			// of an answer to a request with tools
+			Reasoning string `json:"reasoning_sha256"`
+			Calls     string `json:"calls_sha256"`
 		} `json:"output"`
 	}
 	if !r.add(json.Unmarshal(signed, &f) == nil, "receipt: parses") {
@@ -122,6 +126,9 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 	ms := sha256.Sum256(man)
 	if hex.EncodeToString(ms[:]) != events["manifest"] || json.Unmarshal(man, &m) != nil || m.Engine.Version == "" || m.Engine.Revision == "" {
 		r.note("warn", "receipt: its engine %q, commit %q, NOT compared: no measured manifest that names one", f.Engine.Version, short(f.Engine.Commit))
+		if release, own := strings.CutSuffix(f.Engine.Version, OwnMark); own {
+			r.note("warn", "receipt: a program in the image that made it is NOT release %s's: whoever built the image put in one of their own", release)
+		}
 	} else {
 		r.add(f.Engine.Version == m.Engine.Version && f.Engine.Commit == m.Engine.Revision,
 			"receipt: its engine %s, commit %s, is the measured manifest's %s, %s",
@@ -134,7 +141,7 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 		r.note("info", "receipt: made for the request with sha256 %s", f.Input.SHA256)
 	}
 	r.note("info", "receipt: %d output tokens, sha256 %s", f.Output.Tokens, f.Output.SHA256)
-	text, finish, held, err := answerText(raw)
+	said, held, err := readAnswer(raw)
 	switch {
 	case f.Output.Text == "":
 		r.note("warn", "receipt: the words themselves are NOT covered: it has no text_sha256, as those of releases up to v0.8.6 (tie replay compares them)")
@@ -143,49 +150,104 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 	case !held:
 		r.note("info", "receipt: the answer's text has sha256 %s; there is none here to compare it with", f.Output.Text)
 	default:
-		h := sha256.Sum256([]byte(text))
-		r.add(f.Output.Text == hex.EncodeToString(h[:]) && f.Output.Finish == finish, "receipt: the answer's text, and why it ends, are the ones it was made for")
+		h := sha256.Sum256([]byte(said.text))
+		r.add(f.Output.Text == hex.EncodeToString(h[:]) && f.Output.Finish == said.finish, "receipt: the answer's text, and why it ends, are the ones it was made for")
+		if f.Output.Reasoning != "" || said.reasoning != "" {
+			r.add(f.Output.Reasoning == said.reasoning, "receipt: the answer's reasoning is the one it was made for")
+		}
+		if f.Output.Calls != "" || said.calls != "" {
+			r.add(f.Output.Calls == said.calls, "receipt: the answer's calls, their names and arguments, are the ones it was made for")
+		}
 	}
 }
 
-// answerText is message.content of a whole answer; held is false for a receipt
+// answer is what a whole answer says: its text, and the fingerprints of its reasoning and its calls as a receipt has them,
+// "" without.
+type answer struct{ text, finish, reasoning, calls string }
+
+// readAnswer takes a whole answer apart; held is false for a receipt
 // on its own and for a stream's chunk. Whatever else a program could show as
 // the answer is an error: no receipt covers it.
-func answerText(raw []byte) (text, finish string, held bool, err error) {
+func readAnswer(raw []byte) (a answer, held bool, err error) {
 	top, err := members(raw)
 	if err != nil || top["spec"] != nil {
-		return "", "", false, err
+		return a, false, err
 	}
 	for k := range top { // Go's programs, tie start among them, read "Choices" as choices
 		if k != "choices" && strings.EqualFold(k, "choices") {
-			return "", "", false, fmt.Errorf("it is under %q, and not under choices", k)
+			return a, false, fmt.Errorf("it is under %q, and not under choices", k)
 		}
 	}
 	var choices []json.RawMessage
 	if json.Unmarshal(top["choices"], &choices) != nil || len(choices) == 0 {
-		return "", "", false, nil
+		return a, false, nil
 	}
 	if len(choices) > 1 {
-		return "", "", false, fmt.Errorf("there are %d answers, and the receipt is for one", len(choices))
+		return a, false, fmt.Errorf("there are %d answers, and the receipt is for one", len(choices))
 	}
 	choice, err := members(choices[0])
 	if err != nil {
-		return "", "", false, err
+		return a, false, err
 	}
 	message, err := members(choice["message"])
 	if err != nil {
-		return "", "", false, err
+		return a, false, err
 	}
 	for k := range message {
-		if k != "role" && k != "content" {
-			return "", "", false, fmt.Errorf("the message has %q, which the receipt does not cover", k)
+		if k != "role" && k != "content" && k != "reasoning_content" && k != "tool_calls" {
+			return a, false, fmt.Errorf("the message has %q, which the receipt does not cover", k)
 		}
 	}
-	if err := json.Unmarshal(message["content"], &text); err != nil {
-		return "", "", false, err
+	if err := json.Unmarshal(message["content"], &a.text); err != nil {
+		return a, false, err
 	}
-	err = json.Unmarshal(choice["finish_reason"], &finish)
-	return text, finish, true, err
+	if v := message["reasoning_content"]; v != nil {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return a, false, err
+		}
+		h := sha256.Sum256([]byte(s))
+		a.reasoning = hex.EncodeToString(h[:])
+	}
+	if v := message["tool_calls"]; v != nil {
+		if a.calls, err = callsFingerprint(v); err != nil {
+			return a, false, err
+		}
+	}
+	err = json.Unmarshal(choice["finish_reason"], &a.finish)
+	return a, true, err
+}
+
+// callsFingerprint is the receipt's calls_sha256 of a message's tool_calls: each call's name and arguments, a zero byte
+// after each. A call's id is the server's own and in no receipt.
+func callsFingerprint(raw []byte) (string, error) {
+	var calls []json.RawMessage
+	if err := json.Unmarshal(raw, &calls); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, c := range calls {
+		call, err := members(c)
+		if err != nil {
+			return "", err
+		}
+		for k := range call {
+			if k != "id" && k != "type" && k != "function" {
+				return "", fmt.Errorf("a call has %q, which the receipt does not cover", k)
+			}
+		}
+		f, err := members(call["function"])
+		if err != nil {
+			return "", err
+		}
+		var kind, name, args string
+		if json.Unmarshal(call["type"], &kind) != nil || kind != "function" || len(f) != 2 ||
+			json.Unmarshal(f["name"], &name) != nil || json.Unmarshal(f["arguments"], &args) != nil {
+			return "", errors.New("a call is not a function's name and arguments")
+		}
+		io.WriteString(h, name+"\x00"+args+"\x00")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // members are an object's, each there once: programs differ on which of two they take.

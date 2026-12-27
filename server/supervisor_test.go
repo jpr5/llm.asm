@@ -455,3 +455,29 @@ func TestSupervisorFailsEngineThatStopsReading(t *testing.T) {
 		t.Fatal("not restarted")
 	}
 }
+
+// An engine that ends by itself while the cancel is still on its way: what came after the
+// cancel was not passed on, so the answer is no whole one, whatever its DONE says.
+func TestSupervisorCancelCrossesDone(t *testing.T) {
+	s := newTestSupervisor(t, "nocancel", 5*time.Second)
+	waitReady(t, s, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := 0
+	d, err := s.Generate(ctx, simpleReq(8), func(id uint32, _ []byte) error {
+		if n++; id == 2 {
+			cancel()
+			time.Sleep(20 * time.Millisecond)
+		}
+		return nil
+	})
+	if err != nil || d.NGen != 8 {
+		t.Fatalf("%v %+v", err, d)
+	}
+	if n < 8 && d.Stop != stopCancelled {
+		t.Fatalf("%d of 8 tokens, and it ended as if that were all: stop %d", n, d.Stop)
+	}
+	if n == 8 {
+		t.Fatal("nothing was left out: the test shows nothing")
+	}
+}

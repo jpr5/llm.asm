@@ -17,14 +17,9 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
-// scripts/tie verify --receipt on evidence and receipts of a TPM simulator:
+// tie verify --receipt on evidence and receipts of a TPM simulator:
 // the options, the output and the exit status.
 func TestTieVerifyReceipt(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
-	tie, _ := filepath.Abs("../../../scripts/tie")
 	dir := t.TempDir()
 	write := func(name, s string) string {
 		p := filepath.Join(dir, name)
@@ -58,8 +53,8 @@ func TestTieVerifyReceipt(t *testing.T) {
 	signed := string(d.SignReceipt([]byte(plain)))
 
 	run := func(args ...string) (int, string) {
-		c := exec.Command(python, append([]string{tie, "verify"}, args...)...)
-		c.Env = append(os.Environ(), "TIE_BIN="+os.Args[0], "TIE_TEST_MAIN=1")
+		c := exec.Command(os.Args[0], append([]string{"verify"}, args...)...)
+		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
 		out, _ := c.CombinedOutput()
 		return c.ProcessState.ExitCode(), string(out)
 	}

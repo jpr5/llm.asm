@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -383,7 +384,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 		t.Errorf("--raw: exit %d\n%s", code, out)
 	}
 	b.parts = s.parts(t, b.dir, func(l []map[string]any) {
-		boot := s.addLayer("BOOTX64.EFI", "MZ boot")
+		boot := s.addLayer("BOOTX64.EFI", bootFile("MZ boot"))
 		boot["name"], boot["platform"], boot["arch"] = "boot", "linux/amd64", "qwen3"
 		for k := range l[0] {
 			delete(l[0], k)
@@ -411,12 +412,31 @@ func TestBuildWithoutDocker(t *testing.T) {
 	if sum, _ := os.ReadFile(disk + ".sha256"); string(sum) != hexSum(img)+"  "+filepath.Base(disk)+"\n" || !json.Valid(about) || !bytes.Contains(about, []byte(hexSum(img))) {
 		t.Errorf("--raw: %s\n%s", sum, about)
 	}
+	var expect struct{ Config, Manifest string }
+	proof, _ := os.ReadFile(disk + ".expect.json")
+	if manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json")); json.Unmarshal(proof, &expect) != nil || expect.Manifest != string(manifest) || !strings.Contains(expect.Config, "engine=--exact\n") {
+		t.Errorf("--raw: what it has to prove: %s", proof)
+	}
 	if code, out := b.run(model, "--skip-reference", "--raw", "amd64"); code != 0 {
 		t.Errorf("--raw again: exit %d\n%s", code, out)
 	}
 	if again, _ := os.ReadFile(disk); !bytes.Equal(img, again) {
 		t.Error("--raw: the same input gave another disk")
 	}
+	// an AMI of it: only with a bucket, and with something to make it of
+	for want, a := range map[string][]string{"--ami needs BUCKET": {"--raw", "amd64"}, "give --raw or --gpu FAMILY too": {}, "--ami is for the disks arm64, amd64": {"--raw", "amd64-attest"}} {
+		if code, out := b.run(append([]string{model, "--skip-reference", "--ami"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("--ami %q: exit %d, want %q\n%s", a, code, want, out)
+		}
+	}
+	write(t, filepath.Join(b.dir, "bin"), "aws", "#!/bin/sh\necho \"$*\" >> \"$AWS_CALLS\"\ncase \"$*\" in *State*) echo available ;; *Images*) read sum name < \"$DISK.sha256\"; printf 'ami-7\\traw image sha256 %s\\n' \"$sum\" ;; esac\n")
+	os.Chmod(filepath.Join(b.dir, "bin", "aws"), 0o755)
+	env := b.env
+	b.env = append(slices.Clone(env), "BUCKET=mine", "AWS_REGION=eu-west-1", "AWS_CALLS="+filepath.Join(b.dir, "calls"), "DISK="+disk)
+	if code, out := b.run(model, "--skip-reference", "--raw", "amd64", "--ami"); code != 0 || !strings.Contains(out, "  AMI (amd64): ami-7 in eu-west-1, private\n") {
+		t.Errorf("--ami: exit %d\n%s", code, out)
+	}
+	b.env = env
 	// attestation: the other server, and only where there is one
 	b.parts = s.parts(t, b.dir, nil)
 	if code, out := b.run(model, "--skip-reference", "--attest"); code != 2 || !strings.Contains(out, "release 9.8.7 has no published server with attestation for linux/arm64") {
@@ -586,8 +606,271 @@ func TestBuildPartsHeldToTheirDigests(t *testing.T) {
 	}
 }
 
-// What is wrong with the options is the script's words, and its exit status.
-func TestBuildRefusalsAsTheScript(t *testing.T) {
+// bootFile is the smallest that is a boot file: a header without a section.
+func bootFile(what string) string {
+	b := make([]byte, 0x400)
+	copy(b, "MZ")
+	put := binary.LittleEndian
+	put.PutUint32(b[0x3c:], 0x40)
+	copy(b[0x40:], "PE\x00\x00")
+	put.PutUint16(b[0x44:], 0x8664)
+	put.PutUint16(b[0x54:], 240)   // the optional header
+	put.PutUint16(b[0x58:], 0x20b) // PE32+
+	put.PutUint32(b[0x58+60:], 0x400)
+	put.PutUint32(b[0x58+108:], 16)
+	copy(b[0x200:], what)
+	return string(b)
+}
+
+// The disks for GPUs, from the boot files and NVIDIA's firmware that a release has published.
+func TestBuildGPUDisks(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	m := qwen3Model(t).set("qwen3.attention.key_length", 4, uint32(128))
+	model, table := write(t, b.dir, "model.gguf", string(m.bytes())), write(t, b.dir, "table.gguf", "a table")
+	args := []string{model, "--skip-reference", "--form", "gpu", "--gpu", "nvidia-ga10x,nvidia-ad10x"}
+	if code, out := b.run(args...); code != 2 || !strings.Contains(out, "release 9.8.7 has no published boot file for a disk with nvidia-ga10x") {
+		t.Errorf("no boot file: exit %d\n%s", code, out)
+	}
+	list, err := os.ReadFile(b.parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(gsp string, more ...string) {
+		var p map[string]any
+		json.Unmarshal(list, &p)
+		add := func(name string, l map[string]any) {
+			l["name"], l["platform"] = name, "linux/amd64"
+			p["parts"] = append(p["parts"].([]any), l)
+		}
+		add("boot-gpu-nvidia-ga10x", s.addLayer("BOOTX64.EFI", bootFile("for GA10x")))
+		add("boot-gpu-nvidia-ad10x", s.addLayer("BOOTX64.EFI", bootFile("for AD10x")))
+		fw := s.addLayer(append([]string{"GSP.DAT", gsp, "NVIDIA/LICENSE.txt", "NVIDIA's licence", "NVIDIA/README.txt", "what it is"}, more...)...)
+		fw["version"], fw["sha256"] = "610.43", hexSum([]byte("the firmware"))
+		add("firmware-nvidia", fw)
+		x, _ := json.Marshal(p)
+		b.parts = write(t, b.dir, "parts.json", string(x))
+	}
+	publish("the firmware")
+	code, out := b.run(args...)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	raw, _ := os.ReadFile(model)
+	o := filepath.Join(b.dir, "out")
+	if l, _ := filepath.Glob(o + "/*.oci.tar"); len(l) != 0 {
+		t.Errorf("--form gpu made %q", l)
+	}
+	var images [][]byte
+	for f, boot := range map[string]string{"nvidia-ga10x": bootFile("for GA10x"), "nvidia-ad10x": bootFile("for AD10x")} {
+		disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64-"+f+".img")
+		img, err := os.ReadFile(disk)
+		if err != nil || !strings.Contains(out, "  GPU image ("+f+"): "+disk+"\n") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		images = append(images, img)
+		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-gpu-"+f+".json"))
+		for _, want := range []string{boot, string(manifest), "the firmware", "NVIDIA's licence", "mode=server\nmodel=MODEL.GGUF\nport=8080\nname=my-model\nmodel_sha256=" + hexSum(raw) + "\n", string(raw)} {
+			if want == "" || !bytes.Contains(img, []byte(want)) {
+				t.Errorf("%s: no %.40q on the disk", f, want)
+			}
+		}
+		var about, build struct {
+			SHA256 string
+			GPU    struct {
+				Family   string
+				EFI      string `json:"efi_sha256"`
+				Firmware struct{ SHA256, Source string }
+			}
+			Manifest string `json:"build_manifest_sha256"`
+		}
+		var expect struct{ Config, Manifest string }
+		for name, into := range map[string]any{disk + ".json": &about, filepath.Join(o, "BUILD-gpu-"+f+".json"): &build, disk + ".expect.json": &expect} {
+			x, _ := os.ReadFile(name)
+			if err := json.Unmarshal(x, into); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if about.SHA256 != hexSum(img) || about.Manifest != hexSum(manifest) || about.GPU.Family != f || about.GPU.EFI != hexSum([]byte(boot)) || build.GPU.EFI != about.GPU.EFI ||
+			build.GPU.Firmware.SHA256 != hexSum([]byte("the firmware")) || about.GPU.Firmware.Source != "NVIDIA driver 610.43 gsp_ga10x.bin" {
+			t.Errorf("%s: %+v, %+v", f, about, build)
+		}
+		if expect.Manifest != string(manifest) || !strings.HasPrefix(expect.Config, "mode=server\nmodel=MODEL.GGUF\n") {
+			t.Errorf("%s: what it has to prove: %+v", f, expect)
+		}
+	}
+	// a boot file of one's own has its mark, and the other card's is the release's
+	mine := write(t, b.dir, "BOOTX64.EFI", bootFile("mine"))
+	if code, out := b.run(model, "--skip-reference", "--form", "gpu", "--gpu", "nvidia-ga10x", "--engine", mine); code != 0 {
+		t.Errorf("a boot file of one's own: exit %d\n%s", code, out)
+	} else if img, err := os.ReadFile(filepath.Join(o, "tie-my-model-v9.8.7-own-amd64-nvidia-ga10x.img")); err != nil || !bytes.Contains(img, []byte("engine_version=9.8.7+own\n")) || !bytes.Contains(img, []byte("mine")) {
+		t.Errorf("a boot file of one's own: %v\n%s", err, out)
+	}
+	// the model is in the same place on both
+	if x, y := bytes.Index(images[0], raw), bytes.Index(images[1], raw); x < 0 || x != y {
+		t.Errorf("the model is at %d and at %d", x, y)
+	}
+	for want, a := range map[string][]string{
+		"--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x": {"--gpu", "amd-v710"},
+		"--gpu names one twice":                                {"--gpu", "nvidia-ga10x,nvidia-ga10x"},
+		"--form gpu needs --gpu FAMILY":                        {"--form", "gpu"},
+		"--ple is a Qwen4 model's second file":                 {"--gpu", "nvidia-ga10x", "--ple", table},
+	} {
+		if code, out := b.run(append([]string{model, "--skip-reference"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
+		}
+	}
+	for what, change := range map[string]func(){"another firmware": func() { publish("another") }, "a file more": func() { publish("the firmware", "more", "x") }} {
+		change()
+		if code, out := b.run(args...); code == 0 || !strings.Contains(out, "not the firmware that the release lists") {
+			t.Errorf("%s: exit %d\n%s", what, code, out)
+		}
+	}
+}
+
+// Programs that the user compiled take the place of the release's, for their machine alone.
+func TestBuildOwnPrograms(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "model.gguf", string(qwen3Model(t).bytes()))
+	head := make([]byte, 64)
+	copy(head, "\x7fELF\x02\x01\x01")
+	for at, v := range map[int]byte{16: 2, 18: 62, 20: 1, 52: 64, 54: 56, 58: 64} {
+		head[at] = v
+	}
+	engine, server := write(t, b.dir, "asm-llm", string(head)+"mine"), write(t, b.dir, "my-server", string(head)+"my server")
+	o := filepath.Join(b.dir, "out")
+	code, out := b.run(model, "--skip-reference", "--engine", engine)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	_, files, _ := archive(t, filepath.Join(o, "my-model-server.oci.tar"), "amd64")
+	if files["asm-llm"] != string(head)+"mine" || files["server"] != "server linux/amd64" || !strings.Contains(files["licenses/BUILD.JSON"], `"engine linux/amd64": "`+hexSum([]byte(files["asm-llm"]))+`"`) ||
+		!strings.Contains(files["licenses/BUILD.JSON"], `"platforms": [
+   "linux/amd64"
+  ]`) {
+		t.Errorf("another engine: %.300s\n%s", files["asm-llm"], files["licenses/BUILD.JSON"])
+	}
+	// it doesn't pass for the release's: the version has a mark, which a receipt gets from BUILD.JSON or LLM.CFG
+	if !strings.Contains(files["licenses/BUILD.JSON"], `"version": "9.8.7+own"`) || !strings.Contains(out, ":server-my-model-v9.8.7-own)") ||
+		!strings.Contains(out, "# not the release's, but yours: engine linux/amd64 (sha256 "+hexSum([]byte(files["asm-llm"]))+")\n") {
+		t.Errorf("an engine of one's own under the release's version:\n%s\n%s", out, files["licenses/BUILD.JSON"])
+	}
+	list, _ := os.ReadFile(b.parts)
+	var p map[string]any
+	json.Unmarshal(list, &p)
+	l := s.addLayer("BOOTX64.EFI", bootFile("the release's"))
+	l["name"], l["platform"], l["arch"] = "boot", "linux/amd64", "qwen3"
+	p["parts"] = append(p["parts"].([]any), l)
+	list, _ = json.Marshal(p)
+	b.parts = write(t, b.dir, "parts.json", string(list))
+	boot := write(t, b.dir, "BOOTX64.EFI", bootFile("mine"))
+	const plain, marked = "engine_version=9.8.7\n", "engine_version=9.8.7+own\nengine_commit=abab"
+	for _, c := range []struct {
+		args            []string
+		disk, cfg, boot string
+		server          string // the version in the container's BUILD.JSON
+	}{
+		{[]string{"--raw", "amd64", "--engine", boot, "--platforms", "linux/amd64"}, "tie-my-model-v9.8.7-own-amd64.img", marked, "mine", `"version": "9.8.7"`},
+		{[]string{"--raw", "amd64", "--server", server, "--platforms", "linux/amd64"}, "tie-my-model-v9.8.7-amd64.img", plain, "the release's", `"version": "9.8.7+own"`},
+	} {
+		os.RemoveAll(o)
+		code, out := b.run(append([]string{model, "--skip-reference"}, c.args...)...)
+		img, err := os.ReadFile(filepath.Join(o, c.disk))
+		if code != 0 || err != nil || !bytes.Contains(img, []byte(c.cfg)) || !bytes.Contains(img, []byte(c.boot)) {
+			t.Errorf("%q: exit %d, %v\n%s", c.args, code, err, out)
+			continue
+		}
+		expect, _ := os.ReadFile(filepath.Join(o, c.disk+".expect.json"))
+		about, _ := os.ReadFile(filepath.Join(o, c.disk+".json"))
+		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json"))
+		mine := c.cfg == marked
+		for what, text := range map[string][]byte{"expect": expect, "about": about, "manifest": manifest} {
+			if bytes.Contains(text, []byte("9.8.7+own")) != mine {
+				t.Errorf("%q: %s: %s", c.args, what, text)
+			}
+		}
+		if bytes.Contains(manifest, []byte(`"own"`)) != mine {
+			t.Errorf("%q: %s", c.args, manifest)
+		}
+		if text, _ := os.ReadFile(filepath.Join(o, "BUILD-server.json")); !bytes.Contains(text, []byte(c.server)) || bytes.Contains(text, []byte(`"own"`)) == mine {
+			t.Errorf("%q: the container: %s", c.args, text)
+		}
+	}
+	// this tie knows no release: the version is the checkout's, which this test is in
+	args := []string{"build", model, "--name", "my-model", "--base", "o/r", "--license", filepath.Join(b.dir, "LICENSE"), "--out", o, "--skip-reference", "--engine", engine}
+	run := func(more ...string) (int, string) {
+		c := exec.Command(os.Args[0], append(slices.Clone(args), more...)...)
+		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "VERSION=7.7.7")
+		out, _ := c.CombinedOutput()
+		return c.ProcessState.ExitCode(), string(out)
+	}
+	if code, out := run(); code != 2 || !strings.Contains(out, "release 7.7.7 has no published server for linux/amd64.  Compile it in a checkout, and give it with --server") {
+		t.Errorf("no server: exit %d\n%s", code, out)
+	}
+	if code, out := run("--server", server); code != 0 || !strings.Contains(out, "server-my-model-v7.7.7") {
+		t.Errorf("both: exit %d\n%s", code, out)
+	}
+	if code, out := b.run(model, "--skip-reference", "--engine", model); code != 2 || !strings.Contains(out, "is no engine that TIE's make writes") {
+		t.Errorf("a model as the engine: exit %d\n%s", code, out)
+	}
+}
+
+// The disk for confidential VMs has the boot file for them, and disks alone need no container image.
+func TestBuildAttestedDisk(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "model.gguf", string(qwen3Model(t).bytes()))
+	if code, out := b.run(model, "--skip-reference", "--form", "raw", "--attest"); code != 2 || !strings.Contains(out, "no published boot file with attestation for qwen3 for linux/amd64") {
+		t.Errorf("no boot file: exit %d\n%s", code, out)
+	}
+	list, _ := os.ReadFile(b.parts)
+	var p map[string]any
+	json.Unmarshal(list, &p)
+	for name, what := range map[string]string{"boot": "the plain one", "boot-attest": "the one that attests"} {
+		l := s.addLayer("BOOTX64.EFI", bootFile(what))
+		l["name"], l["platform"], l["arch"] = name, "linux/amd64", "qwen3"
+		p["parts"] = append(p["parts"].([]any), l)
+	}
+	list, _ = json.Marshal(p)
+	b.parts = write(t, b.dir, "parts.json", string(list))
+	o := filepath.Join(b.dir, "out")
+	for _, args := range [][]string{{"--form", "raw", "--attest"}, {"--form", "raw", "--raw", "amd64,amd64-attest"}} {
+		os.RemoveAll(o)
+		code, out := b.run(append([]string{model, "--skip-reference"}, args...)...)
+		disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64-attest.img")
+		img, err := os.ReadFile(disk)
+		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64-attest.json"))
+		if code != 0 || err != nil || !bytes.Contains(img, []byte("the one that attests")) || bytes.Contains(img, []byte("the plain one")) || !bytes.Contains(img, manifest) ||
+			!bytes.Contains(manifest, []byte(`"attest": true`)) || !strings.Contains(out, "  raw image (amd64-attest): "+disk+"\n") {
+			t.Errorf("%q: exit %d, %v\n%s", args, code, err, out)
+		}
+		if l, _ := filepath.Glob(o + "/*.oci.tar"); len(l) != 0 {
+			t.Errorf("%q made %q", args, l)
+		}
+		plain, err := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json"))
+		if both := len(args) == 4; both != (err == nil) || bytes.Contains(plain, []byte(`"attest": `)) {
+			t.Errorf("%q: the plain disk: %v\n%s", args, err, plain)
+		}
+	}
+	for want, a := range map[string][]string{"give one of the two": {"--form", "raw", "--attest", "--raw", "amd64"}, "--raw takes arm64, amd64 and amd64-attest": {"--raw", "arm64-attest"},
+		"--raw amd64-attest needs linux/amd64": {"--raw", "amd64-attest", "--platforms", "linux/arm64"}, "--platforms is empty": {"--platforms", ""}} {
+		if code, out := b.run(append([]string{model, "--skip-reference"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
+		}
+	}
+}
+
+// runTie2 runs tie without a model file in the environment.
+func runTie2(args ...string) (int, string) {
+	c := exec.Command(os.Args[0], args...)
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "WEIGHTS=", "RAW_ARCH=")
+	out, _ := c.CombinedOutput()
+	return c.ProcessState.ExitCode(), string(out)
+}
+
+// What is wrong with the options is said in words, with exit status 2.
+func TestBuildRefusals(t *testing.T) {
 	s := newFakeRegistry(t)
 	b := newBuilder(t, s)
 	model := write(t, b.dir, "model.gguf", string(smallModel("llama", "<|start_header_id|>", []string{"a", "b"}, []int32{1, 1}).bytes()))
@@ -611,34 +894,14 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 		{append([]string{model, "--platforms", "linux/s390x"}, base...), "--platforms: linux/arm64 and/or linux/amd64"},
 		{append([]string{model, "--push", "ghcr.io/me"}, base...), "--push REGISTRY/OWNER/NAME"},
 	} {
-		var said [2]string
-		for i, name := range []string{os.Args[0], "python3"} {
-			if _, err := exec.LookPath(name); err != nil {
-				continue
-			}
-			args := append([]string{"build", "--out", filepath.Join(b.dir, fmt.Sprint("out", i))}, c.args...)
-			if i == 0 {
-				args = append(args, "--parts", b.parts)
-			} else {
-				args = append([]string{"../../../scripts/tie"}, args...)
-			}
-			x := exec.Command(name, args...)
-			x.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
-			var stderr bytes.Buffer
-			x.Stderr = &stderr
-			x.Run()
-			said[i] = stderr.String()
-			if x.ProcessState.ExitCode() != 2 || !strings.Contains(said[i], c.want) {
-				t.Errorf("%q, %s: exit %d, want %q\n%s", c.args, name, x.ProcessState.ExitCode(), c.want, said[i])
-			}
-		}
-		if said[1] != "" && said[0] != said[1] {
-			t.Errorf("%q\nthis program: %s\nscripts/tie: %s", c.args, said[0], said[1])
+		code, out := runTie(t, append([]string{"build", "--out", filepath.Join(b.dir, "out"), "--parts", b.parts}, c.args...)...)
+		if code != 2 || !strings.Contains(out, c.want) {
+			t.Errorf("%q: exit %d, want 2 and %q\n%s", c.args, code, c.want, out)
 		}
 	}
-	// what only this program refuses, before it reaches a label, a notice or a command
+	// refused before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-ga10x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--dry-run"}, {"--push"}, {"--form", "eval"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args
@@ -648,6 +911,13 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
 		if out, _ := c.CombinedOutput(); c.ProcessState.ExitCode() != 2 || strings.Contains(string(out), "# checking") {
 			t.Errorf("%q: exit %d\n%s", args, c.ProcessState.ExitCode(), out)
+		}
+	}
+	// a row takes nothing that says what else to build, and is one of the table
+	for want, a := range map[string][]string{"takes no model file": {"--row", "x", model}, "no row 'x' in": {"--row", "x", "--push", "--dry-run"}, "--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x with": {"--row",
+		"qwen3-4b-q4_k_m", "--form", "gpu", "--gpu", "amd-v710"}, "set WEIGHTS to the model file": {"--row", "qwen3-4b-q4_k_m", "--dry-run"}, "a name for --push": {"--row", "x", "--push", "ghcr.io/a/b"}} {
+		if code, out := runTie2(append([]string{"build"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
 		}
 	}
 	// built from source, tie knows no engine

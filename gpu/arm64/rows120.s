@@ -860,7 +860,7 @@ pack_table:
         .word   88, 0x400, 128, 1
         .quad   a_x35_glu1q8r, 0, p_x35_glu1
         .word   0, 0x3, 0x1, 2, 0, 0
-        .word   5, 0xffffffff, 0x1, 0x1, 0x4, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x84, 0
         .quad   KO_k_x_attn_p
         .word   248, 0x18000, 256, 1
         .quad   a_x_attn_p, 0, p_x_att_p

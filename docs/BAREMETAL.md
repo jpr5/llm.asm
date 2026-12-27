@@ -85,12 +85,17 @@ exists even if the platform's own console does not come up.
 
 `key=value` lines, `#` comments. All keys are optional.
 
+A number is digits alone, at most 18 of them.  `ctx`, `threads`, `slots` and `max_tokens` also take `auto`, which is the
+default.  With anything else in one of these four, or in `queue`, `port` or `stop_ms`, the image doesn't start: `ctx=8k` isn't 8.  The console names the line:
+
+    error: this line of LLM.CFG is unclear: "ctx=8k": digits alone, or auto
+
 | key | default | |
 |---|---|---|
 | `mode` | `server` | `server` or `console` |
 | `model` | `MODEL.BIN` | payload file in the volume root |
 | `threads` | engine's choice | the engine uses every core, at most 64 |
-| `ctx` | engine's choice | context length |
+| `ctx` | engine's choice | context length in tokens; `0` or `auto`: the engine's choice.  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
 | `port` | 8080 | HTTP listen port |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |
@@ -105,6 +110,7 @@ exists even if the platform's own console does not come up.
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
 | `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)); `TIE_WATCHDOG` in the user data wins over it |
+| `attest_open` | off | `1`: an image that gives evidence gives it without the token ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)), unless `token=` is in this file; `TIE_ATTEST_OPEN` in the user data wins over it |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
@@ -141,7 +147,7 @@ A reply ends at the tokens the engine has for the family.
 
 An engine that names a kind the image has no program for is refused chat, never answered from
 another template: the console says so at start, and `POST /v1/chat/completions` gives a 400 with
-the same reason. `scripts/tie check --raw` and `scripts/tie build --raw` name the template they found
+the same reason. `tie check --raw` and `tie build --raw` name the template they found
 and refuse such a file. `/v1/rerank` is for files with Qwen3's template and refused for others,
 here and in `server/`.
 
@@ -267,7 +273,7 @@ Which token the API requires:
 | not on a cloud (virtio-net), or `metadata=off` | requires `token=` of `LLM.CFG` if there is one, otherwise is open (as before) |
 
 So an instance on a cloud never serves `/v1/` without a token unless its
-image says `metadata=off`. `/healthz` and `/readyz` stay open in every case;
+image says `metadata=off`; the one exception is the evidence, with `TIE_ATTEST_OPEN=1`. `/healthz` and `/readyz` stay open in every case;
 the power routes need the token like the rest of `/v1/`. The token is never
 printed; the console says where it came from, or why there is none, and how
 long the lookup took:
@@ -307,7 +313,7 @@ instance.
 
 ### Settings from the user data
 
-Besides `TIE_TOKEN`, four lines in the user data change a protection at
+Besides `TIE_TOKEN`, five lines in the user data change a protection at
 launch, without a new image. Each is read like `TIE_TOKEN` (a line that
 starts with the name, the last one counting, trailing blanks and CR
 ignored) and wins over its `LLM.CFG` key; without the line the key
@@ -319,6 +325,7 @@ decides, and without either the protection is on:
 | `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
 | `TIE_WATCHDOG=N` | `watchdog=N` | 120 | the machine restarts after N seconds without a step of the engine, 1 to 86400; `0` never; another value is ignored with a console note ([Watchdog](#watchdog)) |
+| `TIE_ATTEST_OPEN=1` | `attest_open=1` | closed | `GET /v1/attestation` needs no token, on an image that gives evidence ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)); any other value in the user data keeps it closed |
 
 The user data isn't measured, so a line changed there doesn't show in `tie verify`.
 A key of `LLM.CFG` does on the images that measure that file
@@ -399,7 +406,7 @@ zeros, a flipped bit) can load without any error from the format checks and
 then answer with confident garbage. The image compares the file with its
 check file before the engine starts: `MODEL.CRC` beside `MODEL.BIN` (the
 model's name with the extension replaced) holds one CRC32C for every 64 KiB
-of the file. `raw-image.sh`, `scripts/tie build` and `make tie-crc` write it
+of the file. `raw-image.sh`, `tie build` and `make tie-crc` write it
 (`build/tie-crc write -o MODEL.CRC model.asmbin`; `scripts/tiecrc.py` writes
 the same file without Go). The model file's format is not changed.
 
@@ -440,7 +447,7 @@ one shorter, up to 99. A model under 4 GiB is one file, as before.
 The check file holds the length of a part (its u32 at offset 24, 0 for one
 file; `tie-crc write --part 4194304000`) beside the size and the CRCs of
 the whole file, so the number and the lengths of the parts are known before
-anything is read. `raw-image.sh`, `scripts/tie build --raw` and
+anything is read. `raw-image.sh`, `tie build --raw` and
 `buildusb-writeusb.sh` write it; `mkimage.sh` makes one itself for a model
 of 4 GiB or more that comes without. `efi_file_read` turns an offset of the
 whole file into a part and an offset in it (`platform/parts.s`,
@@ -463,8 +470,8 @@ its line, then `model check failed`, exit status 2:
 their contents. Only the number after the last part is looked for: a stray
 `MODEL.BIN.7` beside three parts goes unseen, and unread.
 
-Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate for each
-architecture from the file's header (`raw_memory` in `scripts/tie`): the rows the kernels
+Memory: `raw-image.sh` and `tie check --raw` print an estimate for each
+architecture from the file's header (`server/internal/imagebuild/memory.go`): the rows the kernels
 read for the types and shapes of its tensors, the KV caches at 2,048 tokens, and what the
 firmware keeps. For the eight families under [Models on the image](#models-on-the-image)
 it is never under what was in use and at most a sixth over (`make test-tie`,
@@ -490,7 +497,7 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
 
 - The receipts of both machines name the whole file's SHA-256 and differ from
   the Linux server's only in `created` and, where the request gave none, the
-  seed. `scripts/tie replay` of the ARM64 machine's two answers on an x86-64 one (the
+  seed. `tie replay` of the ARM64 machine's two answers on an x86-64 one (the
   image of Dec 22): `MATCH`.
 - m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
   the model does not fit in 8 GiB.

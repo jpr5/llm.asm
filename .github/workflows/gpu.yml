@@ -171,10 +171,14 @@ jobs:
           - { what: a disk that lies about that model, make: test-gpu-receipt RECEIPT_PART=host }
           # (six minutes of it are waiting)
           - { what: a machine that switches itself off, make: test-gpu-receipt RECEIPT_PART=off }
+          - { what: a context that LLM.CFG asks for, make: test-gpu-receipt RECEIPT_PART=ctx }
           # A request that the GPU cannot compute ends in an error
           - { what: requests that fail, make: test-gpu-fail }
           # A schema, logprobs and logit_bias: the CPU engine's answers
           - { what: "schemas, logprobs and logit_bias", make: test-gpu-choice }
+          - { what: a token out of the logits, make: test-gpu-pick }
+          - { what: several requests at a time, make: test-gpu-slots-worker }
+          - { what: several requests from the HTTP API on, make: test-gpu-slots-server }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test
@@ -203,7 +207,7 @@ jobs:
           # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder,
           # Qwen4's IQ4_XS experts on the emulator against NumPy; and every context size
           # has kernels for its graphs
-          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts }
+          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts test-gpu-slots-memory }
           # Fast mode's gated attention, for 1 to 8 query heads a KV head, and its own kernels
           - { what: Qwen3.5's fast kernels, make: test-gpu-gated test-gpu-fast35 }
     steps:

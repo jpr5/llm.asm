@@ -10,9 +10,9 @@
 #                     Nemotron Open Model License; for a row of kind user, the
 #                     file USER_LICENSE names)
 #   MODEL-NOTICE.TXT  kind user: the owner's own notice (USER_NOTICE), if any
-#   BUILD.JSON        the build manifest of scripts/tie build (BUILD_MANIFEST),
+#   BUILD.JSON        the build manifest of tie build (BUILD_MANIFEST),
 #                     if set: model sha256, sources, recipe, reference answer
-# FORM is server, eval, raw or gpu-container (scripts/tie build --form container:
+# FORM is server, eval, raw or gpu-container (tie build --form container:
 # the server's texts; scripts/gpu/container.sh adds AMD's for a V710). The container build copies OUTDIR to /licenses
 # (Dockerfile, build context "licenses"); the raw image gets it as \LICENSES
 # on its FAT partition (aarch64/baremetal/mkimage.sh, LICENSES_DIR).
@@ -26,7 +26,7 @@
 #   BUILD_MANIFEST                   the build manifest to add as BUILD.JSON
 #   ATTEST=1                         a server built with -tags attest (its notice, and
 #                                    NVIDIA's for the code that speaks to its driver)
-# A row of kind user (a model of the user's own, scripts/tie build) needs
+# A row of kind user (a model of the user's own, tie build) needs
 #   USER_LICENSE                     the licence text of its weights
 # and takes USER_NOTICE, a notice file of its owner.
 . "$(dirname "$0")/config.sh"
@@ -103,7 +103,7 @@ notice() {
 	gguf)   [ -n "$EXTRA_UPSTREAM" ] || die "row $ROW: the GGUF repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill "$GGUF_NOTE" ;;
 	fetch)  say ""; fill "$GGUF_NOTE"
-	        [ "$FORM" != raw ] || { [ -z "$PLE_URL" ] || die "row $ROW: no notice for a disk image with a PLE table"; return 0; }  # it is on the disk
+	        [ "$FORM" != raw ] || { [ -z "$PLE_URL" ] || { say ""; fill disk-ple; }; return 0; }  # it is on the disk
 	        say ""; fill fetch
 	        if [ -n "$PLE_URL" ]; then say ""; fill fetch-ple; fi ;;
 	kev)    [ -n "$EXTRA_UPSTREAM" ] && [ "$EXTRA_UPSTREAM" != unknown ] || die "row $ROW: the Kev repository is not known (EXTRA_UPSTREAM=)"

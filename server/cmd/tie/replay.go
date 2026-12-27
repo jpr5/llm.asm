@@ -1,8 +1,7 @@
 package main
 
 // tie replay RECEIPT REQUEST: run a request again with its receipt's settings and
-// say match or no match (docs/RECEIPTS.md). It prints what scripts/tie replay
-// prints; TestReplayAsTheScript holds one to the other.
+// say match or no match (docs/RECEIPTS.md).
 
 import (
 	"bytes"
@@ -26,6 +25,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"llm-asm/server/internal/attest/verify"
 )
 
 const receiptSpec = "replay-receipt/0"
@@ -36,10 +37,11 @@ var receiptFields = []string{"spec", "arithmetic", "mode", "engine.name", "engin
 	"model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
 	"settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
 	"settings.kv", "prompt.tokens", "prompt.sha256",
-	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256"}
+	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.reasoning_sha256", "output.calls_sha256"}
 
 var receiptMayLack = []string{"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
-	"output.text_sha256"} // up to v0.8.6
+	"output.text_sha256",                             // up to v0.8.6
+	"output.reasoning_sha256", "output.calls_sha256"} // an answer without them
 
 var receiptWhy = map[string]string{
 	"arithmetic":  "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
@@ -91,6 +93,27 @@ func corrected(rec, now any) string {
 		"  (docs/EXACT.md, \"Corrections to 0.1\")", at[0], at[1], at[2], arithmetic, on)
 }
 
+// cutShort is what to say when the replay's answer ended because that server's context was full, and the receipt's
+// server had a longer one: then the answer isn't checked to its end, which is no sign of a change.
+func cutShort(rec, now any) string {
+	n := func(r any, f string) float64 {
+		x, ok := number(field(r, f))
+		if !ok {
+			return 0
+		}
+		v, _ := x.Float64()
+		return v
+	}
+	had, has := n(rec, "settings.context"), n(now, "settings.context")
+	if has <= 0 || had <= has || n(now, "prompt.tokens")+n(now, "output.tokens") < has || n(now, "output.tokens") >= n(rec, "output.tokens") ||
+		plain(field(now, "output.finish_reason")) != "length" {
+		return ""
+	}
+	return fmt.Sprintf("  this alone does not mean that the receipt or the answer was changed: the replay's answer ended where that server's\n"+
+		"  context of %.0f tokens was full, and the receipt's server had %.0f. Start the server with CTX_LEN=%.0f. If it still\n"+
+		"  takes fewer, its memory or the model file's own context is the limit (docs/RECEIPTS.md)", has, had, had)
+}
+
 type part struct {
 	name  string
 	value any
@@ -119,12 +142,38 @@ func answerParts(answer any) []part {
 				if k == "content" {
 					name = "text"
 				}
-				out = append(out, part{at + name, m.get(k)})
+				v := m.get(k)
+				if k == "tool_calls" {
+					v = withoutIDs(v)
+				}
+				out = append(out, part{at + name, v})
 			}
 		} else {
 			out = append(out, part{at + "message", o.get("message")})
 		}
 		out = append(out, part{at + "finish_reason", o.get("finish_reason")})
+	}
+	return out
+}
+
+// withoutIDs: calls without their ids, which the server makes up anew for each answer.
+func withoutIDs(calls any) any {
+	list, ok := calls.([]any)
+	if !ok {
+		return calls
+	}
+	out := make([]any, len(list))
+	for i, c := range list {
+		if o, ok := c.(*object); ok {
+			n := &object{at: map[string]any{}}
+			for _, k := range o.keys {
+				if k != "id" {
+					n.set(k, o.get(k))
+				}
+			}
+			c = n
+		}
+		out[i] = c
 	}
 	return out
 }
@@ -212,7 +261,7 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("it is no JSON object")
 	}
-	for _, k := range []string{"model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs", "top_logprobs", "reasoning_effort"} {
+	for _, k := range []string{"model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs", "top_logprobs", "reasoning_effort", "prompt_cache_key"} {
 		body.drop(k)
 	}
 	s := rec.get("settings").(*object) // loadReceipt has read fields of it
@@ -312,6 +361,7 @@ func (a *replayer) ask(url string, body []byte) (any, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Cache-Control", "no-cache") // the whole prompt read anew: nothing kept from another request has a part in it
 	if a.token != "" {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
@@ -465,6 +515,14 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			why += "\n  a version 0.N is from before the final release: the arithmetic can change in any release, and an " +
 				"answer replays only on the same 0.N"
 		}
+		if f == "engine.version" {
+			const compiled = "an image whose engine or server somebody compiled, not release"
+			if v, own := strings.CutSuffix(plain(want), verify.OwnMark); own {
+				why = fmt.Sprintf("the receipt is from %s %s's: replay with that image", compiled, v)
+			} else if v, own := strings.CutSuffix(plain(have), verify.OwnMark); own {
+				why += fmt.Sprintf(".  The server is %s %s's", compiled, v)
+			}
+		}
 		if why != "" {
 			say("  %s", why)
 		}
@@ -473,6 +531,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			say("  the output tokens are %s", map[bool]string{true: "the same", false: "different"}[same])
 		}
 		if c := corrected(rec, now); !same && c != "" {
+			say("%s", c)
+		}
+		if c := cutShort(rec, now); !same && c != "" {
 			say("%s", c)
 		}
 		return false, nil

@@ -40,6 +40,7 @@ default rel
 %define QE_NET_POLL     160
 %define QE_LLM_OPS      208
 %define QE_MAX_SEQ      240             ; u64: a context the host asks for (0: sized here)
+%define QE_SEQ_FIT      62              ; its bit: the number (0: none) comes from the host's user: as much of it as fits
 ; hal/llm_ops.inc
 %define LO_RESET        0
 %define LO_ENCODE       8
@@ -128,6 +129,13 @@ default rel
 %define MAX_SC          128
 %define MAX_ACT         64
 %define MAX_ST          16
+%ifdef OPS_SLOTS
+%define MAX_VIEWS       256             ; (graph.asm MAX_ACTS has room for them)
+%define REC_CALL        sl_record       ; slots.inc: ops_record, a pass's rows apart where they have to be
+%else
+%define MAX_VIEWS       64
+%define REC_CALL        ops_record
+%endif
 %define MAX_RO          4
 %define MAX_LAYERS      128
 %define MAX_TDECL       64              ; tensor declarations tensor_rec remembers
@@ -150,6 +158,9 @@ extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
 extern ops_mode, pack_derive_alt
+%ifdef OPS_DRAFT
+extern pack_keep_of, pack_keep_add
+%endif
 extern prog_table, prog_table_end
 extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs, log_f64
@@ -218,6 +229,10 @@ ops_entry:
     dec eax                             ; 1 or 2
     cmp eax,2
     jb .file
+    call q35_head
+    lea rdi,[rel s_q35_head]
+    test eax,eax
+    jnz .file
 %ifdef OPS_DRAFT
     call gm_mode                        ; (the experts' rows depend on it)
 %endif
@@ -228,6 +243,9 @@ ops_entry:
 %ifdef OPS_DRAFT
     call dr_ask
 %endif
+%ifdef OPS_SLOTS
+    call sl_ask
+%endif
     call rows_max
     call size_context
     call alloc_runtime
@@ -236,6 +254,7 @@ ops_entry:
     call upload_weights
     test rax,rax
     jnz .oom
+    call pfx_init
     call alloc_buffers
     test rax,rax
     jnz .oom
@@ -244,9 +263,17 @@ ops_entry:
     test rax,rax
     jnz .oom
 %endif
+%ifdef OPS_SLOTS
+    call sl_alloc
+%endif
     call derive_weights
     test rax,rax
     jnz .bad_graph
+%ifdef OPS_DRAFT
+    call keep_rows
+    test rax,rax
+    jnz .bad_graph
+%endif
     call special_ids
     ; the decode graphs
     xor edi,edi
@@ -254,6 +281,12 @@ ops_entry:
     test rax,rax
     jnz .bad_graph
 %ifdef OPS_DRAFT
+%ifdef OPS_SLOTS
+    cmp dword [rel sl_n],1              ; (a copy is of one request's states)
+    ja .no_copies
+%endif
+    call ck_alloc
+.no_copies:
     cmp dword [rel dr_on],0
     je .no_draft
     lea rdi,[rel s_dr_on]
@@ -472,7 +505,7 @@ ops_probe:
 ; 27B files); in exact mode also more than four, a number of value heads that is no
 ; power of two, or ssm_alpha not Q8_0. 3: such a file that has run on this GPU
 ; (q35_ran), so ours or no engine's. 2: F32 ssm_alpha alone, in fast mode. 0: none of
-; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know.
+; these. tie's gpu_check has the same rules, but for the GPU, which it can't know.
 ; A mixture of experts with F32 ssm_alpha is Qwen3.6-35B-A3B's kind: 0 on the GPUs that have
 ; run it (q36_sms), in either mode
 q35_untried:
@@ -556,6 +589,25 @@ q35_untried:
     pop r12
     pop rbx
     ret
+
+; q35_head() -> eax 1: exact mode was asked for, and the file's LM head is a Q4_K matrix of its own. The CPU
+; engines read that as Q8_0 rows (docs/EXACT.md, "Load-time conversions"), and no kernel makes those of this
+; family's blocks: with the file's own rows the answers would be others. Fast mode has no such promise
+q35_head:
+    xor eax,eax
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    jne .r
+    lea rdi,[rel s_output]
+    mov esi,s_output_n
+    call t_find
+    test rax,rax
+    jz .r
+    cmp dword [rax+TR_TYPE],WT_Q4_K
+    sete al
+    movzx eax,al
+.r: ret
 
 ; q36_ran(r13d = ssm_alpha's type) -> eax 1: a mixture of experts with F32 ssm_alpha, on a GPU
 ; that has run Qwen3.6-35B-A3B
@@ -2006,6 +2058,8 @@ eval:
     inc ecx
     shl rax,cl
 .ring_n:
+    mov rcx,[rsp+r13*8]
+    call pfx_room
     cmp rax,rdx
     cmova rax,rdx
     jmp .ring_p
@@ -3122,17 +3176,33 @@ mark_muse:
     pop rbx
     ret
 
+%define FIT_OVER_F      ((610 - 240) << 20)
+%define FIT_OVER_X      ((610 - 350) << 20)
+%define FIT_XPOS        4096
+%define FIT_SLOTS       (64 << 20)
+%define CTX_SHIFT       9
+%define CTX_STEP        (1 << CTX_SHIFT)
+%define CTX_OWN         262144          ; the most a file gets of its own context
+%define CTX_X           40960           ; exact mode's choice: past it older kernels read the cache
+%define CTX_X_GEMMA     32768           ; (Gemma's)
+%define CTX_X_MOST      48128           ; (Muse's and Lightning's: ops_pack.asm pack_ctx_max, there are none past it)
+%define CTX_WANT        16384
+%define CTX_LEAST       8192
 ; size_context: positions for the KV cache. A host's context (bm_env
-; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
-; else the program's cap rounded down to a power of two, halved until what
-; the positions take (ctx_bytes) fits the device memory left after its reserve
-; (floor 2048)
+; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked, fit or not;
+; the containers' (QE_SEQ_FIT, the server's CTX_LEN) in whole steps of CTX_STEP, 2,048 at least, as far as it fits;
+; else the largest that fits, g_ctx_auto at most (ctx_best)
 size_context:
     push rbx
     push r12
     mov r12,[rel g_prog]
     mov edi,[r12+PH_CAP]
     call eval
+    mov [rel g_ctx_cap],rax
+    mov [rel g_ctx_auto],rax
+%ifdef OPS_DRAFT
+    call ctx_own                        ; (sm86: the model's own, past the program's cap)
+%endif
     push rax
     sub rsp,8
     call pack_ctx_max                   ; and the pack's rows' last position
@@ -3146,8 +3216,12 @@ size_context:
     jae .top
     mov [rel g_ctx_top],rax             ; the pack's, below the model's
 .top:
+    mov [rel g_ctx_most],rax
     mov rcx,[rel g_env]
     mov rdx,[rcx+QE_MAX_SEQ]
+    mov qword [rel g_ctx_ask],0
+    btr rdx,QE_SEQ_FIT
+    jc .ask
     test rdx,rdx
     jz .c0
     cmp rax,rdx
@@ -3160,76 +3234,398 @@ size_context:
     jbe .pick
     and rbx,-4
     jmp .pick
-.c0:
-    cmp rax,16
-    jae .c1
-    mov eax,16
+.ask:                                   ; its user's number: that many at most
+    test rdx,rdx
+    jz .c0
+    mov [rel g_ctx_ask],rdx
+    add rdx,CTX_STEP-1
+    and rdx,-CTX_STEP
+    mov ecx,2048
+    cmp rdx,rcx
+    cmovb rdx,rcx
+    cmp rax,rdx
+    jbe .c1
+    mov rax,rdx
+    mov qword [rel g_ctx_top],0
+    jmp .c1
+.c0:                                    ; its own choice: g_ctx_auto at most
+    cmp rax,[rel g_ctx_auto]
+    jbe .c1
+    mov rax,[rel g_ctx_auto]
+    mov qword [rel g_ctx_top],0
 .c1:
-    bsr rcx,rax
-    mov eax,1
-    shl rax,cl
-    mov rbx,rax                         ; cap
+    cmp rax,2048
+    jb .c2
+    and rax,-CTX_STEP
+.c2:
+    mov rbx,rax
     cmp qword [rel g_ctx_top],0
     je .rv
     mov [rel g_ctx_top],rbx
 .rv:
-    mov edi,[r12+PH_RESERVE]
-    call eval
-    push rax                            ; and the copies the pack derives
-    call der_bytes
-    pop rdx
-    add rax,rdx
-    push rax                            ; and the Q8_0 rows it makes (exact mode's prompt rows, Qwen4's BF16)
-    call alt_bytes
-    pop rdx
-    add rax,rdx
-%ifdef OPS_DRAFT
-    push rax                            ; and the rows of its larger chunks (the program's reserve
-    call rows_bytes                     ; counts MAX_CHUNK of them)
-    pop rdx
-    add rax,rdx
+    mov [rel g_ctx_lim],rbx
+%ifdef OPS_SLOTS
+    push qword [rel sl_n]
+    call ctx_best
+    pop rdi
+    call sl_said
+%else
+    call ctx_best
 %endif
-    mov rcx,[rel g_env]
-    mov r8,[rcx+QE_VRAM_FREE]
-    sub r8,rax
-    jc .floor
-    push r8
-    pop r8
-.try:
-    push r8
-    push r8
-    call ctx_bytes
-    pop r8
-    pop r8
-    cmp rax,r8
-    jbe .pick
-    shr rbx,1
-    cmp rbx,2048
-    jae .try
-.floor:
-    mov ebx,2048
 .pick:
     mov [rel g_max_seq],rbx
+    cmp qword [rel g_ctx_ask],0
+    jne .asked
     cmp rbx,[rel g_ctx_top]
+    je .say
+    mov rcx,[rel g_env]                 ; its own choice: said too
+    mov rdx,[rcx+QE_MAX_SEQ]
+    btr rdx,QE_SEQ_FIT
+    test rdx,rdx
     jne .r
+    jmp .say
+.asked:                                 ; as many as asked for: the host says so (READY)
+    cmp rbx,[rel g_ctx_ask]
+    jae .r
+    cmp rbx,[rel g_ctx_lim]
+    jb .short
+    cmp rbx,[rel g_ctx_top]
+    je .say
+    jmp .r                              ; (the model's own: the host's to say)
+.short:
+    lea rdi,[rel s_ctx_top]
+    call say
+    mov rdi,rbx
+    call say_dec
+    lea rdi,[rel s_ctx_short]
+    call say
+    mov rdi,[rel g_ctx_ask]
+    call say_dec
+    lea rdi,[rel s_ctx_short2]
+    call say
+    jmp .r
+.say:
     lea rdi,[rel s_ctx_top]
     call say
     mov rdi,rbx
     call say_dec
     lea rdi,[rel s_ctx_top_of]
+    cmp rbx,[rel g_ctx_top]
+    je .end
+    mov rax,[rel g_ctx_auto]            ; the most it takes by itself: how far a host's goes
+    and rax,-CTX_STEP
+    cmp rbx,rax
+    jne .nl
+    cmp rbx,[rel g_ctx_most]
+    jae .nl
+    mov rcx,[rel g_env]                 ; (a host that has CTX_LEN)
+    bt qword [rcx+QE_MAX_SEQ],QE_SEQ_FIT
+    jnc .nl
+    lea rdi,[rel s_ctx_more]
+    call say
+    mov rdi,[rel g_ctx_most]
+    call say_dec
+    lea rdi,[rel s_ctx_slow]
+    cmp rbx,[rel g_ctx_cap]             ; (at a cap of 65,536 the older kernels read it already)
+    jne .end
+    cmp rbx,CTX_X_MOST
+    jb .end
+.nl:
+    lea rdi,[rel s_nl]
+.end:
     call say
 .r:
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
     cmp dword [rel g_rows_fit],0
     je .rf
     sub rsp,8
     call rows_fit
     add rsp,8
 .rf:
+    sub rsp,8
+    call xatt_fit
+    add rsp,8
 %endif
     pop r12
     pop rbx
     ret
+
+; ctx_best(rbx = positions at most, r12 = the program) -> rbx: as many of them, in steps of CTX_STEP, as fit beside
+; the program's reserve and what the pack makes at load; 2,048 at least.  A file whose chunks may be larger (rows_fit)
+; has the largest that leave seven eighths of the power of two that fits beside the whole reserve with small ones, so
+; that a longer context makes no chunk smaller; exact mode's leave CTX_WANT positions too, or CTX_LEAST below the largest.
+; A number that was asked for (g_ctx_ask) gives up nothing for larger chunks, whatever the file
+ctx_best:
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,40                          ; [rsp] a chunk's tokens, [rsp+4] rows_max's, [rsp+8] the largest, [rsp+16] the positions at most,
+    mov [rsp+16],rbx                    ; [rsp+24] those with small chunks, [rsp+32] those that a larger chunk must leave
+    cmp rbx,2048
+    jb .r
+%ifdef OPS_BIG
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rsp+4],eax
+%endif
+.again:
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r13,rax
+    call der_bytes                      ; and the copies the pack derives
+    add r13,rax
+    call alt_bytes                      ; and the Q8_0 rows it makes (exact mode's prompt rows, Qwen4's BF16)
+    add r13,rax
+    xor r15d,r15d                       ; exact mode's more a position (rows_fit)
+    test dword [rel ops_mode],PM_EXACT
+    jz .res
+    mov r15d,FIT_XPOS
+.res:
+%ifdef OPS_BIG
+    mov eax,[rsp+4]
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    cmp dword [rel g_rows_fit],0
+    je .one
+    mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+    push r15
+    push r15
+    xor r15d,r15d
+    mov rdi,[rsp+32]
+    cmp rdi,[rel g_ctx_cap]
+    cmova rdi,[rel g_ctx_cap]
+    call ctx_at                         ; beside the whole reserve
+    pop r15
+    pop r15
+    mov eax,2048
+    cmp rbx,rax
+    cmovb rbx,rax
+    bsr rcx,rbx
+    mov edx,7
+    shl rdx,cl
+    shr rdx,3
+    cmp rax,rdx
+    cmovb rax,rdx
+    mov [rsp+32],rax
+    call fit_over
+    sub r13,rax
+%endif
+.one:
+    mov rdi,[rsp+16]
+    call ctx_at
+%ifdef OPS_BIG
+    cmp dword [rel g_rows_fit],0
+    jne .larger
+    cmp qword [rel g_ctx_ask],0         ; a number asked for that large chunks leave no room for: smaller ones
+    je .min
+    cmp rbx,[rsp+16]
+    jae .min
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    cmp eax,MAX_CHUNK
+    jbe .min
+    shr eax,1
+    mov ecx,MAX_CHUNK
+    cmp eax,ecx
+    cmovb eax,ecx
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    jmp .one
+.larger:
+    cmp rbx,2048
+    jb .min
+    mov [rsp+24],rbx
+    cmp qword [rel g_ctx_ask],0
+    je .own
+    mov [rsp+32],rbx
+.own:
+    mov eax,[rel g_dn_big]
+    mov ecx,BIG_CHUNK
+    test eax,eax
+    cmovz eax,ecx
+    mov [rsp],eax
+    mov [rsp+8],eax
+.c: mov eax,[rsp]
+    cmp eax,MAX_CHUNK
+    jbe .small
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    mov rdi,[rsp+16]
+    call ctx_at
+    mov rax,[rsp+32]
+    test dword [rel ops_mode],PM_EXACT
+    jz .enough
+    mov ecx,CTX_WANT
+    mov edx,[rsp]
+    cmp edx,[rsp+8]
+    je .want
+    mov ecx,CTX_LEAST
+.want:
+    cmp rcx,[rsp+24]                    ; (as many as there are with small chunks do too)
+    cmova rcx,[rsp+24]
+    cmp rax,rcx
+    cmovb rax,rcx
+.enough:
+    cmp rbx,rax
+    jae .fit
+    shr dword [rsp],1
+    jmp .c
+.small:
+    mov rbx,[rsp+24]
+.fit:
+    mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK  ; (rows_fit's to say)
+.min:
+%endif
+    cmp rbx,2048
+    jae .r
+%ifdef OPS_SLOTS
+    call sl_fewer                       ; not even that for so many requests at a time: for fewer
+    mov rbx,[rsp+16]
+    jnc .again
+%endif
+    mov ebx,2048
+.r:
+%ifdef OPS_BIG
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]  ; smaller ones than rows_max's: said
+    cmp dword [rel g_rows_fit],0
+    jne .x
+    cmp qword [rel g_ctx_ask],0
+    je .x
+    cmp [rel g_chunk_max],rax
+    jbe .x
+    mov [rel g_chunk_max],rax
+    lea rdi,[rel s_chunks]
+    call say
+    mov rdi,[rel g_chunk_max]
+    call say_dec
+    lea rdi,[rel s_chunks_of]
+    call say
+.x:
+%endif
+    add rsp,40
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    ret
+
+; ctx_at(rdi = positions at most, r13 = bytes taken before them, r15 = bytes more a position) -> rbx: the most, in
+; steps of CTX_STEP, that fit with chunks of OC_MAX_CHUNK; 0: none.  Takes r14, rbp
+ctx_at:
+    push rdi
+    mov rcx,[rel g_env]
+    mov r14,[rcx+QE_VRAM_FREE]
+    sub r14,r13                         ; for the context and the rows
+    jbe .none
+%ifdef OPS_BIG
+    mov rbx,rdi
+    call rows_bytes
+    sub r14,rax
+    jbe .none
+%endif
+    mov rbp,[rsp]                       ; steps: rbp at most, and the first bits of rbx fit
+    shr rbp,CTX_SHIFT
+    jz .none
+    xor ebx,ebx
+    bsr rcx,rbp
+    mov eax,1
+    shl rax,cl
+.b: push rax                            ; the next bit
+    add rax,rbx
+    cmp rax,rbp
+    ja .big
+    push rbx
+    mov rbx,rax
+    shl rbx,CTX_SHIFT
+    call ctx_bytes
+    mov rcx,rbx
+    imul rcx,r15
+    add rax,rcx
+    pop rbx
+    cmp rax,r14
+    ja .big
+    add rbx,[rsp]
+.big:
+    pop rax
+    shr rax,1
+    jnz .b
+    shl rbx,CTX_SHIFT
+    pop rdi
+    ret
+.none:
+    xor ebx,ebx
+    pop rdi
+    ret
+
+%ifdef OPS_BIG
+; fit_over() -> rax: what a program's reserve has more than is allocated, in a file of a mixture's size (rows_fit), or 0
+fit_over:
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .no
+    cmp rax,2048
+    ja .no
+    cmp dword [rel g_nlayers],40
+    ja .no
+    mov eax,FIT_OVER_F
+    test dword [rel ops_mode],PM_EXACT
+    jz .r
+    mov eax,FIT_OVER_X
+.r:
+%ifdef OPS_SLOTS
+    cmp dword [rel sl_n],2              ; (several requests: a few MiB more, scripts/gpu/test_slots_memory.py)
+    jb .one
+    sub eax,FIT_SLOTS
+.one:
+%endif
+    ret
+.no:
+    xor eax,eax
+    ret
+%endif
+
+%ifdef OPS_DRAFT
+; ctx_own(rax = the program's cap) -> rax: the positions a host may ask for: the model's own context, CTX_OWN of it at
+; most, not phi3's (its long factors aren't read: the cap); and g_ctx_auto, what the engine takes by itself: in fast
+; mode as many, whose kernels are the same at every length; in exact mode as many as the kernels for shorter caches read,
+; and never fewer than the cap
+ctx_own:
+    push rbx
+    mov rbx,rax
+    mov r8,[rel g_arch]
+    cmp dword [r8],'phi3'
+    je .r
+    push r8
+    lea rdi,[rel k_ownctx]
+    call meta_value
+    pop r8
+    jc .r
+    mov eax,eax
+    mov ecx,CTX_OWN
+    cmp rax,rcx
+    cmova rax,rcx
+    cmp rax,rbx
+    jbe .r                              ; (the cap has it)
+    mov ecx,eax
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .auto
+    mov ecx,CTX_X_MOST
+    cmp dword [r8],'muse'
+    je .least
+    cmp dword [r8+10],'_moe'            ; nemotron_h_moe
+    je .least
+    mov ecx,CTX_X_GEMMA
+    cmp dword [r8],'gemm'
+    je .least
+    mov ecx,CTX_X
+.least:
+    cmp rcx,rax
+    cmova rcx,rax
+    cmp rcx,rbx
+    cmovb rcx,rbx
+.auto:
+    mov [rel g_ctx_auto],rcx
+    mov rbx,rax
+.r: mov rax,rbx
+    pop rbx
+    ret
+%endif
 
 ; ctx_bytes(rbx = positions) -> rax: what a context of them takes of the device:
 ; per_pos for each, and each layer's cache (the context's cache expression)
@@ -3265,6 +3661,10 @@ ctx_bytes:
 .z: xor eax,eax
     call visit_at0
 .d: mov rax,rbx
+%ifdef OPS_SLOTS
+    mov r12,[rel g_prog]
+    call sl_states                      ; and the other requests' states
+%endif
     pop r13
     pop r12
     pop rbx
@@ -3363,7 +3763,7 @@ alt_bytes:
     pop rbx
     ret
 
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
 ; rows_bytes(rbx = positions) -> rax: what a chunk's rows past MAX_CHUNK take: the activations'
 ; (alloc_buffers), the pack's int8 rows and the experts' lists (pack_forms_alloc, moe_alloc)
 rows_bytes:
@@ -3439,24 +3839,23 @@ gm_mode:
 .set:
     or [rel ops_mode],eax
 .r: ret
+%endif
 
+%ifdef OPS_BIG
 ; rows_fit(rbx = positions, r12 = the program) -> rbx: OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
 ; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK.
-; A context that nobody asked for (rbx) gives up to an eighth of itself for them.
+; The engine's own choice has left room for them (ctx_best).
 ; The program's reserve is a round number, more than what is allocated beside the weights, and
 ; a context is chosen with it.  What is left over goes by what the engine did allocate for
 ; Qwen3.6-35B-A3B at 512 rows (scripts/gpu/trace): 210 MiB in fast mode and 311 in exact mode,
 ; whose attention may ask for 2.5 KiB a position more (exact_args.inc x_keep, on 80 SMs).  A larger model
 ; goes by the reserve
-%define FIT_OVER_F      ((610 - 240) << 20)
-%define FIT_OVER_X      ((610 - 350) << 20)
-%define FIT_XPOS        4096
 rows_fit:
     push r13
     push r14
     push r15
     push rbp
-    sub rsp,24                          ; [rsp] a position's bytes, [rsp+8] the least context
+    sub rsp,8
     mov edi,[r12+PH_RESERVE]
     call eval
     mov r13,rax
@@ -3464,42 +3863,19 @@ rows_fit:
     add r13,rax
     call alt_bytes
     add r13,rax
-    mov edi,[r12+PH_PERPOS]
-    call eval
-    mov [rsp],rax
     xor r15d,r15d                       ; exact mode's more a position
-    lea rdi,[rel s_k_dim]
-    call meta_value
-    jc .avail
-    cmp rax,2048
-    ja .avail
-    cmp dword [rel g_nlayers],40
-    ja .avail
-    mov eax,FIT_OVER_F
-    test dword [rel ops_mode],PM_EXACT
-    jz .over
-    mov eax,FIT_OVER_X
-    mov r15d,FIT_XPOS
-.over:
+    call fit_over
+    test eax,eax
+    jz .avail
     sub r13,rax
-    add [rsp],r15
+    test dword [rel ops_mode],PM_EXACT
+    jz .avail
+    mov r15d,FIT_XPOS
 .avail:
     mov rcx,[rel g_env]
     mov r14,[rcx+QE_VRAM_FREE]
     sub r14,r13                         ; for the context and the rows
     jbe .r
-    mov rax,rbx
-    mov rdx,[rcx+QE_MAX_SEQ]
-    test rdx,rdx
-    jnz .least
-    shr rax,3
-    neg rax
-    add rax,rbx
-    cmp rax,2048
-    jae .least
-    mov eax,2048
-.least:
-    mov [rsp+8],rax
     mov ecx,[rel g_dn_big]
     mov edx,BIG_CHUNK
     test ecx,ecx
@@ -3512,24 +3888,10 @@ rows_fit:
     imul rcx,r15
     add rax,rcx
     add rax,rbp
-    sub rax,r14                         ; what is missing
+    cmp rax,r14
     jbe .ok
     cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
     jbe .ok
-    cmp qword [rsp],0                   ; (a file whose layers keep nothing a position: a shorter context
-    je .half                            ; makes no room)
-    xor edx,edx                         ; that many positions fewer, in steps of 512
-    div qword [rsp]
-    mov rcx,rbx
-    sub rcx,rax
-    jbe .half
-    dec rcx
-    and rcx,-512
-    cmp rcx,[rsp+8]
-    jb .half
-    mov rbx,rcx
-    jmp .ok
-.half:
     shr dword [rel ops_ctx+OC_MAX_CHUNK],1
     jmp .t
 .ok:
@@ -3545,7 +3907,7 @@ rows_fit:
     lea rdi,[rel s_chunks_of]
     call say
 .r: mov [rel g_max_seq],rbx
-    add rsp,24
+    add rsp,8
     pop rbp
     pop r15
     pop r14
@@ -3561,13 +3923,24 @@ rows_fit:
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
 ; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
-; TIE_CHUNK's, fit or not. And for the dense files of dn_ran in fast mode, up to as many as it says
+; TIE_CHUNK's, fit or not. And for the dense files of dn_ran in fast mode, up to as many as it says (sm86). On Blackwell for the
+; same mixtures, Nemotron's files and gpt-oss (big120)
 rows_max:
 %ifdef OPS_DRAFT
     call gm_mode
 %endif
     mov eax,MAX_CHUNK
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
+    cmp dword [rel pack_name],'sm12'
+    jne .nv
+    call big120
+    jz .set
+    mov rcx,[rel g_arch]
+    cmp dword [rcx],'gpt-'
+    je .big
+    cmp dword [rcx],'gemm'
+    je .big
+.nv:
     mov rcx,[rel g_arch]
     mov rdx,'nemotron'
     cmp [rcx],rdx
@@ -3601,9 +3974,11 @@ rows_max:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
+%ifdef OPS_DRAFT                       ; (sm86)
     call dn_chunks
     test edx,edx
     jnz .fit
+%endif
     mov rdx,'inkling2'                  ; (its 128 experts: under test)
     cmp [rcx],rdx
     je .ink
@@ -3626,6 +4001,96 @@ rows_max:
     jb .r
     mov [rel g_chunk_max],rax
 .r: ret
+
+%ifdef OPS_BIG
+; big120() -> ZF clear: a Blackwell card that has run chunks of more than MAX_CHUNK tokens, an RTX PRO 4500 (82
+; SMs), or rows under test were asked for. Never a DGX Spark's 48, whose launches are gpu/arm64's, with
+; chunks of 512, nor confidential mode, where the server copies the chunk's words (gpu/bm/cc). Keeps eax
+big120:
+    cmp dword [rel gpu_sm_count],48
+    je .r
+    cmp qword [rel g_fam_send],0
+    jne .no
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz .r
+    cmp dword [rel gpu_sm_count],82
+    je .yes
+.no:
+    cmp eax,eax
+    ret
+.yes:
+    test esp,esp                        ; (never 0)
+.r: ret
+
+; xatt_fit(rbx = the context's positions, r12 = the program): k_x_attn_p's memory for a Qwen3 file in exact mode: OC_XATT_N,
+; a slot for each 4 query heads, token and chunk of 512 positions, up to XATT_MOST (exact_attnp.inc), and
+; PM_XATT, which takes its row, on a GPU that has run it and gains by it (xatt_sms) and where the context leaves
+; room: no context is smaller for it. With rows under test (TIE_EXACT=t) for any file, fit or not
+xatt_fit:
+    push r13
+    push r14
+    sub rsp,8
+    mov dword [rel ops_ctx+OC_XATT_N],0
+    and dword [rel ops_mode],~PM_XATT
+    test dword [rel ops_mode],PM_EXACT
+    jz .r
+    lea rdi,[rel k_heads]
+    call meta_value
+    jc .r
+    mov r13d,eax
+    shr r13d,2
+    lea rax,[rbx+MAX_CHUNK-1]
+    and rax,-MAX_CHUNK
+    imul r13,rax
+    mov eax,XATT_MOST
+    cmp r13,rax
+    cmova r13,rax
+    test dword [rel ops_mode],PM_XTEST
+    jnz .set
+    mov rcx,[rel g_arch]
+    mov eax,[rcx+4]                     ; "qwen3" and its end
+    and eax,0xffff
+    cmp dword [rcx],'qwen'
+    jne .r
+    cmp eax,'3'
+    jne .r
+    mov edx,[rel gpu_sm_count]
+    mov eax,[rel pack_name]
+    lea rcx,[rel xatt_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp eax,[rcx]
+    jne .n
+    cmp edx,[rcx+4]
+    je .fit
+.n: add rcx,8
+    jmp .l
+.fit:
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r14,rax
+    call der_bytes
+    add r14,rax
+    call alt_bytes
+    add r14,rax
+    call rows_bytes
+    add r14,rax
+    call ctx_bytes
+    add r14,rax
+    imul rax,r13,XATT_SLOT
+    add r14,rax
+    mov rcx,[rel g_env]
+    cmp r14,[rcx+QE_VRAM_FREE]
+    ja .r
+    or dword [rel ops_mode],PM_XATT
+.set:
+    mov [rel ops_ctx+OC_XATT_N],r13d
+.r: mov [rel g_max_seq],rbx
+    add rsp,8
+    pop r14
+    pop r13
+    ret
+%endif
 
 %ifdef OPS_DRAFT
 ; dn_chunks(rcx = g_arch) -> edx: the tokens that a chunk of a dense file has at most in fast mode, if the buffers fit, or 0:
@@ -3948,6 +4413,10 @@ up_one:
     ret
 
 %include "finite.inc"
+%ifdef OPS_SLOTS
+%define PFX_SLOTS       16              ; (SL_MAX)
+%endif
+%include "prefix.inc"
 %include "recode.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
@@ -3972,6 +4441,159 @@ stream:
     rep movsb
     sfence
     ret
+
+%ifdef OPS_DRAFT
+; keep_rows() -> rax 0 | -1: the experts' matrices whose Q8_0 rows exact mode would make anew for every
+; chunk (pack_keep_of), made once and kept beside the model: as many, in the file's order, as fit into what
+; the context, the chunks' rows and the reserve leave of the card, a GiB aside.  Without the room for one:
+; as before
+%define KEEP_SPARE      (1 << 30)
+%define KEEP_XPOS       4096            ; exact mode's more a position (rows_fit)
+keep_rows:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,8
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .ok
+    mov r12,[rel g_prog]
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r13,rax
+    call der_bytes
+    add r13,rax
+    call alt_bytes
+    add r13,rax
+    mov rbx,[rel g_max_seq]
+    call rows_bytes
+    add r13,rax
+    call ctx_bytes
+    add r13,rax
+    imul rax,rbx,KEEP_XPOS
+    lea r13,[r13+rax+KEEP_SPARE]
+    mov rcx,[rel g_env]
+    mov r14,[rcx+QE_VRAM_FREE]
+    sub r14,r13
+    jbe .ok
+    mov eax,[rel ops_keep_mb]           ; the host's limit (TIE_KEEP_MB), + 1
+    test eax,eax
+    jz .room
+    dec eax
+    shl rax,20
+    cmp r14,rax
+    cmova r14,rax
+.room:
+    ; which: its offset + 1 in keep_off
+    xor r15d,r15d                       ; bytes
+    xor ebx,ebx
+.w: cmp rbx,[rel g_nt]
+    jae .w_d
+    imul rdi,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add rdi,rax
+    call pack_keep_of                   ; -> eax 0: none; rdx bytes, ecx stride
+    lea rsi,[rel keep_off]
+    mov qword [rsi+rbx*8],0
+    test eax,eax
+    jz .w_n
+    add rdx,255
+    and rdx,-256
+    add rdx,r15
+    cmp rdx,r14
+    ja .w_n
+    lea rax,[r15+1]
+    mov [rsi+rbx*8],rax
+    mov r15,rdx
+.w_n:
+    inc rbx
+    jmp .w
+.w_d:
+    test r15,r15
+    jz .ok
+    mov rdi,r15
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .ok
+    mov r13,rax
+    lea rdi,[rel s_kept]
+    call say
+    mov rdi,r15
+    shr rdi,20
+    call say_dec
+    lea rdi,[rel s_kept_of]
+    call say
+    mov dword [rel ops_ctx+OC_B],1
+    mov dword [rel g_rows],1
+    lea rdi,[rel g_prep]
+    mov esi,GK_DECODE
+    mov edx,1
+    call ops_begin
+    xor ebx,ebx
+.m: cmp rbx,[rel g_nt]
+    jae .m_d
+    lea rax,[rel keep_off]
+    mov rbp,[rax+rbx*8]
+    test rbp,rbp
+    jz .m_n
+    lea rbp,[r13+rbp-1]                 ; the rows
+    imul r12,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add r12,rax
+    mov rdi,r12
+    call pack_keep_of
+    mov r15d,ecx
+    lea rdi,[rel g_opa]
+    call opa_clear
+    mov dword [rel g_opa+OPA_OP],OP_QUANT
+    mov eax,[r12+TR_TYPE]
+    mov [rel g_opa+OPA_WT],eax
+    mov dword [rel g_opa+OPA_WLAY],LAY_Q8ROWS
+    mov dword [rel g_opa+OPA_M1],1      ; (whole matrices: p_x_keep)
+    mov [rel g_opa+OPA_W],rbp
+    mov rax,[r12+TR_VA]
+    mov [rel g_opa+OPA_W1],rax
+    mov eax,[r12+TR_STRIDE]
+    mov [rel g_opa+OPA_WSTRIDE],eax
+    mov [rel g_opa+OPA_LDY],r15d
+    mov rax,[r12+TR_NE1]
+    mov [rel g_opa+OPA_M],eax
+    mov rax,[r12+TR_NE0]
+    mov [rel g_opa+OPA_K],eax
+    mov dword [rel g_opa+OPA_ROWS],1
+    lea rdi,[rel g_opa]
+    call ops_record
+    test rax,rax
+    jnz .bad
+    mov rdi,[r12+TR_VA]
+    mov rsi,rbp
+    call pack_keep_add
+.m_n:
+    inc rbx
+    jmp .m
+.m_d:
+    call ops_end
+    test rax,rax
+    jnz .bad
+    lea rdi,[rel g_prep]
+    call ops_run
+.ok:
+    xor eax,eax
+    jmp .r
+.bad:
+    mov rax,-1
+.r: add rsp,8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endif
 
 ; derive_weights() -> rax 0 | -1: copies of tensors in a layout the pack
 ; makes on the GPU (pack_derive: layout, bytes, and an OP_QUANT-free relayout
@@ -4231,7 +4853,12 @@ alloc_buffers:
     mov [rcx+rbx*8],rax
     mov eax,[rel ops_ctx+OC_MAX_CHUNK]
     imul rax,r14
+    jmp .rows
 .one:
+%ifdef OPS_SLOTS
+    call sl_whole
+%endif
+.rows:
     add rax,255
     and rax,-256
     mov rdi,rax
@@ -4333,6 +4960,9 @@ alloc_buffers:
     mov [rcx+rbx*8],rdi
     test rdi,rdi
     jz .s_n
+%ifdef OPS_SLOTS
+    call sl_times                       ; one after the other, a request's each
+%endif
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -4492,6 +5122,24 @@ alloc_forms:
     test rax,rax
     jnz .oom
 .fx:
+%ifdef OPS_SLOTS
+    cmp dword [rel sl_n],2              ; several requests: fast mode's rows are read by exact mode's products
+    jb .one                             ; (ops_rows_x)
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .one
+    push qword [rel ops_mode]
+    push rbx
+    mov dword [rel ops_mode],PM_EXACT
+    mov edi,[rel ops_ctx+OC_FAM]
+    mov rsi,[rel g_maxk]
+    call pack_forms_alloc
+    pop rbx
+    pop rcx
+    mov [rel ops_mode],ecx
+    test rax,rax
+    jnz .oom
+.one:
+%endif
     ; argmax scratch, 4 KiB of device memory
     mov edi,4096
     xor esi,esi
@@ -5461,6 +6109,16 @@ wsel:
     je .alt                             ; rows are all exact mode reads
     cmp dword [rel g_head_mode],0
     jne .r
+%ifdef OPS_SLOTS
+%ifndef SL_PLANT                        ; (test_slots.sh: without this its test has to fail)
+    cmp dword [rel sl_on],0             ; in a pass by what the rows are, however many
+    je .by_rows
+    cmp dword [rel sl_kind],0
+    je .r
+    jmp .alt
+.by_rows:
+%endif
+%endif
     cmp esi,1
     ja .alt
     cmp dword [rel ops_many],0
@@ -5528,6 +6186,9 @@ do_op:
     lea r12,[rel g_opa]
     mov rdi,r12
     call opa_clear
+%ifdef OPS_SLOTS
+    mov dword [rel sl_nf],0
+%endif
     movzx eax,byte [rbx+1]
     mov [r12+OPA_OP],eax
     mov eax,[rel g_lay]
@@ -5651,6 +6312,9 @@ do_op:
     je .bad
     lea rdx,[rel g_st_va]
     add rax,[rdx+rdi*8]
+%ifdef OPS_SLOTS
+    call sl_state
+%endif
     mov [r12+r15],rax
 %ifdef OPS_DRAFT
     cmp dword [rel dr_noting],0
@@ -5670,6 +6334,9 @@ do_op:
 .rc:
     mov rax,[rdx+rcx*8]
     mov [r12+r15],rax
+%ifdef OPS_SLOTS
+    call sl_rope
+%endif
 .fn:
     add r14,8
     dec r13d
@@ -5735,8 +6402,12 @@ do_op:
     je .rec3                            ; (its block has no second one, and a draft's head its own place)
     mov dword [r12+OPA_STATE],HEAD_STATE
 .rec3:
+%ifdef OPS_SLOTS
+    mov rax,[rel g_stk]                 ; (a MATMUL's matrix)
+    mov [rel sl_tr],rax
+%endif
     mov rdi,r12
-    call ops_record
+    call REC_CALL
     jmp .ret
 .stacked:
     call record_stacked
@@ -5796,6 +6467,10 @@ record_stacked:
     mov rdi,[rax+rcx*8]
     lea rax,[rel g_stk]
     mov r8,[rax+rcx*8-8]                ; the previous
+%ifdef OPS_SLOTS
+    call sl_apart                       ; (one that a pass reads in two forms: alone)
+    jne .emit
+%endif
     ; the two matrices' forms for this call (wsel): one type and stride, and
     ; the second right after the first
     push rcx
@@ -5877,8 +6552,13 @@ record_stacked:
     lea rdi,[rel g_opa2]
     mov [rdi+OPA_OUT],eax
 .rec:
+%ifdef OPS_SLOTS
+    lea rax,[rel g_stk]
+    mov rax,[rax+rbx*8]
+    mov [rel sl_tr],rax
+%endif
     lea rdi,[rel g_opa2]
-    call ops_record
+    call REC_CALL
     pop rdx
     pop rcx
     test rax,rax
@@ -5918,7 +6598,7 @@ view_of:
 .n: inc ebx
     jmp .l
 .new:
-    cmp ebx,64
+    cmp ebx,MAX_VIEWS
     jae .full
     lea rax,[rel g_views]
     mov [rax+rbx*8],edi
@@ -6133,7 +6813,22 @@ run_decode:
     jnz .done
     call gpu_timeout
 .done:
+%ifdef NULL_MODEL
+    push rbx
+    mov rdi,rsp
+    mov esi,1
+    mov edx,r12d
+    call nm_run
+    pop rbx
+%endif
     inc dword [rel g_pos]
+%if PFX_PLANT == 1
+    push rbx
+    mov rdi,rsp
+    mov esi,1
+    call pfx_add
+    pop rbx
+%endif
 %ifdef OPS_DRAFT
     call dr_one
 %endif
@@ -6164,6 +6859,7 @@ gpu_timeout:
 run_failed:
     push rbx
     mov dword [rel ops_failed],1
+    call pfx_drop
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov rcx,[rel ops_ctx+OC_STATE]
@@ -6180,6 +6876,7 @@ lo_reset:
     push r12
     mov dword [rel g_pos],0
     mov dword [rel ops_failed],0
+    call pfx_reset
     call fin_reset
 %ifdef OPS_DRAFT
     call dr_reset
@@ -6200,6 +6897,9 @@ lo_reset:
     je .n
     lea rcx,[rel g_st_va]
     mov rdi,[rcx+rbx*8]
+%ifdef OPS_SLOTS
+    call sl_zero_at
+%endif
     call zero_dev
 .n: inc ebx
     jmp .s
@@ -6272,6 +6972,11 @@ lo_prefill:
     jbe .sz
     mov r14,[rel g_chunk_max]
 .sz:
+%ifdef OPS_DRAFT
+    mov rax,r14
+    call ck_cut
+    mov r14,rax
+%endif
     mov eax,[rel g_pos]
     add rax,r14
     cmp rax,[rel g_max_seq]
@@ -6366,6 +7071,12 @@ lo_prefill:
     jnz .ok
     call gpu_timeout
 .ok:
+%ifdef NULL_MODEL
+    mov rdi,r12
+    mov esi,r14d
+    mov edx,r15d
+    call nm_run
+%endif
 %ifdef OPS_DRAFT
     lea rdi,[r12+4]
     mov esi,r14d
@@ -6375,6 +7086,14 @@ lo_prefill:
     call dr_chunk
 %endif
     add [rel g_pos],r14d
+    mov rdi,r12
+    mov esi,r14d
+    call pfx_add
+%ifdef OPS_DRAFT
+    mov rdi,r13
+    sub rdi,r14
+    call ck_chunk
+%endif
 .next:
     cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
     jne .done
@@ -6597,6 +7316,12 @@ ops_vocab:
 %ifdef OPS_DRAFT
 %include "draft.inc"
 %endif
+%ifdef OPS_SLOTS
+%include "slots.inc"
+%ifdef NULL_MODEL                       ; (a test without a GPU)
+%include "null_model.inc"
+%endif
+%endif
 
 section .rodata
 s_hello:        db "ops: ", 0
@@ -6617,6 +7342,10 @@ s_oom_free:     db " it counted on", 0
 s_mib:          db " MiB", 0
 s_ctx_top:      db "ops: context ", 0
 s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
+s_ctx_short:    db ", the most that fits into the GPU's free memory (", 0
+s_ctx_short2:   db " asked for)", 10, 0
+s_ctx_more:     db "; CTX_LEN can ask for up to ", 0
+s_ctx_slow:     db ", at a lower speed", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_full:         db "ops: more launches than the engine keeps descriptors for (encoders: MAX_SLOTS, DYN_SLOT0)", 10, 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
@@ -6628,12 +7357,21 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
+%ifdef OPS_DRAFT
+s_kept:         db "ops: ", 0
+s_kept_of:      db " MiB of the experts' rows for exact mode are kept beside the model", 10, 0
+%endif
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
+xatt_sms:       dd 'sm86', 80,  'sm12', 82,  0          ; a pack, SMs (A10G, RTX PRO 4500), then 0: xatt_fit
 q36_sms:        dd 58, 80, 142, 0       ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+s_q35_head:     db "ops: this file's output matrix (output.weight) is in Q4_K, and in exact mode the GPU's kernels would not give the CPU engines' answers with it, "
+                db "so it does not start (fast mode runs it, and the CPU engines run it in exact mode)", 10, 0
+s_output:       db "output.weight"
+s_output_n:     equ $ - s_output
 s_k_nextn:      db "@nextn_predict_layers", 0
 s_k_nh:         db "@attention.head_count", 0
 s_k_nkv:        db "@attention.head_count_kv", 0
@@ -6661,6 +7399,7 @@ k_heads:        db "@attention.head_count", 0
 k_ystype:       db "@rope.scaling.type", 0
 k_ysfac:        db "@rope.scaling.factor", 0
 k_ysctx:        db "@rope.scaling.original_context_length", 0
+k_ownctx:       db "@context_length", 0
 k_ysfast:       db "@rope.scaling.yarn_beta_fast", 0
 k_ysslow:       db "@rope.scaling.yarn_beta_slow", 0
 align 8
@@ -6684,6 +7423,10 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
+%ifdef OPS_DRAFT
+global ops_keep_mb
+ops_keep_mb:    dd 0                    ; the MiB that keep_rows may take, + 1 (0: what is free)
+%endif
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 global g_dn_big
 g_dn_big:       dd 0                    ; a dense file's chunks have so many tokens at most, 0: MAX_CHUNK (dn_chunks)
@@ -6715,6 +7458,10 @@ g_dec:          resb 64
 g_fwd:          resb 64
 g_pf:           resb 64
 g_prep:         resb 64
+%ifdef OPS_DRAFT
+alignb 8
+keep_off:       resq MAX_T              ; (keep_rows)
+%endif
 g_sc:           resq MAX_SC
 g_act_va:       resq MAX_ACT            ; each activation's chunk buffer
 g_act_one:      resq MAX_ACT            ; its one-row buffer
@@ -6725,12 +7472,12 @@ g_st_off:       resq MAX_ST * MAX_LAYERS ; a layer's part of the state (-1: none
 g_ro_cos:       resq MAX_RO
 g_ro_sin:       resq MAX_RO
 g_stk:          resq 3
-g_views:        resq 64
-g_view_h:       resd 64
+g_views:        resq MAX_VIEWS
+g_view_h:       resd MAX_VIEWS
 inv_freq:       resb MAX_ROPE * 4       ; binary64, dims / 2
 rope_freq:      resd MAX_ROPE           ; (binary64, dims / 2, in exact mode)
 rope_cache:     resd ROPE_CACHE_N * MAX_ROPE
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
 rope_host:      resd BIG_CHUNK * 256    ; (Qwen4's: at most 256 dims)
 %else
 rope_host:      resd MAX_CHUNK * MAX_ROPE
@@ -6773,6 +7520,11 @@ g_wts_bytes:    resq 1
 g_wts_va:       resq 1
 g_stage:        resq 1
 g_max_seq:      resq 1
+g_ctx_most:     resq 1                  ; the most a host can ask for
+g_ctx_ask:      resq 1                  ; the host's user's number (QE_SEQ_FIT), 0: none
+g_ctx_lim:      resq 1                  ; the most that ctx_best looked for
+g_ctx_cap:      resq 1                  ; the program's cap
+g_ctx_auto:     resq 1                  ; the positions that the engine takes by itself at most
 g_ctx_fours:    resq 1                  ; pack_ctx_max's: a context past so many positions is a multiple of 4 (0: any)
 g_big_va:       resq 1                  ; the largest activation buffer
 g_big_bytes:    resq 1

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -168,6 +169,15 @@ func clearSwitches() error {
 	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		if v := os.Getenv(name); strings.TrimSpace(v) != "" && !envTrue(name) && !envFalse(name) {
 			return fmt.Errorf("%s=%.40q is neither yes nor no: 1 (or true, yes, on), or 0 (or false, no, off)", name, v)
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("TIE_KEEP_MB")); v != "" { // the GPU engine's, too
+		n, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return fmt.Errorf("TIE_KEEP_MB=%.40q is no number of MiB (0: keep nothing)", v)
+		}
+		if err := os.Setenv("TIE_KEEP_MB", strconv.FormatUint(n, 10)); err != nil {
+			return err
 		}
 	}
 	if envTrue("TIE_DRAFT") { // the GPU engine's (Qwen4's own drafts), which reads 1 alone

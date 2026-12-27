@@ -40,6 +40,9 @@ global g_ctx, sys_write_all, str_len
 %include "chat.inc"
 %include "wproto.inc"
 %include "pickrec.inc"
+%ifndef PICK_PLAIN
+%define PICK_FAST       1               ; pickfast.inc
+%endif
 %include "pick.inc"
 ; a request's record (front.inc FR_*) goes on with pick.inc's and its bias
 %define FR_PICK         16
@@ -94,6 +97,8 @@ fe_init:
     mov [r8+CTX_EOS_2],rax
     mov [r9+FI_EOS2],eax
     mov dword [r9+FI_KIND],0
+    mov eax,[rbx+HDR_MAX_SEQ_LEN]
+    mov [r9+FI_CTX],eax
     mov rax,[rbx+HDR_OFF_TOKENIZER]
     add rax,rbx
     mov rcx,[rax+TOKH_OFF_B2T]
@@ -452,7 +457,8 @@ fe_reply:
 
 ; ---------------------------------------------------------------------------
 ; The next token, chosen on the host out of the GPU's logits (front.inc
-; FE_FIELDS .. FE_LOGPROBS) by the CPU engine's own code (shared/pick.inc).
+; FE_FIELDS .. FE_LOGPROBS) by the CPU engine's own code (shared/pick.inc),
+; with pickfast.inc for its passes over them all.
 ; Nothing of a request is outside its record.
 ; ---------------------------------------------------------------------------
 fe_fields:
@@ -540,6 +546,10 @@ fe_pick:
     lea rdi,[rdi+FR_PICK]
     jmp pick_token
 
+fe_told:
+    lea rdi,[rdi+FR_PICK]
+    jmp pick_told
+
 fe_logprobs:
     sub rsp,8
     lea rdi,[rdi+FR_PICK]
@@ -596,7 +606,7 @@ align 8
 gguf_ops:       dq gguf_read, gguf_alloc, gguf_free
 FE_NAME:
     dq fe_init, fe_encode, fe_piece, fe_user, fe_chat, fe_ready, info, fe_reply
-    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs
+    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs, fe_told, pick_named
 align 4
 qids:                                   ; Qwen3's (server/template.go); the Qwen3.5
 %ifdef QWEN35                           ; build's from the file, "system" as text

@@ -25,6 +25,14 @@
 //   jg_feed_bytes(arena, p, n) -> bytes accepted (test hook)
 //   jg_can_finish(arena) -> 0 / 1
 //   jg_maskbuf() -> a buffer for jg_mask's bits (made by jg_vocab)
+// Kind 3 is a program for tools: states around the tools' schemas
+// (scripts/jgram_ref.py, "Tools", has its text's layout).
+//   jg_events(arena) -> x0, x1 = bytes: what the last token accepted was,
+//                       {u32 EV_*, u32 x}, after EV_ARGS x bytes
+//   jg_notes(arena) -> x0, x1 = bytes: what the schemas of tools without
+//                      "strict" had to give up, a line each
+//   jg_find_token(offs, bytes, tokens, text, n) -> the first token that is
+//                      this text, or -1
 // Nothing here makes a system call but mmap (jg_new, jg_vocab).
 // ============================================================================
 
@@ -37,7 +45,7 @@
 .endm
 
         .equ    SYS_mmap,       222
-        .equ    JG_ARENA,       0x100000
+        .equ    JG_ARENA,       0x400000        // (memory that nothing touches costs nothing)
         .equ    JG_ERR,         1536
 
         // limits (scripts/jgram_ref.py)
@@ -85,6 +93,25 @@
         .equ    H_RXDEP,        60              // u32 pattern groups open
         .equ    H_NPAT,         64              // u32 patterns compiled
         .equ    H_STEPS,        68              // u32 steps this compile may still take (TICK)
+        .equ    H_CATCH,        72              // u64 where an error goes on (sp of cs_compile or prog_compile), 0: jg_compile's caller
+        .equ    H_LOOSE,        80              // u32 the schema is of a tool without "strict"
+        .equ    H_BARE,         84              // u32 for cs_schema: only type, properties, required, items
+        .equ    H_TOOL,         88              // u32 the tool being compiled
+        .equ    H_NOTEN,        92              // u32 bytes of notes
+        .equ    H_VALS,         96              // u32 the tools' roots, u32 each
+        .equ    H_TOKS,         100             // u32 the control tokens, 16 bytes each (TK_*)
+        .equ    H_NTOK,         104             // u32
+        .equ    H_PROG,         108             // u32 1: a tools program
+        .equ    H_OUT,          112             // u32 what the text is, as last told
+        .equ    H_EVN,          116             // u32 bytes of events
+        .equ    H_EVLAST,       120             // u32 the event that takes more of the arguments, or -1
+        .equ    H_PRE,          128             // the top frame before a byte of arguments written as XML (32 bytes)
+        .equ    H_XML,          160             // u32 how the tool being compiled has its arguments written: 0 JSON, 1 and 3 XML, 4 as Gemma 4
+        .equ    H_NLIST,        168             // u32 the nodes that values lie inside of (link_node), those inside first
+        .equ    H_NTAIL,        172             // u32
+        .equ    H_WORDS,        176             // u64 which words the arguments as XML are written in (s_words + 0, W_SZ, or Gemma 4's)
+        .equ    H_LEX,          184             // u32 the arguments are written as Gemma 4 does (H_QUOTE, from when the program is compiled)
+        .equ    H_QUOTE,        188             // u32 the token that stands around a text then, + 1, or 0
         .equ    H_DEFER,        1152            // MAX_DEFER x u32
         .equ    H_ERR,          JG_ERR          // 512 bytes
         .equ    H_ERRMAX,       500
@@ -92,7 +119,25 @@
         .equ    H_STACK,        4096            // 68 frames
         .equ    H_LVL,          6272            // 256 saved states
         .equ    H_PATH,         45056           // MAX_PATH x {u64 ptr (0: an index), u64 length or index}
-        .equ    H_NODES,        49152
+        .equ    H_EV,           49152           // the last token's events: at most 41 bytes for each of its 255
+        .equ    H_NOTES,        61440
+        .equ    H_NODES,        62464
+        .equ    MAX_NOTES,      1000
+        .equ    CT_AT,          96              // in the frame at H_CATCH: the address to go on at
+
+        // a tools program
+        .equ    P_STATES,       384
+        .equ    P_TEXTS,        1024
+        .equ    P_NAMED,        256             // (Muse Glimmer: one for each function's name)
+        .equ    P_VALUES,       128
+        .equ    P_TEXTLEN,      1024
+        .equ    PS_FREE,        1
+        .equ    PS_END1,        2
+        .equ    PS_END2,        4
+        .equ    EV_OUT,         1
+        .equ    EV_CALL,        2
+        .equ    EV_ARGS,        3
+        .equ    EV_END,         4
 
         // frame (32 bytes)
         .equ    F_NODE,         0
@@ -119,13 +164,49 @@
         .equ    K_LIT,          5
         .equ    K_ANYOF,        6
         .equ    K_REF,          7
+        .equ    K_STATE,        8
+        // arguments written as <parameter=NAME> VALUE </parameter>
+        // (scripts/jgram_ref.py, "arguments as XML")
+        .equ    K_XOBJ,         9               // as K_OBJ, but O_ENT: n x {u32 the name as it is written, its length, node, the name as JSON {u32 length, bytes}}
+        .equ    K_XSTR,         10              // as K_STR; N_FLAGS 1: or null
+        .equ    K_XLIT,         11              // XL_N, then as TX_*: {u32 the text and END_PAR, their length, the JSON it stands for, its length}
+        .equ    K_XANY,         12              // a text, or by its first byte an object or an array: their nodes, or 0
+        .equ    XL_N,           4
+        .equ    XL_ENT,         8
+        .equ    XA_OBJ,         4
+        .equ    XA_ARR,         8
+        .equ    XA_STR,         12
+        .equ    X_START,        0               // the states of a K_XOBJ
+        .equ    X_OPEN,         1
+        .equ    X_NAME,         2
+        .equ    X_NL,           3
+        .equ    X_END,          4
+        .equ    X_AFTER,        5
+        .equ    X_CLOSE,        6
+        .equ    X_ANYNAME,      7
+        .equ    MAX_XTEXT,      1024            // bytes of a name or a value of "enum" there, as the schema has it
+        // the words of arguments as XML (s_words)
+        .equ    W_OPEN,         0               // before a name
+        .equ    W_END,          24              // END_PAR
+        .equ    W_CLOSE,        48              // CLOSE_FN
+        .equ    W_OLAST,        72              // the place of each one's last byte
+        .equ    W_ELAST,        73
+        .equ    W_CLAST,        74
+        .equ    W_NAMED,        75              // the two bytes after a name
+        .equ    W_NO,           77              // what a name can't have, and 0
+        .equ    W_SZ,           88
+        // arguments as Gemma 4 writes them (scripts/jgram_ref.py, "arguments as Gemma 4 writes them"): {NAME:VALUE,NAME:VALUE}, a
+        // text between two tokens <|"|>, each of which is this byte to the matcher: no text has it
+        .equ    QUOTE,          0xFF
         .equ    N_KIND,         0               // u8
         .equ    N_FLAGS,        1               // u8: OBJ 1 any keys; NUM 1 integer
         .equ    N_CLS,          2               // u8 first-byte classes
+        .equ    N_NEED,         3               // u8 the levels its shallowest value takes, 0: none ends within MAX_DEPTH (need_of)
         .equ    O_N,            4               // OBJ: properties
         .equ    O_REQ,          8               //      u64 required
         .equ    O_KEYN,         16              //      any keys: key node
         .equ    O_VALN,         20              //      any keys: value node
+        .equ    O_DEEP,         20              //      names: the most levels a value of them needs, 256: one never ends
         .equ    O_ENT,          24              //      n x {u32 key, u32 key length, u32 node, u32 0}
         .equ    A_ITEM,         4
         .equ    A_MIN,          8
@@ -133,12 +214,33 @@
         .equ    S_MIN,          4
         .equ    S_MAX,          8
         .equ    S_RX,           12
+        .equ    S_ROOM,         16              // with a pattern and a length: what they leave (RM_*), or 0
+        .equ    RM_N,           0               // texts under minLength: entries of RM_V, and where they go round
+        .equ    RM_LOOP,        4
+        .equ    RM_U,           8               // u64[64]: the positions from which the text can end in at most so many more characters
+        .equ    RM_V,           520             // u64[]: in at least so many, and maxLength - minLength more at most
+        .equ    MAX_ROOM,       256
         .equ    U_CAP,          4               // NUM: integer digits
         .equ    U_F,            8               //      decimals
         .equ    U_LO,           16              //      i64, in units of 10^-F
         .equ    U_HI,           24
         .equ    U_S,            32              //      10^F
         .equ    U_SZ,           40
+        .equ    Q_OUT,          3               // STATE: u8 what its text is
+        .equ    Q_NL,           4               //      its texts, and where: TX_*
+        .equ    Q_NT,           8               //      its tokens: TK_*
+        .equ    Q_L,            12
+        .equ    Q_T,            16
+        .equ    Q_SZ,           24
+        .equ    TX_OFF,         0
+        .equ    TX_LEN,         4
+        .equ    TX_NEXT,        8
+        .equ    TX_VAL,         12
+        .equ    TX_SZ,          16
+        .equ    TK_ID,          0
+        .equ    TK_NEXT,        4
+        .equ    TK_START,       8
+        .equ    TK_SZ,          16
         .equ    T_N,            4               // LIT
         .equ    T_ENT,          8               //      n x {u32 offset, u32 length}, sorted
         .equ    Y_N,            4               // ANYOF
@@ -214,6 +316,7 @@
 
         .global jg_vocab, jg_new, jg_compile, jg_reset, jg_mask, jg_check, jg_accept
         .global jg_feed_bytes, jg_can_finish, jg_maskbuf
+        .global jg_events, jg_notes, jg_find_token
 
 // branch to \yes if w(reg) is a JSON whitespace byte
 .macro  ISWS reg, yes
@@ -236,6 +339,13 @@
         subs    w16, w16, #1
         str     w16, [x19, #H_STEPS]
         b.mi    .Ltoo_many
+.endm
+
+// \reg = the words of arguments as XML. Clobbers x16.
+.macro  WORDS   reg
+        ADDR    \reg, s_words
+        ldr     x16, [x19, #H_WORDS]
+        add     \reg, \reg, x16
 .endm
 
 // token \wid's bytes into \rp, length into \rl. Clobbers x9-x12.
@@ -264,6 +374,8 @@ byte_class:
         b.eq    1f
         mov     w0, #C_STR
         cmp     w9, #'"'
+        b.eq    1f
+        cmp     w9, #QUOTE
         b.eq    1f
         mov     w0, #C_NUM
         cmp     w9, #'-'
@@ -315,14 +427,48 @@ node_cls:
 2:      ldrb    w0, [x9, #N_CLS]
         ret
 
-// push(w0 = node) -> x0 = 0, or 1: too deep
+// need_of(w0 = node) -> w14: how many levels its shallowest value takes, 0:
+// none ends; w0: the node, through references. Leaf; clobbers x9.
+need_of:
+        add     x9, x19, x0
+        ldrb    w14, [x9, #N_KIND]
+        cmp     w14, #K_REF
+        b.ne    1f
+        ldr     w0, [x9, #R_TGT]
+        b       need_of
+1:      cmp     w14, #K_ANYOF
+        b.eq    2f
+        cmp     w14, #K_ARR
+        b.eq    2f
+        cmp     w14, #K_OBJ
+        ccmp    w14, #K_XOBJ, #4, ne
+        b.ne    3f
+        ldrb    w14, [x9, #N_FLAGS]
+        tbnz    w14, #0, 3f
+2:      ldrb    w14, [x9, #N_NEED]
+        ret
+3:      mov     w14, #1
+        ret
+
+// fits(w0 = node, w13 = levels used) -> w14 = 1 if its values have room above
+// them, 0 if not; w0 as need_of. Clobbers x9, x16.
+fits:
+        mov     x16, x30
+        bl      need_of
+        add     w9, w14, w13
+        cmp     w9, #MAX_DEPTH
+        ccmp    w14, #0, #4, ls
+        cset    w14, ne
+        ret     x16
+
+// push(w0 = node) -> x0 = 0, or 1: too deep, now or before a value of it could end
 push:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        bl      resolve
-        ldr     w10, [x19, #H_DEPTH]
-        cmp     w10, #MAX_DEPTH
-        b.hs    9f
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, 9f
+        mov     w10, w13
         add     x11, x19, #H_STACK
         add     x11, x11, x10, lsl #5
         stp     xzr, xzr, [x11]
@@ -349,6 +495,10 @@ child_done:
         add     x11, x11, x10, lsl #5           // parent frame
         ldr     w9, [x11, #F_NODE]
         ldrb    w9, [x19, x9]
+        cmp     w9, #K_STATE                    // it moved on when the value started
+        b.eq    4f
+        cmp     w9, #K_XOBJ
+        b.eq    4f
         cmp     w9, #K_OBJ
         b.ne    3f
         ldrh    w9, [x11, #F_ST]
@@ -368,7 +518,7 @@ child_done:
         ldr     w9, [x11, #F_A]
         add     w9, w9, #1
         str     w9, [x11, #F_A]
-        ret
+4:      ret
 
 // feed1(w0 = byte) -> x0 = 1 accepted, 0 refused (the state may then be
 // half changed: callers restore a saved state). Preserves x19-x28.
@@ -390,6 +540,9 @@ feed1:
         ldr     w9, [x21, #F_NODE]
         add     x22, x19, x9
         ldrb    w23, [x22, #N_KIND]
+        cmp     w23, #K_STATE
+        b.eq    st_state
+        b.hi    st_xml
         ldrh    w9, [x21, #F_ST]
         cbnz    w9, .Lf_step
         ISWS    w20, .Lf_vws
@@ -407,10 +560,15 @@ feed1:
         sub     w10, w10, #1
         b       1b
 2:      mov     w0, w12
-        bl      resolve
+        ldr     w13, [x19, #H_DEPTH]
+        sub     w13, w13, #1
+        bl      fits
+        cbz     w14, .Lf_rej
         str     w0, [x21, #F_NODE]
         b       .Lf_loop
 .Lf_vws:
+        ldr     w9, [x19, #H_LEX]
+        cbnz    w9, .Lf_rej
         bl      ws_step
         cbnz    w0, .Lf_acc
         b       .Lf_rej
@@ -457,6 +615,8 @@ feed1:
 // The step of each node kind runs inside feed1 (its frame, x20-x23), and
 // ends with a result in w0 at .Lf_res.
 .Lgap_ws:                                       // whitespace in a container's gap
+        ldr     w9, [x19, #H_LEX]
+        cbnz    w9, .Lstep_rej
         bl      ws_step
         cbz     w0, .Lstep_rej
 .Lstep_ok:
@@ -475,12 +635,833 @@ feed1:
         mov     w0, #R_PUSH
         b       .Lf_res
 
+// ---- a state of a tools program ----
+// free text, or one of its texts (st 1: a, b = those that fit so far, c =
+// how much of them is written); d = the tool chosen + 1
+st_state:
+        ldrb    w9, [x22, #N_FLAGS]
+        tbnz    w9, #0, .Lstep_ok
+        ldrh    w9, [x21, #F_ST]
+        cbnz    w9, 1f
+        mov     w9, #1
+        strh    w9, [x21, #F_ST]
+        ldr     w10, [x22, #Q_NL]
+        stp     wzr, w10, [x21, #F_A]
+        str     xzr, [x21, #F_C]
+1:      ldp     w10, w11, [x21, #F_A]
+        ldr     x12, [x21, #F_C]
+        ldr     w13, [x22, #Q_L]
+        add     x13, x19, x13                   // the texts
+        bl      narrow
+        b.eq    .Lstep_rej
+        add     x12, x12, #1
+        stp     w10, w15, [x21, #F_A]
+        str     x12, [x21, #F_C]
+        add     x13, x13, x10, lsl #4
+        ldr     w9, [x13, #TX_LEN]
+        cmp     x9, x12
+        b.ne    .Lstep_ok
+        ldp     w9, w10, [x13, #TX_NEXT]        // written: none is the start of another, so
+        str     w9, [x21, #F_NODE]              // it's the only one left
+        strh    wzr, [x21, #F_ST]
+        str     xzr, [x21, #F_A]
+        str     xzr, [x21, #F_C]
+        ands    w11, w10, #0x7FFFFFFF
+        b.eq    6f
+        str     x11, [x21, #F_D]
+6:      tbz     w10, #31, .Lstep_ok
+        bl      args_start
+        cbz     x0, .Lstep_ok
+        b       .Lstep_rej
+
+// narrow(x13 = texts (TX_OFF, TX_LEN ..., 16 bytes each), w10, w11 = from,
+// to: they have x12 bytes in common, w20 = the next) -> w10, w15 = from, to
+// of those that have it; eq: none. Leaf; clobbers x14.
+narrow:
+2:      cmp     w10, w11                        // the first with byte p >= b
+        b.hs    6f
+        add     x14, x13, x10, lsl #4
+        ldr     w14, [x14, #TX_OFF]
+        add     x14, x14, x12
+        ldrb    w14, [x19, x14]
+        cmp     w14, w20
+        b.hs    3f
+        add     w10, w10, #1
+        b       2b
+3:      mov     w15, w10                        // past those with byte p == b
+4:      cmp     w15, w11
+        b.hs    5f
+        add     x14, x13, x15, lsl #4
+        ldr     w14, [x14, #TX_OFF]
+        add     x14, x14, x12
+        ldrb    w14, [x19, x14]
+        cmp     w14, w20
+        b.ne    5f
+        add     w15, w15, #1
+        b       4b
+5:      cmp     w10, w15
+        ret
+6:      mov     w15, w10
+        cmp     w10, w15
+        ret
+
+// ---- arguments written as XML ----
+st_xml:
+        cmp     w23, #K_XSTR
+        b.eq    x_text
+        b.hi    .Lx_lit
+        // K_XOBJ: a = the next property, b = the one being written (any name:
+        // the UTF-8 bytes to come, as in a string), c = those that its name
+        // may be of, d = position, F_WS: one was written
+        ldr     x24, [x21, #F_D]
+        ldrh    w9, [x21, #F_ST]
+        cmp     w9, #X_NAME
+        b.eq    .Lx_name
+        cmp     w9, #X_ANYNAME
+        b.eq    .Lx_any
+        cmp     w9, #X_NL
+        b.eq    .Lx_nl
+        cmp     w9, #X_END
+        b.eq    .Lx_end
+        cmp     w9, #X_AFTER
+        b.eq    .Lx_after
+        cmp     w9, #X_OPEN
+        b.eq    .Lx_open
+        cmp     w9, #X_CLOSE
+        b.eq    .Lx_close
+        cbnz    x24, 1f                         // a parameter, or the end
+        cmp     w20, #'<'
+        b.ne    .Lstep_rej
+        mov     x9, #1
+        str     x9, [x21, #F_D]
+        b       .Lstep_ok
+1:      ldr     w0, [x21, #F_A]
+        cmp     w20, #'/'
+        b.eq    3f
+        WORDS   x9
+        ldrb    w9, [x9, #W_OPEN + 1]
+        cmp     w20, w9
+        b.ne    .Lstep_rej
+        ldrb    w9, [x22, #N_FLAGS]
+        tbz     w9, #0, 11f
+        ldr     w0, [x22, #O_VALN]
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, .Lstep_rej
+        b       2f
+11:     bl      obj_allowed
+        cbz     x0, .Lstep_rej
+2:      mov     w9, #X_OPEN
+        b       4f
+3:      bl      obj_can_close
+        cbz     w0, .Lstep_rej
+        mov     w9, #X_CLOSE
+4:      strh    w9, [x21, #F_ST]
+        mov     x9, #2
+        str     x9, [x21, #F_D]
+        b       .Lstep_ok
+.Lx_open:
+        WORDS   x9
+        ldrb    w10, [x9, #W_OLAST]
+        bl      .Lx_follow
+        cmp     w24, w10
+        b.ne    .Lstep_ok
+        str     xzr, [x21, #F_D]
+        mov     w9, #X_ANYNAME
+        strh    w9, [x21, #F_ST]
+        ldrb    w9, [x22, #N_FLAGS]
+        tbnz    w9, #0, .Lstep_ok
+        mov     w9, #X_NAME
+        strh    w9, [x21, #F_ST]
+        ldr     w0, [x21, #F_A]
+        bl      obj_allowed
+        str     x0, [x21, #F_C]
+        b       .Lstep_ok
+.Lx_follow:                                     // the text at x9 goes on at x24
+        ldrb    w9, [x9, x24]
+        cmp     w9, w20
+        b.ne    .Lstep_rej
+        add     x9, x24, #1
+        str     x9, [x21, #F_D]
+        ret
+.Lx_name:
+        WORDS   x17
+        ldrb    w17, [x17, #W_NAMED]
+        ldr     x10, [x21, #F_C]
+        mov     x11, #0                         // those that go on
+1:      cbz     x10, 3f
+        rbit    x12, x10
+        clz     x12, x12
+        sub     x13, x10, #1
+        and     x10, x10, x13
+        add     x13, x22, #O_ENT
+        add     x13, x13, x12, lsl #4
+        ldp     w14, w15, [x13]
+        cmp     x24, x15
+        b.lo    2f
+        b.hi    1b
+        cmp     w20, w17
+        b.ne    1b
+        str     w12, [x21, #F_B]                // the whole name
+.Lx_named:
+        mov     w9, #X_NL
+        strh    w9, [x21, #F_ST]
+        str     xzr, [x21, #F_D]
+        b       .Lstep_ok
+2:      add     x14, x14, x24
+        ldrb    w14, [x19, x14]
+        cmp     w14, w20
+        b.ne    1b
+        mov     x14, #1
+        lsl     x14, x14, x12
+        orr     x11, x11, x14
+        b       1b
+3:      cbz     x11, .Lstep_rej
+        str     x11, [x21, #F_C]
+        add     x24, x24, #1
+        str     x24, [x21, #F_D]
+        b       .Lstep_ok
+.Lx_any:
+        ldr     w10, [x21, #F_B]
+        ubfx    w11, w10, #4, #2
+        cbnz    w11, .Lst_cont                  // (the rest of a character)
+        WORDS   x9
+        ldrb    w10, [x9, #W_NAMED]
+        cmp     w20, w10
+        b.ne    1f
+        cbnz    x24, .Lx_named
+        b       .Lstep_rej
+1:
+.Lx_anychar:                                    // (x9 = the words)
+        cmp     w20, #0x20
+        b.lo    .Lstep_rej
+        mov     w10, w20
+        bl      x_barred
+        b.eq    .Lstep_rej
+        mov     x9, #1
+        str     x9, [x21, #F_D]
+        cmp     w20, #0x80
+        b.lo    .Lstep_ok
+        mov     w0, w20
+        bl      utf8_lead
+        cbz     w0, .Lstep_rej
+        str     w0, [x21, #F_B]
+        b       .Lstep_ok
+.Lx_nl:
+        WORDS   x9
+        ldrb    w9, [x9, #W_NAMED + 1]
+        cmp     w20, w9
+        b.ne    .Lstep_rej
+        ldrb    w9, [x22, #N_FLAGS]
+        ldr     w0, [x22, #O_VALN]
+        tbnz    w9, #0, 1f
+        ldr     w9, [x21, #F_B]
+        add     w10, w9, #1
+        str     w10, [x21, #F_A]
+        add     x10, x22, #O_ENT
+        add     x10, x10, x9, lsl #4
+        ldr     w0, [x10, #8]
+1:      mov     w9, #1
+        strh    w9, [x21, #F_WS]
+        str     wzr, [x21, #F_B]
+        ldrb    w9, [x19, x0]
+        cmp     w9, #K_XSTR                     // a text takes END_PAR itself
+        mov     w10, #X_AFTER
+        mov     w11, #X_END
+        csel    w10, w11, w10, lo
+        strh    w10, [x21, #F_ST]
+        bl      push
+        cbnz    x0, .Lstep_rej
+        b       .Lstep_ok
+.Lx_end:
+        WORDS   x9
+        ldrb    w10, [x9, #W_ELAST]
+        add     x9, x9, #W_END
+        bl      .Lx_follow
+        cmp     w24, w10
+        b.ne    .Lstep_ok
+        str     xzr, [x21, #F_D]
+        mov     w9, #X_AFTER
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
+.Lx_after:
+        cmp     w20, #'\n'
+        b.ne    .Lstep_rej
+        strh    wzr, [x21, #F_ST]               // X_START
+        b       .Lstep_ok
+.Lx_close:
+        WORDS   x9
+        ldrb    w10, [x9, #W_CLAST]
+        add     x9, x9, #W_CLOSE
+        bl      .Lx_follow
+        cmp     w24, w10
+        b.ne    .Lstep_ok
+        b       .Lstep_pdone
+.Lx_lit:
+        cmp     w23, #K_XANY
+        b.eq    1f
+        bl      x_lit
+        b.eq    .Lstep_rej
+        stp     w10, w15, [x21, #F_A]
+        add     x12, x12, #1
+        str     x12, [x21, #F_C]
+        mov     w9, #1
+        strh    w9, [x21, #F_ST]
+        add     x13, x13, x10, lsl #4
+        ldr     w9, [x13, #TX_LEN]
+        cmp     x9, x12
+        b.eq    .Lstep_pdone
+        b       .Lstep_ok
+1:      bl      x_choose
+        str     w0, [x21, #F_NODE]
+        cbz     w1, .Lstep_push
+        mov     w9, #X_END                      // JSON: END_PAR is the object's to read
+        sub     x10, x21, #32
+        strh    w9, [x10, #F_ST]
+        b       .Lstep_push
+
+// x_barred(w10 = a byte, x9 = the words) -> eq: a name can't have it. Leaf;
+// clobbers x9, x16.
+x_barred:
+        add     x9, x9, #W_NO
+1:      ldrb    w16, [x9], #1
+        cbz     w16, 2f
+        cmp     w16, w10
+        b.ne    1b
+        ret
+2:      cmp     w16, #1                         // (ne)
+        ret
+
+// x_choose(w20 = the first byte, x22 = K_XANY node) -> w0 = the node it
+// chooses, w1 = 0: the text's. Leaf.
+x_choose:
+        ldp     w1, w9, [x22, #XA_OBJ]          // and XA_ARR
+        cmp     w20, #'{'
+        b.eq    1f
+        cmp     w20, #'['
+        csel    w1, w9, wzr, eq
+1:      ldr     w9, [x22, #XA_STR]
+        cmp     w1, #0
+        csel    w0, w9, w1, eq
+        ret
+
+// x_lit(x21 = frame, x22 = K_XLIT node, w20) -> as narrow, x13 = the texts,
+// x12 = the position
+x_lit:
+        mov     w10, #0
+        ldr     w11, [x22, #XL_N]
+        mov     x12, #0
+        add     x13, x22, #XL_ENT
+        ldrh    w9, [x21, #F_ST]
+        cbz     w9, narrow
+        ldp     w10, w11, [x21, #F_A]
+        ldr     x12, [x21, #F_C]
+        b       narrow
+
+// K_XSTR: a = characters, b = UTF-8 bytes to come, c = pattern state, F_WS =
+// how much of END_PAR may have been written, st 0: so far it's the start of
+// null, and may be that; 2: it can only be null; 1: a text
+// w23 = characters (kept), w24 = may it end here / may this be null's
+x_text:
+        ldr     w10, [x21, #F_B]
+        ubfx    w11, w10, #4, #2
+        cbnz    w11, .Lst_cont
+        mov     w24, #0                         // may it end here?
+        ldr     w23, [x21, #F_A]
+        ldrh    w9, [x21, #F_ST]
+        cmp     w9, #2
+        b.eq    1f
+        ldr     w10, [x22, #S_MIN]
+        cmp     w23, w10
+        b.lo    1f
+        mov     w24, #1
+        ldr     w0, [x22, #S_RX]
+        cbz     w0, 1f
+        add     x0, x19, x0
+        ldr     x1, [x21, #F_C]
+        bl      rx_accepts
+        mov     w24, w0
+1:      ldrb    w10, [x22, #N_FLAGS]
+        ldrh    w9, [x21, #F_ST]
+        tbz     w10, #0, 2f
+        cmp     w9, #1
+        b.eq    2f
+        cmp     w23, #4
+        b.ne    2f
+        mov     w24, #1
+2:      ldrh    w11, [x21, #F_WS]
+        WORDS   x13
+        add     x12, x13, #W_END
+        ldrb    w12, [x12, x11]
+        cmp     w12, w20
+        b.ne    5f
+        ldrb    w13, [x13, #W_ELAST]
+        cmp     w11, w13
+        b.eq    4f
+        cbnz    w24, 3f
+        cmp     w9, #2
+        b.eq    .Lstep_rej
+        ldr     w12, [x22, #S_RX]
+        cbnz    w12, .Lstep_rej
+        add     w12, w23, w11
+        add     w12, w12, #1
+        ldr     w13, [x22, #S_MAX]
+        cmp     w12, w13
+        b.hi    .Lstep_rej
+3:      add     w11, w11, #1
+        strh    w11, [x21, #F_WS]
+        b       .Lstep_ok
+4:      cbnz    w24, .Lstep_pdone
+        b       .Lstep_rej
+5:      mov     w24, #0                         // may this be null's?
+        tbz     w10, #0, 6f
+        cmp     w9, #1
+        b.eq    6f
+        cbnz    w11, 6f
+        cmp     w23, #4
+        b.hs    6f
+        ADDR    x12, s_null
+        ldrb    w12, [x12, x23]
+        cmp     w12, w20
+        cset    w24, eq
+6:      cmp     w9, #2
+        b.eq    .Lx_dead
+        cbz     w11, 7f
+        add     w23, w23, w11                   // what may have been END_PAR was text
+        ldr     w12, [x22, #S_RX]
+        cbnz    w12, .Lstep_rej
+7:      ldp     w12, w13, [x22, #S_MIN]         // and S_MAX
+        cmp     w23, w13
+        b.hi    .Lstep_rej
+        WORDS   x14
+        ldrb    w14, [x14, #W_END]              // what END_PAR begins with
+        cmp     w20, w14
+        b.ne    9f
+        cmp     w23, w12
+        b.hs    8f
+        cmp     w23, w13
+        b.hs    .Lstep_rej
+8:      str     w23, [x21, #F_A]
+        mov     w9, #1
+        strh    w9, [x21, #F_WS]
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
+9:      cmp     w20, #0x20
+        b.hs    10f
+        cmp     w20, #'\t'
+        b.eq    10f
+        cmp     w20, #'\n'
+        b.eq    10f
+        cmp     w20, #'\r'
+        b.ne    .Lstep_rej
+10:     cmp     w23, w13
+        b.hs    .Lx_dead
+        add     w23, w23, #1
+        ldr     w0, [x22, #S_RX]
+        cbz     w0, 11f
+        add     x0, x19, x0
+        ldr     x1, [x21, #F_C]
+        mov     w2, #0x80
+        cmp     w20, w2
+        csel    w2, w20, w2, lo
+        bl      rx_step
+        mov     w1, w23
+        bl      rx_room
+        ands    x9, x0, x2
+        b.eq    .Lx_dead
+        cmp     w20, #0x80                      // (what follows can still refuse it: the caller restores the frame)
+        str     x0, [x21, #F_C]
+11:     mov     w0, #0
+        cmp     w20, #0x80
+        b.lo    12f
+        mov     w0, w20
+        bl      utf8_lead
+        cbz     w0, .Lstep_rej
+12:     str     w0, [x21, #F_B]
+        str     w23, [x21, #F_A]
+        eor     w24, w24, #1
+        strh    w24, [x21, #F_ST]
+        strh    wzr, [x21, #F_WS]
+        b       .Lstep_ok
+.Lx_dead:                                       // no text goes on so
+        cbz     w24, .Lstep_rej
+        ldr     w9, [x21, #F_A]
+        add     w9, w9, #1
+        str     w9, [x21, #F_A]
+        mov     w9, #2
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
+
+// x_piece(w0 = the byte just fed, the frame before it at H_PRE): what it adds
+// to the arguments' JSON, as events
+// w20 = byte, x21 = the frame before, x22 = its node, w23 = depth now, x24 =
+// the top frame now, w25 = END_PAR's bytes
+x_piece:
+        ldr     w9, [x19, #H_LEX]
+        cbnz    w9, g_piece
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        str     x26, [sp, #64]
+        mov     w20, w0
+        add     x21, x19, #H_PRE
+        ldr     w9, [x21, #F_NODE]
+        add     x22, x19, x9
+        ldrb    w9, [x22, #N_KIND]
+        cmp     w9, #K_XANY
+        b.ne    1f
+        bl      x_choose
+        add     x22, x19, x0
+        ldrb    w9, [x22, #N_KIND]
+1:      ldr     w23, [x19, #H_DEPTH]            // 2: the value has ended
+        add     x24, x19, #H_STACK
+        add     x24, x24, x23, lsl #5
+        sub     x24, x24, #32
+        cmp     w9, #K_XOBJ
+        b.eq    .Lxp_obj
+        cmp     w9, #K_XSTR
+        b.eq    .Lxp_str
+        cmp     w9, #K_XLIT
+        b.eq    2f
+        cmp     w23, #2                         // JSON as it is; a number has ended when END_PAR has begun
+        b.ne    .Lxp_same
+        ldr     x9, [x24, #F_D]
+        cmp     x9, #1
+        b.eq    .Lxp_r
+.Lxp_same:
+        mov     w0, w20
+        bl      ev_byte
+        b       .Lxp_r
+2:      cmp     w23, #2
+        b.ne    .Lxp_r
+        bl      x_lit
+        add     x13, x13, x10, lsl #4
+        ldp     w0, w1, [x13, #TX_NEXT]         // and TX_VAL
+        add     x0, x19, x0
+        bl      x_put
+        b       .Lxp_r
+.Lxp_obj:
+        ldrh    w9, [x21, #F_ST]
+        cmp     w9, #X_NL
+        b.eq    2f
+        cmp     w9, #X_ANYNAME
+        b.eq    4f
+        cmp     w23, #1
+        b.ne    .Lxp_r
+        ADDR    x0, s_x_empty                   // "{}", or the second of them
+        mov     w1, #2
+        ldrh    w9, [x21, #F_WS]
+        cbz     w9, 1f
+        add     x0, x0, #1
+        mov     w1, #1
+1:      bl      x_put
+        b       .Lxp_r
+2:      ldrb    w9, [x22, #N_FLAGS]
+        tbnz    w9, #0, 3f
+        bl      .Lxp_first
+        ldr     w9, [x21, #F_B]
+        add     x10, x22, #O_ENT
+        add     x10, x10, x9, lsl #4
+        ldr     w9, [x10, #12]
+        add     x0, x19, x9
+        ldr     w1, [x0], #4
+        bl      x_put
+3:      ADDR    x0, s_x_colon
+        mov     w1, #2
+        bl      x_put
+        b       .Lxp_r
+4:      ldr     w9, [x21, #F_B]
+        tst     w9, #0x30
+        b.ne    .Lxp_same
+        WORDS   x9
+        ldrb    w9, [x9, #W_NAMED]
+        cmp     w20, w9
+        b.eq    .Lxp_quote
+        ldr     x9, [x21, #F_D]
+        cbnz    x9, .Lxp_esc
+        bl      .Lxp_first
+        mov     w0, #'"'
+        bl      ev_byte
+.Lxp_esc:
+        mov     w0, w20
+        bl      x_escaped
+        b       .Lxp_r
+.Lxp_quote:
+        mov     w0, #'"'
+        bl      ev_byte
+        b       .Lxp_r
+.Lxp_str:
+        ldr     w9, [x21, #F_B]
+        tst     w9, #0x30
+        b.ne    .Lxp_same
+        ldrh    w9, [x21, #F_ST]
+        cmp     w23, #2
+        b.ne    2f
+        cmp     w9, #1                          // it has ended
+        b.eq    .Lxp_quote
+        ldrb    w9, [x22, #N_FLAGS]
+        tbz     w9, #0, 1f
+        ldr     w9, [x21, #F_A]
+        cmp     w9, #4
+        b.ne    1f
+        ADDR    x0, s_null
+        mov     w1, #4
+        bl      x_put
+        b       .Lxp_r
+1:      bl      .Lxp_start
+        b       .Lxp_quote
+2:      ldrh    w10, [x24, #F_ST]
+        cmp     w10, #1
+        b.ne    .Lxp_r                          // it may be null yet
+        ldrh    w25, [x21, #F_WS]
+        WORDS   x10
+        add     x10, x10, #W_END
+        ldrb    w10, [x10, x25]
+        cmp     w10, w20
+        b.eq    .Lxp_r                          // or END_PAR
+        cmp     w9, #1
+        b.eq    3f
+        bl      .Lxp_start
+3:      mov     w26, #0                         // it wasn't
+4:      cmp     w26, w25
+        b.hs    5f
+        WORDS   x9
+        add     x9, x9, #W_END
+        ldrb    w0, [x9, x26]
+        bl      x_escaped
+        add     w26, w26, #1
+        b       4b
+5:      WORDS   x9
+        ldrb    w9, [x9, #W_END]
+        cmp     w20, w9
+        b.ne    .Lxp_esc
+.Lxp_r: ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldr     x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+.Lxp_start:                                     // a text begins, with what may have been null
+        stp     x29, x30, [sp, #-16]!
+        mov     w0, #'"'
+        bl      ev_byte
+        ldp     x29, x30, [sp], #16
+        ADDR    x0, s_null
+        ldr     w1, [x21, #F_A]
+        b       x_put
+.Lxp_first:                                     // before a name
+        ADDR    x0, s_x_comma
+        mov     w1, #2
+        ldrh    w9, [x21, #F_WS]
+        cbnz    w9, x_put
+        ADDR    x0, s_x_empty
+        mov     w1, #1
+// x_put(x0, w1): bytes of the arguments
+x_put:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        mov     x20, x0
+        mov     w21, w1
+1:      cbz     w21, 2f
+        ldrb    w0, [x20], #1
+        bl      ev_byte
+        sub     w21, w21, #1
+        b       1b
+2:      ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+// x_escaped(w0 = a byte of a text): as it stands in a JSON string
+x_escaped:
+        cmp     w0, #'"'
+        b.eq    1f
+        cmp     w0, #'\\'
+        b.eq    1f
+        mov     w9, #'n'
+        cmp     w0, #'\n'
+        b.eq    2f
+        mov     w9, #'t'
+        cmp     w0, #'\t'
+        b.eq    2f
+        mov     w9, #'r'
+        cmp     w0, #'\r'
+        b.ne    ev_byte
+2:      mov     w0, w9
+1:      stp     x29, x30, [sp, #-32]!
+        str     x0, [sp, #16]
+        mov     w0, #'\\'
+        bl      ev_byte
+        ldr     x0, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        b       ev_byte
+
+// g_piece(w0 = the byte): the same of a byte of Gemma 4's arguments
+g_piece:
+        ldr     w9, [x19, #H_PRE + F_NODE]
+        add     x9, x19, x9
+        ldrb    w10, [x9, #N_KIND]
+        ldrh    w11, [x19, #H_PRE + F_ST]
+        cmp     w10, #K_OBJ
+        b.eq    3f
+        cmp     w0, #QUOTE
+        b.ne    x_escaped
+        mov     w0, #'"'
+        b       ev_byte
+3:      cmp     w11, #2
+        b.eq    5f
+        cmp     w11, #8
+        b.eq    5f
+        cmp     w11, #1
+        b.eq    4f
+        cmp     w11, #6
+        b.ne    ev_byte
+4:      cmp     w0, #'}'
+        b.eq    ev_byte
+        stp     x29, x30, [sp, #-32]!           // a name begins
+        str     x0, [sp, #16]
+        mov     w0, #'"'
+        bl      ev_byte
+        ldr     x0, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        b       x_escaped
+5:      cmp     w0, #':'
+        b.ne    x_escaped
+        stp     x29, x30, [sp, #-16]!
+        mov     w0, #'"'
+        bl      ev_byte
+        ldp     x29, x30, [sp], #16
+        mov     w0, #':'
+        b       ev_byte
+
+// args_start() -> x0 = 0: the chosen tool's arguments start; 1: no tool is chosen
+args_start:
+        ldr     w9, [x19, #H_STACK + F_D]
+        cbz     w9, 1f
+        ldr     w10, [x19, #H_VALS]
+        add     x10, x19, x10
+        sub     w9, w9, #1
+        ldr     w0, [x10, x9, lsl #2]
+        ldr     w9, [x19, #H_LEX]
+        cbz     w9, push
+        stp     x29, x30, [sp, #-16]!
+        bl      push
+        mov     w9, #1                          // (their { stands in the program's text)
+        strh    w9, [x19, #H_STACK + 32 + F_ST]
+        ldp     x29, x30, [sp], #16
+        ret
+1:      mov     x0, #1
+        ret
+
+// between() -> w0 = the node of the state of a tools program where a control
+// token may come, or 0. Leaf; clobbers w9 only.
+between:
+        mov     w0, #0
+        ldr     w9, [x19, #H_PROG]
+        cbz     w9, 1f
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1
+        b.ne    1f
+        ldrh    w9, [x19, #H_STACK + F_ST]
+        cbnz    w9, 1f
+        ldr     w0, [x19, #H_STACK + F_NODE]
+1:      ret
+
+// is_ctl(w0 = id) -> w0 = 1: a control token of the program. Leaf.
+is_ctl:
+        ldp     w10, w9, [x19, #H_TOKS]         // and H_NTOK
+        add     x10, x19, x10
+1:      cbz     w9, 2f
+        ldr     w11, [x10], #TK_SZ
+        sub     w9, w9, #1
+        cmp     w11, w0
+        b.ne    1b
+        mov     w0, #1
+        ret
+2:      mov     w0, #0
+        ret
+
+// edge(w0 = id) -> x0 = the state's entry for that control token, 0: it may
+// not come here
+edge:
+        mov     w11, w0
+        mov     x12, x30
+        bl      between
+        mov     x30, x12
+        cbz     w0, 2f
+        add     x9, x19, x0
+        ldr     w10, [x9, #Q_NT]
+        ldr     w0, [x9, #Q_T]
+        add     x0, x19, x0
+1:      cbz     w10, 2f
+        ldr     w9, [x0, #TK_ID]
+        cmp     w9, w11
+        b.eq    3f
+        add     x0, x0, #TK_SZ
+        sub     w10, w10, #1
+        b       1b
+2:      mov     x0, #0
+3:      ret
+
+// ---- events ----
+// ev_put(w0 = EV_*, w1 = x). Leaf; clobbers x9, x10.
+ev_put:
+        ldr     w9, [x19, #H_EVN]
+        add     x10, x19, #H_EV
+        add     x10, x10, x9
+        str     w0, [x10]
+        str     w1, [x10, #4]
+        add     w9, w9, #8
+        str     w9, [x19, #H_EVN]
+        mov     w9, #-1
+        str     w9, [x19, #H_EVLAST]
+        ret
+// ev_byte(w0 = a byte of the arguments)
+ev_byte:
+        ldr     w11, [x19, #H_EVLAST]
+        tbz     w11, #31, 1f
+        mov     w12, w0
+        mov     x13, x30
+        ldr     w11, [x19, #H_EVN]
+        mov     w0, #EV_ARGS
+        mov     w1, #0
+        bl      ev_put
+        str     w11, [x19, #H_EVLAST]
+        mov     w0, w12
+        mov     x30, x13
+1:      add     x10, x19, #H_EV
+        add     x11, x10, x11
+        ldr     w9, [x11, #4]
+        add     w9, w9, #1
+        str     w9, [x11, #4]
+        ldr     w9, [x19, #H_EVN]
+        strb    w0, [x10, x9]
+        add     w9, w9, #1
+        str     w9, [x19, #H_EVN]
+        ret
+// ev_told(): an event if the text is something else now
+ev_told:
+        ldr     w9, [x19, #H_STACK + F_NODE]
+        add     x9, x19, x9
+        ldrb    w1, [x9, #Q_OUT]
+        ldr     w9, [x19, #H_OUT]
+        cmp     w1, w9
+        b.eq    1f
+        str     w1, [x19, #H_OUT]
+        mov     w0, #EV_OUT
+        b       ev_put
+1:      ret
+
 // ---- object ----
 // st 0 '{'; 1 after '{'; 2 in a key (c = candidates, d = position in the
 // key text); 3 before ':'; 4 a value runs (b = its property); 5 after it;
 // 6 after ','; 7 a generic object's key runs. a = next property index.
 st_obj:
         ldrh    w9, [x21, #F_ST]
+        ldr     w10, [x19, #H_LEX]
+        cbnz    w10, g_obj
+.Lso_json:
         cbnz    w9, 1f
         cmp     w20, #'{'
         b.ne    .Lstep_rej
@@ -506,7 +1487,11 @@ st_obj:
         strh    wzr, [x21, #F_WS]
         ldrb    w9, [x22, #N_FLAGS]
         tbz     w9, #0, 4f
-        mov     w9, #7                          // generic: the quote opens the key's string
+        ldr     w0, [x22, #O_VALN]              // generic: a name, if there is room for its value
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, .Lstep_rej
+        mov     w9, #7                          // the quote opens the key's string
         strh    w9, [x21, #F_ST]
         ldr     w0, [x22, #O_KEYN]
         bl      push
@@ -556,6 +1541,8 @@ st_obj:
         str     w13, [x21, #F_B]
         mov     w9, #3
         strh    w9, [x21, #F_ST]
+        ldr     w10, [x19, #H_LEX]              // (Gemma 4's name has its ":" with it)
+        cbnz    w10, .Lso_value
         b       .Lstep_ok
 4:      str     x12, [x21, #F_C]
         b       .Lstep_ok
@@ -565,6 +1552,7 @@ st_obj:
         ISWS    w20, .Lgap_ws
         cmp     w20, #':'
         b.ne    .Lstep_rej
+.Lso_value:
         strh    wzr, [x21, #F_WS]
         mov     w9, #4
         strh    w9, [x21, #F_ST]
@@ -585,8 +1573,13 @@ st_obj:
         cmp     w20, #','
         b.ne    2f
         ldrb    w9, [x22, #N_FLAGS]
-        tbnz    w9, #0, 1f
-        ldr     w0, [x21, #F_A]
+        tbz     w9, #0, 11f
+        ldr     w0, [x22, #O_VALN]
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, .Lstep_rej
+        b       1f
+11:     ldr     w0, [x21, #F_A]
         bl      obj_allowed
         cbz     x0, .Lstep_rej
 1:      strh    wzr, [x21, #F_WS]
@@ -600,7 +1593,51 @@ st_obj:
         cbnz    w0, .Lstep_pdone
         b       .Lstep_rej
 
-// obj_allowed(w0 = a), x22 = node -> x0: property indices that may come next. Leaf.
+// Gemma 4's: 1 after '{' and 6 after ',' a name begins; 2 in a name of the
+// schema (they are stored with their ":"); 8 in any name (b = the UTF-8 bytes
+// to come, as in a string, d = 1: it has begun)
+g_obj:
+        cmp     w9, #2
+        b.eq    .Lso_key
+        cmp     w9, #8
+        b.eq    3f
+        cmp     w9, #1
+        b.eq    1f
+        cmp     w9, #6
+        b.ne    .Lso_json
+        cmp     w20, #'}'
+        b.eq    .Lstep_rej
+1:      cmp     w20, #'}'
+        b.eq    .Lso_json
+        str     wzr, [x21, #F_B]
+        str     xzr, [x21, #F_D]
+        ldrb    w9, [x22, #N_FLAGS]
+        tbnz    w9, #0, 2f
+        ldr     w0, [x21, #F_A]
+        bl      obj_allowed
+        cbz     x0, .Lstep_rej
+        str     x0, [x21, #F_C]
+        mov     w9, #2
+        strh    w9, [x21, #F_ST]
+        b       .Lso_key
+2:      ldr     w0, [x22, #O_VALN]              // if there is room for its value
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, .Lstep_rej
+        mov     w9, #8
+        strh    w9, [x21, #F_ST]
+3:      ldr     w10, [x21, #F_B]
+        ubfx    w11, w10, #4, #2
+        cbnz    w11, .Lst_cont                  // (the rest of a character)
+        WORDS   x9
+        cmp     w20, #':'
+        b.ne    .Lx_anychar
+        ldr     x10, [x21, #F_D]
+        cbnz    x10, .Lso_value
+        b       .Lstep_rej
+
+// obj_allowed(w0 = a), x22 = node -> x0: property indices that may come next.
+// Clobbers x9-x17.
 obj_allowed:
         ldr     w9, [x22, #O_N]
         cmp     w0, w9
@@ -623,7 +1660,31 @@ obj_allowed:
         lsl     x13, x13, x0
         sub     x13, x13, #1
         bic     x0, x12, x13
+        ldr     w13, [x19, #H_DEPTH]
+        ldr     w9, [x22, #O_DEEP]
+        add     w9, w9, w13
+        cmp     w9, #MAX_DEPTH
+        b.hi    3f
         ret
+3:      // near the last level, or a value here never ends: only names whose values have room
+        mov     x17, x30
+        mov     x10, x0
+        mov     x11, x0
+4:      cbz     x11, 5f
+        rbit    x12, x11
+        clz     x12, x12
+        sub     x9, x11, #1
+        and     x11, x11, x9
+        add     x9, x22, x12, lsl #4
+        ldr     w0, [x9, #O_ENT + 8]
+        bl      fits
+        cbnz    w14, 4b
+        mov     x9, #1
+        lsl     x9, x9, x12
+        bic     x10, x10, x9
+        b       4b
+5:      mov     x0, x10
+        ret     x17
 8:      mov     x0, #0
         ret
 
@@ -697,9 +1758,12 @@ st_arr:
 // left << 4 | lowest next byte << 8 | highest << 16, c = pattern state ----
 st_str:
         ldrh    w9, [x21, #F_ST]
+        ldr     w10, [x19, #H_LEX]
+        cbnz    w10, g_str
         cbnz    w9, 1f
         cmp     w20, #'"'
         b.ne    .Lstep_rej
+.Lst_begin:
         mov     w9, #1
         strh    w9, [x21, #F_ST]
         strh    wzr, [x21, #F_WS]
@@ -707,6 +1771,7 @@ st_str:
 1:      ldr     w10, [x21, #F_B]
         ubfx    w11, w10, #4, #2                // continuation bytes left
         cbz     w11, 2f
+.Lst_cont:                                      // (w10 = F_B, w11)
         ubfx    w12, w10, #8, #8
         ubfx    w13, w10, #16, #8
         cmp     w20, w12
@@ -737,16 +1802,66 @@ st_str:
         b.ne    31b
         str     wzr, [x21, #F_B]
         b       .Lstep_ok
-4:      mov     w0, w20                         // \u: four hex digits
+4:      cmp     w11, #7
+        b.eq    44f
+        mov     w0, w20                         // \u: four hex digits
         bl      is_hex
         cbz     w0, .Lstep_rej
-        add     w9, w11, #1
+        ldr     w10, [x21, #F_B]
+        and     w11, w10, #7
+        cmp     w11, #2
+        b.ne    41f
+        orr     w12, w20, #0x20
+        mov     w9, #6
+        cmp     w12, #'d'
+        b.eq    43f
+41:     cmp     w11, #6
+        b.ne    42f
+        mov     w9, #4
+        cmp     w20, #'7'
+        b.ls    43f
+        mov     w9, #1 << 8 | 7                 // 8 to B: the first half of a character
+        cmp     w20, #'9'
+        b.ls    43f
+        orr     w12, w20, #0x20
+        cmp     w12, #'b'
+        b.hi    .Lstep_rej                      // (a second half alone)
+        b       43f
+42:     add     w9, w11, #1
         cmp     w11, #5
         csel    w9, wzr, w9, eq
-        str     w9, [x21, #F_B]
+43:     str     w9, [x21, #F_B]
         b       .Lstep_ok
+44:     lsr     w24, w10, #8                    // \uD800 to \uDBFF wants the second half, \uDC00 to \uDFFF; the place is in bits 8 on
+        cmp     w24, #2
+        b.hi    45f
+        mov     w0, w20
+        bl      is_hex
+        cbz     w0, .Lstep_rej
+        b       47f
+45:     mov     w12, #'\\'
+        cmp     w24, #4
+        b.lo    46f
+        mov     w12, #'u'
+        b.eq    46f
+        orr     w20, w20, #0x20
+        mov     w12, #'d'
+        cmp     w24, #5
+        b.eq    46f
+        sub     w12, w20, #'c'                  // C to F, and two digits more
+        mov     w9, #4
+        cmp     w12, #'f' - 'c'
+        b.ls    43b
+        b       .Lstep_rej
+46:     cmp     w20, w12
+        b.ne    .Lstep_rej
+47:     add     w9, w24, #1
+        lsl     w9, w9, #8
+        orr     w9, w9, #7
+        b       43b
 5:      cmp     w20, #'"'
         b.ne    6f
+.Lst_close:
         ldr     w9, [x21, #F_A]
         ldr     w10, [x22, #S_MIN]
         cmp     w9, w10
@@ -773,7 +1888,9 @@ st_str:
         mov     w9, #1
         str     w9, [x21, #F_B]
         b       .Lstep_ok
-7:      cmp     w20, #0x80
+7:
+.Lst_char:
+        cmp     w20, #0x80
         b.lo    9f
         mov     w0, w20
         bl      utf8_lead
@@ -785,7 +1902,11 @@ st_str:
         ldr     x1, [x21, #F_C]
         mov     w2, #0x80
         bl      rx_step
-        cbz     x0, .Lstep_rej
+        ldr     w1, [x21, #F_A]
+        add     w1, w1, #1
+        bl      rx_room
+        tst     x0, x2
+        b.eq    .Lstep_rej
         str     x0, [x21, #F_C]
 8:      str     w24, [x21, #F_B]
         ldr     w9, [x21, #F_A]
@@ -798,12 +1919,41 @@ st_str:
         ldr     x1, [x21, #F_C]
         mov     w2, w20
         bl      rx_step
-        cbz     x0, .Lstep_rej
+        ldr     w1, [x21, #F_A]
+        add     w1, w1, #1
+        bl      rx_room
+        tst     x0, x2
+        b.eq    .Lstep_rej
         str     x0, [x21, #F_C]
 10:     ldr     w9, [x21, #F_A]
         add     w9, w9, #1
         str     w9, [x21, #F_A]
         b       .Lstep_ok
+
+// Gemma 4's: what stands between the two quotes is the text itself
+g_str:
+        cbnz    w9, 1f
+        cmp     w20, #QUOTE
+        b.eq    .Lst_begin
+        b       .Lstep_rej
+1:      ldr     w10, [x21, #F_B]
+        ubfx    w11, w10, #4, #2
+        cbnz    w11, .Lst_cont
+        cmp     w20, #QUOTE
+        b.eq    .Lst_close
+        cmp     w20, #0x20
+        b.hs    2f
+        cmp     w20, #'\t'
+        b.eq    2f
+        cmp     w20, #'\n'
+        b.eq    2f
+        cmp     w20, #'\r'
+        b.ne    .Lstep_rej
+2:      ldr     w9, [x21, #F_A]
+        ldr     w10, [x22, #S_MAX]
+        cmp     w9, w10
+        b.lo    .Lst_char
+        b       .Lstep_rej
 
 // ws_step(): whitespace byte w20 in the gap of frame x21 -> w0 = 1 taken.
 // A gap holds nothing, one space, or a newline and up to WS_INDENT spaces /
@@ -1200,6 +2350,37 @@ rx_step:
         and     x0, x3, x4
         ret
 
+// rx_room(x22 = string node, w1 = characters) -> x2 = the positions a text
+// of so many may stand at: from the others the pattern can't be completed
+// within minLength and maxLength. Leaf; keeps x0.
+rx_room:
+        mov     x2, #-1
+        ldr     w3, [x22, #S_ROOM]
+        cbz     w3, 9f
+        add     x3, x19, x3
+        ldp     w4, w5, [x22, #S_MIN]           // and S_MAX
+        cmp     w4, w1
+        b.hi    1f
+        sub     w5, w5, w1
+        mov     w4, #63
+        cmp     w5, w4
+        csel    w5, w4, w5, hi
+        add     x3, x3, #RM_U
+        ldr     x2, [x3, x5, lsl #3]
+9:      ret
+1:      sub     w4, w4, w1
+        ldp     w5, w6, [x3, #RM_N]             // and RM_LOOP
+        cmp     w4, w5
+        b.lo    2f
+        sub     w4, w4, w6
+        sub     w5, w5, w6
+        udiv    w7, w4, w5
+        msub    w4, w7, w5, w4
+        add     w4, w4, w6
+2:      add     x3, x3, #RM_V
+        ldr     x2, [x3, x4, lsl #3]
+        ret
+
 // rx_accepts(x0 = pattern, x1 = state) -> w0 = 1 if the text may end. Leaf.
 rx_accepts:
         cbnz    x1, 1f
@@ -1223,6 +2404,8 @@ can_finish:
         ldrb    w9, [x0, #N_KIND]
         cmp     w9, #K_NUM
         b.eq    num_can_end
+        cmp     w9, #K_STATE
+        b.eq    3f
         cmp     w9, #K_LIT
         b.ne    2f
         ldrh    w9, [x1, #F_ST]                 // a literal: one ends here
@@ -1237,6 +2420,11 @@ can_finish:
         b.ne    2f
 1:      mov     w0, #1
         ret
+3:      ldrh    w9, [x1, #F_ST]
+        cbnz    w9, 2f
+        ldrb    w9, [x0, #N_FLAGS]
+        tst     w9, #PS_END1 | PS_END2
+        b.ne    1b
 2:      mov     w0, #0
         ret
 
@@ -1245,6 +2433,7 @@ matcher_reset:
         add     x11, x19, #H_STACK
         stp     xzr, xzr, [x11]
         stp     xzr, xzr, [x11, #16]
+        stp     wzr, wzr, [x19, #H_OUT]         // and H_EVN
         ldr     w9, [x19, #H_ROOT]
         str     w9, [x11, #F_NODE]
         mov     w9, #1
@@ -1581,7 +2770,14 @@ jg_vocab:
         mov     w10, #0x3E7C                    // "|>"
         cmp     w9, w10
         b.eq    .Lv_next
-2:      ldr     x9, [x20, #G_ELIG]
+2:      mov     x9, #0                          // no text has a byte QUOTE
+21:     ldrb    w10, [x0, x9]
+        cmp     w10, #QUOTE
+        b.eq    .Lv_next
+        add     x9, x9, #1
+        cmp     x9, x1
+        b.lo    21b
+        ldr     x9, [x20, #G_ELIG]
         lsr     x10, x28, #6
         ldr     x11, [x9, x10, lsl #3]
         mov     x12, #1
@@ -1606,6 +2802,8 @@ jg_vocab:
         cmp     w15, #'"'
         b.eq    .Lv_unsafe
         cmp     w15, #'\\'
+        b.eq    .Lv_unsafe
+        cmp     w15, #'<'                       // (it may be END_PAR's first, in s_words' second row)
         b.eq    .Lv_unsafe
         add     x14, x14, #1
         add     x13, x13, #1
@@ -1835,6 +3033,20 @@ jg_mask:
         cbnz    w9, .Lm_eos
         ldr     w9, [x19, #H_DONE]
         cbnz    w9, .Lm_fin
+        bl      between                         // free text: every token that is text
+        cbz     w0, .Lm_walk
+        add     x9, x19, x0
+        ldrb    w9, [x9, #N_FLAGS]
+        tbz     w9, #0, .Lm_walk
+        ldr     x13, [x21, #G_ELIG]
+        mov     x9, #0
+1:      ldr     x14, [x13, x9, lsl #3]
+        str     x14, [x20, x9, lsl #3]
+        add     x9, x9, #1
+        cmp     x9, x22
+        b.lo    1b
+        b       .Lm_fin
+.Lm_walk:
         // inside a plain string's text: every safe token that fits, then the
         // walk over the others only
         ldr     w9, [x19, #H_DEPTH]
@@ -1845,8 +3057,12 @@ jg_mask:
         add     x11, x19, x11
         ldrb    w12, [x11, #N_KIND]
         cmp     w12, #K_STR
+        b.eq    1f
+        cmp     w12, #K_XSTR                    // (no safe token has a byte of END_PAR's start)
         b.ne    .Lm_full
-        ldrh    w12, [x10, #F_ST]
+        ldrh    w12, [x10, #F_WS]
+        cbnz    w12, .Lm_full
+1:      ldrh    w12, [x10, #F_ST]
         cmp     w12, #1
         b.ne    .Lm_full
         ldr     w12, [x10, #F_B]
@@ -1923,9 +3139,62 @@ jg_mask:
         mov     x4, x20
         bl      dfs
 .Lm_fin:
+        ldr     w9, [x19, #H_PROG]
+        cbz     w9, .Lm_fin1
+        bl      quote_fits
+        cbz     x0, 11f
+        ldr     w11, [x19, #H_QUOTE]
+        sub     x11, x11, #1
+        ldr     x9, [x21, #G_SAMPLE]
+        cmp     x11, x9
+        b.hs    11f
+        lsr     x12, x11, #6
+        ldr     x13, [x20, x12, lsl #3]
+        mov     x14, #1
+        lsl     x14, x14, x11
+        orr     x13, x13, x14
+        str     x13, [x20, x12, lsl #3]
+11:     ldp     w10, w9, [x19, #H_TOKS]         // and H_NTOK: a control token is never text
+        add     x10, x19, x10
+1:      cbz     w9, 2f
+        ldr     w11, [x10], #TK_SZ
+        lsr     x12, x11, #6
+        ldr     x13, [x20, x12, lsl #3]
+        mov     x14, #1
+        lsl     x14, x14, x11
+        bic     x13, x13, x14
+        str     x13, [x20, x12, lsl #3]
+        sub     w9, w9, #1
+        b       1b
+2:      bl      between
+        cbz     w0, .Lm_fin1
+        add     x9, x19, x0
+        ldr     w10, [x9, #Q_T]
+        ldr     w9, [x9, #Q_NT]
+        add     x10, x19, x10
+        ldr     x15, [x21, #G_SAMPLE]
+3:      cbz     w9, .Lm_fin1
+        ldr     w11, [x10], #TK_SZ
+        sub     w9, w9, #1
+        cmp     x11, x15
+        b.hs    3b
+        lsr     x12, x11, #6
+        ldr     x13, [x20, x12, lsl #3]
+        mov     x14, #1
+        lsl     x14, x14, x11
+        orr     x13, x13, x14
+        str     x13, [x20, x12, lsl #3]
+        b       3b
+.Lm_fin1:
         bl      can_finish
         mov     w23, w0
         cbz     w23, 6f
+        bl      between
+        mov     w10, #PS_END1 | PS_END2
+        cbz     w0, 5f
+        add     x9, x19, x0
+        ldrb    w10, [x9, #N_FLAGS]
+5:      mov     w0, w10
         bl      set_eos
         b       .Lm_ret
 6:      mov     x9, #0                          // anything allowed?
@@ -1938,6 +3207,7 @@ jg_mask:
         cbnz    x10, .Lm_ret
 .Lm_eos:
         mov     w23, #0
+        mov     w0, #PS_END1 | PS_END2
         bl      set_eos
 .Lm_ret:
         mov     w0, w23
@@ -1947,12 +3217,38 @@ jg_mask:
         ldp     x29, x30, [sp], #64
         ret
 
-// set_eos(): x20 = out, x21 = g_v: the end-of-text ids that can be sampled. Leaf.
+// quote_fits() -> x0 = 1: the token around Gemma 4's texts may come next.
+// Nothing may be saved on the first level.
+quote_fits:
+        ldr     w9, [x19, #H_LEX]
+        cbz     w9, 1f
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1                          // (not between the arguments)
+        b.eq    1f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        mov     x0, #0
+        bl      save_level
+        mov     w0, #QUOTE
+        bl      feed1
+        str     x0, [sp, #16]
+        mov     x0, #0
+        bl      restore_level
+        ldr     x0, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+1:      mov     x0, #0
+        ret
+
+// set_eos(w0 = PS_END1, PS_END2 or both): x20 = out, x21 = g_v: the
+// end-of-text ids that can be sampled. Leaf.
 set_eos:
         ldr     x12, [x21, #G_SAMPLE]
         add     x13, x21, #G_EOS1
         mov     x14, #2
 1:      ldr     x9, [x13], #8
+        lsr     w0, w0, #1
+        tbz     w0, #0, 2f
         cmp     x9, x12
         b.hs    2f
         lsr     x10, x9, #6
@@ -1975,6 +3271,30 @@ is_eos:
         cset    w0, eq
         ret
 
+// eos_ok(w0 = an end-of-text id) -> w0: it may come here
+eos_ok:
+        ldr     w9, [x19, #H_PROG]
+        cbz     w9, can_finish
+        mov     w11, w0
+        mov     x12, x30
+        bl      between
+        mov     x30, x12
+        cbz     w0, 3f
+        add     x9, x19, x0
+        ldrb    w10, [x9, #N_FLAGS]
+        ADDR    x9, g_v
+        ldp     x12, x13, [x9, #G_EOS1]
+        cmp     x11, x12
+        b.ne    1f
+        tbnz    w10, #1, 2f                     // PS_END1
+1:      cmp     x11, x13
+        b.ne    4f
+        tbz     w10, #2, 4f                     // PS_END2
+2:      mov     w0, #1
+        ret
+4:      mov     w0, #0
+3:      ret
+
 // jg_check(x0 = arena, x1 = id) -> x0 = 1 if the token may come next; the
 // state is left as it was
 jg_check:
@@ -1990,9 +3310,26 @@ jg_check:
         mov     w0, w20
         bl      is_eos
         cbz     w0, 1f
-        bl      can_finish
+        mov     w0, w20
+        bl      eos_ok
         b       9f
-1:      ADDR    x9, g_v                         // eligible?
+1:      ldr     w9, [x19, #H_PROG]
+        cbz     w9, 11f
+        mov     w0, w20
+        bl      is_ctl
+        cbz     w0, 11f
+        mov     w0, w20
+        bl      edge
+        cmp     x0, #0
+        cset    x0, ne
+        b       9f
+11:     ldr     w9, [x19, #H_LEX]
+        add     w10, w20, #1
+        cmp     w9, w10
+        b.ne    12f
+        bl      quote_fits
+        b       9f
+12:     ADDR    x9, g_v                         // eligible?
         ldr     x9, [x9, #G_ELIG]
         lsr     x10, x20, #6
         ldr     x10, [x9, x10, lsl #3]
@@ -2033,13 +3370,20 @@ jg_check:
 
 // jg_accept(x0 = arena, x1 = id) -> x0 = 0, or 1: refused (the grammar is
 // dead from here: end of text only)
+// x21 = bytes, x22 = left, w25 = the byte, w23 = the depth before it, w24 =
+// 1: white space in front of the arguments
 jg_accept:
-        stp     x29, x30, [sp, #-48]!
+        stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
         mov     x19, x0
         mov     w20, w1
+        str     wzr, [x19, #H_EVN]
+        mov     w9, #-1
+        str     w9, [x19, #H_EVLAST]
         mov     w0, w20
         bl      is_eos
         cbnz    w0, 7f
@@ -2050,12 +3394,92 @@ jg_accept:
         mov     x21, x0
         mov     x22, x1
         cbz     x22, 8f
+        ldr     w9, [x19, #H_PROG]
+        cbnz    w9, 2f
 1:      cbz     x22, 7f
         ldrb    w0, [x21], #1
         bl      feed1
         cbz     x0, 8f
         sub     x22, x22, #1
         b       1b
+2:      bl      ev_told                         // (before the first token: what the first state is)
+        mov     w0, w20
+        bl      is_ctl
+        cbz     w0, 21f
+        mov     w0, w20
+        bl      edge
+        cbz     x0, 8f
+        ldp     w9, w23, [x0, #TK_NEXT]         // and TK_START
+        str     w9, [x19, #H_STACK + F_NODE]
+        bl      ev_told
+        cbz     w23, 7f
+        bl      args_start
+        cbnz    x0, 8f
+        bl      .Lac_call
+        b       7f
+21:     ldr     w9, [x19, #H_LEX]
+        add     w10, w20, #1
+        cmp     w9, w10
+        b.ne    3f
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1
+        b.eq    8f
+        ADDR    x21, s_quote
+        mov     x22, #1
+3:      cbz     x22, 7f
+        ldrb    w25, [x21], #1
+        ldr     w23, [x19, #H_DEPTH]
+        mov     w24, #0
+        cmp     w23, #2
+        b.ne    5f
+        ldrh    w9, [x19, #H_STACK + 32 + F_ST]
+        cbnz    w9, 5f
+        ISWS    w25, 4f
+        b       5f
+4:      mov     w24, #1
+5:      cmp     w23, #1
+        b.eq    51f
+        ldr     w9, [x19, #H_LEX]
+        cbnz    w9, 50f
+        ldr     w9, [x19, #H_STACK + 32 + F_NODE]
+        ldrb    w9, [x19, x9]
+        cmp     w9, #K_XOBJ
+        b.ne    51f
+50:     add     x9, x19, #H_STACK
+        add     x9, x9, x23, lsl #5
+        sub     x9, x9, #32
+        ldp     q0, q1, [x9]
+        add     x9, x19, #H_PRE
+        stp     q0, q1, [x9]
+        mov     w0, w25
+        bl      feed1
+        cbz     x0, 8f
+        mov     w0, w25
+        bl      x_piece
+        b       52f
+51:     mov     w0, w25
+        bl      feed1
+        cbz     x0, 8f
+        cmp     w23, #1
+        b.eq    6f
+        cbnz    w24, 61f
+        mov     w0, w25
+        bl      ev_byte
+52:     ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1
+        b.ne    61f
+        mov     w0, #EV_END
+        mov     w1, #0
+        bl      ev_put
+        b       61f
+6:      ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #2
+        b.ne    61f
+        bl      ev_told
+        bl      .Lac_call
+61:     bl      ev_told
+        sub     x22, x22, #1
+        b       3b
 7:      mov     x0, #0
         b       9f
 8:      mov     w9, #1
@@ -2063,7 +3487,60 @@ jg_accept:
         mov     x0, #1
 9:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
-        ldp     x29, x30, [sp], #48
+        ldp     x23, x24, [sp, #48]
+        ldr     x25, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+.Lac_call:                                      // the call of the chosen tool starts
+        mov     w0, #EV_CALL
+        ldr     w1, [x19, #H_STACK + F_D]
+        sub     w1, w1, #1
+        ldr     w9, [x19, #H_LEX]
+        cbz     w9, ev_put
+        stp     x29, x30, [sp, #-16]!
+        bl      ev_put
+        ldp     x29, x30, [sp], #16
+        mov     w0, #'{'
+        b       ev_byte
+
+// jg_events(x0 = arena) -> x0 = the last token's events, x1 = their bytes. Leaf.
+jg_events:
+        ldr     w1, [x0, #H_EVN]
+        add     x0, x0, #H_EV
+        ret
+
+// jg_notes(x0 = arena) -> x0 = the notes of the last compile, x1 = their bytes. Leaf.
+jg_notes:
+        ldr     w1, [x0, #H_NOTEN]
+        add     x0, x0, #H_NOTES
+        ret
+
+// jg_find_token(x0 = offsets, x1 = bytes, x2 = tokens, x3 = a text, x4 = its
+// length) -> x0 = the first token that is this text, or -1 (no text: none). Leaf.
+jg_find_token:
+        cbz     x4, 4f
+        mov     x9, #0
+1:      cmp     x9, x2
+        b.hs    4f
+        add     x10, x0, x9, lsl #2
+        ldp     w11, w12, [x10]
+        sub     w12, w12, w11
+        cmp     x12, x4
+        b.ne    3f
+        add     x11, x1, x11
+        mov     x10, #0
+2:      cmp     x10, x4
+        b.hs    5f
+        ldrb    w12, [x11, x10]
+        ldrb    w13, [x3, x10]
+        cmp     w12, w13
+        b.ne    3f
+        add     x10, x10, #1
+        b       2b
+3:      add     x9, x9, #1
+        b       1b
+4:      mov     x9, #-1
+5:      mov     x0, x9
         ret
 
 // jg_feed_bytes(x0 = arena, x1 = bytes, x2 = n) -> x0 = bytes accepted; the
@@ -2201,6 +3678,10 @@ fail_raw:
 // fail_path(x0 = template, x1 = insert, x2 = its length, or -1: x1 is a
 // number): "schema/<path>: " then the template, '%' replaced by the insert
 fail_path:
+        bl      msg_path
+        b       jg_unwind
+msg_path:                                       // the message alone
+        mov     x17, x30
         mov     x12, x0
         mov     x13, x1
         mov     x14, x2
@@ -2246,7 +3727,63 @@ fail_path:
 5:      bl      .Lerr_c
         b       4b
 6:      strb    wzr, [x9, x10]
-        b       jg_unwind
+        ret     x17
+// note_path(as fail_path): the message is a note, and the compile goes on
+note_path:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      msg_path
+        bl      note_add
+        ldp     x29, x30, [sp], #16
+        ret
+// note_add(): "tool N: " and the message at H_ERR are a line of the notes. Leaf.
+note_add:
+        mov     x17, x30
+        add     x9, x19, #H_NOTES
+        ldr     w10, [x19, #H_NOTEN]
+        cbz     w10, 1f
+        mov     w0, #'\n'
+        bl      .Lnote_c
+1:      bl      .Lnote_tool
+        add     x4, x19, #H_ERR
+2:      ldrb    w0, [x4], #1
+        cbz     w0, 3f
+        bl      .Lnote_c
+        b       2b
+3:      str     w10, [x19, #H_NOTEN]
+        ret     x17
+.Lnote_c:                                       // w0 into the notes, as long as there is room
+        cmp     x10, #MAX_NOTES
+        b.hs    1f
+        strb    w0, [x9, x10]
+        add     x10, x10, #1
+1:      ret
+.Lnote_tool:                                    // "tool N: ", N under 1,000
+        mov     x3, x30
+        ADDR    x4, s_tool
+1:      ldrb    w0, [x4], #1
+        cbz     w0, 2f
+        bl      .Lnote_c
+        b       1b
+2:      ldr     w5, [x19, #H_TOOL]
+        mov     w6, #100
+        mov     w8, #0                          // a digit was written
+        mov     w11, #10
+3:      udiv    w7, w5, w6
+        msub    w5, w7, w6, w5
+        orr     w8, w8, w7
+        cbnz    w8, 4f
+        cmp     w6, #1
+        b.ne    5f
+4:      add     w0, w7, #'0'
+        bl      .Lnote_c
+5:      udiv    w6, w6, w11
+        cbnz    w6, 3b
+        mov     w0, #':'
+        bl      .Lnote_c
+        mov     w0, #' '
+        bl      .Lnote_c
+        ret     x3
 // pieces of a message: x9 = buffer, x10 = written (at most H_ERRMAX)
 .Lerr_c:
         cmp     x10, #H_ERRMAX
@@ -2293,7 +3830,13 @@ fail_path:
 
 // back to jg_compile's caller with -1
 jg_unwind:
-        ldr     x9, [x19, #H_SP0]
+        ldr     x9, [x19, #H_CATCH]
+        cbz     x9, 1f
+        mov     sp, x9
+        mov     x29, x9
+        ldr     x10, [x9, #CT_AT]
+        br      x10
+1:      ldr     x9, [x19, #H_SP0]
         mov     sp, x9
         mov     x0, #-1
         b       .Lc_ret
@@ -2342,10 +3885,30 @@ node_alloc:
         b       1b
 2:      mov     w0, w9
         ret
+// inner_alloc(w0 = bytes) -> w0: as node_alloc, for a node that link_node
+// takes (its link lies in front of it)
+inner_alloc:
+        mov     x17, x30
+        add     w0, w0, #8
+        bl      node_alloc
+        add     w0, w0, #8
+        ret     x17
+// link_node(w0 = node) -> w0: its need is to be found. Leaf.
+link_node:
+        ldr     w9, [x19, #H_NTAIL]
+        str     w0, [x19, #H_NTAIL]
+        cbz     w9, 1f
+        add     x9, x19, x9
+        stur    w0, [x9, #-8]
+        ret
+1:      str     w0, [x19, #H_NLIST]
+        ret
 .Lnomem:
+        str     xzr, [x19, #H_CATCH]            // (refused, "strict" or not)
         ADDR    x0, s_e_big
         b       fail_raw
 .Ltoo_many:                                     // (TICK)
+        str     xzr, [x19, #H_CATCH]
         ADDR    x0, s_e_steps
         b       fail_raw
 
@@ -2396,6 +3959,8 @@ p_strspan:
         b.eq    9f
         cmp     w9, #0x20
         b.lo    .Lbad_json
+        cmp     w9, #0x80
+        b.hs    6f
         cmp     w9, #'\\'
         b.ne    1b
         cmp     x26, x28
@@ -2424,6 +3989,28 @@ p_strspan:
         b.hi    .Lbad_json
 5:      subs    x12, x12, #1
         b.ne    4b
+        b       1b
+6:      stp     x0, x30, [sp, #-16]!            // a character of several bytes: UTF-8, as JSON has it
+        mov     w0, w9
+        bl      utf8_lead                       // the bytes to come << 4 | lowest << 8 | highest << 16
+        mov     w9, w0
+        ldp     x0, x30, [sp], #16
+        ubfx    w10, w9, #4, #2
+        cbz     w10, .Lbad_json
+7:      cmp     x26, x28
+        b.hs    .Lbad_json
+        ldrb    w11, [x27, x26]
+        add     x26, x26, #1
+        ubfx    w12, w9, #8, #8
+        cmp     w11, w12
+        b.lo    .Lbad_json
+        ubfx    w12, w9, #16, #8
+        cmp     w11, w12
+        b.hi    .Lbad_json
+        mov     w9, #0x8000
+        movk    w9, #0xBF, lsl #16
+        subs    w10, w10, #1
+        b.ne    7b
         b       1b
 9:      ret
 
@@ -2712,8 +4299,9 @@ mem_eq:
         ret
 
 // ---- jg_compile ----
-// jg_compile(x0 = arena, x1 = kind: 1 any object, 2 schema, x2 = text, x3 =
-// length) -> x0 = 0, or -1 (the message at arena + JG_ERR)
+// jg_compile(x0 = arena, x1 = kind: 1 any object, 2 schema, 3 a program for
+// tools, x2 = text, x3 = length) -> x0 = 0, or -1 (the message at arena +
+// JG_ERR)
 jg_compile:
         stp     x29, x30, [sp, #-96]!
         mov     x29, sp
@@ -2730,11 +4318,12 @@ jg_compile:
         str     w9, [x19, #H_USED]
         mov     w9, #JG_ARENA
         str     w9, [x19, #H_DTOP]
-        stp     wzr, wzr, [x19, #H_ANY]         // and H_NDEF
-        stp     wzr, wzr, [x19, #H_NPATH]       // and H_NDEFER
-        str     wzr, [x19, #H_PBASE]
-        stp     wzr, wzr, [x19, #H_NEST]        // and H_RXDEP
-        str     wzr, [x19, #H_NPAT]
+        str     wzr, [x19, #H_ANY]
+        str     xzr, [x19, #H_CATCH]
+        stp     wzr, wzr, [x19, #H_LOOSE]       // and H_BARE
+        stp     wzr, wzr, [x19, #H_TOOL]        // and H_NOTEN
+        stp     wzr, wzr, [x19, #H_NTOK]        // and H_PROG
+        stp     wzr, wzr, [x19, #H_LEX]         // and H_QUOTE
         ldr     w9, =MAX_STEPS
         str     w9, [x19, #H_STEPS]
         str     wzr, [x19, #H_ROOT]
@@ -2747,7 +4336,42 @@ jg_compile:
         add     x9, x19, x0
         ldr     w0, [x9, #Y_ENT]
         b       .Lc_root
-1:      cmp     x28, #MAX_SCHEMA
+1:      cmp     w1, #3
+        b.eq    2f
+        bl      doc_compile
+        b       .Lc_root
+2:      bl      prog_compile
+.Lc_root:
+        bl      resolve
+        str     w0, [x19, #H_ROOT]
+        bl      matcher_reset
+        mov     x0, #0
+.Lc_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #96
+        ret
+
+// doc_compile(x27 = a schema's text, x28 = its length) -> w0 = the root's node
+doc_compile:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        str     x26, [sp, #64]
+        mov     w9, #JG_ARENA
+        str     w9, [x19, #H_DTOP]
+        str     wzr, [x19, #H_NDEF]
+        stp     wzr, wzr, [x19, #H_NPATH]       // and H_NDEFER
+        str     wzr, [x19, #H_PBASE]
+        stp     wzr, wzr, [x19, #H_NLIST]       // and H_NTAIL
+        stp     wzr, wzr, [x19, #H_NEST]        // and H_RXDEP
+        str     wzr, [x19, #H_NPAT]
+        cmp     x28, #MAX_SCHEMA
         b.ls    2f
         ADDR    x0, s_e_size
         b       fail_raw
@@ -2870,20 +4494,1109 @@ jg_compile:
 6:      strb    w26, [x23, #N_CLS]
         add     w22, w22, #1
         b       4b
-7:      mov     w0, w20
-.Lc_root:
-        bl      resolve
-        str     w0, [x19, #H_ROOT]
-        bl      matcher_reset
-        mov     x0, #0
-.Lc_ret:
-        ldp     x19, x20, [sp, #16]
-        ldp     x21, x22, [sp, #32]
-        ldp     x23, x24, [sp, #48]
-        ldp     x25, x26, [sp, #64]
-        ldp     x27, x28, [sp, #80]
-        ldp     x29, x30, [sp], #96
+7:      bl      set_needs
+        mov     w0, w20
+        ldr     w13, [x19, #H_KIND]             // (a tool's arguments start on the second level)
+        cmp     w13, #3
+        cset    w13, eq
+        bl      fits
+        cbnz    w14, 71f
+        ADDR    x0, s_e_noend
+        mov     x2, #0
+        b       fail_path
+71:     mov     w0, w20
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldr     x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
         ret
+
+// ---- a program for tools ----
+        // the frame of prog_compile
+        .equ    PG_NS,          104             // u32 states, texts, tokens, values, string bytes, first state
+        .equ    PG_NX,          108
+        .equ    PG_NK,          112
+        .equ    PG_NV,          116
+        .equ    PG_NB,          120
+        .equ    PG_FIRST,       124
+        .equ    PG_X,           128             // u32 where in the text: texts, tokens, values, strings
+        .equ    PG_K,           132
+        .equ    PG_V,           136
+        .equ    PG_B,           140
+        .equ    PG_QN,          144             // u32 the states' nodes, TX_*, TK_*
+        .equ    PG_XN,          148
+        .equ    PG_KN,          152
+        .equ    PG_NOTES,       156             // u32 notes before this tool
+        .equ    PG_TOOL,        160             // u32 the tool, for .Lpg_caught
+        .equ    PG_SZ,          176
+
+// prog_compile(x27 = its text, x28 = the length) -> w0 = the first state's node
+prog_compile:
+        stp     x29, x30, [sp, #-PG_SZ]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        str     x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x9, .Lpg_caught
+        str     x9, [sp, #CT_AT]
+        cmp     x28, #32
+        b.lo    .Lpg_bad
+        ldr     w9, [x27]                       // the version
+        cmp     w9, #1
+        b.ne    .Lpg_bad
+        ldr     w9, [x27, #28]
+        cbnz    w9, .Lpg_bad
+        mov     x10, #0
+1:      add     x11, x27, x10, lsl #2
+        ldr     w9, [x11, #4]
+        add     x11, x29, x10, lsl #2
+        str     w9, [x11, #PG_NS]
+        add     x10, x10, #1
+        cmp     x10, #6
+        b.lo    1b
+        ldr     w9, [sp, #PG_NS]
+        sub     w10, w9, #1
+        cmp     w10, #P_STATES
+        b.hs    .Lpg_bad
+        ldr     w10, [sp, #PG_FIRST]
+        cmp     w10, w9
+        b.hs    .Lpg_bad
+        ldr     w10, [sp, #PG_NX]
+        cmp     w10, #P_TEXTS
+        b.hi    .Lpg_bad
+        ldr     w11, [sp, #PG_NK]
+        cmp     w11, #P_NAMED
+        b.hi    .Lpg_bad
+        ldr     w12, [sp, #PG_NV]
+        cmp     w12, #P_VALUES
+        b.hi    .Lpg_bad
+        mov     w13, #20
+        mov     w14, #32
+        madd    w9, w9, w13, w14
+        str     w9, [sp, #PG_X]
+        add     w9, w9, w10, lsl #4
+        str     w9, [sp, #PG_K]
+        add     w9, w9, w11, lsl #4
+        str     w9, [sp, #PG_V]
+        mov     w13, #12
+        madd    w9, w12, w13, w9
+        str     w9, [sp, #PG_B]
+        ldr     w10, [sp, #PG_NB]
+        add     x9, x9, x10
+        cmp     x9, x28
+        b.ne    .Lpg_bad
+        ldr     w0, [sp, #PG_NS]
+        mov     w9, #Q_SZ
+        mul     w0, w0, w9
+        bl      node_alloc
+        str     w0, [sp, #PG_QN]
+        ldr     w0, [sp, #PG_NX]
+        lsl     w0, w0, #4
+        bl      node_alloc
+        str     w0, [sp, #PG_XN]
+        ldr     w0, [sp, #PG_NK]
+        lsl     w0, w0, #4
+        bl      node_alloc
+        str     w0, [sp, #PG_KN]
+        str     w0, [x19, #H_TOKS]
+        ldr     w0, [sp, #PG_NV]
+        lsl     w0, w0, #2
+        bl      node_alloc
+        str     w0, [x19, #H_VALS]
+        // the texts: x24 = one in the program, x25 = its TX_*
+        mov     w20, #0
+1:      ldr     w9, [sp, #PG_NX]
+        cmp     w20, w9
+        b.hs    2f
+        ldr     w9, [sp, #PG_X]
+        add     x24, x27, x9
+        add     x24, x24, x20, lsl #4
+        ldr     w9, [sp, #PG_XN]
+        add     x25, x19, x9
+        add     x25, x25, x20, lsl #4
+        ldp     w0, w1, [x24]
+        sub     w9, w1, #1
+        cmp     w9, #P_TEXTLEN
+        b.hs    .Lpg_bad
+        bl      .Lpg_string
+        bl      lit_copy
+        stp     w0, w1, [x25, #TX_OFF]          // and TX_LEN
+        ldr     w0, [x24, #8]
+        bl      .Lpg_state
+        ldr     w9, [x24, #12]
+        stp     w0, w9, [x25, #TX_NEXT]         // and TX_VAL
+        and     w9, w9, #0x7FFFFFFF
+        ldr     w10, [sp, #PG_NV]
+        cmp     w9, w10
+        b.hi    .Lpg_bad
+        add     w20, w20, #1
+        b       1b
+2:      // the control tokens: first what they lead to (their ids below)
+        mov     w20, #0
+3:      ldr     w9, [sp, #PG_NK]
+        cmp     w20, w9
+        b.hs    4f
+        bl      .Lpg_token
+        ldp     w0, w1, [x24]
+        sub     w9, w1, #1
+        cmp     w9, #MAX_TOKLEN
+        b.hs    .Lpg_bad
+        bl      .Lpg_string
+        ldr     w0, [x24, #8]
+        bl      .Lpg_state
+        ldr     w9, [x24, #12]
+        stp     w0, w9, [x25, #TK_NEXT]         // and TK_START
+        tst     w9, #0x7FFFFFFF
+        b.ne    .Lpg_bad
+        add     w20, w20, #1
+        b       3b
+4:      // the states: x24 = one in the program, x25 = its node
+        mov     w20, #0
+5:      ldr     w9, [sp, #PG_NS]
+        cmp     w20, w9
+        b.hs    .Lpg_ids
+        mov     w9, #20
+        umaddl  x24, w20, w9, x27
+        add     x24, x24, #32
+        ldr     w10, [sp, #PG_QN]
+        mov     w9, #Q_SZ
+        madd    w10, w20, w9, w10
+        add     x25, x19, x10
+        mov     w9, #K_STATE
+        strb    w9, [x25, #N_KIND]
+        ldr     w9, [x24]
+        mov     w10, #0x307
+        bics    wzr, w9, w10
+        b.ne    .Lpg_bad
+        strb    w9, [x25, #N_FLAGS]
+        lsr     w10, w9, #8
+        cmp     w10, #2
+        b.hi    .Lpg_bad
+        strb    w10, [x25, #Q_OUT]
+        ldp     w10, w11, [x24, #4]             // its texts
+        ldr     w12, [sp, #PG_NX]
+        cmp     w10, w12
+        b.hi    .Lpg_bad
+        sub     w12, w12, w10
+        cmp     w11, w12
+        b.hi    .Lpg_bad
+        str     w11, [x25, #Q_NL]
+        ldr     w12, [sp, #PG_XN]
+        add     w10, w12, w10, lsl #4
+        str     w10, [x25, #Q_L]
+        ldp     w13, w14, [x24, #12]            // its tokens
+        ldr     w12, [sp, #PG_NK]
+        cmp     w13, w12
+        b.hi    .Lpg_bad
+        sub     w12, w12, w13
+        cmp     w14, w12
+        b.hi    .Lpg_bad
+        str     w14, [x25, #Q_NT]
+        ldr     w12, [sp, #PG_KN]
+        add     w13, w12, w13, lsl #4
+        str     w13, [x25, #Q_T]
+        cbz     w11, 8f
+        tbnz    w9, #0, .Lpg_bad
+        add     x10, x19, x10
+6:      subs    w11, w11, #1                    // in order, none the start of the next
+        b.eq    8f
+        ldp     w12, w13, [x10, #TX_OFF]
+        ldp     w14, w15, [x10, #TX_SZ + TX_OFF]
+        add     x12, x19, x12
+        add     x14, x19, x14
+        cmp     w13, w15
+        csel    w13, w13, w15, ls
+7:      cbz     w13, .Lpg_bad
+        ldrb    w9, [x12], #1
+        ldrb    w15, [x14], #1
+        sub     w13, w13, #1
+        cmp     w9, w15
+        b.hi    .Lpg_bad
+        b.eq    7b
+        add     x10, x10, #TX_SZ
+        b       6b
+8:      add     w20, w20, #1
+        b       5b
+.Lpg_ids:                                       // the tokens' ids
+        mov     w20, #0
+1:      ldr     w9, [sp, #PG_NK]
+        cmp     w20, w9
+        b.hs    2f
+        bl      .Lpg_token
+        ldp     w0, w1, [x24]
+        mov     w9, w20                         // one that came before has the same id: the vocabulary is long
+        mov     x10, x24
+        mov     x11, x25
+11:     cbz     w9, 12f
+        sub     w9, w9, #1
+        ldp     w12, w13, [x10, #-16]!
+        sub     x11, x11, #TK_SZ
+        cmp     w12, w0
+        ccmp    w13, w1, #0, eq
+        b.ne    11b
+        ldr     w0, [x11, #TK_ID]
+        b       13f
+12:     bl      .Lpg_string
+        mov     x3, x0
+        mov     x4, x1
+        ADDR    x9, g_v
+        ldp     x0, x1, [x9, #G_OFFS]           // and G_BYTES
+        ldr     x2, [x9, #G_V]
+        bl      jg_find_token
+        tbnz    x0, #63, .Lpg_notok
+13:     str     w0, [x25, #TK_ID]
+        add     w20, w20, #1
+        b       1b
+2:      ldr     w9, [sp, #PG_NK]
+        str     w9, [x19, #H_NTOK]
+        // the tools' schemas
+        mov     w20, #0
+.Lpg_v: ldr     w9, [sp, #PG_NV]
+        cmp     w20, w9
+        b.hs    .Lpg_vd
+        str     w20, [x19, #H_TOOL]
+        str     w20, [sp, #PG_TOOL]
+        ldr     w9, [x19, #H_NOTEN]
+        str     w9, [sp, #PG_NOTES]
+        ldr     w9, [sp, #PG_V]
+        add     x24, x27, x9
+        mov     w9, #12
+        umaddl  x24, w20, w9, x24
+        ldr     w9, [x24, #8]                   // 1 strict, 2 arguments as XML (4: in the other words), 8 as Gemma 4 writes them
+        cmp     w9, #9                          // (and all the tools alike)
+        b.hi    .Lpg_bad
+        lsr     w10, w9, #1
+        cmp     w10, #2
+        b.eq    .Lpg_bad
+        cbz     w20, 1f
+        ldr     w11, [x19, #H_XML]
+        cmp     w10, w11
+        b.ne    .Lpg_bad
+1:      str     w10, [x19, #H_XML]
+        and     w9, w9, #1
+        eor     w9, w9, #1
+        str     w9, [x19, #H_LOOSE]
+        mov     x11, #W_SZ
+        cmp     w10, #3
+        csel    x11, x11, xzr, eq
+        cmp     w10, #4
+        mov     x9, #2 * W_SZ
+        csel    x11, x9, x11, eq
+        str     x11, [x19, #H_WORDS]
+        b.ne    2f
+        ADDR    x3, s_quotetok
+        mov     x4, #5
+        ADDR    x9, g_v
+        ldp     x0, x1, [x9, #G_OFFS]           // and G_BYTES
+        ldr     x2, [x9, #G_V]
+        bl      jg_find_token
+        tbnz    x0, #63, .Lpg_noquote
+        add     w0, w0, #1
+        str     w0, [x19, #H_QUOTE]
+2:
+        ldp     w0, w1, [x24]
+        bl      .Lpg_string
+        mov     x27, x0
+        mov     x28, x1
+        mov     x9, sp
+        str     x9, [x19, #H_CATCH]
+        bl      doc_compile
+        bl      resolve
+        ldrb    w9, [x19, x0]
+        cmp     w9, #K_OBJ
+        b.eq    1f
+        ADDR    x0, s_e_args
+        b       fail_raw
+1:      ldr     w9, [x19, #H_XML]
+        tbz     w9, #0, .Lpg_vn
+        bl      x_object
+        b       .Lpg_vn
+.Lpg_caught:                                    // (from jg_unwind; sp, x29 are this frame again)
+        str     xzr, [x19, #H_CATCH]
+        ldr     w20, [sp, #PG_TOOL]
+        ldr     w9, [x19, #H_LOOSE]
+        cbz     w9, .Lpg_strict
+        ldr     w9, [sp, #PG_NOTES]
+        str     w9, [x19, #H_NOTEN]
+        bl      note_add
+        bl      any_node
+        add     x9, x19, x0
+        ldr     w0, [x9, #Y_ENT]                // any object
+        ldr     w9, [x19, #H_XML]
+        tbz     w9, #0, .Lpg_vn
+        bl      x_object
+.Lpg_vn:
+        str     xzr, [x19, #H_CATCH]
+        str     wzr, [x19, #H_LOOSE]
+        ldr     w9, [x19, #H_VALS]
+        add     x9, x19, x9
+        str     w0, [x9, x20, lsl #2]
+        ldp     x27, x28, [sp, #80]
+        add     w20, w20, #1
+        b       .Lpg_v
+.Lpg_vd:
+        mov     w9, #1
+        str     w9, [x19, #H_PROG]
+        ldr     w9, [x19, #H_QUOTE]
+        str     w9, [x19, #H_LEX]
+        ldr     w0, [sp, #PG_FIRST]
+        bl      .Lpg_state
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldr     x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #PG_SZ
+        ret
+.Lpg_strict:                                    // the message after "tool N: "
+        add     x10, x19, #H_ERR
+        add     x9, x19, #H_NOTES               // (the notes are of no use any more)
+        mov     w11, #H_ERRMAX + 1
+1:      ldrb    w12, [x10], #1
+        strb    w12, [x9], #1
+        subs    w11, w11, #1
+        b.ne    1b
+        add     x9, x19, #H_ERR
+        mov     x10, #0
+        bl      .Lnote_tool
+        add     x0, x19, #H_NOTES
+        bl      .Lerr_cstr
+        strb    wzr, [x9, x10]
+        b       jg_unwind
+.Lpg_bad:
+        ADDR    x0, s_e_prog
+        b       fail_raw
+.Lpg_notok:
+        add     x9, x19, #H_ERR
+        mov     x10, #0
+        ADDR    x0, s_e_notok
+        bl      .Lerr_cstr
+        ldp     w0, w1, [x24]
+        bl      .Lpg_string
+        b       1f
+.Lpg_noquote:
+        add     x9, x19, #H_ERR
+        mov     x10, #0
+        ADDR    x0, s_e_notok
+        bl      .Lerr_cstr
+        ADDR    x0, s_quotetok
+        mov     x1, #5
+1:      bl      .Lerr_mem
+        strb    wzr, [x9, x10]
+        b       jg_unwind
+// sp is prog_compile's: .Lpg_string(w0 = offset, w1 = length) -> x0, x1;
+// .Lpg_state(w0 = number) -> w0 = its node; .Lpg_token(): x24 = token w20 in
+// the program, x25 = its TK_*
+.Lpg_string:
+        ldr     w11, [sp, #PG_NB]
+        cmp     w0, w11
+        b.hi    .Lpg_bad
+        sub     w11, w11, w0
+        cmp     w1, w11
+        b.hi    .Lpg_bad
+        ldr     w11, [sp, #PG_B]
+        add     x0, x11, w0, uxtw
+        add     x0, x0, x27
+        ret
+.Lpg_state:
+        ldr     w11, [sp, #PG_NS]
+        cmp     w0, w11
+        b.hs    .Lpg_bad
+        ldr     w11, [sp, #PG_QN]
+        mov     w12, #Q_SZ
+        madd    w0, w0, w12, w11
+        ret
+.Lpg_token:
+        ldr     w11, [sp, #PG_K]
+        add     x24, x27, x11
+        add     x24, x24, x20, lsl #4
+        ldr     w11, [sp, #PG_KN]
+        add     x25, x19, x11
+        add     x25, x25, x20, lsl #4
+        ret
+
+// ---- schemas of arguments written as XML ----
+// x_object(w0 = K_OBJ node) -> w0 = its K_XOBJ
+x_object:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        str     x24, [sp, #48]
+        add     x20, x19, x0
+        ldr     w21, [x20, #O_N]
+        lsl     w0, w21, #4
+        add     w0, w0, #O_ENT
+        bl      node_alloc
+        mov     w24, w0
+        add     x22, x19, x0
+        mov     w9, #K_XOBJ
+        strb    w9, [x22, #N_KIND]
+        ldrb    w10, [x20, #N_NEED]             // (its values need no more than they do as JSON)
+        strb    w10, [x22, #N_NEED]
+        ldr     w10, [x20, #O_DEEP]             // (or O_VALN, below)
+        str     w10, [x22, #O_DEEP]
+        ldrb    w10, [x20, #N_FLAGS]
+        strb    w10, [x22, #N_FLAGS]
+        str     w21, [x22, #O_N]
+        ldr     x9, [x20, #O_REQ]
+        str     x9, [x22, #O_REQ]
+        tbz     w10, #0, 1f
+        ldr     w0, [x20, #O_VALN]
+        bl      x_value
+        str     w0, [x22, #O_VALN]
+        b       4f
+1:      add     x20, x20, #O_ENT
+        add     x22, x22, #O_ENT
+2:      cbz     w21, 4f
+        sub     w21, w21, #1
+        ldp     w0, w1, [x20]
+        bl      x_name
+        stp     w0, w1, [x22]
+        ldr     w0, [x20, #4]                   // the name as JSON
+        add     w0, w0, #4
+        bl      node_alloc
+        str     w0, [x22, #12]
+        add     x9, x19, x0
+        ldp     w10, w11, [x20]
+        add     x10, x19, x10
+        str     w11, [x9], #4
+31:     ldrb    w12, [x10], #1
+        strb    w12, [x9], #1
+        subs    w11, w11, #1
+        b.ne    31b
+        ldr     w0, [x20, #8]
+        bl      x_value
+        str     w0, [x22, #8]
+        add     x20, x20, #16
+        add     x22, x22, #16
+        b       2b
+4:      mov     w0, w24
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldr     x24, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
+
+// x_name(w0 = a name as JSON in the arena, w1 = its bytes) -> w0 = the text
+// that it is, with END_PAR after it, w1 = the text's length
+x_name:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      x_unquoted
+        cmp     w1, #0
+        b.le    2f
+        add     x9, x19, x0
+        mov     w12, w1
+1:      ldrb    w10, [x9], #1                   // no control character, and nothing that the words bar
+        cmp     w10, #0x20
+        b.lo    2f
+        mov     x11, x9
+        WORDS   x9
+        bl      x_barred
+        mov     x9, x11
+        b.eq    2f
+        subs    w12, w12, #1
+        b.ne    1b
+        ldp     x29, x30, [sp], #16
+        ret
+2:      ADDR    x0, s_e_xname
+        b       fail_raw
+
+// g_lit(w0 = a value of "enum" as JSON in the arena, w1 = its bytes) -> w0,
+// w1: as Gemma 4 writes it
+g_lit:
+        ldrb    w9, [x19, x0]
+        cmp     w9, #'"'
+        b.eq    2f
+        ret
+2:      stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        bl      x_unquoted                      // (with a QUOTE after it)
+        tbnz    w1, #31, 6f
+        mov     w20, w0
+        mov     w21, w1
+        add     x9, x19, x0
+        mov     w10, w1
+3:      cbz     w10, 4f
+        ldrb    w11, [x9], #1
+        sub     w10, w10, #1
+        cmp     w11, #0x20
+        b.hs    3b
+        cmp     w11, #'\t'
+        b.eq    3b
+        cmp     w11, #'\n'
+        b.eq    3b
+        cmp     w11, #'\r'
+        b.eq    3b
+        b       6f
+4:      add     w0, w21, #2
+        bl      node_alloc
+        add     x9, x19, x0
+        mov     w11, #QUOTE
+        strb    w11, [x9], #1
+        add     x10, x19, x20
+        add     w12, w21, #1
+5:      ldrb    w11, [x10], #1
+        strb    w11, [x9], #1
+        subs    w12, w12, #1
+        b.ne    5b
+        add     w1, w21, #2
+        ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+6:      ADDR    x0, s_e_xenum
+        b       fail_raw
+
+// g_order(w0 = a K_OBJ node): its properties in the order in which Gemma 4
+// has them: by name, whatever its capitals. Leaf.
+g_order:
+        add     x0, x19, x0
+        ldr     w1, [x0, #O_N]
+        ldr     x9, [x0, #O_REQ]
+        add     x2, x0, #O_ENT
+        add     x10, x2, #12
+        mov     w11, w1
+1:      and     w12, w9, #1                     // which are required goes with them
+        lsr     x9, x9, #1
+        str     w12, [x10], #16
+        subs    w11, w11, #1
+        b.ne    1b
+        mov     w3, #1
+2:      cmp     w3, w1
+        b.hs    8f
+        mov     w4, w3
+3:      TICK
+        add     x5, x2, x4, lsl #4              // entry w4, and the one before it
+        ldr     w6, [x5]
+        ldr     w7, [x5, #-16]
+        add     x6, x19, x6
+        add     x7, x19, x7
+4:      ldrb    w9, [x6], #1
+        ldrb    w10, [x7], #1
+        sub     w11, w9, #'A'                   // a small letter for a capital; the ":" at the end is before everything
+        add     w12, w9, #32
+        cmp     w11, #26
+        csel    w9, w12, w9, lo
+        cmp     w9, #':'
+        csel    w9, wzr, w9, eq
+        sub     w11, w10, #'A'
+        add     w12, w10, #32
+        cmp     w11, #26
+        csel    w10, w12, w10, lo
+        cmp     w10, #':'
+        csel    w10, wzr, w10, eq
+        cmp     w9, w10
+        b.lo    5f
+        b.hi    6f
+        cbnz    w9, 4b
+        b       6f
+5:      ldr     q0, [x5]
+        ldur    q1, [x5, #-16]
+        str     q1, [x5]
+        stur    q0, [x5, #-16]
+        subs    w4, w4, #1
+        b.ne    3b
+6:      add     w3, w3, #1
+        b       2b
+8:      mov     x9, #0
+        mov     w11, w1
+        add     x10, x2, x11, lsl #4
+        sub     x10, x10, #4                    // the last entry's
+9:      ldr     w12, [x10]
+        str     wzr, [x10], #-16
+        orr     x9, x12, x9, lsl #1
+        subs    w11, w11, #1
+        b.ne    9b
+        str     x9, [x0, #O_REQ]
+        ret
+
+// x_unquoted(w0 = a JSON string in the arena, w1 = its bytes) -> w0 = the
+// text that it is, with END_PAR after it, w1 = the text's length; -1: too
+// long, no UTF-8 (half a pair of \u), or END_PAR is in it
+x_unquoted:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        cmp     w1, #MAX_XTEXT
+        b.hi    .Lxu_no
+        add     x20, x19, x0
+        add     x21, x20, x1
+        sub     x21, x21, #1                    // the closing quote
+        add     x20, x20, #1                    // in
+        add     w0, w1, #W_CLOSE - W_END
+        bl      node_alloc
+        add     x9, x19, x0                     // out
+        mov     x15, x9
+1:      TICK
+        cmp     x20, x21
+        b.hs    .Lxu_end
+        ldrb    w10, [x20], #1
+        cmp     w10, #'\\'
+        b.ne    .Lxu_put
+        ldrb    w10, [x20], #1
+        cmp     w10, #'u'
+        b.eq    3f
+        ADDR    x11, s_escs                     // "\/bfnrt
+        ADDR    x12, s_escd
+2:      ldrb    w13, [x11], #1
+        ldrb    w14, [x12], #1
+        cmp     w13, w10
+        b.ne    2b
+        mov     w10, w14
+.Lxu_put:
+        strb    w10, [x9], #1
+        b       1b
+3:      bl      .Lxu_hex
+        mov     w11, #0xD800
+        cmp     w10, w11
+        b.lo    4f
+        mov     w11, #0xE000
+        cmp     w10, w11
+        b.hs    4f
+        mov     w11, #0xDC00
+        cmp     w10, w11
+        b.hs    .Lxu_no
+        ldrb    w11, [x20]
+        cmp     w11, #'\\'
+        b.ne    .Lxu_no
+        ldrb    w11, [x20, #1]
+        cmp     w11, #'u'
+        b.ne    .Lxu_no
+        add     x20, x20, #2
+        mov     w14, w10
+        bl      .Lxu_hex
+        mov     w11, #0xDC00
+        sub     w10, w10, w11
+        cmp     w10, #0x400
+        b.hs    .Lxu_no
+        mov     w11, #0xD800
+        sub     w14, w14, w11
+        add     w10, w10, w14, lsl #10
+        add     w10, w10, #0x10, lsl #12
+4:      cmp     w10, #0x80                      // w10 in UTF-8
+        b.lo    .Lxu_put
+        cmp     w10, #0x800
+        b.hs    5f
+        lsr     w11, w10, #6
+        orr     w11, w11, #0xC0
+        b       8f
+5:      lsr     w11, w10, #16
+        cbnz    w11, 6f
+        lsr     w11, w10, #12
+        orr     w11, w11, #0xE0
+        b       7f
+6:      lsr     w11, w10, #18
+        orr     w11, w11, #0xF0
+        strb    w11, [x9], #1
+        ubfx    w11, w10, #12, #6
+        orr     w11, w11, #0x80
+7:      strb    w11, [x9], #1
+        ubfx    w11, w10, #6, #6
+        orr     w11, w11, #0x80
+8:      strb    w11, [x9], #1
+        and     w10, w10, #0x3F
+        orr     w10, w10, #0x80
+        b       .Lxu_put
+.Lxu_hex:                                       // four digits at x20 -> w10
+        mov     w10, #0
+        mov     w11, #4
+1:      ldrb    w12, [x20], #1
+        sub     w13, w12, #'0'
+        cmp     w13, #9
+        b.ls    2f
+        orr     w12, w12, #0x20
+        sub     w13, w12, #'a' - 10
+2:      add     w10, w13, w10, lsl #4
+        subs    w11, w11, #1
+        b.ne    1b
+        ret
+.Lxu_end:
+        sub     x1, x9, x15                     // its length
+        WORDS   x10
+        ldrb    w11, [x10, #W_ELAST]
+        add     w11, w11, #1
+        add     x10, x10, #W_END
+1:      ldrb    w12, [x10], #1
+        strb    w12, [x9], #1
+        subs    w11, w11, #1
+        b.ne    1b
+        mov     x9, x15                         // END_PAR comes at the end first
+        add     x14, x15, x1
+2:      TICK
+        cmp     x9, x14
+        b.hs    4f
+        WORDS   x10
+        ldrb    w17, [x10, #W_ELAST]
+        add     x10, x10, #W_END
+        mov     x11, #0
+3:      ldrb    w12, [x10, x11]
+        ldrb    w13, [x9, x11]
+        cmp     w12, w13
+        b.ne    31f
+        add     x11, x11, #1
+        cmp     x11, x17
+        b.ls    3b
+.Lxu_no:
+        mov     w1, #-1
+        b       5f
+31:     add     x9, x9, #1
+        b       2b
+4:      sub     x0, x15, x19
+5:      ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// x_leaf(w0 = node, w1 = a class) -> w0 = the branch that takes such values, or 0
+x_leaf:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        str     x22, [sp, #32]
+        mov     w20, w1
+1:      TICK
+        bl      resolve
+        add     x9, x19, x0
+        ldrb    w10, [x9, #N_KIND]
+        cmp     w10, #K_ANYOF
+        b.ne    3f
+        ldr     w21, [x9, #Y_N]
+        add     x22, x9, #Y_ENT
+2:      cbz     w21, 4f
+        sub     w21, w21, #1
+        ldr     w0, [x22]
+        bl      node_cls
+        tst     w0, w20
+        ldr     w0, [x22], #8
+        b.eq    2b
+        b       1b
+3:      ldrb    w10, [x9, #N_CLS]
+        tst     w10, w20
+        b.ne    5f
+4:      mov     w0, #0
+5:      ldp     x20, x21, [sp, #16]
+        ldr     x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// x_value(w0 = node) -> w0 = the node of such a value written as XML
+x_value:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        bl      resolve
+        mov     w20, w0
+        mov     w1, #C_STR
+        bl      x_leaf
+        mov     w21, w0
+        mov     w0, w20
+        cbz     w21, 4f
+        mov     w1, #C_NULL
+        bl      x_leaf
+        cmp     w0, #0
+        cset    w22, ne                         // or null
+        ldrb    w9, [x19, x21]
+        cmp     w9, #K_STR
+        b.ne    1f
+        add     x9, x19, x21                    // a text with a pattern never has the byte that END_PAR begins with: a
+        ldr     w9, [x9, #S_RX]                 // pattern that can only go on with it has no way out
+        cbz     w9, 13f
+        add     x9, x19, x9
+        WORDS   x10
+        ldrb    w10, [x10, #W_END]
+        mov     x11, #1
+        lsl     x11, x11, x10                   // (it is one of the first 64)
+        ldr     w12, [x9, #X_NPOS]
+        ldr     x13, [x9, #X_NONA]
+        add     x9, x9, #X_CLS
+12:     TICK
+        cbz     w12, 13f
+        sub     w12, w12, #1
+        ldp     x14, x15, [x9], #16
+        tst     x13, #1
+        lsr     x13, x13, #1
+        b.ne    12b
+        cbnz    x15, 12b
+        cmp     x14, x11
+        b.ne    12b
+        ADDR    x0, s_e_xpat
+        b       fail_raw
+13:     mov     w0, #24
+        bl      node_alloc
+        add     x9, x19, x0
+        add     x10, x19, x21
+        ldp     w11, w12, [x10, #S_MIN]         // and S_MAX
+        stp     w11, w12, [x9, #S_MIN]
+        ldr     w11, [x10, #S_RX]
+        str     w11, [x9, #S_RX]
+        cbz     w11, 11f
+        ldr     w11, [x10, #S_ROOM]
+        str     w11, [x9, #S_ROOM]
+11:     mov     w11, #K_XSTR
+        strb    w11, [x9, #N_KIND]
+        strb    w22, [x9, #N_FLAGS]
+        b       2f
+1:      mov     w0, w21
+        mov     w1, w22
+        bl      x_enum
+2:      mov     w23, w0
+        mov     w0, w20
+        mov     w1, #C_OBJ
+        bl      x_leaf
+        bl      x_room
+        mov     w21, w0
+        mov     w0, w20
+        mov     w1, #C_ARR
+        bl      x_leaf
+        bl      x_room
+        mov     w22, w0
+        orr     w9, w21, w22
+        mov     w0, w23
+        cbz     w9, 4f
+        mov     w0, #16
+        bl      node_alloc
+        add     x9, x19, x0
+        mov     w10, #K_XANY
+        strb    w10, [x9, #N_KIND]
+        stp     w21, w22, [x9, #XA_OBJ]
+        str     w23, [x9, #XA_STR]
+4:      ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// x_room(w0 = node or 0) -> w0: the same, or 0 if a value of it, which starts
+// on the third level, has no room to end: '{' or '[' begins a text there.
+// Clobbers x9, x13-x17.
+x_room:
+        cbz     w0, 1f
+        mov     x17, x30
+        mov     w15, w0
+        mov     w13, #2
+        bl      fits
+        cmp     w14, #0
+        csel    w0, w15, wzr, ne
+        mov     x30, x17
+1:      ret
+
+// x_enum(w0 = K_LIT node, w1 = 1: or null) -> w0 = its K_XLIT: in order, one
+// entry for each text
+x_enum:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        add     x20, x19, x0
+        str     w1, [sp, #64]
+        ldr     w21, [x20, #T_N]
+        add     w0, w21, #1
+        lsl     w0, w0, #4
+        add     w0, w0, #XL_ENT
+        bl      node_alloc
+        add     x22, x19, x0
+        mov     w9, #K_XLIT
+        strb    w9, [x22, #N_KIND]
+        add     x20, x20, #T_ENT
+1:      cbz     w21, 2f
+        sub     w21, w21, #1
+        ldp     w23, w24, [x20], #8
+        bl      .Lxe_add
+        b       1b
+2:      ldr     w9, [sp, #64]
+        cbz     w9, 3f
+        mov     w0, #4
+        bl      node_alloc
+        mov     w23, w0
+        ADDR    x9, s_null
+        ldr     w9, [x9]
+        str     w9, [x19, x0]
+        mov     w24, #4
+        bl      .Lxe_add
+3:      sub     x0, x22, x19
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x29, x30, [sp], #80
+        ret
+.Lxe_bad:
+        ADDR    x0, s_e_xenum
+        b       fail_raw
+.Lxe_add:                                       // w23, w24 = a literal as JSON
+        str     x30, [x29, #72]
+        mov     w0, w23
+        mov     w1, w24
+        ldrb    w9, [x19, x23]
+        cmp     w9, #'"'
+        b.eq    3f
+        cmp     w24, #MAX_XTEXT
+        b.hi    .Lxe_bad
+        add     w0, w24, #W_CLOSE - W_END
+        bl      node_alloc
+        add     x9, x19, x0
+        add     x10, x19, x23
+        mov     w11, w24
+1:      ldrb    w12, [x10], #1
+        strb    w12, [x9], #1
+        subs    w11, w11, #1
+        b.ne    1b
+        WORDS   x10
+        ldrb    w11, [x10, #W_ELAST]
+        add     w11, w11, #1
+        add     x10, x10, #W_END
+2:      ldrb    w12, [x10], #1
+        strb    w12, [x9], #1
+        subs    w11, w11, #1
+        b.ne    2b
+        mov     w1, w24
+        b       4f
+3:      bl      x_unquoted
+        tbnz    w1, #31, .Lxe_bad
+4:      WORDS   x9                              // w0, w1 = the text and END_PAR
+        ldrb    w9, [x9, #W_ELAST]
+        add     w1, w1, w9
+        add     w1, w1, #1
+        ldr     w2, [x22, #XL_N]
+        mov     w3, w2
+5:      TICK                                    // its place: after those that are less
+        cbz     w3, 8f
+        add     x4, x22, #XL_ENT - 16
+        add     x4, x4, x3, lsl #4              // entry w3 - 1
+        ldp     w5, w6, [x4]
+        add     x5, x19, x5
+        add     x7, x19, x0
+        cmp     w6, w1
+        csel    w9, w6, w1, ls
+6:      ldrb    w10, [x7], #1
+        ldrb    w11, [x5], #1
+        cmp     w10, w11
+        b.lo    7f
+        b.hi    8f
+        subs    w9, w9, #1
+        b.ne    6b
+        cmp     w1, w6
+        b.eq    10f                             // there is one already
+        b.hi    8f
+7:      sub     w3, w3, #1
+        b       5b
+8:      mov     w9, w2                          // the others move up
+81:     cmp     w9, w3
+        b.ls    9f
+        add     x10, x22, #XL_ENT
+        add     x10, x10, x9, lsl #4
+        ldp     x11, x12, [x10, #-16]
+        stp     x11, x12, [x10]
+        sub     w9, w9, #1
+        b       81b
+9:      add     x10, x22, #XL_ENT
+        add     x10, x10, x3, lsl #4
+        stp     w0, w1, [x10]
+        stp     w23, w24, [x10, #8]
+        add     w2, w2, #1
+        str     w2, [x22, #XL_N]
+10:     ldr     x30, [x29, #72]
+        ret
+
+// set_needs(): N_NEED of every linked node, from "none ends" on until nothing
+// changes, then each object's O_DEEP. What a schema requires may lead back to
+// itself. Clobbers x0-x17, x21-x23.
+set_needs:
+        mov     x15, x30
+1:      mov     w21, #0                         // something changed
+        ldr     w22, [x19, #H_NLIST]
+2:      TICK
+        cbz     w22, 4f
+        add     x23, x19, x22
+        bl      need_now
+        ldrb    w9, [x23, #N_NEED]
+        cmp     w9, w0
+        b.eq    3f
+        strb    w0, [x23, #N_NEED]
+        mov     w21, #1
+3:      ldur    w22, [x23, #-8]
+        b       2b
+4:      cbnz    w21, 1b
+        ldr     w22, [x19, #H_NLIST]
+5:      TICK
+        cbz     w22, 9f
+        add     x23, x19, x22
+        ldrb    w9, [x23, #N_KIND]
+        cmp     w9, #K_OBJ
+        b.ne    8f
+        mov     w12, #0
+        ldr     w10, [x23, #O_N]
+        add     x11, x23, #O_ENT + 8
+6:      TICK
+        cbz     w10, 7f
+        ldr     w0, [x11], #16
+        bl      need_of
+        cmp     w14, #0                         // (never: the most)
+        mov     w9, #256
+        csel    w14, w9, w14, eq
+        cmp     w14, w12
+        csel    w12, w14, w12, hi
+        sub     w10, w10, #1
+        b       6b
+7:      str     w12, [x23, #O_DEEP]
+8:      ldur    w22, [x23, #-8]
+        b       5b
+9:      ret     x15
+
+// need_now(x23 = a linked node) -> w0: its need, by those of the values
+// inside it as far as they are known. Clobbers x9-x14, x16, x17.
+need_now:
+        mov     x17, x30
+        mov     w12, #0
+        ldrb    w9, [x23, #N_KIND]
+        cmp     w9, #K_ANYOF
+        b.eq    5f
+        cmp     w9, #K_ARR
+        b.eq    3f
+        ldr     x10, [x23, #O_REQ]
+1:      TICK
+        cbz     x10, 4f
+        rbit    x9, x10
+        clz     x9, x9
+        sub     x11, x10, #1
+        and     x10, x10, x11
+        add     x9, x23, x9, lsl #4
+        ldr     w0, [x9, #O_ENT + 8]
+        bl      need_of
+        cbz     w14, 2f
+        cmp     w14, w12
+        csel    w12, w14, w12, hi
+        b       1b
+2:      mov     w0, #0
+        ret     x17
+3:      ldr     w9, [x23, #A_MIN]
+        cbz     w9, 4f
+        ldr     w0, [x23, #A_ITEM]
+        bl      need_of
+        cbz     w14, 2b
+        mov     w12, w14
+4:      add     w0, w12, #1                     // the level of its own
+        cmp     w0, #MAX_DEPTH
+        b.hi    2b
+        ret     x17
+5:      ldr     w10, [x23, #Y_N]
+        add     x11, x23, #Y_ENT
+6:      TICK
+        cbz     w10, 7f
+        ldr     w0, [x11], #8
+        sub     w10, w10, #1
+        bl      need_of
+        cbz     w14, 6b
+        cmp     w12, #0
+        ccmp    w14, w12, #0, ne
+        csel    w12, w14, w12, lo
+        b       6b
+7:      mov     w0, w12
+        ret     x17
 
 // def_add(w0 = name start, w1 = name end, w2 = kind, w3 = document node);
 // the same kind and name again: the later one counts
@@ -2961,6 +5674,8 @@ any_node:
         strb    w10, [x9, #N_KIND]
         mov     w10, #C_ALL
         strb    w10, [x9, #N_CLS]
+        mov     w10, #1
+        strb    w10, [x9, #N_NEED]
         mov     w10, #5
         str     w10, [x9, #Y_N]
         mov     w0, #16                         // string
@@ -2997,6 +5712,8 @@ any_node:
         strb    w10, [x9, #N_KIND]
         mov     w10, #C_ARR
         strb    w10, [x9, #N_CLS]
+        mov     w10, #1
+        strb    w10, [x9, #N_NEED]
         str     w20, [x9, #A_ITEM]
         mov     w10, #NOLIMIT
         str     w10, [x9, #A_MAX]
@@ -3145,13 +5862,18 @@ lit_sort:
         add     x9, x19, x0
         ldr     w10, [x9, #T_N]
         add     x9, x9, #T_ENT
-        mov     w11, #1                         // i
-1:      cmp     w11, w10
-        b.hs    9f
+        ADDR    x8, sort_gaps                   // (Shell's: each pass sorts those so many places apart)
+0:      ldrh    w17, [x8], #2
+        cbz     w17, 9f
+        mov     w11, w17                        // i
+1:      TICK
+        cmp     w11, w10
+        b.hs    0b
         ldr     x12, [x9, x11, lsl #3]          // the entry to place
         mov     w13, w11                        // j
-2:      cbz     w13, 5f
-        sub     w14, w13, #1
+2:      cmp     w13, w17
+        b.lo    5f
+        sub     w14, w13, w17
         ldr     x15, [x9, x14, lsl #3]          // the one before: greater than x12?
         mov     w0, w15                         // its offset
         lsr     x1, x15, #32                    // its length
@@ -3182,9 +5904,141 @@ lit_sort:
 9:      ret
 
 // ---- cs_compile(w0 = document node) -> w0 = node ----
-// frame: [sp, #96] the keyword slots (24 x u32: the member's document node),
-// [sp, #192] type numbers, [sp, #200] the typed branches, [sp, #240] a name
+// A tool without "strict": an error gives way.  The schema is compiled again
+// from its type, properties, required and items alone, and if that is refused
+// too it is any value of its type, or any value.  The message becomes a note.
+        // its frame
+        .equ    CW_CATCH,       104             // u64 the catch before this one
+        .equ    CW_NODE,        112             // u32 the document node
+        .equ    CW_TWICE,       116             // u32 1: the second time
+        .equ    CW_PATH,        120             // u32 the path
+        .equ    CW_BASE,        124             // u32 its base
+        .equ    CW_NEST,        128             // u32 the nesting
+        .equ    CW_NOTES,       132             // u32 the notes
+        .equ    CW_SZ,          144
 cs_compile:
+        ldr     w9, [x19, #H_LOOSE]
+        cbz     w9, cs_schema
+        ldr     w9, [x19, #H_NEST]
+        cmp     w9, #MAX_NEST
+        b.hs    .Lcw_deep
+        stp     x29, x30, [sp, #-CW_SZ]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        str     x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x9, .Lcw_caught
+        ldr     x10, [x19, #H_CATCH]
+        stp     x9, x10, [sp, #CT_AT]           // and CW_CATCH
+        stp     w0, wzr, [sp, #CW_NODE]         // and CW_TWICE
+        ldr     w9, [x19, #H_NPATH]
+        ldr     w10, [x19, #H_PBASE]
+        stp     w9, w10, [sp, #CW_PATH]         // and CW_BASE
+        ldr     w9, [x19, #H_NEST]
+        ldr     w10, [x19, #H_NOTEN]
+        stp     w9, w10, [sp, #CW_NEST]         // and CW_NOTES
+        mov     x9, sp
+        str     x9, [x19, #H_CATCH]
+        str     wzr, [x19, #H_BARE]
+        bl      cs_schema
+.Lcw_ok:
+        ldr     x9, [sp, #CW_CATCH]
+        str     x9, [x19, #H_CATCH]
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldr     x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #CW_SZ
+        ret
+.Lcw_caught:                                    // (from jg_unwind; sp, x29 are this frame again)
+        ldp     w9, w10, [sp, #CW_PATH]
+        str     w9, [x19, #H_NPATH]
+        str     w10, [x19, #H_PBASE]
+        ldp     w9, w10, [sp, #CW_NEST]
+        str     w9, [x19, #H_NEST]
+        str     w10, [x19, #H_NOTEN]
+        ldp     x27, x28, [sp, #80]
+        ldp     w0, w9, [sp, #CW_NODE]
+        cbnz    w9, 1f
+        bl      note_add
+        ldr     w9, [x19, #H_NOTEN]
+        str     w9, [sp, #CW_NOTES]
+        mov     w9, #1
+        str     w9, [sp, #CW_TWICE]
+        str     w9, [x19, #H_BARE]
+        ldr     w0, [sp, #CW_NODE]
+        bl      cs_schema
+        b       .Lcw_ok
+1:      bl      of_type
+        b       .Lcw_ok
+.Lcw_deep:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x9, s_e_deep                    // (a note, without a path)
+        add     x10, x19, #H_ERR
+1:      ldrb    w11, [x9], #1
+        strb    w11, [x10], #1
+        cbnz    w11, 1b
+        bl      note_add
+        ldp     x29, x30, [sp], #16
+        b       any_node
+
+// of_type(w0 = document node) -> w0: any value of the schema's "type" if it
+// names an object, an array, a string or a number, or any value
+of_type:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        mov     w20, w0
+        bl      any_node
+        mov     w21, w0
+        add     x9, x19, x20
+        ldrb    w10, [x9, #D_T]
+        cmp     w10, #DT_OBJ
+        b.ne    3f
+        ldr     w20, [x9, #D_FIRST]
+1:      TICK
+        cbz     w20, 3f
+        add     x9, x19, x20
+        ldrb    w10, [x9, #D_T]
+        cmp     w10, #DT_STR
+        b.ne    2f
+        ldp     w10, w11, [x9, #D_KS]
+        sub     w2, w11, w10
+        sub     w2, w2, #2
+        add     x1, x27, x10
+        add     x1, x1, #1
+        ADDR    x0, kw_table
+        bl      name_lookup
+        cmp     w0, #KW_TYPE
+        b.ne    2f
+        mov     w0, w20
+        bl      d_inner
+        mov     x2, x1
+        mov     x1, x0
+        ADDR    x0, type_table
+        bl      name_lookup
+        cmp     w0, #3
+        b.hi    2f
+        add     x9, x19, x21
+        add     x9, x9, x0, lsl #3
+        ldr     w21, [x9, #Y_ENT]
+        b       3f
+2:      add     x9, x19, x20
+        ldr     w20, [x9, #D_NEXT]
+        b       1b
+3:      mov     w0, w21
+        ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// frame: [sp, #72] H_BARE, [sp, #96] the keyword slots (24 x u32: the
+// member's document node), [sp, #192] type numbers, [sp, #200] the typed
+// branches, [sp, #240] a name
+cs_schema:
         TICK
         stp     x29, x30, [sp, #-256]!
         mov     x29, sp
@@ -3193,6 +6047,8 @@ cs_compile:
         stp     x24, x25, [sp, #48]
         str     x26, [sp, #64]
         mov     w20, w0
+        ldr     w9, [x19, #H_BARE]
+        str     w9, [sp, #72]
         ldr     w9, [x19, #H_NEST]              // schemas inside schemas, "$ref" too
         add     w9, w9, #1
         str     w9, [x19, #H_NEST]
@@ -3230,7 +6086,12 @@ cs_compile:
         ADDR    x0, s_e_kw
         add     x1, x27, x23
         sub     w2, w24, w23
-        b       fail_path
+        ldr     w9, [x19, #H_LOOSE]
+        cbz     w9, fail_path
+        ldr     w9, [sp, #72]
+        cbnz    w9, 5f
+        bl      note_path
+        b       5f
 4:      cmp     w0, #KW_ANNOT
         b.eq    5f
         ldr     w10, [x25, x0, lsl #2]
@@ -3240,7 +6101,44 @@ cs_compile:
 5:      add     x9, x19, x22
         ldr     w22, [x9, #D_NEXT]
         b       3b
-6:      mov     w26, w21                        // others: not counting $defs, definitions
+6:      ldr     w9, [x19, #H_LOOSE]
+        cbz     w9, 60f
+        ldr     w10, [x25, #KW_UNIQ * 4]
+        cbz     w10, 51f
+        ldrb    w11, [x19, x10]
+        cmp     w11, #DT_FALSE
+        b.eq    51f
+        str     wzr, [x25, #KW_UNIQ * 4]
+        sub     w21, w21, #1
+        ldr     w9, [sp, #72]
+        cbnz    w9, 51f
+        ADDR    x0, s_e_uniq
+        mov     x2, #0
+        bl      note_path
+51:     ldr     w10, [x25, #KW_ADDP * 4]
+        cbz     w10, 52f
+        ldr     w10, [x25, #KW_PROPS * 4]
+        cbz     w10, 52f
+        add     x9, x19, x10
+        ldrb    w11, [x9, #D_T]
+        cmp     w11, #DT_OBJ
+        b.ne    52f
+        ldr     w11, [x9, #D_CNT]
+        cbz     w11, 52f
+        str     wzr, [x25, #KW_ADDP * 4]        // the names in "properties" alone: an object of the
+        sub     w21, w21, #1                    // schema all the same
+52:     ldr     w9, [sp, #72]
+        cbz     w9, 60f
+        mov     x10, #0
+        mov     w11, #1 << KW_TYPE | 1 << KW_PROPS | 1 << KW_REQ | 1 << KW_ITEMS
+53:     lsr     w9, w11, w10
+        tbnz    w9, #0, 54f
+        str     wzr, [x25, x10, lsl #2]
+54:     add     x10, x10, #1
+        cmp     x10, #KW_N
+        b.lo    53b
+        mov     w21, #0
+60:     mov     w26, w21                        // others: not counting $defs, definitions
         ldr     w9, [x25, #KW_DEFS * 4]
         cbz     w9, 61f
         sub     w26, w26, #1
@@ -3357,12 +6255,14 @@ cs_compile:
         mov     w1, #1
         ADDR    x2, s_k_const
         mov     x3, #5
+        mov     x4, x25
         bl      cs_lit
         b       .Lcc_ret
 94:     ldr     w0, [x9, #D_FIRST]
         mov     w1, w11
         ADDR    x2, s_k_enum
         mov     x3, #4
+        mov     x4, x25
         bl      cs_lit
         b       .Lcc_ret
 .Lcc_type:
@@ -3374,7 +6274,18 @@ cs_compile:
         ldr     w9, [x25, #KW_ITEMS * 4]
         mov     w0, #1
         cbnz    w9, 1f
-        bl      any_node
+        ADDR    x10, limit_kws                  // limits hold for the values that they concern; any other is free
+11:     ldrb    w11, [x10], #1
+        cmp     w11, #KW_N
+        b.eq    12f
+        ldr     w9, [x25, x11, lsl #2]
+        cbz     w9, 11b
+        ADDR    x10, free_types                 // every type but integer, which is a number
+        ldr     x9, [x10]
+        str     x9, [sp, #192]
+        mov     w24, #6
+        b       6f
+12:     bl      any_node
         b       .Lcc_ret
 1:      mov     x1, x25
         bl      cs_typed
@@ -3473,7 +6384,7 @@ cs_anyof:
         mov     w21, w1
         lsl     w0, w21, #3
         add     w0, w0, #Y_ENT
-        bl      node_alloc
+        bl      inner_alloc
         mov     w22, w0
         add     x9, x19, x22
         mov     w10, #K_ANYOF
@@ -3524,16 +6435,301 @@ cs_anyof:
         add     w9, w9, #1
         str     w9, [x19, #H_NDEFER]
 6:      mov     w0, w22
+        bl      link_node
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldp     x24, x25, [sp, #48]
         ldp     x29, x30, [sp], #64
         ret
 
-// cs_lit(w0 = first value, w1 = count, x2 = keyword, x3 = its length) ->
-// w0: a literal node of the values' texts
+// types_mask(w0 = the value of "type") -> w0: a bit for each type that it names
+types_mask:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        str     x22, [sp, #32]
+        mov     w20, w0
+        mov     w21, #1
+        mov     w22, #0
+        ldrb    w9, [x19, x20]
+        cmp     w9, #DT_STR
+        b.eq    2f
+        cmp     w9, #DT_ARR
+        b.ne    9f
+        add     x9, x19, x20
+        ldr     w21, [x9, #D_CNT]
+        sub     w10, w21, #1
+        cmp     w10, #7
+        b.hs    9f
+        ldr     w20, [x9, #D_FIRST]
+        mov     w10, w20
+1:      TICK
+        cbz     w10, 2f
+        add     x9, x19, x10
+        ldrb    w11, [x9, #D_T]
+        cmp     w11, #DT_STR
+        b.ne    9f
+        ldr     w10, [x9, #D_NEXT]
+        b       1b
+2:      mov     w0, w20
+        bl      d_inner
+        mov     x2, x1
+        mov     x1, x0
+        stp     x1, x2, [sp, #-16]!
+        ADDR    x0, type_table
+        bl      name_lookup
+        ldp     x1, x2, [sp], #16
+        cmn     w0, #1
+        b.eq    8f
+        mov     w9, #1
+        lsl     w9, w9, w0
+        orr     w22, w22, w9
+        add     x9, x19, x20
+        ldr     w20, [x9, #D_NEXT]
+        subs    w21, w21, #1
+        b.ne    2b
+        mov     w0, w22
+        ldp     x20, x21, [sp, #16]
+        ldr     x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+8:      ADDR    x0, s_e_typename
+        b       fail_path
+9:      ADDR    x0, s_e_type
+        mov     x2, #0
+        b       fail_path
+
+// num_whole(x0 = a JSON number, x1 = its bytes) -> w0 = 1: an integer,
+// whichever way it's written. Leaf.
+num_whole:
+        mov     w9, #0                          // digits after the point
+        mov     w10, #0                         // zeros at the end
+        mov     w11, #0                         // a digit that isn't 0
+        mov     w12, #0                         // after the point
+        mov     w13, #0                         // the exponent
+1:      cbz     x1, 6f
+        ldrb    w14, [x0], #1
+        sub     x1, x1, #1
+        cmp     w14, #'-'
+        b.eq    1b
+        cmp     w14, #'.'
+        b.ne    2f
+        mov     w12, #1
+        b       1b
+2:      cmp     w14, #'9'
+        b.hi    3f
+        add     w9, w9, w12
+        add     w10, w10, #1
+        cmp     w14, #'0'
+        b.eq    1b
+        mov     w10, #0
+        mov     w11, #1
+        b       1b
+3:      mov     w12, #0                         // its sign
+4:      cbz     x1, 5f
+        ldrb    w14, [x0], #1
+        sub     x1, x1, #1
+        cmp     w14, #'+'
+        b.eq    4b
+        cmp     w14, #'-'
+        b.ne    41f
+        mov     w12, #1
+        b       4b
+41:     mov     w15, #0x86A0                    // 100,000: more says no more
+        movk    w15, #1, lsl #16
+        cmp     w13, w15
+        b.hs    4b
+        add     w13, w13, w13, lsl #2
+        lsl     w13, w13, #1
+        add     w13, w13, w14
+        sub     w13, w13, #'0'
+        b       4b
+5:      cmp     w12, #0
+        cneg    w13, w13, ne
+6:      mov     w0, #1
+        cbz     w11, 7f
+        sub     w13, w13, w9
+        adds    w13, w13, w10
+        cset    w0, pl
+7:      ret
+
+// lit_takes(w0 = node, x1 = a text, x2 = its bytes) -> w0 = 1: a value of the
+// node, as the matcher sees it
+lit_takes:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        add     x11, x19, #H_STACK
+        stp     xzr, xzr, [x11]
+        stp     xzr, xzr, [x11, #16]
+        str     w0, [x11, #F_NODE]
+        mov     w9, #1
+        str     w9, [x19, #H_DEPTH]
+        str     wzr, [x19, #H_DONE]
+        mov     x20, x1
+        mov     x21, x2
+1:      cbz     x21, 2f
+        ldrb    w0, [x20], #1
+        sub     x21, x21, #1
+        bl      feed1
+        cbnz    w0, 1b
+        b       3f
+2:      bl      can_finish
+        and     w0, w0, #1
+3:      ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// next_point(x0 = in a JSON string) -> w1 = the character there, x0 after it.
+// Leaf; clobbers x2-x7.
+next_point:
+        ldrb    w1, [x0], #1
+        cmp     w1, #'\\'
+        b.eq    3f
+        cmp     w1, #0x80
+        b.lo    2f
+        mov     w2, #0x1F                       // the bits of a first byte, and the bytes after it
+        mov     w3, #1
+        cmp     w1, #0xE0
+        b.lo    1f
+        mov     w2, #0x0F
+        mov     w3, #2
+        cmp     w1, #0xF0
+        b.lo    1f
+        mov     w2, #0x07
+        mov     w3, #3
+1:      and     w1, w1, w2
+11:     ldrb    w2, [x0], #1
+        and     w2, w2, #0x3F
+        orr     w1, w2, w1, lsl #6
+        subs    w3, w3, #1
+        b.ne    11b
+2:      ret
+3:      ldrb    w1, [x0], #1
+        cmp     w1, #'u'
+        b.eq    5f
+        ADDR    x2, s_escf
+4:      ldrb    w3, [x2], #2
+        cbz     w3, 41f                         // (p_strspan lets no other letter through)
+        cmp     w3, w1
+        b.ne    4b
+41:     ldurb   w1, [x2, #-1]
+        ret
+5:      mov     x7, x30
+        bl      .Lnp_four
+        mov     x30, x7
+        lsr     w2, w1, #10
+        cmp     w2, #0xD800 >> 10
+        b.ne    2b
+        ldrb    w2, [x0]
+        cmp     w2, #'\\'
+        b.ne    2b
+        ldrb    w2, [x0, #1]
+        cmp     w2, #'u'
+        b.ne    2b
+        mov     w5, w1
+        mov     x6, x0
+        add     x0, x0, #2
+        bl      .Lnp_four
+        mov     x30, x7
+        sub     w1, w1, #0xD, lsl #12
+        sub     w1, w1, #0xC00
+        cmp     w1, #0x400
+        b.hs    6f
+        sub     w5, w5, #0xD, lsl #12
+        sub     w5, w5, #0x800
+        add     w1, w1, w5, lsl #10
+        add     w1, w1, #0x10, lsl #12
+        ret
+6:      mov     w1, w5
+        mov     x0, x6
+        ret
+.Lnp_four:                                      // four digits -> w1
+        mov     w1, #0
+        mov     w2, #4
+7:      ldrb    w3, [x0], #1
+        sub     w4, w3, #'0'
+        cmp     w4, #9
+        b.ls    8f
+        orr     w4, w3, #0x20
+        sub     w4, w4, #'a' - 10
+8:      add     w1, w4, w1, lsl #4
+        subs    w2, w2, #1
+        b.ne    7b
+        ret
+
+// names_once(w0 = the value of "properties"): no name in it comes twice,
+// whichever way it's written
+names_once:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        add     x9, x19, x0
+        ldr     w20, [x9, #D_FIRST]
+        mov     w22, w20                        // the first
+1:      cbz     w20, 9f
+        mov     w21, w22
+2:      TICK
+        cmp     w21, w20
+        b.eq    8f
+        add     x9, x19, x21
+        ldp     w10, w11, [x9, #D_KS]
+        add     x23, x27, x10
+        add     x24, x27, x11
+        add     x9, x19, x20
+        ldp     w10, w11, [x9, #D_KS]
+        add     x25, x27, x10
+        add     x12, x27, x11
+        add     x23, x23, #1
+        sub     x24, x24, #1                    // the closing quotes
+        add     x25, x25, #1
+        sub     x12, x12, #1
+3:      cmp     x23, x24
+        b.eq    4f
+        cmp     x25, x12
+        b.eq    5f
+        mov     x0, x23
+        bl      next_point
+        mov     x23, x0
+        mov     w13, w1
+        mov     x0, x25
+        bl      next_point
+        mov     x25, x0
+        cmp     w1, w13
+        b.eq    3b
+        b       5f
+4:      cmp     x25, x12
+        b.eq    7f
+5:      add     x9, x19, x21
+        ldr     w21, [x9, #D_NEXT]
+        b       2b
+7:      ADDR    x0, s_e_twice
+        add     x9, x19, x20
+        ldp     w10, w11, [x9, #D_KS]
+        add     x1, x27, x10
+        sub     w2, w11, w10
+        b       fail_path
+8:      add     x9, x19, x20
+        ldr     w20, [x9, #D_NEXT]
+        b       1b
+9:      ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
+
+// cs_lit(w0 = first value, w1 = count, x2 = keyword, x3 = its length, x4 = the
+// slots) -> w0: a literal node of the values' texts. What "type" and the limits
+// beside them don't allow is no value of the schema. A limit's judge is the
+// matcher; a value that it couldn't write even without limits, such as 1e3,
+// isn't dropped but refused.
+// x20 = the value, w21 = those to come, w22 = the node, w23 = those that stay,
+// w24 = the types, x25 = the slots; [sp, #80] the judge of texts, [sp, #84] of
+// numbers, [sp, #88] the one that is asked, [sp, #96] the text and its length
 cs_lit:
-        stp     x29, x30, [sp, #-80]!
+        stp     x29, x30, [sp, #-112]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
         stp     x22, x23, [sp, #32]
@@ -3541,37 +6737,153 @@ cs_lit:
         mov     w20, w0
         mov     w21, w1
         stp     x2, x3, [sp, #64]
-        lsl     w0, w21, #3
+        str     xzr, [sp, #80]
+        mov     x25, x4
+        mov     w24, #0x7F
+        ldr     w0, [x25, #KW_TYPE * 4]
+        cbz     w0, 1f
+        bl      types_mask
+        mov     w24, w0
+1:      lsl     w0, w21, #3
         add     w0, w0, #T_ENT
         bl      node_alloc
         mov     w22, w0
         add     x9, x19, x22
         mov     w10, #K_LIT
         strb    w10, [x9, #N_KIND]
-        str     w21, [x9, #T_N]
         mov     w23, #0
-1:      cmp     w23, w21
-        b.hs    3f
+.Lcl_l: cbz     w21, .Lcl_d
+        sub     w21, w21, #1
         ldrb    w9, [x19, x20]
         cmp     w9, #DT_OBJ
-        b.eq    2f
+        b.eq    .Lcl_bad
         cmp     w9, #DT_ARR
-        b.eq    2f
+        b.eq    .Lcl_bad
+        mov     w0, w20
+        bl      d_raw
+        stp     x0, x1, [sp, #96]
+        ldrb    w9, [x19, x20]
+        cmp     w9, #DT_STR
+        b.eq    .Lcl_str
+        cmp     w9, #DT_NUM
+        b.eq    .Lcl_num
+        mov     w10, #1 << 5                    // true and false, null
+        cmp     w9, #DT_TRUE
+        b.eq    1f
+        cmp     w9, #DT_FALSE
+        b.eq    1f
+        mov     w10, #1 << 6
+1:      tst     w24, w10
+        b.ne    .Lcl_keep
+        b       .Lcl_skip
+.Lcl_str:
+        tbz     w24, #2, .Lcl_skip
+        ldr     w9, [x25, #KW_MINL * 4]
+        ldr     w10, [x25, #KW_MAXL * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_PAT * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_FMT * 4]
+        orr     w9, w9, w10
+        cbz     w9, .Lcl_keep
+        ldr     w0, [sp, #80]
+        cbnz    w0, 1f
+        mov     w0, #2
+        mov     x1, x25
+        bl      cs_typed
+        str     w0, [sp, #80]
+1:      str     w0, [sp, #88]
+        add     x9, x19, x0
+        ldr     w9, [x9, #S_RX]
+        cbz     w9, 3f
+        ldp     x9, x10, [sp, #96]              // an escape beside a pattern
+2:      ldrb    w11, [x9], #1
+        cmp     w11, #'\\'
+        b.eq    .Lcl_odd
+        subs    x10, x10, #1
+        b.ne    2b
+3:      bl      any_node
+        add     x9, x19, x0
+        ldr     w0, [x9, #Y_ENT + 16]
+        b       .Lcl_judge
+.Lcl_num:
+        tbnz    w24, #3, 1f
+        tbz     w24, #4, .Lcl_skip
+        ldp     x0, x1, [sp, #96]
+        bl      num_whole
+        cbz     w0, .Lcl_skip
+1:      ldr     w9, [x25, #KW_MIN * 4]
+        ldr     w10, [x25, #KW_MAX * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_XMIN * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_XMAX * 4]
+        orr     w9, w9, w10
+        cbz     w9, .Lcl_keep
+        ldr     w0, [sp, #84]
+        cbnz    w0, 2f
+        mov     w0, #3
+        mov     x1, x25
+        bl      cs_typed
+        str     w0, [sp, #84]
+2:      str     w0, [sp, #88]
+        ldp     x9, x10, [sp, #96]              // -0 is 0
+        ldrb    w11, [x9]
+        cmp     w11, #'-'
+        b.ne    4f
+        add     x12, x9, #1
+        sub     x13, x10, #1
+3:      cbz     x13, 31f
+        ldrb    w11, [x12], #1
+        sub     x13, x13, #1
+        cmp     w11, #'0'
+        b.eq    3b
+        cmp     w11, #'.'
+        b.eq    3b
+        b       4f
+31:     add     x9, x9, #1
+        sub     x10, x10, #1
+        stp     x9, x10, [sp, #96]
+4:      bl      any_node
+        add     x9, x19, x0
+        ldr     w0, [x9, #Y_ENT + 24]
+.Lcl_judge:
+        ldp     x1, x2, [sp, #96]
+        bl      lit_takes
+        cbz     w0, .Lcl_odd
+        ldr     w0, [sp, #88]
+        ldp     x1, x2, [sp, #96]
+        bl      lit_takes
+        cbz     w0, .Lcl_skip
+.Lcl_keep:
         mov     w0, w20
         bl      d_raw
         bl      lit_copy
-        add     x9, x19, x22
+        ldr     w9, [x19, #H_QUOTE]
+        cbz     w9, 1f
+        bl      g_lit
+1:      add     x9, x19, x22
         add     x9, x9, #T_ENT
         add     x9, x9, x23, lsl #3
         stp     w0, w1, [x9]
         add     w23, w23, #1
+.Lcl_skip:
         add     x9, x19, x20
         ldr     w20, [x9, #D_NEXT]
-        b       1b
-2:      ADDR    x0, s_e_enumval
+        b       .Lcl_l
+.Lcl_odd:
+        ADDR    x0, s_e_enumodd
+        b       .Lcl_err
+.Lcl_bad:
+        ADDR    x0, s_e_enumval
+.Lcl_err:
         ldp     x1, x2, [sp, #64]
         b       fail_path
-3:      mov     w0, w22
+.Lcl_d: add     x9, x19, x22
+        str     w23, [x9, #T_N]
+        ADDR    x0, s_e_enumnone
+        cbz     w23, .Lcl_err
+        mov     w0, w22
         bl      lit_sort
         mov     w0, w22
         bl      lit_cls
@@ -3579,7 +6891,7 @@ cs_lit:
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldp     x24, x25, [sp, #48]
-        ldp     x29, x30, [sp], #80
+        ldp     x29, x30, [sp], #112
         ret
 
 // cs_ref(w0 = the "$ref" value) -> w0: the definition's reference node
@@ -3773,7 +7085,12 @@ check_required:
 7:      ADDR    x0, s_e_reqmiss
         mov     x1, x24
         mov     x2, x25
-        b       fail_path
+        ldr     w9, [x19, #H_LOOSE]
+        cbz     w9, fail_path
+        bl      note_path
+        add     x9, x19, x23
+        ldr     w23, [x9, #D_NEXT]
+        b       4b
 9:      mov     x0, x22
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
@@ -4154,7 +7471,31 @@ cs_typed:
 41:     cbnz    w23, 42f
         bl      any_node                        // any object
         add     x9, x19, x0
-        ldr     w0, [x9, #Y_ENT]
+        cbz     w22, 411f
+        ldrb    w10, [x19, x22]
+        cmp     w10, #DT_OBJ
+        b.eq    412f
+411:    ldr     w0, [x9, #Y_ENT]
+        b       .Lty_ret
+412:    ldr     w21, [x9, #Y_ENT + 16]          // any names (any text), and "additionalProperties" for each value
+        ADDR    x0, s_k_addp
+        mov     x1, #20
+        bl      path_push
+        mov     w0, w22
+        bl      cs_compile
+        mov     w22, w0
+        bl      path_pop
+        mov     w0, #O_ENT
+        bl      node_alloc
+        add     x9, x19, x0
+        mov     w10, #K_OBJ
+        strb    w10, [x9, #N_KIND]
+        mov     w10, #1
+        strb    w10, [x9, #N_FLAGS]
+        mov     w10, #C_OBJ
+        strb    w10, [x9, #N_CLS]
+        str     w21, [x9, #O_KEYN]
+        str     w22, [x9, #O_VALN]
         b       .Lty_ret
 42:     mov     w0, #O_ENT                      // only {}
         bl      node_alloc
@@ -4163,6 +7504,8 @@ cs_typed:
         strb    w10, [x9, #N_KIND]
         mov     w10, #C_OBJ
         strb    w10, [x9, #N_CLS]
+        mov     w10, #1
+        strb    w10, [x9, #N_NEED]
         b       .Lty_ret
 5:      cbz     w22, 51f
         ldrb    w9, [x19, x22]
@@ -4176,7 +7519,9 @@ cs_typed:
         ADDR    x0, s_e_props
         mov     x2, #0
         b       fail_path
-52:     mov     x26, #0                         // required
+52:     mov     w0, w21
+        bl      names_once
+        mov     x26, #0                         // required
         ldr     w0, [x25, #KW_REQ * 4]
         cbz     w0, 53f
         mov     w1, w21
@@ -4184,7 +7529,7 @@ cs_typed:
         mov     x26, x0
 53:     lsl     w0, w24, #4
         add     w0, w0, #O_ENT
-        bl      node_alloc
+        bl      inner_alloc
         mov     w23, w0
         add     x9, x19, x23
         mov     w10, #K_OBJ
@@ -4203,7 +7548,14 @@ cs_typed:
         add     x0, x27, x10                    // the key, quotes included
         sub     w1, w11, w10
         bl      lit_copy
-        add     x9, x19, x23
+        ldr     w9, [x19, #H_QUOTE]
+        cbz     w9, 61f
+        bl      x_name                          // Gemma 4: the name and ":"
+        add     x9, x19, x0
+        mov     w10, #':'
+        strb    w10, [x9, x1]
+        add     w1, w1, #1
+61:     add     x9, x19, x23
         add     x9, x9, #O_ENT
         add     x9, x9, x22, lsl #4
         stp     w0, w1, [x9]
@@ -4228,29 +7580,16 @@ cs_typed:
         add     x9, x19, x20
         ldr     w20, [x9, #D_NEXT]
         b       6b
-7:      mov     w0, w23
+7:      ldr     w9, [x19, #H_QUOTE]
+        cbz     w9, 71f
+        mov     w0, w23
+        bl      g_order
+71:     mov     w0, w23
+        bl      link_node
         b       .Lty_ret
 
 .Lty_arr:
-        ldr     w21, [x25, #KW_ITEMS * 4]
-        cbnz    w21, 1f
-        bl      any_node
-        mov     w22, w0
-        b       2f
-1:      ldrb    w9, [x19, x21]
-        cmp     w9, #DT_OBJ
-        b.eq    11f
-        ADDR    x0, s_e_items
-        mov     x2, #0
-        b       fail_path
-11:     ADDR    x0, s_k_items
-        mov     x1, #5
-        bl      path_push
-        mov     w0, w21
-        bl      cs_compile
-        mov     w22, w0
-        bl      path_pop
-2:      mov     w23, #0                         // minItems
+        mov     w23, #0                         // minItems (first: the items may be a lot of work)
         ldr     w0, [x25, #KW_MINI * 4]
         cbz     w0, 3f
         ADDR    x1, s_k_mini
@@ -4265,10 +7604,28 @@ cs_typed:
         bl      nonneg
         mov     w24, w0
 4:      cmp     w23, w24
-        b.ls    5f
+        b.ls    0f
         ADDR    x0, s_e_minmaxi
         mov     x2, #0
         b       fail_path
+0:      ldr     w21, [x25, #KW_ITEMS * 4]
+        cbnz    w21, 1f
+        bl      any_node
+        mov     w22, w0
+        b       5f
+1:      ldrb    w9, [x19, x21]
+        cmp     w9, #DT_OBJ
+        b.eq    11f
+        ADDR    x0, s_e_items
+        mov     x2, #0
+        b       fail_path
+11:     ADDR    x0, s_k_items
+        mov     x1, #5
+        bl      path_push
+        mov     w0, w21
+        bl      cs_compile
+        mov     w22, w0
+        bl      path_pop
 5:      ldr     w9, [x25, #KW_UNIQ * 4]
         cbz     w9, 6f
         ldrb    w9, [x19, x9]
@@ -4278,7 +7635,7 @@ cs_typed:
         mov     x2, #0
         b       fail_path
 6:      mov     w0, #16
-        bl      node_alloc
+        bl      inner_alloc
         add     x9, x19, x0
         mov     w10, #K_ARR
         strb    w10, [x9, #N_KIND]
@@ -4287,6 +7644,7 @@ cs_typed:
         str     w22, [x9, #A_ITEM]
         str     w23, [x9, #A_MIN]
         str     w24, [x9, #A_MAX]
+        bl      link_node
         b       .Lty_ret
 
 .Lty_str:
@@ -4366,7 +7724,7 @@ cs_typed:
 54:     ADDR    x0, s_e_fmt
         ldp     x1, x2, [sp, #80]
         b       fail_path
-6:      mov     w0, #16
+6:      mov     w0, #24
         bl      node_alloc
         add     x9, x19, x0
         mov     w10, #K_STR
@@ -4376,6 +7734,28 @@ cs_typed:
         str     w23, [x9, #S_MIN]
         str     w24, [x9, #S_MAX]
         str     w26, [x9, #S_RX]
+        cbz     w26, .Lty_ret
+        mvn     w10, w24                        // a pattern, and minLength or maxLength
+        orr     w10, w10, w23
+        cbz     w10, .Lty_ret
+        mov     w21, w0
+        mov     x22, x9
+        bl      rx_make_room
+        add     x9, x19, x26
+        cbnz    w23, 61f                        // can any text be written?
+        ldr     w10, [x9, #X_NULL]
+        cbnz    w10, 62f
+61:     cbz     w24, 63f
+        ldr     x0, [x9, #X_FIRST]
+        mov     w1, #1
+        bl      rx_room
+        tst     x0, x2
+        b.eq    63f
+62:     mov     w0, w21
+        b       .Lty_ret
+63:     ADDR    x0, s_e_rxroom
+        mov     x2, #0
+        b       fail_path
 .Lty_ret:
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
@@ -4383,6 +7763,82 @@ cs_typed:
         ldp     x26, x27, [sp, #64]
         ldp     x29, x30, [sp], #96
         ret
+
+// rx_make_room(x22 = string node with a pattern): its S_ROOM
+// x10 = the pattern, x11 = the table, w12 = minLength, w13 = entries
+rx_make_room:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ldr     w9, [x22, #S_MIN]
+        mov     w10, #MAX_ROOM - 1
+        cmp     w9, w10
+        csel    w9, w9, w10, lo
+        lsl     w0, w9, #3
+        add     w0, w0, #RM_V + 8
+        bl      node_alloc
+        str     w0, [x22, #S_ROOM]
+        add     x11, x19, x0
+        ldr     w10, [x22, #S_RX]
+        add     x10, x19, x10
+        ldr     w12, [x22, #S_MIN]
+        ldr     x0, [x10, #X_LAST]
+        str     x0, [x11, #RM_U]
+        add     x9, x11, #RM_U
+        mov     w13, #1
+1:      bl      .Lrm_before
+        ldr     x1, [x10, #X_LAST]
+        orr     x0, x0, x1
+        str     x0, [x9, x13, lsl #3]
+        add     w13, w13, #1
+        cmp     w13, #64
+        b.lo    1b
+        ldr     w1, [x22, #S_MAX]
+        sub     w1, w1, w12
+        mov     w2, #63
+        cmp     w1, w2
+        csel    w1, w2, w1, hi
+        ldr     x0, [x9, x1, lsl #3]
+        add     x9, x11, #RM_V
+        str     x0, [x9]
+        mov     w13, #1
+2:      TICK
+        cmp     w13, w12
+        b.hi    5f
+        bl      .Lrm_before
+        mov     x1, #0                          // was it there?
+3:      ldr     x2, [x9, x1, lsl #3]
+        cmp     x2, x0
+        b.eq    4f
+        add     x1, x1, #1
+        cmp     x1, x13
+        b.lo    3b
+        cmp     w13, #MAX_ROOM
+        b.eq    6f
+        str     x0, [x9, x13, lsl #3]
+        add     w13, w13, #1
+        b       2b
+4:      str     w1, [x11, #RM_LOOP]
+5:      str     w13, [x11, #RM_N]
+        ldp     x29, x30, [sp], #16
+        ret
+6:      ADDR    x0, s_e_rxlen
+        mov     x2, #0
+        b       fail_path
+.Lrm_before:                                    // x0 -> x0 = the positions that one of them follows
+        ldr     w1, [x10, #X_NPOS]
+        add     x2, x10, #X_FOL
+        mov     x3, x0
+        mov     x0, #0
+        mov     x4, #1
+        cbz     w1, 2f
+1:      ldr     x5, [x2], #8
+        tst     x5, x3
+        csel    x5, x4, xzr, ne
+        orr     x0, x0, x5
+        lsl     x4, x4, #1
+        subs    w1, w1, #1
+        b.ne    1b
+2:      ret
 
 // ============================================================================
 // Patterns: a Glushkov automaton over at most 64 character positions.
@@ -5268,6 +8724,7 @@ s_true:         .ascii  "true"
 s_false:        .ascii  "false"
 s_null:         .ascii  "null"
 s_schema:       .asciz  "schema"
+s_tool:         .asciz  "tool "
 s_k_defs:       .ascii  "$defs"
 s_k_defn:       .ascii  "definitions"
 s_k_allof:      .ascii  "allOf"
@@ -5293,6 +8750,38 @@ s_e_deep:       .asciz  "schema nested too deeply"
 s_e_size:       .asciz  "schema too large (at most 16384 bytes)"
 s_e_big:        .asciz  "schema too large"
 s_e_steps:      .asciz  "schema too complex"
+s_e_prog:       .asciz  "tools: not a program"
+s_e_notok:      .asciz  "tools: no token "
+s_e_xname:      .asciz  "schema: a name in \"properties\" doesn't fit this model's calls"
+s_e_xenum:      .asciz  "schema: a value of \"enum\" or \"const\" doesn't fit this model's calls"
+s_e_xpat:       .asciz  "schema: a \"pattern\" doesn't fit this model's calls"
+.macro  WORD24  text
+771:    .ascii  "\text"
+        .space  24 - (. - 771b)
+.endm
+s_words:                                                // W_*: Qwen3.5's and those after it, then Muse Glimmer's
+        WORD24  "<parameter="
+        WORD24  "\n</parameter>"
+        WORD24  "</function>"
+        .byte   10, 12, 10, '>', 10, '>', 0
+        .space  W_SZ - (. - s_words)
+        WORD24  "<atem:parameter name=\""
+        WORD24  "</atem:parameter>"
+        WORD24  "</atem:invoke>"
+        .byte   21, 16, 13, '"', '>', '"', '&', 39, '<', '>', 0
+        .space  2 * W_SZ - (. - s_words)
+        .space  W_END                                   // Gemma 4's: what ends a text, and what a name can't have
+        .byte   QUOTE
+        .space  2 * W_SZ + W_NO - (. - s_words)
+        .ascii  ":,{}[]"
+        .space  3 * W_SZ - (. - s_words)
+s_quote:        .byte   QUOTE
+s_quotetok:     .ascii  "<|\"|>"
+s_x_empty:      .ascii  "{}"
+s_x_comma:      .ascii  ", "
+s_x_colon:      .ascii  ": "
+s_escd:         .byte   '"', '\\', '/', 8, 12, 10, 13, 9       // what s_escs's letters are
+s_e_args:       .asciz  "schema: the arguments must be an object"
 s_e_notobj:     .asciz  "schemas must be objects"
 s_e_kw:         .asciz  "unsupported keyword \"%\""
 s_e_nextref:    .asciz  "keywords next to \"$ref\" are not supported"
@@ -5329,12 +8818,25 @@ s_e_refform:    .asciz  "\"$ref\" must be \"#\", \"#/$defs/NAME\" or \"#/definit
 s_e_refunk:     .asciz  "unknown \"$ref\": %"
 s_e_defsobj:    .asciz  "\"%\" must be an object"
 s_e_defs:       .asciz  "too many definitions (at most 127)"
+        .balign 2
+sort_gaps:      .hword  701, 301, 132, 57, 23, 10, 4, 1, 0
+s_e_enumnone:   .asciz  "no value of \"%\" is allowed by the keywords beside it"
+s_e_enumodd:    .asciz  "a value of \"%\" can't be checked against the keywords beside it"
+s_e_twice:      .asciz  "\"properties\" has the name % twice"
+s_k_addp:       .ascii  "additionalProperties"
+s_escf:         .byte   '"', '"', '\\', '\\', '/', '/', 'b', 8, 'f', 12, 'n', 10, 'r', 13, 't', 9, 0, 0        // an escape's letter, and what it is
+limit_kws:      .byte   KW_REQ, KW_ADDP, KW_MINI, KW_MAXI, KW_MINL, KW_MAXL, KW_PAT, KW_FMT, KW_MIN, KW_MAX, KW_XMIN, KW_XMAX, KW_UNIQ, KW_N
+        .balign 8
+free_types:     .byte   0, 1, 2, 3, 5, 6, 0, 0
+s_e_noend:      .asciz  "no value of it ends within 64 levels"
 s_e_cycle:      .asciz  "\"$ref\" cycle"
 s_e_rxsyn:      .asciz  "pattern: unsupported syntax at offset %"
 s_e_rxbig:      .asciz  "pattern: too complex (at most 64 character positions)"
 s_e_rxdeep:     .asciz  "pattern: groups nested too deeply (at most 32)"
 s_e_npat:       .asciz  "too many patterns (at most 64)"
 s_e_defer:      .asciz  "too many anyOf with a branch in recursion (at most 64)"
+s_e_rxroom:     .asciz  "no string of this length matches the pattern"
+s_e_rxlen:      .asciz  "pattern: too complex for its lengths"
 s_e_rxnone:     .asciz  "pattern: matches no character a JSON string can hold"
 s_e_rxascii:    .asciz  "pattern: only ASCII characters are supported"
 

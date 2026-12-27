@@ -1,6 +1,5 @@
 // Command tie checks a TIE server's attestation (docs/ATTESTATION.md)
 // and the replay receipts an attesting server signs (docs/RECEIPTS.md).
-// scripts/tie verify --attest and --receipt run it.
 //
 //	tie start azure|google|aws --model M [--dry-run]     (start.go)
 //	tie list [CLOUD], tie stop NAME [--dry-run], tie verify NAME
@@ -326,11 +325,6 @@ func fileSHA256(name string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// checks counts up with every release that checks more. scripts/tie asks for it
-// (tie checks) and runs no tie with another number: one left over
-// from an earlier release would pass what this one refuses.
-const checks = 10
-
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
 
@@ -384,9 +378,6 @@ func main() {
 	var ok bool
 	var err error
 	switch os.Args[1] {
-	case "checks":
-		fmt.Println(checks)
-		return
 	case "version":
 		ok, err = true, cmdVersion()
 	case "start":
@@ -526,12 +517,26 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 		if resp.StatusCode == http.StatusUnauthorized {
 			err = fmt.Errorf("%w: %v", errUnauthorized, err)
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			s, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			err = &heldBack{err, time.Duration(min(max(s, 1), 3600)) * time.Second}
+		}
 		return nil, err
 	}
 	return b, nil
 }
 
-var errUnauthorized = errors.New("the server wants its token")
+var errUnauthorized = errors.New("the server wants its token (--token, or TIE_TOKEN)")
+
+// heldBack: not now, but again in after. A server gives strangers only so much evidence,
+// and a no-OS image none while it works on a request.
+type heldBack struct {
+	error
+	after time.Duration
+}
+
+// patience is how long tie verify asks again without the token.
+var patience = 30 * time.Second
 
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
 func cmdVerify(args []string) (bool, error) {
@@ -540,7 +545,7 @@ func cmdVerify(args []string) (bool, error) {
 	c.flags(fs)
 	url := oneOf(fs, "attest", "the server's URL")
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
-	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation. The token goes out before that check only if the server gives no evidence without it (ATTEST_OPEN=1)")
+	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation. The token goes out before that check only if the server gives no evidence without it (ATTEST_OPEN=1 on the server changes that), or none for 30 seconds")
 	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
 	recFile := oneOf(fs, "receipt", "a receipt, or the whole answer that carried it. With --attest the server has to be the one that made it, not started again since")
 	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent, checked against the receipt")
@@ -602,7 +607,12 @@ func cmdVerify(args []string) (bool, error) {
 		first = *token
 	}
 	raw, err := cl.request("GET", ask, first, nil)
-	if errors.Is(err, errUnauthorized) && *token != first {
+	var held *heldBack
+	for left := patience; errors.As(err, &held) && held.after <= left; left -= held.after {
+		time.Sleep(held.after)
+		raw, err = cl.request("GET", ask, first, nil)
+	}
+	if (errors.Is(err, errUnauthorized) || errors.As(err, &held)) && *token != first {
 		early = https && *insecure // who gets it isn't known yet
 		raw, err = cl.request("GET", ask, *token, nil)
 	}
@@ -664,7 +674,7 @@ func cmdVerify(args []string) (bool, error) {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: plainHTTP})
 	}
 	if early {
-		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "the token was sent BEFORE this check, to whoever answered: the server gives no evidence without it (ATTEST_OPEN=1 on the server changes that)"})
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "the token was sent BEFORE this check, to whoever answered: the server gave no evidence without it (ATTEST_OPEN=1 on the server changes that)"})
 	}
 	show("attestation "+base, res)
 	if *save != "" {

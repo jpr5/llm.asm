@@ -7,10 +7,12 @@
 #   MODEL=REF ...  the attesting images `tie start` may run, by their version tag, e.g.
 #                  qwen3-4b=ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v1.2.3-attest.
 #                  start-images.py reads what each has to prove and it is built
-#                  into the program. With none (and no MACHINES) the build is
+#                  into the program. With none (and no MACHINES or CONTAINERS) the build is
 #                  refused, unless NO_IMAGES=1
 #   MACHINES       the same for images without an operating system: arguments
 #                  of start-images.py --machine, space separated
+#   CONTAINERS     the GPU containers, for tie start aws --no-proof: arguments of
+#                  start-images.py --container, space separated
 #   PARTS          the server images whose engine and server `tie build` puts a model
 #                  beside, space separated, as parts.py takes them; or a file that
 #                  parts.py wrote. With none `tie build` knows no engine, and says so
@@ -24,7 +26,7 @@
 #          of the same name are replaced; on a published release refused.
 . "$(dirname "$0")/config.sh"
 dist_names; dist_version; cert_identity
-: "${STEPS:=build}" "${MACHINES:=}" "${NO_IMAGES:=}" "${PARTS:=}"
+: "${STEPS:=build}" "${MACHINES:=}" "${CONTAINERS:=}" "${NO_IMAGES:=}" "${PARTS:=}"
 OUT="$REPO/build/dist/tie"
 LIST="$REPO/server/internal/start/images.json"
 PARTS_LIST="$REPO/server/internal/imagebuild/parts.json"
@@ -41,7 +43,7 @@ put_back() {
 step_build() {
 	need_tool go
 	dist_revision
-	[ $# -gt 0 ] || [ -n "$MACHINES" ] || [ "$NO_IMAGES" = 1 ] || die "no image given: tie start would know none (NO_IMAGES=1 to build it all the same)"
+	[ $# -gt 0 ] || [ -n "$MACHINES$CONTAINERS" ] || [ "$NO_IMAGES" = 1 ] || die "no image given: tie start would know none (NO_IMAGES=1 to build it all the same)"
 	if [ -z "$DRY_RUN" ]; then
 		rm -rf "${OUT:?}"
 		mkdir -p "$OUT"
@@ -49,8 +51,9 @@ step_build() {
 		cp "$PARTS_LIST" "$OUT/parts.json.checkout"
 		trap put_back EXIT
 	fi
-	if [ $# -gt 0 ] || [ -n "$MACHINES" ]; then
+	if [ $# -gt 0 ] || [ -n "$MACHINES$CONTAINERS" ]; then
 		for _m in $MACHINES; do set -- "$@" --machine "$_m"; done
+		for _m in $CONTAINERS; do set -- "$@" --container "$_m"; done
 		run python3 "$DIST/start-images.py" "$@"
 	fi
 	if [ -f "$PARTS" ]; then run cp "$PARTS" "$PARTS_LIST"

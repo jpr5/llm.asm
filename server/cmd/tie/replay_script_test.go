@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -17,29 +16,10 @@ import (
 	"testing"
 )
 
-// replayBoth runs tie replay here and in scripts/tie, which have to exit alike and
-// print the same, byte for byte. What it returns is this program's.
-func replayBoth(t *testing.T, stdin string, args ...string) (int, string) {
+// replayed runs tie replay, and gives the exit status and what it printed.
+func replayed(t *testing.T, stdin string, args ...string) (int, string) {
 	t.Helper()
-	code, out := replayRun(t, os.Args[0], stdin, args...)
-	if _, err := exec.LookPath("python3"); err != nil {
-		return code, out
-	}
-	c, o := replayRun(t, "python3", stdin, append([]string{"../../../scripts/tie"}, args...)...)
-	if c != code || o != out {
-		t.Errorf("scripts/tie replay %q: exit %d\n%s\nthis program: exit %d\n%s", args, c, o, code, out)
-	}
-	return code, out
-}
-
-func replayRun(t *testing.T, name, stdin string, args ...string) (int, string) {
-	t.Helper()
-	if name == os.Args[0] {
-		args = append([]string{"replay"}, args...)
-	} else {
-		args = append([]string{args[0], "replay"}, args[1:]...)
-	}
-	c := exec.Command(name, args...)
+	c := exec.Command(os.Args[0], append([]string{"replay"}, args...)...)
 	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_TOKEN=")
 	c.Stdin = strings.NewReader(stdin)
 	out, _ := c.CombinedOutput()
@@ -58,7 +38,7 @@ func newReplayServer(t *testing.T) *replayServer {
 	s := &replayServer{status: 200}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		s.asked = append(s.asked, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(b))
+		s.asked = append(s.asked, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+r.Header.Get("Cache-Control")+" "+string(b))
 		w.WriteHeader(s.status)
 		io.WriteString(w, s.answer)
 	}))
@@ -83,8 +63,8 @@ func write(t *testing.T, dir, name, text string) string {
 	return f
 }
 
-// The lines a difference gives, numbers and letters written as Python writes them.
-func TestReplayAsTheScript(t *testing.T) {
+// The lines a difference gives, numbers and letters as a receipt has them.
+func TestReplaySays(t *testing.T) {
 	s, dir := newReplayServer(t), t.TempDir()
 	const request = `{"messages":[{"role":"user","content":"Grüße 🙂 \"\\ \u007f"}],"max_tokens":40,"temperature":0.7,"stream":true,"model":"x","n":1,"receipt":true,"n":2}`
 	req := write(t, dir, "request.json", request)
@@ -99,6 +79,8 @@ func TestReplayAsTheScript(t *testing.T) {
 		{"arithmetic of a final release", "tie-exact/0.1", "tie-exact/2", "tie-exact/1", 1, "NO MATCH: arithmetic"},
 		{"mode", `"mode":"exact"`, `"mode":"exact"`, `"mode":"fast"`, 1, `NO MATCH: mode: the receipt has "exact", the replay "fast"`},
 		{"engine", `"commit":"c"`, `"commit":"c"`, `"commit":"d"`, 1, "replay on the release that made the receipt"},
+		{"an engine of one's own", `"version":"0.8.6"`, `"version":"0.8.6+own"`, `"version":"0.8.6"`, 1, "the receipt is from an image whose engine or server somebody compiled, not release 0.8.6's: replay with that image"},
+		{"a server with an engine of one's own", `"version":"0.8.6"`, `"version":"0.8.6"`, `"version":"0.8.6+own"`, 1, "The server is an image whose engine or server somebody compiled, not release 0.8.6's"},
 		{"model", `"name":"m","sha256":"00`, `"name":"m","sha256":"11`, `"name":"m","sha256":"00`, 1, "not the model file"},
 		{"the model's name", `"name":"m"`, `"name":"m"`, `"name":"other"`, 0, "MATCH"},
 		{"a cache", `"f32"`, `"f32"`, `"q8"`, 1, "ENGINE_ARGS=--kv"},
@@ -122,6 +104,9 @@ func TestReplayAsTheScript(t *testing.T) {
 		{"no engine there", `"engine":{`, `"engine":{`, `"engines":{`, 1, "NO MATCH: engine.name"},
 		{"a text only here", `"tokens":2,`, `"tokens":2,"text_sha256":"aa",`, `"tokens":2,`, 0, "MATCH"},
 		{"another text", `"tokens":2,`, `"tokens":2,"text_sha256":"aa",`, `"tokens":2,"text_sha256":"bb",`, 1, "NO MATCH: output.text_sha256"},
+		{"other calls", `"tokens":2,`, `"tokens":2,"calls_sha256":"aa",`, `"tokens":2,"calls_sha256":"bb",`, 1, "NO MATCH: output.calls_sha256"},
+		{"calls only here", `"tokens":2,`, `"tokens":2,"calls_sha256":"aa",`, `"tokens":2,`, 1, "NO MATCH: output.calls_sha256"},
+		{"reasoning only there", `"tokens":2,`, `"tokens":2,`, `"tokens":2,"reasoning_sha256":"aa",`, 1, "NO MATCH: output.reasoning_sha256"},
 		{"signed", `"created":1`, `"created":1,"signature":{}`, `"created":1`, 0, "does not check the receipt's signature"},
 		{"an engine that doesn't know", `"commit":"c"`, `"commit":"unknown"`, `"commit":"unknown"`, 0, "were not compared in full"},
 		{"from before a correction", `"version":"0.8.6"`, `"version":"0.8.5"`, `"version":"0.8.6"`, 1, "the output tokens are the same"},
@@ -135,36 +120,16 @@ func TestReplayAsTheScript(t *testing.T) {
 		}
 		s.answer, s.asked = `{"receipt":`+now+`}`, nil
 		save := filepath.Join(dir, "new.json")
-		code, out := replayBoth(t, "", "--save", save, write(t, dir, "receipt.json", at), "--url", s.URL+"/", req, "--token", "secret")
+		code, out := replayed(t, "", "--save", save, write(t, dir, "receipt.json", at), "--url", s.URL+"/", req, "--token", "secret")
 		if code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
 		}
-		if len(s.asked) == 2 && s.asked[0] != s.asked[1] {
-			t.Errorf("%s: asked for\n%s\n%s", c.what, s.asked[0], s.asked[1])
-		}
-		if !strings.HasPrefix(s.asked[0], "POST /v1/chat/completions Bearer secret {") {
+		if !strings.HasPrefix(s.asked[0], "POST /v1/chat/completions Bearer secret no-cache {") {
 			t.Errorf("%s: asked for %s", c.what, s.asked[0])
 		}
-		// the receipt saved: one after the other, the same bytes
-		var saved [][]byte
-		for _, name := range []string{os.Args[0], "python3"} {
-			args := []string{write(t, dir, "receipt.json", at), req, "--url", s.URL, "--save", save}
-			if name == "python3" {
-				if _, err := exec.LookPath(name); err != nil {
-					continue
-				}
-				args = append([]string{"../../../scripts/tie"}, args...)
-			}
-			os.Remove(save)
-			replayRun(t, name, "", args...)
-			b, err := os.ReadFile(save)
-			if err != nil {
-				t.Fatal(err)
-			}
-			saved = append(saved, b)
-		}
-		if len(saved) == 2 && !bytes.Equal(saved[0], saved[1]) {
-			t.Errorf("%s: saved\n%s\n%s", c.what, saved[0], saved[1])
+		// the receipt saved is the server's
+		if b, err := os.ReadFile(save); err != nil || !strings.Contains(string(b), `"replay-receipt/0"`) {
+			t.Errorf("%s: saved %v\n%s", c.what, err, b)
 		}
 	}
 	// tokens that differ, before and after the correction
@@ -172,21 +137,58 @@ func TestReplayAsTheScript(t *testing.T) {
 	for _, c := range [][3]string{{"v0.8.5", "0.8.6", "Replay it on the release that made it, v0.8.5 to be sure"}, {"0.8.6", "0.8.5-3-gabc", "Replay it on that release or a later one to be sure"},
 		{"0.8.6", "1.0.0", ""}, {"dev", "0.8.6", ""}} {
 		s.answer = `{"receipt":` + strings.Replace(receipt, "0.8.6", c[1], 1) + `}`
-		code, out := replayBoth(t, "", write(t, dir, "receipt.json", strings.Replace(other, "0.8.6", c[0], 1)), req, "--url", s.URL)
+		code, out := replayed(t, "", write(t, dir, "receipt.json", strings.Replace(other, "0.8.6", c[0], 1)), req, "--url", s.URL)
 		if code != 1 || !strings.Contains(out, "the output tokens are different") || strings.Contains(out, "corrected errors") != (c[2] != "") || !strings.Contains(out, c[2]) {
 			t.Errorf("%s: exit %d\n%s", c[0], code, out)
 		}
 	}
+	// a server whose context was full before the answer's end
+	answered := func(ctx, prompt, out int, finish string) string {
+		return strings.NewReplacer(`"context":2048`, fmt.Sprintf(`"context":%d`, ctx), `"tokens":1}`, fmt.Sprintf(`"tokens":%d}`, prompt), `"tokens":2,`, fmt.Sprintf(`"tokens":%d,`, out),
+			`"length"`, `"`+finish+`"`, `"output":{"sha256":"00`, fmt.Sprintf(`"output":{"sha256":"%02d`, out%100)).Replace(receipt)
+	}
+	for _, c := range []struct {
+		what, rec, now string
+		says           bool
+	}{
+		{"full", answered(8192, 2025, 53, "length"), answered(2048, 2025, 24, "length"), true},
+		{"full, one token less", answered(8192, 2025, 53, "stop"), answered(2048, 2025, 23, "length"), true},
+		{"not full", answered(8192, 2025, 53, "length"), answered(2048, 2025, 22, "length"), false},
+		{"as long a context", answered(2048, 2025, 53, "length"), answered(2048, 2025, 24, "length"), false},
+		{"it ended by itself", answered(8192, 2025, 53, "length"), answered(2048, 2025, 24, "stop"), false},
+		{"more tokens there", answered(8192, 2025, 53, "length"), answered(2048, 2025, 54, "length"), false},
+	} {
+		s.answer = `{"receipt":` + c.now + `}`
+		code, out := replayed(t, "", write(t, dir, "receipt.json", c.rec), req, "--url", s.URL)
+		if code != 1 || !strings.Contains(out, "NO MATCH: output.tokens") || strings.Contains(out, "CTX_LEN=8192") != c.says {
+			t.Errorf("%s: exit %d\n%s", c.what, code, out)
+		}
+	}
+	s.answer = `{"receipt":` + answered(2048, 2020, 20, "stop") + `}` // within both contexts: the same answer, and the context isn't compared
+	if code, out := replayed(t, "", write(t, dir, "receipt.json", answered(8192, 2020, 20, "stop")), req, "--url", s.URL); code != 0 {
+		t.Errorf("a longer context: exit %d\n%s", code, out)
+	}
+	// a whole answer with calls: their ids are new each time, their names and arguments are not
+	withCall := func(id, args string) string {
+		return `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"` + id +
+			`","type":"function","function":{"name":"f","arguments":"` + args + `"}}]}}],"receipt":` + receipt + `}`
+	}
+	for args, want := range map[string]string{"{}": "MATCH", "{ }": "NO MATCH: tool_calls"} {
+		s.answer = withCall("call_2", "{}")
+		if code, out := replayed(t, "", write(t, dir, "receipt.json", withCall("call_1", args)), req, "--url", s.URL); (code == 0) != (want == "MATCH") || !strings.HasPrefix(out, want) {
+			t.Errorf("calls %s: exit %d\n%s", args, code, out)
+		}
+	}
 	// the receipt from stdin
 	s.answer = `{"receipt":` + receipt + `}`
-	if code, out := replayBoth(t, receipt, "-", req, "--url", s.URL); code != 0 {
+	if code, out := replayed(t, receipt, "-", req, "--url", s.URL); code != 0 {
 		t.Errorf("stdin: exit %d\n%s", code, out)
 	}
 	// another request, byte for byte
-	if code, out := replayBoth(t, "", write(t, dir, "receipt.json", receipt), write(t, dir, "r2.json", request+" "), "--url", s.URL); code != 1 || !strings.HasPrefix(out, "NO MATCH: input.sha256") {
+	if code, out := replayed(t, "", write(t, dir, "receipt.json", receipt), write(t, dir, "r2.json", request+" "), "--url", s.URL); code != 1 || !strings.HasPrefix(out, "NO MATCH: input.sha256") {
 		t.Errorf("another request: exit %d\n%s", code, out)
 	}
-	if code, out := replayBoth(t, "", write(t, dir, "receipt.json", strings.Replace(receipt, `"input"`, `"inputs"`, 1)), req, "--url", s.URL); code != 1 || !strings.Contains(out, "the receipt has None") {
+	if code, out := replayed(t, "", write(t, dir, "receipt.json", strings.Replace(receipt, `"input"`, `"inputs"`, 1)), req, "--url", s.URL); code != 1 || !strings.Contains(out, "the receipt has None") {
 		t.Errorf("no request named: exit %d\n%s", code, out)
 	}
 }
@@ -210,15 +212,14 @@ func TestReplayNotes(t *testing.T) {
 	} {
 		receipt := receiptFor(request)
 		s.answer = `{"receipt":` + receipt + `}`
-		code, out := replayBoth(t, "", write(t, dir, "receipt.json", receipt), write(t, dir, "request.json", request), "--url", s.URL)
+		code, out := replayed(t, "", write(t, dir, "receipt.json", receipt), write(t, dir, "request.json", request), "--url", s.URL)
 		if code != 0 || strings.Contains(out, "the request asks for") != (want != "") || !strings.Contains(out, want) {
 			t.Errorf("%s: exit %d, want %q\n%s", request, code, want, out)
 		}
 	}
 }
 
-// A replay that could not be run is exit 2, never "no match". The words for the
-// operating system's and the parser's errors are each language's own.
+// A replay that could not be run is exit 2, never "no match".
 func TestReplayNotRun(t *testing.T) {
 	s, dir := newReplayServer(t), t.TempDir()
 	const request = `{"messages":[]}`
@@ -230,24 +231,23 @@ func TestReplayNotRun(t *testing.T) {
 		status                         int
 		args                           []string
 		want                           string
-		same                           bool
 	}{
-		{"no receipt in it", `{"a":1}`, request, good, 200, nil, "receipt.json holds no receipt", true},
-		{"a list", `[]`, request, good, 200, nil, "receipt.json holds no receipt", true},
-		{"another format", strings.Replace(receipt, "receipt/0", "receipt/9", 1), request, good, 200, nil, "receipt format 'replay-receipt/9'; this tool reads 'replay-receipt/0'", true},
-		{"no seed", strings.Replace(receipt, `"seed":1,`, "", 1), request, good, 200, nil, "the receipt has no settings.seed", true},
-		{"no JSON", `{"spec":`, request, good, 200, nil, "tie: ", false},
-		{"not UTF-8", "{\"a\":\"\xff\"}", request, good, 200, nil, "tie: ", false},
-		{"a request that is a list", listed, `[1]`, good, 200, nil, "it is no JSON object", false},
-		{"refused", receipt, request, `{"error":{"code":"receipt_unavailable"}}` + "\n", 400, nil, `the server refused the replay (400): {"error":{"code":"receipt_unavailable"}}`, true},
-		{"an answer without one", receipt, request, `{"choices":[]}`, 200, nil, "the server's answer has no receipt", true},
-		{"an answer that is a list", receipt, request, `[]`, 200, nil, "the server's answer has no receipt", true},
-		{"an answer that is no JSON", receipt, request, `<html>`, 200, nil, "tie: ", false},
-		{"nobody there", receipt, request, good, 200, []string{"--url", "http://127.0.0.1:1"}, "tie: http://127.0.0.1:1: ", false},
-		{"no URL", receipt, request, good, 200, []string{"--url", "nowhere"}, "tie: ", false},
-		{"nothing to ask", receipt, request, good, 200, []string{}, "replay needs --url, or --engine and --model", true},
-		{"both", receipt, request, good, 200, []string{"--url", s.URL, "--engine", "e"}, "give one of them", true},
-		{"a server for nothing", receipt, request, good, 200, []string{"--server", "s"}, "--server needs --engine", true},
+		{"no receipt in it", `{"a":1}`, request, good, 200, nil, "receipt.json holds no receipt"},
+		{"a list", `[]`, request, good, 200, nil, "receipt.json holds no receipt"},
+		{"another format", strings.Replace(receipt, "receipt/0", "receipt/9", 1), request, good, 200, nil, "receipt format 'replay-receipt/9'; this tool reads 'replay-receipt/0'"},
+		{"no seed", strings.Replace(receipt, `"seed":1,`, "", 1), request, good, 200, nil, "the receipt has no settings.seed"},
+		{"no JSON", `{"spec":`, request, good, 200, nil, "tie: "},
+		{"not UTF-8", "{\"a\":\"\xff\"}", request, good, 200, nil, "tie: "},
+		{"a request that is a list", listed, `[1]`, good, 200, nil, "it is no JSON object"},
+		{"refused", receipt, request, `{"error":{"code":"receipt_unavailable"}}` + "\n", 400, nil, `the server refused the replay (400): {"error":{"code":"receipt_unavailable"}}`},
+		{"an answer without one", receipt, request, `{"choices":[]}`, 200, nil, "the server's answer has no receipt"},
+		{"an answer that is a list", receipt, request, `[]`, 200, nil, "the server's answer has no receipt"},
+		{"an answer that is no JSON", receipt, request, `<html>`, 200, nil, "tie: "},
+		{"nobody there", receipt, request, good, 200, []string{"--url", "http://127.0.0.1:1"}, "tie: http://127.0.0.1:1: "},
+		{"no URL", receipt, request, good, 200, []string{"--url", "nowhere"}, "tie: "},
+		{"nothing to ask", receipt, request, good, 200, []string{}, "replay needs --url, or --engine and --model"},
+		{"both", receipt, request, good, 200, []string{"--url", s.URL, "--engine", "e"}, "give one of them"},
+		{"a server for nothing", receipt, request, good, 200, []string{"--server", "s"}, "--server needs --engine"},
 	} {
 		s.answer, s.status = c.answer, c.status
 		args := []string{write(t, dir, "receipt.json", c.receipt), write(t, dir, "request.json", c.request)}
@@ -255,24 +255,13 @@ func TestReplayNotRun(t *testing.T) {
 			c.args = []string{"--url", s.URL}
 		}
 		args = append(args, c.args...)
-		run := replayBoth
-		if !c.same {
-			run = func(t *testing.T, stdin string, args ...string) (int, string) {
-				if _, err := exec.LookPath("python3"); err == nil {
-					if code, out := replayRun(t, "python3", stdin, append([]string{"../../../scripts/tie"}, args...)...); code != 2 || strings.Contains(out, "Traceback") {
-						t.Errorf("%s: scripts/tie: exit %d\n%s", c.what, code, out)
-					}
-				}
-				return replayRun(t, os.Args[0], stdin, args...)
-			}
-		}
-		code, out := run(t, "", args...)
+		code, out := replayed(t, "", args...)
 		if code != 2 || !strings.Contains(out, c.want) || strings.Contains(out, "MATCH") {
 			t.Errorf("%s: exit %d, want 2 and %q\n%s", c.what, code, c.want, out)
 		}
 	}
 	for _, args := range [][]string{{}, {"one"}, {"one", "two", "three"}, {"one", "two", "--no-such-option"}} {
-		if code, out := replayRun(t, os.Args[0], "", args...); code != 2 {
+		if code, out := replayed(t, "", args...); code != 2 {
 			t.Errorf("%q: exit %d\n%s", args, code, out)
 		}
 	}
@@ -320,25 +309,25 @@ http.server.HTTPServer((host, int(port)), H).serve_forever()
 	args := []string{write(t, dir, "receipt.json", receipt), write(t, dir, "request.json", request), "--server", server, "--engine", model, "--model", model}
 	t.Setenv("ENGINE_ARGS", "--fast")
 	t.Setenv("API_KEY", "secret")
-	code, out := replayBoth(t, "", args...)
+	code, out := replayed(t, "", args...)
 	if code != 0 || !strings.HasPrefix(out, "MATCH: 2 output tokens") || strings.Contains(out, "the server's word") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "log"))
-	if want := fmt.Sprintf("-engine %s -model %s -exact -engine-args --exact --kv f32 clean\nstopped\n", model, model); string(b) != want+want {
-		t.Errorf("the servers were started and stopped as\n%s\nwant, twice\n%s", b, want)
+	if want := fmt.Sprintf("-engine %s -model %s -exact -engine-args --exact --kv f32 clean\nstopped\n", model, model); string(b) != want {
+		t.Errorf("the server was started and stopped as\n%s\nwant\n%s", b, want)
 	}
 	// a receipt can come from anybody: its settings are no options for the engine
 	args[0] = write(t, dir, "receipt.json", strings.Replace(receipt, `"f32"`, `"f32 --fast"`, 1))
-	if code, out := replayBoth(t, "", args...); code != 2 || !strings.Contains(out, `settings.kv is "f32 --fast": no such cache`) {
+	if code, out := replayed(t, "", args...); code != 2 || !strings.Contains(out, `settings.kv is "f32 --fast": no such cache`) {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	args[0] = write(t, dir, "receipt.json", receipt)
-	if code, out := replayBoth(t, "", append(args[:4:4], "--engine", "nowhere", "--model", model)...); code != 2 || out != "tie: nowhere not found (make server; make)\n" {
+	if code, out := replayed(t, "", append(args[:4:4], "--engine", "nowhere", "--model", model)...); code != 2 || out != "tie: nowhere not found (make server; make)\n" {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	write(t, dir, "broken", "")
-	if code, out := replayBoth(t, "", args...); code != 2 || out != "tie: the server stopped: no such engine\n" {
+	if code, out := replayed(t, "", args...); code != 2 || out != "tie: the server stopped: no such engine\n" {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 }
@@ -351,18 +340,18 @@ func TestReplayHTTPS(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"receipt":`+receipt+`}`) }))
 	defer ts.Close()
 	args := []string{write(t, dir, "receipt.json", receipt), write(t, dir, "request.json", request), "--url", ts.URL, "--token", "secret"}
-	if code, out := replayRun(t, os.Args[0], "", args...); code != 2 {
+	if code, out := replayed(t, "", args...); code != 2 {
 		t.Errorf("a certificate nobody vouches for: exit %d\n%s", code, out)
 	}
 	t.Setenv("SSL_CERT_FILE", write(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}))))
-	if code, out := replayRun(t, os.Args[0], "", args...); code != 0 {
+	if code, out := replayed(t, "", args...); code != 0 {
 		t.Errorf("SSL_CERT_FILE: exit %d\n%s", code, out)
 	}
 	other := newReplayServer(t)
 	away := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
 	defer away.Close()
 	args[3] = away.URL
-	if code, out := replayRun(t, os.Args[0], "", args...); code != 2 || !strings.Contains(out, "refused the replay (307)") || len(other.asked) > 0 {
+	if code, out := replayed(t, "", args...); code != 2 || !strings.Contains(out, "refused the replay (307)") || len(other.asked) > 0 {
 		t.Errorf("a redirect: exit %d\n%s\nasked for %q", code, out, other.asked)
 	}
 }

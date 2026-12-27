@@ -33,7 +33,7 @@
 #                     365; 0: leave AWS's own). A deprecated AMI still
 #                     launches by id; it only drops out of default listings.
 #   GPU_FAMILY        nvidia-ga10x or nvidia-ad10x: the row's no-OS GPU image
-#                     of that family (scripts/tie build --form gpu; config.sh
+#                     of that family (tie build --form gpu; config.sh
 #                     gpu_family), amd64, as the AMI PROJECT-ROW-vVERSION-
 #                     amd64-FAMILY; refused unless it carries NVIDIA's
 #                     firmware, licence and README unmodified (gpu_gate). The
@@ -50,6 +50,12 @@
 # or x86_64, UEFI, ENA, gp3 root. Its description carries the sha256 of the raw image,
 # which anyone can read with describe-images and compare with the release's
 # .sha256. The AMI ids are written to IMG.aws.txt for the release.
+#
+# A GPU image whose model has a base in bases.tsv is written on top of that
+# instead: AWS then stores, and we upload, only what differs (share-aws.py,
+# which checks the model's sha256 on both sides first). The disk is the same,
+# byte for byte. Without a base, or when anything about it isn't right, the
+# whole image goes in as above.
 #
 # Run again after a failure it goes on where it stopped: an AMI of this name
 # whose description has this raw image's sha256 is taken up, in each region;
@@ -112,7 +118,9 @@ case ${GPU_FAMILY:-} in
 nvidia-ga10x) GPU_DESC=", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 nvidia-ad10x) GPU_DESC=", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 esac
-DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA"
+case $R_MODEL in muse-glimmer-*) POLICY=", under Meta's usage policy" ;; *) POLICY="" ;; esac
+DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC$POLICY, raw image sha256 $ISHA"
+[ ${#DESC} -le 255 ] || [ ! -f "$IMG.sha256" ] || die "the description has ${#DESC} characters, AWS takes 255: $DESC"
 case " $PUBLISH_REGIONS " in *" $AWS_REGION "*) ;; *) PUBLISH_REGIONS="$AWS_REGION $PUBLISH_REGIONS" ;; esac
 # shellcheck disable=SC2086
 NREG=$(printf '%s\n' $PUBLISH_REGIONS | wc -l | tr -d ' ')
@@ -241,7 +249,20 @@ if [ "$VISIBILITY" = public ]; then
 	fi
 fi
 
-# 1. upload and import as a snapshot
+# 1. a GPU image on top of its model's base, if there is one ...
+if [ -z "$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ]; then
+	if [ -n "$DRY_RUN" ]; then
+		say "+ $(q python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME")   # if bases.tsv has one; else:"
+	elif SNAPSHOT_ID=$(python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME" \
+	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA"); then
+		say "# $SNAPSHOT_ID: the image, on top of its model's base"
+	else
+		SNAPSHOT_ID=""
+		say "# written whole"
+	fi
+fi
+
+# ... or upload and import it whole as a snapshot
 if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 	if [ -z "$DRY_RUN" ] && ! aws iam get-role --role-name vmimport >/dev/null 2>&1; then
 		say "# note: no IAM role 'vmimport' could be read; import-snapshot needs it (docs/DISTRIBUTION.md)"

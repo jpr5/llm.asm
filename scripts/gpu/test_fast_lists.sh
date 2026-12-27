@@ -21,7 +21,8 @@ case $fam in
 q35moe)
 	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35moe-f6.gguf > "$out/gguf.log"
 	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q36moe-f4.gguf >> "$out/gguf.log"
-	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q3moe-f4.gguf >> "$out/gguf.log" ;;
+	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q3moe-f4.gguf >> "$out/gguf.log"
+	python3 "$top/scripts/gpu/longer.py" 2048 "$out"/synth-q35moe-f6.gguf "$out"/synth-q36moe-f4.gguf "$out"/synth-q3moe-f4.gguf ;;
 ends) python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35-27b.gguf > "$out/gguf.log" ;;
 q4idx) python3 - "$top" "$out" <<'P'
 import os, sys

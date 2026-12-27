@@ -136,18 +136,11 @@ pack_forms_alloc:
     test rax,rax
     jnz .oom
 %endif
-%ifndef X_NO_Q35                        ; k_x_attn_p's chunks (exact_attnp.inc): a row of max K
-    test dword [rel ops_mode],PM_XTEST  ; values, and an eighth more, a token and chunk
+%ifndef X_NO_Q35
+    mov edi,[rbx+OC_XATT_N]             ; k_x_attn_p's chunks (exact_attnp.inc; prog.asm xatt_fit)
+    test edi,edi
     jz .xa
-    mov eax,[rbx+OC_SEQ]
-    add eax,511
-    shr eax,9
-    imul rax,r12
-    mov ecx,XATT_MOST
-    cmp rax,rcx
-    cmova rax,rcx
-    mov [rbx+OC_XATT_N],eax
-    imul rdi,rax,XATT_SLOT
+    imul rdi,rdi,XATT_SLOT
     xor esi,esi
     call fam_alloc
     test rax,rax

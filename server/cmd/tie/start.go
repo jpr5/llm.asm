@@ -226,6 +226,20 @@ func allowed(ctx context.Context, given string) (string, error) {
 	return a.String() + "/32", nil
 }
 
+// inUse says why a new server can't have the name of old, one that this computer knows. It can
+// when old never had a machine (--dry-run, or a start that didn't get that far) and would
+// have had it at the same place: there start looks before it creates anything.
+func inUse(old, s *start.Server) error {
+	switch {
+	case old.Address == "" && old.Cloud == s.Cloud && old.Region == s.Region && old.Zone == s.Zone:
+		return nil
+	case !old.Stopped.IsZero():
+		dir, _ := dirOf(old.Name)
+		return fmt.Errorf("there was a %s, stopped on %s, and its proofs and answers are in %s: give another --name, or move that directory away", old.Name, old.Stopped.Local().Format("January 2"), dir)
+	}
+	return fmt.Errorf("there is a %s already: give another --name", old.Name)
+}
+
 func cmdStart(args []string) (bool, error) {
 	id, args := first(args)
 	fs := flag.NewFlagSet("start azure|google|aws", flag.ExitOnError)
@@ -235,14 +249,17 @@ func cmdStart(args []string) (bool, error) {
 	oneVar(fs, &s.Region, "region", "the cloud's region; default: azure westus, google us-central1, aws us-east-2")
 	oneVar(fs, &s.Zone, "zone", "google, and aws with --gpu: the zone")
 	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in, and there is no TLS")
-	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, with the image without an operating system")
+	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, or auto for the one that suits the model.  With the image without an operating system")
+	noProof := fs.Bool("no-proof", false, "aws: a machine with an NVIDIA GPU, with Linux and TIE's GPU container.  It has HTTPS, and proves nothing about what runs")
 	oneVar(fs, &s.Name, "name", "the server's name, tie-...; default: made from the model's")
-	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with scripts/tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect")
+	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect.  With --no-proof a GPU container; needs --gpu TYPE")
 	manifest := oneOf(fs, "manifest", "with --image: its BUILD.JSON")
 	expect := oneOf(fs, "expect", "with --image and --no-os or --gpu: its IMAGE.img.expect.json")
 	oneVar(fs, &s.ServerSHA256, "server-sha256", "with --image: the sha256 of its /server for x86-64")
 	oneVar(fs, &s.SNP, "snp-measurement", "azure: the launch measurement to accept, where the region's firmware is one TIE has not seen")
 	oneVar(fs, &s.TDX, "tdx-measurement", "google with --no-os: the same")
+	off := oneOf(fs, "off-after", "end the machine so long after its start, for example 90m, 2h or 3d, also when this computer is off; default: it runs until tie stop")
+	oneVar(fs, &s.Subnet, "subnet", "aws: a subnet of yours, for an account without a default network")
 	allow := oneOf(fs, "allow", "the IPv4 address or range that may connect; default: this computer's address")
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
@@ -263,10 +280,23 @@ func cmdStart(args []string) (bool, error) {
 	if *yes && !*dry && s.Account == "" {
 		return false, errors.New("--yes needs --account: nobody would see which account it is")
 	}
+	if *off != "" {
+		if s.OffAfter, err = start.Minutes(*off); err != nil {
+			return false, err
+		}
+	}
 	if *wait && id != "aws" {
 		return false, errors.New("--wait is for aws")
 	}
 	switch {
+	case *noProof && *noOS:
+		return false, errors.New("--no-os is for an image that proves what it runs: leave out --no-proof")
+	case *noProof && id != "aws":
+		return false, errors.New("--no-proof is for aws")
+	case *noProof:
+		if s.Kind, s.Size = start.GPULinux, *gpu; s.Size == "" {
+			s.Size = start.Auto
+		}
 	case *noOS && *gpu != "":
 		return false, errors.New("--gpu is without an operating system already: leave out --no-os")
 	case *noOS:
@@ -275,19 +305,28 @@ func cmdStart(args []string) (bool, error) {
 		s.Kind, s.Size = start.GPU, *gpu
 	}
 	switch {
-	case s.Kind != start.Container && !*plain:
+	case s.NoSystem() && !*plain:
 		return false, errors.New("an image without an operating system has no HTTPS yet, so the token and every chat can be read on the way to the server, and whoever reads the token can use the server.  " +
-			"To go on anyway, add --plain-http.  Without --no-os and --gpu the server has HTTPS")
-	case s.Kind == start.Container && *plain:
+			"To go on anyway, add --plain-http.  " + map[string]string{start.NoOS: "Without --no-os the server has HTTPS",
+			start.GPU: "With --no-proof the server has HTTPS, and proves nothing"}[s.Kind])
+	case !s.NoSystem() && *plain:
 		return false, errors.New("--plain-http goes with --no-os or --gpu: this server has HTTPS")
 	}
 	proof, file := manifest, "BUILD.JSON"
-	if s.Kind != start.Container {
+	if s.NoSystem() {
 		proof, file = expect, "image.expect.json"
 	}
 	var should []byte // what the image has to prove
 	switch {
-	case s.Kind == start.Container && *expect != "", s.Kind != start.Container && (*manifest != "" || s.ServerSHA256 != ""):
+	case s.Kind == start.GPULinux && *expect+*manifest+s.ServerSHA256 != "":
+		return false, errors.New("--manifest, --server-sha256 and --expect say what a server has to prove, and with --no-proof it proves nothing")
+	case s.HasGPU() && s.Image != "" && s.Size == start.Auto:
+		return false, errors.New("--image needs --gpu with a machine type, for example g6.xlarge: start doesn't know what suits an image of your own")
+	case s.Kind == start.GPULinux && s.Image != "":
+		if s.DiskGB = start.OwnDiskGB; s.Model == "" {
+			s.Model = "own"
+		}
+	case s.Kind == start.Container && *expect != "", s.NoSystem() && (*manifest != "" || s.ServerSHA256 != ""):
 		return false, errors.New("--manifest and --server-sha256 are for the container, --expect is for --no-os and --gpu")
 	case s.Image != "" && *proof == "" && s.Kind == start.Container:
 		return false, errors.New("--image needs --manifest BUILD.JSON: without it nothing says what the image should be")
@@ -307,10 +346,10 @@ func cmdStart(args []string) (bool, error) {
 	default:
 		i, err := start.ImageOf(s)
 		if err != nil {
-			return false, err
+			return false, otherWays(s, err)
 		}
-		s.Image, s.ServerSHA256, s.EngineSHA256, s.Owner, should = i.Image, i.ServerSHA256, i.EngineSHA256, i.Owner, []byte(i.Manifest)
-		if s.Kind != start.Container {
+		s.Image, s.ServerSHA256, s.EngineSHA256, s.Owner, s.DiskGB, should = i.Image, i.ServerSHA256, i.EngineSHA256, i.Owner, i.DiskGB, []byte(i.Manifest)
+		if s.NoSystem() {
 			should = i.Expect
 		}
 	}
@@ -319,7 +358,7 @@ func cmdStart(args []string) (bool, error) {
 			return false, fmt.Errorf("%s %s: 96 hex digits, for %s", m.option, m.v, map[string]string{"azure": "azure", "google": "google with --no-os"}[m.cloud])
 		}
 	}
-	if s.Kind != start.Container {
+	if s.NoSystem() {
 		e, err := verify.ParseImageExpect(should)
 		if err != nil {
 			return false, fmt.Errorf("what the image has to prove: %v", err)
@@ -337,8 +376,11 @@ func cmdStart(args []string) (bool, error) {
 	if err := c.Defaults(s); err != nil {
 		return false, err
 	}
-	if _, err := load(s.Name); err == nil {
-		return false, fmt.Errorf("there is a %s already: give another --name", s.Name)
+	old, err := load(s.Name)
+	if err != nil {
+		old = nil
+	} else if err := inUse(old, s); err != nil {
+		return false, err
 	}
 
 	ctx, cancel := interruptible()
@@ -346,6 +388,9 @@ func cmdStart(args []string) (bool, error) {
 	// from here to the question, everything only reads
 	if err := c.SignedIn(ctx, runner, s); err != nil {
 		return false, err
+	}
+	if old != nil && old.Account != s.Account {
+		return false, fmt.Errorf("there is a %s already, for the account %s: give another --name", s.Name, old.Account)
 	}
 	if s.Allow, err = allowed(ctx, *allow); err != nil {
 		return false, err
@@ -366,26 +411,38 @@ func cmdStart(args []string) (bool, error) {
 	}
 	price := "not known to this program for " + place + "; see the cloud's price list for " + s.Size
 	if s.Price > 0 {
-		price = fmt.Sprintf("about $%.2f an hour (%s)", s.Price, source)
+		price = fmt.Sprintf("about $%.2f an hour, $%.0f a day (%s)", s.Price, s.Price*24, source)
+		if s.Price*24 < 10 {
+			price = fmt.Sprintf("about $%.2f an hour, $%.2f a day (%s)", s.Price, s.Price*24, source)
+		}
 	}
 	say("To create on %s:", c.Title())
 	say("  account  %s", who(s))
 	say("  where    %s", place)
 	say("  machine  %s: %s", s.Name, c.Machine(s))
 	say("  runs     %s", s.Image)
-	if s.Kind == start.Container {
+	if !s.NoSystem() {
 		say("  open     port %d (https), only to %s.  No ssh, no login", s.Port(), s.Allow)
 	} else {
 		say("  open     port %d, only to %s.  No login", s.Port(), s.Allow)
 		say("           %s", notEncrypted)
 	}
-	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
-		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
-	say("  price    %s, until you run: tie stop %s", price, s.Name)
-	if p := s.Once(); p > 0 {
-		say("           and once about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
+	if s.Kind == start.GPULinux {
+		say("  proves   nothing about what runs on it")
 	}
-	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
+	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
+		"aws": map[bool]string{true: "your default network", false: "your subnet " + s.Subnet}[s.Subnet == ""] + ", with the tag " + start.Tag + "=" + s.Name}[id])
+	if s.OffAfter > 0 {
+		say("  price    %s", price)
+		say("  ends     %s", c.Ends(s))
+	} else {
+		say("  price    %s, until you run: tie stop %s", price, s.Name)
+		say("           To have it end by itself, for example after 2 hours: --off-after 2h")
+	}
+	if p := s.Once(); p > 0 {
+		say("  once     about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
+	}
+	if l := verify.Seen(platform(s), s.NoSystem()); s.Kind != start.GPULinux && len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
 		option := "--snp-measurement"
 		if s.Cloud == "google" {
 			option = "--tdx-measurement"
@@ -415,8 +472,10 @@ func cmdStart(args []string) (bool, error) {
 	if err := save(s); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, file), should, 0o644); err != nil {
-		return false, err
+	if s.Kind != start.GPULinux {
+		if err := os.WriteFile(filepath.Join(dir, file), should, 0o644); err != nil {
+			return false, err
+		}
 	}
 	name, conf, err := s.UserData()
 	if err != nil {
@@ -432,8 +491,11 @@ func cmdStart(args []string) (bool, error) {
 	}
 	if *dry {
 		say("\nNothing was changed in the cloud.  The commands, which use %s, written just now:\n", init)
-		for _, a := range cmds {
-			fmt.Println(start.Line(a))
+		for _, l := range start.Lines(cmds) {
+			fmt.Println(l)
+		}
+		if id == "azure" && s.OffAfter > 0 {
+			say("\nThe time of day in \"az vm auto-shutdown\" is %s from now, in UTC: paste them soon.", s.Off())
 		}
 		say("\nThen wait some minutes, and check it: tie verify %s\nIn the end delete it: tie stop %s", s.Name, s.Name)
 		return true, nil
@@ -469,14 +531,19 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	say("")
 	for _, a := range cmds {
 		t := time.Now()
-		_, err := runner.Run(ctx, a...)
+		a = start.Fill(a, s)
+		out, err := runner.Run(ctx, a...)
 		for i := 0; i < 6 && start.Later(err) && ctx.Err() == nil; i++ {
 			pause(ctx, pollEvery)
-			_, err = runner.Run(ctx, a...)
+			out, err = runner.Run(ctx, a...)
 		}
 		if why := start.Full(err); why != "" && ctx.Err() == nil {
 			if !wait {
-				say("  full  %-52s %s.  With --wait, start asks again until there is room", brief(a), why)
+				other := ""
+				if o := start.Others(s); len(o) > 0 {
+					other = ".  It can also run on another machine: --gpu " + strings.Join(o, " or ")
+				}
+				say("  full  %-52s %s.  With --wait, start asks again until there is room%s", brief(a), why, other)
 			} else {
 				say("  full  %-52s %s", brief(a), why)
 				say("\nNo machine runs yet.  Asking again every %s.  As soon as there is room the machine starts, and costs money from then on.  Ctrl-C stops this and deletes what was made.\n", fullEvery)
@@ -493,6 +560,9 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 			return false, start.Explain(err)
 		}
 		say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))
+		if err := start.Made(a, out, s); err != nil {
+			return false, err
+		}
 	}
 	var err error
 	for i := 0; ; i++ {
@@ -506,7 +576,9 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	if err := save(s); err != nil {
 		return false, err
 	}
-	if s.Kind == start.Container {
+	if s.Kind == start.GPULinux {
+		say("\nThe machine runs at %s.  It now installs NVIDIA's driver and Docker, and fetches the image and the model: about 2 to 5 minutes.", s.Address)
+	} else if s.Kind == start.Container {
 		say("\nThe machine runs at %s.  It now installs Docker, fetches the image and loads the model: some minutes.", s.Address)
 	} else {
 		say("\nThe machine runs at %s.  It now loads the model.", s.Address)
@@ -552,12 +624,12 @@ func pause(ctx context.Context, d time.Duration) {
 // at the console, where a server that can't start says so.
 func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 	end := time.Now().Add(upWithin)
-	last := "no answer"
+	last, said, body := "no answer", "", []byte(nil)
 	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
-		if status := answers(ctx, s); status == upStatus {
+		if status, b := answers(ctx, s); status == upStatus {
 			return nil
 		} else if status != "" {
-			last = status
+			last, body = status, b
 		}
 		if ctx.Err() != nil {
 			return errors.New("interrupted")
@@ -565,6 +637,12 @@ func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 		if time.Now().After(look) {
 			if strings.Contains(c.Console(ctx, runner, s), start.GaveUp) {
 				return errors.New("the server does not start in the machine")
+			}
+			if s.Kind == start.GPULinux && last != "no answer" {
+				if p := progress(body); p != "" && p != said {
+					say("  the server says: %s", p)
+					said = p
+				}
 			}
 			look = time.Now().Add(lookAfter / 2)
 		}
@@ -575,24 +653,56 @@ func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 
 const upStatus = "200 OK"
 
-// answers asks for UpPath once: the status, or nothing.
-func answers(ctx context.Context, s *start.Server) string {
+// answers asks for UpPath once: the status and the start of what came with it, or nothing.
+func answers(ctx context.Context, s *start.Server) (string, []byte) {
 	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
 		// nor does it send this computer anywhere, to a server on it for example
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+s.UpPath(), nil)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	resp, err := cl.Do(req)
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		return upStatus
+		return upStatus, nil
 	}
-	return resp.Status
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	return resp.Status, body
+}
+
+// progress is what a server says that isn't ready: how much of the model it has. It isn't
+// checked yet, so this is only shown.
+func progress(body []byte) string {
+	var e struct{ Error struct{ Message string } }
+	json.Unmarshal(body, &e)
+	r := []rune(printable(e.Error.Message))
+	return string(r[:min(len(r), 160)])
+}
+
+// otherWays adds to an error what start could do with the model instead.
+func otherWays(s *start.Server, err error) error {
+	proves, plain := start.WithGPU(s.Cloud, s.Model)
+	switch {
+	case s.Kind == start.Container && proves+plain != "":
+		say("%s runs on an NVIDIA GPU here:\n", printable(s.Model))
+		if proves != "" {
+			say("  tie start aws --model %s --gpu auto --plain-http\n      on %s.  It proves what it runs, and that an answer is its own.  The connection is not encrypted.", s.Model, proves)
+		}
+		if plain != "" {
+			say("  tie start aws --model %s --no-proof\n      on %s.  The connection is encrypted.  It proves nothing about what runs.", s.Model, plain)
+		}
+		say("")
+		return errors.New("a model on a GPU needs one of these options")
+	case s.Kind == start.GPU && proves == "" && plain != "":
+		return fmt.Errorf("%w.  %s runs with --no-proof in place of --plain-http, on %s", err, s.Model, plain)
+	case s.Kind == start.GPULinux && plain == "" && proves != "":
+		return fmt.Errorf("%w.  %s runs with --gpu auto --plain-http, on %s", err, s.Model, proves)
+	}
+	return err
 }
 
 // find asks the cloud for the address of a server that doesn't answer: a machine that was
@@ -609,7 +719,8 @@ func find(ctx context.Context, c start.Cloud, s *start.Server) error {
 	}
 	a, err := c.Address(ctx, runner, s)
 	if err != nil {
-		return fmt.Errorf("%s doesn't answer at %s, and on %s: %w.  It may be turned off, or gone: tie list", s.Name, s.Address, c.Title(), err)
+		return fmt.Errorf("%s doesn't answer at %s, and on %s: %w.  It may be turned off, or gone: tie list%s", s.Name, s.Address, c.Title(), err,
+			map[bool]string{true: ".  It was started with --off-after, to end after " + s.Off()}[s.OffAfter > 0])
 	}
 	if a != s.Address {
 		say("It has another address now, %s.", a)
@@ -618,13 +729,51 @@ func find(ctx context.Context, c start.Cloud, s *start.Server) error {
 			return err
 		}
 	}
+	if now := outside(ctx, s); now != "" {
+		say("\nThis computer's address on the internet is %s now, and the port is open to %s only.  Let the new one in from another window, then this goes on:\n\n  %s\n", now, s.Allow, letIn(c, s, now))
+	}
 	say("Waiting for the server, up to %.0f minutes.", upWithin.Minutes())
 	return nil
+}
+
+// outside is this computer's address when the server's firewall doesn't let it in, else
+// nothing; nothing too when the address can't be found out.
+func outside(ctx context.Context, s *start.Server) string {
+	open, err := netip.ParsePrefix(s.Allow)
+	if err != nil {
+		return ""
+	}
+	now, err := allowed(ctx, "")
+	if err != nil {
+		return ""
+	}
+	if p, err := netip.ParsePrefix(now); err != nil || open.Contains(p.Addr()) {
+		return ""
+	}
+	return now
+}
+
+// letIn is how to open the server's port to one more address: on AWS the command that opened it.
+func letIn(c start.Cloud, s *start.Server, address string) string {
+	if s.Cloud == "aws" {
+		o := *s
+		o.Allow = address
+		cmds, err := c.Create(&o, "user-data.txt")
+		for _, a := range cmds {
+			if err == nil && slices.Contains(a, "authorize-security-group-ingress") {
+				return start.Line(start.Fill(a, &o))
+			}
+		}
+	}
+	return fmt.Sprintf("in %s's console, in the firewall rule for port %d of %s", c.Title(), s.Port(), s.Name)
 }
 
 // check does what tie verify --attest and --receipt do, and asks a question in
 // between, over a connection that has to end in the attested server. All of it is kept.
 func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (bool, error) {
+	if s.Kind == start.GPULinux {
+		return askOnly(ctx, c, s, ask)
+	}
 	dir, err := dirOf(s.Name)
 	if err != nil {
 		return false, err
@@ -687,8 +836,8 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
 		return ok, nil
 	}
-	// The container's evidence needs no token, and the token waits until it has passed. A
-	// no-OS image answers nothing without one, and has no TLS
+	// The evidence needs no token, and the token waits until it has passed. An older no-OS
+	// image, or one started by an older tie, wants the token first: cmdVerify sends it then
 	live := []string{"--attest", serverURL(s), "--save", evidence, "--token"}
 	if s.Kind == start.Container {
 		live = append(live, "", "--insecure-tls") // its key is in the evidence
@@ -730,13 +879,11 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	if err := os.WriteFile(answer, got, 0o600); err != nil {
 		return false, err
 	}
-	var a struct {
-		Choices []struct{ Message struct{ Content string } }
+	text, err := textOf(got)
+	if err != nil {
+		return false, err
 	}
-	if err := json.Unmarshal(got, &a); err != nil || len(a.Choices) == 0 {
-		return false, errors.New("the server's answer has no text")
-	}
-	fmt.Printf("\n  Q: %s\n  A: %s\n\n", indented(ask), indented(a.Choices[0].Message.Content))
+	fmt.Printf("\n  Q: %s\n  A: %s\n\n", indented(ask), indented(text))
 	// The container signs with a key that the evidence names. A no-OS image has none:
 	// the hardware is asked to sign for this receipt, and that evidence replaces the first
 	from := []string{"--evidence", evidence}
@@ -747,12 +894,8 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, err
 	}
 
-	conf := filepath.Join(dir, "curl.conf")
-	text := fmt.Sprintf("# for curl -K (check of %s)\nheader = \"Authorization: Bearer %s\"\nheader = \"Content-Type: application/json\"\n", time.Now().Format("2006-01-02 15:04"), s.Token)
-	if pin != nil {
-		text += fmt.Sprintf("# no CA signed the certificate; the key is the attested server's\ninsecure\npinnedpubkey = \"sha256//%s\"\n", base64.StdEncoding.EncodeToString(pin))
-	}
-	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
+	conf, err := curlConf(dir, s, pin)
+	if err != nil {
 		return false, err
 	}
 	proved, open := "A genuine AMD confidential VM signed this answer, and says that it runs this engine, this server and this model.",
@@ -781,6 +924,103 @@ Check   tie verify %s
 Delete  tie stop %s   (%s)
 `, proved, open, kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
 	return true, nil
+}
+
+// curlConf writes what curl needs for this server, with its key when it has TLS.
+func curlConf(dir string, s *start.Server, pin []byte) (string, error) {
+	conf := filepath.Join(dir, "curl.conf")
+	text := fmt.Sprintf("# for curl -K (check of %s)\nheader = \"Authorization: Bearer %s\"\nheader = \"Content-Type: application/json\"\n", time.Now().Format("2006-01-02 15:04"), s.Token)
+	if pin != nil {
+		text += fmt.Sprintf("# no CA signed the certificate; the key is the checked server's\ninsecure\npinnedpubkey = \"sha256//%s\"\n", base64.StdEncoding.EncodeToString(pin))
+	}
+	return conf, os.WriteFile(conf, []byte(text), 0o600)
+}
+
+// ownKey is the key of the connection to a server that proves nothing, once it is the one on
+// the console of the machine that was started: so nobody on the way gets the token or a
+// question. After a restart the server has another key, and the console names that one.
+func ownKey(ctx context.Context, c start.Cloud, s *start.Server) ([]byte, error) {
+	cl := newClient(true)
+	if _, err := cl.requestContext(ctx, "GET", serverURL(s)+s.UpPath(), "", nil); err != nil {
+		return nil, err
+	}
+	key, on := hex.EncodeToString(cl.peer), ""
+	for i := 0; key != s.TLSKey; i++ { // the console can be some seconds behind
+		if on = start.KeyOnConsole(c.Console(ctx, runner, s)); on == key {
+			s.TLSKey = key
+			return cl.peer, save(s)
+		} else if i == 12 || ctx.Err() != nil {
+			break
+		}
+		pause(ctx, pollEvery)
+	}
+	switch {
+	case key == s.TLSKey:
+		return cl.peer, nil
+	case on == "":
+		return nil, fmt.Errorf("%s shows no key on the machine's console, so nothing says whose server answers.  The token was not sent.  Is your account signed in?", c.Title())
+	}
+	return nil, errors.New("another server answers at this address: its key is not the one on the machine's console.  The token was not sent")
+}
+
+// askOnly is check for a server that can't prove what it runs: whose machine it is, and a question.
+func askOnly(ctx context.Context, c start.Cloud, s *start.Server, ask string) (bool, error) {
+	dir, err := dirOf(s.Name)
+	if err != nil {
+		return false, err
+	}
+	pin, err := ownKey(ctx, c, s)
+	if err != nil {
+		return false, err
+	}
+	if ask == "" {
+		ask = question
+	}
+	body, err := json.Marshal(map[string]any{"messages": []map[string]string{{"role": "user", "content": ask}}, "temperature": 0, "max_tokens": 300})
+	if err != nil {
+		return false, err
+	}
+	request := filepath.Join(dir, "request.json")
+	if err := os.WriteFile(request, body, 0o600); err != nil {
+		return false, err
+	}
+	cl := newClient(true)
+	cl.peer = pin
+	got, err := cl.requestContext(ctx, "POST", serverURL(s)+"/v1/chat/completions", s.Token, body)
+	if err != nil {
+		return false, err
+	}
+	text, err := textOf(got)
+	if err != nil {
+		return false, err
+	}
+	conf, err := curlConf(dir, s, pin)
+	if err != nil {
+		return false, err
+	}
+	fmt.Printf(`
+  Q: %s
+  A: %s
+
+The connection is encrypted, and ends in the machine that was started here: AWS shows its key on that machine's console.
+Nothing proves what runs on it.  You trust your AWS account and the image: %s
+
+Ask it  %s
+Again   tie verify %s
+Delete  tie stop %s   (%s)
+`, indented(ask), indented(text), printable(s.Image), start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
+	return true, nil
+}
+
+// textOf is the text of an answer.
+func textOf(got []byte) (string, error) {
+	var a struct {
+		Choices []struct{ Message struct{ Content string } }
+	}
+	if err := json.Unmarshal(got, &a); err != nil || len(a.Choices) == 0 {
+		return "", errors.New("the server's answer has no text")
+	}
+	return a.Choices[0].Message.Content, nil
 }
 
 // indented is text of the server's, line by line, where it can't pass for ours.
@@ -813,7 +1053,7 @@ func stopped(s *start.Server) error {
 // remove deletes everything that carries the server's mark and looks again. The error
 // names what is left.
 func remove(c start.Cloud, s *start.Server) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	defer cancel()
 	sctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -821,7 +1061,12 @@ func remove(c start.Cloud, s *start.Server) error {
 	if err == nil {
 		for _, a := range c.Delete(s, left) {
 			t := time.Now()
-			if _, err = runner.Run(sctx, a...); err != nil {
+			_, err = runner.Run(sctx, a...)
+			for i := 0; i < 2 && start.Slow(err); i++ {
+				say("  wait  %-52s it takes longer than usual", brief(a))
+				_, err = runner.Run(sctx, a...)
+			}
+			if err != nil {
 				break
 			}
 			say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))
@@ -1038,7 +1283,7 @@ func cmdList(args []string) (bool, error) {
 						for _, s := range ours {
 							if s.Name == f.Name && s.Cloud == p.Cloud && s.Account == p.Account {
 								model, started = s.Model, s.Created.Local().Format("Jan 2, 3:04 pm")
-								if s.Kind != start.Container {
+								if s.NoSystem() {
 									open = append(open, s.Name)
 								}
 								if s.Price > 0 {
@@ -1089,7 +1334,7 @@ func verifyNamed(name string, args []string) (bool, error) {
 	}
 	ctx, cancel := interruptible()
 	defer cancel()
-	if s.Address == "" || s.Machine == "" && (s.Kind != start.Container || s.Cloud == "azure") { // started by hand, from --dry-run, or by an earlier tie
+	if s.Address == "" || s.Machine == "" && (s.NoSystem() || s.Cloud == "azure") { // started by hand, from --dry-run, or by an earlier tie
 		if err := c.SignedIn(ctx, runner, s); err != nil {
 			return false, err
 		}
@@ -1099,7 +1344,7 @@ func verifyNamed(name string, args []string) (bool, error) {
 		if err := save(s); err != nil {
 			return false, err
 		}
-	} else if answers(ctx, s) == "" {
+	} else if status, _ := answers(ctx, s); status == "" {
 		if err := find(ctx, c, s); err != nil {
 			return false, err
 		}
@@ -1107,5 +1352,10 @@ func verifyNamed(name string, args []string) (bool, error) {
 	if err := waitUp(ctx, c, s); err != nil {
 		return false, err
 	}
-	return check(ctx, c, s, *ask)
+	ok, err := check(ctx, c, s, *ask)
+	if ok && s.Kind == start.GPULinux { // status 0 is for a proof that passed
+		fmt.Println("NOT verified: this server was started with --no-proof")
+		return false, nil
+	}
+	return ok, err
 }

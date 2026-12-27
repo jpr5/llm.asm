@@ -3,7 +3,7 @@
 package main
 
 // Attestation (TIE_ATTEST=1, off by default; in the binary only when built
-// with -tags attest: scripts/tie build --attest, attest_off.go otherwise).
+// with -tags attest: tie build --attest, attest_off.go otherwise).
 // Once, at start, the server hashes the engine, itself, the build manifest
 // and the model, with TLS the key of its certificate, and a key made at that
 // moment that signs its replay receipts (receipt.go). On an Azure

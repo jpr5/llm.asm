@@ -138,7 +138,7 @@ func TestAzureTDXImage(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /metadata/instance/compute/userData":
-			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte("TIE_TOKEN=secret\n")))
+			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte("TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n")))
 		case "POST /acc/tdquote":
 			var q struct{ Report string }
 			b, err := io.ReadAll(r.Body)
@@ -212,6 +212,47 @@ func TestAzureTDXImage(t *testing.T) {
 	t.Run("in turn", func(t *testing.T) {
 		does(func(w http.ResponseWriter, q []byte) { time.Sleep(3 * time.Second); quoted(w, q) })
 		h.inTurn(ctx, t, exp)
+	})
+	t.Run("without the token", func(t *testing.T) {
+		does(quoted)
+		signed := func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return asked
+		}
+		h.openEvidence(ctx, t, exp, signed)
+		// one stranger at a time, and whoever has the token waits for no more than that one
+		time.Sleep(11 * time.Second)
+		does(func(w http.ResponseWriter, q []byte) { time.Sleep(3 * time.Second); quoted(w, q) })
+		first := make(chan int)
+		get := func() (int, string) {
+			resp := must(http.Get(h.url + "/v1/attestation?nonce=" + nonce))
+			resp.Body.Close()
+			return resp.StatusCode, resp.Header.Get("Retry-After")
+		}
+		go func() { code, _ := get(); first <- code }()
+		for signed() == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		for range 4 {
+			if code, again := get(); code != 429 || again != "1" {
+				t.Errorf("a second stranger: %d, %q", code, again)
+			}
+		}
+		if r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp); !r.OK() {
+			t.Errorf("%q", failedChecks(r))
+		}
+		select {
+		case code := <-first:
+			if code != 200 {
+				t.Errorf("the first: %d", code)
+			}
+		default:
+			t.Error("the one with the token came first")
+		}
+		if n := signed(); n != 2 {
+			t.Errorf("%d quotes", n)
+		}
 	})
 	stale := func(n int) {
 		tpm.Lock()

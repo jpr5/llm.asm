@@ -1,8 +1,7 @@
 package main
 
 // tie verify --url URL, --image IMAGE and --model FILE: a server, an image or a model
-// file against its build manifest, without attestation. It prints what scripts/tie
-// prints; TestVerifyAsTheScript holds one to the other.
+// file against its build manifest, without attestation.
 
 import (
 	"bytes"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/imagebuild"
 )
 
@@ -38,7 +38,7 @@ func (p *plainVerify) wanted(given map[string]bool) bool {
 }
 
 // verifyUses is what each option belongs to. One given for something else would not be
-// checked, so it is refused. The order is that of scripts/tie, whose words these are.
+// checked, so it is refused. The order is that of the options.
 var verifyUses = []struct {
 	what, arg string
 	options   []string
@@ -151,6 +151,16 @@ func (p *plainVerify) run(c *common, token string) (bool, error) {
 	if p.image != "" {
 		if man, notRun, err = p.inImage(c, man, result, note); err != nil {
 			return false, err
+		}
+	}
+	if man != nil && (p.url != "" || p.image != "") {
+		own := map[string]string{}
+		for _, k := range orNone(field(man, "engine.own")).keys {
+			own[k] = plain(orNone(field(man, "engine.own")).get(k))
+		}
+		version, _ := field(man, "engine.version").(string)
+		for _, l := range verify.OwnPrograms(version, own) {
+			note("note: %s", l)
 		}
 	}
 	if c.modelFile != "" {
@@ -284,7 +294,7 @@ func (p *plainVerify) inImage(c *common, man *object, result func(bool, string, 
 			return nil, false, fmt.Errorf("/licenses/BUILD.JSON in %s can't be read as a build manifest", p.image)
 		}
 	} else if man == nil {
-		return nil, false, fmt.Errorf("%s has no /licenses/BUILD.JSON (built before scripts/tie): give --manifest", p.image)
+		return nil, false, fmt.Errorf("%s has no /licenses/BUILD.JSON: give --manifest", p.image)
 	} else {
 		note("note: %s has no build manifest; checking it against %s", p.image, c.manifest)
 	}

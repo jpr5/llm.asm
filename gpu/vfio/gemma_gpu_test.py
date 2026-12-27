@@ -58,7 +58,8 @@ def main():
                     d = os.path.join(td, "%s%s%d" % (name, mode, n))
                     os.mkdir(d)
                     ids = [(i * 71) % 700 + 300 for i in range(n)]
-                    rc, types, log = v.run(GPU, path, mode, ids, d)
+                    # (auto: asked for a number, the worker takes smaller chunks on a card without free memory, as the tracing one says it is)
+                    rc, types, log = v.run(GPU, path, mode, ids, d, "auto")
                     what = "%s, %s mode, %d tokens" % (name, mode[2:], n)
                     if rc or types[:1] != [v.READY] or types[-1:] != [v.DONE]:
                         check(what, False, "%d: %s" % (rc, log[-300:]))

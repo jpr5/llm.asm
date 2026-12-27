@@ -6,10 +6,10 @@ model it was made from: next-token distributions on a set of texts.
                           [--quant q4_k_m] [--json OUT] [--engine PATH] [--platform linux/arm64]
 
 DIR is the merged Hugging Face checkpoint (config.json, tokenizer files,
-safetensors), FILE the GGUF made from it (or the file from scripts/tie
+safetensors), FILE the GGUF made from it (or the file from tie
 build). Each text is tokenized by the Hugging Face tokenizer, cut to N tokens
 (default 256), and the same token ids go to both models: the engine in exact
-mode with --tokens and --dump-all-logits (run in a container, as scripts/tie
+mode with --tokens and --dump-all-logits (run in a container, as tie
 does), the Hugging Face model in float32 on the CPU. Per text and overall:
 
   top-1   how often the two models' most likely next token is the same
@@ -27,20 +27,65 @@ Needs torch, transformers, numpy, and docker for the engine.
 """
 import argparse
 import glob
-import importlib.machinery
-import importlib.util
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(HERE, "tie")))
-tie = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tie)
+REPO = os.path.dirname(HERE)
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 22), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def checked(path):
+    """What `tie check` says of the file."""
+    tie = os.environ.get("TIE") or os.path.join(REPO, "build", "tie")
+    if not os.path.exists(tie):
+        sys.exit("no %s: run `make tie`, or give the program with TIE=" % tie)
+    r = subprocess.run([tie, "check", "--json", path], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+    return json.loads(r.stdout)
+
+
+def native_arch():
+    a = subprocess.run(["docker", "version", "--format", "{{.Server.Arch}}"], capture_output=True, text=True, check=True).stdout.strip()
+    return {"aarch64": "arm64", "x86_64": "amd64"}.get(a, a)
+
+
+def engine_binary(arch, model_arch, work):
+    """The engine of the images, built from the Dockerfile's engine stage with the release's settings."""
+    dest = os.path.join(work, "engine")
+    build = "qwen35" if model_arch in ("qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp") else "qwen3"
+    subprocess.run(["docker", "buildx", "build", "--platform", "linux/" + arch, "--target", "engine-bin", "--build-arg", "MODEL_ARCH=" + build,
+                    "--build-arg", "FAST_Q8=1", "--build-arg", "A64_EXACT=", "--build-arg", "Q8_VARIANT=rt",
+                    "--output", "type=local,dest=" + dest, REPO], check=True)
+    return os.path.join(dest, "asm-llm")
+
+
+def run_engine(arch, engine, model, args, outdir):
+    """The engine in a plain Debian container: the Linux binary is static, the container only gives it a Linux
+    kernel on any host (macOS included)."""
+    model = os.path.abspath(model)
+    r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL",
+                        "--security-opt", "no-new-privileges", "-u", "%d:%d" % (os.getuid(), os.getgid()),
+                        "-v", os.path.dirname(os.path.abspath(engine)) + ":/e:ro", "-v", os.path.dirname(model) + ":/m:ro",
+                        "-v", os.path.abspath(outdir) + ":/o", os.environ.get("TIE_RUN_IMAGE", "debian:bookworm-slim"),
+                        "/e/" + os.path.basename(engine), "-m", "/m/" + os.path.basename(model)] + args, capture_output=True, timeout=3600)
+    return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace")
+
 
 # Bounds per quant, against the float32 Hugging Face model. Starting points:
 # Qwen3-1.7B measured KL 0.0099 / top-1 96.7% as Q8_0 and KL 0.233 / 85.8%
@@ -91,13 +136,13 @@ def main():
                                        tokenize=False, add_generation_prompt=True)
         texts.append(("chat-turn", chat + "The sky looks blue because"))
 
-    report, _ = tie.check(a.gguf)
+    report = checked(a.gguf)
     quant = a.quant or report["quant"]
     kl_max, top_min = THRESHOLDS.get(quant, THRESHOLDS["q8_0"])
-    arch = (a.platform or "linux/" + tie.native_arch()).split("/")[1]
+    arch = (a.platform or "linux/" + native_arch()).split("/")[1]
     work = tempfile.mkdtemp(prefix="tie-fidelity.")
     os.chmod(work, 0o777)
-    engine = a.engine or tie.engine_binary(arch, tie.ARCH_BUILD[report["architecture"]], work)
+    engine = a.engine or engine_binary(arch, report["architecture"], work)
 
     print("loading %s (float32)" % a.hf, flush=True)
     model = AutoModelForCausalLM.from_pretrained(a.hf, torch_dtype=torch.float32)
@@ -107,7 +152,7 @@ def main():
         ids = tok(text, add_special_tokens=False)["input_ids"][: a.tokens]
         with torch.no_grad():
             hf = model(torch.tensor([ids])).logits[0].float().numpy()
-        rc, so, se = tie.run_engine(arch, engine, a.gguf, ["--raw", "--tokens", ",".join(map(str, ids)), "-n", "1",
+        rc, so, se = run_engine(arch, engine, a.gguf, ["--raw", "--tokens", ",".join(map(str, ids)), "-n", "1",
                                                            "-c", str(max(256, len(ids) + 8)), "--exact",
                                                            "--dump-all-logits", "/o/all.logits"], work)
         if rc:
@@ -119,7 +164,7 @@ def main():
         ppl_hf = float(np.exp(-lp[np.arange(len(nxt)), nxt].mean())) if len(nxt) else float("nan")
         ppl_te = float(np.exp(-lq[np.arange(len(nxt)), nxt].mean())) if len(nxt) else float("nan")
         # does the engine's own tokenizer give the same ids?
-        rc, _, se2 = tie.run_engine(arch, engine, a.gguf, ["--raw", "-p", tok.decode(ids), "-n", "1", "--exact",
+        rc, _, se2 = run_engine(arch, engine, a.gguf, ["--raw", "-p", tok.decode(ids), "-n", "1", "--exact",
                                                             "--print-tokens"], work)
         m = re.search(r"PROMPT_TOKENS:([0-9,]*)", se2)        # --print-tokens writes to stderr
         eng_ids = [int(x) for x in m.group(1).split(",") if x] if m else None
@@ -139,8 +184,8 @@ def main():
     print("overall: top-1 %.4f (bound >= %.2f), KL %.5f (bound <= %.2f), quant %s: %s"
           % (top, top_min, kl, kl_max, quant, "PASS" if passed else "FAIL"))
     if a.json:
-        json.dump({"gguf": os.path.basename(a.gguf), "gguf_sha256": tie.sha256_of(a.gguf), "hf": a.hf,
-                   "quant": quant, "platform": "linux/" + arch, "engine_sha256": tie.sha256_of(engine),
+        json.dump({"gguf": os.path.basename(a.gguf), "gguf_sha256": sha256_of(a.gguf), "hf": a.hf,
+                   "quant": quant, "platform": "linux/" + arch, "engine_sha256": sha256_of(engine),
                    "bound": {"kl_mean_max": kl_max, "top1_min": top_min}, "top1": top, "kl_mean": kl,
                    "pass": passed, "texts": results}, open(a.json, "w"), indent=1)
     return 0 if passed else 1

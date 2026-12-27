@@ -13,7 +13,7 @@ Not in the default images: the server links the TPM and SEV-SNP code only
 when built with `-tags attest` ([Building](#building-an-image-that-attests)). The
 published images, and anything built without `--attest`, have none; there
 `TIE_ATTEST=1` stops the server at start ("this image
-was built without attestation; build with scripts/tie build --attest") and
+was built without attestation; build with tie build --attest") and
 `GET /v1/attestation` answers 404. Off at run time too until asked for;
 exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
@@ -115,8 +115,8 @@ image, where nothing else runs, removes this layer
 ## Building an image that attests
 
 ```bash
-scripts/tie build FILE.gguf --name NAME ... --attest          # a model of your own
-scripts/tie build --row ROW --form server --attest            # a row of models.tsv, into a file (--push: a registry)
+tie build FILE.gguf --name NAME ... --attest                  # a model of your own
+tie build --row ROW --form server --attest                    # a row of models.tsv, into a file (--push: a registry)
 make image-server ATTEST=1 ...                                # the Dockerfile directly
 make build/server/server-attest-linux-amd64                   # the server binary alone
 ```
@@ -216,10 +216,21 @@ else still answers 401. All such requests together get five at once and then one
 (429, with `Retry-After`), because each keeps the TPM or the secure processor busy. A
 request with the token isn't counted.
 
+**The images without an operating system** do the same with a line `TIE_ATTEST_OPEN=1` in the user data, or
+`attest_open=1` in `LLM.CFG`.  The user data wins.  This differs:
+
+- **The owner's requests come first.**  While a chat request runs or waits, there's no evidence without the token:
+  the answer is a 429 with `Retry-After: 1`.  One stranger is served at a time.  A request that arrives while
+  the TPM works for a stranger waits until that's done.
+- **Not with `token=` in `LLM.CFG`.**  The evidence has that file's hash, so a stranger could try out tokens against it at home.
+  That goes for a token there that isn't in force, too.  The console says so, and the evidence stays closed.  Give the token in the user data.
+- **Evidence [for a receipt](#evidence-for-a-receipt) needs the token.**  Whether an image wrote a certain receipt can tell what somebody asked, and when.
+- **Strangers can tell when a chat request runs,** by the 429 they get.
+
 **What it shows to anybody who reaches the port:** the build manifest, the digests of what runs, the
 settings `mode` and `arch`, the chip's certificate, which names the one chip, on Azure the VM's id, on `google-vtpm` your
-project and the VM's name. Not the token, no request, no answer. It is off unless you turn it on;
-[`tie start`](START.md) turns it on for its container, whose port is open to one address only.
+project and the VM's name, on AWS (`nitrotpm`) the instance's id. Not the token, no request, no answer. It is off unless you turn it on;
+[`tie start`](START.md) turns it on for its servers, whose port is open to one address only.
 
 ## Verifying
 
@@ -237,7 +248,7 @@ line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;
 `--insecure-tls` accepts a certificate no CA signed (self-signed, in a
 VPC), whose key the attestation then vouches for. The evidence is asked for without the token
-first. Only a server that refuses that gets the token before the check, and a warning says so
+first. Only a server that refuses that, or holds it back for 30 seconds, gets the token before the check, and over https a warning says so
 ([`ATTEST_OPEN=1`](#evidence-without-a-token) avoids it). With a certificate that a CA signed for the
 host, the token goes with the first request. `--save DIR` keeps the evidence, the nonce and the
 connection's TLS key, which `tie offline --evidence FILE --nonce HEX
@@ -274,8 +285,8 @@ none); `--efi`, `--image-digest` and `--config` need evidence from the
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
 on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
 `tie verify` takes `--attest`, `--receipt` or both (the receipt against evidence it asks for
-now), and refuses an option that nothing in the command would check.  `scripts/tie verify` takes them too, but
-not with `--url` or `--image`, which are checks of its own. `--model FILE` beside them is the model you expect.
+now), and refuses an option that nothing in the command would check.  They don't go
+with `--url` or `--image`, which are checks of their own. `--model FILE` beside them is the model you expect.
 
 ### Whose machine it is
 
@@ -1137,7 +1148,7 @@ too. On Azure:
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
-  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`), so a changed value doesn't show in
+  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`, `TIE_ATTEST_OPEN`), so a changed value doesn't show in
   `tie verify`. The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
   user data could read it anyway, as it can read the plain HTTP the image
@@ -1263,7 +1274,7 @@ tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm
     [--receipt answer.json --request request.json]
 ```
 
-`scripts/tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
+`tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
 the server you check.
 
 - **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  `publish-aws.sh` and the import image do that now.  An AMI that exists
@@ -1696,7 +1707,7 @@ mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
   the entry on Secure Boot or on the command line, and then it no longer shows that entry. It never showed a false one.
   Secure Boot was off, as on every stock image. The evidence is not in the repository, as Google's certificate in it names our
   project and VM; its boot log is (`testdata/google-g4-ubuntu.eventlog`, checked by `TestGoogleG4Log`).
-- Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
+- Not tested: `tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
   two pinned checks; AWS eu-west-1, r6a and larger sizes

@@ -49,7 +49,8 @@ the pod the Guaranteed QoS class, and with the kubelet's `static` CPU manager
 policy, cores of its own.
 
 `memory` defaults to the model's preset: the model plus four slots of
-2,048-token cache with headroom. Raise it with `SLOTS` or `CTX_LEN`.
+2,048-token cache with headroom. The engine lowers its context (`CTX_LEN`, 8,192)
+to what the limit holds of `SLOTS` full caches, so raise `memory` for longer prompts.
 
 `resources` replaces both when set. Without `limits.cpu` the chart passes
 `THREADS` as `requests.cpu` rounded up; `threads` sets it outright.

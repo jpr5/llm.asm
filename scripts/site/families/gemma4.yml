@@ -14,7 +14,7 @@ lede: >-
 glance:
   What it is: "Chat models from Google, text only (the image and audio parts are separate files TIE doesn't read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0."
   Good for: "E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense."
-  Shipped: "Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, `server-gemma-4-12b-it-q4_k_m`; the 8-bit E2B and E4B from release 0.7.1, `server-gemma-4-e2b-it-q8_0` and `server-gemma-4-e4b-it-q8_0`. The 26B-A4B needs more memory than the release's test machines have, so it has no image yet. For the other files, download the file and point the server at it."
+  Shipped: "Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, `server-gemma-4-12b-it-q4_k_m`; the 8-bit E2B and E4B from release 0.7.1, `server-gemma-4-e2b-it-q8_0` and `server-gemma-4-e4b-it-q8_0`. For NVIDIA GPUs: 26B-A4B and 31B, 4-bit ([how](#docker-gpu-gemma-4-26b-a4b-it)). On a CPU, 26B-A4B and 31B have no image. For the other files, download the file and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 what:
@@ -138,6 +138,23 @@ container:
       `MODEL_PATH` at it. Needs 16 GB of memory.
     gotchas:
       - "This exact command has not been run."
+gpu_large:
+  - row: gemma-4-26b-a4b-it-ud-q4_k_m
+    model: gemma-4-26b-a4b-it
+    label: Gemma 4 26B-A4B (4-bit)
+    download: 16.9 GB
+    cards: "an A10G, L4, L40S or RTX PRO 4500 Blackwell"
+    exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
+    machine: g6.xlarge
+    proof_cards: "an NVIDIA A10G, L4 or L40S (`g5.xlarge`, `g6.xlarge` or `g6e.xlarge`)"
+  - row: gemma-4-31b-it-q4_k_m
+    model: gemma-4-31b-it
+    label: Gemma 4 31B (4-bit)
+    download: 18.3 GB
+    cards: "an L40S, the only card that runs it"
+    exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
+    notes:
+      - "From v0.8.9 on."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

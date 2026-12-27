@@ -78,6 +78,9 @@ http_serve:
         cbz     x0, 8f
         cbz     x21, 8f
         bl      api_init
+        .ifdef BM_TLS
+        bl      tls_init
+        .endif
         ldr     x0, [x19, #CFG_TOKEN]           // the token, which an attacker does not
         cbz     x0, 0f                          // have, into the ISN and cookie keys
         bl      k_strlen
@@ -124,6 +127,9 @@ http_serve:
         bl      net_poll
         bl      power_poll
         cbnz    x0, .Lhs_stop
+        .ifdef BM_TLS
+        bl      tls_turn                        // whose handshakes go on in this round
+        .endif
         ADRL    x23, g_tcbs
         mov     x24, #0
 3:      ldr     w9, [x23, #T_STATE]
@@ -251,10 +257,29 @@ http_conn:
         b       .Lhc_ret
 1:      ldr     x9, [x19, #H_START]             // the request has READ_TIMEOUT_S from the
         cbnz    x9, 1f                          // first look, however slowly it trickles in
+        .ifdef BM_TLS                           // and so does the handshake
+        mov     x0, x19
+        bl      tls_new
+        cbnz    x0, .Lhc_close
+        .endif
         bl      plat_clock_ns
         str     x0, [x19, #H_START]
-1:      ldr     x20, [x19, #T_RX]
+1:
+        .ifdef BM_TLS
+        mov     x0, x19
+        bl      tls_pump
+        tbnz    x0, #63, .Lhc_close
+        cbz     x0, .Lhc_wait
+        cmp     x0, #2                          // it waits for the server, not for the client
+        b.eq    .Lhc_ret
+        mov     x0, x19
+        bl      tls_text
+        mov     x20, x0
+        mov     x21, x1
+        .else
+        ldr     x20, [x19, #T_RX]
         ldr     x21, [x19, #T_RX_LEN]
+        .endif
         // end of the header block
         mov     x22, #0
         mov     x10, #HDR_MAX

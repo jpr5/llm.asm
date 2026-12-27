@@ -43,6 +43,9 @@
         .text
         .global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
         .global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port
+        .ifdef BM_TLS
+        .global tcp_reset
+        .endif
 
 // tcp_init() -> x0 = 0; buffers for every connection record
         .type tcp_init, %function
@@ -71,7 +74,7 @@ tcp_init:
         bl      tcp_cap_apply
         ADRL    x19, g_tcbs
         mov     x20, #0
-1:      mov     x0, #TCP_RX_SIZE
+1:      mov     x0, #TCP_RAW_SIZE
         bl      plat_alloc
         cbz     x0, 8f
         str     x0, [x19, #T_RX]
@@ -155,7 +158,7 @@ tcp_xmit:
         strb    w9, [x23, #12]
         strb    w20, [x23, #13]
         ldr     x9, [x19, #T_RX_LEN]            // window: room left for the request
-        mov     x10, #TCP_RX_SIZE
+        mov     x10, #TCP_RAW_SIZE
         sub     x9, x10, x9
         mov     x10, #0xFFFF
         cmp     x9, x10
@@ -593,7 +596,7 @@ tcp_input:
         ldrh    w10, [x20, #10]
         str     w9, [x19, #T_MAC]
         strh    w10, [x19, #T_MAC + 4]
-        mov     x9, #TCP_RX_SIZE
+        mov     x9, #TCP_RAW_SIZE
         str     x9, [x19, #T_RX_LEN]            // window 0
         tbz     w25, #4, 8f
         str     wzr, [x19, #T_RCV_NXT]
@@ -735,7 +738,7 @@ tcp_input:
         b.hs    .Lti_ack                        // old data, or a gap before it
         sub     x11, x28, x10                   // new bytes
         ldr     x12, [x19, #T_RX_LEN]
-        mov     x13, #TCP_RX_SIZE
+        mov     x13, #TCP_RAW_SIZE
         sub     x13, x13, x12                   // room
         cmp     x11, x13
         csel    x11, x11, x13, lo
@@ -1179,12 +1182,22 @@ tcp_abort:
         ldr     w9, [x0, #T_FLAGS]
         orr     w9, w9, #TF_APP_DONE
         str     w9, [x0, #T_FLAGS]
+        .ifdef BM_TLS
+        stp     x0, x30, [sp, #-16]!
+        bl      tls_forget
+        ldp     x0, x30, [sp], #16
+        .endif
         b       tcp_reset
         .size tcp_abort, . - tcp_abort
 
 // tcp_close(x0 = tcb): send what is queued, then FIN; the application is done
         .type tcp_close, %function
 tcp_close:
+        .ifdef BM_TLS
+        stp     x0, x30, [sp, #-16]!
+        bl      tls_bye
+        ldp     x0, x30, [sp], #16
+        .endif
         ldr     w9, [x0, #T_FLAGS]
         mov     w10, #(TF_FIN_QUEUED | TF_APP_DONE)
         orr     w9, w9, w10
@@ -1208,6 +1221,9 @@ tcp_close:
 // tcp_write(x0 = tcb, x1 = data, x2 = length) -> x0 = bytes queued (maybe 0)
         .type tcp_write, %function
 tcp_write:
+        .ifdef BM_TLS
+        b       tls_tx                          // nothing goes out in the clear
+        .endif
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]

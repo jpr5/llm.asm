@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tls_test.py -- the no-OS image with HTTPS (make baremetal-x86-tls), in QEMU.
+"""tls_test.py -- the no-OS image with HTTPS (make baremetal-x86-tls; baremetal-a64-tls), in QEMU.
 
     tls_test.py echo   --efi build/x86/bm/tls-echo/BOOTX64.EFI ...
     tls_test.py https  --efi ... [--seconds N] [--seed N] [--go-client build/tls/client]
@@ -300,10 +300,10 @@ def case_only_tls(args, m, port):
     c = context()
     c.maximum_version = ssl.TLSVersion.TLSv1_2
     refused("TLS 1.2 is refused", c)
-    r = subprocess.run(["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-tls1_3", "-ciphersuites",
-                        "TLS_CHACHA20_POLY1305_SHA256", "-brief"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    other, name = ("TLS_CHACHA20_POLY1305_SHA256", "AES-GCM") if args.arch == "x86" else ("TLS_AES_128_GCM_SHA256", "ChaCha20-Poly1305")
+    r = subprocess.run(["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-tls1_3", "-ciphersuites", other, "-brief"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, timeout=120)
-    check("a client without AES-GCM is refused", r.returncode != 0 and b"alert handshake failure" in r.stdout)
+    check("a client without %s is refused" % name, r.returncode != 0 and b"alert handshake failure" in r.stdout)
     healthy("only_tls", port)
 
 
@@ -629,8 +629,9 @@ def https(argv):
         finally:
             m.close()
         # without random numbers or AES there is no HTTPS, and nothing instead of it
-        for cpu, line in (("max,rdrand=off,rdseed=off", b"tls: this CPU has neither RDSEED nor RDRAND"),
-                          ("max,aes=off", b"tls: this CPU lacks AES-NI")):
+        for cpu, line in ((("max,rdrand=off,rdseed=off", b"tls: this CPU has neither RDSEED nor RDRAND"),
+                           ("max,aes=off", b"tls: this CPU lacks AES-NI")) if args.arch == "x86" else
+                          (("neoverse-n1", b"tls: this CPU has no RNDR and the firmware no random numbers"),)):
             m = bm_test.Machine(args, CFG, 1, None, net_port=bm_test.free_port(), cpu=cpu)
             try:
                 s = m.wait_for(line)
@@ -640,6 +641,21 @@ def https(argv):
                 check("-cpu %s: it stops and says why" % cpu, False, str(e)[-600:])
             finally:
                 m.close()
+        if args.arch != "x86":                  # Graviton2's CPU, with a firmware that has random numbers
+            seen = set()
+            for _ in range(2):
+                port = bm_test.free_port()
+                m = bm_test.Machine(args, CFG, 1, None, net_port=port, cpu="neoverse-n1", more=("-device", "virtio-rng-pci"))
+                try:
+                    m.wait_for(b"http: listening")
+                    seen.add(certificate_of(port))
+                    said = b"tls: random numbers: the firmware's" in m.serial()
+                    healthy("a CPU without RNDR%s" % ("" if said else " (AND THE CONSOLE DOESN'T SAY WHERE FROM)"), port)
+                    [certificate_of(port) for _ in range(150)]      # past HMAC_DRBG's 1,024 answers
+                    healthy("150 handshakes later", port)
+                finally:
+                    m.close()
+            check("the firmware's random numbers: every start has a key of its own", len(seen) == 2 and said)
     if args.model_efi and (not args.cases or "flood" in args.cases):
         print("-- flood", flush=True)
         flood(args)

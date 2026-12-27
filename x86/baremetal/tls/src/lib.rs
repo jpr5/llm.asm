@@ -15,6 +15,8 @@
 extern crate alloc;
 
 mod cert;
+#[cfg(target_arch = "aarch64")]
+mod drbg;
 mod hacl;
 
 use alloc::{boxed::Box, sync::Arc, vec};

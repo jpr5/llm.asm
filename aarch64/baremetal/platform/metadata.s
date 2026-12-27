@@ -189,6 +189,9 @@ md_token:
         mov     x1, x26
         bl      md_userdata
         mov     w27, w0
+        .ifdef BM_TLS
+        bl      md_public
+        .endif
         LDG     x0, g_md_buf                    // nothing of the answer stays in memory
         mov     w1, #0
         ldr     x2, =BUF_SIZE
@@ -251,6 +254,54 @@ md_token:
 .Lret:  LEAVE
         .size md_token, . - md_token
         .ltorg
+
+        .ifdef BM_TLS
+// md_public(): the address that the cloud gives this machine on the outside, for its certificate
+// (tls.s): a client that takes the certificate as a file also wants to find there the address
+// that it connects to. One try, and without an answer g_md_public stays 0. A wrong one
+// opens nothing: whose the certificate is shows its key, which is in the evidence.
+md_public:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        bl      rq_reset
+        LDG     x19, g_md_cloud
+        ADRL    x0, s_az_pub
+        cmp     x19, #C_AZURE
+        b.eq    2f
+        ADRL    x0, s_gcp_pub
+        cmp     x19, #C_GCP
+        b.eq    2f
+        ADRL    x0, s_aws_pub
+        bl      rq_s
+        LDG     w9, g_md_v1                     // as for the user data: in the same session
+        cbnz    w9, 1f
+        ADRL    x0, s_aws_hdr
+        bl      rq_s
+        ADRL    x0, g_md_sess
+        bl      rq_s
+        ADRL    x0, s_crlf
+        bl      rq_s
+1:      ADRL    x0, s_close
+2:      bl      rq_s
+        bl      md_get
+        cmp     x0, #200
+        b.ne    9f
+        sub     x9, x2, #7                      // from 1.2.3.4 to 255.255.255.255, and nothing behind it
+        cmp     x9, #15 - 7
+        b.hi    9f
+        stp     xzr, xzr, [sp, #32]
+        add     x0, sp, #32
+        bl      k_memcpy
+        add     x0, sp, #32
+        bl      parse_ip
+        ldrb    w9, [x1]
+        cbnz    w9, 9f
+        STG     x0, g_md_public
+9:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .endif
 
 put_cloud:
         LDG     w9, g_md_cloud
@@ -1387,6 +1438,13 @@ s_az_get:       .ascii "GET /metadata/instance/compute/userData?api-version=2021
                 .asciz "Host: 169.254.169.254\r\nMetadata: true\r\nConnection: close\r\n\r\n"
 s_gcp_get:      .ascii "GET /computeMetadata/v1/instance/attributes/user-data HTTP/1.1\r\n"
                 .asciz "Host: metadata.google.internal\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n"
+        .ifdef BM_TLS
+s_aws_pub:      .asciz "GET /latest/meta-data/public-ipv4 HTTP/1.1\r\nHost: 169.254.169.254\r\n"
+s_az_pub:       .ascii "GET /metadata/instance/network/interface/0/ipv4/ipAddress/0/publicIpAddress?api-version=2021-01-01&format=text HTTP/1.1\r\n"
+                .asciz "Host: 169.254.169.254\r\nMetadata: true\r\nConnection: close\r\n\r\n"
+s_gcp_pub:      .ascii "GET /computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip HTTP/1.1\r\n"
+                .asciz "Host: 169.254.169.254\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n"
+        .endif
         .balign 8
 cloud_text:     .quad s_c_none, s_c_aws, s_c_azure, s_c_gcp
 why_text:       .quad s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
@@ -1394,6 +1452,10 @@ why_text:       .quad s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
         .bss
         .balign 8
 g_md_cloud:     .quad 0
+        .ifdef BM_TLS
+        .global g_md_public
+g_md_public:    .quad 0                         // md_public: an IPv4 address, or 0
+        .endif
         .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
 g_md_disk_token: .quad 0                        // not 0: LLM.CFG has a token= with something in it
 g_md_attest_open: .quad 0                       // TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)

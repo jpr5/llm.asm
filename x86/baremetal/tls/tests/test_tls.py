@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """test_tls.py BUILD -- the image's HTTPS code, off the image (build.sh test BUILD/tls_test).
 
-The crypto against published vectors: Wycheproof's (sources.pins) for AES-128-GCM, X25519, HMAC and
-HKDF, RFC 6979's for ECDSA on P-256, and Python's own SHA-256. Signatures, certificates and
+The crypto against published vectors: Wycheproof's (sources.pins) for AES-128-GCM or, on ARM64,
+ChaCha20-Poly1305, X25519, HMAC and HKDF, RFC 6979's for ECDSA on P-256, and Python's own SHA-256. Signatures, certificates and
 connections against other people's code: OpenSSL, curl, Python and Go. Then what no client sends.
-Linux on x86-64 with openssl, curl and go."""
+Linux on x86-64 or ARM64 with openssl, curl and go."""
 import hashlib
+import hmac
 import json
 import os
+import platform
 import random
 import re
 import socket
@@ -20,6 +22,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.abspath(sys.argv[1])
 BIN = os.path.join(BUILD, "tls_test")
+ARM = platform.machine() == "aarch64"
+CIPHER, KEY, SUITE = ("ChaCha20-Poly1305", 32, "TLS_CHACHA20_POLY1305_SHA256") if ARM else ("AES-128-GCM", 16, "TLS_AES_128_GCM_SHA256")
 FAILS = []
 rnd = random.Random(int(os.environ.get("SEED", "1")))
 
@@ -67,24 +71,74 @@ def hashes():
     ok(all(a == h(t["okm"]) for a, t in zip(got, v)) and len(v) > 50, "HKDF: Wycheproof's %d" % len(v))
 
 
-def gcm():
-    v = wycheproof("aes_gcm_test", lambda g: (g["keySize"], g["ivSize"], g["tagSize"]) == (128, 96, 128))
+def aead():
+    v = wycheproof("chacha20_poly1305_test" if ARM else "aes_gcm_test", lambda g: (g["keySize"], g["ivSize"], g["tagSize"]) == (8 * KEY, 96, 128))
     good = [t for _, t in v if t["result"] == "valid"]
     got = ask([("e", [h(t["key"]), h(t["iv"]), h(t["aad"]), h(t["msg"])]) for t in good])
-    ok(all(a == h(t["ct"] + t["tag"]) for a, t in zip(got, good)), "AES-128-GCM, encrypting: Wycheproof's %d" % len(good))
+    ok(all(a == h(t["ct"] + t["tag"]) for a, t in zip(got, good)), "%s, encrypting: Wycheproof's %d" % (CIPHER, len(good)))
     got = ask([("o", [h(t[k]) for k in ("key", "iv", "aad", "ct", "tag")]) for _, t in v])
     ok(all(a == (h(t["msg"]) if t["result"] == "valid" else None) for a, (_, t) in zip(got, v)) and len(v) > len(good),
-       "AES-128-GCM, decrypting: Wycheproof's %d, of which %d have to be refused" % (len(v), len(v) - len(good)))
+       "%s, decrypting: Wycheproof's %d, of which %d have to be refused" % (CIPHER, len(v), len(v) - len(good)))
     # every length up to several blocks of its fast path, there and back, and one bit wrong
-    cases = [[rnd.randbytes(16), rnd.randbytes(12), rnd.randbytes(5), rnd.randbytes(n)] for n in list(range(0, 700)) + [16385]]
+    cases = [[rnd.randbytes(KEY), rnd.randbytes(12), rnd.randbytes(5), rnd.randbytes(n)] for n in list(range(0, 700)) + [16385]]
     sealed = ask([("e", c) for c in cases])
-    ok(ask([("o", c[:3] + [s[:-16], s[-16:]]) for c, s in zip(cases, sealed)]) == [c[3] for c in cases], "AES-128-GCM: %d lengths there and back" % len(cases))
+    ok(ask([("o", c[:3] + [s[:-16], s[-16:]]) for c, s in zip(cases, sealed)]) == [c[3] for c in cases], "%s: %d lengths there and back" % (CIPHER, len(cases)))
     bad = []
     for c, s in zip(cases, sealed):
         i = rnd.randrange(8 * len(s))
         s = bytes(b ^ (1 << i % 8 if j == i // 8 else 0) for j, b in enumerate(s))
         bad.append(("o", c[:3] + [s[:-16], s[-16:]]))
-    ok(set(ask(bad)) == {None}, "AES-128-GCM: one flipped bit is refused, at every length")
+    ok(set(ask(bad)) == {None}, "%s: one flipped bit is refused, at every length" % CIPHER)
+
+
+class DRBG:
+    """HMAC_DRBG with SHA-256, written down from SP 800-90A, 10.1.2, for comparison"""
+
+    def __init__(self, seed):
+        self.k, self.v, self.n = bytes(32), b"\1" * 32, 1
+        self.update(seed)
+
+    def h(self, b):
+        return hmac.new(self.k, b, hashlib.sha256).digest()
+
+    def update(self, data=b""):
+        for i in (b"\0", b"\1") if data else (b"\0",):
+            self.k = self.h(self.v + i + data)
+            self.v = self.h(self.v)
+
+    def get(self, n):
+        out = b""
+        while len(out) < n:
+            self.v = self.h(self.v)
+            out += self.v
+        self.update()
+        self.n += 1
+        return out[:n]
+
+    def image(self):                    # drbg.rs: a new seed from itself after 1,023
+        if self.n >= 1024:
+            self.update(self.get(48))
+            self.n = 1
+        return self.get(32)
+
+
+def drbg():
+    e, n = h("ca851911349384bffe89de1cbdc46e6831e44d34a4fb935ee285dd14b71a7488"), h("659ba96c601dc69fc902940805ec0ca8")
+    want = h("e528e9abf2dece54d47c7e75e5fe302149f817ea9fb4bee6f4199697d04d5b89d54fbb978a15b5c443c9ec21036d2460b6f73ebad0dc2aba6e624abf07745bc1"
+             "07694bb7547bb0995f70de25d6b29e2d3011bb19d27676c07162c8b5ccde0668961df86803482cb37ed6d5c0bb8d50cf1f50d476aa0458bdaba806f48be9dcb8")
+    ok(ask([("r", [e, n, b"", b"\0\x80"])]) == [want], "HMAC_DRBG: the first of NIST's vectors for SHA-256")
+    lines, there = [], []
+    for i in range(200):
+        a = [rnd.randbytes(rnd.randrange(32, 100)), rnd.randbytes(rnd.randrange(16, 40)), rnd.randbytes(rnd.randrange(60))]
+        k = rnd.randrange(1, 300)
+        d = DRBG(b"".join(a))
+        d.get(k)
+        lines.append(("r", a + [k.to_bytes(2, "big")]))
+        there.append(d.get(k))
+    ok(ask(lines) == there, "HMAC_DRBG: 200 more as Python's hmac gives them")
+    s = rnd.randbytes(128)
+    d = DRBG(s + b"TIE HTTPS")
+    ok(ask([("R", [s, (3000).to_bytes(2, "big")])]) == [b"".join(d.image() for _ in range(3000))], "3,000 numbers of the image without RNDR, with a new seed from itself twice")
 
 
 def curves():
@@ -191,7 +245,7 @@ def certificate(s):
 def clients(s, other):
     url = "https://127.0.0.1:%d" % s.port
     out, version, cipher = https(s, b"GET / HTTP/1.1\r\n\r\n")
-    ok(out.endswith(b"\r\n\r\nhello\n") and (version, cipher) == ("TLSv1.3", "TLS_AES_128_GCM_SHA256"), "Python: %s, %s" % (version, cipher))
+    ok(out.endswith(b"\r\n\r\nhello\n") and (version, cipher) == ("TLSv1.3", SUITE), "Python: %s, %s" % (version, cipher))
     ok(https(s, b"GET / HTTP/1.1\r\n\r\n", host="localhost")[0].endswith(b"hello\n"), "Python, through a tunnel, as localhost")
     for what, kw in (("another address", {"host": "127.0.0.2"}), ("another server's certificate", {"ca": other})):
         try:
@@ -233,10 +287,10 @@ def clients(s, other):
     out = openssl(say=[b"K\n", b"k\n", b"K\n", b"GET / HTTP/1.1\r\n\r\n", b""])
     ok(b"KEYUPDATE" in out and b"hello\n" in out, "OpenSSL: new keys in the middle of a connection, three times, then the answer")
     for what, more in (("X25519 and P-256, P-256 first", ["-groups", "P-256:X25519"]), ("one byte of the text a record", ["-max_send_frag", "512", "-split_send_frag", "512"]),
-                       ("AES-256 before AES-128", ["-ciphersuites", "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"]), ("HTTP/2 before 1.1", ["-alpn", "h2,http/1.1"])):
+                       ("AES-256 before ours", ["-ciphersuites", "TLS_AES_256_GCM_SHA384:" + SUITE]), ("HTTP/2 before 1.1", ["-alpn", "h2,http/1.1"])):
         out = openssl("-ign_eof", *more)
         ok(b"hello\n" in out, "OpenSSL offers %s" % what)
-    for what, more in (("only P-256", ["-groups", "P-256"]), ("only ChaCha20", ["-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256"]),
+    for what, more in (("only P-256", ["-groups", "P-256"]), ("only the other cipher", ["-ciphersuites", "TLS_AES_128_GCM_SHA256" if ARM else "TLS_CHACHA20_POLY1305_SHA256"]),
                        ("only RSA signatures", ["-sigalgs", "RSA-PSS+SHA256"]), ("only HTTP/2", ["-alpn", "h2"])):
         out = openssl("-ign_eof", *more)
         ok(b"hello" not in out and b"alert" in out, "OpenSSL offers %s: %s" % (what, (re.findall(rb"alert [a-z ]+", out) or [b"no alert"])[0].decode()))
@@ -381,7 +435,9 @@ def main():
         CLIENT = os.path.join(tmp, "client")
         subprocess.run(["go", "build", "-o", CLIENT, os.path.join(HERE, "client.go")], check=True, env=dict(os.environ, CGO_ENABLED="0", GO111MODULE="off"))
         hashes()
-        gcm()
+        aead()
+        if ARM:
+            drbg()
         curves()
         dates()
         a, b = os.path.join(tmp, "a"), os.path.join(tmp, "b")

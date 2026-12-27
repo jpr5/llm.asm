@@ -5,6 +5,8 @@ use core::{ptr, slice};
 
 use alloc::vec::Vec;
 
+#[cfg(target_arch = "aarch64")]
+use crate::drbg;
 use crate::{cert, hacl};
 
 #[repr(C)]
@@ -63,6 +65,23 @@ fn run(op: u8, a: &[&[u8]]) -> Option<Vec<u8>> {
         b'o' => {
             let mut text = a[3].to_vec();
             hacl::open(a[0].try_into().ok()?, a[1].try_into().ok()?, a[2], &mut text, a[4].try_into().ok()?).then_some(text)?
+        }
+        // two answers, as NIST's vectors have it: the second
+        #[cfg(target_arch = "aarch64")]
+        b'r' => {
+            let mut out = alloc::vec![0; usize::from(a[3][0]) * 256 + usize::from(a[3][1])];
+            drbg::seed(a[0], a[1], a[2]);
+            drbg::draw(&mut out);
+            drbg::draw(&mut out);
+            out
+        }
+        // the image's: all answers of 32 bytes, n of them
+        #[cfg(target_arch = "aarch64")]
+        b'R' => {
+            unsafe { drbg::tls_seed(a[0].as_ptr(), a[0].len()) };
+            let mut out = alloc::vec![0; 32 * (usize::from(a[1][0]) * 256 + usize::from(a[1][1]))];
+            out.chunks_mut(32).for_each(|b| unsafe { drbg::tls_draw(b.as_mut_ptr()) });
+            out
         }
         b't' => cert::date(u64::from_be_bytes(a[0].try_into().ok()?)).into_bytes(),
         _ => return None,

@@ -105,7 +105,7 @@ class Machine:
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
                  pci_serial=False, qmp=False, netdev=None, reboot=False, cpu=None, tcp_peer_conns=32,
-                 crc=None, tweak=(), drive=None):
+                 crc=None, tweak=(), drive=None, more=()):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
         # more connections at once than one peer gets by default (16): a cap of
@@ -167,7 +167,7 @@ class Machine:
                                   "-display", "none", "-monitor", "none",
                                   "-drive", "if=none,id=d0," + (drive(self.img) if drive else "file=%s,format=raw" % self.img),
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-                                  "-serial", "file:" + self.log]
+                                  "-serial", "file:" + self.log, *more]
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
             q += ["-netdev", netdev, "-device", "virtio-net-pci,netdev=n0"]
         elif net_port:

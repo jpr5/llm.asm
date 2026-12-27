@@ -2584,6 +2584,57 @@ test-baremetal-nitro-a64: $(BM_BUILD)/tpmsim-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsi
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BM_BUILD)/tpmsim-asmllm-dual/BOOTAA64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BM_GGUF_MODELS))) TIE_FW=$(BM_FW) TIE_QEMU="$(BM_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 
+# The images with HTTPS, as a release has them: BM_TLS (tls.s) and rustls and HACL* as one object
+# (x86/baremetal/tls; make tls-sources first, which needs a network).
+#   make baremetal-a64-tls [BM_ENGINE=echo|asmllm]
+BM_TLS_LIB := $(BUILD)/tls/tls-aarch64.o
+BM_TLS_OBJS := $(foreach o,$(BM_PLAT_SRC) tls,$(BM_BUILD)/platform-tls/$(o).o)
+$(BM_BUILD)/platform-tls/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_TLS=1 $< -o $@
+$(BM_BUILD)/platform-tls/fmt.o: $(BM_DIR)/platform/pow10.inc
+$(BM_BUILD)/platform-tls/receipt.o: $(BM_BUILD)/exact_version.inc
+# $(1) = folder, $(2) = platform objects, $(3) = engine
+define BM_TLS_RULES
+$(BM_BUILD)/$(1)/BOOTAA64.EFI: $(2) $$(BM_TLS_LIB) $$(BM_ENG_$(3)) $$(BM_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(A64_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BM_DIR)/platform/link.ld $(2) $$(BM_TLS_LIB) $$(BM_ENG_$(3)) -o $$(dir $$@)image.elf
+	$$(A64_OBJCOPY) -O binary $$(dir $$@)image.elf $$@
+	truncate -s %4096 $$@
+	@ls -l $$@
+endef
+$(foreach t,asmllm-exact asmllm-fast asmllm-dual echo,$(eval $(call BM_TLS_RULES,tls-$(t),$(BM_TLS_OBJS),$(t))))
+# for the tests: whose connections run out of memory with the first long record, and with the stand-in for NitroTPM
+$(BM_BUILD)/platform-tls-small/tls.o: $(BM_DIR)/platform/tls.s $(BM_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_TLS=1 --defsym TLS_POOL=8192 $< -o $@
+$(eval $(call BM_TLS_RULES,tls-small,$(BM_BUILD)/platform-tls-small/tls.o $(filter-out %/tls.o,$(BM_TLS_OBJS)),echo))
+$(foreach t,echo asmllm-dual,$(eval $(call BM_TLS_RULES,tpmsim-tls-$(t),$(BM_BUILD)/platform-sim/tpm.o $(filter-out %/tpm.o,$(BM_TLS_OBJS)),$(t))))
+.PHONY: baremetal-a64-tls test-baremetal-tls-a64 test-baremetal-tls-wire-a64 test-baremetal-tls-server-a64 test-baremetal-tls-nitro-a64
+baremetal-a64-tls: $(BM_BUILD)/tls-$(BM_TAG)/BOOTAA64.EFI
+# test-baremetal-tls-x86 and test-baremetal-tls-nitro-x86 with these
+BM_TLS_TEST = $(PYTHON) x86/baremetal/tests/tls_test.py
+BM_TLS_ARGS = --efi $(BM_BUILD)/tls-echo/BOOTAA64.EFI --qemu "$(BM_QEMU)"
+BM_TLS_ENG = $(BM_BUILD)/tls-asmllm-dual/BOOTAA64.EFI
+test-baremetal-tls-a64: test-baremetal-tls-wire-a64 test-baremetal-tls-server-a64
+test-baremetal-tls-wire-a64: tls-sources $(foreach t,tls-echo tls-asmllm-dual tls-small,$(BM_BUILD)/$(t)/BOOTAA64.EFI) $(WORKER_DEP)
+	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(BUILD)/tls/client x86/baremetal/tls/tests/client.go
+	$(BM_TLS_TEST) https $(BM_TLS_ARGS) --go-client $(BUILD)/tls/client --small-efi $(BM_BUILD)/tls-small/BOOTAA64.EFI \
+		--model-efi $(BM_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+	$(BM_TLS_TEST) echo $(BM_TLS_ARGS) --smp $(BM_TEST_SMP)
+	$(BM_TLS_TEST) tcp $(BM_TLS_ARGS)
+	$(BM_TLS_TEST) sec $(BM_TLS_ARGS) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+test-baremetal-tls-server-a64: tls-sources $(BM_BUILD)/tls-echo/BOOTAA64.EFI $(BM_TLS_ENG) $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(BM_TLS_TEST) server --efi $(BM_TLS_ENG) --qemu "$(BM_QEMU)" --linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+		--model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
+	$(BM_TLS_TEST) multi $(BM_TLS_ARGS) --model-efi $(BM_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) \
+		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin
+test-baremetal-tls-nitro-a64: tls-sources $(BM_BUILD)/tpmsim-tls-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsim-tls-asmllm-dual/BOOTAA64.EFI $(GGUF_DIR)/gguf.json
+	cd server && TIE_ARCH=arm64 TIE_IMAGE_TLS=1 TIE_NITRO_CPU_IMAGE=$(abspath $(BM_BUILD)/tpmsim-tls-echo/BOOTAA64.EFI) \
+		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BM_BUILD)/tpmsim-tls-asmllm-dual/BOOTAA64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BM_GGUF_MODELS))) TIE_FW=$(BM_FW) TIE_QEMU="$(BM_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
+
 # Disk image: GPT, one FAT32 EFI system partition with the image, LLM.CFG and
 # the model as MODEL.BIN (the default model= name).
 baremetal-image-a64: $(BM_EFI)
@@ -3641,29 +3692,39 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 TLS_DIR := x86/baremetal/tls
 TLS_BUILD := $(BUILD)/tls
 TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_DIR)/include/sys/*.h)
+# whose images: x86_64, aarch64 (tls-aarch64.o), or both
+TLS_ARCHS ?= x86_64 aarch64
 tls-sources:
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fetch
+	TLS_ARCH="$(TLS_ARCHS)" BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fetch
 $(TLS_BUILD)/tls.o: $(TLS_IN)
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
-tls: $(TLS_BUILD)/tls.o
-# x86-64 Linux with openssl, curl, go. The same bytes again from another folder, then the tests
+	TLS_ARCH=x86_64 BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
+$(TLS_BUILD)/tls-aarch64.o: $(TLS_IN)
+	TLS_ARCH=aarch64 BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
+TLS_OBJ_x86_64 := $(TLS_BUILD)/tls.o
+TLS_OBJ_aarch64 := $(TLS_BUILD)/tls-aarch64.o
+tls: $(foreach a,$(TLS_ARCHS),$(TLS_OBJ_$(a)))
+# x86-64 or ARM64 Linux with openssl, curl, go: the machine's own. The same bytes again from another folder, then the tests
+TLS_HERE = TLS_ARCH=$(HOST_ARCH) BUILD=$(TLS_BUILD) sh $(TLS_DIR)
 TLS_IMAGE_ROUNDS ?= 20000
 TLS_IMAGE_SEED ?= 1
-test-tls: tls-sources $(TLS_BUILD)/tls.o
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs x86-64 code: x86_64 host only"; exit 1; }
-	sh $(TLS_DIR)/tests/same.sh $(TLS_BUILD)
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh test $(TLS_BUILD)/tls_test
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
+test-tls: tls-sources $(TLS_OBJ_$(HOST_ARCH))
+	$(TLS_HERE)/tests/same.sh $(TLS_BUILD)
+	$(TLS_HERE)/build.sh test $(TLS_BUILD)/tls_test
+	$(TLS_HERE)/build.sh hostile $(TLS_BUILD)/tls_hostile
 	$(TLS_BUILD)/tls_hostile cases
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh image $(TLS_BUILD)/tls_image
+	$(TLS_HERE)/build.sh image $(TLS_BUILD)/tls_image
 	$(TLS_BUILD)/tls_image $(TLS_IMAGE_ROUNDS) $(TLS_IMAGE_SEED)
+ifeq ($(HOST_ARCH),aarch64)
+	TLS_IMAGE_DEFS="--defsym TLS_NO_RNDR=1" $(TLS_HERE)/build.sh image $(TLS_BUILD)/tls_image_seeded
+	$(TLS_BUILD)/tls_image_seeded $(TLS_IMAGE_ROUNDS) $(TLS_IMAGE_SEED)
+endif
 	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
 # Hostile clients found by libFuzzer (clang). What it learned stays in build/tls/corpus
 .PHONY: fuzz-tls
 TLS_FUZZ_SECONDS ?= 600
 fuzz-tls: tls-sources
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
-	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fuzz $(TLS_BUILD)/tls_fuzz
+	$(TLS_HERE)/build.sh hostile $(TLS_BUILD)/tls_hostile
+	$(TLS_HERE)/build.sh fuzz $(TLS_BUILD)/tls_fuzz
 	mkdir -p $(TLS_BUILD)/corpus $(TLS_BUILD)/seeds && $(TLS_BUILD)/tls_hostile seeds $(TLS_BUILD)/seeds
 	cd $(TLS_BUILD) && ./tls_fuzz -max_len=20000 -timeout=10 -max_total_time=$(TLS_FUZZ_SECONDS) -print_final_stats=1 corpus seeds
 # The images with HTTPS, as a release has them: BM_TLS (tls.asm) and the object above.

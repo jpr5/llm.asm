@@ -9,7 +9,8 @@
 // through the firmware's TPM protocol. In the SHA-384 bank, the only one that AWS signs,
 // that is PCR = SHA-384(PCR || SHA-384(digest)), the rule of the server
 // (server/internal/attest/nitrotpm.go). The firmware has measured the image itself
-// into PCR 4.
+// into PCR 4. With HTTPS (BM_TLS) the last digest in PCR 15 is that of the key that tls.s
+// made at this start (SubjectPublicKeyInfo).
 //
 // GET /v1/attestation?nonce=HEX[&receipt=HEX] asks NitroTPM for an attestation document
 // over all PCRs, signed by AWS. Its nonce field is 32 bytes that att_bind makes:
@@ -58,7 +59,7 @@
         .endm
 
         .text
-        .global attest_efi_cfg, attest_will, attest_efi_files, attest_http, g_att_fail
+        .global attest_efi_cfg, attest_will, attest_efi_files, attest_http, g_att_fail, sha_of
 
 // attest_efi_cfg(x0 = LLM.CFG bytes, x1 = length): before cfg_parse changes them
         .type attest_efi_cfg, %function
@@ -212,6 +213,15 @@ attest_efi_files:
         ADRL    x0, g_att_dig + 64
         ADRL    x1, ev_model
         bl      extend
+        .ifdef BM_TLS                           // the key that tls.s made at this start
+        ADRL    x0, g_tls_info
+        mov     x1, #TLS_INFO
+        ADRL    x2, g_att_dig + 32 * NDIG
+        bl      sha_of
+        ADRL    x0, g_att_dig + 32 * NDIG
+        ADRL    x1, ev_tls
+        bl      extend
+        .endif
         bl      log_copy
         mov     x9, #1
         STG     x9, g_att_done
@@ -688,6 +698,12 @@ attest_http:
         cmp     x2, #0
         csel    x2, x9, x2, eq
         bl      ob_event
+        .ifdef BM_TLS
+        mov     x0, #NDIG
+        ADRL    x1, s_e_tls
+        ADRL    x2, s_p_tls
+        bl      ob_event
+        .endif
         O       s_a_doc
         LDG     x0, g_doc_at
         LDG     x1, g_doc_len
@@ -744,6 +760,11 @@ guid_tcg2:                                      // EFI_TCG2_PROTOCOL 607f766c-74
         TCGEV   ev_config, "tie:config"
         TCGEV   ev_manifest, "tie:manifest"
         TCGEV   ev_model, "tie:model"
+        .ifdef BM_TLS
+        TCGEV   ev_tls, "tie:tls"
+s_e_tls:        .asciz ",{\"name\":\"tls\",\"path\":"
+s_p_tls:        .asciz "HTTPS key"
+        .endif
 s_document:     .ascii "document"
 s_bind:         .asciz "TIE receipt v1"
 hexdig:         .ascii "0123456789abcdef"
@@ -807,8 +828,8 @@ g_req_nonce:    .skip 32
 
         .bss
         .balign 16
-g_att_dig:      .skip NDIG * 32                 // SHA-256 of config, manifest, model
-g_att_absent:   .skip NDIG * 8                  // 1: there was none
+g_att_dig:      .skip (NDIG + ATT_TLS) * 32     // SHA-256 of config, manifest, model, the key of HTTPS
+g_att_absent:   .skip (NDIG + ATT_TLS) * 8                  // 1: there was none
 g_tcg2:         .quad 0
 g_att_tried:    .quad 0
 g_att_fail:     .quad 0

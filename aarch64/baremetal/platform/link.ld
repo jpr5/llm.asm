@@ -22,7 +22,7 @@ SECTIONS
         . = ALIGN(0x1000);
         _etext = .;
         _data = .;
-        .rodata : { *(.wconst) *(.rodata .rodata.*) } :data
+        .rodata : { *(.wconst) *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*) } :data
         .dynamic : { *(.dynamic) }
         .dynsym : { *(.dynsym) }
         .dynstr : { *(.dynstr) }

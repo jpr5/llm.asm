@@ -380,3 +380,11 @@
 .endif
 .equ    TCP_RX_SIZE,    1114112         // one request: a 1 MiB GENERATE frame's text and the JSON around it
 .equ    TCP_TX_SIZE,    65536
+.ifdef BM_TLS                           // what TCP received is encrypted, and the request a copy
+.equ    TCP_RAW_SIZE,   131072          // (tls.s): room for a window and a record
+.equ    ATT_TLS,        1               // the key of its HTTPS is measured, last of all
+.equ    TLS_INFO,       91              // that key as a SubjectPublicKeyInfo
+.else
+.equ    TCP_RAW_SIZE,   TCP_RX_SIZE
+.equ    ATT_TLS,        0
+.endif

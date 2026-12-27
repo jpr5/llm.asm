@@ -1,4 +1,4 @@
-/* tls_image.c -- the image's own tls.asm, with rustls and HACL* below it, as a Linux program: its allocator, its
+/* tls_image.c -- the image's own tls.asm, or tls.s on ARM64, with rustls and HACL* below it, as a Linux program: its allocator, its
    way out of a fault, the turns and the buffers, which tls_hostile.c has none of. 32 connections at once, and OpenSSL is
    the clients. Some of them flip bits, add rubbish, leave pieces out, trickle or change their keys.
 
@@ -11,6 +11,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -64,6 +65,18 @@ uint64_t plat_clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 void tcp_flush(void *t) { (void)t; }
 void tcp_reset(struct tcb *t) { t->flags |= TF_DEAD; resets++; }
 void rust_eh_personality(void) {}
+#ifdef __aarch64__ /* the firmware, for tls.s built as if the CPU had no RNDR: its random numbers are OpenSSL's */
+static long rng_get(void *me, void *alg, size_t n, uint8_t *out) { (void)me; return alg ? -1 : RAND_bytes(out, n) != 1; }
+static void *rng[2] = {0, rng_get};
+static long rng_locate(const uint8_t *id, void *reg, void **out) {
+	static const uint8_t want[] = {0xa5, 0xbc, 0x52, 0x31, 0xde, 0xea, 0x3d, 0x43, 0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44};
+	if (reg || memcmp(id, want, 16)) return -1;
+	*out = rng;
+	return 0;
+}
+static void *services[41] = {[40] = rng_locate}, *systab[13] = {[12] = services};
+void **g_efi_systab = systab;
+#endif
 
 enum { GOOD, FLIPS, RUBBISH, CUTS, TRICKLES, KEYS, KINDS };
 static struct client {
@@ -88,9 +101,14 @@ static void keylog(const SSL *s, const char *l) { /* LABEL CLIENT_RANDOM SECRET 
 	c->secrets++;
 }
 
-static void aes_key(const uint8_t *secret, uint8_t *key) { /* RFC 8446, 7.3 */
-	static const uint8_t info[] = {0, 16, 9, 't', 'l', 's', '1', '3', ' ', 'k', 'e', 'y', 0};
-	size_t n = 16;
+#ifdef __aarch64__
+#define KEY 32 /* ChaCha20-Poly1305 */
+#else
+#define KEY 16 /* AES-128-GCM */
+#endif
+static void record_key(const uint8_t *secret, uint8_t *key) { /* RFC 8446, 7.3 */
+	static const uint8_t info[] = {0, KEY, 9, 't', 'l', 's', '1', '3', ' ', 'k', 'e', 'y', 0};
+	size_t n = KEY;
 	EVP_PKEY_CTX *k = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, 0);
 	if (EVP_PKEY_derive_init(k) <= 0 || EVP_PKEY_CTX_hkdf_mode(k, EVP_PKEY_HKDEF_MODE_EXPAND_ONLY) <= 0 || EVP_PKEY_CTX_set_hkdf_md(k, EVP_sha256()) <= 0 ||
 	    EVP_PKEY_CTX_set1_hkdf_key(k, secret, 32) <= 0 || EVP_PKEY_CTX_add1_hkdf_info(k, info, sizeof info) <= 0 || EVP_PKEY_derive(k, key, &n) <= 0) wrong("HKDF");
@@ -147,13 +165,13 @@ static bool zeros(const uint8_t *m, size_t n) { return !n || (!*m && !memcmp(m, 
 static void nothing_left(int i) {
 	struct client *c = &clients[i];
 	struct tl *l = &g_tls[i];
-	uint8_t key[16];
+	uint8_t key[KEY];
 	if (!zeros(l->pool + 16, POOL - 32)) wrong("something stays in the connection's pool");
 	if (!zeros(l->text, TEXT)) wrong("something of the request stays in TL_TEXT");
 	if (!zeros(c->rx, RAW)) wrong("something stays in T_RX");
 	for (int q = 0; q < c->secrets; q++) {
-		aes_key(c->secret[q], key);
-		if (holds(stk, STACK, c->secret[q], 32) || holds(stk, STACK, key, 16)) wrong("a key of the connection stays on the stack");
+		record_key(c->secret[q], key);
+		if (holds(stk, STACK, c->secret[q], 32) || holds(stk, STACK, key, KEY)) wrong("a key of the connection stays on the stack");
 	}
 	/* below what the caller has there, only what no call has reached, and zeros: no call goes deeper than tls_guard clears */
 	size_t d = 0;

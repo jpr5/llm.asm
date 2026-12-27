@@ -414,7 +414,12 @@ efi_entry:
         bl      efi_puthex
         ADRL    x0, s_nl
         bl      efi_puts
-84:     bl      attest_efi_files                // the manifest, the model, the event log
+84:
+        .ifdef BM_TLS
+        bl      tls_key                         // the key of HTTPS, which is measured next
+        cbnz    x0, .Lfail
+        .endif
+        bl      attest_efi_files                // the manifest, the model, the event log
         LDG     x0, g_payload                   // a file the engine made its own image of
         cbz     x0, 85f                         // (GGUF): measured, and not needed again
         LDG     x9, g_payload_spent

@@ -1,6 +1,6 @@
 #pragma once /* string.h says what for */
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error "for x86-64"
+#error "for little-endian machines"
 #endif
 #define htole16(x) (x)
 #define htole32(x) (x)

@@ -2,7 +2,7 @@
 
 TIE runs a language model as a server.  One form of it is a disk image without an operating system: the machine's firmware starts our program, and nothing else runs there.  Such an image can prove to its users which program and model it runs.  This is its HTTPS.
 
-This page says what to look at first, why, how to build it and how to attack it.  Nobody outside has gone through it yet.  The x86-64 images of the releases have it, from v0.9.0 on:
+This page says what to look at first, why, how to build it and how to attack it.  Nobody outside has gone through it yet.  The images of the releases have it, from v0.9.0 on:
 
 ```bash
 git clone https://github.com/jpr5/llm.asm && cd llm.asm
@@ -10,7 +10,7 @@ git clone https://github.com/jpr5/llm.asm && cd llm.asm
 
 If you find something that could be used against a server, please tell Jordan Ritter directly, not in a public issue.
 
-[README.md](README.md) says what it is made of.  In one sentence: rustls speaks TLS 1.3, HACL\* does the crypto, and about 1,600 lines of ours connect them to the image: 850 of Rust in [src](src), and [platform/tls.asm](../platform/tls.asm) in x86-64 assembly.
+[README.md](README.md) says what it is made of.  In one sentence: rustls speaks TLS 1.3, HACL\* does the crypto, and ours connects them to the image: 1,000 lines of Rust in [src](src), and 750 in assembly, once for x86-64 ([platform/tls.asm](../platform/tls.asm)) and once for ARM64 ([tls.s](../../../aarch64/baremetal/platform/tls.s)), function by function the same.
 
 ## What it has to hold
 
@@ -23,9 +23,9 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 ## Where to look
 
 **1. The glue to the crypto: [src/hacl.rs](src/hacl.rs).**  We write no crypto, but a proven function called wrongly is worth nothing.
-- *Record nonces* (`Direction::encrypt`, `decrypt`): `Nonce::new(iv, seq)` is rustls's, `seq` is counted by rustls, and there's one `Direction` for each key.  Can one key ever see the same `seq` twice, after a new key or a failure too?  `confidentiality_limit` is 2^24 records.
+- *Record nonces* (`Direction::encrypt`, `decrypt`): `Nonce::new(iv, seq)` is rustls's, `seq` is counted by rustls, and there's one `Direction` for each key.  Can one key ever see the same `seq` twice, after a new key or a failure too?  `confidentiality_limit` is 2^24 records with AES-GCM, and none with ARM64's ChaCha20-Poly1305.
 - *The ECDSA nonce* (`p256_sign_der`): 32 fresh random bytes for each signature, thrown away if out of range.  Whoever can guess one has the server's key.  It isn't derived from the message (RFC 6979), and nothing else is mixed in.  Should it be?  Random numbers that are weak once cost a connection its keys, but here they would cost the server's.
-- *Decryption in place* (`open`): input and output are the same bytes.  EverCrypt's contract allows that.  The text is there before the tag is found to be wrong.  Does it get anywhere?
+- *Decryption in place* (`open`): input and output are the same bytes.  HACL\*'s contract allows that.  The text is there before the tag is found to be wrong.  Does it get anywhere?
 - *Failures*: every return value of HACL\* is looked at or can't fail by its contract.  Is that so?  An X25519 result of zero is refused (`x25519`).
 - *Filling up* (`filled`): records are padded to multiples of 512 bytes.  The time of each streamed word still shows.
 
@@ -33,14 +33,17 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 - Is there anything outside the connection's own memory that such a call leaves half done?  The server's settings are shared.  Their reference count stays one too high after every connection, not only after a fault: a connection's memory is thrown away as a whole, and `tls_drop` is never called.
 - Can `tls_guard` be entered twice?  Everything runs on one core, and no interrupt handler calls it.
 - After each call it clears 16 kB of the stack, where HACL\* leaves expanded keys, and a signature its nonce.  Is that all that a call uses?  `make test-tls` looks.
+- On ARM64 the library is compiled without floating-point and vector registers (`build.sh` checks that), so `tls_abort` has none to put back.
 - A CPU fault, such as a bad address, doesn't come here.  It stops the machine, and says so.
 
 **3. Our allocator: `tls_alloc`, `tls_free`, `pool_use`, in the same file.**  A list of blocks in 96 kB for each connection, with headers of 16 bytes and no checks of them.  Freed blocks keep what they had until the connection ends, when all of it is set to zero.
 
-**4. Random numbers: `tls_random`.**  RDSEED, or RDRAND when that has nothing.  No other source, and no generator of ours.  Zeros, all ones and the same word twice are refused.  Without either instruction there's no key, and the image stops.
+**4. Random numbers: `tls_random`.**  RDSEED, or RDRAND when that has nothing; on ARM64 RNDRRS, or RNDR.  Zeros, all ones and the same word twice are refused.  Without either instruction an x86-64 image has no key, and stops.
+- *An ARM64 CPU without RNDR* (Graviton2): `firmware_seed` in [tls.s](../../../aarch64/baremetal/platform/tls.s) asks the UEFI firmware twice for 64 bytes (`EFI_RNG_PROTOCOL`, its default algorithm), before boot services end.  They seed HACL\*'s HMAC_DRBG with SHA-256 ([src/drbg.rs](src/drbg.rs)), 96 bytes as the entropy and 32 as the nonce.  How good they are is the firmware's word, which the cloud makes.  Is that check of them (no word 0, all ones or there twice) worth anything?
+- *No new entropy after that.*  HACL\* wants a new seed after 1,024 answers, and gets 48 bytes of the generator's own.  Its state is in memory as long as the server runs: whoever reads it knows the keys of all later connections, where with RNDR he'd know those that are open.
 - A hypervisor can be set up to answer these instructions itself.  On AWS that is part of trusting AWS.  What about AMD SEV-SNP and Intel TDX?
 
-**5. The link between the key and the evidence.**  `tls_key` makes the key before the firmware's services end.  SHA-256 of its public half (SubjectPublicKeyInfo) is the last measurement: [platform/attest.asm](../platform/attest.asm) for confidential VMs, [platform/nitro.asm](../platform/nitro.asm) for AWS.  A GPU's image measures only after it has read the model, when the firmware is gone.  The checks are `BeforeTLS` in `server/internal/attest/evidence.go`, and `TLSKey` in `server/internal/attest/verify/verify.go`.
+**5. The link between the key and the evidence.**  `tls_key` makes the key before the firmware's services end.  SHA-256 of its public half (SubjectPublicKeyInfo) is the last measurement: [platform/attest.asm](../platform/attest.asm) for confidential VMs, [platform/nitro.asm](../platform/nitro.asm) and ARM64's [nitro.s](../../../aarch64/baremetal/platform/nitro.s) for AWS.  A GPU's image measures only after it has read the model, when the firmware is gone.  The checks are `BeforeTLS` in `server/internal/attest/evidence.go`, and `TLSKey` in `server/internal/attest/verify/verify.go`.
 - Is there evidence that passes and names a key which isn't the image's?
 - Evidence for one answer (`receipt=`) needs the token.  `tie start` sends it on a new connection, but only to the key that has just passed (`verifyWith` in `server/cmd/tie/main.go`).  `tie verify --attest URL --receipt FILE --insecure-tls` doesn't know that key: it sends the token before the check, and warns.
 - Somebody with a machine of their own that runs the same image has good evidence for their key.  Only `--machine-id` tells the machines apart, and `tie start` gives it.  Without it `tie verify` warns, and doesn't write `server.crt`.  Is that enough?
@@ -52,7 +55,7 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 
 ## Build it
 
-On Linux with an x86-64 CPU.  On Ubuntu 24.04, with Go as `server/go.mod` names it:
+On Linux with an x86-64 or ARM64 CPU, each for its own images.  On Ubuntu 24.04, with Go as `server/go.mod` names it:
 
 ```bash
 sudo apt-get install nasm binutils make gcc libc6-dev libssl-dev curl openssl python3-numpy \
@@ -67,7 +70,7 @@ make tls && sha256sum build/tls/tls.o          # what the images link
 make baremetal-x86-nitro-tls BMX_ENGINE=echo   # build/x86/bm/nitro-tls-echo/BOOTX64.EFI: an image with a test engine
 ```
 
-`tls.o` should have the same bytes on every x86-64 machine with Linux: gcc and binutils are pinned too, and no header of the machine gets in.  Compared so far on Ubuntu 24.04 only; a whole GPU image with it came out the same on two machines.  The image's last step uses the machine's own `nasm`, `ld` and `objcopy`.
+`tls.o` should have the same bytes on every machine of one kind with Linux: gcc and binutils are pinned too, and no header of the machine gets in.  Compared so far on Ubuntu 24.04 only; a whole GPU image with it came out the same on two machines.  Made on the other kind of CPU, ARM64's differs in names that Rust gives its sections, and the boot file made from it is the same.  The image's last step uses the machine's own `nasm`, `ld` and `objcopy`.
 
 ## Attack it
 
@@ -79,7 +82,8 @@ make test-baremetal-tls-nitro-x86   # its evidence on AWS, with a stand-in for N
 make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 ```
 
-- `tests/tls_image.c` runs `tls.asm` itself, with rustls and HACL\* below it, as a Linux program: 32 clients at once, some of them broken, buffers that end at pages which fault, and a look for keys and requests that stay behind.  `build/tls/tls_image ROUNDS SEED`.
+- On an ARM64 machine: `make test-tls fuzz-tls test-baremetal-tls-a64 test-baremetal-tls-nitro-a64`.
+- `tests/tls_image.c` runs `tls.asm` or `tls.s` itself, with rustls and HACL\* below it, as a Linux program: 32 clients at once, some of them broken, buffers that end at pages which fault, and a look for keys and requests that stay behind.  `build/tls/tls_image ROUNDS SEED`.
 - `tests/tls_hostile.c` runs the Rust code and HACL\* the same way, and is what the fuzzer drives.  It has an allocator and a `tls_pump` of its own, so it says nothing about `tls.asm`.  A new input goes into `build/tls/corpus`, or by hand into `cases`.
 - By hand, against an image in QEMU: `make baremetal-x86-tls BMX_ENGINE=echo`, then `python3 x86/baremetal/tests/tls_test.py https --arch x86 --efi build/x86/bm/tls-echo/BOOTX64.EFI`.  It leaves out the parts that need a model.
 
@@ -88,8 +92,10 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 - **In QEMU and as a Linux program:** everything under "Attack it", and `fuzz-tls` for ten minutes, on December 27, 2026.  It found nothing.
 - **On AWS's L4 and A10G** (g6.xlarge and g5.xlarge, December 27, 2026): the GPU's image with Qwen3-4B, started by `tie start` as a user would.  Its evidence, a chat and the receipt passed.  Refused were another machine's id, another image's digest, somebody in between with a key of their own, TLS 1.2, a wrong token, and after a restart the old certificate.  Damaged records ended their own connection, and nobody else's.
 - **The CPU's images on real machines,** with Qwen3-0.6B, on the same day: the ordinary one on AWS (c7i.large), where NitroTPM's evidence named its key, and on Azure (Standard_D2as_v7) and Google Cloud (n2-standard-2), where the console did.  The one for confidential VMs on Azure's AMD SEV-SNP and Google Cloud's Intel TDX, with the evidence.  Each gave an answer over the checked connection and refused a request without the token.
+- **The ARM64 image on real machines,** with Qwen3-0.6B, on the same day.  On AWS's Graviton2 (c6g.large) the random numbers came from the firmware, on Graviton3 (c7g.large) from the CPU.  NitroTPM's evidence named the key on both, and a restart gave a new one, which passed too.  On Azure (Standard_D2pls_v7) the console named the key.  Each gave an answer over the checked connection.
+- **Not on Graviton4.**  The image started twice on a c8g.large, found no network card and served nothing.  That isn't the HTTPS: the image's search for PCI devices reads the first entry of the firmware's list alone, and there that one covers a single bus.
 - The first run on the L4 found a mistake in `tie start`: it asked for the evidence of an answer without the token, and gave a good server up.  `test-baremetal-tls-nitro-x86` runs `tie start` and `tie verify` to their end since then.
-- **Not on a real machine:** clients that say nothing or hold all the places, and floods.  Those ran in QEMU alone.  The L40S hasn't run an image with HTTPS, nor has Google Cloud's L4.  On Azure's Intel TDX an earlier build ran.
+- **Not on a real machine:** clients that say nothing or hold all the places, and floods.  Those ran in QEMU alone.  The L40S hasn't run an image with HTTPS, nor has Google Cloud's L4 or its ARM CPU, Axion.  On Azure's Intel TDX an earlier build ran.
 
 ## Known limits
 
@@ -97,7 +103,7 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 - **No protection against a quantum computer of later years.**  X25519 alone: what is recorded today could be read then.
 - **Not validated by FIPS 140.**  HACL\* is proven, which is something else.  Who needs the certificate puts a load balancer in front that has it, and then has plain HTTP behind it.
 - **The proofs of HACL\* and Vale don't cover** the C compiler, our glue, nor rustls.
-- **One cipher suite.**  A client without TLS 1.3, AES-128-GCM, X25519 and ECDSA on P-256 is turned away.  The Python that comes with Apple's Xcode is one: its LibreSSL has no TLS 1.3.
+- **One cipher suite.**  A client without TLS 1.3, X25519, ECDSA on P-256 and the image's one cipher is turned away: AES-128-GCM on x86-64, ChaCha20-Poly1305 on ARM64.  A client that takes only what FIPS 140 allows can't talk to an ARM64 image.  The Python that comes with Apple's Xcode is one: its LibreSSL has no TLS 1.3.
 - **The certificate tells strangers two things** before any token: the machine's address inside your network, and, but for an hour, when it started.
 - **A new key at every start**, so clients have to check again after a restart.
 - **Known holes** in rustls, its crates and HACL\* are looked up for every change and each night (`scripts/ci/known-holes-tls.py`).  gcc and the Rust compiler aren't.

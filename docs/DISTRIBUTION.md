@@ -1552,7 +1552,7 @@ A cloud without its variables is skipped here too.  A failure holds the release 
 
 A row that holds more than 7000 MiB in memory is refused, because `tie start`'s machine on Azure has 8 GB.
 
-They have HTTPS of their own, as every amd64 image does.
+They have HTTPS of their own, as every image does.
 
 Tried by hand on December 24, 2026, with Qwen3-0.6B in a private gallery: `publish-azure.sh` made the image, and `boot-azure.sh` started it on Standard_DC2as_v5 (AMD SEV-SNP) and Standard_DC2es_v6 (Intel TDX) in `westus`.  It answered on both, and `tie verify` passed.  Nobody has tried it from a community gallery yet.
 

@@ -65,8 +65,8 @@ either only when asked to.
 
 | | bare-metal image | container (`server/` + engine) |
 |---|---|---|
-| transport | x86-64: HTTPS, TLS 1.3 ([below](#https-in-the-image)). ARM64: plain HTTP | TLS 1.2+ (`-tls-cert`, `-tls-key`), optional client certificates |
-| authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`), on ARM64 in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
+| transport | HTTPS, TLS 1.3 ([below](#https-in-the-image)) | TLS 1.2+ (`-tls-cert`, `-tls-key`), optional client certificates |
+| authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`) | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
 | requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 16) waiting, then 503; 32 connections, 16 per client address (the TCP per-peer cap) | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
@@ -281,10 +281,11 @@ of its own with a limit on time and, on Linux, memory, never in an image
 
 ## What is not defended
 
-- **No TLS in the ARM64 image.** Put a load balancer or a proxy that
-  terminates TLS in front of the instance. Between that and the instance the
-  token and every prompt and completion cross the network in clear text; anyone
-  who can read that traffic has the token.
+- **An image without HTTPS:** those up to v0.8.9, and one built with
+  `NOOS_HTTPS=0`. Put a load balancer or a proxy that terminates TLS in front
+  of the instance. Between that and the instance the token and every prompt and
+  completion cross the network in clear text; anyone who can read that traffic
+  has the token.
 - **Little isolation in the image.** One address space and one privilege
   level: no address-space randomisation, no separation between the network
   code and the engine, and the page tables are writable memory, so a bug
@@ -389,20 +390,21 @@ What this page says of those holds for them. A GPU adds:
 
 ## HTTPS in the image
 
-The x86-64 images without an operating system have HTTPS of their own, from v0.9.0 on: those for CPUs, for confidential VMs and for NVIDIA GPUs.
+The images without an operating system have HTTPS of their own, from v0.9.0 on: those for x86-64 and ARM64 CPUs, for confidential VMs and for NVIDIA GPUs on AWS.
 
-**Nobody outside has reviewed this code yet.**  The protocol is [rustls](https://github.com/rustls/rustls) and the crypto is [HACL\*](https://github.com/hacl-star/hacl-star), but what connects them to the image is ours, about 1,600 lines.  [What it's made of](../x86/baremetal/tls/README.md), and [what a reviewer should look at](../x86/baremetal/tls/REVIEW.md).
+**Nobody outside has reviewed this code yet.**  The protocol is [rustls](https://github.com/rustls/rustls) and the crypto is [HACL\*](https://github.com/hacl-star/hacl-star), but what connects them to the image is ours: 1,000 lines of Rust, and 750 of assembly for each kind of CPU.  [What it's made of](../x86/baremetal/tls/README.md), and [what a reviewer should look at](../x86/baremetal/tls/REVIEW.md).
 
 - **It keeps out others on the way.**  They can't read or change the token, the chats or the answers.
 - **You have to know whose key it is.**  The image makes a new one at each start, and no authority signs it.  `tie start` and `tie verify` compare it with the one in the evidence, which AWS, AMD or Intel signs.  An ordinary image on Azure or Google Cloud has no evidence.  It prints its key's SHA-256 on the console, which only your cloud account can read.  A client that checks neither can't tell your server from somebody in between.
 - **The key is in the same memory as the engine,** and so are those of open connections.  A bug that reads anywhere can read them, and outside a confidential VM so can the cloud.  They are written nowhere.  A connection's keys and its request are cleared when it ends, and the stack after each call.
+- **Random numbers are the CPU's.**  Some ARM servers have no instruction for them, such as AWS's Graviton2.  There the machine's firmware gives a seed at each start, and [HMAC_DRBG](https://csrc.nist.gov/pubs/sp/800/90/a/r1/final) makes the rest from it.  An image that finds neither doesn't start, and the console says why.
 - **A load balancer in front** has to speak HTTPS to port 8443.  If it doesn't check the key, it notices nobody who puts himself between it and the image.  `NOOS_HTTPS=0` [builds an image without HTTPS](build-your-own.md#https-in-a-disk-without-an-operating-system).
 
 ## Deploying it
 
 1. **Private network only.** No public address. A security group (AWS,
-   Azure NSG, Google firewall rule) that admits the port (8443 for an x86-64
-   image, else 8080) from the
+   Azure NSG, Google firewall rule) that admits the port (8443 for an image
+   with HTTPS, else 8080) from the
    load balancer's addresses and nothing else. This is what answers the
    connection-exhaustion and layer-2 items above.
 2. **A load balancer that speaks HTTP in front** (ALB, Application
@@ -463,7 +465,7 @@ receipts.
 | connection table exhaustion by a SYN flood, no SYN cookies | `platform/tcp.s` | fixed (SYN cookies, 32 records) |
 | connection table exhaustion by completed connections from one host | `platform/tcp.s`, `tcp.asm` | fixed (TCP per-peer cap, 16 per address, `TIE_TCP_PEER_CONNS`) |
 | connection table exhaustion by completed connections from several hosts | `platform/tcp.s` | open: deployment (above) |
-| no TLS | image | x86-64: fixed, [HTTPS](#https-in-the-image). ARM64: open |
+| no TLS | image | fixed, [HTTPS](#https-in-the-image) |
 | one address space | image | open: by design |
 | memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
 | initial sequence numbers from a counter and the clock | `platform/tcp.s` | fixed (SipHash-2-4, RFC 6528) |

@@ -103,7 +103,7 @@ Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAM
 
 ### HTTPS in a disk without an operating system
 
-The x86-64 disks (`--raw amd64`, `--raw amd64-attest`, `--gpu`) answer with HTTPS on port 8443, and with nothing else.  The machine makes its key at each start, and no authority signs it.  So a client has to learn which key is right:
+The disks (`--raw arm64`, `--raw amd64`, `--raw amd64-attest`, `--gpu`) answer with HTTPS on port 8443, and with nothing else.  The machine makes its key at each start, and no authority signs it.  So a client has to learn which key is right:
 
 - **Where the machine can prove what it runs,** which is on AWS and on confidential VMs, `tie verify` compares the key with the proof.  Then it writes the certificate to `proof/server.crt`, [for other programs](START.md#using-the-server):
 
@@ -122,7 +122,7 @@ The x86-64 disks (`--raw amd64`, `--raw amd64-attest`, `--gpu`) answer with HTTP
 
   `-k` because no authority signed the certificate.  The pinned key takes its place.
 
-[What this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image).  With a checkout on x86-64 Linux, `NOOS_HTTPS=0 tie build --row ROW --form raw` builds a disk that speaks plain HTTP on 8080, and its name ends in `-http`.  The ARM64 disks always do.
+[What this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image).  With a checkout on Linux, `NOOS_HTTPS=0 tie build --row ROW --form raw` builds a disk that speaks plain HTTP on 8080, and its name ends in `-http`.
 
 ### Another context length for a GPU disk
 

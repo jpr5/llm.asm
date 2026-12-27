@@ -808,7 +808,7 @@ CFG
 	rm -f "$STUB/gh.release"; up
 	check "raw-image upload: no release yet" rc_is 0
 	check "raw-image upload: draft created for the tag" calls_have "release create v0.5.0 --repo jpr5/llm.asm --draft --verify-tag"
-	check "raw-image upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $RI.gz $RI.gz.sha256 $RI.sha256 $RI.json $RI.gz.sigstore.json $RI.sigstore.json"
+	check "raw-image upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $RI.gz $RI.gz.sha256 $RI.sha256 $RI.json $RI.expect.json $RI.gz.sigstore.json $RI.sigstore.json $RI.expect.json.sigstore.json"
 	check "raw-image upload: both bundles checked" [ "$(count verify-blob)" = 2 ]
 	check "raw-image upload: not the unpacked image" calls_lack "$RI "
 
@@ -1065,7 +1065,9 @@ EOF
 	check "boot-azure: the ordinary image: the key that the console names" calls_have "smoke https://192.0.2.1:8443 pin=$KPIN"
 	check "boot-azure: its port alone is open" calls_re "nsg rule create .*--destination-port-ranges 8443 "
 	bo boot-azure.sh RAW_ARCH=arm64
-	check "boot-azure arm64: without HTTPS" calls_have "smoke http://192.0.2.1:8080 pin="
+	check "boot-azure arm64: the same" calls_have "smoke https://192.0.2.1:8443 pin=$KPIN"
+	bo boot-azure.sh RAW_ARCH=arm64 NOOS_HTTPS=0
+	check "boot-azure NOOS_HTTPS=0: as before" calls_have "smoke http://192.0.2.1:8080 pin="
 	bo boot-azure.sh
 	check "boot-azure: the ordinary image: no confidential VM, nothing to prove" sh -c "[ $_rc -eq 0 ] && grep -q 'vm create --security-type Standard .*--size Standard_D2as_v7 ' '$STUB/calls' && ! grep -q '^tie ' '$STUB/calls'"
 	bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"

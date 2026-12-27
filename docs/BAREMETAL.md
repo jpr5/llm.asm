@@ -96,7 +96,7 @@ default.  With anything else in one of these four, or in `queue`, `port` or `sto
 | `model` | `MODEL.BIN` | payload file in the volume root |
 | `threads` | engine's choice | the engine uses every core, at most 64 |
 | `ctx` | engine's choice | context length in tokens; `0` or `auto`: the engine's choice.  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
-| `port` | 8080 | the port it listens on.  The x86-64 images with HTTPS come with `port=8443` |
+| `port` | 8080 | the port it listens on.  The images with HTTPS come with `port=8443` |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |
 | `max_tokens` | 512 (console: 128) | completion length when the request has none |
@@ -1894,7 +1894,10 @@ Cobalt.
 
 ## Not tested and limits
 
-- Graviton generations other than Graviton3 (c6g, c8g, c9g); `.metal`
+- Graviton4 (c8g): on a c8g.large on December 27, 2026 the image started, but said
+  `net: no supported network card` and served nothing. `platform/pci.s` reads the
+  first entry of the MCFG table alone, and there it covers bus 0 only. Take a c7g or
+  m7g. Graviton2 ran on a c6g.large only, and Graviton5 (c9g) hasn't run; `.metal`
   instance types (EL2 runs under QEMU only); instance types with an SMMU in
   front of the ENA or with unassigned BARs.
 - Sustained load, long uptimes, many clients: under QEMU only (the
@@ -1919,10 +1922,10 @@ Cobalt.
   handshake and open again every 30 s still fill the table;
   keep the port reachable only from the load balancer
   ([SECURITY.md](SECURITY.md)).
-- No TLS on ARM64: it ends at the load balancer or a proxy in front.  The
-  x86-64 images [have HTTPS](SECURITY.md#https-in-the-image).
-  The image's HTTP server is not the Go server of `server/`, and the bearer
-  token crosses the network between them in clear text. Keep the instance
+- [HTTPS](SECURITY.md#https-in-the-image) with a key of the image's own alone,
+  never with your certificate. A load balancer in front can have that one.
+  Without HTTPS (`make baremetal-a64`, `NOOS_HTTPS=0`) the bearer
+  token crosses the network in clear text. Keep the instance
   in a private network and put the cloud's load balancer in front for
   anything external. The Linux and container builds can terminate TLS themselves
   (`-tls-cert`, `-tls-key`, [server/README.md](../server/README.md#tls)).

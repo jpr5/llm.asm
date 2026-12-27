@@ -84,7 +84,7 @@ On December 25, 2026 it was tried on AWS, on a g6.xlarge with `--off-after 10m`:
 
 **`tie verify NAME` works on the computer that ran `start`.**  The secret is there, in `~/.tie/NAME/server.json`.  From another computer, `tie verify --attest URL` checks what the server runs, but not whose machine it is, and a warning says so.
 
-**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.  The images without an operating system show it only to who has the token.
+**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.  An image without an operating system that you start yourself shows it only to who has the token, unless its user data has `TIE_ATTEST_OPEN=1`.
 
 [All limits](ATTESTATION.md#limits-and-unknowns).
 
@@ -120,7 +120,7 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 tie start aws --no-proof --model gpt-oss-20b
 ```
 
-This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From the next release on, on AWS.
+This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From v0.8.8 on, on AWS.
 
 | | `--gpu auto --plain-http` | `--no-proof` |
 |---|---|---|
@@ -138,7 +138,8 @@ This starts [the GPU container](../gpu/README.md#images-that-download-their-mode
 | model | machine | about |
 |---|---|---|
 | qwen3-4b, qwen3.5-4b, gpt-oss-20b, gemma-4-26b-a4b-it, nemotron-3.5-lightning-30b-a3b, qwen4-35b-a3b | g6.xlarge (L4) | $0.84 an hour |
-| qwen3.8-27b | g5.xlarge (A10G) | $1.03 an hour |
+| qwen3.8-27b, muse-glimmer-1.5-30b | g5.xlarge (A10G) | $1.03 an hour |
+| gemma-4-31b-it | g6e.xlarge (L40S) | $1.89 an hour |
 
   With `--gpu g6e.xlarge` they all run on an L40S, faster, for $1.89 an hour.
 - A GPU container of your own: `--image REGISTRY/NAME@sha256:… --gpu g6.xlarge`.

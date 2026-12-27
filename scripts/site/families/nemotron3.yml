@@ -16,7 +16,7 @@ lede: >-
 glance:
   What it is: "NVIDIA's hybrid chat models: the 4B (21 Mamba-2, 4 attention and 17 feed-forward layers) and the 30B-A3B (the same kinds of layers, 128 experts in place of the feed-forward blocks, about 3B active per token). NVIDIA Nemotron Open Model License."
   Good for: "Chat with little memory per conversation: a fixed Mamba-2 state, and a KV cache in a few layers only. The 4B's 4-bit file is 2.8 GB; the 30B-A3B's is 24.6 GB and writes at a 3B model's pace."
-  Shipped: "From release 0.7.1, the 4B as a server image: `server-nemotron-3-nano-4b-q4_k_m` (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release's test machines have, so it has no image yet: download the file and point the engine at it."
+  Shipped: "From release 0.7.1, the 4B as a server image: `server-nemotron-3-nano-4b-q4_k_m` (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release's test machines have, so it has no image yet: download the file and point the engine at it. For NVIDIA GPUs there's Nemotron 3.5 Lightning 30B-A3B ([how](#docker-gpu-nemotron-3-5-lightning-30b-a3b))."
   Endpoints: "`/v1/chat/completions`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 compare:
@@ -98,6 +98,13 @@ container:
   docker_gotchas:
     - "Give it at least 6 GB of memory: 3.7 GB in use after a chat request."
     - "Built from the release's sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, it answered the chat request below. The published image and linux/amd64 have not been run yet."
+gpu_large:
+  - row: nemotron-3.5-lightning-30b-a3b-q4_0
+    model: nemotron-3.5-lightning-30b-a3b
+    label: Nemotron 3.5 Lightning 30B-A3B (4-bit)
+    download: 18.9 GB
+    cards: "an A10G, L4, L40S or RTX PRO 4500 Blackwell"
+    exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

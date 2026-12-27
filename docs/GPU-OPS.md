@@ -4162,7 +4162,7 @@ took at most 21,236 MiB.
 E2B and E4B are refused at the start, because no card has run them.  `TIE_FAST=t` and `TIE_EXACT=t` start them for a test.  On the
 emulator small files with their layers give the CPU engine's bytes in exact mode, and files with the
 real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack has none of these kernels, so Gemma 4 does not start there either; on Blackwell
-26B-A4B is under test ([above](#mixtures-on-blackwell)), and the others don't start.
+26B-A4B runs on an RTX PRO 4500 ([above](#mixtures-on-blackwell)), and the others don't start.
 
 Memory: a tieops without a GPU was given files with the models' shapes and
 an assumed Q4_K_M mix of types.  It asked for this much:

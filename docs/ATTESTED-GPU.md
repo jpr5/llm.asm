@@ -38,6 +38,8 @@ AWS vouches that this machine started this image, with nothing else in it, and t
 
 ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the image: `tie` knows its release's images, and what each has to prove.
 
+From v0.8.8 on there are images of larger models too: gpt-oss-20b and Gemma 4 26B-A4B for all three cards, and Qwen3.8-27B for the L40S.
+
 ## 2. What the check says
 
 **AWS vouches for this:**

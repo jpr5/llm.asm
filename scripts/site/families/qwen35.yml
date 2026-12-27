@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: "Qwen3.5-2B, Alibaba's newer small model. Apache-2.0."
   Good for: The same jobs as Qwen3, with the newer model.
-  Shipped: "Qwen3.5-2B, 8-bit, as a server image: `server-qwen3.5-2b-q8_0`. Qwen3.5-4B, 4-bit (Q4_K_M), as a server image, `server-qwen3.5-4b-q4_k_m`, and as bare-metal images and public cloud images (AWS, Azure, Google Cloud). linux/amd64 and linux/arm64."
+  Shipped: "Qwen3.5-2B, 8-bit, as a server image: `server-qwen3.5-2b-q8_0`. Qwen3.5-4B, 4-bit (Q4_K_M), as a server image, `server-qwen3.5-4b-q4_k_m`, and as bare-metal images and public cloud images (AWS, Azure, Google Cloud). linux/amd64 and linux/arm64. For NVIDIA GPUs: Qwen3.5-4B, and Qwen3.8-27B ([how](#docker-gpu-qwen3-8-27b))."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
 what:
@@ -89,6 +89,15 @@ container:
     text: >-
       Another Qwen3.5 file, such as a 4-bit `.asmbin` you exported: mount it into the server image and point
       `MODEL_PATH` at it.
+gpu_large:
+  - row: qwen3.8-27b-q4_k_m
+    model: qwen3.8-27b
+    label: Qwen3.8-27B (4-bit)
+    download: 16.8 GB
+    cards: "an A10G, L4 or L40S"
+    exact: "On an L40S, add `-e TIE_EXACT=1` for exact mode, which needs 35 GB on the card. The A10G and L4 have less, so exact mode stops there and says why."
+    machine: g6e.xlarge
+    proof_cards: "an NVIDIA L40S (`g6e.xlarge`)"
 endpoints:
   - path: POST /v1/chat/completions
     status: untested

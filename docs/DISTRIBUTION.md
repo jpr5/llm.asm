@@ -1212,7 +1212,7 @@ A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
 g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `tie
 build` writes them for a model of your own. The releases have them for `qwen3-4b-q4_k_m` and
-`qwen3.5-4b-q4_k_m`.  The larger models' rows have the forms too, for `DIST_GPU_DISK_ROWS` below. What the image is:
+`qwen3.5-4b-q4_k_m`, and from v0.8.8 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below). What the image is:
 [gpu/README.md](../gpu/README.md).
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no

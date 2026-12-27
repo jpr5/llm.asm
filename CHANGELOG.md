@@ -2,67 +2,70 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## Unreleased
+## v0.8.8 (December 26, 2026)
 
 **Before you upgrade**
-- **`scripts/tie` is gone: use the program [`tie`](docs/START.md).**  It takes the same commands: `build`, `check`, `verify`, `replay`, `chip` and `raw-memory`.  `tie build` compiles nothing.  It takes the engine and the server that its release published, or [files that you compiled](docs/build-your-own.md#an-engine-that-you-changed), and writes into `build/tie/NAME/`, the disks too.  A disk without an operating system needs a release that has published its boot files.
+- **`scripts/tie` is gone: use the program [`tie`](docs/START.md#get-tie).**  It has the same commands: `build`, `check`, `verify`, `replay`, `chip` and `raw-memory`.  `tie build` compiles nothing.  It takes the engine and the server of its release, or [files that you compiled](docs/build-your-own.md#an-engine-that-you-changed), and writes everything into `build/tie/NAME/`.
+- **While the model loads, chats and all other requests to the model get a 503 with `Retry-After`.**  Some used to wait.  Programs that try again after a 503 need no change; others can ask `/readyz` first ([docs](server/README.md#concurrency-timeouts-cancellation)).
+- **Some JSON Schemas are refused now, with a 400 that says why** ([docs](docs/STRUCTURED.md#the-schema-subset)):
+  - those that no answer can fit, such as `date` with `maxLength` 9, or an object that always needs another one like itself;
+  - those with a property named twice, or with texts that aren't valid UTF-8;
+  - a few that the server can't check in full: beside `minimum` and the like, an `enum` number with an exponent or more than 6 decimals; beside `pattern` or `format`, an `enum` text with an escape such as `\"`; and some complicated patterns with a `minLength` above 255.
+
+  With some other schemas the answers can differ from earlier releases (see Fixed).
 
 **New**
-- **Gemma 4 26B-A4B and Nemotron 3.5 Lightning run on NVIDIA's RTX PRO 4500 Blackwell,** in fast mode and exact mode, with the same container as on the other
-  cards.  They haven't run on an RTX PRO 6000 and don't start there ([speeds](docs/GPU-OPS.md#mixtures-on-blackwell)).
-- **`tie build --gpu` makes disk images without an operating system for NVIDIA GPUs,** for the A10G (`nvidia-ga10x`), the L4 and L40S (`nvidia-ad10x`) and Blackwell cards (`nvidia-gb20x`), if the release has published its boot files on their own.  Until now that took a checkout ([docs](docs/build-your-own.md#building)).
-- **`tie build --raw amd64-attest` makes the disk image for confidential VMs,** AMD SEV-SNP and Intel TDX, which proves there what it runs ([docs](docs/build-your-own.md#building)).  Beside every disk image there's an `.expect.json` now, for `tie verify --expect`.  `--form raw` makes the disks without the container images.
-- **`tie build --ami` makes a private AMI of each disk image in your AWS account.**  It needs the AWS CLI and a bucket of yours ([docs](docs/build-your-own.md#building)).
-- **`tie start aws` starts the larger models on an NVIDIA GPU:** gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B and Qwen3.8-27B, with `--no-proof` on a machine with HTTPS that proves nothing about what it runs.  It picks the card that suits the model, says what an hour costs before it creates anything, and refuses a card that hasn't run the model.  `--gpu auto` picks the machine for the images that prove what they run ([docs](docs/START.md#with-an-nvidia-gpu-without-a-proof)).
-- **`tie start --off-after 2h` starts a machine that ends by itself,** on all three clouds, also when your computer is off.  Without it `start` says what a day costs ([docs](docs/START.md#a-machine-that-ends-by-itself)).
-- `tie start aws --subnet ID` takes a subnet of yours, for accounts without a default network.
-- **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
-- **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
-- **Ready-made GPU containers for Muse Glimmer 1.5 30B and Gemma 4 31B.**  Muse Glimmer's runs on the A10G, L4 and L40S, Gemma 4 31B's on the L40S.  Each downloads its model at the first start, 15.7 GB and 18.3 GB, and checks it ([docs](gpu/README.md#images-that-download-their-model)).
-- **The no-OS images can show their proof before they get your token.**  With `TIE_ATTEST_OPEN=1` in the user data, `GET /v1/attestation` needs no token, so you can check the server first.  Everything else still needs it.  Strangers get five at once and then one every ten seconds, and nothing while a request of yours runs or waits.  `tie start` turns it on for the servers that it starts ([docs](docs/ATTESTATION.md#evidence-without-a-token)).
+- **Larger models on a GPU server that proves what it runs:** gpt-oss-20b and Gemma 4 26B-A4B on AWS's A10G, L4 and L40S machines, and Qwen3.8-27B on the L40S, for example `tie start aws --gpu g6.xlarge --plain-http --model gpt-oss-20b`.  There's no operating system on it and nobody can log in.  AWS vouches for the image, the model and each answer ([docs](docs/ATTESTED-GPU.md)).
+- **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU containers take `response_format`, `logprobs` and `logit_bias`, and the GPU images without an operating system take `response_format`.  It works as on a CPU, and in exact mode the answers and receipts are the same ([docs](docs/STRUCTURED.md#on-a-gpu)).
+- **`tie start aws --no-proof` starts a larger model on an NVIDIA GPU, with HTTPS,** such as gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B or Qwen3.8-27B.  It picks a card that suits the model and says what an hour costs before it creates anything.  Such a machine proves nothing about what it runs ([docs](docs/START.md#with-an-nvidia-gpu-without-a-proof)).
+- **Ready-made GPU containers for Muse Glimmer 1.5 30B and Gemma 4 31B.**  Muse Glimmer runs on the A10G, L4 and L40S, Gemma 4 31B on the L40S.  Each downloads its model at the first start, 15.7 GB and 18.3 GB, and checks it ([docs](gpu/README.md#images-that-download-their-model)).
+- **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes 16,384 in fast mode, and 8,192 in exact mode on the L4.  Set `CTX_LEN` for more.  On the L40S it's 2,048 ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
+- **Gemma 4 26B-A4B and Nemotron 3.5 Lightning run on NVIDIA's RTX PRO 4500 Blackwell,** with the same containers, in fast and exact mode.  On an RTX PRO 6000 they don't start, because they haven't run there ([docs](docs/GPU-OPS.md#mixtures-on-blackwell)).
+- **`tie start --off-after 2h` starts a machine that ends by itself,** on all three clouds, also when your computer is off ([docs](docs/START.md#a-machine-that-ends-by-itself)).
+- **`tie start` in a company's AWS account:** `--subnet ID` takes a subnet of yours, and there's a list of the rights that it needs ([docs](docs/START.md#in-a-companys-aws-account)).
+- **You can check a machine without an operating system before it gets your token.**  With `TIE_ATTEST_OPEN=1` in its user data it shows its proof to anyone who asks, a few times a minute.  Everything else still needs the token.  `tie start` turns it on ([docs](docs/ATTESTATION.md#evidence-without-a-token)).
+- **`tie build` makes images without an operating system on your own computer, from your own model:** for NVIDIA GPUs (`--gpu`), for confidential VMs (`--raw amd64-attest`), and as a private AMI in your AWS account (`--ami`).  Until now the GPU ones took a checkout and a compiler.  Beside each image is a file for `tie verify --expect`, with what it has to prove ([docs](docs/build-your-own.md#building)).
 
 **Faster**
-- Exact mode reads long prompts faster with Qwen3 on an RTX PRO 4500 Blackwell and an A10G.
-- Exact mode reads prompts faster with Gemma 4 and Qwen3.5 on NVIDIA's A10G, L4 and L40S, and with Qwen3.8-27B and Qwen4-35B-A3B on the L40S.  Its answers stay the same, byte for byte ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
-- On the L40S, exact mode reads prompts faster again with Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Qwen4-35B-A3B.  It keeps converted weights in the card's free memory for that, after the model and the context, and leaves 1 GiB ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
-- Sampled answers with a JSON Schema, and those with a schema and `logprobs`, are written faster once a text in them has a character outside plain English, such as "é" or "–".  That goes for CPUs as well as GPUs.
-- Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
-- On the A10G, fast mode reads prompts faster with the Q4_K_M files of Qwen2.5, Granite and Phi too.
-- On the L4, fast mode reads prompts faster with the Q4_K_M files of Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B, long ones most ([docs](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
-- Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
-- Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 in fast mode, and Lightning in exact mode too ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
+- **Mixtures of experts on CPUs** read prompts much faster, in fast mode and in exact mode: Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B, Qwen4-35B-A3B, Gemma 4 26B-A4B, gpt-oss-20b and Nemotron 3 Nano 30B-A3B.  That's on AWS Graviton, and on Intel and AMD CPUs with AVX-512 VNNI ([speeds](docs/BENCHMARKS.md#mixtures-of-experts-on-cpus)).  Exact mode's answers are the same.  In fast mode an answer can differ in places from an earlier release's.
+- **Qwen4-35B-A3B on a CPU** writes faster in conversations longer than about 2,050 tokens.  It reads its second file into memory when it starts, if there's room, so the first prompts don't wait for the disk ([docs](docs/QWEN4.md)).
+- Qwen3.5, Qwen3.6, Qwen3-Next and Qwen4 write faster on ARM CPUs.
+- **Exact mode on NVIDIA GPUs** reads prompts faster:
+  - Gemma 4 and Qwen3.5 on the A10G, L4 and L40S ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts));
+  - Qwen3.6-35B-A3B, Qwen3.8-27B and Qwen4-35B-A3B on the L40S;
+  - Qwen3, with long prompts, on the A10G and the RTX PRO 4500 Blackwell.
+- **Fast mode on NVIDIA GPUs** reads prompts faster ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)):
+  - on the L4: Llama 3.1 8B, Qwen3-8B, Qwen3.5-4B and Muse Glimmer, long prompts most;
+  - on the A10G: the Q4_K_M files of Qwen2.5, Granite and Phi;
+  - on the L40S: Muse Glimmer;
+  - on all three: Qwen3.5, 3.6, 3.8 and Qwen4, at most prompt lengths.
+- Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
 - gpt-oss-20b writes much faster on a Mac's GPU ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
+- Answers that follow a JSON Schema are written faster once a text in them has a character such as "é" or "–", if the temperature is above 0 or you ask for `logprobs`.
 
 **Fixed**
-- **A receipt asked for while the server was still loading its model could belong to a wrong prompt.**  The first receipt waits until the model file has been read once.  If the engine got ready in that time, the prompt was written as for Qwen3, whichever model it was, and the answer could be nonsense.  Now every request gets a 503 with `Retry-After` until the model is loaded, and is only read after that.  `/v1/rerank` no longer says 404, `not_a_reranker`, in that time.  If you keep receipts from the first moments after a start, replay them: a wrong one doesn't match ([docs](server/README.md#concurrency-timeouts-cancellation)).
-- **An answer with a JSON Schema could end with `finish_reason` `stop` and broken JSON,** if a text in the schema has a `pattern` or `format` together with `maxLength` or `minLength`: the text could fill up without matching its pattern.  Every character now leaves room to finish.  A schema whose pattern doesn't fit its lengths at all, such as `date` with `maxLength` 9, is refused with a 400.  With such schemas the answers can differ from those of earlier releases, sampled ones most often.  All others stay the same ([docs](docs/STRUCTURED.md#the-schema-subset)).
-- **The same could happen with a recursive JSON Schema,** when an answer reached the limit of 64 levels inside each other: the JSON stopped in the middle.  Now nothing is begun that can't be finished in the levels left.  A schema that can never end, such as an object that always requires another one like itself, is refused with a 400.  Only answers that come near the limit can change ([docs](docs/STRUCTURED.md#the-schema-subset)).
+- **A receipt from the first moments after a start could belong to a wrong prompt.**  If you asked for one while the server was still loading its model, the prompt could be written as for Qwen3, whichever model it was, and the answer could be nonsense.  Do you keep such receipts?  Replay them: a wrong one doesn't match ([docs](server/README.md#concurrency-timeouts-cancellation)).
+- **An answer with a JSON Schema could end with `finish_reason` `stop` and broken JSON,** if a text in the schema has a `pattern` or `format` together with `maxLength` or `minLength`: the text could fill up without matching its pattern.  Every character now leaves room to finish.  With such schemas the answers can differ from those of earlier releases, sampled ones most often.  All others stay the same ([docs](docs/STRUCTURED.md#the-schema-subset)).
+- **The same could happen with a recursive JSON Schema,** when an answer reached the limit of 64 levels inside each other: the JSON stopped in the middle.  Now nothing is begun that can't be finished in the levels left.  Only answers that come near the limit can change ([docs](docs/STRUCTURED.md#the-schema-subset)).
 - **Parts of a JSON Schema were taken and then ignored.**  They hold now ([docs](docs/STRUCTURED.md#the-schema-subset)):
-  - `enum` and `const` beside other keywords.  `{"type": "string", "enum": ["a", null]}` could give `null`; now it gives `"a"`, and a schema with no value left is refused with a 400.
+  - `enum` and `const` beside other keywords.  `{"type": "string", "enum": ["a", null]}` could give `null`; now it gives `"a"`.
   - `additionalProperties` with a schema, for an object with free keys: each value now fits it.
   - Limits without a `type`, such as `{"minimum": 5}`.
-  - A property that comes twice in `properties`: refused with a 400.
-  - A schema whose texts aren't valid UTF-8: refused with a 400, as JSON has to be UTF-8.
   - `maxLength` and `minLength` count an emoji as one character, however it is written.  Half a character, such as `\ud83d` alone, can't come any more; some JSON readers refuse it.
 - A JSON Schema with a long `enum`, or with `minItems` above `maxItems` inside each other many times over, took the server longer to read than it should.
 - An answer that ran into the server's time limit in the very moment it ended could come back as a whole one with its last words missing.  It is the 504 of every other timeout now.
-- On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
-- A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
-- On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
-- Exact mode's answers weren't the CPU engines' for a Qwen3.5 or Qwen4 file, or a Qwen mixture of experts, whose output matrix (`output.weight`) is in Q4_K.  On a Mac's GPU they are now.  On NVIDIA exact mode refuses such a file and says why; fast mode runs it.  None of the Qwen files in [MODELS.md](docs/MODELS.md) has one.
-- `tie start` takes the name of a `--dry-run` for the real start now.  It used to say that the name was taken.
-- `tie start aws` looks at your account's limit for such machines before anything else, for the size that you chose, and prints the number to ask for, the page and the command.
-- `tie verify NAME` says when your own address has changed, so that the server's firewall doesn't let you in, and on AWS how to let it in.  It used to wait for 25 minutes without a reason.
-
-**Docs**
-- How to [get `tie` and check its signature](docs/START.md#get-tie), and [what it needs in a company's AWS account](docs/START.md#in-a-companys-aws-account), down to the rights.
+- **Exact mode on a GPU gave other answers than on a CPU for a few unusual files:** Qwen3.5, Qwen4 and Qwen mixtures of experts whose output matrix (`output.weight`) is in Q4_K.  On a Mac's GPU they're right now.  On NVIDIA exact mode refuses such a file and says why.  None of the files in [MODELS.md](docs/MODELS.md) is one.
+- **On a Mac's GPU:**
+  - exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32;
+  - a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3, so it isn't affected;
+  - the GPU ran at full clock while the system mapped a large model file for it.
+- **`tie start` and `tie verify`** say sooner what's wrong.  `start` looks at your AWS account's limit before anything else, and prints what to ask for and where.  `verify NAME` says when your own address has changed, and on AWS how to let the new one in.  And `start` can use the name of an earlier `--dry-run`.
 
 **If you build it yourself**
-- `tie build --engine FILE` and `--server FILE` build an image with an engine or a server that you compiled ([docs](docs/build-your-own.md#an-engine-that-you-changed)).  They take the place of `--from-source`.  Such an image has `+own` after its version, in its receipts too, and `tie verify` says which program isn't the release's.
-- `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, in a checkout ([docs](docs/build-your-own.md#how-our-releases-use-it)).  There `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver.
-- Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
-- A no-OS GPU image is now the same, byte for byte, each time it's built from the same files, and the model lies first on its disk.
-- `tie build --row qwen4-35b-a3b-ud-iq4_xs --form gpu` builds Qwen4's no-OS GPU image, from both of its files.
+- `tie build --engine FILE` and `--server FILE` take the place of `--from-source`: they build an image with an engine or a server that you compiled.  Its version ends in `+own`, in its receipts too, and `tie verify` says which program isn't the release's ([docs](docs/build-your-own.md#an-engine-that-you-changed)).
+- In a checkout, `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, and `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver ([docs](docs/build-your-own.md#how-our-releases-use-it)).
+- A GPU image without an operating system is the same, byte for byte, each time it's built from the same files.
+- Building the GPU engine takes much less memory.
 
 ## v0.8.7 (December 25, 2026)
 
@@ -136,10 +139,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **It writes faster there too,** after a prompt of more than a few hundred tokens, and the longer the prompt, the more it gains: Llama, Mistral, Qwen2.5, Qwen3, Phi and Granite models, Qwen3-30B-A3B, and Qwen3.5 and 3.6 ([speeds](docs/GPU-OPS.md#one-token-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G and L4, Qwen3.5-35B-A3B reads long prompts faster in both modes, if the card has room for it beside the context.  A context that the container finds by itself may be up to an eighth smaller for it.
 - Qwen4-35B-A3B can write faster on these cards with `TIE_DRAFT=1` in the GPU container: it guesses the token after the next one with an extra layer in its file, and computes two tokens in one pass.  It's off otherwise, and the answers are the same with it.  It gains most on code and arithmetic, and little on a story, which an A10G writes more slowly with it in fast mode ([docs](docs/QWEN4.md#drafting)).
-- **Mixtures of experts on CPUs** read prompts much faster, in fast mode and in exact mode: Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B, Qwen4-35B-A3B, Gemma 4 26B-A4B, gpt-oss-20b and Nemotron 3 Nano 30B-A3B.  That's on AWS Graviton, and on Intel and AMD CPUs with AVX-512 VNNI ([speeds](docs/BENCHMARKS.md#mixtures-of-experts-on-cpus)).  Exact mode's answers are the same.  In fast mode an answer can now differ in places from an earlier release's.
-- Qwen4-35B-A3B on a CPU reads its second file, the n-gram table, into memory when it starts, if there's room for it.  Before, the first prompts had to wait for the disk.  Starting takes longer when the file isn't in memory yet ([docs](docs/QWEN4.md)).
-- Qwen3.5, Qwen3.6, Qwen3-Next and Qwen4 write faster on ARM CPUs, with the same answers.
-- Qwen4-35B-A3B on a CPU writes faster once the conversation is longer than about 2,050 tokens.  On Intel and AMD CPUs it reads prompts faster too.  The answers are the same.
 - On Azure's Cobalt 100 (Neoverse N2: the Dpsv6, Dplsv6 and Epsv6 sizes), prompts are read faster and answers written faster, most of all prompts of 4-bit files in exact mode.  The engine didn't know the chip and took the kernels it keeps for unknown ones.  The answers are the same.  Exact mode takes somewhat more memory for a Q4_K_M file.  It was measured with up to 4 threads on GitHub's runners, not on Azure's own sizes ([speeds](docs/BENCHMARKS.md#neoverse-n2-azure-cobalt-100-december-24-2026)).
 - The no-OS GPU image reads the model faster on AWS: with its own disk driver, many requests at a time, up to what the disk and the machine give.  It then measures it itself, with the same values as before, so `tie verify` and your expected values work as they did ([which disk to order](gpu/README.md#the-bare-metal-gpu-image-bm_gpu), [what is measured when](docs/ATTESTATION.md#on-awss-gpu-instances)).
 

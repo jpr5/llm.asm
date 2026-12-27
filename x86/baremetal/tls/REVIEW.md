@@ -1,11 +1,11 @@
 # For a reviewer from outside
 
-TIE runs a language model as a server.  One form of it is a disk image without an operating system: the machine's firmware starts our program, and nothing else runs there.  Such an image can prove to its users which program and model it runs.  It has had no HTTPS so far.  This is the HTTPS for it.
+TIE runs a language model as a server.  One form of it is a disk image without an operating system: the machine's firmware starts our program, and nothing else runs there.  Such an image can prove to its users which program and model it runs.  This is its HTTPS.
 
-This page says what to look at first, why, how to build it and how to attack it.  Until somebody outside has gone through it, it stays a build option (`NOOS_HTTPS=1`), and no released image has it.  It's on the branch `noos-tls`:
+This page says what to look at first, why, how to build it and how to attack it.  Nobody outside has gone through it yet.  The x86-64 images of the releases have it, from v0.9.0 on:
 
 ```bash
-git clone -b noos-tls https://github.com/jpr5/llm.asm && cd llm.asm
+git clone https://github.com/jpr5/llm.asm && cd llm.asm
 ```
 
 If you find something that could be used against a server, please tell Jordan Ritter directly, not in a public issue.
@@ -87,7 +87,7 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 
 - **In QEMU and as a Linux program:** everything under "Attack it", and `fuzz-tls` for ten minutes, on December 27, 2026.  It found nothing.
 - **On AWS's L4** (g6.xlarge, December 27, 2026): the GPU's image with Qwen3-4B, started by `tie start` as a user would.  Its evidence, a chat and the receipt passed.  Refused were another machine's id, another image's digest, somebody in between with a key of their own, TLS 1.2, a wrong token, and after a restart the old certificate.  Damaged records ended their own connection, and nobody else's.
-- That run found a mistake in `tie start`: it asked for the evidence of an answer without the token, and gave a good server up.  The tests in QEMU don't run `tie start` to its end with such an image, so they hadn't shown it.
+- That run found a mistake in `tie start`: it asked for the evidence of an answer without the token, and gave a good server up.  `test-baremetal-tls-nitro-x86` runs `tie start` and `tie verify` to their end since then.
 - **Not on a real machine:** clients that say nothing or hold all the places, and floods.  Those ran in QEMU alone.  So did the CPU's image for AWS.  The A10G and the L40S haven't run this image.  Azure and Google Cloud ran the image for confidential VMs, in earlier builds.
 
 ## Known limits

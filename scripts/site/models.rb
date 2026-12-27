@@ -408,8 +408,9 @@ class Page
 
   # The request that shows a bare-metal image of the row answers, by what its
   # model does (as scripts/dist/smoke.sh asks).
-  def bm_probe(row, host)
-    h = "curl -s http://#{host}:8080"
+  # https: an x86-64 image, whose key is in PIN (bm_up).
+  def bm_probe(row, host, https = false)
+    h = https ? "curl -sk --pinnedpubkey \"sha256//$PIN\" https://#{host}:8443" : "curl -s http://#{host}:8080"
     auth = '-H "Authorization: Bearer $TOKEN"'
     m = (ROWS[row] or abort "#{f['slug']}: no row #{row} in scripts/dist/models.tsv")['model']
     if m.include?('embedding')
@@ -420,6 +421,16 @@ class Page
     else
       "#{h}/v1/chat/completions #{auth} \\\n  -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'"
     end
+  end
+
+  # Waits for a bare-metal image of the row and asks it. The x86-64 ones have HTTPS with a key
+  # of their own, which the machine's console names (console: the command that prints it).
+  def bm_up(row, console)
+    return "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" + bm_probe(row, '$HOST') unless console
+    "until curl -fsk -m 5 https://$HOST:8443/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
+      "# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late\n" \
+      "until K=$(#{console} | sed -n 's/.*key.s SHA-256: \\([0-9a-f]*\\).*/\\1/p' | tail -1); [ -n \"$K\" ]; do sleep 10; done\n" \
+      "PIN=$(printf %s $K | xxd -r -p | base64)\n" + bm_probe(row, '$HOST', true)
   end
 
   # "a, b and c"
@@ -453,14 +464,14 @@ class Page
       "az group create -n tie -l westus2\n" \
       "az network nsg create -g tie -n tie-nsg\n" \
       "az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \\\n" \
-      "  --destination-port-ranges 8080 --source-address-prefixes \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
+      "  --destination-port-ranges #{arch == 'amd64' ? 8443 : 8080} --source-address-prefixes \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
       "az vm create -g tie -n tie --size #{size} \\\n" \
       "  --image /CommunityGalleries/#{gallery}/Images/tie-#{row}-#{arch}/Versions/latest \\\n" \
       "  --specialized --security-type Standard --accelerated-networking false#{nvme ? ' --disk-controller-type NVMe' : ''} \\\n" \
       "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term\n" \
-      "HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)\n" \
-      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" +
-      bm_probe(row, '$HOST')
+      "HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)\n" +
+      (arch == 'amd64' ? "az vm boot-diagnostics enable -g tie -n tie\n" : '') +
+      bm_up(row, arch == 'amd64' && 'az vm boot-diagnostics get-boot-log -g tie -n tie')
     end
     az = { 'arm64' => raw_size(row, 'azure', 'arm64'), 'amd64' => raw_size(row, 'azure', 'amd64') }
     nvme = ->(sz) { sz.end_with?('_v6', '_v7') }
@@ -478,7 +489,7 @@ class Page
         "Secure Boot must be off (`--security-type Standard`): the image is not signed. Accelerated networking must be off: the image drives Azure's synthetic network card.",
         "The v6 and v7 sizes have NVMe disks only and need `--disk-controller-type NVMe`; the v5 sizes take the default (SCSI). The image works with both. Cobalt 100 (`Standard_D2pls_v6`) is not offered to every subscription; where it is, add `--disk-controller-type NVMe`.",
         "`--accept-term` accepts the gallery's legal terms (the repository's licence); without it `az vm create` asks first. A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version's `sha256` tag (`az sig image-version show-community`) with the release's `.img.sha256`.",
-        "The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
+        "The network security group lets only your current address reach the server. The Arm64 image has no TLS: keep it private, or behind a load balancer that terminates TLS. The x86-64 image has HTTPS of its own, on port 8443. [What its HTTPS holds and what it doesn't](https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image).",
         "A size counts against the region's vCPU quota and its family's (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next)."
       ] + bm_others(b, 'azure'),
       'teardown' => 'az group delete -n tie --yes'
@@ -491,16 +502,15 @@ class Page
     fam = lambda { |arch| "tie-#{row}-#{arch}".tr('._', '--') }
     code = lambda do |arch, type, extra|
       "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-      "gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \\\n" \
+      "gcloud compute firewall-rules create tie-http --allow tcp:#{arch == 'amd64' ? 8443 : 8080} --target-tags tie \\\n" \
       "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
       "gcloud compute instances create tie --zone us-central1-a --machine-type #{type} \\\n" \
       "  --image-family #{fam.call(arch)} --image-project #{proj} \\\n" \
       "  #{extra} --no-shielded-secure-boot \\\n" \
       "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
       "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
-      "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" \
-      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" +
-      bm_probe(row, '$HOST')
+      "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" +
+      bm_up(row, arch == 'amd64' && 'gcloud compute instances get-serial-port-output tie --zone us-central1-a 2>/dev/null')
     end
     gt = { 'arm64' => raw_size(row, 'gcp', 'arm64'), 'amd64' => raw_size(row, 'gcp', 'amd64') }
     {
@@ -515,12 +525,12 @@ class Page
       'gotchas' => [
         "To pin a release, use `--image` with its name instead of the family: `#{"tie-#{row}-v0.7.0-arm64".tr('._', '--')}` (dots and underscores become hyphens). Each image's description carries the sha256 of the release's raw image.",
         "C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence `--boot-disk-size 10GB`. Secure Boot must be off: the image is not signed. On x86-64, Qwen3-4B's image has run on N2, C3, C4, N4 and C4D.  On all but N2, add `--network-interface nic-type=GVNIC`.  C4, N4 and C4D boot from Hyperdisk too: put `--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced` in place of `--boot-disk-type pd-balanced`.  Qwen3-4B runs on a c4-standard-2, which has 7 GB of memory.",
-        "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
-        "The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
+        "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost` (8443 in both places for x86-64).",
+        "The firewall rule lets only your current address reach the server. The Arm64 image has no TLS: keep it private, or behind a load balancer that terminates TLS. The x86-64 image has HTTPS of its own, on port 8443. [What its HTTPS holds and what it doesn't](https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image).",
         "Metadata is readable by anyone with read access to the instance. There is no SSH and no shell."
       ] + bm_others(b, 'gcp'),
       'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
-                    'gcloud compute firewall-rules delete tie-8080 --quiet'
+                    'gcloud compute firewall-rules delete tie-http --quiet'
     }
   end
 
@@ -595,7 +605,7 @@ class Page
       'gotchas' => (b['status'] == 'untested' ? [] : [
         "The arm64 us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off)."]) + [
         "Every release boots new AMIs of each architecture before it goes out, of the images that need the most memory, on their own instance types, and waits for their answers. The x86-64 AMI boots in UEFI mode, so it needs a current (Nitro) instance type; built from main, it has booted AMD (c7a.large) too.",
-        "The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
+        "The security group must allow the port from your clients only: TCP 8080 for arm64, TCP 8443 for x86-64. The arm64 image has no TLS: keep it private, or behind a load balancer that terminates TLS. The x86-64 image has HTTPS with a key that it makes itself: [how a client knows the right one](https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md#https-in-a-disk-without-an-operating-system).",
         "User data is not a secret: anyone who can describe the instance can read it.",
         "There is no SSH and no shell. To change anything, replace the instance."
       ] + bm_others(b, 'aws'),
@@ -609,7 +619,7 @@ class Page
         "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
         "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
         "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
-        "until curl -fs -m 5 http://$(cat .state/ip):8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
+        "until curl #{arch == 'amd64' ? '-fsk -m 5 https://$(cat .state/ip):8443' : '-fs -m 5 http://$(cat .state/ip):8080'}/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
         "./5-http-test.sh     # /healthz, /v1/models, a chat"
     end
     pub = public_cloud_images?
@@ -625,7 +635,7 @@ class Page
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b['azure_status'] || 'untested',
           'label' => (az_env.empty? ? 'Arm64, on a Standard_D2pls_v7 (Cobalt 200), or v6 or v5 where your subscription has them:' : "Arm64, on a #{az_arm} (Cobalt 200):"), 'code' => azure_code.call('arm64', az_env) },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['azure_x86_status'] || 'untested',
-          'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export ARCH=x64\n") }
+          'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export ARCH=x64 HTTPS=1\n") }
       ],
       'gotchas' => [
         "Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
@@ -652,7 +662,7 @@ class Page
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => 'untested',
           'label' => 'Arm64, on a c4a-standard-4 (Axion):', 'code' => gcp_code.call('arm64', '', 'c4a-standard-4') },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['gcp_x86_status'] || 'untested',
-          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => gcp_code.call('amd64', "export ARCH=x86_64\n", 'n2-standard-2') }
+          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => gcp_code.call('amd64', "export ARCH=x86_64 HTTPS=1\n", 'n2-standard-2') }
       ],
       'gotchas' => [
         "The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.",
@@ -694,10 +704,10 @@ class Page
       [docker, {
         'id' => "aws-gpu-#{id}", 'platform' => 'aws', 'title' => "#{g['label']}: AWS, a GPU server that proves what it runs", 'status' => g['proof_status'] || 'untested',
         'text' => "A machine in your own AWS account with #{g['proof_cards']}. It runs TIE and nothing else: no operating system, and nobody can log in. AWS vouches for the image, the model and each answer. You need [the program `tie`](https://github.com/jpr5/llm.asm/blob/main/docs/START.md#get-tie), and AWS's `aws`, signed in.",
-        'code' => "tie start aws --gpu #{g['machine']} --plain-http --model #{g['model']} --name tie-gpu",
+        'code' => "tie start aws --gpu #{g['machine']} --model #{g['model']} --name tie-gpu",
         'gotchas' => [
           "It shows what it creates and what an hour costs, and asks before it does. Then it checks the machine, asks it a question and checks the answer, and prints a `curl` command for yours.",
-          "Not encrypted on the way: the image has no HTTPS yet, so others between you and the machine can read the chats and the token. They can't change an answer that you check.",
+          "The connection is HTTPS. The machine makes its key itself, and `tie` compares it with the proof before it sends the token. [What its HTTPS holds and what it doesn't](https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image).",
           "It's AWS's word, not a chip maker's, and nobody vouches for the GPU itself. [Step by step, with what the proof leaves open](https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md).",
           "New AWS accounts have no room for GPU machines: ask for \"Running On-Demand G and VT instances\", 4 vCPUs, in us-west-2. `tie start` looks first and says where to ask."
         ],
@@ -710,7 +720,6 @@ class Page
     row = g['row']
     label = g['label']
     proj = r['gcp_image_project'] or abort 'release.yml: the GPU recipes need gcp_image_project'
-    ask = "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" + bm_probe(row, '$HOST')
     aws = lambda do |family, type|
       "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
       "  --filters 'Name=name,Values=tie-#{row}-v*-amd64-#{family}' \\\n" \
@@ -723,7 +732,8 @@ class Page
       "  --query 'Instances[0].InstanceId' --output text)\n" \
       "aws ec2 wait instance-running --region us-west-2 --instance-ids $ID\n" \
       "HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \\\n" \
-      "  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)\n" + ask
+      "  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)\n" +
+      bm_up(row, 'aws ec2 get-console-output --region us-west-2 --instance-id $ID --latest --query Output --output text')
     end
     fam = "tie-#{row}-amd64-nvidia-ad10x".tr('._', '--')
     same = [
@@ -731,7 +741,7 @@ class Page
       "It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode. For exact mode, from v0.8.3 on, add a line `TIE_EXACT=1` to `ud.txt`: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
       g['exact_note'] || abort("#{row}: the GPU recipes need exact_note"),
       "The image carries NVIDIA's signed GPU firmware, unmodified, under NVIDIA's licence (on the image as `/NVIDIA/LICENSE.txt`). There is no NVIDIA driver and no CUDA.",
-      "The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell."
+      "The image has HTTPS of its own, on port 8443, with a key that it makes at each start. There is no SSH and no shell. [What its HTTPS holds and what it doesn't](https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image)."
     ]
     [
       {
@@ -760,7 +770,7 @@ class Page
         'gotchas' => [
           "New AWS accounts start with little or no GPU quota: ask for \"Running On-Demand G and VT instances\" (4 vCPUs for one of these) in Service Quotas.",
           "GPU instances are often sold out in one zone and free in the next. `InsufficientInstanceCapacity` means try another subnet.",
-          "Each release's GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.",
+          "Each release's GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8443 from your clients only.",
           "For another region, copy the AMI into your own account there: `aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`."
         ] + same,
         'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids $ID'
@@ -769,7 +779,7 @@ class Page
         'id' => 'gcp-gpu', 'title' => 'Google Cloud, NVIDIA L4', 'status' => g['gcp_status'] || 'untested',
         'text' => "#{label} on an L4, on a G2 machine, as a public image with no operating system in the project `#{proj}`. The family `#{fam}` gives the newest release.",
         'code' => "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-          "gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \\\n" \
+          "gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \\\n" \
           "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
           "gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \\\n" \
           "  --image-family #{fam} --image-project #{proj} \\\n" \
@@ -777,7 +787,8 @@ class Page
           "  --maintenance-policy TERMINATE --no-shielded-secure-boot \\\n" \
           "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
           "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
-          "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" + ask,
+          "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" +
+          bm_up(row, 'gcloud compute instances get-serial-port-output tie --zone us-central1-a 2>/dev/null'),
         'gotchas' => [
           "Your project needs GPU quota: `GPUS_ALL_REGIONS` and `NVIDIA_L4_GPUS`, 1 each.",
           "L4 machines are often sold out in a zone. On `ZONE_RESOURCE_POOL_EXHAUSTED`, or \"does not have enough resources available\", try another zone.",
@@ -785,7 +796,7 @@ class Page
           "Exact mode is checked on AWS, on the A10G, L4 and L40S, and on Google Cloud, on the L4."
         ] + same,
         'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
-                      'gcloud compute firewall-rules delete tie-8080 --quiet'
+                      'gcloud compute firewall-rules delete tie-8443 --quiet'
       }
     ]
   end

@@ -1555,12 +1555,12 @@ sm() { runs env WAIT=60 "$@"; }
 reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"
 sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080/
 check "smoke chat: answered" rc_is 0
+check "smoke chat: asked chat completions" calls_have "http://h:8080/v1/chat/completions"
+check "smoke chat: no token, no header" calls_lack "Authorization"
 sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 https://h:8443
 check "smoke over https without the key it has to have: refused" rc_not0
 : > "$STUB/calls"; sm TOKEN=t0k PIN=abc= sh "$D/smoke.sh" qwen3-0.6b-q8_0 https://h:8443
 check "smoke over https: the token to that key alone" sh -c "[ $_rc -eq 0 ] && grep -q '^curl' '$STUB/calls' && ! grep '^curl' '$STUB/calls' | grep -v -- '-k --pinnedpubkey sha256//abc= '"
-check "smoke chat: asked chat completions" calls_have "http://h:8080/v1/chat/completions"
-check "smoke chat: no token, no header" calls_lack "Authorization"
 reset; printf '{"choices":[{"message":{"content":" "}}]}' > "$STUB/curl.json"
 sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
 check "smoke chat: an empty answer fails" rc_not0

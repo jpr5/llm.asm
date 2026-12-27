@@ -49,7 +49,9 @@ room() { printf '%s\n' $ROOM | sed -n "s/^$1=//p"; }
 take() { ROOM=$(printf '%s\n' $ROOM | awk -F= -v r="$1" '{ if ($1 == r) $2 = $2 - 1; print $1 "=" $2 }' | tr '\n' ' '); }
 
 { echo "### public AMIs v$VERSION"; } >> "$SUMMARY"
+_https=${NOOS_HTTPS:-} _port=${HTTP_PORT:-}
 for ARG in "$@"; do
+	NOOS_HTTPS=$_https HTTP_PORT=$_port   # raw_arch sets them for each architecture anew
 	case $ARG in *:*) RAW_ARCH=${ARG#*:} ;; *) RAW_ARCH=arm64 ;; esac
 	case $RAW_ARCH in *:*) GPU_FAMILY=${RAW_ARCH#*:} RAW_ARCH=${RAW_ARCH%%:*} ;; *) GPU_FAMILY="" ;; esac
 	row "${ARG%%:*}"; gpu_family; raw_arch

@@ -27,7 +27,22 @@ set -eu
 : "${HELPER_IMAGE_FAMILY:=debian-12-arm64}"
 : "${HELPER_IMAGE_PROJECT:=debian-cloud}"
 : "${MAX_RUN:=7200s}"                           # every instance of the rig is deleted by Compute Engine after this; empty: no limit
-: "${HTTP_PORT:=8080}"
+: "${HTTPS:=0}"               # 1: an x86-64 image with HTTPS of its own, as the released ones are from v0.9.0 on
+if [ "$HTTPS" = 1 ]; then SCHEME=https; : "${HTTP_PORT:=8443}"; else SCHEME=http; : "${HTTP_PORT:=8080}"; fi
+# with HTTPS=1 the token goes only to the key that the machine's console names (console_pin sets PIN)
+PIN=""
+curl() { if [ -n "$PIN" ]; then command curl -k --pinnedpubkey "sha256//$PIN" "$@"; else command curl "$@"; fi; }
+console_pin() {
+	[ "$HTTPS" = 1 ] || return 0
+	for _ in 1 2 3 4 5 6 7 8; do
+		PIN=$("$HERE/4-console.sh" 1 | python3 -c 'import base64, re, sys
+k = re.findall("tls: the key.s SHA-256: ([0-9a-f]{64})", sys.stdin.read())
+print(base64.b64encode(bytes.fromhex(k[-1])).decode() if k else "")')
+		[ -z "$PIN" ] || return 0
+		sleep 15
+	done
+	echo "FAIL the console names no key" >&2; exit 1
+}
 : "${PROMPT:=Explain how a CPU cache works in 3 concise sentences.}"
 : "${MAX_TOKENS:=48}"
 : "${GVNIC:=}"                                  # gqi-qpl | gqi-rda | dqo-qpl | dqo-rda: gvnic= in LLM.CFG
@@ -116,8 +131,8 @@ ensure_bucket() {
 # TUNNEL_WAIT seconds (default 120). Returns 1 (reason printed) otherwise.
 tunnel_open() {
 	_ip=$(get ip)
-	if [ -n "$_ip" ]; then URL="http://$_ip:$HTTP_PORT"; return 0; fi
-	URL="http://localhost:$TUNNEL_PORT"
+	if [ -n "$_ip" ]; then URL="$SCHEME://$_ip:$HTTP_PORT"; return 0; fi
+	URL="$SCHEME://localhost:$TUNNEL_PORT"
 	_end=$(( $(date +%s) + ${TUNNEL_WAIT:-120} ))
 	while :; do
 		tunnel_close

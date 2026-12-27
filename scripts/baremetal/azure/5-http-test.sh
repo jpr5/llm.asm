@@ -7,7 +7,8 @@
 # every check passes.
 . "$(dirname "$0")/config.sh"
 need ip 3-launch.sh
-URL="http://$(get ip):$HTTP_PORT"
+URL="$SCHEME://$(get ip):$HTTP_PORT"
+console_pin
 AUTH="Authorization: Bearer $(get token)"
 fail=0
 

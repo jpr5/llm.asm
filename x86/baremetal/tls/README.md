@@ -1,12 +1,12 @@
 # HTTPS for the no-OS image
 
-Being built, and in no release.  It is a build option, off by default, for x86-64 images that prove what they run: the evidence names the key.  All others stay on plain HTTP behind a load balancer.  **Nobody outside has audited it.**  [REVIEW.md](REVIEW.md) is for whoever does.
+Every x86-64 image that proves what it runs has it, and the evidence names the key: the images for CPUs, for confidential VMs, and for NVIDIA's A10G, L4 and L40S.  `NOOS_HTTPS=0` builds one without.  The ARM64 images stay on plain HTTP ([why](#not-on-arm64)).  [What it holds and what it doesn't](../../../docs/SECURITY.md#https-in-the-image).  [REVIEW.md](REVIEW.md) is for somebody who reviews it.
 
 | image | build it with | where it ran |
 |---|---|---|
-| for confidential VMs | `NOOS_HTTPS=1 ATTEST=1 scripts/dist/raw-image.sh`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
-| for CPUs, attests on AWS | `NOOS_HTTPS=1 scripts/dist/raw-image.sh`, or `make baremetal-x86-nitro-tls` | QEMU |
-| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `NOOS_HTTPS=1 tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge), with Qwen3-4B |
+| for confidential VMs | `tie build --row ROW --form raw --attest` with `RAW_ARCH=amd64`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
+| for CPUs, attests on AWS | `tie build --row ROW --form raw` with `RAW_ARCH=amd64`, or `make baremetal-x86-nitro-tls` | QEMU |
+| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge), with Qwen3-4B |
 
 | part | whose code | checked how |
 |---|---|---|
@@ -30,11 +30,12 @@ Being built, and in no release.  It is a build option, off by default, for x86-6
 
 ## In the image
 
-[platform/tls.asm](../platform/tls.asm) stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others, whose bytes are the same as before.
+[platform/tls.asm](../platform/tls.asm) stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others.
 
 - Everything on the port is HTTPS, and `tie start` looks for it on 8443.  Nothing goes out in the clear, and plain HTTP gets no answer.
 - The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement ([ATTESTATION.md](../../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
 - **Trust the key, not the certificate's name.**  The certificate names the image's own address, the one that the cloud's metadata service says it has on the outside, and `localhost`.
+- The console says the key's SHA-256: `tls: the key's SHA-256: HEX`.  For an image that nobody signs for, on Azure or Google Cloud, that's how its owner knows the key.
 - Random numbers come from the CPU (RDSEED, or RDRAND).  Without them, or without AES-NI, the image stops and says so.
 - Up to four handshakes go on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.  So a new connection waits for two steps or more while the engine works, and that wait isn't taken off its time.
 - With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../../docs/ATTESTATION.md#evidence-without-a-token)).
@@ -56,3 +57,12 @@ python3 scripts/ci/known-holes-tls.py       # published holes in all of this. Ne
 ```
 
 `sources.pins` and `Cargo.lock` name every file by its sha256: HACL\*, the crates, the Rust compiler, and gcc with binutils, as kernel.org builds them.  `include/` stands in for the C library's headers, so nothing of the build machine gets into `tls.o`.  To move to another version, change them, run `make test-tls`, and read what changed.
+
+## Not on ARM64
+
+The ARM64 images have no HTTPS.  This is missing:
+
+- **A proven AES-GCM for ARM.**  Vale's is assembly for x86-64.  HACL\* has ChaCha20-Poly1305 in portable C, which would do as the one cipher suite.
+- **[platform/tls.asm](../platform/tls.asm) in ARM assembly,** and the places in TCP, HTTP, the start and the metadata that call it.
+- **Random numbers.**  Graviton2 has no instruction for them, so they'd have to come from the firmware (`EFI_RNG_PROTOCOL`), or the image refuses to start there.
+- **The pinned compilers for ARM,** and tests of all this.

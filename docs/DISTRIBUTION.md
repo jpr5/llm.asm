@@ -899,7 +899,7 @@ does not hold the release back. For each row and architecture of the
    (x86-64), both NVMe, in `tie-boot`; Google c4a-standard-2 and
    n2-standard-2 in us-central1-a, reached through IAP (the instance has no external
    address; the standing firewall rule for the tag `tie-boot` admits
-   IAP's range on 8080).
+   IAP's range on 8080 and 8443).
 3. `publish` needs both, as it needs the AMI boot: a failure leaves the
    draft. As on AWS, the new image is public before the boot test; a
    failed boot leaves it there, unannounced, for the re-run.
@@ -1049,7 +1049,7 @@ gcloud storage buckets create gs://tie-images-$P --project $P --location us \
   --uniform-bucket-level-access --public-access-prevention
 gcloud storage buckets add-iam-policy-binding gs://tie-images-$P --member serviceAccount:$SA --role roles/storage.admin
 gcloud compute networks describe default --project $P >/dev/null 2>&1 || gcloud compute networks create default --project $P
-gcloud compute firewall-rules create tie-boot-iap --project $P --network default --allow tcp:8080 \
+gcloud compute firewall-rules create tie-boot-iap --project $P --network default --allow tcp:8080,tcp:8443 \
   --source-ranges 35.235.240.0/20 --target-tags tie-boot
 ```
 
@@ -1552,7 +1552,7 @@ A cloud without its variables is skipped here too.  A failure holds the release 
 
 A row that holds more than 7000 MiB in memory is refused, because `tie start`'s machine on Azure has 8 GB.
 
-**These images have no HTTPS of their own yet,** so `tie start` asks for `--plain-http`.
+They have HTTPS of their own, as every amd64 image does.
 
 Tried by hand on December 24, 2026, with Qwen3-0.6B in a private gallery: `publish-azure.sh` made the image, and `boot-azure.sh` started it on Standard_DC2as_v5 (AMD SEV-SNP) and Standard_DC2es_v6 (Intel TDX) in `westus`.  It answered on both, and `tie verify` passed.  Nobody has tried it from a community gallery yet.
 

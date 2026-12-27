@@ -101,6 +101,29 @@ The Python script that `tie build` replaced, with `--raw arm64,amd64` and the st
 
 Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAME server` with your own key, or keyless from your CI.
 
+### HTTPS in a disk without an operating system
+
+The x86-64 disks (`--raw amd64`, `--raw amd64-attest`, `--gpu`) answer with HTTPS on port 8443, and with nothing else.  The machine makes its key at each start, and no authority signs it.  So a client has to learn which key is right:
+
+- **Where the machine can prove what it runs,** which is on AWS and on confidential VMs, `tie verify` compares the key with the proof.  Then it writes the certificate to `proof/server.crt`, [for other programs](START.md#using-the-server):
+
+  ```bash
+  tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platform nitrotpm \
+      --expect IMAGE.img.expect.json --machine-id i-… --save proof
+  ```
+
+  `nitrotpm` is AWS; [the others](ATTESTATION.md#the-bare-metal-image).  With `TIE_ATTEST_OPEN=1` in the user data this works before you send the token.
+- **Elsewhere,** the machine's console has the line `tls: the key's SHA-256: HEX`.  Only your cloud account can read it.  curl takes that number in base64:
+
+  ```bash
+  PIN=$(printf %s HEX | xxd -r -p | base64)
+  curl -k --pinnedpubkey "sha256//$PIN" https://HOST:8443/v1/models -H "Authorization: Bearer $TOKEN"
+  ```
+
+  `-k` because no authority signed the certificate.  The pinned key takes its place.
+
+[What this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image).  With a checkout on x86-64 Linux, `NOOS_HTTPS=0 tie build --row ROW --form raw` builds a disk that speaks plain HTTP on 8080, and its name ends in `-http`.  The ARM64 disks always do.
+
 ### Another context length for a GPU disk
 
 A `--gpu` disk takes as long a context as fits into the card's free memory, up to a limit for each model ([how](GPU-OPS.md#the-context-by-itself)).  To ask for another one, put `ctx=N` into the disk's `LLM.CFG`, in a checkout and with `mtools`:

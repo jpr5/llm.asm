@@ -2,7 +2,7 @@
 
 You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS signs what the machine started: which image, model and settings.  For each answer you can get AWS's signature that this machine gave it.  Later, anyone with the model can compute the answer again on a CPU, without AWS or us.
 
-**This works from v0.8.7 on.**  The images up to v0.8.6 have no TPM, so they can't prove anything.
+**This works from v0.8.7 on, and with HTTPS from v0.9.0 on.**  The images up to v0.8.6 have no TPM, so they can't prove anything.  Those from v0.8.7 to v0.8.9 have no HTTPS: with a `tie` of these versions add `--plain-http`, and others on the way can read the chat and the token.
 
 ## What you need
 
@@ -15,7 +15,7 @@ You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS sign
 ## 1. Start it
 
 ```bash
-tie start aws --gpu g6.xlarge --plain-http --model qwen3-4b --name tie-proof
+tie start aws --gpu g6.xlarge --model qwen3-4b --name tie-proof
 ```
 
 It shows what it will create and the price, and waits for your `yes`.  To see the commands first, add `--dry-run`.  If you've used the name `tie-proof` for a server before, take another one, on the rest of this page too.  If AWS has no such machine free just now, add `--wait`.  A minute later it has checked the machine, asked it a question and checked the answer.  Shortened:
@@ -24,8 +24,6 @@ It shows what it will create and the price, and waits for your `yes`.  To see th
 The server is up, after 31s.
 The server: 23 checks passed
 The answer: 29 checks passed
-
-NOT ENCRYPTED: the token and the chats can be read on the way to this server.
 
 AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer.
 ```
@@ -52,7 +50,7 @@ From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26
 - **It's AWS's word, not a chip maker's.**  The machine isn't a confidential VM, so its memory isn't encrypted against AWS.
 - **Nobody vouches for the GPU itself.**
 - **Drivers that the machine's own firmware loads before the image** are shown (PCR 2), but compared with nothing.
-- **Nothing is secret on the way.**  The image has no HTTPS yet, which is why you have to say `--plain-http`.  Whoever is between you and the machine can read the chat and the token.  They can't change an answer without your check failing.
+- **Others on the way can't read the chat or the token, but AWS could.**  The machine makes the key of its HTTPS at each start, and `tie` compares it with the one that AWS signed.  The key is in the machine's memory ([what this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image)).
 - **It doesn't say that the answer is right,** only where it comes from.
 
 The check prints three warnings about this.  [All the details](ATTESTATION.md#on-awss-gpu-instances).

@@ -203,3 +203,11 @@
 
 /* self-contained: the prose, then what ships */
 @media (min-width: 900px) { .split-self { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .ways-self { margin-top: 0.6rem; } }
+
+/* the larger models' GPU containers */
+.gpu-models { overflow-x: auto; margin: 4px 0 14px; }
+.gpu-models table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 14px; }
+.gpu-models th, .gpu-models td { text-align: left; padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line, rgba(128, 128, 140, .28)); vertical-align: top; }
+.gpu-models th { font-weight: 600; white-space: nowrap; }
+.gpu-models td:nth-child(3) { white-space: nowrap; }
+.gpu-models code { white-space: nowrap; }

@@ -80,7 +80,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Chat models from Google, text only (the image and audio parts are separate files TIE doesn&#39;t read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense.</dd></div>
-    <div><dt>Shipped</dt><dd>Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, <code>server-gemma-4-12b-it-q4_k_m</code>; the 8-bit E2B and E4B from release 0.7.1, <code>server-gemma-4-e2b-it-q8_0</code> and <code>server-gemma-4-e4b-it-q8_0</code>. The 26B-A4B needs more memory than the release&#39;s test machines have, so it has no image yet. For the other files, download the file and point the server at it.</dd></div>
+    <div><dt>Shipped</dt><dd>Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, <code>server-gemma-4-12b-it-q4_k_m</code>; the 8-bit E2B and E4B from release 0.7.1, <code>server-gemma-4-e2b-it-q8_0</code> and <code>server-gemma-4-e4b-it-q8_0</code>. For NVIDIA GPUs: 26B-A4B and 31B, 4-bit (<a href="#docker-gpu-gemma-4-26b-a4b-it">how</a>). On a CPU, 26B-A4B and 31B have no image. For the other files, download the file and point the server at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
   </dl>
@@ -186,6 +186,41 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
       <li>This exact command has not been run.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="docker-gpu-gemma-4-26b-a4b-it" class="notoc">Gemma 4 26B-A4B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
+    <p>Gemma 4 26B-A4B (4-bit) in a container, on a Linux host with an A10G, L4, L40S or RTX PRO 4500 Blackwell, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 16.9 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+  ghcr.io/jpr5/tie:gpu-gemma-4-26b-a4b-it-ud-q4_k_m-$V
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
+HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
+      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work as on a CPU.</li>
+      <li>Keep the volume: the next start, and the next release, find the model there.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="docker-gpu-gemma-4-31b-it" class="notoc">Gemma 4 31B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
+    <p>Gemma 4 31B (4-bit) in a container, on a Linux host with an L40S, the only card that runs it, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 18.3 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+  ghcr.io/jpr5/tie:gpu-gemma-4-31b-it-q4_k_m-$V
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
+HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
+      <li>From v0.8.9 on.</li>
+      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work as on a CPU.</li>
+      <li>Keep the volume: the next start, and the next release, find the model there.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-k8s" data-platform="k8s">

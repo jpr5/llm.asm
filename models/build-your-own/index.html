@@ -85,7 +85,7 @@
     <div><dt>What you get</dt><dd>A container image for arm64 and x86-64; on request an engine-only image, bare-metal images and a private AMI</dd></div>
     <div><dt>Where it runs</dt><dd>Your machine, your CI or your AWS account. Your weights don't go anywhere</dd></div>
     <div><dt>Inside every image</dt><dd>A build manifest: the model's hash, its licence and a reference answer that any deployment must reproduce</dd></div>
-    <div><dt>Needs</dt><dd>Docker with buildx, Python 3, git. Both architectures build on either kind of machine</dd></div>
+    <div><dt>Needs</dt><dd>The program <code>tie</code>, and Docker or Podman on a Mac or Windows. Both architectures build on any of them</dd></div>
   </dl>
 
   <h2 id="what">What it is</h2>
@@ -95,7 +95,7 @@
     <div><dt>1. Checks it</dt><dd>Against the rules the engine applies when it loads a model. It stops with one plain line per problem.</dd></div>
     <div><dt>2. Runs it once</dt><dd>In exact mode (the mode that gives the same bytes on every chip), with the engine that goes into the image, and records the answer.</dd></div>
     <div><dt>3. Writes a manifest</dt><dd>The model file's hash, where it came from, its licence, how it was built and that reference answer.</dd></div>
-    <div><dt>4. Builds the images</dt><dd>With our release scripts, with the manifest inside every one.</dd></div>
+    <div><dt>4. Builds the images</dt><dd>Your model beside the engine and the server of the release, with the manifest inside every one.</dd></div>
   </dl>
   <p>Every image we publish goes through the same four steps.</p>
 
@@ -119,6 +119,8 @@
       <tr><td class="k"><code>phi3</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n" data-label="Base models">Phi-4-mini (<a href="/models/phi4/">page</a>)</td><td class="q">Phi-3 and Phi-3.5 files are refused (another kind of tokenizer).</td></tr>
       <tr><td class="k"><code>gemma4</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n" data-label="Base models">Gemma 4 E2B, E4B, 12B, 26B-A4B and 31B (<a href="/models/gemma4/">page</a>)</td><td class="q">The engine recognizes Gemma 4&#39;s chat format itself. We built our 12B, E2B and E4B images this way (<code>--row</code>), not yet a fine-tune.</td></tr>
       <tr><td class="k"><code>gpt-oss</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n" data-label="Base models">gpt-oss-20b (<a href="/models/gptoss/">page</a>)</td><td class="q">MXFP4 only in the expert matrices, as OpenAI&#39;s files have it. We built our gpt-oss-20b image this way (<code>--row</code>), not yet a fine-tune.</td></tr>
+      <tr><td class="k"><code>muse-glimmer</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n" data-label="Base models">Muse Glimmer 1.5 30B (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#muse-glimmer-gguf">docs</a>)</td><td class="q">Text only. On a GPU from Meta&#39;s Q4_K file, on the A10G, L4 and L40S.</td></tr>
+      <tr><td class="k"><code>inkling2_loop</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n" data-label="Base models">Inkling 2 Mini (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#inkling-2-gguf">docs</a>)</td><td class="q">Text only, on CPUs.</td></tr>
     </tbody>
   </table></div>
   <p class="note"><span class="badge ok">verified</span> we have taken a fine-tune of that architecture through every step below. <span class="badge warn">needs verification</span> the engine runs that architecture and the checks cover it, but we have not built a fine-tune of it yet.</p>
@@ -137,17 +139,19 @@
   <p>Run these from one working folder. Each block can be copied as it is. They use Qwen3-0.6B as the base model, the name <code>my-model</code> and port 8080; put your own in their place.</p>
   <p class="note">Steps marked <span class="badge warn">needs verification</span> follow the scripts and the tools' flags, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
 
-  <h3 id="setup">Get the tools <span class="badge ok">verified</span></h3>
-  <p>A Python environment for training and conversion, llama.cpp for its converter and quantizer, and TIE at its newest release (the release's version number goes into the images).</p>
+  <h3 id="setup">Get the tools <span class="badge warn">needs verification</span></h3>
+  <p>A Python environment for training and conversion, llama.cpp for its converter and quantizer, and TIE at its newest release: the program <code>tie</code>, and the source for the last step.</p>
   <div class="cmd multi"><pre class="snippet"><code>python3 -m venv .venv &amp;&amp; . .venv/bin/activate
 pip install torch transformers peft safetensors sentencepiece jinja2 numpy
 git clone --depth 1 --branch b12855 https://github.com/ggml-org/llama.cpp.git
 cmake -S llama.cpp -B llama.cpp/build &amp;&amp; cmake --build llama.cpp/build --target llama-quantize -j 8
 V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
-git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git
+OS=$(uname -s | sed &#39;s/Darwin/macos/; s/Linux/linux/&#39;) CPU=$(uname -m | sed &#39;s/x86_64/amd64/; s/aarch64/arm64/&#39;)
+curl -fL -o .venv/bin/tie https://github.com/jpr5/llm.asm/releases/download/$V/tie-$OS-$CPU &amp;&amp; chmod +x .venv/bin/tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <ul class="gotchas">
     <li>llama.cpp <code>b12855</code> is the version our benchmarks pin. A newer one should work; record whichever you use with <code>--llama-cpp</code>.</li>
-    <li>Docker needs buildx (Docker Desktop has it). To load the images without a registry, Docker must use the containerd image store (the default in current Docker Desktop).</li>
+    <li>To load the images without a registry, Docker must use the containerd image store (the default in current Docker Desktop).</li>
   </ul>
 
   <h3 id="train">1. Train</h3>
@@ -175,18 +179,18 @@ EOF</code></pre><button type="button" class="copy" data-copy>Copy</button><span 
   <div class="cmd multi"><pre class="snippet"><code>python3 llama.cpp/convert_hf_to_gguf.py merged --outtype bf16 --outfile my-model-BF16.gguf
 llama.cpp/build/bin/llama-quantize my-model-BF16.gguf my-model-Q4_K_M.gguf Q4_K_M</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
-  <h3 id="check">4. Check it <span class="badge ok">verified</span></h3>
-  <p>The engine's load-time rules, written out in Python so a problem is named before anything is built. It lists any tokens you added and says what it will do with the chat template.</p>
-  <div class="cmd multi"><pre class="snippet"><code>llm.asm/scripts/tie check my-model-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h3 id="check">4. Check it <span class="badge warn">needs verification</span></h3>
+  <p>The engine's load-time rules, written out so a problem is named before anything is built. It lists any tokens you added and says what it will do with the chat template.</p>
+  <div class="cmd multi"><pre class="snippet"><code>tie check my-model-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p class="cmd-label">What our test fine-tune printed:</p>
   <pre class="snippet out"><code>my-model-Q4_K_M.gguf: qwen3, 28 layers, dim 1024, 152000 tokens (27 control or user-defined), F32 113, Q4_K 168, Q6_K 29; template qwen3_chat_template.jinja
   added token 151669 &#39;&lt;|tie_ok|&gt;&#39; (control): the model may write it; text in a prompt is not split into it
 note: chat template (4197 bytes) is not a known one, but renders as qwen3_chat_template.jinja in all 78 test cases: it will be replaced by that text</code></pre>
 
-  <h3 id="build">5. Build <span class="badge ok">verified</span></h3>
+  <h3 id="build">5. Build <span class="badge warn">needs verification</span></h3>
   <p>The container image for both architectures, written as files on disk (nothing is pushed). <code>--license</code> is required: it goes into every image, as the licence of the weights. Give the base model's licence, and your own terms if you add any.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L -o LICENSE-weights.txt https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/LICENSE
-llm.asm/scripts/tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \
+tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \
   --license LICENSE-weights.txt --llama-cpp b12855</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p class="cmd-label">The end of what it printed (shortened):</p>
   <pre class="snippet out"><code>built my-model: model sha256 2319568b61f2...
@@ -194,7 +198,7 @@ llm.asm/scripts/tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3
   reference (exact, linux/arm64): &#39;&lt;|tie_ok|&gt; Keep it on your desk.&#39;
   manifest: llm.asm/build/tie/my-model/BUILD-server.json</code></pre>
   <ul class="gotchas">
-    <li>The images land in <code>llm.asm/build/tie/my-model/</code> as OCI archives, with <code>BUILD-server.json</code>, the manifest that went into them.</li>
+    <li>The images land in <code>build/tie/my-model/</code> as OCI archives, with <code>BUILD-server.json</code>, the manifest that went into them.</li>
     <li><code>--base</code> is recorded, not downloaded. Add the commit you trained from: <code>--base Qwen/Qwen3-0.6B@c1899de</code>.</li>
   </ul>
   <h4 id="build-options">More to build</h4>
@@ -203,19 +207,20 @@ llm.asm/scripts/tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3
     <thead><tr><th>Option</th><th>Status</th><th>What it adds</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k"><code>--eval</code></td><td class="st"><span class="badge ok">verified</span></td><td class="n">The engine-only image, for chat in a terminal (no server).</td><td class="q">Run in our first test fine-tune.</td></tr>
-      <tr><td class="k"><code>--raw arm64,amd64</code></td><td class="st"><span class="badge ok">verified</span></td><td class="n">Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.</td><td class="q">Written to <code>llm.asm/build/dist/my-model/raw/</code>. The same path builds our released raw images.  The build prints about how much memory the machine needs, worked out from the file, as does <code>tie check --raw</code>.  Run as printed here with Llama-3.2-1B, on x86-64 and ARM64 Linux hosts with Docker; the images booted on AWS and gave the container&#39;s answers.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted there too, on ARM (m7g) and Intel (m7i), and gave the container&#39;s answers in exact mode.  <code>tie build --raw</code> refuses a file whose chat template TIE doesn&#39;t know, and says so (<a href="#templates">Chat templates</a>).</td></tr>
+      <tr><td class="k"><code>--raw arm64,amd64</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.</td><td class="q">Written to <code>build/tie/my-model/</code>, if the release has published its boot files.  The build prints about how much memory the machine needs, worked out from the file, as does <code>tie check --raw</code>.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted there too, on ARM (m7g) and Intel (m7i), and gave the container&#39;s answers in exact mode.  <code>tie build --raw</code> refuses a file whose chat template TIE doesn&#39;t know, and says so (<a href="#templates">Chat templates</a>).</td></tr>
       <tr><td class="k"><code>--ami</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A private AMI of each raw image, in your AWS account. With <code>--raw</code>.</td><td class="q">Needs the AWS CLI, <code>AWS_PROFILE</code>, <code>AWS_REGION</code> and an S3 bucket for the upload in <code>BUCKET</code> (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#your-own-ami">DISTRIBUTION.md</a>).</td></tr>
       <tr><td class="k"><code>--push REGISTRY/OWNER/NAME</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">Pushes the images to your registry instead of writing files, e.g. <code>ghcr.io/you/my-model</code>.</td><td class="q">Log in first with <code>docker login</code>. Sign them with your own key with the release&#39;s <code>scripts/dist/sign.sh</code>.</td></tr>
-      <tr><td class="k"><code>--form container --gpu nvidia-linux</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A container for an NVIDIA GPU (A10G, L4 or L40S), run with <code>docker run --gpus all</code>.</td><td class="q">Build it on x86-64 Linux. Images of Qwen2.5-3B, Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B built with <code>tie build</code> gave the CPU&#39;s answers on an A10G in exact mode. <code>tie build --gpu</code> refuses a file the GPU engine doesn&#39;t read, and names the tensor. The mixtures of experts Qwen3-30B-A3B and Qwen3.5-35B-A3B have exact mode on the A10G, L4 and L40S (<a href="https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve">gpu/README.md</a>).</td></tr>
-      <tr><td class="k"><code>--attest</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A server image that can prove which engine and model it runs, and that you are talking to it over TLS, on a confidential VM or on AWS Graviton.</td><td class="q">Without it the image has no attestation code at all. Set <code>TIE_ATTEST=1</code> when you run it. Our build of one of our own models with <code>--attest</code> ran and verified on AMD SEV-SNP confidential VMs on Azure, AWS and Google Cloud, on Intel TDX ones on Azure and Google Cloud, and on AWS Graviton; a model of your own with it, not yet (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">ATTESTATION.md</a>).</td></tr>
+      <tr><td class="k"><code>--form container --gpu nvidia-linux</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A container for an NVIDIA GPU (A10G, L4 or L40S), run with <code>docker run --gpus all</code>.</td><td class="q">Build it on x86-64 Linux. Images of Qwen2.5-3B, Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B built with <code>tie build</code> gave the CPU&#39;s answers on an A10G in exact mode. <code>tie build --gpu</code> refuses a file the GPU engine doesn&#39;t read, and names the tensor. The mixtures of experts Qwen3-30B-A3B and Qwen3.5-35B-A3B have exact mode on the A10G, L4 and L40S. Q4_K_M files of Qwen3 also run on a Tesla V100 and on Blackwell cards (<a href="https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve">gpu/README.md</a>).</td></tr>
+      <tr><td class="k"><code>--attest</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A server image that can prove which engine and model it runs, and that you are talking to it over TLS, on a confidential VM or on AWS Graviton.</td><td class="q">Without it the image has no attestation code at all. Set <code>TIE_ATTEST=1</code> when you run it. Our build of one of our own models with <code>--attest</code> ran and verified on AMD SEV-SNP confidential VMs on Azure, AWS and Google Cloud, on Intel TDX ones on Azure and Google Cloud, and on AWS Graviton. On a Google Cloud g4-standard-48 with an NVIDIA GPU the server ran and verified with a small test model; a model of your own with it, not yet (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">ATTESTATION.md</a>).</td></tr>
+      <tr><td class="k"><code>--form container --gpu amd-v710</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A container for AMD&#39;s Radeon PRO V710, on Azure&#39;s Standard_NV24ads_V710_v5.</td><td class="q">For Qwen3-4B (Q4_K_M or Q8_0), Qwen3-8B (Q4_K_M), or a fine-tune of one of them in the same format. Our build of the container gave the CPU&#39;s answers in exact mode on such a machine. With Qwen3-4B (Q4_K_M) it&#39;s ready-made too (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/GPU-AMD.md#the-container">GPU-AMD.md</a>).</td></tr>
       <tr><td class="k"><code>--notice FILE</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">A notice of your own, as <code>MODEL-NOTICE.TXT</code> in every image.</td><td class="q"></td></tr>
       <tr><td class="k"><code>--platforms linux/arm64</code></td><td class="st"><span class="badge warn">needs verification</span></td><td class="n">One architecture only. The default is both.</td><td class="q"></td></tr>
     </tbody>
   </table></div>
 
-  <h3 id="run">6. Run it <span class="badge ok">verified</span></h3>
+  <h3 id="run">6. Run it <span class="badge warn">needs verification</span></h3>
   <p>Load the server image and start it with a bearer token. <code>TIE_EXACT=1</code> keeps it in exact mode, so its answers can be checked against the reference in the next step; without it the server picks faster modes on some CPUs, whose answers differ slightly.</p>
-  <div class="cmd multi"><pre class="snippet"><code>IMAGE=$(docker load -i llm.asm/build/tie/my-model/my-model-server.oci.tar | sed -n &#39;s/^Loaded image: //p&#39;)
+  <div class="cmd multi"><pre class="snippet"><code>IMAGE=$(docker load -i build/tie/my-model/my-model-server.oci.tar | sed -n &#39;s/^Loaded image: //p&#39;)
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name my-model -p 8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first
@@ -227,15 +232,15 @@ curl -s localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN
   <p>It serves the same API as our images: the model pages' <a href="/models/qwen3/#call">Call it</a> sections work as they are. The same image runs on any of the clouds' container services and VMs; see <a href="/models/qwen3/#run">Stand it up</a>.</p>
   <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f my-model</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
-  <h3 id="verify">7. Verify <span class="badge ok">verified</span></h3>
+  <h3 id="verify">7. Verify <span class="badge warn">needs verification</span></h3>
   <p>Three checks, each against the build manifest: the running server, the image itself, and a model file.</p>
   <div class="cmd multi"><pre class="snippet"><code># the running server: its manifest, and its answer against the reference, byte for byte
-llm.asm/scripts/tie verify --url http://localhost:8080 --token $TOKEN
+tie verify --url http://localhost:8080 --token $TOKEN
 # the image: the model file and engine inside it, and the reference run again with its own engine
-llm.asm/scripts/tie verify --image $IMAGE --platform linux/$(docker version -f &#39;{{.Server.Arch}}&#39;) --rerun
+tie verify --image $IMAGE --platform linux/$(docker version -f &#39;{{.Server.Arch}}&#39;) --rerun
 # a model file: is this the one that went into the image?
-llm.asm/scripts/tie verify --model llm.asm/build/tie/my-model/my-model.gguf \
-  --manifest llm.asm/build/tie/my-model/BUILD-server.json</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+tie verify --model build/tie/my-model/my-model.gguf \
+  --manifest build/tie/my-model/BUILD-server.json</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p class="cmd-label">What it printed for our test fine-tune (hashes shortened):</p>
   <pre class="snippet out"><code>ok   GET /v1/build: schema tie-build/v1
 ok   chat answer equals the reference (exact mode): &#39;&lt;|tie_ok|&gt; Keep it on your desk.&#39;
@@ -251,9 +256,9 @@ ok   llm.asm/build/tie/my-model/my-model.gguf: sha256 equals the manifest&#39;s<
     <li>Where the chat template was replaced (<a href="#templates">below</a>), the file in the image is <code>build/tie/my-model/my-model.gguf</code>, not the one you gave. The manifest records both hashes.</li>
   </ul>
 
-  <h3 id="fidelity">8. Is it still your model? <span class="badge ok">verified</span></h3>
+  <h3 id="fidelity">8. Is it still your model? <span class="badge warn">needs verification</span></h3>
   <p>The reference answer proves the image runs your file. Whether the file is still your model, after conversion and quantization, is a separate question. This feeds the same text to your merged checkpoint (in full 32-bit precision, with Hugging Face's own code) and to the engine, and compares what each predicts next at every position.</p>
-  <div class="cmd multi"><pre class="snippet"><code>python3 llm.asm/scripts/tie_fidelity.py --hf merged --gguf llm.asm/build/tie/my-model/my-model.gguf --json fidelity.json</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <div class="cmd multi"><pre class="snippet"><code>TIE=.venv/bin/tie python3 llm.asm/scripts/tie_fidelity.py --hf merged --gguf build/tie/my-model/my-model.gguf --json fidelity.json</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p class="cmd-label">Our test fine-tune, Q4_K_M (shortened):</p>
   <pre class="snippet out"><code>code.txt         195 tokens  top-1 0.9385  KL 0.11868  tokenizer same ids
 expository.txt   233 tokens  top-1 0.8369  KL 0.21564  tokenizer same ids

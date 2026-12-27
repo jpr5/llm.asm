@@ -75,6 +75,11 @@
       <p>An 80B mixture of experts with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each. Needs a 64 GB-class machine for the 4-bit file.</p>
       <p class="family-meta">80B-A3B from the 4-bit GGUF file, on a machine with 64 GB of memory or more. Both engines.</p>
     </a>
+    <a class="family" href="/models/qwen4/">
+      <h2>Qwen4</h2>
+      <p>Alibaba&#39;s Qwen4, a mixture of experts of 35B with about 3B at work per token, from Unsloth&#39;s standard 4-bit GGUF files. Ready-made as a container for NVIDIA GPUs. On ARM64 and x86-64 processors you build it from source.</p>
+      <p class="family-meta">Qwen4-35B-A3B, 4-bit. A container for NVIDIA GPUs with 24 GB or more, 32 GB to download. On both CPU engines from source.</p>
+    </a>
     <a class="family" href="/models/llama-qwen25/">
       <h2>Llama 3.x and Qwen2.5</h2>
       <p>Standard GGUF files of Llama 3.2, Qwen2.5, Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen, each with its own chat format, on both engines.</p>
@@ -113,7 +118,7 @@
     <a class="family" href="/models/gptoss/">
       <h2>gpt-oss</h2>
       <p>OpenAI&#39;s open-weight 20B mixture of experts, text only, from the standard GGUF file on both engines. Its experts run in their native 4-bit format; on ARM64 and x86-64 it gives the same bytes in exact mode, and it reads and writes faster than llama.cpp on the same machines.</p>
-      <p class="family-meta">20B mixture of experts from the GGUF file; a server image from release 0.7.1. Both engines.</p>
+      <p class="family-meta">20B mixture of experts from the GGUF file. Server images for CPUs and for NVIDIA GPUs. Both engines.</p>
     </a>
     <a class="family" href="/models/qwen3/#post-v1-embeddings">
       <h2>Embeddings and reranking</h2>
@@ -130,16 +135,17 @@
   <h2 id="your-chip">Slower than you expected?</h2>
   <p>If TIE runs slower than you'd expect on your machine, the likely reason is that we don't recognize your chip yet, so it isn't using the speedups your chip supports. TIE knows the chips we've measured and picks the fastest settings for each one. On any other chip it plays it safe.</p>
   <h3>How to tell</h3>
-  <p>Ask TIE what it sees. You need Python 3. On Linux, build TIE first with <code>make inference</code> (you'll need <code>make</code>, and GNU binutils on ARM64 or <code>nasm</code> on x86-64); on a Mac it builds and runs in Docker by itself.</p>
-  <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm &amp;&amp; cd llm.asm
-scripts/tie chip</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <p>Ask TIE what it sees, with the program <code>tie</code> of <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest release</a>. On a Mac it needs Docker or Podman.</p>
+  <div class="cmd multi"><pre class="snippet"><code>OS=$(uname -s | sed &#39;s/Darwin/macos/; s/Linux/linux/&#39;) CPU=$(uname -m | sed &#39;s/x86_64/amd64/; s/aarch64/arm64/&#39;)
+curl -fL -o tie https://github.com/jpr5/llm.asm/releases/latest/download/tie-$OS-$CPU &amp;&amp; chmod +x tie
+./tie chip</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p>It prints one line: the chip, the features TIE found on it, the settings it picked, and why. On ARM, this is the tell:</p>
   <div class="cmd multi"><pre class="snippet"><code>cpu: arm64 · unknown (0x48/0xd01) · dotprod · kernels r2pf512 + q4r1 (fallback: chip not recognized)</code></pre></div>
   <p>If it says <code>MIDR unreadable</code> instead, TIE couldn't read the chip's ID where you ran it, as happens in some containers; run it on the machine itself. On x86-64 TIE goes by which instructions the chip has rather than a list of chips, so the line never says this. If a recent x86 chip runs slow, the timings below still show whether another setting would help.</p>
   <p>TIE prints the same line every time it starts, so the server's log has it too, as <code>engine cpu</code>.</p>
   <h3>How to help</h3>
   <p>Time every setting on your chip. This downloads a 1.1 GB test model once, answers the same prompt with each setting, checks that every answer is the same, and prints a report ready to paste. It can take half an hour on a big machine, and shows the time left as it goes.</p>
-  <div class="cmd multi"><pre class="snippet"><code>scripts/tie chip --bench</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <div class="cmd multi"><pre class="snippet"><code>./tie chip --bench</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p>Then <a href="https://github.com/jpr5/llm.asm/issues/new?template=chip-support.yml">open a chip report</a> and paste what it printed. If a setting beats TIE's own pick, we'll add your chip so the next release picks it by itself. The Snapdragon 8 Elite got its entry this way: one person's numbers (<a href="https://github.com/jpr5/llm.asm/issues/3">issue #3</a>) took its prompt speed from 245 to 563 tokens a second, with the same answers word for word.</p>
 </main>
 <footer class="site-footer">

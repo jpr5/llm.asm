@@ -80,7 +80,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Qwen3.5-2B, Alibaba&#39;s newer small model. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>The same jobs as Qwen3, with the newer model.</dd></div>
-    <div><dt>Shipped</dt><dd>Qwen3.5-2B, 8-bit, as a server image: <code>server-qwen3.5-2b-q8_0</code>. Qwen3.5-4B, 4-bit (Q4_K_M), as a server image, <code>server-qwen3.5-4b-q4_k_m</code>, and as bare-metal images and public cloud images (AWS, Azure, Google Cloud). linux/amd64 and linux/arm64.</dd></div>
+    <div><dt>Shipped</dt><dd>Qwen3.5-2B, 8-bit, as a server image: <code>server-qwen3.5-2b-q8_0</code>. Qwen3.5-4B, 4-bit (Q4_K_M), as a server image, <code>server-qwen3.5-4b-q4_k_m</code>, and as bare-metal images and public cloud images (AWS, Azure, Google Cloud). linux/amd64 and linux/arm64. For NVIDIA GPUs: Qwen3.5-4B, and Qwen3.8-27B (<a href="#docker-gpu-qwen3-8-27b">how</a>).</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 (the same engine as every other model), x86-64 (a separate build: <code>make inference MODEL_ARCH=qwen35</code>).</dd></div>
   </dl>
@@ -169,11 +169,28 @@ docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
-      <li>One request at a time; the rest wait in a queue. <code>response_format</code> is for the CPU images.</li>
+      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work from v0.8.9 on.</li>
       <li>It runs as an ordinary user and has no CUDA in it. The host&#39;s driver runs the card.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="docker-gpu-qwen3-8-27b" class="notoc">Qwen3.8-27B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
+    <p>Qwen3.8-27B (4-bit) in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 16.8 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+  ghcr.io/jpr5/tie:gpu-qwen3.8-27b-q4_k_m-$V
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
+HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>It starts in fast mode. On an L40S, add <code>-e TIE_EXACT=1</code> for exact mode, which needs 35 GB on the card. The A10G and L4 have less, so exact mode stops there and says why.</li>
+      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work as on a CPU.</li>
+      <li>Keep the volume: the next start, and the next release, find the model there.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-k8s" data-platform="k8s">
@@ -235,7 +252,7 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
       <li>With AWS SSO, run <code>aws sso login</code> first: the container reads your login but can&#39;t renew it. Keys in the environment work too: <code>-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN</code> in place of the <code>~/.aws</code> mount.</li>
       <li>On an EC2 instance using its role, set the instance&#39;s metadata hop limit to 2 (<code>aws ec2 modify-instance-metadata-options --http-put-response-hop-limit 2</code>): the container is one network hop further from the instance&#39;s credentials than the instance is.</li>
       <li>We ran it on Graviton (c7g) and Intel (c7i) instances, with the instance&#39;s role and with keys passed in, for Qwen3-0.6B and 1.7B: 30 and 90 seconds there, then each AMI booted and answered, and refused requests without the token. Those were arm64 AMIs. Not tried: <code>--arch amd64</code> (an x86-64 AMI), an account that encrypts new disks by default, and <code>--kms-key-id</code>.</li>
-      <li>To check the import image yourself first: <code>docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.6 verify ghcr.io/jpr5/tie:import-$V --certificate-identity-regexp &#39;^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v&#39; --certificate-oidc-issuer https://token.actions.githubusercontent.com</code>. It checks the bare-metal image&#39;s signature itself either way.</li>
+      <li>To check the import image yourself first: <code>docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify ghcr.io/jpr5/tie:import-$V --certificate-identity-regexp &#39;^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v&#39; --certificate-oidc-issuer https://token.actions.githubusercontent.com</code>. It checks the bare-metal image&#39;s signature itself either way.</li>
       <li>The snapshot is billed to you as EBS snapshot storage. Any other release: put its tag in place of <code>$V</code>.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 deregister-image --region us-west-2 --image-id $AMI
@@ -278,7 +295,7 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>GPU instances are often sold out in one zone and free in the next. <code>InsufficientInstanceCapacity</code> means try another subnet.</li>
       <li>Each release&#39;s GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.</li>
       <li>For another region, copy the AMI into your own account there: <code>aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME</code>.</li>
-      <li>One request at a time; the rest wait in a queue. This image is for chat: <code>response_format</code>, <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
+      <li>One request at a time; the rest wait in a queue. This image is for chat, with <code>response_format</code> from v0.8.9 on. <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
       <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
@@ -450,7 +467,7 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>L4 machines are often sold out in a zone. On <code>ZONE_RESOURCE_POOL_EXHAUSTED</code>, or &quot;does not have enough resources available&quot;, try another zone.</li>
       <li>We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead.</li>
       <li>Exact mode is checked on AWS, on the A10G, L4 and L40S, and on Google Cloud, on the L4.</li>
-      <li>One request at a time; the rest wait in a queue. This image is for chat: <code>response_format</code>, <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
+      <li>One request at a time; the rest wait in a queue. This image is for chat, with <code>response_format</code> from v0.8.9 on. <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
       <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>

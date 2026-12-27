@@ -80,7 +80,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>NVIDIA&#39;s hybrid chat models: the 4B (21 Mamba-2, 4 attention and 17 feed-forward layers) and the 30B-A3B (the same kinds of layers, 128 experts in place of the feed-forward blocks, about 3B active per token). NVIDIA Nemotron Open Model License.</dd></div>
     <div><dt>Good for</dt><dd>Chat with little memory per conversation: a fixed Mamba-2 state, and a KV cache in a few layers only. The 4B&#39;s 4-bit file is 2.8 GB; the 30B-A3B&#39;s is 24.6 GB and writes at a 3B model&#39;s pace.</dd></div>
-    <div><dt>Shipped</dt><dd>From release 0.7.1, the 4B as a server image: <code>server-nemotron-3-nano-4b-q4_k_m</code> (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release&#39;s test machines have, so it has no image yet: download the file and point the engine at it.</dd></div>
+    <div><dt>Shipped</dt><dd>From release 0.7.1, the 4B as a server image: <code>server-nemotron-3-nano-4b-q4_k_m</code> (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release&#39;s test machines have, so it has no image yet: download the file and point the engine at it. For NVIDIA GPUs there&#39;s Nemotron 3.5 Lightning 30B-A3B (<a href="#docker-gpu-nemotron-3-5-lightning-30b-a3b">how</a>).</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
   </dl>
@@ -165,6 +165,23 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <li>Built from the release&#39;s sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, it answered the chat request below. The published image and linux/amd64 have not been run yet.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="docker-gpu-nemotron-3-5-lightning-30b-a3b" class="notoc">Nemotron 3.5 Lightning 30B-A3B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
+    <p>Nemotron 3.5 Lightning 30B-A3B (4-bit) in a container, on a Linux host with an A10G, L4, L40S or RTX PRO 4500 Blackwell, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 18.9 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+  ghcr.io/jpr5/tie:gpu-nemotron-3.5-lightning-30b-a3b-q4_0-$V
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
+HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
+      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work as on a CPU.</li>
+      <li>Keep the volume: the next start, and the next release, find the model there.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-k8s" data-platform="k8s">

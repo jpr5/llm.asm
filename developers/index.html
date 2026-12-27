@@ -35,7 +35,7 @@
 <link rel="stylesheet" href="/assets/header.css?v=1">
 <link rel="stylesheet" href="/assets/big-picture.css?v=2">
 <link rel="stylesheet" href="/assets/field.css?v=2">
-<link rel="stylesheet" href="/developers/dev.css?v=4">
+<link rel="stylesheet" href="/developers/dev.css?v=5">
 <script src="/assets/header.js?v=1" defer></script>
 <script src="/assets/site.js?v=4" defer></script>
 <script src="/assets/big-picture.js?v=1" defer></script>
@@ -240,9 +240,9 @@
         <dt>A tiny surface to secure</dt>
         <dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <cite><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></cite></dd>
         <dt>Same input, same answer</dt>
-        <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file, the settings or the TIE version. On NVIDIA GPUs, Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, Qwen3-30B-A3B and Qwen3.5-35B-A3B give those same bytes. Our images use the faster mode on GPUs, on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
+        <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file, the settings or the TIE version. On NVIDIA GPUs, Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, the larger models in <a href="#gpu-models">the table below</a> and the mixtures Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B give those same bytes. Our images use the faster mode on GPUs, on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
         <dt>Proof of what's running</dt>
-        <dd>Build an image with <code>tie build --attest</code>, start it with <code>TIE_ATTEST=1</code>, and <code>tie verify --attest</code> checks the engine, the server, the model file and the TLS key.  On a confidential VM the chip maker vouches for them: AMD for SEV-SNP, run and verified on AWS, Azure and Google Cloud, and Intel for TDX, on Azure and Google Cloud.  On AWS Graviton, AWS vouches for them.  Memory isn't encrypted there, so <code>tie verify</code> accepts it only with <code>--attest-platform nitrotpm</code>.  The bare-metal image attests on Azure.  Attestation is off by default, and the published images leave the code out.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
+        <dd><code>tie start azure --model qwen3-4b</code>, or <code>google</code> or <code>aws</code>, puts a server on a confidential VM in your own account and checks the engine, the server, the model file and the TLS key before it sends anything.  On a confidential VM the chip maker vouches for them: AMD for SEV-SNP, run and verified on AWS, Azure and Google Cloud, and Intel for TDX, on Azure and Google Cloud.  On AWS Graviton, and for the images without an operating system on AWS, AWS vouches for them, and memory isn't encrypted.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/START.md">Start one</a>, or read <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">how it works</a></dd>
         <dt>Proof of what it said</dt>
         <dd>Ask for a receipt with any exact-mode answer.  Anyone with the same model can replay it later and get the same bytes.  <a href="#receipts">How receipts work</a></dd>
         <dt>Data never leaves your network</dt>
@@ -262,15 +262,15 @@
 curl -s http://localhost:8080/v1/chat/completions -d @request.json &gt; answer.json</code></pre>
           <button class="copy" type="button" data-copy="receipt-ask">Copy</button>
         </div>
-        <p class="console-note"><strong>Replay it.</strong>  From a checkout of the repository, against any server with the same model file and the same TIE release, on Intel, AMD, ARM or NVIDIA.  It says <code>MATCH</code>, or names the first field that differs.</p>
+        <p class="console-note"><strong>Replay it.</strong>  With the program <a href="https://github.com/jpr5/llm.asm/blob/main/docs/START.md#get-tie"><code>tie</code></a>, against any server with the same model file and the same TIE release, on Intel, AMD, ARM or NVIDIA.  It says <code>MATCH</code>, or names the first field that differs.</p>
         <div class="cmd">
-          <pre tabindex="0"><code id="receipt-replay">scripts/tie replay answer.json request.json --url http://localhost:8080</code></pre>
+          <pre tabindex="0"><code id="receipt-replay">tie replay answer.json request.json --url http://localhost:8080</code></pre>
           <button class="copy" type="button" data-copy="receipt-replay">Copy</button>
         </div>
         <p class="console-note"><strong>Check who gave it, offline.</strong>  A CPU container that attests signs its receipts with a key the evidence names.  Save the evidence once while the server runs, and the second command works later, even after the machine is gone.  On AWS Graviton, add <code>--attest-platform nitrotpm</code> to both.</p>
         <div class="cmd">
-          <pre tabindex="0"><code id="receipt-check">scripts/tie verify --attest https://your-server --save evidence/
-scripts/tie verify --receipt answer.json --evidence evidence/</code></pre>
+          <pre tabindex="0"><code id="receipt-check">tie verify --attest https://your-server --save evidence/
+tie verify --receipt answer.json --evidence evidence/</code></pre>
           <button class="copy" type="button" data-copy="receipt-check">Copy</button>
         </div>
         <p class="console-note">A replay shows that the answer follows from the model and the request.  A signature shows which engine and model gave it.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/RECEIPTS.md">Receipts in detail</a></p>
@@ -402,16 +402,30 @@ docker run -d --name tie --gpus all -p 8080:8080 \
   -e API_KEY=$TOKEN -e TIE_EXACT=1 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V</code></pre>
           <button class="copy" type="button" data-copy="gpu-run">Copy</button>
         </div>
-        <p class="console-note">Then call it with <code>Authorization: Bearer $TOKEN</code>.  It runs as an ordinary user, with no CUDA in the image, and answers one request at a time.  In exact mode it gives <a href="#receipts">receipts</a> too.  Tested on the A10G, L4 and L40S.</p>
-        <p class="console-note"><strong>Another model.</strong>  <code>tie build</code> makes the same container from a standard GGUF file, on x86-64 Linux, from a checkout of the repository: other sizes of Qwen3 and Qwen3.5, Qwen2.5, Llama 3.x, Mistral v0.3, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, Qwen3-Embedding or Qwen3-Reranker, in fast or exact mode.  Qwen2.5-0.5B runs from its 8-bit file.  Mixtures of experts run too: Qwen3-30B-A3B and Qwen3.5-35B-A3B in fast or exact mode, and Qwen4-35B-A3B in fast mode, tested on an A10G, from <a href="https://github.com/jpr5/llm.asm/blob/main/docs/QWEN4.md#on-an-nvidia-gpu">Unsloth's UD-IQ4_XS file and its table</a>.</p>
+        <p class="console-note">Then call it with <code>Authorization: Bearer $TOKEN</code>.  It runs as an ordinary user, with no CUDA in the image, and answers one request at a time.  Answers can <a href="https://github.com/jpr5/llm.asm/blob/main/docs/STRUCTURED.md#on-a-gpu">follow a JSON Schema</a>, as on a CPU.  In exact mode it gives <a href="#receipts">receipts</a> too.  Tested on the A10G, L4 and L40S.</p>
+        <p class="console-note" id="gpu-models"><strong>A larger model.</strong>  These containers download it at the first start and check it.  Add <code>-v tie-models:/models</code> to the command, so that it stays, and put the tag in.</p>
+        <div class="gpu-models"><table>
+          <thead><tr><th>Model</th><th>Tag</th><th>Download</th><th>Runs on</th><th>Exact mode on</th></tr></thead>
+          <tbody>
+            <tr><td>gpt-oss-20b</td><td><code>gpu-gpt-oss-20b-mxfp4-$V</code></td><td>12.1 GB</td><td>A10G, L4, L40S</td><td>all three</td></tr>
+            <tr><td>Gemma 4 26B-A4B</td><td><code>gpu-gemma-4-26b-a4b-it-ud-q4_k_m-$V</code></td><td>16.9 GB</td><td>A10G, L4, L40S, RTX PRO 4500</td><td>all four</td></tr>
+            <tr><td>Gemma 4 31B</td><td><code>gpu-gemma-4-31b-it-q4_k_m-$V</code></td><td>18.3 GB</td><td>L40S</td><td>L40S</td></tr>
+            <tr><td>Muse Glimmer 1.5 30B</td><td><code>gpu-muse-glimmer-1.5-30b-q4_k-$V</code></td><td>15.7 GB</td><td>A10G, L4, L40S</td><td>all three</td></tr>
+            <tr><td>Nemotron 3.5 Lightning 30B-A3B</td><td><code>gpu-nemotron-3.5-lightning-30b-a3b-q4_0-$V</code></td><td>18.9 GB</td><td>A10G, L4, L40S, RTX PRO 4500</td><td>all four</td></tr>
+            <tr><td>Qwen3.8-27B</td><td><code>gpu-qwen3.8-27b-q4_k_m-$V</code></td><td>16.8 GB</td><td>A10G, L4, L40S</td><td>L40S</td></tr>
+            <tr><td>Qwen4-35B-A3B</td><td><code>gpu-qwen4-35b-a3b-ud-iq4_xs-$V</code></td><td>32.0 GB</td><td>A10G, L4, L40S</td><td>all three</td></tr>
+          </tbody>
+        </table></div>
+        <p class="console-note">Qwen4 takes contexts of up to 32,768 tokens on the A10G and L4.  Meta's <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md">usage policy</a> applies to Muse Glimmer.</p>
+        <p class="console-note"><strong>Another model.</strong>  <code>tie build</code> makes the same container from a standard GGUF file: other sizes of Qwen3 and Qwen3.5, Qwen2.5, Llama 3.x, Mistral v0.3, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, Qwen3-Embedding or Qwen3-Reranker, in fast or exact mode.  Qwen2.5-0.5B runs from its 8-bit file.  Mixtures of experts run too: Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B, in fast or exact mode.</p>
         <div class="cmd">
-          <pre tabindex="0"><code id="gpu-cmd">scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE \
+          <pre tabindex="0"><code id="gpu-cmd">tie build model.gguf --name NAME --base REPO@COMMIT --license FILE \
   --form container --gpu nvidia-linux</code></pre>
           <button class="copy" type="button" data-copy="gpu-cmd">Copy</button>
         </div>
         <p class="console-note"><a href="https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve">What was checked, file by file</a></p>
       </div>
-      <p class="cloud-more">On Kubernetes, start from <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md#nvidia-gpus">the chart's GPU example</a>.  With no operating system, boot a ready-made image of <a href="/models/qwen3/#aws-gpu">Qwen3-4B</a> or <a href="/models/qwen35/#aws-gpu">Qwen3.5-4B</a> on AWS or Google Cloud.</p>
+      <p class="cloud-more">On Kubernetes, start from <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md#nvidia-gpus">the chart's GPU example</a>.  With no operating system, boot a ready-made image of <a href="/models/qwen3/#aws-gpu">Qwen3-4B</a> or <a href="/models/qwen35/#aws-gpu">Qwen3.5-4B</a> on AWS or Google Cloud.  With <code>tie build --gpu</code> you make one of your own model.</p>
     </div>
 
     <div class="models" id="models">
@@ -476,8 +490,8 @@ docker run -d --name tie --gpus all -p 8080:8080 \
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>Attestation and signed receipts on NVIDIA GPUs</strong> <span>On the A10G, L4 and L40S machines you can rent on AWS.</span></li>
-          <li><strong>The newest open models on those GPUs</strong> <span>Qwen3.8-27B, Gemma 4, Muse Glimmer 1.5, gpt-oss-20b and Nemotron 3.5 Lightning, and exact mode for Qwen4.</span></li>
+          <li class="soon"><strong>Several requests at once on NVIDIA GPUs</strong> <span>Today a GPU answers one at a time, and the rest wait their turn.</span></li>
+          <li><strong>Proof from the chip makers for a GPU server</strong> <span>On NVIDIA's Blackwell cards in confidential mode, with memory that the cloud provider can't read.</span></li>
         </ol>
         <p class="road-after">Need something that isn't here?  <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
       </div>
@@ -584,7 +598,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">Qwen4-35B-A3B</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">from source</span></span></td>
-          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">exact, and longer contexts on the A10G and L4, in the next release</span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">32,768 tokens on the A10G and L4</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -622,16 +636,16 @@ docker run -d --name tie --gpus all -p 8080:8080 \
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">26B, and 31B on the L40S</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">26B on the RTX PRO 4500</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">Nemotron 3.5 Lightning 30B</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
-          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">A10G and L40S; the L4 in the next release</span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">RTX PRO 4500</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
@@ -692,7 +706,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">No-OS image, NVIDIA Blackwell</th>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">build it with tie build</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
@@ -727,7 +741,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">JSON Schema, logprobs, logit_bias</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">no-OS image: schema only</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>

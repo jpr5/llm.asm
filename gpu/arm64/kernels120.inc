@@ -386,6 +386,9 @@
         .equ    KR_k_x_attn35_m, 88
         .equ    KS_k_x_attn35_m, 0x1000
         .equ    KB_k_x_attn35_m, 128
+        .equ    KR_k_x_attn35_ml, 88
+        .equ    KS_k_x_attn35_ml, 0x1000
+        .equ    KB_k_x_attn35_ml, 128
         .equ    KR_k_x_attn35_t, 152
         .equ    KS_k_x_attn35_t, 0xc600
         .equ    KB_k_x_attn35_t, 128

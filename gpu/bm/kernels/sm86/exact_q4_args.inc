@@ -954,6 +954,73 @@ a_x4_att:
     mov [rdi+0x1c0],eax                 ; the lists' row (families/qwen4.asm isl)
     ret
 
+; one token's, a CTA a chunk of 512 chosen cells, then the merge (exact_attn35b.inc XATTN35C with a list): where a launch of
+; one CTA a KV head took as long as nearly all the rest of a step, an L40S (docs/GPU-OPS.md).  The outputs of the chunks fit FMT_Q8E's int8 rows (p_x35_att_c)
+p_x4_att_c:
+    cmp dword [rel ops_ctx+OC_SMS],142
+    jne .no
+    call p_x4_att
+    test eax,eax
+    jz .no
+    call x35_ctas
+    test eax,eax
+    jz .no
+    mov ecx,[rel q4_qsa_end]            ; (three more than the cells kept at most: as many as there can be)
+    add ecx,511
+    shr ecx,9
+    imul eax,ecx
+    imul eax,eax,4096 + 32
+    cmp eax,[rel x_q8e_n]
+    ja .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+a_x4_att_c:
+    push rcx
+    call a_x35_attn
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    push rbx
+    push r12
+    mov eax,[rel q4_qsa_end]
+    add eax,511
+    shr eax,9
+    mov [rdi+0x1b0],eax
+    mov r8d,eax
+    call x_att_groups
+    mov ebx,eax
+    mov eax,r8d
+    GRID ebx,ax,1
+    imul eax,ebx
+    shl rax,12
+    mov r8,[rdx+OC_Q8E]
+    mov [rdi+0x1b8],r8
+    add r8,rax
+    mov [rdi+0x1c0],r8
+    mov rax,[rsi+OPA_A3_VA+8]
+    mov [rdi+0x1c8],rax
+    mov eax,[rel q4_qsa_end]
+    sub eax,3
+    mov [rdi+0x1d0],eax                 ; the cells kept at most
+    mov r12,rdi
+    QNEW k_x_attn35_ml, 88, 0x1000, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    xor r8d,r8d
+.cp:                                    ; the same bank
+    mov rdx,[r12+0x160+r8]
+    mov [rax+256+0x160+r8],rdx
+    add r8d,8
+    cmp r8d,0x78
+    jb .cp
+    QG rcx, ebx, 1, 1
+.r: pop r12
+    pop rbx
+    ret
+
 ; fast mode's (heads_long256.inc k_q4_attn_l2): heads of 256 on two KV heads, groups of 2 to 4, 6 or 8, FP16 caches
 p_q4_att:
     call q4_lists

@@ -516,3 +516,6 @@ k_x_isel:
 %define XQ_LIST
 %include "exact_attn35q.inc"
 %undef XQ_LIST
+; one token's, a CTA a chunk of 512 cells (exact_attn35b.inc)
+XATTN35C k_x_attn35_cl, 1
+XATTN35M k_x_attn35_ml, 1

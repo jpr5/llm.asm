@@ -13,8 +13,11 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **A server that you keep:** `tie start --token-of NAME` gives a new server the access token of one that you have, so that you can replace it with a newer release.  The docs say how to turn a server off and on, and how to give it an address that stays ([docs](docs/START.md#a-server-that-you-keep)).
 - `tie start aws --gpu --copy-image` copies a GPU image without an operating system into your own account, in a region where TIE has none, and says first what the copy costs a month.  It needs an image that its owner lets others copy: ours can't be copied yet, and `start` says so before it creates anything ([docs](docs/START.md#an-image-in-another-region)).
 
+- **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's L40S too,** in fast mode and exact mode, and the engine takes that many by itself.  Until now it was 2,048 ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
+
 **Faster**
 - **The next message of a chat is answered sooner on NVIDIA GPUs.**  Send the same `prompt_cache_key` with every message of a chat, and the container reads only what is new.  The answers stay the same, byte for byte.  Use a random key for each chat or user, never one for a whole application.  Without a key, or with another one, nothing is kept or shared.  ([docs](server/README.md#the-next-message-of-a-chat)).
+- **gpt-oss-20b in exact mode on NVIDIA GPUs** reads and writes much faster in the context that the engine takes by itself.  That context is 49,152 tokens now, not 65,536.  `CTX_LEN` can still ask for more, at the lower speed ([docs](docs/GPU-OPS.md#gpt-oss-20b-in-long-contexts)).
 - With the GPU containers and no-OS GPU images, choosing a token with a temperature, a schema, `logprobs` or `logit_bias` takes the CPU less time.  The answers stay the same.
 
 **Fixed**

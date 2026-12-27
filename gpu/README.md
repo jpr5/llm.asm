@@ -326,10 +326,11 @@ on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without t
 - Mixtures of experts run in exact mode on the A10G, the L4 and the L40S, and
   Gemma 4 31B on the L40S, the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
-  24 GB card has room for 8,192.
+  24 GB card has room for 12,800.
 - A mixture of experts' file may be larger than the machine's memory: a
   g5.xlarge (16 GB) serves both.
-- Qwen4 has a context of 2,048 tokens, in either mode.
+- Qwen4 has a context of up to 32,768 tokens on the A10G, the L4 and the L40S, in either mode, as far as the card's
+  free memory holds it ([more](../docs/GPU-OPS.md#contexts-that-ran)).
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
@@ -337,7 +338,6 @@ on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without t
   image keeps the table in memory, 11.5 GB, and reads the model in pieces where it has to.
   Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
-  The context is 2,048 tokens.
 
 A prompt has the CPU engine's token ids: the front end is the CPU engine's
 tokenizer and chat template code, and the container's Go server renders a

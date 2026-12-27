@@ -10,6 +10,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Tools with Gemma 4 26B-A4B and 31B and with Nemotron 3.5 Lightning too,** on CPUs and in the NVIDIA container.  Their calls hold to your functions' schemas in the same way.  With Gemma 4 a parameter's name can't contain `:`, `,`, braces or brackets, and a text that the model wrote beside a call needs care when you send the results back ([docs](docs/TOOLS.md#gemma-4-names-and-a-text-beside-a-call)).
 - **The CPU containers' default context is 8,192 tokens now, not 2,048.**  Where the free memory holds less, the engine takes less by itself, as before, and says so.  A slot's cache grows with its request, so memory grows only with longer prompts and answers.  `CTX_LEN=2048` brings the old limit back ([docs](docs/USAGE.md#context-length)).
 
+- **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's L40S too,** in fast mode and exact mode, and the engine takes that many by itself.  Until now it was 2,048.  In exact mode it writes at about half the speed after 2,051 tokens there ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
+
 **Faster**
 - **The next message of a chat is answered sooner on NVIDIA GPUs.**  Send the same `prompt_cache_key` with every message of a chat, and the container reads only what is new.  The answers stay the same, byte for byte.  Use a random key for each chat or user, never one for a whole application.  Without a key, or with another one, nothing is kept or shared.  ([docs](server/README.md#the-next-message-of-a-chat)).
 - With the GPU containers and no-OS GPU images, choosing a token with a temperature, a schema, `logprobs` or `logit_bias` takes the CPU less time.  The answers stay the same.

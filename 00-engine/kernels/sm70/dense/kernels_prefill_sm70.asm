@@ -45,9 +45,9 @@ k_embed_batch:
     S_MOV_C0            R4, 0x188, CTRL_ALU(1)      ; vram_state_va
     S_MOV_C0            R5, 0x18c, CTRL_ALU(6)
     S_LDG_E_128         R12, R2, 16, CTRL_WR(3, 4)
-    S_STG_E_128         R4, 16, R12, CTRL_WAIT(8, 6)
+    S_STG_E_128         R4, 16, R12, CTRL_RD_WAIT(4, 8, 6)
 .eb_no_mir:
-    S_MOV_C0            R2, 0x160, CTRL_ALU(1)      ; emb_va lo
+    S_MOV_C0            R2, 0x160, CTRL_WAIT(16, 1)      ; emb_va lo
     S_MOV_C0            R3, 0x164, CTRL_ALU(1)      ; emb_va hi
     S_MOV_C0            R4, 0x168, CTRL_ALU(1)      ; out_px_va lo
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)      ; out_px_va hi
@@ -175,10 +175,10 @@ k_qk_norm_rope_kv_batch:
     S_IMAD_I            R16, R10, 64, R0, CTRL_ALU(6)       ; pos * 64 + lane
     S_IMAD_WIDE_U32_I   R12, R16, 4, R12, CTRL_ALU(6)       ; &cos[pos, lane]
     S_IMAD_WIDE_U32_I   R14, R16, 4, R14, CTRL_ALU(6)       ; &sin[pos, lane]
-    S_LDG_E             R24, R12, 0,   CTRL_WR(0, 1)        ; c0
-    S_LDG_E             R25, R12, 128, CTRL_WR(0, 1)        ; c1
-    S_LDG_E             R26, R14, 0,   CTRL_WR(0, 1)        ; s0
-    S_LDG_E             R27, R14, 128, CTRL_WR(0, 4)        ; s1
+    S_LDG_E             R24, R12, 0,   CTRL_WR_RD_WAIT(0, 4, 0, 1) ; c0
+    S_LDG_E             R25, R12, 128, CTRL_WR_RD_WAIT(0, 4, 0, 1) ; c1
+    S_LDG_E             R26, R14, 0,   CTRL_WR_RD_WAIT(0, 4, 0, 1) ; s0
+    S_LDG_E             R27, R14, 128, CTRL_WR_RD_WAIT(0, 4, 0, 4) ; s1
 
     ; Wait bar 1 (h=R1): P0 = (h >= n_heads)
     S_ISETP_U32_R       CMP_GE, P0, R1, R9, CTRL_WAIT_YLD(2, 13)
@@ -207,7 +207,7 @@ k_qk_norm_rope_kv_batch:
     S_FADD_R R22,R22,R38,CTRL_ALU(1)
     S_FADD_R R23,R23,R39,CTRL_ALU(6)
 %endif
-    S_MOV_C0 R12,0x1b8,CTRL_ALU(6)
+    S_MOV_C0 R12,0x1b8,CTRL_WAIT(16,6)                      ; the cos/sin loads have read R12..R15
     S_ISETP_U32_I CMP_EQ,P1,R12,0,CTRL_WAIT_YLD(2,13)
     S_BRA .no_qk_norm,PRED_P1,CTRL_ALU(5)
     ; Select norm weight pointer: q_norm (P0=0) or k_norm (P0=1)
@@ -527,14 +527,14 @@ k_causal_gqa_batch:
 %endif
 
 .gqa_st_t0:
-    S_STS_128           R40, 0x0000, R28, CTRL_WAIT(1, 2)
-    S_STS_128           R40, 0x2000, R32, CTRL_WAIT(2, 2)
+    S_STS_128           R40, 0x0000, R28, CTRL_RD_WAIT(5, 1, 2)
+    S_STS_128           R40, 0x2000, R32, CTRL_RD_WAIT(5, 2, 2)
     S_BRA               .gqa_skip_ld, PRED_NP5, CTRL_ALU(5)
-    S_STS_128           R40, 0x1000, R44, CTRL_WAIT(4, 2)
-    S_STS_128           R40, 0x3000, R48, CTRL_WAIT(8, 2)
+    S_STS_128           R40, 0x1000, R44, CTRL_RD_WAIT(5, 4, 2)
+    S_STS_128           R40, 0x3000, R48, CTRL_RD_WAIT(5, 8, 2)
 
 .gqa_skip_ld:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(44, 6)
 
     ; Inner causal loop (100% warp-uniform skip if !P_VALID or q_pos < kv_tile!)
     S_BRA               .gqa_after_inner, PRED_NP0, CTRL_ALU(5)
@@ -931,9 +931,9 @@ k_embed_batch_q4_k:
     S_MOV_C0            R4, 0x188, CTRL_ALU(1)
     S_MOV_C0            R5, 0x18c, CTRL_ALU(6)
     S_LDG_E_128         R12, R2, 16, CTRL_WR(2, 4)
-    S_STG_E_128         R4, 16, R12, CTRL_WAIT(4, 6)
+    S_STG_E_128         R4, 16, R12, CTRL_RD_WAIT(4, 4, 6)
 .eb4_no_mir:
-    S_MOV_C0            R2, 0x160, CTRL_ALU(6)
+    S_MOV_C0            R2, 0x160, CTRL_WAIT(16, 6)
     S_MOV_C0            R3, 0x164, CTRL_ALU(6)
     S_MOV_C0            R4, 0x168, CTRL_ALU(6)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(6)
@@ -1023,9 +1023,9 @@ k_embed_batch_q6_k:
     S_MOV_C0            R4, 0x188, CTRL_ALU(1)
     S_MOV_C0            R5, 0x18c, CTRL_ALU(6)
     S_LDG_E_128         R12, R2, 16, CTRL_WR(2, 4)
-    S_STG_E_128         R4, 16, R12, CTRL_WAIT(4, 6)
+    S_STG_E_128         R4, 16, R12, CTRL_RD_WAIT(4, 4, 6)
 .eb6_no_mir:
-    S_MOV_C0            R2, 0x160, CTRL_ALU(6)
+    S_MOV_C0            R2, 0x160, CTRL_WAIT(16, 6)
     S_MOV_C0            R3, 0x164, CTRL_ALU(6)
     S_MOV_C0            R4, 0x168, CTRL_ALU(6)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(6)
@@ -1152,8 +1152,8 @@ k_rmsnorm_batch_outf16:
 
     S_SHF_R_U32_I       R23, R0, 5, CTRL_ALU(6)
     S_SHL_I             R23, R23, 2, CTRL_ALU(6)
-    S_STS               R23, 0, R18, CTRL_ALU(6), PRED_P5
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_STS               R23, 0, R18, CTRL_RD(2, 6), PRED_P5
+    S_BAR_SYNC          CTRL_WAIT(4, 6)
 
     S_ISETP_U32_I       CMP_GE, P1, R0, 32, CTRL_YLD(13)
     S_BRA               .rnf_skip_t0, PRED_P1, CTRL_ALU(5)
@@ -1176,9 +1176,9 @@ k_rmsnorm_batch_outf16:
     S_MOV_C0            R27, 0x184, CTRL_ALU(6)             ; rms_eps
     S_FFMA_R            R18, R18, R26, R27, CTRL_ALU(6)
     S_MUFU              MUFU_RSQ, R18, R18, CTRL_WR(1, 4)
-    S_STS               RZ, 0, R18, CTRL_WAIT(2, 6), PRED_P5
+    S_STS               RZ, 0, R18, CTRL_RD_WAIT(2, 2, 6), PRED_P5
 .rnf_skip_t0:
-    S_BAR_SYNC          CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_WAIT(4, 6)
     S_LDS               R18, RZ, 0, CTRL_WR(0, 4)           ; rrms
     S_SHL_I             R19, R0, 2, CTRL_WAIT(1, 6)         ; off = tid * 4
 

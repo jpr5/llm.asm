@@ -7,7 +7,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sm86" / "dense"))
+from audit_sass import check_late_reads, parse_disassembly
 
 
 def _find_nvdisasm():
@@ -188,6 +192,7 @@ def audit(obj, executable):
         if ((high >> 41) & 15) >= 12 and (high >> 45) & 1:
             raise ValueError(f"illegal stall/yield at {pc:#x}: {op}")
 
+    plain = parse_disassembly(assembly)
     by_pc = {}
     for pc, name in entries:
         by_pc.setdefault(pc, []).append(name)
@@ -212,6 +217,10 @@ def audit(obj, executable):
         collisions = check_scoreboards(instructions, raw, start, end)
         if collisions:
             raise ValueError(f"{primary} has XU write-barrier reuses at {collisions}")
+        late = check_late_reads(plain, raw, start, end)
+        if late:
+            raise ValueError(f"{primary}: {len(late)} writes of registers a load or store may still need "
+                             f"(reader pc, writer pc, register): {late}")
         hadd_viol = check_hadd2_f32_latency(instructions, raw, start, end)
         if hadd_viol:
             raise ValueError(f"{primary} has HADD2.F32 <8c latency hazard: {hadd_viol}")
@@ -227,7 +236,7 @@ def audit(obj, executable):
         f"{len(exit_stubs)} EXIT-only stubs, {len(aliases)} symbol aliases "
         f"({len(entries)} exported k_* symbols, {len(instructions)} total SM70 slots, "
         f"{len(raw)} bytes), 0 illegal opcodes, 0 stall/yield errors, "
-        f"0 XU barrier reuses, 0 HADD2.F32/IADD3/IMAD.WIDE latency hazards!"
+        f"0 XU barrier reuses, 0 late register reads, 0 HADD2.F32/IADD3/IMAD.WIDE latency hazards!"
     )
     if exit_stubs:
         print("  EXIT-only stubs: " + ", ".join(name for _, name in exit_stubs))

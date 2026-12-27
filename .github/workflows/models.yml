@@ -4,8 +4,8 @@ name: Models
 # Gemma 4, Muse Glimmer, gpt-oss, the MoE files, SentencePiece, the pre-tokenizers) and the
 # cpu line: the x86 engine natively and the ARM64 builds natively on an arm64
 # runner, plus the x86-host cross checks (x86 and ARM exact builds byte for
-# byte). Nothing is downloaded. test-gemma-cross, test-muse-cross, test-qwen4-cross and
-# test-moe-cross (9 minutes or more each under qemu) run nightly and by hand only.
+# byte). Nothing is downloaded. test-qwen4-cross and test-moe-cross, the longest under qemu,
+# run nightly, and by hand with `full`.
 
 on:
   push:
@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: "41 11 * * *"   # 03:41 Pacific standard time
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Every job, also those whose files are as they were when they were last green"
+        type: boolean
+        default: false
 
 concurrency:
   group: models-${{ github.ref }}
@@ -22,87 +27,115 @@ concurrency:
 permissions:
   contents: read
 
+# A job runs if anything that it reads has changed since it was last green (scripts/ci/needed): `records` fetches what
+# earlier runs left, each job looks for its own, and `record` keeps what the green ones of this run read
+env:
+  NEEDED_ALL: ${{ (inputs.full || github.event_name == 'schedule') && '1' || '' }}
+
 jobs:
-  x86:
-    name: model suites (x86)
+  records:
+    name: What the jobs read when they were last green
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 75 || 20 }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2 \
-            python3-pip binutils-aarch64-linux-gnu qemu-user
-          pip3 install --user --break-system-packages tokenizers==0.23.3
-      - name: make test-phi3-x86
-        run: make test-phi3-x86
-      - name: make test-granite-x86
-        run: make test-granite-x86
-      - name: make test-gemma-x86
-        run: make test-gemma-x86
-      - name: make test-muse-x86
-        run: make test-muse-x86
-      - name: make test-gptoss-x86
-        run: make test-gptoss-x86
-      - name: make test-inkling-x86
-        run: make test-inkling-x86
-      - name: make test-spm-x86
-        run: make test-spm-x86
-      - name: make test-pretok-x86
-        run: make test-pretok-x86
-      - name: make test-cpu-line
-        run: make test-cpu-line
-      - name: make test-granite-cross
-        run: make test-granite-cross
-      - name: make test-gptoss-cross
-        run: make test-gptoss-cross
-      - name: make test-inkling-cross
-        run: make test-inkling-cross
-      - name: make test-qwen4-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-qwen4-cross
-      - name: make test-moe-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-moe-cross
-      - name: make test-gemma-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-gemma-cross
-      - name: make test-muse-cross
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: make test-muse-cross
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-models
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-records
+          path: needed/
+          retention-days: 2
+  x86:
+    name: model suites (x86)
+    needs: records
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: x86
+          make: test-phi3-x86 test-granite-x86 test-gemma-x86 test-muse-x86 test-gptoss-x86 test-inkling-x86 test-spm-x86 test-pretok-x86 test-cpu-line
+          packages: nasm python3-numpy python3-jinja2 python3-pip binutils-aarch64-linux-gnu qemu-user
+          before: pip3 install --user --break-system-packages tokenizers==0.23.3
+
+  # The ARM64 builds under QEMU beside the x86 engine: the same bytes, in fast mode too
+  cross:
+    name: ARM64 and x86 give the same bytes (${{ matrix.models }})
+    needs: records
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        models: [test-gemma-cross, test-muse-cross test-granite-cross, test-gptoss-cross test-inkling-cross]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: cross ${{ matrix.models }}
+          make: ${{ matrix.models }}
+          packages: nasm python3-numpy binutils-aarch64-linux-gnu qemu-user
+
+  # The same for models that take QEMU an hour: at night (each architecture's own tests of them run in the jobs above)
+  cross-long:
+    name: ARM64 and x86 give the same bytes, the long ones (${{ matrix.models }})
+    needs: records
+    if: github.event_name == 'schedule' || inputs.full
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # (Qwen4's files in two halves: aarch64/tests/qwen4_same.py --part)
+        models: [test-qwen4-cross QWEN4_CROSS_PART=1/2, test-qwen4-cross QWEN4_CROSS_PART=2/2, test-moe-cross]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: cross ${{ matrix.models }}
+          make: ${{ matrix.models }}
+          packages: nasm python3-numpy binutils-aarch64-linux-gnu qemu-user
 
   arm64:
     name: model suites (arm64)
+    needs: records
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2 python3-pip
-          pip3 install --user --break-system-packages tokenizers==0.23.3
-      - name: make test-phi3-a64
-        run: make test-phi3-a64
-      - name: make test-granite-a64
-        run: make test-granite-a64
-      - name: make test-gemma-a64
-        run: make test-gemma-a64
-      - name: make test-muse-a64
-        run: make test-muse-a64
-      - name: make test-gptoss-a64
-        run: make test-gptoss-a64
-      - name: make test-inkling-a64
-        run: make test-inkling-a64
-      - name: make test-moe-a64
-        run: make test-moe-a64
-      - name: make test-spm-a64
-        run: make test-spm-a64
-      - name: make test-pretok-a64
-        run: make test-pretok-a64
-      # The cpu line reads two synthetic models; the x86 recordings are not needed.
-      - name: make test-cpu-line
-        run: |
-          python3 aarch64/tests/gen_synth_model.py --out build/golden-e2e/models
-          make test-cpu-line GOLDEN_E2E_DEP=
+      # (the cpu line reads two synthetic models; the x86 recordings are not needed)
+      - uses: ./.github/actions/test
+        with:
+          job: arm64
+          make: golden-e2e-models test-phi3-a64 test-granite-a64 test-gemma-a64 test-muse-a64 test-gptoss-a64 test-inkling-a64 test-moe-a64 test-spm-a64 test-pretok-a64 test-cpu-line GOLDEN_E2E_DEP=
+          packages: python3-numpy python3-jinja2 python3-pip
+          before: pip3 install --user --break-system-packages tokenizers==0.23.3
+
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records, x86, cross, cross-long, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: "{needed-records,reads-*}"
+          path: got
+      - run: python3 scripts/ci/needed/needed.py merge needed got
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-models
+          path: needed/
+          retention-days: 14

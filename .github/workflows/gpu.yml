@@ -13,10 +13,17 @@ name: GPU
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
+  schedule:
+    - cron: "11 12 * * *"   # 04:11 Pacific standard time: every job, from nothing kept
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Every job, also those whose files are as they were when they were last green"
+        type: boolean
+        default: false
 
 concurrency:
   group: gpu-${{ github.ref }}
@@ -25,7 +32,55 @@ concurrency:
 permissions:
   contents: read
 
+# A job runs if anything that it reads has changed since it was last green (scripts/ci/needed): `records` fetches what
+# earlier runs left, each job looks for its own, and `record` keeps what the green ones of this run read
+env:
+  NEEDED_ALL: ${{ (inputs.full || github.event_name == 'schedule') && '1' || '' }}
+
 jobs:
+  records:
+    name: What the jobs read when they were last green
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-gpu
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-records
+          path: needed/
+          retention-days: 2
+
+  # The kernel packs and engines, assembled once: the jobs below take them from this job's cache of nasm's
+  # outputs, by the bytes of all that went into each (scripts/ci/cache)
+  kernels:
+    name: The kernels, assembled for the jobs of this run
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make strace gcc libc6-dev python3-numpy
+      - run: sh scripts/ci/cache/test_nasm_cache.sh
+      - run: sh scripts/ci/needed/test_needed.sh
+      - uses: ./.github/actions/nasm-cache
+      # (with every job, at night: nasm itself assembles all of it too, and its bytes have to be the cache's)
+      - run: NASM_CACHE_CHECK=$NEEDED_ALL sh scripts/ci/cache/warm.sh
+      - uses: actions/cache/save@v4
+        with:
+          path: ~/.nasm-cache
+          key: nasm-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
   firmware:
     name: NVIDIA firmware (pinned download, placed on an ESP)
     runs-on: ubuntu-latest
@@ -47,18 +102,20 @@ jobs:
 
   separation:
     name: GPU engine kept apart from the CPU engine
+    needs: records
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu make python3-numpy mtools dosfstools gdisk
-      - run: make test-gpu-separation
+      - uses: ./.github/actions/test
+        with:
+          job: separation
+          make: test-gpu-separation
+          packages: nasm binutils-aarch64-linux-gnu python3-numpy mtools dosfstools gdisk
 
   usb:
     name: GPU USB stick images build (buildusb-writeusb.sh --target ga10x / ad10x / gb20x)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -67,6 +124,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy curl mtools dosfstools gdisk
+      - uses: ./.github/actions/nasm-cache
       - uses: actions/cache@v4
         with:
           path: build/gpu/firmware
@@ -96,6 +154,7 @@ jobs:
 
   receipts:
     name: Replay receipts of the GPU container and image, ${{ matrix.what }} (no GPU)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -122,24 +181,18 @@ jobs:
           - { what: several requests from the HTTP API on, make: test-gpu-slots-server }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      # root: the engine reads its hugepage's physical address. The hugepage
-      # before anything else, while a free 1 GiB of memory is easy to find
-      - name: One 1 GiB hugepage
-        run: |
-          echo 1 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
-          grep -qx 1 /sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages
-      - name: Install toolchain and QEMU
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk swtpm
-      - run: sudo env "PATH=$PATH" make ${{ matrix.make }}
+          job: receipts ${{ matrix.make }}
+          make: ${{ matrix.make }}
+          packages: nasm python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk swtpm
+          kernels: true
+          go: true
+          root: true
 
   programs:
     name: Graph programs (NASM source, read back whole), ${{ matrix.what }}
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -159,16 +212,18 @@ jobs:
           - { what: Qwen3.5's fast kernels, make: test-gpu-gated test-gpu-fast35 }
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make python3-numpy
-      - run: make ${{ matrix.make }}
+      - uses: ./.github/actions/test
+        with:
+          job: programs ${{ matrix.make }}
+          make: ${{ matrix.make }}
+          packages: nasm binutils-aarch64-linux-gnu qemu-user python3-numpy
+          kernels: true
 
   # The exact kernels on upstream's SM86 emulator: the static pass over the
   # whole image, then the emulator tests' cases with every hazard collected
   audit:
     name: sm86 exact kernels' hazard audit, ${{ matrix.what }}
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -185,14 +240,16 @@ jobs:
           - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7
-      - name: Install nasm and numpy
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make ${{ matrix.make }}
+      - uses: ./.github/actions/test
+        with:
+          job: audit ${{ matrix.make }}
+          make: ${{ matrix.make }}
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   hostile:
     name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -202,17 +259,21 @@ jobs:
           - { what: the containers' engine, make: test-gpu-hostile-files HOSTILE_PART=null }
           - { what: the tracing driver, make: test-gpu-hostile-files HOSTILE_PART=trace }
           - { what: the ARM64 engine, make: test-gpu-hostile-nv }
+    # (no changes at random here: they are the nightly run's)
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make gcc libc6-dev python3-numpy
-      # (no changes at random here: they are the nightly run's)
-      - run: make ${{ matrix.make }}
+      - uses: ./.github/actions/test
+        with:
+          job: hostile ${{ matrix.make }}
+          make: ${{ matrix.make }}
+          packages: nasm binutils-aarch64-linux-gnu qemu-user gcc libc6-dev python3-numpy
+          kernels: true
+          # (scripts/guard_run.c traces the engine itself, and strace can't then)
+          record: false
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -221,131 +282,146 @@ jobs:
         pack: [sm86, sm120, sm70]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-finite FINITE_OPTS=${{ matrix.pack }}
+      - uses: ./.github/actions/test
+        with:
+          job: finite ${{ matrix.pack }}
+          make: test-gpu-finite FINITE_OPTS=${{ matrix.pack }}
+          packages: nasm python3-numpy
+          kernels: true
 
   confidential:
     name: The engine on a card in confidential mode (a model of the card, no GPU)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy gcc libc6-dev libssl-dev
-      - run: make test-gpu-cc
+          job: confidential
+          make: test-gpu-cc
+          packages: nasm python3-numpy gcc libc6-dev libssl-dev
+          kernels: true
+          go: true
 
   prompts:
     name: Exact prompt logits on the SASS emulator against the CPU engine's (one token, a few, a one-token tail, a chunk)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Prompts that end in a chunk of one token (512 k + 1), fast and exact,
+    # as on an A10G and as on an L4 or L40S: the launch streams
+    # A prompt chunk's rows inside their buffers, at Qwen3.5-27B's shape
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts
-      # Prompts that end in a chunk of one token (512 k + 1), fast and exact,
-      # as on an A10G and as on an L4 or L40S: the launch streams
-      - run: make test-gpu-tails
-      # A prompt chunk's rows inside their buffers, at Qwen3.5-27B's shape
-      - run: make test-gpu-bounds
+      - uses: ./.github/actions/test
+        with:
+          job: prompts
+          make: test-gpu-memo test-exact-gpu-prompts test-gpu-tails test-gpu-bounds
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-q35:
     name: Qwen3.5's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts-q35
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-q35
+          make: test-exact-gpu-prompts-q35
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-q35-27b:
     name: Qwen3.8-27B's shape, exact prompt and decode logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts-q35-27b
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-q35-27b
+          make: test-exact-gpu-prompts-q35-27b
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-groups:
     name: YaRN scaling, and layers of mixed types, exact logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-exact-gpu-prompts-groups
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-groups
+          make: test-exact-gpu-prompts-groups
+          packages: nasm gcc python3-numpy
+          kernels: true
 
   prompts-phi3:
     name: Phi-4-mini's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts-phi3
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-phi3
+          make: test-exact-gpu-prompts-phi3
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-h64:
     name: Heads of 64 (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B), exact prompt and decode logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts-h64
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-h64
+          make: test-exact-gpu-prompts-h64
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-q3moe:
     name: Qwen3-30B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts-q3moe
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-q3moe
+          make: test-exact-gpu-prompts-q3moe
+          packages: nasm python3-numpy
+          kernels: true
 
   expert-tiles:
     name: a prompt's chunk takes tiles in every family with experts, as an A10G, an L4 and an L40S
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-gpu-expert-tiles
+      - uses: ./.github/actions/test
+        with:
+          job: expert-tiles
+          make: test-gpu-expert-tiles
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   state-block:
     name: the state block in the card's memory (${{ matrix.files }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -355,27 +431,34 @@ jobs:
                 synth-gm-a4b synth-mu-g16 synth-nm-g4, synth-nl-g4 synth-ink-gf]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-state FILES="${{ matrix.files }}"
+      - uses: ./.github/actions/test
+        with:
+          job: state-block ${{ matrix.files }}
+          make: test-gpu-state FILES="${{ matrix.files }}"
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-q35moe:
-    name: Qwen3.5-35B-A3B's exact prompt and decode logits, and a fast prompt's, on the SASS emulator against the CPU engine's
+    name: Qwen3.5-35B-A3B's prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.what }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [exact-gpu, gpu]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-exact-gpu-prompts-q35moe
-      - run: make test-gpu-prompts-q35moe
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-q35moe ${{ matrix.what }}
+          make: test-${{ matrix.what }}-prompts-q35moe
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-q4:
     name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's, ${{ matrix.case }}
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -385,29 +468,34 @@ jobs:
         case: ["3+1", "20:16+1"]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-exact-gpu-prompts-q4
-        env:
-          CASES: ${{ matrix.case }}
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-q4 ${{ matrix.case }}
+          make: test-exact-gpu-prompts-q4 env:CASES="${{ matrix.case }}"
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   prompts-q4-indexer:
-    name: Qwen4-35B-A3B's logits past the positions where its indexer keeps every cell, exact and fast, on the SASS emulator against the CPU engine's
+    name: Qwen4-35B-A3B's logits past the positions where its indexer keeps every cell, on the SASS emulator against the CPU engine's (${{ matrix.what }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [exact-gpu, gpu]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-exact-gpu-prompts-q4idx
-      - run: make test-gpu-prompts-q4idx
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-q4-indexer ${{ matrix.what }}
+          make: test-${{ matrix.what }}-prompts-q4idx
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   drafts-q4:
     name: Qwen4-35B-A3B's logits with drafts from its own layer against those without, on the SASS emulator, ${{ matrix.case }}
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -417,56 +505,59 @@ jobs:
         case: ["3+3", "5:4+4/2", "5:4+4/2,second", "3+3,fast", "33+6/2,idx", "33+4,idx,second", "33+4/2,fast,idx,wide", "260+3,fast,wide"]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-gpu-draft
-        env:
-          CASES: ${{ matrix.case }}
+      - uses: ./.github/actions/test
+        with:
+          job: drafts-q4 ${{ matrix.case }}
+          make: test-gpu-draft env:CASES="${{ matrix.case }}"
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   draft-switch:
     name: The drafting switch against wrong values, wrong files and cards without the kernels
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-gpu-draft-switch
+          job: draft-switch
+          make: test-gpu-draft-switch
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
+          go: true
 
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-exact-gpu-prompts-gptoss
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-gptoss
+          make: test-exact-gpu-prompts-gptoss
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   fast-gptoss:
     name: gpt-oss's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-prompts-gptoss
+      - uses: ./.github/actions/test
+        with:
+          job: fast-gptoss
+          make: test-gpu-prompts-gptoss
+          packages: nasm python3-numpy
+          kernels: true
 
   fast-dense:
     name: The dense families' fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (as an ${{ matrix.card }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -475,16 +566,16 @@ jobs:
         card: [a10g, l40s]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-prompts-dense
-        env:
-          CARD: ${{ matrix.card }}
+      - uses: ./.github/actions/test
+        with:
+          job: fast-dense ${{ matrix.card }}
+          make: test-gpu-prompts-dense env:CARD="${{ matrix.card }}"
+          packages: nasm python3-numpy
+          kernels: true
 
   fast-long:
     name: Fast mode's written tokens after a long prompt, on the SASS emulator close to the CPU engine's (${{ matrix.what }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -493,14 +584,16 @@ jobs:
         what: [long, long35]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-prompts-${{ matrix.what }}
+      - uses: ./.github/actions/test
+        with:
+          job: fast-long ${{ matrix.what }}
+          make: test-gpu-prompts-${{ matrix.what }}
+          packages: nasm python3-numpy
+          kernels: true
 
   prompts-mamba:
     name: Nemotron's, Granite 4.0-H's and Inkling 2's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -510,18 +603,17 @@ jobs:
                exact-gpu-prompts-ink, gpu-prompts-ink, gpu-ink-server]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-${{ matrix.what }}
+          job: prompts-mamba ${{ matrix.what }}
+          make: test-${{ matrix.what }}
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
+          go: true
 
   prompts-gemma:
     name: Gemma 4's exact prompt and decode logits on the SASS emulator against the CPU engine's (the ${{ matrix.model }}'s shapes)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -530,36 +622,39 @@ jobs:
         include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }, { model: E2B, file: e2q }, { model: E4B, file: e2b }]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-exact-gpu-prompts-gemma
-        env:
-          GEMMA: ${{ matrix.file }}
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-gemma ${{ matrix.file }}
+          make: test-exact-gpu-prompts-gemma env:GEMMA="${{ matrix.file }}"
+          packages: nasm gcc python3-numpy
+          kernels: true
 
   gemma:
     name: Gemma 4 on the GPU engine without a GPU (${{ matrix.what }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include: [{ what: "kernels' hazards and values", part: kernels }, { what: "the Go server's engine", part: server }]
+        include:
+          - { what: "exact kernels' hazards and values", part: kernels, only: test_xgemma }
+          - { what: "fast kernels' hazards and values", part: kernels, only: test_gemma_fast }
+          - { what: "tiles' hazards and values", part: kernels, only: test_gemma_tile }
+          - { what: "the Go server's engine", part: server }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-gpu-gemma-${{ matrix.part }}
+          job: gemma ${{ matrix.part }} ${{ matrix.only }}
+          make: test-gpu-gemma-${{ matrix.part }} ${{ matrix.only && format('env:GEMMA_KERNELS={0}', matrix.only) }}
+          packages: nasm gcc python3-numpy
+          kernels: true
+          go: true
 
   prompts-muse:
     name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -568,16 +663,16 @@ jobs:
         file: [g16, mix]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-exact-gpu-prompts-muse
-        env:
-          MUSE: ${{ matrix.file }}
+      - uses: ./.github/actions/test
+        with:
+          job: prompts-muse ${{ matrix.file }}
+          make: test-exact-gpu-prompts-muse env:MUSE="${{ matrix.file }}"
+          packages: nasm gcc python3-numpy
+          kernels: true
 
   muse:
     name: Muse Glimmer on the GPU engine without a GPU (${{ matrix.what }})
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -586,18 +681,17 @@ jobs:
         include: [{ what: "kernels' hazards and values", part: kernels }, { what: "the Go server's engine", part: server }, { what: fast logits, part: fast }]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-gpu-muse-${{ matrix.part }}
+          job: muse ${{ matrix.part }}
+          make: test-gpu-muse-${{ matrix.part }}
+          packages: nasm gcc python3-numpy
+          kernels: true
+          go: true
 
   fast-gemma:
     name: Gemma 4's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (the ${{ matrix.model }}'s shapes)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -606,80 +700,76 @@ jobs:
         include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }, { model: E2B, file: e2 }]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-gpu-gemma-fast
-        env:
-          GEMMA: ${{ matrix.file }}
+      - uses: ./.github/actions/test
+        with:
+          job: fast-gemma ${{ matrix.file }}
+          make: test-gpu-gemma-fast env:GEMMA="${{ matrix.file }}"
+          packages: nasm gcc python3-numpy
+          kernels: true
 
   packregs:
     name: Every launch of the NVIDIA packs is one that a card of its kind starts, with the registers its kernel names
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-gpu-packregs
+      - uses: ./.github/actions/test
+        with:
+          job: packregs
+          make: test-gpu-packregs
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   sm70:
     name: sm70 (Volta) pack (tieops built with it, its kernels' timing, its prompt GEMM against upstream's on the emulator)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-gpu-sm70
+      - uses: ./.github/actions/test
+        with:
+          job: sm70
+          make: test-gpu-sm70
+          packages: nasm gcc libc6-dev python3-numpy
+          kernels: true
 
   volta:
     name: The GPU container's engine as on a V100 (sm70 pack, refusals, launches; logits on the emulator)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache: false
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-volta VOLTA_OPTS="--logits --quick"
+          job: volta
+          make: test-gpu-volta VOLTA_OPTS="--logits --quick"
+          packages: nasm python3-numpy
+          kernels: true
+          go: true
 
   blackwell:
     name: The GPU container's engine as on a Blackwell card (sm120 pack, refusals, launches; the other cards' driver code unchanged)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    # The no-OS image's start on upstream's simulated GPU, under QEMU
+    # The same on a card in confidential mode: the session, sealed messages, the card's memory by its firmware
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-blackwell
-      # The no-OS image's start on upstream's simulated GPU, under QEMU
-      - run: |
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf ipxe-qemu
-          make test-gpu-gb20x
-      # The same on a card in confidential mode: the session, sealed messages, the card's memory by its firmware
-      - run: |
-          sudo apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev xz-utils
-          make test-gpu-gb20x-cc
+          job: blackwell
+          make: test-gpu-blackwell test-gpu-gb20x test-gpu-gb20x-cc
+          packages: nasm python3-numpy qemu-system-x86 ovmf ipxe-qemu gcc libc6-dev libssl-dev xz-utils
+          kernels: true
+          go: true
 
   v710:
     name: GPU container for the Radeon PRO V710 (no card; its engine and the container on the wave32 emulator, AMD's firmware and licence)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -692,6 +782,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - uses: ./.github/actions/nasm-cache
       - uses: actions/cache@v4
         with:
           path: build/gpu/firmware
@@ -703,6 +794,7 @@ jobs:
 
   gfx11:
     name: gfx11 backend, ${{ matrix.what }}
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -721,21 +813,23 @@ jobs:
           - { what: exact prompts, make: test-gfx11-prompts }
           # On the three AMD packs
           - { what: a damaged model file in fast mode, make: test-gpu-finite FINITE_OPTS=--amd }
+    # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
+    # 18; isa_check.py exempts the unused source fields releases fill
+    # differently); cc for the exact reference's library
     steps:
       - uses: actions/checkout@v7
-      # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
-      # 18; isa_check.py exempts the unused source fields releases fill
-      # differently); cc for the exact reference's library
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm llvm-20
-      - run: make ${{ matrix.make }}
+      - uses: ./.github/actions/test
+        with:
+          job: gfx11 ${{ matrix.make }}
+          make: ${{ matrix.make }}
+          packages: nasm gcc libc6-dev python3-numpy llvm llvm-20
+          kernels: true
 
   # The two other AMD packs as gfx11's: forms against llvm-mc, kernels and exact prompts on
   # the wave32 emulator
   gfx1x:
     name: ${{ matrix.gfx }} backend (forms, kernels and exact prompts on the wave32 emulator)
+    needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -744,10 +838,34 @@ jobs:
         gfx: [gfx10, gfx12]
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm llvm-20
-      - run: make test-${{ matrix.gfx }}-isa
-      - run: make test-${{ matrix.gfx }}-kernels
-      - run: make test-${{ matrix.gfx }}-prompts
+      - uses: ./.github/actions/test
+        with:
+          job: gfx1x ${{ matrix.gfx }}
+          make: test-${{ matrix.gfx }}-isa test-${{ matrix.gfx }}-kernels test-${{ matrix.gfx }}-prompts
+          packages: nasm gcc libc6-dev python3-numpy llvm llvm-20
+          kernels: true
+
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records,
+      separation, receipts, programs, audit, hostile, finite, confidential, prompts, prompts-q35, prompts-q35-27b,
+      prompts-groups, prompts-phi3, prompts-h64, prompts-q3moe, expert-tiles, state-block, prompts-q35moe,
+      prompts-q4, prompts-q4-indexer, drafts-q4, draft-switch, prompts-gptoss, fast-gptoss, fast-dense, fast-long,
+      prompts-mamba, prompts-gemma, gemma, prompts-muse, muse, fast-gemma, packregs, sm70, volta, blackwell, gfx11,
+      gfx1x]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: "{needed-records,reads-*}"
+          path: got
+      - run: python3 scripts/ci/needed/needed.py merge needed got
+      - uses: actions/upload-artifact@v7
+        with:
+          name: needed-gpu
+          path: needed/
+          retention-days: 14

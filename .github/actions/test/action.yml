@@ -1,0 +1,96 @@
+# One job's tests, unless they were green with the same files: make's targets under scripts/ci/needed/reads.py, which records
+# what they read.  The job `records` of the workflow has fetched the records, and its job `record` keeps the new ones.
+name: a job's tests
+description: runs make's targets if anything that they read has changed since they were last green
+inputs:
+  job:
+    description: the job's own name in the records
+    required: true
+  make:
+    description: targets, NAME=VALUE and env:NAME=VALUE (reads.py), as in a shell
+    required: true
+  packages:
+    description: Ubuntu packages, beside binutils, make and strace
+    default: ""
+  go:
+    description: with Go (true)
+    default: ""
+  root:
+    description: as root, with a hugepage of 1 GiB (true)
+    default: ""
+  kernels:
+    description: with the kernels that this run has assembled (true)
+    default: ""
+  before:
+    description: shell commands after the packages and ahead of make (what they put into GITHUB_ENV is there for it)
+    default: ""
+  record:
+    description: "false: always run, without a record (a test that traces processes itself)"
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v7
+      continue-on-error: true
+      with:
+        name: needed-records
+        path: ${{ runner.temp }}/needed
+    - id: look
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        MAKE_ARGS: ${{ inputs.make }}
+      run: |
+        eval "set -- $MAKE_ARGS"
+        rc=0
+        if [ "${{ inputs.record }}" = true ]; then python3 scripts/ci/needed/needed.py check "$RUNNER_TEMP/needed/records.json" "$JOB" "$@" || rc=$?; fi
+        [ $rc = 3 ] || echo "run=1" >> "$GITHUB_OUTPUT"
+        [ $rc = 0 ] || [ $rc = 3 ] || echo "::warning::needed.py: status $rc, so it runs"
+    # root: the engine reads its hugepage's physical address. The hugepage before anything else, while a free 1 GiB of memory is easy to find
+    - if: steps.look.outputs.run && inputs.root
+      shell: bash
+      run: |
+        echo 1 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
+        grep -qx 1 /sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages
+    - if: steps.look.outputs.run && inputs.go
+      uses: actions/setup-go@v6
+      with:
+        go-version-file: server/go.mod
+        cache-dependency-path: server/go.sum
+    - if: steps.look.outputs.run
+      shell: bash
+      run: |
+        sudo sh scripts/ci/apt-update.sh
+        sudo apt-get install -y --no-install-recommends binutils make strace ${{ inputs.packages }}
+    - if: steps.look.outputs.run && inputs.before
+      shell: bash
+      run: ${{ inputs.before }}
+    - if: steps.look.outputs.run && inputs.kernels
+      uses: ./.github/actions/nasm-cache
+    - if: steps.look.outputs.run
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        MAKE_ARGS: ${{ inputs.make }}
+      run: |
+        eval "set -- $MAKE_ARGS"
+        # (what the emulator came to before, for the same bytes: scripts/gpu/xemu/memo.py; not where all is to run)
+        [ -n "$NEEDED_ALL" ] || export REPLAY_MEMO="$RUNNER_TEMP/needed/memo" REPLAY_MEMO_USED="$RUNNER_TEMP/reads/memo"
+        sudo=; [ -z "${{ inputs.root }}" ] || sudo="sudo env PATH=$PATH NEEDED_ALL=$NEEDED_ALL REPLAY_MEMO=$REPLAY_MEMO REPLAY_MEMO_USED=$REPLAY_MEMO_USED NASM_CACHE=$NASM_CACHE NASM_CACHE_LOG=$NASM_CACHE_LOG ImageOS=$ImageOS GITHUB_SHA=$GITHUB_SHA GITHUB_RUN_ID=$GITHUB_RUN_ID"
+        if [ "${{ inputs.record }}" = true ]; then
+          mkdir -p "$RUNNER_TEMP/reads"
+          $sudo python3 scripts/ci/needed/reads.py "$RUNNER_TEMP/reads/$(echo "$JOB" | tr -c 'A-Za-z0-9.\n' -).json" "$JOB" "$@"
+        else for a; do shift; case $a in env:*) export "${a#env:}" ;; *) set -- "$@" "$a" ;; esac; done; $sudo make "$@"; fi
+        [ -z "$NASM_CACHE_LOG" ] || [ ! -f "$NASM_CACHE_LOG" ] || { echo "nasm:"; sed 's/ [^(]*$//' "$NASM_CACHE_LOG" | cut -c1-60 | sort | uniq -c; }
+    - if: steps.look.outputs.run && inputs.record == 'true'
+      id: name
+      shell: bash
+      run: echo "name=reads-$(printf %s "${{ inputs.job }}" | tr -c 'A-Za-z0-9.' -)" >> "$GITHUB_OUTPUT"
+    - if: steps.name.outputs.name
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.name.outputs.name }}
+        path: ${{ runner.temp }}/reads/
+        if-no-files-found: ignore
+        overwrite: true
+        retention-days: 2

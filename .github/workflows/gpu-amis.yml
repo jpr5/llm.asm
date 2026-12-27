@@ -299,7 +299,7 @@ jobs:
           done
       - name: No boots asked for
         if: needs.boot.result == 'skipped'
-        run: echo "::warning::made public without a GPU boot in this run (instances: none)"
+        run: echo "::warning::made public without a GPU boot in this run (instances=none)"
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}

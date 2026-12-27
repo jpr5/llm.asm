@@ -281,7 +281,8 @@ esac
 exit 0
 EOF
 # curl: writes the URL and a newline as the file's content, or
-# $STUB/curl.json if there is one; fails while $STUB/curl.fail counts down
+# $STUB/curl.json if there is one; fails while $STUB/curl.fail counts down;
+# answers 400 to what $STUB/curl.refuse is part of
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >> "$STUB/calls"
@@ -290,6 +291,7 @@ for a in "$@"; do [ "$prev" = -o ] && out=$a; case $a in http*) url=$a ;; esac; 
 if [ -s "$STUB/curl.fail" ]; then
 	n=$(cat "$STUB/curl.fail"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/curl.fail"; exit 7; fi
 fi
+if [ -s "$STUB/curl.refuse" ] && printf '%s\n' "$*" | grep -qF -f "$STUB/curl.refuse"; then printf 400; exit 22; fi
 if [ -f "$STUB/curl.json" ]; then cat "$STUB/curl.json" > "$out"; else printf '%s\n' "$url" > "$out"; fi
 EOF
 chmod +x "$T/bin/"*
@@ -1544,6 +1546,17 @@ reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.jso
 sm sh "$D/smoke.sh" gpt-oss-20b-mxfp4 http://h:8080
 check "smoke gpt-oss: answered" rc_is 0
 check "smoke gpt-oss: low reasoning effort, room to reason" sh -c "grep -q 'reasoning_effort\":\"low\"' '$STUB/calls' && grep -q 'max_tokens\":256' '$STUB/calls'"
+check "smoke gpt-oss: asked once" [ "$(count '/v1/chat/completions')" = 1 ]
+reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"; echo reasoning_effort > "$STUB/curl.refuse"
+sm sh "$D/smoke.sh" gpt-oss-20b-mxfp4 http://h:8080
+check "smoke gpt-oss, no-OS: answered" rc_is 0
+check "smoke gpt-oss, no-OS: asked again without the effort, more room" calls_have '"content":"Say hello."}],"max_tokens":1024}'
+check "smoke gpt-oss, no-OS: at once" [ "$(count '/v1/chat/completions') $(sleeps)" = "2 " ]
+reset; echo messages > "$STUB/curl.refuse"
+sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
+check "smoke: a refused question fails" rc_not0
+check "smoke: says that it was refused" out_has "refuses the question (400)"
+check "smoke: does not ask it again" [ "$(count '/v1/chat/completions')" = 1 ]
 
 # --- images.sh: the site's list of images ----------------------------------------
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \

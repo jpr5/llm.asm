@@ -1212,7 +1212,7 @@ A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
 g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `tie
 build` writes them for a model of your own. The releases have them for `qwen3-4b-q4_k_m` and
-`qwen3.5-4b-q4_k_m`, and from v0.8.8 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below). What the image is:
+`qwen3.5-4b-q4_k_m`, and from v0.8.9 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below). What the image is:
 [gpu/README.md](../gpu/README.md).
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
@@ -1264,7 +1264,9 @@ It counts for that release only, so the next one waits again. The attached image
 files are public once the release is published, as every release asset is.
 
 A fetch row's image is 12 GB and more for each family, too large to attach.  Its AMI is the image, and
-the release gets what checks it: `IMAGE.img.sha256`, `.img.json`, `.img.expect.json` and their signatures.
+the release gets what checks it: `IMAGE.img.sha256` and `IMAGE.img.expect.json`, each with its signature, and `IMAGE.img.json`.
+The signature is the checksum's, not the image's: cosign needs more than twice a file's size in memory, and GitHub's runner has 16 GB.
+That stopped these images in v0.8.8.
 
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types

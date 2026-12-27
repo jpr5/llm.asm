@@ -419,6 +419,15 @@ echo '{}' > "$T/dl.img.sigstore.json"
 reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
 check "verify --raw with a bundle" rc_is 0
 check "verify --raw with a bundle: cosign checks it against the release workflow" calls_re "verify-blob --bundle .*dl.img.sigstore.json --certificate-identity-regexp .*release"
+# (an image too large for cosign: its checksum is signed)
+mv "$T/dl.img.sigstore.json" "$T/dl.img.sha256.sigstore.json"
+reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw with its checksum's bundle" rc_is 0
+check "verify --raw with its checksum's bundle: cosign checks the checksum" calls_re "verify-blob --bundle .*dl.img.sha256.sigstore.json --certificate-identity-regexp .*release.* .*dl.img.sha256\$"
+sed 's/dl.img/other.img/' "$T/dl.img.sha256" > "$T/x" && mv "$T/x" "$T/dl.img.sha256"
+runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw with another image's checksum: refused" rc_not0
+rm "$T/dl.img.sha256.sigstore.json"
 # fetch-raw.sh, whose image becomes public cloud images: a gh that has what $T/rel holds
 _row=$(awk -F '\t' 'NR > 1 && $11 == "yes" && ("," $10 ",") ~ /,raw,/ {print $1; exit}' "$D/models.tsv")
 _img="tie-$_row-v0.5.0-arm64.img"
@@ -1104,9 +1113,14 @@ CFG
 	GR=$GF GD="$R/build/dist/$GF/gpu"; GI="$GD/tie-$GF-v0.5.0-amd64-nvidia-ga10x.img"
 	reset; gpuimg; runs env GPU_FAMILY=nvidia-ga10x STEPS="pack sign upload" ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GF"
 	check "raw-image GPU, a fetch row: nothing packed" sh -c "[ $_rc -eq 0 ] && [ ! -e '$GI.gz' ]"
-	check "raw-image GPU, a fetch row: the checks are attached, signed, without the image" calls_re "release upload v0.5.0 --repo jpr5/llm.asm .*$GI.sha256 $GI.json $GI.expect.json $GI.sigstore.json $GI.expect.json.sigstore.json\$"
+	check "raw-image GPU, a fetch row: the checks are attached, signed, without the image" calls_re "release upload v0.5.0 --repo jpr5/llm.asm .*$GI.sha256 $GI.json $GI.expect.json $GI.sha256.sigstore.json $GI.expect.json.sigstore.json\$"
+	check "raw-image GPU, a fetch row: cosign gets the checksum, never the image" sh -c "grep -q 'sign-blob .* $GI.sha256\$' '$STUB/calls' && ! grep -q 'sign-blob .* $GI\$' '$STUB/calls'"
 	check "raw-image GPU, a fetch row: no .gz" calls_lack ".img.gz"
 	rm -rf "$GD"; GR=$_gr GD=$_gd GI=$_gi
+	# (and nothing else of that size gets to cosign: a file with a hole of 5 GiB)
+	reset; gpuimg; truncate -s 5G "$GI"; runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU sign: 5 GiB for cosign: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q sign-blob '$STUB/calls'"
+	rm -rf "$GD"; reset; gpuimg
 	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"

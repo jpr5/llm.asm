@@ -1351,12 +1351,13 @@ The release's role needs these statements beside its others.  Without them the i
  "Condition": {"StringEquals": {"aws:RequestTag/tie:share": "yes"}, "Null": {"ebs:ParentSnapshot": "false"},
                "ForAllValues:StringEquals": {"aws:TagKeys": ["tie:share", "tie:row", "tie:version", "tie:sha256"]}}},
 {"Sid": "ShareTagOnStart", "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
- "Condition": {"StringEquals": {"ec2:CreateAction": "StartSnapshot", "aws:RequestTag/tie:share": "yes"}}},
+ "Condition": {"ForAllValues:StringEquals": {"aws:TagKeys": ["tie:share", "tie:row", "tie:version", "tie:sha256"]}}},
+{"Sid": "ShareWithEverybody", "Effect": "Allow", "Action": "ec2:ModifySnapshotAttribute", "Resource": "arn:aws:ec2:us-west-2::snapshot/*"},
 {"Sid": "ShareWriteOwn", "Effect": "Allow", "Action": ["ebs:PutSnapshotBlock", "ebs:CompleteSnapshot"], "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
  "Condition": {"StringEquals": {"aws:ResourceTag/tie:share": "yes"}}},
 {"Sid": "ShareReadBase", "Effect": "Allow", "Action": ["ebs:ListSnapshotBlocks", "ebs:GetSnapshotBlock"], "Resource": "arn:aws:ec2:us-west-2::snapshot/*",
  "Condition": {"Null": {"aws:ResourceTag/tie:base": "false"}}},
-{"Sid": "ShareKeepBases", "Effect": "Deny", "Action": ["ec2:DeleteSnapshot", "ec2:ModifySnapshotAttribute", "ebs:PutSnapshotBlock"], "Resource": "arn:aws:ec2:*::snapshot/*",
+{"Sid": "ShareKeepBases", "Effect": "Deny", "Action": ["ec2:DeleteSnapshot", "ec2:ModifySnapshotAttribute", "ebs:PutSnapshotBlock", "ec2:CreateTags"], "Resource": "arn:aws:ec2:*::snapshot/*",
  "Condition": {"Null": {"aws:ResourceTag/tie:base": "false"}}}
 ```
 
@@ -1371,8 +1372,8 @@ base came from was deleted.  gpt-oss's image for the L4 and L40S needed 6 blocks
 A10G and an L40S, in this order, they proved their model with NitroTPM, gave the CPU engines' five recorded answers, and
 evidence for each receipt.  gpt-oss's image with one bit of the model turned named the damaged block and switched itself off.
 The build machine had no login at AWS, so the script ran on another computer, which took the model's sha256 from the build
-machine's reading.  The release's role has not made a snapshot this way yet: in v0.8.9 AWS refused it `ebs:StartSnapshot`, and the
-images were written whole.
+machine's reading.  The release's role has not made a snapshot this way yet: in v0.8.9 AWS refused it `ec2:CreateTags`, because it doesn't
+say `ec2:CreateAction` for a snapshot started like this, and the images were written whole.  The statements above are without that condition.
 
 **Muse Glimmer and Qwen4-35B-A3B** have bases since December 27, 2026.  Each was made from an image's snapshot that had been read back whole,
 with the image's sha256.  `share-aws.py child` has not made an image on top of these two yet.
@@ -1523,7 +1524,7 @@ With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.  The program also knows which regions have them, from `DIST_AMI_REGIONS`, the first one first, and sends nobody to another.
 
-**Two ways to other regions,** neither of them switched on:
+**Two ways to other regions.**  The first one is switched on since December 27, 2026, also for v0.8.9's AMIs:
 
 - **Users copy the GPU images themselves** ([`tie start --copy-image`](START.md#an-image-in-another-region)).  With the repository variable `DIST_AMI_SHARE_SNAPSHOTS` set to `yes`, `public-amis.sh` also shares the snapshot of each AMI that it makes public (`SHARE_SNAPSHOTS=yes`).  The release's role needs `ec2:ModifySnapshotAttribute` for that, and "block public access for snapshots" has to be off in the region.  The user pays for the copy's storage.  AWS charges the transfer between regions to the owner of the original, so to us, each time somebody copies.  A shared snapshot can also be made into a disk and read, by anyone; there's nothing in it that the image and the release don't show already.
 - **The release puts them there:** another region in `DIST_AMI_REGIONS`.  Each release then has a whole copy of every AMI there, the CPU images included, because a copy in another region doesn't share the model with a base.  We pay for all of it, for as many releases as `DIST_AMI_KEEP` says.  The role's policy names the regions it may use, and "block public access for AMIs" has to be off there.

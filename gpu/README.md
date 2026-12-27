@@ -258,15 +258,16 @@ snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
 (how to make it faster: "A large model on AWS", below).
 On December 24, 2026 the no-OS images of five larger models ran on AWS in exact mode, with
 [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances): the CPU engine's five answers each, with
-evidence for every receipt, and the CPU engine's receipts replayed on the image.  "Fast" where fast mode ran too.
+evidence for every receipt, and the CPU engine's receipts replayed on the image.  On December 27, 2026 Qwen4 ran
+on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without that replay.  "Fast" where fast mode ran too.
 
 | no-OS image | A10G (g5.xlarge) | L4 (g6.xlarge) | L40S (g6e.xlarge) |
 |---|---|---|---|
 | gpt-oss-20b | exact | exact, fast | exact |
-| Muse Glimmer 1.5 30B | exact, fast | exact | exact |
+| Muse Glimmer 1.5 30B | exact, fast | exact, fast | exact |
 | Gemma 4 26B-A4B | exact | exact, fast | exact |
 | Qwen3.8-27B | not run | not run | exact, fast |
-| Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
+| Qwen4-35B-A3B, with its table | exact | exact, fast | exact |
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other

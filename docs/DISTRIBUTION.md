@@ -1270,6 +1270,10 @@ the release gets what checks it: `IMAGE.img.sha256` and `IMAGE.img.expect.json`,
 The signature is the checksum's, not the image's: cosign needs more than twice a file's size in memory, and GitHub's runner has 16 GB.
 That stopped these images in v0.8.8.
 
+**The runner's disk holds the largest of them.**  Qwen4-35B-A3B needs 69 GB while it is made: two files of 32.0 GB together, the image of
+32.8 GB, and one part of 4.2 GB at a time.  The runner has 104 GiB free once the job has made room.  A dry run on December 27, 2026 built,
+signed (with a key made for it) and verified both of its images there, each in about 40 minutes.
+
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
@@ -1366,7 +1370,11 @@ base came from was deleted.  gpt-oss's image for the L4 and L40S needed 6 blocks
 A10G and an L40S, in this order, they proved their model with NitroTPM, gave the CPU engines' five recorded answers, and
 evidence for each receipt.  gpt-oss's image with one bit of the model turned named the damaged block and switched itself off.
 The build machine had no login at AWS, so the script ran on another computer, which took the model's sha256 from the build
-machine's reading.  The release's role has not made a snapshot this way yet.
+machine's reading.  The release's role has not made a snapshot this way yet: in v0.8.9 AWS refused it `ebs:StartSnapshot`, and the
+images were written whole.
+
+**Muse Glimmer and Qwen4-35B-A3B** have bases since December 27, 2026.  Each was made from an image's snapshot that had been read back whole,
+with the image's sha256.  `share-aws.py child` has not made an image on top of these two yet.
 
 ## GPU containers
 

@@ -227,6 +227,9 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan(self.R, gpu=small + " " + large + " qwen3.8-27b-q4_k_m")["gpu"], both(small))       # its container downloads the model
         self.assertEqual(self.plan(self.R, gpu=large)["gpu"], [])
         self.assertEqual(self.plan(self.R, gpu=small + " " + large, disks=large)["gpu"], both(small, large))
+        two = "qwen4-35b-a3b-ud-iq4_xs muse-glimmer-1.5-30b-q4_k"
+        self.assertEqual(self.plan(self.R, gpu=two)["gpu"], [])
+        self.assertEqual(self.plan(self.R, gpu=two, disks=two)["gpu"], both(*two.split()))
         self.assertIn("not in DIST_GPU_ROWS", self.plan(self.R, gpu=small, disks=large, fails=True))
         self.assertIn("lists no form gpu-FAMILY", self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m", fails=True,
                                                                forms={"qwen3.8-27b-q4_k_m": "container-nvidia-linux"}))
@@ -258,6 +261,8 @@ class Plan(unittest.TestCase):
                     return [x["instance"] for x in json.load(f)]
         self.assertEqual(boots("gpt-oss-20b-mxfp4"), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m"), ["g6e.xlarge"])
+        for row in ("muse-glimmer-1.5-30b-q4_k", "qwen4-35b-a3b-ud-iq4_xs"):
+            self.assertEqual(boots(row), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m", ""), [])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m", "none"), [])
         self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\t-\tg5 g6\n"), [])

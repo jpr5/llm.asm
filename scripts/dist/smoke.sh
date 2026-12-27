@@ -6,8 +6,9 @@
 #   reranker          POST /v1/rerank: the document that answers the query
 #                     ranked first, scored above 0.5
 #   Kev row           GET /v1/models
-#   gpt-oss           POST /v1/chat/completions with reasoning_effort low and
-#                     256 tokens (it reasons first): a non-empty answer. The
+#   gpt-oss, Muse Glimmer
+#                     POST /v1/chat/completions with reasoning_effort low and
+#                     256 tokens (they reason first): a non-empty answer. The
 #                     no-OS images take no reasoning_effort: asked again
 #                     without it, with 1,024 tokens
 #   any other row     POST /v1/chat/completions: a non-empty answer; with
@@ -39,7 +40,7 @@ case $R_KIND:$R_MODEL in
 kev:*) WHAT=models ;;
 *:*embedding*) WHAT=embeddings ;;
 *:*reranker*) WHAT=rerank ;;
-*:gpt-oss*) WHAT=reasoning ;;   # thinks before it answers: more tokens, low effort
+*:gpt-oss*|*:muse-glimmer*) WHAT=reasoning ;;   # they think before they answer: more tokens, low effort
 *) WHAT=chat ;;
 esac
 

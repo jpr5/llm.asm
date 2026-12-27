@@ -4439,13 +4439,7 @@ test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 # kernels on the same data: a small model's trace, changed byte by byte (x86-64 Linux; needs nasm, GNU ld, numpy)
 .PHONY: test-gpu-memo
 test-gpu-memo:
-	@rm -rf build/gpu/memo; mkdir -p build/gpu/memo
-	sh scripts/gpu/ops.sh > /dev/null
-	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops build/gpu/memo/tie > /dev/null
-	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out build/gpu/memo --only synth-ll-g4.gguf > /dev/null
-	echo 5,9,11 > build/gpu/memo/ids
-	cd build/gpu/memo && TIE_EXACT=t TIE_MAX_SEQ=128 ./tie synth-ll-g4.gguf ids ids 2 > run.log 2>&1
-	$(PYTHON) scripts/gpu/xemu/test_memo.py build/gpu/memo/tie build/gpu/memo/trace.bin
+	sh scripts/gpu/test_memo.sh
 # Several requests in one pass of the model (tieops slots, gpu/bm/runtime/ops/slots.inc), the same way: in exact mode
 # each one's logits are the bytes it has alone
 .PHONY: test-gpu-slots

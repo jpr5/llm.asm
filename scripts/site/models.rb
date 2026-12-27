@@ -14,6 +14,8 @@ require 'erb'
 require 'cgi'
 require 'fileutils'
 
+Encoding.default_external = Encoding::UTF_8      # (whatever the shell is set to)
+
 DATA = File.join(__dir__, 'families')
 # Sigstore's own cosign image, for checking our images with Docker alone.
 COSIGN_IMAGE = 'ghcr.io/sigstore/cosign/cosign:v3.1.7'
@@ -665,6 +667,45 @@ class Page
 
   # The bare-metal GPU images (models.tsv's gpu-FAMILY forms): the public AMIs,
   # one per GPU family, and the public Compute Engine image for the L4.
+  # The larger models on NVIDIA GPUs (gpu_large in a family's file): the container that downloads the model, and
+  # for the rows of gpu_proof_rows (release.yml) the image without an operating system, started with `tie start`.
+  def gpu_large_recipes(list)
+    list.flat_map do |g|
+      id = g['model'].tr('.', '-')
+      docker = {
+        'id' => "docker-gpu-#{id}", 'platform' => 'docker', 'title' => "#{g['label']}: Docker, NVIDIA GPU", 'status' => g['docker_status'] || 'untested',
+        'text' => "#{g['label']} in a container, on a Linux host with #{g['cards']}, NVIDIA's driver and its container toolkit. The first start downloads the model, #{g['download']}, into the volume `tie-models` and checks its sha256. `API_KEY` turns on the bearer token.",
+        'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+                  "TOKEN=$(openssl rand -hex 24)\n" \
+                  "docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \\\n" \
+                  "  #{r['registry']}:gpu-#{g['row']}-$V\n" \
+                  "until curl -fs localhost:8080/readyz >/dev/null; do sleep 5; done   # the download comes first\n" \
+                  "HOST=localhost",
+        'gotchas' => [
+          "It starts in fast mode. #{g['exact']}",
+          *g['notes'],
+          "One request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work as on a CPU.",
+          "Keep the volume: the next start, and the next release, find the model there.",
+          "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
+        ],
+        'teardown' => "docker rm -f tie     # and docker volume rm tie-models, to free the disk"
+      }
+      next [docker] unless (r['gpu_proof_rows'] || []).include?(g['row'])
+      [docker, {
+        'id' => "aws-gpu-#{id}", 'platform' => 'aws', 'title' => "#{g['label']}: AWS, a GPU server that proves what it runs", 'status' => g['proof_status'] || 'untested',
+        'text' => "A machine in your own AWS account with #{g['proof_cards']}. It runs TIE and nothing else: no operating system, and nobody can log in. AWS vouches for the image, the model and each answer. You need [the program `tie`](https://github.com/jpr5/llm.asm/blob/main/docs/START.md#get-tie), and AWS's `aws`, signed in.",
+        'code' => "tie start aws --gpu #{g['machine']} --plain-http --model #{g['model']} --name tie-gpu",
+        'gotchas' => [
+          "It shows what it creates and what an hour costs, and asks before it does. Then it checks the machine, asks it a question and checks the answer, and prints a `curl` command for yours.",
+          "Not encrypted on the way: the image has no HTTPS yet, so others between you and the machine can read the chats and the token. They can't change an answer that you check.",
+          "It's AWS's word, not a chip maker's, and nobody vouches for the GPU itself. [Step by step, with what the proof leaves open](https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md).",
+          "New AWS accounts have no room for GPU machines: ask for \"Running On-Demand G and VT instances\", 4 vCPUs, in us-west-2. `tie start` looks first and says where to ask."
+        ],
+        'teardown' => 'tie stop tie-gpu'
+      }]
+    end
+  end
+
   def gpu_recipes(g)
     row = g['row']
     label = g['label']
@@ -686,7 +727,7 @@ class Page
     end
     fam = "tie-#{row}-amd64-nvidia-ad10x".tr('._', '--')
     same = [
-      "One request at a time; the rest wait in a queue. This image is for chat, in releases after v0.8.7 with `response_format` too: `/v1/decide` and `/v1/embeddings` are for the CPU images.",
+      "One request at a time; the rest wait in a queue. This image is for chat, with `response_format` from v0.8.8 on. `/v1/decide` and `/v1/embeddings` are for the CPU images.",
       "It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode. For exact mode, from v0.8.3 on, add a line `TIE_EXACT=1` to `ud.txt`: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
       g['exact_note'] || abort("#{row}: the GPU recipes need exact_note"),
       "The image carries NVIDIA's signed GPU firmware, unmodified, under NVIDIA's licence (on the image as `/NVIDIA/LICENSE.txt`). There is no NVIDIA driver and no CUDA.",
@@ -702,7 +743,7 @@ class Page
                   "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
         'gotchas' => [
           "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
-          "One request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work in releases after v0.8.7.",
+          "One request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work from v0.8.8 on.",
           "It runs as an ordinary user and has no CUDA in it. The host's driver runs the card.",
           *g['container_notes'],
           "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
@@ -870,6 +911,7 @@ class Page
     list.concat(f['recipes']) if f['recipes']
     list.concat(baremetal_recipes(f['baremetal'])) if f['baremetal']
     list.concat(gpu_recipes(f['gpu'])) if f['gpu']
+    list.concat(gpu_large_recipes(f['gpu_large'])) if f['gpu_large']
     list
   end
 end

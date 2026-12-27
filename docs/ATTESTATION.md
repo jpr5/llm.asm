@@ -1421,6 +1421,9 @@ mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
   each on a g5.xlarge, a g6.xlarge and a g6e.xlarge, Qwen3.8-27B on a g6e.xlarge, and Qwen4-35B-A3B on a g6.xlarge.  Muse Glimmer, Gemma and Qwen4 are
   larger than the memory that's free in the first two.  All of it passed.  The images' receipts replayed on the CPU engine, and the CPU engine's on the images.
   Qwen4's evidence has a fifth event, `ple`, for its second file; a `tie verify` that doesn't know it says so and passes nothing.
+- Muse Glimmer 1.5 30B and Qwen4-35B-A3B again, December 27, 2026: private AMIs built from 0945ab11 with the release's own scripts, each on a
+  g5.xlarge, a g6.xlarge and a g6e.xlarge.  Passed on each: the evidence, with the instance's id; the five recorded answers; one receipt with its
+  evidence.  Refused: the other images' files, and offline another request.  Muse Glimmer also proved itself in fast mode, on the g6.xlarge.
 - The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
   December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of
   2.5 GB in 8 GB of memory, serving 56, 50 and 58 seconds after the instance was asked for.  `tie verify` on a Mac passed with

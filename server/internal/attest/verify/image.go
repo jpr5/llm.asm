@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"unicode/utf8"
 )
 
@@ -22,6 +23,8 @@ type ImageExpect struct {
 	// Config and Manifest are LLM.CFG and BUILD.JSON, byte for byte.
 	Config   string `json:"config"`
 	Manifest string `json:"manifest"`
+	// HTTPS: the image measures the key of its HTTPS, and speaks nothing else.
+	HTTPS bool `json:"https,omitempty"`
 }
 
 // NewImageExpect makes it from the files themselves.
@@ -35,9 +38,18 @@ func NewImageExpect(efi string, config, manifest []byte) (*ImageExpect, error) {
 			return nil, fmt.Errorf("%s is not UTF-8: it can't be kept as text", name)
 		}
 	}
-	e := &ImageExpect{ImageDigest: d[1], ImageDigest256: d[0], Config: string(config), Manifest: string(manifest)}
+	program, err := os.ReadFile(efi)
+	if err != nil {
+		return nil, err
+	}
+	e := &ImageExpect{ImageDigest: d[1], ImageDigest256: d[0], Config: string(config), Manifest: string(manifest),
+		HTTPS: HasHTTPS(program)}
 	return e, e.check()
 }
+
+// HasHTTPS: this boot file speaks HTTPS alone, with a key that it measures. It has the
+// name of that event in it (x86/baremetal/platform/evidence.asm).
+func HasHTTPS(efi []byte) bool { return bytes.Contains(efi, []byte("tie:tls")) }
 
 // ParseImageExpect reads the file. A key it doesn't know is an error, since
 // nothing would be compared with it.

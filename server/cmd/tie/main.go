@@ -50,6 +50,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -462,6 +463,7 @@ func printable(s string) string {
 type client struct {
 	http *http.Client
 	peer []byte
+	cert *x509.Certificate // the last one
 	err  error
 }
 
@@ -473,7 +475,7 @@ func newClient(insecure bool) *client {
 			c.err = fmt.Errorf("the server's TLS key changed between connections")
 			return c.err
 		}
-		c.peer = k
+		c.peer, c.cert = k, cs.PeerCertificates[0]
 		return nil
 	}}
 	// a redirect could lead from https to plain http, token and all, and the
@@ -539,7 +541,11 @@ type heldBack struct {
 var patience = 30 * time.Second
 
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
-func cmdVerify(args []string) (bool, error) {
+func cmdVerify(args []string) (bool, error) { return verifyWith(args, nil) }
+
+// verifyWith: known is the key (TLSKeyDigest) of an https server that has passed already. It gets the
+// token at once, for what it doesn't tell strangers, and a server with another key gets nothing.
+func verifyWith(args []string, known []byte) (bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	var c common
 	c.flags(fs)
@@ -602,8 +608,9 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	cl := newClient(*insecure)
 	https, early := strings.HasPrefix(strings.ToLower(base), "https://"), false
+	cl.peer = known
 	first := "" // a server that a CA vouches for may have the token, any other has to ask for it
-	if https && !*insecure {
+	if https && (!*insecure || known != nil) {
 		first = *token
 	}
 	raw, err := cl.request("GET", ask, first, nil)
@@ -672,6 +679,9 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	if !https {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: plainHTTP})
+		if slices.ContainsFunc(ev.Events, func(e attest.Event) bool { return e.Name == "tls" }) {
+			res.Checks = append(res.Checks, verify.Check{Status: "FAIL", What: "the server has HTTPS, with a key that it measured, and this connection is plain HTTP: somebody in between passes its evidence on (use https)"})
+		}
 	}
 	if early {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "the token was sent BEFORE this check, to whoever answered: the server gave no evidence without it (ATTEST_OPEN=1 on the server changes that)"})
@@ -683,6 +693,11 @@ func cmdVerify(args []string) (bool, error) {
 		}
 	}
 	ok := res.OK()
+	if *save != "" {
+		if err := saveCertificate(*save, cl.cert, ok && whose(exp)); err != nil {
+			return false, fmt.Errorf("--save: %v", err)
+		}
+	}
 	verdict(ok)
 	return ok, nil
 }
@@ -727,6 +742,27 @@ func saveEvidence(dir string, raw, nonce []byte, exp verify.Expect) error {
 		return os.WriteFile(key, []byte(exp.TLSKey+"\n"), 0o644)
 	}
 	if err := os.Remove(key); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// certificate is the name of what saveCertificate writes.
+const certificate = "server.crt"
+
+// whose: the check was told which machine it has to be. If not, a machine of somebody else's that
+// runs the same has passed too, and its certificate isn't one to trust.
+func whose(e verify.Expect) bool { return e.MachineID != "" || len(e.MachineSecret) > 0 }
+
+// saveCertificate writes the certificate of a server that has passed (ok), for programs that take
+// one to trust in a file. An authority's isn't written: whoever has its key could pass for
+// any other server too. An older one goes: the server's key is new at every start.
+func saveCertificate(dir string, cert *x509.Certificate, ok bool) error {
+	file := filepath.Join(dir, certificate)
+	if ok && cert != nil && !cert.IsCA {
+		return os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o644)
+	}
+	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil

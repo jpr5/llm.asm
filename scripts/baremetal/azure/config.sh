@@ -36,7 +36,22 @@ x64)   : "${VM_SIZES:=Standard_D2s_v7 Standard_D2as_v7 Standard_D2s_v5 Standard_
 esac
 [ "$ARCH" = x64 ] && AZ_ARCH=x64 || AZ_ARCH=Arm64
 : "${SECURITY_TYPE:=Standard}"                  # not Trusted Launch: the image is not signed for Secure Boot
-: "${HTTP_PORT:=8080}"
+: "${HTTPS:=0}"               # 1: an x86-64 image with HTTPS of its own, as the released ones are from v0.9.0 on
+if [ "$HTTPS" = 1 ]; then SCHEME=https; : "${HTTP_PORT:=8443}"; else SCHEME=http; : "${HTTP_PORT:=8080}"; fi
+# with HTTPS=1 the token goes only to the key that the machine's console names (console_pin sets PIN)
+PIN=""
+curl() { if [ -n "$PIN" ]; then command curl -k --pinnedpubkey "sha256//$PIN" "$@"; else command curl "$@"; fi; }
+console_pin() {
+	[ "$HTTPS" = 1 ] || return 0
+	for _ in 1 2 3 4 5 6 7 8; do
+		PIN=$("$HERE/4-console.sh" 1 | python3 -c 'import base64, re, sys
+k = re.findall("tls: the key.s SHA-256: ([0-9a-f]{64})", sys.stdin.read())
+print(base64.b64encode(bytes.fromhex(k[-1])).decode() if k else "")')
+		[ -z "$PIN" ] || return 0
+		sleep 15
+	done
+	echo "FAIL the console names no key" >&2; exit 1
+}
 : "${ENGINE:=asmllm}"                           # asmllm (needs MODEL=file.asmbin) or echo (no model)
 : "${MODEL:=}"
 : "${PROMPT:=Explain how a CPU cache works in 3 concise sentences.}"

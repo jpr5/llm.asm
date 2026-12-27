@@ -96,7 +96,7 @@ default.  With anything else in one of these four, or in `queue`, `port` or `sto
 | `model` | `MODEL.BIN` | payload file in the volume root |
 | `threads` | engine's choice | the engine uses every core, at most 64 |
 | `ctx` | engine's choice | context length in tokens; `0` or `auto`: the engine's choice.  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
-| `port` | 8080 | HTTP listen port |
+| `port` | 8080 | the port it listens on.  The x86-64 images with HTTPS come with `port=8443` |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |
 | `max_tokens` | 512 (console: 128) | completion length when the request has none |
@@ -1919,7 +1919,8 @@ Cobalt.
   handshake and open again every 30 s still fill the table;
   keep the port reachable only from the load balancer
   ([SECURITY.md](SECURITY.md)).
-- No TLS, by design: it ends at the load balancer or a proxy in front.
+- No TLS on ARM64: it ends at the load balancer or a proxy in front.  The
+  x86-64 images [have HTTPS](SECURITY.md#https-in-the-image).
   The image's HTTP server is not the Go server of `server/`, and the bearer
   token crosses the network between them in clear text. Keep the instance
   in a private network and put the cloud's load balancer in front for

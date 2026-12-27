@@ -150,9 +150,13 @@ case " $* " in
 *" baremetal-a64 "*)
 	mkdir -p "$dir/build/a64/bm/asmllm-dual"
 	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
-*" baremetal-x86 "*|*" baremetal-x86-cvm "*)
+*" baremetal-x86 "*|*" baremetal-x86-cvm "*|*" baremetal-x86-tls "*|*" baremetal-x86-nitro-tls "*)
 	e=echo; for a in "$@"; do case $a in BMX_ENGINE=*) e=${a#BMX_ENGINE=} ;; esac; done
-	case " $* " in *" baremetal-x86-cvm "*) e=cvm-$e ;; esac
+	case " $* " in
+	*" baremetal-x86-cvm "*) e=cvm-$e ;;
+	*" baremetal-x86-tls "*) e=tls-$e ;;
+	*" baremetal-x86-nitro-tls "*) e=nitro-tls-$e ;;
+	esac
 	mkdir -p "$dir/build/x86/bm/$e"
 	head -c 4096 /dev/zero > "$dir/build/x86/bm/$e/BOOTX64.EFI" ;;
 *" tie "*)                # tie expect
@@ -250,6 +254,7 @@ case "$1 $2" in
 	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) cat "$STUB/az.version" 2>/dev/null || exit 3 ;; esac ;;
 	esac ;;
 "group show") exit 3 ;;
+"vm boot-diagnostics") [ "$3" != get-boot-log ] || cat "$STUB/console" 2>/dev/null ;;
 "vm show") case "$*" in *vmId*) echo vm-id-1 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
 exit 0
@@ -264,6 +269,7 @@ case "$*" in
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
 "projects describe "*) cat "$STUB/gcloud.number" 2>/dev/null || exit 1 ;;
+"compute instances get-serial-port-output "*) cat "$STUB/console" 2>/dev/null ;;
 "compute instances describe "*) case "$*" in *"value(id)"*) echo 77 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
 exit 0
@@ -851,9 +857,10 @@ CFG
 
 	# --- raw-image.sh and publish-aws.sh: the x86-64 image ---------------------
 	RX="$RAWD/tie-$ROW-v0.5.0-amd64.img"
-	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	echo '{}' > "$T/https.json"
+	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	check "raw-image amd64: built" rc_is 0
-	check "raw-image amd64: through make baremetal-x86" calls_have "baremetal-x86 BMX_ENGINE=asmllm"
+	check "raw-image amd64: through make baremetal-x86-nitro-tls" calls_have "baremetal-x86-nitro-tls BMX_ENGINE=asmllm"
 	check "raw-image amd64: the Qwen3 build for a qwen3 row" calls_lack "asmllm-qwen35"
 	check "raw-image amd64: not the arm64 build" calls_lack "baremetal-a64"
 	check "raw-image amd64: image named amd64" [ -s "$RX" ]
@@ -862,18 +869,40 @@ CFG
 	check "raw-image amd64: manifest says amd64" grep -q '"arch":"amd64"' "$RX.json"
 	check "raw-image amd64: .gz checksum names it" grep -q "  tie-$ROW-v0.5.0-amd64.img.gz\$" "$RX.gz.sha256"
 	check "raw-image arm64: manifest says arm64" sh -c "! [ -f '$RI.json' ] || grep -q '\"arch\":\"arm64\"' '$RI.json'"
+	# HTTPS of its own: every amd64 image has it
+	reset; ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image ATTEST=1: dry run" rc_is 0
+	check "raw-image ATTEST=1: the sources of HTTPS first, then the image with it" sh -c "tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-x86-tls BMX_ENGINE=asmllm'"
+	check "raw-image amd64: port 8443, where tie start looks" out_has "^ *port=8443$"
+	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image amd64: the image for AWS, with HTTPS" sh -c "[ $_rc -eq 0 ] && tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-x86-nitro-tls BMX_ENGINE=asmllm' && grep -q '^ *port=8443$' '$T/out' && grep -q 'v0.5.0-amd64.img' '$T/out'"
+	reset; ri RAW_ARCH=amd64 ATTEST=1 NOOS_HTTPS=0 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=0: without, and its name says so" sh -c "[ $_rc -eq 0 ] && grep -q 'baremetal-x86-cvm' '$T/out' && grep -q '^ *port=8080$' '$T/out' && grep -q 'v0.5.0-amd64-attest-http.img' '$T/out' && ! grep -q 'tls-sources' '$T/out'"
+	reset; ri RAW_ARCH=arm64 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image arm64: has none" sh -c "[ $_rc -eq 0 ] && grep -q '^ *port=8080$' '$T/out' && grep -q 'v0.5.0-arm64.img' '$T/out'"
+	reset; ri RAW_ARCH=amd64 DRY_RUN=1 STEPS=build
+	check "raw-image amd64 without a manifest: refused" rc_not0
+	reset; ri RAW_ARCH=arm64 NOOS_HTTPS=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=1 for ARM: refused" rc_not0
+	reset; ri RAW_ARCH=amd64 HTTP_PORT=8080 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image with HTTPS on another port: refused" rc_not0
+	reset; runs env NOOS_HTTPS=1 sh "$D/licenses.sh" "$ROW" raw "$T/lic-https"
+	check "licenses NOOS_HTTPS=1: names what the image links" sh -c "grep -q 'HACL' '$T/lic-https/NOTICE.TXT' && grep -q 'rustls-webpki' '$T/lic-https/NOTICE.TXT' && [ -s '$T/lic-https/GO-LICENSE.TXT' ]"
+	reset; runs sh "$D/licenses.sh" "$ROW" raw "$T/lic-http"
+	check "licenses: the other raw images don't" sh -c "! grep -q 'HACL\|rustls' '$T/lic-http/NOTICE.TXT' && [ ! -e '$T/lic-http/GO-LICENSE.TXT' ]"
+
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=riscv sh "$D/raw-image.sh" "$ROW"
 	check "raw-image: an unknown RAW_ARCH: refused" rc_not0
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 sh "$D/raw-image.sh" kev-4b-q8_0
 	check "raw-image: a row without a raw form: refused" rc_not0
-	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
+	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
 	check "raw-image amd64: a qwen35 row" rc_is 0
-	check "raw-image amd64: a qwen35 row: the Qwen3.5 build" calls_have "baremetal-x86 BMX_ENGINE=asmllm-qwen35"
+	check "raw-image amd64: a qwen35 row: the Qwen3.5 build" calls_have "baremetal-x86-nitro-tls BMX_ENGINE=asmllm-qwen35"
 	check "raw-image amd64: a qwen35 row: boots it" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$R/build/dist/qwen3.5-4b-q4_k_m/raw/tie-qwen3.5-4b-q4_k_m-v0.5.0-amd64.img@@1048576' ::/EFI/BOOT | grep -q BOOTX64.EFI"
 	reset; runs env WEIGHTS="$RAWW" STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
 	check "raw-image arm64: a qwen35 row: the one ARM image" calls_have "baremetal-a64 BM_ENGINE=asmllm"
 
-	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$ROW"
 	check "publish-aws amd64: registered" rc_is 0
 	check "publish-aws amd64: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
@@ -888,7 +917,7 @@ CFG
 	check "publish-aws: both there: nothing made" sh -c "[ $_rc -eq 0 ] && ! grep -q 'copy-image' '$STUB/calls'"
 	printf 'ami-there\ttie 0.5.0, raw image sha256 %064d\n' 1 > "$STUB/have.us-west-2"; ap
 	check "publish-aws: an AMI of that name of another raw image: refused before the upload" sh -c "[ $_rc -ne 0 ] && ! grep -q 's3 cp' '$STUB/calls'"
-	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private CREATE_GALLERY=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure amd64: published" rc_is 0
 	check "publish-azure amd64: x64 generation 2 definition" calls_have "sig image-definition create -g tie-images --gallery-name tie_images --gallery-image-definition tie-$ROW-amd64 "
@@ -928,7 +957,7 @@ CFG
 	rm "$STUB/fail" "$STUB/az.definition"
 	: > "$STUB/calls"; runs env VERSION=0.5.0-rc1 RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: a version with a suffix: refused" rc_not0
-	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: published" rc_is 0
 	check "publish-gcp amd64: X86_64 UEFI image with the gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE,GVNIC --family"
@@ -969,12 +998,12 @@ CFG
 	echo '{"attest": true}' > "$T/build.json"
 	reset; ri RAW_ARCH=amd64 ATTEST=1 STEPS=build
 	check "raw-image ATTEST=1 without a build manifest: refused" rc_not0
-	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/build.json" KEYLESS_INTERACTIVE=1 STEPS="build pack sign"
 	check "raw-image ATTEST=1: built" rc_is 0
-	check "raw-image ATTEST=1: the build for confidential VMs" calls_have "baremetal-x86-cvm BMX_ENGINE=asmllm"
+	check "raw-image ATTEST=1: the build for confidential VMs" calls_have "baremetal-x86-tls BMX_ENGINE=asmllm"
 	check "raw-image ATTEST=1: beside the ordinary one" sh -c "[ -s '$RX' ] && [ -s '$RA' ] && [ -s '$RA.gz' ]"
-	check "raw-image ATTEST=1: what it has to prove, from its boot file, LLM.CFG and manifest" grep -q "expect --efi .*/cvm-asmllm/BOOTX64.EFI --config .*LLM.CFG --manifest .*BUILD.JSON" "$RA.expect.json"
+	check "raw-image ATTEST=1: what it has to prove, from its boot file, LLM.CFG and manifest" grep -q "expect --efi .*/tls-asmllm/BOOTX64.EFI --config .*LLM.CFG --manifest .*BUILD.JSON" "$RA.expect.json"
 	check "raw-image ATTEST=1: that file is signed too" [ -s "$RA.expect.json.sigstore.json" ]
 	printf 'true\n' > "$STUB/gh.release"; : > "$STUB/calls"; ri RAW_ARCH=amd64 ATTEST=1 STEPS=upload
 	check "raw-image ATTEST=1: attached" sh -c "[ $_rc -eq 0 ] && grep 'release upload' '$STUB/calls' | grep -q 'amd64-attest.img.gz .*amd64-attest.img.expect.json .*amd64-attest.img.expect.json.sigstore.json'"
@@ -1015,16 +1044,31 @@ CFG
 	# boot-azure.sh, boot-gcp.sh: a copy whose smoke.sh passes, a curl that is refused, and a tie
 	BT="$T/bt/scripts"; mkdir -p "$BT" "$T/btbin"; cp -R "$D" "$BT/dist"; cp -R "$R/scripts/ci" "$BT/ci"
 	printf '#!/bin/sh\nexit 0\n' > "$BT/dist/smoke.sh"
-	printf '#!/bin/sh\nprintf 401\n' > "$T/btbin/curl"
-	printf '#!/bin/sh\necho "tie $*" >> "$STUB/calls"\nexit "$(cat "$STUB/tie.rc" 2>/dev/null || echo 0)"\n' > "$T/btbin/tie"
+	printf '#!/bin/sh\necho "curl $*" >> "$STUB/calls"\nprintf 401\n' > "$T/btbin/curl"
+	# a tie that saves the key it checked, and a smoke.sh that says which key it was given
+	K64=$(printf 'ab%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32); KPIN=$(python3 -c 'import base64; print(base64.b64encode(b"\253" * 32).decode())')
+	cat > "$T/btbin/tie" <<EOF
+#!/bin/sh
+echo "tie \$*" >> "\$STUB/calls"
+_p=; for _a; do [ "\$_p" != --save ] || echo $K64 > "\$_a/tls-key.hex"; _p=\$_a; done
+exit "\$(cat "\$STUB/tie.rc" 2>/dev/null || echo 0)"
+EOF
+	printf '#!/bin/sh\necho "smoke $2 pin=$PIN" >> "$STUB/calls"\n' > "$BT/dist/smoke.sh"
 	printf '#!/bin/sh\nexit 0\n' > "$T/btbin/ssh-keygen"
 	chmod +x "$T/btbin/"*
 	bo() { : > "$STUB/calls"; _s=$1; shift; runs env PATH="$T/btbin:$PATH" SUBSCRIPTION=s GCP_PROJECT=p MYIP=192.0.2.9 EXTERNAL_IP=1 RAW_ARCH=amd64 "$@" sh "$BT/dist/$_s" "$ROW" IMG; }
+	printf 'x\r\ntls: the key'"'"'s SHA-256: %s\r\n' "$K64" > "$STUB/console"
+	bo boot-azure.sh
+	check "boot-azure: the ordinary image: the key that the console names" calls_have "smoke https://192.0.2.1:8443 pin=$KPIN"
+	check "boot-azure: its port alone is open" calls_re "nsg rule create .*--destination-port-ranges 8443 "
+	bo boot-azure.sh RAW_ARCH=arm64
+	check "boot-azure arm64: without HTTPS" calls_have "smoke http://192.0.2.1:8080 pin="
 	bo boot-azure.sh
 	check "boot-azure: the ordinary image: no confidential VM, nothing to prove" sh -c "[ $_rc -eq 0 ] && grep -q 'vm create --security-type Standard .*--size Standard_D2as_v7 ' '$STUB/calls' && ! grep -q '^tie ' '$STUB/calls'"
 	bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-azure ATTEST=1: a confidential VM as tie start makes it" calls_re "vm create --security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false .* -l westus --size Standard_DC2as_v5 "
-	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest http://192.0.2.1:8080 .*--expect $AF --attest-platform azure-sev-snp --fetch-certs --machine-id vm-id-1"
+	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest https://192.0.2.1:8443 --insecure-tls --token  --expect $AF --attest-platform azure-sev-snp --fetch-certs --save .* --machine-id vm-id-1"
+	check "boot-azure ATTEST=1: then the token goes to the key that passed" calls_have "smoke https://192.0.2.1:8443 pin=$KPIN"
 	check "boot-azure ATTEST=1: passed, and the VM is deleted" sh -c "[ $_rc -eq 0 ] && grep -q 'az vm delete' '$STUB/calls'"
 	bo boot-azure.sh ATTEST=1 VM_SIZE=Standard_DC2es_v6 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-azure ATTEST=1 on Intel TDX" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform azure-tdx ' '$STUB/calls' && ! grep -q NVMe '$STUB/calls'"
@@ -1036,10 +1080,11 @@ CFG
 	check "boot-azure ATTEST=1 without the program tie: refused, nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create ' '$STUB/calls'"
 	echo 42 > "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-gcp ATTEST=1: Intel TDX, on the type that tie start takes" calls_re "instances create .*--machine-type c3-standard-4 .*--confidential-compute-type=TDX --maintenance-policy=TERMINATE"
-	check "boot-gcp ATTEST=1: it has to prove what it runs, and whose it is" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform tdx --fetch-certs --machine-id 42/us-central1-a/77' '$STUB/calls'"
+	check "boot-gcp ATTEST=1: it has to prove what it runs, and whose it is" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform tdx --fetch-certs --save .* --machine-id 42/us-central1-a/77' '$STUB/calls'"
 	rm "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-gcp ATTEST=1: a project whose number can't be read: said" sh -c "[ $_rc -eq 0 ] && grep -q 'whose machine it is' '$T/out' && ! grep -q -- '--machine-id' '$STUB/calls'"
 	bo boot-gcp.sh
+	check "boot-gcp: the ordinary image: the key that the console names" sh -c "grep -q 'firewall-rules create .*--allow tcp:8443' '$STUB/calls' && grep -q 'smoke https://.*:8443 pin=$KPIN' '$STUB/calls'"
 	check "boot-gcp: the ordinary image: no confidential VM" sh -c "[ $_rc -eq 0 ] && ! grep -q 'confidential\|^tie ' '$STUB/calls'"
 
 	# quota-gcp.sh: the images a release adds must fit before anything is built
@@ -1505,6 +1550,17 @@ reset; runs env VERSION=0.5.9 sh "$D/prune-amis.sh" "us-west-2;x"
 check "prune-amis: a region that is not a region name refused" rc_not0
 check "prune-amis: refused before any aws call" [ ! -s "$STUB/calls" ]
 
+# --- the key of an image with HTTPS on the console of its machine: lines, or Azure's one line of JSON ---
+H1=$(printf '%064d' 1) H2=$(printf '%064d' 2)
+printf "tls: the key's SHA-256: %s\r\nhttp: x\r\ntls: the key's SHA-256: %s\r\n" "$H1" "$H2" > "$T/con1"
+printf '"a\\r\\ntls: the key'"'"'s SHA-256: %s\\r\\nhttp: x\\u0000"\n' "$H2" > "$T/con2"
+printf "tls: the key's SHA-256: 0123\n" > "$T/con3"
+cpin() { (cd "$R" && sh -c '. "$1/config.sh"; [ "$(console_pin < "$2" && echo "$PIN")" = "$3" ]' x "$D" "$1" "$2"); }
+B2=$(python3 -c 'import base64; print(base64.b64encode(bytes(31) + b"\2").decode())')
+check "console_pin: the newest start's key" cpin "$T/con1" "$B2"
+check "console_pin: Azure's one line of JSON" cpin "$T/con2" "$B2"
+check "console_pin: a number cut off is no key" cpin "$T/con3" ""
+
 # --- smoke.sh: the request for each kind of row ---------------------------------------
 sm() { runs env WAIT=60 "$@"; }
 reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"
@@ -1512,6 +1568,10 @@ sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080/
 check "smoke chat: answered" rc_is 0
 check "smoke chat: asked chat completions" calls_have "http://h:8080/v1/chat/completions"
 check "smoke chat: no token, no header" calls_lack "Authorization"
+sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 https://h:8443
+check "smoke over https without the key it has to have: refused" rc_not0
+: > "$STUB/calls"; sm TOKEN=t0k PIN=abc= sh "$D/smoke.sh" qwen3-0.6b-q8_0 https://h:8443
+check "smoke over https: the token to that key alone" sh -c "[ $_rc -eq 0 ] && grep -q '^curl' '$STUB/calls' && ! grep '^curl' '$STUB/calls' | grep -v -- '-k --pinnedpubkey sha256//abc= '"
 reset; printf '{"choices":[{"message":{"content":" "}}]}' > "$STUB/curl.json"
 sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
 check "smoke chat: an empty answer fails" rc_not0

@@ -150,12 +150,17 @@ aws ec2 create-tags --region "$REGION" --resources "$AMI" "$SNAP" --tags \
 	2>/dev/null || say "note: could not tag $AMI and $SNAP (ec2:CreateTags); the AMI works without tags"
 aws ec2 wait image-available --region "$REGION" --image-ids "$AMI" 2>/dev/null || true
 
-if [ "$ARCH" = arm64 ]; then TYPE=c7g.large; else TYPE=c7i.large; fi
+# (the release's file of what an image has to prove says whether it has HTTPS: from v0.9.0 on those for amd64)
+TYPE=c7g.large OPEN="TCP 8080 open to your clients only; no TLS"
+if [ "$ARCH" = amd64 ]; then
+	TYPE=c7i.large
+	case $VERSION in 0.[0-8].*) ;; *) OPEN="TCP 8443, HTTPS, open to your clients only.  Whose key it is: tie verify, docs/ATTESTATION.md" ;; esac
+fi
 cat >&2 <<EOF
 
 AMI $AMI ($AWS_ARCH) in $REGION, private to account $ID.
 
-Launch it (TCP 8080 open to your clients only; no TLS, no SSH):
+Launch it ($OPEN; no SSH):
   TOKEN=\$(openssl rand -hex 24); echo "TIE_TOKEN=\$TOKEN" > ud.txt
   aws ec2 run-instances --region $REGION --image-id $AMI \\
     --instance-type $TYPE --user-data file://ud.txt \\

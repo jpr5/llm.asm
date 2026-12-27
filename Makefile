@@ -3532,10 +3532,10 @@ BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot m
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-cvm platform-tdxsim platform-tls platform-tdxsim-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
 $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -3636,6 +3636,114 @@ $(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
 	truncate -s %4096 $$@
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
+# HTTPS for that image (x86/baremetal/tls: rustls and HACL*, pinned by hash). tls-sources is the one step that needs a network.
+.PHONY: tls-sources tls test-tls
+TLS_DIR := x86/baremetal/tls
+TLS_BUILD := $(BUILD)/tls
+TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_DIR)/include/sys/*.h)
+tls-sources:
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fetch
+$(TLS_BUILD)/tls.o: $(TLS_IN)
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
+tls: $(TLS_BUILD)/tls.o
+# x86-64 Linux with openssl, curl, go. The same bytes again from another folder, then the tests
+TLS_IMAGE_ROUNDS ?= 20000
+TLS_IMAGE_SEED ?= 1
+test-tls: tls-sources $(TLS_BUILD)/tls.o
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs x86-64 code: x86_64 host only"; exit 1; }
+	sh $(TLS_DIR)/tests/same.sh $(TLS_BUILD)
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh test $(TLS_BUILD)/tls_test
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
+	$(TLS_BUILD)/tls_hostile cases
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh image $(TLS_BUILD)/tls_image
+	$(TLS_BUILD)/tls_image $(TLS_IMAGE_ROUNDS) $(TLS_IMAGE_SEED)
+	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
+# Hostile clients found by libFuzzer (clang). What it learned stays in build/tls/corpus
+.PHONY: fuzz-tls
+TLS_FUZZ_SECONDS ?= 600
+fuzz-tls: tls-sources
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fuzz $(TLS_BUILD)/tls_fuzz
+	mkdir -p $(TLS_BUILD)/corpus $(TLS_BUILD)/seeds && $(TLS_BUILD)/tls_hostile seeds $(TLS_BUILD)/seeds
+	cd $(TLS_BUILD) && ./tls_fuzz -max_len=20000 -timeout=10 -max_total_time=$(TLS_FUZZ_SECONDS) -print_final_stats=1 corpus seeds
+# The images with HTTPS, as a release has them: BM_TLS (tls.asm) and the object above.
+#   make baremetal-x86-tls [BMX_ENGINE=echo|asmllm]        the confidential VM image
+#   make baremetal-x86-nitro-tls [BMX_ENGINE=echo|asmllm]  the ordinary one, which attests on AWS
+#   NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY                  a GPU's (baremetal-gpu-tls-objs)
+BMX_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev tls,$(BMX_BUILD)/platform-tls/$(o).o)
+$(BMX_BUILD)/platform-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TLS $< -o $@
+define BMX_TLS_RULES
+$(BMX_BUILD)/tls-$(1)/image.elf: $$(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) -o $$@
+$(BMX_BUILD)/tls-$(1)/BOOTX64.EFI: $(BMX_BUILD)/tls-$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+endef
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_TLS_RULES,$(t))))
+BMX_NITRO_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC) tls,$(BMX_BUILD)/platform-nitro-tls/$(o).o)
+$(BMX_BUILD)/platform-nitro-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO_CPU -DBM_TLS $< -o $@
+define BMX_NITRO_TLS_RULES
+$(BMX_BUILD)/nitro-tls-$(1)/image.elf: $$(BMX_NITRO_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_NITRO_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) -o $$@
+$(BMX_BUILD)/nitro-tls-$(1)/BOOTX64.EFI: $(BMX_BUILD)/nitro-tls-$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+endef
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_NITRO_TLS_RULES,$(t))))
+.PHONY: baremetal-x86-nitro-tls
+baremetal-x86-nitro-tls: $(BMX_BUILD)/nitro-tls-$(BMX_ENGINE)/BOOTX64.EFI
+# and one whose connections run out of memory with the first long record
+$(BMX_BUILD)/tls-small/image.elf: $(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TLS -DTLS_POOL=8192 $(BMX_DIR)/platform/tls.asm -o $(dir $@)tls.o
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(filter-out %/tls.o,$(BMX_TLS_OBJS)) $(dir $@)tls.o $(TLS_BUILD)/tls.o $(BMX_ENG_echo) -o $@
+# and the stand-in for Intel TDX (test-baremetal-tdx-x86) with it
+$(BMX_BUILD)/platform-tdxsim-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM -DBM_SIM -DBM_TLS $< -o $@
+BMX_TDXSIM_TLS_OBJS := $(BMX_TLS_OBJS:$(BMX_BUILD)/platform-tls/%=$(BMX_BUILD)/platform-tdxsim-tls/%) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+$(BMX_BUILD)/tdxsim-tls/image.elf: $(BMX_TDXSIM_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_TDXSIM_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-small/BOOTX64.EFI: %/BOOTX64.EFI: %/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+.PHONY: baremetal-x86-tls test-baremetal-tls-x86 test-baremetal-tls-wire-x86 test-baremetal-tls-server-x86 test-baremetal-tls-evidence-x86
+baremetal-x86-tls: $(BMX_BUILD)/tls-$(BMX_ENGINE)/BOOTX64.EFI
+# Its evidence, over HTTPS: test-baremetal-tdx-x86 and test-baremetal-azure-x86 with this image
+test-baremetal-tls-evidence-x86: tls-sources $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-echo/BOOTX64.EFI
+	cd server && TIE_IMAGE_TLS=1 TIE_TDX_IMAGE=$(abspath $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI) TIE_CVM_IMAGE=$(abspath $(BMX_BUILD)/tls-echo/BOOTX64.EFI) \
+		TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m \
+		-tags tpmsim -run '^(TestTDXImage|TestAzureTDXImage)$$' ./internal/attest/verify
+# That image in QEMU: the ordinary images' tests over HTTPS, and HTTPS itself
+BMX_TLS_TEST = $(PYTHON) $(BMX_DIR)/tests/tls_test.py
+BMX_TLS_ARGS = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/tls-echo/BOOTX64.EFI
+BMX_TLS_ENG = $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI
+test-baremetal-tls-x86: test-baremetal-tls-wire-x86 test-baremetal-tls-server-x86
+test-baremetal-tls-wire-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI \
+		$(BMX_BUILD)/tls-small/BOOTX64.EFI $(WORKER_DEP)
+	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(TLS_BUILD)/client $(TLS_DIR)/tests/client.go
+	$(BMX_TLS_TEST) https $(BMX_TLS_ARGS) --go-client $(TLS_BUILD)/client \
+		--small-efi $(BMX_BUILD)/tls-small/BOOTX64.EFI --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+	$(BMX_TLS_TEST) echo $(BMX_TLS_ARGS) --smp $(BM_TEST_SMP)
+	$(BMX_TLS_TEST) tcp $(BMX_TLS_ARGS)
+	$(BMX_TLS_TEST) sec $(BMX_TLS_ARGS) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+test-baremetal-tls-server-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI \
+		$(TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(BMX_TLS_TEST) server --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_TLS_ENG) --linux $(TARGET) \
+		--run "$(X86_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
+	$(BMX_TLS_TEST) multi $(BMX_TLS_ARGS) --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) \
+		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin $(BMX_MULTI_ARGS)
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
@@ -3653,6 +3761,13 @@ $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform
 	$(BMX_NASM) -DBM_NITRO $< -o $@
 .PHONY: baremetal-gpu-objs
 baremetal-gpu-objs: $(BMX_GPU_OBJS)
+# and with HTTPS (NOOS_HTTPS=1 scripts/gpu/bm.sh)
+BMX_GPU_TLS_OBJS := $(foreach o,$(BMX_GPU_SRC) tls,$(BMX_BUILD)/platform-gpu-tls/$(o).o)
+$(BMX_BUILD)/platform-gpu-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_TLS $(BM_GPU_FLAGS) $< -o $@
+.PHONY: baremetal-gpu-tls-objs
+baremetal-gpu-tls-objs: $(BMX_GPU_TLS_OBJS) $(TLS_BUILD)/tls.o
 # The same for a confidential VM with a GPU in confidential mode (docs/GPU-CC.md, being
 # built): with what the confidential VM image has for encrypted and shared memory, and what
 # attests on Google Cloud (google.asm) in nitro.asm's place.
@@ -3676,7 +3791,11 @@ $(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/ech
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
 		-T $(BMX_DIR)/platform/link.ld $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o -o $@
-$(BMX_BUILD)/nitro-echo/BOOTX64.EFI: $(BMX_BUILD)/nitro-echo/image.elf
+$(BMX_BUILD)/nitro-echo-tls/image.elf: $(BMX_GPU_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_GPU_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_BUILD)/platform-gpu/echo.o -o $@
+$(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI: %/BOOTX64.EFI: %/image.elf
 	$(X86_OBJCOPY) -O binary $< $@
 	truncate -s %4096 $@
 
@@ -3737,12 +3856,20 @@ test-baremetal-azure-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestAzureTDXImage$$' ./internal/attest/verify
 
 # The images' attestation with a stand-in for AWS's NitroTPM (image_nitro_qemu_test.go).
-.PHONY: test-baremetal-nitro-x86
+.PHONY: test-baremetal-nitro-x86 test-baremetal-tls-nitro-x86
 test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
 	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/echo/BOOTX64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
 		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
+# and of the images with HTTPS, over HTTPS; then tie start, verify and stop with one of them
+test-baremetal-tls-nitro-x86: tls-sources $(foreach t,nitro-echo-tls nitro-tls-echo nitro-tls-asmllm,$(BMX_BUILD)/$(t)/BOOTX64.EFI) $(GGUF_DIR)/gguf.json
+	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-echo/BOOTX64.EFI) \
+		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
+		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
+	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" \
+		TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 25m -tags tpmsim -run '^TestStartImage$$' ./cmd/tie
 
 # No locked instruction of the x86 engine or images may straddle a cache line
 # (scripts/check_split_locks.py says why). x86-64 host.

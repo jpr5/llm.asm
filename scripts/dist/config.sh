@@ -291,6 +291,25 @@ raw_arch() {
 	   GPU_SUFFIX="-attest" ;;
 	*) die "ATTEST is 0 or 1" ;;
 	esac
+	noos_https
+	# an amd64 image without HTTPS says so in its names: no release has one
+	[ "$RAW_ARCH$NOOS_HTTPS" != amd640 ] || GPU_SUFFIX="$GPU_SUFFIX-http"
+}
+
+# noos_https: NOOS_HTTPS, whether a no-OS image has HTTPS of its own (x86/baremetal/tls), on port
+# 8443: 1 for amd64, the one for confidential VMs, a GPU's and the ordinary one, which attests
+# on AWS; 0 for arm64, which has none. NOOS_HTTPS=0: an amd64 image without, on HTTP_PORT (8080).
+# SCHEME and PORT: where such an image answers.
+noos_https() {
+	: "${NOOS_HTTPS:=$([ "$RAW_ARCH" != amd64 ] || echo 1)}"
+	: "${NOOS_HTTPS:=0}"
+	case $NOOS_HTTPS in
+	0) SCHEME=http PORT=${HTTP_PORT:-8080} ;;
+	1) [ "$RAW_ARCH" = amd64 ] || die "NOOS_HTTPS=1 is for amd64 images (RAW_ARCH=$RAW_ARCH)"
+	   SCHEME=https PORT=${HTTP_PORT:=8443} ;;
+	*) die "NOOS_HTTPS is 0 or 1" ;;
+	esac
+	export NOOS_HTTPS
 }
 
 # gpu_family: GPU_FAMILY (unset: a CPU raw image), the GPU family of a no-OS
@@ -331,6 +350,9 @@ raw_tools() {
 	amd64-Linux-x86_64) _need="nasm ld objcopy" ;;
 	*) _need="nasm x86_64-linux-gnu-ld" ;;
 	esac
+	if [ "${NOOS_HTTPS:-0}" = 1 ]; then     # its C and Rust are compiled here, not in the container
+		[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || [ -n "$DRY_RUN" ] || die "an amd64 image with HTTPS needs an x86-64 Linux host.  NOOS_HTTPS=0 builds one without"
+	fi
 	_miss=
 	for _t in make $_need mkfs.fat mmd mcopy sgdisk truncate; do command -v "$_t" >/dev/null 2>&1 || _miss="$_miss $_t"; done
 	stat -c %s / >/dev/null 2>&1 || _miss="$_miss GNU-stat"
@@ -377,10 +399,38 @@ cvm_check() {
 
 # prove PLATFORM MACHINE URL: what tie start asks of a server that it has started: hardware
 # of that kind signs that it runs EXPECT's image and model, on MACHINE ("": not looked at).
+# Over https that comes before the token: PIN is then the key of the connection that has passed,
+# as curl and smoke.sh take it.
 prove() {
-	set -- verify --attest "$3" --token "$TOKEN" --expect "$EXPECT" --attest-platform "$1" --fetch-certs ${2:+--machine-id "$2"}
-	retry "$TIE" "$@" || die "the image does not prove what it runs"
+	_p=$(mktemp -d "${TMPDIR:-/tmp}/prove.XXXXXX")
+	case $3 in
+	https:*) _t="" _k=--insecure-tls ;;     # (no CA signed the certificate: the evidence names its key)
+	*) _t=$TOKEN _k="" ;;
+	esac
+	set -- verify --attest "$3" $_k --token "$_t" --expect "$EXPECT" --attest-platform "$1" --fetch-certs --save "$_p" ${2:+--machine-id "$2"}
+	retry "$TIE" "$@" || { rm -rf "$_p"; die "the image does not prove what it runs"; }
+	[ -z "$_k" ] || PIN=$(hex_pin "$(cat "$_p/tls-key.hex")")
+	rm -rf "$_p"
 	say "ok: it proves what it runs"
+}
+
+# hex_pin HEX: the SHA-256 of a key as curl's --pinnedpubkey takes it
+hex_pin() { python3 -c 'import base64, sys; b = bytes.fromhex(sys.argv[1].strip()); assert len(b) == 32; print(base64.b64encode(b).decode())' "$1"; }
+
+# up URL: until a server answers there, WAIT seconds at most. It gets no token, and who it is isn't known yet.
+up() {
+	_i=0
+	until curl -fsk -m 10 -o /dev/null "$1/healthz"; do
+		_i=$((_i + 10)); [ "$_i" -le "${WAIT:-600}" ] || return 1
+		sleep 10
+	done
+}
+
+# console_pin: PIN from the console of an image with HTTPS (on stdin), where nobody signs evidence: only the cloud
+# writes there, so it shows whose machine answers.  Azure's tool gives it as one line of JSON
+console_pin() {
+	_h=$(tr -d '\r' | sed -n "s/.*tls: the key's SHA-256: \([0-9a-f]\{64\}\).*/\1/p" | tail -n 1)
+	[ -n "$_h" ] && PIN=$(hex_pin "$_h")
 }
 
 # raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw

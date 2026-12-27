@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
@@ -177,5 +178,37 @@ func TestVerify(t *testing.T) {
 		if out, _ := x.CombinedOutput(); x.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), c.want) || strings.Contains(string(out), "\x1b") {
 			t.Errorf("%s: exit %d\n%q", c.what, x.ProcessState.ExitCode(), out)
 		}
+	}
+}
+
+// A no-OS image gives evidence for a receipt only with the token. tie start sends it to the key that
+// has just passed: that server gets it once, and one with another key gets nothing.
+func TestVerifyWithAKnownKey(t *testing.T) {
+	var got []string
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		io.WriteString(w, "no evidence")
+	}))
+	defer s.Close()
+	cl := newClient(true)
+	if _, err := cl.request("GET", s.URL, "secret", nil); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--attest", s.URL, "--insecure-tls", "--token", "", "--token", "secret"}
+	got = nil
+	if _, err := verifyWith(args, cl.peer); err == nil || !strings.Contains(err.Error(), "evidence:") || len(got) != 1 || got[0] != "Bearer secret" {
+		t.Errorf("the key that passed: %v, it got %q", err, got)
+	}
+	got = nil
+	if _, err := verifyWith(args, bytes.Repeat([]byte{1}, 32)); err == nil || !strings.Contains(err.Error(), "TLS key changed") || len(got) != 0 {
+		t.Errorf("another key: %v, it got %q", err, got)
+	}
+	got = nil
+	if _, err := verifyWith(args, nil); err == nil || len(got) != 2 || got[0] != "" {
+		t.Errorf("a key that nobody knows is asked without the token first: %v, it got %q", err, got)
 	}
 }

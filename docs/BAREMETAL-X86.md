@@ -99,7 +99,8 @@ of this platform:
 
 `mode=server` (the default) brings the network card up (DHCP, or `ip=` /
 `gw=`), settles the bearer token (the cloud's metadata service, then
-`token=`), then serves HTTP on `port=` (8080). A stop comes from the power
+`token=`), then serves HTTP on `port=` (8080), or HTTPS alone in an image built
+with it, as the released ones are (`port=8443`, [tls](../x86/baremetal/tls/README.md)). A stop comes from the power
 button, `POST /v1/internal/poweroff` or `/reboot` (with a token), or Ctrl-D
 on the serial console; the server finishes what is in flight and powers off
 or resets. Without a card it prints the boot summary and falls

@@ -122,12 +122,16 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 	crc := side.Marshal()
 	files := append(pieces("MODEL.GGUF", weights, &side), diskBytes("", "MODEL.CRC", crc))
 	large := side.Size + int64(len(crc))
+	port, err := diskPort(efi)
+	if err != nil {
+		return "", "", err
+	}
 	cfg := "mode=server\nmodel=MODEL.GGUF\n"
 	if ple != nil {
 		cfg += "ple=PLE.GGUF\n"
 	}
 	cfg += fmt.Sprintf("port=%s\nname=%s\nmodel_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
-		env("HTTP_PORT", "8080"), b.Name, sha, crcWord(crc), parts.version(), parts.Revision)
+		port, b.Name, sha, crcWord(crc), parts.version(), parts.Revision)
 	if ple != nil {
 		if err := ple.side.Split(partSize); err != nil {
 			return "", "", err
@@ -138,7 +142,7 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		cfg += fmt.Sprintf("ple_sha256=%s\nple_crc=%s\n", ple.sha, crcWord(c))
 	}
 	files = append(files, diskBytes("EFI/BOOT", bootName["amd64"], efi), diskBytes("", "LLM.CFG", []byte(cfg)))
-	for _, f := range b.licenses("raw", manifest) {
+	for _, f := range b.diskLicenses(efi, manifest) {
 		files = append(files, diskBytes("LICENSES", f.name, f.b))
 	}
 	files = append(files, diskBytes("NVIDIA", "LICENSE.txt", fw.files["NVIDIA/LICENSE.txt"]),

@@ -31,6 +31,29 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+func TestCheckBareMetalEvents(t *testing.T) {
+	ev := func(names ...string) []Event {
+		var out []Event
+		for _, n := range names {
+			out = append(out, Event{Name: n, SHA256: strings.Repeat("0", 64)})
+		}
+		return out
+	}
+	for _, ok := range [][]Event{ev("config", "manifest", "model"), ev("config", "manifest", "model", "tls")} {
+		if err := CheckBareMetalEvents(ok); err != nil {
+			t.Error(err)
+		}
+	}
+	absent := ev("config", "manifest", "model", "tls")
+	absent[3].Absent = true
+	for _, bad := range [][]Event{nil, ev("config", "manifest"), ev("tls", "config", "manifest", "model"), ev("config", "manifest", "tls"),
+		ev("config", "manifest", "model", "tls", "tls"), ev("config", "manifest", "model", "firmware"), absent} {
+		if CheckBareMetalEvents(bad) == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
 func TestCheckEventNames(t *testing.T) {
 	ev := func(names ...string) []Event {
 		out := make([]Event, len(names))

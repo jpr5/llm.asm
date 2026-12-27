@@ -121,6 +121,14 @@ func WithGPU(cloud, model string) (proves, plain string) {
 	return size(GPU), size(GPULinux)
 }
 
+// GPUHasHTTPS: the model's image without an operating system for a GPU speaks HTTPS, with a key that it proves.
+func GPUHasHTTPS(cloud, model string) bool {
+	l, _ := Images()
+	i := slices.IndexFunc(l, func(i Image) bool { return i.Kind == GPU && i.Cloud == cloud && i.Model == model })
+	var e struct{ HTTPS bool }
+	return i >= 0 && json.Unmarshal(l[i].Expect, &e) == nil && e.HTTPS
+}
+
 // Others are the other machines for the same model and kind of image, when AWS has none of s.Size free.
 func Others(s *Server) (out []string) {
 	l, _ := Images()

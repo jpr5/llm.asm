@@ -30,7 +30,9 @@
 # type Standard (the image is not signed for Secure Boot), accelerated
 # networking off (the image drives the synthetic NIC), the NVMe disk
 # controller on v6 and v7 sizes, and TIE_TOKEN=<random> as user data. The
-# HTTP port 8080 is open to MYIP only.
+# port, 8443 (https) for an amd64 image and 8080 for an arm64 one, is open to MYIP only.
+# With HTTPS the token waits until the key of the connection is known to be the image's: from its evidence
+# with ATTEST=1, else from the VM's console.  NOOS_HTTPS=0: an amd64 image without HTTPS, as before v0.9.0
 . "$(dirname "$0")/config.sh"
 [ $# -eq 2 ] || die "usage: boot-azure.sh ROW IMAGE"
 row "$1"
@@ -40,6 +42,7 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${RG:=$(safe "$PROJECT")-boot}"
 : "${RAW_ARCH:=arm64}"
 cvm_check
+noos_https
 SECURITY="--security-type Standard"
 if [ "$ATTEST" = 1 ]; then
 	: "${LOCATION:=westus}" "${VM_SIZE:=Standard_DC2as_v5}"
@@ -69,7 +72,7 @@ az_() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
 
 cleanup() {
 	set +e
-	rm -rf "${TMPD:-}"
+	rm -rf "${TMPD:-}" "${LOG:-}"
 	say "removing $N ..."
 	az_ vm delete -g "$RG" -n "$N" --yes -o none 2>/dev/null
 	for t in "network public-ip:$N-ip" "network vnet:$N-vnet" "network nsg:$N-nsg"; do
@@ -85,9 +88,9 @@ trap on_exit EXIT
 
 TOKEN=$(openssl rand -hex 16)
 [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$TOKEN"
-TMPD=$(mktemp -d "${TMPDIR:-/tmp}/boot-azure.XXXXXX")
+TMPD=$(mktemp -d "${TMPDIR:-/tmp}/boot-azure.XXXXXX") LOG=$(mktemp "${TMPDIR:-/tmp}/console.XXXXXX")
 UD="$TMPD/userdata"
-printf 'TIE_TOKEN=%s\n' "$TOKEN" > "$UD"
+printf 'TIE_TOKEN=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > "$UD"
 # az vm create asks for an SSH key even for a specialized image, then leaves
 # it out of the VM (no OS profile): a throwaway key satisfies it
 ssh-keygen -q -t rsa -b 2048 -N '' -f "$TMPD/key"
@@ -102,7 +105,7 @@ set -- $SECURITY -g "$RG" -n "$N" -l "$LOCATION" --size "$VM_SIZE" --image "$IMA
 case $ATTEST$VM_SIZE in 0*_v6|0*_v7) set -- "$@" --disk-controller-type NVMe ;; esac
 az_ network nsg create -g "$RG" -n "$N-nsg" -l "$LOCATION" -o none
 az_ network nsg rule create -g "$RG" --nsg-name "$N-nsg" -n http --priority 1000 --direction Inbound --access Allow \
-	--protocol Tcp --source-address-prefixes "$MYIP/32" --destination-port-ranges 8080 -o none
+	--protocol Tcp --source-address-prefixes "$MYIP/32" --destination-port-ranges "$PORT" -o none
 say "boot-azure: $IMAGE on $VM_SIZE in $LOCATION as $N"
 T0=$(date +%s)
 az_ vm create "$@" -o none
@@ -110,16 +113,27 @@ rm -rf "$TMPD"
 az_ vm boot-diagnostics enable -g "$RG" -n "$N" -o none || true
 IP=$(az_ vm show -d -g "$RG" -n "$N" --query publicIps -o tsv)
 say "$N at $IP ($(( $(date +%s) - T0 )) s to create)"
-if TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "http://$IP:8080"; then
+URL=$SCHEME://$IP:$PORT PIN=""
+log() { az_ vm boot-diagnostics get-boot-log -g "$RG" -n "$N" 2>/dev/null; }
+id() { az_ vm show -g "$RG" -n "$N" --query vmId -o tsv; }
+if [ "$SCHEME" = https ] && up "$URL"; then
+	if [ "$ATTEST" = 1 ]; then prove "$PLATFORM" "$(id)" "$URL"
+	else                                    # the console can be a minute behind
+		for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do log > "$LOG"; console_pin < "$LOG" && break; sleep 15; done
+		[ -n "$PIN" ] || { tail -40 "$LOG"; die "the console names no key"; }
+		say "ok: the console names the key of the connection"
+	fi
+fi
+if { [ "$SCHEME" = http ] || [ -n "$PIN" ]; } && PIN=$PIN TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "$URL"; then
 	say "answered $(( $(date +%s) - T0 )) s after the create started"
 	echo "### boot $ROW $RAW_ARCH on Azure: $IMAGE answered on $VM_SIZE" >> "$SUMMARY"
 	# without the token the API refuses
-	code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://$IP:8080/v1/models" || echo 000)
+	code=$(curl -sk -m 20 -o /dev/null -w '%{http_code}' "$URL/v1/models" || echo 000)
 	[ "$code" = 401 ] || die "/v1/models without the token answered $code, not 401"
 	say "ok: /v1/models without the token -> 401"
-	[ "$ATTEST" = 0 ] || prove "$PLATFORM" "$(az_ vm show -g "$RG" -n "$N" --query vmId -o tsv)" "http://$IP:8080"
+	[ "$ATTEST$SCHEME" != 1http ] || prove "$PLATFORM" "$(id)" "$URL"
 else
 	say "::error::$IMAGE gave no answer"
-	az_ vm boot-diagnostics get-boot-log -g "$RG" -n "$N" 2>/dev/null | tail -40 || true
+	log | tail -40 || true
 	exit 1
 fi

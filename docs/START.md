@@ -78,7 +78,7 @@ Without `--region`, `start` takes the region that your `aws` command is set to, 
 The images without an operating system for GPUs are in our AWS account, in us-west-2.  AWS starts a machine only from an image in the same region, so elsewhere a copy has to be there first.
 
 ```bash
-tie start aws --model qwen3-4b --gpu auto --plain-http --region eu-central-1 --copy-image
+tie start aws --model qwen3-4b --gpu auto --region eu-central-1 --copy-image
 ```
 
 **It doesn't work with our images yet.**  AWS lets another account copy an image only if the snapshot behind it is shared too, and ours aren't.  `start` looks, says so, and creates nothing.  The rest of this section is for the day when they are.
@@ -125,13 +125,13 @@ On December 25, 2026 it was tried on AWS, on a g6.xlarge with `--off-after 10m`:
 ## Without an operating system
 
 ```bash
-tie start azure --no-os --plain-http --model qwen3-4b            # or google
-tie start aws --gpu g6.xlarge --plain-http --model qwen3-4b      # with an NVIDIA GPU
+tie start azure --no-os --model qwen3-4b            # or google
+tie start aws --gpu g6.xlarge --model qwen3-4b      # with an NVIDIA GPU
 ```
 
 These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can log in, because there is nothing to log in to.  Instead of a signature, each answer gets [evidence from the hardware](RECEIPTS.md#receipts-of-the-no-os-image).
 
-- **They have no TLS yet,** so `start` goes on only with `--plain-http`.  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
+- **The connection is HTTPS,** from v0.9.0 on.  The machine makes its key at each start, and the evidence names it, so `start` sends the token only to the machine that passed.  After a restart, run `tie verify NAME` again.  [What this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image).
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
 - **`--gpu auto` takes the machine that suits the model:** the cheapest one whose card writes 20 tokens a second or more with it.  A card that hasn't run the model is refused, and `start` says which have.
@@ -152,13 +152,13 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 tie start aws --no-proof --model gpt-oss-20b
 ```
 
-This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From v0.8.9 on, on AWS.
+This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet.  From v0.8.9 on, on AWS.
 
-| | `--gpu auto --plain-http` | `--no-proof` |
+| | `--gpu auto` | `--no-proof` |
 |---|---|---|
 | What runs | [the image in which only TIE runs](ATTESTED-GPU.md) | Ubuntu, NVIDIA's driver, Docker, the GPU container |
 | It proves what it runs, and which answers are its own | yes, by AWS's word | **no** |
-| Others on the way can read the chats and the token | **yes** | no, it has HTTPS |
+| Others on the way can read the chats and the token | no, it has HTTPS | no, it has HTTPS |
 | Mode | exact | fast |
 | Start | about a minute | about 2 to 5 minutes, most of it the model's download |
 
@@ -194,8 +194,8 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 | `--ask TEXT` | the question |
 | `--wait` | aws: when your account's limit is used up, or AWS has no such machine free, ask again every 15 seconds until there is room.  Ctrl-C stops it and deletes what was made.  The machine costs money as soon as it starts, also if you have gone away by then |
 | `--gpu TYPE` | aws: the machine, for example `g6.xlarge`, or `auto` |
-| `--no-proof` | aws: a machine with an NVIDIA GPU that has HTTPS and [proves nothing](#with-an-nvidia-gpu-without-a-proof) |
-| `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
+| `--no-proof` | aws: a machine with an NVIDIA GPU that [proves nothing](#with-an-nvidia-gpu-without-a-proof) |
+| `--plain-http` | for an image without HTTPS, such as those up to v0.8.9 or [one that you built so](build-your-own.md): go on although the token and the chats can be read on the way.  With the others it changes nothing |
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
 
@@ -205,7 +205,19 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
 
-**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
+**OpenAI's own programs, and others,** can take the server's certificate from a file.  That's for the images [without an operating system](#without-an-operating-system): their certificate names the machine's address, inside the cloud's network and outside.  `start` and `verify` write it as `server.crt` once the machine has passed the check, and print a line that starts with `Others`:
+
+```bash
+export SSL_CERT_FILE=~/.tie/NAME/server.crt SSL_CERT_DIR=/nonexistent
+export NODE_OPTIONS=--use-openssl-ca       # Node only
+export OPENAI_BASE_URL=https://ADDRESS:8443/v1 OPENAI_API_KEY=$(jq -r .token ~/.tie/NAME/server.json)
+```
+
+**Set all of them, and only for this program.**  It then trusts this certificate and no other.  Many programs read the system's certificates too when `SSL_CERT_DIR` or `--use-openssl-ca` is missing.  Then somebody in between gets the token and the chat if an authority that your computer trusts, such as your company's proxy, gives them a certificate for this address.  Node's `NODE_EXTRA_CA_CERTS` has the same hole: it only adds a certificate.
+
+Tried on Ubuntu 24.04, with ours accepted and another site's refused: OpenAI's Python client 3.76, Node 22's `fetch`, Python's `urllib`, Go and curl 8.5.  OpenAI's Node client accepted ours.  On a Mac, Go and curl use Apple's certificates, so these settings may not hold there.  **To try yours,** let it open any public https address with these settings: it has to refuse.  With curl, take `curl.conf`, which names the key itself.
+
+**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` and `server.crt` no longer fit, and `verify` writes new ones once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
 
 **To keep a server for weeks,** see [below](#a-server-that-you-keep).
 

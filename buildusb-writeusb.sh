@@ -321,7 +321,7 @@ build() {
             extra=$(grep -vE '^[[:space:]]*(#|$)|^(mode|model|port|name)=' "$CFG" | tr '\n' ' ' || true)
         fi
         info "Building the GPU image (scripts/gpu/image.sh nvidia-$TARGET)"
-        WEIGHTS="$MODEL" MODEL_NAME="$NAME" EXTRA_CFG="$extra" sh "$REPO/scripts/gpu/image.sh" "nvidia-$TARGET" "$IMG" ;;
+        WEIGHTS="$MODEL" MODEL_NAME="$NAME" EXTRA_CFG="$extra" NOOS_HTTPS="${NOOS_HTTPS:-0}" sh "$REPO/scripts/gpu/image.sh" "nvidia-$TARGET" "$IMG" ;;
     esac
     [[ -s $IMG ]] || die "no image at $IMG"
     info "Built $IMG ($(( $(fsize "$IMG") >> 20 )) MiB)"

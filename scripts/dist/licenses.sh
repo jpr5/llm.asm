@@ -24,6 +24,7 @@
 #                                    the weights were taken from
 #   EXTRA_UPSTREAM                   the GGUF or Kev repository, if not the row's
 #   BUILD_MANIFEST                   the build manifest to add as BUILD.JSON
+#   NOOS_HTTPS=1                     FORM raw: the image has HTTPS (notices/tls.txt).  raw-image.sh and tie build say so
 #   ATTEST=1                         a server built with -tags attest (its notice, and
 #                                    NVIDIA's for the code that speaks to its driver)
 # A row of kind user (a model of the user's own, tie build) needs
@@ -90,6 +91,7 @@ notice() {
 		say ""; fill server
 		if [ "${ATTEST:-0}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
+	if [ "$FORM" = raw ] && [ "${NOOS_HTTPS:-0}" = 1 ]; then say ""; fill tls; fi
 	say ""
 	# the weights: a fragment of the model's own (model-MODEL.txt), else the Qwen one of the engine build
 	if [ "$R_KIND" = user ]; then fill user; return 0; fi
@@ -128,7 +130,7 @@ fi
 mv "$OUT/NOTICE.TXT.tmp" "$OUT/NOTICE.TXT"
 cp "$L/MIT-llm.asm.txt" "$OUT/MIT-LLMASM.TXT"
 cp "$L/Apache-2.0.txt" "$OUT/APACHE-2.0.TXT"
-[ -z "$SERVER" ] || cp "$L/BSD-3-Clause-Go.txt" "$OUT/GO-LICENSE.TXT"
+[ -z "$SERVER" ] && { [ "$FORM" != raw ] || [ "${NOOS_HTTPS:-0}" = 0 ]; } || cp "$L/BSD-3-Clause-Go.txt" "$OUT/GO-LICENSE.TXT"
 if [ "$R_KIND" = user ]; then
 	cp "$USER_LICENSE" "$OUT/WEIGHTS-LICENSE.TXT"
 	[ -z "${USER_NOTICE:-}" ] || cp "$USER_NOTICE" "$OUT/MODEL-NOTICE.TXT"

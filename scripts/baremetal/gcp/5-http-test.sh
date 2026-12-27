@@ -17,6 +17,7 @@ if ! tunnel_open; then
 	exit 1
 fi
 trap tunnel_close EXIT
+console_pin
 
 code=$(curl -sS -m 20 -o "$OUT/healthz.txt" -w '%{http_code}' "$URL/healthz" || echo 000)
 if [ "$code" = 200 ] && [ "$(cat "$OUT/healthz.txt")" = ok ]; then echo "ok   /healthz"

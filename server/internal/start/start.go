@@ -43,6 +43,7 @@ type Server struct {
 	Zone    string `json:"zone,omitempty"` // Google
 	Size    string `json:"size"`
 	Kind    string `json:"kind,omitempty"`
+	HTTPS   bool   `json:"https,omitempty"` // of a no-OS image that has it; the container always does
 
 	Model        string `json:"model"`
 	Image        string `json:"image"`
@@ -87,23 +88,27 @@ type Server struct {
 	Stopped time.Time `json:"stopped,omitzero"`
 }
 
-// NoSystem: the image has no operating system, and so no TLS.
+// NoSystem: the image has no operating system.
 func (s *Server) NoSystem() bool { return s.Kind == NoOS || s.Kind == GPU }
+
+// Encrypted: the server speaks HTTPS. One that proves what it runs names the key in its evidence, and
+// gives the evidence without a token: so the token waits until the evidence has passed.
+func (s *Server) Encrypted() bool { return !s.NoSystem() || s.HTTPS }
 
 // HasGPU: a machine with an NVIDIA card.
 func (s *Server) HasGPU() bool { return s.Kind == GPU || s.Kind == GPULinux }
 
 // Port is where the server listens, the only port opened, and only to Allow.
 func (s *Server) Port() int {
-	if !s.NoSystem() {
+	if s.Encrypted() {
 		return 8443
 	}
 	return 8080
 }
 
-// URL: https for the containers. The no-OS images have no TLS.
+// URL: https where the server has it.
 func (s *Server) URL() string {
-	if !s.NoSystem() {
+	if s.Encrypted() {
 		return fmt.Sprintf("https://%s:%d", s.Address, s.Port())
 	}
 	return fmt.Sprintf("http://%s:%d", s.Address, s.Port())

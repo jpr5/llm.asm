@@ -70,6 +70,7 @@ type tdxBoot struct {
 	ran   []LogEvent // what the registers hold
 	log   []LogEvent // what the log says; nil: ran
 	files [3]string  // LLM.CFG, manifest, model, as extended into RTMR3
+	key   string     // of an image with HTTPS: its public half, after them
 	extra [][]byte   // extended into RTMR3 after them
 	claim [3]string  // as served and put in REPORT_DATA; zero: files
 	kind  string
@@ -86,6 +87,13 @@ func bmEvents(files [3]string) []attest.Event {
 	return out
 }
 
+func (b tdxBoot) events(files [3]string) []attest.Event {
+	if b.key == "" {
+		return bmEvents(files)
+	}
+	return append(bmEvents(files), attest.Event{Name: "tls", SHA256: hexSHA(b.key)})
+}
+
 func (b tdxBoot) evidence(t *testing.T, f *fakeTDX, nonce []byte) *attest.Evidence {
 	t.Helper()
 	if b.claim == [3]string{} {
@@ -100,7 +108,7 @@ func (b tdxBoot) evidence(t *testing.T, f *fakeTDX, nonce []byte) *attest.Eviden
 		for i := range td.Rtmrs {
 			td.Rtmrs[i] = ReplayRTMR(b.ran, uint32(i))
 		}
-		v := must(ImageRTMR(bmEvents(b.files)))
+		v := must(ImageRTMR(b.events(b.files)))
 		for _, d := range b.extra {
 			v = extendRTMR(v, d)
 		}
@@ -109,7 +117,7 @@ func (b tdxBoot) evidence(t *testing.T, f *fakeTDX, nonce []byte) *attest.Eviden
 			b.quote(td)
 		}
 	}
-	events := bmEvents(b.claim)
+	events := b.events(b.claim)
 	m := must(attest.Replay(make([]byte, 32), events))
 	rd := attest.SNPReportData(nonce, m)
 	var named string
@@ -309,9 +317,28 @@ func TestTDXBareMetal(t *testing.T) {
 		r := Verify(&ev, exp)
 		mustFail(t, r, "REPORT_DATA covers the measurements")
 		mustFail(t, r, "replay to the quoted RTMR3")
-		for _, events := range [][]attest.Event{genuine.Events[:2], append(slices.Clone(genuine.Events), attest.Event{Name: "tls", SHA256: hexSHA("k")}), nil} {
+		for _, events := range [][]attest.Event{genuine.Events[:2], append(slices.Clone(genuine.Events), attest.Event{Name: "firmware", SHA256: hexSHA("k")}), nil} {
 			ev.Events = events
 			mustFail(t, Verify(&ev, exp), "events: ")
+		}
+	})
+	t.Run("the key of HTTPS", func(t *testing.T) {
+		const line = "measured TLS key is the one this connection was made with"
+		mine, other := with(func(e *Expect) { e.TLSKey = hexSHA("k") }), with(func(e *Expect) { e.TLSKey = hexSHA("l") })
+		ev := make_(func(b *tdxBoot) { b.key = "k" })
+		if r := Verify(ev, mine); !r.OK() {
+			t.Errorf("%q", failedChecks(r))
+		}
+		onlyFail(t, Verify(ev, other), line)
+		onlyFail(t, Verify(genuine, mine), line) // an image without HTTPS, behind somebody who has it
+		// a key written in, or another one in its place
+		added := *genuine
+		added.Events = append(slices.Clone(genuine.Events), attest.Event{Name: "tls", SHA256: hexSHA("k")})
+		swapped := *ev
+		swapped.Events = append(slices.Clone(genuine.Events), attest.Event{Name: "tls", SHA256: hexSHA("l")})
+		for r, exp := range map[*attest.Evidence]Expect{&added: mine, &swapped: other} {
+			mustFail(t, Verify(r, exp), "REPORT_DATA covers the measurements")
+			mustFail(t, Verify(r, exp), "replay to the quoted RTMR3")
 		}
 	})
 

@@ -1060,10 +1060,9 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   goes for your own server when others are on the network between you and it: such a VM
   can answer in its place, unless you check [whose machine it is](#whose-machine-it-is)
   or a CA signed the server's certificate for your host name.
-- **No TLS in the no-OS images**: others on the way can read the chat and the token, and with the token
-  use the server. The image answers no request without the token, so it can't be checked first. An answer that you
+- **The no-OS images without HTTPS:** the ARM64 ones, those up to v0.8.9, and the one for a GPU on Google Cloud.  Others on the way can read the chat and the token, and with the token
+  use the server. Those images answer no request without the token, so they can't be checked first. An answer that you
   check with its receipt can't be changed, and with `--machine-id` it is your machine's.
-- **AK certificate chain** (Azure's vTPM CA to Microsoft's root): reported,
   not checked.
 - **TPM object slots**: Azure's vTPM has three; the server keeps none
   loaded (the attestation key is persistent).
@@ -1135,24 +1134,29 @@ too. On Azure:
   program in PCR 4 fails.
 - **Who answered: ask with a receipt.** The evidence for a nonce shows that a genuine
   confidential VM runs this image and this model. It does not show that your
-  chats are answered there. The image serves plain HTTP, so nothing
-  in that evidence belongs to your connection: whoever sits
+  chats are answered there. Over HTTPS the key of your connection shows it (next point).
+  An image without HTTPS has nothing in that evidence that belongs to your connection: whoever sits
   between you and the VM, the cloud's host included, can read and change
   requests and answers, or answer the chats with another model and pass only
   `/v1/attestation` on to the genuine VM. Every check passes then. A TLS
   proxy in front of the image does not change that: its key is not measured.
   In exact mode, evidence [for a receipt](#evidence-for-a-receipt) closes that gap: it
   shows that this VM gave this answer to this request. Anybody on the way can still
-  read both. For secrecy, run the server in a container with TLS: there the
-  evidence names [the key of the connection](#the-tls-key).
+  read both.
+- **HTTPS.**  The x86-64 images have it from v0.9.0 on, at port 8443.  Each
+  makes a key at every start, before it leaves boot services.  It
+  measures the public half as the last of its measurements: `tie:tls` in PCR 15, or the fourth digest in
+  RTMR3.  `tie verify` over https compares that with the key of its own connection.  Somebody in
+  between who passes everything on has another key, and fails.  The key says nothing about whose machine it
+  is: that is [`--machine-id`](#whose-machine-it-is).  Evidence that names such a key fails over plain HTTP.
+  [What this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image).
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
   `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`, `TIE_ATTEST_OPEN`), so a changed value doesn't show in
   `tie verify`. The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
-  user data could read it anyway, as it can read the plain HTTP the image
-  serves. The launch measurement is the paravisor's and checked
+  user data could read it anyway. The launch measurement is the paravisor's and checked
   [as for the server](#azures-launch-measurements).
 - **Running it.** `CVM=1` in the Azure rig (`scripts/baremetal/azure/`,
   [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)).
@@ -1198,8 +1202,8 @@ this answer to this request.
 
 - **Nothing about the GPU.**  These cards have no confidential mode on AWS and sign nothing.  Nobody vouches that the card is genuine.
 - **Nothing is hidden from AWS.**  The instance's memory and the GPU's are not encrypted against it.
-- **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat and the token, and use the server with it.  Changing an answer shows, with a
-  receipt.
+- **Up to v0.8.9 nothing is secret on the way.**  Those images have no HTTPS, so anybody between you and the machine can read the chat and the token, and use the server with it.  Changing an answer shows, with a
+  receipt.  From v0.9.0 on they [have it](#on-aws-with-https).
 - The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others), as [above](#the-bare-metal-image): `tie verify` doesn't show them.  A `token=` in `LLM.CFG` is, so somebody who has your evidence
   could try out a weak one.  Give the token in the user data.
 
@@ -1231,7 +1235,7 @@ It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` ta
 - **The document names your instance** (`module_id`), and AWS's signature covers that.  Whoever gets the evidence can read it.
 
 ```bash
-tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm \
+tie verify --attest https://HOST:8443 --insecure-tls --token "$TOKEN" --attest-platform nitrotpm \
     --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--receipt answer.json --request request.json]
 ```
 
@@ -1257,7 +1261,7 @@ answer to this request.
 
 - **No chip maker signs.**  Neither Intel, AMD nor Arm has a part in it.  If AWS lies, or somebody has AWS's hypervisor in his hands, the evidence is worth nothing.
 - **Nothing is hidden from AWS.**  The instance's memory is not encrypted against it.  Where that matters, use a confidential VM: there AMD or Intel signs.
-- **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.
+- **The ARM64 image has no HTTPS.**  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.  The x86-64 image [has it](#on-aws-with-https) from v0.9.0 on.
 - The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others): `tie verify` doesn't show them.
 
 `tie verify` takes it only with `--attest-platform nitrotpm`, and says whose word it is.
@@ -1273,6 +1277,8 @@ answer to this request.
 tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm --expect IMAGE.img.expect.json \
     [--receipt answer.json --request request.json]
 ```
+
+That's for an ARM64 image.  For x86-64 it's `--attest https://HOST:8443 --insecure-tls`, [as below](#on-aws-with-https).
 
 `tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
 the server you check.
@@ -1294,6 +1300,26 @@ The code is `x86/baremetal/platform/nitro.asm`, shared with the GPU image, and `
 **Tested** with `make test-baremetal-nitro-x86` and `make test-baremetal-nitro-a64`, under QEMU, with a software TPM that answers AWS's command and a test
 root in place of AWS's.  QEMU's ARM machine has no TPM with the registers of AWS's, so there the driver talks to a test program through a page of
 memory.  A changed image, model or `LLM.CFG` starts and serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
+
+### On AWS with HTTPS
+
+The x86-64 images have it from v0.9.0 on, a GPU's and the CPU's, at port 8443.  Nothing else answers there or at 8080.  The ARM64 images don't have it.  `NOOS_HTTPS=0` builds one without.
+
+- **The key is the last event in PCR 15**, `tls`, after the model, the GPU's firmware and a second model file.  AWS signs that with the rest.  `tie verify` over https
+  holds it to the key of its own connection.
+- **Give `--machine-id`.**  Somebody with an instance of the same image has evidence that is as good, for a key of theirs.  `tie start` gives it.
+- **AWS is still trusted.**  The key is in the instance's memory, which isn't encrypted against AWS.  HTTPS keeps others on the way out, not AWS.
+- **Without a TPM, or outside AWS,** the image serves HTTPS too, and nothing vouches for its key: `/v1/attestation` is a 404, and `tie verify` fails.
+
+```bash
+tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platform nitrotpm \
+    --expect IMAGE.img.expect.json --machine-id i-… --save proof
+```
+
+`--insecure-tls` because no CA signed the certificate: the evidence names its key.  When everything passes, `proof/server.crt` is the certificate, [for other programs](START.md#using-the-server).  Without `--machine-id` it isn't written.
+
+**Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.  The GPU's images with Qwen3-4B also ran on a g6.xlarge and a g5.xlarge, and the CPU's with Qwen3-0.6B on a c7i.large, on December 27, 2026
+([what was tried](../x86/baremetal/tls/REVIEW.md#what-has-run)).
 
 ### On Google Cloud's Intel TDX
 

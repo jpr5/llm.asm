@@ -4,7 +4,11 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## Unreleased
 
+**Before you upgrade**
+- **The x86-64 images without an operating system speak HTTPS on port 8443 now, and no longer HTTP on 8080.**  Open port 8443 in your firewall, and change your clients' and load balancers' addresses to `https://HOST:8443`.  The key is new at every start, and no authority signs it, so clients have to be told which one is right ([how](docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).  `tie start` does all of that by itself.  The ARM64 images and the containers stay as they are.
+
 **New**
+- **HTTPS in the images without an operating system,** for NVIDIA GPUs, for x86-64 CPUs on AWS, Azure and Google Cloud, and for confidential VMs.  Nobody on the way can read the chats or the token any more.  The machine makes the key itself, and its proof names it, so `tie start` and `tie verify` know that they talk to the machine that they checked.  `--plain-http` isn't needed any more.  No one outside TIE has reviewed this code yet ([docs](docs/SECURITY.md#https-in-the-image)).
 - **Tools for agents, with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4 and gpt-oss.**  `/v1/chat/completions` takes OpenAI's `tools`, `tool_choice` and `parallel_tool_calls`, on CPUs and in the NVIDIA container.  Every finished call names one of your functions, and its arguments parse and fit that function's schema.  With `strict`, a schema that TIE can't enforce in full is refused; without, a header names the parts that aren't held.  Receipts cover the calls.  Other models still refuse `tools` ([docs](docs/TOOLS.md)).
 - **Tools with Muse Glimmer 1.5 too,** on CPUs and in the NVIDIA container.  Its calls hold to your functions' schemas in the same way.  A function can't be named `self`, `commentary` or `user` there ([docs](docs/TOOLS.md#qwen35-to-qwen4-nemotron-35-lightning-and-muse-glimmer-give-every-parameter-a-type)).
 - **Tools with Gemma 4 26B-A4B and 31B and with Nemotron 3.5 Lightning too,** on CPUs and in the NVIDIA container.  Their calls hold to your functions' schemas in the same way.  With Gemma 4 a parameter's name can't contain `:`, `,`, braces or brackets, and a text that the model wrote beside a call needs care when you send the results back ([docs](docs/TOOLS.md#gemma-4-names-and-a-text-beside-a-call)).
@@ -27,6 +31,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **A server started by hand with `-exact` in front of the GPU engine ran in fast mode and gave receipts as if it were exact.**  `TIE_EXACT=1` worked, and so did the containers, which name the mode to the engine.  `-exact` does the same as `TIE_EXACT=1` now.
 - **The no-OS images don't start with a number in `LLM.CFG` that isn't one.**  `threads=8k` counted as 8 until now, and a word as 0.  That goes for `ctx`, `threads`, `slots`, `max_tokens`, `queue`, `port` and `stop_ms`, and the console names the line ([docs](docs/BAREMETAL.md#llmcfg)).  The files that our tools write have only plain numbers there.
 - `tie replay` says so when an answer differs only because the server's context was full before the answer's end.  It used to say just "NO MATCH".
+- `tie verify` over plain HTTP now fails when the server's proof names a key of its HTTPS.  Before, somebody in between could pass such a proof on, and only a warning said that the connection wasn't encrypted.
+
+**If you build it yourself**
+- The x86-64 images without an operating system get HTTPS by default.  `NOOS_HTTPS=0` builds one without, and its name ends in `-http` ([docs](docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).
 
 ## v0.8.9 (December 26, 2026)
 

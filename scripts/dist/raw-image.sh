@@ -13,6 +13,10 @@
 #   ATTEST=1       amd64: the image for confidential VMs, PROJECT-ROW-vVERSION-amd64-attest.img
 #                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
 #                  it has to prove (tie verify --expect, tie start --no-os). Needs go
+#   NOOS_HTTPS=0   amd64: without HTTPS, on port 8080, PROJECT-ROW-vVERSION-amd64[-attest]-http.img.  By default
+#                  such an image has HTTPS of its own, on port 8443 (x86/baremetal/tls): with ATTEST=1
+#                  make baremetal-x86-tls, else make baremetal-x86-nitro-tls.  It needs a
+#                  BUILD_MANIFEST and an x86-64 Linux host.  arm64 has none
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
@@ -73,6 +77,7 @@ row "$1"
 [ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version; cert_identity; gpu_family; raw_arch
 : "${STEPS:=build}"
+[ "$NOOS_HTTPS" = 0 ] || [ "$HTTP_PORT" = 8443 ] || die "HTTP_PORT=$HTTP_PORT: tie start looks for an image with HTTPS at port 8443"
 : "${HTTP_PORT:=8080}"
 : "${EXTRA_CFG:=}"
 OUT=$RAW_DIR
@@ -114,6 +119,8 @@ step_build() {
 		[ -n "$DRY_RUN" ] || need_tool go "for IMG.expect.json"
 	fi
 
+	[ "$NOOS_HTTPS" = 0 ] || need_var BUILD_MANIFEST "the build manifest (tie build --row $ROW --form raw): whoever checks the key of HTTPS checks the rest of the evidence too"
+
 	CFG="$OUT/LLM.CFG"
 	cfg() {
 		say "mode=server"
@@ -152,7 +159,12 @@ step_build() {
 		_x=x86_64-linux-gnu-                    # the Makefile's names for a cross build
 		case $(uname -m) in x86_64) set -- ;; *) set -- HOST_ARCH=x86_64 LD=${_x}ld X86_LD=${_x}ld OBJCOPY=${_x}objcopy X86_OBJCOPY=${_x}objcopy BMX_OBJCOPY=${_x}objcopy ;; esac
 		_cvm=; [ "$ATTEST" = 0 ] || _cvm=cvm-
-		in_tools make -C "$REPO" "baremetal-x86${_cvm:+-cvm}" "BMX_ENGINE=$BMX" "$@"
+		_form=${_cvm:+-cvm}
+		if [ "$NOOS_HTTPS" = 1 ]; then
+			if [ "$ATTEST" = 1 ]; then _cvm=tls- _form=-tls; else _cvm=nitro-tls- _form=-nitro-tls; fi
+			run make -C "$REPO" tls-sources
+		fi
+		in_tools make -C "$REPO" "baremetal-x86$_form" "BMX_ENGINE=$BMX" "$@"
 		EFI="$REPO/build/x86/bm/$_cvm$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
 	fi
 	if [ -n "$DRY_RUN" ]; then

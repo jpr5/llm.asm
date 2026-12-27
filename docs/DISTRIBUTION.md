@@ -471,7 +471,7 @@ registry.
 
 ### Running a failed release job again
 
-The cloud jobs (`raw`, `azure`, `gcp`) go on where they stopped:
+The cloud jobs (`ami`, `azure`, `gcp`) go on where they stopped:
 `publish-aws.sh`, `publish-azure.sh` and `publish-gcp.sh` take up an image of
 that name that was made of the same raw image (by its sha256), and refuse any
 other. `gpu-amis.yml` waits 15 minutes for the first instance type of a GPU
@@ -882,8 +882,9 @@ c4-standard-2 (7 GB, 2.8 of them free).
 The release workflow publishes every raw image of a tag on Azure and
 Google Cloud too, the way it makes the AMIs, once the repository has
 each cloud's variables; a cloud whose variables are unset is skipped and
-does not hold the release back. For each row and architecture of the
-`raw` job:
+does not hold the release back. They, and the `ami` jobs for AWS, take the
+raw images from the draft release, side by side.  For each row and
+architecture of the `raw` job:
 
 1. `azure` and `gcp` download the image from the draft release
    (`fetch-raw.sh`), check its sha256 and this run's signature, and run
@@ -1183,7 +1184,7 @@ account's quota is 500 per region in us-west-2, us-east-1 and eu-west-1
 keeping ten releases, that leaves plenty of room. Should a quota ever
 fill, a release makes as many of its AMIs public as fit and
 leaves the rest private (the release workflow's `public` job runs
-`scripts/dist/public-amis.sh` once, after the raw jobs made every AMI with
+`scripts/dist/public-amis.sh` once, after the `ami` jobs made every AMI with
 `publish-aws.sh DEFER_PUBLIC=yes`; rows go public in `models.tsv` order, a
 row is public in all its regions or none, and a full quota is a warning,
 not a failure; `boot` then boots the AMI by name, public or not).

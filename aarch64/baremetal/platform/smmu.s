@@ -7,7 +7,7 @@
 // include/ipxe/smmu.h and iort.h) handles that by installing a "bypass"
 // stream table entry for the device; this file does the same, with the same
 // preconditions, and reports on the console what it found:
-//   - the IORT maps the function's requester id to an SMMUv3 node
+//   - the IORT maps the function's requester id, on its PCI segment, to an SMMUv3 node
 //   - the SMMU is enabled (CR0.SMMUEN)
 //   - its stream table is two-level, and the stream id is the first of its
 //     level-2 span
@@ -53,7 +53,8 @@ smmu_say:
         ldp     x29, x30, [sp], #32
         ret
 
-// smmu_bypass(x0 = PCI requester id: bus << 8 | device << 3 | function)
+// smmu_bypass(x0 = pci_bdf's: PCI segment << 16 | requester id, which is
+// bus << 8 | device << 3 | function)
         .type smmu_bypass, %function
 smmu_bypass:
         ENTER
@@ -77,12 +78,16 @@ smmu_bypass:
         ldrb    w9, [x22]
         cmp     w9, #2                          // PCI root complex
         b.ne    .Lnext
+        ldr     w9, [x22, #28]                  // its PCI segment
+        cmp     w9, w19, lsr #16
+        b.ne    .Lnext
+        and     x27, x19, #0xFFFF               // the id within that
         ldr     w23, [x22, #8]                  // id mappings
         ldr     w9, [x22, #12]
         add     x24, x22, x9
 .Lmap:  cbz     w23, .Lnext
         ldp     w9, w10, [x24]                  // input base, count - 1
-        subs    x11, x19, x9
+        subs    x11, x27, x9
         b.lo    2f
         cmp     x11, x10
         b.hi    2f

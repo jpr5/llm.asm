@@ -1,8 +1,12 @@
 // ============================================================================
-// pci.s -- PCI configuration access through the ECAM window named by the ACPI
-// MCFG table (first segment). The firmware has enumerated the buses; BARs are
-// used as found, and a BAR it left unassigned can be placed at the start of
-// the parent bridge's window (pci_bar_fix).
+// pci.s -- PCI configuration access through the ECAM windows named by the
+// ACPI MCFG table: each of its entries has a base address, a segment and a
+// range of buses, and bus B's functions are at base + (B << 20), whatever the
+// first bus is. An EC2 c8g has three entries for segment 0 (bus 0, buses 1 to
+// 35 and 36 to 42), with the network card on bus 39. A function is named by
+// the address of its configuration space. The firmware has enumerated the
+// buses; BARs are used as found, and a BAR it left unassigned can be placed at
+// the start of the parent bridge's window (pci_bar_fix).
 // ============================================================================
 
         .include "bm.inc"
@@ -11,70 +15,112 @@
         .global pci_find, pci_bar, pci_enable, pci_bdf, pci_bridge_of, pci_dump
         .global pci_bar_fix, pci_bar_size
 
-// pci_ecam() -> x0 = ECAM base or 0; fills g_pci_ecam / g_pci_bus0 / g_pci_busn
-pci_ecam:
-        LDG     x0, g_pci_ecam
-        cbnz    x0, 2f
+        .equ    PCI_WINDOWS,    32              // entries that are looked at
+        .equ    W_START,        0               // its first bus's configuration space
+        .equ    W_END,          8
+        .equ    W_ID,           16              // segment << 16 | first bus << 8
+        .equ    W_SIZE,         24
+
+// pci_windows() -> x9 = the first window, x10 = the end of them (0: there are
+// none). Reads the MCFG table once. Clobbers x0, x9-x17.
+pci_windows:
+        LDG     x9, g_pci_win_end
+        cbnz    x9, 3f
         stp     x29, x30, [sp, #-16]!
         movz    w0, #0x434D
         movk    w0, #0x4746, lsl #16            // "MCFG"
         bl      acpi_find
         ldp     x29, x30, [sp], #16
-        cbz     x0, 2f
-        ldr     w9, [x0, #4]
-        cmp     w9, #60
-        b.hs    1f
-        mov     x0, #0
+        cbz     x0, 3f
+        ldr     w11, [x0, #4]
+        add     x11, x0, x11                    // end of the table
+        add     x12, x0, #44                    // its first entry
+        ADRL    x13, g_pci_win
+        add     x14, x13, #PCI_WINDOWS * W_SIZE
+1:      add     x9, x12, #16
+        cmp     x9, x11
+        b.hi    2f
+        cmp     x13, x14
+        b.hs    2f
+        ldr     x0, [x12]                       // base: bus 0's configuration space
+        ldrh    w15, [x12, #8]                  // segment
+        ldrb    w16, [x12, #10]                 // first bus
+        ldrb    w17, [x12, #11]                 // last bus
+        mov     x12, x9
+        cbz     x0, 1b
+        cmp     w17, w16
+        b.lo    1b
+        add     x9, x0, x16, lsl #20
+        str     x9, [x13, #W_START]
+        add     x17, x17, #1
+        add     x9, x0, x17, lsl #20
+        str     x9, [x13, #W_END]
+        lsl     x15, x15, #16
+        orr     x15, x15, x16, lsl #8
+        str     x15, [x13, #W_ID]
+        add     x13, x13, #W_SIZE
+        b       1b
+2:      STG     x13, g_pci_win_end
+3:      ADRL    x9, g_pci_win
+        LDG     x10, g_pci_win_end
         ret
-1:      ldrb    w9, [x0, #54]                   // first bus
-        ldrb    w10, [x0, #55]                  // last bus
-        ldr     x0, [x0, #44]                   // base
-        STG     x0, g_pci_ecam
-        STG     x9, g_pci_bus0
-        STG     x10, g_pci_busn
-2:      ret
+
+// pci_window_of(x0 = configuration space) -> x9 = its window or 0, x10 = the
+// end of the windows, x11 = the window's start, x12 = its end. Keeps x0.
+pci_window_of:
+        stp     x29, x30, [sp, #-32]!
+        str     x0, [sp, #16]
+        bl      pci_windows
+        ldr     x0, [sp, #16]
+        ldp     x29, x30, [sp], #32
+1:      cmp     x9, x10
+        b.hs    2f
+        ldp     x11, x12, [x9]                  // W_START, W_END
+        cmp     x0, x11
+        ccmp    x0, x12, #2, hs                 // lo: inside
+        b.lo    3f
+        add     x9, x9, #W_SIZE
+        b       1b
+2:      mov     x9, #0
+3:      ret
 
 // pci_next(x0 = previous configuration space or 0) -> x0 = next present
-// function, or 0 after the last. Clobbers x9-x14.
+// function, or 0 after the last, window by window. Clobbers x9-x17.
         .type pci_next, %function
 pci_next:
-        stp     x29, x30, [sp, #-32]!
-        mov     x29, sp
-        str     x19, [sp, #16]
-        mov     x19, x0
-        bl      pci_ecam
-        cbz     x0, 9f
-        mov     x9, x0
-        LDG     x10, g_pci_bus0
-        LDG     x11, g_pci_busn
-        sub     x11, x11, x10
-        add     x11, x11, #1
-        lsl     x11, x11, #8                    // functions in the window
-        mov     x12, #0                         // function index (bus << 8 | devfn)
-        cbz     x19, 2f
-        sub     x12, x19, x9
-        lsr     x12, x12, #12
+        stp     x29, x30, [sp, #-16]!
+        cbz     x0, 2f
+        bl      pci_window_of
+        cbz     x9, 8f
         // single-function device: skip its other functions
-        tst     x12, #7
+        sub     x13, x0, x11
+        tst     x13, #0x7000
         b.ne    1f
-        ldrb    w13, [x19, #0x0E]
-        tbnz    w13, #7, 1f
-        add     x12, x12, #7
-1:      add     x12, x12, #1
-2:      cmp     x12, x11
+        ldrb    w14, [x0, #0x0E]
+        tbnz    w14, #7, 1f
+        add     x0, x0, #0x7000
+1:      add     x0, x0, #0x1000
+        b       4f
+2:      bl      pci_windows
+3:      cmp     x9, x10
         b.hs    8f
-        add     x0, x9, x12, lsl #12
+        ldp     x11, x12, [x9]                  // W_START, W_END
+        mov     x0, x11
+4:      cmp     x0, x12
+        b.hs    5f
         ldrh    w13, [x0]
         mov     w14, #0xFFFF
         cmp     w13, w14
         b.ne    9f
-        tst     x12, #7                         // no function 0: no device
+        sub     x13, x0, x11
+        tst     x13, #0x7000                    // no function 0: no device
         b.ne    1b
-        add     x12, x12, #7
+        add     x0, x0, #0x7000
         b       1b
+5:      add     x9, x9, #W_SIZE
+        b       3b
 8:      mov     x0, #0
-9:      ldr     x19, [sp, #16]
-        ldp     x29, x30, [sp], #32
+9:      ldp     x29, x30, [sp], #16
         ret
         .size pci_next, . - pci_next
 
@@ -105,14 +151,19 @@ pci_find:
         ret
         .size pci_find, . - pci_find
 
-// pci_bdf(x0 = configuration space) -> x0 = bus << 8 | device << 3 | function
+// pci_bdf(x0 = configuration space)
+//   -> x0 = segment << 16 | bus << 8 | device << 3 | function
+        .type pci_bdf, %function
 pci_bdf:
-        LDG     x9, g_pci_ecam
-        sub     x0, x0, x9
-        lsr     x0, x0, #12
-        LDG     x9, g_pci_bus0
-        add     x0, x0, x9, lsl #8
+        stp     x29, x30, [sp, #-16]!
+        bl      pci_window_of
+        cbz     x9, 1f                          // (not one of pci_next's)
+        sub     x0, x0, x11
+        ldr     x9, [x9, #W_ID]
+        add     x0, x9, x0, lsr #12
+1:      ldp     x29, x30, [sp], #16
         ret
+        .size pci_bdf, . - pci_bdf
 
 // pci_bridge_of(x0 = configuration space) -> x0 = the PCI-PCI bridge whose
 // secondary bus the device sits on, or 0 (device on a root bus)
@@ -120,9 +171,9 @@ pci_bdf:
 pci_bridge_of:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
-        str     x19, [sp, #16]
+        stp     x19, x20, [sp, #16]
         bl      pci_bdf
-        lsr     x19, x0, #8                     // our bus
+        mov     x19, x0                         // our segment and bus
         mov     x0, #0
 1:      bl      pci_next
         cbz     x0, 9f
@@ -131,9 +182,16 @@ pci_bridge_of:
         cmp     w9, #1                          // header type 1: bridge
         b.ne    1b
         ldrb    w9, [x0, #0x19]                 // secondary bus
-        cmp     x9, x19
+        ubfx    x10, x19, #8, #8
+        cmp     x9, x10
         b.ne    1b
-9:      ldr     x19, [sp, #16]
+        mov     x20, x0
+        bl      pci_bdf
+        eor     x9, x0, x19
+        mov     x0, x20
+        lsr     x9, x9, #16                     // another segment's bus of that number
+        cbnz    x9, 1b
+9:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
         .size pci_bridge_of, . - pci_bridge_of
@@ -259,24 +317,39 @@ pci_enable:
         ret
         .size pci_enable, . - pci_enable
 
-// pci_dump(): one console line per PCI function (bring-up trace)
+// pci_dump(): one console line per ECAM window and per function (bring-up trace)
         .type pci_dump, %function
 pci_dump:
         ENTER
-        bl      pci_ecam
-        cbnz    x0, 1f
+        bl      pci_windows
+        mov     x19, x9
+        mov     x20, x10
+        cbnz    x10, 1f
         KPUTS   "pci: no MCFG table, no configuration access\n"
         b       9f
-1:      KPUTS   "pci: ecam "
-        LDG     x0, g_pci_ecam
+1:      cmp     x19, x20
+        b.hs    3f
+        KPUTS   "pci: ecam "
+        ldp     x9, x21, [x19]                  // W_START, W_END
+        sub     x21, x21, x9
+        ldr     x22, [x19, #W_ID]
+        ubfx    x10, x22, #8, #8                // first bus
+        sub     x0, x9, x10, lsl #20
+        add     x21, x10, x21, lsr #20
         bl      kputx
+        KPUTS   " segment "
+        lsr     x0, x22, #16
+        bl      kputu
         KPUTS   " buses "
-        LDG     x0, g_pci_bus0
+        ubfx    x0, x22, #8, #8
         bl      kputu
         KPUTS   "-"
-        LDG     x0, g_pci_busn
+        sub     x0, x21, #1
         bl      kputu
         KPUTS   "\n"
+        add     x19, x19, #W_SIZE
+        b       1b
+3:
         mov     x19, #0
 2:      mov     x0, x19
         bl      pci_next
@@ -285,6 +358,12 @@ pci_dump:
         KPUTS   "pci: "
         mov     x0, x19
         bl      pci_bdf
+        mov     x20, x0
+        lsr     x0, x0, #16
+        cbz     x0, 4f                          // (another segment than 0 is named)
+        bl      kputx4
+        KPUTS   ":"
+4:      mov     x0, x20
         bl      kputx4
         KPUTS   " id "
         ldrh    w0, [x19]
@@ -330,6 +409,5 @@ kputx4: stp     x29, x30, [sp, #-32]!
 
         .bss
         .balign 8
-g_pci_ecam:     .quad 0
-g_pci_bus0:     .quad 0
-g_pci_busn:     .quad 0
+g_pci_win_end:  .quad 0                         // 0: the table hasn't been read, or there is none
+g_pci_win:      .skip PCI_WINDOWS * W_SIZE

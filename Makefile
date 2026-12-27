@@ -2511,7 +2511,7 @@ BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
 
 .PHONY: baremetal-a64 baremetal-image-a64 baremetal-run-a64 test-baremetal-a64 \
         test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-fmt-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
-        test-baremetal-power-a64 test-power-scan-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
+        test-baremetal-power-a64 test-power-scan-a64 test-pci-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
         test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64 \
         test-baremetal-wx-a64 test-baremetal-net-a64 test-baremetal-multi-a64
 baremetal-a64: $(BM_EFI)
@@ -3488,6 +3488,15 @@ $(BM_BUILD)/power_scan: $(BM_BUILD)/power_scan.o $(BM_BUILD)/platform/power.o $(
 test-power-scan-a64: $(BM_BUILD)/power_scan
 	$(PYTHON) $(BM_DIR)/tests/power_test.py --bin $(BM_BUILD)/power_scan --run "$(A64_RUN)"
 
+# pci.s and smmu.s on PCI layouts built by the test: several ECAM windows and segments, an AWS c8g's among them
+$(BM_BUILD)/pci_scan.o: $(BM_DIR)/tests/pci_scan.s $(BM_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) -march=armv8.2-a+lse -I$(BM_DIR)/platform $< -o $@
+$(BM_BUILD)/pci_scan: $(BM_BUILD)/pci_scan.o $(BM_BUILD)/platform/pci.o $(BM_BUILD)/platform/smmu.o
+	$(A64_LD) -static $^ -o $@
+test-pci-a64: $(BM_BUILD)/pci_scan
+	$(PYTHON) $(BM_DIR)/tests/pci_test.py --bin $(BM_BUILD)/pci_scan --run "$(A64_RUN)"
+
 # VMBus, netvsc and the shutdown channel against a model of the Hyper-V host
 # (tests/hv_mock.s + hv_test.py), no Hyper-V: hypercalls, channel messages,
 # ring buffers, NVSP and RNDIS checked against the reference layouts, then a
@@ -3698,9 +3707,11 @@ TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_
 TLS_ARCHS ?= x86_64 aarch64
 tls-sources:
 	TLS_ARCH="$(TLS_ARCHS)" BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fetch
-$(TLS_BUILD)/tls.o: $(TLS_IN)
+# asked for together (make -j), the sources are there first
+TLS_FIRST = $(if $(filter tls-sources test-tls fuzz-tls test-baremetal-tls-%,$(MAKECMDGOALS)),tls-sources)
+$(TLS_BUILD)/tls.o: $(TLS_IN) | $(TLS_FIRST)
 	TLS_ARCH=x86_64 BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
-$(TLS_BUILD)/tls-aarch64.o: $(TLS_IN)
+$(TLS_BUILD)/tls-aarch64.o: $(TLS_IN) | $(TLS_FIRST)
 	TLS_ARCH=aarch64 BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh lib $@
 TLS_OBJ_x86_64 := $(TLS_BUILD)/tls.o
 TLS_OBJ_aarch64 := $(TLS_BUILD)/tls-aarch64.o

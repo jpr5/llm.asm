@@ -128,7 +128,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 test-vec-attack-a64 }
+          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-pci-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 test-vec-attack-a64 }
           - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 }
           - { suite: tcp,     targets: test-baremetal-tcp-a64 }
           - { suite: sec,     targets: test-baremetal-sec-a64 test-baremetal-wd-a64 }

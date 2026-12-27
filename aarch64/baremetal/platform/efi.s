@@ -382,17 +382,34 @@ efi_entry:
         movk    w0, #0x4746, lsl #16            // "MCFG"
         bl      acpi_find
         cbz     x0, 82f
-        mov     x22, x0
+        ldr     w9, [x0, #4]
+        add     x9, x0, x9
+        str     x9, [x29, #96]                  // end of the table
+        add     x22, x0, #44                    // its entries
+81:     add     x10, x22, #16
+        ldr     x9, [x29, #96]
+        cmp     x10, x9
+        b.hi    82f
         ADRL    x0, s_mcfg
         bl      efi_puts
-        ldr     x0, [x22, #44]
+        ldr     x0, [x22]
+        bl      efi_puthex
+        ADRL    x0, s_segment
+        bl      efi_puts
+        ldrh    w0, [x22, #8]
         bl      efi_puthex
         ADRL    x0, s_buses
         bl      efi_puts
-        ldrh    w0, [x22, #54]                  // first and last bus
+        ldrb    w0, [x22, #10]
+        bl      efi_puthex
+        ADRL    x0, s_to
+        bl      efi_puts
+        ldrb    w0, [x22, #11]
         bl      efi_puthex
         ADRL    x0, s_nl
         bl      efi_puts
+        add     x22, x22, #16
+        b       81b
 82:     movz    w0, #0x4F49
         movk    w0, #0x5452, lsl #16            // "IORT"
         bl      acpi_find
@@ -935,7 +952,9 @@ s_spcr:         .asciz "acpi: SPCR interface type "
 s_spcr_gas:     .asciz ", address space/width/offset/access "
 s_addr:         .asciz ", address "
 s_mcfg:         .asciz "acpi: MCFG ecam "
-s_buses:        .asciz ", first/last bus "
+s_segment:      .asciz ", segment "
+s_buses:        .asciz ", buses "
+s_to:           .asciz " to "
 s_iort:         .asciz "acpi: IORT present\n"
 s_tpm2:         .asciz "acpi: TPM2 start method "
 s_tpm2_at:      .asciz ", control area "

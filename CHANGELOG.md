@@ -22,7 +22,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **The no-OS images don't start with a number in `LLM.CFG` that isn't one.**  `threads=8k` counted as 8 until now, and a word as 0.  That goes for `ctx`, `threads`, `slots`, `max_tokens`, `queue`, `port` and `stop_ms`, and the console names the line ([docs](docs/BAREMETAL.md#llmcfg)).  The files that our tools write have only plain numbers there.
 - `tie replay` says so when an answer differs only because the server's context was full before the answer's end.  It used to say just "NO MATCH".
 
-## v0.8.8 (December 26, 2026)
+## v0.8.9 (December 26, 2026)
+
+There's no release v0.8.8.  It stopped halfway, because signing the largest images took more memory than the build machine had.  Some of its images are out.  They have v0.8.9's engine and server, but use v0.8.9.
 
 **Before you upgrade**
 - **`scripts/tie` is gone: use the program [`tie`](docs/START.md#get-tie).**  It has the same commands: `build`, `check`, `verify`, `replay`, `chip` and `raw-memory`.  `tie build` compiles nothing.  It takes the engine and the server of its release, or [files that you compiled](docs/build-your-own.md#an-engine-that-you-changed), and writes everything into `build/tie/NAME/`.

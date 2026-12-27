@@ -40,7 +40,10 @@
 # sign     cosign sign-blob of the .img and of the .img.gz -> .sigstore.json
 #          bundles beside them (keyless in the release workflow, or
 #          COSIGN_KEY as in sign.sh); of IMG.expect.json too, if there
-#          is one: what the image has to prove (tie verify --expect)
+#          is one: what the image has to prove (tie verify --expect).
+#          cosign holds a file in memory more than twice over, and GitHub's
+#          runner has 16 GB.  So for a fetch row's GPU image it signs
+#          IMG.sha256, which names the image, in the image's place
 # upload   gh release upload to the release vVERSION of $GH_REPO (default:
 #          the repository of SOURCE_URL): the .img.gz with its .sha256 and
 #          bundle, and the .img's .sha256, bundle and .json (to check the
@@ -218,12 +221,17 @@ step_sign() {
 	need_tool cosign
 	[ -n "$DRY_RUN" ] || [ -f "$IMG" ] || die "no $IMG: run the build step first"
 	_files=$IMG
+	[ "$ATTACH" = yes ] || _files="$IMG.sha256"
 	if [ "$ATTACH" = yes ]; then if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi; fi
 	[ -n "$PROOF" ] || [ ! -f "$IMG.expect.json" ] || PROOF="$IMG.expect.json"     # (a CPU image built with its manifest has one, too)
 	_files="$_files${PROOF:+ $PROOF}"
 	[ -n "$DRY_RUN" ] || [ -z "$PROOF" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
+	for _f in $_files; do
+		[ -n "$DRY_RUN" ] || [ "$(wc -c < "$_f")" -lt 5368709120 ] || die "$_f: 5 GiB or more, and cosign holds a file in memory more than twice over: sign its checksum"
+	done
 	if [ -n "${COSIGN_KEY:-}" ]; then
-		for _f in $_files; do retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
+		# (COSIGN_CONFIG: a rehearsal's, without the public log)
+		for _f in $_files; do retry cosign sign-blob --yes --key "$COSIGN_KEY" ${COSIGN_CONFIG:+--signing-config "$COSIGN_CONFIG"} --bundle "$_f.sigstore.json" "$_f"; done
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
 		[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}${KEYLESS_INTERACTIVE:-}" ] || say "# keyless: outside GitHub Actions this would be refused (COSIGN_KEY, or KEYLESS_INTERACTIVE=1)"
 		for _f in $_files; do retry cosign sign-blob --yes --bundle "$_f.sigstore.json" "$_f"; done
@@ -270,8 +278,8 @@ step_upload() {
 		[ -n "$DRY_RUN" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
 		FILES="$FILES $PROOF"
 	fi
-	set -- "$IMG.sigstore.json" ${PROOF:+"$PROOF.sigstore.json"}
-	[ "$ATTACH" = no ] || set -- "$GZ.sigstore.json" "$@"
+	set -- ${PROOF:+"$PROOF.sigstore.json"}
+	if [ "$ATTACH" = no ]; then set -- "$IMG.sha256.sigstore.json" "$@"; else set -- "$GZ.sigstore.json" "$IMG.sigstore.json" "$@"; fi
 	for _b in "$@"; do
 		if [ -f "$_b" ] || [ -n "$DRY_RUN" ]; then FILES="$FILES $_b"; fi
 	done

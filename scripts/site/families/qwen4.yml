@@ -81,7 +81,7 @@ gpu_large:
     cards: "an A10G, L4 or L40S"
     exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
     notes:
-      - "From v0.8.8 on, contexts of up to 32,768 tokens on the A10G and L4 (`-e CTX_LEN=32768`)."
+      - "From v0.8.9 on, contexts of up to 32,768 tokens on the A10G and L4 (`-e CTX_LEN=32768`)."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

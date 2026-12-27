@@ -727,7 +727,7 @@ class Page
     end
     fam = "tie-#{row}-amd64-nvidia-ad10x".tr('._', '--')
     same = [
-      "One request at a time; the rest wait in a queue. This image is for chat, with `response_format` from v0.8.8 on. `/v1/decide` and `/v1/embeddings` are for the CPU images.",
+      "One request at a time; the rest wait in a queue. This image is for chat, with `response_format` from v0.8.9 on. `/v1/decide` and `/v1/embeddings` are for the CPU images.",
       "It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode. For exact mode, from v0.8.3 on, add a line `TIE_EXACT=1` to `ud.txt`: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
       g['exact_note'] || abort("#{row}: the GPU recipes need exact_note"),
       "The image carries NVIDIA's signed GPU firmware, unmodified, under NVIDIA's licence (on the image as `/NVIDIA/LICENSE.txt`). There is no NVIDIA driver and no CUDA.",
@@ -743,7 +743,7 @@ class Page
                   "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
         'gotchas' => [
           "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
-          "One request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work from v0.8.8 on.",
+          "One request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work from v0.8.9 on.",
           "It runs as an ordinary user and has no CUDA in it. The host's driver runs the card.",
           *g['container_notes'],
           "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."

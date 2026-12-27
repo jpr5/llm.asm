@@ -1270,7 +1270,6 @@ jobs:
           df -h /
 
       - name: cosign (pinned by its sha256)
-        if: github.ref_type == 'tag'
         run: sh scripts/ci/cosign.sh
 
       # tie-crc writes MODEL.CRC at memory speed (scripts/gpu/image.sh)
@@ -1329,6 +1328,16 @@ jobs:
           IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
           sh scripts/dist/verify.sh --raw "$IMG"
           [ ! -f "$IMG.gz" ] || sh scripts/dist/verify.sh --raw "$IMG.gz"    # (a fetch row's image is not packed: raw-image.sh)
+
+      # (v0.8.8 stopped at signing, which no dry run had done: cosign needed more memory than the runner has)
+      - name: Sign and verify with a key made for it, in no public log (dry run)
+        if: github.ref_type != 'tag'
+        run: |
+          K=$RUNNER_TEMP/rehearse; mkdir "$K"; export COSIGN_PASSWORD=
+          (cd "$K" && cosign generate-key-pair && cosign signing-config create --out none.json)
+          COSIGN_KEY="$K/cosign.key" COSIGN_CONFIG="$K/none.json" STEPS=sign sh scripts/dist/raw-image.sh "$ROW"
+          IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
+          COSIGN_PUBKEY="$K/cosign.pub" COSIGN_NO_LOG=1 sh scripts/dist/verify.sh --raw "$IMG"
 
       - name: Attach to the release
         if: github.ref_type == 'tag'

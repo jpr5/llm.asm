@@ -120,7 +120,7 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 tie start aws --no-proof --model gpt-oss-20b
 ```
 
-This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From v0.8.8 on, on AWS.
+This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From v0.8.9 on, on AWS.
 
 | | `--gpu auto --plain-http` | `--no-proof` |
 |---|---|---|

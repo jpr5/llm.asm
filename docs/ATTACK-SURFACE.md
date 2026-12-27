@@ -124,7 +124,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `vmbus` `netvsc` `hv_call` `hv_tdcall` | 4 | channel offers and ring buffers of the Hyper-V host; on a confidential VM they're hostile | `make test-hyperv-a64` `make test-hyperv-cvm-x86` `make test-hyperv-tdx-x86` |
 | `hv_ic` `power` | 1 4 | stop requests of the host | `make test-hyperv-x86` `make test-baremetal-power-x86` |
 | `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
-| `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
+| `pci` `pci_assign` | 4 | the firmware's list of PCI buses, and the configuration space of the host's cards | `make test-baremetal-boot-x86` `make test-pci-a64` |
 | `cvm` `cvmprobe` `tdx` `sev` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` `make test-baremetal-sev-x86` |
 | `google` `tis` | 4 6 10 | on Google's machines with a GPU in confidential mode: the virtual TPM's answers and the GPU's report, wrong lengths in the TPM's among them | `TestGPUCCImage` |
 | `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
@@ -133,7 +133,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `nvme` `pager` `late` | 4 9 | the disk's controller and the volume's FAT32: the model's first reading, before it is measured, so a mistake here could change what is measured; and a second reading of a model that doesn't fit in memory: only bytes with the SHA-256 of the first one get on | `gpu/vfio/pager_test.py` `gpu/vfio/host_test.py` `make test-nvme-attack-x86` `make test-gpu-receipt` `make test-baremetal-nitro-x86` |
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
-| `smmu` `selftest` `sha256` `util` | 4 | nothing directly | `make test-sha256-a64` `make test-baremetal-wx-a64` |
+| `smmu` `selftest` `sha256` `util` | 4 | nothing directly | `make test-sha256-a64` `make test-baremetal-wx-a64` `make test-pci-a64` |
 | `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server; `worker` also in the Mac's engine | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` `gpu/metal/tests/frames_test.py` |
 | `client` `handover` | 4 | messages between the engine and the GPU's secure channel | `TestHandover` `TestRanges` `make test-gpu-cc` |
 

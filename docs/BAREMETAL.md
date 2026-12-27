@@ -6,7 +6,7 @@ is no operating system under it: no Linux, no libc, A64 assembly only (GNU as
 or clang). It serves the same chat-completions API as `server/`, with the
 same engine as the Linux binary and the same output.
 
-It runs on AWS Graviton (c7g: 4 and 64 vCPU; m7g), on Azure ARM64 VMs (Hyper-V;
+It runs on AWS Graviton (c7g: 4 and 64 vCPU; m7g; c6g.large and c8g.large), on Azure ARM64 VMs (Hyper-V;
 Cobalt 200 and Ampere: [Azure](#azure)), on Google Cloud C4A instances ([Google Cloud](#google-cloud)) and under
 QEMU. Every release boots its Qwen3-4B image on m7g.large, Standard_D2ps_v7 and
 c4a-standard-2 and waits for an answer before it is published. What was checked where: [Verified on hardware](#verified-on-hardware),
@@ -920,7 +920,7 @@ program as the engine" and is reusable by any engine built the same way.
 A driver is four entries (`platform/nic.s`): `probe()`, `tx(frame, len)`,
 `rx(buffer) -> len`, and the MAC, all polled. Write `platform/<card>.s`, add
 one line to `nic_drivers` and the file to `BM_PLAT_SRC`. `platform/pci.s`
-finds a PCI device, its BARs and their sizes; `smmu.s` handles an SMMUv3 in
+finds a PCI device, in every entry of the MCFG table, its BARs and their sizes; `smmu.s` handles an SMMUv3 in
 front of it. DHCP, TCP and HTTP are unchanged.
 
 Two things a driver may add. A card on a network that carries less than
@@ -1037,8 +1037,8 @@ What the image finds on a Graviton instance (c7g.xlarge and c7g.16xlarge):
 | exception level | EL1; EL2 with `virtualization=on` | EL1 (`.metal` types are not tried) |
 | cores | PSCI, conduit from the FADT | PSCI, conduit from the FADT; 4 and 64 cores started |
 | interrupt controller | GICv2 or GICv3; unused | unused: everything is polled |
-| PCI | ECAM from the MCFG table | ECAM at 0x20000000 from the MCFG table |
-| network | virtio-net | ENA 1d0f:ec20 at 00:05.0, both BARs assigned by the firmware |
+| PCI | ECAM from the MCFG table | ECAM at 0x20000000 from the MCFG table: one entry with buses 0 to 255.  A c8g has three (bus 0, 1 to 35, 36 to 42) |
+| network | virtio-net | ENA 1d0f:ec20 at 00:05.0, both BARs assigned by the firmware.  On a c8g at 27:00.0, behind three bridges |
 | IOMMU | none, or SMMUv3 disabled | IORT present, no SMMU in front of the ENA function |
 | TX queue | | low-latency queue, 32 entries (the first of: LLQ 32, LLQ 256, host memory 32, host memory 256) |
 | firmware network stack | present after `ConnectController` on every handle | absent (`SNP no, TCP4 no`); the image does not use it |
@@ -1843,6 +1843,7 @@ measures speed.
 | Stop while the client of a 1.7 MB event stream has stopped reading (`stop_ms` 500) | off after 0.6 s |
 | `POST /v1/internal/poweroff`: no `token=` configured, wrong token, `GET`, right token (with `onexit=halt`) | 403, 401, 405, 200 and power-off |
 | The table scan as a Linux program (`make test-power-scan-a64`) on 15 tables built by the test: QEMU's two layouts, the Graviton3 layout (pins 3 and 4, power and sleep button, a Generic Event Device with interrupts only), the buttons, pins and methods in other orders, EisaId `_HID`s, `_Lxx` methods, scoped Notify targets, tables with nothing usable; and on the DSDT of a c7g.large | the pin of the `PNP0C0C` device is the power button in every order; c7g.large: PL061 at 0x09030000, power button pin 3, sleep button pin 4 |
+| PCI layouts as a Linux program (`make test-pci-a64`): a c7g's one MCFG entry, a c8g's three with the card on bus 39, entries in another order, one that doesn't begin with bus 0, two segments with the same bus numbers and an SMMU in front of one of them, broken entries, more entries than there is room for, no table | every function is found once; the card's bridge, BARs and SMMU are its own; nothing outside the windows is read |
 | Sleep button (QEMU's button wired to the sleep pin by `power=pl061:0x9030000,5,3`): default, `sleep_button=reboot`, `sleep_button=ignore`; `POST /v1/internal/reboot` | power-off; reset and listening again; nothing; reset and listening again |
 | `GET /v1/internal/power`, the `power` member of `/v1/internal/boot`, and a client waiting on `/v1/internal/power/event` through each of the above; a third waiter; no token | source and pins as configured; the waiter gets the request and the action before the machine goes; 503; 401 |
 | `scripts/baremetal/coldstart.py restart --reboots` against a stand-in `aws` command that drives a QEMU guest: plain stop, forced stop, a reboot that powers the guest off, a hard reset, a reboot that is not seen | each recorded as what it was, with the image's event where there was one |
@@ -1894,10 +1895,8 @@ Cobalt.
 
 ## Not tested and limits
 
-- Graviton4 (c8g): on a c8g.large on December 27, 2026 the image started, but said
-  `net: no supported network card` and served nothing. `platform/pci.s` reads the
-  first entry of the MCFG table alone, and there it covers bus 0 only. Take a c7g or
-  m7g. Graviton2 ran on a c6g.large only, and Graviton5 (c9g) hasn't run; `.metal`
+- Graviton5 (c9g). Graviton2 and Graviton4 ran on a c6g.large and a c8g.large only, with
+  Qwen3-0.6B on December 27, 2026: a start, the proof, an answer and a restart. `.metal`
   instance types (EL2 runs under QEMU only); instance types with an SMMU in
   front of the ENA or with unassigned BARs.
 - Sustained load, long uptimes, many clients: under QEMU only (the

@@ -6,7 +6,7 @@ Every image without an operating system has it, and where the image can prove wh
 |---|---|---|
 | for confidential VMs | `tie build --row ROW --form raw --attest` with `RAW_ARCH=amd64`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
 | for CPUs, attests on AWS | `tie build --row ROW --form raw` with `RAW_ARCH=amd64`, or `make baremetal-x86-nitro-tls` | QEMU, AWS (c7i.large), Azure (Standard_D2as_v7), Google Cloud (n2-standard-2) |
-| for ARM64 CPUs, attests on AWS | `tie build --row ROW --form raw`, or `make baremetal-a64-tls` | QEMU, AWS (c6g.large with Graviton2, c7g.large with Graviton3), Azure (Standard_D2pls_v7).  Not on Google Cloud's Axion yet, and [not on Graviton4](REVIEW.md#what-has-run) |
+| for ARM64 CPUs, attests on AWS | `tie build --row ROW --form raw`, or `make baremetal-a64-tls` | QEMU, AWS (c6g.large with Graviton2, c7g.large with Graviton3, c8g.large with Graviton4), Azure (Standard_D2pls_v7), Google Cloud (c4a-standard-2 with Axion) |
 | with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge) and A10G (g5.xlarge), with Qwen3-4B |
 
 | part | whose code | checked how |

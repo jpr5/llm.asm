@@ -307,6 +307,7 @@ jobs:
       - name: Public, as the quota allows
         env:
           PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+          SHARE_SNAPSHOTS: ${{ vars.DIST_AMI_SHARE_SNAPSHOTS }}
         run: |
           # shellcheck disable=SC2086
           PUBLISH=yes sh scripts/dist/public-amis.sh $PUBLIC

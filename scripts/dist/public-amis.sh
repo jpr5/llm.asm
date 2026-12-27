@@ -13,6 +13,9 @@
 #
 #   PUBLISH_REGIONS   the regions with a copy (default us-west-2)
 #   PUBLISH=yes       needed to change anything (publish_gate)
+#   SHARE_SNAPSHOTS=yes   also share the snapshot of each AMI with everybody: only then can
+#                     another account copy it to its own region (tie start --copy-image).
+#                     Needs ec2:ModifySnapshotAttribute; AWS bills us the transfer of each copy
 #
 # A row is made public only in all its regions or in none: an AMI public in
 # one region and private in another would make the instructions wrong. A row
@@ -78,6 +81,11 @@ for ARG in "$@"; do
 	fi
 	for X in $NEED; do
 		R=${X%%:*}; AMI=${X#*:}
+		if [ "${SHARE_SNAPSHOTS:-}" = yes ]; then      # first: without the right to, the AMI stays private and the run says so
+			SNAP=$(aws ec2 describe-images --region "$R" --image-ids "$AMI" --query 'Images[0].BlockDeviceMappings[0].Ebs.SnapshotId' --output text)
+			case $SNAP in snap-*) ;; *) die "$R: $AMI names no snapshot ($SNAP)" ;; esac
+			run aws ec2 modify-snapshot-attribute --region "$R" --snapshot-id "$SNAP" --attribute createVolumePermission --operation-type add --group-names all
+		fi
 		run aws ec2 modify-image-attribute --region "$R" --image-id "$AMI" --launch-permission "Add=[{Group=all}]"
 		take "$R"
 	done

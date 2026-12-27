@@ -22,6 +22,8 @@ type Image struct {
 	Cloud  string `json:"cloud,omitempty"`
 	Family string `json:"family,omitempty"`
 	Owner  string `json:"owner,omitempty"` // AWS: the account that owns the AMI
+	// Regions are those with the AMI. Without them it is us-west-2, where every release has made its AMIs.
+	Regions []string `json:"regions,omitempty"`
 	// Cards are the kinds of machine (g5, g6, g6e) whose card has run the model with this kind of
 	// image, the one that start takes by itself first (scripts/dist/gpu-instances.tsv).
 	Cards []string `json:"cards,omitempty"`
@@ -66,7 +68,11 @@ func ImageOf(s *Server) (Image, error) {
 	} else if len(l) == 0 {
 		return Image{}, noImage(s)
 	} else if s.HasGPU() {
-		return gpuImage(l, s)
+		i, err := gpuImage(l, s)
+		if i.Kind == GPU && len(i.Regions) == 0 {
+			i.Regions = []string{"us-west-2"}
+		}
+		return i, err
 	}
 	var names []string
 	for _, i := range l {

@@ -60,15 +60,14 @@ const newGroup = "TIE-GROUP"
 
 var groupRE = regexp.MustCompile(`^sg-[0-9a-f]{8,17}$`)
 
-// Fill puts the id of the server's security group into a command.
+// Fill puts the ids of what earlier commands made into a command.
 func Fill(a []string, s *Server) []string {
-	if s.Group == "" {
-		return a
-	}
 	a = slices.Clone(a)
 	for i := range a {
-		if a[i] == newGroup {
+		if a[i] == newGroup && s.Group != "" {
 			a[i] = s.Group
+		} else if a[i] == newImage && s.ImageID != "" {
+			a[i] = s.ImageID
 		}
 	}
 	return a
@@ -76,31 +75,39 @@ func Fill(a []string, s *Server) []string {
 
 // Made keeps what a command of Create made and later ones need.
 func Made(a []string, out []byte, s *Server) error {
-	if s.VPC == "" || !slices.Contains(a, "create-security-group") {
-		return nil
-	}
-	if s.Group = strings.TrimSpace(string(out)); !groupRE.MatchString(s.Group) {
-		g := s.Group
-		s.Group = ""
-		return fmt.Errorf("AWS gave no id for the security group: %q", g)
+	id := strings.TrimSpace(string(out))
+	switch {
+	case slices.Contains(a, "copy-image"):
+		if !amiRE.MatchString(id) {
+			return fmt.Errorf("AWS gave no id for the copy of the image: %q", id)
+		}
+		s.ImageID = id
+	case s.VPC != "" && slices.Contains(a, "create-security-group"):
+		if !groupRE.MatchString(id) {
+			return fmt.Errorf("AWS gave no id for the security group: %q", id)
+		}
+		s.Group = id
 	}
 	return nil
 }
 
-// Lines is Line for all the commands of a server. The id that one of them needs from another goes
-// through a variable of the shell.
+// Lines is Line for all the commands of a server. The ids that one of them needs from another go
+// through variables of the shell.
 func Lines(cmds [][]string) []string { return lines(cmds, runtime.GOOS) }
 
 func lines(cmds [][]string, goos string) []string {
-	needs := slices.ContainsFunc(cmds, func(a []string) bool { return slices.Contains(a, newGroup) })
+	ids := []struct{ id, from, name string }{{newGroup, "create-security-group", "TIE_GROUP"}, {newImage, "copy-image", "TIE_IMAGE"}}
 	var out []string
 	for _, a := range cmds {
-		l := strings.ReplaceAll(line(a, goos), newGroup, "$TIE_GROUP")
-		if needs && slices.Contains(a, "create-security-group") {
-			if goos == "windows" {
-				l = "$TIE_GROUP = " + l
-			} else {
-				l = "TIE_GROUP=$(" + l + ")"
+		l := line(a, goos)
+		for _, v := range ids {
+			l = strings.ReplaceAll(l, v.id, "$"+v.name)
+			if slices.Contains(a, v.from) && slices.ContainsFunc(cmds, func(c []string) bool { return slices.Contains(c, v.id) }) {
+				if goos == "windows" {
+					l = "$" + v.name + " = " + l
+				} else {
+					l = v.name + "=$(" + l + ")"
+				}
 			}
 		}
 		out = append(out, l)

@@ -53,6 +53,12 @@ type Server struct {
 	TDX     string `json:"tdx_measurement,omitempty"`
 	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
+	// Regions of AWS with the AMI, when it is a release's
+	Regions []string `json:"-"`
+	// Copy: --copy-image. CopyOf is the AMI to copy first; Copied: ImageID is a copy in the user's account
+	Copy   bool   `json:"-"`
+	CopyOf string `json:"-"`
+	Copied bool   `json:"image_copied,omitempty"`
 	// TLSKey is the key of a GPULinux server's certificate, as the machine's console has it (KeyOnConsole)
 	TLSKey string `json:"tls_key,omitempty"`
 	// Disk is that AMI's root disk, and DiskGB its size, or that of the disk to order
@@ -304,8 +310,8 @@ func Later(err error) bool {
 	return said(err, "ConflictingConcurrentWriteNotAllowed", "RetryableError", "AnotherOperationInProgress")
 }
 
-// Slow reports whether aws gave up waiting for a machine that is on its way out: it asks for ten
-// minutes, and one with a GPU can take longer.
+// Slow reports whether aws gave up waiting, for a machine that is on its way out or for a copy of an image: it asks for
+// ten minutes, and both can take longer.
 func Slow(err error) bool { return said(err, "Max attempts exceeded") }
 
 // Optional: the server runs without this command too. It turns on the console's log.

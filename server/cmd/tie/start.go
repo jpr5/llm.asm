@@ -246,7 +246,7 @@ func cmdStart(args []string) (bool, error) {
 	s := &start.Server{Cloud: id}
 	oneVar(fs, &s.Model, "model", "the model, for example qwen3-4b")
 	accountFlag(fs, &s.Account)
-	oneVar(fs, &s.Region, "region", "the cloud's region; default: azure westus, google us-central1, aws us-east-2")
+	oneVar(fs, &s.Region, "region", "the cloud's region; default: azure westus, google us-central1, aws yours, if it has what this needs")
 	oneVar(fs, &s.Zone, "zone", "google, and aws with --gpu: the zone")
 	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in, and there is no TLS")
 	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, or auto for the one that suits the model.  With the image without an operating system")
@@ -260,6 +260,8 @@ func cmdStart(args []string) (bool, error) {
 	oneVar(fs, &s.TDX, "tdx-measurement", "google with --no-os: the same")
 	off := oneOf(fs, "off-after", "end the machine so long after its start, for example 90m, 2h or 3d, also when this computer is off; default: it runs until tie stop")
 	oneVar(fs, &s.Subnet, "subnet", "aws: a subnet of yours, for an account without a default network")
+	fs.BoolVar(&s.Copy, "copy-image", false, "aws with --gpu: where TIE has no image in the --region, copy it into your own account there.  The copy stays and costs money each month; start says how much, and asks")
+	tokenOf := oneOf(fs, "token-of", "a server of yours, tie-..., whose access token the new one takes over, so that programs that use it go on; default: a new token")
 	allow := oneOf(fs, "allow", "the IPv4 address or range that may connect; default: this computer's address")
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
@@ -284,6 +286,15 @@ func cmdStart(args []string) (bool, error) {
 		if s.OffAfter, err = start.Minutes(*off); err != nil {
 			return false, err
 		}
+	}
+	if *tokenOf != "" {
+		o, err := load(*tokenOf)
+		if err != nil {
+			return false, fmt.Errorf("--token-of %s: this computer knows no such server", *tokenOf)
+		} else if o.Token == "" {
+			return false, fmt.Errorf("--token-of %s: its token is forgotten since it was stopped.  Start the new server first, then stop the old one", *tokenOf)
+		}
+		s.Token = o.Token
 	}
 	if *wait && id != "aws" {
 		return false, errors.New("--wait is for aws")
@@ -311,6 +322,9 @@ func cmdStart(args []string) (bool, error) {
 			start.GPU: "With --no-proof the server has HTTPS, and proves nothing"}[s.Kind])
 	case !s.NoSystem() && *plain:
 		return false, errors.New("--plain-http goes with --no-os or --gpu: this server has HTTPS")
+	}
+	if s.Copy && (s.Kind != start.GPU || s.Image != "") {
+		return false, errors.New("--copy-image is for aws with --gpu and an image of TIE's")
 	}
 	proof, file := manifest, "BUILD.JSON"
 	if s.NoSystem() {
@@ -348,7 +362,7 @@ func cmdStart(args []string) (bool, error) {
 		if err != nil {
 			return false, otherWays(s, err)
 		}
-		s.Image, s.ServerSHA256, s.EngineSHA256, s.Owner, s.DiskGB, should = i.Image, i.ServerSHA256, i.EngineSHA256, i.Owner, i.DiskGB, []byte(i.Manifest)
+		s.Image, s.ServerSHA256, s.EngineSHA256, s.Owner, s.Regions, s.DiskGB, should = i.Image, i.ServerSHA256, i.EngineSHA256, i.Owner, i.Regions, i.DiskGB, []byte(i.Manifest)
 		if s.NoSystem() {
 			should = i.Expect
 		}
@@ -373,6 +387,14 @@ func cmdStart(args []string) (bool, error) {
 	if err := s.Check(); err != nil {
 		return false, err
 	}
+	ctx, cancel := interruptible()
+	defer cancel()
+	why, away := "", false
+	if id == "aws" && s.Kind != start.NoOS { // (Defaults refuses that)
+		if why, away, err = start.PickRegion(ctx, runner, s); err != nil {
+			return false, err
+		}
+	}
 	if err := c.Defaults(s); err != nil {
 		return false, err
 	}
@@ -382,9 +404,12 @@ func cmdStart(args []string) (bool, error) {
 	} else if err := inUse(old, s); err != nil {
 		return false, err
 	}
+	if away && *yes && !*dry {
+		return false, fmt.Errorf("--yes needs --region here, because nobody would see where it goes.  %s", why)
+	} else if why != "" {
+		say("%s\n", why)
+	}
 
-	ctx, cancel := interruptible()
-	defer cancel()
 	// from here to the question, everything only reads
 	if err := c.SignedIn(ctx, runner, s); err != nil {
 		return false, err
@@ -439,6 +464,12 @@ func cmdStart(args []string) (bool, error) {
 		say("  price    %s, until you run: tie stop %s", price, s.Name)
 		say("           To have it end by itself, for example after 2 hours: --off-after 2h")
 	}
+	if s.CopyOf != "" {
+		say("  copy     the image, up to %d GB, from %s into your account in %s, before the machine starts.  It stays there, also after tie stop,", s.DiskGB, s.Regions[0], s.Region)
+		say("           and the next start takes it.  It costs %s, until you delete it", s.CopyCost())
+	} else if s.Copied {
+		say("  copy     it runs from your account's own copy of the image, %s, which is there already and costs %s", s.ImageID, s.CopyCost())
+	}
 	if p := s.Once(); p > 0 {
 		say("  once     about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
 	}
@@ -451,11 +482,13 @@ func cmdStart(args []string) (bool, error) {
 			"  The machine is then deleted, and costs a few cents.  The check names the firmware's value, and %s accepts it.", place, c.Title(), strings.Join(l, ", "), option)
 	}
 
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
-		return false, err
+	if s.Token == "" {
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return false, err
+		}
+		s.Token = hex.EncodeToString(b)
 	}
-	s.Token = hex.EncodeToString(b)
 	if s.Kind == start.Container {
 		if s.Secret, err = attest.NewMachineSecret(); err != nil {
 			return false, err
@@ -517,9 +550,12 @@ func cmdStart(args []string) (bool, error) {
 	}
 	say("Deleting what was created.  If this is cut off: tie stop %s", s.Name)
 	if e := remove(c, s); e != nil {
+		copyStays(s)
 		return false, e // err was said above
 	}
-	say("Nothing of it is left on %s.", c.Title())
+	if !copyStays(s) {
+		say("Nothing of it is left on %s.", c.Title())
+	}
 	if err != nil {
 		return false, errors.New("no server was started")
 	}
@@ -535,6 +571,10 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 		out, err := runner.Run(ctx, a...)
 		for i := 0; i < 6 && start.Later(err) && ctx.Err() == nil; i++ {
 			pause(ctx, pollEvery)
+			out, err = runner.Run(ctx, a...)
+		}
+		for i := 0; i < 12 && start.Slow(err) && ctx.Err() == nil; i++ { // (a copy of an image)
+			say("  wait  %-52s AWS is still copying", brief(a))
 			out, err = runner.Run(ctx, a...)
 		}
 		if why := start.Full(err); why != "" && ctx.Err() == nil {
@@ -601,6 +641,16 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	}
 	say("The server is up, after %s.\n", time.Since(t).Round(time.Second))
 	return check(ctx, c, s, ask)
+}
+
+// copyStays says what stays of --copy-image, and how to delete it.
+func copyStays(s *start.Server) bool {
+	c := s.Uncopy()
+	if c == "" {
+		return false
+	}
+	say("The copy of the image stays in your account in %s, for the next start.  It costs %s.  To delete it:\n  %s", s.Region, s.CopyCost(), c)
+	return true
 }
 
 // brief is a command without its options.
@@ -1183,6 +1233,7 @@ func cmdStop(args []string) (bool, error) {
 	}
 	dir, _ := dirOf(name)
 	say("\nAsked again, %s has nothing of %s left.  The proofs and the answers are still in %s", c.Title(), name, dir)
+	copyStays(s)
 	return true, nil
 }
 
@@ -1231,6 +1282,11 @@ func cmdList(args []string) (bool, error) {
 		if id == "aws" {
 			// where start goes by itself, and where this computer has gone
 			regions = []string{"us-east-2", "eu-west-1", "us-west-2"}
+			ctx, cancel := interruptible()
+			if own := start.OwnRegion(ctx, runner); own != "" && !slices.Contains(regions, own) {
+				regions = append(regions, own)
+			}
+			cancel()
 			for _, s := range ours {
 				if s.Cloud == "aws" && !slices.Contains(regions, s.Region) {
 					regions = append(regions, s.Region)

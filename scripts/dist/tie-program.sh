@@ -13,6 +13,7 @@
 #                  of start-images.py --machine, space separated
 #   CONTAINERS     the GPU containers, for tie start aws --no-proof: arguments of
 #                  start-images.py --container, space separated
+#   AMI_REGIONS    the AWS regions with the AMIs of MACHINES, space separated (unset: us-west-2)
 #   PARTS          the server images whose engine and server `tie build` puts a model
 #                  beside, space separated, as parts.py takes them; or a file that
 #                  parts.py wrote. With none `tie build` knows no engine, and says so
@@ -26,7 +27,7 @@
 #          of the same name are replaced; on a published release refused.
 . "$(dirname "$0")/config.sh"
 dist_names; dist_version; cert_identity
-: "${STEPS:=build}" "${MACHINES:=}" "${CONTAINERS:=}" "${NO_IMAGES:=}" "${PARTS:=}"
+: "${STEPS:=build}" "${MACHINES:=}" "${CONTAINERS:=}" "${AMI_REGIONS:=}" "${NO_IMAGES:=}" "${PARTS:=}"
 OUT="$REPO/build/dist/tie"
 LIST="$REPO/server/internal/start/images.json"
 PARTS_LIST="$REPO/server/internal/imagebuild/parts.json"
@@ -54,6 +55,7 @@ step_build() {
 	if [ $# -gt 0 ] || [ -n "$MACHINES$CONTAINERS" ]; then
 		for _m in $MACHINES; do set -- "$@" --machine "$_m"; done
 		for _m in $CONTAINERS; do set -- "$@" --container "$_m"; done
+		[ -z "$AMI_REGIONS" ] || set -- "$@" --regions "$AMI_REGIONS"
 		run python3 "$DIST/start-images.py" "$@"
 	fi
 	if [ -f "$PARTS" ]; then run cp "$PARTS" "$PARTS_LIST"

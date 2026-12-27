@@ -81,7 +81,7 @@ The images without an operating system for GPUs are in our AWS account, in us-we
 tie start aws --model qwen3-4b --gpu auto --region eu-central-1 --copy-image
 ```
 
-**It doesn't work with our images yet.**  AWS lets another account copy an image only if the snapshot behind it is shared too, and ours aren't.  `start` looks, says so, and creates nothing.  The rest of this section is for the day when they are.
+**It works with our images from v0.8.9 on.**  AWS lets another account copy an image only if the snapshot behind it is shared too.  `start` looks first: if it isn't, it says so and creates nothing.  Nobody outside our account has tried a copy yet.
 
 - **What happens:** AWS copies the image into your own account in that region.  Then the machine starts from the copy.  Before you say yes, `start` shows the size and what the copy costs a month.
 - **What it costs:** AWS's price for a snapshot, by the GB, for as long as the copy is there.  In eu-central-1 that's $0.054 a GB each month: at most $0.16 for Qwen3-4B (3 GB) and $0.92 for Gemma 4 26B-A4B (17 GB).

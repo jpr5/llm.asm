@@ -15,6 +15,9 @@
 ; allocation, counted in the bytes that were asked for, ends the program with a message and status
 ; 99: a GPU may stop there (Xid 31), wherever the driver's rounding does not happen to hide it.
 ; -DTRACE_SHORT (link.sh with TRACE_SHORT=1) counts half of each allocation, to see that it does.
+; -DTRACE_GUARD (link.sh with TRACE_GUARD=1): 2 MiB that belong to nobody behind each allocation, and an A record's flags have
+; in their upper half how many bytes it has more than were asked for: replay.py --bounds finds what reads or writes there.
+; -DTRACE_FB_MB=N (link.sh with TRACE_FB_MB=N): the GPU has N MiB of memory, for tie-gpu, which asks how much is free.
 ; gpu_sm_count reads 80 (the A10G's), or TRACE_SMS. Assembled with -DTRACE_DATA (link.sh
 ; with TRACE_DATA=1), a D record is followed by the bytes it copied and an
 ; H record by the allocation's bytes, each padded to 8: what scripts/gpu/
@@ -58,6 +61,11 @@ gpu_init:
     extern gpu_sm_count
     mov dword [rel gpu_sm_count],TRACE_SMS
 %endif
+%ifdef TRACE_FB_MB                     ; (nvrm.asm GPU_FB_SIZE: the engine goes by three quarters of it)
+    extern g_gpu
+    mov rax,TRACE_FB_MB << 20
+    mov [rel g_gpu+184],rax
+%endif
     xor eax,eax
     pop rbx
     ret
@@ -93,8 +101,16 @@ gpu_alloc:
     mov rdx,ARENA + ARENA_BYTES
     cmp rax,rdx
     ja .fullp
+%ifdef TRACE_GUARD
+    add rax,2 << 20
+%endif
     mov [rel cur],rax
     pop rdx                           ; for walk: where, and the bytes asked for
+%ifdef TRACE_GUARD
+    mov rax,rdi
+    sub rax,rdx
+    mov [rel over],eax
+%endif
     mov eax,[rel nall]
     cmp eax,ALL_MAX
     jae .many
@@ -129,6 +145,10 @@ gpu_alloc:
     mov [rel rec+16],rdi
     mov esi,esi
     mov [rel rec+24],rsi
+%ifdef TRACE_GUARD
+    mov eax,[rel over]
+    mov [rel rec+28],eax
+%endif
     push rcx
     lea rsi,[rel rec]
     mov edx,32
@@ -506,6 +526,7 @@ alignb 16
 rec: resb 32
 cur: resq 1
 tfd: resd 1
+over: resd 1
 ncpu: resd 1
 alignb 8
 cpu_tab: resq 128

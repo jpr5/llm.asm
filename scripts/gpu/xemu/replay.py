@@ -45,6 +45,9 @@ against the CPU engine on a small file.
                       launches, CTAs, loads (an instruction of one warp) and the 32-byte pieces they ask for; the same
                       for memory of the card that the CPU writes. A launch that writes into either without being an
                       argmax is an error
+  --bounds            a kernel that reads or writes a byte that no allocation was asked for is an error, also when a card's
+                      pages, or the next allocation, would have it: with a trace of link.sh's TRACE_GUARD=1
+  --short N           each allocation counts as N bytes shorter there, which has to be found (the check's own test)
   --names             run nothing: each launch's kernel and grid up to the argmax; with --host-reads also which have
                       an address in the CPU's state block among their constants
 """
@@ -116,6 +119,7 @@ class DevMemory(xemu.Memory):
     def __init__(self):
         super().__init__()
         self.ranges = []
+        self.exact, self.out = None, {}         # --bounds: the allocations' first bytes and ends, sorted; what lies outside
         self.watch, self.count = [], None       # --host-reads: (first, end, which), and [loads, pieces, writes] of each
 
     def loaded(self, va, n, cta):
@@ -127,7 +131,22 @@ class DevMemory(xemu.Memory):
                 self.count[which][0] += len(np.unique(by))
                 self.count[which][1] += len(np.unique(np.concatenate([by << 44 | at >> 5, by << 44 | (at + n - 1) >> 5])))
 
+    def inside(self, va, n, how):
+        a, e = self.exact
+        i = np.searchsorted(a, va, "right") - 1
+        bad = (i < 0) | (va + n > e[np.maximum(i, 0)])
+        if bad.any():
+            x = int(va[bad][0])
+            self.out.setdefault(how, [x, x - int(e[max(int(i[bad][0]), 0)]), 0])[2] += int(bad.sum())
+
+    def gather(self, va, n):
+        if self.exact is not None:
+            self.inside(va, n, "reads")
+        return super().gather(va, n)
+
     def scatter(self, va, n, val):
+        if self.exact is not None:
+            self.inside(va, n, "writes")
         for a, e, which in self.watch if self.count is not None else ():
             if ((va >= a) & (va < e)).any():
                 self.count[which][2] += 1
@@ -373,7 +392,10 @@ def main():
     host_reads = "--host-reads" in sys.argv
     if host_reads and (jobs > 1 or "--last-first" in sys.argv):
         raise SystemExit("replay: --host-reads counts in one process, in one order")
-    seen, wrong = {}, 0
+    bounds, short = "--bounds" in sys.argv, opt("--short", 0, int)
+    if bounds and jobs > 1:
+        raise SystemExit("replay: --bounds looks in one process")
+    seen, wrong, asked = {}, 0, []
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
     for line in subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n"):
@@ -467,6 +489,10 @@ def main():
                 allocs.append((x, y))
                 allocs.sort()
                 mem.ranges.append((x, y))
+                if bounds:
+                    asked.append((x, x + y - (z >> 32) - short))
+                    asked.sort()
+                    ends = np.array(asked, np.int64)
                 if z & 3:                               # system memory; the card's that the CPU writes
                     mem.watch.append((x, x + y, not z & 1))
             elif t in "DH":
@@ -572,9 +598,16 @@ def main():
                 own = [lane[1]]
             if host_reads:
                 mem.count = [[0, 0, 0], [0, 0, 0]]
+            if bounds:
+                mem.exact = ends[:, 0], ends[:, 1]
             wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
                                      params=bytes(cb[0x160:0x300]), shmem=(smem + 255) & ~255,
                                      audit=audit and name.startswith(("k_x_", "k_h_")))
+            for how, (va, past, n) in mem.out.items():
+                wrong += 1
+                print("replay: launch %d %s grid %s %s %d words outside every allocation, the first at %#x, %d bytes behind the end of the one before" % (
+                    nl + 1, name, grid, how, n, va, past), flush=True)
+            mem.exact, mem.out = None, {}
             if host_reads:
                 c, mem.count = mem.count, None
                 if (c[1][2] or c[0][2]) and "argmax" not in name:

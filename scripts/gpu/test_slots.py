@@ -12,6 +12,8 @@ nothing chooses any here.
   --fast              fast mode: no byte is promised; says how far each logit is from the request's alone
   --alone             a family that model.py doesn't have: only against the request alone (scripts/gpu/test_exact_prompts.sh
                       compares that one with the CPU engine)
+  --bounds            every request at once and nothing else: no launch reads or writes outside what was allocated (TIEOPS is a
+                      trace of TRACE_GUARD=1).  SLOTS_CTX=N: the context; SLOTS_SHORT=N: replay.py's --short
   --fits PROGRAM      slots_fits.asm: a pass that has too many requests or rows, one request twice, or one past its context, is
                       refused before anything is written, and every other one is not
   CASE                START:PROMPT:TOKENS,..[@PIECE] a request each: the pass before which it comes, its prompt's length, the
@@ -34,6 +36,7 @@ CASES = ["0:11:5,1:1:6,3:20:3",                     # one comes after the other,
          "0:5:2,1:30:2@8"]                          # the writer ends before the prompt does: the rest of it alone
 CTAS = 64
 JOBS = os.environ.get("JOBS", "1")
+BOUNDS = "--bounds" in sys.argv
 
 
 VOCAB = [150000]
@@ -78,7 +81,7 @@ def run(tie, model, reqs, d, made, fast, ctx, piece=0, turned=False, more={}, qu
     if sorted(said) != want:
         raise SystemExit("test_slots: tieops answered for %s, not %s" % (said, want))
     r = subprocess.run([sys.executable, TOP + "/scripts/gpu/xemu/replay.py", tie, d + "/trace.bin", "--head-ctas", str(CTAS), "--ids", d + "/all",
-                        "--made", made, "--jobs", JOBS, "--stop-at-argmax", str(len(said)), "--logits", d + "/z"] + turned * ["--last-first"] + (not noise) * ["--no-noise"], capture_output=True, text=True)
+                        "--made", made, "--jobs", JOBS, "--stop-at-argmax", str(len(said)), "--logits", d + "/z"] + turned * ["--last-first"] + (not noise) * ["--no-noise"] + BOUNDS * ["--bounds", "--short", os.environ.get("SLOTS_SHORT", "0")], capture_output=True, text=True)
     if r.returncode or "logits at" not in r.stdout:
         raise SystemExit("test_slots: the replay failed:\n" + (r.stdout + r.stderr)[-600:])
     cut = len(re.findall(r"^replay: launch \d+ .* the first", r.stdout, re.M))
@@ -176,6 +179,8 @@ def main():
     lone = "--alone" in a
     if lone:
         a.remove("--alone")
+    if BOUNDS:
+        a.remove("--bounds")
     if "--fast" in a:
         a.remove("--fast")
         fast = True
@@ -191,8 +196,11 @@ def main():
             for i, c in enumerate(spec.split(",")):
                 s, p, g = map(int, c.split(":"))
                 reqs.append((s, p, ids_of(16 * n + i, p + g)))
-            ctx = max(256, 1 << max(len(r[2]) for r in reqs).bit_length())
+            ctx = int(os.environ.get("SLOTS_CTX", 0)) or max(256, 1 << max(len(r[2]) for r in reqs).bit_length())
             both = run(tie, model, reqs, "%s/%d" % (tmp, n), made, fast, ctx, piece)
+            if BOUNDS:
+                print("%s: %s mode, a context of %d: %d requests, nothing outside the allocations" % (case[:60], "fast" if fast else "exact", ctx, len(reqs)), flush=True)
+                continue
             alone = {}
             for i, (_, p, ids) in enumerate(reqs):
                 z = run(tie, model, [(0, p, ids)], "%s/%d-%d" % (tmp, n, i), made, fast, ctx)

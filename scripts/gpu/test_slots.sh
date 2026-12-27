@@ -26,6 +26,14 @@ ld -static -nostdlib -z noexecstack -z muldefs -o "$out/slots-fits" "$out/fits.o
 	"$o/ops_pack.o" "$o/tok.o" "$o/programs.o" "$d/kernels_sm86.o" "$o/q35_kernels.o" "$o/ma_kernels.o" "$o/ma_moe.o" "$d/gguf_loader.o" \
 	"$d/tokenizer_gguf.o" "$d/pretok.o" "$d/math.o" "$d/tokenizer.o" "$d/nvrm.o" "$d/syscalls.o"
 python3 "$top/scripts/gpu/test_slots.py" --fits "$out/slots-fits"
+# (sixteen requests at once in a context that the last one fills: no launch reads or writes outside what was allocated for it)
+TRACE_DATA=1 TRACE_GUARD=1 CARD=l4 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-guard" > /dev/null
+full=0:2:2,0:1:2,0:3:2,0:2:2,0:5:2,0:1:2,0:4:2,0:2:2,0:3:2,0:1:2,0:2:2,0:5:2,0:3:2,0:2:2,0:4:2,0:62:2
+for mode in "" --fast; do SLOTS_CTX=64 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-guard" "$gg/synth-g4-turns.gguf" --bounds $mode $full; done
+# (and with the last 64 bytes of each allocation taken as outside, that is said)
+if SLOTS_SHORT=64 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-guard" "$gg/synth-g4-turns.gguf" --bounds --fast 0:2:2,0:1:2 > "$out/short.txt" 2>&1 ||
+	! grep -q "outside every allocation" "$out/short.txt"; then echo "test_slots.sh: a read past an allocation is not found"; cat "$out/short.txt"; exit 1; fi
+echo "test_slots.sh: a read past an allocation: found"
 # (which files sl_ask turns down: nothing runs then)
 fam=${FAM_DIR:-$out}
 for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8 synth-gptoss; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done

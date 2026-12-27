@@ -4271,6 +4271,7 @@ test-gpu-packregs:
 	sh scripts/gpu/ops_sm120.sh > /dev/null
 	sh scripts/gpu/ops_sm70.sh > /dev/null
 	$(PYTHON) tests/exact/gpu/test_packregs.py
+	$(PYTHON) tests/exact/gpu/test_load_barriers.py
 # The mixtures' kernels (gpt-oss, Qwen3.5 and 3.6, Qwen4) as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
 # hazard under Blackwell's distances ends it (needs nasm, python3 with numpy, cc)
 .PHONY: test-exact-gpu-moe120
@@ -4324,10 +4325,14 @@ test-gpu-attnkv:
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
-# The same images: no register that a load or a store may still have to read is written without a wait for it.  An L4 stopped
-# over one (Xid 31), several requests side by side: scripts/gpu/load_barriers.py. Needs nasm, make, awk, python3
+# Every kernel of the NVIDIA packs as they are built (sm86, sm120, sm70): no register that a load or a store may still have to read
+# is written without a wait for it.  An L4 stopped over one (Xid 31), several requests side by side: scripts/gpu/load_barriers.py
+# (x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy). test-gpu-packregs, which has the same builds, runs it too
 .PHONY: test-gpu-load-barriers
 test-gpu-load-barriers:
+	sh scripts/gpu/ops.sh > /dev/null
+	sh scripts/gpu/ops_sm120.sh > /dev/null
+	sh scripts/gpu/ops_sm70.sh > /dev/null
 	$(PYTHON) tests/exact/gpu/test_load_barriers.py
 # The sm86 pack's own products with IQ4_XS and IQ4_NL matrices (gpu/bm/
 # kernels/sm86/iq4.inc: dense UD files) on the same emulator: the static pass,

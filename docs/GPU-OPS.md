@@ -764,6 +764,37 @@ crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
 the kernels' (`test_xattn.py attnw_h64`). `make test-gpu-prompts-gptoss` holds fast
 mode's logits close to the CPU's.
 
+#### gpt-oss-20b in long contexts
+
+On an L4 (g6.xlarge, December 27, 2026): ten made-up numbers all along a text that doesn't repeat, the files in `docs/`, then the question for all ten, in the model's
+chat format with low reasoning effort and at most 700 tokens to answer.  llama.cpp v1.2.0 had the same ids.  How many of the ten were right:
+
+| tokens | fast mode | llama.cpp | exact mode |
+|---|---|---|---|
+| 8,000 | 10 | 10 | 10 |
+| 16,000 | 8 | 9 | 9 |
+| 32,000 | 9 | 9 | 9 |
+| 64,000 | 9 | 9 |  |
+| 100,000 | 7 | 8 |  |
+| 130,300 | 8 | 9 |  |
+
+At 64,000 tokens fast mode's first 200 tokens were llama.cpp's.  With a passage of 2,500 tokens repeated 52 times, and no chat format, the model makes the numbers up after 130,922
+tokens: fast mode and llama.cpp wrote the same ten wrong ones.
+
+Which kernels read exact mode's cache goes by the context, not by the prompt.  Up to 49,152 tokens a CTA reads for eight tokens (`k_x_attn_bw_h64`), past that for one
+(`k_x_attn_tw_h64`), and the L4 gets slower at every length.  So that's where the engine's own context ends.  Reading, tokens/s, then writing:
+
+| tokens | in a context of 49,152 | in 65,536 |
+|---|---|---|
+| 8,000 | 1,743, 74.0 | 820, 26.2 |
+| 16,000 | 1,149, 65.8 | 425, 15.4 |
+| 32,000 | 668, 53.6 | 193, 8.4 |
+| 48,000 | 471, 45.1 |  |
+| 64,000 |  | 95, 4.4 |
+
+The 64,000 took 11 minutes.  The most likely token after them, and the twelve written, were fast mode's.
+`make test-gpu-slots-memory` holds the engine's own context to a shorter one's kernels.
+
 ### Mamba-2 on sm86: Nemotron 3, Nemotron 3.5, Granite 4.0-H
 
 Three programs. `nemotronh.asm` runs `nemotron_h` (Nemotron 3 Nano 4B): a layer
@@ -1255,11 +1286,13 @@ the median from the second run on (after 32,000 tokens: one run):
 |---|---|---|---|---|
 | 512 | 7,285 | 156.5 | 5,500 | 116.6 |
 | 1,920 | 9,318 | 155.0 | 7,570 | 115.9 |
-| 4,000 | 8,928 | 150.0 | 6,954 | 62.2 |
-| 8,000 | 8,710 | 149.9 | 6,571 | 62.1 |
-| 32,000 | 5,868 | 148.8 | 6,208 | 61.9 |
+| 4,000 | 8,928 | 150.0 | 6,981 | 113.6 |
+| 8,000 | 8,710 | 149.9 | 6,605 | 113.5 |
+| 32,000 | 5,868 | 148.8 | 6,208 |  |
 
-Exact mode writes at about half the speed there once the indexer chooses blocks, past 2,051 tokens.  The A10G and the L4 don't lose any.
+Past 2,051 tokens a token's attention in exact mode is `k_x_attn35_cl` on the L40S: a CTA for each 512 of the chosen cells, then a merge, as `k_x_attn35_c` has it
+for every cell.  `k_x_attn35_l`, a CTA a KV head, took 780 us a layer there and held up all the rest (`TIE_PROF`).  The new one takes 46.  60 tokens' logits after 4,000
+were its bytes.  The A10G and the L4 keep `k_x_attn35_l`: they don't write more slowly past 2,051 tokens, and they haven't run the other.
 The first prompts after a start are read more slowly, because the second file's rows come from the disk: the first one of 32,618 tokens in fast mode took 32 s.
 With 32,768 tokens the card had 21,691 MiB in use in fast mode and 43,656 MiB in exact mode, the experts' kept rows among them.
 
@@ -1538,7 +1571,7 @@ least, and says how many (`ops: context N`).  It takes no more than
 
 - the model's own context, and 262,144 (`CTX_OWN`).  Phi's stays at 4,096: the engine doesn't read its factors for longer ones;
 - in exact mode what the kernels for shorter caches read: 40,960 (`CTX_X`), 32,768 for Gemma 4, 48,128 for Muse Glimmer and
-  Nemotron 3.5 Lightning, which have none past it.  gpt-oss, Inkling 2, Qwen3.5-4B and Qwen3.8-27B have 65,536, which older kernels
+  Nemotron 3.5 Lightning, which have none past it, and 49,152 for gpt-oss (`CTX_X_GO`).  Inkling 2, Qwen3.5-4B and Qwen3.8-27B have 65,536, which older kernels
   read.  `CTX_LEN` can ask for more, up to `pack_ctx_max`, and the engine's line says how many;
 - 32,768 for Qwen4, and for Qwen3.5's and 3.6's mixtures in exact mode.
 
@@ -1572,7 +1605,7 @@ by itself.  The bold ones were filled: a text with ten numbers all along it, the
 |---|---|---|---|---|---|---|
 | Qwen3.5-4B Q4_K_M | **262,144** | **65,536** | **262,144** | **65,536** | **262,144** | **65,536** |
 | Llama 3.1 8B Q4_K_M | **123,392** | **40,960** | **126,464** | **40,960** | **131,072** | **40,960** |
-| gpt-oss-20b MXFP4 | 131,072 | 65,536 |  |  |  |  |
+| gpt-oss-20b MXFP4 | **131,072** | 49,152 |  |  |  |  |
 | Qwen4-35B-A3B UD-IQ4_XS | 27,648 | 14,336 | 28,672 | 14,848 | **32,768** | **32,768** |
 | Qwen3-4B Q4_K_M | 40,960 | 40,960 | 40,960 | 40,960 | 40,960 | 40,960 |
 | Qwen3.8-27B Q4_K_M | 86,016 | refused | 86,528 | refused | 262,144 | 65,024 |
@@ -1585,8 +1618,7 @@ The others started with the file's header and zeros for its weights.  That shows
 
 - *The answers.*  Qwen4 had all ten numbers right in both modes.  Qwen3.5-4B had all ten in fast mode on each card.  In exact mode it had nine, and the same wrong digits in the tenth on all three cards.
   Llama 3.1 8B had all ten in exact mode.  In fast mode, at two to three times the length, it had eight or nine, the one near the end among them, and it repeated some cities.
-  gpt-oss-20b had none in fast mode after 130,922 tokens on the L4, a passage of 2,500 repeated.  The CPU engine had all ten after 4,000 tokens of the same.  We don't know yet
-  whether it's the model or the engine, so don't count on answers from so far back with it.  In exact mode the L4 hadn't read 65,386 tokens after nine minutes, when the session ended.
+  gpt-oss-20b: [below](#gpt-oss-20b-in-long-contexts).
 - *Asked for.*  Llama 3.1 8B in exact mode on the L4, with `CTX_LEN=100000`: the engine made 56,832, the most that fit, and all ten numbers were right.
 - *Other chunk sizes.*  Exact mode's logits after 20,000 tokens were the same bytes in the engine's own chunks and in chunks of 512 and 300 on the L4, with Qwen3.5-4B and gpt-oss-20b: the CPU engine's.
 - *Memory.*  In use with a full context, fast / exact: Qwen3.5-4B 11,656 / 10,661 MiB on the L4, Llama 3.1 8B 21,479 / 17,296 on the L4 and 22,095 / 17,380 on the L40S.  An empty context takes as much: all of it is allocated at the start.

@@ -428,6 +428,19 @@ docker run -d --name tie --gpus all -p 8080:8080 \
       <p class="cloud-more">On Kubernetes, start from <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md#nvidia-gpus">the chart's GPU example</a>.  With no operating system, boot a ready-made image of <a href="/models/qwen3/#aws-gpu">Qwen3-4B</a> or <a href="/models/qwen35/#aws-gpu">Qwen3.5-4B</a> on AWS or Google Cloud.  With <code>tie build --gpu</code> you make one of your own model.</p>
     </div>
 
+    <div class="cloud" id="gpu-proof">
+      <h3>A GPU server that proves what it runs</h3>
+      <p class="cloud-intro">In your own AWS account, on an A10G, L4 or L40S.  TIE runs on it and nothing else: no operating system, and nobody can log in.  AWS vouches for the image, the model and each answer.</p>
+      <div class="console">
+        <div class="cmd">
+          <pre tabindex="0"><code id="gpu-proof-run">tie start aws --gpu g6.xlarge --plain-http --model gpt-oss-20b --name tie-gpu</code></pre>
+          <button class="copy" type="button" data-copy="gpu-proof-run">Copy</button>
+        </div>
+        <p class="console-note">Or <code>qwen3-4b</code>, <code>qwen3.5-4b</code>, <code>gemma-4-26b-a4b-it</code>, and <code>qwen3.8-27b</code> on a <code>g6e.xlarge</code>.  It says what an hour costs before it creates anything, checks the machine and its first answer, and prints a <code>curl</code> command for yours.  <code>tie stop tie-gpu</code> deletes it.</p>
+        <p class="console-note">It's AWS's word, not a chip maker's, and the connection isn't encrypted yet.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md">Step by step, with what the proof leaves open</a></p>
+      </div>
+    </div>
+
     <div class="models" id="models">
       <h3>Models</h3>
       <p class="models-intro">Standard model files (GGUF) from Hugging Face load as they are, on both engines. A tag like <span class="chip">0.6B</span> means a prebuilt image you can pick above. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>

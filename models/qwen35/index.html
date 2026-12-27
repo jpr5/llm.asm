@@ -303,6 +303,18 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --region us-west-2 --instance-ids $ID</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+  <section class="recipe">
+    <h3 id="aws-gpu-qwen3-8-27b" class="notoc">Qwen3.8-27B (4-bit): AWS, a GPU server that proves what it runs <span class="badge warn">needs verification</span></h3>
+    <p>A machine in your own AWS account with an NVIDIA L40S (<code>g6e.xlarge</code>). It runs TIE and nothing else: no operating system, and nobody can log in. AWS vouches for the image, the model and each answer. You need <a href="https://github.com/jpr5/llm.asm/blob/main/docs/START.md#get-tie">the program <code>tie</code></a>, and AWS&#39;s <code>aws</code>, signed in.</p>
+    <div class="cmd multi"><pre class="snippet"><code>tie start aws --gpu g6e.xlarge --plain-http --model qwen3.8-27b --name tie-gpu</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>It shows what it creates and what an hour costs, and asks before it does. Then it checks the machine, asks it a question and checks the answer, and prints a <code>curl</code> command for yours.</li>
+      <li>Not encrypted on the way: the image has no HTTPS yet, so others between you and the machine can read the chats and the token. They can&#39;t change an answer that you check.</li>
+      <li>It&#39;s AWS&#39;s word, not a chip maker&#39;s, and nobody vouches for the GPU itself. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md">Step by step, with what the proof leaves open</a>.</li>
+      <li>New AWS accounts have no room for GPU machines: ask for &quot;Running On-Demand G and VT instances&quot;, 4 vCPUs, in us-west-2. <code>tie start</code> looks first and says where to ask.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>tie stop tie-gpu</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
     </div>
     <div class="platform-panel" id="stand-azure" data-platform="azure">
   <section class="recipe">

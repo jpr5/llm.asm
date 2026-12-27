@@ -41,14 +41,14 @@ pause() { # after turn N: 5, 10, 20, 40, and then 60 seconds
 	sleep "$p"
 }
 
-get() { # SHA256 FILE ADDRESS..
+get() ( # SHA256 FILE ADDRESS..: in a shell of its own, so that no variable of the caller changes
 	want=$1 file=$2
 	shift 2
-	if [ -f "$file" ] && [ "$(sha "$file")" = "$want" ]; then return; fi
+	if [ -f "$file" ] && [ "$(sha "$file")" = "$want" ]; then exit 0; fi
 	mkdir -p "$(dirname "$file")"
 	if [ -n "${TLS_CACHE:-}" ] && [ -f "$TLS_CACHE/$want" ]; then
 		cp "$TLS_CACHE/$want" "$file.part"
-		if [ "$(sha "$file.part")" = "$want" ]; then mv "$file.part" "$file"; return; fi
+		if [ "$(sha "$file.part")" = "$want" ]; then mv "$file.part" "$file"; exit 0; fi
 	fi
 	until=$(($(date +%s) + ${TLS_FETCH_SECONDS:-600})) turn=0
 	while :; do
@@ -60,7 +60,7 @@ get() { # SHA256 FILE ADDRESS..
 				if [ "$(sha "$file.part")" = "$want" ]; then
 					mv "$file.part" "$file"
 					if [ -n "${TLS_CACHE:-}" ]; then mkdir -p "$TLS_CACHE"; cp "$file" "$TLS_CACHE/$want.$$"; mv "$TLS_CACHE/$want.$$" "$TLS_CACHE/$want"; fi
-					return
+					exit 0
 				fi
 				why="not the file that is pinned: its sha256 is another" code=404
 			fi
@@ -74,4 +74,4 @@ get() { # SHA256 FILE ADDRESS..
 		[ "$(date +%s)" -lt "$until" ] || die "can't get $(basename "$file") in ${TLS_FETCH_SECONDS:-600} s:$said"
 		pause "$turn"
 	done
-}
+)

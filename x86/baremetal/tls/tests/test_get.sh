@@ -54,6 +54,8 @@ name="and that address isn't asked twice"; ok asked other/2 1
 name="nowhere: an error, at once"; fetch "$u/none/1"; ok hasnt "$u/none/1: the answer is 404"
 name="a file in an archive"; fetch "$u/none/2" "$u/archive/1#top/a/file"; ok has
 name="down for good: it gives up, and names the address and the answer"; TLS_FETCH_SECONDS=3; fetch "$u/down/2"; ok hasnt "$u/down/2: the answer is 503"
+name="the caller's variables stay"; TLS_FETCH_SECONDS=20; rc=0; n=mine p=mine k=mine; rm -f "$t/f"; get "$S" "$t/f" "$u/busy/2" 2> "$t/out"; ok [ "$n$p$k" = mineminemine ]
+TLS_FETCH_SECONDS=3
 name="nobody answers at all"; fetch "http://127.0.0.1:1/x"; ok hasnt "http://127.0.0.1:1/x: curl: (7)"
 TLS_CACHE=$t/cache
 fetch "$u/good/3"

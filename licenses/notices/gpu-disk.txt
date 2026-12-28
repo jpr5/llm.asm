@@ -1,0 +1,7 @@
+NVIDIA's files that start the GPU's own processors (inside BOOTX64.EFI)
+  From NVIDIA's open kernel modules, the release that BUILD.JSON names for
+  the firmware: https://github.com/NVIDIA/open-gpu-kernel-modules
+  License: MIT (the text in MIT-LLMASM.TXT).
+  Copyright (c) 2016-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+  The GPU's main firmware, GSP.DAT, isn't under that licence.  It has
+  NVIDIA's own, in the folder NVIDIA of this disk, and is unmodified.

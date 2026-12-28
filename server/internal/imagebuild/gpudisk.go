@@ -142,7 +142,7 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		cfg += fmt.Sprintf("ple_sha256=%s\nple_crc=%s\n", ple.sha, crcWord(c))
 	}
 	files = append(files, diskBytes("EFI/BOOT", bootName["amd64"], efi), diskBytes("", "LLM.CFG", []byte(cfg)))
-	for _, f := range b.diskLicenses(efi, manifest) {
+	for _, f := range b.diskLicenses(efi, manifest, true) {
 		files = append(files, diskBytes("LICENSES", f.name, f.b))
 	}
 	files = append(files, diskBytes("NVIDIA", "LICENSE.txt", fw.files["NVIDIA/LICENSE.txt"]),

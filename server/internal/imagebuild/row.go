@@ -604,7 +604,7 @@ func (r *Row) setting(key, otherwise string) string {
 }
 
 // texts writes the licences and the notice into a folder of their own.
-func (r *Row) texts(form, folder, manifest string) (string, error) {
+func (r *Row) texts(form, family, folder, manifest string) (string, error) {
 	dir := filepath.Join(r.work, "gpu", folder)
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
@@ -612,7 +612,7 @@ func (r *Row) texts(form, folder, manifest string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest, "NOOS_HTTPS": env("NOOS_HTTPS", "1")}, "scripts/dist/licenses.sh", r.Name, form, dir)
+	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest, "NOOS_HTTPS": env("NOOS_HTTPS", "1"), "GPU_FAMILY": family}, "scripts/dist/licenses.sh", r.Name, form, dir)
 }
 
 // gpuDisk is the no-OS GPU disk image: the boot file first (its sha256 goes into the manifest), then
@@ -640,7 +640,7 @@ func (r *Row) gpuDisk(family string, m *Object, engine string) error {
 	if err != nil {
 		return err
 	}
-	lic, err := r.texts("raw", "licenses-"+family, path)
+	lic, err := r.texts("raw", family, "licenses-"+family, path)
 	if err != nil {
 		return err
 	}
@@ -702,7 +702,7 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	if err != nil {
 		return err
 	}
-	lic, err := r.texts("gpu-container", "licenses-container-"+family, path)
+	lic, err := r.texts("gpu-container", family, "licenses-container-"+family, path)
 	if err != nil {
 		return err
 	}

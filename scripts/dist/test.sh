@@ -892,6 +892,9 @@ CFG
 	reset; runs env NOOS_HTTPS=1 sh "$D/licenses.sh" "$ROW" raw "$T/lic-https"
 	check "licenses NOOS_HTTPS=1: names what the image links" sh -c "grep -q 'HACL' '$T/lic-https/NOTICE.TXT' && grep -q 'rustls-webpki' '$T/lic-https/NOTICE.TXT' && [ -s '$T/lic-https/GO-LICENSE.TXT' ]"
 	reset; runs sh "$D/licenses.sh" "$ROW" raw "$T/lic-http"
+	reset; runs env GPU_FAMILY=nvidia-gb20x sh "$D/licenses.sh" "$ROW" raw "$T/lic-gpudisk"
+	check "licenses GPU_FAMILY: names NVIDIA's files in the boot file" grep -q 'open-gpu-kernel-modules' "$T/lic-gpudisk/NOTICE.TXT"
+	check "licenses: a CPU image doesn't" sh -c "! grep -q NVIDIA '$T/lic-http/NOTICE.TXT'"
 	check "licenses: the other raw images don't" sh -c "! grep -q 'HACL\|rustls' '$T/lic-http/NOTICE.TXT' && [ ! -e '$T/lic-http/GO-LICENSE.TXT' ]"
 
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=riscv sh "$D/raw-image.sh" "$ROW"

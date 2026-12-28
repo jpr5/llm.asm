@@ -95,8 +95,8 @@ grids:
       - name: No-OS image, NVIDIA A10G, L4 or L40S
         cells: {aws: released, gcp: released, azure: none, own: none}
       - name: No-OS image, NVIDIA Blackwell
-        cells: {aws: none, gcp: released, azure: none, own: none}
-        notes: {gcp: "build it with tie build"}
+        cells: {aws: released, gcp: released, azure: none, own: none}
+        notes: {aws: "three models", gcp: "build it with tie build"}
       - name: Container, AMD Radeon PRO V710
         cells: {aws: na, gcp: na, azure: released, own: none}
       - name: Native Mac download

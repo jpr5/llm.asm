@@ -2,6 +2,15 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+**New**
+- **Images without an operating system for NVIDIA's Blackwell cards on AWS:** Qwen3-4B on the G7 (RTX PRO 4500) and G7e (RTX PRO 6000), Qwen3.5-4B on the G7e, and Gemma 4 26B-A4B on the G7.  For example `tie start aws --gpu g7.2xlarge --model qwen3-4b`.  The machine proves what it runs, and which answers are its own, as on the other cards ([docs](docs/ATTESTED-GPU.md)).
+- `tie build --gpu nvidia-gb20x` takes Gemma 4 26B-A4B's UD-Q4_K_M file from Unsloth too, for an RTX PRO 4500, and `--ami` makes an AMI of a Blackwell disk ([docs](docs/build-your-own.md)).
+
+**Fixed**
+- The notice on the images without an operating system for NVIDIA GPUs names the files from NVIDIA's open kernel modules that start the card, and their licence.
+
 ## v0.9.0 (December 27, 2026)
 
 **Before you upgrade**

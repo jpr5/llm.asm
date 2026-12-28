@@ -12,6 +12,7 @@ install, no CUDA.  Qwen3-4B and Qwen3.5-4B (4-bit):
 |---|---|---|
 | AWS, us-west-2 (owner 035136508051) | A10G (g5) | `tie-<model>-v<version>-amd64-nvidia-ga10x` |
 | AWS, us-west-2 | L4 (g6), L40S (g6e) | `tie-<model>-v<version>-amd64-nvidia-ad10x` |
+| AWS, us-west-2, from the release after v0.9.0 on | RTX PRO 4500 Blackwell (g7), Qwen3-4B alone; RTX PRO 6000 Blackwell (g7e) | `tie-<model>-v<version>-amd64-nvidia-gb20x` |
 | Google Cloud, project `tie-release-images` | L4 (G2) | family `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` or `tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x` |
 
 `<model>` is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  From v0.8.3, add `TIE_EXACT=1` to the user data for the same bytes as on a CPU.  They answer one request at a time.  Commands: [Qwen3](https://trustedinference.ai/models/qwen3/#aws-gpu), [Qwen3.5](https://trustedinference.ai/models/qwen35/#aws-gpu).
@@ -21,7 +22,7 @@ Larger models, on AWS alone, with the same names.  `tie start aws --gpu MACHINE 
 | `<model>` in the name | `--model` | Cards | From |
 |---|---|---|---|
 | `gpt-oss-20b-mxfp4` | `gpt-oss-20b` | A10G, L4, L40S | v0.8.9 |
-| `gemma-4-26b-a4b-it-ud-q4_k_m` | `gemma-4-26b-a4b-it` | A10G, L4, L40S | v0.8.9 |
+| `gemma-4-26b-a4b-it-ud-q4_k_m` | `gemma-4-26b-a4b-it` | A10G, L4, L40S; from the release after v0.9.0 on RTX PRO 4500 Blackwell | v0.8.9 |
 | `qwen3.8-27b-q4_k_m` | `qwen3.8-27b` | L40S | v0.8.9 |
 | `qwen4-35b-a3b-ud-iq4_xs` | `qwen4-35b-a3b` | A10G, L4, L40S | v0.9.0 |
 | `muse-glimmer-1.5-30b-q4_k` | `muse-glimmer-1.5-30b` | A10G, L4, L40S | v0.9.0 |
@@ -83,7 +84,7 @@ open-source kernel modules, not from this firmware.
 `scripts/gpu/bm.sh [FAMILY]` builds TIE's x86 bare-metal image with a GPU
 engine linked in place of the CPU one: `build/gpu/bm/FAMILY/BOOTX64.EFI`
 (`nvidia-ga10x`: A10G, AWS g5; `nvidia-ad10x`: L4 and L40S, AWS g6 and g6e,
-GCP G2; `nvidia-gb20x`: RTX PRO 6000 Blackwell, GCP G4 and AWS g7e, below; or
+GCP G2; `nvidia-gb20x`: RTX PRO 4500 and 6000 Blackwell, AWS g7 and g7e, GCP G4, below; or
 `null` for testing without a GPU).
 `tie build MODEL.gguf ... --gpu FAMILY[,FAMILY]` (or `--row ROW
 --form gpu --gpu FAMILY`) makes the product image: `scripts/gpu/image.sh`
@@ -140,7 +141,8 @@ it is the whole prompt.
 
 NVIDIA Blackwell (`nvidia-gb20x`): Q4_K_M files of Qwen3, Qwen3.5 and
 Qwen3.5-35B-A3B; exact mode for the first two, and with the third `TIE_EXACT=1`
-stops the image with the reason. No release has it. Upstream's
+stops the image with the reason.  On an RTX PRO 4500 also Gemma 4 26B-A4B's UD-Q4_K_M file
+from Unsloth, in both modes. Releases have it from the one after v0.9.0 on. Upstream's
 Blackwell driver (`00-engine/baremetal/drivers/nvidia_gb20x`) is a UEFI program
 that needs the firmware's services, and TIE's platform has left them when the
 GPU starts. So `gpu/bm/gb20x/family.asm` plays that firmware for it: the few
@@ -157,8 +159,13 @@ g4-standard-48, not confidential), two machines, one boot each, with Qwen3-4B
 Q4_K_M: `/healthz` answered 28 to 29 s after the machine was created.  In fast mode
 three answers had the text that the container's engine gave on such a card under
 Linux.  In exact mode the five recorded answers of tie-exact/0.2 came out the same,
-text and counts.  Not run: Qwen3.5, a mixture of experts, an RTX 5090 or RTX PRO 4500,
-AWS g7e, a USB stick, long use.  The kernels under NVIDIA's driver:
+text and counts.
+
+Run on December 28, 2026 on AWS, an RTX PRO 4500 (g7.2xlarge) and an RTX PRO 6000
+(g7e.2xlarge), one machine each, with Qwen3-4B Q4_K_M in exact mode: `tie start` had its
+checked answer 18 s after the machine was there, and the five recorded answers came out the
+same.  Not run in this image: Qwen3.5, a mixture of experts, fast mode on AWS, an RTX 5090,
+a USB stick, long use.  The kernels under NVIDIA's driver:
 docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast

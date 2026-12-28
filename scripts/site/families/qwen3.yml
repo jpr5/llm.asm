@@ -151,6 +151,9 @@ gpu:
   label: Qwen3-4B (4-bit)
   g5_status: tested   # as printed, v0.8.2, Dec 22
   g6_status: tested
+  g7_type: g7.2xlarge
+  g7_card: RTX PRO 4500 Blackwell, 32 GB
+  g7_more: ", or g7e.2xlarge (RTX PRO 6000 Blackwell, 96 GB)"
   exact_note: "Exact mode is slower, most of all on long prompts. On an A10G it reads 4,096 tokens in 2.2 s (0.8 in fast mode), then writes each token in 11.6 ms."
   container_notes:
     - "It also runs on a Tesla V100, with NVIDIA's 580 driver."
@@ -511,7 +514,7 @@ licence:
   - TIE itself is MIT.
 limits:
   - "On a Mac with Apple silicon, [the Mac download](/developers/#mac) runs Qwen3-4B (4-bit) on the Mac's own GPU, by name: `tie-serve qwen3-4b-q4_k_m`.  macOS 26 or newer; tested on an M5 Max so far."
-  - "On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA's A10G, L4 and L40S.  Other sizes, the embedding model and the reranker build with `tie build --gpu`.  One request at a time; the container takes several side by side with `-e SLOTS=8`."
+  - "On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA's A10G, L4, L40S and Blackwell cards (RTX PRO 4500 and 6000).  Other sizes, the embedding model and the reranker build with `tie build --gpu`.  One request at a time; the container takes several side by side with `-e SLOTS=8`."
   - "The default context is 8,192 tokens from a GGUF file, and 4,096 in the images of 0.6B and 1.7B, less where the free memory holds less. Raise it with `CTX_LEN`: up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth's 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (`CTX_LEN=auto`: as much as fits)."
   - "The bare-metal image's HTTPS uses a key that it makes itself, so a client needs that key: the commands above take it from the machine's console."
   - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure's v7 sizes (Intel and AMD) and Google Cloud's N2, C3, C4, N4 and C4D."

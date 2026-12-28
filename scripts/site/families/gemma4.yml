@@ -146,7 +146,7 @@ gpu_large:
     cards: "an A10G, L4, L40S or RTX PRO 4500 Blackwell"
     exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
     machine: g6.xlarge
-    proof_cards: "an NVIDIA A10G, L4 or L40S (`g5.xlarge`, `g6.xlarge` or `g6e.xlarge`)"
+    proof_cards: "an NVIDIA A10G, L4, L40S or RTX PRO 4500 Blackwell (`g5.xlarge`, `g6.xlarge`, `g6e.xlarge` or `g7.2xlarge`)"
   - row: gemma-4-31b-it-q4_k_m
     model: gemma-4-31b-it
     label: Gemma 4 31B (4-bit)

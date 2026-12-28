@@ -74,7 +74,7 @@ tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
 | `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)).  Beside each is `IMAGE.img.expect.json`, what the image has to prove where it can (`tie verify --expect`) |
 | `--raw amd64-attest` | the disk for confidential VMs, AMD SEV-SNP and Intel TDX ([ATTESTATION.md](ATTESTATION.md)) |
 | `--form raw` | the disks alone, without the container images |
-| `--ami` | also a private AMI of each disk in your account, by the AWS CLI (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`).  The disk passes through the bucket, and is deleted there afterwards.  For `arm64`, `amd64`, `nvidia-ga10x` and `nvidia-ad10x` |
+| `--ami` | also a private AMI of each disk in your account, by the AWS CLI (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`).  The disk passes through the bucket, and is deleted there afterwards.  For `arm64`, `amd64` and the disks of `--gpu` |
 | `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--out DIR` | another folder than `build/tie/NAME/` |
 | `--skip-reference` | no reference answer |

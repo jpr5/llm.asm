@@ -761,13 +761,14 @@ class Page
       },
       {
         'id' => 'aws-gpu', 'title' => 'AWS, NVIDIA GPU',
-        'text' => "#{label} on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are two: one for the A10G (g5), one for the L4 and L40S (g6 and g6e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as `TIE_TOKEN`; launched without one, the image refuses every `/v1/` request.",
+        'text' => "#{label} on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are three: one for the A10G (g5), one for the L4 and L40S (g6 and g6e), one for the Blackwell cards (g7 and g7e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as `TIE_TOKEN`; launched without one, the image refuses every `/v1/` request.",
         'arch' => [
           { 'id' => 'g5', 'tab' => 'g5 (A10G)', 'status' => g['g5_status'] || 'untested', 'label' => 'On a g5.xlarge (A10G, 24 GB):', 'code' => aws.call('nvidia-ga10x', 'g5.xlarge') },
-          { 'id' => 'g6', 'tab' => 'g6 (L4)', 'status' => g['g6_status'] || 'untested', 'label' => 'On a g6.xlarge (L4, 24 GB), or g6e.xlarge (L40S, 48 GB):', 'code' => aws.call('nvidia-ad10x', 'g6.xlarge') }
+          { 'id' => 'g6', 'tab' => 'g6 (L4)', 'status' => g['g6_status'] || 'untested', 'label' => 'On a g6.xlarge (L4, 24 GB), or g6e.xlarge (L40S, 48 GB):', 'code' => aws.call('nvidia-ad10x', 'g6.xlarge') },
+          { 'id' => 'g7', 'tab' => "#{g['g7_type'].split('.')[0]} (Blackwell)", 'status' => g['g7_status'] || 'untested', 'label' => "On a #{g['g7_type']} (#{g['g7_card']})#{g['g7_more']}:", 'code' => aws.call('nvidia-gb20x', g['g7_type']) }
         ],
         'gotchas' => [
-          "New AWS accounts start with little or no GPU quota: ask for \"Running On-Demand G and VT instances\" (4 vCPUs for one of these) in Service Quotas.",
+          "New AWS accounts start with little or no GPU quota: ask for \"Running On-Demand G and VT instances\" (4 vCPUs for one of these, 8 for a g7 or g7e) in Service Quotas.",
           "GPU instances are often sold out in one zone and free in the next. `InsufficientInstanceCapacity` means try another subnet.",
           "Each release's GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8443 from your clients only.",
           "For another region, copy the AMI into your own account there: `aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`."

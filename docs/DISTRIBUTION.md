@@ -1213,7 +1213,7 @@ text from before the limit is also kept verbatim in
 
 A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
-g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `tie
+g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e; `gpu-nvidia-gb20x`: RTX PRO 4500 and 6000 Blackwell, AWS g7 and g7e), as `tie
 build` writes them for a model of your own. The releases have them for `qwen3-4b-q4_k_m` and
 `qwen3.5-4b-q4_k_m`, and from v0.8.9 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below).  For v0.9.0 that's
 `gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs muse-glimmer-1.5-30b-q4_k`. What the image is:
@@ -1279,7 +1279,7 @@ signed (with a key made for it) and verified both of its images there, each in a
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
-`nvidia-ad10x`, of those only the ones that `scripts/dist/gpu-instances.tsv` names, if the row
+`nvidia-ad10x`, g7.2xlarge and g7e.2xlarge for `nvidia-gb20x`, of those only the ones that `scripts/dist/gpu-instances.tsv` names, if the row
 has a line there; one at a time, on-demand, terminated whatever happens) and
 waits for the row's `smoke.sh` answer.  Then the instance has to prove with
 NitroTPM that it runs this release's image, model and settings (`tie verify`
@@ -1291,7 +1291,7 @@ least one instance type; a type without capacity counts as not booted (the
 first of a family is asked again for 15 minutes).
 It needs, in the release account, the GPU instance types in the role's
 `BootRunInstance` statement and an on-demand G and VT instance quota
-(`L-DB2E81BA`) of at least 4 vCPUs in us-west-2.
+(`L-DB2E81BA`) of at least 8 vCPUs in us-west-2: g7 and g7e have 8, the others 4.
 
 The `prune` job cleans up the GPU AMIs with the others: per row and GPU family,
 the newest ten releases stay, the newest public one, and those that
@@ -1378,6 +1378,9 @@ say `ec2:CreateAction` for a snapshot started like this, and the images were wri
 
 **Muse Glimmer and Qwen4-35B-A3B** have bases since December 27, 2026.  Each was made from an image's snapshot that had been read back whole,
 with the image's sha256.  `share-aws.py child` has not made an image on top of these two yet.
+
+**A new GPU family needs no new base.**  Gemma 4 26B-A4B's image for Blackwell, built on December 28, 2026, has the model at the place where the base has it.
+`share-aws.py child` hasn't made that image at AWS yet.
 
 ## GPU containers
 

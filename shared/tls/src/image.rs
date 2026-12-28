@@ -246,7 +246,9 @@ extern "C" fn tls_pump(t: *mut Tcb) -> isize {
     // what it took leaves the front of the buffer
     tcb.rx_len -= step.used;
     l.seen = tcb.rx_len;
-    unsafe { tcb.rx.copy_from(tcb.rx.add(step.used), tcb.rx_len) };
+    if step.used != 0 {
+        unsafe { tcb.rx.copy_from(tcb.rx.add(step.used), tcb.rx_len) };
+    }
     l.text_len += step.text;
     if step.out != 0 {
         tcb.tx_len += step.out;

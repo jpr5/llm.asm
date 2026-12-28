@@ -3,6 +3,12 @@
         .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
 
         .equ    Q35_STATE, 64
+// a launch that asks for more registers than a core has: the card would stop with Xid 13 (enc.s, ops_qmd)
+.macro  FITS    regs, threads
+  .if ((\regs + 9) & ~7) * (\threads) > 65536
+        .error  "more registers than a core has"
+  .endif
+.endm
 .macro  CQ      off, field                      // a pointer from the call
         ldr     x9, [x1, #\field]
         str     x9, [x0, #\off]
@@ -26,8 +32,10 @@
 .macro  QNEW    k, split=0, regs=0              // -> x0 = one more launch's slot, or 0
         IMM     w0, KO_\k
   .if \regs
+        FITS    \regs, KB_\k
         mov     w1, #\regs
   .else
+        FITS    KR_\k, KB_\k
         mov     w1, #KR_\k
   .endif
         IMM     w2, KS_\k

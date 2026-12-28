@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """test_packregs.py [TIEOPS ...] -- every row of each NVIDIA pack as it was built, and of the ARM64 engine's
-(gpu/arm64/rows120.s), and every launch that a row's writer adds (QNEW): does a card start it, and has it the registers
-its kernel names?  An emulator shows neither: a card stops such a launch with Xid 13.
+(gpu/arm64/rows120.s), and every launch that is written out beside them: what a row's writer adds (QNEW, or q_new and
+ops_qmd with the numbers in registers; in the ARM64 engine QNEW, FNEW, TAKE and ops_qmd) and those of gpu/spark/gemm.py.
+Does a card start it, and has it the registers its kernel names?  A card stops such a launch with Xid 13.  (The encoders
+refuse it, too: qmd3.asm and enc.s, ops_qmd.  Before a launch is counted here, planted ones have to be found.)
 
 The launch: an SM has 65,536 registers for the threads of a group, a thread's in eights.  A Blackwell card adds two of
 its own to what a launch asks for: with 512 threads an RTX PRO 4500 started 126 registers and not 127 (gpt-oss's
@@ -125,6 +127,149 @@ def launches():
                     yield "%s:%d" % (os.path.basename(path), i), k, None, None
 
 
+CALL86 = re.compile(r"^\s*call\s+(q_new|ops_qmd_x|ops_qmd|q_retarget)\b")
+# launches whose numbers come from elsewhere: q_new's and q_retarget's own calls, mg_first's (its callers' 64 or 40 registers
+# for 128 threads) and q_sgu80's second product (sm86 alone, a tile's 128 to 248 for 256).  The encoder checks them as they
+# are recorded.  file: how many
+FROM86 = {"ops_pack.asm": 1, "qwen35_args.inc": 1, "moe_args.inc": 1, "kq128_args.inc": 1}
+
+
+def written(path, sm120):
+    """A source file's launches with the numbers in registers, as one build has them: (line, kernels, registers, threads);
+    None for a number that isn't written there"""
+    on, regs, threads, names, macro = [], None, None, [], False
+    for i, line in enumerate(open(path), 1):
+        t = line.split(";")[0].rstrip()
+        m = re.match(r"\s*%(ifdef|ifndef|if\w*|elif\w*|else|endif|macro|endmacro)\b\s*(\w*)", t)
+        if m:
+            w, x = m.groups()
+            if w in ("macro", "endmacro"):
+                macro = w == "macro"
+            elif w == "endif":
+                on.pop()
+            elif w == "else":
+                on[-1] = {True: False, False: True, None: None}[on[-1]]
+            elif w.startswith("elif"):
+                on[-1] = None
+            else:                       # (another condition than the build's: both ways)
+                on.append(((w == "ifdef") == sm120) if x == "SASS_SM120" and w in ("ifdef", "ifndef") else None)
+            continue
+        if macro or False in on:
+            continue
+        m = CALL86.match(t)
+        if m:
+            yield i, names, regs, threads
+            regs, threads, names = None, None, []
+            continue
+        if re.match(r"\s*(call|ret)\b", t):
+            regs, threads, names = None, None, []
+        m = re.match(r"(?:\.?\w+:)?\s*mov\s+(edx|r8d)\s*,\s*(\w+)", t)
+        if m:
+            n = int(m[2], 0) if re.match(r"\d", m[2]) else None
+            regs, threads = (n, threads) if m[1] == "edx" else (regs, n)
+        m = re.match(r"(?:\.?\w+:)?\s*lea\s+rsi\s*,\s*\[rel (\w+)\]", t)
+        if m:
+            names = names + [m[1]]
+
+
+def arm_written():
+    """The ARM64 engine's launches that are written out: (file and line, kernel, registers, threads)"""
+    d = os.path.join(ROOT, "gpu", "arm64")
+    kb = dict(re.findall(r"\bKB_(\w+), (\d+)", open(os.path.join(d, "kernels120.inc")).read()))
+    for path in sorted(glob.glob(os.path.join(d, "*.s"))):
+        if os.path.basename(path) in ("enc.s", "rows120.s"):        # (what the others call, and the rows)
+            continue
+        text = re.sub(r"\.macro.*?\.endm", lambda m: "\n" * m[0].count("\n"), open(path).read(), flags=re.S)
+        names, regs, threads, few = [], None, None, []
+        for i, line in enumerate(text.split("\n"), 1):
+            at, t = "%s:%d" % (os.path.basename(path), i), line.split("//")[0]
+            m = re.search(r"\b(FNEW|TAKE)\s+(\S+), (\d+), \w+, (\d+)", t)
+            if m:
+                yield at, m[2], int(m[3]), int(m[4])
+            m = re.search(r"\bQNEW\s+(\w+), \d+, (\d+)", t)
+            if m:
+                yield at, m[1], int(m[2]), int(kb[m[1]])
+            m = re.search(r"\bFEW\s+(\w+), (\w+)", t)
+            few += m.groups() if m else ()
+            m = re.search(r"\bIMM\s+w1, KO_(\w+)", t)
+            names = [m[1]] if m else few if re.search(r"\bmov\s+w1, w10\b", t) else names
+            m = re.search(r"\bmov\s+(w2|w4), #(\d+)", t)
+            if m:
+                regs, threads = (int(m[2]), threads) if m[1] == "w2" else (regs, int(m[2]))
+            if re.search(r"\bbl\s+ops_qmd\b", t) and os.path.basename(path) != "rec.s":
+                for n in names or ["?"]:
+                    yield at, n, regs, threads
+            if re.search(r"\b(bl|ret)\b", t):
+                names, regs, threads = [], None, None
+
+
+def gemm_launches():
+    """What gpu/spark/gemm.py starts by itself, all types and ways: (kernel, registers, threads)"""
+    import random
+    sys.path[:0] = [os.path.join(ROOT, "gpu", "spark")]
+    import gemm
+    import pace
+    seen, launch = set(), gemm.Plan.launch
+
+    def note(p, kernel, regs, shared, threads, *more, **kw):
+        seen.add((kernel, regs, threads))
+        return launch(p, kernel, regs, shared, threads, *more, **kw)
+    gemm.Plan.launch = note
+    for kind in sorted({s[0] for s in gemm.SIZES}):
+        gemm.plan({v: a for a, v in pace.kernels().items()}, kind, 256, 512, 130, 1, random.Random(1))
+    gemm.Plan.launch = launch
+    return sorted(seen)
+
+
+def planted():
+    """-> how many of the launches that a card refused, or started, are taken for the other"""
+    cases = (("sm120", 128, 512, False), ("sm120", 127, 512, False), ("sm120", 126, 512, True), ("sm86", 128, 512, True), ("sm86", 129, 512, False),
+             ("sm70", 128, 512, True), ("sm70", 136, 512, False))
+    return sum(fits(p, r, t) != ok for p, r, t, ok in cases)
+
+
+ASK = """#include <stdio.h>
+extern unsigned ops_short;
+static void ask(void *slot, unsigned regs, unsigned threads)     /* ops_qmd_x; r10d: how much is fetched ahead */
+{
+    register unsigned long r8 __asm__("r8") = threads, r9 __asm__("r9") = 9, r10 __asm__("r10") = 4096;
+    void *di = slot, *si = slot;
+    unsigned long dx = regs, cx = 0x400;
+    __asm__ volatile("call ops_qmd_x" : "+D"(di), "+S"(si), "+d"(dx), "+c"(cx), "+r"(r8), "+r"(r9), "+r"(r10) : : "rax", "r11", "memory", "cc");
+}
+int main(void)
+{
+    static char slot[4096];
+    unsigned a[][2] = {{126, 512}, {127, 512}, {128, 512}, {129, 512}, {250, 256}, {56, 512}}, i;
+    for (i = 0; i < 6; i++) {
+        ops_short = 0;
+        ask(slot, a[i][0], a[i][1]);        /* (no image has this kernel: -1 for every one) */
+        printf("%u ", ops_short);
+    }
+    return 0;
+}
+"""
+
+
+def encoder(path):
+    """The x86-64 encoder that this pack was linked with, asked for launches at the limit -> the ones it refuses are the right ones"""
+    o = os.path.join(os.path.dirname(path), "qmd3.o")
+    if not os.path.exists(o):
+        return True
+    sm120 = "ops_sm120" in o
+    with tempfile.TemporaryDirectory() as d:
+        c, rest, x = (os.path.join(d, n) for n in ("ask.c", "rest.c", "ask"))
+        undefined = subprocess.run(["nm", "-u", o], capture_output=True, text=True, check=True).stdout.split()[1::2]
+        open(c, "w").write(ASK)
+        open(rest, "w").write("".join("char %s[4096];\n" % s for s in undefined))
+        subprocess.run(["gcc", "-w", "-O1", "-mno-red-zone", "-no-pie", "-z", "noexecstack", "-o", x, c, rest, o], check=True)
+        said = subprocess.run([x], capture_output=True, text=True).stdout.split()
+    want = ["0", "14", "14", "14", "0", "0"] if sm120 else ["0", "0", "0", "14", "0", "0"]
+    if said != want:
+        print("FAIL %s: the encoder says %s, not %s" % (o, said, want))
+    return said == want
+
+
 def end(bad, checked, odd, tops, unread):
     if "-v" in os.environ.get("PACKREGS", ""):
         for n, x in sorted(odd.items()):
@@ -175,9 +320,39 @@ def main():
             print("FAIL %s, %s: asks for %d registers, names R%d" % (pack, what, regs, t))
             bad += 1
 
+    def loose(pack, path):
+        """a source file's launches with the numbers in registers"""
+        n = far = 0
+        for i, names, regs, threads in written(path, pack == "sm120"):
+            n += 1
+            where = "%s:%d" % (os.path.basename(path), i)
+            if threads is None or regs is None and not fits(pack, 253, threads):
+                far += 1
+            elif regs is not None:
+                for k in names:
+                    look(pack, "%s (%s)" % (k, where), [k], regs, threads, bw)
+                if not names:
+                    look_fit(pack, where, regs, threads)
+        if far > FROM86.get(os.path.basename(path), 0):
+            print("FAIL %s, %s: %d launches whose numbers can't be read" % (pack, os.path.basename(path), far))
+            bad_.append(path)
+        return n
+
+    def look_fit(pack, what, regs, threads):
+        nonlocal checked
+        checked += 1
+        if not fits(pack, regs, threads):
+            print("FAIL %s, %s: %d threads of %d registers: a card doesn't start it" % (pack, what, threads, regs))
+            bad_.append(what)
+
+    bad_ = []
+    if planted():
+        print("FAIL a planted launch isn't found")
+        bad += 1
     bw = None
     for path in paths:
         p = Program(path)
+        bad += not encoder(path)
         bw = p if p.name() == "sm120" else bw
         pack, n = p.name(), 0
         for names, regs, threads in p.rows():
@@ -197,8 +372,13 @@ def main():
             continue
         for pack in ("sm86", "sm120"):
             look(pack, "%s (%s)" % (k, where), [k], regs, threads, bw)
+    d = os.path.join(ROOT, "gpu", "bm", "kernels")
     if alone:
-        return end(bad, checked, odd, tops, unread)
+        loose("sm70", os.path.join(d, "sm70", "ops_pack.asm"))
+        return end(bad + len(bad_), checked, odd, tops, unread)
+    for path in sorted(glob.glob(os.path.join(d, "sm86", "*.inc")) + [os.path.join(d, "sm86", "ops_pack.asm")]):
+        n += max(loose(pack, path) for pack in ("sm86", "sm120"))
+    bad += len(bad_)
     print("%d launches that rows' writers add" % n)
     arm = re.findall(r"\.quad\s+KO_(\w+)\s*\n\s*\.word\s+(\d+), \w+, (\d+),", open(os.path.join(ROOT, "gpu", "arm64", "rows120.s")).read())
     own = Arm()
@@ -208,8 +388,18 @@ def main():
     regs, threads = (dict(re.findall(r"\b%s_(\w+), (\d+)" % x, inc)) for x in ("KR", "KB"))     # what its writers start themselves
     for k in regs:
         look("sm120, the ARM64 engine's own launch", k, [k, "q35_" + k], int(regs[k]), int(threads[k]), own)
-    print("the ARM64 engine: %d rows, %d kernels that its writers start" % (len(arm), len(regs)))
-    bad += not arm or not regs
+    out = list(arm_written())
+    for where, k, r, t in out:
+        if r is None or t is None or k == "?":
+            print("FAIL %s: a launch's numbers can't be read" % where)
+            bad += 1
+        else:
+            look("sm120, the ARM64 engine", "%s (%s)" % (k, where), [k, "q35_" + k], r, t, own)
+    more = gemm_launches()
+    for k, r, t in more:
+        look("sm120, gpu/spark/gemm.py", k, [k, "q35_" + k], r, t, own)
+    print("the ARM64 engine: %d rows, %d kernels that its writers start, %d launches written out, %d kinds in gemm.py" % (len(arm), len(regs), len(out), len(more)))
+    bad += not arm or not regs or not out or not more
     return end(bad, checked, odd, tops, unread)
 
 

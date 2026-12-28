@@ -14,7 +14,8 @@ the new ones: that is what this job is for, and the engine doesn't use them.
 
 Some results of every program are compared with the same sums computed here in
 64 bits, and all of them with today's program's.  The first one that is off, or a
-launch that the GPU refuses, ends the job; nothing is tried again.
+launch that the GPU refuses, ends the job; nothing is tried again.  The times and
+results of the programs that ended before it are printed all the same.
 
 No root, nothing installed, no setting changed, no network.  It takes less than 1 GiB
 of memory and does not start with less than 12 GiB free.  It is over within 10
@@ -198,7 +199,7 @@ def gemm8(p, kernel, w, stride, m, k, tokens, y, q8, state, split):
         0x1a4: m // 128, 0x1a8: (parts, 0), 0x1b0: 128})
     if split:
         join = "k_kq_fixup_128" + ("e" if "kq6g" in kernel else "w" if "g_" in kernel else "")
-        p.launch(join, 128 if join[-1] in "ew" else 56, 0x400, 512, (split,), {
+        p.launch(join, 126 if join[-1] in "ew" else 56, 0x400, 512, (split,), {
             0x160: (y, 0), 0x168: (parts, 0), 0x170: (state, 0), 0x178: m, 0x17c: k // 64, 0x180: m // 128, 0x184: split})
 
 
@@ -271,12 +272,16 @@ def silu(v):
 
 
 def right(kind, m, k, tokens, facts, results, rnd):
-    """Some results against sums in binary64, all against today's -> how far off each is (of the largest result), or None"""
+    """Some results against sums in binary64, all against today's -> how far off each is (of the largest result), or None.
+    results: of the programs that ended, in the plan's order"""
     w, stride, typ, x, code, sx = facts
     rows, some = sorted(rnd.sample(range(m), min(m, CHECKED[0]))), sorted({0, tokens - 1, *rnd.sample(range(tokens), min(tokens, CHECKED[1]))})
     said = []
     if kind == "gate|up":
-        both, q, s = array.array("f", results[0][1]), array.array("b", results[1][1]), array.array("f", results[2][1])
+        if not results:
+            return []
+        both, whole = array.array("f", results[0][1]), len(results) == 3
+        q, s = (array.array("b", results[1][1]), array.array("f", results[2][1])) if whole else ((), (0.0,))
         worst = off = 0.0
         large = max(map(abs, s)) * 127
         for r in rows:
@@ -284,11 +289,12 @@ def right(kind, m, k, tokens, facts, results, rnd):
             for t in some:
                 v = x[t * k:t * k + k]
                 a, b = (math.fsum(map(operator.mul, z, v)) for z in (g, u))
-                scale = s[t * (m // 32) + r // 32]
-                worst = max(worst, (abs(q[t * m + r] * scale - silu(a) * b) - 0.51 * scale) / large)
+                if whole:
+                    scale = s[t * (m // 32) + r // 32]
+                    worst = max(worst, (abs(q[t * m + r] * scale - silu(a) * b) - 0.51 * scale) / large)
                 off = max(off, abs(both[t * 2 * m + r] - a), abs(both[t * 2 * m + m + r] - b))
         largest = max(map(abs, both))
-        return [("today's two, Q4_K and SwiGLU", off / largest, None), ("the new one", max(worst, 0.0), None)]
+        return [("today's two, Q4_K and SwiGLU", off / largest, None)] + [("the new one", max(worst, 0.0), None)] * whole
     first = None
     want = {}
     for r in rows:
@@ -332,23 +338,42 @@ def build(folder):
     return program
 
 
+def kept(p, runs):
+    """How many of the plan's results are there after its first `runs` runs of graphs"""
+    n = 0
+    for label, _, _, times in p.graphs:
+        runs -= times
+        if runs < 0:
+            break
+        n += not label
+    return n
+
+
 def one(folder, kind, m, k, tokens, runs, go, rnd):
-    """One size: go(plan, profile, results) runs the program -> status"""
+    """One size: go(plan, profile, results) runs the program -> status.  When it stopped, what ended before is said, too"""
     names = {v: a for a, v in pace.kernels().items()}
     p, facts, out = plan(names, kind, m, k, tokens, runs, rnd)
     files = [os.path.join(folder, "gemm-" + n) for n in ("plan", "profile", "results")]
     try:
         p.write(files[0])
         status = go(*files)
-        if status:
+        stopped = status != 0
+        if stopped and not os.path.exists(files[1]):
             return status
         del pace.LATE[:]
         gs = pace.graphs(files[1])
+        ended = kept(p, len(gs))
         results = []
-        with open(files[2], "rb") as f:
-            for label, size in out:
-                results.append((label, f.read(size + 15 & ~15)[:size]))
-        if len(gs) != sum(g[3] for g in p.graphs) or any(len(b) != n for (_, b), (_, n) in zip(results, out)):
+        if os.path.exists(files[2]):
+            with open(files[2], "rb") as f:
+                for label, size in out:
+                    results.append((label, f.read(size + 15 & ~15)[:size]))
+        if stopped:                                     # (a buffer that no graph has written yet says nothing)
+            results = [r for r, (_, n) in list(zip(results, out))[:ended] if len(r[1]) == n]
+            if not gs:
+                return status
+            say("  what ended before that:")
+        elif len(gs) != sum(g[3] for g in p.graphs) or any(len(b) != n for (_, b), (_, n) in zip(results, out)):
             say("  the profile or the results are not whole")
             return 5
     finally:
@@ -359,8 +384,11 @@ def one(folder, kind, m, k, tokens, runs, go, rnd):
     say("%s, %d x %d, %d tokens%s" % (kind, m, k, tokens, "" if not pace.LATE else "; %d launches without a time" % len(pace.LATE)))
     at, bad, base = 0, 0, None
     for label, _, n, times in p.graphs:
+        if at >= len(gs):
+            break
+        ran = min(times, len(gs) - at)
         took = collections.defaultdict(list)            # by kernel: each launch's time, but the first run's
-        for g in gs[at + (times > 1):at + times]:
+        for g in gs[at + (ran > 1):at + ran]:
             for name, ns, *_ in g["launches"]:
                 took[name].append(ns)
         at += times
@@ -375,9 +403,13 @@ def one(folder, kind, m, k, tokens, runs, go, rnd):
         if a is not None:
             what += "  off by %.1e%s" % (a, "" if b is None else ", from today's %.1e" % b)
             bad += not a <= NEAR or b is not None and not b <= 2 * NEAR
+        if ran < times:
+            what += "  (%d of %d runs)" % (ran, times)
         say("  %-32s %8.1f us%s" % (label, us, what))
         note("    " + ", ".join("%s %s" % (k_, " ".join("%.1f" % (v / 1000) for v in t)) for k_, t in took.items()))
-    return 2 if bad else 0
+    if stopped and bad:
+        say("  and %d of these results are not the right ones" % bad)
+    return status if stopped else 2 if bad else 0
 
 
 def play(folder):

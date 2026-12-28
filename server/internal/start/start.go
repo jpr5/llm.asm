@@ -28,7 +28,7 @@ const Tag = "tie-start"
 const (
 	Container = ""              // Ubuntu, Docker and the attesting container
 	NoOS      = "no-os"         // the no-OS image, on a confidential VM
-	GPU       = "gpu"           // the no-OS GPU image, on AWS with NitroTPM
+	GPU       = "gpu"           // the no-OS GPU image: on AWS with NitroTPM, on Google Cloud on a confidential VM with the GPU in confidential mode
 	GPULinux  = "gpu-container" // Ubuntu, NVIDIA's driver, Docker and the GPU container, on AWS: it proves nothing
 )
 
@@ -68,6 +68,9 @@ type Server struct {
 	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
 	// Azure's vmId, an AWS instance's id, on Google Cloud PROJECTNUMBER/ZONE/INSTANCEID
 	Machine string `json:"machine,omitempty"`
+
+	// Spot: Google Cloud's cheaper machine, which it may take back at any time
+	Spot bool `json:"spot,omitempty"`
 
 	// OffAfter: so many minutes after its start the machine ends, by itself or by the cloud. 0: never
 	OffAfter int `json:"off_after_minutes,omitempty"`
@@ -129,7 +132,7 @@ func (s *Server) UserData() (string, []byte, error) {
 		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_ATTEST_OPEN=1\n"), nil
 	case GPU:
 		b := "TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"
-		if s.OffAfter > 0 {
+		if s.OffAfter > 0 && s.Cloud == "aws" { // Google Cloud does it itself, and deletes what is off
 			b += fmt.Sprintf("TIE_OFF_AFTER=%d\n", s.OffAfter)
 		}
 		return "user-data.txt", []byte(b), nil
@@ -287,7 +290,7 @@ func said(err error, texts ...string) bool {
 	return false
 }
 
-// Full says why AWS has no room for a machine just now, where the same command can work
+// Full says why the cloud has no room for a machine just now, where the same command can work
 // later; empty: it failed for another reason. A limit that is too small for the machine
 // at all is found before (aws.quota).
 func Full(err error) string {
@@ -296,6 +299,8 @@ func Full(err error) string {
 		return "the machines that run in your account already use up its limit"
 	case said(err, "InsufficientInstanceCapacity"):
 		return "AWS has no such machine free"
+	case said(err, "ZONE_RESOURCE_POOL_EXHAUSTED", "does not have enough resources available"):
+		return "Google Cloud has no such machine free in this zone"
 	}
 	return ""
 }
@@ -305,6 +310,9 @@ func Explain(err error) error {
 	if said(err, "VolumeInitializationRate") && said(err, "Unknown parameter", "Unknown options", "Parameter validation failed") {
 		return errors.New("this aws command-line tool is too old: it can't ask for the image's disk to be fetched quickly, and without that a large model can take most of an hour to load.  " +
 			"Update it (https://aws.amazon.com/cli/), then try again")
+	}
+	if said(err, "GPUS_PER_GPU_FAMILY", "NVIDIA_RTX_PRO_6000", "GPUS_ALL_REGIONS") && said(err, "Quota", "quota") {
+		return errors.New("Google Cloud refused the machine: the project's quota for this GPU is too small.  " + gpuQuotas + ".  Google said: " + err.Error())
 	}
 	return err
 }

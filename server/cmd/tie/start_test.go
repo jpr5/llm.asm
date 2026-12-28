@@ -47,6 +47,15 @@ func opt(names ...string) string {
 	return ""
 }
 
+// serve hands the user data to a machine that reads them (start_image_test.go).
+func serve(dir, file string) {
+	if to, err := os.ReadFile(filepath.Join(dir, "serve")); err == nil {
+		b, _ := os.ReadFile(file)
+		os.WriteFile(string(to)+".new", b, 0o600)
+		os.Rename(string(to)+".new", string(to))
+	}
+}
+
 func fakeTool() {
 	dir := os.Getenv("FAKE_CLOUD")
 	all := strings.Join(os.Args[1:], " ")
@@ -162,7 +171,11 @@ func fakeTool() {
 		say(m{"quotas": []m{{"metric": "N2D_CPUS", "limit": 16.0, "usage": 0.0}, {"metric": "C3_CPUS", "limit": 4.0, "usage": 0.0}}})
 	case is("compute project-info describe"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
-		say(m{"quotas": []m{{"metric": "CPUS_ALL_REGIONS", "limit": 32, "usage": 32 - len(b)*4}, {"metric": "SNAPSHOTS", "limit": 0, "usage": 0}}})
+		gpus := 1
+		if _, err := os.Stat(filepath.Join(dir, "nogpu")); err == nil {
+			gpus = 0
+		}
+		say(m{"quotas": []m{{"metric": "CPUS_ALL_REGIONS", "limit": 32, "usage": 32 - len(b)*4}, {"metric": "GPUS_ALL_REGIONS", "limit": gpus, "usage": 0}, {"metric": "SNAPSHOTS", "limit": 0, "usage": 0}}})
 	case strings.HasPrefix(all, "compute "):
 		w := strings.Fields(all)
 		i := slices.IndexFunc(w, func(s string) bool {
@@ -176,7 +189,9 @@ func fakeTool() {
 		case "create":
 			put(kind, w[i+1], opt("--description", "--labels"))
 			if kind == "instances" {
-				needFile(strings.TrimPrefix(opt("--metadata-from-file"), "user-data=")) // --metadata-from-file=user-data=FILE
+				f := strings.TrimPrefix(opt("--metadata-from-file"), "user-data=") // --metadata-from-file=user-data=FILE
+				needFile(f)
+				serve(dir, f)
 				put("disks", w[i+1], "")
 			}
 		case "delete":
@@ -282,11 +297,7 @@ func fakeTool() {
 			die("InvalidAMIID.Malformed")
 		}
 		needFile(strings.TrimPrefix(opt("--user-data"), "file://"))
-		if to, err := os.ReadFile(filepath.Join(dir, "serve")); err == nil { // start_image_test.go: a machine that reads them
-			b, _ := os.ReadFile(strings.TrimPrefix(opt("--user-data"), "file://"))
-			os.WriteFile(string(to)+".new", b, 0o600)
-			os.Rename(string(to)+".new", string(to))
-		}
+		serve(dir, strings.TrimPrefix(opt("--user-data"), "file://"))
 		if g := opt("--security-group-ids"); g != "" {
 			if g != "sg-0c0c0c0c" || opt("--subnet-id") == "" {
 				die("InvalidGroup.NotFound: " + g)
@@ -600,8 +611,8 @@ func TestStartWaitsForRoom(t *testing.T) {
 		}
 	}
 	w := newWorld(t, up)
-	if ok, _, errs := w.run(cmdStart, "", w.own("google", "--wait")...); ok || !strings.Contains(errs, "--wait is for aws") {
-		t.Errorf("google: %v\n%s", ok, errs)
+	if ok, _, errs := w.run(cmdStart, "", w.own("azure", "--wait")...); ok || !strings.Contains(errs, "--wait is for aws and google") {
+		t.Errorf("azure: %v\n%s", ok, errs)
 	}
 
 	// Ctrl-C while it waits: it stops, and the security group goes too
@@ -837,6 +848,17 @@ func TestStartNoOS(t *testing.T) {
 			[]string{"--specialized", "--enable-secure-boot false", "--user-data ", "--destination-port-ranges 8080"}},
 		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
 			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
+		{"g4", "google", fast, []string{"--gpu", "g4-standard-48", "--off-after", "2h", "--dry-run"}, true,
+			[]string{"NVIDIA RTX PRO 6000 Blackwell, 96 GB, in confidential mode, no operating system", "a confidential VM on AMD SEV", "us-central1-f", "about $5.03 an hour, $121 a day", "Google Cloud deletes it 2 hours after its start"},
+			[]string{"--machine-type=g4-standard-48", "--zone=us-central1-f", "--confidential-compute-type=SEV", "--shielded-vtpm", "--boot-disk-type=hyperdisk-balanced", "--image=img", "--image-project=proj", "--max-run-duration=120m --instance-termination-action=DELETE", "--rules=tcp:8080"}},
+		{"g4, Spot", "google", fast, []string{"--gpu", "g4-standard-48", "--spot", "--zone", "us-east4-b", "--dry-run"}, true, []string{"Google can take it back at any time", "us-east4-b", "not known"},
+			[]string{"--provisioning-model=SPOT --instance-termination-action=DELETE"}},
+		{"g4, a zone without", "google", fast, []string{"--gpu", "g4-standard-48", "--zone", "us-central1-b", "--dry-run"}, false, []string{"no g4-standard-48 with its GPU in confidential mode in us-central1-b.  It has them in us-central1-f, "}, nil},
+		{"g4 with 2 GPUs", "google", fast, []string{"--gpu", "g4-standard-96", "--dry-run"}, false, []string{"on google it is g4-standard-48"}, nil},
+		{"AWS's machine", "google", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"on google it is g4-standard-48"}, nil},
+		{"Google's machine", "aws", fast, []string{"--gpu", "g4-standard-48", "--dry-run"}, false, []string{"tie start google --gpu g4-standard-48"}, nil},
+		{"Spot", "aws", fast, []string{"--gpu", "g6.xlarge", "--spot", "--dry-run"}, false, []string{"--spot is for google with --gpu"}, nil},
+		{"no TIE server", "google", fast, []string{"--gpu", "g4-standard-48", "--yes", "--account", "test-project"}, false, []string{"404", "Nothing of it is left"}, nil},
 		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
 		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "about $0.84 an hour, $20 a day (AWS's list price of December 2026, with the address and the disk at 600 MB/s)", "  once     about $0.05, for AWS to fetch the image's disk quickly (13 GB)"},
 			[]string{"--image-id ami-77", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
@@ -870,6 +892,19 @@ func TestStartNoOS(t *testing.T) {
 	args := func(w *world) []string {
 		return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--dry-run", "--allow", "203.0.113.5", "--image", "tie-x", "--expect", w.write("x.expect.json", string(b))}
 	}
+	// a G4: what Google says no to, before anything is made and after
+	for _, c := range []struct{ file, text, want string }{
+		{"nogpu", "", "Google's quota GPUS_ALL_REGIONS of the project test-project is 0 in all regions together"},
+		{"fail", "compute instances create|ERROR: Quota 'GPUS_PER_GPU_FAMILY' exceeded.  Limit: 0.0 in region us-central1.", "the project's quota for this GPU is too small"},
+		{"fail", "compute instances create|ERROR: ZONE_RESOURCE_POOL_EXHAUSTED", "Google Cloud has no such machine free in this zone.  With --wait, start asks again until there is room.  Another --zone may have one"},
+	} {
+		w := newWorld(t, healthy)
+		w.write(c.file, c.text)
+		if ok, _, errs := w.run(cmdStart, "", "google", "--gpu", "g4-standard-48", "--plain-http", "--yes", "--account", "test-project", "--allow", "203.0.113.5", "--image", "proj/img",
+			"--expect", w.write("x.expect.json", string(b))); ok || w.things() != "" || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %v, left %q\n%s", c.want, ok, w.things(), errs)
+		}
+	}
 	w := newWorld(t, healthy) // an AMI from before
 	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "has no TPM, so it can't prove anything") {
 		t.Errorf("no TPM: %v\n%s", ok, errs)
@@ -899,7 +934,8 @@ func TestStartNoOSWithHTTPS(t *testing.T) {
 		b, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n" + config, Manifest: "{}", HTTPS: true}).JSON()
 		return string(b)
 	}
-	for cloud, kind := range map[string][]string{"azure": {"--no-os"}, "google": {"--no-os"}, "aws": {"--gpu", "g6.xlarge"}} {
+	for cloud, kind := range map[string][]string{"azure": {"--no-os"}, "google": {"--no-os"}, "aws": {"--gpu", "g6.xlarge"}, "google ": {"--gpu", "g4-standard-48"}} {
+		cloud = strings.TrimSpace(cloud)
 		w := newWorld(t, up)
 		w.write("tpm", "v2.0")
 		args := append([]string{cloud, "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", "proj/img", "--expect", w.write("e", image("port=8443\n"))}, kind...)
@@ -916,7 +952,7 @@ func TestStartNoOSWithHTTPS(t *testing.T) {
 		if s.Address = "203.0.113.9"; s.URL() != "https://203.0.113.9:8443" {
 			t.Error(s.URL())
 		}
-		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+map[bool]string{true: "\nTIE_EXACT=1"}[cloud == "aws"]+"\nTIE_ATTEST_OPEN=1\n" {
+		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+map[bool]string{true: "\nTIE_EXACT=1"}[kind[0] == "--gpu"]+"\nTIE_ATTEST_OPEN=1\n" {
 			t.Errorf("%q", b)
 		}
 		os.RemoveAll(filepath.Join(w.home, "tie-n"))

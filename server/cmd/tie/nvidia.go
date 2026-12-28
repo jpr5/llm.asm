@@ -24,6 +24,12 @@ func nvidiaFlag(fs *flag.FlagSet, p *string) {
 	oneVar(fs, p, "nvidia-collateral", "a GPU's report: NVIDIA's reference values and revocation answers that --fetch-certs --save kept (default: "+nvidiaFile+" beside saved evidence)")
 }
 
+// Changed by a test, whose card and virtual TPM neither NVIDIA nor Google knows.
+var (
+	fetchNVIDIA   = nvrim.Fetch
+	fetchGoogleCA = attest.FetchGoogleCA
+)
+
 // nvidia is what the report is held against: the file's, the one beside saved
 // evidence, or NVIDIA's of now. nil: none, and warnings say so. One that was
 // asked for and cannot be had is an error.
@@ -44,7 +50,7 @@ func nvidia(rep *attest.GPUReport, file, dir string, fetch bool, at time.Time) (
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		return nvrim.Fetch(ctx, g)
+		return fetchNVIDIA(ctx, g)
 	}
 	if file == "" && dir != "" {
 		if f := filepath.Join(dir, nvidiaFile); exists(f) {

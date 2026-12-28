@@ -1352,7 +1352,7 @@ them with the quote:
 
 ### The no-OS image with a GPU in confidential mode
 
-**Run on a card on December 25, 2026, without HTTPS, and not released.**  With NVIDIA's firmware 595.112.07 its evidence passed every check, with 610.57.04 [all but one](GPU-CC.md#the-one-check-that-fails).  **With HTTPS it has run on a simulated card only.**   For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
+**Run on a card on December 25, 2026, without HTTPS, and not released.**  With NVIDIA's firmware 595.112.07 its evidence passed every check, with 610.57.04 [all but one](GPU-CC.md#the-one-check-that-fails).  **With HTTPS it has run on a simulated card only.**  How to start it and check it, step by step: [CONFIDENTIAL-GPU.md](CONFIDENTIAL-GPU.md).  For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
 and the GPU's firmware run there: no operating system, and none of NVIDIA's code on the CPU (`x86/baremetal/platform/google.asm`).
 
 **Google vouches** that the VM started this image, with this model, these settings and this GPU firmware.  **NVIDIA vouches** that the GPU is genuine.  The evidence also shows that this GPU has the other end

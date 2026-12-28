@@ -217,7 +217,7 @@ func newFakeGPU(t *testing.T, chip string) *fakeGPU {
 			t.Fatal(err)
 		}
 		c := &x509.Certificate{SerialNumber: big.NewInt(int64(i + 1)), Subject: pkix.Name{CommonName: cn},
-			NotBefore: gpuTestNow.AddDate(-1, 0, 0), NotAfter: gpuTestNow.AddDate(1, 0, 0),
+			NotBefore: gpuTestNow.AddDate(-1, 0, 0), NotAfter: gpuTestNow.AddDate(90, 0, 0),
 			IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 		if i == 2 {
 			c.IsCA, c.BasicConstraintsValid, c.KeyUsage = false, false, x509.KeyUsageDigitalSignature

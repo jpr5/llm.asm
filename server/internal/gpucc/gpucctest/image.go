@@ -560,7 +560,7 @@ func Start(t testing.TB, dir string, card *ImageCard, files map[string]string, c
 		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-:%d", port, inside), "-device", "virtio-net-pci,netdev=n0",
 		"-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:" + m.serial, "-serial", "unix:" + sock}, more...)...)
 	fatal(m.cmd.Start())
-	go func() { m.Over <- m.cmd.Wait() }()
+	go func() { m.Over <- m.cmd.Wait(); close(m.Over) }() // (closed: Stop can come after its end)
 	started := make(chan bool)
 	go func() {
 		defer l.Close()

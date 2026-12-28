@@ -31,7 +31,7 @@ func (azure) Defaults(s *Server) error {
 		return errors.New("--zone is for google")
 	}
 	if s.Kind == GPU {
-		return errors.New("--gpu is for aws")
+		return errors.New("--gpu is for aws and google")
 	}
 	// Azure's own switch is a time of day, and one that is too near counts for the next day
 	if s.OffAfter > 0 && (s.OffAfter < 60 || s.OffAfter > 23*60) {

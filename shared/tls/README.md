@@ -7,7 +7,7 @@ One code for x86-64 and ARM64.  Every image without an operating system has it, 
 | for confidential VMs | `tie build --row ROW --form raw --attest` with `RAW_ARCH=amd64`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
 | for CPUs, attests on AWS | `tie build --row ROW --form raw` with `RAW_ARCH=amd64`, or `make baremetal-x86-nitro-tls` | QEMU, AWS (c7i.large), Azure (Standard_D2as_v7), Google Cloud (n2-standard-2) |
 | for ARM64 CPUs, attests on AWS | `tie build --row ROW --form raw`, or `make baremetal-a64-tls` | QEMU, AWS (c6g.large with Graviton2, c7g.large with Graviton3, c8g.large with Graviton4), Azure (Standard_D2pls_v7), Google Cloud (c4a-standard-2 with Axion) |
-| with an NVIDIA GPU in confidential mode (RTX PRO 6000), attests on Google Cloud, in no release yet | `GB20X_CC=595 NOOS_HTTPS=1 scripts/gpu/bm.sh nvidia-gb20x` | QEMU, with a simulated card |
+| with an NVIDIA GPU in confidential mode (RTX PRO 6000), attests on Google Cloud, in no release yet | `tie build --row ROW --form gpu --gpu nvidia-gb20x-cc` | QEMU, with a simulated card |
 | with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge) and A10G (g5.xlarge), with Qwen3-4B |
 
 Some of these machines ran an earlier build: [what ran where](REVIEW.md#what-has-run).

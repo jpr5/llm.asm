@@ -60,6 +60,8 @@ func platform(s *start.Server) string {
 		return "azure-sev-snp"
 	case s.Cloud == "google" && s.Kind == start.NoOS:
 		return "tdx"
+	case s.Cloud == "google" && s.Kind == start.GPU:
+		return "google-vtpm"
 	case s.Kind == start.GPU:
 		return "nitrotpm"
 	}
@@ -249,7 +251,7 @@ func cmdStart(args []string) (bool, error) {
 	oneVar(fs, &s.Region, "region", "the cloud's region; default: azure westus, google us-central1, aws yours, if it has what this needs")
 	oneVar(fs, &s.Zone, "zone", "google, and aws with --gpu: the zone")
 	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in")
-	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, or auto for the one that suits the model.  With the image without an operating system")
+	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, or auto for the one that suits the model.  google: g4-standard-48, a confidential VM with its GPU in confidential mode.  With the image without an operating system")
 	noProof := fs.Bool("no-proof", false, "aws: a machine with an NVIDIA GPU, with Linux and TIE's GPU container.  It has HTTPS, and proves nothing about what runs")
 	oneVar(fs, &s.Name, "name", "the server's name, tie-...; default: made from the model's")
 	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect.  With --no-proof a GPU container; needs --gpu TYPE")
@@ -262,12 +264,13 @@ func cmdStart(args []string) (bool, error) {
 	oneVar(fs, &s.Subnet, "subnet", "aws: a subnet of yours, for an account without a default network")
 	fs.BoolVar(&s.Copy, "copy-image", false, "aws with --gpu: where TIE has no image in the --region, copy it into your own account there.  The copy stays and costs money each month; start says how much, and asks")
 	tokenOf := oneOf(fs, "token-of", "a server of yours, tie-..., whose access token the new one takes over, so that programs that use it go on; default: a new token")
+	fs.BoolVar(&s.Spot, "spot", false, "google with --gpu: a Spot machine, which costs less, and which Google can take back at any time")
 	allow := oneOf(fs, "allow", "the IPv4 address or range that may connect; default: this computer's address")
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
 	dry := fs.Bool("dry-run", false, "show the commands, ready to paste, and change nothing in the cloud")
 	plain := fs.Bool("plain-http", false, "for an image without HTTPS, for example one from before v0.9.0: go on although the connection is not encrypted.  With any other the connection is encrypted all the same")
-	wait := fs.Bool("wait", false, "aws: when there is no room for the machine, ask again every 15 seconds until there is")
+	wait := fs.Bool("wait", false, "aws, google: when there is no room for the machine, ask again every 15 seconds until there is")
 	keep := fs.Bool("keep", false, "leave the machine running when a check fails, to look into it")
 	if err := parse(fs, args); err != nil {
 		return false, err
@@ -296,8 +299,10 @@ func cmdStart(args []string) (bool, error) {
 		}
 		s.Token = o.Token
 	}
-	if *wait && id != "aws" {
-		return false, errors.New("--wait is for aws")
+	if *wait && id == "azure" {
+		return false, errors.New("--wait is for aws and google")
+	} else if s.Spot && (id != "google" || *gpu == "") {
+		return false, errors.New("--spot is for google with --gpu")
 	}
 	switch {
 	case *noProof && *noOS:
@@ -315,7 +320,7 @@ func cmdStart(args []string) (bool, error) {
 	case *gpu != "":
 		s.Kind, s.Size = start.GPU, *gpu
 	}
-	if s.Copy && (s.Kind != start.GPU || s.Image != "") {
+	if s.Copy && (s.Kind != start.GPU || id != "aws" || s.Image != "") {
 		return false, errors.New("--copy-image is for aws with --gpu and an image of TIE's")
 	}
 	proof, file := manifest, "BUILD.JSON"
@@ -327,7 +332,7 @@ func cmdStart(args []string) (bool, error) {
 	case s.Kind == start.GPULinux && *expect+*manifest+s.ServerSHA256 != "":
 		return false, errors.New("--manifest, --server-sha256 and --expect say what a server has to prove, and with --no-proof it proves nothing")
 	case s.HasGPU() && s.Image != "" && s.Size == start.Auto:
-		return false, errors.New("--image needs --gpu with a machine type, for example g6.xlarge: start doesn't know what suits an image of your own")
+		return false, errors.New("--image needs --gpu with a machine type, for example g6.xlarge, or on google g4-standard-48: start doesn't know what suits an image of your own")
 	case s.Kind == start.GPULinux && s.Image != "":
 		if s.DiskGB = start.OwnDiskGB; s.Model == "" {
 			s.Model = "own"
@@ -589,6 +594,8 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 				other := ""
 				if o := start.Others(s); len(o) > 0 {
 					other = ".  It can also run on another machine: --gpu " + strings.Join(o, " or ")
+				} else if s.Cloud == "google" {
+					other = ".  Another --zone may have one"
 				}
 				say("  full  %-52s %s.  With --wait, start asks again until there is room%s", brief(a), why, other)
 			} else {
@@ -751,7 +758,7 @@ func otherWays(s *start.Server, err error) error {
 	case s.Kind == start.Container && proves+plain != "":
 		say("%s runs on an NVIDIA GPU here:\n", printable(s.Model))
 		if proves != "" {
-			say("  tie start aws --model %s --gpu auto%s\n      on %s.  It proves what it runs, and that an answer is its own.  The connection is %s.", s.Model, http, proves, encrypted)
+			say("  tie start %s --model %s --gpu auto%s\n      on %s.  It proves what it runs, and that an answer is its own.  The connection is %s.", s.Cloud, s.Model, http, proves, encrypted)
 		}
 		if plain != "" {
 			say("  tie start aws --model %s --no-proof\n      on %s.  The connection is encrypted.  It proves nothing about what runs.", s.Model, plain)
@@ -981,6 +988,15 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		open = noTLS + "."
 		if s.HTTPS {
 			open = "what the image itself does with a chat, which its source shows.  " + ownKey
+		}
+	case s.Kind == start.GPU && s.Cloud == "google":
+		proved = "Google vouches that this machine started this image, with nothing else in it, and this model, and gave this answer.  NVIDIA vouches for its GPU, and the GPU's encrypted session ends in this image."
+		open = "Google.  It says that the VM's memory is encrypted, and AMD signs nothing here.  AMD SEV without SNP leaves the CPU's registers open to Google's own machine, and the keys pass through them.  " +
+			"The code of the HTTPS has had no review from outside."
+		if s.HTTPS {
+			open += "  " + ownKey
+		} else {
+			open += "  And " + noTLS + "."
 		}
 	case s.Kind == start.GPU:
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."

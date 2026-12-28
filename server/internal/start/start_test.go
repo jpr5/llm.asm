@@ -165,6 +165,7 @@ func TestImages(t *testing.T) {
 {"model":"half","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-half-g6","owner":"1","expect":{"config":"c"},"cards":["g5","g6"]},
 {"model":"big","kind":"gpu-container","cloud":"aws","image":"r/big@sha256:x","cards":["g6","g6e"],"disk_gb":50},
 {"model":"box","kind":"gpu-container","cloud":"aws","image":"r/box@sha256:x","cards":["g5"],"disk_gb":50},
+{"model":"m","kind":"gpu","cloud":"google","family":"nvidia-gb20x-cc","image":"p/tie-m-g4","expect":{"config":"c"},"cards":["g4"]},
 {"model":"m","kind":"no-os","cloud":"azure","image":"/G/m","expect":{}}]}`)
 	for _, c := range []struct {
 		s    Server
@@ -183,6 +184,11 @@ func TestImages(t *testing.T) {
 		{Server{Cloud: "aws", Model: "big", Kind: GPU, Size: "g6.xlarge"}, "big has not run on an NVIDIA L4 this way, so start doesn't take it.  It has on g6e.xlarge (NVIDIA L40S)"},
 		{Server{Cloud: "aws", Model: "big", Kind: GPULinux, Size: "g6.xlarge"}, "r/big@sha256:x"},
 		{Server{Cloud: "aws", Model: "big", Kind: GPULinux, Size: "g5.xlarge"}, "It has on g6.xlarge (NVIDIA L4) and g6e.xlarge (NVIDIA L40S)"},
+		{Server{Cloud: "google", Model: "m", Kind: GPU, Size: "g4-standard-48"}, "p/tie-m-g4"},
+		{Server{Cloud: "google", Model: "m", Kind: GPU, Size: Auto}, "p/tie-m-g4"},
+		{Server{Cloud: "google", Model: "big", Kind: GPU, Size: Auto}, "start has m"},
+		{Server{Cloud: "google", Model: "m", Kind: GPU, Size: "g6.xlarge"}, "on google it is g4-standard-48"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g4-standard-48"}, "is for google"},
 		{Server{Cloud: "azure", Model: "big", Kind: GPULinux, Size: Auto}, "no such image for azure"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.12xlarge"}, "with one GPU"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "p5.xlarge"}, "g5, g6 or g6e"},
@@ -275,7 +281,7 @@ func TestOffAfterUserData(t *testing.T) {
 	for _, c := range []struct {
 		cloud, kind string
 		want        string
-	}{{"aws", Container, "nOnBootSec=90min"}, {"aws", GPULinux, "nOnBootSec=90min"}, {"aws", GPU, "\nTIE_OFF_AFTER=90\n"}, {"google", Container, ""}, {"google", NoOS, ""}, {"azure", Container, ""}} {
+	}{{"aws", Container, "nOnBootSec=90min"}, {"aws", GPULinux, "nOnBootSec=90min"}, {"aws", GPU, "\nTIE_OFF_AFTER=90\n"}, {"google", GPU, ""}, {"google", Container, ""}, {"google", NoOS, ""}, {"azure", Container, ""}} {
 		for _, off := range []int{90, 0} {
 			_, b, err := (&Server{Cloud: c.cloud, Kind: c.kind, OffAfter: off, Image: "x/y:1"}).UserData()
 			if err != nil {

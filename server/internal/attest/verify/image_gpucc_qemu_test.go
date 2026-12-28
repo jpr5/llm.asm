@@ -13,16 +13,20 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,24 +40,54 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
-func TestGPUCCImage(t *testing.T) {
-	top := must(filepath.Abs("../../../.."))
-	dir := t.TempDir()
-	g := newFakeGoogle(t)
+// gpuccMachine is that image in QEMU.
+type gpuccMachine struct {
+	*gpucctest.Machine
+	card     *gpucctest.ImageCard
+	hostile  *changedTPM
+	mu       *sync.Mutex
+	manifest []byte
+	cfg, efi string
+}
 
+// buildGPUCC builds the image, whose card's certificates lead to g's root.
+func buildGPUCC(t *testing.T, g *fakeGoogle, dir string) {
+	t.Helper()
+	anchor := writeFile(t, filepath.Join(dir, "anchor.der"), pemBlocks(g.gpu.chain)[2].Raw)
+	build := exec.Command("sh", "scripts/gpu/bm.sh", "nvidia-gb20x")
+	build.Dir, build.Env = must(filepath.Abs("../../../..")), append(os.Environ(), "GB20X_SIM=1", "GB20X_CC_ANCHOR="+anchor)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out[max(0, len(out)-3000):])
+	}
+}
+
+// gpuccDisk is what is on its disk: files by their names there, and LLM.CFG with more at its end.
+func gpuccDisk(t *testing.T, dir, more string) (files map[string]string, cfg string, manifest []byte, efi string) {
+	t.Helper()
+	top := must(filepath.Abs("../../../.."))
+	bm := gpucctest.Built(top)
+	model, efi := filepath.Join(top, "build/gguf/synth-g4-mix.gguf"), filepath.Join(bm, "BOOTX64.EFI")
+	weights, gsp := must(os.ReadFile(model)), must(os.ReadFile(filepath.Join(bm, "GSP.DAT")))
+	w := modelcrc.NewWriter(modelcrc.DefaultBlock)
+	w.Write(weights)
+	crc := w.Sidecar().Marshal()
+	manifest = []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA(string(weights)), hexSHA(string(gsp))))
+	cfg = fmt.Sprintf("mode=server\nmodel=MODEL.GGUF\nname=synth\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
+		hexSHA(string(weights)), binary.LittleEndian.Uint32(crc[28:])) + gpucctest.Port() + more
+	return map[string]string{"EFI/BOOT/BOOTX64.EFI": efi, "GSP.DAT": filepath.Join(bm, "GSP.DAT"), "MODEL.GGUF": model,
+		"MODEL.CRC": writeFile(t, filepath.Join(dir, "crc"), crc), "LICENSES/BUILD.JSON": writeFile(t, filepath.Join(dir, "BUILD.JSON"), manifest)}, cfg, manifest, efi
+}
+
+// bootGPUCC starts it, with a new card and a new TPM; change, when not nil, changes what Google's certificate says.
+func bootGPUCC(t *testing.T, g *fakeGoogle, dir, more string, change func(*x509.Certificate, *attest.GoogleVM)) *gpuccMachine {
+	t.Helper()
 	// the card: the chip's certificate, then the one that signs, as SPDM has them
 	certs := pemBlocks(g.gpu.chain)
 	chain := append(append(make([]byte, 52), certs[1].Raw...), certs[0].Raw...)
 	binary.LittleEndian.PutUint16(chain, uint16(len(chain)))
 	card := &gpucctest.ImageCard{Release: gpucctest.ReleaseOf(t), Did: map[byte]int{}, S: &gpucctest.Session{Key: g.gpu.key, Chain: chain,
 		Opaque: append([]byte{gpuFWID, 0, 48, 0}, g.gpu.firmware...)}}
-	defer card.Free()
-	anchor := writeFile(t, filepath.Join(dir, "anchor.der"), certs[2].Raw)
-	build := exec.Command("sh", "scripts/gpu/bm.sh", "nvidia-gb20x")
-	build.Dir, build.Env = top, append(os.Environ(), "GB20X_SIM=1", "GB20X_CC_ANCHOR="+anchor)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out[max(0, len(out)-3000):])
-	}
+	t.Cleanup(card.Free)
 
 	// Google's TPM
 	tpm := openSim(t)
@@ -62,27 +96,28 @@ func TestGPUCCImage(t *testing.T) {
 	do(t, 0, err)
 	key := must(tpm2.Pub(*must(k.OutPublic.Contents())))
 	tpm2.FlushContext{FlushHandle: k.ObjectHandle}.Execute(tpm)
-	nvPut(t, tpm, attest.GoogleAKCertIndex, append(g.certify(key.(*ecdsa.PublicKey), nil), make([]byte, 9)...))
+	nvPut(t, tpm, attest.GoogleAKCertIndex, append(g.certify(key.(*ecdsa.PublicKey), change), make([]byte, 9)...))
 	nvPut(t, tpm, attest.GoogleAKTemplateIndex, tpm2.Marshal(&template))
 	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
-	defer os.RemoveAll(short)
+	t.Cleanup(func() { os.RemoveAll(short) })
 	mu := new(sync.Mutex)
 	hostile := &changedTPM{TPM: tpm}
 	emulator(t, hostile, mu, filepath.Join(short, "tpm"))
 
-	// the disk
-	bm := gpucctest.Built(top)
-	model, efi := filepath.Join(top, "build/gguf/synth-g4-mix.gguf"), filepath.Join(bm, "BOOTX64.EFI")
-	weights, gsp := must(os.ReadFile(model)), must(os.ReadFile(filepath.Join(bm, "GSP.DAT")))
-	w := modelcrc.NewWriter(modelcrc.DefaultBlock)
-	w.Write(weights)
-	crc := w.Sidecar().Marshal()
-	manifest := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA(string(weights)), hexSHA(string(gsp))))
-	cfg := fmt.Sprintf("mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\nengine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n"+gpucctest.Port(),
-		hexSHA(string(weights)), binary.LittleEndian.Uint32(crc[28:]))
-	m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": efi, "GSP.DAT": filepath.Join(bm, "GSP.DAT"), "MODEL.GGUF": model,
-		"MODEL.CRC": writeFile(t, filepath.Join(dir, "crc"), crc), "LICENSES/BUILD.JSON": writeFile(t, filepath.Join(dir, "BUILD.JSON"), manifest)}, cfg,
+	files, cfg, manifest, efi := gpuccDisk(t, dir, more)
+	m := gpucctest.Start(t, dir, card, files, cfg,
 		"-machine", "x-oem-id=GOOGLE", "-chardev", "socket,id=tpm,path="+filepath.Join(short, "tpm"), "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-tis,tpmdev=tpm0")
+	t.Cleanup(m.Stop) // before the card's memory goes
+	return &gpuccMachine{Machine: m, card: card, hostile: hostile, mu: mu, manifest: manifest, cfg: cfg, efi: efi}
+}
+
+func TestGPUCCImage(t *testing.T) {
+	dir := t.TempDir()
+	g := newFakeGoogle(t)
+	buildGPUCC(t, g, dir)
+	certs := pemBlocks(g.gpu.chain)
+	m := bootGPUCC(t, g, dir, "metadata=off\nengine=--exact\n", nil)
+	card, hostile, mu, manifest, cfg, efi := m.card, m.hostile, m.mu, m.manifest, m.cfg, m.efi
 	ended := m.Until("http: listening on", 20*time.Minute)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -93,7 +128,6 @@ func TestGPUCCImage(t *testing.T) {
 	if ended {
 		t.Fatal("it ended")
 	}
-	defer m.Stop()
 	for _, s := range []string{"attest: PCR 15: config, manifest, model and GPU firmware", "attest: the GPU's session is in PCR 15 too, and Google's key is there"} {
 		if !strings.Contains(m.Text(), s) {
 			t.Fatalf("no line %q", s)
@@ -234,6 +268,75 @@ func TestGPUCCImage(t *testing.T) {
 	ask("POST", "/v1/chat/completions", request, 200)
 	card.S.Refused = ""
 	ask("GET", "/v1/attestation?nonce="+nonce, "", 500)
+}
+
+// TestGPUCCMachine is the machine that cmd/tie's TestStartGPUCCImage starts, as TestNitroMachine is for AWS: files in
+// TIE_GPUCC_MACHINE say what to do. It has Google's metadata service too, and the certificate names the VM of TIE_GPUCC_VM,
+// PROJECTNUMBER/ZONE/INSTANCEID. It starts again when there is again-N, with new keys on every side.
+func TestGPUCCMachine(t *testing.T) {
+	dir := os.Getenv("TIE_GPUCC_MACHINE")
+	if dir == "" {
+		t.Skip("TestStartGPUCCImage of cmd/tie runs it")
+	}
+	put := func(name string, b []byte) {
+		writeFile(t, filepath.Join(dir, name+".new"), b)
+		must(0, os.Rename(filepath.Join(dir, name+".new"), filepath.Join(dir, name)))
+	}
+	is := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
+	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Metadata-Flavor") != "Google" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Metadata-Flavor", "Google")
+		switch r.URL.Path {
+		case "/computeMetadata/v1/instance/attributes/user-data":
+			b, _ := os.ReadFile(filepath.Join(dir, "user-data"))
+			w.Write(b)
+		case "/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip":
+			io.WriteString(w, os.Getenv("TIE_PUBLIC"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer meta.Close()
+	g := newFakeGoogle(t)
+	d := t.TempDir()
+	buildGPUCC(t, g, d)
+	more := fmt.Sprintf("metadata=gcp\nmetadata_addr=10.0.2.2:%d\n", meta.Listener.Addr().(*net.TCPAddr).Port)
+	_, cfg, manifest, efi := gpuccDisk(t, d, more)
+	pemOf := func(c *x509.Certificate) []byte {
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
+	}
+	put("google.pem", pemOf(g.root))
+	put("google-mid.pem", pemOf(g.mid))
+	put("nvidia.pem", pemOf(pemBlocks(g.gpu.chain)[2]))
+	put("expect.json", must(must(NewImageExpect(efi, []byte(cfg), manifest)).JSON()))
+	vm := strings.Split(os.Getenv("TIE_GPUCC_VM"), "/")
+	for !is("user-data") {
+		if is("stop") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for n := 1; !is("stop"); n++ {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			m := bootGPUCC(t, g, t.TempDir(), more, func(c *x509.Certificate, v *attest.GoogleVM) {
+				c.NotAfter = c.NotAfter.AddDate(80, 0, 0)
+				v.ProjectNumber, v.Zone, v.InstanceID = must(strconv.ParseInt(vm[0], 10, 64)), vm[1], must(strconv.ParseInt(vm[2], 10, 64))
+			})
+			put("url", []byte(m.URL))
+			if m.Until("http: listening on", 20*time.Minute) {
+				t.Errorf("it ended:\n%s", m.Text())
+			}
+			for !is("stop") && !is(fmt.Sprint("again-", n)) {
+				time.Sleep(50 * time.Millisecond)
+			}
+			text := m.Text()
+			os.Remove(filepath.Join(dir, "url"))
+			put("console", []byte(text[max(0, len(text)-20000):]))
+		})
+	}
 }
 
 // changedTPM changes a TPM's good answers to one command.

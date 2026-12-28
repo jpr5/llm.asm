@@ -129,11 +129,11 @@ def engine_part(d):
     machines = [gpu(tokens) for _ in range(5)]
     rc, out, log, left = t.job(program, list(machines), versus, [file, "--next"], 0)
     has = [[any(names[l["at"]] == n for l in x.list) for x in machines] for n in ("k_att128", "k_kq4_glu_128", "k_x_attn_p")]
-    t.check("--next: both modes once more with the kernels under test, exact mode's answers the same", rc == 0 and not left and
-            has == [[i == at for i in range(5)] for at in (2, 3, 4)] and "TIE exact, new " in out and "as without them" in out, (has, out))
+    t.check("--next: both modes once more as they were, exact mode's answers the same, and fast mode with small Q6_K matrices in 16 bits", rc == 0 and not left and
+            has == [[False] * 5, [True, False, False, True, False], [False, True, False, False, False]] and "TIE exact, was " in out and "as the engine as it is" in out, (has, out))
     other = [x + (x == 600) for x in tokens]
     rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens), gpu(tokens), gpu(tokens), gpu(other)], versus, [file, "--next"], 0)
-    t.check("--next: another token in exact mode ends it", rc == 1 and "OTHER TOKENS or probabilities than without them" in out, out)
+    t.check("--next: another token in exact mode ends it", rc == 1 and "OTHER TOKENS or probabilities than the engine as it is" in out, out)
     tokens[-7] += 1
     rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens)], versus, [file, "--how", "3"], 0)
     t.check("another token in the last round: not measured", rc == 1 and "different answers" in out, out)

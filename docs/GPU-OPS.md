@@ -1783,7 +1783,7 @@ differs from sm86:
   (`encoders/qmd3.asm` `qmd_to_v5`), so a launch slot is 2,048 bytes (`QSLOT`).
 - Upstream has no SM120 form of some kernels (`sm120_absent.inc`): their rows
   are left out and the next row serves the call. The pack's 128 x 128 prompt
-  tiles are left out too. A row whose second kernel is missing fails the
+  tiles have rows of their own ([below](#prompts-in-8-bits-on-blackwell)). A row whose second kernel is missing fails the
   request (`ops_err` 12).
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
@@ -1831,15 +1831,79 @@ Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 
 | | prompt tok/s | decode tok/s |
 |---|---|---|
-| Qwen3-4B, fast, Dec 22, 2026 | 10,115 | 208 |
-| Qwen3-4B, llama.cpp 3f4c934 CUDA, Dec 19 | 8,986 | 186 |
-| Qwen3.5-4B, fast, Dec 22, 2026 | 6,430 | 192 |
+| Qwen3-4B, fast, Dec 28, 2026, driver 595.112.13 | 12,241 | 208 |
+| Qwen3-4B, llama.cpp v1.2.0, the same day and machine | 11,077 | 210 |
+| Qwen3.5-4B, fast, Dec 28, 2026, driver 595.112.13 | 10,768 | 189 |
+| Qwen3.5-4B, llama.cpp v1.2.0, the same day and machine | 9,463 | 191 |
 | Qwen3-4B, exact, Dec 25, driver 595.112.07 | 6,735 | 179 |
 | Qwen3.5-4B, exact, Dec 25, driver 595.112.07 | 5,520 | 120 |
 
 Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
 correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832
 tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
+
+<a id="prompts-in-8-bits-on-blackwell"></a>
+**Prompts in 8 bits.**  In fast mode Qwen3-4B and Qwen3.5-4B read a prompt on an RTX PRO 4500 or 6000 with the kernels that a DGX Spark ran first
+(`read120_rows.inc`):
+
+- The matrices' products are of 8-bit numbers, in tiles of 128 rows by 128 tokens (`kq128.inc`), split between the SMs where whole tiles would
+  leave some idle.  Gate, up and their SwiGLU are one launch.  Each SM's share is two steps of 64 values or more: a share without a step writes no part of a tile, and
+  the kernel that joins the parts then adds what an older launch left.  An RTX PRO 6000 found that with Qwen3-4B, whose prompts of 513 tokens and more came out wrong until
+  the shares were made fewer.
+- The attention takes 128 tokens a group of threads and reads each key and value once for all of them (`gpu/arm64/att.asm`).
+- Qwen3.5's delta rule goes 32 tokens at a time (upstream's `k_delta_chunk_*`).
+
+`r8_ran120` (`read120_args.inc`) has the files' architecture and width and the cards that take them.  The gate and up
+matrices have to be in Q4_K for all of it, as in a Q4_K_M file (`r8_scan`).  Every other dense Qwen3 or Qwen3.5 file, and every
+other Blackwell card, reads as before, and takes them with `TIE_FAST=t`.  No card in confidential mode
+has run them, and none takes them.  Exact mode and writing don't change.
+
+Tokens read a second on a g7.2xlarge (RTX PRO 4500, driver 595.112.13), December 28, 2026.  Ours are medians of 3 to 6 runs after a first one, in
+fast mode at 512 and 4,096 the mean of two such medians.  llama.cpp v1.2.0's (`-ngl 99 -fa 1`) are means of five.  The engine ran by itself (`tieops`, these
+kernels by `TIE_FAST=t`), not in the container or in an image without an operating system:
+
+| model | tokens | fast mode | fast mode with the older kernels | exact mode | llama.cpp | `-ub 2048` |
+|---|---|---|---|---|---|---|
+| Qwen3-4B | 512 | 12,241 | 10,473 | 6,898 | 11,077 | 11,028 |
+| | 4,096 | 10,851 | 8,796 | 3,805 | 9,807 | 9,995 |
+| | 8,000 | 9,378 | 7,326 | | 8,756 | 8,939 |
+| Qwen3.5-4B | 512 | 10,768 | 6,266 | 5,521 | 9,463 | 9,462 |
+| | 4,096 | 10,558 | 5,616 | 4,245 | 9,221 | 9,770 |
+| | 8,000 | 10,179 | 4,997 | | 8,949 | 9,523 |
+
+How far fast mode's scores are from exact mode's there, as KL divergence:
+
+| | after 96 prompts of 40 to 1,523 tokens: mean | largest | after four recorded questions | while it writes their answers, at most |
+|---|---|---|---|---|
+| Qwen3-4B | 1.2e-04 | 6.6e-03 | 2.4e-02 at most | 5.3e-02 |
+| with the older kernels | 8.6e-05 | 6.4e-03 | 1.4e-02 at most | 2.5e-02 |
+| Qwen3.5-4B | 5.7e-05 | 1.7e-03 | 1.8e-03 at most | 5.5e-03 |
+| with the older kernels | 6.4e-05 | 1.5e-03 | 1.8e-03 at most | 3.1e-03 |
+
+The first choice was exact mode's after all 96 prompts, in both ways and with both models.  The 5.3e-02 is one written token, the 39th of an answer.
+There fast mode chose another one than exact mode.
+
+The same on a g7e.2xlarge (RTX PRO 6000 Blackwell Server Edition, driver 595.112.13), that day:
+
+| model | tokens | fast mode | fast mode with the older kernels | exact mode | llama.cpp | `-ub 2048` |
+|---|---|---|---|---|---|---|
+| Qwen3-4B | 512 | 25,745 | 23,281 | 9,107 | 20,622 | 20,687 |
+| | 4,096 | 23,483 | 20,089 | 5,340 | 20,483 | 25,525 |
+| | 8,000 | 20,592 | 16,610 | | 18,951 | 23,662 |
+| Qwen3.5-4B | 512 | 24,709 | 13,400 | 6,893 | 18,435 | 18,510 |
+| | 4,096 | 23,447 | 11,858 | 6,046 | 19,245 | 22,735 |
+| | 8,000 | 22,021 | 10,490 | | 18,824 | 22,687 |
+
+| | after the 96 prompts: mean | largest | after four recorded questions | while it writes their answers, at most |
+|---|---|---|---|---|
+| Qwen3-4B | 1.0e-04 | 4.0e-03 | 4.4e-04 at most | 1.0e-02 |
+| with the older kernels | 8.6e-05 | 6.4e-03 | 1.4e-02 at most | 2.5e-02 |
+| Qwen3.5-4B | 7.2e-05 | 1.3e-03 | 4.7e-03 at most | 4.8e-03 |
+| with the older kernels | 6.4e-05 | 1.5e-03 | 1.8e-03 at most | 3.1e-03 |
+
+The first choice was exact mode's after all 96 prompts here too.
+
+`make test-arm64-engine` compares these launches with the DGX Spark's engine, one by one.
 
 <a id="mixtures-on-blackwell"></a>
 **Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
@@ -1889,6 +1953,11 @@ So Lightning and Gemma 4 26B-A4B start by themselves on this card, in both modes
 write level with it.  With `-ub 2048` llama.cpp reads 8,000 tokens faster than TIE with both.  Qwen3.5-35B-A3B's fast mode starts as before.
 Everything else in the table reads more slowly than llama.cpp and takes `TIE_FAST=t` or `TIE_EXACT=t`.  llama.cpp's readings of 512 tokens
 of gpt-oss and Qwen3.6 spread by 7 to 8%.
+
+gpt-oss-20b once more on December 28, 2026, driver 595.112.13: fast mode read 7,343 tokens/s at 512, 8,750 at 4,096 and 8,362 at 8,000, llama.cpp 9,386, 10,126 and
+9,644, with `-ub 2048` 10,470, 11,994 and 11,532.  It wrote 229, llama.cpp 211.  An RTX PRO 6000 read 16,310, 21,332 and 20,351 and wrote 378, llama.cpp 20,149, 21,716, 21,040 and 367,
+with `-ub 2048` 20,171, 26,269 and 26,725.  The kernels for [prompts in 8 bits](#prompts-in-8-bits-on-blackwell) don't serve it:
+its experts are MXFP4, and their products are of 8-bit numbers already.  So its fast mode still asks for `TIE_FAST=t`.
 
 Gemma's fast mode against its exact mode, on chat answers and articles, one token at a time: a mean KL divergence of 0.003 and 0.007.  llama.cpp's float
 logits are 0.002 and 0.007 from the exact ones there.

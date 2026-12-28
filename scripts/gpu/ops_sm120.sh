@@ -35,7 +35,8 @@ make -s -C "$dense" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/gguf_lo
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
 python3 "$top/scripts/gpu/moe_ahead.py" "$q35"
-make -s -C "$q35" SASS_DEFINES=-DSASS_SM120 build/kernels.o
+make -s -C "$q35" SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL" build/kernels.o	# (WY_MASK_TAIL: the delta rule for chunks of any length)
+python3 "$top/scripts/gpu/kq_macros.py" "$dense" "$out/kq_macros.inc"
 ma=$src/00-engine/kernels/sm86/multi-arch
 make -s -C "$ma" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/kernels_moe.o
 d=$dense/build
@@ -48,10 +49,10 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 
 # 2. TIE's objects (programs.o: the graph programs)
 ops=$top/gpu/bm/runtime/ops
-inc="-I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
+inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
-# (OPS_BIG: prompts in chunks of up to 2,048 tokens, prog.asm rows_max; STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
-nasm -Werror -f elf64 -DOPS_BIG $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
+# (OPS_READ8: read120_rows.inc's modes and buffers; OPS_BIG: prompts in chunks of up to 2,048 tokens, prog.asm rows_max; STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
+nasm -Werror -f elf64 -DOPS_BIG -DOPS_READ8 $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)

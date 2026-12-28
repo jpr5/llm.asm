@@ -370,7 +370,7 @@ def main():
             print("FAIL %s: %s's numbers can't be read" % (where, k))
             bad += 1
             continue
-        for pack in ("sm86", "sm120"):
+        for pack in ("sm120",) if where.startswith("read120_") else ("sm86", "sm120"):       # (a file of the Blackwell build alone)
             look(pack, "%s (%s)" % (k, where), [k], regs, threads, bw)
     d = os.path.join(ROOT, "gpu", "bm", "kernels")
     if alone:

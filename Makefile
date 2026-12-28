@@ -4402,7 +4402,7 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py turned
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
-	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 243
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 563
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).

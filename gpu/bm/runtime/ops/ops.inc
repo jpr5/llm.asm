@@ -436,6 +436,7 @@
 %define PM_GMX          0x20            ; newer kernels (prog.asm gm_mode); beside PM_EXACT
 %define PM_GMQ          0x40            ; beside PM_GMF: ... and its experts' Q5_1 rows as the file has them
 %define PM_XATT         0x80            ; beside PM_EXACT: a GPU that has run k_x_attn_p, with room for its chunks (prog.asm xatt_fit)
+%define PM_R8           0x800           ; beside PM_FAST: a dense Qwen3 or Qwen3.5 on a Blackwell card that reads prompts in 8 bits (read120_args.inc)
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode

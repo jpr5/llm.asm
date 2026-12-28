@@ -8,14 +8,15 @@ The file is one of ask.py's nine (it names the links, sizes and SHA-256s); nothi
 is downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
-launch: the first way and the fastest of the others.  --kernels: the engine as it
-is against the kernels under test, in turn, then a clock on both.  --fast: exact mode
+launch: the first way and the fastest of the others.  --kernels: exact mode as it was before
+December 28, 2026, against the engine as it is, in turn, then a clock on both.  --fast: exact mode
 against fast mode in the same way, which is what exactness costs.  --own: each mode as it
 is, and with all its memory for the CPU and the GPU both, none of it the GPU's own; then a
-clock on fast mode and the fastest of the others.  --tiles: fast mode as it is
+clock on fast mode and the fastest of the others.  --tiles: fast mode as it was
 against the kernels and tiles that the x86-64 engine takes on Blackwell (HOW 59, as in job 10), in
-turn, then a clock on both.  --next: fast mode as it is against its kernels under test, in the same way:
-a prompt's attention, then its matrices too.  --ahead, Nemotron 3.5 Lightning's alone: exact and
+turn, then a clock on both.  --next: fast mode as it was against
+its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits too, which is the
+engine's way, and that without the Q6_K matrices of 1,024 rows.  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -51,12 +52,13 @@ WHOLE = 420         # and for all of them
 NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,670 and 24
 HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (3, "pages of 2 MiB, in the GPU's L2 cache"),
        (35, "the same, most of them the GPU's own: the engine's way"), (39, "the same, and light barriers between launches"), (0, "as in job 4, again"))
-KERNELS = ((35, "the engine as it is"), (43, "the kernels under test"), (35, "the engine as it is, again"), (43, "the kernels under test, again"))
+KERNELS = ((547, "exact mode as it was"), (35, "the engine as it is"), (547, "exact mode as it was, again"), (35, "the engine as it is, again"))
 MODES = ((35, "exact mode"), (51, "fast mode"), (35, "exact mode, again"), (51, "fast mode, again"))
 OWN = ((51, "fast mode"), (19, "fast mode, its memory for both"), (35, "exact mode"), (3, "exact mode, its memory for both"))
-TILES = ((51, "fast mode"), (59, "fast mode with the x86-64 engine's kernels and tiles"), (51, "fast mode, again"), (59, "the x86-64 engine's, again"))
-NEXT = ((51, "fast mode"), (115, "a prompt's attention with the kernels under test"), (243, "and its matrices in 8 bits"),
-        (51, "fast mode, again"), (115, "the attention, again"), (243, "and the matrices, again"))
+TILES = ((563, "fast mode as it was"), (59, "fast mode with the x86-64 engine's kernels and tiles"), (563, "fast mode as it was, again"), (59, "the x86-64 engine's, again"))
+NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer kernels"), (51, "and its matrices in 8 bits: the engine as it is"),
+        (1075, "but the Q6_K matrices of 1,024 rows in 16 bits"),
+        (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
@@ -274,10 +276,10 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
 
 def options(ap):
     one = ap.add_mutually_exclusive_group()
-    one.add_argument("--kernels", action="store_true", help="the engine as it is against the kernels under test")
+    one.add_argument("--kernels", action="store_true", help="exact mode as it was against the engine as it is")
     one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
-    one.add_argument("--tiles", action="store_true", help="fast mode against the x86-64 engine's kernels and tiles")
-    one.add_argument("--next", action="store_true", help="fast mode against its kernels under test")
+    one.add_argument("--tiles", action="store_true", help="fast mode as it was against the x86-64 engine's kernels and tiles")
+    one.add_argument("--next", action="store_true", help="fast mode as it was against its newer kernels")
     one.add_argument("--ahead", action="store_true", help="both modes, and with the experts' rows fetched ahead (Nemotron 3.5 Lightning)")
     one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 

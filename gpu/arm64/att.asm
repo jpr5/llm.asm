@@ -24,7 +24,9 @@
 ;   it (f16p.asm), k_att128f's f32; k_att256: 0x8400, f32
 ; ============================================================================
 %include "sass_sm86.inc"
+%ifndef ATT_IN_PACK                             ; (the x86-64 pack has these macros already: kq128_code.inc)
 %include "sass_qwen35_ext.inc"
+%endif
 %ifndef F32_ZERO
 %define F32_ZERO 0
 %endif
@@ -33,6 +35,7 @@
 %define A_NLIMIT    0xc0a00000                  ; -5: an exponent that m has to follow
 %define A_NINF      0xff800000
 
+%ifnmacro HMMA_B_ADDRESS
 %macro HMMA_B_ADDRESS 6                         ; to, base, row, value, values a row, six registers
     S_SHF_R_U32_I       (%6+0), %3, 4, CTRL_ALU(6)
     S_LOP3_I            (%6+1), %3, 7, LOP3_AND, CTRL_ALU(6)
@@ -49,6 +52,7 @@
     S_IADD3_R           (%6+0), (%6+0), (%6+3), (%6+5), CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   %1, (%6+0), 1, %2, CTRL_ALU(6)
 %endmacro
+%endif
 
 ; Registers.  Q 0 .., 4 for each 16 channels; the sums after it, 8 for each; then
 ; what comes from shared memory (AL), what goes there next (AG), the scores (AS)

@@ -71,7 +71,7 @@ def main():
     print(out)
     names = e.kernel_names()
     new = [any(names[l["at"]] == "k_x_attn_p" for l in m.list) for m in machines]
-    t.check("--kernels: the engine as it is and with the kernels under test, in turn", rc == 0 and not left and new == [False, True, False, True, False, True] and
+    t.check("--kernels: the engine as it is and with the kernels under test, in turn", rc == 0 and not left and new == [False, True] * 3 and
             all({k for k, n in m.how.items() if n > 1 << 30} == {(True, "own")} for m in machines) and
             re.search(r"k_x_gs_q4k +108 x .* its weights at \d+ GB/s", out) and re.search(r"k_x_gr_q4k +126 x .* its weights at \d+ GB/s", out), (new, out))
     other = list(tokens)
@@ -82,7 +82,7 @@ def main():
     new = [any(names[l["at"]] == "k_fused_qk_rope_gqa_f16" for l in m.list) for m in machines]
     t.check("--fast: exact mode and fast mode in turn, which may write other tokens", rc == 0 and not left and new == [False, True] * 3 and
             "1 of 4 answers differ" in out and out.count("its answers are exact mode's") == 2 and out.count("next to nothing: 1.00 us") == 2 and
-            "k_gemm_q4_k_hmma_sm86" in out and "  19456 x 2560 " in out, (new, out))
+            "k_kq4_glu_128" in out and "  19456 x 2560 " in out, (new, out))
     machines = [gpu() for _ in range(6)]
     rc, out, log, left = t.job(program, list(machines), pace, [file, "--own"], 0)
     print(out)
@@ -95,14 +95,19 @@ def main():
     small = [sum(names[l["at"]] == "k_gemm_q4_k_hmma_sm86" and l["grid"] == (8, 304, 1) for l in m.list) for m in machines]
     t.check("--tiles: a chunk's matrices in small tiles and in large ones, in turn", rc == 0 and not left and new == [False, True] * 3 and
             small == [36 * 3 * ask.ROUNDS, 0] * 3 and "fast mode alone" in out and "exact mode wrote" not in out and out.count(" 19456 x 2560    36 x ") >= 4 and "T products/s" in out, (new, small, out))
-    machines = [gpu() for _ in range(8)]
+    machines = [gpu() for _ in range(10)]
     rc, out, log, left = t.job(program, list(machines), pace, [file, "--next"], 0)
     print(out)
     new = [{names[l["at"]] for l in m.list} & {"k_att128", "k_att128f", "k_causal_gqa_hmma_batch_f16_outf16", "k_gemm_q4_k_hmma_sm86", "k_kq4_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}
            for m in machines]
     ways = [{"k_causal_gqa_hmma_batch_f16_outf16", "k_gemm_q4_k_hmma_sm86"}, {"k_att128", "k_gemm_q4_k_hmma_sm86"}, {"k_att128f", "k_kq4_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}]
-    t.check("--next: a prompt's attention with the present kernel and the new one, then its matrices in 8 bits too, in turn", rc == 0 and not left and
-            new[:6] == ways * 2 and new[6] == ways[0] and new[7] in ways[1:] and "fast mode alone" in out, (new, out))
+    ways += [ways[2]]
+    t.check("--next: a prompt's attention with the older kernel and the new one, then its matrices in 8 bits too, in turn", rc == 0 and not left and
+            new[:8] == ways * 2 and new[8] == ways[0] and new[9] in ways[1:] and "fast mode alone" in out, (new, out))
+    rows = [{(names[l["at"]], l["grid"]) for l in m.list if names[l["at"]] in ("k_kq6_imma_128", "k_gemm_q6_k_hmma_sm86")} for m in machines]
+    few = [any(n == "k_gemm_q6_k_hmma_sm86" and g[1] == 16 for n, g in r) for r in rows]
+    t.check("the last of the four: Q6_K matrices of 1,024 rows as f16, no other", few[:8] == [True, True, False, True] * 2 and
+            {g[1] for n, g in rows[3] if n == "k_gemm_q6_k_hmma_sm86"} == {16}, rows)
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
     t.check("a wrong token ends it", rc == 1 and "OTHER TOKENS than" in out and len(left) == 1, out)
     rc, out, log, left = t.job(program, [gpu(), gpu(runs=4000), gpu()], pace, [file], 0)
@@ -122,11 +127,12 @@ def main():
            for m in machines]
     t.check("Qwen3.5-4B, --tiles: Qwen3's kernels and its own, in turn", rc == 0 and new[0][0] > 0 and new == [[new[0][0], 0], [0, new[0][0]]] * 3 and
             out.count("  9216 x 2560 ") >= 4, (new, out))
-    rc, out, machines = ask_test.second(d, program, image, pace, ["--next"], pace.NAMES, 8)
+    rc, out, machines = ask_test.second(d, program, image, pace, ["--next"], pace.NAMES, 10)
     new = [{names[l["at"]] for l in m.list} & {"k_att256", "q35_k_flash256_half", "q35_k_gemm_q5k_hmma_t", "k_gemm_q4_k_hmma_sm86", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"} for m in machines]
     ways = [{"q35_k_flash256_half", "q35_k_gemm_q5k_hmma_t", "k_gemm_q4_k_hmma_sm86"}, {"k_att256", "q35_k_gemm_q5k_hmma_t", "k_gemm_q4_k_hmma_sm86"},
             {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}]
-    t.check("Qwen3.5-4B, --next: the same", rc == 0 and new[:6] == ways * 2 and new[6] == ways[0] and new[7] in ways[1:] and "fast mode alone" in out, (new, out))
+    ways += [ways[2]]
+    t.check("Qwen3.5-4B, --next: the same", rc == 0 and new[:8] == ways * 2 and new[8] == ways[0] and new[9] in ways[1:] and "fast mode alone" in out, (new, out))
 
     rc, out, machines = ask_test.oss(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_h_attn_1bw" for l in m.list) for m in machines]

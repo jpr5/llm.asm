@@ -1376,7 +1376,8 @@ pair_q4k:
 2:      mov     x0, #0
         UNFRAME
 
-// glu8_ok(): g_glu8 = 1 when every matrix after a SwiGLU is one that reads its 8-bit rows (fast.s)
+// glu8_ok(): g_glu8 = 1 when every gate and up is in Q4_K (no Blackwell GPU has run the others' one launch) and
+// every matrix after a SwiGLU is one that reads its 8-bit rows (fast.s)
 glu8_ok:
         FRAME
         LADR    x19, g_t
@@ -1385,6 +1386,19 @@ glu8_ok:
         mov     x21, #1
 1:      cbz     x20, 9f
         mov     x0, x19
+        LADR    x1, n_gate
+        mov     x2, #15
+        bl      named
+        cbnz    x0, 3f
+        mov     x0, x19
+        LADR    x1, n_up0
+        mov     x2, #13
+        bl      named
+        cbz     x0, 4f
+3:      ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q4_K
+        csel    x21, x21, xzr, eq
+4:      mov     x0, x19
         LADR    x1, n_down
         mov     x2, #15
         bl      named

@@ -10,6 +10,11 @@ pack_table:
         .word   48, 0x400, 256, 1
         .quad   i_quant, 0, 0
         .word   0, 0xffffffff, 0x2, 0, 0, 0
+        .word   9, 0xffffffff, 0x1, 0x4, 0x8, 0
+        .quad   KO_k_f16p
+        .word   48, 0x400, 256, 1
+        .quad   a_f16p, 0, 0
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
         .word   3, 0xc, 0x10, 0x1800, 0x8, 0
         .quad   KO_k_kq4_glu_128
         .word   232, 0xd000, 256, 1

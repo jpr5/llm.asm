@@ -322,9 +322,9 @@ gpu_family() {
 	[ -n "${GPU_FAMILY:-}" ] || return 0
 	_form=gpu-$GPU_FAMILY
 	case $GPU_FAMILY in
-	nvidia-ga10x|nvidia-ad10x) ;;
+	nvidia-ga10x|nvidia-ad10x|nvidia-gb20x) ;;
 	nvidia-gb20x-cc) _form=confidential-nvidia-gb20x GB20X_CC=595; export GB20X_CC ;;
-	*) die "GPU_FAMILY is nvidia-ga10x, nvidia-ad10x or nvidia-gb20x-cc" ;;
+	*) die "GPU_FAMILY is nvidia-ga10x, nvidia-ad10x, nvidia-gb20x or nvidia-gb20x-cc" ;;
 	esac
 	has_form "$_form" || die "row $ROW has no form $_form in models.tsv (forms: $R_FORMS)"
 	: "${RAW_ARCH:=amd64}"

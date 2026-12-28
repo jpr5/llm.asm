@@ -559,7 +559,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
-| AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | **built and run** (g5.xlarge, g6.xlarge and g6e.xlarge, us-west-2; [below](#on-awss-gpu-instances)) |
+| AWS | none: g5, g6, g6e, g7 and g7e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | **built and run** (g5.xlarge, g6.xlarge, g6e.xlarge, g7.2xlarge and g7e.2xlarge, us-west-2; [below](#on-awss-gpu-instances)) |
 | AWS | none: the no-OS CPU image on Intel, AMD and Graviton, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS CPU image | **built and run** (c7i, c7a and c7g.xlarge, us-west-2; [below](#on-awss-cpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 | Google | the same machine with the no-OS GPU image | no: Google's virtual TPM | `google-vtpm`, with the GPU's session too | on a card, not released ([below](#the-no-os-image-with-a-gpu-in-confidential-mode)) |
@@ -1190,7 +1190,7 @@ How to use it: [RECEIPTS.md](RECEIPTS.md#receipts-of-the-no-os-image).
 ### On AWS's GPU instances
 
 The no-OS GPU image ([gpu/README.md](../gpu/README.md#the-bare-metal-gpu-image-bm_gpu)) attests with NitroTPM on EC2's g5
-(A10G), g6 (L4) and g6e (L40S).  It ran on all three ([Tested](#tested)).  Only our own code and
+(A10G), g6 (L4), g6e (L40S), g7 (RTX PRO 4500 Blackwell) and g7e (RTX PRO 6000 Blackwell).  It ran on all five ([Tested](#tested)).  Only our own code and
 NVIDIA's firmware start there: no operating system and no NVIDIA driver (`x86/baremetal/platform/nitro.asm`).
 
 **Step by step**, from the start to the replay on a CPU: [ATTESTED-GPU.md](ATTESTED-GPU.md).
@@ -1454,6 +1454,10 @@ mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
 - Muse Glimmer 1.5 30B and Qwen4-35B-A3B again, December 27, 2026: private AMIs built from 0945ab11 with the release's own scripts, each on a
   g5.xlarge, a g6.xlarge and a g6e.xlarge.  Passed on each: the evidence, with the instance's id; the five recorded answers; one receipt with its
   evidence.  Refused: the other images' files, and offline another request.  Muse Glimmer also proved itself in fast mode, on the g6.xlarge.
+- Qwen3-4B on NVIDIA's Blackwell cards, a g7.2xlarge (RTX PRO 4500) and a g7e.2xlarge (RTX PRO 6000), us-west-2, December 28, 2026: a private AMI
+  built from a3ce40fc with the release's own scripts, over HTTPS, with `tie start`, `tie verify` and `tie stop` on a Mac.  Passed on both: the evidence with
+  the instance's id, two answers with evidence for their receipts, and the five recorded answers.  Not tried there: a changed image or answer, a reboot,
+  many people at once.
 - The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
   December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of
   2.5 GB in 8 GB of memory, serving 56, 50 and 58 seconds after the instance was asked for.  `tie verify` on a Mac passed with

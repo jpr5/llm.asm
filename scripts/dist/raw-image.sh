@@ -18,7 +18,7 @@
 #                  baremetal-a64-tls; amd64 with ATTEST=1 make baremetal-x86-tls, else make
 #                  baremetal-x86-nitro-tls.  It needs a BUILD_MANIFEST and a Linux host, x86-64 or ARM64
 #   STEPS="build" (default), or any of: build pack sign upload
-#   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x|nvidia-gb20x-cc   the row's no-OS GPU image of that
+#   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x|nvidia-gb20x|nvidia-gb20x-cc   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
 #                  tie build --row ROW --form gpu --gpu FAMILY builds
 #                  it as build/dist/ROW/gpu/PROJECT-ROW-vVERSION-amd64-FAMILY.img

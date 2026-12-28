@@ -864,6 +864,8 @@ func TestStartNoOS(t *testing.T) {
 			[]string{"--image-id ami-77", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
 		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G, 24 GB, no operating system.  It is not a confidential VM\n", "$1.03"}, []string{"g5.xlarge", "Throughput=437"}},
 		{"g6e.xlarge", "aws", fast, []string{"--gpu", "g6e.xlarge", "--dry-run"}, true, []string{"NVIDIA L40S, 48 GB, no operating system.  It is not a confidential VM\n", "$1.89"}, []string{"g6e.xlarge", "Throughput=600"}},
+		{"g7.2xlarge", "aws", fast, []string{"--gpu", "g7.2xlarge", "--dry-run"}, true, []string{"NVIDIA RTX PRO 4500 Blackwell, 32 GB, no operating system.  It is not a confidential VM\n", "$2.55"}, []string{"g7.2xlarge", "Throughput=600"}},
+		{"g7e.2xlarge", "aws", fast, []string{"--gpu", "g7e.2xlarge", "--dry-run"}, true, []string{"NVIDIA RTX PRO 6000 Blackwell, 96 GB, no operating system.  It is not a confidential VM\n", "$3.40"}, []string{"g7e.2xlarge", "Throughput=600"}},
 		{"g5.2xlarge", "aws", fast, []string{"--gpu", "g5.2xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.2xlarge"}},
 		{"any", "aws", fast, []string{"--gpu", "auto", "--dry-run"}, false, []string{"--image needs --gpu with a machine type"}, nil},
 		{"four GPUs", "aws", fast, []string{"--gpu", "g6.12xlarge", "--dry-run"}, false, []string{"with one GPU"}, nil},

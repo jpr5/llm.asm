@@ -2,7 +2,7 @@
 # public-amis.sh [--dry-run] ROW[:ARCH[:FAMILY]]... -- make a release's AMIs
 # public, as many as the account's public AMI quota allows, in the order
 # given. ARCH is arm64 (default) or amd64; FAMILY (nvidia-ga10x,
-# nvidia-ad10x) names a no-OS GPU image's AMI, PROJECT-ROW-vVERSION-amd64-
+# nvidia-ad10x, nvidia-gb20x) names a no-OS GPU image's AMI, PROJECT-ROW-vVERSION-amd64-
 # FAMILY. The release workflow never passes a GPU AMI: those are made public
 # by hand or by the GPU workflow (gpu-amis.yml) once they answered on their
 # GPUs. The release workflow passes the arm64 rows

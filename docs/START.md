@@ -136,7 +136,8 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 - **On Google Cloud `--gpu` is a confidential VM whose GPU is in confidential mode too,** and NVIDIA vouches for the GPU: [step by step](CONFIDENTIAL-GPU.md).  No release has its image yet, so it needs [one of your own](CONFIDENTIAL-GPU.md#an-image-of-your-own).
 - **On AWS with `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - **Models with `--gpu`:** `qwen3-4b` and `qwen3.5-4b`.  From v0.8.9 on also `gpt-oss-20b`, `gemma-4-26b-a4b-it` and, on the L40S, `qwen3.8-27b`.  From v0.9.0 on also `qwen4-35b-a3b` and `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
-- `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
+- **On NVIDIA's Blackwell cards,** from the release after v0.9.0 on: `qwen3-4b` on g7 and g7e, `qwen3.5-4b` on g7e, and `gemma-4-26b-a4b-it` on g7.  These machines start at `2xlarge`.
+- `--gpu` takes g5, g6, g6e, g7 and g7e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
 - **`--gpu auto` takes the machine that suits the model:** the cheapest one whose card writes 20 tokens a second or more with it.  A card that hasn't run the model is refused, and `start` says which have.
 
 | cloud | machine | about | default place |
@@ -146,9 +147,11 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.84 an hour | [us-west-2](#where-it-runs-on-aws) |
 | aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.03 an hour | us-west-2 |
 | aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.89 an hour | us-west-2 |
+| aws `--gpu g7.2xlarge` | g7.2xlarge, one NVIDIA RTX PRO 4500 Blackwell | $2.55 an hour | us-west-2 |
+| aws `--gpu g7e.2xlarge` | g7e.2xlarge, one NVIDIA RTX PRO 6000 Blackwell | $3.39 an hour | us-west-2 |
 | google `--gpu g4-standard-48` | g4-standard-48 (AMD), one NVIDIA RTX PRO 6000 | $5.03 an hour, $2.02 with `--spot` | us-central1-f |
 
-On AWS with `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk is ordered with 600 MB/s, for about $0.03 an hour, which is in the price above.  A g5.xlarge or g5.2xlarge can't read more than 437 MB/s, so it gets that, for $0.02.  The small machines (`xlarge`, and `2xlarge` of g5, g6 and g6e) read that fast only in bursts, half an hour a day by AWS's word, and then 87 to 250 MB/s.  That's enough for a start; a machine that you restart many times a day may start slower ([AWS's table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)).  It needs an `aws` tool from May 2025 or later.
+On AWS with `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk is ordered with 600 MB/s, for about $0.03 an hour, which is in the price above.  A g5.xlarge or g5.2xlarge can't read more than 437 MB/s, so it gets that, for $0.02.  The small machines (`xlarge`, and `2xlarge` of g5, g6, g6e and g7e) read that fast only in bursts, half an hour a day by AWS's word, and then 87 to 250 MB/s.  That's enough for a start; a machine that you restart many times a day may start slower ([AWS's table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)).  It needs an `aws` tool from May 2025 or later.
 
 ## With an NVIDIA GPU, without a proof
 

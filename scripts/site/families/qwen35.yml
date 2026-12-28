@@ -78,6 +78,8 @@ gpu:
   label: Qwen3.5-4B (4-bit)
   g5_status: tested   # both as printed, v0.8.2, Dec 22
   g6_status: tested
+  g7_type: g7e.2xlarge
+  g7_card: RTX PRO 6000 Blackwell, 96 GB
   exact_note: "Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter."
 container:
   image: server-qwen3.5-2b-q8_0
@@ -170,7 +172,7 @@ licence:
   - TIE itself is MIT.
 limits:
   - "On a Mac with Apple silicon, [the Mac download](/developers/#mac) runs Qwen3.5-4B (4-bit) on the Mac's own GPU, by name: `tie-serve qwen3.5-4b-q4_k_m`.  macOS 26 or newer; tested on an M5 Max so far."
-  - "The ready-made bare-metal images are of Qwen3.5-4B, for CPUs and for NVIDIA's A10G, L4 and L40S, and of Qwen3.8-27B for the L40S.  Other sizes build for a GPU with `tie build --gpu`.  On a GPU, one request at a time."
+  - "The ready-made bare-metal images are of Qwen3.5-4B, for CPUs and for NVIDIA's A10G, L4, L40S and RTX PRO 6000 Blackwell, and of Qwen3.8-27B for the L40S.  Other sizes build for a GPU with `tie build --gpu`.  On a GPU, one request at a time."
   - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
   - Qwen3.5-2B and 4B run from their GGUF files. Qwen3.5-9B shares the 4B's attention layout; its file hasn't been run yet.
   - The context goes up to what a GGUF file says (`CTX_LEN`, default 8,192, less where the free memory holds less). On an NVIDIA A10G, L4 and L40S Qwen3.5-4B has answered questions about texts of up to 262,000 tokens in fast mode and 65,000 in exact mode ([how well](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#contexts-that-ran)). On a CPU, past 20,000 tokens hasn't been tested.

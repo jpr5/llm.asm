@@ -161,8 +161,8 @@ func (b *Build) prepare() error {
 		if len(b.Raw)+len(b.Disks) == 0 {
 			return refuse("--ami makes an AMI of a disk: give --raw or --gpu FAMILY too")
 		}
-		if slices.Contains(b.Raw, "amd64"+forCVM) || slices.Contains(b.Disks, gpuBlackwell) {
-			return refuse("--ami is for the disks arm64, amd64, nvidia-ga10x and nvidia-ad10x")
+		if slices.Contains(b.Raw, "amd64"+forCVM) {
+			return refuse("--ami is for the disks arm64, amd64 and those of --gpu")
 		}
 		var err error
 		if b.amazon, err = newAmazon(); err != nil {

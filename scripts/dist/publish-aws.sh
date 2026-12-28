@@ -32,7 +32,7 @@
 #   DEPRECATE_AFTER_DAYS  days until each AMI's deprecation time (default
 #                     365; 0: leave AWS's own). A deprecated AMI still
 #                     launches by id; it only drops out of default listings.
-#   GPU_FAMILY        nvidia-ga10x or nvidia-ad10x: the row's no-OS GPU image
+#   GPU_FAMILY        nvidia-ga10x, nvidia-ad10x or nvidia-gb20x: the row's no-OS GPU image
 #                     of that family (tie build --form gpu; config.sh
 #                     gpu_family), amd64, as the AMI PROJECT-ROW-vVERSION-
 #                     amd64-FAMILY; refused unless it carries NVIDIA's
@@ -118,6 +118,7 @@ nvidia-gb20x-cc) die "AWS gives no GPU in confidential mode: this image is Googl
 '') GPU_DESC="" ;;
 nvidia-ga10x) GPU_DESC=", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 nvidia-ad10x) GPU_DESC=", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
+nvidia-gb20x) GPU_DESC=", NVIDIA RTX PRO 4500 and 6000 Blackwell (g7, g7e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 esac
 case $R_MODEL in muse-glimmer-*) POLICY=", under Meta's usage policy" ;; *) POLICY="" ;; esac
 DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC$POLICY, raw image sha256 $ISHA"

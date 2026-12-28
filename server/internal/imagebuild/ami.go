@@ -23,6 +23,7 @@ const amiTries = 240 // an hour
 var gpuCards = map[string]string{
 	"nvidia-ga10x": ", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence",
 	"nvidia-ad10x": ", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence",
+	gpuBlackwell:   ", NVIDIA RTX PRO 4500 and 6000 Blackwell (g7, g7e), with NVIDIA's GSP firmware under NVIDIA's licence",
 }
 
 type amazon struct{ region, bucket, tool string }

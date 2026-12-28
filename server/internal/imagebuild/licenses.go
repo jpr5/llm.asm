@@ -38,7 +38,7 @@ func copyrightLine() string {
 	return strings.Join(l, "; ")
 }
 
-func (b *Build) notice(form string, https bool) string {
+func (b *Build) notice(form string, https, gpu bool) string {
 	quant := strings.ToUpper(b.report.Quant)
 	rev := "(revision not recorded)"
 	if b.baseRev != "" {
@@ -58,21 +58,25 @@ func (b *Build) notice(form string, https bool) string {
 	if https {
 		s += "\n" + text("tls")
 	}
+	if gpu {
+		s += "\n" + text("gpu-disk")
+	}
 	return s + "\n" + text("user")
 }
 
 // licenses are the files of /licenses.
 func (b *Build) licenses(form string, manifest []byte) []layerFile {
-	return b.licensesOf(form, manifest, false)
+	return b.licensesOf(form, manifest, false, false)
 }
 
-// diskLicenses are those of a disk with this boot file, which can have the works of its HTTPS in it (shared/tls).
-func (b *Build) diskLicenses(efi, manifest []byte) []layerFile {
-	return b.licensesOf("raw", manifest, verify.HasHTTPS(efi))
+// diskLicenses are those of a disk with this boot file, which can have the works of its HTTPS in it (shared/tls), and
+// for a GPU the files that start it.
+func (b *Build) diskLicenses(efi, manifest []byte, gpu bool) []layerFile {
+	return b.licensesOf("raw", manifest, verify.HasHTTPS(efi), gpu)
 }
 
-func (b *Build) licensesOf(form string, manifest []byte, https bool) []layerFile {
-	l := []layerFile{{name: "NOTICE.TXT", b: []byte(b.notice(form, https))}, {name: "MIT-LLMASM.TXT", b: []byte(licenseText("MIT-llm.asm"))},
+func (b *Build) licensesOf(form string, manifest []byte, https, gpu bool) []layerFile {
+	l := []layerFile{{name: "NOTICE.TXT", b: []byte(b.notice(form, https, gpu))}, {name: "MIT-LLMASM.TXT", b: []byte(licenseText("MIT-llm.asm"))},
 		{name: "APACHE-2.0.TXT", b: []byte(licenseText("Apache-2.0"))}, {name: "WEIGHTS-LICENSE.TXT", b: b.license}, {name: "BUILD.JSON", b: manifest}}
 	if form == "server" || form == "gpu-container" || https {
 		l = append(l, layerFile{name: "GO-LICENSE.TXT", b: []byte(licenseText("BSD-3-Clause-Go"))})

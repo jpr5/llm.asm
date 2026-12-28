@@ -148,7 +148,7 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 
 | | |
 |---|---|
-| **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud.  On AWS also gpt-oss-20b, Gemma 4 26B-A4B and, on the L40S, Qwen3.8-27B, and from v0.9.0 on Qwen4-35B-A3B and Muse Glimmer 1.5 30B: [gpu/README.md](gpu/README.md#ready-made-images) |
+| **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud.  On AWS also gpt-oss-20b, Gemma 4 26B-A4B and, on the L40S, Qwen3.8-27B, and from v0.9.0 on Qwen4-35B-A3B and Muse Glimmer 1.5 30B.  From the release after v0.9.0 on also [NVIDIA's Blackwell cards](docs/ATTESTED-GPU.md#1-start-it) on AWS, for three models: [gpu/README.md](gpu/README.md#ready-made-images) |
 | **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, and from v0.8.9 on for Muse Glimmer and Gemma 4 31B, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Gemma 4 26B-A4B's and Lightning's also run on an RTX PRO 4500 Blackwell.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
 | **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Qwen3-4B's is ready-made from v0.8.7 on, Qwen3-8B's you build yourself: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
@@ -174,7 +174,6 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 ## What's next
 
-- **Ready-made images with no operating system for NVIDIA Blackwell**
 - **Proof from the chip makers for a GPU server,** on NVIDIA's Blackwell cards in confidential mode
 
 Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/issues/new).

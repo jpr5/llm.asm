@@ -94,7 +94,7 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	id := sha256.New()
 	fmt.Fprintf(id, "%s %s ", part.SHA256, modelSHA)
 	id.Write(manifest)
-	for _, f := range b.diskLicenses(efi, manifest) {
+	for _, f := range b.diskLicenses(efi, manifest, false) {
 		files = append(files, diskBytes("LICENSES", f.name, f.b))
 	}
 	d := newFatDisk(bytes, [16]byte(id.Sum(nil)), when)

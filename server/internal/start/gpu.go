@@ -13,16 +13,19 @@ import (
 type card struct {
 	cloud  string
 	kind   string // the first part of a machine type
+	least  string // the smallest machine with the card, which start takes by itself
 	name   string
 	gb     int
 	family string // of the image without an operating system
 }
 
 var cards = []card{
-	{"aws", "g5", "NVIDIA A10G", 24, "nvidia-ga10x"},
-	{"aws", "g6", "NVIDIA L4", 24, "nvidia-ad10x"},
-	{"aws", "g6e", "NVIDIA L40S", 48, "nvidia-ad10x"},
-	{"google", "g4", "NVIDIA RTX PRO 6000 Blackwell", 96, "nvidia-gb20x-cc"}, // in confidential mode
+	{"aws", "g5", "g5.xlarge", "NVIDIA A10G", 24, "nvidia-ga10x"},
+	{"aws", "g6", "g6.xlarge", "NVIDIA L4", 24, "nvidia-ad10x"},
+	{"aws", "g6e", "g6e.xlarge", "NVIDIA L40S", 48, "nvidia-ad10x"},
+	{"aws", "g7", "g7.2xlarge", "NVIDIA RTX PRO 4500 Blackwell", 32, "nvidia-gb20x"},
+	{"aws", "g7e", "g7e.2xlarge", "NVIDIA RTX PRO 6000 Blackwell", 96, "nvidia-gb20x"},
+	{"google", "g4", googleG4, "NVIDIA RTX PRO 6000 Blackwell", 96, "nvidia-gb20x-cc"}, // in confidential mode
 }
 
 // googleG4 is the one machine of Google's that gives a card in confidential mode to a confidential VM.
@@ -45,13 +48,7 @@ func cardOf(kind string) (card, bool) {
 	return cards[i], true
 }
 
-// size is the machine that start takes by itself for the card.
-func (c card) size() string {
-	if c.cloud == "google" {
-		return googleG4
-	}
-	return c.kind + ".xlarge"
-}
+func (c card) size() string { return c.least }
 
 func (c card) String() string { return fmt.Sprintf("%s (%s)", c.size(), c.name) }
 
@@ -71,10 +68,14 @@ func Family(size string) (family, name string, tested bool, err error) {
 	default:
 		return "", "", false, fmt.Errorf("--gpu %q: a machine type with one GPU, for example g6.xlarge, or auto", size)
 	}
-	if c, ok := cardOf(kind); ok && c.cloud == "aws" {
-		return c.family, fmt.Sprintf("%s, %d GB", c.name, c.gb), n == "xlarge", nil
+	c, ok := cardOf(kind)
+	if !ok || c.cloud != "aws" {
+		return "", "", false, fmt.Errorf("--gpu %q: g5, g6, g6e, g7 or g7e", size)
 	}
-	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
+	if n == "xlarge" && c.size() != size {
+		return "", "", false, fmt.Errorf("--gpu %q: the smallest one with this card is %s", size, c.size())
+	}
+	return c.family, fmt.Sprintf("%s, %d GB", c.name, c.gb), size == c.size(), nil
 }
 
 // cloudHas: s.Size is a machine with a card, and of its cloud.
@@ -174,7 +175,10 @@ func Others(s *Server) (out []string) {
 			continue
 		}
 		for _, k := range i.Cards {
-			c, _ := cardOf(k)
+			c, ok := cardOf(k)
+			if !ok {
+				continue
+			}
 			o := &Server{Kind: s.Kind, Cloud: s.Cloud, Model: s.Model, Size: c.size()}
 			if _, err := gpuImage(l, o); err == nil && kindOf(s.Size) != k {
 				out = append(out, o.Size)
@@ -187,8 +191,8 @@ func Others(s *Server) (out []string) {
 
 // diskMBs is how fast the disk of a machine with a GPU reads that s orders, in MB/s. A start is mostly reading the model.
 // On December 25, 2026 more than 600 brought nothing: AWS hands a new disk its image no faster. And no more than
-// the machine reads: a g5.xlarge or g5.2xlarge up to 437 (EbsOptimizedInfo), the small g6 and g6e up to 625, both in
-// bursts of half an hour.
+// the machine reads: a g5.xlarge or g5.2xlarge up to 437 (EbsOptimizedInfo), the small g6, g6e and g7e up to 625, in
+// bursts of half an hour, and a g7.2xlarge up to 1,000.
 func diskMBs(s *Server) int {
 	if s.Size == "g5.xlarge" || s.Size == "g5.2xlarge" {
 		return 437
@@ -200,9 +204,10 @@ func diskMBs(s *Server) int {
 const OwnDiskGB = 100
 
 func gpuPrice(s *Server) (float64, string) {
-	kind, n, _ := strings.Cut(s.Size, ".")
+	kind, _, _ := strings.Cut(s.Size, ".")
+	c, _ := cardOf(kind)
 	price, gp3 := cardPrice(kind, s.Region), awsPrices[s.Region].gp3
-	if price == 0 || n != "xlarge" {
+	if price == 0 || s.Size != c.size() {
 		return 0, ""
 	}
 	disk := gp3 * (float64(s.DiskGB) + math.Max(0, float64(diskMBs(s)-125))/2) / 730 // 125 MB/s are free, each one more costs half a GB

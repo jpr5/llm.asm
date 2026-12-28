@@ -8,7 +8,7 @@ You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS sign
 
 - `tie`, from v0.8.7 on: [get it, and check its signature](START.md#get-tie).
 - An AWS account, and its tool `aws`, signed in, from May 2025 or later.
-- Room for 4 vCPUs of "Running On-Demand G and VT instances" in us-west-2, the region where our images are ([about regions](START.md#where-it-runs-on-aws)).  AWS's default is 0, and it decides about more, so ask first.  `tie` looks before it creates anything, and says where to ask.
+- Room for 4 vCPUs, on a G7 or G7e 8, of "Running On-Demand G and VT instances" in us-west-2, the region where our images are ([about regions](START.md#where-it-runs-on-aws)).  AWS's default is 0, and it decides about more, so ask first.  `tie` looks before it creates anything, and says where to ask.
 - The region's default VPC, or [a subnet of yours](START.md#in-a-companys-aws-account), and [the rights](START.md#in-a-companys-aws-account).
 - `jq` and `curl`.  For the last check also Docker, with 5 GB of room on the disk.
 
@@ -33,10 +33,14 @@ AWS vouches that this machine started this image, with nothing else in it, and t
 | `g6.xlarge` | L4 | $0.84 an hour | `tie-ROW-vVERSION-amd64-nvidia-ad10x` |
 | `g6e.xlarge` | L40S | $1.89 an hour | the same |
 | `g5.xlarge` | A10G | $1.03 an hour | `tie-ROW-vVERSION-amd64-nvidia-ga10x` |
+| `g7.2xlarge` | RTX PRO 4500 Blackwell | $2.55 an hour | `tie-ROW-vVERSION-amd64-nvidia-gb20x` |
+| `g7e.2xlarge` | RTX PRO 6000 Blackwell | $3.39 an hour | the same |
 
 ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the image: `tie` knows its release's images, and what each has to prove.
 
-From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26B-A4B for all three cards, and Qwen3.8-27B for the L40S.  From v0.9.0 on also Qwen4-35B-A3B and Muse Glimmer 1.5 30B, for all three.  Give `--model` as `gpt-oss-20b`, `gemma-4-26b-a4b-it`, `qwen3.8-27b`, `qwen4-35b-a3b` or `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
+**The two Blackwell cards** have images from the release after v0.9.0 on: `qwen3-4b` for both, `qwen3.5-4b` for the G7e, and `gemma-4-26b-a4b-it` for the G7.  Each is for the card on which the model gave its recorded answers, and `tie` refuses the other one.
+
+From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26B-A4B for the A10G, L4 and L40S, and Qwen3.8-27B for the L40S.  From v0.9.0 on also Qwen4-35B-A3B and Muse Glimmer 1.5 30B, for the same three.  Give `--model` as `gpt-oss-20b`, `gemma-4-26b-a4b-it`, `qwen3.8-27b`, `qwen4-35b-a3b` or `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
 
 ## 2. What the check says
 
@@ -55,7 +59,7 @@ From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26
 
 The check prints three warnings about this.  [All the details](ATTESTATION.md#on-awss-gpu-instances).
 
-**You don't have to take `tie`'s word for what the image has to prove.**  The release has that as a signed file of its own.  Here it's for an L4 or L40S; for an A10G write `ga10x`:
+**You don't have to take `tie`'s word for what the image has to prove.**  The release has that as a signed file of its own.  Here it's for an L4 or L40S; for an A10G write `ga10x`, for a Blackwell card `gb20x`:
 
 ```bash
 V=v0.9.0                                              # as "tie version" says it
@@ -128,3 +132,5 @@ It asks, deletes the machine, its disk and its firewall rule, looks again, and s
 ## Run
 
 The commands on this page ran on December 24, 2026, then over plain HTTP: `tie` and Docker on an Apple silicon Mac, a g6.xlarge in us-west-2.  An answer that we changed got `NOT verified`, and after `tie stop` the check of section 3 still passed.  The images were private ones, built from the main branch, and `tie` was built to know them as a release's knows its own.  On December 25, 2026, they ran again with `tie`, the image and the server of the v0.8.7 release: 26 and 50 seconds from the command to the checked answer, and the same answer again on the Mac's CPU.  With HTTPS, `tie start`, a chat and the check of its receipt ran on December 27, 2026, on a g6.xlarge and a g5.xlarge with Qwen3-4B.  An L40S hasn't run an image with HTTPS yet.
+
+On December 28, 2026, `tie start`, `tie verify` and `tie stop` ran on a g7.2xlarge and a g7e.2xlarge with Qwen3-4B, a private image built from the source, over HTTPS.  Both gave the five recorded answers.  The Blackwell images of Qwen3.5-4B and Gemma 4 26B-A4B haven't run on a card yet.

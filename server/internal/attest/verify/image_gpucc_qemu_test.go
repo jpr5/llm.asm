@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -239,7 +241,15 @@ func TestGPUCCImage(t *testing.T) {
 				if i == 5 {
 					c.Timeout = 2 * time.Second
 				}
-				r, err := c.Post(m.URL+"/v1/chat/completions", "application/json", strings.NewReader(fmt.Sprintf(long, i%2 == 1)))
+				send := func() (*http.Response, error) {
+					return c.Post(m.URL+"/v1/chat/completions", "application/json", strings.NewReader(fmt.Sprintf(long, i%2 == 1)))
+				}
+				r, err := send()
+				if i != 5 && errors.Is(err, syscall.ECONNRESET) {
+					// QEMU's: the image drops a SYN that it has no room for, and QEMU then resets the client's side. Once more
+					t.Logf("client %d: reset, and once more", i)
+					r, err = send()
+				}
 				if err != nil {
 					if i != 5 {
 						t.Errorf("client %d: %v", i, err)

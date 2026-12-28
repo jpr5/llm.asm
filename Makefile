@@ -2632,6 +2632,7 @@ test-baremetal-tls-server-a64: tls-sources $(BM_BUILD)/tls-echo/BOOTAA64.EFI $(B
 		--model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
 	$(BM_TLS_TEST) multi $(BM_TLS_ARGS) --model-efi $(BM_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) \
 		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin
+	$(BM_TLS_TEST) https $(BM_TLS_ARGS) --model-efi $(BM_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) tiny
 test-baremetal-tls-nitro-a64: tls-sources $(BM_BUILD)/tpmsim-tls-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsim-tls-asmllm-dual/BOOTAA64.EFI $(GGUF_DIR)/gguf.json
 	cd server && TIE_ARCH=arm64 TIE_IMAGE_TLS=1 TIE_NITRO_CPU_IMAGE=$(abspath $(BM_BUILD)/tpmsim-tls-echo/BOOTAA64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BM_BUILD)/tpmsim-tls-asmllm-dual/BOOTAA64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BM_GGUF_MODELS))) TIE_FW=$(BM_FW) TIE_QEMU="$(BM_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
@@ -3819,6 +3820,7 @@ test-baremetal-tls-server-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(B
 		--run "$(X86_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
 	$(BMX_TLS_TEST) multi $(BMX_TLS_ARGS) --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) \
 		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin $(BMX_MULTI_ARGS)
+	$(BMX_TLS_TEST) https $(BMX_TLS_ARGS) --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) tiny
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS

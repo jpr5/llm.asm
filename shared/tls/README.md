@@ -44,8 +44,9 @@ Some of these machines ran an earlier build: [what ran where](REVIEW.md#what-has
 - Up to four handshakes go on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.  So a new connection waits for two steps or more while the engine works, and that wait isn't taken off its time.
 - With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../docs/ATTESTATION.md#evidence-without-a-token)).
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A client has 30 seconds for its hello, its answer to the handshake and the request, and as many again for each of the two times that it waits for the server: 90 at the most.
+- At most 128 records of a connection are read in each round, and the rest wait for the next one.  A client whose records are 1 kB or longer doesn't notice: TCP takes no more than 128 kB from it at a time.  Without that, records of one byte would hold up other people's answers.
 - A client that sends more than 32 records without text, such as new keys over and over, is refused.
-- When a connection ends, its memory is cleared, and its request too, in both places where it was.  The stack is cleared after every call into rustls and HACL\*.  The answer's text and what the engine keeps of a conversation are in the engine's memory, as in the images without HTTPS.
+- When a connection ends, its memory is cleared, and its request too, in both places where it was.  The stack and the vector registers are cleared after every call into rustls and HACL\*.  The answer's text and what the engine keeps of a conversation are in the engine's memory, as in the images without HTTPS.
 
 ```bash
 make tls-sources    # the sources, the crates and the compiler, each by its sha256

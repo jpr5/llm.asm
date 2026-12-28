@@ -14,6 +14,7 @@
 long on(void *f, const void *a, const void *b, long c);
 static uint8_t *stk;
 uint8_t *stk_top;
+uint8_t vectors[24 * 16]; /* the vector registers that a call may use, after the last one */
 uint64_t plat_unix_time(void) { return time(0); }
 
 /* The firmware, for a CPU without random numbers (TLS_TEST_RANDOM): its own are OpenSSL's */
@@ -165,6 +166,7 @@ int main(int argc, char **argv) {
 			memcpy(c->rx, t->rx, t->rxn);
 			memcpy(c->rx + t->rxn, t->rx + t->rxn, had - t->rxn); /* and what is decrypted */
 			t->rx = c->rx;
+			if (t->rxn != had && !zeros(vectors, sizeof vectors)) wrong("something stays in the vector registers");
 			if (resets != was) wrong("a client ended in tls_abort");
 			if (x == 1 && l->textn >= c->want && c->said < c->want) {
 				if (memcmp(l->text, words, c->want)) wrong("another text arrived");

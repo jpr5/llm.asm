@@ -14,7 +14,7 @@
         .if     T_SIZE != 128 || T_STATE != 0 || T_FLAGS != 4 || T_RX != 64 || T_RX_LEN != 72 || T_TX != 80 || T_TX_LEN != 88 || T_APP + 8 != 104
         .error  "struct Tcb in shared/tls/src/image.rs"
         .endif
-        .if     TS_OPEN != 2 || TF_FIN_RCVD != 1 || TF_DEAD != 16 || TCP_MAX_CONN != 32 || TCP_RAW_SIZE != 131072 || TCP_TX_SIZE != 65536 || TCP_RX_SIZE != 1114112 || TLS_INFO != 91
+        .if     TS_OPEN != 2 || TF_FIN_RCVD != 1 || TF_ACK_NOW != 8 || TF_DEAD != 16 || TCP_MAX_CONN != 32 || TCP_RAW_SIZE != 131072 || TCP_TX_SIZE != 65536 || TCP_RX_SIZE != 1114112 || TLS_INFO != 91
         .error  "the constants in shared/tls/src/image.rs"
         .endif
         .ifndef TLS_POOL                        // (a test makes it smaller)
@@ -26,8 +26,8 @@
         .global tls_guard, tls_abort, tls_pool_size, tls_cpu_name
 
 // tls_guard(x0 = function, x1 = its argument): calls it, and comes back when it does or
-// when it ends in tls_abort. The stack that it has used is cleared. The vector registers
-// are the call's to use, as in any other: v8 to v15 come back as they were, as only HACL*'s
+// when it ends in tls_abort. The stack that it has used is cleared, and the vector registers
+// that are the call's to use, as in any other: HACL*'s cipher leaves its state in both. v8 to v15 come back as they were, as only HACL*'s
 // ChaCha20-Poly1305 uses any, and tls_abort isn't called from in there.
         .type tls_guard, %function
 tls_guard:
@@ -44,6 +44,9 @@ tls_guard:
         cmp     x9, x10                         // done with them after)
         b.lo    1b
         STG     xzr, g_tls_back
+        .irp    n, 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+        movi    v\n\().2d, #0
+        .endr
         LEAVE
         .size tls_guard, . - tls_guard
 

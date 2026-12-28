@@ -34,7 +34,7 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 - What runs outside `guarded` in image.rs must not panic: `tls_abort` stops the machine there.  It counts bytes and moves them.  Can a client bring it to an overflow, or past the end of a buffer?
 - Can `tls_guard` be entered twice?  Everything runs on one core, and no interrupt handler calls it.
 - After each call it clears 16 kB of the stack, where HACL\* leaves expanded keys, and a signature its nonce.  Is that all that a call uses?  `make test-tls` looks.
-- The vector registers aren't cleared.  HACL\*'s ChaCha20-Poly1305 leaves pieces of its state there until something else uses them.
+- It clears the vector registers too, as HACL\*'s ChaCha20-Poly1305 leaves pieces of its state there: on ARM64 those that a call may use, v0 to v7 and v16 to v31.
 - Only those three files of HACL\* are built with vector registers (`build.sh`), and nothing in them calls `tls_abort`.  So the ones that a caller on ARM64 may count on, v8 to v15, are always given back.
 - A CPU fault, such as a bad address, doesn't come here.  It stops the machine, and says so.
 
@@ -54,7 +54,7 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 - Somebody with a machine of their own that runs the same image has good evidence for their key.  Only `--machine-id` tells the machines apart, and `tie start` gives it.  Without it `tie verify` warns, and doesn't write `server.crt`.  Is that enough?
 - The certificate vouches for nothing.  It names the machine's address, and on the outside the one that the cloud's metadata service says (`md_public` in [platform/metadata.asm](../../x86/baremetal/platform/metadata.asm)).
 
-**6. Strangers before the token.**  32 connections in all and 16 from one address, four handshakes in each round of the server, 32 records without text for each connection, 30 seconds for each wait.  `tls_turn` and `tls_pump` in [src/image.rs](src/image.rs), and `QUIET` in [src/lib.rs](src/lib.rs).  A request is decrypted in full before its token is looked at, up to 1.1 MB.  Two addresses can still keep the 32 places busy ([SECURITY.md](../../docs/SECURITY.md#what-is-not-defended)).
+**6. Strangers before the token.**  32 connections in all and 16 from one address, four handshakes in each round of the server, 128 records of a connection in each round, 32 records without text for each connection, 30 seconds for each wait.  `tls_turn` and `tls_pump` in [src/image.rs](src/image.rs), and `QUIET` and `RECORDS` in [src/lib.rs](src/lib.rs).  A request is decrypted in full before its token is looked at, up to 1.1 MB.  Two addresses can still keep the 32 places busy ([SECURITY.md](../../docs/SECURITY.md#what-is-not-defended)).
 
 **7. rustls as we use it.**  The audit that rustls names (Cure53) is from 2020.  We use 0.23.49, without its standard library and through its unbuffered interface, which is newer than that audit and less used than the ordinary one.  `Conn::step` in [src/lib.rs](src/lib.rs) drives it, one record at a time.
 

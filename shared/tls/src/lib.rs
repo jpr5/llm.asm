@@ -137,6 +137,11 @@ pub struct Conn {
 /// from somebody who has shown no token, and a hello in thousands of pieces is read again with each.
 const QUIET: u8 = 32;
 
+/// Records that one step takes. A record of one byte costs nearly as much as one of 1,000, and a buffer full of them would
+/// hold up everybody's answers. The 128 kB that TCP has room for (image.rs) are 128 records of 1 kB, so a client whose
+/// records are that long never waits for this.
+pub const RECORDS: usize = 128;
+
 /// What a step found. The numbers are for tests/tls_test.c.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -153,6 +158,7 @@ pub struct Step {
     pub used: usize, // of received: take them away from its front before the next step
     pub out: usize,  // bytes in out, for TCP
     pub text: usize, // bytes in text
+    pub more: bool,  // whole records are left, for the next step
 }
 
 /// What a record adds to its text at the most: filling, its type, its tag and its head.
@@ -167,7 +173,7 @@ impl Conn {
     /// Takes what TCP received as far as it goes. received is changed in place. out is for TCP, and has room for a
     /// whole handshake. text gets what the other side said.
     pub fn step(&mut self, received: &mut [u8], out: &mut [u8], text: &mut [u8]) -> Step {
-        let mut s = Step { next: Next::Failed, used: 0, out: 0, text: 0 };
+        let mut s = Step { next: Next::Failed, used: 0, out: 0, text: 0, more: false };
         s.next = self.take(received, out, text, &mut s);
         s
     }
@@ -177,6 +183,7 @@ impl Conn {
         let mut end = self.held.min(received.len()); // rustls gets one record more each time, so that they can be counted
         let mut whole = end; // how far that is whole records
         let mut before = None; // the text there was before that record
+        let mut records = 0;
         loop {
             // once it failed, only the alert is left to fetch. rustls may still hold places in these bytes
             let UnbufferedStatus { discard, state } = self.tls.process_tls_records(&mut received[s.used..end]);
@@ -224,6 +231,12 @@ impl Conn {
             let next = &received[end..];
             let n = if next.len() < 5 { next.len() } else { 5 + usize::from(u16::from_be_bytes([next[3], next[4]])) };
             if n <= next.len() && next.len() >= 5 {
+                if records == RECORDS {
+                    s.more = true;
+                    self.held = whole.max(s.used) - s.used;
+                    return d;
+                }
+                records += 1;
                 whole = end + n;
                 before = Some(s.text);
             }

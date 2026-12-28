@@ -30,6 +30,7 @@ const _: () = assert!(size_of::<Tcb>() == 128 && offset_of!(Tcb, rx) == 64 && of
 
 const TURNS: usize = 4; // handshakes in one round, each under 1 ms
 const ANSWER: usize = 8192; // room for all that one step can say: a handshake's answer, under 2 kB, or an alert
+const WINDOW: usize = 4096; // less room than this in Tcb.rx, and the client may have stopped sending
 const LAST: usize = 2048; // of Tcb.tx, kept free for the last word (tls_bye) and an alert
 /// A connection takes 19 kB; an upload one record of 16 kB more. tls_pool_size says how much of it is used.
 const POOL: usize = 98_304;
@@ -50,6 +51,7 @@ pub struct Tcb {
 }
 const TS_OPEN: u32 = 2;
 const TF_FIN_RCVD: u32 = 1; // the other side has closed its half
+const TF_ACK_NOW: u32 = 8;
 const TF_DEAD: u32 = 16; // reset, or given up
 
 /// What we know of it.
@@ -207,7 +209,7 @@ extern "C" fn tls_turn() {
 }
 
 /// What TCP has, as far as it goes. 1: there may be more of the request (tls_text); 0: not yet; 2: not yet, and not
-/// for want of the client: its handshake waits for a turn; -1: the connection is over.
+/// for want of the client: its handshake waits for a turn, or the rest of what it sent does; -1: the connection is over.
 #[no_mangle]
 extern "C" fn tls_pump(t: *mut Tcb) -> isize {
     let (i, tcb, l) = at(t);
@@ -244,13 +246,17 @@ extern "C" fn tls_pump(t: *mut Tcb) -> isize {
     });
     let Some(step) = step else { return reset(t) };
     // what it took leaves the front of the buffer
+    let full = tcb.rx_len > RAW - WINDOW;
     tcb.rx_len -= step.used;
     l.seen = tcb.rx_len;
     if step.used != 0 {
         unsafe { tcb.rx.copy_from(tcb.rx.add(step.used), tcb.rx_len) };
     }
     l.text_len += step.text;
-    if step.out != 0 {
+    if full && tcb.rx_len <= RAW - WINDOW {
+        tcb.flags |= TF_ACK_NOW; // TCP has told the client to wait, and doesn't say by itself that there is room again
+    }
+    if step.out != 0 || tcb.flags & TF_ACK_NOW != 0 {
         tcb.tx_len += step.out;
         unsafe { tcp_flush(t) };
     }
@@ -265,7 +271,8 @@ extern "C" fn tls_pump(t: *mut Tcb) -> isize {
         Next::Open | Next::Full => {}
     }
     l.state = OPEN;
-    1
+    // The client has closed its half, and not all that it sent has been read: HTTP would take the request for cut off
+    if step.more && tcb.flags & TF_FIN_RCVD != 0 { 2 } else { 1 }
 }
 
 fn reset(t: *mut Tcb) -> isize {

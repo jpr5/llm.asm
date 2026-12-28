@@ -13,7 +13,7 @@
 %if T_SIZE != 128 || T_STATE != 0 || T_FLAGS != 4 || T_RX != 64 || T_RX_LEN != 72 || T_TX != 80 || T_TX_LEN != 88 || T_APP + 8 != 104
 %error "struct Tcb in shared/tls/src/image.rs"
 %endif
-%if TS_OPEN != 2 || TF_FIN_RCVD != 1 || TF_DEAD != 16 || TCP_MAX_CONN != 32 || TCP_RAW_SIZE != 131072 || TCP_TX_SIZE != 65536 || TCP_RX_SIZE != 1114112 || TLS_INFO != 91
+%if TS_OPEN != 2 || TF_FIN_RCVD != 1 || TF_ACK_NOW != 8 || TF_DEAD != 16 || TCP_MAX_CONN != 32 || TCP_RAW_SIZE != 131072 || TCP_TX_SIZE != 65536 || TCP_RX_SIZE != 1114112 || TLS_INFO != 91
 %error "the constants in shared/tls/src/image.rs"
 %endif
 %ifndef TLS_POOL                        ; (a test makes it smaller)
@@ -27,8 +27,8 @@ section .text
 global tls_guard, tls_abort, tls_pool_size, tls_cpu_name
 
 ; tls_guard(rdi = function, rsi = its argument): calls it, and comes back when it does or
-; when it ends in tls_abort. The stack that it has used is cleared. The vector registers
-; are the call's to use, as in any other.
+; when it ends in tls_abort. The stack that it has used is cleared, and the vector registers,
+; which are the call's to use, as in any other: HACL*'s cipher leaves its state in both.
 tls_guard:
     push    rbx
     push    rbp
@@ -49,6 +49,11 @@ tls_guard:
     xor     eax, eax
     rep     stosq                       ; (an interrupt in here uses the same bytes, and is done with them after)
     mov     [rel g_tls_back], rax
+%assign i 0
+%rep 16
+    pxor    xmm%+i, xmm%+i
+%assign i i + 1
+%endrep
     pop     r15
     pop     r14
     pop     r13

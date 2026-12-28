@@ -16,7 +16,8 @@
 #include "image.h"
 
 #define RX RAW
-#define QUIET 32    /* lib.rs */
+#define QUIET 32    /* lib.rs, */
+#define RECORDS 128 /* too */
 enum { WAIT, OPEN, ENDED, FAILED = -1 };
 
 static uint8_t *rx_end, *rx;
@@ -74,6 +75,9 @@ static int step(void) { /* a round, as http.asm has it */
 	long r = tls_pump(t);
 	if (resets != was && had < RX) wrong("a call ended in tls_abort"); /* or T_RX is full, and no record in it */
 	if (t->rxn > had || t->txn > TXS || txtn > TEXT || txtn < text) wrong("a length");
+	size_t used = had - t->rxn, records = 0;
+	for (size_t i = 0; i + 5 <= used; i += 5 + ((size_t)rx[i + 3] << 8 | rx[i + 4])) records++;
+	if (records > RECORDS + QUIET) wrong("one round took more records than it may"); /* some of a handshake's were kept from the last */
 	rxn = t->rxn;
 	memcpy(rx, t->rx, rxn);
 	t->rx = rx;
@@ -118,11 +122,14 @@ static void by_order(const uint8_t *d, size_t n) {
 	for (const uint8_t *e = d + n; e - d >= 3 && r != FAILED && !(r == ENDED && bye); d += 3) {
 		size_t a = d[1], b = d[2], k = 1 + (a << 8 | b);
 		bool shaken = SSL_is_init_finished(cl);
-		switch (d[0] % 9) {
+		switch (d[0] % 10) {
 		case 0: SSL_do_handshake(cl); break;
 		case 1:
 			if (k > 16384) k = 16384;
 			if (shaken && !bye && sent + k <= 1000000) { SSL_write(cl, words, k); sent += k; }
+			break;
+		case 9: /* as much work as so few bytes can ask for */
+			for (size_t i = 0; shaken && !bye && i <= b && sent < 1000000; i++, sent++) SSL_write(cl, words, 1);
 			break;
 		case 2: if (shaken && !bye) { SSL_key_update(cl, a & 1); SSL_do_handshake(cl); quiet++; } break;
 		case 3: if (shaken) { SSL_shutdown(cl); bye = true; quiet++; } break;
@@ -219,11 +226,17 @@ static int cases(void) {
 			if (k) { SSL_key_update(cl, SSL_KEY_UPDATE_NOT_REQUESTED); SSL_do_handshake(cl); } else SSL_write(cl, words, 1);
 		}
 		take();
-		took[k] = ms();
+		size_t all = rxn / 23;
+		double was = ms();
 		int r = step();
-		took[k] = ms() - took[k];
+		took[k] = ms() - was;
 		if (k) check(r == FAILED && step() == FAILED, "a client that sends nothing but new keys is refused");
-		else check(r == OPEN, "a client that sends a byte at a time is not");
+		else {
+			check(r == OPEN && txtn == RECORDS, "a client that sends a byte at a time is not, and one round takes 128 of them");
+			while (rxn && r == OPEN) r = step();
+			check(r == OPEN && all > 4000 && txtn == all, "the rounds after it take the rest, and nothing is lost");
+			took[k] = ms() - was;
+		}
 	}
 	check(took[1] < took[0], "and that costs less than the bytes");
 
@@ -297,11 +310,12 @@ static int seeds(const char *dir) {
 		seed(dir, name, w, n);
 	}
 	static const uint8_t orders[][46] = {
+		{1, 0,0,0, 4,255,0, 0,0,0, 4,255,0, 9,0,255, 9,0,255, 9,0,255, 4,255,255, 4,0,0, 8,0,9, 4,0,0, 4,0,0, 4,0,0, 4,0,0},
 		{1, 0,0,0, 4,255,0, 0,0,0, 4,255,0, 1,0,30, 4,255,0, 8,0,99, 3,0,0, 4,255,0, 8,0,9},
 		{1, 0,0,0, 7,0,50, 7,0,50, 4,0,99, 4,255,0, 0,0,0, 1,0,5, 4,255,0, 2,1,0, 2,0,0, 1,0,5, 4,255,0, 8,9,9, 0,0,0},
 		{1, 0,0,0, 4,255,0, 0,0,0, 4,255,0, 1,63,255, 1,63,255, 5,9,1, 4,255,0, 4,255,0},
 	};
-	for (int i = 0; i < 3; i++) { char name[20]; sprintf(name, "orders-%d", i); seed(dir, name, orders[i], sizeof orders[i]); }
+	for (int i = 0; i < 4; i++) { char name[20]; sprintf(name, "orders-%d", i); seed(dir, name, orders[i], sizeof orders[i]); }
 	return 0;
 }
 

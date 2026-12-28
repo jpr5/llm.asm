@@ -26,10 +26,12 @@ https is what the others don't ask:
   nonsense     changed and cut-off hellos, for --seconds
   flood        (--model-efi, --model) four streams while others do nothing but handshakes,
                whole ones and halves: the same text, not much later, and no memory lost
+  tiny         (the same) four streams while ten strangers send records of one byte: the
+               same text, not much later
   memory       (--small-efi: an image whose connections get 8 KB instead of 96) a long
                record ends its connection, 100 times, and nothing else
 """
-import argparse, http.server, json, os, random, re, select, socket, ssl, subprocess, sys, tempfile, threading, time, types
+import argparse, http.server, json, multiprocessing, os, random, re, select, socket, ssl, subprocess, sys, tempfile, threading, time, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "aarch64", "baremetal", "tests"))
@@ -375,6 +377,20 @@ def case_upload(args, m, port):
     got = read_all(s)
     s.close()
     check("a request of %d records with one byte each" % len(raw), b"SMALL RECORDS" in got)
+    # far more records than one round takes, all at once. The second closes its half of the connection right behind them
+    text = "nothing is lost. " * 260
+    body = json.dumps({"messages": [U(text)], "max_tokens": 32768}).encode()
+    chat = (b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body)) + body
+    pad = HEALTH[:-2] + b"X-Pad: " + b"x" * 4000 + b"\r\n\r\n"
+    for raw, want, half in ((chat, text.upper().encode(), False), (pad, b"\r\n\r\nok\n", True)):
+        c = ByHand(port).shake()
+        c.s.sendall(b"".join(c.seal(raw[i:i + 1]) for i in range(len(raw))))
+        if half:
+            c.s.shutdown(socket.SHUT_WR)
+        got, how = c.answer()
+        c.s.close()
+        check("%d records with one byte each at once%s: every byte arrived" % (len(raw), ", and no more" if half else ""),
+              want in got and how == "end", "" if want in got else "%s %r" % (how, got[:60]))
     r = subprocess.run(["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-quiet", "-no_ign_eof"],
                        input=b"K\n" + b"k\n" * 3, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
     check("a client that ends in the middle of its request", b"HTTP" not in r.stdout)
@@ -533,6 +549,18 @@ def memory(args):
         m.close()
 
 
+def streams(port):
+    """Four answers side by side, and how long they took"""
+    out, t0 = [None] * 4, time.time()
+
+    def one(i):
+        out[i] = multi_test.ask(port, {"messages": [U("go on %d" % i)], "max_tokens": 48, "stream": True})
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    return out, time.time() - t0
+
+
 def flood(args):
     a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
     port = bm_test.free_port()
@@ -554,26 +582,16 @@ def flood(args):
             except OSError:
                 pass
 
-    def streams():
-        out, t0 = [None] * 4, time.time()
-
-        def one(i):
-            out[i] = multi_test.ask(port, {"messages": [U("go on %d" % i)], "max_tokens": 48, "stream": True})
-        ts = [threading.Thread(target=one, args=(i,)) for i in range(4)]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
-        return out, time.time() - t0
-
     def memory_used():
         return json.loads(post(port, "/v1/internal/boot", None, method="GET")[2])["memory_bytes"]
     try:
         m.wait_for(b"http: listening")
-        streams()
-        (ref, alone), before = streams(), memory_used()
+        streams(port)
+        (ref, alone), before = streams(port), memory_used()
         ts = [threading.Thread(target=leave, args=(i,)) for i in range(12)]
         [t.start() for t in ts]
         time.sleep(1)
-        got, busy = streams()
+        got, busy = streams(port)
         stop.set()
         [t.join() for t in ts]
         check("4 streams while 12 clients do handshakes: the same text", got == ref and all(x[0] == 200 for x in ref))
@@ -585,6 +603,46 @@ def flood(args):
         check("no fault", b"*** " not in m.serial())
     finally:
         stop.set()
+        m.close()
+
+
+def one_byte_records(port, bursts):
+    """A stranger's request of 1 MB that never ends, in the smallest records there are, as fast as they are taken"""
+    while True:
+        try:
+            c = ByHand(port).shake()
+            c.s.sendall(c.seal(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1000000\r\n\r\n"))
+            while True:
+                c.s.sendall(b"".join(c.seal(b"x") for _ in range(1000)))
+                with bursts.get_lock():
+                    bursts.value += 1
+        except OSError:
+            time.sleep(0.05)
+
+
+def tiny(args):
+    a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
+    port = bm_test.free_port()
+    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=port)
+    bursts, ps = multiprocessing.Value("L", 0), []
+    try:
+        m.wait_for(b"http: listening")
+        streams(port)
+        ref, alone = streams(port)
+        ps = [multiprocessing.Process(target=one_byte_records, args=(port, bursts), daemon=True) for _ in range(10)]
+        [p.start() for p in ps]
+        time.sleep(3)
+        n = bursts.value
+        got, busy = streams(port)
+        n = bursts.value - n
+        [p.terminate() for p in ps]
+        [p.join() for p in ps]
+        check("4 streams while 10 clients send records of one byte: the same text", got == ref and all(x[0] == 200 for x in ref))
+        check("and not much later", busy < 3 * alone + 1 and bursts.value > 0, "(%.1f s, alone %.1f s; %d,000 records meanwhile)" % (busy, alone, n))
+        healthy("tiny", port)
+        check("no fault", b"*** " not in m.serial())
+    finally:
+        [p.terminate() for p in ps]
         m.close()
 
 
@@ -655,6 +713,9 @@ def https(argv):
     if args.model_efi and (not args.cases or "flood" in args.cases):
         print("-- flood", flush=True)
         flood(args)
+    if args.model_efi and (not args.cases or "tiny" in args.cases):
+        print("-- tiny", flush=True)
+        tiny(args)
     if args.small_efi and (not args.cases or "memory" in args.cases):
         print("-- memory", flush=True)
         memory(args)

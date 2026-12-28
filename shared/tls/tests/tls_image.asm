@@ -2,7 +2,7 @@
 bits 64
 default rel
 global on
-extern stk_top
+extern stk_top, vectors
 section .text
 ; on(rdi = function, rsi, rdx, rcx = its arguments) -> what it returns
 on: push    rbx
@@ -19,6 +19,11 @@ on: push    rbx
     mov     rsp, [stk_top]
     call    rax
     mov     rsp, rbp
+%assign i 0
+%rep 16
+    movdqu  [vectors + i * 16], xmm%+i
+%assign i i + 1
+%endrep
     pop     r15
     pop     r14
     pop     r13

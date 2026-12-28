@@ -184,7 +184,7 @@ drafting:
       x: 0.96x
       where: m8g.4xlarge, up to 4 guesses, cut below 0.6
   table_note: "Writing speed in tok/s, one request, Qwen3.5-0.8B Q8_0 as the helper, both at 16 threads, measured with the engine. The x86-64 build can't check guesses for this model yet: the server then writes without the helper and says so in its log. [BENCHMARKS.md](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#speculative-decoding-december-2026)"
-how: [terms, q8, threads, tiers]
+how: [terms, q8, threads, tools, tiers]
 how_extra:
   - title: Same input, same output
     text: >-

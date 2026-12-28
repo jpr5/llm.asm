@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**From v0.8.7 on.**  `start` takes the images of its own release: Qwen3-4B in a container on all three clouds, and with `--gpu` on AWS Qwen3-4B and Qwen3.5-4B.  `--no-os` on Azure and Google Cloud needs [an image of your own](#an-image-of-your-own) so far.  What ran before the release, with images built for the test: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu` with Qwen3-4B on g5.xlarge, g6.xlarge and g6e.xlarge, in us-west-2 (December 24).  On Google Cloud the container with Qwen3-0.6B, in us-central1-a (December 24).
+**From v0.8.7 on.**  `start` takes the images of its own release: Qwen3-4B in a container on all three clouds, and with `--gpu` on AWS Qwen3-4B, Qwen3.5-4B and [larger models](#without-an-operating-system).  `--no-os` on Azure and Google Cloud needs [an image of your own](#an-image-of-your-own) so far.  What ran before the release, with images built for the test: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu` with Qwen3-4B on g5.xlarge, g6.xlarge and g6e.xlarge, in us-west-2 (December 24).  On Google Cloud the container with Qwen3-0.6B, in us-central1-a (December 24).
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -133,6 +133,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 
 - **The connection is HTTPS,** from v0.9.0 on.  The machine makes its key at each start, and the evidence names it, so `start` sends the token only to the machine that passed.  After a restart, run `tie verify NAME` again.  [What this HTTPS holds and what it doesn't](SECURITY.md#https-in-the-image).
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
+- **Models with `--gpu`:** `qwen3-4b` and `qwen3.5-4b`.  From v0.8.9 on also `gpt-oss-20b`, `gemma-4-26b-a4b-it` and, on the L40S, `qwen3.8-27b`.  From v0.9.0 on also `qwen4-35b-a3b` and `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
 - **`--gpu auto` takes the machine that suits the model:** the cheapest one whose card writes 20 tokens a second or more with it.  A card that hasn't run the model is refused, and `start` says which have.
 
@@ -152,7 +153,7 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 tie start aws --no-proof --model gpt-oss-20b
 ```
 
-This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet.  From v0.8.9 on, on AWS.
+This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models that have no image without an operating system, such as Nemotron 3.5 Lightning and Gemma 4 31B, and for fast mode.  From v0.8.9 on, on AWS.
 
 | | `--gpu auto` | `--no-proof` |
 |---|---|---|

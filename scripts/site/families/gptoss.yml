@@ -27,8 +27,7 @@ what:
     Layers alternate between looking back over the last 128 tokens and over the whole context, with a learned
     "sink" per attention head. Each token goes to 4 of 32 experts.
   - >-
-    The server runs one request at a time with this model. Tool calls are not offered: an answer that calls a
-    tool stops there.
+    On a CPU the server runs one request at a time with this model.
 variants:
   - name: "[gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF), MXFP4"
     recipe: gptoss-20b
@@ -117,14 +116,14 @@ numbers:
   - what: Reading the prompt, vs llama.cpp
     value: "1.09x (16 threads) and 1.30x (8) on Graviton4; 1.09x and 1.11x on Sapphire Rapids"
     where: AWS 16 vCPU instances
-how: [terms, threads, context, tiers]
+how: [terms, threads, context, tools, tiers]
 licence:
   - gpt-oss is Apache-2.0 (OpenAI), with OpenAI's gpt-oss usage policy. The GGUF file is ggml-org's conversion, under the same terms.
   - "TIE itself is MIT. The server image carries none of the weights: it downloads ggml-org's file, unmodified, and its `/licenses` hold the Apache-2.0 text and a notice with OpenAI's usage policy."
 limits:
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids) and on GitHub's x86-64 and ARM64 runners (generated files)."
-  - "One request at a time: no batched requests or prompt sharing with this model."
-  - "No tool calls. Contexts past 4,096 tokens have not been run."
+  - "On a CPU, one request at a time: no batched requests or prompt sharing with this model."
+  - "Long contexts: on an NVIDIA L4 it has answered questions about texts of up to 130,300 tokens in fast mode and 32,000 in exact mode ([how well](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#gpt-oss-20b-in-long-contexts)). On a CPU, past 20,000 tokens hasn't been tested."
 docs:
   - label: gpt-oss in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#gpt-oss-gguf

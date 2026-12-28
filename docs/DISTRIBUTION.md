@@ -1215,7 +1215,8 @@ A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
 g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `tie
 build` writes them for a model of your own. The releases have them for `qwen3-4b-q4_k_m` and
-`qwen3.5-4b-q4_k_m`, and from v0.8.9 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below). What the image is:
+`qwen3.5-4b-q4_k_m`, and from v0.8.9 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below).  For v0.9.0 that's
+`gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs muse-glimmer-1.5-30b-q4_k`. What the image is:
 [gpu/README.md](../gpu/README.md).
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
@@ -1520,7 +1521,7 @@ tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-
 
 What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py` reads the engine and the server for each platform out of the release's server images, and the GPU program out of its NVIDIA container, each a layer of its own, and writes their digests into `server/internal/imagebuild/parts.json`.  The models are not downloaded.  Those layers have to stay in the registry as long as that `tie` is in use.
 
-With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system, and what a GPU's disk needs: a boot file for each family of cards, and NVIDIA's GSP firmware, unmodified, in a layer with NVIDIA's licence and a README.  `parts.py` takes no other firmware than the one that `gpu/firmware.pins` names.  Only then do `tie build --raw` and `tie build --gpu FAMILY` work, because the boot files are nowhere else but inside whole disks.  It is not set.  The job has run in dry runs only.
+With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system, and what a GPU's disk needs: a boot file for each family of cards, and NVIDIA's GSP firmware, unmodified, in a layer with NVIDIA's licence and a README.  `parts.py` takes no other firmware than the one that `gpu/firmware.pins` names.  Only then do `tie build --raw` and `tie build --gpu FAMILY` work, because the boot files are nowhere else but inside whole disks.  It is set, and v0.8.9 has that image.
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.  The program also knows which regions have them, from `DIST_AMI_REGIONS`, the first one first, and sends nobody to another.
 
@@ -1850,19 +1851,19 @@ checks the others.
    its reader use images, and the release must make them (`check-guide.py`).  The
    variables (`gh variable list`, `gh variable set NAME --body VALUE`):
 
-   | Variable | Without it | On December 24, 2026 |
+   | Variable | Without it | On December 27, 2026 |
    |---|---|---|
    | `DIST_ROWS` | no images | 21 rows |
-   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B.  gpu/README.md names seven more, so the release stops until they are in it: [the list](#gpu-containers) |
-   | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system | not set |
-   | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | **not set** |
-   | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | not set |
+   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | 9 rows: Qwen3-4B, Qwen3.5-4B and the seven larger ones that gpu/README.md names, [the list](#gpu-containers) |
+   | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system, which ATTESTED-GPU.md promises.  No script checks that | gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Muse Glimmer: [the list](#gpu-images) |
+   | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | `qwen3-4b-q4_k_m` |
+   | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | `yes` |
    | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |
+   | `DIST_AMI_SHARE_SNAPSHOTS`: `yes` | nobody can copy our GPU images into another region ([how](#images-with-attestation-and-the-program-tie)) | `yes` |
    | `DIST_PUBLISH_WITHOUT_GPU` | the release waits for its GPU images, as it should | not set |
 
    **Without `DIST_ATTEST_ROWS` the release stops here,** because the guide needs the program `tie`.
-   No release has had `DIST_ATTEST_ROWS`, `DIST_CVM` or `DIST_PARTS` yet.  Try all three in a dry run:
-   `attest_rows`, `cvm` and `tag_jobs`.
+   No release has had `DIST_CVM` yet.  Try it in a dry run, with `attest_rows`, `cvm` and `tag_jobs`.
 4. **README.**  Its text and commands are true for the new version.  `git grep -n
    "next release"` finds what we said would come: in the README, `docs/START.md`,
    `docs/ATTESTED-GPU.md` and others.

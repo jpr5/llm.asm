@@ -32,12 +32,20 @@ threads:
     than CPUs slows it down: TIE runs one thread per CPU and respects a container's CPU limit.
     [Thread benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size)
 
+tools:
+  title: Tools for agents
+  text: >-
+    `/v1/chat/completions` takes OpenAI's `tools`, `tool_choice` and `parallel_tool_calls`, on CPUs and in the
+    container for NVIDIA GPUs. Every finished call names one of your functions, and its arguments parse and fit
+    that function's schema. That doesn't make them right: check them like any other input. The images without an
+    operating system and Macs refuse `tools`. [How to use them](https://github.com/jpr5/llm.asm/blob/main/docs/TOOLS.md)
+
 context:
   title: A long context slows each token
   text: >-
     Each new token looks back at every token before it, so writing slows as the context fills. On a
     c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s
-    after a 2,000-token one. The default context is 2,048 tokens (`CTX_LEN`). The most you can set is the model's own limit: 4,096 for TIE's own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to:
+    after a 2,000-token one. The default context is 8,192 tokens (`CTX_LEN`), less where the free memory holds less. The most you can set is the model's own limit: 4,096 for TIE's own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to:
     memory use grows with it. [Long-context benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)
 
 slots:

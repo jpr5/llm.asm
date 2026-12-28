@@ -5,8 +5,8 @@ which part comes from where.
 
 ## Ready-made images
 
-Qwen3-4B and Qwen3.5-4B (4-bit) boot straight onto the card: no operating
-system, no NVIDIA driver to install, no CUDA.
+They boot straight onto the card: no operating system, no NVIDIA driver to
+install, no CUDA.  Qwen3-4B and Qwen3.5-4B (4-bit):
 
 | Cloud | GPU | Image name |
 |---|---|---|
@@ -15,6 +15,20 @@ system, no NVIDIA driver to install, no CUDA.
 | Google Cloud, project `tie-release-images` | L4 (G2) | family `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` or `tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x` |
 
 `<model>` is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  From v0.8.3, add `TIE_EXACT=1` to the user data for the same bytes as on a CPU.  They answer one request at a time.  Commands: [Qwen3](https://trustedinference.ai/models/qwen3/#aws-gpu), [Qwen3.5](https://trustedinference.ai/models/qwen35/#aws-gpu).
+
+Larger models, on AWS alone, with the same names.  `tie start aws --gpu MACHINE --model MODEL` starts one, in exact mode, and [checks what it proves](../docs/ATTESTED-GPU.md):
+
+| `<model>` in the name | `--model` | Cards | From |
+|---|---|---|---|
+| `gpt-oss-20b-mxfp4` | `gpt-oss-20b` | A10G, L4, L40S | v0.8.9 |
+| `gemma-4-26b-a4b-it-ud-q4_k_m` | `gemma-4-26b-a4b-it` | A10G, L4, L40S | v0.8.9 |
+| `qwen3.8-27b-q4_k_m` | `qwen3.8-27b` | L40S | v0.8.9 |
+| `qwen4-35b-a3b-ud-iq4_xs` | `qwen4-35b-a3b` | A10G, L4, L40S | v0.9.0 |
+| `muse-glimmer-1.5-30b-q4_k` | `muse-glimmer-1.5-30b` | A10G, L4, L40S | v0.9.0 |
+
+Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
+
+From v0.9.0 on they answer with HTTPS on port 8443, and no longer with HTTP on 8080: [how a client knows the key](../docs/build-your-own.md#https-in-a-disk-without-an-operating-system).
 
 ## Where the code comes from
 
@@ -195,7 +209,7 @@ Requests run one at a time; the platform's API queues the rest (`queue=`).
 `/v1/rerank` runs on every model with Qwen3's vocabulary (it is made for
 Qwen3-Reranker), `/v1/embeddings` on Qwen3-Embedding alone, which answers
 nothing else: the GPU's programs end in logits or in a vector, not both.
-Structured output is refused (400).
+`response_format` works from v0.8.9 on; `tools` are refused (400).
 
 ### What the images serve
 
@@ -422,7 +436,7 @@ every host path without a GPU. `scripts/gpu/trace/` records an engine's
 launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
-Not yet: more than one request at a time on the GPU, embeddings from a chat
+Not yet: more than one request at a time in the no-OS images, embeddings from a chat
 model (docs/GPU-OPS.md, "Next").
 
 `response_format`, `logprobs` and `logit_bias`: the GPU copies the last
@@ -498,7 +512,8 @@ The program is `gpu/bm/linux/family.asm`: upstream's `nvrm.o`, which speaks
 the kernel driver's ioctls, under the GPU engine and worker described below.
 It takes the first GPU, by PCI address, that the container may open, one
 per container, and sizes the context by the memory the driver reports free.
-One request at a time; the server queues the rest. On Kubernetes:
+One request at a time, unless you ask for more with `SLOTS`, for example `-e SLOTS=8`
+([which models](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); the server queues the rest. On Kubernetes:
 [docs/kubernetes.md](../docs/kubernetes.md), "NVIDIA GPUs".
 
 Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver

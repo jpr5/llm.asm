@@ -36,7 +36,7 @@ AWS vouches that this machine started this image, with nothing else in it, and t
 
 ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the image: `tie` knows its release's images, and what each has to prove.
 
-From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26B-A4B for all three cards, and Qwen3.8-27B for the L40S.
+From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26B-A4B for all three cards, and Qwen3.8-27B for the L40S.  From v0.9.0 on also Qwen4-35B-A3B and Muse Glimmer 1.5 30B, for all three.  Give `--model` as `gpt-oss-20b`, `gemma-4-26b-a4b-it`, `qwen3.8-27b`, `qwen4-35b-a3b` or `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
 
 ## 2. What the check says
 
@@ -58,7 +58,7 @@ The check prints three warnings about this.  [All the details](ATTESTATION.md#on
 **You don't have to take `tie`'s word for what the image has to prove.**  The release has that as a signed file of its own.  Here it's for an L4 or L40S; for an A10G write `ga10x`:
 
 ```bash
-V=v0.8.7                                              # as "tie version" says it
+V=v0.9.0                                              # as "tie version" says it
 N=tie-qwen3-4b-q4_k_m-$V-amd64-nvidia-ad10x.img.expect.json
 curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$N{,.sigstore.json}
 cosign verify-blob --bundle $N.sigstore.json $N \
@@ -73,16 +73,18 @@ Put `"receipt": true` in the request, and keep the request and the answer as the
 
 ```bash
 S=~/.tie/tie-proof
-URL=http://$(jq -r .address $S/server.json):8080
+URL=https://$(jq -r .address $S/server.json):8443
 export TIE_TOKEN=$(jq -r .token $S/server.json)
 
 echo '{"messages":[{"role":"user","content":"Name three rivers."}],"max_tokens":60,"receipt":true}' > request.json
 curl -s -K $S/curl.conf $URL/v1/chat/completions --data-binary @request.json > answer.json
 
-tie verify --attest $URL --attest-platform nitrotpm --expect $S/image.expect.json \
+tie verify --attest $URL --insecure-tls --attest-platform nitrotpm --expect $S/image.expect.json \
     --machine-id $(jq -r .machine $S/server.json) \
     --receipt answer.json --request request.json --save proof
 ```
+
+`curl.conf` holds the token and the key of the server that `tie start` checked.  `--insecure-tls` because no authority signed the certificate: `tie` compares its key with the one that AWS signed.
 
 The last line says `verified`, and the exit status is 0.  If anybody changed the request or the answer, it's `NOT verified` and 1.  Ask while the machine runs: it remembers its last 1,024 receipts, until it stops.
 
@@ -125,4 +127,4 @@ It asks, deletes the machine, its disk and its firewall rule, looks again, and s
 
 ## Run
 
-Every command on this page ran as printed, on December 24, 2026: `tie` and Docker on an Apple silicon Mac, a g6.xlarge in us-west-2.  An answer that we changed got `NOT verified`, and after `tie stop` the check of section 3 still passed.  The images were private ones, built from the main branch, and `tie` was built to know them as a release's knows its own.  On December 25, 2026, they ran again with `tie`, the image and the server of the v0.8.7 release: 26 and 50 seconds from the command to the checked answer, and the same answer again on the Mac's CPU.
+The commands on this page ran on December 24, 2026, then over plain HTTP: `tie` and Docker on an Apple silicon Mac, a g6.xlarge in us-west-2.  An answer that we changed got `NOT verified`, and after `tie stop` the check of section 3 still passed.  The images were private ones, built from the main branch, and `tie` was built to know them as a release's knows its own.  On December 25, 2026, they ran again with `tie`, the image and the server of the v0.8.7 release: 26 and 50 seconds from the command to the checked answer, and the same answer again on the Mac's CPU.  With HTTPS, `tie start`, a chat and the check of its receipt ran on December 27, 2026, on a g6.xlarge and a g5.xlarge with Qwen3-4B.  An L40S hasn't run an image with HTTPS yet.

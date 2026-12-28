@@ -3,7 +3,7 @@
 **An LLM server your security team can sign off on.**  It serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have, and it's small enough to read.  Two forms:
 
 - **A container:** the engine behind a small Go server, one image for ARM64 and x86-64.  Runs anywhere containers run, with TLS and a bearer token built in.
-- **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly.  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).
+- **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly, and HTTPS made of [rustls and HACL\*](shared/tls/README.md).  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).
 
 Site: [trustedinference.ai](https://trustedinference.ai)
 
@@ -11,13 +11,13 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 
 ## Why
 
-- **Almost nothing to audit.**  The CPU bare-metal image is under 50,000 lines of assembly, not counting comments or blank lines, and that's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
+- **Almost nothing to audit.**  The CPU bare-metal image is under 50,000 lines of assembly, not counting comments or blank lines.  With the [code for its HTTPS](shared/tls/README.md), which is Rust and C, that's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
 - **The same answer on every chip.**  Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.
 - **Fast.**  Faster than llama.cpp at writing text on Graviton2 to 4 for every model measured, and on an NVIDIA A10G for every file measured ([benchmarks](docs/BENCHMARKS.md)).
 - **Stays in your network.**  No outside API, so no third-party outage, rate limit, price change or data-retention terms.  Works air-gapped.
 - **Paid for out of compute you already have.**  An ordinary CPU instance is enough.  No per-token bill.
 
-**Status:** early.  TIE has been audited for security hardening by an independent firm, and it will keep being audited as it changes.  What is and isn't defended: [docs/SECURITY.md](docs/SECURITY.md).  The bare-metal image speaks plain HTTP with a bearer token, so keep it on a private network behind a load balancer.
+**Status:** early.  TIE has been audited for security hardening by an independent firm, and it will keep being audited as it changes.  What is and isn't defended: [docs/SECURITY.md](docs/SECURITY.md).  The bare-metal image has [HTTPS of its own](docs/SECURITY.md#https-in-the-image) from v0.9.0 on.  Nobody outside TIE has reviewed that code yet, so keep the image on a private network.
 
 ## TIE and llm.asm
 
@@ -61,7 +61,7 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | Any EC2 instance with a NitroTPM, with the no-OS image | AWS | AWS |
 | Google Cloud's g4-standard-48, with an NVIDIA GPU | Google for the VM, NVIDIA for the GPU | Google Cloud |
 
-Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: on a card it gave Qwen3-4B's recorded answers, and evidence that passes every check, in two starts ([docs](docs/GPU-CC.md#what-was-shown-and-where)).  Attestation is off by default.  `tie start` uses our images that have it: Qwen3-4B, and on an NVIDIA GPU at AWS Qwen3.5-4B too.  For another model you build one, and start it with `TIE_ATTEST=1`.
+Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: on a card it gave Qwen3-4B's recorded answers, and evidence that passes every check, in two starts ([docs](docs/GPU-CC.md#what-was-shown-and-where)).  Attestation is off by default.  `tie start` uses our images that have it: Qwen3-4B, and on an NVIDIA GPU at AWS [Qwen3.5-4B and larger models](docs/ATTESTED-GPU.md) too.  For another model you build one, and start it with `TIE_ATTEST=1`.
 
 ```bash
 tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
@@ -140,13 +140,15 @@ aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type m7g.l
   --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
 ```
 
+It answers with HTTPS on port 8443, so open that port to your clients.  The machine makes its key at each start: [how a client knows the right one](docs/build-your-own.md#https-in-a-disk-without-an-operating-system).
+
 Azure, Google Cloud, other regions, and checking an image's signature: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).  Commands for each model and cloud: [trustedinference.ai/models](https://trustedinference.ai/models/).
 
 ### More ways to run it
 
 | | |
 |---|---|
-| **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
+| **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud.  On AWS also gpt-oss-20b, Gemma 4 26B-A4B and, on the L40S, Qwen3.8-27B, and from v0.9.0 on Qwen4-35B-A3B and Muse Glimmer 1.5 30B: [gpu/README.md](gpu/README.md#ready-made-images) |
 | **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, and from v0.8.9 on for Muse Glimmer and Gemma 4 31B, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Gemma 4 26B-A4B's and Lightning's also run on an RTX PRO 4500 Blackwell.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
 | **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Qwen3-4B's is ready-made from v0.8.7 on, Qwen3-8B's you build yourself: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
@@ -172,8 +174,8 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 ## What's next
 
-- **Images with no operating system on NVIDIA Blackwell**
-- **Attestation on GPUs**
+- **Ready-made images with no operating system for NVIDIA Blackwell**
+- **Proof from the chip makers for a GPU server,** on NVIDIA's Blackwell cards in confidential mode
 
 Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/issues/new).
 

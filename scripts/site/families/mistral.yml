@@ -189,7 +189,7 @@ licence:
 limits:
   - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  The Q4_K_M file ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container's answers in exact mode."
   - "On Intel CPUs with AMX at 16 threads the 8-bit file reads prompts at about llama.cpp's speed, not faster. On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp's speed."
-  - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
+  - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 8,192, less where the free memory holds less. A prompt can fill the context.
   - "Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs."
   - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (`TIE_EXACT=1`) gives the exact bytes of one at a time, at 0.92 to 0.99 of the prompt speed (1.49 to 1.83x llama.cpp on Graviton3, 1.73 to 2.02x on Graviton4)."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."

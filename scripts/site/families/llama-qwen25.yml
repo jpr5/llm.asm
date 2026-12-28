@@ -230,7 +230,7 @@ limits:
   - GGUF files only; TIE's own `.asmbin` format isn't available for these.
   - "Files that use rope scaling (`rope.scaling.type` other than `none`, a way to stretch the context) are refused, and so are chat formats TIE doesn't recognize."
   - "Qwen2.5-7B and Llama-3.1-8B ran with the engine only, not yet through the server."
-  - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
+  - The context goes up to what the file says (`CTX_LEN`, default 8,192, less where the free memory holds less). On a CPU, past 4,096 tokens is tested on Qwen3 and Mistral, not on these files. On an NVIDIA L4, A10G and L40S Llama 3.1 8B has answered questions about texts of up to 130,922 tokens in fast mode and 40,810 in exact mode ([how well](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#contexts-that-ran)).
 docs:
   - label: Llama 3.x and Qwen2.5 in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#llama-3x-and-qwen25-gguf

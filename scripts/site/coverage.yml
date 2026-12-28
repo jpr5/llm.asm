@@ -55,7 +55,7 @@ grids:
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: released}
       - name: Qwen4-35B-A3B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: released}
-        notes: {cpu: from source, nvidia: "32,768 tokens on the A10G and L4", apple: "needs PLE_PATH set"}
+        notes: {cpu: from source, nvidia: "up to 32,768 tokens", apple: "needs PLE_PATH set"}
       - name: Qwen3.8-27B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: none}
         notes: {nvidia: "exact on the L40S"}
@@ -78,7 +78,7 @@ grids:
 
   - id: ways
     title: Ways to Run It
-    caption: "A no-OS image boots straight into TIE, with no operating system under it."
+    caption: "A no-OS image boots straight into TIE, with no operating system under it.  It speaks HTTPS."
     corner: Form
     columns:
       aws: AWS
@@ -117,11 +117,15 @@ grids:
       - name: JSON Schema, logprobs, logit_bias
         cells: {cpu: released, nvidia: released, v710: none, apple: none}
         notes: {nvidia: "no-OS image: schema only"}
+      - name: Tools for agents
+        cells: {cpu: released, nvidia: released, v710: none, apple: none}
+        notes: {cpu: "not for every model", nvidia: "container, not for every model"}
       - name: Several requests at once
-        cells: {cpu: released, nvidia: progress, v710: none, apple: none}
-        notes: {cpu: not for mixtures of experts}
+        cells: {cpu: released, nvidia: released, v710: none, apple: none}
+        notes: {cpu: not for mixtures of experts, nvidia: "container, with SLOTS set"}
       - name: Keeps the start of a conversation
-        cells: {cpu: none, nvidia: progress, v710: none, apple: none}
+        cells: {cpu: none, nvidia: released, v710: none, apple: none}
+        notes: {nvidia: "container, with prompt_cache_key"}
 
   - id: machine
     title: Proof of What Is Running

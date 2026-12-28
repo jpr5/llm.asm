@@ -28,7 +28,7 @@ what:
     dense feed-forward beside 8 of its 128 experts, chosen per token. Their chat template has no empty thought
     channel (E2B, E4B); TIE writes the file's.
   - >-
-    The server runs one request at a time with this model: no batching of requests yet.
+    On a CPU the server runs one request at a time with this model.
 variants:
   - name: "[gemma-4-12B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF), Q8_0"
     recipe: gemma4-12b
@@ -154,7 +154,6 @@ gpu_large:
     cards: "an L40S, the only card that runs it"
     exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
     notes:
-      - "From v0.8.9 on."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
@@ -258,15 +257,16 @@ numbers:
   - what: Reading the prompt, vs llama.cpp
     value: "1.22x to 1.64x on Graviton4, 1.07x to 1.37x on AMD Zen 4, 1.01x to 1.06x on Sapphire Rapids (the 4-bit 12B at the same prompt length) and the M5 Max; 1.17x on the Neoverse-N2 runner; 1.20x on the AVX2-only x86 runner (AMD EPYC 7763)"
     where: AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)
-how: [terms, threads, context, decide, tiers]
+how: [terms, threads, context, tools, decide, tiers]
 licence:
   - Gemma 4 is Apache-2.0 (Google), the first Gemma generation under it. The GGUF files are ggml-org's and unsloth's conversions, under the same licence.
   - TIE itself is MIT. The server images carry the GGUF files, unmodified, with the Apache-2.0 text and a notice in `/licenses`.
 limits:
   - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  E2B (Q8_0) ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container's answers in exact mode."
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub's x86-64 and ARM64 runners."
-  - "E2B, E4B and 26B-A4B: 8-bit files only; the 26B-A4B not yet through the server; unsloth's 4-bit 26B-A4B files not yet run."
-  - "One request at a time: no batched requests or prompt sharing with this model."
+  - "E2B and E4B: 8-bit files only. The 26B-A4B has run from ggml-org's 8-bit file and Unsloth's UD-Q4_K_M."
+  - "One request at a time on a CPU. The NVIDIA container takes several side by side with the 26B-A4B, with `-e SLOTS=8`."
+  - "Tools: with the 26B-A4B and the 31B. The others refuse `tools`."
   - "Thinking mode is off; the file's thinking switch isn't offered."
 docs:
   - label: Gemma 4 in MODELS.md

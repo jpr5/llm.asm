@@ -1183,7 +1183,7 @@ B = SHA-256( "TIE receipt v1" 0x00 | SHA-256(nonce) | SHA-256(receipt) )
   nonce gives a receipt's B. The image, the server and `tie verify` all refuse a longer nonce, and
   `tie verify` takes evidence for a receipt only for that receipt.
 - **In turn.** Such a request waits in the same line as every other one for evidence.
-- **It gives no secrecy.** The answer still travels in clear text.
+- **It gives no secrecy.** That is what HTTPS is for. In an image without it the answer travels in clear text.
 
 How to use it: [RECEIPTS.md](RECEIPTS.md#receipts-of-the-no-os-image).
 

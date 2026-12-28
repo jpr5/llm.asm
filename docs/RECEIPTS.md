@@ -98,7 +98,7 @@ tie verify --receipt answer.json --evidence evidence/ --request request.json --m
 
 The second line asks for evidence for this one receipt and checks both.  The third checks the same again later, offline.  When it passes, the image you named, running that model on a genuine confidential VM, got exactly this request and gave exactly this text.  Nobody between you and the VM changed either.
 
-They could still read both: this gives no secrecy.  For that you need TLS, so a container.
+Over HTTPS, which the images have from v0.9.0 on, they can't read them either.  An image without it gives no secrecy.
 
 `tie replay` works in both directions between a container and the x86-64 image.  With gpt-oss and Muse Glimmer the prompt names the day and a reasoning effort, and the receipt carries both.  The image takes the day (`prompt_date`), and of the efforts the one that its prompt has anyway: `medium` for gpt-oss, `xhigh` for Muse Glimmer and for Qwen3.8 when it thinks, `high` or `off` for Qwen4.  A receipt with another effort replays on a container only.  The ARM64 image takes neither yet.
 

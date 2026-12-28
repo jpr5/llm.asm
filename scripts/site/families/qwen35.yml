@@ -164,16 +164,16 @@ numbers:
   - what: Reading prompts on x86 vs llama.cpp, before Intel's 4-bit AMX kernels
     value: 1.00 to 1.76x at 8 threads, 0.90 to 1.74x at 16 (Intel and AMD, 4-bit and 8-bit GGUF; fast mode 1.04x and up), same output as ARM
     where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance
-how: [terms, q8, threads, chunks, decide, exact, tiers]
+how: [terms, q8, threads, chunks, tools, decide, exact, tiers]
 licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
   - "On a Mac with Apple silicon, [the Mac download](/developers/#mac) runs Qwen3.5-4B (4-bit) on the Mac's own GPU, by name: `tie-serve qwen3.5-4b-q4_k_m`.  macOS 26 or newer; tested on an M5 Max so far."
-  - "The bare-metal images are of Qwen3.5-4B only, for CPUs and for NVIDIA's A10G, L4 and L40S.  Other sizes build for a GPU with `tie build --gpu`.  On a GPU, one request at a time."
+  - "The ready-made bare-metal images are of Qwen3.5-4B, for CPUs and for NVIDIA's A10G, L4 and L40S, and of Qwen3.8-27B for the L40S.  Other sizes build for a GPU with `tie build --gpu`.  On a GPU, one request at a time."
   - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
   - Qwen3.5-2B and 4B run from their GGUF files. Qwen3.5-9B shares the 4B's attention layout; its file hasn't been run yet.
-  - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.
+  - The context goes up to what a GGUF file says (`CTX_LEN`, default 8,192, less where the free memory holds less). On an NVIDIA A10G, L4 and L40S Qwen3.5-4B has answered questions about texts of up to 262,000 tokens in fast mode and 65,000 in exact mode ([how well](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#contexts-that-ran)). On a CPU, past 20,000 tokens hasn't been tested.
   - The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.
 docs:
   - label: Qwen3.5 in MODELS.md

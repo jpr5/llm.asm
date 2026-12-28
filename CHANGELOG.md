@@ -2,13 +2,14 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## Unreleased
+## v0.9.0 (December 27, 2026)
 
 **Before you upgrade**
 - **The images without an operating system speak HTTPS on port 8443 now, and no longer HTTP on 8080.**  Open port 8443 in your firewall, and change your clients' and load balancers' addresses to `https://HOST:8443`.  The key is new at every start, and no authority signs it, so clients have to be told which one is right ([how](docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).  They need TLS 1.3 with ChaCha20-Poly1305, so one that takes only FIPS 140 ciphers can't connect.  `tie start` does all of that by itself.  The containers stay as they are.
 
 **New**
 - **HTTPS in the images without an operating system,** for NVIDIA GPUs, for x86-64 and ARM64 CPUs on AWS, Azure and Google Cloud, and for confidential VMs.  Nobody on the way can read the chats or the token any more.  The machine makes the key itself, and its proof names it, so `tie start` and `tie verify` know that they talk to the machine that they checked.  `--plain-http` isn't needed any more.  No one outside TIE has reviewed this code yet ([docs](docs/SECURITY.md#https-in-the-image)).
+- **Images without an operating system for Qwen4-35B-A3B and Muse Glimmer 1.5 30B,** for NVIDIA's A10G, L4 and L40S on AWS, for example `tie start aws --gpu g5.xlarge --model muse-glimmer-1.5-30b`.  The machine proves what it runs, and which answers are its own.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer ([docs](docs/ATTESTED-GPU.md)).
 - **Tools for agents, with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4 and gpt-oss.**  `/v1/chat/completions` takes OpenAI's `tools`, `tool_choice` and `parallel_tool_calls`, on CPUs and in the NVIDIA container.  Every finished call names one of your functions, and its arguments parse and fit that function's schema.  With `strict`, a schema that TIE can't enforce in full is refused; without, a header names the parts that aren't held.  Receipts cover the calls.  Other models still refuse `tools` ([docs](docs/TOOLS.md)).
 - **Tools with Muse Glimmer 1.5 too,** on CPUs and in the NVIDIA container.  Its calls hold to your functions' schemas in the same way.  A function can't be named `self`, `commentary` or `user` there ([docs](docs/TOOLS.md#qwen35-to-qwen4-nemotron-35-lightning-and-muse-glimmer-give-every-parameter-a-type)).
 - **Tools with Gemma 4 26B-A4B and 31B and with Nemotron 3.5 Lightning too,** on CPUs and in the NVIDIA container.  Their calls hold to your functions' schemas in the same way.  With Gemma 4 a parameter's name can't contain `:`, `,`, braces or brackets, and a text that the model wrote beside a call needs care when you send the results back ([docs](docs/TOOLS.md#gemma-4-names-and-a-text-beside-a-call)).

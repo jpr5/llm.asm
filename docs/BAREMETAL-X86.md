@@ -744,7 +744,7 @@ says is not trusted:
 | memory the firmware did not accept | not used; the image prints how much |
 
 The host can still stop the VM, slow it down, or refuse it anything. It carries the
-network traffic, which is plain HTTP, and so it can also answer in the VM's place
+network traffic. In an image without HTTPS that is clear text, and so it can also answer in the VM's place
 ([what the evidence does not show](ATTESTATION.md#the-bare-metal-image)).
 
 What runs under QEMU, without TDX:

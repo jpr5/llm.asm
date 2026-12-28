@@ -171,7 +171,8 @@ class Machine:
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
             q += ["-netdev", netdev, "-device", "virtio-net-pci,netdev=n0"]
         elif net_port:
-            q += ["-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8080" % net_port,
+            ports = net_port if isinstance(net_port, tuple) else (net_port,)   # each with a listener of its own
+            q += ["-netdev", "user,id=n0" + "".join(",hostfwd=tcp:127.0.0.1:%d-:8080" % p for p in ports),
                   "-device", "virtio-net-pci,netdev=n0"]
         else:
             q += ["-nic", "none"]

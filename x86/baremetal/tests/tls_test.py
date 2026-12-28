@@ -31,7 +31,7 @@ https is what the others don't ask:
   memory       (--small-efi: an image whose connections get 8 KB instead of 96) a long
                record ends its connection, 100 times, and nothing else
 """
-import argparse, http.server, json, multiprocessing, os, random, re, select, socket, ssl, subprocess, sys, tempfile, threading, time, types
+import argparse, errno, http.server, itertools, json, multiprocessing, os, random, re, select, socket, ssl, subprocess, sys, tempfile, threading, time, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "aarch64", "baremetal", "tests"))
@@ -43,6 +43,7 @@ import tcp_test                                 # noqa: E402
 from bm_test import U, post                     # noqa: E402
 
 PORTS = set()                                   # the ones that lead to an image
+APART = {}                                      # two_ports: the first one -> the ports that connections to it come from
 plain_connect = socket.create_connection
 FAILS = 0
 
@@ -89,8 +90,16 @@ def wrap(s, ctx=ANY, name="localhost"):
     return ctx.wrap_socket(s, server_hostname=name, suppress_ragged_eofs=False)
 
 
-def connect(addr, *a, **k):
-    s = plain_connect(addr, *a, **k)
+def connect(addr, timeout=None, source_address=None):
+    while addr[1] in APART:
+        try:
+            s = plain_connect(addr, timeout, ("127.0.0.1", next(APART[addr[1]])))
+            break
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+    else:
+        s = plain_connect(addr, timeout, source_address)
     return wrap(s) if addr[1] in PORTS else s
 
 
@@ -101,8 +110,8 @@ def over_sockets():
     machine_init = bm_test.Machine.__init__
 
     def init(self, args, cfg, *a, **k):
-        if k.get("net_port"):
-            PORTS.add(k["net_port"])
+        p = k.get("net_port")
+        PORTS.update(p if isinstance(p, tuple) else (p,) if p else ())
         token = re.search("^token=(.+)\n", cfg, re.M)
         if token:
             web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), md_test.H)
@@ -549,29 +558,44 @@ def memory(args):
         m.close()
 
 
+def two_ports():
+    """One for the four answers, one for those who disturb them. QEMU listens at each with a backlog of one, so where many
+    connect at once, this machine's kernel drops some and lets them wait a second and longer. The image never sees those.
+    What the answers' own port loses is the image's doing. To the image both are one port, and QEMU keeps the number that
+    a client comes from: so the answers' clients come from numbers that the system gives to nobody by itself."""
+    a = bm_test.free_port()
+    b = a
+    while b == a:
+        b = bm_test.free_port()
+    APART[a] = itertools.count(20000 + random.randrange(8000))
+    return a, b
+
+
 def streams(port):
-    """Four answers side by side, and how long they took"""
+    """Four answers side by side, begun 30 ms apart (multi_test.py says why), and how long they took"""
     out, t0 = [None] * 4, time.time()
 
     def one(i):
         out[i] = multi_test.ask(port, {"messages": [U("go on %d" % i)], "max_tokens": 48, "stream": True})
     ts = [threading.Thread(target=one, args=(i,)) for i in range(4)]
-    [t.start() for t in ts]
+    for t in ts:
+        t.start()
+        time.sleep(0.03)
     [t.join() for t in ts]
     return out, time.time() - t0
 
 
 def flood(args):
     a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
-    port = bm_test.free_port()
-    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=port)
+    port, busy_port = two_ports()
+    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=(port, busy_port))
     counts, stop = [0, 0], threading.Event()
 
     def leave(i):
         hello = first_hello()
         while not stop.is_set():
             try:
-                s = plain_connect(("127.0.0.1", port), timeout=60)
+                s = plain_connect(("127.0.0.1", busy_port), timeout=60)
                 if i % 3:
                     s = wrap(s)
                 else:
@@ -622,14 +646,14 @@ def one_byte_records(port, bursts):
 
 def tiny(args):
     a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
-    port = bm_test.free_port()
-    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=port)
+    port, busy_port = two_ports()
+    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=(port, busy_port))
     bursts, ps = multiprocessing.Value("L", 0), []
     try:
         m.wait_for(b"http: listening")
         streams(port)
         ref, alone = streams(port)
-        ps = [multiprocessing.Process(target=one_byte_records, args=(port, bursts), daemon=True) for _ in range(10)]
+        ps = [multiprocessing.Process(target=one_byte_records, args=(busy_port, bursts), daemon=True) for _ in range(10)]
         [p.start() for p in ps]
         time.sleep(3)
         n = bursts.value

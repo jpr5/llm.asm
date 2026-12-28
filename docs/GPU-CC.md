@@ -990,7 +990,8 @@ So the way with NVIDIA's driver comes first.  It leaves NVIDIA's kernel modules 
 
 ### Where such a GPU can be rented
 
-One H100 with a confidential VM, prices an hour in US dollars, looked up on December 28, 2026.  Prices change, so follow the links.
+One H100 with a confidential VM, prices an hour in US dollars, looked up on December 28, 2026; Google's are from a copy of its pages of October 27.
+Prices change, so follow the links.
 
 | cloud | GPU | the CPU's side | price an hour | |
 |---|---|---|---|---|

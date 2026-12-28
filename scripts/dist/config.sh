@@ -314,11 +314,19 @@ noos_https() {
 # must list the form gpu-FAMILY in models.tsv. Such an image is x86-64 only
 # (RAW_ARCH=amd64); GPU_SUFFIX is -FAMILY, the end of its file and AMI names
 # (PROJECT-ROW-vVERSION-amd64-FAMILY), and RAW_DIR the folder tie puts it in.
+# nvidia-gb20x-cc is Google Cloud's RTX PRO 6000 in confidential mode (docs/CONFIDENTIAL-GPU.md): a form
+# of its own, confidential-nvidia-gb20x, so that no list of the others' takes it along.  GB20X_CC
+# says which of NVIDIA's firmware releases it has (gpu/firmware-cc-595.pins).
 gpu_family() {
 	GPU_SUFFIX="" RAW_DIR="$WORK/raw"
 	[ -n "${GPU_FAMILY:-}" ] || return 0
-	case $GPU_FAMILY in nvidia-ga10x|nvidia-ad10x) ;; *) die "GPU_FAMILY is nvidia-ga10x or nvidia-ad10x" ;; esac
-	has_form "gpu-$GPU_FAMILY" || die "row $ROW has no form gpu-$GPU_FAMILY in models.tsv (forms: $R_FORMS)"
+	_form=gpu-$GPU_FAMILY
+	case $GPU_FAMILY in
+	nvidia-ga10x|nvidia-ad10x) ;;
+	nvidia-gb20x-cc) _form=confidential-nvidia-gb20x GB20X_CC=595; export GB20X_CC ;;
+	*) die "GPU_FAMILY is nvidia-ga10x, nvidia-ad10x or nvidia-gb20x-cc" ;;
+	esac
+	has_form "$_form" || die "row $ROW has no form $_form in models.tsv (forms: $R_FORMS)"
 	: "${RAW_ARCH:=amd64}"
 	[ "$RAW_ARCH" = amd64 ] || die "a GPU image is amd64 (RAW_ARCH=$RAW_ARCH)"
 	GPU_SUFFIX="-$GPU_FAMILY" RAW_DIR="$WORK/gpu"

@@ -735,6 +735,7 @@ How the first starts on a card went, and what each one taught, is [below](#what-
 | everything that crosses to the GPU: weights, tokens, results (AES-256-GCM), and the signatures for the security engine (HMAC) | ring | the same |
 | the GPU's certificates, up to NVIDIA's root | [webpki](https://github.com/rustls/webpki) 0.103.17 | the same |
 | random numbers | the CPU's RDRAND | |
+| the connection to the client: HTTPS | [rustls and HACL\*](../shared/tls/README.md), as in our other images | an audit of rustls in 2020; HACL\* is formally proven |
 | SHA-256 of what the image measures: settings, manifest, model, firmware, session, and the nonces | **ours**, `x86/baremetal/platform/sha256.asm`, as in our other images that attest | the verifier computes the same values with Go's library: one wrong bit and no evidence passes |
 | the TPM's quote | Google's virtual TPM | |
 | the GPU's report | the GPU | |
@@ -881,6 +882,14 @@ change there, by NVIDIA's source.  All of it is built (`gpu/bm/gb20x/cc`).  It r
 The fourth row was the open question: how page tables get into closed memory before there is a channel to write them with.  The firmware has a command for it (0x20800afa),
 with a pair of keys of its own, and NVIDIA's driver tests it at every start before it relies on it.  It copies, both ways, and fills.
 
+**One library for the GPU and another for HTTPS.**  The image has both: ring for the session with the GPU, and HACL\* under rustls for its [HTTPS](../shared/tls/README.md).  Neither can do the other's work as it is.
+This chip asks for P-384, SHA-384 and AES-256-GCM.  HACL\* has no P-384, and its AES-GCM isn't in the C version that the images use.  rustls could run on ring, so ring alone would be enough and the smaller choice:
+HACL\*'s part, and our glue for it, would go.  We keep both all the same:
+
+- The HTTPS is one object file, byte for byte the same in every image that has it.  What is found, tested or fixed in one holds for all.  On ring this image would have an HTTPS of its own, which nobody else runs.
+- HACL\* is formally proven, and ring is not.  The HTTPS is what strangers can reach.
+- They don't meet.  Each object shows only its own entry points and brings all it needs but memory functions, so no name of one can stand in for the other's.  Neither sees the other's keys.
+
 **Why ring.**  The [cryptography](#which-code-does-the-cryptography) is audited, not formally proven.  The proven libraries don't have all that this chip asks for: HACL* has no P-384, and s2n-bignum has
 its arithmetic, but not the signature or the key exchange on top, which we would have to write.
 
@@ -907,6 +916,7 @@ firmware.  Neither says anything about the other, so the image ties them togethe
 ```
 the firmware measures  the image                                        -> PCR 4 -+
 the image measures     LLM.CFG, manifest, model, GPU firmware  -+                 |
+the image makes        the key of its HTTPS                    -+                 |
 the GPU signs          this start's key exchange (its session) -+-> PCR 15 -------+-> Google's TPM signs PCRs and nonce
                               ^                                       |
                        the same key signs the GPU's report over the nonce and PCR 15
@@ -915,7 +925,8 @@ the GPU signs          this start's key exchange (its session) -+-> PCR 15 -----
 - The key exchange holds random numbers and one-time keys of both sides, so no two starts have the same.  The image checks NVIDIA's signature chain and this signature
   before anything else goes to the GPU, and puts the SHA-256 of all that was signed into PCR 15.  The evidence has the bytes.
 - The GPU makes the key that signs at each of its own starts.  The same key has to be under the key exchange and under the report.
-- The report's nonce is a hash of the client's nonce and PCR 15, so it is for this session too.
+- The report's nonce is a hash of the client's nonce and PCR 15, so it is for this session and this HTTPS key too.
+- The key of the HTTPS is made in the VM's memory at each start.  It is measured before the GPU's session, right after the files ([the order](ATTESTATION.md#the-no-os-image-with-a-gpu-in-confidential-mode)).
 
 What somebody who runs or reaches the machine could swap, and whether `tie verify` notices:
 
@@ -951,9 +962,10 @@ checks the text against its digest.  A changed letter in another entry's text go
 
 **What is still missing**
 
-- New keys on a card, runs of hours, more than one client at a time, larger models.
+- On a card: HTTPS, more than one client at a time, new keys, runs of hours, larger models.  On the simulated card the first three work: 24 clients at once over HTTPS, one answered, 16 waiting and the rest told to come back, with new keys in between.
 - Fast mode, and sampling at length.
-- The image as something to download.  `GB20X_CC=595 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
+- The image as something to download.  The release workflow can make it, and doesn't yet (`DIST_GPU_CC_ROWS`, [DISTRIBUTION.md](DISTRIBUTION.md#the-image-for-a-gpu-in-confidential-mode)).  `tie build --row qwen3-4b-q4_k_m --form gpu --gpu nvidia-gb20x-cc` builds it, and
+  `tie start google --gpu g4-standard-48` starts it: [step by step](CONFIDENTIAL-GPU.md).
 - A machine that hides the CPU's registers from its host: SEV-SNP or Intel TDX with such a GPU.
 
 ## Before this is more than a proof

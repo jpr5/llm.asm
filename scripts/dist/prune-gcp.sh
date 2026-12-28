@@ -20,7 +20,7 @@
 # release with support that has no image in the project.
 #
 # Only images labelled project=<project> whose name ends in -vX-Y-Z-ARCH, or
-# -vX-Y-Z-amd64-attest (as publish-gcp.sh names them), are considered; versions are ordered by number.
+# -vX-Y-Z-amd64-attest or -amd64-nvidia-gb20x-cc (as publish-gcp.sh names them), are considered; versions are ordered by number.
 # An image that is not READY is left alone. The plan is printed before
 # anything changes.
 . "$(dirname "$0")/config.sh"
@@ -48,7 +48,7 @@ done
 # NAME FAMILY STATUS -> GROUP MAJ MIN PAT NAME STATUS, GROUP the name without
 # -vX-Y-Z
 PARSED=$(printf '%s\n' "$LIST" | awk -F '\t' -v OFS='\t' 'NF {
-	if (match($1, /-v[0-9]+-[0-9]+-[0-9]+-[a-z0-9]+(-attest)?$/)) {
+	if (match($1, /-v[0-9]+-[0-9]+-[0-9]+-[a-z0-9]+(-attest|-nvidia-gb20x-cc)?$/)) {
 		g = substr($1, 1, RSTART - 1); v = substr($1, RSTART + 2)
 		split(v, x, "-"); a = v; sub(/^[0-9]+-[0-9]+-[0-9]+-/, "", a)
 		print g "-" a, x[1] + 0, x[2] + 0, x[3] + 0, $1, $3

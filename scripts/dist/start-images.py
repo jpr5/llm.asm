@@ -15,6 +15,8 @@ cloud, and the file that its build wrote beside it (scripts/gpu/image.sh):
   --machine qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v1.2.3-amd64-nvidia-ad10x:035136508051=IMAGE.img.expect.json
   --machine qwen3-4b:no-os:azure::/CommunityGalleries/G/Images/I/Versions/V=IMAGE.img.expect.json
 
+  --machine qwen3-4b:gpu:google:nvidia-gb20x-cc:PROJECT/tie-qwen3-4b-q4-k-m-v1-2-3-amd64-nvidia-gb20x-cc=IMAGE.img.expect.json
+
 --regions "us-west-2 eu-central-1" names the AWS regions that have the AMIs of --machine, the first one
 first.  Without it tie takes us-west-2.
 
@@ -124,6 +126,12 @@ def cards(row, form):
     return []
 
 
+def confidential(model):
+    """Google Cloud's one machine for it, g4, if the model has a row with the form confidential-nvidia-gb20x: it gets that once it has run there."""
+    with open(os.path.join(HERE, "models.tsv"), encoding="utf-8") as f:
+        return ["g4"] if any(r["model"] == model and "confidential-nvidia-gb20x" in r["forms"].split(",") for r in csv.DictReader(f, delimiter="\t")) else []
+
+
 def container(spec):
     """ROW=REF"""
     row, eq, ref = spec.partition("=")
@@ -168,25 +176,27 @@ def machine(spec, regions):
     """MODEL:KIND:CLOUD:FAMILY:IMAGE[:OWNER]=FILE"""
     names, eq, path = spec.partition("=")
     f = names.split(":")
-    if not eq or len(f) not in (5, 6) or not f[0] or (f[1], f[2]) not in (("no-os", "azure"), ("no-os", "google"), ("gpu", "aws")) or not f[4]:
+    if not eq or len(f) not in (5, 6) or not f[0] or (f[1], f[2]) not in (("no-os", "azure"), ("no-os", "google"), ("gpu", "aws"), ("gpu", "google")) or not f[4]:
         raise Refused("--machine %s: want MODEL:no-os|gpu:CLOUD:FAMILY:IMAGE[:OWNER]=FILE" % spec)
-    if f[1] == "gpu" and not (f[3] and len(f) == 6 and re.fullmatch(r"[0-9]{12}", f[5])):
+    if f[1:3] == ["gpu", "google"] and (f[3] != "nvidia-gb20x-cc" or len(f) != 5 or not re.fullmatch(r"[a-z0-9:.-]+/[a-z0-9-]+", f[4])):
+        raise Refused("--machine %s: on google a GPU image is nvidia-gb20x-cc, and its name PROJECT/IMAGE" % spec)
+    if f[1:3] == ["gpu", "aws"] and not (f[3] and len(f) == 6 and re.fullmatch(r"[0-9]{12}", f[5])):
         raise Refused("--machine %s: an AMI needs its GPU family and its owner's account" % spec)
     with open(path, encoding="utf-8") as h:
         e = json.load(h)
     if not all(isinstance(e.get(k), str) and e[k] for k in ("image_digest_sha384", "config", "manifest")):
         raise Refused("%s is no IMAGE.img.expect.json" % path)
-    if f[1] == "no-os" and not e.get("image_digest_sha256"):
-        raise Refused("%s has no image_digest_sha256, which Azure needs" % path)
+    if f[2] != "aws" and not e.get("image_digest_sha256"):
+        raise Refused("%s has no image_digest_sha256, which Azure's and Google's virtual TPMs need" % path)
     out = {"model": f[0], "kind": f[1], "cloud": f[2], "image": f[4], "expect": e}
     if f[3]:
         out["family"] = f[3]
-        out["cards"] = next((cards(row, 1) for row, m in rows().items() if m == f[0] and "-%s-v" % row in f[4]), [])
+        out["cards"] = confidential(f[0]) if f[2] == "google" else next((cards(row, 1) for row, m in rows().items() if m == f[0] and "-%s-v" % row in f[4]), [])
         if not out["cards"]:
-            raise Refused("--machine %s: gpu-instances.tsv names no card for it" % spec)
+            raise Refused("--machine %s: no card is known to have run it (gpu-instances.tsv, and for google models.tsv)" % spec)
     if len(f) == 6:
         out["owner"] = f[5]
-    if f[1] == "gpu" and regions:
+    if f[1:3] == ["gpu", "aws"] and regions:
         out["regions"] = regions
     return out
 

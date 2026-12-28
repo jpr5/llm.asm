@@ -25,6 +25,8 @@
 #   EXTRA_UPSTREAM                   the GGUF or Kev repository, if not the row's
 #   BUILD_MANIFEST                   the build manifest to add as BUILD.JSON
 #   NOOS_HTTPS=1                     FORM raw: the image has HTTPS (notices/tls.txt).  raw-image.sh and tie build say so
+#   GPU_CC=1                         FORM raw: the image has the session with a GPU in confidential mode
+#                                    (notices/gpu-cc-session.txt).  tie build says so
 #   ATTEST=1                         a server built with -tags attest (its notice, and
 #                                    NVIDIA's for the code that speaks to its driver)
 # A row of kind user (a model of the user's own, tie build) needs
@@ -92,6 +94,7 @@ notice() {
 		if [ "${ATTEST:-0}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
 	if [ "$FORM" = raw ] && [ "${NOOS_HTTPS:-0}" = 1 ]; then say ""; fill tls; fi
+	if [ "$FORM" = raw ] && [ "${GPU_CC:-0}" = 1 ]; then say ""; fill gpu-cc-session; say ""; fill nvidia-open; fi
 	say ""
 	# the weights: a fragment of the model's own (model-MODEL.txt), else the Qwen one of the engine build
 	if [ "$R_KIND" = user ]; then fill user; return 0; fi

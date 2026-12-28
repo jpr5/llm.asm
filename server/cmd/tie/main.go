@@ -640,7 +640,7 @@ func verifyWith(args []string, known []byte) (bool, error) {
 		}
 	}
 	if c.fetch && ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM && ev.Platform.Chain == "" {
-		if err := verify.FillGoogleCA(&ev, attest.FetchGoogleCA); err != nil { // the same with Google's
+		if err := verify.FillGoogleCA(&ev, fetchGoogleCA); err != nil { // the same with Google's
 			fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
 		} else if b, err := json.Marshal(&ev); err == nil {
 			raw = b

@@ -97,7 +97,7 @@ class Publish(unittest.TestCase):
         n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag,
              "vars.DIST_AMI_ROLE_ARN": "x", "vars.DIST_AZURE_CLIENT_ID": "x", "vars.DIST_GCP_WIF_PROVIDER": "x",
              "vars.DIST_PUBLISH_WITHOUT_GPU": results.pop("without_gpu", ""),
-             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows and disks else "[]",
+             "needs.plan.outputs.gpu_cc": "[]", "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows and disks else "[]",
              "needs.plan.outputs.gpu_rows": "r" if gpu_rows else "",
              "needs.plan.outputs.v710_rows": "r" if gpu_rows and v710_rows else "",
              "needs.plan.outputs.attest": "m=r" if attest_rows else ""}
@@ -177,7 +177,7 @@ class Publish(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
-    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", fails=False, forms=None):
+    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", cc="", fails=False, forms=None):
         with open(WORKFLOW, encoding="utf-8") as f:
             prog = re.search(r"<<'PY'\n(          import csv, json, sys\n.*?)\n          PY\n", f.read(), re.S).group(1)
         with tempfile.TemporaryDirectory() as d:
@@ -191,12 +191,12 @@ class Plan(unittest.TestCase):
                 os.remove(os.path.join(d, "scripts", "dist", "models.tsv"))
                 with open(os.path.join(d, "scripts", "dist", "models.tsv"), "w", encoding="utf-8") as f:
                     f.write("\n".join("\t".join(x[:9] + [forms.get(x[0], x[9])] + x[10:]) if len(x) > 10 else "\t".join(x) for x in table))
-            p = subprocess.run([sys.executable, "-c", textwrap.dedent(prog), rows, kinds, gpu, attest, cvm, disks], cwd=d, capture_output=True, text=True)
+            p = subprocess.run([sys.executable, "-c", textwrap.dedent(prog), rows, kinds, gpu, attest, cvm, disks, cc], cwd=d, capture_output=True, text=True)
             self.assertEqual(p.returncode != 0, fails, p.stderr)
             if fails:
                 return p.stderr
             out = {}
-            for f in ("matrix.json", "raw.json", "ami.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json"):
+            for f in ("matrix.json", "raw.json", "ami.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json", "gpu_cc.json"):
                 with open(os.path.join(d, f), encoding="utf-8") as h:
                     out[f[:f.index(".")]] = json.load(h) if f.endswith(".json") else h.read()
             return out
@@ -236,6 +236,33 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m")["gpu"], [{"row": "qwen3.8-27b-q4_k_m", "family": "nvidia-ad10x"}])
         self.assertIn("lists no GPU", self.plan(self.R, gpu="qwen3-0.6b-q8_0", fails=True))
         self.assertEqual(self.plan(self.R, gpu=small + " muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m")["gpu"], both(small))
+
+    def test_the_image_for_a_gpu_in_confidential_mode_only_when_asked(self):
+        small = "qwen3-4b-q4_k_m"
+        one = [{"row": small, "family": "nvidia-gb20x-cc"}]
+        a, b = self.plan(self.R, gpu=small), self.plan(self.R, gpu=small, cc=small)
+        self.assertEqual(a["gpu_cc"], [])
+        self.assertNotIn("nvidia-gb20x-cc", str(a["gpu"]))
+        self.assertEqual((b["gpu_cc"], b["gpu"]), (one, a["gpu"] + one))
+        self.assertEqual(self.plan(self.R, cc=small)["gpu"], one)
+        for row in ("qwen3.5-4b-q4_k_m", "gpt-oss-20b-mxfp4", "nothing"):          # not run there, or not there at all
+            self.assertIn("DIST_GPU_CC_ROWS" if row == "nothing" else "no form confidential-nvidia-gb20x", self.plan(self.R, cc=row, fails=True))
+
+    def test_a_release_waits_for_that_image_on_google_cloud(self):
+        needs, cond = publish_job()
+
+        def runs(result, cc="[1]", wif="w", without=""):
+            n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": "v1", "needs.plan.outputs.gpu_cc": cc, "needs.plan.outputs.gpu": "[1]", "needs.plan.outputs.gpu_rows": "r",
+                 "needs.plan.outputs.v710_rows": "r", "needs.plan.outputs.attest": "m=r", "vars.DIST_GCP_WIF_PROVIDER": wif, "vars.DIST_AMI_ROLE_ARN": "a", "vars.DIST_AZURE_CLIENT_ID": "a",
+                 "vars.DIST_PUBLISH_WITHOUT_GPU": without}
+            n.update({"needs.%s.result" % j: "success" for j in needs})
+            n["needs.gcp-gpu.result"] = result
+            return evaluate(cond, n)
+        self.assertTrue(runs("success"))
+        self.assertTrue(runs("skipped", cc="[]"))
+        self.assertFalse(runs("skipped"))
+        self.assertFalse(runs("failure"))
+        self.assertTrue(runs("failure", without="v1"))
 
     def test_gpu_instances(self):
         """gpu-amis.yml starts a row on the types that scripts/dist/gpu-instances.tsv leaves it"""

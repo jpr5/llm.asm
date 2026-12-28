@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,13 @@ func (google) Title() string { return "Google Cloud" }
 const googleRegion = "us-central1"
 
 func (google) Defaults(s *Server) error {
+	zone := googleRegion + "-a"
+	if s.Kind == GPU {
+		if err := cloudHas(s); err != nil {
+			return err
+		}
+		zone = googleRegion + "-f" // not every zone with a G4 has it for a confidential VM (g4Zones)
+	}
 	switch {
 	case s.Zone != "":
 		i := strings.LastIndex(s.Zone, "-")
@@ -29,11 +37,13 @@ func (google) Defaults(s *Server) error {
 	case s.Region != "" && s.Region != googleRegion:
 		return errors.New("on google give --zone, for example --zone europe-west4-a")
 	default:
-		s.Region, s.Zone = googleRegion, googleRegion+"-a"
+		s.Region, s.Zone = googleRegion, zone
 	}
 	switch s.Kind {
 	case GPU:
-		return errors.New("--gpu is for aws")
+		if !slices.Contains(g4Zones, s.Zone) {
+			return fmt.Errorf("Google Cloud has no %s with its GPU in confidential mode in %s.  It has them in %s", googleG4, s.Zone, strings.Join(g4Zones, ", "))
+		}
 	case NoOS:
 		s.Size = "c3-standard-4" // the no-OS image attests on Intel TDX there
 	default:
@@ -42,7 +52,26 @@ func (google) Defaults(s *Server) error {
 	return nil
 }
 
+// g4Zones are those where a G4 can be a confidential VM, by Google's list, as read on December 28, 2026
+// (https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/os-and-machine-type).
+var g4Zones = []string{"us-central1-f", "us-central1-d", "us-east1-b", "us-east1-d", "us-east4-b", "us-east4-c", "us-east5-a", "us-east5-b", "us-east5-c",
+	"us-south1-a", "us-south1-b", "us-west1-b", "us-west1-c", "us-west3-a", "us-west4-a",
+	"europe-north1-a", "europe-north1-b", "europe-north1-c", "europe-west1-c", "europe-west2-b", "europe-west2-c", "europe-west4-a", "europe-west4-b", "europe-west8-b", "europe-west10-b",
+	"asia-east1-a", "asia-east1-b", "asia-south1-c", "asia-south2-a", "asia-south2-c", "asia-southeast1-a", "asia-southeast1-b", "asia-southeast1-c", "asia-southeast2-b", "asia-southeast2-c"}
+
+// gpuQuotas is what a G4 needs, and that is not all in one place.
+const gpuQuotas = "It needs 1 in each of two quotas: \"GPUs (all regions)\" (GPUS_ALL_REGIONS), and in the region \"GPUs per GPU family\" for NVIDIA_RTX_PRO_6000, " +
+	"or with --spot \"Preemptible NVIDIA RTX PRO 6000 GPUs\".  An account on Google's free trial can't have a GPU, nor ask for one, until it is a paid one"
+
 func (google) Machine(s *Server) string {
+	if s.Kind == GPU {
+		_, card, _, _ := Family(s.Size)
+		m := s.Size + ", a confidential VM on AMD SEV, 48 vCPUs, 180 GB, with one " + card + ", in confidential mode, no operating system"
+		if s.Spot {
+			m += ".  A Spot machine: Google can take it back at any time, and then it is gone"
+		}
+		return m + ".  NOT TESTED YET with tie start"
+	}
 	if s.Kind == NoOS {
 		return s.Size + ", a confidential VM on Intel TDX, 4 vCPUs, 16 GB, no operating system"
 	}
@@ -112,6 +141,9 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 	} else if err != nil {
 		return off(err, s)
 	}
+	if s.Kind == GPU {
+		return g.gpuRoom(ctx, r, s)
+	}
 	cpus, kind := 2.0, "N2D_CPUS"
 	if s.Kind == NoOS {
 		cpus, kind = 4, "C3_CPUS"
@@ -152,12 +184,42 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 	return nil
 }
 
+// gpuRoom looks at the quota that covers all GPUs of the project. A G4's vCPUs count in none (Google's list of quotas), and
+// the quota for its card in one region can't be read without another service of Google's turned on: Create says it (Explain).
+func (g google) gpuRoom(ctx context.Context, r *Runner, s *Server) error {
+	var p struct {
+		Quotas []struct {
+			Metric       string
+			Limit, Usage float64
+		}
+	}
+	if err := r.JSON(ctx, &p, g.with(s, "compute", "project-info", "describe", "--format=json")...); err != nil {
+		return err
+	}
+	for _, u := range p.Quotas {
+		if (u.Metric == "GPUS_ALL_REGIONS" || u.Metric == "NETWORKS") && u.Limit-u.Usage < 1 {
+			return fmt.Errorf("Google's quota %s of the project %s is %.0f in all regions together, and %.0f are in use: this needs 1 more.  %s.  Ask for more at "+
+				"https://console.cloud.google.com/iam-admin/quotas?project=%s", u.Metric, s.Account, u.Limit, u.Usage,
+				map[bool]string{true: gpuQuotas, false: "Or free one"}[u.Metric == "GPUS_ALL_REGIONS"], s.Account)
+		}
+	}
+	return nil
+}
+
 // Price: Google has no price list that can be read without an API key.
 func (google) Price(_ context.Context, s *Server) (float64, string) {
 	if s.Region != googleRegion {
 		return 0, ""
 	}
 	const address, disk = 0.005, 0.0041 // 30 GB of balanced disk, $3 a month
+	if s.Kind == GPU {
+		// the machine; on top for a confidential VM; and NVIDIA's licence for the mode, as Google's price lists had them on December 28, 2026
+		p, what := 4.49993+0.45+0.08, "Google's list price of December 2026"
+		if s.Spot {
+			p, what = 1.84806+0.09+0.08, "Google's Spot price of December 28, 2026, which changes up to once every 30 days"
+		}
+		return p + address, what + ", with the confidential VM, NVIDIA's licence for it and the address"
+	}
 	p := address + disk
 	if s.Kind == NoOS {
 		p += 0.201608 + 4*0.0033982 + 16*0.0004555 // C3, and on top for a confidential VM
@@ -168,13 +230,28 @@ func (google) Price(_ context.Context, s *Server) (float64, string) {
 }
 
 func (g google) Create(s *Server, init string) ([][]string, error) {
-	vm := []string{"compute", "instances", "create", s.Name, "--zone=" + s.Zone, "--machine-type=" + s.Size, "--maintenance-policy=TERMINATE",
-		"--boot-disk-type=pd-balanced", "--no-service-account", "--no-scopes", "--labels=" + mark(s), "--metadata-from-file=user-data=" + init}
-	if s.OffAfter > 0 {
-		vm = append(vm, fmt.Sprintf("--max-run-duration=%dm", s.OffAfter), "--instance-termination-action=DELETE")
+	disk := "pd-balanced"
+	if s.Kind == GPU {
+		disk = "hyperdisk-balanced" // a G4 takes no other
 	}
-	if s.Kind == NoOS {
-		vm = append(vm, "--image="+base(s.Image), "--confidential-compute-type=TDX", "--no-shielded-secure-boot", "--network-interface=subnet="+s.Name+",nic-type=GVNIC")
+	vm := []string{"compute", "instances", "create", s.Name, "--zone=" + s.Zone, "--machine-type=" + s.Size, "--maintenance-policy=TERMINATE",
+		"--boot-disk-type=" + disk, "--no-service-account", "--no-scopes", "--labels=" + mark(s), "--metadata-from-file=user-data=" + init}
+	if s.OffAfter > 0 {
+		vm = append(vm, fmt.Sprintf("--max-run-duration=%dm", s.OffAfter))
+	}
+	if s.Spot {
+		vm = append(vm, "--provisioning-model=SPOT")
+	}
+	if s.OffAfter > 0 || s.Spot {
+		vm = append(vm, "--instance-termination-action=DELETE")
+	}
+	if s.NoSystem() {
+		tech := "TDX"
+		if s.Kind == GPU { // the evidence is the virtual TPM's
+			tech = "SEV"
+			vm = append(vm, "--shielded-vtpm")
+		}
+		vm = append(vm, "--image="+base(s.Image), "--confidential-compute-type="+tech, "--no-shielded-secure-boot", "--network-interface=subnet="+s.Name+",nic-type=GVNIC")
 		if i := strings.Index(s.Image, "/"); i > 0 { // PROJECT/IMAGE
 			vm = append(vm, "--image-project="+s.Image[:i])
 		}
@@ -222,7 +299,7 @@ func (g google) Address(ctx context.Context, r *Runner, s *Server) (string, erro
 	if i.address() == "" {
 		return "", errors.New("the machine has no address")
 	}
-	if s.Kind == NoOS { // Intel's quote names it, and AMD's report doesn't
+	if s.NoSystem() { // Intel's quote names it, and so does Google's certificate for the virtual TPM; AMD's report doesn't
 		var p struct{ ProjectNumber string }
 		if err := r.JSON(ctx, &p, "gcloud", "projects", "describe", s.Account, "--account="+s.User, "--format=json"); err != nil {
 			return "", err

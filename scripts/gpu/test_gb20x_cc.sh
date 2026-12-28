@@ -8,13 +8,17 @@ set -eu
 cd "$(dirname "$0")/../.."
 [ -f build/gguf/synth-g4-mix.gguf ] || python3 aarch64/tests/gen_gguf.py --out build/gguf > /dev/null
 rc=0
+: "${TIE_CC_IMAGE:=}"
+export NOOS_HTTPS=${NOOS_HTTPS:-1}	# as image.sh makes them. NOOS_HTTPS=0 tests the image without HTTPS
 for release in ${GB20X_CC:-595 610}; do	# NVIDIA's firmware releases that the image is built for
 	export GB20X_CC=$release
 	echo "test_gb20x_cc.sh: $release"
 	(cd server && go test -count=1 -tags ccimage -timeout 45m -v -run '^TestImage$' ./internal/gpucc) || rc=$?
 	# and its evidence, with a TPM of the reference's under QEMU (needs OpenSSL's headers)
 	(cd server && CGO_ENABLED=1 go test -count=1 -tags 'ccimage tpmsim' -timeout 45m -v -run '^TestGPUCCImage$' ./internal/attest/verify) || rc=$?
+	# tie start google --gpu, tie verify and tie stop to their end with it
+	[ "$NOOS_HTTPS$TIE_CC_IMAGE" != 1 ] || (cd server && TIE_GPUCC_START=1 CGO_ENABLED=1 go test -count=1 -tags tpmsim -timeout 60m -v -run '^TestStartGPUCCImage$' ./cmd/tie) || rc=$?
 	export TIE_CC_IMAGE=start	# what is spoiled once in one release's
 done
-rm -rf build/gpu/bm/nvidia-gb20x	# a test's image: not one for a card
+rm -rf build/gpu/bm/nvidia-gb20x build/gpu/bm/nvidia-gb20x-https	# a test's image: not one for a card
 exit $rc

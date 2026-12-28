@@ -7,6 +7,7 @@ One code for x86-64 and ARM64.  Every image without an operating system has it, 
 | for confidential VMs | `tie build --row ROW --form raw --attest` with `RAW_ARCH=amd64`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
 | for CPUs, attests on AWS | `tie build --row ROW --form raw` with `RAW_ARCH=amd64`, or `make baremetal-x86-nitro-tls` | QEMU, AWS (c7i.large), Azure (Standard_D2as_v7), Google Cloud (n2-standard-2) |
 | for ARM64 CPUs, attests on AWS | `tie build --row ROW --form raw`, or `make baremetal-a64-tls` | QEMU, AWS (c6g.large with Graviton2, c7g.large with Graviton3, c8g.large with Graviton4), Azure (Standard_D2pls_v7), Google Cloud (c4a-standard-2 with Axion) |
+| with an NVIDIA GPU in confidential mode (RTX PRO 6000), attests on Google Cloud, in no release yet | `tie build --row ROW --form gpu --gpu nvidia-gb20x-cc` | QEMU, with a simulated card |
 | with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine; AWS's L4 (g6.xlarge) and A10G (g5.xlarge), with Qwen3-4B |
 
 Some of these machines ran an earlier build: [what ran where](REVIEW.md#what-has-run).
@@ -37,7 +38,7 @@ Some of these machines ran an earlier build: [what ran where](REVIEW.md#what-has
 [src/image.rs](src/image.rs) stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others.
 
 - Everything on the port is HTTPS, and `tie start` looks for it on 8443.  Nothing goes out in the clear, and plain HTTP gets no answer.
-- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement ([ATTESTATION.md](../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
+- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement but for the session with a GPU in confidential mode ([ATTESTATION.md](../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
 - **Trust the key, not the certificate's name.**  The certificate names the image's own address, the one that the cloud's metadata service says it has on the outside, and `localhost`.
 - The console says the key's SHA-256: `tls: the key's SHA-256: HEX`.  For an image that nobody signs for, on Azure or Google Cloud, that's how its owner knows the key.
 - Random numbers come from HACL\*'s HMAC_DRBG.  The CPU seeds it (RDSEED or RDRAND, on ARM64 RNDRRS or RNDR), and adds 32 new bytes before each number.  For a CPU without them, such as Graviton2, the UEFI firmware gives the seed before boot services end (`EFI_RNG_PROTOCOL`), and nothing new comes after it.  The console says which it is.  Without either the image stops and says so.

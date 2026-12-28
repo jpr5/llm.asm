@@ -152,10 +152,19 @@ class Test(unittest.TestCase):
         with open(self.out) as f:
             self.assertEqual([i.get("regions") for i in json.load(f)["images"]], [["us-west-2", "eu-central-1"], None])
         self.assertEqual(self.run_it(*two, "--regions", "us-west-2,eu-central-1")[0], 1)
+        cc = "qwen3-4b:gpu:google:nvidia-gb20x-cc:p/tie-qwen3-4b-q4-k-m-v1-0-0-amd64-nvidia-gb20x-cc"
+        self.assertEqual(self.run_it("--machine", cc + "=" + name, "--regions", "us-west-2")[0], 0)
+        with open(self.out) as f:
+            i = json.load(f)["images"][0]
+        self.assertEqual((i["cards"], i["family"], "owner" in i, "regions" in i), (["g4"], "nvidia-gb20x-cc", False, False))
+        # a model that no such card has run, no project, an AMI's owner, another family
+        for spec in (cc.replace("qwen3-4b:", "qwen3.5-4b:"), cc.replace("p/", ""), cc + ":111122223333", cc.replace("nvidia-gb20x-cc:", "nvidia-ad10x:")):
+            self.assertEqual(self.run_it("--machine", spec + "=" + name)[0], 1, spec)
         for spec in ("m:gpu:aws::x:111122223333", "m:gpu:aws:nvidia-ad10x:tie-m-v1:111122223333", "m:gpu:aws:f:x", "m:gpu:azure:f:x:111122223333", "m:other:aws:f:x"):
             self.assertEqual(self.run_it("--machine", spec + "=" + name)[0], 1, spec)
         write({k: v for k, v in e.items() if k != "image_digest_sha256"})
         self.assertEqual(self.run_it("--machine", "m:no-os:azure::x=" + name)[0], 1)
+        self.assertEqual(self.run_it("--machine", cc + "=" + name)[0], 1)
         write({"config": "c"})
         self.assertEqual(self.run_it("--machine", "gpt-oss-20b:gpu:aws:nvidia-ad10x:tie-gpt-oss-20b-mxfp4-v1:111122223333=" + name)[0], 1)
 

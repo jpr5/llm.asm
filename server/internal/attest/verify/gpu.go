@@ -208,6 +208,15 @@ func certNamesFirmware(c *x509.Certificate, digest []byte) bool {
 	return false
 }
 
+// nvidiaRoots is the root that is built in (a variable for tests).
+var nvidiaRoots = func() *x509.CertPool {
+	p := x509.NewCertPool()
+	if !p.AppendCertsFromPEM(nvidiaDeviceRoot) {
+		return nil
+	}
+	return p
+}
+
 // gpuSigner checks the chain and returns the certificate that signs reports and
 // the chip's name. path is from that certificate up to the root.
 func gpuSigner(chain string, roots *x509.CertPool, now time.Time) (path []*x509.Certificate, chip string, err error) {
@@ -216,8 +225,7 @@ func gpuSigner(chain string, roots *x509.CertPool, now time.Time) (path []*x509.
 		return nil, "", errors.New("no certificate chain")
 	}
 	if roots == nil {
-		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(nvidiaDeviceRoot) {
+		if roots = nvidiaRoots(); roots == nil {
 			return nil, "", errors.New("the built-in NVIDIA root does not parse")
 		}
 	}

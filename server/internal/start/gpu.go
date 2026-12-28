@@ -9,18 +9,32 @@ import (
 	"strings"
 )
 
-// card is an NVIDIA card as AWS has it: one kind of machine, taken with one card.
+// card is an NVIDIA card as a cloud has it: one kind of machine, taken with one card.
 type card struct {
-	kind   string // the first half of a machine type
+	cloud  string
+	kind   string // the first part of a machine type
 	name   string
 	gb     int
 	family string // of the image without an operating system
 }
 
 var cards = []card{
-	{"g5", "NVIDIA A10G", 24, "nvidia-ga10x"},
-	{"g6", "NVIDIA L4", 24, "nvidia-ad10x"},
-	{"g6e", "NVIDIA L40S", 48, "nvidia-ad10x"},
+	{"aws", "g5", "NVIDIA A10G", 24, "nvidia-ga10x"},
+	{"aws", "g6", "NVIDIA L4", 24, "nvidia-ad10x"},
+	{"aws", "g6e", "NVIDIA L40S", 48, "nvidia-ad10x"},
+	{"google", "g4", "NVIDIA RTX PRO 6000 Blackwell", 96, "nvidia-gb20x-cc"}, // in confidential mode
+}
+
+// googleG4 is the one machine of Google's that gives a card in confidential mode to a confidential VM.
+const googleG4 = "g4-standard-48"
+
+// kindOf is the first part of a machine type: g6 of g6.xlarge, g4 of g4-standard-48.
+func kindOf(size string) string {
+	if size == googleG4 {
+		return "g4"
+	}
+	kind, _, _ := strings.Cut(size, ".")
+	return kind
 }
 
 func cardOf(kind string) (card, bool) {
@@ -31,7 +45,15 @@ func cardOf(kind string) (card, bool) {
 	return cards[i], true
 }
 
-func (c card) String() string { return fmt.Sprintf("%s.xlarge (%s)", c.kind, c.name) }
+// size is the machine that start takes by itself for the card.
+func (c card) size() string {
+	if c.cloud == "google" {
+		return googleG4
+	}
+	return c.kind + ".xlarge"
+}
+
+func (c card) String() string { return fmt.Sprintf("%s (%s)", c.size(), c.name) }
 
 // Auto as a machine type: the one that suits the model best (Image.Cards).
 const Auto = "auto"
@@ -39,16 +61,31 @@ const Auto = "auto"
 // Family is the GPU image's for a machine type: one GPU, of a kind it has a driver
 // for. tested: tie start has run on it.
 func Family(size string) (family, name string, tested bool, err error) {
+	if size == googleG4 {
+		c, _ := cardOf("g4")
+		return c.family, fmt.Sprintf("%s, %d GB", c.name, c.gb), false, nil // its image has run there, tie start has not
+	}
 	kind, n, _ := strings.Cut(size, ".")
 	switch n {
 	case "xlarge", "2xlarge", "4xlarge", "8xlarge", "16xlarge":
 	default:
 		return "", "", false, fmt.Errorf("--gpu %q: a machine type with one GPU, for example g6.xlarge, or auto", size)
 	}
-	if c, ok := cardOf(kind); ok {
+	if c, ok := cardOf(kind); ok && c.cloud == "aws" {
 		return c.family, fmt.Sprintf("%s, %d GB", c.name, c.gb), n == "xlarge", nil
 	}
 	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
+}
+
+// cloudHas: s.Size is a machine with a card, and of its cloud.
+func cloudHas(s *Server) error {
+	if s.Cloud == "google" && s.Size != googleG4 {
+		return fmt.Errorf("--gpu %q: on google it is %s, the one machine whose GPU Google gives to a confidential VM in confidential mode, or auto", s.Size, googleG4)
+	} else if s.Cloud != "google" && s.Size == googleG4 {
+		return fmt.Errorf("--gpu %s is for google: tie start google --gpu %s", googleG4, googleG4)
+	}
+	_, _, _, err := Family(s.Size)
+	return err
 }
 
 // gpuImage finds the image of a model for a machine with a GPU, and the machine when
@@ -56,10 +93,10 @@ func Family(size string) (family, name string, tested bool, err error) {
 func gpuImage(l []Image, s *Server) (Image, error) {
 	kind := ""
 	if s.Size != Auto {
-		if _, _, _, err := Family(s.Size); err != nil {
+		if err := cloudHas(s); err != nil {
 			return Image{}, err
 		}
-		kind, _, _ = strings.Cut(s.Size, ".")
+		kind = kindOf(s.Size)
 	}
 	var models, ran []string // the models there are, and the cards of this one
 	var found []Image
@@ -83,7 +120,7 @@ func gpuImage(l []Image, s *Server) (Image, error) {
 	}
 	for _, k := range found[0].Cards { // the same list in each image of a model, the best one first
 		c, ok := cardOf(k)
-		if !ok {
+		if !ok || c.cloud != s.Cloud {
 			continue
 		}
 		for _, i := range found {
@@ -93,7 +130,7 @@ func gpuImage(l []Image, s *Server) (Image, error) {
 			if kind == k {
 				return i, nil
 			} else if kind == "" {
-				s.Size = k + ".xlarge"
+				s.Size = c.size()
 				return i, nil
 			}
 			ran = append(ran, c.String())
@@ -137,8 +174,9 @@ func Others(s *Server) (out []string) {
 			continue
 		}
 		for _, k := range i.Cards {
-			o := &Server{Kind: s.Kind, Cloud: s.Cloud, Model: s.Model, Size: k + ".xlarge"}
-			if _, err := gpuImage(l, o); err == nil && !strings.HasPrefix(s.Size, k+".") {
+			c, _ := cardOf(k)
+			o := &Server{Kind: s.Kind, Cloud: s.Cloud, Model: s.Model, Size: c.size()}
+			if _, err := gpuImage(l, o); err == nil && kindOf(s.Size) != k {
 				out = append(out, o.Size)
 			}
 		}

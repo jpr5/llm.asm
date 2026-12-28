@@ -1305,7 +1305,7 @@ memory.  A changed image, model or `LLM.CFG` starts and serves, and fails exactl
 
 The images have it from v0.9.0 on, a GPU's and the CPU's, x86-64 and ARM64, at port 8443.  Nothing else answers there or at 8080.  `NOOS_HTTPS=0` builds one without.
 
-- **The key is the last event in PCR 15**, `tls`, after the model, the GPU's firmware and a second model file.  AWS signs that with the rest.  `tie verify` over https
+- **The key is the last event in PCR 15**, `tls`, after the model, the GPU's firmware and a second model file.  (With [a GPU in confidential mode](#the-no-os-image-with-a-gpu-in-confidential-mode) the GPU's session follows it.)  AWS signs that with the rest.  `tie verify` over https
   holds it to the key of its own connection.
 - **Give `--machine-id`.**  Somebody with an instance of the same image has evidence that is as good, for a key of theirs.  `tie start` gives it.
 - **AWS is still trusted.**  The key is in the instance's memory, which isn't encrypted against AWS.  HTTPS keeps others on the way out, not AWS.
@@ -1352,7 +1352,7 @@ them with the quote:
 
 ### The no-OS image with a GPU in confidential mode
 
-**Run on a card on December 25, 2026, and not released.**  [One check fails there](GPU-CC.md#the-one-check-that-fails), for a good reason: the GPU's report doesn't give the security version that NVIDIA asks for.  For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
+**Run on a card on December 25, 2026, without HTTPS, and not released.**  With NVIDIA's firmware 595.112.07 its evidence passed every check, with 610.57.04 [all but one](GPU-CC.md#the-one-check-that-fails).  **With HTTPS it has run on a simulated card only.**  How to start it and check it, step by step: [CONFIDENTIAL-GPU.md](CONFIDENTIAL-GPU.md).  For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
 and the GPU's firmware run there: no operating system, and none of NVIDIA's code on the CPU (`x86/baremetal/platform/google.asm`).
 
 **Google vouches** that the VM started this image, with this model, these settings and this GPU firmware.  **NVIDIA vouches** that the GPU is genuine.  The evidence also shows that this GPU has the other end
@@ -1364,23 +1364,27 @@ it doesn't protect against Google: [what a hostile host could swap](GPU-CC.md#th
 | the TPM's key | Google's certificate for it names the project and the VM in clear text | it leads to Google's root; `--machine-id PROJECTNUMBER/ZONE/INSTANCEID` compares the VM |
 | PCR 0 | Google's firmware | the boot log replays to it and says that the VM's memory is encrypted |
 | PCR 4 | the programs that the firmware started, by Authenticode SHA-256 | the boot log replays to it, and everything that ran is the `BOOTX64.EFI` given |
-| PCR 15 | `LLM.CFG`, the build manifest, the model, `GSP.DAT` and the GPU's session, in this order, from zero | the events served replay to it; the files are compared with yours |
+| PCR 15 | `LLM.CFG`, the build manifest, the model, `GSP.DAT`, the key of the image's HTTPS and the GPU's session, in this order, from zero | the events served replay to it; the files are compared with yours, and the key with the one of the connection |
 | `gpu.session` | what the GPU signed when this start opened its session | its SHA-256 is the last event, and the key that signed the report signed it |
 | `gpu.report` | the GPU's report, for SHA-256("TIE GPU nonce v1", 0, N, PCR 15) | [as every report of a GPU's](#nvidia-gpu-reports) |
 | the quote's nonce | N: SHA-256(nonce), or B [for a receipt](#evidence-for-a-receipt) | compared |
 
 ```bash
-tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform google-vtpm --fetch-certs \
-    --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--machine-id PROJECTNUMBER/ZONE/INSTANCEID]
+tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platform google-vtpm --fetch-certs \
+    --expect IMAGE.img.expect.json --machine-id PROJECTNUMBER/ZONE/INSTANCEID --save proof
 ```
 
 - **`--fetch-certs` is needed**: the image doesn't fetch the certificates between its key and Google's root, so `tie` gets them from Google.  It also gets NVIDIA's reference values for the GPU's report.
-- **The image has no TLS.**  Who answered your question shows only with a receipt, and nothing is secret on the way.
+- **The order in PCR 15.**  The files come first, a second model file (`ple`) after the GPU's firmware if there is one, then `tls`, then `gpu`.  The key is made and measured before the image leaves the firmware's
+  services, and the GPU's session exists only later, so it is the last.  `tie verify` takes `tls` in that one place and nowhere else.  The GPU's report covers PCR 15 too, so it is for this key as well.
+- **`--insecure-tls`** because no CA signed the certificate: the evidence names its key.  An image built with `NOOS_HTTPS=0` has no such event and answers at `http://HOST:8080`, and `tie verify` over https fails on it.
+- **Give `--machine-id`.**  Somebody with a VM of the same image has evidence that is as good, for a key of theirs.  `tie start` gives it.
+- **Google is still trusted,** with the key too: [what a hostile host could do](GPU-CC.md#the-evidence-of-this-image).
 - A request for evidence holds up the others while the GPU and the TPM sign.
 - If the GPU once doesn't answer a request for its report, there is no more evidence until the image starts again.  Chats go on.
 - Anywhere but on Google Cloud, and without a virtual TPM, the image measures nothing, and `/v1/attestation` is a 404.
 
-**Tested** with `make test-gpu-gb20x-cc`, under QEMU: a simulated GPU, the TCG's reference TPM, and test certificates in place of Google's and NVIDIA's.  Evidence for a nonce and for a receipt passes.  `TestGoogleImage`
+**Tested** with `make test-gpu-gb20x-cc`, under QEMU, over HTTPS: a simulated GPU, the TCG's reference TPM, and test certificates in place of Google's and NVIDIA's.  Evidence for a nonce and for a receipt passes.  `TestGoogleImage`
 mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.  `TestGPUSessionOfACard` checks the GPU's half of the evidence from a real card, and nine changes to it.
 
 ## Tested

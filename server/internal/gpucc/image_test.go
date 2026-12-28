@@ -4,7 +4,6 @@ package gpucc
 
 import (
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,9 +37,9 @@ func TestImage(t *testing.T) {
 		t.Helper()
 		card := &gpucctest.ImageCard{Release: release, S: &gpucctest.Session{Key: n.card.Key, Chain: n.card.Chain}, Change: change, Spoil: spoil, Did: map[byte]int{}}
 		defer card.Free()
-		m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": filepath.Join(top, "build/gpu/bm/nvidia-gb20x/BOOTX64.EFI"),
-			"GSP.DAT": filepath.Join(top, "build/gpu/bm/nvidia-gb20x/GSP.DAT"), "MODEL.GGUF": filepath.Join(top, "build/gguf/synth-g4-mix.gguf")},
-			"mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\n")
+		m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": filepath.Join(gpucctest.Built(top), "BOOTX64.EFI"),
+			"GSP.DAT": filepath.Join(gpucctest.Built(top), "GSP.DAT"), "MODEL.GGUF": filepath.Join(top, "build/gguf/synth-g4-mix.gguf")},
+			"mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\n"+gpucctest.Port())
 		ended := m.Until(until, 15*time.Minute)
 		if !ended && strings.Contains(m.Text(), until) {
 			for _, f := range then {
@@ -71,7 +70,7 @@ func TestImage(t *testing.T) {
 
 	build("")
 	ask := func(url string) {
-		c := http.Client{Timeout: 10 * time.Minute}
+		c := gpucctest.Client(10 * time.Minute)
 		r, err := c.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one two three"}],"max_tokens":60,"temperature":0}`))
 		if err != nil {
 			t.Error(err)
@@ -217,7 +216,7 @@ func TestImage(t *testing.T) {
 				text, _, _ = boot("[exit ", c.change, c.spoil)
 			} else {
 				text, _, _ = boot("http: listening on", c.change, c.spoil, func(url string) {
-					h := http.Client{Timeout: 5 * time.Minute}
+					h := gpucctest.Client(5 * time.Minute)
 					if r, err := h.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one"}],"max_tokens":8}`)); err == nil {
 						r.Body.Close()
 						if r.StatusCode == 200 {

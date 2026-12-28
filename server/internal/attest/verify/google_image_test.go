@@ -145,6 +145,46 @@ func TestGoogleImage(t *testing.T) {
 		other.ImageDigests = []string{strings.Repeat("5a", 32)}
 		onlyFail(t, Verify(ev, other), "boot image is the expected BOOTX64.EFI")
 	})
+	t.Run("the key of HTTPS", func(t *testing.T) {
+		with := func(at int, name string) *attest.Evidence {
+			return change(func(e *attest.Evidence) {
+				e.Events = slices.Insert(e.Events, at, attest.Event{Name: name, SHA256: hexSHA("key")})
+				g.seal(t, e)
+				e.GPU.Session = session
+			})
+		}
+		ours := exp
+		ours.TLSKey = hexSHA("key")
+		r := Verify(with(4, "tls"), ours)
+		wantNone(t, r)
+		if !hasLine(r, "ok", "events: config, manifest, model, firmware, tls, gpu") {
+			t.Errorf("%q", r.Checks)
+		}
+		theirs := exp
+		theirs.TLSKey = hexSHA("another key")
+		const line = "measured TLS key is the one this connection was made with"
+		onlyFail(t, Verify(with(4, "tls"), theirs), line)
+		onlyFail(t, Verify(ev, ours), line) // an image without HTTPS, and somebody who puts his own before it
+		// nowhere else, not twice, and not said to be absent
+		for _, at := range []int{0, 3, 5} {
+			mustFail(t, Verify(with(at, "tls"), ours), "events: ")
+		}
+		twice := change(func(e *attest.Evidence) {
+			e.Events = slices.Insert(e.Events, 4, attest.Event{Name: "tls", SHA256: hexSHA("key")}, attest.Event{Name: "tls", SHA256: hexSHA("key")})
+			g.seal(t, e)
+			e.GPU.Session = session
+		})
+		mustFail(t, Verify(twice, ours), "events: ")
+		absent := with(4, "tls")
+		absent.Events[4].Absent = true
+		mustFail(t, Verify(absent, ours), "events: ")
+		// the key under another name: the digest that is signed is no PLE table's
+		mustFail(t, Verify(with(4, "ple"), ours), line)
+		// the key swapped in what is served: PCR 15 is another
+		swapped := with(4, "tls")
+		swapped.Events[4].SHA256 = theirs.TLSKey
+		mustFail(t, Verify(swapped, theirs), "events replay to the quoted PCR 15")
+	})
 	t.Run("a receipt", func(t *testing.T) {
 		for64 := sha256.Sum256([]byte("a receipt"))
 		signed := attest.ReceiptBinding(exp.Nonce, for64)

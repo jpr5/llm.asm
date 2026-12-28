@@ -28,8 +28,7 @@ func (aws) Defaults(s *Server) error {
 		if s.Region == "" {
 			s.Region = "us-west-2"
 		}
-		_, _, _, err := Family(s.Size)
-		return err
+		return cloudHas(s)
 	}
 	if s.Region == "" {
 		s.Region = snpRegions[0]

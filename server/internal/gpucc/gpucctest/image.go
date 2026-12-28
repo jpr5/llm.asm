@@ -9,11 +9,13 @@ package gpucctest
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -471,7 +473,7 @@ func (c *ImageCard) share(dir string) (string, error) {
 // Machine is a virtual machine that has started an image, as one of Google's with a GPU: no
 // MCFG table, and the card behind a second root bridge.
 type Machine struct {
-	URL    string     // its port 8080
+	URL    string     // its port 8080, or 8443 of an image with HTTPS
 	Over   chan error // it has ended
 	Served chan error // the card's side has
 	serial string
@@ -485,6 +487,30 @@ func ReleaseOf(t testing.TB) string {
 		t.Skip("GB20X_CC: 595 or 610")
 	}
 	return r
+}
+
+// HTTPS says whether the image under test has HTTPS of its own (NOOS_HTTPS=1, for bm.sh too).
+func HTTPS() bool { return os.Getenv("NOOS_HTTPS") == "1" }
+
+// Built is where bm.sh puts the image under test.
+func Built(top string) string {
+	if HTTPS() {
+		return filepath.Join(top, "build/gpu/bm/nvidia-gb20x-https")
+	}
+	return filepath.Join(top, "build/gpu/bm/nvidia-gb20x")
+}
+
+// Port is LLM.CFG's line for its port, as image.sh writes it.
+func Port() string {
+	if HTTPS() {
+		return "port=8443\n"
+	}
+	return "port=8080\n"
+}
+
+// Client talks to it, whoever's key it is: these tests are not about that.
+func Client(most time.Duration) *http.Client {
+	return &http.Client{Timeout: most, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 }
 
 // Start starts a machine with card, whose disk has files (by their name there, from a file of
@@ -523,14 +549,18 @@ func Start(t testing.TB, dir string, card *ImageCard, files map[string]string, c
 		defer os.Remove(ram) // QEMU has it open by then
 	}
 	fatal(err)
-	m := &Machine{URL: fmt.Sprintf("http://127.0.0.1:%d", port), Over: make(chan error, 1), Served: make(chan error, 1), serial: filepath.Join(d, "serial")}
+	scheme, inside := "http", 8080
+	if HTTPS() {
+		scheme, inside = "https", 8443
+	}
+	m := &Machine{URL: fmt.Sprintf("%s://127.0.0.1:%d", scheme, port), Over: make(chan error, 1), Served: make(chan error, 1), serial: filepath.Join(d, "serial")}
 	m.cmd = exec.Command("qemu-system-x86_64", append([]string{"-machine", "pc,accel=tcg,memory-backend=ram", "-object", fmt.Sprintf("memory-backend-file,id=ram,size=%d,share=on,mem-path=%s", ramN, ram),
 		"-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
 		"-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=none,id=d0,format=raw,file=fat:rw:" + disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8080", port), "-device", "virtio-net-pci,netdev=n0",
+		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-:%d", port, inside), "-device", "virtio-net-pci,netdev=n0",
 		"-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:" + m.serial, "-serial", "unix:" + sock}, more...)...)
 	fatal(m.cmd.Start())
-	go func() { m.Over <- m.cmd.Wait() }()
+	go func() { m.Over <- m.cmd.Wait(); close(m.Over) }() // (closed: Stop can come after its end)
 	started := make(chan bool)
 	go func() {
 		defer l.Close()

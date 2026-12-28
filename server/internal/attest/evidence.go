@@ -53,11 +53,11 @@ const KindBareMetal = "baremetal"
 
 // BareMetalEvents are the bare-metal image's measurements, in order. After them, and after
 // GPUImageEvents, comes tls from an image with HTTPS (shared/tls):
-// TLSKeyDigest of the key that it made at this start.
+// TLSKeyDigest of the key that it made at this start.  Only GPUSessionEvent comes after it.
 var BareMetalEvents = []string{"config", "manifest", "model"}
 
 // BeforeTLS leaves out the last event if it is the key of an image's HTTPS: every no-OS image
-// that has it measures it after everything else.
+// that has it measures it after its files.
 func BeforeTLS(events []Event) []Event {
 	if n := len(events) - 1; n >= 0 && events[n].Name == "tls" && !events[n].Absent {
 		return events[:n]
@@ -78,6 +78,20 @@ var GPUImageEvents = []string{"config", "manifest", "model", "firmware"}
 // mode (google.asm): the SHA-256 of what the GPU signed when this start opened its session
 // with it, GPUReport.Session.
 const GPUSessionEvent = "gpu"
+
+// CheckGPUSessionEvents: those of that image, in this order: the files of GPUImageEvents, a Qwen4
+// model's PLE table if it has one, the key of HTTPS if it has that, and the GPU's session.
+func CheckGPUSessionEvents(events []Event) error {
+	n := len(events) - 1
+	if n < 0 || events[n].Name != GPUSessionEvent || events[n].Absent {
+		return fmt.Errorf("the last event is not %q", GPUSessionEvent)
+	}
+	files, want := BeforeTLS(events[:n]), GPUImageEvents
+	if len(files) == len(want)+1 {
+		want = append(slices.Clone(want), "ple")
+	}
+	return CheckEventsAre(files, want)
+}
 
 // KnownEvent: a measurement that some image or server of this release or an earlier one makes.
 func KnownEvent(name string) bool {

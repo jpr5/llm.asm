@@ -43,7 +43,7 @@ const GoogleRootSHA256 = "594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e0
 //go:embed google-root.pem
 var googleRootPEM []byte
 
-func googleRoots() (*x509.CertPool, error) {
+var googleRoots = func() (*x509.CertPool, error) { // (a variable for tests)
 	b, _ := pem.Decode(googleRootPEM)
 	if b == nil {
 		return nil, errors.New("the built-in Google root does not parse")

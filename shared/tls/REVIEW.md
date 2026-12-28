@@ -95,6 +95,8 @@ make test-baremetal-tls-evidence-x86  # the same for Azure and Google
 ## What has run
 
 - **In QEMU and as a Linux program:** everything under "Attack it", and `fuzz-tls` for ten minutes on each kind of CPU, x86-64 and ARM64, on December 27, 2026.  It found nothing.
+- **On AWS's L4** (g6.xlarge, the same day): the GPU's image with Qwen3-4B, started by `tie start` as a user would.  Its evidence, a chat and the receipt passed, before and after a restart.  Refused were another machine's id, another image's digest, somebody in between with a key of their own, TLS 1.2, a wrong token, and after the restart the old certificate.  Ten damaged records ended their own connections, and nobody else's.  24 clients that said nothing kept nobody waiting, and were gone after 45 seconds.
+- **On AWS's c7i.large, c8g.large (Graviton4) and c6g.large (Graviton2)**, whose random numbers came from the firmware: the CPU's images with Qwen3-0.6B.  NitroTPM's evidence named the key, and after a restart the new one.  Each gave an answer, and refused a request without the token.
 - **On Google Cloud** (n2-standard-2, the same day): the x86-64 image with Qwen3-0.6B.  The console named the key of the connection, before and after a restart.  It gave an answer, and refused a request without the token, another key's pin and plain HTTP.
 
 An earlier build ran on more machines, on the same day.  There x86-64 had AES-128-GCM, and most of `src/image.rs`, `src/pool.rs` and `src/random.rs` was assembly, once for each kind of CPU:
@@ -103,7 +105,7 @@ An earlier build ran on more machines, on the same day.  There x86-64 had AES-12
 - **The CPU's images on real machines,** with Qwen3-0.6B, on the same day: the ordinary one on AWS (c7i.large), where NitroTPM's evidence named its key, and on Azure (Standard_D2as_v7) and Google Cloud (n2-standard-2), where the console did.  The one for confidential VMs on Azure's AMD SEV-SNP and Google Cloud's Intel TDX, with the evidence.  Each gave an answer over the checked connection and refused a request without the token.
 - **The ARM64 image on real machines,** with Qwen3-0.6B, on the same day.  On AWS's Graviton2 (c6g.large) the random numbers came from the firmware, on Graviton3 (c7g.large) and Graviton4 (c8g.large) from the CPU.  NitroTPM's evidence named the key on all three, and a restart gave a new one, which passed too.  On Azure (Standard_D2pls_v7) and on Google Cloud's Axion (c4a-standard-2, random numbers from the CPU, with a restart) the console named the key.  Each gave an answer over the checked connection and refused a request without the token.
 - The first run on the L4 found a mistake in `tie start`: it asked for the evidence of an answer without the token, and gave a good server up.  `test-baremetal-tls-nitro-x86` runs `tie start` and `tie verify` to their end since then.
-- **Not on a real machine:** clients that say nothing or hold all the places, and floods.  Those ran in QEMU alone.  The L40S hasn't run an image with HTTPS, nor has Google Cloud's L4.  On Azure's Intel TDX an earlier build ran.
+- **Not on a real machine:** clients that hold all the places, records of one byte, and floods.  Those ran in QEMU alone.  The L40S hasn't run an image with HTTPS, nor has Google Cloud's L4.  On Azure's Intel TDX an earlier build ran.
 
 ## Known limits
 

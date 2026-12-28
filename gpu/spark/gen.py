@@ -21,7 +21,17 @@ OUT = os.path.join(HERE, "sm120.s")
 KERNELS = [     # name, what NASM assembles, a line about it
     ("k_hello", '%include "sass_sm86.inc"\n%include "hello_kernel.inc"\n',
      "hello_kernel.inc: out[thread] = thread * 3 + add; constants 0x160: out (8 bytes), add (4)"),
+    ("k_copy16", lambda: '%include "sass_sm86.inc"\n' + pack("moe_kernels.inc", "k_copy16"),
+     "the pack's (moe_kernels.inc): 16 bytes a thread; constants 0x160: from (8 bytes), to (8), how many 16 bytes (4)"),
 ]
+
+
+def pack(file, name):
+    """The source of one of the pack's kernels, the last in its file or one before another"""
+    with open(os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", file)) as f:
+        t = f.read()
+    t = t[t.index("\n%s:\n" % name) + 1:]
+    return t[:t.index("S_END_KERNEL") + len("S_END_KERNEL")] + "\n"
 
 
 def nasm(source):
@@ -48,7 +58,7 @@ def text():
          "// the launch descriptor's fields, from 00-engine/kernels/sm86/dense.",
          '        .section .rodata', '']
     for name, src, about in KERNELS:
-        b = nasm(src)
+        b = nasm(src() if callable(src) else src)
         if len(b) % 16:
             sys.exit("gen.py: %s is not whole instructions" % name)
         o += ["// " + about, "        .balign 256", "        .globl  %s, %s_end" % (name, name), name + ":"]

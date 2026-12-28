@@ -1548,11 +1548,16 @@ derive:
 // run_graph(x0 = graph): the GPU runs it, or the end
 run_graph:
         stp     x29, x30, [sp, #-16]!
+        str     x19, [sp, #-16]!
+        mov     x19, x0
         bl      enc_run
         cbnz    w0, 1f
+        ldr     x19, [sp], #16
         ldp     x29, x30, [sp], #16
         ret
-1:      mov     w9, #110                        // ETIMEDOUT, as the client says it
+1:      mov     x0, x19
+        bl      enc_late
+        mov     w9, #110                        // ETIMEDOUT, as the client says it
         orr     w9, w9, #0x80000000
         SETG    w9, g_err
         b       stopped
@@ -1971,7 +1976,9 @@ nv_setup:
         LDRG    x9, g_round
         cbnz    x9, 82f
         bl      groups
-82:     bl      load
+82:     LADR    x9, g_L                         // (each launch is recorded with its layer: enc_late)
+        SETG    x9, enc_layer
+        bl      load
         bl      buffers
         bl      mine_rows
         bl      derive

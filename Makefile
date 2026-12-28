@@ -4360,6 +4360,11 @@ test-spark-look:
 .PHONY: test-spark-hello
 test-spark-hello:
 	$(PYTHON) -B gpu/spark/hello_test.py
+# Buffers of 5 and 13 GiB as the engine has its weights, read back whole
+# (gpu/spark/big.py), against the same model (2 GB of disk while it runs)
+.PHONY: test-spark-big
+test-spark-big:
+	$(PYTHON) -B gpu/spark/big_test.py
 # What the engine starts on the GPU for a small Qwen3 and a small Qwen3.5 in
 # exact mode, played launch by launch (gpu/spark/steps.py, tapes/) against the
 # same model; with nasm and numpy on x86-64 also that the tapes hold today's

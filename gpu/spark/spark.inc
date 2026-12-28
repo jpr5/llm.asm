@@ -41,6 +41,8 @@
         .equ    LOCAL_WINDOW_HI, 0x7293         // 0x7293_0000_0000 and 0x7294_0000_0000
         .equ    SHARED_WINDOW_HI, 0x7294
 
+        .equ    MEM_PIECE, 2 << 30              // the most that one request to the driver asks for (nvrm.s, "Large buffers")
+
 // --- the queue: 1,024 entries, then its two pointers (USERD)
         .equ    RING_ENTRIES, 1024
         .equ    RING_USERD, 0x10000

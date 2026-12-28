@@ -20,6 +20,8 @@
 //         0: the graph's) -> x0 = one more slot
 //   enc_end()                           the open graph is done
 //   enc_run(x0 = graph)                 -> w0 = 0, or 1: it did not end in time
+//   enc_late(x0 = graph)                after that: with enc_prof, which launch did not end, and in which layer
+//   enc_layer = where the layer is while a graph is recorded, or 0
 //   enc_prof(w0 = a file)               from then on each launch says when it ended,
 //                                       and each run of a graph is written there
 //
@@ -125,6 +127,15 @@ enc_slot:
         ldr     w12, [x9, #GRA_N]
         add     w12, w12, w0
         str     w12, [x9, #GRA_N]
+        LDRG    x12, enc_layer                  // (for enc_late)
+        cbz     x12, 2f
+        ldr     x12, [x12]
+2:      LADR    x13, g_slot_layer
+        mov     w14, w10
+3:      strh    w12, [x13, w14, uxtw #1]
+        add     w14, w14, #1
+        cmp     w14, w11
+        b.lo    3b
         LADR    x0, g_host
         add     x0, x0, x10, lsl #10           // SLOT
         ret
@@ -411,6 +422,63 @@ enc_run:
 8:      mov     w0, #0
 9:      LEAVE
 
+// enc_late: the launches run one after the other, and each one's last act is to
+// write its time.  The first without one is where the GPU stopped.
+.macro  TEXT    text:vararg
+        .pushsection .rodata
+9997:   .asciz  \text
+        .popsection
+        LADR    x0, 9997b
+        bl      out_str
+.endm
+        .globl  enc_late
+enc_late:
+        ENTER
+        LDRG    x9, g_stamps
+        cbz     x9, 9f
+        ldr     w20, [x0, #GRA_N]
+        ldr     w21, [x0, #GRA_SLOT0]
+        add     x9, x9, x21, lsl #4
+        mov     w19, #0                         // w19: how many ended
+1:      cmp     w19, w20
+        b.hs    9f
+        ldr     x10, [x9, #8]
+        cbz     x10, 2f
+        add     x9, x9, #16
+        add     w19, w19, #1
+        b       1b
+2:      add     w21, w21, w19                   // w21: the slot
+        TEXT    "the launch that did not end: "
+        add     w0, w19, #1
+        bl      out_dec
+        TEXT    " of "
+        mov     w0, w20
+        bl      out_dec
+        TEXT    ", layer "
+        LADR    x9, g_slot_layer
+        ldrh    w0, [x9, w21, uxtw #1]
+        bl      out_dec
+        TEXT    ", kernel 0x"
+        LADR    x9, g_host
+        add     x22, x9, x21, lsl #10          // SLOT
+        ldp     w9, w10, [x22, #(48 * 4)]
+        and     w10, w10, #0x1ffff
+        orr     x9, x9, x10, lsl #32
+        LDRG    x10, g_code
+        sub     x0, x9, x10
+        bl      out_hex
+        TEXT    ", grid "
+        ldr     w0, [x22, #GRID_X]
+        bl      out_dec
+        TEXT    " x "
+        ldrh    w0, [x22, #GRID_Y]
+        bl      out_dec
+        TEXT    " x "
+        ldrh    w0, [x22, #GRID_Z]
+        bl      out_dec
+        TEXT    "\n"
+9:      LEAVE
+
         .globl  enc_prof
 enc_prof:
         ENTER
@@ -531,7 +599,10 @@ g_seq:          .skip   8
 g_pbn:          .skip   4
 g_next:         .skip   4
 g_cur_next:     .skip   4
-        .globl  enc_row_cfg, enc_row_pf, enc_many
+        .globl  enc_row_cfg, enc_row_pf, enc_many, enc_layer
+        .balign 8
+enc_layer:      .skip   8                       // where the layer's number is, or 0
+g_slot_layer:   .skip   MAX_SLOTS * 2
 enc_many:       .skip   4                       // 1: a launch asked for more registers than a core has
 enc_row_cfg:    .skip   4                       // the row's split of a core's memory and prefetch
 enc_row_pf:     .skip   4                       // (0: the graph's)

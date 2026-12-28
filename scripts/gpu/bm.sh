@@ -24,7 +24,10 @@
 # (gpu/upstream), as build.sh does; nothing here touches the CPU images.
 # Needs nasm, GNU ld / objcopy, python3, make, curl; image: mtools,
 # dosfstools, gdisk.
+# nvidia-gb20x-cc is nvidia-gb20x for a card in confidential mode, with NVIDIA's firmware 595 (GB20X_CC=595 or
+# 610 with nvidia-gb20x says the same, for tests).
 set -eu
+[ "${1:-}" != nvidia-gb20x-cc ] || { : "${GB20X_CC:=595}"; export GB20X_CC; }
 top=$(cd "$(dirname "$0")/../.." && pwd)
 case ${GB20X_CC:-} in "" | 595 | 610) ;; *) echo "bm.sh: GB20X_CC is 595 or 610: which of NVIDIA's releases (gpu/firmware-cc-*.pins)" >&2; exit 2 ;; esac
 pins=$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins
@@ -66,14 +69,14 @@ fam=${1:-nvidia-ga10x}
 case $fam in
 nvidia-ga10x) dir=ga10x table=gpu_family_ga10x isa=sm86 chip=GA102 ;;
 nvidia-ad10x) dir=ad10x table=gpu_family_ad10x isa=sm86 chip=AD102 ;;
-nvidia-gb20x) dir=gb20x table=gpu_family_gb20x isa=sm86 chip=GB202 ;;
+nvidia-gb20x | nvidia-gb20x-cc) dir=gb20x table=gpu_family_gb20x isa=sm86 chip=GB202 ;;
 null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
 # not images: the GPU engine for scripts/gpu/vfio.sh nvidia-linux and amd-v710
 nvidia-linux) dir=linux table=gpu_family_linux isa=sm86 chip= ;;
 # nor this: a Blackwell in confidential mode, for vfio.sh nvidia-cc (docs/GPU-CC.md)
 nvidia-cc)    dir=cc table=gpu_family_cc isa=sm120 chip= ;;
 amd-v710)     dir=amd table=gpu_family_amd isa=gfx11 chip= ;;
-*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux, nvidia-cc, amd-v710 for vfio.sh)" >&2; exit 2 ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, nvidia-gb20x-cc, null; nvidia-linux, nvidia-cc, amd-v710 for vfio.sh)" >&2; exit 2 ;;
 esac
 case $https$dir in
 -httpslinux | -httpscc | -httpsamd) echo "bm.sh: NOOS_HTTPS=1 is for an image: $fam is none" >&2; exit 2 ;;

@@ -920,7 +920,7 @@ func TestBuildRefusals(t *testing.T) {
 		}
 	}
 	// a row takes nothing that says what else to build, and is one of the table
-	for want, a := range map[string][]string{"takes no model file": {"--row", "x", model}, "no row 'x' in": {"--row", "x", "--push", "--dry-run"}, "--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x with": {"--row",
+	for want, a := range map[string][]string{"takes no model file": {"--row", "x", model}, "no row 'x' in": {"--row", "x", "--push", "--dry-run"}, "--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, nvidia-gb20x-cc with": {"--row",
 		"qwen3-4b-q4_k_m", "--form", "gpu", "--gpu", "amd-v710"}, "set WEIGHTS to the model file": {"--row", "qwen3-4b-q4_k_m", "--dry-run"}, "a name for --push": {"--row", "x", "--push", "ghcr.io/a/b"}} {
 		if code, out := runTie2(append([]string{"build"}, a...)...); code != 2 || !strings.Contains(out, want) {
 			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)

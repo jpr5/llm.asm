@@ -54,6 +54,10 @@ const (
 )
 
 // gpuContainers are published as KIND-ROW-vVERSION.
+// gpuConfidential is the family of the disk for an RTX PRO 6000 in confidential mode, on Google Cloud
+// (docs/CONFIDENTIAL-GPU.md). Only a checkout builds it.
+const gpuConfidential = "nvidia-gb20x-cc"
+
 var gpuContainers = map[string]string{GPULinux: "gpu", gpuAMD: "gpu-amd-v710"}
 
 // Checkout is the folder of this project's sources that dir is in.
@@ -165,7 +169,7 @@ func (r *Row) prepare() error {
 		}
 		r.env["RAW_ARCH"] = "amd64"
 	}
-	takes := []string{"nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x"}
+	takes := []string{"nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x", gpuConfidential}
 	if r.Form == "container" {
 		takes = []string{"nvidia-ga10x", "nvidia-ad10x", GPULinux, gpuAMD}
 	}
@@ -179,6 +183,8 @@ func (r *Row) prepare() error {
 		want := "gpu-" + f
 		if r.Form == "container" {
 			want = "container-" + f
+		} else if f == gpuConfidential {
+			want = "confidential-nvidia-gb20x"
 		}
 		has := func(n string) bool { return n == want || f == GPULinux && strings.HasPrefix(n, "gpu-nvidia-") } // (a row with a disk image has the container too)
 		if !slices.ContainsFunc(r.forms, has) {
@@ -563,9 +569,14 @@ func (s *shape) v710(r *Report, g *GGUF) bool {
 	return q4 && (s.dim == 2560 || s.dim == 4096) || q8 && s.dim == 2560
 }
 
-// firmware is what gpu/firmware.pins says of NVIDIA's firmware, or of AMD's.
-func (r *Row) firmware(amd bool) (*Object, error) {
-	f, err := os.Open(filepath.Join(r.root, "gpu", "firmware.pins"))
+// firmware is what gpu/firmware.pins says of NVIDIA's firmware, or of AMD's; for a GPU in confidential mode
+// gpu/firmware-cc-595.pins.
+func (r *Row) firmware(family string) (*Object, error) {
+	amd, pins := family == gpuAMD, "firmware.pins"
+	if family == gpuConfidential {
+		pins = "firmware-cc-595.pins"
+	}
+	f, err := os.Open(filepath.Join(r.root, "gpu", pins))
 	if err != nil {
 		return nil, err
 	}
@@ -612,7 +623,8 @@ func (r *Row) texts(form, folder, manifest string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest, "NOOS_HTTPS": env("NOOS_HTTPS", "1")}, "scripts/dist/licenses.sh", r.Name, form, dir)
+	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest, "NOOS_HTTPS": env("NOOS_HTTPS", "1"),
+		"GPU_CC": map[bool]string{true: "1", false: "0"}[strings.HasSuffix(folder, gpuConfidential)]}, "scripts/dist/licenses.sh", r.Name, form, dir)
 }
 
 // gpuDisk is the no-OS GPU disk image: the boot file first (its sha256 goes into the manifest), then
@@ -630,7 +642,7 @@ func (r *Row) gpuDisk(family string, m *Object, engine string) error {
 	if err != nil {
 		return err
 	}
-	firmware, err := r.firmware(false)
+	firmware, err := r.firmware(family)
 	if err != nil {
 		return err
 	}
@@ -675,7 +687,7 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	if err != nil {
 		return err
 	}
-	firmware, err := r.firmware(family == gpuAMD)
+	firmware, err := r.firmware(family)
 	if err != nil {
 		return err
 	}

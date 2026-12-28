@@ -1379,6 +1379,20 @@ say `ec2:CreateAction` for a snapshot started like this, and the images were wri
 **Muse Glimmer and Qwen4-35B-A3B** have bases since December 27, 2026.  Each was made from an image's snapshot that had been read back whole,
 with the image's sha256.  `share-aws.py child` has not made an image on top of these two yet.
 
+### The image for a GPU in confidential mode
+
+For Google Cloud's g4-standard-48 ([what it is](CONFIDENTIAL-GPU.md)).  **Off by default:** no release makes it until the repository variable `DIST_GPU_CC_ROWS` names a row.  The row needs the form
+`confidential-nvidia-gb20x` in `models.tsv`, which it gets once its model has run there.  So far that's `qwen3-4b-q4_k_m`.
+
+- **What the release then makes:** the `gpu` job builds one more image, `tie-ROW-vVERSION-amd64-nvidia-gb20x-cc`, with NVIDIA's firmware 595.112.07 (`gpu/firmware-cc-595.pins`), its licence and README unmodified, and in `NOTICE.TXT` also the texts for ring and webpki.
+  It is signed and attached like the others, with its `.expect.json`.  No AMI is made of it.
+- **On Google Cloud** the `gcp-gpu` job makes it a public image in the family `tie-ROW-amd64-nvidia-gb20x-cc`, with `SEV_CAPABLE`, where `DIST_GCP_WIF_PROVIDER` is set.  `quota-gcp.sh` counts it before the release starts, and `prune-gcp.sh` deletes old ones.
+- **`tie start google --gpu`** then knows it (`machines.sh`, `start-images.py`).
+- **The guide has to fit.**  [CONFIDENTIAL-GPU.md](CONFIDENTIAL-GPU.md) says at its top that no release has the image.  `check-guide.py` stops a release whose variable and guide say different things, in both directions.
+- **Nothing in the release starts it.**  That takes a machine with this GPU.  Run it there by hand before the variable is set.
+- **A dry run** builds it on a branch, signs it with a key of its own and publishes nothing: `gh workflow run "Release images" --ref BRANCH -f version=0.0.0 -f dry_run=true -f gpu_cc_rows=qwen3-4b-q4_k_m -f rows=ROWS -f kinds=server`.
+  What Google Cloud would get: `VERSION=0.0.0 PROJECT=tie OWNER=jpr5 GPU_FAMILY=nvidia-gb20x-cc GCP_PROJECT=PROJECT sh scripts/dist/publish-gcp.sh --dry-run qwen3-4b-q4_k_m`.
+
 ## GPU containers
 
 `gpu-container.yml` makes the GPU containers, one per row and family:
@@ -1859,6 +1873,7 @@ checks the others.
    | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | `qwen3-4b-q4_k_m` |
    | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | `yes` |
    | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |
+   | `DIST_GPU_CC_ROWS` | no [image for a GPU in confidential mode](#the-image-for-a-gpu-in-confidential-mode), and its guide says so | not set |
    | `DIST_AMI_SHARE_SNAPSHOTS`: `yes` | nobody can copy our GPU images into another region ([how](#images-with-attestation-and-the-program-tie)) | `yes` |
    | `DIST_PUBLISH_WITHOUT_GPU` | the release waits for its GPU images, as it should | not set |
 

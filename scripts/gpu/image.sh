@@ -42,7 +42,10 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "image.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: image.sh FAMILY OUT.img (WEIGHTS=model.gguf)"
 fam=$1 img=$2
-case $fam in nvidia-*) ;; *) die "FAMILY is a GPU family (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x)" ;; esac
+# an RTX PRO 6000 in confidential mode, on Google Cloud's g4-standard-48 (docs/CONFIDENTIAL-GPU.md): the family
+# nvidia-gb20x-cc, which has another firmware (firmware.sh)
+[ "$fam" != nvidia-gb20x-cc ] || { : "${GB20X_CC:=595}"; export GB20X_CC; }
+case $fam in nvidia-*) ;; *) die "FAMILY is a GPU family (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, nvidia-gb20x-cc)" ;; esac
 : "${WEIGHTS:?WEIGHTS=the model file (GGUF)}"
 [ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
 case $WEIGHTS in *.gguf|*.GGUF) ;; *) die "the GPU engine reads GGUF files only" ;; esac

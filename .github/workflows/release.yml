@@ -29,6 +29,12 @@ name: Release images
 #                           NVIDIA's driver (the `gpu-container` job), and for a row
 #                           with the form container-amd-v710 one for AMD's V710 (the
 #                           `gpu-container-amd` job). Unset: none
+#   DIST_GPU_CC_ROWS        rows whose no-OS image for an NVIDIA GPU in confidential mode is built
+#                           on a tag, space separated (Google Cloud's g4-standard-48; the
+#                           form confidential-nvidia-gb20x in models.tsv;
+#                           docs/CONFIDENTIAL-GPU.md): one more run of the `gpu` job, and with
+#                           DIST_GCP_WIF_PROVIDER the `gcp-gpu` job makes it a public image
+#                           there, which `tie start google --gpu` takes. Unset: none
 #   DIST_ATTEST_ROWS        rows whose server image is also built with attestation on a
 #                           tag, space separated (the tags end in -attest). With it
 #                           the `tie` job builds the program `tie`, which starts
@@ -169,6 +175,10 @@ on:
         description: "Those of them whose no-OS GPU images to build although their container downloads the model (default: DIST_GPU_DISK_ROWS)"
         type: string
         default: ""
+      gpu_cc_rows:
+        description: "Rows whose no-OS image for a GPU in confidential mode to build (default: DIST_GPU_CC_ROWS); on a branch nothing is published"
+        type: string
+        default: ""
       attest_rows:
         description: "Rows whose server image to build with attestation too, and the program tie (default: DIST_ATTEST_ROWS)"
         type: string
@@ -244,6 +254,7 @@ jobs:
           GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
           KEEP: ${{ vars.DIST_IMAGE_KEEP || vars.DIST_AMI_KEEP || '10' }}
           ROWS: ${{ vars.DIST_ROWS }}
+          GPU_CC_ROWS: ${{ vars.DIST_GPU_CC_ROWS }}
           CVM_ROWS: ${{ vars.DIST_CVM == 'yes' && vars.DIST_ATTEST_ROWS || '' }}
           EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
         run: |
@@ -264,6 +275,7 @@ jobs:
       boot: ${{ steps.matrix.outputs.boot }}
       boot_clouds: ${{ steps.matrix.outputs.boot_clouds }}
       gpu: ${{ steps.matrix.outputs.gpu }}
+      gpu_cc: ${{ steps.matrix.outputs.gpu_cc }}
       gpu_rows: ${{ steps.matrix.outputs.gpu_rows }}
       v710_rows: ${{ steps.matrix.outputs.v710_rows }}
       attest: ${{ steps.matrix.outputs.attest }}
@@ -301,6 +313,8 @@ jobs:
         env:
           ROWS: ${{ inputs.rows || vars.DIST_ROWS }}
           GPU_ROWS: ${{ inputs.gpu_rows || vars.DIST_GPU_ROWS }}
+          GPU_CC_ROWS: ${{ inputs.gpu_cc_rows || vars.DIST_GPU_CC_ROWS }}
+          GCP: ${{ vars.DIST_GCP_WIF_PROVIDER }}
           ATTEST_ROWS: ${{ inputs.attest_rows || vars.DIST_ATTEST_ROWS }}
           AMI_ROLE: ${{ vars.DIST_AMI_ROLE_ARN }}
         run: |
@@ -317,6 +331,7 @@ jobs:
           IN_DRY: ${{ inputs.dry_run == true }}
           IN_GPU_ROWS: ${{ inputs.gpu_rows || vars.DIST_GPU_ROWS }}
           IN_GPU_DISK_ROWS: ${{ inputs.gpu_disk_rows || vars.DIST_GPU_DISK_ROWS }}
+          IN_GPU_CC_ROWS: ${{ inputs.gpu_cc_rows || vars.DIST_GPU_CC_ROWS }}
           IN_ATTEST_ROWS: ${{ inputs.attest_rows || vars.DIST_ATTEST_ROWS }}
           IN_CVM: ${{ inputs.cvm == true && 'yes' || vars.DIST_CVM }}
         run: |
@@ -326,7 +341,7 @@ jobs:
           # (the whole text, a second line too: it goes into outputs, tags and file names)
           python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?", sys.argv[1]))' "$VERSION" ||
             { echo "::error::the version is not MAJOR.MINOR.PATCH"; exit 1; }
-          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" "$IN_CVM" "$IN_GPU_DISK_ROWS" <<'PY'
+          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" "$IN_CVM" "$IN_GPU_DISK_ROWS" "$IN_GPU_CC_ROWS" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           order = list(rows)
@@ -402,6 +417,15 @@ jobs:
               if rows[name]["kind"] == "fetch" and name not in disks:
                   fams = []
               gpu += [{"row": name, "family": f} for f in fams]
+          # and the image for a GPU in confidential mode, on Google Cloud, only where asked for (DIST_GPU_CC_ROWS)
+          gpu_cc = []
+          for name in sys.argv[7].split():
+              if name not in rows:
+                  sys.exit("::error::no row %s in scripts/dist/models.tsv (DIST_GPU_CC_ROWS)" % name)
+              if "confidential-nvidia-gb20x" not in rows[name]["forms"].split(",") or rows[name]["ship"] != "yes" or rows[name]["kind"] == "fetch":
+                  sys.exit("::error::row %s has no form confidential-nvidia-gb20x in models.tsv, is on hold or downloads its model: no image of it for a GPU in confidential mode" % name)
+              gpu_cc.append({"row": name, "family": "nvidia-gb20x-cc"})
+          gpu += gpu_cc
           # the server images with attestation, beside the ordinary ones: MODEL=ROW for the
           # `tie` job. A fetch row's image has no model in it that its manifest could name
           attest = []
@@ -435,7 +459,7 @@ jobs:
               if mine:
                   clouds.append({"row": max(mine, key=lambda r: int(sizes[r][2])), "arch": "amd64", "attest": "-attest"})
           open("cvm.txt", "w").write(" ".join(cvm))
-          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("ami", [x for x in raw if "attest" not in x]), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu)):
+          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("ami", [x for x in raw if "attest" not in x]), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu), ("gpu_cc", gpu_cc)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
           # those of them with a container for AMD's V710
@@ -450,6 +474,7 @@ jobs:
             echo "boot=$(cat boot.json)"
             echo "boot_clouds=$(cat boot_clouds.json)"
             echo "gpu=$(cat gpu.json)"
+            echo "gpu_cc=$(cat gpu_cc.json)"
             echo "gpu_rows=$IN_GPU_ROWS"
             echo "v710_rows=$(cat v710.txt)"
             echo "attest=$(cat attest.txt)"
@@ -1305,6 +1330,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       GPU_FAMILY: ${{ matrix.family }}
+      GB20X_CC: ${{ matrix.family == 'nvidia-gb20x-cc' && '595' || '' }}   # NVIDIA's firmware for confidential mode (gpu/firmware-cc-595.pins)
       RAW_ARCH: amd64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1397,7 +1423,7 @@ jobs:
           STEPS=upload sh scripts/dist/raw-image.sh "$ROW"
 
       - name: AWS credentials for the AMIs
-        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' && matrix.family != 'nvidia-gb20x-cc'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
@@ -1409,7 +1435,7 @@ jobs:
       # encrypted, public sharing not blocked), then the AMI and its copies,
       # PRIVATE. No job of this workflow makes them public.
       - name: AMIs (private)
-        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' && matrix.family != 'nvidia-gb20x-cc'
         env:
           BUCKET: ${{ vars.DIST_AMI_BUCKET }}
           REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
@@ -1896,6 +1922,74 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The image for a GPU in confidential mode (DIST_GPU_CC_ROWS) as a public Compute Engine image, from the
+  # draft release like the others. Nothing here starts it: that takes a g4-standard-48 and its quota.
+  # Publish waits for it as for the `gpu` jobs: unless DIST_PUBLISH_WITHOUT_GPU names the release.
+  gcp-gpu:
+    name: gcp ${{ matrix.row }} ${{ matrix.family }}
+    needs: [plan, gpu]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_GCP_WIF_PROVIDER != '' &&
+      needs.plan.result == 'success' && needs.plan.outputs.gpu_cc != '[]' && needs.plan.outputs.gpu_cc != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write      # read the draft release's assets, upload the image list
+      id-token: write      # Google workload identity federation
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.gpu_cc) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      GPU_FAMILY: ${{ matrix.family }}
+      GB20X_CC: '595'
+      GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
+      GCP_LOCATION: ${{ vars.DIST_GCP_LOCATION || 'us' }}
+      BUCKET: ${{ vars.DIST_GCP_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
+      - name: Tools (mtools reads LLM.CFG and NVIDIA's files)
+        run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
+      - name: The image from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sh scripts/dist/fetch-raw.sh "$ROW"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.DIST_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.DIST_GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Image in its family, shared with every Google Cloud user
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          [ -n "$BUCKET" ] || unset BUCKET
+          VISIBILITY=public PUBLISH=yes sh scripts/dist/publish-gcp.sh "$ROW"
+      - name: Image list to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          f="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img.gcp.txt"
+          sh scripts/ci/retry.sh gh release upload "v$VERSION" --clobber "$f"
+          { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep its name (for the tie job)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: named-gcp-${{ matrix.row }}-${{ matrix.family }}
+          path: build/dist/${{ matrix.row }}/gpu/*.img.gcp.txt
+          if-no-files-found: error
+          retention-days: 7
+
   # Boots the new public image of one row per architecture by its public
   # name, as a user would (Qwen3-0.6B where the release has it), and waits
   # for an answer and a 401 without the token (boot-azure.sh, boot-gcp.sh).
@@ -2118,7 +2212,7 @@ jobs:
   # notes. scripts/dist/release_test.py works the condition out.
   publish:
     name: publish the release
-    needs: [plan, image, smoke, importer, draft, raw, ami, gpu, mac, tie, gpu-container, gpu-container-amd, public, boot, azure, boot-azure, gcp, boot-gcp]
+    needs: [plan, image, smoke, importer, draft, raw, ami, gpu, mac, tie, gpu-container, gpu-container-amd, public, boot, azure, boot-azure, gcp, boot-gcp, gcp-gpu]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
@@ -2128,6 +2222,7 @@ jobs:
       needs.raw.result == 'success' && needs.mac.result == 'success' &&
       (needs.tie.result == 'success' || (needs.tie.result == 'skipped' && needs.plan.outputs.attest == '')) &&
       (needs.gpu.result == 'success' || (needs.gpu.result == 'skipped' && needs.plan.outputs.gpu == '[]') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
+      (needs.gcp-gpu.result == 'success' || (needs.gcp-gpu.result == 'skipped' && (needs.plan.outputs.gpu_cc == '[]' || vars.DIST_GCP_WIF_PROVIDER == '')) || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
       (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu_rows == '')) &&
       (needs.gpu-container-amd.result == 'success' || (needs.gpu-container-amd.result == 'skipped' && needs.plan.outputs.v710_rows == '') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
       (needs.ami.result == 'success' || (needs.ami.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
@@ -2261,7 +2356,7 @@ jobs:
   # attaches them. A dry run reads what the image jobs kept (scripts/dist/rehearse.py).
   tie:
     name: the program tie
-    needs: [plan, draft, image, gpu, gpu-container, parts, azure, gcp]
+    needs: [plan, draft, image, gpu, gpu-container, parts, azure, gcp, gcp-gpu]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attest != '' &&
       needs.image.result == 'success' && (needs.parts.result == 'success' || needs.parts.result == 'skipped') &&
@@ -2319,8 +2414,8 @@ jobs:
         with:
           pattern: expect-*
           path: expect
-      - name: What the clouds call those for confidential VMs (DIST_CVM)
-        if: github.ref_type == 'tag' && needs.plan.outputs.cvm != ''
+      - name: What the clouds call those for confidential VMs (DIST_CVM, DIST_GPU_CC_ROWS)
+        if: github.ref_type == 'tag' && (needs.plan.outputs.cvm != '' || needs.gcp-gpu.result == 'success')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: named-*

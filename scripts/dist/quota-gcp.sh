@@ -17,6 +17,7 @@
 #   CVM_ROWS      rows whose image for confidential VMs the release makes too
 #   VERSION       the release: images of it that are there already count as made
 #   KEEP          release versions kept per row and architecture (default 10)
+#   GPU_CC_ROWS   rows whose image for a GPU in confidential mode is made too (DIST_GPU_CC_ROWS)
 #   EXACT_SUPPORT as for exact-support.sh
 #   PUBLISH=yes   needed to delete anything
 #
@@ -39,6 +40,7 @@ for A in ${CVM_ROWS:-}; do
 	row "$A"
 	! has_form raw || NAMES="$NAMES $(safe "$PROJECT-$ROW-v$VERSION-amd64-attest")"
 done
+for A in ${GPU_CC_ROWS:-}; do NAMES="$NAMES $(safe "$PROJECT-$A-v$VERSION-amd64-nvidia-gb20x-cc")"; done
 # shellcheck disable=SC2086
 set -- $NAMES
 [ $# -gt 0 ] || { say "no row with a raw image: no Compute Engine image to make"; exit 0; }

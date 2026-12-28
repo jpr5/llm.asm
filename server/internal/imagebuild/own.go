@@ -175,7 +175,7 @@ func checkoutFirmware() (*Part, error) {
 	if err != nil {
 		return nil, nil
 	}
-	pin, err := (&Row{root: root}).firmware(false)
+	pin, err := (&Row{root: root}).firmware("")
 	if err != nil {
 		return nil, err
 	}

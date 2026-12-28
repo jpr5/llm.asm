@@ -1034,6 +1034,13 @@ CFG
 	check "machines: Azure, by the community gallery's name" grep -qxF "qwen3-0.6b:no-os:azure::/CommunityGalleries/pub-name/Images/tie-$ROW-amd64-attest/Versions/0.5.0=$AF" "$T/out"
 	check "machines: Google Cloud, as PROJECT/IMAGE" grep -qxF "qwen3-0.6b:no-os:google::p/tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest=$AF" "$T/out"
 	check "machines: the GPU image, by its AMI" grep -qxF "qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x:111122223333=$GF" "$T/out"
+	N=tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-gb20x-cc
+	mkdir -p "$T/ex3/c" "$T/na3/c"; echo '{}' > "$T/ex3/c/$N.img.expect.json"
+	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex3" "$T/na3"
+	check "machines: a GPU in confidential mode, not made an image on Google Cloud: not named" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+	printf 'us\tprojects/p/global/images/tie-x-cc\t\tsha256=0\n' > "$T/na3/c/$N.img.gcp.txt"
+	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex3" "$T/na3"
+	check "machines: a GPU in confidential mode, as PROJECT/IMAGE" grep -qxF "qwen3-4b:gpu:google:nvidia-gb20x-cc:p/tie-x-cc=$T/ex3/c/$N.img.expect.json" "$T/out"
 	mkdir -p "$T/ex2/g"; echo '{}' > "$T/ex2/g/tie-gpt-oss-20b-mxfp4-v0.5.0-amd64-nvidia-ga10x.img.expect.json"
 	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex2"
 	check "machines: a larger model's GPU image, once DIST_GPU_DISK_ROWS has it" out_has "^gpt-oss-20b:gpu:aws:nvidia-ga10x:tie-gpt-oss-20b-mxfp4-v0.5.0-amd64-nvidia-ga10x:111122223333="
@@ -1182,6 +1189,12 @@ EOF
 	reset; gpuimg; truncate -s 5G "$GI"; runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU sign: 5 GiB for cosign: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q sign-blob '$STUB/calls'"
 	rm -rf "$GD"; reset; gpuimg
+	reset; runs env GPU_FAMILY=nvidia-gb20x-cc BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
+	check "publish-aws: not the image for a GPU in confidential mode" rc_not0
+	reset; runs env GPU_FAMILY=nvidia-ga10x GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" --dry-run "$GR"
+	check "publish-gcp: not an AWS GPU's image" rc_not0
+	reset; runs env NEWEST=yes GPU_FAMILY=nvidia-gb20x-cc GCP_PROJECT=p sh "$D/publish-gcp.sh" --dry-run "$GR"
+	check "publish-gcp: the image for a GPU in confidential mode" out_has "images create tie-qwen3-4b-q4-k-m-v0-5-0-amd64-nvidia-gb20x-cc .*GVNIC,SEV_CAPABLE --family tie-qwen3-4b-q4-k-m-amd64-nvidia-gb20x-cc "
 	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
@@ -2049,6 +2062,15 @@ check "check-guide: a family that the row lost stops" sh -c "[ $_rc -eq 1 ] && g
 echo 'Nothing here.' > "$T/guide.md"
 cg python3 "$G" --guide "$T/guide.md"
 check "check-guide: a guide it can't read stops" rc_is 1
+cg GPU_CC_ROWS=qwen3-4b-q4_k_m GCP=w python3 "$G"
+check "check-guide: the image for a GPU in confidential mode, and a guide that says there is none" sh -c "[ $_rc -eq 1 ] && grep -q 'CONFIDENTIAL-GPU.md and this release' '$T/out'"
+grep -v 'No release has this image yet' "$SRC/docs/CONFIDENTIAL-GPU.md" > "$T/cc.md"
+cg GPU_CC_ROWS=qwen3-4b-q4_k_m GCP=w python3 "$G" --confidential "$T/cc.md"
+check "check-guide: both changed" rc_is 0
+cg GPU_CC_ROWS=qwen3-4b-q4_k_m python3 "$G" --confidential "$T/cc.md"
+check "check-guide: without Google Cloud it stops" sh -c "[ $_rc -eq 1 ] && grep -q 'DIST_GCP_WIF_PROVIDER is not set' '$T/out'"
+cg python3 "$G" --confidential "$T/cc.md"
+check "check-guide: a guide that promises it, and no row: stops" sh -c "[ $_rc -eq 1 ] && grep -q 'DIST_GPU_CC_ROWS is not set' '$T/out'"
 im() { for x in "$@"; do printf '{"model":"%s","kind":"gpu","cloud":"aws","family":"%s","image":"x"}\n' "${x%:*}" "${x#*:}"; done | jq -s '{images: .}' > "$T/images.json"; }
 im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x qwen3.5-4b:nvidia-ad10x
 cg python3 "$G" --images "$T/images.json"

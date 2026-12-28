@@ -16,6 +16,8 @@
 #   IMG               the image file (default: what raw-image.sh built)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images
 #   ATTEST=1          amd64: the raw image for confidential VMs (Intel TDX); names end in -attest
+#   GPU_FAMILY=nvidia-gb20x-cc   the no-OS image for an RTX PRO 6000 in confidential mode (g4-standard-48, AMD SEV)
+#                     instead; its firmware and licence are checked first (gpu_gate)
 #   CLOUDSDK_CONFIG   gcloud's configuration directory (default: gcloud's own)
 #
 # Names: a Compute Engine name has lower-case letters, digits and hyphens
@@ -39,15 +41,18 @@
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-gcp.sh [--dry-run] ROW"
 row "$1"
-has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
+[ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
 need_var GCP_PROJECT "the Google Cloud project id that holds the images"
 : "${GCP_LOCATION:=us}"
 : "${BUCKET:=$(safe "$PROJECT")-images-$GCP_PROJECT}"
 raw_image
+case ${GPU_FAMILY:-} in ''|nvidia-gb20x-cc) ;; *) die "Google Cloud gets no image of $GPU_FAMILY" ;; esac
 if [ "$RAW_ARCH" = amd64 ]; then GCP_ARCH=X86_64; else GCP_ARCH=ARM64; fi
 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
 [ "$ATTEST" = 0 ] || GCP_FEATURES=$GCP_FEATURES,TDX_CAPABLE   # the raw image for confidential VMs
+GPU_DESC=""
+[ -z "${GPU_FAMILY:-}" ] || { GCP_FEATURES=$GCP_FEATURES,SEV_CAPABLE GPU_DESC=", NVIDIA RTX PRO 6000 in confidential mode (g4), with NVIDIA's GSP firmware under NVIDIA's licence"; }
 : "${FAMILY:=$(safe "$PROJECT-$ROW-$RAW_ARCH$GPU_SUFFIX")}"
 need_tool gcloud "the Google Cloud CLI"
 need_tool python3
@@ -112,7 +117,7 @@ g storage cp "$TAR" "$OBJ"
 # 3. image (rig: make_image of gcp/config.sh, plus the family)
 g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
 	--guest-os-features "$GCP_FEATURES" ${FAMILY:+--family "$FAMILY"} --storage-location "$GCP_LOCATION" \
-	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system, raw image sha256 $ISHA" \
+	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA" \
 	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION"),arch=$RAW_ARCH"
 g storage rm "$OBJ"
 trap - EXIT

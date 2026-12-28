@@ -123,9 +123,9 @@ func TestRow(t *testing.T) {
 		"--form gpu needs --gpu":                   func(r *Row) { r.Form = "gpu" },
 		"--gpu goes with --form gpu":               func(r *Row) { r.GPU = []string{"nvidia-ga10x"} },
 		"--push is for":                            func(r *Row) { r.Form, r.Push = "raw", true },
-		"--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x with --form gpu":     func(r *Row) { r.Form, r.GPU = "gpu", []string{GPULinux} },
-		"row far-q4 has no form gpu-nvidia-ad10x in scripts/dist/models.tsv":       func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ad10x"} },
-		"set WEIGHTS to the model file of row far-q4: this image carries it (FETC": func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ga10x"} },
+		"--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, nvidia-gb20x-cc with --form gpu": func(r *Row) { r.Form, r.GPU = "gpu", []string{GPULinux} },
+		"row far-q4 has no form gpu-nvidia-ad10x in scripts/dist/models.tsv":                    func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ad10x"} },
+		"set WEIGHTS to the model file of row far-q4: this image carries it (FETC":              func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ga10x"} },
 	} {
 		if err := run(change); err == nil || !strings.Contains(err.Error(), want) || calls() != "" {
 			t.Errorf("%v, want %q; calls %q", err, want, calls())

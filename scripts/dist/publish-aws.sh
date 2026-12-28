@@ -114,6 +114,7 @@ KEY="$PREFIX/$RAWNAME"
 STATE="$WORK/publish"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
 case ${GPU_FAMILY:-} in
+nvidia-gb20x-cc) die "AWS gives no GPU in confidential mode: this image is Google Cloud's (publish-gcp.sh)" ;;
 '') GPU_DESC="" ;;
 nvidia-ga10x) GPU_DESC=", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 nvidia-ad10x) GPU_DESC=", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;

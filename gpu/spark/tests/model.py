@@ -25,6 +25,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 U32, U64 = "<I", "<Q"
+# One request's memory in pages of 2 MiB: from here on a DGX Spark's GPU found nothing (Xid 31, December 28, 2026; nvrm.s, "Large buffers")
+HOLE = (4 << 30) - (64 << 10)
 
 
 class Wrong(Exception):
@@ -283,7 +285,7 @@ class Model:
                 raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
             l2 = "own" if own else l2
             self.how[huge, l2] = self.how.get((huge, l2), 0) + size
-            o = {"size": size, "at": self.mem.take(size), "own": bool(own)}
+            o = {"size": size, "at": self.mem.take(size), "own": bool(own), "huge": huge}
         elif cls == 0xC56F:
             self.obj(parent, 0xA06C)
             if len(p) != self.params:
@@ -410,7 +412,7 @@ class Model:
             self.same("UVM_MAP_EXTERNAL_ALLOCATION", s, bytes(want))
             if self.ranges.get(base) != size or size != o[2]["size"] or not self.space:
                 raise Wrong("a mapping outside its range")
-            self.gpu_maps[base] = (size, o[2]["at"])
+            self.gpu_maps[base] = (min(size, HOLE) if o[2]["huge"] else size, o[2]["at"])
             if o[2]["own"]:
                 self.own[base] = size
             struct.pack_into(U32, s, 9260, st)
@@ -424,8 +426,14 @@ class Model:
     # ------------------------------------------------------------------ the GPU --
     def at(self, va, size):
         for b, (n, o) in self.gpu_maps.items():
-            if b <= va and va + size <= b + n:
-                return o + va - b
+            if b <= va < b + n:
+                at = o + va - b
+                while va + size > b + n:                # on into the next one: a large buffer's pieces lie one after the other
+                    b += n
+                    n, there = self.gpu_maps.get(b, (0, 0))
+                    if there != at + b - va:
+                        raise Wrong("the GPU has nothing at 0x%x" % b)
+                return at
         raise Wrong("the GPU has nothing at 0x%x" % va)
 
     def rd(self, va, size):

@@ -153,6 +153,14 @@ def rest(path, *profile):
     return [*(profile or "-"), two] if two else [*profile]
 
 
+def culprit(lines):
+    """The engine has a clock on every launch here (its profile goes nowhere), so that it can say which one did not end: its name"""
+    import pace
+    m = re.search(r"^the launch that did not end: .*, kernel 0x([0-9a-f]+)", "\n".join(lines), re.M)
+    if m:
+        say("that kernel", pace.kernels().get(int(m.group(1), 16), "none of the pack's"))
+
+
 def right_file(path, model):
     if "ple" in model and not right_file(second_file(path) or "", model["ple"]):
         return False
@@ -229,8 +237,9 @@ def beside(engine, path, folder, questions, fast, near=NEAR):
             say("")
             say(words + ":")
             lines = []
-            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how), *rest(path)], LIMIT, lines)
+            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how), *rest(path, os.devnull)], LIMIT, lines)
             if status:
+                culprit(lines)
                 return status
             if how == EXACT:
                 worst = judge(questions, lines, 1)
@@ -348,7 +357,9 @@ def play(folder, path, a):
         for q in questions * ROUNDS:
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     lines = []
-    status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), "-", "-", "-" if a.how is None else str(a.how), *rest(path)], LIMIT, lines)
+    status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), "-", "-", "-" if a.how is None else str(a.how), *rest(path, os.devnull)], LIMIT, lines)
+    if status:
+        culprit(lines)
     os.remove(prompts)
     return judge(questions, lines) if status == 0 else status
 

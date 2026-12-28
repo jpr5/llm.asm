@@ -261,6 +261,8 @@ def main():
             "OTHER TOKENS" in out, out)
     for what, kw, at in (("refuses the launches", {"code": 0xA5}, "2 given, 1 ended"), ("stops in the middle", {"runs": 1000}, "given")):
         rc, out, log, left = job([gpu(tokens, **kw), gpu(tokens)])
+        t.check("a GPU that %s: which launch it was" % what, re.search(r"the launch that did not end: %s of \d+, layer \d+, kernel 0x[0-9a-f]+, grid .*" % (
+            "1" if at[0] == "2" else r"\d+"), out) and re.search(r"that kernel +k_\w+", out) and re.search(r"a large buffer: 0x10_[0-9a-f]{8} to 0x1[01]_[0-9a-f]{8}, \d+ MiB", out), out)
         t.check("a GPU that %s: said, and nothing again" % what, rc == 1 and "the GPU did not answer in time" in out and "Xid 13" in out and at in out and
                 "NOT RUN TO THE END" in out and len(left) == 1, out)
     rc, out, log, left = job([gpu(tokens)], facts=model)

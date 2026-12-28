@@ -73,7 +73,7 @@ def attempt(cmd, limit, keep=None):
 def main(title, log, about, play, words, file=None, options=None):
     """A job: play(the build's folder) -> status; words: what a status means, for the summary's last line.  file: what
     the job is given a path to; then play(folder, path), and nothing else may compute on the GPU.
-    options(parser): adds arguments; then play(folder, path, arguments)"""
+    options(parser): adds arguments; then they are play's last argument"""
     ap = argparse.ArgumentParser(description=about)
     if file:
         ap.add_argument("file", help=file)
@@ -100,7 +100,7 @@ def main(title, log, about, play, words, file=None, options=None):
         say("Another program computes on the GPU.  Stop it first (llama.cpp, vLLM; nvidia-smi lists it), then start this again.")
         return 2
     try:
-        status = play(a.build, a.file, a) if options else play(a.build, a.file) if file else play(a.build)
+        status = play(a.build, *([a.file] if file else []), *([a] if options else []))
     except look.Stopped:
         say("stopped from outside: what this job had started is stopped too")
         status = "stopped"

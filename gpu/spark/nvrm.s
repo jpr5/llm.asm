@@ -19,6 +19,8 @@
 //   gpu_open()                                -> w0 = 0, or g_err's value
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
 //   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
+//                                             (a large one is several of the driver's, at addresses without a gap:
+//                                             the handle is the first one's)
 //   mem_both(x0 = bytes)                      mem_new for what the CPU reads or writes while the GPU works, too
 //   g_mem_how                                 how mem_new asks from then on: HOW_* bits (spark.inc)
 //   g_coherent                                1: the CPU's accesses look into the GPU's L2 cache, so buffers may be
@@ -31,7 +33,8 @@
 //   gpu_submit(x0 = commands, x1 = words)
 //   gpu_wait(x0 = address, x1 = value, x2 = ms) -> w0 = 0, 1 = not in time
 //   gpu_launch(x0 = a v03_00 descriptor, x1 = ms) -> w0 = 0, 1 = not in time
-//   gpu_state()                               prints the queue and its error
+//   gpu_state()                               prints the queue and its error, and with one where the large buffers are
+//   out_addr(x0)                              prints an address as the driver's messages have it: 0x11_065f0000
 //   qmd_new(x0 = descriptor, x1 = code, x2 = its bytes, x3 = constants,
 //           w4 = registers, w5 = bytes of shared memory)
 //   qmd_base(the same)                        without the windows in the constants
@@ -41,7 +44,7 @@
 
         .bss
         .balign 16
-        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip, g_mem_how, g_huge, g_coherent
+        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip, g_mem_how, g_huge, g_coherent, g_mem_piece
 g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
@@ -82,7 +85,9 @@ g_dmamap_said:  .skip   4
 g_mem_how:      .skip   4
 g_coherent:     .skip   4
 g_nown:         .skip   4               // buffers that the GPU gets for its own at the next doorbell
+g_nlarge:       .skip   4
         .balign 16
+g_large:        .skip   LARGES * 16     // the first large buffers, for a failure's report: address, bytes
 g_owns:         .skip   OWNS * 16       // address, bytes
         .balign 16
 g_cards:        .skip   72 * 64
@@ -95,7 +100,11 @@ g_p:            .skip   512             // a request's parameters
         .globl  g_membar
 g_membar:       .word   0x44010000              // at a launch's end: a barrier for system memory (all of it is)
 
-        .equ    OWNS, 128
+        .balign 8
+g_mem_piece:    .quad   MEM_PIECE               // (big.s can ask for one piece, as it was)
+
+        .equ    OWNS, 192
+        .equ    LARGES, 16
 
         .section .rodata
 s_ctl:          .asciz  "/dev/nvidiactl"
@@ -299,6 +308,15 @@ map_cpu:
 // ----------------------------------------------------------------------------
 // mem_new(x0 = bytes) -> x0 = address (the CPU's and the GPU's) or 0 with
 //   g_err, w1 = the driver's handle.  Rounded up to 64 KiB; zeroed by the driver.
+//
+// Large buffers.  No request asks the driver for more than MEM_PIECE.  Its open
+// source maps system memory for the GPU's bus in parts of at most 4 GiB less
+// 64 KiB, because a length in Linux's scatter lists has 32 bits, and each part
+// may get bus addresses of its own.  A page of 2 MiB has one address for all of
+// it, so then the page that such a part ends in is wrong at its end.  A DGX
+// Spark stopped with Xid 31 at exactly that place in a buffer of 12 GB.  (That
+// this is why: likely, not proven.  big.py tests it.)  Pieces that are
+// smaller and end on 2 MiB have no such page.
 // ----------------------------------------------------------------------------
         .globl  mem_new, mem_at, mem_both
 mem_both:
@@ -320,6 +338,45 @@ mem_new:
         and     x9, x9, #~0x1fffff
         stg     x9, g_va
 mem_at:
+        enter
+        mov     x19, x1                         // x19: its start, x20: the next piece's, x21: bytes left
+        mov     x20, x1
+        mov     x21, x0
+        mov     x23, x0
+        mov     w22, #0                         // w22: the first one's handle
+        ldg     x24, g_mem_piece
+        cmp     x0, x24
+        b.ls    1f
+        add     x21, x21, #0x1ff, lsl #12       // (so that the last one has whole pages of 2 MiB, too)
+        add     x21, x21, #0xfff
+        and     x21, x21, #~0x1fffff
+1:      cmp     x21, x24
+        csel    x25, x21, x24, ls
+        mov     x0, x25
+        mov     x1, x20
+        bl      mem_piece
+        cbz     x0, 9f
+        cmp     w22, #0
+        csel    w22, w1, w22, eq
+        add     x20, x20, x25
+        subs    x21, x21, x25
+        b.ne    1b
+        ldg     w9, g_nlarge
+        cmp     w9, #LARGES
+        b.hs    2f
+        lsr     x10, x23, #28                   // (256 MiB)
+        cbz     x10, 2f
+        la      x10, g_large
+        add     x10, x10, x9, lsl #4
+        stp     x19, x23, [x10]
+        add     w9, w9, #1
+        stg     w9, g_nlarge
+2:      mov     x0, x19
+        mov     w1, w22
+9:      leave
+
+// mem_piece(x0 = bytes, x1 = address) -> the same: one request to the driver
+mem_piece:
         enter   128
         lsr     x9, x0, #25                     // under 32 MiB a buffer is asked for as a notifier: the driver maps
         cmp     x9, #1
@@ -1149,7 +1206,43 @@ gpu_state:
         ldrh    w0, [x20, #14]
         bl      out_hex
         puts    "\n"
+        ldg     w21, g_nlarge                   // the driver's message in the system's log has the address
+        la      x22, g_large
+2:      cbz     w21, 9f
+        ldp     x23, x24, [x22], #16
+        puts    "a large buffer: "
+        mov     x0, x23
+        bl      out_addr
+        puts    " to "
+        add     x0, x23, x24
+        bl      out_addr
+        puts    ", "
+        lsr     x0, x24, #20
+        bl      out_dec
+        puts    " MiB\n"
+        sub     w21, w21, #1
+        b       2b
 9:      leave
+
+        .globl  out_addr
+out_addr:
+        enter
+        mov     x19, x0
+        puts    "0x"
+        lsr     x0, x19, #32
+        bl      out_hex
+        puts    "_"
+        mov     w20, #32
+1:      sub     w20, w20, #4
+        lsr     x0, x19, x20
+        and     w0, w0, #15
+        add     w9, w0, #'0'
+        add     w10, w0, #('a' - 10)
+        cmp     w0, #10
+        csel    w0, w9, w10, lo
+        bl      out_ch
+        cbnz    w20, 1b
+        leave
 
 // ----------------------------------------------------------------------------
 // The launch descriptor: upstream's gpu_fill_qmd_base and gpu_qmd_to_v5.

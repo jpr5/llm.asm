@@ -203,7 +203,7 @@ jobs:
           # MOV's register under 5 cycles after it
           - { what: accuracy and immediates, make: test-gpu-programs test-gpu-accuracy test-gpu-fmnmx-imm }
           # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
-          - { what: the DGX Spark's client, make: test-spark-look test-spark-hello test-spark-steps test-arm64-engine }
+          - { what: the DGX Spark's client, make: test-spark-look test-spark-hello test-spark-big test-spark-steps test-arm64-engine }
           # its job that times a prompt's matrices one by one, small ones on the emulator; and one that the GPU stops
           - { what: the DGX Spark's matrix products, make: test-spark-gemm }
           # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder,

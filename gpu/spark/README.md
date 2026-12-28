@@ -98,12 +98,19 @@ What could go wrong with a cache is that one side reads old bytes.
 - **Step 3 is the test:** after every launch the CPU compares what the GPU wrote,
   and writes the input again for the next round.
 
+A buffer of more than 2 GiB is several of the driver's, at addresses without a gap, so
+the kernels see one.  On December 28 a Spark stopped with Xid 31 in the first buffer of
+more than 4 GiB, 64 KiB before the first 4 GiB end.  That is where NVIDIA's driver
+begins a new part of a mapping (`nvrm.s`, "Large buffers").  `python3 gpu/spark/big.py`
+tests it without a model: two buffers of 5 and 13 GiB, asked for as the engine asks for
+a model's weights, and the GPU reads all of both.  No Spark has run it yet.
+
 When no pages of 2 MiB are free, a buffer gets small ones, and the log says so.
 
 The engine that reads a model on this client is [gpu/arm64](../arm64/README.md).
 
 `make test-spark-look test-spark-hello test-spark-steps test-spark-ask
-test-spark-pace test-spark-versus test-spark-gemm` runs the tests
+test-spark-pace test-spark-versus test-spark-gemm test-spark-big` runs the tests
 without a Spark.  They check every request to the driver byte for byte, the
 launch descriptor against the x86-64 engine's and every launch against its
 tape.  A doorbell that rings while the CPU still has memory of the GPU's own is a

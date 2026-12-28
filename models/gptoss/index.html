@@ -88,7 +88,7 @@
   <h2 id="what">What it is</h2>
   <p>The chat format is OpenAI&#39;s harmony: a system message with today&#39;s date and the reasoning level, then <code>&lt;|start|&gt;user&lt;|message|&gt;</code> text <code>&lt;|end|&gt;&lt;|start|&gt;assistant</code>. The model thinks in an analysis channel first and answers in a final channel. TIE returns the final channel; with thinking on (<code>think</code>, or <code>--think</code> on the command line) it also returns the analysis, between <code>&lt;think&gt;</code> and <code>&lt;/think&gt;</code>, the way Qwen3 shows its thinking. The server takes <code>reasoning_effort</code> (low, medium, high).</p>
   <p>Layers alternate between looking back over the last 128 tokens and over the whole context, with a learned &quot;sink&quot; per attention head. Each token goes to 4 of 32 experts.</p>
-  <p>The server runs one request at a time with this model. Tool calls are not offered: an answer that calls a tool stops there.</p>
+  <p>On a CPU the server runs one request at a time with this model.</p>
 
   <h2 id="variants">Variants</h2>
   <div class="table-scroll wide"><table class="bench variants">
@@ -152,7 +152,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the dow
 HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
-      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work as on a CPU.</li>
+      <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
     </ul>
@@ -183,10 +183,10 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   <section class="recipe">
     <h3 id="aws-gpu-gpt-oss-20b" class="notoc">gpt-oss-20b: AWS, a GPU server that proves what it runs <span class="badge warn">needs verification</span></h3>
     <p>A machine in your own AWS account with an NVIDIA A10G, L4 or L40S (<code>g5.xlarge</code>, <code>g6.xlarge</code> or <code>g6e.xlarge</code>). It runs TIE and nothing else: no operating system, and nobody can log in. AWS vouches for the image, the model and each answer. You need <a href="https://github.com/jpr5/llm.asm/blob/main/docs/START.md#get-tie">the program <code>tie</code></a>, and AWS&#39;s <code>aws</code>, signed in.</p>
-    <div class="cmd multi"><pre class="snippet"><code>tie start aws --gpu g6.xlarge --plain-http --model gpt-oss-20b --name tie-gpu</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <div class="cmd multi"><pre class="snippet"><code>tie start aws --gpu g6.xlarge --model gpt-oss-20b --name tie-gpu</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It shows what it creates and what an hour costs, and asks before it does. Then it checks the machine, asks it a question and checks the answer, and prints a <code>curl</code> command for yours.</li>
-      <li>Not encrypted on the way: the image has no HTTPS yet, so others between you and the machine can read the chats and the token. They can&#39;t change an answer that you check.</li>
+      <li>The connection is HTTPS. The machine makes its key itself, and <code>tie</code> compares it with the proof before it sends the token. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">What its HTTPS holds and what it doesn&#39;t</a>.</li>
       <li>It&#39;s AWS&#39;s word, not a chip maker&#39;s, and nobody vouches for the GPU itself. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md">Step by step, with what the proof leaves open</a>.</li>
       <li>New AWS accounts have no room for GPU machines: ask for &quot;Running On-Demand G and VT instances&quot;, 4 vCPUs, in us-west-2. <code>tie start</code> looks first and says where to ask.</li>
     </ul>
@@ -240,7 +240,8 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   <dl class="spec how">
     <div><dt>Terms on this page</dt><dd><ul class="plain"><li>GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. <code>.asmbin</code>: TIE&#39;s own format.</li><li>Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate.</li><li>Token: a piece of a word. tok/s: tokens per second.</li><li>Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time.</li><li>Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it.</li><li>llama.cpp: the widely used open-source engine we compare against, on the same file and machine.</li><li>Threads: CPU cores the engine uses.</li><li>Exact mode: the same output bytes on every machine and thread count. Fast mode differs from it only while reading prompts from 4-bit K files (Q4_K), in the last digits.</li></ul></dd></div>
     <div><dt>Threads help prompts more than answers</dt><dd>Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU) has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads than CPUs slows it down: TIE runs one thread per CPU and respects a container&#39;s CPU limit. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">Thread benchmarks</a></dd></div>
-    <div><dt>A long context slows each token</dt><dd>Each new token looks back at every token before it, so writing slows as the context fills. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 2,048 tokens (<code>CTX_LEN</code>). The most you can set is the model&#39;s own limit: 4,096 for TIE&#39;s own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to: memory use grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">Long-context benchmarks</a></dd></div>
+    <div><dt>A long context slows each token</dt><dd>Each new token looks back at every token before it, so writing slows as the context fills. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 8,192 tokens (<code>CTX_LEN</code>), less where the free memory holds less. The most you can set is the model&#39;s own limit: 4,096 for TIE&#39;s own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to: memory use grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">Long-context benchmarks</a></dd></div>
+    <div><dt>Tools for agents</dt><dd><code>/v1/chat/completions</code> takes OpenAI&#39;s <code>tools</code>, <code>tool_choice</code> and <code>parallel_tool_calls</code>, on CPUs and in the container for NVIDIA GPUs. Every finished call names one of your functions, and its arguments parse and fit that function&#39;s schema. That doesn&#39;t make them right: check them like any other input. The images without an operating system and Macs refuse <code>tools</code>. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/TOOLS.md">How to use them</a></dd></div>
     <div><dt>Fast enough to use</dt><dd>Matching llama.cpp doesn&#39;t help if the answer crawls. Adults read about 238 to 260 words a minute (<a href="https://doi.org/10.1016/j.jml.2019.104047">Brysbaert, 2019</a>), about 4 to 7 tokens a second, so a chat you read as it streams needs about 10 tok/s; hosted chat services aim for 30 or more. We mark each measured machine good (20 tok/s or more, what apps and agents should target), usable (10 to 20) or batch only (under 10). Decisions (Kev, <code>/v1/decide</code>) sit inside someone else&#39;s request, so they&#39;re judged on time per request: about 1 second or less. Embeddings and reranking run in batches and have no floor; their pages show throughput.</dd></div>
   </dl>
 
@@ -251,8 +252,8 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids) and on GitHub&#39;s x86-64 and ARM64 runners (generated files).</li>
-    <li>One request at a time: no batched requests or prompt sharing with this model.</li>
-    <li>No tool calls. Contexts past 4,096 tokens have not been run.</li>
+    <li>On a CPU, one request at a time: no batched requests or prompt sharing with this model.</li>
+    <li>Long contexts: on an NVIDIA L4 it has answered questions about texts of up to 130,300 tokens in fast mode and 32,000 in exact mode (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#gpt-oss-20b-in-long-contexts">how well</a>). On a CPU, past 20,000 tokens hasn&#39;t been tested.</li>
   </ul>
 
   <h2 id="docs">More</h2>

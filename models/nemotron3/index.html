@@ -177,7 +177,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the dow
 HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
-      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work as on a CPU.</li>
+      <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
     </ul>
@@ -267,6 +267,7 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>Tools for agents: with Nemotron 3.5 Lightning, on CPUs and in the container for NVIDIA GPUs (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/TOOLS.md">how</a>). The Nemotron 3 models refuse <code>tools</code>.</li>
     <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  The 4B ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container&#39;s answers in exact mode.  It uses 7.6 GiB of memory on Intel and 5.3 on ARM: take a machine with 16 GiB.</li>
     <li>Not run yet: the 30B-A3B through the server, slots and batched requests, speculative decoding, <code>/v1/decide</code> scoring, the 8-bit KV cache, contexts much past the 505-token benchmark prompt.</li>
     <li>On x86-64, run on Sapphire Rapids (AVX-512, AMX) and, the 4B only, under Rosetta 2 (AVX2); not on AMD or an AVX2-only CPU.</li>

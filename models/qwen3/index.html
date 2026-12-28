@@ -208,7 +208,7 @@ docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
-      <li>One request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work from v0.8.9 on.</li>
+      <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work from v0.8.9 on, <code>tools</code> from v0.9.0 on.</li>
       <li>It runs as an ordinary user and has no CUDA in it. The host&#39;s driver runs the card.</li>
       <li>It also runs on a Tesla V100, with NVIDIA&#39;s 580 driver.</li>
       <li>It also runs on NVIDIA&#39;s Blackwell cards. It ran on an RTX PRO 4500 in fast mode, and exact mode was checked on an RTX PRO 6000. Give the card to one container.</li>
@@ -300,7 +300,7 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
     <ul class="gotchas">
       <li>The arm64 us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off).</li>
       <li>Every release boots new AMIs of each architecture before it goes out, of the images that need the most memory, on their own instance types, and waits for their answers. The x86-64 AMI boots in UEFI mode, so it needs a current (Nitro) instance type; built from main, it has booted AMD (c7a.large) too.</li>
-      <li>The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
+      <li>The security group must allow TCP 8443 from your clients only. The image has HTTPS with a key that it makes itself: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md#https-in-a-disk-without-an-operating-system">how a client knows the right one</a>.</li>
       <li>User data is not a secret: anyone who can describe the instance can read it.</li>
       <li>There is no SSH and no shell. To change anything, replace the instance.</li>
       <li>The commands are for Qwen3-0.6B. The other bare-metal images of this family: Qwen3-1.7B (<code>qwen3-1.7b-q8_0</code>: c7g.xlarge for arm64, m7i.large for x86-64); Qwen3-4B (4-bit) (<code>qwen3-4b-q4_k_m</code>: c7g.xlarge for arm64, m7i.large for x86-64); Qwen3-Embedding-0.6B (<code>qwen3-embedding-0.6b-q8_0</code>: c7g.xlarge for arm64, c7i.large for x86-64); Qwen3-Reranker-0.6B (<code>qwen3-reranker-0.6b-q8_0</code>: c7g.xlarge for arm64, c7i.large for x86-64). Put the row in place of <code>qwen3-0.6b-q8_0</code> (for Google Cloud&#39;s image family, with dots and underscores as hyphens) and use its size. Qwen3-Embedding-0.6B answers <code>/v1/embeddings</code> and Qwen3-Reranker-0.6B answers <code>/v1/rerank</code> instead of <code>/v1/chat/completions</code>: ask that route (<code>scripts/dist/smoke.sh ROW URL</code> sends the request it must answer).</li>
@@ -341,8 +341,11 @@ ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \
 aws ec2 wait instance-running --region us-west-2 --instance-ids $ID
 HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \
   --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(aws ec2 get-console-output --region us-west-2 --instance-id $ID --latest --query Output --output text | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="aws-gpu-g6" data-arch="g6"><p class="cmd-label">On a g6.xlarge (L4, 24 GB), or g6e.xlarge (L40S, 48 GB):</p><div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
   --filters &#39;Name=name,Values=tie-qwen3-4b-q4_k_m-v*-amd64-nvidia-ad10x&#39; \
   --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
@@ -355,19 +358,22 @@ ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \
 aws ec2 wait instance-running --region us-west-2 --instance-ids $ID
 HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \
   --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(aws ec2 get-console-output --region us-west-2 --instance-id $ID --latest --query Output --output text | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
       <li>New AWS accounts start with little or no GPU quota: ask for &quot;Running On-Demand G and VT instances&quot; (4 vCPUs for one of these) in Service Quotas.</li>
       <li>GPU instances are often sold out in one zone and free in the next. <code>InsufficientInstanceCapacity</code> means try another subnet.</li>
-      <li>Each release&#39;s GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.</li>
+      <li>Each release&#39;s GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8443 from your clients only.</li>
       <li>For another region, copy the AMI into your own account there: <code>aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME</code>.</li>
       <li>One request at a time; the rest wait in a queue. This image is for chat, with <code>response_format</code> from v0.8.9 on. <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
       <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower, most of all on long prompts. On an A10G it reads 4,096 tokens in 2.2 s (0.8 in fast mode), then writes each token in 11.6 ms.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
-      <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
+      <li>The image has HTTPS of its own, on port 8443, with a key that it makes at each start. There is no SSH and no shell. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">What its HTTPS holds and what it doesn&#39;t</a>.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --region us-west-2 --instance-ids $ID</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -434,33 +440,41 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
 az group create -n tie -l westus2
 az network nsg create -g tie -n tie-nsg
 az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
-  --destination-port-ranges 8080 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+  --destination-port-ranges 8443 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
 az vm create -g tie -n tie --size Standard_D2pls_v7 \
   --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false --disk-controller-type NVMe \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term
 HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+az vm boot-diagnostics enable -g tie -n tie
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(az vm boot-diagnostics get-boot-log -g tie -n tie | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="azure-public-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on a Standard_D2as_v7 (AMD, NVMe disk):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 az group create -n tie -l westus2
 az network nsg create -g tie -n tie-nsg
 az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
-  --destination-port-ranges 8080 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+  --destination-port-ranges 8443 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
 az vm create -g tie -n tie --size Standard_D2as_v7 \
   --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-0.6b-q8_0-amd64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false --disk-controller-type NVMe \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term
 HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+az vm boot-diagnostics enable -g tie -n tie
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(az vm boot-diagnostics get-boot-log -g tie -n tie | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
       <li><code>--specialized</code>: the image has no guest agent and nothing to provision. <code>az vm create</code> asks for an SSH key anyway and then leaves it out of the VM (<code>--generate-ssh-keys</code> uses yours or makes one); there is no SSH and no shell. To change anything, replace the VM.</li>
       <li>Secure Boot must be off (<code>--security-type Standard</code>): the image is not signed. Accelerated networking must be off: the image drives Azure&#39;s synthetic network card.</li>
       <li>The v6 and v7 sizes have NVMe disks only and need <code>--disk-controller-type NVMe</code>; the v5 sizes take the default (SCSI). The image works with both. Cobalt 100 (<code>Standard_D2pls_v6</code>) is not offered to every subscription; where it is, add <code>--disk-controller-type NVMe</code>.</li>
       <li><code>--accept-term</code> accepts the gallery&#39;s legal terms (the repository&#39;s licence); without it <code>az vm create</code> asks first. A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version&#39;s <code>sha256</code> tag (<code>az sig image-version show-community</code>) with the release&#39;s <code>.img.sha256</code>.</li>
-      <li>The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
+      <li>The network security group lets only your current address reach the server. The image has HTTPS of its own, on port 8443. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">What its HTTPS holds and what it doesn&#39;t</a>.</li>
       <li>A size counts against the region&#39;s vCPU quota and its family&#39;s (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next).</li>
       <li>The commands are for Qwen3-0.6B. The other bare-metal images of this family: Qwen3-1.7B (<code>qwen3-1.7b-q8_0</code>: Standard_D2pls_v7 for arm64, Standard_D2as_v7 for x86-64); Qwen3-4B (4-bit) (<code>qwen3-4b-q4_k_m</code>: Standard_D2ps_v7 for arm64, Standard_D2as_v7 for x86-64); Qwen3-Embedding-0.6B (<code>qwen3-embedding-0.6b-q8_0</code>: Standard_D2pls_v7 for arm64, Standard_D2as_v7 for x86-64); Qwen3-Reranker-0.6B (<code>qwen3-reranker-0.6b-q8_0</code>: Standard_D2pls_v7 for arm64, Standard_D2as_v7 for x86-64). Put the row in place of <code>qwen3-0.6b-q8_0</code> (for Google Cloud&#39;s image family, with dots and underscores as hyphens) and use its size. Qwen3-Embedding-0.6B answers <code>/v1/embeddings</code> and Qwen3-Reranker-0.6B answers <code>/v1/rerank</code> instead of <code>/v1/chat/completions</code>: ask that route (<code>scripts/dist/smoke.sh ROW URL</code> sends the request it must answer).</li>
     </ul>
@@ -475,21 +489,23 @@ curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://git
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
 export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv
+export HTTPS=1
 export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
 ./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh
-until curl -fs -m 5 http://$(cat .state/ip):8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
 ./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="azure-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD): <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-amd64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
 export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv
+export HTTPS=1
 export ARCH=x64
 export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
 ./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh
-until curl -fs -m 5 http://$(cat .state/ip):8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
 ./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
       <li>Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served <code>/healthz</code> and refused requests without the token. The chat check through <code>5-http-test.sh</code> has not run with these exact commands yet.</li>
@@ -539,7 +555,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
     <h3 id="gcp-public" class="notoc">Google Cloud, public bare-metal image <span class="badge ok">verified</span></h3>
     <p>Our image, no operating system, in the project <code>tie-release-images</code>, open to every Google Cloud user: one image family per model and architecture (<code>tie-qwen3-0-6b-q8-0-arm64</code>, <code>tie-qwen3-0-6b-q8-0-amd64</code>), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>; launched without one, the image refuses every <code>/v1/</code> request.</p>
     <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="gcp-public-arm64-tab" aria-controls="gcp-public-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="gcp-public-amd64-tab" aria-controls="gcp-public-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="gcp-public-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a c4a-standard-2 (Axion):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
-gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+gcloud compute firewall-rules create tie-http --allow tcp:8443 --target-tags tie \
   --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
 gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
   --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project tie-release-images \
@@ -547,10 +563,13 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="gcp-public-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on an n2-standard-2 (Intel):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
-gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+gcloud compute firewall-rules create tie-http --allow tcp:8443 --target-tags tie \
   --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
 gcloud compute instances create tie --zone us-central1-a --machine-type n2-standard-2 \
   --image-family tie-qwen3-0-6b-q8-0-amd64 --image-project tie-release-images \
@@ -558,19 +577,22 @@ gcloud compute instances create tie --zone us-central1-a --machine-type n2-stand
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
       <li>To pin a release, use <code>--image</code> with its name instead of the family: <code>tie-qwen3-0-6b-q8-0-v0-7-0-arm64</code> (dots and underscores become hyphens). Each image&#39;s description carries the sha256 of the release&#39;s raw image.</li>
       <li>C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence <code>--boot-disk-size 10GB</code>. Secure Boot must be off: the image is not signed. On x86-64, Qwen3-4B&#39;s image has run on N2, C3, C4, N4 and C4D.  On all but N2, add <code>--network-interface nic-type=GVNIC</code>.  C4, N4 and C4D boot from Hyperdisk too: put <code>--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced</code> in place of <code>--boot-disk-type pd-balanced</code>.  Qwen3-4B runs on a c4-standard-2, which has 7 GB of memory.</li>
-      <li>An organization policy that forbids external IPs (<code>constraints/compute.vmExternalIpAccess</code>) refuses the <code>create</code>. Then add <code>no-address</code> to the network interface (<code>--network-interface nic-type=GVNIC,no-address</code>), set the firewall rule&#39;s source to <code>35.235.240.0/20</code>, and reach it through an IAP tunnel: <code>gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a</code>, with <code>HOST=localhost</code>.</li>
-      <li>The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
+      <li>An organization policy that forbids external IPs (<code>constraints/compute.vmExternalIpAccess</code>) refuses the <code>create</code>. Then add <code>no-address</code> to the network interface (<code>--network-interface nic-type=GVNIC,no-address</code>), set the firewall rule&#39;s source to <code>35.235.240.0/20</code>, and reach it through an IAP tunnel: <code>gcloud compute start-iap-tunnel tie 8443 --local-host-port=localhost:8443 --zone us-central1-a</code>, with <code>HOST=localhost</code>.</li>
+      <li>The firewall rule lets only your current address reach the server. The image has HTTPS of its own, on port 8443. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">What its HTTPS holds and what it doesn&#39;t</a>.</li>
       <li>Metadata is readable by anyone with read access to the instance. There is no SSH and no shell.</li>
       <li>The commands are for Qwen3-0.6B. The other bare-metal images of this family: Qwen3-1.7B (<code>qwen3-1.7b-q8_0</code>: c4a-standard-2 for arm64, n2-standard-2 for x86-64); Qwen3-4B (4-bit) (<code>qwen3-4b-q4_k_m</code>: c4a-standard-2 for arm64, n2-standard-2 for x86-64); Qwen3-Embedding-0.6B (<code>qwen3-embedding-0.6b-q8_0</code>: c4a-standard-2 for arm64, n2-standard-2 for x86-64); Qwen3-Reranker-0.6B (<code>qwen3-reranker-0.6b-q8_0</code>: c4a-standard-2 for arm64, n2-standard-2 for x86-64). Put the row in place of <code>qwen3-0.6b-q8_0</code> (for Google Cloud&#39;s image family, with dots and underscores as hyphens) and use its size. Qwen3-Embedding-0.6B answers <code>/v1/embeddings</code> and Qwen3-Reranker-0.6B answers <code>/v1/rerank</code> instead of <code>/v1/chat/completions</code>: ask that route (<code>scripts/dist/smoke.sh ROW URL</code> sends the request it must answer).</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
-gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+gcloud compute firewall-rules delete tie-http --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
     <h3 id="gcp-bm" class="notoc">Google Cloud, bare-metal image built yourself </h3>
@@ -580,7 +602,7 @@ F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/gcp
-export PROJECT=your-project
+export PROJECT=your-project HTTPS=1
 export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh c4a-standard-4 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
 USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4
@@ -589,7 +611,7 @@ F=tie-qwen3-0.6b-q8_0-$V-amd64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/gcp
-export PROJECT=your-project
+export PROJECT=your-project HTTPS=1
 export ARCH=x86_64
 export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh n2-standard-2 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
@@ -607,7 +629,7 @@ USERDATA=$PWD/ud.txt ./3-launch.sh n2-standard-2
     <h3 id="gcp-gpu" class="notoc">Google Cloud, NVIDIA L4 <span class="badge warn">needs verification</span></h3>
     <p>Qwen3-4B (4-bit) on an L4, on a G2 machine, as a public image with no operating system in the project <code>tie-release-images</code>. The family <code>tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x</code> gives the newest release.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
-gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \
   --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
 gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \
   --image-family tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x --image-project tie-release-images \
@@ -616,8 +638,11 @@ gcloud compute instances create tie --zone us-central1-a --machine-type g2-stand
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>Your project needs GPU quota: <code>GPUS_ALL_REGIONS</code> and <code>NVIDIA_L4_GPUS</code>, 1 each.</li>
@@ -628,10 +653,10 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower, most of all on long prompts. On an A10G it reads 4,096 tokens in 2.2 s (0.8 in fast mode), then writes each token in 11.6 ms.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
-      <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
+      <li>The image has HTTPS of its own, on port 8443, with a key that it makes at each start. There is no SSH and no shell. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">What its HTTPS holds and what it doesn&#39;t</a>.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
-gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+gcloud compute firewall-rules delete tie-8443 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
   </div>
@@ -851,8 +876,9 @@ asmllm_spec_accepted_total 39</code></pre>
     <div><dt>8-bit or 4-bit weights</dt><dd>Against llama.cpp on the same file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the time, and 4- to 6-bit weights 94 to 97%, scoring text within ±0.5% of llama.cpp (perplexity). Against the original model, Qwen3-1.7B picks the same top token 96.7% of the time at 8 bits and 85.8% at 4 bits. 4-bit reads half the bytes per token, so it writes faster where memory speed is the limit. The released images use 8 bits. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality">Quality details</a></dd></div>
     <div><dt>Threads help prompts more than answers</dt><dd>Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU) has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads than CPUs slows it down: TIE runs one thread per CPU and respects a container&#39;s CPU limit. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">Thread benchmarks</a></dd></div>
     <div><dt>Prompts are read in chunks</dt><dd>The engine reads a prompt 32 tokens at a time, loading each weight once per chunk instead of once per token. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B at 16 threads reads a 512-token prompt in 0.44 s and a 2,000-token one in 3.4 s, against 1.7 s and 8.9 s one token at a time. This is most of the wait before the first word, so shorten prompts before you add hardware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr">Time to first response</a></dd></div>
-    <div><dt>A long context slows each token</dt><dd>Each new token looks back at every token before it, so writing slows as the context fills. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 2,048 tokens (<code>CTX_LEN</code>). The most you can set is the model&#39;s own limit: 4,096 for TIE&#39;s own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to: memory use grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">Long-context benchmarks</a></dd></div>
+    <div><dt>A long context slows each token</dt><dd>Each new token looks back at every token before it, so writing slows as the context fills. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 8,192 tokens (<code>CTX_LEN</code>), less where the free memory holds less. The most you can set is the model&#39;s own limit: 4,096 for TIE&#39;s own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to: memory use grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">Long-context benchmarks</a></dd></div>
     <div><dt>Several requests at once</dt><dd>One engine handles up to <code>SLOTS</code> requests together (default 4) and reads the weights once for all of them: 16 at once write 1,221 tok/s against llama.cpp&#39;s 999 on Graviton3. That helps most with short prompts. With mostly long prompts, reading them dominates, and a Graviton4 engine serves about 86 to 120 tok/s however many slots it has. Extra requests wait in a queue of <code>QUEUE_SIZE</code>; past that the server answers 503 (busy). <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#slots">Slots</a></dd></div>
+    <div><dt>Tools for agents</dt><dd><code>/v1/chat/completions</code> takes OpenAI&#39;s <code>tools</code>, <code>tool_choice</code> and <code>parallel_tool_calls</code>, on CPUs and in the container for NVIDIA GPUs. Every finished call names one of your functions, and its arguments parse and fit that function&#39;s schema. That doesn&#39;t make them right: check them like any other input. The images without an operating system and Macs refuse <code>tools</code>. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/TOOLS.md">How to use them</a></dd></div>
     <div><dt>Decisions without generating text</dt><dd><code>/v1/decide</code> reads the prompt once and scores each allowed answer. Nothing is generated, so there is no JSON to parse and no answer outside your list, and every option gets a probability you can set a threshold on. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide">/v1/decide</a></dd></div>
     <div><dt>Same input, same output</dt><dd>Exact mode gives byte-identical output on ARM64 and x86-64, at any thread count and any number of slots, so an answer changes only when the model file or the request does. At <code>temperature</code> 0 (the default) the server always picks the most likely token, so repeated requests match too. Exact mode costs no speed: each block of 32 values is added up in integers and scaled in one step, in the same order on every CPU. Fast mode differs only while reading prompts from 4-bit K files (Q4_K), where it uses one scale per 256 values as llama.cpp does; its answers still repeat run to run and at any thread count, but can differ from exact mode in the last digits. <code>TIE_EXACT=1</code> keeps exact mode on every image.</dd></div>
     <div><dt>Fast enough to use</dt><dd>Matching llama.cpp doesn&#39;t help if the answer crawls. Adults read about 238 to 260 words a minute (<a href="https://doi.org/10.1016/j.jml.2019.104047">Brysbaert, 2019</a>), about 4 to 7 tokens a second, so a chat you read as it streams needs about 10 tok/s; hosted chat services aim for 30 or more. We mark each measured machine good (20 tok/s or more, what apps and agents should target), usable (10 to 20) or batch only (under 10). Decisions (Kev, <code>/v1/decide</code>) sit inside someone else&#39;s request, so they&#39;re judged on time per request: about 1 second or less. Embeddings and reranking run in batches and have no floor; their pages show throughput.</dd></div>
@@ -865,9 +891,9 @@ asmllm_spec_accepted_total 39</code></pre>
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>On a Mac with Apple silicon, <a href="/developers/#mac">the Mac download</a> runs Qwen3-4B (4-bit) on the Mac&#39;s own GPU, by name: <code>tie-serve qwen3-4b-q4_k_m</code>.  macOS 26 or newer; tested on an M5 Max so far.</li>
-    <li>On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA&#39;s A10G, L4 and L40S.  Other sizes, the embedding model and the reranker build with <code>tie build --gpu</code>.  One request at a time.</li>
-    <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth&#39;s 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (<code>CTX_LEN=auto</code>: as much as fits).</li>
-    <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
+    <li>On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA&#39;s A10G, L4 and L40S.  Other sizes, the embedding model and the reranker build with <code>tie build --gpu</code>.  One request at a time; the container takes several side by side with <code>-e SLOTS=8</code>.</li>
+    <li>The default context is 8,192 tokens from a GGUF file, and 4,096 in the images of 0.6B and 1.7B, less where the free memory holds less. Raise it with <code>CTX_LEN</code>: up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth&#39;s 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (<code>CTX_LEN=auto</code>: as much as fits).</li>
+    <li>The bare-metal image&#39;s HTTPS uses a key that it makes itself, so a client needs that key: the commands above take it from the machine&#39;s console.</li>
     <li>The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure&#39;s v7 sizes (Intel and AMD) and Google Cloud&#39;s N2, C3, C4, N4 and C4D.</li>
     <li>Qwen3-8B, 14B and 32B: run from Qwen&#39;s GGUF files with the engine; through the server, only 8B Q4_K_M has run so far (arm64, in Docker: <a href="#drafting">Drafting</a>). On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance&#39;s disk, 2 to 7 s once it is in the page cache.</li>
     <li>Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 <code>context_length_exceeded</code>; send fewer or shorter inputs per request.</li>

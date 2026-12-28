@@ -8,6 +8,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 [ -f build/gguf/synth-g4-mix.gguf ] || python3 aarch64/tests/gen_gguf.py --out build/gguf > /dev/null
 rc=0
+export NOOS_HTTPS=${NOOS_HTTPS:-1}	# as image.sh makes them. NOOS_HTTPS=0 tests the image without HTTPS
 for release in ${GB20X_CC:-595 610}; do	# NVIDIA's firmware releases that the image is built for
 	export GB20X_CC=$release
 	echo "test_gb20x_cc.sh: $release"
@@ -16,5 +17,5 @@ for release in ${GB20X_CC:-595 610}; do	# NVIDIA's firmware releases that the im
 	(cd server && CGO_ENABLED=1 go test -count=1 -tags 'ccimage tpmsim' -timeout 45m -v -run '^TestGPUCCImage$' ./internal/attest/verify) || rc=$?
 	export TIE_CC_IMAGE=start	# what is spoiled once in one release's
 done
-rm -rf build/gpu/bm/nvidia-gb20x	# a test's image: not one for a card
+rm -rf build/gpu/bm/nvidia-gb20x build/gpu/bm/nvidia-gb20x-https	# a test's image: not one for a card
 exit $rc

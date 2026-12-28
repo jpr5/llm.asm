@@ -12,6 +12,7 @@ package verify
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -70,14 +71,14 @@ func TestGPUCCImage(t *testing.T) {
 	emulator(t, hostile, mu, filepath.Join(short, "tpm"))
 
 	// the disk
-	bm := filepath.Join(top, "build/gpu/bm/nvidia-gb20x")
+	bm := gpucctest.Built(top)
 	model, efi := filepath.Join(top, "build/gguf/synth-g4-mix.gguf"), filepath.Join(bm, "BOOTX64.EFI")
 	weights, gsp := must(os.ReadFile(model)), must(os.ReadFile(filepath.Join(bm, "GSP.DAT")))
 	w := modelcrc.NewWriter(modelcrc.DefaultBlock)
 	w.Write(weights)
 	crc := w.Sidecar().Marshal()
 	manifest := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA(string(weights)), hexSHA(string(gsp))))
-	cfg := fmt.Sprintf("mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\nengine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
+	cfg := fmt.Sprintf("mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\nengine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n"+gpucctest.Port(),
 		hexSHA(string(weights)), binary.LittleEndian.Uint32(crc[28:]))
 	m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": efi, "GSP.DAT": filepath.Join(bm, "GSP.DAT"), "MODEL.GGUF": model,
 		"MODEL.CRC": writeFile(t, filepath.Join(dir, "crc"), crc), "LICENSES/BUILD.JSON": writeFile(t, filepath.Join(dir, "BUILD.JSON"), manifest)}, cfg,
@@ -98,9 +99,17 @@ func TestGPUCCImage(t *testing.T) {
 			t.Fatalf("no line %q", s)
 		}
 	}
+	// with HTTPS every connection has to be with one key, and the evidence names it
+	client, tlsKey := func(most time.Duration) *http.Client { return &http.Client{Timeout: most} }, ""
+	if gpucctest.HTTPS() {
+		c := must(tls.Dial("tcp", strings.TrimPrefix(m.URL, "https://"), &tls.Config{InsecureSkipVerify: true}))
+		tlsKey = hex.EncodeToString(attest.TLSKeyDigest(c.ConnectionState().PeerCertificates[0]))
+		c.Close()
+		client = func(most time.Duration) *http.Client { c := pinned(tlsKey); c.Timeout = most; return c }
+	}
 	ask := func(method, path, body string, status int) []byte {
 		t.Helper()
-		c := http.Client{Timeout: 15 * time.Minute}
+		c := client(15 * time.Minute)
 		r, err := c.Do(must(http.NewRequest(method, m.URL+path, strings.NewReader(body))))
 		if err != nil {
 			t.Fatal(err)
@@ -127,11 +136,23 @@ func TestGPUCCImage(t *testing.T) {
 
 	exp := g.expect()
 	exp.Manifest, exp.ImageDigests, exp.ConfigSHA256, exp.MachineID = manifest, must(ImageDigestsFile(efi)), hexSHA(cfg), "12/us-test1-a/34"
+	exp.TLSKey = tlsKey
 	nonce := hex.EncodeToString(exp.Nonce)
 	ev := get("nonce=" + nonce)
 	r := Verify(ev, exp)
 	wantNone(t, r)
-	for _, l := range []string{"Google's firmware says AMD SEV", "events: config, manifest, model, firmware, gpu", "events replay to the quoted PCR 15", "event log replays to the quoted PCR 4",
+	events := "events: config, manifest, model, firmware, gpu"
+	if tlsKey != "" {
+		events = "events: config, manifest, model, firmware, tls, gpu"
+		between := exp // somebody in between has a key of his own
+		between.TLSKey = strings.Repeat("ee", 32)
+		onlyFail(t, Verify(ev, between), "measured TLS key is the one this connection was made with")
+		if r, err := http.Get(strings.Replace(m.URL, "https:", "http:", 1) + "/v1/models"); err == nil {
+			r.Body.Close()
+			t.Errorf("plain HTTP was answered: %s", r.Status)
+		}
+	}
+	for _, l := range []string{"Google's firmware says AMD SEV", events, "events replay to the quoted PCR 15", "event log replays to the quoted PCR 4",
 		"boot image is the expected BOOTX64.EFI", "measured LLM.CFG is the expected one", "measured model", "measured GPU firmware", "GPU report made for this nonce",
 		"it signed the key exchange that is measured in the VM's PCR 15", "it names 12/us-test1-a/34"} {
 		if !hasLine(r, "ok", l) {
@@ -183,7 +204,7 @@ func TestGPUCCImage(t *testing.T) {
 			mu.Lock()
 			hostile.command, hostile.change, hostile.did = command, change, 0
 			mu.Unlock()
-			r, err := (&http.Client{Timeout: 5 * time.Minute}).Get(m.URL + "/v1/attestation?nonce=" + nonce)
+			r, err := client(5 * time.Minute).Get(m.URL + "/v1/attestation?nonce=" + nonce)
 			if err != nil {
 				t.Fatalf("%v, %s: %v", command, name, err)
 			}

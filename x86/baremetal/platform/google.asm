@@ -10,7 +10,10 @@
 ; PCR = SHA-256(PCR || SHA-256(file)), the rule of server/internal/attest). The
 ; firmware's log knows nothing of these; the evidence has them, and they replay to the PCR.
 ;
-; Once the session with the GPU is open, attest_gpu extends a fifth: the SHA-256 of what
+; With HTTPS (BM_TLS) the next is the key that shared/tls made at this start (SHA-256 of its
+; SubjectPublicKeyInfo), as in nitro.asm.
+;
+; Once the session with the GPU is open, attest_gpu extends the last: the SHA-256 of what
 ; the GPU signed for it. In there are this start's random numbers and both halves of
 ; the key exchange. So Google's virtual TPM, whose key names the VM, vouches for this
 ; session, and the evidence shows that the GPU which signs the report has the other end of it.
@@ -45,6 +48,9 @@ extern g_pg_on, g_pg_sha, g_ple_mem, g_ple_len
 extern cb_u8, cb_u16, cb_u32, cb_mem, cb_start, cb_pw, cb_send, rsp_u16, rsp_u32
 extern tpm_nv_size, tpm_nv_read, tpm_say, g_tpm_rsp, g_tpm_rsplen
 extern gpu_report, gpu_said, gpu_certificates ; the family's (gpu/bm/gb20x)
+%ifdef BM_TLS
+extern g_tls_info
+%endif
 
 section .text
 global attest_efi_cfg, attest_efi_files, attest_http, attest_gpu
@@ -199,6 +205,16 @@ attest_efi_files:
     call    sha_of
     inc     r12d
 .extend:
+%ifdef BM_TLS                           ; the key of its HTTPS, after the files
+    lea     rdi, [rel g_tls_info]
+    mov     esi, TLS_INFO
+    mov     edx, r12d
+    shl     rdx, 5
+    lea     rax, [rel g_dig]
+    add     rdx, rax
+    call    sha_of
+    inc     r12d
+%endif
     mov     [rel g_ndig], r12
     lea     r12, [rel g_dig]
 .e: mov     rdi, r12
@@ -213,7 +229,7 @@ attest_efi_files:
     call    log_copy
     lea     rsi, [rel g_dig]
     lea     rdi, [rel g_att_dig]
-    mov     ecx, (NDIG + 1) * 32
+    mov     ecx, (NDIG + 1 + ATT_TLS) * 32
     rep     movsb
     mov     rax, [rel g_ndig]
     mov     [rel g_att_ndig], rax
@@ -449,7 +465,7 @@ attest_gpu:
     push    rbx
     push    r12
     push    r13
-    cmp     qword [rel g_att_ndig], NDIG ; measured before ExitBootServices
+    cmp     qword [rel g_att_ndig], NDIG + ATT_TLS ; measured before ExitBootServices
     jb      .r
     cmp     qword [rel g_att_fail], 0
     jne     .r
@@ -834,7 +850,7 @@ sim_event:      dd 18 + 32, 14
 
 section .bss
 alignb 16
-g_dig:          resb (NDIG + 1) * 32    ; SHA-256 of config, manifest, model, firmware, PLE table
+g_dig:          resb (NDIG + 1 + ATT_TLS) * 32 ; SHA-256 of config, manifest, model, firmware, PLE table, HTTPS key
 g_session:      resb 32                 ; and of what the GPU signed for the session
 g_value:        resb 64                 ; PCR 15; the second half is replay's
 g_bound:        resb 32                 ; what the TPM signs for a request

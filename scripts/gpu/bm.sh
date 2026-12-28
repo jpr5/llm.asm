@@ -75,8 +75,8 @@ nvidia-cc)    dir=cc table=gpu_family_cc isa=sm120 chip= ;;
 amd-v710)     dir=amd table=gpu_family_amd isa=gfx11 chip= ;;
 *) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux, nvidia-cc, amd-v710 for vfio.sh)" >&2; exit 2 ;;
 esac
-case $https$dir${GB20X_CC:+cc} in
--httpslinux | -httpscc | -httpsamd | -httpsgb20xcc) echo "bm.sh: NOOS_HTTPS=1 is for an image that attests on AWS, or null: not $fam${GB20X_CC:+ in confidential mode}" >&2; exit 2 ;;
+case $https$dir in
+-httpslinux | -httpscc | -httpsamd) echo "bm.sh: NOOS_HTTPS=1 is for an image: $fam is none" >&2; exit 2 ;;
 esac
 out=$top/build/gpu/bm/$fam$https
 src=$top/build/gpu/bm-src

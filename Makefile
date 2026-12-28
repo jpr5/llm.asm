@@ -3595,10 +3595,10 @@ BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot m
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform-cvm platform-tdxsim platform-tls platform-tdxsim-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
-$(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
+$(foreach d,platform-cvm platform-tdxsim platform-tls platform-tdxsim-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -3864,6 +3864,21 @@ $(BMX_BUILD)/platform-gpu-ccsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DI
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
 baremetal-gpu-ccsim-objs: $(BMX_GPU_CCSIM_OBJS)
+# and both with HTTPS (NOOS_HTTPS=1 GB20X_CC=595 scripts/gpu/bm.sh nvidia-gb20x)
+BMX_GPU_CC_TLS_OBJS := $(foreach o,$(BMX_GPU_CC_SRC) tls,$(BMX_BUILD)/platform-gpu-cc-tls/$(o).o)
+$(BMX_BUILD)/platform-gpu-cc-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_TIS -DBM_TLS $(BM_GPU_FLAGS) $< -o $@
+BMX_GPU_CCSIM_TLS_OBJS := $(foreach o,$(BMX_GPU_CC_SRC) tls sev_sim,$(BMX_BUILD)/platform-gpu-ccsim-tls/$(o).o)
+$(BMX_BUILD)/platform-gpu-ccsim-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_TIS -DBM_SEVSIM -DBM_SIM -DBM_TLS $(BM_GPU_FLAGS) $< -o $@
+$(BMX_BUILD)/platform-gpu-ccsim-tls/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+.PHONY: baremetal-gpu-cc-tls-objs baremetal-gpu-ccsim-tls-objs
+baremetal-gpu-cc-tls-objs: $(BMX_GPU_CC_TLS_OBJS) $(TLS_BUILD)/tls.o
+baremetal-gpu-ccsim-tls-objs: $(BMX_GPU_CCSIM_TLS_OBJS) $(TLS_BUILD)/tls.o
 $(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \

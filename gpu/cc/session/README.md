@@ -1,6 +1,6 @@
 # A GPU in confidential mode, for the no-OS image
 
-In no released image.  On a card (RTX PRO 6000 Blackwell) it has opened the session, made the keys and encrypted everything for a model's right answers.  What it does and where it comes from: [docs/GPU-CC.md](../../../docs/GPU-CC.md#without-nvidias-driver).
+In no released image yet ([how to start one of your own](../../../docs/CONFIDENTIAL-GPU.md)).  On a card (RTX PRO 6000 Blackwell) it has opened the session, made the keys and encrypted everything for a model's right answers.  What it does and where it comes from: [docs/GPU-CC.md](../../../docs/GPU-CC.md#without-nvidias-driver).
 
 | part | whose code | checked how |
 |---|---|---|

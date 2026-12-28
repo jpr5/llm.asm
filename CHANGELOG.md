@@ -2,6 +2,16 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+**New**
+- **A GPU server whose card NVIDIA itself vouches for:** `tie start google --gpu g4-standard-48` starts TIE on a confidential VM of Google's with an RTX PRO 6000 in confidential mode, checks Google's and NVIDIA's signatures, and only then sends the token.  It shows the price first, and takes `--off-after`, `--spot` and `--wait`.  You still trust Google: AMD signs nothing there, and Google's host could read the CPU's registers.  No release has the image yet, so for now it takes one that you build.  With HTTPS it has run on a simulated card only ([docs](docs/CONFIDENTIAL-GPU.md)).
+- **HTTPS in the image for a GPU in confidential mode,** as in the other images without an operating system.  Its proof names the key ([docs](docs/ATTESTATION.md#the-no-os-image-with-a-gpu-in-confidential-mode)).
+- `tie start google --wait` asks again when Google has no such machine free.
+
+**If you build it yourself**
+- `tie build --row ROW --form gpu --gpu nvidia-gb20x-cc` builds that image, with NVIDIA's firmware 595.112.07.  The release workflow makes it for the rows in `DIST_GPU_CC_ROWS`, which is empty by default ([docs](docs/DISTRIBUTION.md#the-image-for-a-gpu-in-confidential-mode)).
+
 ## v0.9.0 (December 27, 2026)
 
 **Before you upgrade**

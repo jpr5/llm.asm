@@ -12,6 +12,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `tie build --gpu nvidia-gb20x` takes Gemma 4 26B-A4B's UD-Q4_K_M file from Unsloth too, for an RTX PRO 4500, and `--ami` makes an AMI of a Blackwell disk ([docs](docs/build-your-own.md)).
 - **NVIDIA's H100 and H200, for a test only.**  The NVIDIA container has kernels for them now, made from the ones for Blackwell cards.  No card has run them yet, so the container still refuses such a GPU.  `TIE_HOPPER=t` starts it all the same, with dense Qwen3 and Qwen3.5 models.  If you have an H100 or H200, one file tries everything on it and needs no root ([docs](docs/GPU-OPS.md#trying-it-on-a-card)).
 
+**Faster**
+- **Qwen3-4B and Qwen3.5-4B read prompts faster in fast mode on NVIDIA's RTX PRO 4500 and RTX PRO 6000** (AWS G7 and G7e).  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#prompts-in-8-bits-on-blackwell)).
+- The engine for a DGX Spark, which isn't released yet, reads prompts of the dense Qwen3 and Qwen3.5 models faster in fast mode, and long ones in exact mode ([docs](gpu/arm64/README.md)).
+
 **Fixed**
 - The notice on the images without an operating system for NVIDIA GPUs names the files from NVIDIA's open kernel modules that start the card, and their licence.
 

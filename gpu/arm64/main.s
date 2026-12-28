@@ -13,11 +13,12 @@
 // it (35): pages of 2 MiB in the GPU's L2 cache, what the CPU leaves alone as the
 // GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
 // accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
-// that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
-// with the x86-64 engine's kernels and tiles alone (fast.s).  256 more: Nemotron's experts' rows fetched ahead
-// into the L2 cache, under test (moe.s).  64 more: fast mode with
-// the kernels under test, a prompt's attention (att.asm) and Qwen3.5's delta rule.  128 more: the same with
-// a prompt's matrices in 8 bits (fast.s, "In 8 bits").
+// that cache.  16 more: fast mode.  A dense Qwen3 or Qwen3.5 takes what a DGX Spark ran faster: in exact mode
+// k_x_attn_p (new120_rows.inc), in fast mode att.asm for a prompt's attention, Qwen3.5's delta rule for 32 tokens at a
+// time, and a prompt's matrices in 8 bits (fast.s, "In 8 bits").  512 more: none of those.  For comparisons in
+// fast mode: 64 more, the attention and the delta rule alone; 8 more, the x86-64 engine's kernels and tiles alone;
+// 1024 more, under test, the Q6_K matrices of 1,024 rows in 16 bits (fast.s).  256 more: Nemotron's experts' rows fetched ahead
+// into the L2 cache, under test (moe.s).
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -49,11 +50,12 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
-        .globl  g_new, g_round, g_next, g_int8
-g_new:          .skip   8                       // 1: with the kernels under test
+        .globl  g_new, g_round, g_next, g_int8, g_few6
+g_new:          .skip   8                       // 1: exact mode with k_x_attn_p; fast mode with the x86-64 engine's kernels alone
 g_round:        .skip   8                       // 1: fast mode
-g_next:         .skip   8                       // 1: fast mode's kernels under test
-g_int8:         .skip   8                       // 1: and a prompt's matrices in 8 bits
+g_next:         .skip   8                       // 1: fast mode with att.asm and the delta rule for 32 tokens at a time
+g_int8:         .skip   8                       // 1: and with a prompt's matrices in 8 bits
+g_few6:         .skip   8                       // 1: but not the Q6_K ones of 1,024 rows or fewer (HOW_FEW6; fast.s, pi_gemm)
 
         .section .rodata
         .balign 16
@@ -139,6 +141,9 @@ _start:
         stg     x9, g_int8
         ubfx    x9, x0, #8, #1                  // HOW_AHEAD
         stg     x9, g_ahead
+        ubfx    x9, x0, #10, #1                 // HOW_FEW6
+        stg     x9, g_few6
+        mov     w25, w0                         // w25: HOW
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -201,6 +206,20 @@ _start:
         stg     xzr, g_next
         stg     xzr, g_int8
 292:    mov     w26, w0
+        cmp     w26, #1                         // the dense Qwens (chips.s's bits 0 and 1): unless HOW says otherwise,
+        b.hi    294f                            // what a Spark ran faster
+        tst     w25, #HOW_BEFORE
+        b.ne    294f
+        mov     x9, #1
+        tbnz    w25, #4, 293f                   // HOW_ROUND
+        stg     x9, g_new
+        b       294f
+293:    tst     w25, #(HOW_NEXT | HOW_INT8)
+        b.ne    294f
+        tbnz    w25, #3, 294f                   // HOW_NEW
+        stg     x9, g_next
+        stg     x9, g_int8
+294:
         ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
@@ -293,8 +312,8 @@ _start:
         b       35f
 34:     puts    ", not in the GPU's L2 cache\n"
 35:     ldg     w9, g_mem_how
-        tbz     w9, #3, 36f
-        puts    "kernels: with those under test\n"
+        tbz     w9, #9, 36f
+        puts    "kernels: as before December 28, 2026\n"
 36:     ldr     x9, [sp]
         cmp     x9, #9
         b.lo    32f

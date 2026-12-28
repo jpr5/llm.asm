@@ -58,24 +58,34 @@ staging buffer and the copy engine; they are not written.
 It asks for memory in pages of 2 MiB that the GPU's L2 cache holds, and what the
 CPU leaves alone once the GPU works is the GPU's own.  HOW says
 otherwise (`HOW_*` in `gpu/spark/spark.inc`; without it, 35): 3 is memory for both
-only, 0 pages of 64 KiB, not in that cache.  8 more, so 43, takes the kernels under test: for Qwen3 a prompt attention that
-reads the keys once (`new120_rows.inc`).  An RTX PRO 4500 has run it, and no DGX Spark.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
+only, 0 pages of 64 KiB, not in that cache.  In exact mode Qwen3 takes the prompt attention that
+reads the keys once (`k_x_attn_p`, `new120_rows.inc`), and Qwen3.5 a kernel for a few rows (`k_x_dot_q8f`): on
+December 28, 2026 a Spark wrote the same tokens and probabilities with them, and read 4,096 tokens faster.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
 16 more, so 51, is fast mode, under test.  Its kernels are
 upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  For a Spark
-it takes smaller tiles of a prompt's matrices, and Qwen3's kernels for Qwen3.5's Q6_K
-matrices and for its Q4_K ones in a prompt, which are in memory twice then; 59 leaves that out, and then every launch is the x86-64 engine's.  They
+it takes Qwen3's kernels for Qwen3.5's Q6_K
+matrices and for its Q4_K ones in a prompt, which are in memory twice then; 59 leaves that out, and then every launch is the x86-64 engine's own fast mode's.  They
 may round, so the answers can differ from exact mode's, and the program says so when it
 starts.  It takes Q4_K_M files; a matrix type that `fast.s` has no kernel for ends
 the program.
 
-Two more numbers are fast mode's kernels under test, which no Blackwell card has run:
+How fast mode reads a prompt with a dense Qwen3 or Qwen3.5, since a Spark ran all of it right on December 28, 2026
+([speeds](../../docs/BENCHMARKS.md#nvidia-blackwell-gpus-december-28-2026)):
 
-- 64 more, so 115: a prompt's attention with `att.asm`, whose groups of threads take 128
-  tokens and read each key and value once for all of them, and Qwen3.5's delta rule for 32
+- **Attention** with `att.asm`, whose groups of threads take 128
+  tokens and read each key and value once for all of them.  Qwen3.5's delta rule goes 32
   tokens at a time (upstream's kernels).
-- 128 more, so 243: with that, a prompt's Q4_K, Q5_K and Q6_K matrices in 8 bits, tiles of
+- **Matrices** in Q4_K, Q5_K and Q6_K in 8 bits, in tiles of
   128 rows by 128 tokens (`gpu/bm/kernels/sm86/kq128.inc`), and gate, up and SwiGLU in one
   launch.  A chunk's rows are int8 then, with a scale for each 32 numbers.
+
+A chunk of one row, the last of 513 or 1,025 tokens, takes the older kernels.  So does a Qwen3 file whose gate and up aren't in
+Q4_K, or whose matrix after the SwiGLU isn't in Q4_K or Q6_K.
+
+For comparisons: 512 more, so 547 or 563, is either mode as it was before that day.  115 is fast mode with the new
+attention and delta rule alone.  1,024 more, so 1075, is under test: Q6_K matrices of 1,024 rows in 16 bits.  The Spark
+multiplied one of those in 49 to 51 us in 16 bits and in 57 to 58 in 8.  But the rows in 16 bits take a launch of their own,
+39 us, so the engine leaves these matrices in 8 bits.  Q4_K ones of 1,024 rows took as long either way.
 
 256 more is Nemotron's alone, under test in both modes: the rows of a prompt's experts are fetched ahead into the
 GPU's L2 cache (`moe.s`).  No Spark has run it.
@@ -111,6 +121,6 @@ kernel on the SASS emulator.  All 151,936 scores after the prompt, and after eac
 written token where they can be compared, are the CPU engine's bytes, and so are
 the tokens.  About half an hour.  Then a small Qwen3.5: all 248,320 scores
 after the prompt and after each written token, and the log-probabilities.  Then three small
-gpt-oss files, two of Qwen3.6's kind, one of Qwen4's, two Nemotrons and a Gemma 4 the same way.  Last, fast mode for all of them (`engine_test.py fast`), as it is and with its kernels under test: its scores are as near exact mode's as
+gpt-oss files, two of Qwen3.6's kind, one of Qwen4's, two Nemotrons and a Gemma 4 the same way.  Last, fast mode for all of them (`engine_test.py fast`): its scores are as near exact mode's as
 `tests/exact/gpu/fast_prompts.py` asks of the other cards' kernels.  The emulator runs
 the kernels' sm_86 form, so what Blackwell's own does shows on a Spark only.

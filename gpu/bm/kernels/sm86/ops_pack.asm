@@ -112,6 +112,9 @@ extern pack_absent
 section .data
 align 8
 pack_table:
+%ifdef SASS_SM120
+%include "read120_rows.inc"
+%endif
 %include "qwen4_rows.inc"
 %include "qwen35_rows.inc"
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
@@ -1738,7 +1741,10 @@ pack_forms:
 ; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
 ; makes on the GPU for it (0: none), rdx = its bytes. None here.
 pack_derive:
-    call kh_scan                        ; the ffn_down matrices (kq128_args.inc)
+%ifdef SASS_SM120
+    call r8_scan                        ; the ffn_down matrices (read120_args.inc)
+%endif
+    call kh_scan                        ; and once more (kq128_args.inc)
     cmp esi,FAM_QWEN35
     jne .none
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -1784,6 +1790,7 @@ pack_derive:
 %include "kq128_args.inc"
 %ifdef SASS_SM120
 %include "sm120_args.inc"
+%include "read120_args.inc"
 %endif
 %include "exact_code.inc"
-%include "kq128_code.inc"
+%include "kq128_code.inc"               ; (kq_macros.inc: scripts/gpu/kq_macros.py)

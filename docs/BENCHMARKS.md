@@ -60,6 +60,50 @@ Each cell: `il8mmla` + `q4il`, the kernels of the chip's row / `r2pf512` + `q4r1
 
 Other sections have lines from the same kind of runner, from before the chip had a row: [Speculative decoding](#speculative-decoding-december-2026), the KV cache under [Long contexts](#long-contexts-december-2026) and [Gemma 4](#gemma-4-12b-and-31b).  They are measurements of `r2pf512` + `q4r1`, and weren't run again, except speculative decoding with Qwen3-8B Q4_K_M: k = 4, 4 threads, two of the three prompts, 3 rounds, target alone / with drafts 7.87 / 5.42 tok/s with `il8mmla` + `q4il` (the Q6_K matrices on the file's rows, which the row doesn't do) and 7.38 / 4.09 with `r2pf512` + `q4r1`.  Four drafts a step still don't pay there.
 
+## NVIDIA Blackwell GPUs, December 28, 2026
+
+Tokens a second, one request, Q4_K_M files.  TIE is in fast mode, and llama.cpp is v1.2.0 with every layer on the GPU and flash attention, on the same machine and the same day.
+
+**DGX Spark** (GB10, driver 580.196.07; `gpu/spark/versus.py`; the median of 5):
+
+| model | | read 512 | read 4,096 | write after 512 | write after 4,096 |
+|---|---|---:|---:|---:|---:|
+| Qwen3-4B | TIE fast | 7,706 | 6,723 | 79.7 | 66.6 |
+| | llama.cpp | 6,211 | 5,777 | 76.2 | 64.9 |
+| Qwen3.5-4B | TIE fast | 5,902 | 6,063 | 71.4 | 70.5 |
+| | llama.cpp | 5,277 | 5,264 | 70.1 | 67.6 |
+
+What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
+
+**RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.13; TIE's engine without the container, medians, llama.cpp's the mean of 5 and the faster of its default and `-ub 2048`):
+
+| model | | read 512 | read 4,096 | read 8,000 | write |
+|---|---|---:|---:|---:|---:|
+| Qwen3-4B | TIE fast | 12,241 | 10,851 | 9,378 | 208 |
+| | llama.cpp | 11,077 | 9,995 | 8,939 | 210 |
+| Qwen3.5-4B | TIE fast | 10,768 | 10,558 | 10,179 | 189 |
+| | llama.cpp | 9,463 | 9,770 | 9,523 | 191 |
+| gpt-oss-20b, MXFP4, not on by default there | TIE fast | 7,343 | 8,750 | 8,362 | 229 |
+| | llama.cpp | 10,470 | 11,994 | 11,532 | 211 |
+
+Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, and 5,521, 4,245 and 121 with Qwen3.5-4B.
+
+**RTX PRO 6000 Blackwell Server Edition** (AWS g7e.2xlarge, driver 595.112.13; measured the same way):
+
+| model | | read 512 | read 4,096 | read 8,000 | write |
+|---|---|---:|---:|---:|---:|
+| Qwen3-4B | TIE fast | 25,745 | 23,483 | 20,592 | 359 |
+| | llama.cpp | 20,687 | 25,525 | 23,662 | 359 |
+| Qwen3.5-4B | TIE fast | 24,709 | 23,447 | 22,021 | 334 |
+| | llama.cpp | 18,510 | 22,735 | 22,687 | 325 |
+| gpt-oss-20b, MXFP4, not on by default there | TIE fast | 16,310 | 21,332 | 20,351 | 378 |
+| | llama.cpp | 20,171 | 26,269 | 26,725 | 367 |
+
+llama.cpp reads the longer prompts faster there with `-ub 2048`: both long ones with Qwen3-4B, and 8,000 tokens with Qwen3.5-4B.  Exact mode read 9,107 and 5,340 with
+Qwen3-4B and wrote 228, and 6,893, 6,046 and 146 with Qwen3.5-4B.
+
+How it was measured, and how far fast mode is from exact mode: [GPU-OPS.md](GPU-OPS.md#prompts-in-8-bits-on-blackwell).
+
 ## NVIDIA GB10 and Graviton5: the kernels of Cortex-X925 and Cortex-A725, December 16, 2026
 
 A tester's DGX Spark (GB10: 10 Cortex-X925 and 10 Cortex-A725 cores, one memory node), v0.7.2's engine against llama.cpp b13304 (CPU build, `-DGGML_NATIVE=ON`, no OpenMP), Qwen3-4B Q4_K_M, a 510-token prompt (llama.cpp 512) and 128 tokens written, median of 2 rounds, December 15:

@@ -219,6 +219,11 @@ def used(launches, qwen4):
     return [x for name, c, x in launches if not made(name) or struct.unpack_from("<Q", c, 0x160)[0] in read]
 
 
+def whole_code(b):
+    """A kernel without what fills up to the next one: zeros here, NASM's 0x90 there"""
+    return b.rstrip(b"\0\x90")
+
+
 def same(trace, gpu, qwen4=False):
     """Is every launch the trace's? -> how many, or a reason"""
     data, names = not isinstance(trace, Shapes), kernel_names()
@@ -234,7 +239,7 @@ def same(trace, gpu, qwen4=False):
     for i, (w, l) in enumerate(zip(want, here)):
         _, off, size, name = trace.kernel(w[1])
         at = "launch %d, %s: " % (i + 1, name)
-        if gpu.image[l["at"]:l["at"] + size] != code(trace, w[1], size) if data else names.get(l["at"]) != name:
+        if whole_code(gpu.image[l["at"]:l["at"] + size]) != whole_code(code(trace, w[1], size)) if data else names.get(l["at"]) != name:
             return at + "another kernel (offset 0x%x)" % l["at"]
         x = v5(w[1]) ^ l["q"]
         if x & ~other:
@@ -272,6 +277,47 @@ def same(trace, gpu, qwen4=False):
     return len(want), n
 
 
+# A prompt's kernels in 8 bits, its attention and delta rule (gpu/bm/kernels/sm86/read120_rows.inc).  Qwen3.5's Q4_K and Q6_K
+# matrices are the file's blocks there, here a copy in the dense pack's rows: by other names, from elsewhere
+READ8 = {"k_quant_q8_xs_batch", "k_kq4_imma_128", "k_kq6_imma_128", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_glu_128", "k_kq_fixup_128", "k_kq_fixup_128w",
+         "k_att128f", "k_att256", "q35_k_delta_gates_log_precompute", "q35_k_delta_chunk_prep", "q35_k_delta_chunk_state"}
+BLOCKS = {"k_kq4g_imma_128": "k_kq4_imma_128", "k_kq6g_imma_128": "k_kq6_imma_128", "k_kq4g_glu_128": "k_kq4_glu_128"}
+
+
+def same8(trace, gpu):
+    """The launches of READ8's kernels alone, one after the other: is each what the x86-64 engine starts?"""
+    names, moved, here = kernel_names(), {}, []
+    want = [(trace.kernel(x[1])[3], x) for x in trace.steps if x[0] == "L"]
+    want = [(BLOCKS.get(n, n), n in BLOCKS, x) for n, x in want if BLOCKS.get(n, n) in READ8 or n == "k_kq_fixup_128e"]
+    here = [(names[l["at"]], l) for l in gpu.list if names[l["at"]] in READ8]
+    fix = lambda n: n.rstrip("we") if "fixup" in n else n
+    if [fix(n) for n, *_ in want] != [fix(n) for n, _ in here]:
+        return "other launches: %s, not %s" % ([n for n, _ in here][:20], [n for n, *_ in want][:20])
+    # (which kernel, how much of it is fetched ahead, and a fixup's registers go with the rows' layout)
+    other = fields(0, ELSEWHERE + [(288, 24), (336, 8), (624, 2), (1077, 9)])
+    for i, ((name, blocks, w), (_, l)) in enumerate(zip(want, here)):
+        x = (v5(w[1]) ^ l["q"]) & ~(other | (fields(0, [(1128, 9)]) if "fixup" in name else 0))
+        if x:
+            return "launch %d, %s: the descriptor from bit %d on" % (i, name, next(b for b in range(3072) if x >> b & 1))
+        for k in range(0x160, 0x200, 4):
+            if blocks and k in (0x168, 0x16c, 0x190):       # (the weights, their rows' bytes)
+                continue
+            if blocks and "glu" in name and k == 0x1b4:     # (up's rows: whole ones from the gate's, inside the same file)
+                at, stride, up = struct.unpack_from("<Q", w[2], 0x168)[0], struct.unpack_from("<I", w[2], 0x190)[0], struct.unpack_from("<I", w[2], k)[0] + 64
+                if up < struct.unpack_from("<I", w[2], 0x188)[0] or trace.where(at + up * stride) is None or trace.where(at + up * stride)[0] != trace.where(at)[0]:
+                    return "launch %d, %s: up's rows are %d after the gate's" % (i, name, up)
+                continue
+            a, b = (struct.unpack_from("<I", c, k)[0] for c in (w[2], l["const"]))
+            if a == b:
+                continue
+            k &= ~7
+            a, b = (struct.unpack_from("<Q", c, k)[0] for c in (w[2], l["const"]))
+            j = trace.where(a)
+            if j is None or moved.setdefault(j[0], b - a) != b - a and "delta" not in name:             # (the records: one buffer here, another size there)
+                return "launch %d, %s: argument 0x%x is 0x%x, not 0x%x" % (i, name, k, b, a)
+    return (len(want), 0) if want else "no launches"
+
+
 def code(trace, q, size):
     """A traced launch's kernel as it was uploaded"""
     pc = struct.unpack_from("<I", q, 192)[0] | (struct.unpack_from("<I", q, 196)[0] & 0x1FFFF) << 32
@@ -303,7 +349,9 @@ def tracer(a, work, data):
     return exe
 
 
-EXACT, NEW, FAST = (), ("-", "43"), ("-", "59")         # tie-nv's last arguments: HOW (59: fast mode with the x86-64 engine's launches)
+# tie-nv's last arguments: HOW.  547: as before December 28, 2026, which is what the x86-64 engine starts by itself; 43: with
+# k_x_attn_p, as a dense Qwen has it without HOW; 59: fast mode with the x86-64 engine's launches
+EXACT, NEW, FAST = ("-", "547"), ("-", "43"), ("-", "59")
 
 
 def one(name, program, image, trace, file, n, steps, context, work, kind, how=EXACT):
@@ -315,7 +363,7 @@ def one(name, program, image, trace, file, n, steps, context, work, kind, how=EX
     finally:
         tape.Trace = keep
     gpu = Gpu(image)
-    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=how)
+    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=() if new and name.startswith(("Q", "mixed")) and "3.6" not in name and "Qwen4" not in name else how)
     here = {kernel_names()[l["at"]] for l in gpu.list}
     if how == FAST:
         if rc == 0 and not name.startswith("gpt-oss") and any(k.startswith("k_x_") and not k.startswith("k_x_argmax") for k in here):
@@ -509,6 +557,48 @@ def launches(a, work):
             rc, out, _ = engine(program, gpu, file, [5], 1, 512, work, more=how, asked=asked)
             check("%s, %s mode with %s: refused, nothing launched" % (name, mode, " and ".join("%s=%s" % x for x in asked.items())),
                   rc == 1 and not gpu.list and "no GPU of this kind has run this model yet" in out, (rc, len(gpu.list), out[-300:]))
+    # fast mode by itself, chunks of every kind of end: it ends well (a chunk of one row takes a written token's kernels)
+    for name in ("Q4_K_M", "Qwen3.5"):
+        for n in (33, 512, 513, 1025) if a.only in (None, name) else ():
+            gpu = Gpu(image)
+            rc, out, _ = engine(program, gpu, os.path.join(work, name + ".gguf"), [(i * 79 + 13) % 1000 for i in range(n)], 2, 4096, work, more=("-", "51"))
+            here = {kernel_names()[l["at"]] for l in gpu.list}
+            check("%s, %d tokens read, fast mode by itself: a prompt's matrices in 8 bits, and the program ends well" % (name, n), rc == 0 and not gpu.wrong and
+                  {"k_quant_q8_xs_batch", "k_kq4_glu_128", "k_kq6_imma_128"} <= here and "k_f16p" not in here, (rc, gpu.wrong, sorted(here), out[-300:]))
+    # and the x86-64 engine's launches for a card that reads prompts so (TIE_FAST=t: read120_rows.inc)
+    for name in ("Q4_K_M", "Qwen3.5"):
+        for n in (40, 512, 600, 1100) if a.only in (None, name) else ():
+            ids, file, gpu = [(i * 79 + 13) % 1000 for i in range(n)], os.path.join(work, name + ".gguf"), Gpu(image)
+            t = tape.traced(trace, file, work, ids, 2, 4096, True, True)
+            rc, out, _ = engine(program, gpu, file, ids, 2, 4096, work, more=("-", "51"))
+            r = same8(t, gpu) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
+            ok = isinstance(r, tuple) and isinstance(r[0], int)
+            check("%s, %d tokens read in 8 bits: %s launches as the x86-64 engine's" % (name, n, r[0] if ok else ""), ok, r)
+    # matrices cut into a share an SM: none without a step, on any card.  It would write no part of a tile, and the fixup would add what an older launch left there
+    synth_gguf.MODELS.update({"qwen35-4b": QWEN35_4B})
+    for sms in ("48", "82", "188") if a.only in (None, "shares") else ():
+        exe = os.path.join(work, "tieops-" + sms)
+        subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "trace", "link120.sh"), "ops", exe], check=True, env=dict(os.environ, TRACE_SMS=sms), stdout=subprocess.DEVNULL)
+        for model in ("qwen3-4b", "qwen35-4b"):
+            file, cut, bad = os.path.join(work, "shares.gguf"), 0, []
+            head, data, _ = synth_gguf.build(model)
+            with open(file, "wb") as o:
+                o.write(head)
+                o.truncate(len(head) + data)
+            for n in (100, 200, 300, 500):
+                with open(os.path.join(work, "ids"), "w") as o:
+                    o.write(",".join(str(i % 1000) for i in range(n)))
+                subprocess.run([exe, file, "ids", "ids", "1"], check=True, cwd=work, env=dict(os.environ, TIE_MAX_SEQ="4096", TIE_FAST="t"), stdout=subprocess.DEVNULL)
+                t = Shapes(exe, os.path.join(work, "trace.bin"))
+                for x in t.steps:
+                    if x[0] == "L" and "k_kq_fixup" in t.kernel(x[1])[3]:
+                        steps, tiles, shares = struct.unpack_from("<3I", x[2], 0x17c)
+                        w = tiles * ((n + 127) // 128) % shares * steps
+                        ends = [i * w // shares & ~1 for i in range(shares + 1)]
+                        cut += 1
+                        if w and any(p == q for p, q in zip(ends, ends[1:])):
+                            bad.append((n, steps, tiles, shares))
+            check("%s on %s SMs: %d matrices cut into shares, each with a step or more" % (model, sms, cut), cut and not bad, bad[:4])
     # a second conversation in one run starts where the first did
     gen = generator()
     version = gen.exact_version()
@@ -820,7 +910,11 @@ def fast(a, work):
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))
         dense = {l.get("name") for l in gpu.list} & {"k_gemm_q4_k_hmma_sm86", "k_gemm_q6_k_hmma_sm86"}
-        if family == "qwen35" and a.how == "51":
+        few = {l.get("name") for l in gpu.list}
+        if a.how in ("51", "1075") and family in ("qwen3", "qwen35") and prompt > 9:
+            check("%s, %d tokens read: a prompt's matrices in 8 bits%s" % (name, prompt, "" if a.how == "51" else ", but Q6_K ones of few rows as f16"), "k_kq4_glu_128" in few and
+                  ({"k_f16p", "k_gemm_q6_k_hmma_sm86"} <= few) == (a.how == "1075"), sorted(few))
+        if family == "qwen35" and a.how == "563":
             check("%s, %d tokens read: a prompt's Q4_K matrices and all Q6_K ones on Qwen3's kernels" % (name, prompt), len(dense) == 2 and not any(
                 l.get("name", "").startswith(("q35_k_gemm_q4k", "q35_k_gemm_q6k", "q35_k_gemv_q6k", "q35_k_matvec_q6")) for l in gpu.list), sorted({l.get("name") for l in gpu.list}))
         for k in range(len(got)):

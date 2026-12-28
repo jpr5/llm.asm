@@ -35,12 +35,12 @@ It builds TIE's engine (gpu/arm64) with the system's as and ld in
 mode, whose answers are the same bytes on every machine.  The questions and the
 right answers are the repository's (tests/exact/answers).  --how 0: without the
 GPU's L2 cache and in small pages, for the case that something is wrong with them.
---how 43: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
+--how 547, with --fast 563: the two Qwen 4B files as the engine read them before December 28, 2026.
 --fast: each question once in exact mode, checked as always, and once in fast mode,
 which may round as it likes: how far its scores are from exact mode's after the prompt
 and after each written token, as long as both wrote the same.  The scores take some 100 MB
-in ~/tie-spark/build until the end.  With --how 115 or 243: its kernels under test
-(gpu/spark/spark.inc, HOW_NEXT and HOW_INT8).  With Nemotron 3.5 Lightning --how 291: its
+in ~/tie-spark/build until the end.  With --how 115 none of a prompt's matrices is in 8 bits, with
+1075 all but the Q6_K ones of 1,024 rows (gpu/spark/spark.inc, HOW_NEXT and HOW_FEW6).  With Nemotron 3.5 Lightning --how 291: its
 experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
@@ -321,7 +321,7 @@ def judge(questions, lines, rounds=ROUNDS):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(512), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(2048), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 

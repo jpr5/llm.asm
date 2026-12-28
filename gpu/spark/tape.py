@@ -397,7 +397,9 @@ def check():
     d = tempfile.mkdtemp()
     atexit.register(shutil.rmtree, d, True)
     o = os.path.join(d, "ops_pack.o")
-    inc = ["-I" + os.path.join(ROOT, *p.split("/")) + "/" for p in (
+    subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kq_macros.py"), os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense"),
+                    os.path.join(d, "kq_macros.inc")], check=True)
+    inc = ["-I" + d + "/"] + ["-I" + os.path.join(ROOT, *p.split("/")) + "/" for p in (
         "gpu/bm/runtime/ops", "gpu/bm/kernels/sm86", "00-engine/kernels/sm86/dense", "00-engine/kernels/sm86/qwen35-moe",
         "gpu/upstream/shared")]
     subprocess.run(["nasm", "-f", "elf64", "-DSASS_SM120", *inc, "-o", o, os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "ops_pack.asm")],

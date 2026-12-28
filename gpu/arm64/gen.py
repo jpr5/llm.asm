@@ -112,14 +112,15 @@ GEMMA = (*((*r, 0, 1, 1) for r in (
              (5, ANY, 1, 1, "k_g_attn_256", 128, 0x10000, 256, "a_gm_attnf", "p_gm_attf_256", ANY, 2),
              (5, ANY, 1, 1, "k_g_attn_512", 128, 0x18000, 256, "a_gm_attnf", "p_gm_attf_512", ANY, 2))))
 # Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
-# q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
+# q4k/kernels_kq_imma_sm86.inc): a DGX Spark ran them right (gpu/spark/gemm.py), and INT8's rows take most of them.
 # k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
 TILES = """k_quant_q8_xs_batch k_swiglu_quant_q8_xs_batch k_kq4_imma_128 k_kq4_glu_128 k_kq4g_imma_128 k_kq5g_imma_128 k_kq6_imma_128
            k_kq6_glu_128 k_kq6g_imma_128 k_kq_fixup_128 k_kq_fixup_128w k_kq_fixup_128e""".split()
-# The rows that take them (HOW_INT8, under test: ops_mode has PM_FTEST), ahead of all others: MINE's columns, then the op that a
+# The rows that take them (g_int8, main.s: ops_mode has PM_FTEST then), ahead of all others: MINE's columns, then the op that a
 # row does as well, its family, and its mode.  What it writes: for two ops the first one's form, then the second's
 FTEST = 8
 INT8 = ((9, ANY, 1, 0x18, "k_quant_q8_xs_batch", 48, 0x400, 256, "i_quant", 0, ANY, 2, 0, 0),
+        (9, ANY, 1, 4, "k_f16p", 48, 0x400, 256, "a_f16p", 0, ANY, 2, 0, 1),       # (for g_few6, fast.s: pi_gemm)
         *((3, wt, 0x10, 0x1800, "k_kq%d_glu_128" % n, regs, shared, 256, "i_glu", "pi_glu", 0, 2, 6, 1) for wt, n, regs, shared in ((12, 4, 232, 0xD000), (14, 6, 248, 0xD400))),
         (13, 12, 0x10, 0x18, "k_kq4_glu_128", 232, 0xD000, 256, "i_glu35", "pi_glu35", 5, 2, 0, 2),
         *((3, wt, 0x10, 1, "k_kq%s_imma_128" % n, regs, shared, 256, "i_gemm", "pi_gemm", layout, 2, 0, fam) for wt, n, regs, shared, layout, fam in (
@@ -261,7 +262,9 @@ def pack():
     """-> rows120.s, the kernels' image"""
     with tempfile.TemporaryDirectory() as d:
         o = os.path.join(d, "p.o")
-        inc = ["-I%s/" % p for p in (OPS, PACK, os.path.join(ROOT, "00-engine/kernels/sm86/dense"),
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kq_macros.py"), os.path.join(ROOT, "00-engine/kernels/sm86/dense"),
+                        os.path.join(d, "kq_macros.inc")], check=True)
+        inc = ["-I%s/" % d] + ["-I%s/" % p for p in (OPS, PACK, os.path.join(ROOT, "00-engine/kernels/sm86/dense"),
                                      os.path.join(ROOT, "00-engine/kernels/sm86/qwen35-moe"), os.path.join(ROOT, "gpu/upstream/shared"))]
         subprocess.run([NASM, "-Werror", "-f", "elf64", "-DSASS_SM120", *inc, "-o", o, os.path.join(PACK, "ops_pack.asm")], check=True, cwd=d)
         x = Obj(o)

@@ -321,7 +321,7 @@ s_attn_f16p:
 2:      str     w21, [x19, #GRID_X]
         strh    w20, [x19, #GRID_Y]
         LEAVE
-3:      mov     x22, x1                         // under test: att.asm's, 128 tokens a CTA
+3:      mov     x22, x1                         // att.asm's, 128 tokens a CTA
         TAKE    k_att128, 154, 0x4400, 256
         mov     x1, x22
         mov     x3, x19
@@ -789,7 +789,7 @@ q_glu_gemm:
 9:      LEAVE
 
 // ------------------------------------------------------------------ In 8 bits --
-// Under test (HOW_INT8): a prompt's matrices on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc), 128 rows by 128
+// A prompt's matrices on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc), 128 rows by 128
 // tokens a tile.  A chunk's rows are int8 with a scale for each 32, made from f32, or by the SwiGLU's own GEMM
         .globl  i_quant, i_gemm, i_glu, i_glu35, pi_gemm, pi_glu, pi_glu35
 // state8(x2 = the context) -> x9: the block whose number at 16 is the rows'
@@ -867,7 +867,17 @@ i_gemm:
         mul     w9, w9, w13                     // (each share a step or more)
         cmp     w22, w9
         csel    w22, w22, w9, ls
-        str     w22, [x0, #0x1a0]
+        ldr     w10, [x1, #OPA_K]               // and two steps or more of the tiles that whole ones leave over: a share
+        lsr     w10, w10, #7                    // without a step writes no part of a tile, and the kernel that joins them
+7:      udiv    w9, w13, w22                    // would add what an older launch left there
+        msub    w9, w9, w22, w13
+        mul     w9, w9, w10
+        cbz     w9, 8f
+        cmp     w9, w22
+        b.hs    8f
+        sub     w22, w22, #1
+        b       7b
+8:      str     w22, [x0, #0x1a0]
         mov     w10, #1
         GRID    w22, w10, w10
         ldr     w9, [x1, #OPA_WT]               // and what joins the tiles that two shares have parts of
@@ -931,7 +941,14 @@ glu8:   mov     x14, x30                        // w12 = values a row, w13 = row
         str     x13, [x2, #OC_Q8B_SS]
         ret     x14
 pi_gemm:
-        ldr     w9, [x0, #OPA_M]
+        LDRG    w9, ops_many                    // not in a chunk of one row, the last of 512 k + 1 tokens, nor where pi_glu doesn't take
+        cbnz    w9, no                          // Qwen3's gate and up: the SwiGLU of a chunk alone writes f16 rows, which nothing
+        LDRG    x9, g_glu8                      // makes int8 ones of
+        cbnz    x9, 1f
+        LDRG    w9, ops_ctx + OC_FAM
+        cmp     w9, #FAM_QWEN35
+        b.ne    no
+1:      ldr     w9, [x0, #OPA_M]
         tst     w9, #127
         b.ne    no
         cbz     w9, no
@@ -939,6 +956,15 @@ pi_gemm:
         cbz     w9, no
         tst     w9, #255
         b.ne    no
+        LDRG    x9, g_few6                      // under test: Q6_K matrices of 1,024 rows as f16.  A DGX Spark took 49 to 51 us for one,
+                                                // and 57 to 58 in 8 bits, but its rows in f16 take a launch more (k_f16p), 39 us
+        cbz     x9, yes
+        ldr     w9, [x0, #OPA_WT]
+        cmp     w9, #WT_Q6_K
+        b.ne    yes
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #1024
+        b.ls    no
         b       yes
 pi_glu35:
         LDRG    x9, g_glu8
@@ -1091,7 +1117,7 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         GRID    w9, w10, w10
         LEAVE
 
-// delta_wy: under test (HOW_NEXT), the rule for 32 tokens at a time, as products of matrices (upstream's
+// delta_wy: the rule for 32 tokens at a time, as products of matrices (upstream's
 // kernels_sm120_prefill.asm, "Chunkwise WY"): the gates, a record for each head and 32 tokens, then the states
 // through the records.  x21: the gates' logarithms, 2,048 bytes a head, and the records behind them
         .equ    WY_HEADS, 64
@@ -1264,7 +1290,7 @@ q_flash:
         mov     w10, #4
         GRID    w12, w13, w10
         ret     x15
-flash_att:                                      // under test: att.asm's, 128 tokens a CTA
+flash_att:                                      // att.asm's, 128 tokens a CTA
         ENTER
         mov     x19, x1
         mov     x21, x3

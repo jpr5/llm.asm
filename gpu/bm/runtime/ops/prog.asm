@@ -247,6 +247,19 @@ ops_entry:
     call sl_ask
 %endif
     call rows_max
+%ifdef OPS_READ8
+    extern r8_mode
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    mov ecx,0
+    cmovnc ecx,eax
+    mov rdi,[rel g_arch]
+    mov esi,[rel gpu_sm_count]
+    xor edx,edx
+    cmp qword [rel g_fam_send],0
+    setne dl
+    call r8_mode
+%endif
     call size_context
     call alloc_runtime
     test rax,rax
@@ -5135,6 +5148,11 @@ alloc_forms:
     test rax,rax
     jnz .oom
 .fx:
+%ifdef OPS_READ8
+    extern r8_alloc
+    mov rdi,[rel g_maxk]
+    call r8_alloc
+%endif
 %ifdef OPS_SLOTS
     cmp dword [rel sl_n],2              ; several requests: fast mode's rows are read by exact mode's products
     jb .one                             ; (ops_rows_x)

@@ -176,7 +176,8 @@ tcp_flush tcp_reset tls_abort tls_cpu_has tls_cpu_name tls_cpu_random tls_guard 
 native() { [ "$host" = "$arch" ] || die "$1 runs $arch code: on such a machine only"; }
 
 platform() { # hostile|image OUT: the image's tls.asm or tls.s as OUT.asm.o; for image also tests/tls_image.asm or .S, as $on
-	defs= on=
+	defs=""
+	on=""
 	[ "$1" = hostile ] || on=$2.on.o
 	if [ "$1" = hostile ] || [ -n "${TLS_TEST_RANDOM:-}" ]; then defs=-DTLS_TEST_RANDOM=1; fi
 	if [ "$arch" = aarch64 ]; then

@@ -620,6 +620,8 @@ q36_ran:
     jne .r
     cmp dword [rel pack_name],'sm12'    ; (on Blackwell only for a test, however many SMs it has)
     je .r
+    cmp dword [rel pack_name],'sm90'
+    je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
 .l: cmp dword [rcx],0
@@ -641,7 +643,9 @@ q35_ran:
     jne .no
     cmp r13d,WT_F32
     je .no
-    cmp dword [rel pack_name],'sm12'    ; (nor a Blackwell card)
+    cmp dword [rel pack_name],'sm12'    ; (nor a Blackwell card, nor a Hopper one)
+    je .no
+    cmp dword [rel pack_name],'sm90'
     je .no
     mov eax,[rel gpu_sm_count]
     cmp eax,142
@@ -3937,8 +3941,11 @@ rows_max:
 %endif
     mov eax,MAX_CHUNK
 %ifdef OPS_BIG
+    cmp dword [rel pack_name],'sm90'
+    je .b120
     cmp dword [rel pack_name],'sm12'
     jne .nv
+.b120:
     call big120
     jz .set
     mov rcx,[rel g_arch]

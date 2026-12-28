@@ -17,6 +17,7 @@
 #            --fast|--exact --worker; its launches' symbols are in
 #            build/gpu/ops_sm70/tops.elf
 #   gpu120   the same on a Blackwell GPU (build/gpu/ops_sm120/tops.elf)
+#   gpu90    the same on a Hopper GPU, with TIE_HOPPER=t (build/gpu/ops_sm90/tops.elf)
 #   gpu86    the same on an A10G or a 4090 (build/gpu/ops/tops.elf)
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
@@ -27,15 +28,17 @@
 # TRACE_GUARD=1: each allocation apart from the next, and its exact size in the trace (replay.py --bounds).
 # TRACE_FB_MB=N: the GPU has so much memory (gpu86: how many requests at a time fit goes by it).
 # TRACE_SMS=58: the GPU has that many SMs (an L4's; 80, the A10G's, without it).
+# NVRM_OBJ=FILE: that object in place of the tracing NVRM (scripts/gpu/hopper_card.py)
 set -eu
 case ${CARD:-a10g} in a10g) sms=80 ada= ;; l4) sms=58 ada=1 ;; l40s) sms=142 ada=1 ;; *) echo "link.sh: CARD is a10g, l4 or l40s" >&2; exit 2 ;; esac
 top=$(cd "$(dirname "$0")/../../.." && pwd)
-[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70|gpu70|gpu120|gpu86 OUT" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70|gpu70|gpu120|gpu90|gpu86 OUT" >&2; exit 2; }
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70 | gpu70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; gpu120) v02=-DSASS_SM120 ;; esac
+v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70 | gpu70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; gpu120 | gpu90) v02=-DSASS_SM120 ;; esac
 nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SHORT:+-DTRACE_SHORT} ${TRACE_GUARD:+-DTRACE_GUARD} ${TRACE_FB_MB:+-DTRACE_FB_MB=$TRACE_FB_MB} -DTRACE_SMS=${TRACE_SMS:-$sms} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+[ -z "${NVRM_OBJ:-}" ] || cp "$NVRM_OBJ" "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops)
@@ -65,18 +68,24 @@ gpu70)
 	objcopy --prefix-symbols=v70_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$b/nvrm_v70.o $b/nvrm_v120.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+		$b/nvrm_v70.o $b/nvrm_v120.o $b/nvrm_v90.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu120)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	objcopy --prefix-symbols=v120_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$b/nvrm_v120.o $b/nvrm_v70.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+		$b/nvrm_v120.o $b/nvrm_v70.o $b/nvrm_v90.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu86)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	$L $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o ;;
-*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120, gpu86)" >&2; exit 2 ;;
+		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o $b/nvrm_v90.o $b/arch.o ;;
+gpu90)
+	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
+	objcopy --prefix-symbols=v90_ "$tmp/trace_nvrm.o"
+	nasm -f elf64 -DNEWER -DHOPPER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+		$b/nvrm_v90.o $b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120, gpu90, gpu86)" >&2; exit 2 ;;
 esac
 case $1$ada in
 ops1) python3 "$top/scripts/gpu/trace/as_ada.py" "$2" "$2" ;;

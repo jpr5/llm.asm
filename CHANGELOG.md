@@ -10,6 +10,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `tie start google --wait` asks again when Google has no such machine free.
 - **Images without an operating system for NVIDIA's Blackwell cards on AWS:** Qwen3-4B on the G7 (RTX PRO 4500) and G7e (RTX PRO 6000), Qwen3.5-4B on the G7e, and Gemma 4 26B-A4B on the G7.  For example `tie start aws --gpu g7.2xlarge --model qwen3-4b`.  The machine proves what it runs, and which answers are its own, as on the other cards ([docs](docs/ATTESTED-GPU.md)).
 - `tie build --gpu nvidia-gb20x` takes Gemma 4 26B-A4B's UD-Q4_K_M file from Unsloth too, for an RTX PRO 4500, and `--ami` makes an AMI of a Blackwell disk ([docs](docs/build-your-own.md)).
+- **NVIDIA's H100 and H200, for a test only.**  The NVIDIA container has kernels for them now, made from the ones for Blackwell cards.  No card has run them yet, so the container still refuses such a GPU.  `TIE_HOPPER=t` starts it all the same, with dense Qwen3 and Qwen3.5 models.  If you have an H100 or H200, one file tries everything on it and needs no root ([docs](docs/GPU-OPS.md#trying-it-on-a-card)).
 
 **Fixed**
 - The notice on the images without an operating system for NVIDIA GPUs names the files from NVIDIA's open kernel modules that start the card, and their licence.

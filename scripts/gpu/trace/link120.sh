@@ -4,6 +4,7 @@
 # x86-64 Linux, no GPU, and writes ./trace.bin; compare two with cmp.py.
 #   ops      TIE's op runtime (build/gpu/ops: scripts/gpu/ops.sh first);
 #            OUT MODEL ids FILE N | OUT MODEL bench PP TG [R]
+#   ops90    the same for a Hopper GPU (build/gpu/ops_sm90: scripts/gpu/ops_sm90.sh first)
 #   qwen35   upstream's Qwen3.5 engine (build/gpu/src: scripts/gpu/build.sh
 #            first); OUT -m MODEL --gpu 0 --input-ids FILE -n N --raw
 #   dense    upstream's dense engine (build/gpu/src); OUT -m MODEL --gpu 0
@@ -17,18 +18,22 @@
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 # TRACE_SMS=48: the GPU has that many SMs (a DGX Spark's, whose kernels the pack then takes)
+# TRACE_SHADOW=1, with TRACE_DATA=1: and each launch's descriptor as the GPU gets it (tests/exact/gpu/test_sm90.py)
+# NVRM_OBJ=FILE: that object in place of the tracing NVRM (scripts/gpu/hopper_card.py)
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
-[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70 OUT" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: link120.sh ops|ops90|ops70|qwen35|dense|dense70 OUT" >&2; exit 2; }
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
-nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} ${TRACE_SHADOW:+-DTRACE_SHADOW} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+[ -z "${NVRM_OBJ:-}" ] || cp "$NVRM_OBJ" "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
-ops)
-	o=$top/build/gpu/ops_sm120; d=$top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build
+ops | ops90)
+	isa=sm120; [ $1 = ops ] || isa=sm90
+	o=$top/build/gpu/ops_$isa; d=$top/build/gpu/ops_$isa-src/00-engine/kernels/sm86/dense/build
 	$L $o/linux_main.o $o/cc_client.o $o/prog.o $o/graph.o $o/qmd3.o $o/ops_pack.o $o/sm120_absent.o $o/tok.o $o/programs.o \
 		$d/kernels_sm86.o $o/q35_kernels.o $o/ma_kernels.o $o/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o \
 		$d/math.o $d/tokenizer.o $d/nvrm.o $d/syscalls.o ;;
@@ -49,6 +54,6 @@ dense70)
 	v=$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build
 	$L $v/main.o $v/gpu_model.o $v/kernels_sm70.o $v/gguf_loader.o $v/tokenizer_gguf.o \
 		$v/tokenizer.o $v/pretok.o $v/math.o $v/sampling.o $v/nvrm.o $v/syscalls.o ;;
-*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70)" >&2; exit 2 ;;
+*) echo "link.sh: no engine $1 (ops, ops90, ops70, qwen35, dense, dense70)" >&2; exit 2 ;;
 esac
 echo "trace: $2 ($1)"

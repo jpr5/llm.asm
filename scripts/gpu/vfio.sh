@@ -7,8 +7,8 @@
 # (default), nvidia-ad10x, null (no GPU: every path but the GPU's, for a
 # test without one), or nvidia-linux: the same program on NVIDIA's own kernel
 # driver in place of VFIO (gpu/bm/linux/family.asm, upstream's nvrm.o), one
-# binary for GA10x, AD10x, Volta and Blackwell GPUs (it carries the sm86, the
-# sm70 and the sm120 kernels and takes the card's), an ordinary static
+# binary for GA10x, AD10x, Volta, Blackwell and Hopper GPUs (it carries the sm86, the
+# sm70, the sm120 and the sm90 kernels and takes the card's), an ordinary static
 # executable that needs only /dev/nvidiactl, /dev/nvidia-uvm and /dev/nvidiaN.
 # Or nvidia-cc: the engine for a Blackwell in confidential mode, which drives
 # no GPU itself: it runs under the Go program that owns the card
@@ -62,7 +62,7 @@ if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 		# nvrm.o for its gpu_fill_qmd_base alone
 		drivers="$top/build/gpu/ops_sm120/cc_client.o $top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build/nvrm.o"
 	else
-		drivers="$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $bmo/nvrm_v70.o $bmo/nvrm_v120.o"
+		drivers="$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $bmo/nvrm_v70.o $bmo/nvrm_v120.o $bmo/nvrm_v90.o $bmo/arch.o"
 	fi
 	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o" "$bmo/family.o" \
 		$drivers

@@ -64,6 +64,7 @@
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
 # PACK=sm120: the Blackwell build's launches (SMS=82: on a GPU of so many SMs).
+# PACK=sm90: Hopper's build, launches and kernels both: the bytes that go to the card (SMS=132: an H100 SXM's or an H200's SMs).
 # CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q35-27b, q3moe, q35moe, q4:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
@@ -75,7 +76,7 @@ set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/xprompts
 gg=${GGUF_DIR:-$top/build/gguf}
-[ "${PACK:-}" != sm120 ] || export EMU_LOGITS=${EMU_LOGITS:-256}         # (its Q8_0 heads: 4 rows a CTA, 64 CTAs)
+case ${PACK:-} in sm120 | sm90) false ;; esac || export EMU_LOGITS=${EMU_LOGITS:-256}         # (its Q8_0 heads: 4 rows a CTA, 64 CTAs)
 case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
@@ -161,8 +162,12 @@ fi
 # (the phi3 file's 1,024 tokens, the granite one's 4,099: ids of their own)
 case ${1:-} in gemma | muse) seq -s , 300 29 793 > "$out/ids18" ;; esac
 [ -z "${1:-}" ] || for n in 1 3 5 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
-sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-if [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
+[ "${PACK:-}" = sm90 ] || sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+if [ "${PACK:-}" = sm90 ]; then
+	sh "$top/scripts/gpu/ops_sm90.sh" > "$out/ops90.log" 2>&1 || { tail -20 "$out/ops90.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-132} sh "$top/scripts/gpu/trace/link120.sh" ops90 "$out/tieops-trace" > /dev/null
+	export XEMU_ARCH=sm90 XEMU_SCHED=sm120 TIE_EXACT=${TIE_EXACT:-t}
+elif [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
 	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops120.log" 2>&1 || { tail -20 "$out/ops120.log"; exit 1; }
 	TRACE_DATA=1 TRACE_SMS=${SMS:-82} sh "$top/scripts/gpu/trace/link120.sh" ops "$out/tieops-trace" > /dev/null
 	export CODE="$top/build/gpu/ops/tieops" TIE_EXACT=${TIE_EXACT:-t}

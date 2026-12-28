@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,7 +117,7 @@ func TestGPUCCImage(t *testing.T) {
 	g := newFakeGoogle(t)
 	buildGPUCC(t, g, dir)
 	certs := pemBlocks(g.gpu.chain)
-	m := bootGPUCC(t, g, dir, "metadata=off\nengine=--exact\n", nil)
+	m := bootGPUCC(t, g, dir, "metadata=off\nengine=--exact\ntcp_peer_conns=32\n", nil)
 	card, hostile, mu, manifest, cfg, efi := m.card, m.hostile, m.mu, m.manifest, m.cfg, m.efi
 	ended := m.Until("http: listening on", 20*time.Minute)
 	t.Cleanup(func() {
@@ -221,6 +222,62 @@ func TestGPUCCImage(t *testing.T) {
 	}
 	mustFail(t, VerifyReceipt(answer, []byte(request), ev, exp), "made for a nonce alone")
 	wantNone(t, Verify(get("nonce="+nonce), exp)) // nothing of the receipt stays
+	ask("POST", "/v1/chat/completions", request, 200)
+
+	// more people than it can hold: one is answered, 16 wait, and the others are told so. One goes away while it
+	// waits, somebody asks for evidence, and the copy channel gets new keys in between (after 8 MB here)
+	long := `{"model":"synth","messages":[{"role":"user","content":"` + strings.Repeat("one two three ", 10) + `"}],"max_tokens":8,"stream":%v}`
+	keys, rounds := card.Did['N'], 0
+	for ; rounds < 12 && card.Did['N'] < keys+2; rounds++ {
+		var all sync.WaitGroup
+		var good, full, other atomic.Int32
+		for i := range 24 {
+			all.Add(1)
+			go func() {
+				defer all.Done()
+				c := client(15 * time.Minute)
+				if i == 5 {
+					c.Timeout = 2 * time.Second
+				}
+				r, err := c.Post(m.URL+"/v1/chat/completions", "application/json", strings.NewReader(fmt.Sprintf(long, i%2 == 1)))
+				if err != nil {
+					if i != 5 {
+						t.Errorf("client %d: %v", i, err)
+					}
+					return
+				}
+				defer r.Body.Close()
+				b, err := io.ReadAll(r.Body)
+				switch text := string(b); {
+				case r.StatusCode == 200 && err == nil && (i%2 == 1 && strings.HasSuffix(text, "data: [DONE]\n\n") && !strings.Contains(text, `"error"`) || i%2 == 0 && strings.Contains(text, `"finish_reason"`)):
+					good.Add(1)
+				case r.StatusCode == 503 && strings.Contains(text, "queue_full") && r.Header.Get("Retry-After") != "":
+					full.Add(1)
+				case i != 5:
+					other.Add(1)
+					t.Errorf("client %d: %s, %v: %.300s", i, r.Status, err, text)
+				}
+			}()
+		}
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			if r, err := client(5 * time.Minute).Get(m.URL + "/v1/attestation?nonce=" + nonce); err != nil || r.StatusCode != 200 {
+				t.Errorf("evidence while others wait: %v %v", r, err)
+			} else {
+				r.Body.Close()
+			}
+		}()
+		all.Wait()
+		t.Logf("24 clients at once: %d answered, %d told to come back; new keys %d times so far", good.Load(), full.Load(), card.Did['N'])
+		if good.Load() < 16 || good.Load()+full.Load() < 23 {
+			t.Fatalf("%d answered, %d told to come back, %d neither", good.Load(), full.Load(), other.Load())
+		}
+	}
+	if card.Did['N'] < keys+2 {
+		t.Errorf("no new keys while it answered: %d, then %d", keys, card.Did['N'])
+	}
+	wantNone(t, Verify(get("nonce="+nonce), exp))
 	ask("POST", "/v1/chat/completions", request, 200)
 
 	// a TPM whose lengths are wrong, the host's, in the answers that evidence takes: an error, or

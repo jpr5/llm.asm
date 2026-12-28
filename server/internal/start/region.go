@@ -12,38 +12,38 @@ import (
 // snpRegions is where AWS has confidential VMs on AMD SEV-SNP.
 var snpRegions = []string{"us-east-2", "eu-west-1"}
 
-// awsPrices are AWS's list prices of December 2026, in dollars: an hour of g5.xlarge, g6.xlarge, g6e.xlarge
-// and m6a.large on demand with Linux, 0 where the region has none, and a GB-month of gp3 and of a snapshot.
-var awsPrices = map[string]struct{ g5, g6, g6e, m6a, gp3, snapshot float64 }{
-	"us-west-2":      {1.006, 0.8048, 1.861, 0.0864, 0.08, 0.05},
-	"us-east-1":      {1.006, 0.8048, 1.861, 0.0864, 0.08, 0.05},
-	"us-east-2":      {1.006, 0.8048, 1.861, 0.0864, 0.08, 0.05},
-	"ap-east-1":      {1.5488, 0, 0, 0, 0.1056, 0.055},
-	"ap-northeast-1": {1.459, 1.1672, 2.699, 0.1116, 0.096, 0.05},
-	"ap-northeast-2": {1.237, 0.9896, 2.288, 0, 0.0912, 0.05},
-	"ap-northeast-3": {0, 0, 2.699, 0, 0.096, 0.05},
-	"ap-south-1":     {1.208, 0.9664, 2.235, 0.05555, 0.0912, 0.05},
-	"ap-south-2":     {0, 0.9664, 2.235, 0.05555, 0.0912, 0.05},
-	"ap-southeast-2": {1.308, 1.0464, 0, 0.108, 0.096, 0.055},
-	"ap-southeast-3": {1.408, 0, 0, 0, 0.096, 0.05},
-	"ap-southeast-5": {0, 1.0138, 0, 0, 0.0864, 0.045},
-	"ca-central-1":   {1.117, 0.8936, 0, 0.0963, 0.088, 0.055},
-	"eu-central-1":   {1.258, 1.0064, 2.327, 0.1035, 0.0952, 0.054},
-	"eu-central-2":   {0, 1.085, 0, 0, 0.1142, 0.059},
-	"eu-north-1":     {1.067, 0.8536, 1.974, 0, 0.0836, 0.0475},
-	"eu-south-2":     {1.06, 0.848, 1.961, 0, 0.088, 0.05},
-	"eu-west-1":      {1.123, 0, 0, 0.0963, 0.088, 0.05},
-	"eu-west-2":      {1.277, 1.0216, 0, 0.0999, 0.0928, 0.053},
-	"eu-west-3":      {1.277, 1.0216, 0, 0.1008, 0.0928, 0.053},
-	"il-central-1":   {1.17915, 0, 0, 0, 0.1056, 0.06},
-	"me-central-1":   {1.234, 0.98824, 2.283, 0, 0.0968, 0.055},
-	"sa-east-1":      {1.71, 1.368, 0, 0.1377, 0.152, 0.068},
+// awsPrices are AWS's list prices of December 2026, in dollars: an hour of g5.xlarge, g6.xlarge, g6e.xlarge,
+// g7.2xlarge, g7e.2xlarge and m6a.large on demand with Linux, 0 where the region has none, and a GB-month of gp3 and of a snapshot.
+var awsPrices = map[string]struct{ g5, g6, g6e, g7, g7e, m6a, gp3, snapshot float64 }{
+	"us-west-2":      {1.006, 0.8048, 1.861, 2.52, 3.36312, 0.0864, 0.08, 0.05},
+	"us-east-1":      {1.006, 0.8048, 1.861, 2.52, 3.36312, 0.0864, 0.08, 0.05},
+	"us-east-2":      {1.006, 0.8048, 1.861, 2.52, 3.36312, 0.0864, 0.08, 0.05},
+	"ap-east-1":      {1.5488, 0, 0, 0, 0, 0, 0.1056, 0.055},
+	"ap-northeast-1": {1.459, 1.1672, 2.699, 3.6547, 4.87752, 0.1116, 0.096, 0.05},
+	"ap-northeast-2": {1.237, 0.9896, 2.288, 3.3682, 4.13478, 0, 0.0912, 0.05},
+	"ap-northeast-3": {0, 0, 2.699, 0, 0, 0, 0.096, 0.05},
+	"ap-south-1":     {1.208, 0.9664, 2.235, 3.026, 5.49303, 0.05555, 0.0912, 0.05},
+	"ap-south-2":     {0, 0.9664, 2.235, 0, 0, 0.05555, 0.0912, 0.05},
+	"ap-southeast-2": {1.308, 1.0464, 0, 3.2765, 5.94771, 0.108, 0.096, 0.055},
+	"ap-southeast-3": {1.408, 0, 0, 0, 6.40239, 0, 0.096, 0.05},
+	"ap-southeast-5": {0, 1.0138, 0, 0, 5.76163, 0, 0.0864, 0.045},
+	"ca-central-1":   {1.117, 0.8936, 0, 2.7981, 5.07768, 0.0963, 0.088, 0.055},
+	"eu-central-1":   {1.258, 1.0064, 2.327, 3.1513, 5.71915, 0.1035, 0.0952, 0.054},
+	"eu-central-2":   {0, 1.085, 0, 0, 0, 0, 0.1142, 0.059},
+	"eu-north-1":     {1.067, 0.8536, 1.974, 2.6728, 4.85157, 0, 0.0836, 0.0475},
+	"eu-south-2":     {1.06, 0.848, 1.961, 2.646, 3.54384, 0, 0.088, 0.05},
+	"eu-west-1":      {1.123, 0, 0, 0, 0, 0.0963, 0.088, 0.05},
+	"eu-west-2":      {1.277, 1.0216, 0, 3.8226, 5.84531, 0.0999, 0.0928, 0.053},
+	"eu-west-3":      {1.277, 1.0216, 0, 0, 0, 0.1008, 0.0928, 0.053},
+	"il-central-1":   {1.17915, 0, 0, 2.9537, 0, 0, 0.1056, 0.06},
+	"me-central-1":   {1.234, 0.98824, 2.283, 0, 0, 0, 0.0968, 0.055},
+	"sa-east-1":      {1.71, 1.368, 0, 5.04, 0, 0.1377, 0.152, 0.068},
 }
 
-// cardPrice is of KIND.xlarge, 0 when this program doesn't know it there.
+// cardPrice is of the smallest machine of a kind (card.size), 0 when this program doesn't know it there.
 func cardPrice(kind, region string) float64 {
 	p := awsPrices[region]
-	return map[string]float64{"g5": p.g5, "g6": p.g6, "g6e": p.g6e}[kind]
+	return map[string]float64{"g5": p.g5, "g6": p.g6, "g6e": p.g6e, "g7": p.g7, "g7e": p.g7e}[kind]
 }
 
 // OwnRegion is the one the user's aws command is set to, empty when it is set to none.

@@ -222,7 +222,7 @@ class Plan(unittest.TestCase):
 
     def test_gpu_rows(self):
         small, large = "qwen3-4b-q4_k_m", "gpt-oss-20b-mxfp4"
-        both = lambda *r: [{"row": x, "family": f} for x in r for f in ("nvidia-ga10x", "nvidia-ad10x")]
+        both = lambda *r: [{"row": x, "family": f} for x in r for f in ("nvidia-ga10x", "nvidia-ad10x") + ("nvidia-gb20x",) * (x == small)]
         self.assertEqual(self.plan(self.R, gpu=small)["gpu"], both(small))
         self.assertEqual(self.plan(self.R, gpu=small + " " + large + " qwen3.8-27b-q4_k_m")["gpu"], both(small))       # its container downloads the model
         self.assertEqual(self.plan(self.R, gpu=large)["gpu"], [])
@@ -261,6 +261,10 @@ class Plan(unittest.TestCase):
                     return [x["instance"] for x in json.load(f)]
         self.assertEqual(boots("gpt-oss-20b-mxfp4"), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m"), ["g6e.xlarge"])
+        three = ["g5.xlarge", "g6.xlarge", "g6e.xlarge"]
+        self.assertEqual(boots("qwen3-4b-q4_k_m"), three + ["g7.2xlarge", "g7e.2xlarge"])
+        self.assertEqual(boots("qwen3.5-4b-q4_k_m"), three + ["g7e.2xlarge"])       # one image, and only the cards that ran the model
+        self.assertEqual(boots("gemma-4-26b-a4b-it-ud-q4_k_m"), three + ["g7.2xlarge"])
         for row in ("muse-glimmer-1.5-30b-q4_k", "qwen4-35b-a3b-ud-iq4_xs"):
             self.assertEqual(boots(row), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
         self.assertEqual(boots("qwen3.8-27b-q4_k_m", ""), [])

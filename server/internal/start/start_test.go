@@ -165,6 +165,8 @@ func TestImages(t *testing.T) {
 {"model":"half","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-half-g6","owner":"1","expect":{"config":"c"},"cards":["g5","g6"]},
 {"model":"big","kind":"gpu-container","cloud":"aws","image":"r/big@sha256:x","cards":["g6","g6e"],"disk_gb":50},
 {"model":"box","kind":"gpu-container","cloud":"aws","image":"r/box@sha256:x","cards":["g5"],"disk_gb":50},
+{"model":"new","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-new-g6","owner":"1","expect":{"config":"c"},"cards":["g6","g7e"]},
+{"model":"new","kind":"gpu","cloud":"aws","family":"nvidia-gb20x","image":"tie-new-g7","owner":"1","expect":{"config":"c"},"cards":["g6","g7e"]},
 {"model":"m","kind":"no-os","cloud":"azure","image":"/G/m","expect":{}}]}`)
 	for _, c := range []struct {
 		s    Server
@@ -176,7 +178,7 @@ func TestImages(t *testing.T) {
 		{Server{Cloud: "google", Model: "m", Kind: NoOS}, "no such image for google"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.xlarge"}, "tie-m-g6"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6e.2xlarge"}, "tie-m-g6"},
-		{Server{Cloud: "aws", Model: "n", Kind: GPU, Size: "g6.xlarge"}, "start has big, half, m"},
+		{Server{Cloud: "aws", Model: "n", Kind: GPU, Size: "g6.xlarge"}, "start has big, half, m, new"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g5.xlarge"}, "tie-m-g5"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: Auto}, "tie-m-g6"},
 		{Server{Cloud: "aws", Model: "half", Kind: GPU, Size: Auto}, "tie-half-g6"}, // its A10G image is missing
@@ -185,7 +187,10 @@ func TestImages(t *testing.T) {
 		{Server{Cloud: "aws", Model: "big", Kind: GPULinux, Size: "g5.xlarge"}, "It has on g6.xlarge (NVIDIA L4) and g6e.xlarge (NVIDIA L40S)"},
 		{Server{Cloud: "azure", Model: "big", Kind: GPULinux, Size: Auto}, "no such image for azure"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.12xlarge"}, "with one GPU"},
-		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "p5.xlarge"}, "g5, g6 or g6e"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "p5.xlarge"}, "g5, g6, g6e, g7 or g7e"},
+		{Server{Cloud: "aws", Model: "new", Kind: GPU, Size: "g7e.2xlarge"}, "tie-new-g7"},
+		{Server{Cloud: "aws", Model: "new", Kind: GPU, Size: "g7e.xlarge"}, "the smallest one with this card is g7e.2xlarge"},
+		{Server{Cloud: "aws", Model: "new", Kind: GPU, Size: "g7.2xlarge"}, "new has not run on an NVIDIA RTX PRO 4500 Blackwell this way, so start doesn't take it.  It has on g6.xlarge (NVIDIA L4) and g7e.2xlarge (NVIDIA RTX PRO 6000 Blackwell)"},
 	} {
 		if i, err := ImageOf(&c.s); i.Image != c.want && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%+v: %+v %v", c.s, i, err)

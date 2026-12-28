@@ -340,8 +340,9 @@ func TestGPURules(t *testing.T) {
 		{"qwen3", "F32 Q4_K Q6_K", both, both, ""}, {"llama", "F32 Q4_K", fast, "not tried", ""}, {"qwen3", "F32 Q8_0", "does not start", "not tried", ""},
 		{"qwen35", "F32 Q4_K", "does not start", both, ""}, {"qwen35moe", "F32 Q4_K", "does not start", fast, ""},
 		{"muse-glimmer", "F32 Q4_K", "does not start", "not tried", "the cards that have run it"},
+		{"gemma4", "F32 Q4_K Q8_0", "does not start", both + ", on an RTX PRO 4500 alone", ""}, {"gemma4", "F32 Q4_K Q6_K", "does not start", "not tried", ""},
 	} {
-		s := &shape{arch: c.arch, headDim: 128, types: strings.Fields(c.types)}
+		s := &shape{arch: c.arch, headDim: 128, dim: map[string]int64{"gemma4": 2816}[c.arch], types: strings.Fields(c.types)}
 		if !strings.HasPrefix(s.volta(), c.volta) || !strings.HasPrefix(s.blackwell(), c.blackwell) || !strings.Contains(s.only(), c.only) || (s.only() == "") != (c.only == "") {
 			t.Errorf("%s, %s: %q %q %q", c.arch, c.types, s.volta(), s.blackwell(), s.only())
 		}

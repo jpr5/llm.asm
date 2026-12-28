@@ -118,7 +118,7 @@ def cards(row, form):
             c = l.rstrip("\n").split("\t")
             if c[0] == row:
                 got = c[form].split()
-                if got != ["-"] and (not got or set(got) - {"g5", "g6", "g6e"}):
+                if got != ["-"] and (not got or set(got) - {"g5", "g6", "g6e", "g7", "g7e"}):
                     raise Refused("gpu-instances.tsv, %s: %r" % (row, c[form]))
                 return [] if got == ["-"] else got
     return []

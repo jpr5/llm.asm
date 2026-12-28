@@ -317,7 +317,7 @@ noos_https() {
 gpu_family() {
 	GPU_SUFFIX="" RAW_DIR="$WORK/raw"
 	[ -n "${GPU_FAMILY:-}" ] || return 0
-	case $GPU_FAMILY in nvidia-ga10x|nvidia-ad10x) ;; *) die "GPU_FAMILY is nvidia-ga10x or nvidia-ad10x" ;; esac
+	case $GPU_FAMILY in nvidia-ga10x|nvidia-ad10x|nvidia-gb20x) ;; *) die "GPU_FAMILY is nvidia-ga10x, nvidia-ad10x or nvidia-gb20x" ;; esac
 	has_form "gpu-$GPU_FAMILY" || die "row $ROW has no form gpu-$GPU_FAMILY in models.tsv (forms: $R_FORMS)"
 	: "${RAW_ARCH:=amd64}"
 	[ "$RAW_ARCH" = amd64 ] || die "a GPU image is amd64 (RAW_ARCH=$RAW_ARCH)"

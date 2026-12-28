@@ -748,7 +748,7 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	}
 	if family == GPULinux && s != nil {
 		r.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
-		r.Say("# on an RTX PRO 6000 Blackwell: %s", s.blackwell())
+		r.Say("# on an RTX PRO 4500 or 6000 Blackwell: %s", s.blackwell())
 		if s.only() != "" {
 			r.Say("# %s", s.only())
 		}

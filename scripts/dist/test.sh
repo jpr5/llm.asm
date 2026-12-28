@@ -1150,6 +1150,8 @@ EOF
 	check "publish-aws GPU: description names the GPU, NVIDIA's licence and the sha256" calls_re "NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence, raw image sha256 [0-9a-f]\{64\}"
 	runs env GPU_FAMILY=nvidia-ad10x BUCKET=b sh "$D/publish-aws.sh" --dry-run muse-glimmer-1.5-30b-q4_k
 	check "publish-aws GPU: Muse Glimmer's description names Meta's usage policy" out_has "description: .*, under Meta's usage policy, raw image sha256 "
+	runs env GPU_FAMILY=nvidia-gb20x BUCKET=b sh "$D/publish-aws.sh" --dry-run gemma-4-26b-a4b-it-ud-q4_k_m
+	check "publish-aws GPU: Blackwell's description names its cards" out_has "description: .*NVIDIA RTX PRO 4500 and 6000 Blackwell (g7, g7e), with NVIDIA's GSP firmware"
 	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
 	check "publish-aws GPU: left private" calls_lack "Group=all"
 	# a changed licence on the image: refused before anything
@@ -2050,10 +2052,10 @@ echo 'Nothing here.' > "$T/guide.md"
 cg python3 "$G" --guide "$T/guide.md"
 check "check-guide: a guide it can't read stops" rc_is 1
 im() { for x in "$@"; do printf '{"model":"%s","kind":"gpu","cloud":"aws","family":"%s","image":"x"}\n' "${x%:*}" "${x#*:}"; done | jq -s '{images: .}' > "$T/images.json"; }
-im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x qwen3.5-4b:nvidia-ad10x
+im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3-4b:nvidia-gb20x qwen3.5-4b:nvidia-ga10x qwen3.5-4b:nvidia-ad10x qwen3.5-4b:nvidia-gb20x
 cg python3 "$G" --images "$T/images.json"
 check "check-guide --images: all of them are in tie" rc_is 0
-im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x
+im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3-4b:nvidia-gb20x qwen3.5-4b:nvidia-ga10x qwen3.5-4b:nvidia-gb20x
 cg python3 "$G" --images "$T/images.json"
 check "check-guide --images: one that failed stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no image of qwen3.5-4b-q4_k_m for nvidia-ad10x' '$T/out'"
 

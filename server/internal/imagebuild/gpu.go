@@ -253,8 +253,10 @@ func (s *shape) volta() string {
 // blackwell is the same for a Blackwell card.
 func (s *shape) blackwell() string {
 	switch {
+	case s.arch == "gemma4" && s.dim == 2816 && s.onlyTypes("F32", "Q4_K", "Q8_0"):
+		return "fast and exact mode, on an RTX PRO 4500 alone"
 	case s.arch != "qwen3" && s.arch != "qwen35" && s.arch != "qwen35moe" || !s.onlyTypes("F32", "Q4_K", "Q6_K"):
-		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are)"
+		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are, and Gemma 4 26B-A4B's UD-Q4_K_M)"
 	case s.arch == "qwen35moe":
 		return "fast mode only"
 	}
@@ -359,7 +361,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 		return "", err
 	}
 	b.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
-	b.Say("# on an RTX PRO 6000 Blackwell: %s", s.blackwell())
+	b.Say("# on an RTX PRO 4500 or 6000 Blackwell: %s", s.blackwell())
 	if s.only() != "" {
 		b.Say("# %s", s.only())
 	}

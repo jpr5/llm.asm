@@ -470,7 +470,7 @@ func TestBuildGPU(t *testing.T) {
 	})
 	code, out := b.run(args...)
 	tag := "localhost/my-model:gpu-nvidia-linux-my-model-v9.8.7"
-	for _, want := range []string{"# on a V100 (NVIDIA's driver 580): fast mode only\n", "# on an RTX PRO 6000 Blackwell: not tried", "tag " + tag + ")", "BUILD-gpu-container-nvidia-linux.json\n"} {
+	for _, want := range []string{"# on a V100 (NVIDIA's driver 580): fast mode only\n", "# on an RTX PRO 4500 or 6000 Blackwell: not tried", "tag " + tag + ")", "BUILD-gpu-container-nvidia-linux.json\n"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("exit %d, no %q\n%s", code, want, out)
 		}

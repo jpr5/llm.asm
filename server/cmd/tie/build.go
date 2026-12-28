@@ -44,7 +44,7 @@ func cmdBuild(args []string) (bool, error) {
 	oneVar(fs, &b.Parts, "parts", "take the engine and the server from this list instead of the release's own (scripts/dist/parts.py)")
 	fs.Var((*list)(&b.Engines), "engine", "an engine that you compiled, in place of the release's: asm-llm, tie-gpu, or a disk's BOOTX64.EFI or BOOTAA64.EFI; give the option once for each")
 	fs.Var((*list)(&b.Servers), "server", "a server that you compiled, in place of the release's; once for each platform")
-	gpu := fs.String("gpu", "", "also a disk without an operating system for these GPUs: nvidia-ga10x (A10G), nvidia-ad10x (L4, L40S), nvidia-gb20x (RTX PRO 6000 Blackwell); "+
+	gpu := fs.String("gpu", "", "also a disk without an operating system for these GPUs: nvidia-ga10x (A10G), nvidia-ad10x (L4, L40S), nvidia-gb20x (RTX PRO 4500 and 6000 Blackwell); "+
 		"with --form container the container for NVIDIA GPUs instead, nvidia-linux, or in a checkout nvidia-ga10x, nvidia-ad10x (without NVIDIA's driver) and amd-v710")
 	form := fs.String("form", "server", "raw or gpu: the disks alone, without container images; container: what --gpu makes")
 	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")

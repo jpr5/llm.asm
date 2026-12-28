@@ -20,7 +20,7 @@ import (
 // release's boot file for the family of cards, LLM.CFG, the model with its check file, the
 // licences, and NVIDIA's firmware with its licence, unmodified.
 
-// GPUDisks are the families of cards that a disk is made for: A10G, L4 and L40S, RTX PRO 6000 Blackwell.
+// GPUDisks are the families of cards that a disk is made for: A10G, L4 and L40S, RTX PRO 4500 and 6000 Blackwell.
 var GPUDisks = []string{"nvidia-ga10x", "nvidia-ad10x", gpuBlackwell}
 
 const (
@@ -33,7 +33,7 @@ const (
 // diskCheck is what a disk for these families takes, beyond what gpuCheck says of the engine.
 func (s *shape) diskCheck(families []string, bytes int64) error {
 	if b := s.blackwell(); slices.Contains(families, gpuBlackwell) && strings.HasPrefix(b, "not tried") {
-		return refuse("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
+		return refuse("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5, and Gemma 4 26B-A4B's UD-Q4_K_M, only (gpu/README.md)")
 	}
 	if bytes > gpuDiskMax {
 		return refuse("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)", bytes, int64(gpuDiskMax))

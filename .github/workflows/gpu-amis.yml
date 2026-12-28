@@ -19,8 +19,8 @@ name: GPU AMIs
 #
 # Needs, in the release account: the role DIST_AMI_ROLE_ARN allowed to start
 # the instance types below (its statement BootRunInstance names them), and an
-# on-demand G and VT instance quota (vCPUs, ec2 L-DB2E81BA) of at least 4 in
-# us-west-2 (each of these types has 4 vCPUs; the boots run one at a time).
+# on-demand G and VT instance quota (vCPUs, ec2 L-DB2E81BA) of at least 8 in
+# us-west-2 (g7 and g7e have 8 vCPUs, the others 4; the boots run one at a time).
 on:
   workflow_dispatch:
     inputs:
@@ -31,7 +31,7 @@ on:
       instances:
         description: "FAMILY=INSTANCE_TYPE pairs to boot, space separated (none: no boots, for AMIs that a run before showed; GitHub fills an empty one in)"
         type: string
-        default: "nvidia-ga10x=g5.xlarge nvidia-ad10x=g6.xlarge nvidia-ad10x=g6e.xlarge"
+        default: "nvidia-ga10x=g5.xlarge nvidia-ad10x=g6.xlarge nvidia-ad10x=g6e.xlarge nvidia-gb20x=g7.2xlarge nvidia-gb20x=g7e.2xlarge"
       make_public:
         description: "Make the AMIs public once each row and family answered (with no boots: without that check)"
         type: boolean
@@ -79,8 +79,8 @@ jobs:
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           pairs = [p.split("=", 1) for p in sys.argv[2].split() if p != "none"]
           for p in pairs:
-              if len(p) != 2 or p[0] not in ("nvidia-ga10x", "nvidia-ad10x") or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", p[1]):
-                  sys.exit("::error::instances: FAMILY=INSTANCE_TYPE pairs, FAMILY nvidia-ga10x or nvidia-ad10x")
+              if len(p) != 2 or p[0] not in ("nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x") or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", p[1]):
+                  sys.exit("::error::instances: FAMILY=INSTANCE_TYPE pairs, FAMILY nvidia-ga10x, nvidia-ad10x or nvidia-gb20x")
           only = {x[0]: x[1].split() for x in (l.rstrip("\n").split("\t") for l in open("scripts/dist/gpu-instances.tsv")) if len(x) > 1 and x[0] in rows}
           boot, public = [], []
           if not sys.argv[1].split():
@@ -94,7 +94,7 @@ jobs:
               fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
               if not fams:
                   sys.exit("::error::row %s lists no GPU family" % name)
-              cards = {"nvidia-ga10x": {"g5"}, "nvidia-ad10x": {"g6", "g6e"}}
+              cards = {"nvidia-ga10x": {"g5"}, "nvidia-ad10x": {"g6", "g6e"}, "nvidia-gb20x": {"g7", "g7e"}}
               for f in fams:
                   if name in only and not cards[f] & set(only[name]):       # none ("-"), or none of this family: it stays private
                       print("::notice::row %s has not run on a card of %s (scripts/dist/gpu-instances.tsv): not started, not made public" % (name, f))

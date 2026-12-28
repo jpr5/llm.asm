@@ -17,7 +17,7 @@
 #   GPU family adapter                gpu/bm/<family>/family.asm: upstream's
 #                                     drivers/<family> sources, unmodified,
 #                                     with TIE-side glue
-# NOOS_HTTPS=1: the image with HTTPS of its own (x86/baremetal/tls), as
+# NOOS_HTTPS=1: the image with HTTPS of its own (shared/tls), as
 # build/gpu/bm/FAMILY-https/BOOTX64.EFI: what a release has (scripts/gpu/image.sh). Needs an
 # x86-64 Linux host.
 # Upstream's sources are built in a staging tree beside upstream's shared/

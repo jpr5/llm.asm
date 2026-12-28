@@ -2436,7 +2436,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends make nasm binutils binutils-aarch64-linux-gnu
-          make tls-sources              # HTTPS (x86/baremetal/tls)
+          make tls-sources              # HTTPS (shared/tls)
           make baremetal-a64-tls BM_ENGINE=asmllm
           for e in asmllm asmllm-qwen35; do make baremetal-x86-nitro-tls "BMX_ENGINE=$e"; make baremetal-x86-tls "BMX_ENGINE=$e"; done
           for f in $GPU_DISKS; do NOOS_HTTPS=1 sh scripts/gpu/bm.sh "$f"; done

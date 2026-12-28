@@ -83,7 +83,7 @@ jobs:
           - { suite: multi,   accel: tcg, targets: test-baremetal-multi-x86 }
           - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-nic-attack-x86 test-nvme-attack-x86 test-baremetal-tdx-x86 test-baremetal-sev-x86 }
           - { suite: azure,   accel: kvm, targets: test-baremetal-azure-x86 test-baremetal-nitro-x86 }
-          # the image with HTTPS of its own (x86/baremetal/tls)
+          # the image with HTTPS of its own (shared/tls)
           - { suite: tls,        accel: kvm, targets: test-tls test-baremetal-tls-wire-x86 test-baremetal-tls-nitro-x86 }
           - { suite: tls-server, accel: tcg, targets: test-baremetal-tls-server-x86 test-baremetal-tls-evidence-x86 }
     steps:
@@ -142,7 +142,7 @@ jobs:
           - { suite: verify,  targets: test-baremetal-verify-a64 test-baremetal-receipt-a64 test-baremetal-parts-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
           - { suite: attest,  targets: test-baremetal-nitro-a64 }
-          # the image with HTTPS of its own (x86/baremetal/tls)
+          # the image with HTTPS of its own (shared/tls)
           - { suite: tls,        targets: test-tls test-baremetal-tls-wire-a64 }
           - { suite: tls-server, targets: test-baremetal-tls-server-a64 test-baremetal-tls-nitro-a64 }
           - { suite: big,     targets: test-baremetal-dual-a64 test-baremetal-big-a64 test-baremetal-big-q4k-a64 }

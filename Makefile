@@ -2587,7 +2587,7 @@ test-baremetal-nitro-a64: $(BM_BUILD)/tpmsim-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsi
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 
 # The images with HTTPS, as a release has them: BM_TLS (tls.s) and rustls and HACL* as one object
-# (x86/baremetal/tls; make tls-sources first, which needs a network).
+# (shared/tls; make tls-sources first, which needs a network).
 #   make baremetal-a64-tls [BM_ENGINE=echo|asmllm]
 BM_TLS_LIB := $(BUILD)/tls/tls-aarch64.o
 BM_TLS_OBJS := $(foreach o,$(BM_PLAT_SRC) tls,$(BM_BUILD)/platform-tls/$(o).o)
@@ -2621,7 +2621,7 @@ BM_TLS_ARGS = --efi $(BM_BUILD)/tls-echo/BOOTAA64.EFI --qemu "$(BM_QEMU)"
 BM_TLS_ENG = $(BM_BUILD)/tls-asmllm-dual/BOOTAA64.EFI
 test-baremetal-tls-a64: test-baremetal-tls-wire-a64 test-baremetal-tls-server-a64
 test-baremetal-tls-wire-a64: tls-sources $(foreach t,tls-echo tls-asmllm-dual tls-small,$(BM_BUILD)/$(t)/BOOTAA64.EFI) $(WORKER_DEP)
-	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(BUILD)/tls/client x86/baremetal/tls/tests/client.go
+	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(BUILD)/tls/client shared/tls/tests/client.go
 	$(BM_TLS_TEST) https $(BM_TLS_ARGS) --go-client $(BUILD)/tls/client --small-efi $(BM_BUILD)/tls-small/BOOTAA64.EFI \
 		--model-efi $(BM_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 	$(BM_TLS_TEST) echo $(BM_TLS_ARGS) --smp $(BM_TEST_SMP)
@@ -3698,9 +3698,9 @@ $(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
 	truncate -s %4096 $$@
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
-# HTTPS for that image (x86/baremetal/tls: rustls and HACL*, pinned by hash). tls-sources is the one step that needs a network.
+# HTTPS for that image (shared/tls: rustls and HACL*, pinned by hash). tls-sources is the one step that needs a network.
 .PHONY: tls-sources tls test-tls test-tls-get
-TLS_DIR := x86/baremetal/tls
+TLS_DIR := shared/tls
 TLS_BUILD := $(BUILD)/tls
 TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_DIR)/include/sys/*.h)
 # whose images: x86_64, aarch64 (tls-aarch64.o), or both

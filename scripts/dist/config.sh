@@ -296,7 +296,7 @@ raw_arch() {
 	[ "$NOOS_HTTPS" = 1 ] || GPU_SUFFIX="$GPU_SUFFIX-http"
 }
 
-# noos_https: NOOS_HTTPS, whether a no-OS image has HTTPS of its own (x86/baremetal/tls), on port
+# noos_https: NOOS_HTTPS, whether a no-OS image has HTTPS of its own (shared/tls), on port
 # 8443: all have. NOOS_HTTPS=0: an image without, on HTTP_PORT (8080).
 # SCHEME and PORT: where such an image answers.
 noos_https() {

@@ -14,7 +14,7 @@
 #                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
 #                  it has to prove (tie verify --expect, tie start --no-os). Needs go
 #   NOOS_HTTPS=0   without HTTPS, on port 8080, PROJECT-ROW-vVERSION-ARCH[-attest]-http.img.  By default
-#                  an image has HTTPS of its own, on port 8443 (x86/baremetal/tls): arm64 make
+#                  an image has HTTPS of its own, on port 8443 (shared/tls): arm64 make
 #                  baremetal-a64-tls; amd64 with ATTEST=1 make baremetal-x86-tls, else make
 #                  baremetal-x86-nitro-tls.  It needs a BUILD_MANIFEST and a Linux host, x86-64 or ARM64
 #   STEPS="build" (default), or any of: build pack sign upload

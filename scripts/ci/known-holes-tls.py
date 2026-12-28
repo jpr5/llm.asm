@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""known-holes-tls.py [DIR] -- is a hole known in what the no-OS image's HTTPS is made of (x86/baremetal/tls)?
+"""known-holes-tls.py [DIR] -- is a hole known in what the no-OS image's HTTPS is made of (shared/tls)?
 DIR: a checkout (default: this one).
 
   - rustls and every crate below it (Cargo.lock): published holes, from osv.dev, which has RustSec's and GitHub's
@@ -13,7 +13,7 @@ for every change and each night, because a hole gets known without a change of o
 import hashlib, json, os, re, sys, urllib.error, urllib.request
 
 top = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
-tls = os.path.join(top, "x86", "baremetal", "tls")
+tls = os.path.join(top, "shared", "tls")
 found = []
 
 

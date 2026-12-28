@@ -66,7 +66,7 @@ func (b *Build) licenses(form string, manifest []byte) []layerFile {
 	return b.licensesOf(form, manifest, false)
 }
 
-// diskLicenses are those of a disk with this boot file, which can have the works of its HTTPS in it (x86/baremetal/tls).
+// diskLicenses are those of a disk with this boot file, which can have the works of its HTTPS in it (shared/tls).
 func (b *Build) diskLicenses(efi, manifest []byte) []layerFile {
 	return b.licensesOf("raw", manifest, verify.HasHTTPS(efi))
 }

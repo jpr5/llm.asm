@@ -1,6 +1,6 @@
 # HTTPS for the no-OS image
 
-Every image without an operating system has it, and where the image can prove what it runs, the evidence names the key: the images for x86-64 and ARM64 CPUs, for confidential VMs, and for NVIDIA's A10G, L4 and L40S on AWS.  `NOOS_HTTPS=0` builds one without.  [What it holds and what it doesn't](../../../docs/SECURITY.md#https-in-the-image).  [REVIEW.md](REVIEW.md) is for somebody who reviews it.
+Every image without an operating system has it, and where the image can prove what it runs, the evidence names the key: the images for x86-64 and ARM64 CPUs, for confidential VMs, and for NVIDIA's A10G, L4 and L40S on AWS.  `NOOS_HTTPS=0` builds one without.  [What it holds and what it doesn't](../../docs/SECURITY.md#https-in-the-image).  [REVIEW.md](REVIEW.md) is for somebody who reviews it.
 
 | image | build it with | where it ran |
 |---|---|---|
@@ -26,20 +26,20 @@ Every image without an operating system has it, and where the image can prove wh
 ## Clients
 
 - **`tie start` and `tie verify`** hold the key of their connection to the evidence, and `curl.conf` pins it.
-- **Everything else can take the certificate from a file.**  When a server has passed, and `--machine-id` said which machine it has to be, `tie verify --save DIR` writes `DIR/server.crt`, and `tie start` keeps one beside `curl.conf`.  A program has to be told to trust nothing else beside it, or an authority that the computer trusts can still let somebody in between ([START.md](../../../docs/START.md#using-the-server)).  The certificate is new at every start, so check again then.  That's wanted: what restarted could be something else.
+- **Everything else can take the certificate from a file.**  When a server has passed, and `--machine-id` said which machine it has to be, `tie verify --save DIR` writes `DIR/server.crt`, and `tie start` keeps one beside `curl.conf`.  A program has to be told to trust nothing else beside it, or an authority that the computer trusts can still let somebody in between ([START.md](../../docs/START.md#using-the-server)).  The certificate is new at every start, so check again then.  That's wanted: what restarted could be something else.
 - **A certificate of your own isn't possible.**  Its private key would have to come through the user data, which people in your cloud account can read, or lie on the disk.  Then the key in the evidence would no longer be one that only this image has.
 
 ## In the image
 
-[platform/tls.asm](../platform/tls.asm), or [tls.s](../../../aarch64/baremetal/platform/tls.s) on ARM64, stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others.
+[platform/tls.asm](../../x86/baremetal/platform/tls.asm), or [tls.s](../../aarch64/baremetal/platform/tls.s) on ARM64, stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others.
 
 - Everything on the port is HTTPS, and `tie start` looks for it on 8443.  Nothing goes out in the clear, and plain HTTP gets no answer.
-- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement ([ATTESTATION.md](../../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
+- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement ([ATTESTATION.md](../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
 - **Trust the key, not the certificate's name.**  The certificate names the image's own address, the one that the cloud's metadata service says it has on the outside, and `localhost`.
 - The console says the key's SHA-256: `tls: the key's SHA-256: HEX`.  For an image that nobody signs for, on Azure or Google Cloud, that's how its owner knows the key.
 - Random numbers come from the CPU: RDSEED or RDRAND, on ARM64 RNDRRS or RNDR.  An ARM64 CPU without them, such as Graviton2, gets 128 bytes from the UEFI firmware before boot services end (`EFI_RNG_PROTOCOL`), and HACL\*'s HMAC_DRBG makes the rest from those.  The console says which it is.  Without either, or on x86-64 without AES-NI, the image stops and says so.
 - Up to four handshakes go on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.  So a new connection waits for two steps or more while the engine works, and that wait isn't taken off its time.
-- With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../../docs/ATTESTATION.md#evidence-without-a-token)).
+- With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../docs/ATTESTATION.md#evidence-without-a-token)).
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A client has 30 seconds for its hello, its answer to the handshake and the request, and as many again for each of the two times that it waits for the server: 90 at the most.
 - A client that sends more than 32 records without text, such as new keys over and over, is refused.
 - When a connection ends, its memory is cleared, and its request too, in both places where it was.  The stack is cleared after every call into rustls and HACL\*.  The answer's text and what the engine keeps of a conversation are in the engine's memory, as in the images without HTTPS.

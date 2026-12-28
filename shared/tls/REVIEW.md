@@ -10,7 +10,7 @@ git clone https://github.com/jpr5/llm.asm && cd llm.asm
 
 If you find something that could be used against a server, please tell Jordan Ritter directly, not in a public issue.
 
-[README.md](README.md) says what it is made of.  In one sentence: rustls speaks TLS 1.3, HACL\* does the crypto, and ours connects them to the image: 1,000 lines of Rust in [src](src), and 750 in assembly, once for x86-64 ([platform/tls.asm](../platform/tls.asm)) and once for ARM64 ([tls.s](../../../aarch64/baremetal/platform/tls.s)), function by function the same.
+[README.md](README.md) says what it is made of.  In one sentence: rustls speaks TLS 1.3, HACL\* does the crypto, and ours connects them to the image: 1,000 lines of Rust in [src](src), and 750 in assembly, once for x86-64 ([platform/tls.asm](../../x86/baremetal/platform/tls.asm)) and once for ARM64 ([tls.s](../../aarch64/baremetal/platform/tls.s)), function by function the same.
 
 ## What it has to hold
 
@@ -29,7 +29,7 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 - *Failures*: every return value of HACL\* is looked at or can't fail by its contract.  Is that so?  An X25519 result of zero is refused (`x25519`).
 - *Filling up* (`filled`): records are padded to multiples of 512 bytes.  The time of each streamed word still shows.
 
-**2. The way out of a fault: `tls_guard` and `tls_abort` in [platform/tls.asm](../platform/tls.asm).**  Rust can't go on after a panic or without memory, so `tls_abort` puts the stack back to where the call began, over all of Rust's frames, without running their destructors.  Then the connection is reset and its memory starts over.
+**2. The way out of a fault: `tls_guard` and `tls_abort` in [platform/tls.asm](../../x86/baremetal/platform/tls.asm).**  Rust can't go on after a panic or without memory, so `tls_abort` puts the stack back to where the call began, over all of Rust's frames, without running their destructors.  Then the connection is reset and its memory starts over.
 - Is there anything outside the connection's own memory that such a call leaves half done?  The server's settings are shared.  Their reference count stays one too high after every connection, not only after a fault: a connection's memory is thrown away as a whole, and `tls_drop` is never called.
 - Can `tls_guard` be entered twice?  Everything runs on one core, and no interrupt handler calls it.
 - After each call it clears 16 kB of the stack, where HACL\* leaves expanded keys, and a signature its nonce.  Is that all that a call uses?  `make test-tls` looks.
@@ -39,17 +39,17 @@ The cloud's operator is another matter.  On a confidential VM the memory is encr
 **3. Our allocator: `tls_alloc`, `tls_free`, `pool_use`, in the same file.**  A list of blocks in 96 kB for each connection, with headers of 16 bytes and no checks of them.  Freed blocks keep what they had until the connection ends, when all of it is set to zero.
 
 **4. Random numbers: `tls_random`.**  RDSEED, or RDRAND when that has nothing; on ARM64 RNDRRS, or RNDR.  Zeros, all ones and the same word twice are refused.  Without either instruction an x86-64 image has no key, and stops.
-- *An ARM64 CPU without RNDR* (Graviton2): `firmware_seed` in [tls.s](../../../aarch64/baremetal/platform/tls.s) asks the UEFI firmware twice for 64 bytes (`EFI_RNG_PROTOCOL`, its default algorithm), before boot services end.  They seed HACL\*'s HMAC_DRBG with SHA-256 ([src/drbg.rs](src/drbg.rs)), 96 bytes as the entropy and 32 as the nonce.  How good they are is the firmware's word, which the cloud makes.  Is that check of them (no word 0, all ones or there twice) worth anything?
+- *An ARM64 CPU without RNDR* (Graviton2): `firmware_seed` in [tls.s](../../aarch64/baremetal/platform/tls.s) asks the UEFI firmware twice for 64 bytes (`EFI_RNG_PROTOCOL`, its default algorithm), before boot services end.  They seed HACL\*'s HMAC_DRBG with SHA-256 ([src/drbg.rs](src/drbg.rs)), 96 bytes as the entropy and 32 as the nonce.  How good they are is the firmware's word, which the cloud makes.  Is that check of them (no word 0, all ones or there twice) worth anything?
 - *No new entropy after that.*  HACL\* wants a new seed after 1,024 answers, and gets 48 bytes of the generator's own.  Its state is in memory as long as the server runs: whoever reads it knows the keys of all later connections, where with RNDR he'd know those that are open.
 - A hypervisor can be set up to answer these instructions itself.  On AWS that is part of trusting AWS.  What about AMD SEV-SNP and Intel TDX?
 
-**5. The link between the key and the evidence.**  `tls_key` makes the key before the firmware's services end.  SHA-256 of its public half (SubjectPublicKeyInfo) is the last measurement: [platform/attest.asm](../platform/attest.asm) for confidential VMs, [platform/nitro.asm](../platform/nitro.asm) and ARM64's [nitro.s](../../../aarch64/baremetal/platform/nitro.s) for AWS.  A GPU's image measures only after it has read the model, when the firmware is gone.  The checks are `BeforeTLS` in `server/internal/attest/evidence.go`, and `TLSKey` in `server/internal/attest/verify/verify.go`.
+**5. The link between the key and the evidence.**  `tls_key` makes the key before the firmware's services end.  SHA-256 of its public half (SubjectPublicKeyInfo) is the last measurement: [platform/attest.asm](../../x86/baremetal/platform/attest.asm) for confidential VMs, [platform/nitro.asm](../../x86/baremetal/platform/nitro.asm) and ARM64's [nitro.s](../../aarch64/baremetal/platform/nitro.s) for AWS.  A GPU's image measures only after it has read the model, when the firmware is gone.  The checks are `BeforeTLS` in `server/internal/attest/evidence.go`, and `TLSKey` in `server/internal/attest/verify/verify.go`.
 - Is there evidence that passes and names a key which isn't the image's?
 - Evidence for one answer (`receipt=`) needs the token.  `tie start` sends it on a new connection, but only to the key that has just passed (`verifyWith` in `server/cmd/tie/main.go`).  `tie verify --attest URL --receipt FILE --insecure-tls` doesn't know that key: it sends the token before the check, and warns.
 - Somebody with a machine of their own that runs the same image has good evidence for their key.  Only `--machine-id` tells the machines apart, and `tie start` gives it.  Without it `tie verify` warns, and doesn't write `server.crt`.  Is that enough?
-- The certificate vouches for nothing.  It names the machine's address, and on the outside the one that the cloud's metadata service says (`md_public` in [platform/metadata.asm](../platform/metadata.asm)).
+- The certificate vouches for nothing.  It names the machine's address, and on the outside the one that the cloud's metadata service says (`md_public` in [platform/metadata.asm](../../x86/baremetal/platform/metadata.asm)).
 
-**6. Strangers before the token.**  32 connections in all and 16 from one address, four handshakes in each round of the server, 32 records without text for each connection, 30 seconds for each wait.  `tls_turn`, `tls_pump`, and `QUIET` in [src/lib.rs](src/lib.rs).  Two addresses can still keep the 32 places busy ([SECURITY.md](../../../docs/SECURITY.md#what-is-not-defended)).
+**6. Strangers before the token.**  32 connections in all and 16 from one address, four handshakes in each round of the server, 32 records without text for each connection, 30 seconds for each wait.  `tls_turn`, `tls_pump`, and `QUIET` in [src/lib.rs](src/lib.rs).  Two addresses can still keep the 32 places busy ([SECURITY.md](../../docs/SECURITY.md#what-is-not-defended)).
 
 **7. rustls as we use it.**  The audit that rustls names (Cure53) is from 2020.  We use 0.23.49, without its standard library and through its unbuffered interface, which is newer than that audit and less used than the ordinary one.  `tls_step` in [src/lib.rs](src/lib.rs) drives it, one record at a time.
 

@@ -16,7 +16,7 @@
 # Compared so far: x86-64 with Ubuntu 24.04.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-BUILD=${BUILD:-$here/../../../build/tls}
+BUILD=${BUILD:-$here/../../build/tls}
 mkdir -p "$BUILD"
 BUILD=$(cd "$BUILD" && pwd)
 pins=$here/sources.pins
@@ -37,7 +37,7 @@ for_arch() { # x86_64|aarch64: whose compiler x is
 die() { echo "tls/build.sh: $*" >&2; exit 1; }
 
 TLS_ARCHIVES=$BUILD/dl
-# shellcheck source=x86/baremetal/tls/get.sh
+# shellcheck source=shared/tls/get.sh
 . "$here/get.sh"
 
 cargo() { # with nothing of the user's
@@ -201,7 +201,7 @@ image)
 	check
 	lib "$2.o"
 	if [ "$arch" = aarch64 ]; then
-		p=$here/../../../aarch64/baremetal/platform
+		p=$here/../../aarch64/baremetal/platform
 		# shellcheck disable=SC2086
 		"${AS:-as}" -march=armv8.2-a --defsym BM_TLS=1 ${TLS_IMAGE_DEFS:-} -I"$p" "$p/tls.s" -o "$2.asm.o"
 		objcopy --globalize-symbol=g_tls "$2.asm.o"
@@ -209,7 +209,7 @@ image)
 		"${CC:-cc}" -O1 -g -Wall -Wextra -no-pie -z noexecstack -o "$2" "$here/tests/tls_image.c" "$2.on.o" "$2.asm.o" "$2.o" -lssl -lcrypto
 		exit
 	fi
-	p=$here/../platform
+	p=$here/../../x86/baremetal/platform
 	nasm -f elf64 -DBM_CVM -DBM_TLS -I"$p/" "$p/tls.asm" -o "$2.asm.o"
 	objcopy --globalize-symbol=g_tls "$2.asm.o"
 	nasm -f elf64 "$here/tests/tls_image.asm" -o "$2.on.o"

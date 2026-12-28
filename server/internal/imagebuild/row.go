@@ -618,7 +618,7 @@ func (r *Row) texts(form, folder, manifest string) (string, error) {
 // gpuDisk is the no-OS GPU disk image: the boot file first (its sha256 goes into the manifest), then
 // the licences with that manifest, then the disk.
 func (r *Row) gpuDisk(family string, m *Object, engine string) error {
-	https, dir, suffix := env("NOOS_HTTPS", "1"), family+"-https", "" // 0: without HTTPS (x86/baremetal/tls)
+	https, dir, suffix := env("NOOS_HTTPS", "1"), family+"-https", "" // 0: without HTTPS (shared/tls)
 	if https != "1" {
 		dir, suffix = family, "-http"
 	}

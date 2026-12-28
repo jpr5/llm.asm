@@ -392,7 +392,7 @@ What this page says of those holds for them. A GPU adds:
 
 The images without an operating system have HTTPS of their own, from v0.9.0 on: those for x86-64 and ARM64 CPUs, for confidential VMs and for NVIDIA GPUs on AWS.
 
-**Nobody outside has reviewed this code yet.**  The protocol is [rustls](https://github.com/rustls/rustls) and the crypto is [HACL\*](https://github.com/hacl-star/hacl-star), but what connects them to the image is ours: 1,000 lines of Rust, and 750 of assembly for each kind of CPU.  [What it's made of](../x86/baremetal/tls/README.md), and [what a reviewer should look at](../x86/baremetal/tls/REVIEW.md).
+**Nobody outside has reviewed this code yet.**  The protocol is [rustls](https://github.com/rustls/rustls) and the crypto is [HACL\*](https://github.com/hacl-star/hacl-star), but what connects them to the image is ours: 1,000 lines of Rust, and 750 of assembly for each kind of CPU.  [What it's made of](../shared/tls/README.md), and [what a reviewer should look at](../shared/tls/REVIEW.md).
 
 - **It keeps out others on the way.**  They can't read or change the token, the chats or the answers.
 - **You have to know whose key it is.**  The image makes a new one at each start, and no authority signs it.  `tie start` and `tie verify` compare it with the one in the evidence, which AWS, AMD or Intel signs.  An ordinary image on Azure or Google Cloud has no evidence.  It prints its key's SHA-256 on the console, which only your cloud account can read.  A client that checks neither can't tell your server from somebody in between.

@@ -1,4 +1,4 @@
-  Built with HTTPS (x86/baremetal/tls), the no-OS image also links:
+  Built with HTTPS (shared/tls), the no-OS image also links:
   HACL* (https://github.com/hacl-star/hacl-star, commit
   f557259007db9933442dde10aa995c1b00bd3446), unmodified: SHA-256, HMAC, HKDF,
   X25519 and ECDSA on P-256; for x86-64 AES-128-GCM, for ARM64

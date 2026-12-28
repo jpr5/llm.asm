@@ -32,7 +32,7 @@
 #   VERSION, REVISION   the release and the commit (tie sets both);
 #                       REVISION's default: this checkout's
 #   NOOS_HTTPS=0        without HTTPS, on HTTP_PORT (8080).  By default the image has HTTPS of its
-#                       own (bm.sh; x86/baremetal/tls), on port 8443, where tie start looks for it
+#                       own (bm.sh; shared/tls), on port 8443, where tie start looks for it
 #   EXTRA_CFG="key=value ..." (no token= there)
 #   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG
 # Needs what bm.sh needs, and mkfs.fat, mtools, sgdisk; go (tie-crc) or

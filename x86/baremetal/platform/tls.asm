@@ -1,6 +1,6 @@
 ; ============================================================================
 ; tls.asm -- HTTPS between tcp.asm and http.asm, in images built with BM_TLS.
-; The protocol is rustls and the crypto is HACL* (x86/baremetal/tls, linked as
+; The protocol is rustls and the crypto is HACL* (shared/tls, linked as
 ; one object). This file gives them memory, random bytes, the time and a way out, and
 ; carries the bytes:
 ;

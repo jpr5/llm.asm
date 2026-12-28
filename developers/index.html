@@ -339,7 +339,7 @@ shasum -a 256 -c $F.tar.gz.sha256 &amp;&amp; tar xzf $F.tar.gz &amp;&amp; $F/bin
 
     <div class="cloud" id="cloud">
       <h3>Boot the image on a cloud, with no operating system</h3>
-      <p class="cloud-intro">Public images for ARM64 and x86-64 on AWS, Azure and Google Cloud, kept for the ten newest releases. The commands find the newest release by name, so they keep working as releases ship. The image reads its token from <code>TIE_TOKEN</code> in the user data and refuses every <code>/v1/</code> request without one.</p>
+      <p class="cloud-intro">Public images for ARM64 and x86-64 on AWS, Azure and Google Cloud, kept for the ten newest releases. The commands find the newest release by name, so they keep working as releases ship. The image reads its token from <code>TIE_TOKEN</code> in the user data and refuses every <code>/v1/</code> request without one. It answers with <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">HTTPS of its own</a> on port 8443.</p>
       <div class="cloud-tabs" role="tablist" aria-label="Cloud">
         <button type="button" role="tab" id="tab-aws" aria-controls="pane-aws" aria-selected="true">AWS</button>
         <button type="button" role="tab" id="tab-azure" aria-controls="pane-azure" aria-selected="false" tabindex="-1">Azure</button>
@@ -365,7 +365,7 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
 az group create -n tie -l westus2
 az network nsg create -g tie -n tie-nsg
 az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
-  --destination-port-ranges 8080 --source-address-prefixes "$(curl -fsS https://checkip.amazonaws.com)/32"
+  --destination-port-ranges 8443 --source-address-prefixes "$(curl -fsS https://checkip.amazonaws.com)/32"
 az vm create -g tie -n tie --size Standard_D2ps_v7 \
   --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-4b-q4_k_m-arm64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false --disk-controller-type NVMe \
@@ -377,7 +377,7 @@ az vm create -g tie -n tie --size Standard_D2ps_v7 \
       <div class="cloud-pane" role="tabpanel" id="pane-gcp" aria-labelledby="tab-gcp">
         <div class="cmd">
           <pre tabindex="0"><code id="gcp-cmd">TOKEN=$(openssl rand -hex 24); echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
-gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \
   --source-ranges "$(curl -fsS https://checkip.amazonaws.com)/32"
 gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
   --image-family tie-qwen3-4b-q4-k-m-arm64 --image-project tie-release-images \
@@ -387,7 +387,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
         </div>
         <p class="cloud-note">From the project <code>tie-release-images</code>, open to every Google Cloud user: one image family per model and architecture, and the family gives the newest release.</p>
       </div>
-      <p class="cloud-more">Then call it with <code>Authorization: Bearer $TOKEN</code>. <a href="/models/qwen3/">The full recipes</a>, with x86-64, waiting for the model to load, and teardown.</p>
+      <p class="cloud-more">Then call <code>https://ADDRESS:8443</code> with <code>Authorization: Bearer $TOKEN</code>. The machine makes its key at each start, and its console names it. <a href="/models/qwen3/">The full recipes</a> check that key, and have x86-64, waiting for the model to load, and teardown.</p>
     </div>
 
     <div class="cloud" id="gpu">
@@ -402,7 +402,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
   -e API_KEY=$TOKEN -e TIE_EXACT=1 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V</code></pre>
           <button class="copy" type="button" data-copy="gpu-run">Copy</button>
         </div>
-        <p class="console-note">Then call it with <code>Authorization: Bearer $TOKEN</code>.  It runs as an ordinary user, with no CUDA in the image, and answers one request at a time.  Answers can <a href="https://github.com/jpr5/llm.asm/blob/main/docs/STRUCTURED.md#on-a-gpu">follow a JSON Schema</a>, as on a CPU.  In exact mode it gives <a href="#receipts">receipts</a> too.  Tested on the A10G, L4 and L40S.</p>
+        <p class="console-note">Then call it with <code>Authorization: Bearer $TOKEN</code>.  It runs as an ordinary user, with no CUDA in the image, and by itself answers one request at a time.  <code>-e SLOTS=8</code> lets it answer eight side by side.  Answers can <a href="https://github.com/jpr5/llm.asm/blob/main/docs/STRUCTURED.md#on-a-gpu">follow a JSON Schema</a> or <a href="https://github.com/jpr5/llm.asm/blob/main/docs/TOOLS.md">call your functions</a>, as on a CPU.  In exact mode it gives <a href="#receipts">receipts</a> too.  Tested on the A10G, L4 and L40S.</p>
         <p class="console-note" id="gpu-models"><strong>A larger model.</strong>  These containers download it at the first start and check it.  Add <code>-v tie-models:/models</code> to the command, so that it stays, and put the tag in.</p>
         <div class="gpu-models"><table>
           <thead><tr><th>Model</th><th>Tag</th><th>Download</th><th>Runs on</th><th>Exact mode on</th></tr></thead>
@@ -416,7 +416,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
             <tr><td>Qwen4-35B-A3B</td><td><code>gpu-qwen4-35b-a3b-ud-iq4_xs-$V</code></td><td>32.0 GB</td><td>A10G, L4, L40S</td><td>all three</td></tr>
           </tbody>
         </table></div>
-        <p class="console-note">Qwen4 takes contexts of up to 32,768 tokens on the A10G and L4.  Meta's <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md">usage policy</a> applies to Muse Glimmer.</p>
+        <p class="console-note">Qwen4 takes contexts of up to 32,768 tokens.  Meta's <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md">usage policy</a> applies to Muse Glimmer.</p>
         <p class="console-note"><strong>Another model.</strong>  <code>tie build</code> makes the same container from a standard GGUF file: other sizes of Qwen3 and Qwen3.5, Qwen2.5, Llama 3.x, Mistral v0.3, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, Qwen3-Embedding or Qwen3-Reranker, in fast or exact mode.  Qwen2.5-0.5B runs from its 8-bit file.  Mixtures of experts run too: Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B, in fast or exact mode.</p>
         <div class="cmd">
           <pre tabindex="0"><code id="gpu-cmd">tie build model.gguf --name NAME --base REPO@COMMIT --license FILE \
@@ -433,11 +433,11 @@ docker run -d --name tie --gpus all -p 8080:8080 \
       <p class="cloud-intro">In your own AWS account, on an A10G, L4 or L40S.  TIE runs on it and nothing else: no operating system, and nobody can log in.  AWS vouches for the image, the model and each answer.</p>
       <div class="console">
         <div class="cmd">
-          <pre tabindex="0"><code id="gpu-proof-run">tie start aws --gpu g6.xlarge --plain-http --model gpt-oss-20b --name tie-gpu</code></pre>
+          <pre tabindex="0"><code id="gpu-proof-run">tie start aws --gpu g6.xlarge --model gpt-oss-20b --name tie-gpu</code></pre>
           <button class="copy" type="button" data-copy="gpu-proof-run">Copy</button>
         </div>
-        <p class="console-note">Or <code>qwen3-4b</code>, <code>qwen3.5-4b</code>, <code>gemma-4-26b-a4b-it</code>, and <code>qwen3.8-27b</code> on a <code>g6e.xlarge</code>.  It says what an hour costs before it creates anything, checks the machine and its first answer, and prints a <code>curl</code> command for yours.  <code>tie stop tie-gpu</code> deletes it.</p>
-        <p class="console-note">It's AWS's word, not a chip maker's, and the connection isn't encrypted yet.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md">Step by step, with what the proof leaves open</a></p>
+        <p class="console-note">Or <code>qwen3-4b</code>, <code>qwen3.5-4b</code>, <code>gemma-4-26b-a4b-it</code>, <code>qwen4-35b-a3b</code>, <code>muse-glimmer-1.5-30b</code>, and <code>qwen3.8-27b</code> on a <code>g6e.xlarge</code>.  It says what an hour costs before it creates anything, checks the machine and its first answer, and prints a <code>curl</code> command for yours.  <code>tie stop tie-gpu</code> deletes it.</p>
+        <p class="console-note">It's AWS's word, not a chip maker's.  The connection is HTTPS, and <code>tie</code> compares the machine's key with the proof before it sends the token.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTED-GPU.md">Step by step, with what the proof leaves open</a></p>
       </div>
     </div>
 
@@ -503,7 +503,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>Several requests at once on NVIDIA GPUs</strong> <span>Today a GPU answers one at a time, and the rest wait their turn.</span></li>
+          <li class="soon"><strong>Ready-made images with no operating system for NVIDIA Blackwell</strong> <span>Today you make one yourself, with <code>tie build</code>.</span></li>
           <li><strong>Proof from the chip makers for a GPU server</strong> <span>On NVIDIA's Blackwell cards in confidential mode, with memory that the cloud provider can't read.</span></li>
         </ol>
         <p class="road-after">Need something that isn't here?  <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
@@ -611,7 +611,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">Qwen4-35B-A3B</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">from source</span></span></td>
-          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">32,768 tokens on the A10G and L4</span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">up to 32,768 tokens</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -684,7 +684,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
     </table>
     <p class="bp-after">NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B and Qwen3.5-4B in our tests, and we're working on its speed.</p>
     <h3 id="bp-ways">Ways to Run It</h3>
-    <p class="bp-caption" id="bp-ways-caption">A no-OS image boots straight into TIE, with no operating system under it.</p>
+    <p class="bp-caption" id="bp-ways-caption">A no-OS image boots straight into TIE, with no operating system under it.  It speaks HTTPS.</p>
     <table class="bp-grid bp-cols-4" role="table" aria-labelledby="bp-ways" aria-describedby="bp-ways-caption">
       <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Form</th><th role="columnheader" scope="col">AWS</th><th role="columnheader" scope="col">Google Cloud</th><th role="columnheader" scope="col">Azure</th><th role="columnheader" scope="col">Your own hardware</th></tr></thead>
       <tbody role="rowgroup">
@@ -759,16 +759,23 @@ docker run -d --name tie --gpus all -p 8080:8080 \
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
         <tr role="row">
+          <th role="rowheader" scope="row">Tools for agents</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">not for every model</span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">container, not for every model</span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
           <th role="rowheader" scope="row">Several requests at once</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">not for mixtures of experts</span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">container, with SLOTS set</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">Keeps the start of a conversation</th>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">container, with prompt_cache_key</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>

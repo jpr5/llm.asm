@@ -253,7 +253,7 @@ func (s *shape) volta() string {
 // blackwell is the same for a Blackwell card.
 func (s *shape) blackwell() string {
 	switch {
-	case s.arch == "gemma4" && s.dim == 2816 && s.onlyTypes("F32", "Q4_K", "Q8_0"):
+	case s.arch == "gemma4" && s.dim == 2816 && s.onlyTypes("F32", "Q4_K", "Q5_1", "Q8_0"):
 		return "fast and exact mode, on an RTX PRO 4500 alone"
 	case s.arch != "qwen3" && s.arch != "qwen35" && s.arch != "qwen35moe" || !s.onlyTypes("F32", "Q4_K", "Q6_K"):
 		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are, and Gemma 4 26B-A4B's UD-Q4_K_M)"

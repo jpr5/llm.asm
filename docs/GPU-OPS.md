@@ -1984,6 +1984,90 @@ Off a GPU: `tests/exact/gpu/audit_sm120.py` (upstream's SM120 latency and
 scoreboard checks on the pack's kernels; needs nvdisasm) and
 `scripts/gpu/trace/link120.sh` with `cmp.py` (launch streams against sm86's).
 
+### The SM90 build (Hopper)
+
+For NVIDIA's H100 and H200.  **No card has run it yet.**  So the container refuses such a GPU and names the switch that
+starts it all the same: `TIE_HOPPER=t`.  Its answers are unproven until somebody has run
+[the card job](#trying-it-on-a-card) below.
+
+`scripts/gpu/ops_sm90.sh` builds the SM120 pack once more, from the same sources, with `-DSASS_SM90` on top.  The result
+is `build/gpu/ops_sm90/tieops`, a Linux test program, and `tops.blob`, one more pack in the container's `tie-gpu`
+(`PACK_SM90`).  `gpu/bm/linux/family.asm` asks the driver for the chip's architecture (`gpu_arch`, `linux/arch.asm`) when a
+GPU has none of the compute classes that the other packs use.
+
+**What the driver calls it**, read in NVIDIA's sources, not seen on a card:
+
+| | Hopper | where it stands |
+|---|---|---|
+| compute class | CBC0 | [class list](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/src/nvidia/generated/g_gpu_class_list.c), GH100 |
+| copy class | C8B5 | the same |
+| channel | C56F (C86F is there too) | the same |
+| doorbell page | C661, through BAR1 as on Blackwell | the same |
+| launch descriptor | QMD v04_00, 384 bytes (v03_00 is defined too) | [clcbc0qmd.h](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/compute/clcbc0qmd.h) |
+| shader model | 9.0 | [ctrl2080gr.h](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080gr.h) |
+| architecture | 0x180 | [ctrl2080mc.h](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080mc.h) |
+| registers, shared memory | 65,536 registers a core, up to 255 a thread; up to 227 KB of shared memory a block | [tuning guide](https://docs.nvidia.com/cuda/hopper-tuning-guide/index.html) |
+
+The classes are the same in the open drivers 535.309.01, 550.163.01, 570.211.01, 580.196.11, 595.112.13, 610.57.04 and
+620.85.02.  By their structures, 550 and later should work.  535 doesn't: its call that maps memory for the GPU
+(`UVM_MAP_EXTERNAL_ALLOCATION`) has a shorter structure than the one we send.  80 GB of memory needs nothing new: a
+Blackwell card with 96 GB goes the same way, in pages of 2 MiB.
+
+**What differs from SM120.**  Code for SM86 doesn't run on Hopper as it is, and Blackwell's nearly does:
+
+- `scripts/gpu/sass_sm90.py` edits the build's copy of the kernels, and stops if a line isn't the one it knows.  The zero
+  uniform register is 63, not 255.  The atomic counter has another form.  There is no 256-bit load.
+- Blackwell's hints for its L2 cache are plain loads and stores here.  What they would do on Hopper isn't known, so a
+  prompt may be slower than it could be.
+- `encoders/qmd3.asm` writes QMD v04 from the table `qmd_v4_table.inc`, which `scripts/gpu/qmd_v4_table.py` makes from
+  NVIDIA's header.
+- The register limit is Blackwell's, two registers of the card's own a thread included.  NVIDIA's compiler counts them for
+  Hopper the same way.
+- The timing between instructions is Blackwell's.  In small programs of our own that NVIDIA's compiler scheduled for each
+  chip, Hopper's distances were SM86's and nowhere longer than Blackwell's.
+
+| model (Q4_K_M) | with `TIE_HOPPER=t` |
+|---|---|
+| dense Qwen3 and Qwen3.5 | start, in fast and exact mode |
+| all others | as on a Blackwell card that hasn't run them ([above](#the-sm120-build-blackwell)); not checked for Hopper, but that the engine refuses Qwen3.5-35B-A3B's kind in exact mode |
+
+**What was checked without a card:**
+
+- `make test-gpu-hopper`: every kernel is Blackwell's, instruction by instruction, but for the forms above.  Every form is one
+  that Hopper has.  Each launch descriptor of a small Qwen3 file has its values in NVIDIA's fields for v04.  The
+  container's engine refuses the GPU without the switch, and with it makes the launches that `tieops` makes.
+- `make test-exact-gpu-hopper`: small Qwen3 and Qwen3.5 files on the emulator, which reads Hopper's own bytes here.  Exact
+  mode's logits are the CPU engine's, byte for byte.  Qwen3's fast mode is as near to them as on SM86.
+- The checks for registers that are read too early (`audit_sm120.py`) find the same in this pack as in Blackwell's.
+- NVIDIA's disassembler (`nvdisasm` 13.5.76, `-b SM90`) reads each instruction of the pack, some 314,000, as a form of
+  Hopper's.  It found one that our emulator had let pass, the atomic counter's.  `ptxas` 13.5.79 made the small programs for the
+  distances and the register counts.  Both are NVIDIA's, under the CUDA licence.  They ran on a build machine as checking
+  tools, and nothing of theirs is in this repository or in our images.
+
+The emulator is our reading of NVIDIA's documents and compiler.  It can't show what the hardware does with a launch, how
+long an instruction really takes, or how fast anything is.  Not covered at all: MIG, more than one GPU, NVLink, confidential
+mode ([what that needs](GPU-CC.md#hopper-h100-and-h200)) and an H200's larger memory.
+
+#### Trying it on a card
+
+`python3 scripts/gpu/hopper_card.py` writes one file, `build/gpu/hopper-card.pyz`.  It needs an x86-64 Linux machine with an H100
+or H200, NVIDIA's driver from 550 on and Python 3.8.  No root, no CUDA, no container:
+
+```
+python3 hopper-card.pyz                  # everything; it stops itself before 20 minutes
+python3 hopper-card.pyz --model FILE     # with Qwen3-4B-Q4_K_M.gguf already there (2.5 GB, else from Hugging Face)
+python3 hopper-card.pyz --no-model       # the kernels alone, no download
+```
+
+It starts with one launch.  Then it plays three small models launch by launch and compares every byte that comes back.
+After that Qwen3-4B has to give its five recorded answers in exact mode, and the speed of both modes is measured.  At the
+first launch without an answer it stops, and says which kernel it was.  At the end there is one file to send back,
+`hopper-card-DATE.tgz`, with the logs, the card's name and the driver's version, and without host name, address or serial number.
+
+`--rehearse` builds the same file for a machine without a card: a stand-in takes the launches, reads the descriptors at the
+bits of NVIDIA's header, and runs the kernels on the emulator (`gpu/hopper/tests/`).  It can also refuse QMD v04, leave a
+launch without an answer or change one bit, to see that the job notices.
+
 ## Backends
 
 What an encoder gives the runtime (NVIDIA: `encoders/qmd3.asm`; it uploads

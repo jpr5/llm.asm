@@ -16,11 +16,19 @@
 # nvrm.asm's doorbell and the Qwen3.5 attention's KV head are changed in the
 # staging tree (scripts/gpu/nvrm_sm120.py, scripts/gpu/kv_group.py), and the prompt GEMMs over a mixture's
 # experts have the next rows come into the L2 cache (scripts/gpu/moe_ahead.py).
+# SM120_ISA=sm90 (scripts/gpu/ops_sm90.sh): the same for Hopper, in build/gpu/ops_sm90: Blackwell's sources with Hopper's
+# forms (sass_sm90.py), driver classes (nvrm_sm90.py) and launch descriptor (encoders/qmd_v4_table.inc)
 # NVRM120_DOORBELL=read or bar0: its other forms, for a test on a card; PACK_DEFS=-DAH120_OFF: without those rows
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
-out=$top/build/gpu/ops_sm120
-src=$top/build/gpu/ops_sm120-src
+isa=${SM120_ISA:-sm120}
+case $isa in
+sm120) def=-DSASS_SM120 q35def=$def ;;
+sm90)  def="-DSASS_SM120 -DSASS_SM90" q35def="$def -DNO_D6_L2_PIN" ;;
+*) echo "ops_sm120.sh: SM120_ISA is sm120 or sm90" >&2; exit 2 ;;
+esac
+out=$top/build/gpu/ops_$isa
+src=$top/build/gpu/ops_$isa-src
 rm -rf "$src" "$out"
 mkdir -p "$src" "$out"
 cp -R "$top/00-engine" "$src/00-engine"
@@ -31,13 +39,17 @@ sh_=$src/shared
 
 # 1. upstream's objects
 python3 "$top/scripts/gpu/nvrm_sm120.py" "$dense/nvrm.asm" "${NVRM120_DOORBELL:-bar1}"
-make -s -C "$dense" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
+if [ "$isa" = sm90 ]; then
+	python3 "$top/scripts/gpu/nvrm_sm90.py" "$dense/nvrm.asm"
+	python3 "$top/scripts/gpu/sass_sm90.py" "$dense" "$q35"
+fi
+make -s -C "$dense" SASS_DEFINES="$def" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
 python3 "$top/scripts/gpu/moe_ahead.py" "$q35"
-make -s -C "$q35" SASS_DEFINES=-DSASS_SM120 build/kernels.o
+make -s -C "$q35" SASS_DEFINES="$q35def" build/kernels.o
 ma=$src/00-engine/kernels/sm86/multi-arch
-make -s -C "$ma" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/kernels_moe.o
+make -s -C "$ma" SASS_DEFINES="$def" build/kernels_sm86.o build/kernels_moe.o
 d=$dense/build
 # The Qwen3.5 engine's kernels share names with the dense image's: q35_*;
 # the multi-architecture engine's (Qwen3-30B-A3B's attention and experts): ma_*
@@ -53,15 +65,15 @@ nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
 # (OPS_BIG: prompts in chunks of up to 2,048 tokens, prog.asm rows_max; STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
 nasm -Werror -f elf64 -DOPS_BIG $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
-nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
+nasm -Werror -f elf64 $def $inc -I"$ops/encoders/" -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)
-nasm -E -DSASS_SM120 ${PACK_DEFS:-} $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -E $def ${PACK_DEFS:-} $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/ops_pack.o" "$out/ops_pack.i"
 rm "$out/ops_pack.i"
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
-nasm -Werror -f elf64 -DSASS_SM120 -DCC_HOST $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 $def -DCC_HOST $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 nasm -Werror -f elf64 -o "$out/cc_client.o" "$top/gpu/bm/cc/client.asm"	# a card in confidential mode
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/sm120_absent.o $out/tok.o $out/programs.o \
 	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"

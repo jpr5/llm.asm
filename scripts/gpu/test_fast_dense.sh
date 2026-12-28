@@ -12,6 +12,7 @@
 # Prompts: 3 tokens and a generated one (the GEMVs), 40 (the GEMMs), 140 (two of their tiles of 64 x 128) and 140 in
 # chunks of 72, a second chunk past the first's keys. (The phi3 file has 1,024 tokens.)
 # CARD=l4 or l40s: as that card (default: an A10G); its choice of tiles goes by the number of SMs.
+# PACK=sm90: Hopper's build, launches and kernels both (SMS=132).
 # CPU_ENGINE=FILE: the CPU engine (default build/asm-llm, make inference); GGUF_DIR: where gen_gguf.py's files are
 # (default build/gguf, written if missing). Needs nasm, GNU ld, python3 with numpy, cc.
 set -eu
@@ -21,8 +22,14 @@ gg=${GGUF_DIR:-$top/build/gguf}
 cpu=${CPU_ENGINE:-$top/build/asm-llm}
 [ -x "$cpu" ] || { echo "test_fast_dense: no CPU engine at $cpu (make inference)"; exit 1; }
 mkdir -p "$out"
-sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+if [ "${PACK:-}" = sm90 ]; then
+	sh "$top/scripts/gpu/ops_sm90.sh" > "$out/ops90.log" 2>&1 || { tail -20 "$out/ops90.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-132} sh "$top/scripts/gpu/trace/link120.sh" ops90 "$out/tieops-trace" > /dev/null
+	export XEMU_ARCH=sm90 XEMU_SCHED=sm120
+else
+	sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+fi
 for n in 3 40 140; do seq -s , 300 5 $((300 + 5 * (n - 1))) > "$out/ids$n"; done
 rc=0
 for f in ${*:-qwen3 llama mistral qwen2 phi3 granite}; do

@@ -352,6 +352,19 @@ walk:
 %endif                                  ; +1024 of its slot; the v03 is at +0
     xor r12d,r12d
 .l:
+%ifdef TRACE_SHADOW                     ; (its v05 or v04 form: an H record; with TRACE_DATA)
+    mov byte [rel rec],'H'
+    lea rax,[rbx+1024]
+    mov [rel rec+8],rax
+    mov qword [rel rec+16],384
+    mov qword [rel rec+24],0
+    lea rsi,[rel rec]
+    mov edx,32
+    call twrite
+    lea rsi,[rbx+1024]
+    mov edx,384
+    call tdata
+%endif
     mov byte [rel rec],'L'
     mov [rel rec+8],rbx
     lea rsi,[rel rec]

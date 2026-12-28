@@ -63,7 +63,14 @@ default rel
 ; authored as v03 (QMD, constant bank 0 at +256) as on Ampere and Ada, and
 ; enc_end writes each one's v05 shadow at +1024 (qmd_to_v5, upstream's
 ; qmd_v5_table.inc); the chain links the shadows
+%ifdef SASS_SM90
+%include "qmd_v4_table.inc"             ; Hopper (class CBC0): the same with QMD v04_00, 384 B too
+%else
 %include "qmd_v5_table.inc"
+%define QMD5_MAJOR      5
+%define QMD5_REL0_ADDR  60              ; bytes: RELEASE_SEMAPHORE0_ADDR (bit 480, 40 wide)
+%define QMD5_REL0_PAYLOAD 68            ; ... _PAYLOAD (bit 544)
+%endif
 %define SLOT_SHIFT      11
 %define QMD5_OFF        1024
 %else
@@ -85,7 +92,9 @@ default rel
                                         ; ahead and nothing is mapped
 %define SM_REGS         65536           ; what an SM has for a launch's threads, each one's rounded up to eight:
 %ifdef SASS_SM120                       ; a launch that wants more ends with Xid 13 (docs/GPU-OPS.md)
-%define OWN_REGS        2               ; what the card adds to each thread's (qmd_to_v5)
+%define OWN_REGS        2               ; what the card adds to each thread's (qmd_to_v5).  Hopper (SASS_SM90) has the
+                                        ; same two numbers: 64K registers by NVIDIA's Hopper tuning guide, and ptxas
+                                        ; counts two for each thread beside those its program names.  No card has said so
 %else
 %define OWN_REGS        0
 %endif
@@ -781,7 +790,7 @@ enc_submit:
 %ifdef QMD_V02
     mov [rax+QMD_REL0_PAYLOAD_OFF],ecx
 %elifdef SASS_SM120
-    mov [rax+QMD5_OFF+68],rcx           ; v05 RELEASE_SEMAPHORE0_PAYLOAD (bit 544)
+    mov [rax+QMD5_OFF+QMD5_REL0_PAYLOAD],rcx
     lea rdi,[rax+QMD5_OFF+64]
     mov esi,32
     call fam_send
@@ -881,10 +890,10 @@ enc_turn:
     lea rdi,[rax+QMD5_OFF]
     mov rcx,[rel g_ctrl]
     add rcx,0x2040
-    mov [rdi+60],ecx                    ; RELEASE_SEMAPHORE0_ADDR (bit 480, 40 wide)
+    mov [rdi+QMD5_REL0_ADDR],ecx
     shr rcx,32
-    mov [rdi+64],cl
-    mov qword [rdi+68],1
+    mov [rdi+QMD5_REL0_ADDR+4],cl
+    mov qword [rdi+QMD5_REL0_PAYLOAD],1
     add rdi,32
     mov esi,64
     call fam_send
@@ -951,7 +960,7 @@ qmd_to_v5:
     add r9,6
     dec r10d
     jnz .row
-    or qword [r8+(QMD5_MAJOR_BIT >> 3)],(5 << (QMD5_MAJOR_BIT & 7))
+    or qword [r8+(QMD5_MAJOR_BIT >> 3)],(QMD5_MAJOR << (QMD5_MAJOR_BIT & 7))
     or qword [r8+(QMD5_TYPE_BIT >> 3)],(2 << (QMD5_TYPE_BIT & 7))
     movzx eax,word [r8+(QMD5_REGS_BIT >> 3)]
     mov ecx,eax

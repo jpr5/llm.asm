@@ -528,8 +528,10 @@ images did the same on an L4 (g6.xlarge) and an L40S (g6e.xlarge), and their
 receipts name the reference answers' tokens.  Not run: a host
 with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
-CPU server's answers too, 8 of 8), MIG.  An A100, H100 or T4
-is not supported: the engine says so and does not start.
+CPU server's answers too, 8 of 8), MIG.  An A100 or T4
+is not supported: the engine says so and does not start.  An H100 or H200 is
+refused too, because no card has run its kernels yet; `TIE_HOPPER=t` starts it
+for a test ([docs](../docs/GPU-OPS.md#the-sm90-build-hopper)).
 
 ### Images that download their model
 

@@ -73,6 +73,17 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 %include "sm120_absent.inc"
 extern pack_absent
 %define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
+; the cards that this build's choices know by their SM count, and the kind in the tables of cards that
+; have run a file (x_ran120, gm_ran120). Hopper (-DSASS_SM90: scripts/gpu/ops_sm90.sh) is none of them
+%ifdef SASS_SM90
+%define SMS_SPARK   -1
+%define SMS_4500    -1
+%define KIND_120    3
+%else
+%define SMS_SPARK   48                  ; a DGX Spark
+%define SMS_4500    82                  ; an RTX PRO 4500
+%define KIND_120    2
+%endif
 %endif
 ; a launch slot's size (the encoder's SLOT_BYTES): a row of several
 ; launches writes the n-th at its first slot + n * QSLOT
@@ -250,7 +261,9 @@ pack_images:
     dq kq128_start, kq128_end           ; the 128 x 128 prompt GEMMs (kq128_code.inc)
 pack_images_end:
 
-%ifdef SASS_SM120
+%ifdef SASS_SM90
+pack_name:      db "sm90", 0
+%elifdef SASS_SM120
 pack_name:      db "sm120", 0
 %else
 pack_name:      db "sm86", 0

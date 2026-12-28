@@ -67,6 +67,12 @@ if ARCH == "sm70":
     INC_DIRS = [V70 + "/", DENSE + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm70") + "/",
                 os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]
 
+# XEMU_ARCH=sm90: an SM90 build's own bytes (Hopper: scripts/gpu/ops_sm90.sh), each word put back into the
+# form that the tables here know (sm90.py)
+if ARCH == "sm90":
+    import sm90
+    MACRO_FILES.append(os.path.join(HERE, "sm90.inc"))
+
 PARAM_BASE = 0x160
 WARP = 32
 BATCH = int(os.environ.get("XEMU_BATCH", 64))
@@ -296,6 +302,8 @@ def assemble(src_text, defines=(), extra_inc=()):
 
 class Kernels:
     def __init__(self, code, syms, macro_files=None):
+        if ARCH == "sm90":
+            code = sm90.image(code)
         self.table = MacroTable(macro_files or MACRO_FILES)
         self.code = {i.pc: i for i in self.table.decode_image(code)}
         self.syms = syms
@@ -386,7 +394,7 @@ class Split(Exception):
     """a batch's CTAs part ways: the lanes of each part"""
 
 
-VAR_PREFIX = ("S_S2R", "S_LDG", "S_LDS", "S_LDSM", "S_SHFL", "S_MUFU", "S_F2I", "S_ATOMG", "S_POPC",
+VAR_PREFIX = ("S_S2R", "S_LDC_C0", "S_LDG", "S_LDS", "S_LDSM", "S_SHFL", "S_MUFU", "S_F2I", "S_ATOMG", "S_POPC",
               # binary64 (exact_ext.inc): treated as variable latency, a scoreboard each
               "S_DMUL", "S_DADD", "S_DFMA", "S_FRND_F64", "S_F2F_F32_F64", "S_F2F_F64_F32")
 MEM_PREFIX = ("S_LDG", "S_STG", "S_LDS", "S_STS", "S_LDSM", "S_ATOMG", "S_SHFL")
@@ -655,7 +663,7 @@ class Cta:
             if "_64" in name:
                 return 2
             return 1
-        if n in ("S_S2R", "S_MOV_C0", "S_MOV_I"):
+        if n in ("S_S2R", "S_MOV_C0", "S_LDC_C0", "S_MOV_I"):
             return [(a[1], 1)], [], None, None
         if n == "S_MOV_R":
             return [(a[1], 1)], [(a[2], 1)], None, None
@@ -879,6 +887,8 @@ class Cta:
 
     def xS_MOV_C0(self, w, a, g):
         self.setr(w, a[1], U32(struct.unpack_from("<I", self.cbuf, a[2])[0]), g)
+
+    xS_LDC_C0 = xS_MOV_C0
 
     def xS_MOV_I(self, w, a, g):
         self.setr(w, a[1], U32(a[2]), g)

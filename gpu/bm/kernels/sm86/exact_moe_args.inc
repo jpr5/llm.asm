@@ -385,13 +385,13 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
 ; them (docs/GPU-OPS.md). Never for a DGX Spark's 48: this engine's launches there are those of
 ; gpu/arm64, which hasn't got the tiles
 x_tiled:
-    cmp dword [rel ops_ctx+OC_SMS],48
+    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
     je .r
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
     push rax
     xor eax,eax
-    cmp dword [rel ops_ctx+OC_SMS],82
+    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
     sete al
     test eax,eax
     pop rax
@@ -1027,7 +1027,7 @@ x_ran_here:
 .in:
 %ifdef SASS_SM120                      ; (Blackwell's cards have a table of their own, for every question)
     lea rbx,[rel x_ran120]
-    mov edx,2
+    mov edx,KIND_120
 %else
     call kh_sm89
     mov edx,eax                         ; 1: Ada
@@ -1093,9 +1093,9 @@ x_new:
     jnz .r
     push rax
     mov eax,1
-    cmp dword [rel ops_ctx+OC_SMS],48
+    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
     je .t
-    cmp dword [rel ops_ctx+OC_SMS],82
+    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
     je .t
     push rcx
     push rdx

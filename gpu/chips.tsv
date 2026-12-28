@@ -14,6 +14,7 @@
 # row "refused"; so far none has.
 chip	GV100	0x140	0x0	Tesla V100
 chip	GA102	0x170	0x2	A10G
+chip	GH100	0x180	0x0	H100, H200
 chip	AD102	0x190	0x2	L40S
 chip	AD104	0x190	0x4	L4
 chip	GB202	0x1b0	0x2	RTX PRO 6000 Blackwell, RTX 5090

@@ -166,8 +166,8 @@ blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end)
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
 blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
 fi
-# on NVIDIA's own driver a Volta GPU (Tesla V100) and a Blackwell one too: the
-# op runtime with the sm70 pack and with the sm120 pack, two more blobs, which
+# on NVIDIA's own driver a Volta GPU (Tesla V100), a Blackwell and a Hopper one
+# too: the op runtime with the sm70, sm120 and sm90 packs, three more blobs, which
 # the engine takes when the family says so
 if [ "$dir" = linux ]; then
 	sh "$top/scripts/gpu/ops_sm70.sh" > "$out/ops_sm70.log"
@@ -179,6 +179,12 @@ if [ "$dir" = linux ]; then
 	cp "$top/build/gpu/ops_sm120/tops.blob" "$out/tops120.blob"
 	blobsyms="$blobsyms -DBLOB120_FILE='$out/tops120.blob'$(opsyms BLOB120 "$top/build/gpu/ops_sm120/tops.elf")"
 	objcopy --prefix-symbols=v120_ "$top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$out/nvrm_v120.o"
+	# and Hopper's, which start with TIE_HOPPER=t alone
+	sh "$top/scripts/gpu/ops_sm90.sh" > "$out/ops_sm90.log"
+	cp "$top/build/gpu/ops_sm90/tops.blob" "$out/tops90.blob"
+	blobsyms="$blobsyms -DBLOB90_FILE='$out/tops90.blob'$(opsyms BLOB90 "$top/build/gpu/ops_sm90/tops.elf")"
+	objcopy --prefix-symbols=v90_ "$top/build/gpu/ops_sm90-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$out/nvrm_v90.o"
+	nasm -Werror -f elf64 -I"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/" "$top/gpu/bm/linux/arch.asm" -o "$out/arch.o"
 fi
 
 # 2. the family adapter

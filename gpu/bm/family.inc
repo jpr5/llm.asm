@@ -33,4 +33,5 @@
 %define PACK_SM86       0       ; Ampere, Ada
 %define PACK_SM70       1       ; Volta
 %define PACK_SM120      2       ; Blackwell
+%define PACK_SM90       3       ; Hopper
 %define GF_SIZE         96

@@ -362,6 +362,10 @@ engine_init:
     je .pack
     lea r12,[rel blob120]
     lea rbx,[rel bt_ops120]
+    cmp al,PACK_SM120
+    je .pack
+    lea r12,[rel blob90]
+    lea rbx,[rel bt_ops90]
 .pack:
 %endif
     cmp qword [r12+BH_MAGIC],0
@@ -639,6 +643,9 @@ engine_init:
     lea rax,[rel s_no_blackwell]
     cmp byte [rel g_pack],PACK_SM70
     cmovne rbx,rax
+    lea rax,[rel s_no_hopper]
+    cmp byte [rel g_pack],PACK_SM90
+    cmove rbx,rax
     jmp .refuse
 %endif
 .not_read:
@@ -1611,6 +1618,7 @@ s_no_front3:    db ")", 10, 0
 s_not_read:     db "the GPU engine does not read this GGUF file: its header is damaged", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 %ifdef BLOB70_FILE
+s_no_hopper:    db "no graph program serves this model on a Hopper GPU (H100, H200): a kernel it needs is missing there; the kernels are those of a Blackwell GPU", 10, 0
 s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0
 %endif
 s_no_blackwell: db "no graph program serves this model on a Blackwell GPU: a kernel it needs is missing there; Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B run", 10, 0
@@ -1630,6 +1638,8 @@ align 16
 blob70:         incbin BLOB70_FILE
 align 16
 blob120:        incbin BLOB120_FILE
+align 16
+blob90:         incbin BLOB90_FILE
 %endif
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
@@ -1640,6 +1650,7 @@ bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
 bt_ops70:       BT_OPS BLOB70
 bt_ops120:      BT_OPS BLOB120
+bt_ops90:       BT_OPS BLOB90
 %endif
 %ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS

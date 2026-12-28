@@ -10,7 +10,9 @@
 ; NVIDIA's 580 driver, the last one with Volta, and the sm70 pack. A Blackwell
 ; GPU (GB20x: RTX PRO 6000) takes nvrm.o built for SM120, with its doorbell
 ; mapped through BAR1 (scripts/gpu/nvrm_sm120.py; its symbols prefixed v120_),
-; and the sm120 pack.
+; and the sm120 pack. A Hopper GPU (H100, H200) takes the same built for SM90
+; (scripts/gpu/ops_sm90.sh; v90_*) and the sm90 pack, with TIE_HOPPER=t alone:
+; no card has run it.
 ;
 ; What it adds to nvrm.o:
 ;   which GPU  the driver says: a GPU that has no Turing usermode class (step
@@ -19,7 +21,9 @@
 ;              kernels for it. One that has neither Ada's nor Ampere's compute
 ;              class (step 24) is tried as a Blackwell GPU, from a clean start;
 ;              one without Hopper's usermode class or Blackwell's compute class
-;              is none. No list of PCI IDs
+;              is none; one that the driver then calls a GH100 is a Hopper
+;              GPU, started from a clean start too, or refused by name
+;              without the switch. No list of PCI IDs
 ;   boot       the first GPU this process may open. nvrm.o numbers every GPU of
 ;              the host by PCI address, also those a container was not given:
 ;              for these the open fails (-8), and the next one is tried
@@ -64,6 +68,7 @@ default rel
 %define GR_TPCS         0x09            ; NV2080_CTRL_GR_INFO_INDEX_SHADER_PIPE_SUB_COUNT
 %define GR_SMS_A_TPC    0x20            ; ... LITTER_NUM_SM_PER_TPC
 %define V100_SMS        80
+%define ARCH_GH100      0x180           ; NV2080_CTRL_MC_ARCH_INFO_ARCHITECTURE_GH100
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_fill_qmd_base
 extern gpu_sm_count, g_gpu
@@ -71,6 +76,9 @@ extern v70_gpu_init, v70_gpu_alloc, v70_gpu_dma_copy, v70_gpu_submit_compute
 extern v70_gpu_fill_qmd_base, v70_g_gpu
 extern v120_gpu_init, v120_gpu_alloc, v120_gpu_dma_copy, v120_gpu_submit_compute
 extern v120_gpu_fill_qmd_base, v120_g_gpu, v120_gpu_sm_count
+extern v90_gpu_init, v90_gpu_alloc, v90_gpu_dma_copy, v90_gpu_submit_compute
+extern v90_gpu_fill_qmd_base, v90_g_gpu, v90_gpu_sm_count
+extern gpu_arch, lv_env_get
 extern kputs, kputu, plat_clock_ns, plat_exit
 global gpu_family_linux
 
@@ -131,15 +139,7 @@ nv_boot:
     ; the SM120 build's
     lea rdi,[k_newer]
     call kputs
-    mov rdi,[rel g_gpu+G_MMIO]
-    mov esi,MMIO_BYTES
-    call unmap
-    mov rdi,[rel g_gpu+G_FIFO]
-    mov esi,FIFO_BYTES
-    call unmap
-    mov edi,[rel g_gpu+G_FD_DEV]
-    call close_fd
-    call close_gpu
+    call give_back
     lea rcx,[rel v120_g_gpu]
     mov [rel p_gpu],rcx
     mov edi,ebx
@@ -149,8 +149,40 @@ nv_boot:
     cmp rax,NO_USERMODE
     je .other
     cmp rax,NO_COMPUTE
-    je .other
-    jmp .bad
+    jne .bad
+    ; nor Blackwell's: a Hopper GPU, or one that TIE has no kernels for
+    lea rdi,[rel v120_g_gpu]
+    call gpu_arch
+    cmp eax,ARCH_GH100
+    jne .other
+    lea rdi,[k_env_hopper]
+    call lv_env_get
+    test rax,rax
+    jz .hopper_off
+    cmp word [rax],'t'
+    jne .hopper_off
+    lea rdi,[k_hopper]
+    call kputs
+    call give_back
+    lea rcx,[rel v90_g_gpu]
+    mov [rel p_gpu],rcx
+    mov edi,ebx
+    call v90_gpu_init
+    test rax,rax
+    js .bad
+    lea rcx,[rel v90_gpu_alloc]
+    mov [rel p_alloc],rcx
+    lea rcx,[rel v90_gpu_dma_copy]
+    mov [rel p_dma_copy],rcx
+    lea rcx,[rel v90_gpu_submit_compute]
+    mov [rel gpu_family_linux+GF_SUBMIT],rcx
+    lea rcx,[rel v90_gpu_fill_qmd_base]
+    mov [rel gpu_family_linux+GF_FILL_QMD],rcx
+    mov byte [rel g_pack],PACK_SM90
+    jmp .ok
+.hopper_off:
+    lea rdi,[k_hopper_off]
+    jmp .say
 .blackwell:
     lea rcx,[rel v120_gpu_alloc]
     mov [rel p_alloc],rcx
@@ -218,16 +250,39 @@ nv_boot:
     lea rax,[k_mib120]
     cmp byte [rel g_pack],PACK_SM120
     cmove rdi,rax
+    lea rax,[k_mib90]
+    cmp byte [rel g_pack],PACK_SM90
+    cmove rdi,rax
     call kputs
     xor eax,eax
     pop rbx
     ret
+give_back:                              ; what a gpu_init that stopped at NO_COMPUTE mapped and
+    mov r8,[rel p_gpu]                  ; opened ([p_gpu]: a mapping keeps the driver's client alive)
+    push r8
+    mov rdi,[r8+G_MMIO]
+    mov esi,MMIO_BYTES
+    call unmap
+    mov r8,[rsp]
+    mov rdi,[r8+G_FIFO]
+    mov esi,FIFO_BYTES
+    call unmap
+    mov r8,[rsp]
+    mov edi,[r8+G_FD_DEV]
+    call close_fd
+    pop r8
+    jmp close_files
 close_gpu:                              ; nvrm.o's files but /dev/nvidiaN
-    mov edi,[rel g_gpu+G_FD_UVM2]
+    lea r8,[rel g_gpu]
+close_files:
+    push r8
+    mov edi,[r8+G_FD_UVM2]
     call close_fd
-    mov edi,[rel g_gpu+G_FD_UVM]
+    mov r8,[rsp]
+    mov edi,[r8+G_FD_UVM]
     call close_fd
-    mov edi,[rel g_gpu+G_FD_CTL]        ; and with it the driver's client
+    pop r8
+    mov edi,[r8+G_FD_CTL]               ; and with it the driver's client
 close_fd:
     mov eax,3
     syscall
@@ -303,6 +358,10 @@ nv_sm_count:
     je .v
     cmp byte [rel g_pack],PACK_SM120
     je .b
+    cmp byte [rel g_pack],PACK_SM90
+    je .h
+    ret
+.h: mov eax,[rel v90_gpu_sm_count]
     ret
 .v: mov eax,[rel g_volta_sms]
     ret
@@ -416,13 +475,17 @@ g_volta_sms: resd 1
 g_pack:     resb 1                      ; PACK_*
 section .rodata
 k_family:   db "nvidia-linux", 0
-k_isa:      db "sm86, sm70 or sm120, the GPU's", 0
+k_isa:      db "sm86, sm70, sm120 or sm90, the GPU's", 0
 k_ready:    db "gpu: NVIDIA's kernel driver, GPU ", 0
 k_sms:      db " of the host by PCI address, ", 0
 k_free:     db " SMs, ", 0
 k_mib:      db " MiB free for the model", 10, 0
 k_mib70:    db " MiB free for the model, Volta: kernels sm70", 10, 0
 k_mib120:   db " MiB free for the model, Blackwell: kernels sm120", 10, 0
+k_mib90:    db " MiB free for the model, Hopper: kernels sm90, which no card has run (TIE_HOPPER=t)", 10, 0
+k_env_hopper: db "TIE_HOPPER=", 0
+k_hopper:   db "gpu: a Hopper GPU, with TIE_HOPPER=t: trying TIE's kernels for it", 10, 0
+k_hopper_off: db "gpu: this is a Hopper GPU (H100, H200): TIE's kernels for it are switched off, because no card has run them yet. TIE_HOPPER=t starts them for a test", 10, 0
 k_newer:    db "gpu: no A10G, L4 or L40S: trying the GPU as a Blackwell one", 10, 0
 k_other:    db "gpu: TIE has no kernels for this GPU: they are for an A10G, an L4, an L40S, a V100 or an RTX PRO 6000 (Blackwell)", 10, 0
 k_no_ctl:   db "gpu: cannot open /dev/nvidiactl: give the container a GPU (docker run --gpus all, nvidia.com/gpu: 1) on a host with NVIDIA's driver", 10, 0

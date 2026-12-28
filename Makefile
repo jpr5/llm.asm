@@ -4433,6 +4433,13 @@ test-gpu-volta:
 .PHONY: test-gpu-blackwell
 test-gpu-blackwell:
 	sh scripts/gpu/test_blackwell.sh
+# Hopper (H100, H200), without a card: the sm90 build against Blackwell's, its launch descriptors, the container's
+# engine as on such a GPU, and the logits from the build's own bytes on the SASS emulator
+.PHONY: test-gpu-hopper test-exact-gpu-hopper
+test-gpu-hopper:
+	sh scripts/gpu/test_hopper.sh
+test-exact-gpu-hopper: $(TARGET) $(Q35_TARGET) $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/test_hopper.sh --logits
 # The no-OS Blackwell image's start under QEMU, on upstream's simulated GPU
 .PHONY: test-gpu-gb20x
 test-gpu-gb20x:

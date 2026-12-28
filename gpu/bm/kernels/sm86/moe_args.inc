@@ -941,7 +941,7 @@ ah_gpu:
 %ifdef SASS_SM120
     xor eax,eax
 %ifndef AH120_OFF                       ; (to compare them on a card)
-    cmp dword [rel ops_ctx+OC_SMS],82
+    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
     sete al
 %endif
     ret

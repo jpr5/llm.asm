@@ -769,6 +769,21 @@ jobs:
           kernels: true
           go: true
 
+  hopper:
+    name: The GPU container's engine as on an H100 (no card; sm90 pack, launch descriptors, refusals, logits on the emulator in its own bytes)
+    needs: [records, kernels]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: hopper
+          make: test-gpu-hopper test-exact-gpu-hopper
+          packages: nasm python3-numpy
+          kernels: true
+          go: true
+
   v710:
     name: GPU container for the Radeon PRO V710 (no card; its engine and the container on the wave32 emulator, AMD's firmware and licence)
     needs: [records, kernels]
@@ -854,7 +869,7 @@ jobs:
       separation, receipts, programs, audit, hostile, finite, confidential, prompts, prompts-q35, prompts-q35-27b,
       prompts-groups, prompts-phi3, prompts-h64, prompts-q3moe, expert-tiles, state-block, prompts-q35moe,
       prompts-q4, prompts-q4-indexer, drafts-q4, draft-switch, prompts-gptoss, fast-gptoss, fast-dense, fast-long,
-      prompts-mamba, prompts-gemma, gemma, prompts-muse, muse, fast-gemma, packregs, sm70, volta, blackwell, gfx11,
+      prompts-mamba, prompts-gemma, gemma, prompts-muse, muse, fast-gemma, packregs, sm70, volta, blackwell, hopper, gfx11,
       gfx1x]
     runs-on: ubuntu-latest
     timeout-minutes: 10

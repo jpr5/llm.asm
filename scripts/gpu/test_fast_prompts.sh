@@ -21,6 +21,7 @@
 # long35: the same for Qwen3.5's gated heads of 256 (six query heads a KV head: Qwen3.8-27B's; build/asm-llm-qwen35).
 # long also without TIE_FAST, across the position from which on they are taken.
 # PACK=sm120: the Blackwell build's launches (SMS=82: on a GPU of so many SMs).
+# PACK=sm90: Hopper's build, launches and kernels both (SMS=132).
 # FAST=0: without the rows under test. CARD=l4 or l40s: as that card (default: an A10G).
 # synth-nm-f4.gguf (mamba): 300 tokens as on an L4, whose tiles of 128 rows by 128 tokens are split between the SMs.
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
@@ -48,8 +49,12 @@ done > "$out/gguf.log"
 case $fam in long*) for m in $models; do
 	python3 "$top/scripts/gpu/longer.py" 2048 "$out/$m.gguf"
 done ;; esac
-sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-if [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
+[ "${PACK:-}" = sm90 ] || sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+if [ "${PACK:-}" = sm90 ]; then
+	sh "$top/scripts/gpu/ops_sm90.sh" > "$out/ops90.log" 2>&1 || { tail -20 "$out/ops90.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-132} sh "$top/scripts/gpu/trace/link120.sh" ops90 "$out/tieops-trace" > /dev/null
+	export XEMU_ARCH=sm90 XEMU_SCHED=sm120
+elif [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
 	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops120.log" 2>&1 || { tail -20 "$out/ops120.log"; exit 1; }
 	TRACE_DATA=1 TRACE_SMS=${SMS:-82} sh "$top/scripts/gpu/trace/link120.sh" ops "$out/tieops-trace" > /dev/null
 	export CODE="$top/build/gpu/ops/tieops"

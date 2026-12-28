@@ -332,8 +332,8 @@ What each platform shows today:
 
 **We build for the G4 first**, with the weaker claim, as for AWS Graviton: Google vouches for
 the VM. The full chain, with Intel or AMD vouching, would need Google's
-a3-highgpu-1g or Azure's NCC40ads_H100_v5. Both have an H100, on which none of this has run
-and for which TIE has no kernels. That stays on paper.
+a3-highgpu-1g or Azure's NCC40ads_H100_v5. Both have an H100, on which none of this has run.
+[What is missing](#hopper-h100-and-h200), and what such a VM costs.
 
 The columns for PCRs and RTMRs follow [GRUB's manual](https://www.gnu.org/software/grub/manual/html_node/Measured-Boot.html),
 the [Linux TPM registry](https://uapi-group.org/specifications/specs/uapi.7) and
@@ -955,6 +955,54 @@ checks the text against its digest.  A changed letter in another entry's text go
 - Fast mode, and sampling at length.
 - The image as something to download.  `GB20X_CC=595 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
 - A machine that hides the CPU's registers from its host: SEV-SNP or Intel TDX with such a GPU.
+
+## Hopper: H100 and H200
+
+With Hopper the CPU maker can vouch for the VM, Intel (TDX) or AMD (SEV-SNP), and NVIDIA for the GPU.  That is more than the
+G4 has, where Google vouches for the VM.  TIE has kernels for Hopper, but no card has run them
+([GPU-OPS.md](GPU-OPS.md#the-sm90-build-hopper)), and nothing on this page has run on a Hopper GPU.  What follows is read in
+NVIDIA's open driver 620.85.02, commit f6913565.
+
+**With NVIDIA's driver in the VM**, as in [our image for the G4](#the-image-for-it), four things are missing:
+
+- **Hopper's classes** in our Go side: copy class C8B5, compute class CBC0, and launch descriptors in QMD v04.  The pack writes them already.
+- **New keys.**  On Blackwell the client counts for itself.  On Hopper the driver counts, and says in the channel's third notifier
+  that new keys are due.  The client stops, reports itself idle (2080111A) and fetches them.  That isn't built.
+- **The VM's evidence.**  RTMR2 (TDX) or the vTPM (Azure) has to show our kernel, command line and NVIDIA's modules
+  ([what each platform shows](#what-the-vms-evidence-must-add)).
+- **A run on a card,** first without confidential mode, then with it.
+
+**With a driver of our own and none of NVIDIA's code**, as in [the image without an operating system](#without-nvidias-driver), there is
+more to it:
+
+- **The GPU asks who is there.**  When the session's keys are agreed, Hopper wants a certificate from the driver
+  (`spdmMutualAuthSupported`, true for GH100 alone).  NVIDIA's driver answers with a certificate and a private key that stand in
+  its source (`spdm_certs_gh100.c`).  We don't use that key.  So this way is closed unless NVIDIA gives us an identity
+  of our own, or says in writing that this one may be used.  Everything else below is work, this is a question to NVIDIA.
+- **The GPU's start.**  Our driver starts Blackwell chips only.  Hopper's start has its own code for the security processor and the firmware
+  (`kern_fsp_gh100.c`, `kernel_gsp_gh100.c`), and its own signed firmware files.
+- **The key store.**  Hopper's has its own order of slots and IV masks for the copy engines, the security engine and the firmware's
+  queues (`conf_compute_keystore_gh100.c`).
+- **The CPU's side.**  Our own system runs as a guest under AMD SEV on Google's G4.  Under TDX or SEV-SNP memory is shared with
+  devices by other calls, and the GPU's transfers have to go through such memory.
+
+So the way with NVIDIA's driver comes first.  It leaves NVIDIA's kernel modules in what a verifier has to trust.
+
+### Where such a GPU can be rented
+
+One H100 with a confidential VM, prices an hour in US dollars, looked up on December 28, 2026.  Prices change, so follow the links.
+
+| cloud | GPU | the CPU's side | price an hour | |
+|---|---|---|---|---|
+| Azure, NCC40ads_H100_v5 | H100 NVL, 94 GB | AMD SEV-SNP | 6.98 (East US 2), 7.89 (Central and South Central US), 8.90 (West Europe); Spot from 1.29 | [Azure's price list](https://prices.azure.com/api/retail/prices?$filter=armSkuName%20eq%20%27Standard_NCC40ads_H100_v5%27) |
+| Google, a3-highgpu-1g | H100, 80 GB | Intel TDX | Spot and flex-start only.  On top of the machine's price, confidential mode costs 0.44 (Spot) or 0.51 (flex-start) | [prices](https://cloud.google.com/confidential-computing/confidential-vm/pricing), [how](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/create-a-confidential-vm-instance-with-gpu) |
+| Phala | H100; H200 | Intel TDX | H100 3.08, on request; H200 5.50, for 24 hours at least | [prices](https://phala.com/gpu-tee) |
+| VoltageGPU | H100, 80 GB; H200 | Intel TDX | H100 7.88; H200 11.25, sold out that day | [prices](https://voltagegpu.com/pricing) |
+
+Google's page doesn't name a price for the a3-highgpu-1g itself.  An eighth of its
+[a3-highgpu-8g](https://cloud.google.com/products/compute/pricing/accelerator-optimized) would be 6.59 (Spot) or 4.79 (flex-start), so about 7.03 or 5.30 with
+confidential mode.  Phala runs your container in its own confidential VM, which doesn't fit an image of ours.  VoltageGPU gives you a VM with SSH and
+`sudo`.  We have rented none of these.
 
 ## Before this is more than a proof
 

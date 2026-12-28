@@ -39,7 +39,7 @@ p_gm_ran:
 %ifdef SASS_SM120
     call gm_width
     lea rsi,[rel gm_ran120]
-    mov edx,2
+    mov edx,KIND_120
 %else
     call kh_sm89
     mov edx,eax                         ; 1: Ada

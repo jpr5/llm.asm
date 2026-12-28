@@ -13,7 +13,7 @@ The kernel: up to Ada the two top registers of what a launch asks for are the ca
 name is count - 3 (test_xregs.py); Blackwell's two come on top, and k_h_attn_1bw has run there with R125 of 126.
 
 TIEOPS: build/gpu/ops/tieops, build/gpu/ops_sm120/tieops and build/gpu/ops_sm70/tieops (scripts/gpu/ops*.sh) if none is
-given.  The kernels are read in their sm86 form, a V100's (sm70) in theirs, by a run of this file for that pack alone."""
+given.  Hopper's, build/gpu/ops_sm90/tieops, has Blackwell's limits: make test-gpu-hopper gives it.  The kernels are read in their sm86 form, a V100's (sm70) in theirs, by a run of this file for that pack alone."""
 import glob
 import os
 import re
@@ -104,12 +104,12 @@ def highest(xemu, table, code):
 
 
 def fits(pack, regs, threads):
-    own = 2 if pack.startswith("sm12") else 0
+    own = 2 if pack.startswith(("sm12", "sm90")) else 0
     return ((regs + own + 7) & ~7) * threads <= 65536
 
 
 def spare(pack):                        # the registers at the top of a launch's that its kernel may not name
-    return 0 if pack.startswith("sm12") else 2
+    return 0 if pack.startswith(("sm12", "sm90")) else 2
 
 
 def launches():
@@ -224,6 +224,7 @@ def gemm_launches():
 def planted():
     """-> how many of the launches that a card refused, or started, are taken for the other"""
     cases = (("sm120", 128, 512, False), ("sm120", 127, 512, False), ("sm120", 126, 512, True), ("sm86", 128, 512, True), ("sm86", 129, 512, False),
+             ("sm90", 127, 512, False), ("sm90", 126, 512, True),
              ("sm70", 128, 512, True), ("sm70", 136, 512, False))
     return sum(fits(p, r, t) != ok for p, r, t, ok in cases)
 
@@ -256,7 +257,7 @@ def encoder(path):
     o = os.path.join(os.path.dirname(path), "qmd3.o")
     if not os.path.exists(o):
         return True
-    sm120 = "ops_sm120" in o
+    sm120 = "ops_sm120" in o or "ops_sm90" in o
     with tempfile.TemporaryDirectory() as d:
         c, rest, x = (os.path.join(d, n) for n in ("ask.c", "rest.c", "ask"))
         undefined = subprocess.run(["nm", "-u", o], capture_output=True, text=True, check=True).stdout.split()[1::2]
@@ -353,7 +354,7 @@ def main():
     for path in paths:
         p = Program(path)
         bad += not encoder(path)
-        bw = p if p.name() == "sm120" else bw
+        bw = p if p.name() in ("sm120", "sm90") else bw
         pack, n = p.name(), 0
         for names, regs, threads in p.rows():
             if not names or any(x.startswith("pack_absent") for x in names):

@@ -6,10 +6,18 @@
 ; -DNEWER (link.sh gpu120): as it answers on a Blackwell GPU, -24, the step
 ; that finds no compute class of Ada or Ampere; the tracing NVRM is the SM120
 ; build's then, with 32 GB.
+; -DNEWER -DHOPPER (link.sh gpu90): the Blackwell driver code answers -24 too, and
+; the driver calls the GPU a GH100; the tracing NVRM is the SM90 build's, with 80 GB.
 bits 64
 default rel
 global gpu_init
-%ifdef NEWER
+%ifdef HOPPER
+%define OTHER   v90_g_gpu
+%define FB_GIB  80
+%define STEP    -24
+global v120_gpu_init, gpu_arch
+extern v120_g_gpu
+%elifdef NEWER
 %define OTHER   v120_g_gpu
 %define FB_GIB  32
 %define STEP    -24
@@ -33,3 +41,17 @@ gpu_init:
     mov [rdx+184],rax                   ; GPU_FB_SIZE
     mov rax,STEP
     ret
+%ifdef HOPPER
+v120_gpu_init:
+    or eax,-1
+    lea rdx,[rel v120_g_gpu]
+    mov [rdx],eax
+    mov [rdx+4],eax
+    mov [rdx+8],eax
+    mov [rdx+12],eax
+    mov rax,STEP
+    ret
+gpu_arch:
+    mov eax,0x180
+    ret
+%endif

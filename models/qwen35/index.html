@@ -482,9 +482,9 @@ USERDATA=$PWD/ud.txt ./3-launch.sh n2-standard-2
   </section>
   <section class="recipe">
     <h3 id="gcp-gpu" class="notoc">Google Cloud, NVIDIA L4 <span class="badge warn">needs verification</span></h3>
-    <p>Qwen3.5-4B (4-bit) on an L4, on a G2 machine, as a public image with no operating system in the project <code>tie-release-images</code>. The family <code>tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x</code> gives the newest one there, still v0.8.6. It has no HTTPS yet, unlike the images on AWS.</p>
+    <p>Qwen3.5-4B (4-bit) on an L4, on a G2 machine, as a public image with no operating system in the project <code>tie-release-images</code>. The family <code>tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x</code> gives the newest release.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
-gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \
   --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
 gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \
   --image-family tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x --image-project tie-release-images \
@@ -493,8 +493,11 @@ gcloud compute instances create tie --zone us-central1-a --machine-type g2-stand
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
+until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
+PIN=$(printf %s $K | xxd -r -p | base64)
+curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>Your project needs GPU quota: <code>GPUS_ALL_REGIONS</code> and <code>NVIDIA_L4_GPUS</code>, 1 each.</li>
@@ -505,10 +508,10 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
-      <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
+      <li>The image has HTTPS of its own, on port 8443, with a key that it makes at each start. There is no SSH and no shell. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">What its HTTPS holds and what it doesn&#39;t</a>.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
-gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+gcloud compute firewall-rules delete tie-8443 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
   </div>

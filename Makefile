@@ -3730,10 +3730,8 @@ test-tls: test-tls-get tls-sources $(TLS_OBJ_$(HOST_ARCH))
 	$(TLS_BUILD)/tls_hostile cases
 	$(TLS_HERE)/build.sh image $(TLS_BUILD)/tls_image
 	$(TLS_BUILD)/tls_image $(TLS_IMAGE_ROUNDS) $(TLS_IMAGE_SEED)
-ifeq ($(HOST_ARCH),aarch64)
-	TLS_IMAGE_DEFS="--defsym TLS_NO_RNDR=1" $(TLS_HERE)/build.sh image $(TLS_BUILD)/tls_image_seeded
+	TLS_TEST_RANDOM=1 $(TLS_HERE)/build.sh image $(TLS_BUILD)/tls_image_seeded
 	$(TLS_BUILD)/tls_image_seeded $(TLS_IMAGE_ROUNDS) $(TLS_IMAGE_SEED)
-endif
 	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
 # Hostile clients found by libFuzzer (clang). What it learned stays in build/tls/corpus
 .PHONY: fuzz-tls

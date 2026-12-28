@@ -1,5 +1,4 @@
-//! rustls's crypto provider on HACL*. One of each: AES-128-GCM with SHA-256, or, on ARM64,
-//! ChaCha20-Poly1305 with it (HACL*'s AES-GCM is assembly for x86-64); X25519;
+//! rustls's crypto provider on HACL*. One of each: ChaCha20-Poly1305 with SHA-256, X25519, and
 //! ECDSA on P-256. Nothing in here computes any crypto. It hands bytes to HACL*'s
 //! proven functions, and puts what they return in the form that TLS writes.
 
@@ -44,28 +43,15 @@ extern "C" {
     fn Hacl_Curve25519_51_ecdh(out: *mut u8, secret: *const u8, public: *const u8) -> bool;
     fn Hacl_P256_dh_initiator(public: *mut u8, secret: *const u8) -> bool;
     fn Hacl_P256_ecdsa_sign_p256_sha2(signature: *mut u8, len: u32, msg: *const u8, secret: *const u8, nonce: *const u8) -> bool;
-    #[cfg(not(target_arch = "aarch64"))]
-    fn EverCrypt_AEAD_encrypt_expand_aes128_gcm_no_check(
-        key: *const u8, iv: *const u8, iv_len: u32, ad: *const u8, ad_len: u32, plain: *const u8, len: u32, cipher: *mut u8, tag: *mut u8,
-    ) -> u8;
-    #[cfg(not(target_arch = "aarch64"))]
-    fn EverCrypt_AEAD_decrypt_expand_aes128_gcm_no_check(
-        key: *const u8, iv: *const u8, iv_len: u32, ad: *const u8, ad_len: u32, cipher: *const u8, len: u32, tag: *const u8, plain: *mut u8,
-    ) -> u8;
-    #[cfg(target_arch = "aarch64")]
-    fn Hacl_AEAD_Chacha20Poly1305_encrypt(
+    fn Hacl_AEAD_Chacha20Poly1305_Simd128_encrypt(
         cipher: *mut u8, tag: *mut u8, plain: *const u8, len: u32, ad: *const u8, ad_len: u32, key: *const u8, nonce: *const u8,
     );
-    #[cfg(target_arch = "aarch64")]
-    fn Hacl_AEAD_Chacha20Poly1305_decrypt(
+    fn Hacl_AEAD_Chacha20Poly1305_Simd128_decrypt(
         plain: *mut u8, cipher: *const u8, len: u32, ad: *const u8, ad_len: u32, key: *const u8, nonce: *const u8, tag: *const u8,
     ) -> u32;
 }
 
 /// The cipher's key.
-#[cfg(not(target_arch = "aarch64"))]
-pub const KEY: usize = 16;
-#[cfg(target_arch = "aarch64")]
 pub const KEY: usize = 32;
 
 /// HACL* counts in 32 bits. Nothing here comes near; if it did, the connection ends.
@@ -120,40 +106,18 @@ pub fn p256_sign(secret: &[u8; 32], nonce: &[u8; 32], msg: &[u8]) -> Option<[u8;
     unsafe { Hacl_P256_ecdsa_sign_p256_sha2(out.as_mut_ptr(), len(msg), msg.as_ptr(), secret.as_ptr(), nonce.as_ptr()) }.then_some(out)
 }
 
-/// Encrypts in place. HACL*'s contract lets the output be the input itself, for both ciphers.
-#[cfg(not(target_arch = "aarch64"))]
+/// Encrypts in place. HACL*'s contract lets the output be the input itself.
 pub fn seal(key: &[u8; KEY], iv: &[u8; 12], ad: &[u8], text: &mut [u8]) -> [u8; 16] {
     let mut tag = [0; 16];
     let p = text.as_mut_ptr();
-    let e = unsafe {
-        EverCrypt_AEAD_encrypt_expand_aes128_gcm_no_check(key.as_ptr(), iv.as_ptr(), 12, ad.as_ptr(), len(ad), p, len(text), p, tag.as_mut_ptr())
-    };
-    assert!(e == 0);
+    unsafe { Hacl_AEAD_Chacha20Poly1305_Simd128_encrypt(p, tag.as_mut_ptr(), p, len(text), ad.as_ptr(), len(ad), key.as_ptr(), iv.as_ptr()) };
     tag
 }
 
 /// Decrypts in place; false: it is not what the other side sent.
-#[cfg(not(target_arch = "aarch64"))]
 pub fn open(key: &[u8; KEY], iv: &[u8; 12], ad: &[u8], text: &mut [u8], tag: &[u8; 16]) -> bool {
     let p = text.as_mut_ptr();
-    let e = unsafe {
-        EverCrypt_AEAD_decrypt_expand_aes128_gcm_no_check(key.as_ptr(), iv.as_ptr(), 12, ad.as_ptr(), len(ad), p, len(text), tag.as_ptr(), p)
-    };
-    e == 0
-}
-
-#[cfg(target_arch = "aarch64")]
-pub fn seal(key: &[u8; KEY], iv: &[u8; 12], ad: &[u8], text: &mut [u8]) -> [u8; 16] {
-    let mut tag = [0; 16];
-    let p = text.as_mut_ptr();
-    unsafe { Hacl_AEAD_Chacha20Poly1305_encrypt(p, tag.as_mut_ptr(), p, len(text), ad.as_ptr(), len(ad), key.as_ptr(), iv.as_ptr()) };
-    tag
-}
-
-#[cfg(target_arch = "aarch64")]
-pub fn open(key: &[u8; KEY], iv: &[u8; 12], ad: &[u8], text: &mut [u8], tag: &[u8; 16]) -> bool {
-    let p = text.as_mut_ptr();
-    unsafe { Hacl_AEAD_Chacha20Poly1305_decrypt(p, p, len(text), ad.as_ptr(), len(ad), key.as_ptr(), iv.as_ptr(), tag.as_ptr()) == 0 }
+    unsafe { Hacl_AEAD_Chacha20Poly1305_Simd128_decrypt(p, p, len(text), ad.as_ptr(), len(ad), key.as_ptr(), iv.as_ptr(), tag.as_ptr()) == 0 }
 }
 
 /// A new private key. A number that is none is thrown away and drawn again, so
@@ -199,11 +163,7 @@ struct Hacl;
 pub static HASH: &dyn hash::Hash = &Hacl;
 
 static SUITE: Tls13CipherSuite = Tls13CipherSuite {
-    // 2^24.5 full records are safe with one key (RFC 8446, 5.5). rustls changes it before
-    #[cfg(not(target_arch = "aarch64"))]
-    common: CipherSuiteCommon { suite: CipherSuite::TLS13_AES_128_GCM_SHA256, hash_provider: &Hacl, confidentiality_limit: 1 << 24 },
-    // with this one the records' numbers would run out first (the same place)
-    #[cfg(target_arch = "aarch64")]
+    // the records' numbers would run out before this cipher wears out (RFC 8446, 5.5)
     common: CipherSuiteCommon { suite: CipherSuite::TLS13_CHACHA20_POLY1305_SHA256, hash_provider: &Hacl, confidentiality_limit: u64::MAX },
     hkdf_provider: &Hacl,
     aead_alg: &Hacl,
@@ -360,7 +320,7 @@ impl ActiveKeyExchange for Exchange {
     }
 }
 
-// AES-128-GCM or ChaCha20-Poly1305
+// ChaCha20-Poly1305
 
 struct Direction {
     key: Zeroizing<[u8; KEY]>,

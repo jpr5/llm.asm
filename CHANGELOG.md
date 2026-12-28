@@ -5,7 +5,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Unreleased
 
 **Before you upgrade**
-- **The images without an operating system speak HTTPS on port 8443 now, and no longer HTTP on 8080.**  Open port 8443 in your firewall, and change your clients' and load balancers' addresses to `https://HOST:8443`.  The key is new at every start, and no authority signs it, so clients have to be told which one is right ([how](docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).  `tie start` does all of that by itself.  The containers stay as they are.
+- **The images without an operating system speak HTTPS on port 8443 now, and no longer HTTP on 8080.**  Open port 8443 in your firewall, and change your clients' and load balancers' addresses to `https://HOST:8443`.  The key is new at every start, and no authority signs it, so clients have to be told which one is right ([how](docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).  They need TLS 1.3 with ChaCha20-Poly1305, so one that takes only FIPS 140 ciphers can't connect.  `tie start` does all of that by itself.  The containers stay as they are.
 
 **New**
 - **HTTPS in the images without an operating system,** for NVIDIA GPUs, for x86-64 and ARM64 CPUs on AWS, Azure and Google Cloud, and for confidential VMs.  Nobody on the way can read the chats or the token any more.  The machine makes the key itself, and its proof names it, so `tie start` and `tie verify` know that they talk to the machine that they checked.  `--plain-http` isn't needed any more.  No one outside TIE has reviewed this code yet ([docs](docs/SECURITY.md#https-in-the-image)).

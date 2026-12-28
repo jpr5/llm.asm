@@ -11,7 +11,7 @@
 ; the only one that AWS signs, that is PCR = SHA-384(PCR || SHA-384(digest)), the rule
 ; of the server (server/internal/attest/nitrotpm.go). The firmware has measured
 ; the image itself into PCR 4. With HTTPS (BM_TLS) the last digest in PCR 15 is that of the key
-; that tls.asm made at this start (SubjectPublicKeyInfo).
+; that shared/tls made at this start (SubjectPublicKeyInfo).
 ;
 ; GET /v1/attestation?nonce=HEX[&receipt=HEX] asks NitroTPM for an attestation document
 ; over all PCRs, signed by AWS. Its nonce field is 32 bytes that att_bind makes:

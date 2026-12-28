@@ -52,7 +52,7 @@ var (
 const KindBareMetal = "baremetal"
 
 // BareMetalEvents are the bare-metal image's measurements, in order. After them, and after
-// GPUImageEvents, comes tls from an image with HTTPS (x86/baremetal/platform/tls.asm):
+// GPUImageEvents, comes tls from an image with HTTPS (shared/tls):
 // TLSKeyDigest of the key that it made at this start.
 var BareMetalEvents = []string{"config", "manifest", "model"}
 

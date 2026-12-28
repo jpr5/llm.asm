@@ -392,12 +392,13 @@ What this page says of those holds for them. A GPU adds:
 
 The images without an operating system have HTTPS of their own, from v0.9.0 on: those for x86-64 and ARM64 CPUs, for confidential VMs and for NVIDIA GPUs on AWS.
 
-**Nobody outside has reviewed this code yet.**  The protocol is [rustls](https://github.com/rustls/rustls) and the crypto is [HACL\*](https://github.com/hacl-star/hacl-star), but what connects them to the image is ours: 1,000 lines of Rust, and 750 of assembly for each kind of CPU.  [What it's made of](../shared/tls/README.md), and [what a reviewer should look at](../shared/tls/REVIEW.md).
+**Nobody outside has reviewed this code yet.**  The protocol is [rustls](https://github.com/rustls/rustls) and the crypto is [HACL\*](https://github.com/hacl-star/hacl-star), but what connects them to the image is ours: 1,400 lines of Rust, and about 100 of assembly for each kind of CPU.  [What it's made of](../shared/tls/README.md), and [what a reviewer should look at](../shared/tls/REVIEW.md).
 
 - **It keeps out others on the way.**  They can't read or change the token, the chats or the answers.
 - **You have to know whose key it is.**  The image makes a new one at each start, and no authority signs it.  `tie start` and `tie verify` compare it with the one in the evidence, which AWS, AMD or Intel signs.  An ordinary image on Azure or Google Cloud has no evidence.  It prints its key's SHA-256 on the console, which only your cloud account can read.  A client that checks neither can't tell your server from somebody in between.
 - **The key is in the same memory as the engine,** and so are those of open connections.  A bug that reads anywhere can read them, and outside a confidential VM so can the cloud.  They are written nowhere.  A connection's keys and its request are cleared when it ends, and the stack after each call.
-- **Random numbers are the CPU's.**  Some ARM servers have no instruction for them, such as AWS's Graviton2.  There the machine's firmware gives a seed at each start, and [HMAC_DRBG](https://csrc.nist.gov/pubs/sp/800/90/a/r1/final) makes the rest from it.  An image that finds neither doesn't start, and the console says why.
+- **Random numbers come from [HMAC_DRBG](https://csrc.nist.gov/pubs/sp/800/90/a/r1/final),** which gets new ones from the CPU each time.  Some ARM servers have no instruction for them, such as AWS's Graviton2.  There the machine's firmware gives a seed at each start, and everything comes from that.  An image that finds neither doesn't start, and the console says why.
+- **A client that takes only FIPS 140 ciphers can't connect.**  The image has one cipher, ChaCha20-Poly1305 with TLS 1.3, and FIPS 140 doesn't allow it.  That goes for a load balancer too that is set to FIPS towards its servers.
 - **A load balancer in front** has to speak HTTPS to port 8443.  If it doesn't check the key, it notices nobody who puts himself between it and the image.  `NOOS_HTTPS=0` [builds an image without HTTPS](build-your-own.md#https-in-a-disk-without-an-operating-system).
 
 ## Deploying it

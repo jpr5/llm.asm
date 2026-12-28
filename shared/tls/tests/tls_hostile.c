@@ -1,4 +1,4 @@
-/* tls_hostile.c -- clients that mean harm, against the image's HTTPS code in one process. OpenSSL is the
+/* tls_hostile.c -- clients that mean harm, against all that the image links for HTTPS, one connection after the other. OpenSSL is the
    client, over memory, and every random byte of both sides is fixed, so an input always does the same.
 
      tls_hostile cases         what has gone wrong before, by hand (build.sh test; test_tls.py runs it)
@@ -12,92 +12,84 @@
    What must hold: nothing is read or written outside the buffers (their ends are pages that fault), nobody
    ends in tls_abort while there's memory, a client that does nothing wrong isn't refused, and each side
    gets what the other said. */
-#define main tls_test_main
-#include "tls_test.c"
-#undef main
 #define OPENSSL_SUPPRESS_DEPRECATED /* RAND_set_rand_method */
-#include <openssl/err.h>
-#include <openssl/rand.h>
-#include <openssl/ssl.h>
-#include <sys/mman.h>
+#include "image.h"
 
-ssize_t tls_vector(uint8_t op, const struct arg *a, size_t n, uint8_t *out) { (void)op; (void)a; (void)n; (void)out; return -1; }
-
-#define RX 131072   /* tls.asm: T_RX, */
-#define TXT 1114112 /* TL_TEXT, */
-#define OUTS 8192   /* and TLS_OUT */
+#define RX RAW
 #define QUIET 32    /* lib.rs */
+enum { WAIT, OPEN, ENDED, FAILED = -1 };
 
-static uint8_t *guarded(size_t n) {
-	size_t p = (n + 4095) & ~4095ul;
-	uint8_t *m = mmap(0, p + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	mprotect(m + p, 4096, PROT_NONE);
-	return m + p - n;
-}
-static uint8_t *rx_end, *txt, *outb, rx[RX];
-static size_t rxn, txn;
-static void *server, *conn;
-static struct pool mine;
+static uint8_t *rx_end, *rx;
+static size_t rxn;
+#define txt g_tls[0].text
+#define txtn g_tls[0].textn
 static SSL_CTX *cx;
 static SSL *cl;
 static BIO *in, *ou;
+extern struct { uint8_t b[72]; } TLS_GENERATOR; /* random.rs */
+static uint8_t generator[72];
 
+static uint64_t fixed_random = 1; /* always the same numbers, and the same time */
 static int fixed(unsigned char *b, int n) {
 	for (int i = 0; i < n; i++) b[i] = (fixed_random = fixed_random * 6364136223846793005u + 1442695040888963407u) >> 56;
 	return 1;
 }
 static int fine(void) { return 1; }
-static void wrong(const char *what) { printf("WRONG: %s\n", what); fflush(stdout); abort(); }
+uint32_t tls_cpu_has(void) { return 1; }
+uint32_t tls_cpu_random(uint32_t which, uint64_t *out) { return which == 1 && fixed((void *)out, 8); }
+uint8_t *g_efi_systab;
+uint64_t plat_unix_time(void) { return 1798000000; }
 
 static void setup(void) {
 	static RAND_METHOD m;
 	m.bytes = m.pseudorand = fixed; m.status = fine;
 	RAND_set_rand_method(&m);
-	fixed_random = 1;
-	pool_init(&forever, -1); pool_init(&mine, -1);
-	uint8_t info[91], cert[2048];
-	const uint8_t ip[][4] = {{127, 0, 0, 1}};
-	server = tls_start(info);
-	if (!tls_certificate(server, ip, 1, cert, sizeof cert)) wrong("no certificate");
-	rx_end = guarded(RX) + RX; txt = guarded(TXT); outb = guarded(OUTS);
+	if (tls_key()) wrong("no key");
+	tls_init();
+	memcpy(generator, &TLS_GENERATOR, sizeof generator);
+	rx = guarded(RX); rx_end = guarded(RX) + RX;
+	g_tcbs[0].tx = guarded(TXS); g_tcbs[0].rx = rx; g_tcbs[0].state = TS_OPEN;
 	cx = SSL_CTX_new(TLS_client_method());
 	SSL_CTX_set_min_proto_version(cx, TLS1_3_VERSION);
 	SSL_CTX_set1_groups_list(cx, "X25519");
 }
 static void begin(void) {
 	fixed_random = 2;
-	pool_free(&mine);
-	pool = &mine;
-	rxn = txn = 0;
-	conn = tls_accept(server);
+	memcpy(&TLS_GENERATOR, generator, sizeof generator);
+	rxn = g_tcbs[0].txn = g_tcbs[0].flags = 0;
+	tls_forget(g_tcbs);
+	if (tls_new(g_tcbs)) wrong("tls_new says no");
 	if (cl) SSL_free(cl);
 	cl = SSL_new(cx); in = BIO_new(BIO_s_mem()); ou = BIO_new(BIO_s_mem());
 	SSL_set_bio(cl, in, ou);
 	SSL_set_connect_state(cl);
 }
-static int step(void) { /* as tls_pump does it */
-	uint8_t *p = rx_end - rxn;
-	memcpy(p, rx, rxn);
-	struct step s = {p, rxn, outb, OUTS, txt + txn, TXT - txn, 0, 0, 0};
-	pool = &mine;
-	if (setjmp(before)) wrong("a call ended in tls_abort");
-	int r = tls_step(conn, &s);
-	if (s.used > rxn || s.out_len > OUTS || s.text_len > TXT - txn) wrong("more than there was");
-	rxn -= s.used;
-	memcpy(rx, p + s.used, rxn);
-	txn += s.text_len;
-	BIO_write(in, outb, s.out_len);
-	return r;
+static void to_client(void) { BIO_write(in, g_tcbs[0].tx, g_tcbs[0].txn); g_tcbs[0].txn = 0; }
+static int step(void) { /* a round, as http.asm has it */
+	struct tcb *t = g_tcbs;
+	size_t had = rxn, text = txtn;
+	long was = resets;
+	t->rx = memcpy(rx_end - rxn, rx, rxn); t->rxn = rxn;
+	tls_turn();
+	long r = tls_pump(t);
+	if (resets != was && had < RX) wrong("a call ended in tls_abort"); /* or T_RX is full, and no record in it */
+	if (t->rxn > had || t->txn > TXS || txtn > TEXT || txtn < text) wrong("a length");
+	rxn = t->rxn;
+	memcpy(rx, t->rx, rxn);
+	t->rx = rx;
+	to_client();
+	return r == 1 ? t->flags & TF_FIN_RCVD ? ENDED : OPEN : r == 2 ? WAIT : r;
 }
-static size_t say_it(const uint8_t *t, size_t n, bool end) {
-	static uint8_t *o; if (!o) o = guarded(80000);
-	size_t room = tls_room(n) + (end ? tls_room(0) : 0) + 1024; /* a new key's answer may come first */
-	pool = &mine;
-	if (setjmp(before)) wrong("tls_write ended in tls_abort");
-	size_t w = tls_write(conn, t, n, end, o + 80000 - room, room);
-	if (w > room) wrong("tls_write: more than there was room");
-	BIO_write(in, o + 80000 - room, w);
-	return w;
+static size_t say_it(const uint8_t *text, size_t n, bool end) {
+	struct tcb *t = g_tcbs;
+	long was = resets;
+	if (n && (size_t)tls_tx(t, text, n) != n) return 0;
+	if (end) tls_bye(t);
+	if (resets != was) wrong("tls_tx or tls_bye ended in tls_abort");
+	if (t->txn > TXS) wrong("tls_tx: more than there was room");
+	n = t->txn;
+	to_client();
+	return n;
 }
 static size_t get16(const uint8_t *p) { return p[0] | p[1] << 8; }
 
@@ -109,7 +101,7 @@ static void from_the_wire(const uint8_t *d, size_t n) {
 		size_t l = get16(d), m = l & 0x7fff;
 		d += 2; n -= 2;
 		if (m > n) m = n;
-		if (m > RX - rxn) return; /* tls_pump: full, and no record in it */
+		if (m > RX - rxn) return; /* TCP takes no more */
 		memcpy(rx + rxn, d, m); rxn += m; d += m; n -= m;
 		r = step();
 		if (r == OPEN && l >> 15 && !say_it(words, 100, false)) wrong("open, and tls_write says nothing");
@@ -122,7 +114,7 @@ static void by_order(const uint8_t *d, size_t n) {
 	size_t qn = 0, sent = 0, said = 0, heard = 0;
 	size_t rest = 0; /* of a record at the front of q, whose beginning is on its way */
 	int r = WAIT, quiet = 0;
-	bool hurt = false, bye = false, full = false;
+	bool hurt = false, bye = false;
 	for (const uint8_t *e = d + n; e - d >= 3 && r != FAILED && !(r == ENDED && bye); d += 3) {
 		size_t a = d[1], b = d[2], k = 1 + (a << 8 | b);
 		bool shaken = SSL_is_init_finished(cl);
@@ -144,7 +136,6 @@ static void by_order(const uint8_t *d, size_t n) {
 			}
 			memmove(q, q + k, qn -= k);
 			r = step();
-			full |= r == FULL;
 			break;
 		}
 		case 5: if (qn) { q[(a << 4) % qn] ^= b; hurt |= b != 0; } break;
@@ -162,7 +153,7 @@ static void by_order(const uint8_t *d, size_t n) {
 			break;
 		case 8:
 			if (k > 16384) k = 16384;
-			if ((r == OPEN || r == ENDED) && !full) {
+			if (r == OPEN || r == ENDED) {
 				if (!say_it(words, k, false)) wrong("open, and tls_write says nothing");
 				said += k;
 			}
@@ -174,11 +165,11 @@ static void by_order(const uint8_t *d, size_t n) {
 		for (int g; !hurt && SSL_is_init_finished(cl) && (g = SSL_read(cl, got, sizeof got)) > 0;) heard += g;
 		ERR_clear_error();
 	}
-	if (hurt || full || quiet > QUIET - 5) return;
+	if (hurt || quiet > QUIET - 5) return;
 	if (r == FAILED) wrong("a client that did nothing wrong is refused");
-	if (txn > sent || heard > said) wrong("more came out than went in");
-	for (size_t i = 0; i < txn; i++) if (!txt[i]) wrong("other text than was sent");
-	if (!bye && r == OPEN && !rxn && !qn && txn != sent) wrong("text is missing");
+	if (txtn > sent || heard > said) wrong("more came out than went in");
+	for (size_t i = 0; i < txtn; i++) if (!txt[i]) wrong("other text than was sent");
+	if (!bye && r == OPEN && !rxn && !qn && txtn != sent) wrong("text is missing");
 }
 
 int LLVMFuzzerInitialize(int *argc, char ***argv) {
@@ -217,7 +208,7 @@ static int cases(void) {
 	check(shake() == OPEN && !rxn, "a good client");
 	for (int i = 0; i < 20; i++) { SSL_key_update(cl, SSL_KEY_UPDATE_REQUESTED); SSL_do_handshake(cl); }
 	SSL_write(cl, words, 5); take();
-	check(step() == OPEN && txn == 5 && say_it(words, 5, true), "a client with 20 new keys is still answered");
+	check(step() == OPEN && txtn == 5 && say_it(words, 5, true), "a client with 20 new keys is still answered");
 	char got[10];
 	check(SSL_read(cl, got, 10) == 5, "and reads the answer");
 

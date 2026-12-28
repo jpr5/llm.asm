@@ -1,74 +1,30 @@
-/* tls_image.c -- the image's own tls.asm, or tls.s on ARM64, with rustls and HACL* below it, as a Linux program: its allocator, its
-   way out of a fault, the turns and the buffers, which tls_hostile.c has none of. 32 connections at once, and OpenSSL is
-   the clients. Some of them flip bits, add rubbish, leave pieces out, trickle or change their keys.
+/* tls_image.c -- all that the image links for HTTPS, its tls.asm or tls.s too, as a Linux program with 32 connections at
+   once. OpenSSL is the clients. Some of them flip bits, add rubbish, leave pieces out, trickle or change their keys.
 
      tls_image [ROUNDS [SEED]]
 
    What must hold: nothing outside the buffers is touched (what TCP received ends at a page that faults, in every
    call, and so do T_TX, TL_TEXT and each pool), a client that does nothing wrong is served and gets its own text back, and
    when a connection has ended, its keys and its request are nowhere: not in its pool, not in T_RX or TL_TEXT, not on the stack. */
-#define _GNU_SOURCE
-#include <openssl/err.h>
+#include "image.h"
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
-#include <openssl/rand.h>
-#include <openssl/ssl.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <time.h>
 
-#define CONNS 32 /* bm.inc: TCP_MAX_CONN, */
-#define RAW 131072 /* TCP_RAW_SIZE, */
-#define TXS 65536 /* TCP_TX_SIZE, */
-#define TEXT 1114112 /* TCP_RX_SIZE, */
-#define TS_OPEN 2
-#define TF_DEAD 16
-#define POOL 98304 /* and tls.asm: TLS_POOL */
 #define STACK 262144
-
-struct tcb { uint32_t state, flags; uint8_t p[56]; uint8_t *rx; size_t rxn; uint8_t *tx; size_t txn; uint64_t app[2], stall, closed; };
-struct tl { void *conn; uint64_t state; uint8_t *text; uint64_t textn; uint8_t *pool; uint64_t r[3]; };
-_Static_assert(sizeof(struct tcb) == 128 && sizeof(struct tl) == 64, "T_SIZE, TL_SIZE");
-__attribute__((aligned(64))) struct tcb g_tcbs[CONNS];
-extern struct tl g_tls[CONNS]; /* build.sh makes it visible */
-uint32_t g_net_ip = 0x0100007f;
-uint64_t g_md_public;
-
-long tls_key(void), tls_init(void), tls_turn(void), tls_new(void *), tls_pump(void *), tls_tx(void *, const void *, size_t), tls_bye(void *);
 long on(void *f, const void *a, const void *b, long c);
-
-/* what the rest of the image gives tls.asm */
 static uint8_t *stk;
 uint8_t *stk_top;
-static long resets;
-static void wrong(const char *what) { printf("WRONG: %s\n", what); exit(1); }
-static uint8_t *guarded(size_t n) { /* n bytes that end where a page begins that faults */
-	size_t p = (n + 4095) & ~4095ul;
-	uint8_t *m = mmap(0, p + 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (m == MAP_FAILED || mprotect(m, 4096, PROT_NONE) || mprotect(m + 4096 + p, 4096, PROT_NONE)) wrong("no memory");
-	return m + 4096 + p - n;
-}
-void *plat_alloc(size_t n) { return guarded(n); }
-void plat_fatal(const char *s) { wrong(s); }
 uint64_t plat_unix_time(void) { return time(0); }
-void kputs(const char *s) { (void)s; }
-void kputu(uint64_t v) { (void)v; }
-void kputx(uint64_t v) { (void)v; }
-void sha_of(const uint8_t *s, size_t n, uint8_t *d) { (void)s; (void)n; (void)d; }
-void k_memcpy(uint8_t *d, const uint8_t *s, size_t n) { while (n--) *d++ = *s++; }
-void k_memset(void *d, int c, size_t n) { memset(d, c, n); }
-uint64_t plat_clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ul + t.tv_nsec; }
-void tcp_flush(void *t) { (void)t; }
-void tcp_reset(struct tcb *t) { t->flags |= TF_DEAD; resets++; }
-void rust_eh_personality(void) {}
-#ifdef __aarch64__ /* the firmware, for tls.s built as if the CPU had no RNDR: its random numbers are OpenSSL's */
-static long rng_get(void *me, void *alg, size_t n, uint8_t *out) { (void)me; return alg ? -1 : RAND_bytes(out, n) != 1; }
+
+/* The firmware, for a CPU without random numbers (TLS_TEST_RANDOM): its own are OpenSSL's */
+#ifdef __x86_64__
+#define EFIAPI __attribute__((ms_abi))
+#else
+#define EFIAPI
+#endif
+static EFIAPI long rng_get(void *me, void *alg, size_t n, uint8_t *out) { (void)me; return alg ? -1 : RAND_bytes(out, n) != 1; }
 static void *rng[2] = {0, rng_get};
-static long rng_locate(const uint8_t *id, void *reg, void **out) {
+static EFIAPI long rng_locate(const uint8_t *id, void *reg, void **out) {
 	static const uint8_t want[] = {0xa5, 0xbc, 0x52, 0x31, 0xde, 0xea, 0x3d, 0x43, 0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44};
 	if (reg || memcmp(id, want, 16)) return -1;
 	*out = rng;
@@ -76,6 +32,9 @@ static long rng_locate(const uint8_t *id, void *reg, void **out) {
 }
 static void *services[41] = {[40] = rng_locate}, *systab[13] = {[12] = services};
 void **g_efi_systab = systab;
+#ifdef TLS_TEST_RANDOM
+uint32_t tls_cpu_has(void) { return 0; }
+uint32_t tls_cpu_random(uint32_t which, uint64_t *out) { (void)which; (void)out; wrong("a CPU that has no random numbers is asked for some"); return 0; }
 #endif
 
 enum { GOOD, FLIPS, RUBBISH, CUTS, TRICKLES, KEYS, KINDS };
@@ -101,11 +60,7 @@ static void keylog(const SSL *s, const char *l) { /* LABEL CLIENT_RANDOM SECRET 
 	c->secrets++;
 }
 
-#ifdef __aarch64__
 #define KEY 32 /* ChaCha20-Poly1305 */
-#else
-#define KEY 16 /* AES-128-GCM */
-#endif
 static void record_key(const uint8_t *secret, uint8_t *key) { /* RFC 8446, 7.3 */
 	static const uint8_t info[] = {0, KEY, 9, 't', 'l', 's', '1', '3', ' ', 'k', 'e', 'y', 0};
 	size_t n = KEY;
@@ -228,5 +183,5 @@ int main(int argc, char **argv) {
 		}
 	}
 	if (served < rounds / 4 || !hostile) wrong("too few connections");
-	printf("ok   tls.asm: %ld connections served, %ld broken ones or given up, and nothing left of any\n", served, hostile);
+	printf("ok   32 at once: %ld connections served, %ld broken ones or given up, and nothing left of any\n", served, hostile);
 }

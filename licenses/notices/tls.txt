@@ -1,14 +1,10 @@
   Built with HTTPS (shared/tls), the no-OS image also links:
   HACL* (https://github.com/hacl-star/hacl-star, commit
-  f557259007db9933442dde10aa995c1b00bd3446), unmodified: SHA-256, HMAC, HKDF,
-  X25519 and ECDSA on P-256; for x86-64 AES-128-GCM, for ARM64
-  ChaCha20-Poly1305 and HMAC_DRBG.
+  f557259007db9933442dde10aa995c1b00bd3446), unmodified: ChaCha20-Poly1305,
+  SHA-256, HMAC, HKDF, HMAC_DRBG, X25519 and ECDSA on P-256.
   License: MIT for the C files (the text in MIT-LLMASM.TXT).
   Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation.
-  Copyright (c) 2022-2023 HACL* Contributors.
-  License: Apache-2.0 for the assembly file of AES-GCM (x86-64;
-  APACHE-2.0.TXT). No
-  NOTICE file.
+  Copyright (c) 2022-2023 HACL* Contributors. No NOTICE file.
   rustls 0.23.49: License: MIT, one of three offered (the text in
   MIT-LLMASM.TXT). Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>.
   rustls-pki-types 1.16.0: License: MIT, or Apache-2.0.

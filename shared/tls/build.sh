@@ -5,8 +5,9 @@
 #                             into BUILD (default: build/tls at the top), each checked by its sha256
 #   build.sh lib OUT.o        what the image links: src/lib.rs, with everything below it. No network
 #   build.sh test OUT         the same with the test vectors' entry (OUT.o), and tests/tls_test.c linked to it
-#   build.sh hostile OUT      tests/tls_hostile.c linked to it. With OpenSSL's headers
-#   build.sh image OUT        tests/tls_image.c linked to it and to the image's tls.asm or tls.s. The same, and nasm for tls.asm
+#   build.sh image OUT        tests/tls_image.c linked to what the image links, its tls.asm or tls.s too. With OpenSSL's headers, and
+#                             nasm for tls.asm. TLS_TEST_RANDOM=1: as on a CPU without random numbers
+#   build.sh hostile OUT      tests/tls_hostile.c with the same
 #   build.sh fuzz OUT         that for clang's libFuzzer, with the Rust code reporting what an input reaches
 #
 # TLS_ARCH: x86_64 (default) or aarch64, whose images it is for. fetch takes several, "x86_64 aarch64".
@@ -128,21 +129,19 @@ objects() { # [cargo's options]: into $t
 	cargo build --release --offline --target $target "$@"
 	d=$BUILD/hacl/dist
 	own=$(x gcc -print-file-name=include) # stddef.h and the like, and none of this machine's
-	if [ "$arch" = x86_64 ]; then
-		more="gcc-compatible/EverCrypt_AEAD.c vale/aesgcm-x86_64-linux.S"
-		cpu="-mno-red-zone -fcf-protection=none"
-	else # no vector register: the image's own code may have something in them (tls.s)
-		more="gcc-compatible/Hacl_AEAD_Chacha20Poly1305.c gcc-compatible/Hacl_Chacha20.c gcc-compatible/Hacl_MAC_Poly1305.c gcc-compatible/Hacl_HMAC_DRBG.c gcc-compatible/Hacl_Hash_SHA1.c"
-		cpu="-march=armv8-a -mgeneral-regs-only -mbranch-protection=none -mno-outline-atomics -ffixed-x18"
-	fi
-	for f in gcc-compatible/Hacl_P256.c gcc-compatible/Hacl_Hash_SHA2.c gcc-compatible/Hacl_HMAC.c gcc-compatible/Hacl_HKDF.c \
-		gcc-compatible/Hacl_Curve25519_51.c $more; do
-		h=; case $f in *.c) h="-include $here/host.h" ;; esac
+	case $arch in
+	x86_64) cpu="-mno-red-zone -fcf-protection=none" vectors=-msse4.2 ;;
+	aarch64) cpu="-march=armv8-a -mbranch-protection=none -mno-outline-atomics -ffixed-x18" vectors= ;;
+	esac
+	for f in AEAD_Chacha20Poly1305_Simd128 Chacha20_Vec128 MAC_Poly1305_Simd128 Chacha20 Hash_SHA2 HMAC HKDF HMAC_DRBG Hash_SHA1 Curve25519_51 P256; do
+		# nothing else uses a vector or floating-point register, Rust's code neither (its targets have none):
+		# tls_abort, which Rust alone calls, has none to put back
+		case $f in *128) regs=$vectors ;; *) regs=-mgeneral-regs-only ;; esac
 		# shellcheck disable=SC2086
-		x gcc -c -O2 -std=gnu11 -Wall -Wno-unused -ffreestanding -fPIE -mcmodel=small $cpu -fno-stack-protector \
-			-fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -ffile-prefix-map="$BUILD"=/tls $h \
+		x gcc -c -O2 -std=gnu11 -Wall -Wno-unused -ffreestanding -fPIE -mcmodel=small $regs $cpu -fno-stack-protector \
+			-fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -ffile-prefix-map="$BUILD"=/tls -include "$here/host.h" \
 			-nostdinc -isystem "$own" -isystem "$here/include" -I"$here" -I"$d/gcc-compatible" -I"$d/gcc-compatible/internal" -I"$d/karamel/include" -I"$d/karamel/krmllib/dist/minimal" \
-			"$d/$f" -o "$t/$(basename "$f").o"
+			"$d/gcc-compatible/Hacl_$f.c" -o "$t/$f.o"
 	done
 }
 
@@ -150,21 +149,24 @@ lib() { # OUT.o [cargo's options]
 	out=$1
 	shift
 	objects "$@"
-	keep="tls_start tls_certificate tls_accept tls_drop tls_step tls_room tls_write"
-	[ "$arch" = x86_64 ] || keep="$keep tls_seed tls_draw"
-	case "$*" in *vectors*) keep="$keep tls_vector" ;; esac
+	case "$*" in
+	*vectors*)
+		keep="tls_start tls_certificate tls_accept tls_drop tls_step tls_room tls_write tls_vector"
+		gives="g_efi_systab plat_unix_time tls_abort tls_alloc tls_cpu_has tls_cpu_random tls_free " ;;
+	*)
+		keep="tls_key tls_init tls_new tls_turn tls_pump tls_text tls_tx tls_bye tls_forget g_tls_info ${inside:-}"
+		gives="g_efi_systab g_md_public g_net_ip g_tcbs k_memset kputs kputu kputx plat_alloc plat_clock_ns plat_fatal plat_unix_time \
+tcp_flush tcp_reset tls_abort tls_cpu_has tls_cpu_name tls_cpu_random tls_guard tls_pool_size " ;;
+	esac
 	roots=; globals=
 	for s in $keep; do roots="$roots -u $s"; globals="$globals --keep-global-symbol=$s"; done
 	# one object with what those need, and no other name in sight
 	# shellcheck disable=SC2086
-	x ld -r --gc-sections $roots -e tls_start -o "$t/all.o" "$t"/*.o "$t/rust/$target/release/libtie_tls.a"
+	x ld -r --gc-sections $roots -e 0 -o "$t/all.o" "$t"/*.o "$t/rust/$target/release/libtie_tls.a"
 	# shellcheck disable=SC2086
 	x objcopy $globals --strip-unneeded -R .eh_frame -R .rela.eh_frame -R .comment -R .note.gnu.property "$t/all.o" "$t/out.o"
-	wants=$(x nm -u "$t/out.o" | awk '{ print $2 }' | sort | tr '\n' ' ')
-	[ "$wants" = "tls_abort tls_alloc tls_free tls_random tls_time " ] || die "it wants more than the image gives: $wants"
-	if [ "$arch" = aarch64 ] && x objdump -d --no-show-raw-insn "$t/out.o" | grep -qE '[[:space:],{[](v[0-9]+\.|[bhsdq][0-9]+([],]|$))'; then
-		die "it uses a vector register, which the image's code may have something in"
-	fi
+	wants=$(x nm -u "$t/out.o" | awk '{ print $2 }' | LC_ALL=C sort | tr '\n' ' ')
+	[ "$wants" = "$gives" ] || die "it wants more than the image gives: $wants"
 	mkdir -p "$(dirname "$out")"
 	mv "$t/out.o" "$out"
 	rm -rf "$t"
@@ -172,6 +174,21 @@ lib() { # OUT.o [cargo's options]
 }
 
 native() { [ "$host" = "$arch" ] || die "$1 runs $arch code: on such a machine only"; }
+
+platform() { # hostile|image OUT: the image's tls.asm or tls.s as OUT.asm.o; for image also tests/tls_image.asm or .S, as $on
+	defs= on=
+	[ "$1" = hostile ] || on=$2.on.o
+	if [ "$1" = hostile ] || [ -n "${TLS_TEST_RANDOM:-}" ]; then defs=-DTLS_TEST_RANDOM=1; fi
+	if [ "$arch" = aarch64 ]; then
+		p=$here/../../aarch64/baremetal/platform
+		"${AS:-as}" -march=armv8.2-a --defsym BM_TLS=1 ${defs:+--defsym TLS_TEST_RANDOM=1} -I"$p" "$p/tls.s" -o "$2.asm.o"
+		[ -z "$on" ] || "${CC:-cc}" -c "$here/tests/tls_image.S" -o "$on"
+	else
+		p=$here/../../x86/baremetal/platform
+		nasm -f elf64 -DBM_CVM -DBM_TLS $defs -I"$p/" "$p/tls.asm" -o "$2.asm.o"
+		[ -z "$on" ] || nasm -f elf64 "$here/tests/tls_image.asm" -o "$on"
+	fi
+}
 
 pic=
 if [ "${1:-}" != fetch ]; then
@@ -188,32 +205,15 @@ test)
 	lib "$2.o" --features vectors
 	"${CC:-cc}" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_test.c" "$2.o"
 	;;
-hostile)
-	[ $# = 2 ] || die "hostile OUT"
-	native hostile
+hostile|image)
+	[ $# = 2 ] || die "$1 OUT"
+	native "$1"
 	check
+	inside="g_tls TLS_GENERATOR" # for the test to look at
 	lib "$2.o"
-	"${CC:-cc}" -O1 -g -Wall -Wextra -o "$2" "$here/tests/tls_hostile.c" "$2.o" -lssl -lcrypto
-	;;
-image)
-	[ $# = 2 ] || die "image OUT"
-	native image
-	check
-	lib "$2.o"
-	if [ "$arch" = aarch64 ]; then
-		p=$here/../../aarch64/baremetal/platform
-		# shellcheck disable=SC2086
-		"${AS:-as}" -march=armv8.2-a --defsym BM_TLS=1 ${TLS_IMAGE_DEFS:-} -I"$p" "$p/tls.s" -o "$2.asm.o"
-		objcopy --globalize-symbol=g_tls "$2.asm.o"
-		"${CC:-cc}" -c "$here/tests/tls_image.S" -o "$2.on.o"
-		"${CC:-cc}" -O1 -g -Wall -Wextra -no-pie -z noexecstack -o "$2" "$here/tests/tls_image.c" "$2.on.o" "$2.asm.o" "$2.o" -lssl -lcrypto
-		exit
-	fi
-	p=$here/../../x86/baremetal/platform
-	nasm -f elf64 -DBM_CVM -DBM_TLS -I"$p/" "$p/tls.asm" -o "$2.asm.o"
-	objcopy --globalize-symbol=g_tls "$2.asm.o"
-	nasm -f elf64 "$here/tests/tls_image.asm" -o "$2.on.o"
-	"${CC:-cc}" -O1 -g -Wall -Wextra -no-pie -z noexecstack -o "$2" "$here/tests/tls_image.c" "$2.on.o" "$2.asm.o" "$2.o" -lssl -lcrypto
+	platform "$1" "$2"
+	# shellcheck disable=SC2086
+	"${CC:-cc}" -O1 -g -Wall -Wextra $defs -no-pie -z noexecstack -o "$2" "$here/tests/tls_$1.c" $on "$2.asm.o" "$2.o" -lssl -lcrypto
 	;;
 fuzz)
 	[ $# = 2 ] || die "fuzz OUT"
@@ -222,9 +222,11 @@ fuzz)
 	c=-Cllvm-args=-sanitizer-coverage
 	cover="-Cpasses=sancov-module $c-level=4 $c-inline-8bit-counters $c-pc-table $c-trace-compares "
 	objects
-	"${CLANG:-clang}" -O1 -g -DFUZZ -fsanitize=fuzzer -Wl,--gc-sections -o "$2" "$here/tests/tls_hostile.c" "$t"/*.o "$t/rust/$target/release/libtie_tls.a" -lssl -lcrypto
+	platform hostile "$2"
+	# shellcheck disable=SC2086
+	"${CLANG:-clang}" -O1 -g $defs -DFUZZ -fsanitize=fuzzer -no-pie -Wl,--gc-sections -o "$2" "$here/tests/tls_hostile.c" "$2.asm.o" "$t"/*.o "$t/rust/$target/release/libtie_tls.a" -lssl -lcrypto
 	rm -rf "$t"
 	trap - EXIT
 	;;
-*) sed -n '2,18p' "$0"; exit 2 ;;
+*) sed -n '2,20p' "$0"; exit 2 ;;
 esac

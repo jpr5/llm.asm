@@ -33,7 +33,7 @@ enum { WAIT, OPEN, ENDED, FULL, FAILED = -1 };
 struct arg { const uint8_t *p; size_t n; };
 
 void *tls_start(uint8_t info[91]);
-size_t tls_certificate(void *server, const uint8_t (*ips)[4], size_t n, uint8_t *out, size_t room);
+size_t tls_certificate(void *server, const uint8_t (*ips)[4], size_t n, uint8_t *out);
 void *tls_accept(const void *server);
 void tls_drop(void *conn);
 int tls_step(void *conn, struct step *);
@@ -75,12 +75,17 @@ void tls_free(void *p) {
 	memset(b, 0x5a, sizeof *b + b->size);
 	free(b);
 }
-static uint64_t fixed_random; /* not 0: always the same numbers, and the same time (tls_hostile.c) */
-void tls_random(uint8_t *out) {
-	if (!fixed_random) { if (getrandom(out, 32, 0) != 32) abort(); return; }
-	for (int i = 0; i < 32; i++) out[i] = (fixed_random = fixed_random * 6364136223846793005u + 1442695040888963407u) >> 56;
+static long made_up = -1; /* 0 and up: how many of the numbers that test_tls.py knows were given (class CPU there) */
+uint32_t tls_cpu_has(void) { return 3; }
+uint32_t tls_cpu_random(uint32_t which, uint64_t *out) {
+	static uint64_t last;
+	if (made_up < 0) { if (getrandom(out, 8, 0) != 8) abort(); return 1; }
+	uint64_t n = made_up++, x = (n + 1) * 0x9e3779b97f4a7c15u;
+	*out = n % 11 == 3 ? 0 : n % 11 == 5 ? ~0ul : n % 13 == 4 ? last : (last = x ^ x >> 29);
+	return n % 7 != 0 && which == 1; /* the other one never has any */
 }
-uint64_t tls_time(void) { return fixed_random ? 1798000000 : time(NULL); }
+uint8_t *g_efi_systab;
+uint64_t plat_unix_time(void) { return time(NULL); }
 _Noreturn void tls_abort(void) {
 	if (pool == &forever) { fprintf(stderr, "tls_abort outside a connection\n"); abort(); }
 	longjmp(before, 1);
@@ -104,6 +109,7 @@ static int vectors(void) {
 			args[n].n = raw + at - args[n].p;
 			n++;
 		}
+		made_up = 0;
 		ssize_t r = tls_vector(line[0], args, n, out);
 		if (r < 0) puts("refused");
 		else { for (ssize_t i = 0; i < r; i++) printf("%02x", out[i]); puts(""); }
@@ -183,9 +189,8 @@ static int serve(const char *cert_file, const char *port_file, int nth) {
 	uint8_t info[91], cert[2048];
 	const uint8_t ips[][4] = {{127, 0, 0, 1}, {10, 1, 2, 3}};
 	void *server = tls_start(info);
-	size_t n = tls_certificate(server, ips, 2, cert, sizeof cert);
-	if (tls_certificate(server, ips, 2, cert, 100)) abort(); /* no room */
-	n = tls_certificate(server, ips, 2, cert, sizeof cert);
+	size_t n = tls_certificate(server, ips, 2, cert);
+	n = tls_certificate(server, ips, 2, cert); /* the first one is gone */
 	FILE *f = fopen(cert_file, "wb");
 	fwrite(cert, 1, n, f); fclose(f);
 	int l = socket(AF_INET, SOCK_STREAM, 0);

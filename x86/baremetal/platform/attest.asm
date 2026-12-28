@@ -17,7 +17,7 @@
 ; absent. The bytes the engine runs on are the bytes that were hashed: the
 ; engine takes the model from that buffer, whole (LOAD_WHOLE) or, a GGUF file,
 ; piece by piece (efi_copy_read). With HTTPS (BM_TLS) a fourth, "tie:tls": the public
-; half of the key that tls.asm has just made (SubjectPublicKeyInfo), whose SHA-256 a client
+; half of the key that shared/tls has just made (SubjectPublicKeyInfo), whose SHA-256 a client
 ; compares with the key of its own connection.
 ;
 ; After ExitBootServices (the vTPM's CRB interface, our own driver):

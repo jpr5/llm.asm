@@ -257,7 +257,7 @@ md_token:
 
         .ifdef BM_TLS
 // md_public(): the address that the cloud gives this machine on the outside, for its certificate
-// (tls.s): a client that takes the certificate as a file also wants to find there the address
+// (shared/tls): a client that takes the certificate as a file also wants to find there the address
 // that it connects to. One try, and without an answer g_md_public stays 0. A wrong one
 // opens nothing: whose the certificate is shows its key, which is in the evidence.
 md_public:

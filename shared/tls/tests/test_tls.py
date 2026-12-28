@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """test_tls.py BUILD -- the image's HTTPS code, off the image (build.sh test BUILD/tls_test).
 
-The crypto against published vectors: Wycheproof's (sources.pins) for AES-128-GCM or, on ARM64,
-ChaCha20-Poly1305, X25519, HMAC and HKDF, RFC 6979's for ECDSA on P-256, and Python's own SHA-256. Signatures, certificates and
+The crypto against published vectors: Wycheproof's (sources.pins) for ChaCha20-Poly1305,
+X25519, HMAC and HKDF, RFC 6979's for ECDSA on P-256, and Python's own SHA-256. Signatures, certificates and
 connections against other people's code: OpenSSL, curl, Python and Go. Then what no client sends.
 Linux on x86-64 or ARM64 with openssl, curl and go."""
 import hashlib
 import hmac
 import json
 import os
-import platform
 import random
 import re
 import socket
@@ -22,8 +21,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.abspath(sys.argv[1])
 BIN = os.path.join(BUILD, "tls_test")
-ARM = platform.machine() == "aarch64"
-CIPHER, KEY, SUITE = ("ChaCha20-Poly1305", 32, "TLS_CHACHA20_POLY1305_SHA256") if ARM else ("AES-128-GCM", 16, "TLS_AES_128_GCM_SHA256")
+CIPHER, KEY, SUITE = "ChaCha20-Poly1305", 32, "TLS_CHACHA20_POLY1305_SHA256"
 FAILS = []
 rnd = random.Random(int(os.environ.get("SEED", "1")))
 
@@ -72,7 +70,7 @@ def hashes():
 
 
 def aead():
-    v = wycheproof("chacha20_poly1305_test" if ARM else "aes_gcm_test", lambda g: (g["keySize"], g["ivSize"], g["tagSize"]) == (8 * KEY, 96, 128))
+    v = wycheproof("chacha20_poly1305_test", lambda g: (g["keySize"], g["ivSize"], g["tagSize"]) == (8 * KEY, 96, 128))
     good = [t for _, t in v if t["result"] == "valid"]
     got = ask([("e", [h(t["key"]), h(t["iv"]), h(t["aad"]), h(t["msg"])]) for t in good])
     ok(all(a == h(t["ct"] + t["tag"]) for a, t in zip(got, good)), "%s, encrypting: Wycheproof's %d" % (CIPHER, len(good)))
@@ -115,11 +113,37 @@ class DRBG:
         self.n += 1
         return out[:n]
 
-    def image(self):                    # drbg.rs: a new seed from itself after 1,023
-        if self.n >= 1024:
+    def image(self, cpu=None):          # random.rs: 32 new bytes of the CPU's before each answer. Without them, a new seed from itself after 1,023
+        if cpu:
+            self.update(cpu.get(32))
+            self.n = 1
+        elif self.n >= 1024:
             self.update(self.get(48))
             self.n = 1
         return self.get(32)
+
+
+class CPU:
+    """tls_cpu_random in tls_test.c: what a bad CPU gives. Nothing, 0, all ones and a number again don't count"""
+
+    def __init__(self):
+        self.n = self.last = self.took = 0
+
+    def word(self):
+        while True:
+            n, x = self.n, (self.n + 1) * 0x9e3779b97f4a7c15 % 2 ** 64
+            self.n += 1
+            if n % 11 in (3, 5):
+                continue
+            if n % 13 != 4:
+                self.last = x ^ x >> 29
+            if n % 7 and self.last not in (0, self.took):
+                self.took = self.last
+                return self.last
+
+    def get(self, n):
+        self.took = 0
+        return b"".join(self.word().to_bytes(8, "little") for _ in range(n // 8))
 
 
 def drbg():
@@ -138,7 +162,12 @@ def drbg():
     ok(ask(lines) == there, "HMAC_DRBG: 200 more as Python's hmac gives them")
     s = rnd.randbytes(128)
     d = DRBG(s + b"TIE HTTPS")
-    ok(ask([("R", [s, (3000).to_bytes(2, "big")])]) == [b"".join(d.image() for _ in range(3000))], "3,000 numbers of the image without RNDR, with a new seed from itself twice")
+    k = (3000).to_bytes(2, "big")
+    ok(ask([("R", [s, k, b"\0"])]) == [b"".join(d.image() for _ in range(3000))], "3,000 numbers of the image on a CPU without any, with a new seed from itself twice")
+    d, cpu = DRBG(s + b"TIE HTTPS"), CPU()
+    ok(ask([("R", [s, k, b"\1"])]) == [b"".join(d.image(cpu) for _ in range(3000))], "3,000 on a CPU that has some, new ones in each, and the bad ones left out")
+    cpu = CPU()
+    ok(ask([("R", [s, k, b"\1"])]) != ask([("R", [s, k, b"\0"])]), "and they are others")
 
 
 def curves():
@@ -290,7 +319,7 @@ def clients(s, other):
                        ("AES-256 before ours", ["-ciphersuites", "TLS_AES_256_GCM_SHA384:" + SUITE]), ("HTTP/2 before 1.1", ["-alpn", "h2,http/1.1"])):
         out = openssl("-ign_eof", *more)
         ok(b"hello\n" in out, "OpenSSL offers %s" % what)
-    for what, more in (("only P-256", ["-groups", "P-256"]), ("only the other cipher", ["-ciphersuites", "TLS_AES_128_GCM_SHA256" if ARM else "TLS_CHACHA20_POLY1305_SHA256"]),
+    for what, more in (("only P-256", ["-groups", "P-256"]), ("only the other cipher", ["-ciphersuites", "TLS_AES_128_GCM_SHA256"]),
                        ("only RSA signatures", ["-sigalgs", "RSA-PSS+SHA256"]), ("only HTTP/2", ["-alpn", "h2"])):
         out = openssl("-ign_eof", *more)
         ok(b"hello" not in out and b"alert" in out, "OpenSSL offers %s: %s" % (what, (re.findall(rb"alert [a-z ]+", out) or [b"no alert"])[0].decode()))
@@ -436,8 +465,7 @@ def main():
         subprocess.run(["go", "build", "-o", CLIENT, os.path.join(HERE, "client.go")], check=True, env=dict(os.environ, CGO_ENABLED="0", GO111MODULE="off"))
         hashes()
         aead()
-        if ARM:
-            drbg()
+        drbg()
         curves()
         dates()
         a, b = os.path.join(tmp, "a"), os.path.join(tmp, "b")

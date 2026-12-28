@@ -1,13 +1,86 @@
-//! The provider's functions one by one, for the published test vectors
-//! (tests/test_tls.py through tests/tls_test.c).
+//! For tests/tls_test.c, and left out of the image: the provider's functions one by one, for the published test
+//! vectors (tests/test_tls.py), and the server and its connections without image.rs. Memory is that program's.
 
+use alloc::{boxed::Box, vec::Vec};
 use core::{ptr, slice};
 
-use alloc::vec::Vec;
+use crate::{cert, hacl, random, Conn, Next, Server, MORE};
 
-#[cfg(target_arch = "aarch64")]
-use crate::drbg;
-use crate::{cert, hacl};
+extern "C" {
+    pub fn tls_alloc(size: usize, align: usize) -> *mut u8;
+    pub fn tls_free(p: *mut u8);
+}
+
+/// # Safety
+/// info has room for 91 bytes.
+#[no_mangle]
+unsafe extern "C" fn tls_start(info: *mut [u8; 91]) -> *mut Server {
+    random::start().unwrap();
+    let (server, own) = Server::new();
+    unsafe { *info = own };
+    Box::into_raw(Box::new(server))
+}
+
+/// # Safety
+/// s is tls_start's, ips has n addresses, and out has room.
+#[no_mangle]
+unsafe extern "C" fn tls_certificate(s: *mut Server, ips: *const [u8; 4], n: usize, out: *mut u8) -> usize {
+    let der = unsafe { (*s).certificate(slice::from_raw_parts(ips, n)) };
+    unsafe { ptr::copy_nonoverlapping(der.as_ptr(), out, der.len()) };
+    der.len()
+}
+
+/// # Safety
+/// s is tls_start's, after tls_certificate.
+#[no_mangle]
+unsafe extern "C" fn tls_accept(s: *const Server) -> *mut Conn {
+    Box::into_raw(Box::new(Conn::new(unsafe { &*s })))
+}
+
+/// # Safety
+/// c is tls_accept's, and isn't used again.
+#[no_mangle]
+unsafe extern "C" fn tls_drop(c: *mut Conn) {
+    drop(unsafe { Box::from_raw(c) })
+}
+
+#[repr(C)]
+struct Buffers {
+    received: *mut u8,
+    received_len: usize,
+    out: *mut u8,
+    out_room: usize,
+    text: *mut u8,
+    text_room: usize,
+    // the results
+    used: usize,
+    out_len: usize,
+    text_len: usize,
+}
+
+/// # Safety
+/// c is tls_accept's, and the three buffers of b are apart from each other.
+#[no_mangle]
+unsafe extern "C" fn tls_step(c: *mut Conn, b: *mut Buffers) -> Next {
+    let (c, b) = unsafe { (&mut *c, &mut *b) };
+    let of = |p, n| unsafe { slice::from_raw_parts_mut(p, n) };
+    let s = c.step(of(b.received, b.received_len), of(b.out, b.out_room), of(b.text, b.text_room));
+    (b.used, b.out_len, b.text_len) = (s.used, s.out, s.text);
+    s.next
+}
+
+#[no_mangle]
+extern "C" fn tls_room(n: usize) -> usize {
+    n + (n / 16384 + 1) * MORE
+}
+
+/// # Safety
+/// c is tls_accept's, and text and out are apart from each other.
+#[no_mangle]
+unsafe extern "C" fn tls_write(c: *mut Conn, text: *const u8, n: usize, end: bool, out: *mut u8, room: usize) -> usize {
+    let text = if n == 0 { &[][..] } else { unsafe { slice::from_raw_parts(text, n) } };
+    unsafe { (*c).write(text, end, slice::from_raw_parts_mut(out, room)) }
+}
 
 #[repr(C)]
 pub struct Arg {
@@ -67,20 +140,18 @@ fn run(op: u8, a: &[&[u8]]) -> Option<Vec<u8>> {
             hacl::open(a[0].try_into().ok()?, a[1].try_into().ok()?, a[2], &mut text, a[4].try_into().ok()?).then_some(text)?
         }
         // two answers, as NIST's vectors have it: the second
-        #[cfg(target_arch = "aarch64")]
         b'r' => {
             let mut out = alloc::vec![0; usize::from(a[3][0]) * 256 + usize::from(a[3][1])];
-            drbg::seed(a[0], a[1], a[2]);
-            drbg::draw(&mut out);
-            drbg::draw(&mut out);
+            random::seed(a[0], a[1], a[2]);
+            random::draw(&mut out);
+            random::draw(&mut out);
             out
         }
-        // the image's: all answers of 32 bytes, n of them
-        #[cfg(target_arch = "aarch64")]
+        // the image's, on a CPU without a generator and on one with: all answers of 32 bytes, n of them
         b'R' => {
-            unsafe { drbg::tls_seed(a[0].as_ptr(), a[0].len()) };
+            random::seed_with(a[0].try_into().ok()?, u32::from(a[2][0]));
             let mut out = alloc::vec![0; 32 * (usize::from(a[1][0]) * 256 + usize::from(a[1][1]))];
-            out.chunks_mut(32).for_each(|b| unsafe { drbg::tls_draw(b.as_mut_ptr()) });
+            out.chunks_mut(32).for_each(random::draw);
             out
         }
         b't' => cert::date(u64::from_be_bytes(a[0].try_into().ok()?)).into_bytes(),

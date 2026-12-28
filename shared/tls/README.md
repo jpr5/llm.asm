@@ -1,6 +1,6 @@
 # HTTPS for the no-OS image
 
-Every image without an operating system has it, and where the image can prove what it runs, the evidence names the key: the images for x86-64 and ARM64 CPUs, for confidential VMs, and for NVIDIA's A10G, L4 and L40S on AWS.  `NOOS_HTTPS=0` builds one without.  [What it holds and what it doesn't](../../docs/SECURITY.md#https-in-the-image).  [REVIEW.md](REVIEW.md) is for somebody who reviews it.
+One code for x86-64 and ARM64.  Every image without an operating system has it, and where the image can prove what it runs, the evidence names the key: the images for x86-64 and ARM64 CPUs, for confidential VMs, and for NVIDIA's A10G, L4 and L40S on AWS.  `NOOS_HTTPS=0` builds one without.  [What it holds and what it doesn't](../../docs/SECURITY.md#https-in-the-image).  [REVIEW.md](REVIEW.md) is for somebody who reviews it.
 
 | image | build it with | where it ran |
 |---|---|---|
@@ -12,14 +12,15 @@ Every image without an operating system has it, and where the image can prove wh
 | part | whose code | checked how |
 |---|---|---|
 | the TLS 1.3 protocol | [rustls](https://github.com/rustls/rustls), without its standard library and without its own crypto | an audit in 2020 (Cure53), and wide use |
-| the crypto: SHA-256, HMAC, HKDF, X25519, ECDSA on P-256; AES-128-GCM on x86-64; ChaCha20-Poly1305 and HMAC_DRBG on ARM64 | [HACL*](https://github.com/hacl-star/hacl-star), in C, and AES-GCM in Vale's assembly | formally proven, but for the C compiler |
-| the glue: `src/hacl.rs` (rustls to HACL*), `src/drbg.rs` (the generator of an ARM64 CPU without random numbers), `src/cert.rs` (the certificate), `src/lib.rs` (what the image calls) | ours | the tests here |
+| the crypto: ChaCha20-Poly1305, SHA-256, HMAC, HKDF, HMAC_DRBG, X25519, ECDSA on P-256 | [HACL*](https://github.com/hacl-star/hacl-star), in C.  ChaCha20-Poly1305 is its version for vectors of 128 bits (SSE4.2, NEON) | formally proven, but for the C compiler and what a vector instruction does |
+| the glue: `src/hacl.rs` (rustls to HACL*), `src/random.rs` (where random numbers come from), `src/cert.rs` (the certificate), `src/lib.rs` (the server and a connection), `src/image.rs` (between the image's TCP and its HTTP), `src/pool.rs` (each connection's memory) | ours | the tests here |
+| for each kind of CPU: its random instructions, and the way out of a call that can't go on ([tls.asm](../../x86/baremetal/platform/tls.asm), [tls.s](../../aarch64/baremetal/platform/tls.s)) | ours, about 100 lines each | the tests here |
 
 **No crypto of our own.**  The glue moves bytes.  What it decides is this:
 
-- **One choice of everything.**  TLS 1.3, X25519, ECDSA P-256, and one cipher: `TLS_AES_128_GCM_SHA256` on x86-64, `TLS_CHACHA20_POLY1305_SHA256` on ARM64, for which HACL\* has no AES-GCM.  A client that has none of these is turned away.  Sessions aren't taken up again, and there is no early data.
+- **One choice of everything.**  TLS 1.3, X25519, ECDSA P-256, and one cipher: `TLS_CHACHA20_POLY1305_SHA256`.  HACL\* has it in C for every CPU, and AES-GCM for x86-64 alone.  A client that has none of these is turned away.  Sessions aren't taken up again, and there is no early data.
 - **Every record is filled up** to a multiple of 512 bytes, so that the length of a streamed word doesn't show.  Its time does.
-- **Random numbers come from the image** (`tls_random`): keys, and the nonce of each signature.  A guessable nonce would give the key away.
+- **Random numbers come from one place** (`src/random.rs`): keys, and the nonce of each signature.  A guessable nonce would give the key away.
 - **The certificate vouches for nothing else.**  It is no authority, and it lasts 825 days, the most that Apple's clients take.
 - **A panic or no memory ends the connection, not the server.**  Rust can't go on after either.  So the call ends in `tls_abort`, and the caller drops the connection together with all its memory.  A connection takes about 19 kB.
 
@@ -31,13 +32,13 @@ Every image without an operating system has it, and where the image can prove wh
 
 ## In the image
 
-[platform/tls.asm](../../x86/baremetal/platform/tls.asm), or [tls.s](../../aarch64/baremetal/platform/tls.s) on ARM64, stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others.
+[src/image.rs](src/image.rs) stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others.
 
 - Everything on the port is HTTPS, and `tie start` looks for it on 8443.  Nothing goes out in the clear, and plain HTTP gets no answer.
 - The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement ([ATTESTATION.md](../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
 - **Trust the key, not the certificate's name.**  The certificate names the image's own address, the one that the cloud's metadata service says it has on the outside, and `localhost`.
 - The console says the key's SHA-256: `tls: the key's SHA-256: HEX`.  For an image that nobody signs for, on Azure or Google Cloud, that's how its owner knows the key.
-- Random numbers come from the CPU: RDSEED or RDRAND, on ARM64 RNDRRS or RNDR.  An ARM64 CPU without them, such as Graviton2, gets 128 bytes from the UEFI firmware before boot services end (`EFI_RNG_PROTOCOL`), and HACL\*'s HMAC_DRBG makes the rest from those.  The console says which it is.  Without either, or on x86-64 without AES-NI, the image stops and says so.
+- Random numbers come from HACL\*'s HMAC_DRBG.  The CPU seeds it (RDSEED or RDRAND, on ARM64 RNDRRS or RNDR), and adds 32 new bytes before each number.  For a CPU without them, such as Graviton2, the UEFI firmware gives the seed before boot services end (`EFI_RNG_PROTOCOL`), and nothing new comes after it.  The console says which it is.  Without either the image stops and says so.
 - Up to four handshakes go on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.  So a new connection waits for two steps or more while the engine works, and that wait isn't taken off its time.
 - With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../docs/ATTESTATION.md#evidence-without-a-token)).
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A client has 30 seconds for its hello, its answer to the handshake and the request, and as many again for each of the two times that it waits for the server: 90 at the most.
@@ -47,7 +48,7 @@ Every image without an operating system has it, and where the image can prove wh
 ```bash
 make tls-sources    # the sources, the crates and the compiler, each by its sha256
 make tls            # build/tls/tls.o and tls-aarch64.o. No network
-make test-tls       # x86-64 or ARM64 Linux, for the images of that CPU: the same bytes from another folder, published vectors, OpenSSL, curl, Python, Go, hostile clients, and tls.asm or tls.s itself with 32 clients at once
+make test-tls       # x86-64 or ARM64 Linux, for the images of that CPU: the same bytes from another folder, published vectors, OpenSSL, curl, Python, Go, hostile clients, and 32 of them at once
 make fuzz-tls       # the same with clang: more of those, found by libFuzzer (TLS_FUZZ_SECONDS=600)
 make baremetal-x86-tls BMX_ENGINE=asmllm    # build/x86/bm/tls-asmllm/BOOTX64.EFI
 make test-baremetal-tls-x86                 # that image in QEMU: the ordinary images' tests over HTTPS, and more

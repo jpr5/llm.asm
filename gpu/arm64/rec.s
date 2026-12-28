@@ -780,6 +780,7 @@ emit:
         ldp     w9, w10, [x19, #PE_CFG]
         STRG    w9, enc_row_cfg
         STRG    w10, enc_row_pf
+        STRG    wzr, enc_many
         mov     x0, x23
         ldr     w1, [x19, #PE_KERNEL]
         ldp     w2, w3, [x19, #PE_REGS]
@@ -802,6 +803,8 @@ emit:
         blr     x9
 3:      STRG    wzr, enc_row_cfg
         STRG    wzr, enc_row_pf
+        LDRG    w0, enc_many                    // one of the row's own launches is not there
+        cbnz    w0, 10f
         mov     x0, x20
         ldr     w1, [x19, #PE_OUT_FMT]
         and     w1, w1, #0xff
@@ -817,6 +820,8 @@ emit:
         mov     w0, #0
         LEAVE
 7:      mov     w0, #5
+        b       9f
+10:     mov     w0, #14
         b       9f
 8:      mov     w0, #6
 9:      STRG    w0, ops_err

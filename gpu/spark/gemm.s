@@ -6,8 +6,9 @@
 //   gemm PLAN PROFILE RESULTS SECONDS [SHADER-MODEL]
 //
 // The graphs run one after the other, as often as each says, and then the
-// buffers for both the CPU and the GPU are written to RESULTS.  PROFILE is
-// enc.s's (pace.py reads it).  Status: 0 done, 1 the driver or the GPU refused,
+// buffers for both the CPU and the GPU are written to RESULTS, also when a graph
+// did not end: what the ones before it left there.  PROFILE is enc.s's (pace.py
+// reads it), a record for each run that ended.  Status: 0 done, 1 the driver or the GPU refused,
 // 3 too little free memory, 4 the files can't be read or written.
 //
 // The plan (little-endian, 64 bits each unless said):
@@ -163,7 +164,31 @@ _start:
 11:     add     x25, x25, #1
         b       9b
 
-12:     ldr     x1, [x28, #16]                  // what the CPU may read
+12:     bl      results
+        bl      gpu_state
+        mov     w0, #0
+        b       quit
+
+late:   mov32   w9, (E_SYSTEM | 110)
+        stg     w9, g_err
+        puts    "graph "
+        add     x0, x25, #1
+        bl      out_dec
+        puts    " of the plan\n"
+        bl      results                         // the CPU's memory: the GPU isn't asked for anything
+        b       stopped
+nofile: puts    "stopped: a file can't be read or written, or is no plan\n"
+        mov     w0, #4
+        b       quit
+toomany:
+        puts    "stopped: a launch asks for more registers than a core has; nothing ran on the GPU\n"
+        mov     w0, #1
+        b       quit
+
+// results(x28 = the arguments, x20 = buffers, x22 = their records): what the CPU may read, into the file
+results:
+        stp     x29, x30, [sp, #-16]!
+        ldr     x1, [x28, #16]
         bl      made
         mov     x27, x0
         mov     x25, #0
@@ -185,20 +210,8 @@ _start:
         b.ne    131b
 14:     add     x25, x25, #1
         b       13b
-15:     bl      gpu_state
-        mov     w0, #0
-        b       quit
-
-late:   mov32   w9, (E_SYSTEM | 110)
-        stg     w9, g_err
-        puts    "graph "
-        add     x0, x25, #1
-        bl      out_dec
-        puts    " of the plan\n"
-        b       stopped
-nofile: puts    "stopped: a file can't be read or written, or is no plan\n"
-        mov     w0, #4
-        b       quit
+15:     ldp     x29, x30, [sp], #16
+        ret
 
 // launch(x26 = its record): one more slot of the open graph
 launch:
@@ -216,6 +229,7 @@ launch:
         ldp     w1, w2, [x26]
         ldp     w3, w4, [x26, #8]
         bl      ops_qmd
+        cbnz    w0, toomany
         ldp     w9, w10, [x26, #16]             // the grid
         ldr     w11, [x26, #24]
         str     w9, [x19, #SLOT_GRID]

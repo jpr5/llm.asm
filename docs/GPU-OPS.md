@@ -1790,8 +1790,12 @@ differs from sm86:
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
 - A launch can ask for two registers a thread fewer.  The card adds two of its own to each thread's and rounds up to
   eight, and an SM has 65,536 in all.  On an RTX PRO 4500 a launch of 512 threads started with 126 registers, and
-  stopped with Xid 13 at 127.  Older cards start it with 128.  `make test-gpu-packregs` checks every launch of the
-  packs as they are built against that, and against the registers that its kernel names.
+  stopped with Xid 13 at 127.  Older cards start it with 128.  NVIDIA names the 65,536 in its
+  [tuning guide](https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html), but not the two.  Both encoders
+  refuse a launch that asks for more, before the card has it (`ops_qmd` in `encoders/qmd3.asm` and `gpu/arm64/enc.s`,
+  `ops_err` 14).  `make test-gpu-packregs` checks every launch of the packs as they are built against that, and against
+  the registers that its kernel names, and so the launches that are written out in the source, in the ARM64 engine and
+  `gpu/spark/gemm.py` too.
 - The experts' prompts go in the tiles that have work (`k_x_tiles`, then `k_x_gw_*`, 128 rows by 64 tokens) on an RTX
   PRO 4500.  Elsewhere they are under test (`x_tiled`, `exact_moe_args.inc`).  A DGX Spark's engine doesn't have them.
 - On an RTX PRO 4500 gpt-oss, Gemma 4, Nemotron, Qwen4 and the mixtures of Qwen3.5 and 3.6 read a prompt in chunks of up to 2,048 tokens

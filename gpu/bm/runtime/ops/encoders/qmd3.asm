@@ -83,6 +83,12 @@ default rel
 %define PF_BATCH        16384           ; (the most: ops_qmd_x)
 %define CODE_ROOM       (PF_BATCH + 4096) ; behind each code image: a GPU stops with Xid 31 where it fetches
                                         ; ahead and nothing is mapped
+%define SM_REGS         65536           ; what an SM has for a launch's threads, each one's rounded up to eight:
+%ifdef SASS_SM120                       ; a launch that wants more ends with Xid 13 (docs/GPU-OPS.md)
+%define OWN_REGS        2               ; what the card adds to each thread's (qmd_to_v5)
+%else
+%define OWN_REGS        0
+%endif
 %define CFG_DEFAULT     9               ; 32 KiB shared / 96 KiB L1
 %define CFG_BATCH       17              ; 64 KiB shared in batched graphs
 %define ALLOC_SYS       (1 | 2 | 8)     ; GPU_ALLOC_SYSMEM | CPU | LOW_VA
@@ -117,7 +123,7 @@ default rel
 %define MAX_IMAGES      8
 
 extern pack_images, pack_images_end
-extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, fam_send, ops_ctx
+extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, fam_send, ops_ctx, ops_short
 
 global g_fam_arm, g_fam_turn
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
@@ -333,7 +339,8 @@ enc_slot:
     ret
 
 ; ops_qmd(rdi = host QMD, rsi = kernel CPU address, edx = regs, ecx = shared
-; bytes, r8d = threads) -> rax 0 | -1: a launch descriptor with the current
+; bytes, r8d = threads) -> rax 0 | -1 (also a kernel that no image has, or more
+; registers than an SM's: ops_short 14 fails the call): a launch descriptor with the current
 ; row's carveout and prefetch (enc_row_cfg / enc_row_pf, 0: the graph's
 ; defaults). ops_qmd_x takes them in r9d / r10d. Grid (1, 1, 1).
 ops_qmd:
@@ -354,6 +361,11 @@ ops_qmd_x:
     mov r14d,r8d
     mov r15d,r9d
     mov ebp,r10d
+    lea eax,[rdx+OWN_REGS+7]
+    and eax,~7
+    imul eax,r8d
+    cmp eax,SM_REGS
+    ja .many
     mov rcx,[rel g_cur]
     test r15d,r15d
     jnz .cfg
@@ -455,6 +467,8 @@ ops_qmd_x:
 .done:
     xor eax,eax
     jmp .ret
+.many:
+    mov dword [rel ops_short],14
 .bad:
     mov rax,-1
 .ret:
@@ -942,7 +956,7 @@ qmd_to_v5:
     movzx eax,word [r8+(QMD5_REGS_BIT >> 3)]
     mov ecx,eax
     and eax,0x1ff
-    add eax,2
+    add eax,OWN_REGS
     cmp eax,255
     jbe .regs
     mov eax,255

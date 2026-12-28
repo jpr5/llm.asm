@@ -527,6 +527,8 @@ class Model:
             return self.fault(13)
         if self.runs is not None and self.launches >= self.runs:
             return self.fault(13)
+        if not fits(f(1128, 9), f(1088, 16) * f(1104, 16) * f(1120, 8)):
+            return self.fault(13)
         self.pc = f(1024, 53) << 4
         code, ahead = f(1024, 53) << 4, (f(1920, 9) << 32 | f(1888, 32)) << 8
         if ahead != code or not 1 <= f(1077, 9):
@@ -554,6 +556,11 @@ class Model:
         if not f(288, 1) or f(289, 2) != 2 or not f(300, 1) or not f(291, 1):
             raise Wrong("the release at the end")
         self.wr(f(480, 40), struct.pack("<II", f(544, 32), f(576, 32)))
+
+
+def fits(regs, threads):
+    """Does a core have the registers of a launch's threads?  regs: a descriptor's, the GPU's own two among them"""
+    return (regs + 7 & ~7) * threads <= 65536
 
 
 def hello(m, const, block, grid):

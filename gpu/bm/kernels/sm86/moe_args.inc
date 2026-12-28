@@ -33,7 +33,15 @@ extern q35_k_shared_gu_q8_dp4a, q35_k_gemv_q8_planar
 
 ; QNEW kernel, regs, shared, block, carveout, prefetch -> rax = a further
 ; launch of the row (its bank at rax + 256), or 0
+; (more registers than an SM has for its threads, Blackwell's two for each among them: it doesn't assemble)
 %macro QNEW 6
+%ifdef SASS_SM120
+%if (((%2) + 9) & ~7) * (%4) > 65536
+    %error more registers than an SM has
+%endif
+%elif (((%2) + 7) & ~7) * (%4) > 65536
+    %error more registers than an SM has
+%endif
     lea rsi,[rel %1]
     mov edx,%2
     mov ecx,%3

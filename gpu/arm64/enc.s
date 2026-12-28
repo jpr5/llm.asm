@@ -15,6 +15,7 @@
 //   enc_begin(x0 = a graph's record, w1 = GK_*, w2 = 1: recorded for each run)
 //   enc_slot(w0 = how many)             -> x0 = the first, or 0
 //   ops_qmd(x0 = slot, w1 = kernel, w2 = registers, w3 = shared bytes, w4 = threads)
+//                                       -> w0 = 0, or 1: more registers than a core has (enc_many is 1 then)
 //   q_new(w0 = kernel, w1 = registers, w2 = shared bytes, w3 = threads, w4 = the split of a core's memory,
 //         0: the graph's) -> x0 = one more slot
 //   enc_end()                           the open graph is done
@@ -140,9 +141,20 @@ dev_of:
         madd    x0, x0, x9, x10
         ret
 
+        .equ    CORE_REGS, 65536                // for a launch's threads, each one's rounded up to eight, with
+        .equ    OWN_REGS, 2                     // the two that the GPU adds (qmd_v5).  More: Xid 13
+
         .globl  ops_qmd
 ops_qmd:
-        ENTER
+        add     w9, w2, #(OWN_REGS + 7)
+        and     w9, w9, #~7
+        mul     w9, w9, w4
+        cmp     w9, #(CORE_REGS >> 12), lsl #12
+        b.ls    5f
+        mov     w0, #1
+        STRG    w0, enc_many
+        ret
+5:      ENTER
         mov     x19, x0
         mov     w20, w4
         LDRG    x9, g_cur
@@ -519,7 +531,8 @@ g_seq:          .skip   8
 g_pbn:          .skip   4
 g_next:         .skip   4
 g_cur_next:     .skip   4
-        .globl  enc_row_cfg, enc_row_pf
+        .globl  enc_row_cfg, enc_row_pf, enc_many
+enc_many:       .skip   4                       // 1: a launch asked for more registers than a core has
 enc_row_cfg:    .skip   4                       // the row's split of a core's memory and prefetch
 enc_row_pf:     .skip   4                       // (0: the graph's)
         .section .note.GNU-stack, "", %progbits

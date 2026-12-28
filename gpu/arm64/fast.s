@@ -28,6 +28,7 @@
 .endm
 // the shape's kernel in place of the row's: registers, shared memory, block
 .macro  TAKE    k, regs, shared, block
+        FITS    \regs, \block
         IMM     w1, KO_\k
         mov     w2, #\regs
         IMM     w3, \shared
@@ -413,6 +414,7 @@ no:     mov     w0, #0
 
 // ----------------------------------------------------------------- Qwen3.5 --
 .macro  FNEW    k, regs, shared, block, split, ahead    // -> x0 = one more launch's slot, or 0
+        FITS    \regs, \block
         IMM     w0, KO_\k
         mov     w1, #\regs
         IMM     w2, \shared
@@ -873,7 +875,7 @@ i_gemm:
         b.eq    1f
         FNEW    k_kq_fixup_128, 56, 0x400, 512, 9, 4096
         b       2f
-1:      FNEW    k_kq_fixup_128w, 128, 0x400, 512, 9, 4096
+1:      FNEW    k_kq_fixup_128w, 126, 0x400, 512, 9, 4096
 2:      cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF

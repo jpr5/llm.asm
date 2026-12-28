@@ -31,6 +31,18 @@ class Gpu(e.Gpu):
                 self.wr(to + i, bytes((0, 0, 0x80, 0x7F)))
 
 
+def play(work, program, gpu, kind="Q4_K", m=256, k=512):
+    """-> the status of a size that stops, what the job said, what the program said"""
+    said = []
+
+    def go(*files):
+        rc, out = e.model.run(e.RUN + [program, *files, "0"], gpu, 1200)
+        said.append(out[-900:])
+        return rc
+    del look.LOG[:]
+    return gemm.one(work, kind, m, k, 130, 1, go, random.Random(3)), "\n".join(look.LOG), said
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only")
@@ -60,6 +72,21 @@ def main():
                 text = "\n".join(look.LOG)
                 e.check("%s, %d x %d%s: %s" % (kind, m, k, ", with results spoilt" if spoil else "", "it is said" if spoil else "every result right"),
                         not gpu.wrong and status == (2 if spoil else 0) and text.count("T products/s") >= 2, (status, gpu.wrong, said, text[-1500:]))
+        # the card stops in the fifth launch, as a DGX Spark did in job 14: what ended before that is said
+        gpu = Gpu(image, compute)
+        gpu.runs = 4
+        rc, text, said = play(work, program, gpu)
+        e.check("a card that stops: the programs before that have their times and results",
+                rc == 1 and "what ended before that" in text and "today's " in text and "off by" in text and "8-bit numbers" in text
+                and "new, whole tiles" not in text and "not the right ones" not in text and "Xid 13" in said[-1], (rc, said, text[-1500:]))
+        # the launch that stopped it: 512 threads of 128 registers, and the GPU's own two for each
+        launch = gemm.Plan.launch
+        gemm.Plan.launch = lambda p, kernel, regs, *more, **kw: launch(p, kernel, 128 if kernel == "k_kq_fixup_128w" else regs, *more, **kw)
+        gpu = Gpu(image, compute)
+        rc, text, said = play(work, program, gpu)
+        gemm.Plan.launch = launch
+        e.check("512 threads of 128 registers are refused before the GPU has anything", rc == 1 and "more registers than a core has" in said[-1] and not gpu.list, (rc, said))
+        e.check("and the model of the GPU stops at them", not e.model.fits(130, 512) and e.model.fits(128, 512))
     print("gemm_test: " + ("%d FAILED" % e.bad if e.bad else "ok"))
     return 1 if e.bad else 0
 

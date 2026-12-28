@@ -110,6 +110,8 @@ class Gpu(model.Model):
                 raise Wrong("launch %d: no descriptor at 0x%x" % (len(self.list), va))
             if f(448, 8) != self.code or self.runs is not None and self.launches >= self.runs:
                 return self.fault(13)
+            if not model.fits(f(1128, 9), f(1088, 16) * f(1104, 16) * f(1120, 8)):
+                return self.fault(13)
             code = f(1024, 53) << 4
             if self.base is None:                   # where the kernels are: the buffer that starts with the image
                 self.base = next(b for b, (n, _) in self.gpu_maps.items() if b <= code < b + n)

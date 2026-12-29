@@ -34,10 +34,12 @@ QEMU here is TCG (emulation): this checks behaviour, not speed.
 """
 
 import argparse
+import errno
 import hashlib
 import http.client
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -101,12 +103,51 @@ def free_port():
     return p
 
 
+def apart_ports(n):
+    """Free ports for at_once, of those that the system gives to nobody by itself: none is taken before QEMU has it."""
+    ps = []
+    for p in random.sample(range(10000, 20000), 1000):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                ps.append(p)
+            except OSError:
+                pass
+        if len(ps) == n:
+            break
+    return ps
+
+
+def at_once(ports, ask):
+    """ask(port, source address) for every port, all at the same moment -> what each gave, or its exception.
+
+    A listener of QEMU's for each client (Machine, net_port): QEMU listens with a backlog of one, and when more
+    connect at once, this machine's kernel resets some of them or lets them wait. The image never sees those, so a
+    client that is reset here was reset by the image. To the image all of them come from 10.0.2.2 and the number
+    that they have here: so these are numbers that the system gives to nobody by itself, no two the same."""
+    res, first = [None] * len(ports), random.randrange(20000, 28000)
+
+    def one(i):
+        for n in range(first + i, 32000, len(ports)):
+            try:
+                res[i] = ask(ports[i], ("127.0.0.1", n))
+            except Exception as e:      # noqa: BLE001
+                res[i] = e
+                if getattr(e, "errno", None) == errno.EADDRINUSE:
+                    continue
+            return
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(len(ports))]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    return res
+
+
 class Machine:
     """One QEMU boot of a disk image built from (efi, cfg text, model)."""
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
                  pci_serial=False, qmp=False, netdev=None, reboot=False, cpu=None, tcp_peer_conns=32,
-                 crc=None, tweak=(), drive=None, more=()):
+                 crc=None, tweak=(), drive=None, more=(), serial=None):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
         # more connections at once than one peer gets by default (16): a cap of
@@ -168,7 +209,7 @@ class Machine:
                                   "-display", "none", "-monitor", "none",
                                   "-drive", "if=none,id=d0," + (drive(self.img) if drive else "file=%s,format=raw" % self.img),
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-                                  "-serial", "file:" + self.log, *more]
+                                  "-serial", serial or "file:" + self.log, *more]
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
             q += ["-netdev", netdev, "-device", "virtio-net-pci,netdev=n0"]
         elif net_port:
@@ -827,8 +868,8 @@ POST_TIMEOUT = 300
 X86_SLOW = ("default max_tokens", "to the context limit")
 
 
-def post(port, path, body, headers=None, method="POST", timeout=None):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout or POST_TIMEOUT)
+def post(port, path, body, headers=None, method="POST", timeout=None, source=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout or POST_TIMEOUT, source_address=source)
     h = {"Content-Type": "application/json"}
     h.update(headers or {})
     if isinstance(body, (dict, list)):
@@ -1089,9 +1130,9 @@ def cmd_server(args):
     fails = 0
     model = args.model[0]
     smp = args.smp[-1]
-    bport, gport = free_port(), free_port()
+    bport, gport, apart = free_port(), free_port(), apart_ports(6)
     cfg = "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\n" % smp
-    m = Machine(args, cfg, smp, model, args.machine[0], net_port=bport)
+    m = Machine(args, cfg, smp, model, args.machine[0], net_port=(bport, *apart))
     go = None
     try:
         s = m.wait_for(b"http: listening")
@@ -1143,7 +1184,7 @@ def cmd_server(args):
             ok = da == (400, "invalid_request_error", code, param)
             print("%s %-40s %s" % ("ok  " if ok else "FAIL", name + " refused by the image", da))
             fails += not ok
-        fails += server_only(args, bport)
+        fails += server_only(args, bport, apart)
         # curl, as a client we did not write (sends Expect: 100-continue for large bodies)
         if shutil.which("curl"):
             big = json.dumps({"messages": [U(LONG)], "max_tokens": 16}) + " " * 2000
@@ -1386,8 +1427,8 @@ def vec_compare(args, bport, gport):
     return fails
 
 
-def server_only(args, port):
-    """Checks of the bare-metal HTTP server that have no Go counterpart."""
+def server_only(args, port, apart):
+    """Checks of the bare-metal HTTP server that have no Go counterpart. apart: six more ports of the same image."""
     fails = 0
 
     def check(name, ok, info=""):
@@ -1424,16 +1465,8 @@ def server_only(args, port):
     head, _, payload = buf.partition(b"\r\n\r\n")
     check("request in 7-byte pieces", head.startswith(b"HTTP/1.1 200") and digest(200, {}, payload, False) == ref)
     # six clients at once: all answered, all the same
-    res = [None] * 6
-
-    def one(i):
-        try:
-            res[i] = digest(*post(port, "/v1/chat/completions", {"messages": [U("hello world")], "max_tokens": 12})[:3], False)
-        except Exception as e:
-            res[i] = e
-    ts = [threading.Thread(target=one, args=(i,)) for i in range(6)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
+    res = at_once(apart, lambda p, src: digest(*post(p, "/v1/chat/completions", {"messages": [U("hello world")], "max_tokens": 12},
+                                                     source=src)[:3], False))
     check("6 clients at once", all(r == ref for r in res), "" if all(r == ref for r in res) else str(res))
     # a client that disconnects mid-stream must not stop the server
     s = socket.create_connection(("127.0.0.1", port))
@@ -1624,11 +1657,11 @@ def echo_server(args):
         print("%s %s %s" % ("ok  " if ok else "FAIL", name, info))
         fails += not ok
 
-    port = free_port()
+    port, apart = free_port(), apart_ports(6)
     tok = "s3cret-token"
     cfg = ("mode=server\nport=8080\nmodel=LLM.CFG\ntoken=%s\nname=my-model\nmax_tokens=7\n"
            "ip=10.0.2.15/24\ngw=10.0.2.2\n" % tok)
-    m = Machine(args, cfg, args.smp[-1], None, args.machine[0], net_port=port, qmp=True)
+    m = Machine(args, cfg, args.smp[-1], None, args.machine[0], net_port=(port, *apart), qmp=True)
     auth = {"Authorization": "Bearer " + tok}
     hello = {"messages": [U("hello world")], "max_tokens": 12}
     try:
@@ -1686,16 +1719,7 @@ def echo_server(args):
         c.close()
         check("Expect: 100-continue", cont.startswith(b"HTTP/1.1 100 Continue\r\n\r\n") and
               digest(200, {}, buf.partition(b"\r\n\r\n")[2], False) == ref)
-        res = [None] * 6
-
-        def one(i):
-            try:
-                res[i] = digest(*post(port, "/v1/chat/completions", hello, headers=auth)[:3], False)
-            except Exception as e:
-                res[i] = e
-        ts = [threading.Thread(target=one, args=(i,)) for i in range(6)]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
+        res = at_once(apart, lambda p, src: digest(*post(p, "/v1/chat/completions", hello, headers=auth, source=src)[:3], False))
         check("6 clients at once", all(r == ref for r in res), "" if all(r == ref for r in res) else str(res))
         text = "".join("line %d of the big message. " % i for i in range(4000))
         c = socket.create_connection(("127.0.0.1", port))

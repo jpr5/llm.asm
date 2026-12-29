@@ -39,6 +39,25 @@ Needs `binutils-aarch64-linux-gnu`, `qemu-system-arm`, `qemu-efi-aarch64`,
 image on an NVMe disk and a virtio-net card (user networking, host port
 `BM_PORT` forwarded to the guest's 8080); the serial console is on stdio.
 The API is then on `127.0.0.1:BM_PORT`, path `/v1/chat/completions`.
+### Without a network
+
+If you build your own image, you can leave the network out of it:
+
+    make baremetal-min-a64                                        # build/a64/bm/min-asmllm-dual/BOOTAA64.EFI
+    make baremetal-image-a64 BM_NET=no MODEL=x.asmbin             # .../disk.img
+    make baremetal-run-a64 BM_NET=no MODEL=x.asmbin               # no network card, the prompt on stdio
+    make test-baremetal-min-a64
+
+It answers one person at the serial console, one prompt at a time; each prompt starts a new conversation.
+The drivers of the network cards, TCP/IP, the server and its API, HTTPS, the clouds' metadata, JSON answers,
+receipts and attestation aren't linked in, so the image has no server and proves nothing about itself. The
+model check, the watchdog and the stop signal stay (on Hyper-V that signal comes over VMBus, which stays
+for it). `mode=server` goes to the console, and what `LLM.CFG` says about the network, the token or
+receipts does nothing. There is no release of it, and it has run under QEMU only
+(the answers of the ordinary image in exact mode, and a network card beside it that no driver starts).
+
+### What the build makes
+
 Platform objects are assembled once; `BM_ENGINE` picks the engine at link
 time. The same disk on a USB stick, written with the writer's guards:
 `./buildusb-writeusb.sh MODEL --target arm64` ([USB.md](USB.md)).

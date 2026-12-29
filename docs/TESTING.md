@@ -381,6 +381,8 @@ MODEL_SRC=/path/to/ggufs MODELS=Qwen3-0.6B-Q8_0.gguf N_TOKENS=1024 EXACT_CHUNKS=
     LLAMA_PERPLEXITY=/path/to/llama-perplexity WIKI_FILE=/path/to/wiki.test.raw scripts/quality/run.sh
 ```
 
+`WORK` holds programs that the script builds and runs, so it has to be a folder of yours that nobody else can write to; the script stops otherwise. The report names the commit of llama.cpp only if the script built it; for a program that you give, it has the file's SHA-256.
+
 It needs up to 7 GiB for its logits files, one model at a time, in `/dev/shm` when that has 8 GiB free, else under `WORK` (`SCRATCH=` names another place): 2.9 GiB per Qwen3 file and 4.7 GiB per Qwen3.5 file from llama.cpp, a fifth of that for the cross-check, and one chunk of float32 logits at a time (0.3 and 0.5 GiB). A model file fetched from S3 is deleted after its run.
 
 Time and cost of the default list (nine files) on c7g.4xlarge: 73 minutes from launch to termination, about $0.70 at $0.58 per hour on demand in us-west-2. Per file, the fast build took 114 to 378 s for 20480 tokens, the exact build 28 to 92 s for its 8 chunks, and llama.cpp 38 to 72 s (600 s for the BF16 file); the rest is booting, building llama.cpp, fetching the files and the numpy statistics. The engine is started once per chunk, and a file of a converted type is converted at every start. The caps: `BUDGET_S` per file (9 x 25 minutes) and `MAX_HOURS`, at most $3.50.

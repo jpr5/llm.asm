@@ -6,7 +6,7 @@
 #   scripts/quality/run.sh            on an arm64 Linux host (the EC2 instance: userdata.sh calls it)
 #
 # Environment (defaults.sh has what is measured):
-#   WORK=/var/tmp/quality   builds, downloads, logs; results in $WORK/out
+#   WORK=/var/tmp/quality   builds, downloads, logs; results in $WORK/out. A folder of yours that nobody else can write to
 #   SCRATCH=                logits files (GBs per model); default /dev/shm/quality when it has 8 GiB free, else $WORK
 #   MODEL_SRC=              a directory, or s3://bucket/prefix (aws s3 cp; a fetched file is deleted after its run)
 #   LLAMA_PERPLEXITY=       a built llama-perplexity: nothing is cloned or built
@@ -23,13 +23,16 @@ REPO=$(cd "$HERE/../.." && pwd)
 : "${MODEL_SRC:?set MODEL_SRC: a directory or an s3:// prefix holding the GGUF files}"
 : "${ENGINE_RUN:=}"
 : "${META:=}"
+RIGS="$REPO/scripts/baremetal"
+. "$RIGS/rig.sh"
+own_dir "$WORK"
 mkdir -p "$WORK/out" "$WORK/models"
 OUT="$WORK/out"
 if [ -z "${SCRATCH:-}" ]; then
 	SCRATCH="$WORK/scratch"
 	if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm | awk 'NR == 2 {print $4}')" -gt 8388608 ]; then SCRATCH=/dev/shm/quality; fi
 fi
-mkdir -p "$SCRATCH"
+own_dir "$SCRATCH"
 T0=$(date +%s)
 say() { echo "== $(( $(date +%s) - T0 )) s: $*"; }
 
@@ -38,18 +41,22 @@ if [ "${INSTALL_DEPS:-0}" = 1 ]; then
 fi
 
 # ---- llama.cpp at the pinned tag: llama-perplexity only ----
-if [ -z "${LLAMA_PERPLEXITY:-}" ]; then
+if [ -n "${LLAMA_PERPLEXITY:-}" ]; then
+	LLAMA_IS="given: $LLAMA_PERPLEXITY" LLAMA_WAS="unknown (the program's sha256: $(sha256_of "$LLAMA_PERPLEXITY"))"
+else
 	L="$WORK/llama.cpp"
-	if [ ! -x "$L/build/bin/llama-perplexity" ]; then
+	LLAMA_IS=$LLAMA_TAG LLAMA_WAS=$LLAMA_COMMIT
+	# (built.txt: which commit the program there was built from, and its checksum)
+	if [ ! -x "$L/build/bin/llama-perplexity" ] ||
+	   [ "$(cat "$L/built.txt" 2>/dev/null)" != "$LLAMA_COMMIT $(sha256_of "$L/build/bin/llama-perplexity")" ]; then
 		say "llama.cpp $LLAMA_TAG"
 		rm -rf "$L"
-		git clone --quiet --depth 1 --branch "$LLAMA_TAG" "$LLAMA_REPO" "$L"
-		GOT=$(git -C "$L" rev-parse HEAD)
-		[ "$GOT" = "$LLAMA_COMMIT" ] || { echo "llama.cpp $LLAMA_TAG is $GOT, expected $LLAMA_COMMIT" >&2; exit 1; }
+		llama_src "$L"
 		cmake -S "$L" -B "$L/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF \
 			-DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF \
 			> "$OUT/llama-cmake.log" 2>&1
 		cmake --build "$L/build" --target llama-perplexity -j "$(nproc)" > "$OUT/llama-build.log" 2>&1
+		echo "$LLAMA_COMMIT $(sha256_of "$L/build/bin/llama-perplexity")" > "$L/built.txt"
 	fi
 	LLAMA_PERPLEXITY="$L/build/bin/llama-perplexity"
 fi
@@ -106,7 +113,7 @@ done
 # ---- report ----
 CPU=$(awk -F': ' '/^model name|^CPU part/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
 SRC=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || cat "$REPO/.quality-commit" 2>/dev/null || echo unknown)
-META_JSON=$(python3 - "$LLAMA_TAG" "$LLAMA_COMMIT" "$SRC" "$(uname -m)" "$(nproc)" "$CPU" "$N_TOKENS" "$CTX" "$ENGINE_RUN" "$META" <<'PY'
+META_JSON=$(python3 - "$LLAMA_IS" "$LLAMA_WAS" "$SRC" "$(uname -m)" "$(nproc)" "$CPU" "$N_TOKENS" "$CTX" "$ENGINE_RUN" "$META" <<'PY'
 import json, sys
 k = ["llama.cpp", "llama.cpp commit", "engine source", "machine", "CPUs", "CPU", "tokens asked", "context", "engine run under", "note"]
 print(json.dumps({a: b for a, b in zip(k, sys.argv[1:]) if b}))

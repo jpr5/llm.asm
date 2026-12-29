@@ -31,6 +31,7 @@ var unsignedParts = []struct{ of, part, says, why string }{
 	{".*", `(ak|ak\.cert|quote|event_log|platform\.(document|report|vlek|vcek|chain|td_quote|hcl_report|user_data|user_data_error)): filled in.*`, "", "what the evidence of another platform has: not read on this one"},
 	{".*", `pcrs: one more`, "", "a register that the signature doesn't cover: not read"},
 	{".*", `mode: .*`, "", "the server's word on its settings: in no verdict"},
+	{".*", `note: .*`, "", "a remark for whoever reads the evidence: tie verify neither reads nor shows it"},
 	{"(aws-snp|gcp-).*", `pcr: .*`, "", "this platform has no such register"},
 	{"(aws-snp|gcp-|azure-).*", `arch: .*`, "", "not read: the hardware of a confidential VM is x86-64"},
 	{"nitrotpm-bm.*", `arch: .*`, "", "for the name of the boot file in a sentence"},

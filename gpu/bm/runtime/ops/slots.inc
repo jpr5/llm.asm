@@ -28,6 +28,7 @@
 %define SL_HEAD         96              ; last), which gets the token
 %define SL_FAST_MIN     33              ; fast mode: the kernels that give attention's rows as float32 take so many
 %define SL_FLD          8               ; state fields of a call at most
+%define SL_AUTO         31              ; in sl_n, as the host sets it
 %define SL_LEAST        8192            ; positions that each of several requests has at least; where they don't fit, there are fewer
 %define SL_TURN         512             ; ids of a prompt that are read alone while others wait to write, and so many more
 %define SL_TURN_REST    128             ; when the prompt ends with them
@@ -52,7 +53,17 @@ align 8
 ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end, sl_pc_ids
                 dq sl_select, sl_step, sl_show, sl_piece, sl_turn
 section .rodata
+align 4
+; the models that have written for four requests at a time on a card, with the bytes in exact mode that each has alone, through the
+; container, prompts read in turns: the architecture's four letters (sl_card), the width, SMs (L4 58, A10G 80, L40S 142)
+sl_ran:         dd '3', 2560, 58,  '3', 2560, 80,  '3', 2560, 142       ; Qwen3-4B
+                dd '3', 4096, 80,  '3', 4096, 142                       ; Qwen3-8B
+                dd 'gpt-', 2880, 58,  'gpt-', 2880, 80,  'gpt-', 2880, 142  ; gpt-oss-20b
+                dd 'gemm', 2816, 80,  'gemm', 2816, 142                 ; Gemma 4 26B-A4B
+                dd 'gemm', 3840, 80,  'gemm', 3840, 142,  0             ; and 12B
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
+s_sl_tried:     db "ops: up to 4 requests at a time: tested with this model on this GPU; SLOTS sets another number", 10, 0
+s_sl_untried:   db "ops: one request at a time: more aren't tested with this model on this GPU; SLOTS=2 to 16 asks for them", 10, 0
 s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
 s_sl_few:       db "ops: requests at a time: ", 0
 s_sl_few2:      db ", as many as fit with ", 0
@@ -108,12 +119,49 @@ sl_fin:         resd SL_MAX
 sl_sig:         resd 1 + SL_MAX * 2     ; the graph that stays: requests, each one's name and regime
 sl_sig2:        resd 1 + SL_MAX * 2     ; the one asked for
 sl_sig_dyn:     resd 1                  ; ops_dyn_n as it was recorded (0: none stays)
+sl_auto:        resd 1                  ; 1: nobody asked for a number
 sl_least:       resd 1                  ; what sl_floor said for several
 sl_kept:        resd 1                  ; passes that ran a graph again
 
 section .text
-; sl_ask(): before the buffers: sl_n is 0 when this model can't
+; sl_card() -> ZF: this model on this GPU isn't in sl_ran
+sl_card:
+    push rbx
+    mov rcx,[rel g_arch]                ; its first four letters, or for "qwen" what follows, up to four
+    mov ebx,[rcx]
+    cmp ebx,'qwen'
+    jne .w
+    mov ebx,[rcx+4]
+    test bh,bh
+    jnz .w
+    movzx ebx,bl
+.w: lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .no
+    mov edi,[rel gpu_sm_count]
+    lea rcx,[rel sl_ran]
+.l: cmp dword [rcx],0
+    je .r
+    cmp ebx,[rcx]
+    jne .n
+    cmp eax,[rcx+4]
+    jne .n
+    cmp edi,[rcx+8]
+    jne .n
+    or ecx,1
+.r: pop rbx
+    ret
+.n: add rcx,12
+    jmp .l
+.no:
+    xor eax,eax
+    jmp .r
+
+; sl_ask(): before the buffers: sl_n is 0 when this model can't.  With SL_AUTO nobody asked for a number: it stands only
+; where a card has shown it (sl_ran), else it's one, and a line says which and why
 sl_ask:
+    btr dword [rel sl_n],SL_AUTO
+    setc [rel sl_auto]
     cmp dword [rel sl_n],2
     jb .one
     cmp dword [rel sl_n],SL_MAX
@@ -153,7 +201,20 @@ sl_ask:
     jc .yes
     jnz .no
 .yes:
-    ret
+    cmp byte [rel sl_auto],0
+    je .y
+    sub rsp,8
+    call sl_card
+    jz .untried
+    lea rdi,[rel s_sl_tried]
+    call say
+    add rsp,8
+.y: ret
+.untried:
+    lea rdi,[rel s_sl_untried]
+    call say
+    add rsp,8
+    jmp .one
 .skip:
     test al,al
     jz .arch

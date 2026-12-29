@@ -488,7 +488,7 @@ One engine, c7g.2xlarge, server and engine on 4 CPUs (3 engine threads):
 | Check | Result |
 |---|---|
 | Cold start to `/readyz` | 0.2 s; first request 0.20 s |
-| Chat, stream and decide at 1 to 64 clients, queue 4 (the default) | about 77 tok/s at every level; requests over the queue get 503 `queue_full` with `Retry-After` at once; `/readyz` p99 under 3 ms throughout |
+| Chat, stream and decide at 1 to 64 clients, queue 4 (the default at the time) | about 77 tok/s at every level; requests over the queue get 503 `queue_full` with `Retry-After` at once; `/readyz` p99 under 3 ms throughout |
 | Streaming, time to first token | 140 ms at 1 client |
 | Client hangs up mid-stream, 20 rounds | none failed; the next request served in 196 ms |
 | A client that stops reading a long stream | the next client is served while it holds its connection |

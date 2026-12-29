@@ -119,11 +119,7 @@ if [ "$fam" = amd-v710 ]; then
 fi
 slots=1
 if [ "$fam" = nvidia-linux ]; then
-	# as imagebuild/gpu.go gpuSlots, which knows the file's architecture; here it goes by the name
-	case $(basename "$WEIGHTS" | tr A-Z a-z) in
-	*qwen3-*a3b*) ;;
-	*qwen3-[0-9]*b*|*gpt-oss-20b*|*gemma-4-12b*|*gemma-4-26b*) slots=4 ;;
-	esac
+	slots=auto                                      # (as imagebuild/gpu.go: the engine knows its card and the model, slots.inc sl_ran)
 	form=gpu-container-linux
 	who='# NVIDIA'"'"'s device nodes are open to every user
 USER 65532:65532'

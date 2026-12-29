@@ -530,9 +530,10 @@ The program is `gpu/bm/linux/family.asm`: upstream's `nvrm.o`, which speaks
 the kernel driver's ioctls, under the GPU engine and worker described below.
 It takes the first GPU, by PCI address, that the container may open, one
 per container, and sizes the context by the memory the driver reports free.
-Up to four requests at a time with Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B, one with the others; each has a
-context of its own.  `-e SLOTS=8` asks for more, `-e SLOTS=1` leaves the
-whole context to one ([which models](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); the server queues the rest. On Kubernetes:
+Four requests at a time, each with a context of its own, where that has been tested with the model on the card
+([which](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); else one.  The log says at the start how many, and why.  On an A10G, an L4
+and an L40S `-e SLOTS=8` asks for more and `-e SLOTS=1` leaves the whole context to one; the engines for Blackwell and
+Volta cards take one at a time whatever `SLOTS` says.  Up to 32 more requests [wait in line](../server/README.md#concurrency-timeouts-cancellation). On Kubernetes:
 [docs/kubernetes.md](../docs/kubernetes.md), "NVIDIA GPUs".
 
 Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver
@@ -683,7 +684,7 @@ The image sets `ENGINE_PATH=/tie-gpu`, `ENGINE_DEFAULT_MODE=fast` (the mode
 when the user names none; `TIE_EXACT=1` or a mode flag in `ENGINE_ARGS` wins,
 and `TIE_EXACT=1` beside `ENGINE_ARGS=--fast` stops the container with a line
 that says so), `CTX_LEN=auto` (as long a context as fits, [how](../docs/GPU-OPS.md#the-context-by-itself);
-a number asks for that many tokens), `SLOTS=1`, `WORKERS=1`.
+a number asks for that many tokens), `SLOTS=auto` (above; one here), `WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.
 

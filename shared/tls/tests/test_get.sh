@@ -64,4 +64,21 @@ name="which it didn't ask"; ok asked none/3 0
 echo changed > "$t/cache/$S"
 name="a changed file in the cache isn't taken"; fetch "$u/good/4"; ok has
 name="and is replaced"; ok cmp -s "$t/cache/$S" "$t/right"
+
+# the crates that a cache has kept: only those of Cargo.lock, as plain files
+printf A > "$t/A"; printf B > "$t/B"
+printf 'name = "a"\nversion = "1.0.0"\nchecksum = "%s"\n\nname = "b"\nversion = "0.2.1+x"\nchecksum = "%s"\n' "$(sha "$t/A")" "$(sha "$t/B")" > "$t/lock"
+I=index.crates.io-1949cf8c6b5b557f
+kept() { rm -rf "$t/kept"; mkdir -p "$t/kept/index/$I/.cache/a" "$t/kept/cache/$I"; echo '{}' > "$t/kept/index/$I/.cache/a/a"; cp "$t/A" "$t/kept/cache/$I/a-1.0.0.crate"; cp "$t/B" "$t/kept/cache/$I/b-0.2.1+x.crate"; : > "$t/out"; }
+crates() { crates_ok "$t/kept" "$t/lock"; }
+nocrates() { ! crates; }
+kept; name="crates as cargo keeps them"; ok crates
+kept; echo x >> "$t/kept/cache/$I/a-1.0.0.crate"; name="crates: one with other bytes"; ok nocrates
+kept; cp "$t/A" "$t/kept/cache/$I/c-1.0.0.crate"; name="crates: one more, which nobody pinned"; ok nocrates
+kept; cp "$t/A" "$t/kept/cache/$I/b-0.2.1+x.crate"; name="crates: one under another's name"; ok nocrates
+kept; rm "$t/kept/cache/$I/a-1.0.0.crate"; ln -s "$t/A" "$t/kept/cache/$I/a-1.0.0.crate"; name="crates: a link to the right bytes"; ok nocrates
+kept; mkdir -p "$t/kept/src/$I/a-1.0.0"; name="crates: some unpacked already"; ok nocrates
+kept; ln -s "$t" "$t/kept/src"; name="crates: a link in place of a folder"; ok nocrates
+kept; cp -R "$t/kept/cache/$I" "$t/kept/cache/index.crates.io-0"; name="crates: a second registry"; ok nocrates
+kept; mv "$t/kept" "$t/kept.real"; ln -s "$t/kept.real" "$t/kept"; name="crates: the whole of it a link"; ok nocrates; rm "$t/kept"; rm -rf "$t/kept.real"
 exit $bad

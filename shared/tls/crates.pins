@@ -1,0 +1,10 @@
+# The crates of the image's HTTPS and the features that each is built with, on both targets (build.sh, check).
+# From cargo tree; a new Cargo.lock needs a new list
+once_cell v1.21.4 [alloc,race]
+rustls v0.23.49 []
+rustls-pki-types v1.16.0 [alloc,default]
+rustls-webpki v0.103.17 [alloc]
+subtle v2.6.1 []
+tie-tls v0.0.0 []
+untrusted v0.9.0 []
+zeroize v1.9.2 [alloc,default]

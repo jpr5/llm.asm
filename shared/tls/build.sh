@@ -101,7 +101,17 @@ fetch() {
 
 crates() { # those of Cargo.lock, from crates.io. check looks at each one's sha256 before it's used
 	kept=${TLS_CACHE:+$TLS_CACHE/crates-$(sha "$here/Cargo.lock")}
-	if [ -n "$kept" ] && [ -d "$kept" ] && [ ! -d "$BUILD/cargo/registry" ]; then mkdir -p "$BUILD/cargo"; cp -R "$kept" "$BUILD/cargo/registry"; fi
+	if [ -n "$kept" ] && [ -d "$kept" ]; then
+		# a copy first, and that is what is looked at: what the cache has can still change
+		rm -rf "$BUILD/crates.new"
+		mkdir -p "$BUILD/cargo"
+		cp -RP "$kept" "$BUILD/crates.new"
+		if ! crates_ok "$BUILD/crates.new" "$here/Cargo.lock"; then
+			echo "tls/build.sh: $kept isn't used: it has $why" >&2
+			rm -rf "$kept"
+		elif [ ! -d "$BUILD/cargo/registry" ]; then mv "$BUILD/crates.new" "$BUILD/cargo/registry"; fi
+		rm -rf "$BUILD/crates.new"
+	fi
 	if cargo fetch --offline 2> /dev/null; then return; fi
 	until=$(($(date +%s) + ${TLS_FETCH_SECONDS:-600})) turn=0
 	until cargo fetch; do
@@ -117,10 +127,18 @@ check() { # what is there is what is pinned, every time
 		[ -f "$BUILD/hacl/$f" ] && [ "$(sha "$BUILD/hacl/$f")" = "$h" ] || die "$f is not here as pinned: build.sh fetch"
 	done
 	there "$rust" && there "$gcc" || die "a compiler is not here as it was unpacked: build.sh fetch"
-	awk '$1 == "name" { n = $3 } $1 == "version" { v = $3 } $1 == "checksum" { print $3, n "-" v }' "$here/Cargo.lock" | tr -d '"' | while read -r h c; do
-		f=$(ls "$BUILD"/cargo/registry/cache/*/"$c.crate" 2> /dev/null) && [ "$(sha "$f")" = "$h" ] || die "$c is not here as pinned: build.sh fetch"
+	r=$BUILD/cargo/registry
+	rm -rf "$r/src" "$BUILD/cargo/git" # cargo unpacks them again
+	rm -f "$r/CACHEDIR.TAG"
+	for f in config config.toml bin; do [ ! -e "$BUILD/cargo/$f" ] || die "$BUILD/cargo/$f would change what cargo does, and isn't of build.sh"; done
+	crates_ok "$r" "$here/Cargo.lock" || die "$r has $why: delete it, and build.sh fetch"
+	locked "$here/Cargo.lock" | while read -r h c; do
+		[ -f "$(ls "$r"/cache/*/"$c" 2> /dev/null)" ] || die "$c is not here as pinned: build.sh fetch"
 	done
-	rm -rf "$BUILD/cargo/registry/src" # cargo unpacks them again
+	# The index has no sha256 to hold it to, and it says which parts of a crate are built. So what cargo makes of it is
+	# compared: the crates of this target with their features
+	cargo tree --offline --target $target -e normal,build --prefix none --no-dedupe -f '{p} [{f}]' | sed 's, (/[^)]*),,' | LC_ALL=C sort -u > "$BUILD/crates.now"
+	grep -v '^#' "$here/crates.pins" | diff - "$BUILD/crates.now" >&2 || die "not the crates and features of crates.pins"
 }
 
 objects() { # [cargo's options]: into $t

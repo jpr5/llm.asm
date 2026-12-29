@@ -1488,6 +1488,12 @@ mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
 
 ## Tested
 
+- A container that nobody told anything about attesting, on December 29, 2026, with a small test model, checked with `tie verify` from another
+  machine. On an Azure DC2as_v5 (AMD SEV-SNP) and, with a NitroTPM, on an AWS c7a.large (x86-64) and c7g.large (ARM64), the server found the
+  proof itself and `tie verify` said `verified`. Without the TPM's device it said NO PROOF and `tie verify` exited with 1. With another model
+  file than the image's the server didn't start, and with `TIE_VERIFY=0` it did and `tie verify` failed on the model. On an ordinary Azure
+  D2as_v7, which has a virtual TPM and is no confidential VM: NO PROOF, with the device too, and its PCR 15 stayed as it was. AMD SEV-SNP
+  on AWS, and SEV-SNP and Intel TDX on Google Cloud, haven't been run this way yet.
 - Evidence for a receipt, under QEMU only, **not yet on a cloud**: the confidential VM image with the echo engine, on a stand-in
   for Azure's Intel TDX (`make test-baremetal-azure-x86`) and for Google Cloud's (`make test-baremetal-tdx-x86`). A
   receipt, streamed or not, with its request and its text; another request, a changed text, evidence for a nonce given

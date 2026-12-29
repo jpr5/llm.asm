@@ -51,6 +51,7 @@
 # Needs docker with BuildKit; what vfio.sh needs when GPU_PROGRAM is not
 # given.
 set -eu
+umask 022       # (the files go into the image as they are: nobody but their owner may write to them)
 top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "container.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: container.sh FAMILY TAG (WEIGHTS=model.gguf)"

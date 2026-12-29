@@ -2281,6 +2281,8 @@ pro NEWEST=yes ALSO_ATTEST=yes; check "promote ALSO_ATTEST=yes: refused" sh -c "
 # --- GPU containers -----------------------------------------------------------
 reset; runs sh "$D/licenses.sh" qwen3-4b-q4_k_m gpu-container "$T/lic-gpu"
 check "licenses GPU container: the server's notice and Go's licence" sh -c "[ $_rc -eq 0 ] && grep -q '^HTTP server (/server)' '$T/lic-gpu/NOTICE.TXT' && [ -s '$T/lic-gpu/GO-LICENSE.TXT' ]"
+reset; (umask 002; runs sh "$D/licenses.sh" qwen3-4b-q4_k_m gpu-container "$T/lic-002"; [ $_rc -eq 0 ])
+check "licenses: nobody but the owner may write to them, whatever the builder's umask is" sh -c "[ -s '$T/lic-002/NOTICE.TXT' ] && [ -z \"\$(find '$T/lic-002' -type f -perm -020)\" ]"
 # rows whose container downloads the model: the pin of each, its notice, its licence, and the command that keeps the model
 for _r in $(awk -F '\t' '$4 == "fetch" && $10 ~ /container-nvidia-linux/ {print $1}' "$SRC/scripts/dist/models.tsv"); do
 	reset; runs sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run "$_r"

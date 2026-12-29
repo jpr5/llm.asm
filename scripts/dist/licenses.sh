@@ -34,6 +34,7 @@
 #   USER_LICENSE                     the licence text of its weights
 # and takes USER_NOTICE, a notice file of its owner.
 . "$(dirname "$0")/config.sh"
+umask 022       # (the files go into images as they are: nobody but their owner may write to them)
 [ $# -eq 3 ] || die "usage: licenses.sh [--dry-run] ROW FORM OUTDIR"
 row "$1"; FORM=$2; OUT=$3
 case $FORM in server|eval|raw|gpu-container) ;; *) die "FORM is server, eval, raw or gpu-container" ;; esac

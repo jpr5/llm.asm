@@ -204,14 +204,14 @@ class Page
     out = []
     out << {
       'id' => 'docker', 'title' => 'Docker', 'status' => c['docker_status'] || 'untested',
-      'text' => c['docker_text'] || "Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. `API_KEY` turns on the bearer token; without it the server is open to anyone who can reach the port.",
+      'text' => c['docker_text'] || "Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. `API_KEY` is the bearer token.",
       'code' => fetch + "TOKEN=$(openssl rand -hex 24)\n" \
-                "docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN #{env}#{img['ref']}\n" \
+                "docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{env}#{img['ref']}\n" \
                 "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
       'gotchas' => [
         "The tag follows the latest release. To pin one, add its number: `#{img['tag']}-v<release>`. `docker buildx imagetools inspect #{img['ref']}` shows the digest.",
         "`--cpus N` limits the engine too: it runs N threads.",
-        "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
+        "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
       ] + (c['docker_gotchas'] || []),
       'teardown' => 'docker rm -f tie'
     }
@@ -223,7 +223,7 @@ class Page
         'id' => 'docker-file', 'title' => 'Docker, your own model file', 'status' => y['status'] || 'untested',
         'text' => y['text'],
         'code' => bfetch + "TOKEN=$(openssl rand -hex 24)\n" \
-                  "docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN #{flags}#{bimg['ref']}\n" \
+                  "docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{flags}#{bimg['ref']}\n" \
                   "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
         'gotchas' => y['gotchas'] || [],
         'teardown' => 'docker rm -f tie'
@@ -254,6 +254,7 @@ class Page
     # The same cloud-init for every VM: install Docker, fetch the model file if there is one, start the container.
     cloud_init = [
       'TOKEN=$(openssl rand -hex 24)',
+      'install -m 600 /dev/null cloud-init.yaml   # it has the token in it: for you alone',
       'cat > cloud-init.yaml <<EOF',
       '#cloud-config',
       'package_update: true',
@@ -291,6 +292,7 @@ class Page
           'az network nsg rule update -g tie-rg --nsg-name tieNSG -n default-allow-ssh \\',
           '  --source-address-prefixes $(curl -s https://checkip.amazonaws.com)/32',
           'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)',
+          'rm cloud-init.yaml',
           ready
         ]).compact.join("\n"),
         'gotchas' => [
@@ -326,6 +328,7 @@ class Page
           'aws ec2 wait instance-running --instance-ids $ID',
           "HOST=$(aws ec2 describe-instances --instance-ids $ID \\",
           "  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)",
+          'rm cloud-init.yaml',
           ready
         ]).join("\n"),
         'gotchas' => [
@@ -355,6 +358,7 @@ class Page
           '  --tags tie --metadata-from-file user-data=cloud-init.yaml',
           "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\",
           "  --format 'get(networkInterfaces[0].accessConfigs[0].natIP)')",
+          'rm cloud-init.yaml',
           ready
         ]).join("\n"),
         'gotchas' => [
@@ -459,7 +463,7 @@ class Page
   def azure_public_recipe(row, b)
     gallery = r['azure_gallery'] or abort 'release.yml: public_cloud_images on needs azure_gallery'
     code = lambda do |arch, size, nvme|
-      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
       "az group create -n tie -l westus2\n" \
       "az network nsg create -g tie -n tie-nsg\n" \
       "az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \\\n" \
@@ -467,7 +471,7 @@ class Page
       "az vm create -g tie -n tie --size #{size} \\\n" \
       "  --image /CommunityGalleries/#{gallery}/Images/tie-#{row}-#{arch}/Versions/latest \\\n" \
       "  --specialized --security-type Standard --accelerated-networking false#{nvme ? ' --disk-controller-type NVMe' : ''} \\\n" \
-      "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term\n" \
+      "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term && rm ud.txt\n" \
       "HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)\n" \
       "az vm boot-diagnostics enable -g tie -n tie\n" +
       bm_up(row, 'az vm boot-diagnostics get-boot-log -g tie -n tie')
@@ -500,13 +504,13 @@ class Page
     proj = r['gcp_image_project'] or abort 'release.yml: public_cloud_images on needs gcp_image_project'
     fam = lambda { |arch| "tie-#{row}-#{arch}".tr('._', '--') }
     code = lambda do |arch, type, extra|
-      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
       "gcloud compute firewall-rules create tie-http --allow tcp:8443 --target-tags tie \\\n" \
       "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
       "gcloud compute instances create tie --zone us-central1-a --machine-type #{type} \\\n" \
       "  --image-family #{fam.call(arch)} --image-project #{proj} \\\n" \
       "  #{extra} --no-shielded-secure-boot \\\n" \
-      "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
+      "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt && rm ud.txt\n" \
       "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
       "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" +
       bm_up(row, 'gcloud compute instances get-serial-port-output tie --zone us-central1-a 2>/dev/null')
@@ -572,8 +576,10 @@ class Page
     fetch = lambda do |arch|
       "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
       "F=tie-#{row}-$V-#{arch}.img.gz\n" \
-      "curl -LO #{r['release_url']}/download/$V/$F -LO #{r['release_url']}/download/$V/$F.sha256\n" \
-      "shasum -a 256 -c $F.sha256 && gunzip $F\n"
+      "curl -fLO #{r['release_url']}/download/$V/$F -fLO #{r['release_url']}/download/$V/$F.sigstore.json\n" \
+      "cosign verify-blob $F --bundle $F.sigstore.json \\\n" \
+      "  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \\\n" \
+      "  --certificate-oidc-issuer https://token.actions.githubusercontent.com && gunzip $F\n"
     end
     out = []
     limited = public_amis_limited?
@@ -586,11 +592,11 @@ class Page
       "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
       "  --filters 'Name=name,Values=tie-#{row}-v*-#{arch}' \\\n" \
       "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
-      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
       "aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
       "  --instance-type #{instance} --user-data file://ud.txt \\\n" \
       "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
-      "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX"
+      "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX && rm ud.txt"
     end
     arm = raw_size(row, 'aws', 'arm64', b['instance'])
     x86 = raw_size(row, 'aws', 'amd64', b['instance_x86'])
@@ -615,9 +621,9 @@ class Page
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
         "export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv\nexport HTTPS=1\n#{env}" \
-        "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "export TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
         "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
-        "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
+        "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh && rm ud.txt\n" \
         "until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
         "./5-http-test.sh     # /healthz, /v1/models, a chat"
     end
@@ -648,9 +654,9 @@ class Page
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/gcp\n" \
         "export PROJECT=your-project HTTPS=1\n#{env}" \
-        "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "export TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
         "./0-check.sh #{type} && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
-        "USERDATA=$PWD/ud.txt ./3-launch.sh #{type}\n" \
+        "USERDATA=$PWD/ud.txt ./3-launch.sh #{type} && rm ud.txt\n" \
         "./5-http-test.sh     # through an IAP tunnel"
     end
     out << gcp_public_recipe(row, b) if pub
@@ -686,7 +692,7 @@ class Page
         'text' => "#{g['label']} in a container, on a Linux host with #{g['cards']}, NVIDIA's driver and its container toolkit. The first start downloads the model, #{g['download']}, into the volume `tie-models` and checks its sha256. `API_KEY` turns on the bearer token.",
         'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
-                  "docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \\\n" \
+                  "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \\\n" \
                   "  #{r['registry']}:gpu-#{g['row']}-$V\n" \
                   "until curl -fs localhost:8080/readyz >/dev/null; do sleep 5; done   # the download comes first\n" \
                   "HOST=localhost",
@@ -695,7 +701,7 @@ class Page
           *g['notes'],
           "By itself it answers one request at a time; the rest wait in a queue. `response_format`, `logprobs`, `logit_bias` and `tools` work as on a CPU.",
           "Keep the volume: the next start, and the next release, find the model there.",
-          "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
+          "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
         ],
         'teardown' => "docker rm -f tie     # and docker volume rm tie-models, to free the disk"
       }
@@ -723,7 +729,7 @@ class Page
       "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
       "  --filters 'Name=name,Values=tie-#{row}-v*-amd64-#{family}' \\\n" \
       "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
-      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
       "ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
       "  --instance-type #{type} --user-data file://ud.txt \\\n" \
       "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
@@ -748,14 +754,14 @@ class Page
         'text' => "#{label} in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA's driver and its container toolkit. `API_KEY` turns on the bearer token.",
         'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
-                  "docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN #{r['registry']}:gpu-#{row}-$V\n" \
+                  "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{r['registry']}:gpu-#{row}-$V\n" \
                   "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
         'gotchas' => [
           "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
           "By itself it answers one request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work from v0.8.9 on, `tools` from v0.9.0 on.",
           "It runs as an ordinary user and has no CUDA in it. The host's driver runs the card.",
           *g['container_notes'],
-          "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
+          "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
         ],
         'teardown' => 'docker rm -f tie'
       },
@@ -778,14 +784,14 @@ class Page
       {
         'id' => 'gcp-gpu', 'title' => 'Google Cloud, NVIDIA L4', 'status' => g['gcp_status'] || 'untested',
         'text' => "#{label} on an L4, on a G2 machine, as a public image with no operating system in the project `#{proj}`. The family `#{fam}` gives the newest release.",
-        'code' => "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        'code' => "TOKEN=$(openssl rand -hex 24)\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt   # for you alone\n" \
           "gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \\\n" \
           "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
           "gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \\\n" \
           "  --image-family #{fam} --image-project #{proj} \\\n" \
           "  --boot-disk-type pd-balanced --network-interface nic-type=GVNIC \\\n" \
           "  --maintenance-policy TERMINATE --no-shielded-secure-boot \\\n" \
-          "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
+          "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt && rm ud.txt\n" \
           "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
           "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" +
           bm_up(row, 'gcloud compute instances get-serial-port-output tie --zone us-central1-a 2>/dev/null'),

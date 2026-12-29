@@ -23,12 +23,17 @@ In Terminal, in any folder:
 ```bash
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
 F=tie-$V-macos-arm64
-curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sha256}
-shasum -a 256 -c $F.tar.gz.sha256 && tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sigstore.json}
+cosign verify-blob $F.tar.gz --bundle $F.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
+  tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
 ```
 
-That finds the newest release, downloads it (4 MB), checks that it arrived whole, and starts the server on
-`http://127.0.0.1:8080`. The first start downloads the model (2.5 GB) into the
+That finds the newest release, downloads it (4 MB), checks who made it, and starts the server on
+`http://127.0.0.1:8080`. It takes cosign 3.1.3 or newer (`brew install cosign`), or
+2.6.5 or newer of the 2.x line: [older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
+can be made to accept a file somebody else signed. The first start downloads the model (2.5 GB) into the
 folder and checks it; later starts use that file. Ctrl-C stops the server. In a
 second window:
 
@@ -48,20 +53,9 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 
 ### Checking who made it
 
-The `.sha256` lies beside the archive on the same page, so it shows that the
+The release also has a `.sha256` beside the archive. It shows that a
 download is whole, not who made it: whoever could replace one could replace both.
-The signature shows who. To check it before you run anything, paste this in place
-of the last line above. It takes cosign 3.1.3 or newer (`brew install cosign`), or
-2.6.5 or newer of the 2.x line: [older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
-can be made to accept a file somebody else signed.
-
-```bash
-curl -fLO https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz.sigstore.json
-cosign verify-blob $F.tar.gz --bundle $F.tar.gz.sigstore.json \
-  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
-  tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
-```
+The signature shows who, which is why the command above goes by that.
 
 `Verified OK` means that the release workflow of this repository made this very
 file for tag `$V`, and a public log has the signature. It does not say that the source at that

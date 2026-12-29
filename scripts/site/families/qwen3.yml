@@ -223,7 +223,7 @@ endpoints:
     text: "OpenAI embeddings, from the `server-qwen3-embedding-0.6b-q8_0` image: 1,024 numbers per input, unit length; `dimensions` keeps the first N (32 to 1,024). Qwen recommends `Instruct: {task}\\nQuery: {text}` for queries and plain text for documents. Remove any other `tie` container first: `docker rm -f tie`."
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
+      docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
       until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
       HOST=localhost
       curl -s http://$HOST:8080/v1/embeddings -H "Authorization: Bearer $TOKEN" \
@@ -234,7 +234,7 @@ endpoints:
     text: "From the `server-qwen3-reranker-0.6b-q8_0` image: how relevant each document is to a query, best first (`relevance_score`, from 0 to 1). `top_n` keeps the best N; `instruction` replaces the default task. Remove any other `tie` container first: `docker rm -f tie`."
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
+      docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
       until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
       HOST=localhost
       curl -s http://$HOST:8080/v1/rerank -H "Authorization: Bearer $TOKEN" \
@@ -488,7 +488,7 @@ drafting:
       mkdir -p models && curl -L -o models/Qwen3-8B-Q4_K_M.gguf \
         https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
       TOKEN=$(openssl rand -hex 24)
-      docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro \
+      docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro \
         -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
         -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
       until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # both models load first

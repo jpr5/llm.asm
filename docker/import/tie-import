@@ -161,11 +161,12 @@ cat >&2 <<EOF
 AMI $AMI ($AWS_ARCH) in $REGION, private to account $ID.
 
 Launch it ($OPEN; no SSH):
-  TOKEN=\$(openssl rand -hex 24); echo "TIE_TOKEN=\$TOKEN" > ud.txt
+  TOKEN=\$(openssl rand -hex 24)
+  install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=\$TOKEN" > ud.txt      # for you alone
   aws ec2 run-instances --region $REGION --image-id $AMI \\
     --instance-type $TYPE --user-data file://ud.txt \\
     --metadata-options HttpTokens=required,HttpEndpoint=enabled \\
-    --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX
+    --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX && rm ud.txt
 
 Remove it later:
   aws ec2 deregister-image --region $REGION --image-id $AMI

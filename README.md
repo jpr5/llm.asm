@@ -104,7 +104,15 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
 
-That's for a try on your own machine: `127.0.0.1` keeps it there, and `NO_API_KEY=1` says that it needs no token.  For a server that others reach, make a token with `export API_KEY=$(openssl rand -hex 32)`, run it with `-p 8080:8080 -e API_KEY`, and send `Authorization: Bearer $API_KEY` with each request ([docs](server/README.md#bearer-token)).
+That's for a try on your own machine: `127.0.0.1` keeps it there, and `NO_API_KEY=1` says that it needs no token.  A server that others reach needs a token and HTTPS, or the token can be read on the way.  With a certificate and its key in `/etc/tie/tls`, readable by user 65532:
+
+```bash
+export API_KEY=$(openssl rand -hex 32)      # clients send: Authorization: Bearer $API_KEY
+docker run --rm -p 8443:8080 -e API_KEY -v /etc/tie/tls:/tls:ro -e TLS_CERT=/tls/tls.crt -e TLS_KEY=/tls/tls.key \
+  ghcr.io/jpr5/tie:server-qwen3-0.6b
+```
+
+More: [the token](server/README.md#bearer-token), [HTTPS](server/README.md#tls).
 
 For a bigger model, put `qwen3-1.7b` or `qwen3-4b` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
 
@@ -120,11 +128,14 @@ On a Mac with Apple silicon, on its GPU, with macOS 26 or newer (tried on an M5)
 ```bash
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
 F=tie-$V-macos-arm64
-curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sha256}
-shasum -a 256 -c $F.tar.gz.sha256 && tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sigstore.json}
+cosign verify-blob $F.tar.gz --bundle $F.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
+  tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
 ```
 
-It downloads the model (2.5 GB) the first time.  Use `curl`, not the browser: macOS stops programs a browser downloaded when Apple hasn't approved them.  More: [docs/METAL.md](docs/METAL.md#the-download).
+It starts only if [cosign](docs/METAL.md#the-download) (`brew install cosign`) says `Verified OK`: this repository's release workflow made the file.  It downloads the model (2.5 GB) the first time.  Use `curl`, not the browser: macOS stops programs a browser downloaded when Apple hasn't approved them.  More: [docs/METAL.md](docs/METAL.md#the-download).
 
 **Exact mode:** the images pick the fastest mode for the chip, whose answers can differ from exact mode's in the last digits.  Set `TIE_EXACT=1` for exact mode.
 

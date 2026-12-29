@@ -110,7 +110,12 @@
     V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)")   # newest release
     git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git
     OS=$(uname -s | sed 's/Darwin/macos/; s/Linux/linux/') CPU=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-    curl -fL -o .venv/bin/tie #{r['release_url']}/download/$V/tie-$OS-$CPU && chmod +x .venv/bin/tie
+    curl -fL -o .venv/bin/tie.new #{r['release_url']}/download/$V/tie-$OS-$CPU
+    curl -fL -o .venv/tie.sigstore.json #{r['release_url']}/download/$V/tie-$OS-$CPU.sigstore.json
+    cosign verify-blob .venv/bin/tie.new --bundle .venv/tie.sigstore.json \\
+      --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \\
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
+      mv .venv/bin/tie.new .venv/bin/tie && chmod +x .venv/bin/tie
   SH
   %>
   <ul class="gotchas">
@@ -189,7 +194,7 @@
   <%= cmd(<<~SH)
     IMAGE=$(docker load -i build/tie/my-model/my-model-server.oci.tar | sed -n 's/^Loaded image: //p')
     TOKEN=$(openssl rand -hex 24)
-    docker run -d --name my-model -p 8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
+    docker run -d --name my-model -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
     until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
     curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \\
       -H 'Content-Type: application/json' \\

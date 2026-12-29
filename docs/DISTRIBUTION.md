@@ -964,11 +964,12 @@ What to do, on `main`:
 What a user runs (the model pages have the full commands):
 
 ```bash
+install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=$(openssl rand -hex 32)" > ud.txt      # for you alone; delete it afterwards
 # Azure: the community gallery's public name is GALLERY
 az vm create -g tie -n tie --size Standard_D2pls_v7 --disk-controller-type NVMe \
   --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false \
-  --generate-ssh-keys --user-data ud.txt      # ud.txt: TIE_TOKEN=...
+  --generate-ssh-keys --user-data ud.txt
 # Google Cloud: the images' project is PROJECT
 gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
   --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project PROJECT \

@@ -63,6 +63,40 @@ class CheckpointTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 4, result.stderr)
                 self.assertIn(b"failed to load checkpoint", result.stderr)
 
+    def test_shape_past_64_bits_is_rejected(self):
+        # sizes of the activation arena that would leave 64 bits: refused before anything is allocated
+        for change in [{"T": 0x80000000}, {"T": 0xFFFFFFFF}, {"T": 65536}, {"L": 0, "FF": 0xFFFFFFF0, "T": 0x10000000}]:
+            with self.subTest(**change):
+                result = self.sample(self.damaged(**change))
+                self.assertEqual(result.returncode, 4, result.stderr)
+                self.assertIn(b"failed to load checkpoint", result.stderr)
+
+    def sample_table(self, table):
+        # every token decodes to the bytes of the table in turn
+        data = bytearray(self.ckpt.read_bytes())
+        data[64:320] = (table * 256)[:256]
+        path = self.root / "table.ckpt"
+        path.write_bytes(data)
+        result = subprocess.run(
+            [BINARY, "--load", path, "--sample-only", "--sample-tokens", "200", "--temp", "5", "-t", "1"],
+            capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_control_codes_are_written_as_text(self):
+        for byte in (0x00, 0x07, 0x08, 0x0D, 0x1B, 0x7F):
+            with self.subTest(byte=byte):
+                out = self.sample_table(bytes([byte]))
+                self.assertNotIn(bytes([byte]), out)
+                self.assertIn(b"\\x%02x" % byte, out)
+        out = self.sample_table(b"\xc2\x9b")
+        self.assertNotIn(b"\xc2\x9b", out)
+
+    def test_text_is_written_as_it_is(self):
+        for table in (b"\n", b"\t", b"~", b" ", b"\xe2\x80\x94"):
+            with self.subTest(table=table):
+                self.assertLessEqual(set(self.sample_table(table)), set(table + b"\n"))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

@@ -222,6 +222,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu
           aarch64-linux-gnu-as --version | head -1
           make baremetal-a64
+      - name: Checkpoint headers of the Mini-GPT trainer, and the token log receiver
+        run: |
+          make -j"$(nproc)" train
+          python3 scripts/test_train_checkpoint.py
+          python3 scripts/test_tokhost.py
       - name: Build Phase 6 (06-zero-app-os, pure NASM)
         run: |
           make -C 06-zero-app-os

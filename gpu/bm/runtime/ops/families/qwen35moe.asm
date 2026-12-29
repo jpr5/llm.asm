@@ -99,8 +99,8 @@ act v      max(vd, kvd) rows
 ; 8 floats a head and row, for up to 4 rows (not v: a decode step's is one row)
 act asc    nh * 4 * 32 * (hd + 8)
 act o      max(vd, dim) rows    ; the delta rule's output; the experts' sum
-act og     max(vd, qd) rows       ; gated norm, attention output; the head's norm
-act gu     2 * ff rows            ; gate | up
+act og     max(dim, max(vd, qd)) rows ; gated norm, attention output; the shared expert's, the head's norm
+act gu     2 * max(ff, hv) rows   ; gate | up; alpha | beta
 act sw     ff rows                ; silu(gate) * up
 act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up

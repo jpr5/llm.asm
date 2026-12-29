@@ -71,7 +71,7 @@ f32 pcw    = 1.0 / sqrt(2)
 f32 pct    = sqrt(ple) / sqrt(2)
 ; the width of the layers with caches of their own (E2B: half the others'; one value for all: no sum)
 u32 ffo    = (metasum(@feed_forward_length) > ff) ? (metasum(@feed_forward_length) - (nlayer - nown) * ff) / nown : ff
-scratch max(max(dim, qmax), ff)
+scratch max(max(dim, qmax), max(ff, max(eff, ple)))
 ; the rows that norm_mix's kernels take: up to 3,072 values, the 12B's, the 31B's
 u32 mixes  = dim % 32 == 0 && (dim <= 3072 || nexp == 0 && (dim == 3840 || dim == 5376))
 

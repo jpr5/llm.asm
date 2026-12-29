@@ -83,10 +83,12 @@ What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wr
 | | llama.cpp | 11,077 | 9,995 | 8,939 | 210 |
 | Qwen3.5-4B | TIE fast | 10,768 | 10,558 | 10,179 | 189 |
 | | llama.cpp | 9,463 | 9,770 | 9,523 | 191 |
-| gpt-oss-20b, MXFP4, not on by default there | TIE fast | 7,343 | 8,750 | 8,362 | 229 |
-| | llama.cpp | 10,470 | 11,994 | 11,532 | 211 |
+| gpt-oss-20b, MXFP4, not on by default there | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
+| | llama.cpp | 10,728 | 12,094 | 11,661 | 213 |
 
-Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, and 5,521, 4,245 and 121 with Qwen3.5-4B.
+Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, and 7,403, 5,324 and 215 with gpt-oss-20b.
+gpt-oss-20b's lines are from another machine of the same kind later that day: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
+readings of 512 tokens spread by 3%, so the two are level there.
 
 **RTX PRO 6000 Blackwell Server Edition** (AWS g7e.2xlarge, driver 595.112.13; measured the same way):
 

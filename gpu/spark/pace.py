@@ -16,7 +16,8 @@ clock on fast mode and the fastest of the others.  --tiles: fast mode as it was
 against the kernels and tiles that the x86-64 engine takes on Blackwell (HOW 59, as in job 10), in
 turn, then a clock on both.  --next: fast mode as it was against
 its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits too, which is the
-engine's way, and that without the Q6_K matrices of 1,024 rows.  --ahead, Nemotron 3.5 Lightning's alone: exact and
+engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it is
+against its own programs for a prompt's experts and Q8_0 matrices, under test (HOW 2099).  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -59,6 +60,7 @@ TILES = ((563, "fast mode as it was"), (59, "fast mode with the x86-64 engine's 
 NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer kernels"), (51, "and its matrices in 8 bits: the engine as it is"),
         (1075, "but the Q6_K matrices of 1,024 rows in 16 bits"),
         (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
+EXPERTS = ((51, "fast mode"), (2099, "its own programs for a prompt's experts and Q8_0 matrices"), (51, "fast mode, again"), (2099, "its own programs, again"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
@@ -125,7 +127,9 @@ def right(questions, lines, how=0):
 
 
 def graphs(path):
-    """A profile -> its graphs: {kind, new, n, the CPU's times in us, launches: (name, ns, grid, weights read)}"""
+    """A profile -> its graphs: {kind, new, n, the CPU's times in us, launches: (name, ns, grid, the weights' bytes, (rows, values a
+    row, the experts that a token uses))}.  A mixture's: one token reads the rows of the experts it uses, a prompt's launch those of
+    all experts, each once; how many there are and how many a token uses is in the router's launch (k_x_route)"""
     name, out = kernels(), []
     with open(path, "rb") as f:
         b = f.read()
@@ -135,7 +139,7 @@ def graphs(path):
         if mark != 0xFFFFFFFF or at + RECORD * (n + 1) > len(b):
             break
         g = {"kind": kind, "new": new, "n": n, "cpu": (given - before) * 1e6 / freq, "wait": (done - given) * 1e6 / freq, "launches": []}
-        last = start
+        last, experts, used = start, 1, 1
         for i in range(n):
             at += RECORD
             code, _, end, x, y, z = struct.unpack_from("<IIQIHH", b, at)
@@ -145,15 +149,20 @@ def graphs(path):
                 LATE.append(k)
             # one token's matrices: rows, values a row, bytes a row.  Fast mode's have them 16 bytes earlier
             rows, width, stride = struct.unpack_from("<III", b, at + 48 + (0x18 if k.startswith(("k_matvec_", "q35_k_gemv_")) else 0x28))
-            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80"))
-            g["launches"].append((k, end - last, (x, y, z), rows * stride * (x if many else 1) if one or many else 0, (rows, width) if one else None))
+            if k == "k_x_route":
+                experts, _, used = struct.unpack_from("<3I", b, at + 48 + 0x18)
+            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80", "k_fx_"))
+            lists = many and struct.unpack_from("<Q", b, at + 48 + 0x48)[0]                      # (the experts' tokens: OP_MOE_GLU)
+            each = used if lists else y if k.startswith(("k_x_gr_", "k_x_ge_q80")) else 1        # (a route in y)
+            g["launches"].append((k, end - last, (x, y, z), rows * stride * (experts if lists else x if many else each) if one or many else 0,
+                                  (rows, width, each) if one else None))
             if not one and ("_gemm_" in k or many):         # a chunk's: the fast ones have the tokens' tiles in x, but Qwen3.5's own in y
                 f = struct.unpack_from("<4I", b, at + 48 + 0x18)
                 rows = rows if many else y * 64 if k.startswith("k_gemm_") or k.endswith("_t") else x * 64
-                g["launches"][-1] = g["launches"][-1][:4] + ((rows, width if many else f[3]),)
+                g["launches"][-1] = g["launches"][-1][:4] + ((rows, width if many else f[3], each),)
             if k.startswith("k_kq") and "fixup" not in k:   # in 8 bits: the tiles of 128 rows are at 0x1a4 (a SwiGLU's: half gate, half up)
                 f = struct.unpack_from("<I", b, at + 48 + 0x44)[0]
-                g["launches"][-1] = g["launches"][-1][:4] + ((f * 128, width),)
+                g["launches"][-1] = g["launches"][-1][:4] + ((f * 128, width, 1),)
             last = end
         g["gpu"] = (last - start) / 1000
         out.append(g)
@@ -179,8 +188,8 @@ def table(title, gs):
                                                       "  its weights at %.0f GB/s" % (w[k] / ns) if w[k] else ""))
         for (_, size), all_ in sorted((s for s in shape.items() if s[0][0] == k), key=lambda s: -sum(ns for ns, _ in s[1])):
             ns, b = statistics.median(ns for ns, _ in all_), all_[0][1]
-            how = "%.0f GB/s" % (b / max(ns, 1)) if not gs[0]["kind"] else "%.1f T products/s" % (size[0] * size[1] * 512 / max(ns, 1) / 1000)
-            say("    %5d x %-5d %4.0f x  %8.1f us, %s" % (*size, len(all_) / len(gs), ns / 1000, how))
+            how = "%.0f GB/s" % (b / max(ns, 1)) if not gs[0]["kind"] else "%.1f T products/s" % (size[0] * size[1] * size[2] * 512 / max(ns, 1) / 1000)
+            say("    %5d x %-5d %4.0f x  %8.1f us, %s%s" % (*size[:2], len(all_) / len(gs), ns / 1000, how, ", %d experts a token" % size[2] if size[2] > 1 else ""))
 
 
 def play(folder, path, a):
@@ -196,8 +205,8 @@ def play(folder, path, a):
     if not ask.right_file(path, model):
         return 6
     if ask.mixture(model):
-        if a.kernels or a.tiles or a.next:
-            say("the kernels", "those under test and the tiles are for the two Qwen 4B files")
+        if a.kernels or a.tiles or a.next and not ask.oss(model):
+            say("the kernels", "those under test are for the two Qwen 4B files, --next also for gpt-oss-20b")
             return 8
         LIMIT, WHOLE = 150, 1200
     if a.ahead and "Lightning" not in model["file"]:
@@ -214,7 +223,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else NEXT if a.next else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else NEXT if a.next else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):

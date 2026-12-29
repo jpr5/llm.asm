@@ -386,7 +386,24 @@ x_ml_glu:
         str     w10, [x0, #0x184]
         mov     w10, #1
         GRID    w9, w10, w10
-        ldr     w9, [x19, #OPA_WT]
+        bl      fx_many
+        cbz     w10, 2f
+        QNEW    k_x_tiles                       // the lists' tiles, for fast mode's own
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        XM      x9, xm_places
+        str     x9, [x0, #0x160]
+        XM      x9, xm_cnt
+        str     x9, [x0, #0x168]
+        ldr     w9, [x19, #MOA_NEXP]
+        str     w9, [x0, #0x170]
+        bl      places
+        str     w9, [x0, #0x174]
+        mov     w9, #1
+        GRID    w9, w9, w9
+        b       1f
+2:      ldr     w9, [x19, #OPA_WT]
         cmp     w9, #WT_Q4_0
         b.ne    1f
         QNEW    k_x_nm_tiles                    // the lists' tiles, for k_x_gd_q40
@@ -404,7 +421,12 @@ x_ml_glu:
         str     w10, [x0, #0x188]
         mov     w9, #1
         GRID    w9, w9, w9
-1:      ldr     x24, [x19, #OPA_W]
+1:      bl      fx_many
+        cbz     w10, 3f
+        bl      fx_glu                          // gate, up and the activation in one launch
+        cbz     x0, 9f
+        b       41f
+3:      ldr     x24, [x19, #OPA_W]
         mov     w25, #0
         bl      gu_lists
         cbz     x0, 9f
@@ -634,7 +656,15 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         b.eq    73f
         ldr     x9, [x19, #MOA_BD]
         cbz     x9, 71f
-        QNEW    k_x_moe_sumb
+        bl      fx_many
+        ldr     w11, [x19, #MOA_USED]
+        cmp     w11, #4
+        ccmp    w10, #0, #4, eq
+        b.eq    74f
+        QNEW    k_fx_sum
+        mov     w23, #2
+        b       72f
+74:     QNEW    k_x_moe_sumb
         b       72f
 73:     QNEW    k_x_moe_sum_r                   // by rank, a scale an expert
         cbz     x0, 9f
@@ -657,8 +687,12 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         CD      0x178, OPA_K
         str     w9, [x0, #0x184]
         str     w9, [x0, #0x188]
+        add     w12, w9, #1023
         add     w9, w9, #255
         lsr     w9, w9, #8
+        lsr     w12, w12, #10
+        cmp     w23, #2                         // k_fx_sum: four values a thread
+        csel    w9, w12, w9, eq
         ldr     w10, [x1, #OPA_ROWS]
         mov     w11, #1
         GRID    w9, w10, w11
@@ -850,19 +884,26 @@ down_lists:
 // length, w28 = their type) -> x0 = its launch's bank, or 0: an expert's rows once for all of its tokens
 gm_lists:
         stp     x29, x30, [sp, #-16]!
+        bl      fx_many                           // -> w10
         cmp     w28, #WT_MXFP4
         b.eq    1f
         cmp     w28, #WT_Q4_K
         b.eq    3f
         cmp     w28, #WT_Q4_0
         b.eq    4f
+        cbnz    w10, 7f
         QNEW    k_x_gs_q80, 26
+        b       2f
+7:      QNEW    k_fx_q80, 17
+        b       2f
+8:      QNEW    k_fx_mx, 17
         b       2f
 4:      QNEW    k_x_gd_q40, 26
         b       2f
 3:      QNEW    k_x_gs_q4kg, 26
         b       2f
-1:      QNEW    k_x_gs_mx, 26
+1:      cbnz    w10, 8b
+        QNEW    k_x_gs_mx, 26
 2:      cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
@@ -891,7 +932,17 @@ gm_lists:
         .endif
         mov     w9, #MAX_CHUNK
         str     w9, [x0, #0x1b8]
-        cmp     w28, #WT_Q4_0                   // (a CTA a tile of k_x_nm_tiles', two groups of 64 rows)
+        bl      fx_many
+        cbz     w10, 10f
+        XM      x9, xm_places                   // a CTA a tile of k_x_tiles', 128 rows
+        str     x9, [x0, #0x1b0]
+        bl      places
+        add     w10, w26, #127
+        lsr     w10, w10, #7
+        mov     w11, #1
+        GRID    w9, w10, w11
+        b       9f
+10:     cmp     w28, #WT_Q4_0                   // (a CTA a tile of k_x_nm_tiles', two groups of 64 rows)
         b.ne    5f
         XM      x9, xm_places
         str     x9, [x0, #0x1c8]
@@ -922,6 +973,117 @@ gm_lists:
         GRID    w9, w10, w11
 9:      ldp     x29, x30, [sp], #16
         ret
+
+// ------------------------------------------------------- Fast mode's own --
+// Under test (HOW_EXPERTS): the products of a gpt-oss prompt with one sum an output, where exact mode's have four
+// (gpu/bm/kernels/sm86/moe_fast.inc): tiles of 128 rows by 64 tokens, two on a core; the constants are exact mode's
+        .globl  a_xgw, p_fx_mm_o, a_fx_quant, p_fx_q_o
+        .equ    FX_ROWS, 128                    // for a chunk of so many tokens or more (moe_fast_args.inc)
+fx_many:                                        // (x19 = the call)
+        ldr     w10, [x19, #OPA_ROWS]
+        cmp     w10, #FX_ROWS
+        mov     w10, #0
+        b.hs    fx_on
+        ret
+fx_on:                                          // -> w10 = 1, or 0.  Uses x9
+        LDRG    x9, g_fx
+        LDRG    x10, g_round
+        and     x10, x10, x9
+        LDRG    x9, g_oss
+        and     x10, x10, x9
+        ret
+fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no room (the lists and their tiles are made)
+        ldr     w9, [x19, #OPA_WT]
+        cmp     w9, #WT_MXFP4
+        b.eq    1f
+        QNEW    k_fx_glu_q80, 17
+        b       2f
+1:      QNEW    k_fx_glu_mx, 17
+2:      cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        mov     x2, x20
+        bl      h_rows
+        str     x9, [x0, #0x160]
+        str     x10, [x0, #0x1d0]
+        str     w22, [x0, #0x1e8]
+        CQ      0x168, OPA_W
+        CQ      0x1c8, OPA_W1
+        OQ      0x170, OC_Q8E
+        OQ      0x178, OC_Q8E_XS
+        CQ      0x1d8, MOA_BG
+        CQ      0x1e0, MOA_BU
+        ldr     w9, [x1, #OPA_K]
+        str     w9, [x0, #0x18c]
+        ldr     w10, [x1, #OPA_WT]
+        bl      row_bytes
+        str     w9, [x0, #0x190]
+        ldr     w12, [x1, #OPA_M]
+        str     w12, [x0, #0x188]
+        str     w12, [x0, #0x198]
+        mul     w9, w9, w12
+        str     w9, [x0, #0x1c0]                // an expert's bytes
+        str     wzr, [x0, #0x194]
+        ldr     w9, [x1, #OPA_ROWS]
+        str     w9, [x0, #0x19c]
+        LDB     w9
+        str     w9, [x0, #0x1a0]
+        XM      x9, xm_list
+        str     x9, [x0, #0x1a8]
+        XM      x9, xm_places
+        str     x9, [x0, #0x1b0]
+        mov     w9, #MAX_CHUNK
+        str     w9, [x0, #0x1b8]
+        mov     w9, #1
+        str     w9, [x0, #0x1bc]                // the input row is the token's
+        bl      places
+        ldr     w10, [x19, #OPA_M]
+        lsr     w10, w10, #6
+        mov     w11, #1
+        GRID    w9, w10, w11
+9:      ldp     x29, x30, [sp], #16
+        ret
+a_xgw:                                          // one matrix, all tokens
+        mov     x13, x30
+        bl      a_xgs
+        ldr     w10, [x1, #OPA_M]
+        ldr     w11, [x1, #OPA_ROWS]
+        add     w10, w10, #127
+        lsr     w10, w10, #7
+        add     w11, w11, #63
+        lsr     w11, w11, #6
+        mov     w9, #1
+        GRID    w11, w10, w9
+        ret     x13
+a_fx_quant:                                     // k_x_quant's bank, a CTA for 4096 values
+        mov     x14, x30
+        bl      a_x_quant
+        ldr     w9, [x1, #OPA_K]
+        add     w9, w9, #4095
+        lsr     w9, w9, #12
+        ldr     w10, [x1, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w9, w10, w11
+        ret     x14
+p_fx_q_o:
+        mov     x15, x30
+        bl      fx_on
+        mov     x30, x15
+        cbz     w10, no
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #FX_ROWS
+        cset    w0, hs
+        ret
+p_fx_mm_o:
+        mov     x15, x30
+        bl      fx_on
+        mov     x30, x15
+        cbz     w10, no
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #FX_ROWS
+        b.lo    no
+        b       p_h_gs_o
 
 // a file with experts: a Q8_0 matrix as exact mode's rows, the same bytes in another order, in place
         .globl  a_x35_ip, a_x35_ga
@@ -1364,7 +1526,8 @@ mx_code:        .byte   0, 1, 2, 3, 8, 9, 10, 11, 0, 5, 6, 7, 12, 13, 14, 15    
 
         .bss
         .balign 8
-        .globl  g_oss, g_moe, g_ahead, xm_logits
+        .globl  g_oss, g_moe, g_ahead, g_fx, xm_logits
+g_fx:           .skip   8                       // 1: fast mode's own products for gpt-oss (HOW_EXPERTS)
 g_oss:          .skip   8                       // 1: the file is a gpt-oss
 g_moe:          .skip   8                       // 1: it has experts
 g_ahead:        .skip   8                       // 1: experts' rows fetched ahead into the L2 cache (HOW_AHEAD)

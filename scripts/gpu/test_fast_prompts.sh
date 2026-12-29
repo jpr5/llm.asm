@@ -8,7 +8,8 @@
 #   synth-gptoss.gguf      3 tokens and a generated one; 20, past the window of 5
 #                          300 and one, whose attention shares the positions out (gptoss_args.inc HF_SPLIT_MIN)
 #   synth-gptoss-q8.gguf   (one layer, Q8_0 experts) the same 3 and 1; 40, more
-#                          than the few-token rows take
+#                          than the few-token rows take; 130, for Blackwell's own
+#                          programs (moe_fast_args.inc FX_ROWS)
 # synth-gptoss-e.gguf is no measure of fast mode: its experts' scales span the
 # whole range of the format, so a last-bit change of an input picks other tokens.
 # mamba: synth-nm-g4.gguf and synth-gh-g4.gguf (Nemotron 3 Nano 4B's and Granite
@@ -107,7 +108,7 @@ for m in $models; do
 	one $m 3 1 || rc=1
 	[ $m = synth-gptoss-q8 ] || one $m 20 0 || rc=1
 	[ $m = synth-gptoss ] || one $m 40 0 || rc=1
-	[ $m != synth-gptoss ] || one $m 300 1 || rc=1
+	case $m in synth-gptoss) one $m 300 1 || rc=1 ;; synth-gptoss-q8) one $m 130 0 || rc=1 ;; esac
 done
 [ $rc = 0 ] && echo "test_fast_prompts: fast mode's logits close to the CPU's"
 exit $rc

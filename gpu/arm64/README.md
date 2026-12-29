@@ -87,6 +87,9 @@ attention and delta rule alone.  1,024 more, so 1075, is under test: Q6_K matric
 multiplied one of those in 49 to 51 us in 16 bits and in 57 to 58 in 8.  But the rows in 16 bits take a launch of their own,
 39 us, so the engine leaves these matrices in 8 bits.  Q4_K ones of 1,024 rows took as long either way.
 
+2,048 more, so 2099, is gpt-oss's alone, under test in fast mode: programs of its own for a prompt's experts and Q8_0 matrices
+(`moe.s`, [what they are](../../docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell)).  An RTX PRO 4500 has run them, and no Spark.
+
 256 more is Nemotron's alone, under test in both modes: the rows of a prompt's experts are fetched ahead into the
 GPU's L2 cache (`moe.s`).  No Spark has run it.
 

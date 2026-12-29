@@ -67,6 +67,7 @@
         .equ    HOW_BEFORE, 512                 // (gpu/arm64: the dense Qwens as before December 28, 2026: without HOW_NEXT, HOW_INT8 and k_x_attn_p, which they take by themselves)
         .equ    HOW_FEW6, 1024                  // (gpu/arm64: under test in fast mode, a prompt's Q6_K matrices of 1,024 rows or fewer in 16 bits, fast.s)
         .equ    HOW_AHEAD, 256                  // (gpu/arm64: under test, Nemotron's experts' rows fetched ahead into the L2 cache, moe.s)
+        .equ    HOW_EXPERTS, 2048               // (gpu/arm64: under test in fast mode, gpt-oss's own programs for a prompt's experts and Q8_0 matrices, moe.s)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

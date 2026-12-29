@@ -14,6 +14,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Faster**
 - **Qwen3-4B and Qwen3.5-4B read prompts faster in fast mode on NVIDIA's RTX PRO 4500 and RTX PRO 6000** (AWS G7 and G7e).  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#prompts-in-8-bits-on-blackwell)).
+- **gpt-oss-20b reads prompts faster in fast mode on an RTX PRO 4500.**  It still doesn't start by itself on that card: the engine takes it with `TIE_FAST=t` alone.  Exact mode's answers stay the same ([docs](docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell)).
 - The engine for a DGX Spark, which isn't released yet, reads prompts of the dense Qwen3 and Qwen3.5 models faster in fast mode, and long ones in exact mode ([docs](gpu/arm64/README.md)).
 
 **Fixed**

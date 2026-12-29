@@ -89,6 +89,7 @@ pack_code_start:
 %include "gemma_fast.inc"
 %include "muse_kernels.inc"
 %include "gemma_route.inc"              ; ... its router
+%include "moe_fast.inc"                 ; fast mode's own products for gpt-oss (moe_fast_rows.inc)
 align 256
 %include "../../../arm64/f16p.asm"     ; ... rows into packed f16
 %endif

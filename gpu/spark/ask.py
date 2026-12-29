@@ -41,7 +41,8 @@ which may round as it likes: how far its scores are from exact mode's after the 
 and after each written token, as long as both wrote the same.  The scores take some 100 MB
 in ~/tie-spark/build until the end.  With --how 115 none of a prompt's matrices is in 8 bits, with
 1075 all but the Q6_K ones of 1,024 rows (gpu/spark/spark.inc, HOW_NEXT and HOW_FEW6).  With Nemotron 3.5 Lightning --how 291: its
-experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.
+experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.  With
+gpt-oss-20b --how 2099: fast mode with its own programs for a prompt's experts, under test (HOW_EXPERTS).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -321,7 +322,7 @@ def judge(questions, lines, rounds=ROUNDS):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(2048), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(4096), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
@@ -334,6 +335,11 @@ def needed(model):
 def mixture(model):
     """Is it a mixture of experts, or a Nemotron?  The kernels under test and the other tiles are for the two Qwen 4B files"""
     return model["file"].startswith(("gpt-oss", "gemma-4", "NVIDIA-Nemotron")) or "-A3B-" in model["file"]
+
+
+def oss(model):
+    """Is it gpt-oss-20b, which has programs of its own under test (HOW_EXPERTS)?"""
+    return model["file"].startswith("gpt-oss")
 
 
 def play(folder, path, a):

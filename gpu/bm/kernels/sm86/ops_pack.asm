@@ -131,6 +131,7 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "ink_rows.inc"
 %include "nemotron_rows.inc"
 %else
+%include "moe_fast_rows.inc"
 %include "moe120_rows.inc"
 %include "nemo120_rows.inc"
 %include "gemma120_rows.inc"
@@ -1786,6 +1787,7 @@ pack_derive:
 %include "nmoe_args.inc"
 %include "q5r_args.inc"
 %include "moe120_args.inc"
+%include "moe_fast_args.inc"
 %endif
 %include "kq128_args.inc"
 %ifdef SASS_SM120

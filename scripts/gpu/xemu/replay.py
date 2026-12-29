@@ -82,6 +82,11 @@ def image_in(size, images):
     return own[0] if own else min((m for m in images if 0 <= size - m[1] < 0x100000), key=lambda m: size - m[1], default=None)
 
 
+def fast_experts():
+    """the sm_86 form of moe_fast.inc's kernels"""
+    return xemu.Kernels(*xemu.assemble('%include "exact_kernels.inc"\n%include "moe_fast.inc"\n'))
+
+
 def code_of(engine):
     """-> the code image that holds a kernel of an engine, and where in it: by name"""
     b = open(engine, "rb").read()
@@ -92,7 +97,12 @@ def code_of(engine):
 
     def find(name):
         va = syms.get(name)
-        if name == "k_f16p":                                    # no sm_86 build has it
+        if name.startswith("k_fx_"):                            # no sm_86 build has them
+            if "k_fx" not in images:
+                k = fast_experts()
+                images["k_fx"] = k, dict(k.syms)                # (a launch puts its own there)
+            return images["k_fx"][0], images["k_fx"][1][name]
+        if name == "k_f16p":                                    # nor it
             if name not in images:
                 with open(os.path.join(HERE, "..", "..", "..", "gpu", "arm64", "f16p.asm")) as f:
                     images[name] = xemu.Kernels(xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0], {})

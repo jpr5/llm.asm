@@ -4408,6 +4408,8 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 563
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only gpt-oss --how 2099
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only gpt-oss-q8 --how 2099
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
@@ -4514,6 +4516,7 @@ test-gpu-packregs:
 .PHONY: test-exact-gpu-moe120
 test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgptoss.py gemms gemv act sum rdots norm bias
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_moe_fast.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xk64.py embed gemv
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py

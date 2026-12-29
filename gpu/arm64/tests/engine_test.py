@@ -761,7 +761,7 @@ def emulator():
         elf = f.read()
     off, size, num = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
     seg = [struct.unpack_from("<IIQQQQQQ", elf, off + i * size) for i in range(num)]
-    images = {}
+    images, fx = {}, {}
 
     class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
         def __init__(self, m):
@@ -785,6 +785,12 @@ def emulator():
             if s not in images:
                 code, syms = wy(xemu)
                 images[s] = xemu.Kernels(code[syms[name[4:]]:], {})
+        elif name.startswith("k_fx_"):              # fast mode's own for a mixture's experts: in no sm_86 build
+            s, e = "k_fx", None
+            if s not in images:
+                images[s] = replay.fast_experts()
+                fx.update(images[s].syms)
+            a = fx[name]
         elif name.startswith("k_att"):
             a, s, e = 0, name, None
             if s not in images:
@@ -803,9 +809,9 @@ def emulator():
             p = next(p for p in seg if p[0] == 1 and p[3] <= s < p[3] + p[5])
             images[s] = xemu.Kernels(elf[p[2] + s - p[3]:p[2] + e - p[3]], {})
         k, grid, t0 = images[s], l["grid"], time.time()
-        k.syms = {"e": a - s if e else 0}
+        k.syms = {"e": a - s if e else fx.get(name, 0)}
         ctas = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_gs_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
+        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_gs_", "k_fx_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
 
         def some(c):
             k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), Mem(m), shmem=max(l["shared"], 0x400), ctas=c, audit=False)
@@ -890,8 +896,8 @@ def fast(a, work):
     for name, family, types, prompt, steps in (("Qwen3", "qwen3", {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q4}, 9, 3),
                                                ("Qwen3", "qwen3", (), 40, 1), ("Qwen3", "qwen3", (), 100, 1),
                                                ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5", "qwen35", (), 32, 2), ("Qwen3.5", "qwen35", (), 41, 2),
-                                               ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss-e", "gptoss-e", (), 21, 3),
-                                               ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3),
+                                               ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss", "gptoss", (), 130, 1), ("gpt-oss-e", "gptoss-e", (), 21, 3),
+                                               ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("gpt-oss-q8", "gptoss-q8", (), 130, 1), ("Qwen3.6", "qwen35moe", (), 9, 3),
                                                ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3),
                                                ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2),
                                                ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 41, 2),

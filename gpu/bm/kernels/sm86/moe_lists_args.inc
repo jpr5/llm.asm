@@ -268,6 +268,14 @@ x_ml_glu:
     mov [rdi+0x180],eax
     QG r15, 1, 1, 1
 .up:
+%ifdef SASS_SM120
+    call x_fx_glu                       ; fast mode's own for gpt-oss: gate, up and the activation in one
+    jnz .upx
+    test rax,rax
+    jz .r
+    jmp .down
+.upx:
+%endif
     ; gate and up: A4[n][0 .. M), [M .. 2M); one launch of 2M rows when fused
     mov rax,[rbx+OPA_W]
     xor ecx,ecx
@@ -440,6 +448,10 @@ x_ml_glu:
     call x_mg_sum
     jmp .r
 .bias:
+%ifdef SASS_SM120
+    call x_fx_sum
+    jz .r
+%endif
     QNEW k_x_moe_sumb, 80, 0x400, 256, 0, 0
     test rax,rax
     jz .r
@@ -708,6 +720,10 @@ x_ml_glu:
 %ifndef SASS_SM120
     test dword [rel ops_mode],PM_NEW | PM_EXACT
     jz .fast
+%else
+    call fx_many
+    jnz .fx
+.nfx:
 %endif
     cmp r8d,WT_Q4_K
     je .q4w
@@ -720,6 +736,18 @@ x_ml_glu:
     QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
 %endif
     jmp .kindr
+%ifdef SASS_SM120
+.fx:                                    ; moe_fast.inc's: the same tiles and bank
+    cmp r8d,WT_MXFP4
+    je .fxm
+    cmp r8d,WT_Q8_0
+    jne .nfx
+    QNEW k_fx_q80, 244, 0x8000, 128, FX_CFG, 0
+    jmp .kindr
+.fxm:
+    QNEW k_fx_mx, 244, 0x8000, 128, FX_CFG, 0
+    jmp .kindr
+%endif
 .mxw:
     QNEW k_x_gw_mx, 252, 0x15800, 256, 26, 0
     jmp .kindr

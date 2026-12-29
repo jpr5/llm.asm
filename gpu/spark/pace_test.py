@@ -151,8 +151,13 @@ def main():
         t.check("%s, --fast: measured" % which, rc == 0 and "MEASURED: every run" in out, out)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--ahead"], pace.NAMES, 1)
     t.check("Gemma, --ahead: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
-    rc, out, machines = ask_test.oss(d, program, image, pace, ["--next"], pace.NAMES, 1)
-    t.check("gpt-oss, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
+    t.check("gpt-oss: the experts that a token uses are in the rates", re.search(r"2880 x 2880 .*, 4 experts a token", out), out)
+    rc, out, machines = ask_test.oss(d, program, image, pace, ["--next"], pace.NAMES, 6)
+    new = [{names[l["at"]] for l in m.list} & {"k_x_gs_mx", "k_x_gs_q80", "k_fx_mx", "k_fx_q80"} for m in machines]
+    t.check("gpt-oss, --next: fast mode with exact mode's products and with its own, in turn", rc == 0 and new == [{"k_x_gs_mx", "k_x_gs_q80"}, {"k_fx_mx", "k_fx_q80"}] * 3 and
+            "fast mode alone" in out and "k_fx_mx" in out, (new, out))
+    rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--next"], pace.NAMES, 1)
+    t.check("Gemma, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

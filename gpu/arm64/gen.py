@@ -337,9 +337,9 @@ def pack():
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
     # what the writers start themselves (QNEW): registers, shared memory, block, as the row or the x86-64 writer has them
     for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc",
-                 "mamba_args.inc", "nmoe_args.inc", "gemma_args.inc"):
+                 "mamba_args.inc", "nmoe_args.inc", "gemma_args.inc", "moe_fast_args.inc"):
         with open(os.path.join(PACK, name)) as f:
-            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_x_\w+), *(\d+), *(\w+), *(\d+), *\d+, *0", f.read(), re.M):
+            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_(?:x|fx)_\w+), *(\d+), *(\w+), *(\d+), *\w+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])
     k += ["// Their registers, shared memory and block"]
     k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]

@@ -18,7 +18,8 @@
 // time, and a prompt's matrices in 8 bits (fast.s, "In 8 bits").  512 more: none of those.  For comparisons in
 // fast mode: 64 more, the attention and the delta rule alone; 8 more, the x86-64 engine's kernels and tiles alone;
 // 1024 more, under test, the Q6_K matrices of 1,024 rows in 16 bits (fast.s).  256 more: Nemotron's experts' rows fetched ahead
-// into the L2 cache, under test (moe.s).
+// into the L2 cache, under test (moe.s).  2048 more: gpt-oss's fast mode with its own programs for a prompt's experts and
+// Q8_0 matrices, under test (moe.s, "Fast mode's own").
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -141,6 +142,8 @@ _start:
         stg     x9, g_int8
         ubfx    x9, x0, #8, #1                  // HOW_AHEAD
         stg     x9, g_ahead
+        ubfx    x9, x0, #11, #1                 // HOW_EXPERTS
+        stg     x9, g_fx
         ubfx    x9, x0, #10, #1                 // HOW_FEW6
         stg     x9, g_few6
         mov     w25, w0                         // w25: HOW

@@ -395,6 +395,16 @@ pack_table:
         .word   16, 0x400, 256, 1
         .quad   a_x_copy, 0, p_x_dump
         .word   0, 0xffffffff, 0x3, 0, 0, 0
+        .word   3, 0x8, 0x40, 0x1, 0x1, 0
+        .quad   KO_k_fx_q80
+        .word   244, 0x8000, 128, 1
+        .quad   a_xgw, 0, p_fx_mm_o
+        .word   0, 0x0, 0x2, 1, 17, 0
+        .word   9, 0xffffffff, 0x1, 0x40, 0x1, 0
+        .quad   KO_k_fx_quant
+        .word   96, 0x400, 128, 1
+        .quad   a_fx_quant, 0, p_fx_q_o
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
         .word   1, 0x8, 0x0, 0x1, 0x7, 0
         .quad   KO_k_h_embed_q80
         .word   72, 0x400, 256, 1

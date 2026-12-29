@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -479,5 +481,108 @@ func TestSupervisorCancelCrossesDone(t *testing.T) {
 	}
 	if n == 8 {
 		t.Fatal("nothing was left out: the test shows nothing")
+	}
+}
+
+// A request that finds out late that its worker has gone, when another one runs already,
+// changes nothing for that one.
+func TestSupervisorLateFailureLeavesNewWorker(t *testing.T) {
+	s := newTestSupervisor(t, "normal", time.Second)
+	waitReady(t, s, true)
+	s.mu.Lock()
+	old := s.cur
+	s.mu.Unlock()
+	second := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.cur != old && s.ready.Load()
+	}
+	var changes atomic.Int32
+	_, err := s.Generate(context.Background(), simpleReq(1000), func(id uint32, _ []byte) error {
+		if id < 2 {
+			return nil
+		}
+		old.kill()
+		waitFor(t, "the second worker", second)
+		s.OnChange(func() { changes.Add(1) })
+		return errors.New("client gone") // the cancel goes to the first worker, and fails
+	})
+	if !errors.Is(err, errEngineDied) {
+		t.Fatalf("got %v", err)
+	}
+	s.fail(old) // as a cancel that nobody answered
+	if !second() || changes.Load() != 0 {
+		t.Fatalf("the second worker is out of service: ready %v, %d changes", s.Ready(), changes.Load())
+	}
+	if d, err := s.Generate(context.Background(), simpleReq(2), func(uint32, []byte) error { return nil }); err != nil || d.NGen != 2 {
+		t.Fatalf("the second worker: %+v %v", d, err)
+	}
+	if s.Restarts() != 1 {
+		t.Fatalf("%d restarts", s.Restarts())
+	}
+}
+
+// The steps of one answer stay with the worker that began it.
+func TestSupervisorOneAnswerOneWorker(t *testing.T) {
+	s := newTestSupervisor(t, "normal", time.Second)
+	waitReady(t, s, true)
+	on := &oneWorker{}
+	step := func() error {
+		data, err := simpleReq(1).Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.run(context.Background(), 0, false, data, handlers{onToken: func(uint32, []byte) error { return nil }, on: on})
+		return err
+	}
+	if err := step(); err != nil {
+		t.Fatal(err)
+	}
+	old := on.p
+	old.kill()
+	waitFor(t, "the second worker", func() bool { p := s.worker(); return p != nil && p != old })
+	if err := step(); !errors.Is(err, errEngineDied) {
+		t.Fatalf("an answer went on with another worker: %v", err)
+	}
+	on = &oneWorker{}
+	if err := step(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An engine that is given up while it still writes leaves no reader behind that waits for
+// somebody to take its frames.
+func TestSupervisorGivenUpEngineLeavesNothing(t *testing.T) {
+	for _, slots := range []int{0, 2} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &workerProc{stdout: r, frames: make(chan frame, 1), gone: make(chan struct{}), exited: make(chan struct{}),
+			log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		close(p.exited)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); p.readLoop() }()
+		if slots > 0 {
+			p.slotCh = []chan frame{make(chan frame), make(chan frame)}
+			wg.Add(1)
+			go func() { defer wg.Done(); p.dispatch() }()
+		}
+		for range 8 {
+			w.Write(frameBytes(frameToken, make([]byte, 8)))
+		}
+		time.Sleep(20 * time.Millisecond)
+		p.leave()
+		p.leave()
+		ended := make(chan struct{})
+		go func() { wg.Wait(); close(ended) }()
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d slots: a reader still waits", slots)
+		}
+		r.Close()
+		w.Close()
 	}
 }

@@ -38,6 +38,7 @@ type SpecRequest struct {
 	Think     bool
 	Prompt    bool
 	Draft     bool
+	On        *oneWorker // the steps of one answer have the same one
 }
 
 // SpecD is the engine's SPECD frame: how a SPEC step ended.
@@ -105,7 +106,7 @@ func (s *Supervisor) Spec(ctx context.Context, req *SpecRequest, onToken func(ui
 		return nil, err
 	}
 	var out *SpecD
-	_, err = s.run(ctx, 0, false, data, handlers{onToken: onToken, onSpecd: func(d SpecD) { out = &d }})
+	_, err = s.run(ctx, 0, false, data, handlers{onToken: onToken, onSpecd: func(d SpecD) { out = &d }, on: req.On})
 	if err != nil {
 		return nil, err
 	}
@@ -286,9 +287,10 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 		}
 		return nil
 	}
+	target, draft := &oneWorker{}, &oneWorker{}
 	t0 := time.Now()
 	d, err := sp.target.Spec(ctx, &SpecRequest{Segments: req.Segments, MaxTokens: req.MaxTokens, Reset: true,
-		Think: req.Think, Prompt: true}, emit)
+		Think: req.Think, Prompt: true, On: target}, emit)
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +351,7 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 				}
 			}
 			if r != nil {
+				r.On = draft
 				if dd, err = sp.draft.Spec(ctx, r, nil); err != nil {
 					sp.log.Warn("draft model failed; generating without it", "err", err)
 					draftOK = false
@@ -357,7 +360,7 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 				}
 			}
 		}
-		d, err = sp.target.Spec(ctx, &SpecRequest{Segments: []Segment{{Kind: segTokens, Tokens: ids}}}, emit)
+		d, err = sp.target.Spec(ctx, &SpecRequest{Segments: []Segment{{Kind: segTokens, Tokens: ids}}, On: target}, emit)
 		if err != nil {
 			return nil, err
 		}

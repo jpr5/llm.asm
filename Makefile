@@ -317,7 +317,7 @@ $(TEST): $(TEST_OBJS)
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
 $(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/matmul_q4g.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
-$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc
+$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc $(SHARED_DIR)/ht_runs.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
 # AVX1=1 checks Q4_0 only
@@ -448,7 +448,7 @@ $(Q35_BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/
 
 $(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHARED_DIR)/state.inc
 
-$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
+$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc $(SHARED_DIR)/ht_runs.inc
 
 $(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@

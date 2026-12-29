@@ -241,6 +241,8 @@ w_token:
         LADR    x9, g_out
         str     w0, [x9]
         str     w12, [x9, #4]
+        cmp     w12, #16, lsl #12               // more than g_out has room for: from where it lies
+        b.hi    3f
         mov     x14, #0
 1:      cmp     x14, x12
         b.hs    2f
@@ -255,6 +257,29 @@ w_token:
         bl      w_send
         ldp     x29, x30, [sp], #16
         ret
+3:      stp     x13, x12, [sp, #-16]!
+        LADR    x1, g_shdr                      // the header, id and count, then the text
+        add     w10, w12, #8
+        str     w10, [x1]
+        mov     w10, #(1 | (FR_TOKEN << 8))
+        str     w10, [x1, #4]
+        mov     w0, #1
+        mov     x2, #8
+        bl      sys_write_all
+        cbnz    x0, 4f
+        mov     w0, #1
+        LADR    x1, g_out
+        mov     x2, #8
+        bl      sys_write_all
+        cbnz    x0, 4f
+        ldp     x1, x2, [sp], #16
+        mov     w0, #1
+        bl      sys_write_all
+        cbnz    x0, 4f
+        ldp     x29, x30, [sp], #16
+        ret
+4:      mov     w0, #5
+        bl      _exit
 
 // w_prompt(w0 = count): the first w0 ids of g_toks, the prompt as the model
 // reads it, in PROMPT frames of at most PROMPT_IDS ids (u32 each)
@@ -604,9 +629,15 @@ worker_main:
         bl      tok_load
         cbz     x0, 1f
         bl      die
-1:      LADR    x9, g_ctx
-        ldr     x0, [x9, #CTX_VOCAB_SIZE]
-        lsl     x0, x0, #2
+1:      LADR    x9, g_ctx                       // a logit and an embedding row for every token:
+        ldr     x0, [x9, #CTX_VOCAB_SIZE]       // requests are held against the tokenizer's count,
+        LADR    x10, g_m                        // the program's buffers have the file's rows
+        ldr     x10, [x10, #M_VOCAB]
+        cmp     x0, x10
+        b.eq    11f
+        LADR    x0, s_vocab
+        bl      die
+11:     lsl     x0, x0, #2
         mov     x1, #0
         bl      ld_alloc
         adrp    x1, g_probs@PAGE
@@ -1386,6 +1417,7 @@ w_score:
         b       .Ls_ret
 
         .section __TEXT,__cstring
+s_vocab:    .asciz "the tokenizer's tokens are not the rows of the model's embedding"
 s_e10:      .asciz "a frame other than CANCEL arrived during a request"
 s_trunc:    .asciz "truncated frame"
 s_nf:       .asciz "the model's output is not finite"

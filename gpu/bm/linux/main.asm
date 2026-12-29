@@ -1074,7 +1074,7 @@ dump_logits:
 %include "../../gguf_whole.inc"      ; (from gpu/bm/runtime/ops)
 
 ; read_ids(rdi = path, r9 = out, u32 x MAX_IDS) -> rbx = count: a file's decimal
-; numbers, any separators
+; numbers, any separators; one that the model has no token for ends the program
 read_ids:
     push r9
     call sys_openat_ro
@@ -1116,12 +1116,17 @@ read_ids:
     inc rsi
     jmp .d
 .put:
+    cmp rcx,[rel vocab]                 ; each a row of the embedding
+    jae .past
     mov [r9+rbx*4],ecx
     inc ebx
     cmp ebx,MAX_IDS
     jb .num
 .parsed:
     ret
+.past:
+    lea rsi,[rel s_past]
+    jmp die
 
 ; score FILE LEN FIRST STEP [FIRST STEP ..]: FILE's ids as sequences of LEN,
 ; each from an empty context: FIRST ids in one prompt call, then calls of STEP
@@ -2397,6 +2402,7 @@ s_load:      db "tieops: loaded in ", 0
 s_ms_nl:     db " ms", 10, 0
 s_gen:       db "GEN_TOKENS:", 0
 s_ids:       db "IDS:", 0
+s_past:      db "tieops: a token id past the model's vocabulary", 10, 0
 s_noenc:     db "tieops: encode: no ids: this model's tokenizer is read as its vocabulary alone (SentencePiece, or an architecture the dense tokenizer does not parse); give the prompt as ids", 10, 0
 s_dumpbad:   db "tieops: logits dump failed", 10, 0
 s_profbad:   db "tieops: TIE_PROF: cannot write the profile", 10, 0

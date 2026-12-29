@@ -390,7 +390,8 @@ of its own with a limit on time and, on Linux, memory, never in an image
 **The parts of `00-engine` that TIE doesn't use.**  That folder is llm.asm's GPU engine, unchanged.  TIE takes its GPU
 kernels and drivers.  Its HTTP server (`runtime/http-server`), its own bare-metal network code (`baremetal/net`) and the
 scripts that make its boot media are in no image, container or package of TIE's, and they aren't hardened: don't put them
-on a network.
+on a network.  The same goes for its desktop with apps in Tiny-C (`baremetal/os`), whose apps aren't confined, and for its
+command-line engines, for NVIDIA (`make gpu`) and for AMD (`make amdvf-engine`): they trust the model file.
 
 ## GPU images
 
@@ -616,6 +617,8 @@ didn't cover:
 | on Intel TDX and AMD SEV-SNP, a memory map that goes past 32 TiB had the image use one address for its own memory and for memory that the host sees (an image you build; none is published).  Test: the same | `platform/mmu.asm`, `tdx.asm` | fixed (it doesn't start) |
 | ACPI tables that end early were read past their end: the list of cores, the power-off package, the power button and, on ARM, the SMMU's table, where a stream past its end could be written to.  Test: `make test-firmware-x86`, `test-firmware-a64` | `platform/acpi.*`, `smp.*`, `kernel.asm`, `power.s`, `smmu.s` | fixed |
 | the watchdog, when the firmware hung and the engine worked again meanwhile, could start a second restart on the stack of the first; on x86-64 the firmware's code, whose pages can be written, stayed executable after a call that failed (releases up to v0.9.1).  Test: the same | `platform/watchdog.*`, `mmu.asm` | fixed |
+| a token with a text of more than 64 KiB was copied past the end of a buffer in tie-metal, over memory of the engine's own (releases up to v0.9.1; the model file has to be made for it, and we know of none). Test: `make test-metal-hostile` | `gpu/metal/worker.s` | fixed (such a text goes out from where it lies, as on CPUs) |
+| a GGUF file with two lists of tokens: tie-metal's graph went by one and its tokenizer by the other, so that scores of a request could be read past the end of the logits, from memory that the GPU shares, with other requests' state in it (releases up to v0.9.1; the model file has to be made for it, and we know of none). Test: the same, and `scripts/gpu/test_hostile_files.py`, `a key twice` | `gpu/metal/gguf.s`, `worker.s` | fixed (tie-metal and the ARM64 engine for NVIDIA's driver refuse a file with a key twice, and tie-metal's worker one whose tokens aren't the rows of its embedding) |
 | `tie start` and `tie stop` went by the server's name alone (v0.9.0).  Test: `go test ./cmd/tie` | `server/internal/start` | fixed (a number for each start) |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines

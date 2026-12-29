@@ -135,7 +135,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list; an address in `LLM.CFG` where there is memory | `make test-baremetal-boot-x86` `make test-clock-x86` `make test-firmware-x86` `make test-firmware-a64` |
 | `smmu` `selftest` `sha256` `util` | 4 | nothing directly, but for the SMMU's tables | `make test-firmware-a64` `make test-sha256-a64` `make test-baremetal-wx-a64` `make test-pci-a64` |
-| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server; `worker` also in the Mac's engine | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` `gpu/metal/tests/frames_test.py` |
+| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server; `worker` also in the Mac's engine | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` `gpu/metal/tests/frames_test.py` `gpu/metal/tests/hostile_test.py` |
 | `client` `handover` | 4 | messages between the engine and the GPU's secure channel | `TestHandover` `TestRanges` `make test-gpu-cc` |
 
 ## File formats
@@ -147,7 +147,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 |---|---|---|---|
 | `GGUF` | 4 9 | both CPU engines, for every family; its tokenizer, merges and template with it | `make test-hostile-files` `make fuzz-files` `make test-gguf-faults` `make test-gguf-faults-a64` |
 | `GGUF, the GPU engines` | 4 5 9 | the GPU containers and the no-OS GPU images, NVIDIA's and AMD's: one loader for all, and Qwen4's second file; an embedding model whose vectors are longer than a result can be is refused before the GPU is touched | `make test-gpu-hostile-files` `gpu/vfio/embed_width_test.py` `gpu/vfio/no_token_test.py` `scripts/gpu/test_pick.sh` |
-| `GGUF, make gpu` | 4 5 9 | upstream's engine, built from this tree and in no release: Qwen4's second file, with the bounds that `scripts/gpu/ple_bounds.py` gives its reader | `scripts/gpu/test_ple_bounds.sh` |
+| `GGUF, make gpu` | 4 5 9 | upstream's engine, built from this tree and in no release: Qwen4's second file, with the bounds that `scripts/gpu/ple_bounds.py` gives its reader; the rest of it trusts the file | `scripts/gpu/test_ple_bounds.sh` |
 | `GGUF, tie-nv` | 4 5 9 | the ARM64 engine for NVIDIA's driver | `make test-gpu-hostile-nv` |
 | `GGUF, tie-metal` | 4 5 9 | the Mac's GPU engine; by hand, no CI machine has the GPU | `scripts/gpu/test_hostile_files.py: --metal` |
 | `GGUF, its architecture` | 4 5 9 | the server, for the model's default name | `FuzzGGUFArch` |

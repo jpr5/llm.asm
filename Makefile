@@ -4351,6 +4351,12 @@ gpu:
 	sh scripts/gpu/build.sh $(GPU_TARGET)
 test-gpu-separation:
 	sh scripts/gpu/test_separation.sh
+# Upstream's Qwen3.5 code as TIE stages it, on files that contradict themselves: Qwen4's second file and the engine for it,
+# and the tokenizer that the op runtime has from there (x86-64 Linux, no GPU; numpy)
+.PHONY: test-gpu-qwen35-bounds
+test-gpu-qwen35-bounds:
+	sh scripts/gpu/test_ple_bounds.sh
+	sh scripts/gpu/test_tok_unwind.sh
 # The op layer's graph programs (NASM source through
 # gpu/bm/runtime/ops/opg.inc): each assembles with nasm alone and reads back
 # whole; sources with errors are refused (needs nasm, python3)
@@ -5005,6 +5011,14 @@ test-metal-ngram-kernels:
 .PHONY: test-metal-gptoss
 test-metal-gptoss: metal
 	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
+# tie-metal with files made to break it, and ids that a model doesn't have; -null: without a GPU
+.PHONY: test-metal-hostile test-metal-hostile-null
+test-metal-hostile test-metal-hostile-null:
+	sh scripts/metal/build.sh null
+	mkdir -p build/metal/hostile
+	$(PYTHON) gpu/metal/tests/gen_models.py build/metal/hostile synth-qwen3
+	$(PYTHON) gpu/metal/tests/hostile_test.py --metal build/metal/null/tie-metal build/metal/hostile/synth-qwen3.gguf
+	$(if $(findstring null,$@),,sh scripts/metal/build.sh && $(PYTHON) gpu/metal/tests/hostile_test.py --gpu --metal build/metal/tie-metal build/metal/hostile/synth-qwen3.gguf)
 # Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
 # on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
 # back there. -null: without a GPU, as CI does it

@@ -198,6 +198,9 @@ def main():
                             import json
                             os.makedirs(a.keep, exist_ok=True)
                             json.dump(dict(file=g.name, arch=g.arch, why=why, engine=name, ops=ops, options=[]), open(os.path.join(a.keep, "gpu-%s-%d.json" % (g.name[:-5], bad)), "w"))
+                if name.startswith(("tie-nv", "tie-metal")):        # (gpu/metal/gguf.s, the reader of both)
+                    one("a key twice", [["dup", "general.name"]], True)
+                    one("a list of tokens twice", [["dup", "tokenizer.ggml.tokens"]], True)
                 for c in cases(g):
                     if c[2] is False:
                         fuzz.apply(g, [], file, place)

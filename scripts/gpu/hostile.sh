@@ -20,6 +20,7 @@ hostile() { # OPTION ENGINE TABLE [OPTION]: the files on standard input, the lar
 null() {
 	sh scripts/gpu/null_linux.sh
 	$py gpu/vfio/embed_width_test.py build/gpu/vfio/null-linux/tie-gpu --guard build/guard_run
+	$py gpu/vfio/no_token_test.py build/gpu/vfio/null-linux/tie-gpu $d/synth-q35-g4.gguf --guard build/guard_run
 	sh scripts/gpu/test_ple_bounds.sh
 	$py aarch64/tests/gen_qwen4_gguf.py --out $d/qwen4
 	printf '%s\n' $d/synth-*.gguf $d/qwen4/synth-q3-udq4km.gguf build/gguf/synth-g4-mix.gguf build/gguf/synth-y1-yarn.gguf |

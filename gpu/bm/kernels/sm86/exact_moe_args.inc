@@ -94,11 +94,9 @@ x_lists:
     je .d5                              ; mode's kernels, moe120_rows.inc, or all of them with moe_fast.inc's)
     cmp dword [rel g_arch_buf+4],'4exp'
     jne .any
-    jmp .d6
 .d5:
     call fx_on
     jnz .y
-.d6:
     mov eax,WT_Q6_K
     call x_experts_of
     test rax,rax
@@ -1049,7 +1047,10 @@ x_ran_here:
     jne .n
 %ifdef SASS_SM120
     cmp dword [rbx],'35mo'              ; (no Blackwell card has run it in confidential mode)
+    je .cc
+    cmp dword [rbx],'4exp'
     jne .y
+.cc:
     cmp qword [rel g_fam_send],0
     jne .n
 .y:
@@ -1397,6 +1398,7 @@ x_ran120:                               ; Blackwell's cards, the same way (2): a
     dd 'tron', 2, 82                    ; Nemotron 3.5 Lightning (not Nemotron 3 Nano 4B: mamba_args.inc p_nh)
     dd 'a4', 2, 82                      ; Gemma 4 26B-A4B (gm_ran120 has its width)
     dd '35mo', 2, 82                    ; Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
+    dd '4exp', 2, 82                    ; Qwen4-35B-A3B
     dd 'oss', 2, 82                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran, moe_fast_args.inc fx_on)
     dd 0
 %endif

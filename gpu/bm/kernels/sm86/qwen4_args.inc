@@ -19,7 +19,21 @@ extern fam_alloc, kv_find_typed, ops_run_ids
 ; ---------------------------------------------------------------------------
 ; predicates
 ; ---------------------------------------------------------------------------
+%ifdef SASS_SM120
+p_hc4:                                  ; ... on a card that has run the model (every layer has this row), or under test
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz p_hc4_any
+    call x_ran_here
+    test eax,eax
+    jnz p_hc4_any
+    lea rax,[rel s_untested]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+p_hc4_any:
+%else
 p_hc4:                                  ; upstream's: 4 streams, K a multiple of 4
+%endif
     xor eax,eax
     cmp dword [rdi+HCA_HC],4
     jne .r

@@ -71,7 +71,7 @@ Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward
 
 ## On an NVIDIA GPU
 
-In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an A10G, an L4 or an L40S in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
+In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an A10G, an L4 or an L40S in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  On an RTX PRO 4500 Blackwell it runs in both modes, with a context of 2,048 tokens, and gave its recorded answers ([more](GPU-OPS.md#qwen4-on-blackwell)); other Blackwell cards refuse it.  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
 
 | File | Bytes | sha256 |
 |---|---|---|

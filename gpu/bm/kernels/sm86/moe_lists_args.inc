@@ -26,10 +26,16 @@ ml_stride:
     imul eax,eax,176
     ret
 .k4:
+    cmp r8d,WT_IQ4_XS
+    je .iq4
     cmp r8d,WT_Q4_K
     jne .mx
     shr eax,8
     imul eax,eax,144
+    ret
+.iq4:
+    shr eax,8
+    imul eax,eax,136
     ret
 .mx:
     cmp r8d,WT_NVFP4

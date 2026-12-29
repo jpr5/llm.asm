@@ -117,6 +117,9 @@ pack_table:
 ; Qwen3.5's and 3.6's experts of a prompt with moe_fast.inc's kernels, all of moe_lists_args.inc's launches (down in Q4_K or Q5_K; the
 ; layers with Q6_K take moe120_rows.inc's): ahead of qwen35_rows.inc's
 ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
+; ... and Qwen4's, whose gates and ups are IQ4_XS; its experts of one token with exact mode's kernel for those
+ROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
+ROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q4_1, 0, k_x_gr_iq4xs, 112, 0x400, 128, 1, fx_q4_1, 0, 0, 0
 %endif
 %include "qwen4_rows.inc"
 %include "qwen35_rows.inc"

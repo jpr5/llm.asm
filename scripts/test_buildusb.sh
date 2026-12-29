@@ -30,6 +30,12 @@ if tool == "lsblk":
     disks = load("disks.json")             # name -> {type, size, tran, parent, mounts, vendor, model}
     cols = args[args.index("-o") + 1].split(",")
     dev = os.path.basename(args[-1]) if args[-1].startswith("/") else None
+    if cols[-1] == "MOUNTPOINTS" and cols[0] != "NAME" and os.environ.get("NO_MOUNTS"):
+        sys.exit(int(os.environ["NO_MOUNTS"]))   # it can't say what is mounted (0: says nothing, and that all is well)
+    if cols[-1] == "SERIAL" and os.path.exists(os.path.join(fx, "swapped")):
+        os.rename(os.path.join(fx, "swapped"), os.path.join(fx, "swapped-now"))      # another stick from the next time on
+    elif cols[-1] == "SERIAL" and os.path.exists(os.path.join(fx, "swapped-now")):
+        disks[dev]["model"] = "Other"
     flags = "".join(a[1:] for a in args if a.startswith("-") and a != "-o")
     if dev is not None and dev not in disks:
         sys.exit(0 if "s" in flags else 32)   # -s: a real device of this host (its swap), not one of ours
@@ -145,6 +151,18 @@ EOF
 	run linux-several 1 'found 4 USB drives' '' --image "$img" --yes
 	run linux-not-confirmed 1 'not confirmed; nothing written' 'sdc' --image "$img" sdb
 	if written sdb; then echo "FAIL linux-not-confirmed wrote sdb"; fail=1; fi
+	for rc in 42 0; do
+		NO_MOUNTS=$rc run linux-mounts-unknown-$rc 1 'could not find out what is mounted' 'sdb' --image "$img" sdb
+		if written sdb; then echo "FAIL linux-mounts-unknown-$rc wrote sdb"; fail=1; fi
+	done
+	touch "$tmp/swapped"
+	run linux-swapped 1 'is another drive now; nothing written' 'sdb' --image "$img" sdb
+	if written sdb; then echo "FAIL linux-swapped wrote sdb"; fail=1; fi
+	rm -f "$tmp/swapped-now"
+	python3 - "$tmp/disks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["sdb1"]["mounts"] = ["/media/u/STICK"]; json.dump(d, open(sys.argv[1], "w"))
+PY
 	: > "$tmp/calls.log"
 	run linux-write 0 'Done: .*/sdb holds' 'sdb' --image "$img" /dev/sdb
 	written sdb && grep -q "umount --all-targets $tmp/dev/sdb1" "$tmp/calls.log" && echo "PASS linux-write wrote sdb, unmounted sdb1" ||

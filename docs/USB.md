@@ -98,7 +98,8 @@ path; macOS: `diskutil`'s bus protocol, not internal, not virtual); at most
 (Linux), or behind `/` and its APFS container (macOS); and as large as the
 image. Then it shows the disk and its partitions and writes only after you
 type the drive's name (`--yes` skips that). It unmounts the stick's
-partitions, writes the image with `dd` (Linux: `/dev/sdX`, direct I/O,
+partitions, stops if it can't find out what is mounted or if the stick is
+another one by now, writes the image with `dd` (Linux: `/dev/sdX`, direct I/O,
 fsync; macOS: the raw node `/dev/rdiskN`), reads the whole image back and
 compares it.
 

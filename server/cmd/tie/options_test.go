@@ -54,7 +54,8 @@ func nonceOf(t *testing.T, name string) string {
 func TestOptionsNeverDropped(t *testing.T) {
 	aws := []string{"offline", "--evidence", testdata + "aws-snp-evidence.json", "--nonce", nonceOf(t, "aws-snp"), "--at", "2026-12-09"}
 	tdx := []string{"offline", "--evidence", testdata + "gcp-tdx-evidence.json", "--nonce", nonceOf(t, "gcp-tdx"), "--at", "2026-12-23"}
-	azure := []string{"offline", "--evidence", testdata + "azure-snp-tls-evidence.json", "--nonce", nonceOf(t, "azure-snp-tls"), "--at", "2026-12-09"}
+	azure := []string{"offline", "--evidence", testdata + "azure-snp-tls-evidence.json", "--nonce", nonceOf(t, "azure-snp-tls"), "--at", "2026-12-09",
+		"--pcr-base", "22e0743868df21a6ca7ce81f13c6b738788f1c9a31d0664edd5397930aa886b6"}
 	receipt := []string{"verify", "--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json", "--at", "2026-12-23"}
 	wrong := strings.Repeat("5a", 32)
 	gpu, other := []string{"gpu", "--report", testdata + "google-g4-gpu.json", "--at", "2026-12-23"}, filepath.Join(t.TempDir(), "nvidia.json")
@@ -70,6 +71,9 @@ func TestOptionsNeverDropped(t *testing.T) {
 	}{
 		{"as it is", aws, nil, 0, "\nverified\n"},
 		{"as it is", azure, nil, 0, "\nverified\n"},
+		{"a value before the start that nobody knows", azure[:len(azure)-2], nil, 1, "FAIL measurements start from a known value"},
+		{"another value before the start", azure[:len(azure)-2], []string{"--pcr-base", wrong}, 1, "is an accepted one"},
+		{"no value before the start", azure[:len(azure)-2], []string{"--pcr-base", "5a"}, 2, "--pcr-base 5a: want"},
 		{"as it is", tdx, nil, 0, "\nverified\n"},
 		{"a receipt as it is", receipt, nil, 0, "\nverified\n"},
 		{"no TLS key", aws, nil, 0, "warn TLS key NOT compared"},

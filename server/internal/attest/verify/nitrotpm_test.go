@@ -257,7 +257,8 @@ func TestNitroTPMSim(t *testing.T) {
 		}
 		e2 = *ev
 		e2.PCRBase = strings.Repeat("00", 48)
-		onlyFail(t, Verify(&e2, expect()), "events replay to the signed PCR 15")
+		mustFail(t, Verify(&e2, expect()), "events replay to the signed PCR 15")
+		mustFail(t, Verify(&e2, expect()), "the server measured the names")
 		e2.PCRBase = strings.Repeat("00", 32)
 		mustFail(t, Verify(&e2, expect()), "base value given")
 	})
@@ -400,7 +401,7 @@ func TestNitroTPMReceipt(t *testing.T) {
 	d2, ev2 := start()
 	onlyFail(t, VerifyReceipt(signed, nil, ev2, exp), "another start")
 	onlyFail(t, VerifyReceipt(d2.SignReceipt([]byte(unsigned("weights", request))), nil, ev, exp), "another start")
-	ev2.Events[len(ev2.Events)-1] = ev.Events[len(ev.Events)-1] // the key written in
+	ev2.Events[len(ev2.Events)-2] = ev.Events[len(ev.Events)-2] // the key written in
 	onlyFail(t, VerifyReceipt(signed, nil, ev2, exp), "events replay")
 
 	late := exp

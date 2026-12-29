@@ -306,6 +306,7 @@ func TestGoogle(t *testing.T) {
 		})
 		model := func(own bool, h string) *Result {
 			return Verify(e, with(func(x *Expect) {
+				x.TLSKey = hexSHA("key")
 				if x.ModelSHA256 = h; !own {
 					x.Manifest = nil
 				} else {

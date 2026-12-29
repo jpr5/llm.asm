@@ -32,7 +32,7 @@ func TestAzureLaunchMeasurement(t *testing.T) {
 	} {
 		ev, nonce := load(t, c.name)
 		checks := map[string]func(pin string) *Result{"live": func(pin string) *Result {
-			e := Expect{Nonce: nonce, Now: c.at}
+			e := Expect{Nonce: nonce, Now: c.at, PCRBases: recordedBases}
 			if pin != "" {
 				c.pin(&e, pin)
 			}
@@ -41,7 +41,7 @@ func TestAzureLaunchMeasurement(t *testing.T) {
 		if c.receipt {
 			answer := must(os.ReadFile("testdata/" + c.name + "-answer.json"))
 			checks["receipt"] = func(pin string) *Result {
-				e := Expect{Now: c.at}
+				e := Expect{Now: c.at, PCRBases: recordedBases}
 				if pin != "" {
 					c.pin(&e, pin)
 				}
@@ -76,7 +76,7 @@ func TestAzureLaunchMeasurement(t *testing.T) {
 				fails(check(other), "is an accepted one") // on the list, but not what the client asked for
 				if c.name == "azure-tdx" {                // a pinned RTMR counts with a listed MRTD, since that is checked
 					for rtmr, want := range map[string][]string{strings.Repeat("00", 48): nil, other: {"RTMR2 equals"}} {
-						e := Expect{Nonce: nonce, Now: c.at}
+						e := Expect{Nonce: nonce, Now: c.at, PCRBases: recordedBases}
 						e.RTMRs = map[int]string{2: rtmr}
 						fails(Verify(ev, e), want...)
 					}
@@ -197,7 +197,7 @@ func TestSeenOnAzureDocs(t *testing.T) {
 func TestAzureReportAge(t *testing.T) {
 	ev, nonce := load(t, "azure-snp-receipt")
 	other, _ := load(t, "azure-snp-receipt-restart")
-	live := Expect{Nonce: nonce, Now: time.Date(2026, 12, 23, 4, 50, 0, 0, time.UTC)}
+	live := Expect{Nonce: nonce, Now: time.Date(2026, 12, 23, 4, 50, 0, 0, time.UTC), PCRBases: recordedBases}
 	saved := live
 	saved.Saved = true
 	const fresh, warning = "platform report is fresh", "platform report NOT made for this nonce"
@@ -210,7 +210,7 @@ func TestAzureReportAge(t *testing.T) {
 	ev.Platform.UserData = ""
 	onlyFail(t, Verify(ev, live), fresh)
 	answer := must(os.ReadFile("testdata/azure-snp-receipt-answer.json"))
-	for _, r := range []*Result{Verify(ev, saved), VerifyReceipt(answer, nil, ev, Expect{Now: live.Now})} {
+	for _, r := range []*Result{Verify(ev, saved), VerifyReceipt(answer, nil, ev, Expect{Now: live.Now, PCRBases: recordedBases})} {
 		if !r.OK() {
 			t.Fatalf("%q", failedChecks(r))
 		}

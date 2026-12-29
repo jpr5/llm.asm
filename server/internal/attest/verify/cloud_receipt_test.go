@@ -37,7 +37,7 @@ func TestCloudReceipts(t *testing.T) {
 			}
 			first, nonce := load(t, c.name)
 			second, _ := load(t, c.name+"-restart")
-			exp := Expect{Manifest: read("-BUILD.JSON"), SNPMeasurements: []string{c.measurement}, Now: c.recorded}
+			exp := Expect{Manifest: read("-BUILD.JSON"), PCRBases: recordedBases, SNPMeasurements: []string{c.measurement}, Now: c.recorded}
 
 			live := exp
 			live.Nonce, live.TLSKey = nonce, tlsKey(t, c.name)

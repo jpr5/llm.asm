@@ -193,11 +193,11 @@ func OpenNitroTPM(t transport.TPMCloser, raw func() (transport.TPMCloser, error)
 		return nil, fmt.Errorf("the TPM holds at most %d bytes per NV index and an attestation document needs %d: "+
 			"not a NitroTPM, or an instance type whose NitroTPM gives no documents", most, need)
 	}
-	digests, err := dev.measure()
-	if err != nil {
+	if dev.base, err = readPCR384(t, opt.PCR); err != nil {
 		return nil, err
 	}
-	if dev.base, err = readPCR384(t, opt.PCR); err != nil {
+	digests, err := dev.measure()
+	if err != nil {
 		return nil, err
 	}
 	for i, h := range digests {

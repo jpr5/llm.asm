@@ -151,6 +151,7 @@ type common struct {
 	ple, draft, kev       string
 	modelFile, pleFile    string
 	snp, pcrs, platforms  list
+	bases                 list
 	efis, images          list
 	config, expectFile    string
 	noPlatform, fetch     bool
@@ -172,6 +173,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.kev, "kev-sha256", "expected sha256 of the Kev head")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
+	fs.Var(&c.bases, "pcr-base", "accepted value of the measurement PCR before the server started, hex (repeatable); needed for a server that hasn't measured it itself, unless it is zero")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "AMD SEV-SNP: fetch a missing VCEK and the revocation list from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
@@ -205,6 +207,12 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
 		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, MachineID: c.machine}
+	for _, h := range c.bases {
+		if b, err := hex.DecodeString(h); err != nil || len(b) != 32 && len(b) != 48 {
+			return e, fmt.Errorf("--pcr-base %s: want a SHA-256 or a SHA-384 register's value, hex", h)
+		}
+		e.PCRBases = append(e.PCRBases, h)
+	}
 	if c.secretFile != "" {
 		var err error
 		if e.MachineSecret, err = attest.ReadMachineSecret(c.secretFile); err != nil {
@@ -243,7 +251,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		if err != nil {
 			return e, fmt.Errorf("--expect %s: %v", c.expectFile, err)
 		}
-		e.ImageDigests, e.Manifest = x.Digests(), []byte(x.Manifest)
+		e.ImageDigests, e.Manifest, e.ImageHTTPS = x.Digests(), []byte(x.Manifest), &x.HTTPS
 		if err := config("expect", []byte(x.Config)); err != nil {
 			return e, err
 		}
@@ -259,12 +267,24 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		}
 		e.ImageDigests = append(e.ImageDigests, d)
 	}
+	https := 0
 	for _, f := range c.efis {
 		d, err := verify.ImageDigestsFile(f)
 		if err != nil {
 			return e, fmt.Errorf("--efi %s: %v", f, err)
 		}
+		program, err := os.ReadFile(f)
+		if err != nil {
+			return e, fmt.Errorf("--efi %s: %v", f, err)
+		}
+		if verify.HasHTTPS(program) {
+			https++
+		}
 		e.ImageDigests = append(e.ImageDigests, d...)
+	}
+	if len(c.efis) > 0 && len(c.images) == 0 && (https == 0 || https == len(c.efis)) { // the same for each image accepted
+		yes := https > 0
+		e.ImageHTTPS = &yes
 	}
 	if c.config != "" {
 		b, err := os.ReadFile(c.config)

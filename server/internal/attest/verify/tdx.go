@@ -143,11 +143,14 @@ func zero(b []byte) bool { return len(b) > 0 && len(bytes.Trim(b, "\x00")) == 0 
 func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 	// 1. The measurements, replayed from zero, as on sev-snp.
 	base, err := hex.DecodeString(ev.PCRBase)
-	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
+	zeroBase := r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
 	if bare {
 		r.events(attest.CheckBareMetalEvents(ev.Events), ev.Events)
 	} else {
 		r.events(attest.CheckEventNames(ev.Events), ev.Events)
+		if zeroBase {
+			checkStart(r, ev, exp, 32)
+		}
 	}
 	value, err := attest.Replay(make([]byte, 32), ev.Events)
 	if !r.add(err == nil, "events replay") {

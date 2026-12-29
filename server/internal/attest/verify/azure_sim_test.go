@@ -227,6 +227,11 @@ func TestSimAzureTDX(t *testing.T) {
 		old := evidence(t, d, []byte("the nonce before this one"), nil)
 		onlyFail(t, Verify(change(func(ev *attest.Evidence) { ev.Platform = old.Platform }), exp), "platform report is fresh")
 	})
+	t.Run("another PCR base", func(t *testing.T) {
+		r := Verify(change(func(e *attest.Evidence) { e.PCRBase = strings.Repeat("11", 32) }), exp)
+		mustFail(t, r, "events replay to the quoted PCR 15")
+		mustFail(t, r, "the server measured the names")
+	})
 	t.Run("changed", func(t *testing.T) {
 		stranger := must(rsa.GenerateKey(rand.Reader, 2048))
 		for what, c := range map[string]struct {
@@ -244,7 +249,6 @@ func TestSimAzureTDX(t *testing.T) {
 			"another hash":          {func(e *attest.Evidence) { e.Platform.HCLReport[1228] = 2 }, "HCL report: Intel TDX"},
 			"no HCL report":         {func(e *attest.Evidence) { e.Platform.HCLReport = nil }, "HCL report parses"},
 			"a measurement":         {func(e *attest.Evidence) { e.Events[0].SHA256 = strings.Repeat("00", 32) }, "events replay to the quoted PCR 15"},
-			"the PCR base":          {func(e *attest.Evidence) { e.PCRBase = strings.Repeat("11", 32) }, "events replay to the quoted PCR 15"},
 			"a PCR value":           {func(e *attest.Evidence) { e.PCRs["7"] = strings.Repeat("11", 32) }, "PCR values match"},
 			"the TPM's signature":   {func(e *attest.Evidence) { e.Quote.Signature[20] ^= 1 }, "quote is signed by the attestation key"},
 			"a key of one's own": {func(e *attest.Evidence) { // the TPM's words, signed again

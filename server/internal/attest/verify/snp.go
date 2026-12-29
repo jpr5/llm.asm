@@ -23,8 +23,11 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	// 1. The measurements, replayed from zero: there is no register that
 	// could carry anything from before this start.
 	base, err := hex.DecodeString(ev.PCRBase)
-	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
+	zeroBase := r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
 	r.events(attest.CheckEventNames(ev.Events), ev.Events)
+	if zeroBase {
+		checkStart(r, ev, exp, 32)
+	}
 	value, err := attest.Replay(make([]byte, 32), ev.Events)
 	if !r.add(err == nil, "events replay") {
 		return

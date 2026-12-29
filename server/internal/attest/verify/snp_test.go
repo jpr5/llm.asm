@@ -100,7 +100,7 @@ func testSignerFor(t *testing.T, levels kds.TCBParts) (*test.AmdSigner, map[stri
 // snpManifest names the model "weights".
 func snpManifest() string {
 	h := sha256.Sum256([]byte("weights"))
-	return `{"model":{"sha256":"` + hex.EncodeToString(h[:]) + `"}}`
+	return `{"model":{"arch":"qwen3","sha256":"` + hex.EncodeToString(h[:]) + `"}}`
 }
 
 func snpFiles(t *testing.T, model string) []attest.File {

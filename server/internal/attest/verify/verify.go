@@ -76,6 +76,9 @@ type Expect struct {
 	Platforms []string
 	// PCRs: pinned values of quoted PCRs (index -> hex).
 	PCRs map[int]string
+	// PCRBases: accepted values (hex) of the measurement PCR before the server's first
+	// measurement. Empty: zero, or what the server has measured itself (attest.StartEvent).
+	PCRBases []string
 	// AllowNoPlatform: accept evidence without a platform report (a TPM
 	// simulator); such evidence proves nothing about the hardware.
 	AllowNoPlatform bool
@@ -105,6 +108,8 @@ type Expect struct {
 	// ConfigSHA256: expected SHA-256 of the bare-metal image's LLM.CFG;
 	// empty: reported only.
 	ConfigSHA256 string
+	// ImageHTTPS: whether that image measures the key of its HTTPS (HasHTTPS); nil: not known.
+	ImageHTTPS *bool
 	// Now: time for certificate validity; zero: now.
 	Now     time.Time
 	tdxPins // the same for Intel TDX (tdx.go)
@@ -138,6 +143,7 @@ type Result struct {
 	PCRValue    []byte
 	ModelSHA256 string
 	machine     string // as the signed part of the evidence names it: checkMachine
+	named       bool   // the names of the measurements are measured too: checkStart
 }
 
 // OK: no check failed.
@@ -262,6 +268,10 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		r.add(false, "nonce of %d to %d bytes: it has %d", attest.MinNonce, attest.MaxNonce, n)
 		return r
 	}
+	if len(exp.PCRBases) > 0 {
+		r.add(slices.ContainsFunc(exp.PCRBases, func(b string) bool { return strings.EqualFold(b, ev.PCRBase) }),
+			"the value before the measurements, %s, is an accepted one", short(ev.PCRBase))
+	}
 	accepted := checkPlatform(r, ev, exp)
 	// nobody signs the kind, and it decides what is compared (nitrotpm: verifyNitroTPM)
 	bare := ev.Kind == attest.KindBareMetal && (ev.Platform == nil || ev.Platform.Type != "sev-snp")
@@ -350,8 +360,8 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		r.events(err, ev.Events)
 	} else {
 		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
-		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
 		r.events(attest.CheckEventNames(ev.Events), ev.Events)
+		checkStart(r, ev, exp, sha256.Size)
 	}
 	replayed, err := attest.Replay(base, ev.Events)
 	r.add(err == nil && bytes.Equal(replayed, value), "events replay to the quoted PCR %d value", ev.PCR)
@@ -561,6 +571,30 @@ func errSuffix(err error) string {
 	return ": " + err.Error()
 }
 
+// measuredManifest is what the check reads of BUILD.JSON.
+type measuredManifest struct {
+	Engine struct {
+		Version string            `json:"version"`
+		Own     map[string]string `json:"own"`
+	} `json:"engine"`
+	Model struct {
+		SHA256 string `json:"sha256"`
+		Arch   string `json:"arch"`
+		PLE    struct {
+			SHA256 string `json:"sha256"`
+		} `json:"ple"`
+	} `json:"model"`
+	GPU struct {
+		Firmware struct {
+			SHA256 string `json:"sha256"`
+		} `json:"firmware"`
+	} `json:"gpu"`
+	Reference struct {
+		Platform     string `json:"platform"`
+		EngineSHA256 string `json:"engine_sha256"`
+	} `json:"reference"`
+}
+
 func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	events := map[string]attest.Event{}
 	nothing := sha256.Sum256(nil)
@@ -570,6 +604,7 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			r.add(false, "measured %s is said to be absent, but %s is the SHA-256 of something", e.Name, short(e.SHA256)) // nobody signs the word
 		}
 	}
+	hasNone := strings.EqualFold(events["manifest"].SHA256, hex.EncodeToString(nothing[:]))
 	man, src := exp.Manifest, "the given manifest"
 	if man == nil {
 		man, src = ev.Build, "the served manifest"
@@ -577,35 +612,17 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			r.note("warn", "the build manifest is the server's own: what follows shows which model it measured, not that it is the one you expect (--manifest)")
 		}
 	}
+	var m measuredManifest
 	if man == nil {
-		if exp.ModelSHA256 == "" {
-			r.note("warn", "no build manifest: the model digest %s is not compared with one", events["model"].SHA256)
+		if !hasNone {
+			r.add(false, "build manifest present: the server measured one, sha256 %s, and it is not in the evidence, so nothing here is compared with it (--manifest)", orNone(events["manifest"].SHA256))
+		} else if exp.ModelSHA256 == "" {
+			r.add(false, "the server has no build manifest: measured model %s is compared with nothing (--model-sha256)", events["model"].SHA256)
 		}
 	} else {
 		ms := sha256.Sum256(man)
 		r.add(!events["manifest"].Absent && events["manifest"].SHA256 == hex.EncodeToString(ms[:]),
 			"measured build manifest is %s", src)
-		var m struct {
-			Engine struct {
-				Version string            `json:"version"`
-				Own     map[string]string `json:"own"`
-			} `json:"engine"`
-			Model struct {
-				SHA256 string `json:"sha256"`
-				PLE    struct {
-					SHA256 string `json:"sha256"`
-				} `json:"ple"`
-			} `json:"model"`
-			GPU struct {
-				Firmware struct {
-					SHA256 string `json:"sha256"`
-				} `json:"firmware"`
-			} `json:"gpu"`
-			Reference struct {
-				Platform     string `json:"platform"`
-				EngineSHA256 string `json:"engine_sha256"`
-			} `json:"reference"`
-		}
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
 			for _, own := range OwnPrograms(m.Engine.Version, m.Engine.Own) {
 				r.note("warn", "%s", own)
@@ -616,10 +633,8 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			} else if exp.ModelSHA256 == "" {
 				r.add(false, "the build manifest names no model: measured model %s is compared with nothing (--model-sha256)", events["model"].SHA256)
 			}
-			if ple, has := events["ple"]; m.Model.PLE.SHA256 != "" {
-				r.add(has && ple.SHA256 == m.Model.PLE.SHA256, "measured PLE table %s is the manifest's %s", orNone(ple.SHA256), short(m.Model.PLE.SHA256))
-			} else if has && exp.FileSHA256["ple"] == "" {
-				r.add(false, "the build manifest names no PLE table: the measured one, %s, is compared with nothing (--ple-sha256)", ple.SHA256)
+			if ple := events["ple"]; m.Model.PLE.SHA256 != "" {
+				r.add(ple.SHA256 == m.Model.PLE.SHA256, "measured PLE table %s is the manifest's %s", orNone(ple.SHA256), short(m.Model.PLE.SHA256))
 			}
 			if fw, has := events["firmware"]; has && m.GPU.Firmware.SHA256 != "" {
 				r.add(fw.SHA256 == m.GPU.Firmware.SHA256, "measured GPU firmware %s is the manifest's %s", short(fw.SHA256), short(m.GPU.Firmware.SHA256))
@@ -629,17 +644,20 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				r.add(false, "the build manifest is a GPU image's: it names GPU firmware, and this image measured none")
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
-				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
+				if arch, sure := r.arch(ev); m.Reference.EngineSHA256 == "" {
 					r.note("warn", "measured engine NOT compared: the manifest has no digest of one (--engine-sha256)")
 				} else if m.Reference.Platform == "linux/"+arch {
 					r.add(events["engine"].SHA256 == m.Reference.EngineSHA256, "measured engine is the one the manifest's reference was recorded with")
 				} else if sure {
 					r.note("warn", "measured engine NOT compared: the manifest's is for %s, this machine is linux/%s (--engine-sha256)", m.Reference.Platform, arch)
 				} else {
-					r.note("warn", "measured engine NOT compared: the manifest's is for %s, and the server says it is linux/%s, which nobody signed (--engine-sha256)", m.Reference.Platform, arch)
+					r.add(false, "measured engine compared: the manifest's is for %s, and the server says it is linux/%s, which nobody signed (--engine-sha256)", m.Reference.Platform, arch)
 				}
 			}
 		}
+	}
+	if ple, has := events["ple"]; has && m.Model.PLE.SHA256 == "" && exp.FileSHA256["ple"] == "" {
+		r.add(false, "the build manifest names no PLE table: the measured one, %s, is compared with nothing (--ple-sha256)", ple.SHA256)
 	}
 	if ev.Kind != attest.KindBareMetal && exp.ServerSHA256 == "" {
 		r.note("warn", "measured server %s NOT compared with anything: it is the program that answers, and what it measured is its word (--server-sha256)", short(events["server"].SHA256))
@@ -651,12 +669,12 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		e, has := events[f.name]
 		if want := exp.FileSHA256[f.name]; want != "" {
 			r.add(has && strings.EqualFold(e.SHA256, want), "measured %s %s is the expected one", f.what, orNone(e.SHA256))
-		} else if has && (f.name != "ple" || man == nil) {
+		} else if has && f.name != "ple" {
 			r.note("warn", "measured %s %s NOT compared with anything (--%s-sha256)", f.what, short(e.SHA256), f.name)
 		}
 	}
 	if fw, has := events["firmware"]; has && !fw.Absent && man == nil {
-		r.note("warn", "measured GPU firmware %s NOT compared with anything (--manifest)", short(fw.SHA256))
+		r.add(false, "measured GPU firmware %s is compared with nothing (--manifest)", short(fw.SHA256))
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")
@@ -669,6 +687,7 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		r.add(ok && strings.EqualFold(e.SHA256, exp.TLSKey),
 			"measured TLS key is the one this connection was made with (%s)", short(exp.TLSKey))
 	}
+	checkRoles(r, ev, m, exp)
 	names := make([]string, 0, len(events))
 	for n := range events {
 		names = append(names, n)
@@ -683,14 +702,14 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 }
 
-// machine is the architecture the evidence is from. The hardware of a
-// confidential VM says so itself: SEV-SNP and TDX are x86-64. Elsewhere it is the
-// server's word (sure is false).
-func machine(ev *attest.Evidence) (arch string, sure bool) {
+// arch is the architecture the evidence is from. The hardware of a
+// confidential VM says so itself: SEV-SNP and TDX are x86-64. Elsewhere the server
+// says it, and has measured that it did (attest.StartEvent), or sure is false.
+func (r *Result) arch(ev *attest.Evidence) (arch string, sure bool) {
 	if ev.Platform != nil && ev.Platform.Type != attest.PlatformNitroTPM {
 		return "amd64", true
 	}
-	return ev.Arch, false
+	return ev.Arch, r.named
 }
 
 func orNone(h string) string {

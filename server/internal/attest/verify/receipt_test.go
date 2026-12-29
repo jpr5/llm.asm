@@ -175,7 +175,7 @@ func TestSNPReceipt(t *testing.T) {
 	t.Run("evidence made up", func(t *testing.T) { // the key's digest written into evidence of another start
 		_, ev2 := start()
 		ev2.Events = append([]attest.Event(nil), ev2.Events...)
-		ev2.Events[len(ev2.Events)-1] = ev.Events[len(ev.Events)-1]
+		ev2.Events[len(ev2.Events)-2] = ev.Events[len(ev.Events)-2] // before the start event
 		onlyFail(t, VerifyReceipt([]byte(signed), nil, ev2, exp), "REPORT_DATA covers the measurements")
 		e := exp
 		e.roots = nil // AMD's own
@@ -202,7 +202,7 @@ func TestReceiptOldEvidence(t *testing.T) {
 	for _, name := range []string{"azure-snp", "aws-snp", "gcp-snp"} {
 		ev, _ := load(t, name)
 		raw := d.SignReceipt([]byte(`{"spec":"replay-receipt/0","model":{"sha256":"` + ev.Events[3].SHA256 + `"}}`))
-		r := VerifyReceipt(raw, nil, ev, Expect{Now: recorded})
+		r := VerifyReceipt(raw, nil, ev, Expect{Now: recorded, PCRBases: recordedBases})
 		mustFail(t, r, "names no receipt key")
 		for _, f := range failedChecks(r) {
 			if !strings.HasPrefix(f, "receipt: ") {

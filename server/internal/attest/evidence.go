@@ -35,11 +35,27 @@ const Schema = "tie.attestation/v1"
 // four are always there; ple (a Qwen4 model's table), draft and kev only when
 // the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate),
 // machine when it was given a secret (MachineBinding),
-// receipt (ReceiptSignature.KeyDigest of the receipt key) not from servers older than it.
+// receipt (ReceiptSignature.KeyDigest of the receipt key) and start (StartStatement) not from
+// servers older than those.
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"ple", "draft", "kev", "tls", MachineEvent, ReceiptEvent}
+	OptionalEvents = []string{"ple", "draft", "kev", "tls", MachineEvent, ReceiptEvent, StartEvent}
 )
+
+// StartEvent is a server's last measurement, the SHA-256 of StartStatement. A PCR holds
+// digests and no names, and it needn't have been zero before: this measures both.
+const StartEvent = "start"
+
+// StartStatement is what a server says of its measurements: which is which, the value they
+// were extended onto (base, hex), and what it is itself. events are those before StartEvent;
+// pcr is 0 where there is none. Their digests aren't in it: the register holds those.
+func StartStatement(arch, mode string, pcr int, base string, events []Event) []byte {
+	b := fmt.Appendf(nil, "TIE start v1\narch %q\nmode %q\npcr %d\nbase %q\n", arch, mode, pcr, base)
+	for _, e := range events {
+		b = fmt.Appendf(b, "event %q %t\n", e.Name, e.Absent)
+	}
+	return b
+}
 
 // KindBareMetal marks evidence from the bare-metal image on an Azure
 // confidential VM (x86/baremetal/platform/attest.asm): the firmware measured

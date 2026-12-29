@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -89,12 +90,16 @@ func TestAttestationHTTPSim(t *testing.T) {
 		t.Fatal(err)
 	}
 	peer := hex.EncodeToString(attest.TLSKeyDigest(r.TLS.PeerCertificates[0]))
-	res := verify.Verify(&ev, verify.Expect{Nonce: nonce, AllowNoPlatform: true, TLSKey: peer})
+	sha := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	anySim := verify.Expect{AllowNoPlatform: true, ModelSHA256: sha("weights"), FileSHA256: map[string]string{"ple": sha("table")}} // no manifest names them
+	exp := anySim
+	exp.Nonce, exp.TLSKey = nonce, peer
+	res := verify.Verify(&ev, exp)
 	if !res.OK() {
 		t.Fatalf("evidence: %+v", res.Checks)
 	}
-	other := strings.Repeat("ab", 32)
-	if verify.Verify(&ev, verify.Expect{Nonce: nonce, AllowNoPlatform: true, TLSKey: other}).OK() {
+	exp.TLSKey = strings.Repeat("ab", 32)
+	if verify.Verify(&ev, exp).OK() {
 		t.Fatal("evidence verified against another TLS key")
 	}
 
@@ -124,7 +129,6 @@ func TestAttestationHTTPSim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anySim := verify.Expect{AllowNoPlatform: true}
 	for _, body := range []string{
 		`{"messages":[{"role":"user","content":"hi"}],"max_tokens":4,"receipt":true}`,
 		`{"messages":[{"role":"user","content":"hi"}],"max_tokens":4,"receipt":true,"stream":true}`,
@@ -181,7 +185,7 @@ func TestAttestMachineSecret(t *testing.T) {
 	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
 		t.Fatal(err)
 	}
-	exp := verify.Expect{Nonce: bytes.Repeat([]byte{0xab}, 32), AllowNoPlatform: true, MachineSecret: cfg.AttestMachine,
+	exp := verify.Expect{Nonce: bytes.Repeat([]byte{0xab}, 32), AllowNoPlatform: true, MachineSecret: cfg.AttestMachine, ModelSHA256: ev.Events[3].SHA256,
 		TLSKey: hex.EncodeToString(attest.TLSKeyDigest(r.TLS.PeerCertificates[0]))}
 	if res := verify.Verify(&ev, exp); !res.OK() {
 		t.Errorf("%+v", res.Checks)

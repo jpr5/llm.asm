@@ -338,7 +338,7 @@ func TestTDXPublishedQuotes(t *testing.T) {
 		{"go-tdx-guest's sample, version 5", testdata.RawQuoteV5, tdxDay},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ev := must(d.Evidence([]byte("0123456789abcdef"), nil))
+			ev := must(d.Evidence([]byte("0123456789abcdef"), []byte(snpManifest())))
 			ev.Platform.TDQuote = c.quote
 			r := Verify(ev, Expect{Nonce: []byte("0123456789abcdef"), Now: c.now})
 			for _, line := range []string{"chained to Intel's root", "the quoting enclave is Intel's", "the TDX module is Intel's", "TD attributes: debugging off"} {

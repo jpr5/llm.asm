@@ -83,7 +83,7 @@ for s in $suites; do
 	tp-stress)  t=test-tp-stress-a64-all ;;
 	worker)     t=test-worker-a64 ;;
 	batch)      t=test-batch-a64 ;;
-	slots)      t=test-slots-a64 ;;
+	slots)      t="test-slots-a64 test-length-a64" ;;
 	rss)        t=test-rss-a64 ;;
 	bigfile)    t=test-bigfile ;;
 	cli)        t=test-cli-a64 ;;

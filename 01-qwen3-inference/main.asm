@@ -2919,6 +2919,8 @@ run_spec:
     cmp     qword [rel spec_on], 0
     je      .err
     mov     r13, [rel g_chat_pos]       ; pos (< max_seq)
+    cmp     r13, [rbp + CTX_MAX_SEQ]
+    jae     .err
     mov     r14, [rel spec_pend]        ; g
     mov     r15, r12                    ; k = min(n, 15, max_seq - 1 - pos)
     cmp     r15, W_SPEC_MAX - 1

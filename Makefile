@@ -4212,6 +4212,20 @@ $(BMX_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(
 	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@
 $(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(BM_BUILD))
 	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@
+# What the images make of the firmware's tables and memory map, of addresses in LLM.CFG and
+# of a firmware call that hangs (x86/baremetal/tests/firmware_test.c, linked the same way)
+$(BMX_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
+		$(addprefix $(BMX_BUILD)/platform/,$(addsuffix .o,acpi console smp kernel mmu watchdog power sha256 util)) \
+		$(BMX_BUILD)/platform-gpu-cc/google.o $(BMX_BUILD)/platform-gpu-cc/evidence.o
+	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@ -lpthread
+$(BM_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
+		$(addprefix $(BM_BUILD)/platform/,$(addsuffix .o,acpi console smp smmu watchdog power util))
+	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@ -lpthread
+.PHONY: test-firmware-x86 test-firmware-a64
+test-firmware-x86: $(BMX_BUILD)/firmware_test
+	$(BMX_MOCK_RUN) $<
+test-firmware-a64: $(BM_BUILD)/firmware_test
+	$(A64_RUN) $<
 .PHONY: test-vec-attack-x86 test-vec-attack-a64
 test-vec-attack-x86: $(BMX_BUILD)/vec_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/vec_attack $(VEC_ATTACK_N) $(VEC_ATTACK_SEED)

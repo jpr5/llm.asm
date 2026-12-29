@@ -7,6 +7,16 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Before you upgrade**
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 
+**Security**
+- **No-OS images use a console or power button address from `LLM.CFG` only where the machine has no memory.**  With another one, whoever can write the boot disk could have the console's text written over the model after it was measured, or, on ARM, a word of memory shown in the log.  `tie verify --config` shows such a disk; without `--config` it only warns that the settings weren't compared.  Affected: no-OS images up to v0.9.1, x86 and ARM ([docs](docs/BAREMETAL.md#llmcfg)).
+- **An embeddings answer of almost 4 MiB could run into another request's answer** in a no-OS image whose model name (`name=`) is hundreds of characters long.  Such a request gets a 413 now.  Images with their usual names aren't affected (up to v0.9.1).
+- The no-OS images stand firmware that hangs, refuses or answers late when the watchdog restarts the machine: a second restart doesn't get in the way of the first, a machine that works again isn't restarted, and on x86-64 the firmware's code can run only during that call (up to v0.9.1).
+- The no-OS images don't read past the end of ACPI tables that are too short, and on ARM don't write past the end of an SMMU's table (up to v0.9.1).
+- The no-OS images look at a SYN cookie only while they are sending some, and a made-up one is 16 times harder to hit upon.  Somebody could get a connection under an address that isn't his; that opened nothing by itself (up to v0.9.1).
+- The no-OS images clear the metadata service's answer from memory also when it had no token in it or couldn't be used, as the documentation said (up to v0.9.1).
+- If you build the image for confidential VMs yourself: on Intel TDX a halt no longer shows the host registers, and on TDX and AMD SEV-SNP the image doesn't start when the memory map reaches the addresses where it keeps shared memory.  The image for a GPU in confidential mode takes a build manifest of 1 MiB at most, as the others do; a longer one could overwrite memory.  No release has these images.
+- If you build the network test image (`make nettest`): it no longer writes below a small screen, over other memory.
+
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).

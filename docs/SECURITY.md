@@ -96,7 +96,8 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   malformed `TIE_TOKEN`: a token that failed to arrive never opens the
   API. Only `metadata=off` in `LLM.CFG`, or an instance without a cloud
   network card, serves `/v1/` without a token when none is set. The token
-  is never printed, and the buffer the user data arrived in is cleared.
+  is never printed, and the buffer the user data arrived in is cleared,
+  also when there was no token in it or the lookup failed.
   `/healthz` and `/readyz` are open by design. The power routes
   (`POST /v1/internal/poweroff`, `/reboot`) answer 403 unless there is a
   token, and then need it.
@@ -107,7 +108,10 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 - SYN floods: when no connection record can be had, a SYN is answered with
   a SYN cookie (SipHash-2-4 under the boot secret, a 69 s time slot, the
   peer's MSS) and no record; a record is taken only when the ACK brings a
-  valid cookie back. 32 records (was 8). One client address holds at most
+  valid cookie back, and only while cookies are being sent. A cookie has 28 bits
+  that a sender who doesn't see our answers has to guess; one who does hold the
+  table full and guesses long enough can still get a record for an address that
+  isn't his. 32 records (was 8). One client address holds at most
   16 of them (the TCP per-peer cap): handshakes, open connections and closed
   ones the client hasn't finished all count. Its next SYN is dropped until
   one ends, so one host cannot take every record. The last four free records
@@ -605,6 +609,13 @@ didn't cover:
 | a token whose text is longer than what the no-OS images' CPU engines hand on at once left the request, and every later one, without an answer, while the health routes went on answering (releases up to v0.9.0; the model file has to be made for it, and we know of none). Containers aren't affected. Test: `make test-baremetal-vocab-x86`, `test-baremetal-vocab-a64` | `x86/baremetal/engine/asmllm.asm`, `aarch64/baremetal/engine/asmllm.s` | fixed (more than 64 KiB for one token ends the request with a 500, and the image serves on) |
 | the release took up an image under its version tag by labels that the image has of itself, and signed it (releases up to v0.9.0; we know of no misuse).  Test: `make test-dist` | `scripts/dist/build-push.sh`, `.github/workflows/release.yml`, `gpu-container.yml` | fixed |
 | a disk on its way into an AMI or a Google Cloud image had a name in the bucket that could be guessed, and was not looked at again (releases up to v0.9.0).  Test: `make test-dist`, `TestMachineImage` | `scripts/dist/publish-aws.sh`, `publish-gcp.sh`, `server/internal/imagebuild/ami.go` | fixed |
+| a console or power button address in `LLM.CFG` (`uart=`, `power=`) that lies in memory: what the console printed was written there, over the model for example, after it was measured, and a word of memory could get into the log. It takes somebody who can write the boot disk; `tie verify --config` fails then (releases up to v0.9.1).  Test: `make test-firmware-x86`, `test-firmware-a64` | `platform/console.*`, `power.s`, `acpi.*` | fixed (only addresses where the firmware has no memory) |
+| an embeddings answer close to 4 MiB, from an image whose model name (`name=`) is hundreds of characters long, ran past its buffer into another request's answer (releases up to v0.9.1).  Test: `make test-vec-attack-x86`, `-a64` | `platform/vec.asm`, `vec.s` | fixed (413 `answer_too_large`) |
+| the image for a GPU in confidential mode took a build manifest of any size and wrote it into an answer of 4 MiB (not in a release).  Test: `make test-firmware-x86` | `platform/google.asm` | fixed (1 MiB at most, as in the other images) |
+| on Intel TDX, a halt showed the host three registers of the code that it interrupted (an image you build; none is published).  Test: `make test-baremetal-tdx-x86` | `platform/tdx.asm` | fixed |
+| on Intel TDX and AMD SEV-SNP, a memory map that goes past 32 TiB had the image use one address for its own memory and for memory that the host sees (an image you build; none is published).  Test: the same | `platform/mmu.asm`, `tdx.asm` | fixed (it doesn't start) |
+| ACPI tables that end early were read past their end: the list of cores, the power-off package, the power button and, on ARM, the SMMU's table, where a stream past its end could be written to.  Test: `make test-firmware-x86`, `test-firmware-a64` | `platform/acpi.*`, `smp.*`, `kernel.asm`, `power.s`, `smmu.s` | fixed |
+| the watchdog, when the firmware hung and the engine worked again meanwhile, could start a second restart on the stack of the first; on x86-64 the firmware's code, whose pages can be written, stayed executable after a call that failed (releases up to v0.9.1).  Test: the same | `platform/watchdog.*`, `mmu.asm` | fixed |
 | `tie start` and `tie stop` went by the server's name alone (v0.9.0).  Test: `go test ./cmd/tie` | `server/internal/start` | fixed (a number for each start) |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines

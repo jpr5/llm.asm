@@ -136,7 +136,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 - **On Google Cloud `--gpu` is a confidential VM whose GPU is in confidential mode too,** and NVIDIA vouches for the GPU: [step by step](CONFIDENTIAL-GPU.md).  No release has its image yet, so it needs [one of your own](CONFIDENTIAL-GPU.md#an-image-of-your-own).
 - **On AWS with `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - **Models with `--gpu`:** `qwen3-4b` and `qwen3.5-4b`.  From v0.8.9 on also `gpt-oss-20b`, `gemma-4-26b-a4b-it` and, on the L40S, `qwen3.8-27b`.  From v0.9.0 on also `qwen4-35b-a3b` and `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
-- **On NVIDIA's Blackwell cards,** from the release after v0.9.0 on: `qwen3-4b` on g7 and g7e, `qwen3.5-4b` on g7e, and `gemma-4-26b-a4b-it` on g7.  These machines start at `2xlarge`.
+- **On NVIDIA's Blackwell cards,** from v0.9.1 on: `qwen3-4b` on g7 and g7e, `qwen3.5-4b` on g7e, and `gemma-4-26b-a4b-it` on g7.  These machines start at `2xlarge`.
 - `--gpu` takes g5, g6, g6e, g7 and g7e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
 - **`--gpu auto` takes the machine that suits the model:** the cheapest one whose card writes 20 tokens a second or more with it.  A card that hasn't run the model is refused, and `start` says which have.
 

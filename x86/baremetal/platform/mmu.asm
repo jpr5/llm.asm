@@ -165,6 +165,15 @@ mmu_init:
     add     rsi, r9
     jmp     .top
 .top_done:
+%ifdef BM_CVM
+    mov     rax, [rel g_tdx]            ; a confidential VM whose memory is shared at SHARED_VA:
+    or      rax, [rel g_sev]            ; the identity map must not reach there, or one address
+    jz      .top_ok                     ; would be private memory and the host's
+    mov     rax, SHARED_VA
+    cmp     r12, rax
+    ja      .too_high
+.top_ok:
+%endif
     add     r12, (1 << 30) - 1
     shr     r12, 30                     ; r12 = page directories (1 GiB each)
     mov     [rel g_map_top], r12
@@ -316,6 +325,14 @@ mmu_init:
     mov     qword [rel g_mmu_live], 1
     xor     eax, eax
     jmp     .ret
+%ifdef BM_CVM
+.too_high:
+    lea     rdi, [rel .s_too_high]
+    call    plat_fatal
+[section .rodata]
+.s_too_high:    db "the firmware's memory map goes past 32 TiB, where a confidential VM has its shared memory", 0
+__SECT__
+%endif
 .keep:
     mov     rax, cr3
     and     rax, ~0xFFF
@@ -353,6 +370,18 @@ plat_map_mmio:
     push    r15
     test    rsi, rsi
     jz      .ok
+%ifdef BM_CVM
+    cmp     qword [rel g_sev], 0        ; an AMD SEV guest: not where its shared memory goes
+    je      .apart
+    mov     rax, SHARED_VA
+    lea     rcx, [rdi + rsi]
+    cmp     rcx, rax
+    jbe     .apart
+    add     rax, [rel g_map_top]
+    cmp     rdi, rax
+    jb      .fail
+.apart:
+%endif
     mov     r12, rdi
     shr     r12, 30                     ; first slot
     lea     r13, [rdi + rsi - 1]

@@ -184,6 +184,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define CFG_COUNT       38
 %endif
 %define CFG_BUF_SIZE    4096
+%define SHARED_VA       (1 << 45)       ; a confidential VM: memory the host may see, at this + its address (tdx.asm)
 
 ; --- boot milestones (boot.asm): milliseconds since entry ---
 %define BOOT_MODEL      0

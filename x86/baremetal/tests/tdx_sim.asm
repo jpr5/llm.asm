@@ -32,6 +32,7 @@
 %define SF_NO_SHARE     32              ; the host refuses to share memory
 %define SF_VE_IO        64              ; a #VE for an instruction the image has none of
 %define SF_VE_PRIVATE   128             ; the device register code meets a private page
+%define SF_HIGH         256             ; the memory map goes to where shared memory is mapped
 
 %define SHARED_BIT      (1 << 47)
 %define SHARED_VA       (1 << 45)
@@ -41,7 +42,7 @@
 %define QUOTE_MAX       0x10000
 
 extern g_tdx, g_efi_systab, g_rsdp, efi_slurp, efi_puts, identity_pde, kputs, plat_alloc_low
-extern g_tramp_page, g_pml4, tramp_start, g_ncpus, clock_delay_us, k_memcpy, pt_set
+extern g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_tramp_page, g_pml4, tramp_start, g_ncpus, clock_delay_us, k_memcpy, pt_set
 extern _image_base
 
 section .text
@@ -608,6 +609,17 @@ tdx_sim_kernel:
     mov     rdi, [rel s_late_to]
     mov     rcx, [rel s_late_n]
     rep     movsb
+    test    dword [rel s_flags], SF_HIGH
+    jz      .low
+    lea     rdi, [rel g_mmap_buf]       ; one more line at its end
+    add     rdi, [rel g_mmap_size]
+    mov     rax, [rel g_mmap_desc_size]
+    add     [rel g_mmap_size], rax
+    mov     qword [rdi], 11             ; EfiMemoryMappedIO
+    mov     rax, SHARED_VA
+    mov     [rdi + 8], rax
+    mov     qword [rdi + 24], 0x800
+.low:
     ; #VE as the CPU raises it, but for the instruction being done already
     mov     dword [rel s_ve_reason], 10 ; CPUID
     mov     eax, 0x40000000

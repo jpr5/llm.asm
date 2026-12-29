@@ -34,7 +34,7 @@ run made "a define" $F -DMORE s.asm
 run made "another format" -f elf32 -Ia/ -Ib/ s.asm
 printf 'dd 5\n' >> s.asm; run made "the source changed" $F s.asm
 printf 'db __DATE__\n' > d.asm; run plain "the date" -f bin d.asm
-printf 'db __?TIME?__\n' > b/clock.inc; printf '%%include "clock.inc"\n' > e.asm; run plain "the time, in an include" -f bin -Ib/ e.asm
+printf '%%ifdef __?TIME?__\ndb 1\n%%endif\n' > b/clock.inc; printf '%%include "clock.inc"\n' > e.asm; run plain "the time, in an include" -f bin -Ib/ e.asm
 printf '%%defstr H %%!HOME\ndb H\n' > g.asm; run plain "the environment" -f bin g.asm
 printf '%%ifenv NASM_CACHE_TEST\ndb 1\n%%else\ndb 2\n%%endif\n' > v.asm; run plain "whether something is in the environment" -f bin v.asm
 printf "db ';', __?DATE?__\n" > s2.asm; run plain "the date behind a ; that is a character" -f bin s2.asm
@@ -87,6 +87,10 @@ python3 "$here/long_source.py" > dbg.i; run made "with line numbers for a debugg
 python3 "$here/long_source.py" > two.i; cp two.i two.was; rm -rf "$t/cache"; mkdir "$t/cache"
 "$here/nasm" -f elf64 two.i -o two1.o & "$here/nasm" -f elf64 -DX two.i -o two2.o & "$here/nasm" -f elf64 -DY two.i -o two3.o & wait
 if cmp -s two.i two.was && [ ! -e two.i.long ] && cmp -s two1.o two2.o && cmp -s two1.o two3.o; then echo "ok   three at once of one long source"; else echo "FAIL three at once of one long source"; fail=1; fi
+# and one that comes while the short text stands in the source's place waits, and reads the source itself
+printf '#!/bin/sh\nsleep 2\nexec "%s" "$@"\n' "$real" > "$t/slow"; rm -rf "$t/cache"; mkdir "$t/cache"; : > "$t/log"
+NASM_REAL="$t/slow" "$here/nasm" -f elf64 two.i -o two1.o & sleep 1; NASM_REAL="$t/slow" "$here/nasm" -f elf64 -DX two.i -o two2.o & wait
+if cmp -s two.i two.was && cmp -s two1.o two2.o && [ "$(grep -c '^made ' "$t/log")" = 2 ]; then echo "ok   one that comes in the middle of another"; else echo "FAIL one that comes in the middle of another"; fail=1; fi
 # a long source out of nasm -E, whose constants the cache works out itself: the same object, and the source as it was
 python3 "$here/long_source.py" > long.i; cp long.i long.was
 run made "a long source, folded" -f elf64 long.i

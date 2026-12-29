@@ -823,7 +823,7 @@ model_load:
 .Lml_items_done:
         // ---- memory: the small block, the weights block ----
         ldr     x27, [x21, #LD_SMALL_BYTES]     // (the items' bytes so far)
-        ADDR    x9, ld_enough                   // Linux: is there so much? (mem_enough, threads.s)
+        ADDR    x9, ld_enough                   // Linux: is there so much? (start_enough, transformer.s)
         ldr     x9, [x9]
         cbz     x9, .Lml_enough
         add     x0, x27, x25
@@ -1573,7 +1573,7 @@ ld_linux_load:
         ADDR    x9, ld_linux_fd
         str     x0, [x9]
         ADDR    x9, ld_enough
-        ADDR    x10, mem_enough
+        ADDR    x10, start_enough
         str     x10, [x9]
         mov     x0, #1
         bl      q8_load_policy

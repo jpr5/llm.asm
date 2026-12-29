@@ -54,6 +54,7 @@
         .global g_model_err
         .global g_kv_f16
         .global g_mem_div
+        .global start_enough
         .global g_mem_low
         .global g_kv_raw
         .global g_ctx_auto
@@ -700,6 +701,71 @@ kv_fits:
 7:      mov     x1, #1
         ret
         .size kv_fits, . - kv_fits
+
+// void start_enough(x0 = bytes of the weights): before they are read, mem_enough (threads.s) with
+// all that a start takes: the weights, a GGUF file's tokenizer tables, the page tables (8 bytes for
+// 4 KiB), and what comes after them: a prompt chunk's buffers and the KV cache of the shortest
+// context that ctx_mem_cap gives, 256 tokens, for every request that runs at once. g_ctx has the
+// model's dimensions.
+        .type start_enough, %function
+start_enough:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        ADDR    x19, g_ctx
+        mov     x20, x0
+        ADDR    x9, g_ld
+        ldr     x9, [x9, #LD_GGUF]
+        cbz     x9, 1f                          // (an .asmbin has them among its blocks)
+        bl      gg_tok_bytes
+        add     x20, x20, x0
+1:      add     x20, x20, x20, lsr #9
+        bl      one_at_a_time
+        ADDR    x9, g_mem_div
+        ADDR    x10, g_mem_share
+        cmp     x0, #0
+        csel    x9, x9, x10, eq
+        ldr     x1, [x9]
+        cmp     x1, #1
+        csinc   x1, x1, xzr, hs                 // (0: nobody said)
+        mov     x0, #(1 << 62)
+        mov     x2, #0
+        str     x21, [sp, #32]
+        ADDR    x9, g_kv_f16
+        ldr     x21, [x9]                       // --kv, not settled yet: 0 f32, 1 and 2 f16, 3 q8
+        str     xzr, [x9]
+        bl      kv_fits                         // x9 = bytes of a position in all of them, as f32
+        ADDR    x10, g_kv_f16
+        str     x21, [x10]
+        ldr     x10, [x19, #CTX_HEAD_DIM]
+        ldr     x11, [x19, #CTX_N_LIN]
+        cmp     x10, #256                       // (f32 whatever is asked for)
+        ccmp    x11, #0, #0, ls
+        csel    x21, x21, xzr, eq
+        cmp     x21, #0
+        cset    x11, ne
+        lsr     x9, x9, x11
+        cmp     x21, #3
+        b.ne    1f
+        add     x9, x9, x9, lsr #4              // (17 bytes for 16 values)
+        lsr     x9, x9, #1
+1:      add     x20, x20, x9, lsl #8
+        ldr     x11, [x19, #CTX_DIM]
+        ldr     x12, [x19, #CTX_HIDDEN_DIM]
+        add     x11, x11, x12
+        ldr     x12, [x19, #CTX_Q_DIM]
+        add     x11, x11, x12
+        ldr     x12, [x19, #CTX_KV_DIM]
+        add     x11, x11, x12
+        add     x10, x10, x11, lsl #1
+        lsl     x10, x10, #2                    // a token's activations
+        mov     x11, #TFB_PF_MAX
+        madd    x0, x10, x11, x20
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        b       mem_enough
+        .size start_enough, . - start_enough
 
 // state_room(x0 bytes) -> x0 = 0: this process can have them, as far as mem_avail
 // knows; else 1. Clobbers what mem_avail does.

@@ -663,12 +663,13 @@ different tokens.  But there is one token for everybody, so:
 ### Too little memory
 
 A CPU engine looks before it reads the weights whether they fit.  If not, the server ends, and its last line says what the model
-needs and what there is.  Give the container more memory (`--memory`) or take a smaller model file.
+needs and what there is.  Give the container more memory (`--memory`) or take a smaller model file.  The server itself takes about
+25 MiB of the container's limit, so give it at least 50 MiB more than the line says; more makes room for a longer context.
 
 - What the model needs is the weights as the engine keeps them, which can be more or less than the file: a 4-bit file grows, a 16-bit file shrinks to
-  about half.
+  about half.  With them it counts what the start takes beside them, and a context of 256 tokens for every request that runs at once.
 - What there is counts everything that could be free: the container's limit less what is in use, or the machine's free memory, and swap.  So
-  a model that just fits can still be stopped by the kernel when its prompts come.
+  a model that just fits can still be stopped by the kernel if other programs take the memory later.
 - `ENGINE_ARGS=--no-mem-check` starts the engine in any case.
 
 ### Clients take turns

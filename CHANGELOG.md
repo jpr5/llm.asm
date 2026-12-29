@@ -2,7 +2,7 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## Unreleased
+## v0.9.2
 
 **Before you upgrade**
 - **Answers can be longer.**  A request without `max_tokens` gets up to 4,096 tokens; it was 512.  `DEFAULT_MAX_TOKENS=512`, or `max_tokens=512` in `LLM.CFG`, brings the old length back.
@@ -13,7 +13,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - If your clients or a proxy give up after some minutes, set `REQUEST_TIMEOUT` below that, for example `5m`.  It counts waiting and working together then, as before.
   - A stream that waits begins after 10 seconds, with lines that start with a colon.  An error after that comes inside the stream, not as a status.  OpenAI's libraries for Python and Node handle that; a client that you wrote yourself has to pass over those lines ([docs](server/README.md#concurrency-timeouts-cancellation)).
   - `Retry-After` can be up to 60 seconds; it was always 1.
-- **A CPU container with less memory than its model needs ends at its start, with a line that says how much is missing.**  Before, the system stopped it while the model was loading, again and again.  With just enough for the model that can still happen, so leave some room.  Give it more (`--memory`), or start it in any case with `ENGINE_ARGS=--no-mem-check` ([docs](server/README.md#too-little-memory)).
+- **A CPU container with less memory than its model needs ends at its start, with a line that says how much is missing.**  Before, the system stopped it while the model was loading, again and again.  Give it more (`--memory`), or start it in any case with `ENGINE_ARGS=--no-mem-check` ([docs](server/README.md#too-little-memory)).
 - **A server image proves by itself what it runs, where its machine can** (below).  If your container already has `--device /dev/tpmrm0` or `/dev/sev-guest`, it now measures its files at the start, which takes longer with a large model, and with a TPM it writes into PCR 15.  `TIE_ATTEST=0` switches it off.
   Where there is no proof `/v1/attestation` still answers 404, with the code `no_proof` in place of `not_found`.
 - **Three settings that did nothing useful before now stop a container at its start, with a line that says why:** `MODEL_URL` in an image that carries its model, and `KEV_HEAD` or `DRAFT_MODEL_PATH` in a GPU container.  With a draft model a GPU container started, and then refused most requests ([docs](server/README.md#what-an-images-server-leaves-out)).
@@ -91,7 +91,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **`Retry-After` is the wait that there would be,** up to 60 seconds; it was always 1.  A request that couldn't have its turn in time gets the 503 at once (`wait_too_long`), and no longer a timeout after minutes ([docs](server/README.md#concurrency-timeouts-cancellation)).
 - **On NVIDIA, a chat's next message is read from where the last one ended, with any OpenAI client.**  Until now a request had to carry a `prompt_cache_key`.  The answers are the same, byte for byte ([docs](server/README.md#the-next-message-of-a-chat)).
 - **A no-OS image whose address comes late goes on asking for five minutes** before it gives up.
-- **A CPU container with too little memory for its model says so and ends,** with what the model needs and what there is.  Until now the kernel killed the engine while it was loading, again and again.  `ENGINE_ARGS=--no-mem-check` starts it in any case ([docs](server/README.md#too-little-memory)).
+- **A CPU container with too little memory for its model says so and ends,** with what the model needs and what there is.  What the model needs is all of it: its weights as the engine keeps them, and what a start and the shortest context take beside them.  Until now the kernel killed the engine while it was loading, again and again.  `ENGINE_ARGS=--no-mem-check` starts it in any case ([docs](server/README.md#too-little-memory)).
 - A server without a token says at its start that requests from one address count as one client: they share kept prompts and turns.  Behind a load balancer set `TRUSTED_PROXIES`.
 - **The NVIDIA container answers up to four requests at a time,** without a setting, on an A10G, L4 or L40S: Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B.  The memory for contexts is shared out, so each request can be
   shorter than before; `SLOTS=1` gives all of it to one again, and `SLOTS=8` takes more requests.  Exact mode's answers are the same alone and beside others.  In fast mode an answer can differ when others are computed with it

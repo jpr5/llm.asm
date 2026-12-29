@@ -119,6 +119,13 @@ extern mem_strict
 extern g_mem_active
 extern mem_enough
 extern g_gg_fill
+extern g_gg_fill2m
+extern g_gg_work
+extern g_gg_kvn
+extern g_gg_hd
+extern g_gg_kv1
+extern g_gg_row
+extern thp_on
 extern sys_exit_group
 %endif
 global g_mem_div
@@ -1742,6 +1749,56 @@ ld_linux_view:
     pop     r12
     pop     rbx
     ret
+; ld_linux_need() -> rax = bytes that a start with a GGUF file's image takes: the
+; pages of the image that are written to (it has places that stay empty; a huge
+; page is filled whole), their page tables (8 bytes for 4 KiB, set aside for a
+; huge page too), and beside them the loader's working memory or, after it, a
+; prompt chunk's buffers and the KV cache of the shortest context that
+; ctx_mem_cap gives, 256 tokens, for every request that runs at once: whichever
+; is more
+ld_linux_need:
+    push    rbx
+    call    thp_on
+    mov     rbx, [rel g_gg_fill]
+    test    eax, eax
+    jz      .pages
+    mov     rbx, [rel g_gg_fill2m]
+.pages:
+    mov     rax, rbx
+    shr     rax, 9
+    add     rbx, rax
+    mov     rax, [rel g_gg_kvn]         ; 256 tokens' values: 4 bytes each, or 2 (16-bit
+    shl     rax, 10                     ; floats; --kv q8 has a little over 1)
+    mov     ecx, [rel g_kv_f16]
+    test    ecx, ecx
+    jz      .f32
+    cmp     dword [rel g_kv_f16_ok], 0  ; (this build keeps 32 bits)
+    je      .f32
+    cmp     qword [rel g_gg_hd], 256    ; (wider heads have 32-bit floats)
+    ja      .f32
+    shr     rax, 1
+    cmp     ecx, 3
+    jne     .f32
+    shr     rax, 1
+.f32:
+    mov     rcx, [rel g_mem_div]
+    cmp     qword [rel g_gg_kv1], 0
+    je      .caches
+    mov     rcx, [rel g_mem_share]
+.caches:
+    cmp     rcx, 1
+    adc     rcx, 0                      ; (0: nobody said)
+    imul    rax, rcx
+%if PREFILL_BATCHED
+    imul    rcx, [rel g_gg_row], PREFILL_BATCH_MAX
+    add     rax, rcx
+%endif
+    mov     rcx, [rel g_gg_work]
+    cmp     rax, rcx
+    cmovb   rax, rcx
+    add     rax, rbx
+    pop     rbx
+    ret
 ld_linux_alloc:
     push    rbx
     push    r12
@@ -1750,8 +1807,9 @@ ld_linux_alloc:
     mov     r12, rsi
     test    r12d, LD_ALLOC_HUGE         ; the weights: is there so much?
     jz      .map
-    mov     rdi, [rel g_gg_fill]        ; (the image has places that nothing is written to,
-    call    mem_enough                  ; which take no memory)
+    call    ld_linux_need
+    mov     rdi, rax
+    call    mem_enough
     mov     rdi, rbx
 .map:
     call    sys_mmap_anon               ; (zeros)

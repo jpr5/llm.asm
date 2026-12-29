@@ -2509,7 +2509,13 @@ BM_ENG_asmllm-exact := $(BM_ASMLLM) $(A64_XDIR)/matmul.o
 BM_ENG_asmllm-fast  := $(BM_ASMLLM) $(A64_FDIR)/matmul.o
 BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
 BM_ENG_echo := $(BM_BUILD)/engine/echo.o
-BM_TAG      := $(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
+# BM_NET=no: the image without a network (platform/min.s): these files are not linked
+BM_NET      ?= yes
+$(if $(filter yes no,$(BM_NET)),,$(error BM_NET is yes or no))
+BM_MIN_OUT  := nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu netvsc net tcp http api vec fmt metadata siphash sha256 receipt tpm nitro
+BM_MIN_OBJS := $(foreach o,$(filter-out $(BM_MIN_OUT),$(BM_PLAT_SRC)) min,$(BM_BUILD)/platform/$(o).o)
+BM_MIN      := $(if $(filter no,$(BM_NET)),min-)
+BM_TAG      := $(BM_MIN)$(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
 BM_EFI      := $(BM_BUILD)/$(BM_TAG)/BOOTAA64.EFI
 BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(BM_BUILD) -I$(A64_DIR) -I$(SHARED_DIR)
 BM_CFG      ?= $(BM_DIR)/llm.cfg
@@ -2528,11 +2534,15 @@ BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
         test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64 \
         test-baremetal-wx-a64 test-baremetal-net-a64 test-baremetal-multi-a64
 baremetal-a64: $(BM_EFI)
+.PHONY: baremetal-min-a64
+baremetal-min-a64: $(BM_BUILD)/min-$(patsubst min-%,%,$(BM_TAG))/BOOTAA64.EFI
 
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
 $(BM_BUILD)/platform/fmt.o: $(BM_DIR)/platform/pow10.inc
+$(foreach d,platform platform-st platform-tls,$(BM_BUILD)/$(d)/receipt.o) $(BM_BUILD)/platform/min.o: $(BM_DIR)/platform/date.inc
+$(A64_BUILD)/jgram.o $(A64_BUILD)/jgram_steps.o $(BM_BUILD)/platform/min.o: $(A64_DIR)/jgfind.inc
 $(BM_BUILD)/platform/receipt.o $(BM_BUILD)/platform-st/receipt.o: $(BM_BUILD)/exact_version.inc
 $(BM_BUILD)/exact_version.inc: server/exact.version
 	@mkdir -p $(dir $@)
@@ -2562,6 +2572,20 @@ $(BM_BUILD)/$(1)/BOOTAA64.EFI: $(BM_BUILD)/$(1)/image.elf
 	@ls -l $$@
 endef
 $(foreach t,asmllm-exact asmllm-fast asmllm-dual echo,$(eval $(call BM_IMAGE_RULES,$(t))))
+
+# the same without a network
+define BM_MIN_RULES
+$(BM_BUILD)/min-$(1)/image.elf: $$(BM_MIN_OBJS) $$(filter-out %/jgram.o,$$(BM_ENG_$(1))) $$(BM_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(A64_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BM_DIR)/platform/link.ld $$(BM_MIN_OBJS) $$(filter-out %/jgram.o,$$(BM_ENG_$(1))) -o $$@
+
+$(BM_BUILD)/min-$(1)/BOOTAA64.EFI: $(BM_BUILD)/min-$(1)/image.elf
+	$$(A64_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+	@ls -l $$@
+endef
+$(foreach t,asmllm-exact asmllm-fast asmllm-dual echo,$(eval $(call BM_MIN_RULES,$(t))))
 
 # The test image of the memory protection: the platform assembled with
 # BM_SELFTEST (selftest.s, LLM.CFG selftest=) and the echo engine. Never shipped.
@@ -2662,7 +2686,7 @@ baremetal-run-a64: baremetal-image-a64
 	$(BM_QEMU) -M virt -cpu neoverse-n2 -smp $(BM_SMP) -m $(BM_RAM) -bios $(BM_FW) \
 		-drive if=none,file=$(BM_BUILD)/$(BM_TAG)/disk.img,format=raw,id=d0 \
 		-device nvme,drive=d0,serial=bm0,bootindex=0 \
-		-netdev user,id=n0,hostfwd=tcp:127.0.0.1:$(BM_PORT)-:8080 -device virtio-net-pci,netdev=n0 \
+		$(if $(BM_MIN),-nic none,-netdev user$(comma)id=n0$(comma)hostfwd=tcp:127.0.0.1:$(BM_PORT)-:8080 -device virtio-net-pci$(comma)netdev=n0) \
 		-nographic
 
 # Console: every model x core count x machine (EL1 GICv2, GICv3, EL2), generated
@@ -2675,6 +2699,12 @@ test-baremetal-console-a64: $(BM_BUILD)/asmllm-exact/BOOTAA64.EFI $(BM_BUILD)/as
 	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_TEST_MODELS),--model $(m)) --smp $(BM_TEST_SMP) \
 		--machine "virt;virt,gic-version=3;virt,virtualization=on"
+
+# The image without a network: what is linked, typed prompts, a network card that nothing touches
+.PHONY: test-baremetal-min-a64 test-baremetal-min-x86
+test-baremetal-min-a64: $(BM_BUILD)/min-asmllm-dual/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/min_test.py --efi $(BM_BUILD)/min-asmllm-dual/BOOTAA64.EFI --full-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI \
+		--qemu "$(BM_QEMU)" --linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS))
 
 # Server: the same requests to the bare-metal machine and to the Go front end
 # driving the Linux binary; answers must agree.
@@ -3619,6 +3649,9 @@ BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot m
 # what attests on an AWS instance with NitroTPM (nitro.asm); it does nothing anywhere else
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-sevsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/receipt.o) $(BMX_BUILD)/platform-min/min.o: $(BMX_DIR)/platform/date.inc
+$(BUILD)/jgram.o $(BUILD)/jgram_steps.o $(Q35_BUILD)/jgram.o $(BMX_BUILD)/platform-min/min.o: $(SHARED_DIR)/jgfind.inc
+$(BMX_BUILD)/platform-min/clock.o $(BMX_BUILD)/platform-min/clock_pick.o: $(BMX_DIR)/platform/clock_src.inc
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 $(foreach d,platform-cvm platform-tdxsim platform-tls platform-tdxsim-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
 $(foreach d,platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
@@ -3628,7 +3661,14 @@ BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
 BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(Q35_OBJS)
-BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
+# BMX_NET=no: the image without a network (platform/min.asm): these files are not linked, and the
+# rest is assembled without BM_NITRO_CPU, as nothing in it attests
+BMX_NET      ?= yes
+$(if $(filter yes no,$(BMX_NET)),,$(error BMX_NET is yes or no))
+BMX_MIN_OUT  := pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net netvsc net tcp http api vec fmt metadata siphash sha256 receipt
+BMX_MIN_OBJS := $(foreach o,$(filter-out $(BMX_MIN_OUT),$(BMX_PLAT_SRC)) min,$(BMX_BUILD)/platform-min/$(o).o)
+BMX_TAG      := $(if $(filter no,$(BMX_NET)),min-)$(BMX_ENGINE)
+BMX_EFI      := $(BMX_BUILD)/$(BMX_TAG)/BOOTX64.EFI
 BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -I$(SHARED_DIR)/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"'
 BMX_CC       ?= $(if $(filter x86_64,$(HOST_ARCH)),cc,x86_64-linux-gnu-gcc)
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
@@ -3647,6 +3687,9 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
         test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-gvnic-x86 test-fmt-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
         test-baremetal-multi-x86 test-baremetal-cvm-x86 test-hyperv-x86 test-hyperv-cvm-x86
 baremetal-x86: $(BMX_EFI)
+# (with the engine unless BMX_ENGINE= says otherwise)
+.PHONY: baremetal-min-x86
+baremetal-min-x86: $(BMX_BUILD)/min-$(if $(filter file,$(origin BMX_ENGINE)),asmllm,$(BMX_ENGINE))/BOOTX64.EFI
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
@@ -3670,6 +3713,23 @@ $(BMX_BUILD)/$(1)/BOOTX64.EFI: $(BMX_BUILD)/$(1)/image.elf
 	@ls -l $$@
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_IMAGE_RULES,$(t))))
+
+# the same without a network
+$(BMX_BUILD)/platform-min/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+define BMX_MIN_RULES
+$(BMX_BUILD)/min-$(1)/image.elf: $$(BMX_MIN_OBJS) $$(filter-out %/jgram.o,$$(BMX_ENG_$(1))) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_MIN_OBJS) $$(filter-out %/jgram.o,$$(BMX_ENG_$(1))) -o $$@
+
+$(BMX_BUILD)/min-$(1)/BOOTX64.EFI: $(BMX_BUILD)/min-$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+	@ls -l $$@
+endef
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_MIN_RULES,$(t))))
 
 # The test image of the memory protection: the platform assembled with
 # BM_SELFTEST (selftest.asm, LLM.CFG selftest=) and the echo engine. Never shipped.
@@ -3995,17 +4055,17 @@ check-locks: $(TARGET) $(Q35_TARGET) $(foreach t,echo asmllm asmllm-qwen35 cvm-e
 	$(PYTHON) scripts/check_split_locks.py $^
 
 baremetal-image-x86: $(BMX_EFI)
-	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG) \
+	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_TAG)/disk.img $(BMX_EFI) $(BMX_CFG) \
 		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)
 
 # Serial console on stdio. Ctrl-A X leaves QEMU. The firmware's variable store is a
 # copy beside the image (OVMF_VARS of the same directory as the code).
 baremetal-run-x86: baremetal-image-x86
-	cp $(dir $(BMX_FW))$(subst CODE,VARS,$(notdir $(BMX_FW))) $(BMX_BUILD)/$(BMX_ENGINE)/vars.fd
+	cp $(dir $(BMX_FW))$(subst CODE,VARS,$(notdir $(BMX_FW))) $(BMX_BUILD)/$(BMX_TAG)/vars.fd
 	$(BMX_QEMU) -M q35 -cpu max -smp $(BM_SMP) -m $(BM_RAM) \
 		-drive if=pflash,format=raw,readonly=on,file=$(BMX_FW) \
-		-drive if=pflash,format=raw,file=$(BMX_BUILD)/$(BMX_ENGINE)/vars.fd \
-		-drive if=none,file=$(BMX_BUILD)/$(BMX_ENGINE)/disk.img,format=raw,id=d0 \
+		-drive if=pflash,format=raw,file=$(BMX_BUILD)/$(BMX_TAG)/vars.fd \
+		-drive if=none,file=$(BMX_BUILD)/$(BMX_TAG)/disk.img,format=raw,id=d0 \
 		-device nvme,drive=d0,serial=bm0,bootindex=0 -nic none -nographic
 
 # Boots under QEMU (TCG), serial log checked: banner, ACPI, exit from boot services,
@@ -4071,6 +4131,10 @@ BMX_TEST_ENG = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)
 test-baremetal-console-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BM_TEST_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP)
+
+test-baremetal-min-x86: $(BMX_BUILD)/min-asmllm/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/min_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/min-asmllm/BOOTX64.EFI \
+		--full-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI --linux $(TARGET) --run "$(X86_RUN)" --model $(firstword $(BM_TEST_MODELS))
 
 # The three modes through engine= in LLM.CFG: each gives the Linux binary's bytes
 # with the same flag. Under TCG (no AVX-512 in QEMU's CPU model) the fast modes run on

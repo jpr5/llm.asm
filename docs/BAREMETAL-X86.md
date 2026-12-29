@@ -80,6 +80,12 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-ena-x86                        # ENA driver against a device model (no QEMU)
     make test-gvnic-x86                      # gVNIC driver, the same way
 
+**Without a network:** `make baremetal-min-x86` builds `build/x86/bm/min-asmllm/BOOTX64.EFI`, and `BMX_NET=no
+BMX_ENGINE=asmllm` does the same for `baremetal-image-x86` and `baremetal-run-x86`. It is for people who build
+their own image and use it at the serial console: no server, no proof, one prompt at a time. What it lacks
+is in [BAREMETAL.md](BAREMETAL.md#without-a-network); here PCI is left out too, which only the network cards
+need. It has run under QEMU only (`make test-baremetal-min-x86`).
+
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file
 (on a USB stick: `./buildusb-writeusb.sh MODEL --target x86`, [USB.md](USB.md)).

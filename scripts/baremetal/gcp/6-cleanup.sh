@@ -62,12 +62,13 @@ elif [ "$(get bucket-created)" = "$BUCKET" ]; then
 	[ -z "$M" ] || { gcloud storage rm "gs://$BUCKET/$M" >/dev/null 2>&1 && echo "deleted gs://$BUCKET/$M"; }
 	# (without -r: a bucket with anything of somebody else's in it stays)
 	gcloud storage buckets delete "gs://$BUCKET" >/dev/null 2>&1 && echo "deleted bucket gs://$BUCKET"
-	if gone bucket "$BUCKET"; then del bucket-created; del model-object; del model-uploaded
+	if gone bucket "$BUCKET"; then del bucket-created; del model-object; del model-sha256; del model-uploaded
 	else echo "NOT deleted: gs://$BUCKET, which has other things in it, or Google Cloud does not say so" >&2; fi
 elif exists bucket "$BUCKET"; then
 	echo "left alone: gs://$BUCKET was not created by this rig (model under in/)"
 fi
 del run
 del token
+del https
 del model-name
 echo "local results stay in $OUT/"

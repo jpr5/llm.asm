@@ -37,7 +37,7 @@ python3 "$HERE/coldstart.py" url --label baremetal --type "$TYPE" --url "$URL" -
     --prompt "$PROMPT" --tokens 8
 python3 "$HERE/coldstart.py" bench --label baremetal --type "$TYPE" --url "$URL" --prompt "$PROMPT" \
     --tokens 256 -n "$N" --csv "$CSV"
-curl -sS -m 10 -H "Authorization: Bearer $TOKEN" "$URL/v1/internal/boot" > "$OUT/boot-$TYPE.json" || true
+ask "$OUT/boot-$TYPE.json" 10 /v1/internal/boot >/dev/null
 aws ec2 terminate-instances --instance-ids "$(get instance)" >/dev/null
 del instance
 del ip

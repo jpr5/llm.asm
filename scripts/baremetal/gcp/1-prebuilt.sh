@@ -21,6 +21,7 @@
 #   EXPECTED=file      the Linux binary's answer; without it 5-http-test.sh
 #                      only asks for an answer
 #   MODEL_NAME=id      the model id /v1/models should report (not checked if empty)
+RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 IMG=${1:-}
 if [ -n "$(get image)" ]; then
@@ -33,6 +34,7 @@ if [ -z "$RUN" ]; then
 	NAME="llm-asm-bm-$RUN"
 	LABELS="rig=llm-asm-baremetal,run=$RUN"
 fi
+put https "$HTTPS"
 rm -f "$OUT/expected.txt"
 
 if [ -n "$IMG" ]; then
@@ -48,7 +50,9 @@ else
 		put model-name "${MODEL_NAME:-echo}"
 		TAGDIR="echo"
 	else
-		[ -f "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
+		[ -n "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
+		model_link "$MODEL"
+		plain MODEL_NAME "${MODEL_NAME:-}"
 		put model-name "${MODEL_NAME:-qwen3-0.6b}"
 		TAGDIR=asmllm-fast
 	fi
@@ -66,6 +70,7 @@ else
 	printf '%s' "$PROMPT" > "$OUT/prompt.txt"
 	CFG_REL=${OUT#"$REPO"/}/llm.cfg
 	OUT_REL=${OUT#"$REPO"/}
+	M=$OUT_REL/model/model.asmbin
 	PKGS="make binutils mtools dosfstools gdisk"
 	: "${BUILD:=$([ "$(uname -s)" = Darwin ] && echo docker || echo make)}"
 	if [ "$ARCH" = x86_64 ]; then
@@ -76,27 +81,25 @@ else
 		PKGS="make nasm binutils mtools dosfstools gdisk"
 		if [ "$ENGINE" = echo ]; then
 			STEPS="make baremetal-image-x86 BMX_ENGINE=echo BMX_CFG=$CFG_REL"
-			MDIR=$OUT
 		else
-			MDIR=$(cd "$(dirname "$MODEL")" && pwd)
-			STEPS="make baremetal-image-x86 BMX_ENGINE=asmllm BMX_CFG=$CFG_REL MODEL=@MODEL@/$(basename "$MODEL")"
+			STEPS="make baremetal-image-x86 BMX_ENGINE=asmllm BMX_CFG=$CFG_REL MODEL=$M"
 			TAGDIR=asmllm
 		fi
 	elif [ "$ENGINE" = echo ]; then
 		STEPS="make baremetal-image-a64 BM_ENGINE=echo BM_CFG=$CFG_REL"
-		MDIR=$OUT
 	else
-		MDIR=$(cd "$(dirname "$MODEL")" && pwd)
-		M=@MODEL@/$(basename "$MODEL")
 		STEPS="make baremetal-image-a64 BM_CFG=$CFG_REL MODEL=$M && make inference-a64-fast &&
 		       build/a64/fast/asm-llm -m $M -p \"\$(cat $OUT_REL/prompt.txt)\" -n $MAX_TOKENS > $OUT_REL/expected.txt"
 	fi
 	if [ "$BUILD" = docker ]; then
 		if [ "$ARCH" = x86_64 ]; then PLATFORM=linux/amd64; else PLATFORM=linux/arm64; fi
-		docker run --rm --platform "$PLATFORM" -v "$REPO:/src" -v "$MDIR:/model:ro" -w /src "$DOCKER_IMAGE" sh -c \
-		  "apt-get -qq update && apt-get -qq install -y $PKGS >/dev/null && $(printf '%s' "$STEPS" | sed 's|@MODEL@|/model|g')"
+		set -- -v "$REPO:/src"
+		# (the link leads nowhere in the container)
+		[ "$ENGINE" = echo ] || set -- "$@" --mount "$(mount_of "$MODEL_FILE" /model.asmbin)"
+		docker run --rm --platform "$PLATFORM" "$@" -w /src "$DOCKER_IMAGE" sh -c \
+		  "apt-get -qq update && apt-get -qq install -y $PKGS >/dev/null && $(printf '%s' "$STEPS" | sed "s|$M|/model.asmbin|g")"
 	else
-		( cd "$REPO" && sh -c "$(printf '%s' "$STEPS" | sed "s|@MODEL@|$MDIR|g")" )
+		( cd "$REPO" && sh -c "$STEPS" )
 	fi
 	if [ "$ARCH" = x86_64 ]; then IMG="$REPO/build/x86/bm/$TAGDIR/disk.img"; else IMG="$REPO/build/a64/bm/$TAGDIR/disk.img"; fi
 fi

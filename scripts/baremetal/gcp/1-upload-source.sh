@@ -6,6 +6,7 @@
 # workstation. A second run keeps the run id and replaces the source, until
 # 2-make-image.sh has made the image from it.
 #   MODEL=/path/to/model.asmbin   needed until the model is in the bucket
+RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 
 if [ -n "$(get image)" ]; then
@@ -17,16 +18,21 @@ if [ -z "$RUN" ]; then
 	GS="gs://$BUCKET/$PREFIX/$RUN"
 fi
 [ -n "$(get token)" ] || put token "$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 24)"
+put https "$HTTPS"
 put token-from "${TOKEN_FROM:-}"
 
 ensure_bucket
 
-# the model: once per bucket
+# the model: once per bucket, under its checksum, which the helper holds against what it gets
 MODEL_OBJECT=$(get model-object)
+[ -n "$(get model-sha256)" ] || MODEL_OBJECT=""
 if [ -n "$MODEL" ]; then
 	[ -f "$MODEL" ] || { echo "MODEL=$MODEL: no such file" >&2; exit 1; }
-	MODEL_OBJECT="in/$(basename "$MODEL")"
+	SUM=$(sha256_of "$MODEL")
+	[ ${#SUM} -eq 64 ] || { echo "no checksum of $MODEL" >&2; exit 1; }
+	MODEL_OBJECT="in/$SUM.asmbin"
 	put model-object "$MODEL_OBJECT"
+	put model-sha256 "$SUM"
 	have=$(gcloud storage objects describe "gs://$BUCKET/$MODEL_OBJECT" --format='value(size)' 2>/dev/null || true)
 	if [ "$have" = "$(wc -c < "$MODEL" | tr -d ' ')" ]; then
 		echo "model already in the bucket: gs://$BUCKET/$MODEL_OBJECT"

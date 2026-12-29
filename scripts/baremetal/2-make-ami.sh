@@ -5,10 +5,13 @@
 #   HELPER_ID=i-...   use a helper started by hand with out/helper-userdata.sh
 . "$(dirname "$0")/config.sh"
 need run 1-upload-source.sh
+vacant helper "${HELPER_ID:-}"
+vacant volume
+vacant snapshot
+vacant ami
 
-sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@PREFIX@|$PREFIX|g" \
-    -e "s|@MODEL_KEY@|$MODEL_KEY|g" -e "s|@PROMPT@|$PROMPT|g" -e "s|@MAX_TOKENS@|$MAX_TOKENS|g" \
-    "$HERE/helper-userdata.sh" > "$OUT/helper-userdata.sh"
+fill "$HERE/helper-userdata.sh" "$OUT/helper-userdata.sh" "RUN=$RUN" "BUCKET=$BUCKET" "PREFIX=$PREFIX" \
+	"MODEL_KEY=$MODEL_KEY" "PROMPT=$PROMPT" "MAX_TOKENS=$MAX_TOKENS"
 
 HELPER=${HELPER_ID:-}
 if [ -z "$HELPER" ]; then

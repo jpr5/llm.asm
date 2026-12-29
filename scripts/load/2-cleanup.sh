@@ -7,6 +7,11 @@ elif [ -f "$HERE/../quality/config.local.sh" ]; then . "$HERE/../quality/config.
 elif [ -f "$HERE/../baremetal/config.local.sh" ]; then . "$HERE/../baremetal/config.local.sh"; fi
 : "${AWS_PROFILE:=default}" "${AWS_REGION:=us-west-2}"
 export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
-ID=$(cat "$HERE/.state/instance" 2>/dev/null || true)
+STATE="$HERE/.state"; RIGS="$HERE/../baremetal"
+. "$RIGS/rig.sh"
+ID=$(get instance)
 [ -n "$ID" ] || { echo "no instance recorded"; exit 0; }
-aws ec2 terminate-instances --instance-ids "$ID" >/dev/null && rm -f "$HERE/.state/instance" && echo "terminated $ID"
+place "$AWS_PROFILE in $AWS_REGION" instance
+ended "$ID" || { left "$ID"; exit 1; }
+del instance
+echo "terminated $ID"

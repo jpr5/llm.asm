@@ -9,6 +9,14 @@
 : "${LLAMA_REPO:=https://github.com/ggml-org/llama.cpp}"
 : "${LLAMA_TAG:=b12855}"
 : "${LLAMA_COMMIT:=9a278b02b83d476d7c9758c8c91e32392f896e66}"
+# llama_src DIR: its source in DIR; ends the script if the tag is another commit now
+llama_src() {
+	[ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" != "$LLAMA_COMMIT" ] || return 0
+	rm -rf "$1"
+	git clone --quiet --depth 1 --branch "$LLAMA_TAG" "$LLAMA_REPO" "$1"
+	_got=$(git -C "$1" rev-parse HEAD)
+	[ "$_got" = "$LLAMA_COMMIT" ] || { echo "llama.cpp $LLAMA_TAG is $_got, expected $LLAMA_COMMIT" >&2; exit 1; }
+}
 
 # the text: wikitext-2 raw, test split (the file llama.cpp's scripts/get-wikitext-2.sh fetches)
 : "${WIKI_URL:=https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip}"

@@ -25,14 +25,13 @@ if [ -n "$EXTERNAL_IP" ]; then
 else
 	NIC="network=$NETWORK,nic-type=$(nic_type "$TYPE"),no-address"
 fi
-if ! exists firewall "$NAME"; then
+if ! ours firewall firewall "$NAME"; then
 	if [ -n "$EXTERNAL_IP" ]; then FROM="${MYIP:-$(curl -fsS https://checkip.amazonaws.com)}/32"; else FROM=$IAP_RANGE; fi
 	put firewall "$NAME"
 	gcloud compute firewall-rules create "$NAME" --network "$NETWORK" --direction INGRESS \
 		--allow "tcp:$HTTP_PORT" --source-ranges "$FROM" --target-tags "$NAME" \
 		--description "llm.asm bare-metal test: HTTP from $FROM"
 fi
-put firewall "$NAME"
 set --
 if [ -n "${USERDATA:-}" ]; then
 	set -- --metadata-from-file "user-data=$USERDATA"
@@ -44,7 +43,7 @@ fi
 DISK_GB=$(gcloud compute images describe "$(get image)" --format='value(diskSizeGb)' 2>/dev/null || true)
 case $DISK_GB in ''|*[!0-9]*) DISK_GB=10 ;; esac
 [ "$DISK_GB" -ge 10 ] || DISK_GB=10
-if ! exists instance "$INST"; then
+if ! ours instance instance "$INST"; then
 	put instance "$INST"
 	put instance-started "$(date -u +%s)"
 	# shellcheck disable=SC2046
@@ -54,7 +53,6 @@ if ! exists instance "$INST"; then
 		--no-service-account --no-scopes --no-shielded-secure-boot \
 		--labels "$LABELS" $(limit_flags) "$@"
 fi
-put instance "$INST"
 IP=$(gcloud compute instances describe "$INST" --zone "$ZONE" \
      --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
 put ip "$IP"

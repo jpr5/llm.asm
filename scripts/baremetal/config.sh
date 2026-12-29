@@ -30,11 +30,13 @@ export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
+RIGS=$HERE
 : "${RIG:=}"
 STATE="$HERE/.state${RIG:+-$RIG}"               # ids of what was created, one file each
 OUT="$HERE/out${RIG:+-$RIG}"
 mkdir -p "$STATE" "$OUT"
 chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
+. "$RIGS/rig.sh"
 
 # key of the model file in $BUCKET (any file the engine loads: .asmbin with Q8_0,
 # Q4_K, Q4_0 or Qwen3.5, or a Qwen3 GGUF file) and the model id the API reports; remembered by 1-upload-source.sh
@@ -43,21 +45,36 @@ _base=${MODEL_KEY##*/}
 [ "$MODEL_KEY" = in/qwen3-0.6b-q8_0.asmbin ] && _base=qwen3-0.6b.asmbin
 _base=${_base%.asmbin}
 : "${MODEL_NAME:=$(cat "$STATE/model-name" 2>/dev/null || echo "${_base%.gguf}")}"
+plain MODEL_KEY "$MODEL_KEY"
+plain MODEL_NAME "$MODEL_NAME"
+number MAX_TOKENS "$MAX_TOKENS"
 
 # one run id per source upload; later steps reuse it
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi
 S3="s3://$BUCKET/$PREFIX"
+place "$AWS_PROFILE in $AWS_REGION" instance helper linux-instance linux-bake volume sg ami snapshot linux-ami linux-snapshots
 
-put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
-get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
-del() { rm -f "${STATE:?}/${1:?}"; }
-need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
-
-# removed ARGS: aws ARGS, which deletes something: 0 if AWS did it or says that it doesn't exist.
-# Any other failure (a login that ran out, no connection) is no such answer
-removed() {
-	_say=$(aws "$@" 2>&1 >/dev/null) && return 0
-	printf '%s\n' "$_say" | grep -qE '\(Invalid[A-Za-z]+\.(NotFound|Unavailable)\)'
+# drop_linux_ami: deletes the baseline's AMI, then its snapshots, which are written down before it goes:
+# after that nothing says which they were. What may still be there stays written down (left)
+drop_linux_ami() {
+	_a=$(get linux-ami)
+	if [ -n "$_a" ]; then
+		if [ -z "$(get linux-snapshots)" ]; then
+			_s=$(aws ec2 describe-images --image-ids "$_a" \
+			     --query 'Images[0].BlockDeviceMappings[].Ebs.SnapshotId' --output text 2>&1 | tr '\t' ' ') || _s=""
+			case $_s in
+			snap-*) put linux-snapshots "$_s" ;;
+			*InvalidAMIID.*) ;;
+			*) left "$_a"; return 0 ;;
+			esac
+		fi
+		if removed ec2 deregister-image --image-id "$_a"; then del linux-ami; echo "deregistered $_a"; else left "$_a"; return 0; fi
+	fi
+	_rest=""
+	for _s in $(get linux-snapshots); do
+		if removed ec2 delete-snapshot --snapshot-id "$_s"; then echo "deleted $_s"; else left "$_s"; _rest="$_rest $_s"; fi
+	done
+	if [ -n "$_rest" ]; then put linux-snapshots "$_rest"; else del linux-snapshots; fi
 }
 
 # ensure_sg: print the id of the run's security group, creating it if needed

@@ -4,6 +4,7 @@
 sides: a connection waiting on the image's GET /v1/internal/power/event
 (answered by the image when it is asked to stop or restart), /healthz polled
 every quarter second, and the serial log polled while the VM still runs.
+Over https the token goes only to the key that the serial log names.
 Python 3 standard library and the az CLI (AZURE_CONFIG_DIR from the
 environment)."""
 
@@ -15,42 +16,43 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import rig      # noqa: E402  (../rig.py)
 
 
-def http(url, token=None, timeout=5.0):
-    req = urllib.request.Request(url)
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status, r.read()
+def http(url, token="", timeout=5.0, pin=""):
+    return rig.request(url, token or "", seconds=timeout, pin=pin)
 
 
 def healthy(base, timeout=2.0):
     try:
         return http(base + "/healthz", timeout=timeout)[0] == 200
-    except (urllib.error.URLError, OSError, ValueError):
+    except OSError:                         # (urllib's HTTPError is one)
         return False
 
 
 class Event(threading.Thread):
     """Waits on /v1/internal/power/event; .event is the image's answer, if one came."""
 
-    def __init__(self, base, token):
+    def __init__(self, base, token, pin):
         super().__init__(daemon=True)
-        self.base, self.token, self.event, self.at, self.error, self.done = base, token, None, None, "", False
+        self.base, self.token, self.pin, self.event, self.at, self.error, self.done = base, token, pin, None, None, "", False
         self.start()
 
     def run(self):
         while not self.done:
             try:
-                _, data = http(self.base + "/v1/internal/power/event", self.token, timeout=900)
+                _, data = http(self.base + "/v1/internal/power/event", self.token, 900, self.pin)
                 self.event, self.at = json.loads(data), time.time()
                 return
             except urllib.error.HTTPError as e:     # no such route, or the token is wrong
                 self.error = "HTTP %d" % e.code
                 return
-            except (urllib.error.URLError, OSError, ValueError):
+            except rig.Refused as e:
+                self.error = str(e)
+                return
+            except (OSError, ValueError):
                 time.sleep(0.3)                     # connection lost: wait again
 
 
@@ -101,9 +103,11 @@ class Serial(threading.Thread):
 
 def main():
     ap = argparse.ArgumentParser()
-    for a in ("subscription", "group", "vm", "url", "token", "out"):
+    for a in ("subscription", "group", "vm", "url", "token-file", "out"):
         ap.add_argument("--" + a, required=True)
     args = ap.parse_args()
+    with open(args.token_file) as f:
+        token = f.read().strip()
 
     def az(*words, check=True):
         cmd = ["az"] + list(words) + ["-g", args.group, "-n", args.vm, "--subscription", args.subscription, "--only-show-errors"]
@@ -128,13 +132,27 @@ def main():
         j = json.loads(az("vm", "get-instance-view", "-o", "json"))
         return ", ".join(s["code"] for s in j["instanceView"]["statuses"] if s["code"].startswith("PowerState"))
 
+    def key():
+        """The key of this start of the image. The serial log can still be that of the start before: the newest key
+        there has to be the one that answers."""
+        for _ in range(40):
+            k = rig.console_key(az("vm", "boot-diagnostics", "get-boot-log", check=False)) if args.url.startswith("https:") else ""
+            try:
+                if k or not args.url.startswith("https:"):
+                    http(args.url + "/healthz", pin=k)
+                    return k
+            except (rig.Refused, OSError):
+                pass
+            time.sleep(5)
+        sys.exit("the serial log names no key that %s has" % args.url)
+
     wait_up()
-    before = json.loads(http(args.url + "/v1/internal/power", args.token)[1])
+    before = json.loads(http(args.url + "/v1/internal/power", token, pin=key())[1])
     print("image's stop source: %s" % json.dumps(before))
     save("before", az("vm", "boot-diagnostics", "get-boot-log", check=False))
     results = []
     for verb in ("stop", "restart"):
-        ev, hp, sr = Event(args.url, args.token), Health(args.url), Serial(az)
+        ev, hp, sr = Event(args.url, token, key()), Health(args.url), Serial(az)
         time.sleep(1.0)                             # the waiter's request is in before az starts
         t0 = time.time()
         az("vm", verb, "-o", "none")

@@ -12,7 +12,7 @@
 TYPE=${1:-c7g.4xlarge}
 [ -z "$(get instance)" ] || { echo "an instance of an earlier run is recorded ($(get instance)): run 2-cleanup.sh first" >&2; exit 1; }
 
-RUN=$(date -u +%Y%m%d-%H%M%S)
+RUN=$(new_run)
 put run "$RUN"
 D="$OUT/$RUN"
 mkdir -p "$D"
@@ -27,12 +27,10 @@ done
 
 git -C "$REPO" archive --format=tar.gz HEAD > "$D/src.tgz"
 aws s3 cp --only-show-errors "$D/src.tgz" "$S3/$RUN/src.tgz"
-sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@QPREFIX@|$QPREFIX|g" -e "s|@MODEL_PREFIX@|$MODEL_PREFIX|g" \
-    -e "s|@COMMIT@|$COMMIT|g" -e "s|@TYPE@|$TYPE|g" -e "s|@MAX_HOURS@|$MAX_HOURS|g" -e "s|@MODELS@|$MODELS|g" \
-    -e "s|@LLAMA_REPO@|$LLAMA_REPO|g" -e "s|@LLAMA_TAG@|$LLAMA_TAG|g" -e "s|@LLAMA_COMMIT@|$LLAMA_COMMIT|g" \
-    -e "s|@WIKI_URL@|$WIKI_URL|g" -e "s|@WIKI_SHA256@|$WIKI_SHA256|g" -e "s|@N_TOKENS@|$N_TOKENS|g" -e "s|@CTX@|$CTX|g" \
-    -e "s|@EXACT_CHUNKS@|$EXACT_CHUNKS|g" -e "s|@CROSS_CHUNKS@|$CROSS_CHUNKS|g" -e "s|@BUDGET_S@|$BUDGET_S|g" \
-    -e "s|@THREADS@|$THREADS|g" "$HERE/userdata.sh" > "$D/userdata.sh"
+fill "$HERE/userdata.sh" "$D/userdata.sh" "RUN=$RUN" "BUCKET=$BUCKET" "QPREFIX=$QPREFIX" "MODEL_PREFIX=$MODEL_PREFIX" "COMMIT=$COMMIT" \
+	"TYPE=$TYPE" "MAX_HOURS=$MAX_HOURS" "MODELS=$MODELS" "LLAMA_REPO=$LLAMA_REPO" "LLAMA_TAG=$LLAMA_TAG" \
+	"LLAMA_COMMIT=$LLAMA_COMMIT" "WIKI_URL=$WIKI_URL" "WIKI_SHA256=$WIKI_SHA256" "N_TOKENS=$N_TOKENS" "CTX=$CTX" \
+	"EXACT_CHUNKS=$EXACT_CHUNKS" "CROSS_CHUNKS=$CROSS_CHUNKS" "BUDGET_S=$BUDGET_S" "THREADS=$THREADS"
 
 "$LAUNCH" "$TYPE" arm64 "$D/userdata.sh" | tee "$D/launch.txt"
 ID=$(grep -o 'i-[0-9a-f]\{8,\}' "$D/launch.txt" | head -1)
@@ -43,7 +41,8 @@ echo "run $RUN: $TYPE $ID, source $COMMIT, results at $S3/$RUN/"
 
 stop() {
 	if [ "${KEEP:-0}" = 1 ]; then echo "kept $ID (2-cleanup.sh terminates it)"; return; fi
-	aws ec2 terminate-instances --instance-ids "$ID" >/dev/null && del instance
+	ended "$ID" || { left "$ID" 2-cleanup.sh; exit 1; }
+	del instance
 	echo "terminated $ID after about $(( ($(date -u +%s) - $(get instance-started)) / 60 + 1 )) minutes"
 	del instance-started
 }

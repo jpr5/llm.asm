@@ -97,6 +97,7 @@ export COPYRIGHT_NOTICE='Copyright (c) 2026 Test' MIRRORS=public.ecr.aws/alias/t
 export STUB="$T/stub"
 mkdir -p "$STUB" "$T/bin"
 MAKE=$(command -v make)
+OWN_PATH=$PATH
 PATH="$T/bin:$PATH"; export PATH
 
 # --- stand-ins -------------------------------------------------------------
@@ -2138,7 +2139,7 @@ runs python3 "$SRC/scripts/gpu/test_check_container.py"
 check "GPU containers: check_container.py passes good images and finds each fault" rc_is 0
 runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
-runs python3 "$SRC/scripts/baremetal/test_cleanup.py"
+runs env PATH="$OWN_PATH" python3 "$SRC/scripts/baremetal/test_cleanup.py"      # (with stand-ins of its own, and the real curl)
 check "the cloud test rigs delete what they made and nothing else (test_cleanup.py)" rc_is 0
 runs python3 "$SRC/docker/test_export_weights.py"
 check "export_weights.sh: plain .safetensors names alone (test_export_weights.py)" rc_is 0

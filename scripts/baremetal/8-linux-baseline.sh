@@ -14,6 +14,10 @@
 # 7-coldstart.sh on the same TYPE (out/coldstart.csv holds both).
 . "$(dirname "$0")/config.sh"
 need run 1-upload-source.sh
+vacant linux-bake "${BAKE_ID:-}"
+vacant linux-instance
+vacant linux-ami
+vacant linux-snapshots
 TYPE=${1:?usage: 8-linux-baseline.sh INSTANCE_TYPE [N]}
 N=${2:-3}
 CSV="$OUT/coldstart.csv"
@@ -23,8 +27,8 @@ aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 
     --cidr "$MYIP/32" >/dev/null 2>&1 || true
 
 # ---- 1. bake ----
-sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@PREFIX@|$PREFIX|g" -e "s|@MODEL_KEY@|$MODEL_KEY|g" \
-    -e "s|@MODEL_NAME@|$MODEL_NAME|g" "$HERE/linux-userdata.sh" > "$OUT/linux-userdata.sh"
+fill "$HERE/linux-userdata.sh" "$OUT/linux-userdata.sh" "RUN=$RUN" "BUCKET=$BUCKET" "PREFIX=$PREFIX" \
+	"MODEL_KEY=$MODEL_KEY" "MODEL_NAME=$MODEL_NAME"
 BAKE=${BAKE_ID:-}
 if [ -z "$BAKE" ]; then
 	"$LAUNCH" "$HELPER_TYPE" arm64 "$OUT/linux-userdata.sh" | tee "$OUT/linux-launch.txt"
@@ -48,10 +52,10 @@ aws ec2 terminate-instances --instance-ids "$BAKE" >/dev/null
 del linux-bake
 
 # ---- 2. the same timings (no token: the Go server has none) ----
-python3 "$HERE/coldstart.py" launch --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
-    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --token "" --tag "llm-asm-linux-$RUN"
-python3 "$HERE/coldstart.py" restart --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
-    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --token "" --tag "llm-asm-linux-$RUN"
+TOKEN="" python3 "$HERE/coldstart.py" launch --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
+    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --tag "llm-asm-linux-$RUN"
+TOKEN="" python3 "$HERE/coldstart.py" restart --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
+    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --tag "llm-asm-linux-$RUN"
 
 # ---- 3. throughput and memory on one more instance ----
 ID=$(aws ec2 run-instances --image-id "$LAMI" --instance-type "$TYPE" --security-group-ids "$SG" \
@@ -63,22 +67,19 @@ aws ec2 wait instance-running --instance-ids "$ID"
 IP=$(aws ec2 describe-instances --instance-ids "$ID" \
      --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
 URL="http://$IP:8080"
-python3 "$HERE/coldstart.py" url --label linux --type "$TYPE" --url "$URL" --csv "$OUT/coldstart-warmup.csv" \
-    --prompt "$PROMPT" --tokens 8 --token ""
+TOKEN="" python3 "$HERE/coldstart.py" url --label linux --type "$TYPE" --url "$URL" --csv "$OUT/coldstart-warmup.csv" \
+    --prompt "$PROMPT" --tokens 8
 T=$(curl -fsS -m 5 "http://$IP:8081/threads" || echo "?")
-python3 "$HERE/coldstart.py" bench --label linux --type "$TYPE" --url "$URL" --prompt "$PROMPT" \
-    --tokens 256 -n "$N" --csv "$CSV" --token "" --threads "$T"
+TOKEN="" python3 "$HERE/coldstart.py" bench --label linux --type "$TYPE" --url "$URL" --prompt "$PROMPT" \
+    --tokens 256 -n "$N" --csv "$CSV" --threads "$T"
 sleep 6
 curl -fsS -m 5 "http://$IP:8081/meminfo" > "$OUT/linux-meminfo-$TYPE.txt" || true
 aws ec2 terminate-instances --instance-ids "$ID" >/dev/null
 del linux-instance
 
 # ---- 4. the baked AMI and its snapshots ----
-SNAPS=$(aws ec2 describe-images --image-ids "$LAMI" \
-        --query 'Images[0].BlockDeviceMappings[].Ebs.SnapshotId' --output text)
-aws ec2 deregister-image --image-id "$LAMI"
-for s in $SNAPS; do aws ec2 delete-snapshot --snapshot-id "$s" || true; done
-del linux-ami
+drop_linux_ami
 
 python3 "$HERE/summary.py" "$CSV"
 python3 "$HERE/memory.py" "$OUT/linux-meminfo-$TYPE.txt" "$OUT/boot-$TYPE.json" || true
+exit $LEFT

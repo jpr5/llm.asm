@@ -13,6 +13,9 @@ set -uo pipefail
 : "${MODEL:?}" "${ENGINE:?}"
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SRC/scripts/quality/defaults.sh"
+RIGS="$SRC/scripts/baremetal"
+. "$RIGS/rig.sh"
+own_dir "$WORK"
 OUT=$WORK/out; mkdir -p "$OUT"
 R=$OUT/results.md
 md() { echo "$*" >> "$R"; }
@@ -20,7 +23,7 @@ PROMPT="Explain how a CPU cache works in 3 concise sentences."
 
 dnf install -y gcc-c++ cmake git > /dev/null 2>&1
 L=$WORK/llama.cpp
-git clone --quiet --depth 1 --branch "$LLAMA_TAG" "$LLAMA_REPO" "$L"
+llama_src "$L"
 cmake -S "$L" -B "$L/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF > "$OUT/llama-cmake.log" 2>&1
 cmake --build "$L/build" --target llama-batched-bench -j "$(nproc)" > "$OUT/llama-build.log" 2>&1
 LB=$L/build/bin/llama-batched-bench

@@ -37,22 +37,6 @@ x64)   : "${VM_SIZES:=Standard_D2s_v7 Standard_D2as_v7 Standard_D2s_v5 Standard_
 esac
 [ "$ARCH" = x64 ] && AZ_ARCH=x64 || AZ_ARCH=Arm64
 : "${SECURITY_TYPE:=Standard}"                  # not Trusted Launch: the image is not signed for Secure Boot
-: "${HTTPS:=0}"               # 1: an image with HTTPS of its own, as the released ones are from v0.9.0 on
-if [ "$HTTPS" = 1 ]; then SCHEME=https; : "${HTTP_PORT:=8443}"; else SCHEME=http; : "${HTTP_PORT:=8080}"; fi
-# with HTTPS=1 the token goes only to the key that the machine's console names (console_pin sets PIN)
-PIN=""
-curl() { if [ -n "$PIN" ]; then command curl -k --pinnedpubkey "sha256//$PIN" "$@"; else command curl "$@"; fi; }
-console_pin() {
-	[ "$HTTPS" = 1 ] || return 0
-	for _ in 1 2 3 4 5 6 7 8; do
-		PIN=$("$HERE/4-console.sh" 1 | python3 -c 'import base64, re, sys
-k = re.findall("tls: the key.s SHA-256: ([0-9a-f]{64})", sys.stdin.read())
-print(base64.b64encode(bytes.fromhex(k[-1])).decode() if k else "")')
-		[ -z "$PIN" ] || return 0
-		sleep 15
-	done
-	echo "FAIL the console names no key" >&2; exit 1
-}
 : "${ENGINE:=asmllm}"                           # asmllm (needs MODEL=file.asmbin) or echo (no model)
 : "${MODEL:=}"
 : "${PROMPT:=Explain how a CPU cache works in 3 concise sentences.}"
@@ -63,19 +47,19 @@ export AZURE_CONFIG_DIR
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
+RIGS="$REPO/scripts/baremetal"
 STATE="$HERE/.state"                            # names of what was created, one file each
 OUT="$HERE/out"
 mkdir -p "$STATE" "$OUT"
 chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
+. "$RIGS/rig.sh"
+transport
+plain MODEL_NAME "$MODEL_NAME"
 TAG="purpose=llm-asm-baremetal"                 # marks the resource group as this rig's
 
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi
 if [ -s "$STATE/rg" ]; then RG=$(cat "$STATE/rg"); fi
-
-put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
-get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
-del() { rm -f "${STATE:?}/${1:?}"; }
-need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
+place "$SUBSCRIPTION" rg vm
 
 # every call names the subscription: the profile's default is never changed
 az() { command az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }

@@ -8,6 +8,7 @@
 # launches with IMDSv1 turned off (HttpTokens=required).
 . "$(dirname "$0")/config.sh"
 need ami 2-make-ami.sh
+vacant instance
 TYPE=${1:?usage: 3-launch.sh INSTANCE_TYPE}
 
 set --

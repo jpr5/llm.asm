@@ -9,7 +9,6 @@
 . "$(dirname "$0")/config.sh"
 need instance 3-launch.sh
 TOKEN=$(get token)
-AUTH="Authorization: Bearer $TOKEN"
 fail=0
 
 if ! tunnel_open; then
@@ -17,21 +16,21 @@ if ! tunnel_open; then
 	exit 1
 fi
 trap tunnel_close EXIT
-console_pin
+console_pin || exit 1
 
-code=$(curl -sS -m 20 -o "$OUT/healthz.txt" -w '%{http_code}' "$URL/healthz" || echo 000)
+code=$(anon "$OUT/healthz.txt" 20 /healthz)
 if [ "$code" = 200 ] && [ "$(cat "$OUT/healthz.txt")" = ok ]; then echo "ok   /healthz"
 else echo "FAIL /healthz ($code)"; fail=1; fi
 
 if [ -n "$TOKEN" ]; then
-	code=$(curl -sS -m 20 -o "$OUT/models-noauth.json" -w '%{http_code}' "$URL/v1/models" || echo 000)
+	code=$(anon "$OUT/models-noauth.json" 20 /v1/models)
 	if [ "$code" = 401 ]; then echo "ok   /v1/models without the token -> 401"
 	else echo "FAIL /v1/models without the token ($code)"; fail=1; fi
 fi
 
 WANT=$(get model-name)
 [ -f "$OUT/expected.txt" ] && [ -z "$WANT" ] && [ -n "$(get model-object)" ] && WANT=qwen3-0.6b
-code=$(curl -sS -m 20 -H "$AUTH" -o "$OUT/models.json" -w '%{http_code}' "$URL/v1/models" || echo 000)
+code=$(ask "$OUT/models.json" 20 /v1/models)
 if [ "$code" = 200 ] && { [ -z "$WANT" ] || grep -q "\"id\":\"$WANT\"" "$OUT/models.json"; }; then echo "ok   /v1/models"
 else echo "FAIL /v1/models ($code)"; fail=1; fi
 
@@ -40,8 +39,7 @@ import json, os
 print(json.dumps({"messages": [{"role": "user", "content": os.environ["PROMPT"]}],
                   "max_tokens": int(os.environ["MAX_TOKENS"])}))')
 t0=$(date +%s)
-code=$(curl -sS -m 600 -H "$AUTH" -H 'Content-Type: application/json' -d "$BODY" \
-       -o "$OUT/chat.json" -w '%{http_code}' "$URL/v1/chat/completions" || echo 000)
+code=$(ask "$OUT/chat.json" 600 /v1/chat/completions "$BODY")
 t1=$(date +%s)
 if [ -f "$OUT/expected.txt" ]; then
 	if [ "$code" = 200 ] && python3 "$HERE/../compare.py" "$OUT/chat.json" "$OUT/expected.txt"; then
@@ -61,8 +59,7 @@ else
 fi
 
 STREAM=$(printf '%s' "$BODY" | sed 's/}$/, "stream": true}/')
-code=$(curl -sS -N -m 600 -H "$AUTH" -H 'Content-Type: application/json' -d "$STREAM" \
-       -o "$OUT/chat-stream.txt" -w '%{http_code}' "$URL/v1/chat/completions" || echo 000)
+code=$(ask "$OUT/chat-stream.txt" 600 /v1/chat/completions "$STREAM")
 if [ "$code" = 200 ] && grep -q '^data: \[DONE\]' "$OUT/chat-stream.txt"; then
 	echo "ok   streamed completion ends with [DONE]"
 else

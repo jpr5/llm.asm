@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else: its scripts (EC2) and those of azure/ and gcp/ against
-stand-ins for aws, az and gcloud that keep what exists in a file. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
+"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else, take a model file's name as a name, and give the
+image's token to the image alone: the scripts here (EC2), in azure/, gcp/, ../quality and ../load against stand-ins for aws, az and gcloud
+that keep what exists in a file, and a server on this computer. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
+import base64
+import csv
+import gzip
 import json
 import os
+import shlex
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +30,10 @@ def opt(*n): return next((a[i + 1] for i, x in enumerate(a) if x in n and i + 1 
 for text, rc, says in s["say"]:
     if text in all: end(says, rc)
 g = s["things"]
+if "get-serial-port-output" in a or "get-boot-log" in a: end(s.get("console", ""))
+if "start-iap-tunnel" in a:
+    save(); os.execv(sys.executable, [sys.executable, os.environ["SERVER"], opt("--local-host-port").split(":")[1]] + s.get("tls", []))
+if "get-instance-view" in a: end("" if "--query" in a else '{"instanceView": {"statuses": [{"code": "PowerState/running"}]}}')
 if sys.argv[0].endswith("aws"):
     n = opt("--instance-ids", "--volume-id", "--group-id", "--image-id", "--image-ids", "--snapshot-id")
     if a[1] == "describe-images": end("snap-1\\tsnap-2") if n in g else end("(InvalidAMIID.Unavailable)", 254)
@@ -39,6 +51,7 @@ if sys.argv[0].endswith("az"):
         g[n] = t; end()
     if a[:2] == ["group", "delete"]: g.pop(n); end()
     if a[:3] == ["storage", "account", "keys"]: end("key")
+    if a[:2] == ["vm", "list"]: end(str(s.get("vms", 0)))
     end()
 kind = {"instances": "instance", "images": "image", "firewall-rules": "firewall", "buckets": "bucket"}.get(a[1], "object")
 if kind == "object":
@@ -53,6 +66,7 @@ n = kind + " " + a[3].replace("gs://", "") if len(a) > 3 else ""
 if a[2] == "create":
     if n in g: end("already exists", 1)
     g[n] = {}; end()
+if "natIP" in all: end(s.get("ip", ""))
 if n not in g: end("ERROR: The resource '%s' was not found" % n, 1)
 if a[2] == "delete":
     if kind == "bucket" and any(k.startswith("object gs://" + n[7:] + "/") for k in g): end("not empty", 1)
@@ -78,6 +92,9 @@ class Rig(unittest.TestCase):
         """a copy of the rig, as on another person's computer"""
         d = "%s/%s/scripts/baremetal/%s" % (self.t, name, self.cloud)
         shutil.copytree(os.path.join(HERE, self.cloud), d, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
+        for f in ("rig.sh", "rig.py"):
+            if not os.path.exists("%s/%s/scripts/baremetal/%s" % (self.t, name, f)):
+                shutil.copy(os.path.join(HERE, f), "%s/%s/scripts/baremetal/" % (self.t, name))
         os.makedirs(d + "/out")
         os.makedirs(d + "/.state")
         return d
@@ -102,7 +119,8 @@ class Rig(unittest.TestCase):
     def run_(self, d, script, *a, ok=True, **env):
         e = dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], CLOUD=self.t + "/cloud", **self.env, **env)
         p = subprocess.run(["sh", d + "/" + script, *a], env=e, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+        if ok is not None:
+            self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
         return p.stdout + p.stderr
 
 
@@ -113,7 +131,7 @@ class Amazon(Rig):
     OTHERS = {i: {} for i in ("i-7", "vol-7", "sg-7", "ami-7", "snap-7")}
 
     def written(self, d):
-        return sorted(f for f in os.listdir(d + "/.state") if f != "run")
+        return sorted(f for f in os.listdir(d + "/.state") if f not in ("run", "place"))
 
     def up(self):
         d = self.rig("one")
@@ -141,6 +159,46 @@ class Amazon(Rig):
         self.run_(d, "6-cleanup.sh")
         self.assertEqual((self.things(), self.written(d)), (sorted(self.OTHERS), []))
 
+    def test_an_instance_that_has_not_ended(self):
+        d = self.up()
+        self.change(say=[["wait instance-terminated", 255, "Waiter InstanceTerminated failed: Max attempts exceeded"]])
+        self.assertIn("AWS does not say so", self.run_(d, "6-cleanup.sh", ok=False))
+        self.assertIn("instance", self.written(d))
+        self.change(say=[])
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual(self.written(d), [])
+
+    def test_another_region(self):
+        """there AWS says of everything that it doesn't exist"""
+        d = self.up()
+        self.run_(d, "3-launch.sh", "c7g.large", ok=False)
+        before = len(self.get()["calls"])
+        self.assertIn("use the settings of then", self.run_(d, "6-cleanup.sh", ok=False, AWS_REGION="eu-west-1"))
+        self.assertEqual((len(self.get()["calls"]), self.written(d)), (before, sorted(self.IDS)))
+
+    def test_nothing_is_written_over(self):
+        d = self.up()
+        with open(d + "/.state/run", "w") as f:
+            f.write("r1\n")
+        for script, what in (("2-make-ami.sh", "vol-1"), ("3-launch.sh", "i-1"), ("8-linux-baseline.sh", "ami-2")):
+            self.assertIn(what + " of an earlier run", self.run_(d, script, "c7g.large", ok=False))
+        self.assertEqual(self.get()["calls"], [])
+
+    def test_the_benchmarks_instance(self):
+        self.up()
+        for part in ("quality", "load"):
+            q = self.t + "/one/scripts/" + part
+            shutil.copytree(os.path.join(HERE, "..", part), q, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
+            os.makedirs(q + "/.state")
+            self.change(things={"i-5": {}}, say=[["terminate-instances", 255, "Token has expired"]])
+            with open(q + "/.state/instance", "w") as f:
+                f.write("i-5\n")
+            self.assertIn("AWS does not say so", self.run_(q, "2-cleanup.sh", ok=False))
+            self.assertTrue(os.path.exists(q + "/.state/instance"))
+            self.change(say=[])
+            self.run_(q, "2-cleanup.sh")
+            self.assertEqual((self.things(), os.path.exists(q + "/.state/instance")), ([], False))
+
 
 class Azure(Rig):
     cloud, env = "azure", {"SUBSCRIPTION": "s"}
@@ -162,6 +220,17 @@ class Azure(Rig):
         self.run_(d, "6-cleanup.sh")
         self.assertEqual(self.things(), [])
         self.assertIn("nothing to delete", self.run_(d, "6-cleanup.sh"))
+
+    def test_a_machine_that_is_still_there(self):
+        d, _ = self.up("one")
+        with open(d + "/.state/vm", "w") as f:
+            f.write("v\n")
+        self.change(vms=1)
+        self.assertIn("NOT deleted", self.run_(d, "6-cleanup.sh", "--keep-image", ok=False))
+        self.assertTrue(os.path.exists(d + "/.state/vm"))
+        self.change(vms=0)
+        self.run_(d, "6-cleanup.sh", "--keep-image")
+        self.assertFalse(os.path.exists(d + "/.state/vm"))
 
     def test_two_runs(self):
         a, _ = self.up("one", RG="same")
@@ -242,6 +311,406 @@ class Google(Rig):
         self.change(say=[])
         self.run_(d, "6-cleanup.sh")
         self.assertEqual(self.things(), [])
+
+    def test_somebody_elses_of_the_same_name(self):
+        """is neither used nor deleted"""
+        d = self.up("one")
+        self.run_(d, "6-cleanup.sh", "--keep-image")
+        with open(d + "/.state/run") as f:
+            name = "llm-asm-bm-" + f.read().strip()
+        theirs = {"instance %s-c4a-standard-4" % name: {}, "firewall " + name: {}}
+        for t in theirs:
+            s = self.get()
+            s["things"][t] = {}
+            self.put(s)
+            self.assertIn("this run did not make it", self.run_(d, "3-launch.sh", "c4a-standard-4", ok=False))
+            self.run_(d, "6-cleanup.sh", "--keep-image")
+            self.assertIn(t, self.things())
+            s = self.get()
+            del s["things"][t]
+            self.put(s)
+        s = self.get()
+        s["things"]["image " + name] = {}
+        self.put(s)
+        os.unlink(d + "/.state/image")
+        self.assertIn("this run did not make it", self.run_(d, "1-prebuilt.sh", self.t + "/disk", ok=False))
+
+    def test_another_zone(self):
+        d = self.up("one")
+        before = self.things()
+        self.assertIn("use the settings of then", self.run_(d, "6-cleanup.sh", ok=False, ZONE="europe-west4-a"))
+        self.assertEqual(self.things(), before)
+
+    def test_the_model_that_was_chosen(self):
+        """another file of the same name and length is another object, and the helper takes no other bytes"""
+        d = self.rig("one")
+        with open(self.t + "/bin/git", "w") as f:
+            f.write("#!/bin/sh\necho 0123456\n")
+        os.chmod(self.t + "/bin/git", 0o755)
+        for text in ("first", "other"):
+            with open(self.t + "/m.asmbin", "w") as f:
+                f.write(text)
+            self.run_(d, "1-upload-source.sh", MODEL=self.t + "/m.asmbin")
+        self.assertEqual(len([t for t in self.things() if "/in/" in t]), 2)
+        self.run_(d, "2-make-image.sh", ok=False)
+        with open(d + "/out/helper-startup.sh") as f:
+            lines = [x for x in f.read().splitlines() if "MODEL_SHA256" in x]
+        self.assertEqual(len(lines), 2)
+        if shutil.which("sha256sum"):
+            for text, rc in (("other", 0), ("first", 1)):
+                with open(self.t + "/model.asmbin", "w") as f:
+                    f.write(text)
+                self.assertEqual(subprocess.run(["bash", "-c", "\n".join(lines)], cwd=self.t, capture_output=True).returncode, rc)
+
+    def test_tables_on_a_console(self):
+        """only the tables that are asked for, as files in their folder, and none without an end"""
+        d = self.rig("one")
+
+        def blob(name, data):
+            return "==== begin %s\r\n%s\r\n==== end %s\r\n" % (name, base64.encodebytes(gzip.compress(data)).decode().strip(), name)
+        with open(self.t + "/x.dat", "w") as f:
+            f.write("mine")
+        os.makedirs(d + "/out/facts-c4a-standard-1")
+        os.symlink(self.t + "/x.dat", d + "/out/facts-c4a-standard-1/DSDT.dat")
+        good = blob("SPCR", b"S" * 80) + blob("SSDT12", b"T" * 5000)
+        bad = blob("../../../../../../x", b"PWNED") + blob(self.t + "/x", b"PWNED") + blob("OTHER", b"PWNED") + blob("APIC", bytes(5 << 20))
+        for more, ok in (("", True), (blob("DSDT", b"PWNED"), False)):
+            self.change(console="==== llm-asm facts start\n" + bad + good + more + "==== llm-asm facts end\n")
+            self.run_(d, "8-facts.sh", ok=ok)
+            with open(self.t + "/x.dat") as f:
+                self.assertEqual(f.read(), "mine")
+        self.assertEqual(sorted(os.listdir(d + "/out/facts-c4a-standard-1")), ["DSDT.dat", "SPCR.dat", "SSDT12.dat"])
+        self.assertEqual(os.path.getsize(d + "/out/facts-c4a-standard-1/SSDT12.dat"), 5000)
+
+
+BAD = "a b$(touch PWNED)`touch PWNED`;touch PWNED;'\"|&#,:.asmbin"        # a file may be called that
+
+
+class Names(Rig):
+    """a model file's name is data to the shell, make, sed and docker"""
+
+    def model(self):
+        os.makedirs(self.t + "/m", exist_ok=True)
+        p = self.t + "/m/" + BAD
+        with open(p, "w") as f:
+            f.write("the model")
+        return p
+
+    def tool(self, name, text):
+        with open(self.t + "/bin/" + name, "w") as f:
+            f.write(text)
+        os.chmod(self.t + "/bin/" + name, 0o755)
+
+    def unharmed(self):
+        found = [os.path.join(d, "PWNED") for d, _, fs in os.walk(self.t) if "PWNED" in fs]
+        self.assertEqual(found + [p for p in ("PWNED", os.path.join(HERE, "PWNED")) if os.path.exists(p)], [])
+
+    # make: what it is given as MODEL, read as make reads a command line's variable ($ is make's own there)
+    MAKE = """#!/bin/sh
+for a; do case $a in MODEL=*) M=${a#MODEL=} ;; esac; done
+case $M in *'$'*) echo "make expands $M" >&2; exit 1 ;; esac
+[ "$1" != -C ] || cd "$2"
+[ -z "$M" ] || cat "$M" > "$SEEN"
+mkdir -p build/a64/bm/asmllm-fast build/x86/bm/asmllm build/a64/fast
+echo disk > build/a64/bm/asmllm-fast/disk.img; echo disk > build/x86/bm/asmllm/disk.img
+printf '#!/bin/sh\\ncat "$2"\\n' > build/a64/fast/asm-llm; chmod +x build/a64/fast/asm-llm
+"""
+
+    def test_builds(self):
+        self.tool("make", self.MAKE)
+        self.tool("git", "#!/bin/sh\necho 0123456\n")
+        self.tool("docker", "#!/usr/bin/env python3\nimport json, os, sys\njson.dump(sys.argv, open(os.environ['SEEN'], 'w'))\n")
+        seen = self.t + "/seen"
+        for self.cloud, script, env, archs in (("gcp", "1-prebuilt.sh", {"PROJECT": "p"}, ("arm64", "x86_64")),
+                                               ("azure", "1-make-vhd.sh", {"SUBSCRIPTION": "s"}, ("arm64", "x64"))):
+            for arch in archs:
+                d = self.rig(self.cloud + arch)
+                for f in ("pack.py", "vhd.py"):
+                    with open(d + "/" + f, "w") as h:
+                        h.write("import sys; open(sys.argv[2], 'w').write('packed')")
+                env = dict(env, ARCH=arch, MODEL=self.model(), SEEN=seen)
+                self.run_(d, script, BUILD="make", **env)
+                self.unharmed()
+                with open(seen) as f:
+                    self.assertEqual(f.read(), "the model")
+                if (self.cloud, arch) == ("gcp", "arm64"):
+                    with open(d + "/out/expected.txt") as f:
+                        self.assertEqual(f.read(), "the model")
+                if os.path.exists(d + "/.state/image"):
+                    os.unlink(d + "/.state/image")
+                    self.change(things={})
+                self.run_(d, script, BUILD="docker", **env)         # (builds nothing: what make left is there to be packed)
+                self.unharmed()
+                with open(seen) as f:
+                    a = json.load(f)
+                self.assertEqual(next(csv.reader([a[a.index("--mount") + 1]])),
+                                 ["type=bind", "source=" + self.model(), "target=/model.asmbin", "readonly"])
+                self.assertIn("MODEL=/model.asmbin", a[-1])
+                self.assertNotIn("PWNED", a[-1])
+
+    def script_says(self, path, *names):
+        """what the settings of a filled-in user data script are when a shell reads it: its assignments and its copies from the bucket"""
+        with open(path) as f:
+            text = f.read()
+        lines = [x for x in text.splitlines() if x.startswith(("RUN=", "PROMPT=", "S3=", "GS=", "export MODELS=")) or
+                 (" cp " in x and "status" not in x and "log" not in x and "()" not in x and "||" not in x and x.startswith(("aws", "gscp")))]
+        self.tool("aws", '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        p = subprocess.run(["bash", "-c", "gscp() { printf '%s\\n' \"$@\"; }\n" + "\n".join(lines) + "\nprintf '%s\\n' \"${MODELS:-}\""], cwd=self.t,
+                           env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True, text=True)
+        self.unharmed()
+        for n in names:
+            self.assertIn(n, p.stdout.splitlines(), p.stderr)
+        self.assertEqual(subprocess.run(["bash", "-n", path], capture_output=True).returncode, 0)
+
+    def test_user_data(self):
+        aws = {"BUCKET": "b", "LAUNCH": "false"}
+        self.cloud = ""
+        d = self.rig("one")
+        with open(d + "/.state/run", "w") as f:
+            f.write("r1\n")
+        for script, out in (("2-make-ami.sh", "helper-userdata.sh"), ("8-linux-baseline.sh", "linux-userdata.sh")):
+            self.run_(d, script, "c7g.large", ok=False, MODEL_KEY="in/" + BAD, MYIP="192.0.2.1", PROMPT="It's $(touch PWNED)", **aws)
+            self.script_says(d + "/out/" + out, "s3://b/in/" + BAD)
+        with open(d + "/out/linux-userdata.sh") as f:
+            self.assertIn(shlex.quote(BAD[:-7]), f.read())      # the name that the server gets
+        self.tool("git", "#!/bin/sh\necho 0123456\n")
+        for part, env in (("quality", {"MODELS": BAD}), ("load", {"MODEL": BAD, "BIN_DIR": self.t + "/bin"})):
+            q = self.t + "/one/scripts/" + part
+            shutil.copytree(os.path.join(HERE, "..", part), q, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
+            for f in ("server", "loadgen"):
+                self.tool(f, "")
+            self.tool("aws", "#!/bin/sh\n")
+            self.run_(q, "1-run.sh", ok=False, **env, **aws)
+            (run,) = os.listdir(q + "/out")
+            self.script_says(q + "/out/%s/userdata.sh" % run, BAD if part == "quality" else "s3://b/in/" + BAD)
+
+    def test_a_line_break_is_no_name(self):
+        self.cloud = ""
+        d = self.rig("one")
+        for k in ("MODEL_KEY", "MODEL_NAME"):
+            self.assertIn("control character", self.run_(d, "1-upload-source.sh", ok=False, BUCKET="b", LAUNCH="false", **{k: "in/x\ntoken=\ny"}))
+        self.assertEqual(self.get()["calls"], [])
+
+
+class Folders(Rig):
+    """the quality comparison runs programs out of its folder: that is this user's alone, and what is run was built from the pinned source"""
+
+    def quality(self, work):
+        self.rig("one")
+        shutil.rmtree(self.t + "/one/scripts/quality", ignore_errors=True)
+        shutil.copytree(os.path.join(HERE, "..", "quality"), self.t + "/one/scripts/quality")
+        with open(self.t + "/bin/git", "w") as f:
+            f.write("#!/bin/sh\necho \"$*\" >> %s/git\nexit 1\n" % self.t)
+        os.chmod(self.t + "/bin/git", 0o755)
+        p = subprocess.run(["bash", self.t + "/one/scripts/quality/run.sh"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], WORK=work, SCRATCH=work + "/s", MODEL_SRC=self.t))
+        shutil.rmtree(self.t + "/one")
+        self.assertNotEqual(p.returncode, 0)
+        return p.stdout + p.stderr
+
+    def test_quality(self):
+        w = self.t + "/w"
+        b = w + "/llama.cpp/build/bin/llama-perplexity"
+        os.makedirs(os.path.dirname(b))
+        with open(b, "w") as f:
+            f.write("#!/bin/sh\ntouch %s/PWNED\n" % self.t)
+        os.chmod(b, 0o755)
+        os.chmod(w, 0o777)
+        self.assertIn("others can write", self.quality(w))
+        self.assertFalse(os.path.exists(self.t + "/git"))
+        os.chmod(w, 0o755)
+        self.quality(w)                         # (the stand-in for git gives no source)
+        with open(self.t + "/git") as f:
+            self.assertIn("clone", f.read())
+        self.assertFalse(os.path.exists(b) or os.path.exists(self.t + "/PWNED"))
+        os.symlink(w, self.t + "/l")
+        self.assertIn("is a link", self.quality(self.t + "/l"))
+        if os.geteuid():
+            self.assertIn("not a folder of this user's", self.quality("/usr"))
+        os.makedirs(self.t + "/open/w", 0o755)
+        os.chmod(self.t + "/open", 0o777)
+        self.assertIn("others can change", self.quality(self.t + "/open/w"))
+
+
+SERVER = """import http.server, json, os, ssl, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        token = self.headers.get("Authorization", "")
+        with open(os.environ["HEARD"], "a") as f:
+            f.write(json.dumps([self.path, token, body]) + "\\n")
+        def say(code, text, *h):
+            self.send_response(code)
+            for k, v in h: self.send_header(k, v)
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text.encode())
+        to = os.environ.get("ELSEWHERE")
+        if to: say(302, "", ("Location", to))
+        elif self.path == "/healthz": say(200, "ok")
+        elif token != "Bearer s3cret": say(401, "{}")
+        elif self.path == "/v1/models": say(200, '{"data":[{"id":"m"}]}')
+        elif self.path == "/v1/chat/completions" and json.loads(body).get("stream"): say(200, "data: [DONE]\\n")
+        elif self.path == "/v1/chat/completions": say(200, json.dumps({"choices": [{"message": {"content": "Hi"}, "finish_reason": "stop"}], "usage": {}}))
+        else: say(200, '{"request": "stop", "action": "poweroff", "nic": 1}')
+    do_POST = do_GET
+    def log_message(self, *a): pass
+try: s = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+except OSError as e: time.sleep(2); sys.exit("port: %s" % e)       # (as slow to say so as gcloud)
+if sys.argv[2:]:
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(*sys.argv[2:4]); s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
+"""
+
+
+class Requests(Rig):
+    """the token goes to the image, over the connection that it should, and is on no command line"""
+
+    def setUp(self):
+        super().setUp()
+        with open(self.t + "/server.py", "w") as f:
+            f.write(SERVER)
+        for n in ("curl", "python3"):       # the programs themselves, with a list of their command lines
+            with open(self.t + "/bin/" + n, "w") as f:
+                f.write('#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\nexec %s "$@"\n' % (self.t, shlex.quote(shutil.which(n))))
+            os.chmod(self.t + "/bin/" + n, 0o755)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.heard = self.t + "/heard"
+        open(self.heard, "w").close()
+        self.env = dict(self.env, SERVER=self.t + "/server.py", HEARD=self.heard, PIN_WAIT="0", TUNNEL_WAIT="1", TUNNEL_PORT=str(self.port))
+
+    def tls(self):
+        """a key and its certificate -> (their files, the number that the console names)"""
+        k, c = self.t + "/key.pem", self.t + "/cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=x"],
+                       check=True, stderr=subprocess.DEVNULL)
+        p = subprocess.run("openssl x509 -in %s -noout -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256" % shlex.quote(c),
+                           shell=True, check=True, capture_output=True, text=True)
+        return [c, k], p.stdout.split()[-1]
+
+    def serve(self, *tls, port=None, **env):
+        p = subprocess.Popen([sys.executable, self.t + "/server.py", str(port or self.port), *tls], env=dict(os.environ, HEARD=self.heard, **env))
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port or self.port)) == 0:
+                    return p
+            time.sleep(0.05)
+        self.fail("no server")
+
+    def machine(self, cloud, **state):
+        self.cloud = cloud
+        d = self.rig("one")
+        for k, v in dict({"run": "r1", "token": "s3cret", "model-name": "m", "instance": "i-1", "vm": "v", "rg": "g", "rg-run": "1",
+                          "ip": "" if cloud == "gcp" else "127.0.0.1"}, **state).items():
+            with open(d + "/.state/" + k, "w") as f:
+                f.write(v + "\n")
+        return d
+
+    def requests(self):
+        with open(self.heard) as f:
+            return [json.loads(x) for x in f]
+
+    def tokens(self):
+        return [r for r in self.requests() if "s3cret" in r[1]]
+
+    def no_command_line(self):
+        with open(self.t + "/argv") as f:
+            self.assertNotIn("s3cret", f.read())
+        self.assertFalse([c for c in self.get()["calls"] if "s3cret" in c])
+
+    def test_google(self):
+        files, key = self.tls()
+        for tls, state in ((files, {"https": "1"}), ([], {})):
+            self.change(tls=tls, console="tls: the key's SHA-256: %s\nhttp: listening\n" % key, things={"instance i-1": {}})
+            d = self.machine("gcp", **state)
+            for script, *a in (["5-http-test.sh"], ["9-soak.sh", "8"], ["7-stop.sh"]):
+                before = len(self.tokens())
+                self.run_(d, script, *a, PROJECT="p", HTTPS=state.get("https", "0"))
+                self.assertGreater(len(self.tokens()), before, script)
+            self.no_command_line()
+            shutil.rmtree(self.t + "/one")
+
+    def test_azure(self):
+        files, key = self.tls()
+        for tls, state in ((files, {"https": "1"}), ([], {})):
+            self.change(console="tls: the key's SHA-256: %s\nhttp: listening\n" % key)
+            p = self.serve(*tls)
+            d = self.machine("azure", **state)
+            for script in ("5-http-test.sh", "7-stop-test.sh"):
+                before = len(self.tokens())
+                self.run_(d, script, SUBSCRIPTION="s", MODEL_NAME="m", HTTP_PORT=str(self.port), HTTPS=state.get("https", "0"))
+                self.assertGreater(len(self.tokens()), before, script)
+            self.no_command_line()
+            p.kill()
+            p.wait()
+            shutil.rmtree(self.t + "/one")
+
+    def test_amazon(self):
+        self.serve()
+        d = self.machine("")
+        with open(d + "/out/expected.txt", "w") as f:
+            f.write("Hi\n")
+        self.run_(d, "5-http-test.sh", BUCKET="b", LAUNCH="false", HTTP_PORT=str(self.port))
+        self.assertEqual(len(self.tokens()), 3)
+        self.no_command_line()
+
+    def test_another_key(self):
+        """whoever answers with another key than the console's hears no token, and nobody does while no key is known"""
+        files, _ = self.tls()
+        self.serve(*files)
+        for console in ("tls: the key's SHA-256: %064x\nhttp: listening\n" % 1, "http: listening\n"):
+            self.change(console=console, ip="127.0.0.1", things={"instance i-1": {}})
+            for cloud, scripts in (("gcp", ("5-http-test.sh", "9-soak.sh", "7-stop.sh")), ("azure", ("5-http-test.sh",))):
+                d = self.machine(cloud, https="1", ip="127.0.0.1")
+                for script in scripts:
+                    self.run_(d, script, ok=None, PROJECT="p", SUBSCRIPTION="s", HTTP_PORT=str(self.port), HTTPS="1")
+                shutil.rmtree(self.t + "/one")
+        self.assertEqual(self.tokens(), [])
+
+    def test_https_stays_https(self):
+        """a step that is run without HTTPS=1 goes by what the image was made with"""
+        files, key = self.tls()
+        self.change(tls=files, console="tls: the key's SHA-256: %s\nhttp: listening\n" % key)
+        d = self.machine("gcp", https="1")
+        self.run_(d, "5-http-test.sh", PROJECT="p")
+        self.assertIn("made with HTTPS=1", self.run_(d, "5-http-test.sh", ok=False, PROJECT="p", HTTPS="0"))
+
+    def test_somebody_elses_port(self):
+        """a program that sits on the tunnel's port gets no token and no prompt; one that comes when the tunnel has died neither"""
+        self.serve()
+        self.change(things={"instance i-1": {}}, console="http: listening\n")
+        d = self.machine("gcp")
+        for script in ("5-http-test.sh", "9-soak.sh"):
+            self.assertIn("no IAP tunnel", self.run_(d, script, ok=False, PROJECT="p"))
+        self.assertEqual(self.requests(), [])
+        tunnel = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (tunnel.kill(), tunnel.wait()))
+        rig = [sys.executable, os.path.join(HERE, "rig.py"), "ask", d + "/.state/token", self.t + "/o", "5", "/v1/models"]
+        p = subprocess.run(rig, env=dict(os.environ, RIG_URL="http://127.0.0.1:%d" % self.port, RIG_TUNNEL="%d %d" % (self.port, tunnel.pid)),
+                           capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout, self.requests()), (1, "000\n", []), p.stderr)
+
+    def test_a_number_that_is_another_programs_now(self):
+        p = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        d = self.machine("gcp", **{"tunnel-pid": str(p.pid)})
+        self.run_(d, "6-cleanup.sh", PROJECT="p")
+        self.assertIsNone(p.poll())
+
+    def test_a_redirect(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            other = s.getsockname()[1]
+        self.serve(ELSEWHERE="http://127.0.0.1:%d/v1/models" % other)
+        self.serve(port=other)
+        u = "http://127.0.0.1:%d/v1/models" % self.port
+        for m, call in (("rig", "rig.request(%r, 's3cret')"), ("coldstart", "coldstart.http(%r, 's3cret')")):
+            p = subprocess.run([sys.executable, "-c", "import %s; %s" % (m, call % u)], cwd=HERE, capture_output=True, text=True)
+            self.assertIn("HTTP Error 302", p.stderr)
+        self.assertEqual(len(self.tokens()), 2)
 
 
 if __name__ == "__main__":

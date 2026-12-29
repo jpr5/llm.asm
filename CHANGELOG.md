@@ -7,6 +7,15 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Before you upgrade**
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 
+**Security**
+- **`buildusb-writeusb.sh` writes to a stick only when it knows that nothing on it is mounted** (Linux), and that it's still the stick that you agreed to.  When the system didn't say what was mounted, it wrote all the same (releases up to v0.9.1).
+- For those who run the cloud test scripts under `scripts/baremetal/`, `scripts/quality/` or `scripts/load/` (releases up to v0.9.1):
+  - A model file's name is only a name to them.  Characters in it could be run as commands.
+  - The token of a test machine goes to that machine alone: over HTTPS only to the key that its console names, through a tunnel only if the script opened it, and never on a command line.
+  - The Google Cloud scripts neither use nor delete anything that their run didn't make, build only with the model file that you chose, and take only the hardware tables that they ask for from a machine's console.
+  - The clean-up forgets nothing that the cloud doesn't say is gone, and the next step doesn't start before it is.
+  - The quality comparison works only in a folder that nobody else can write to, and runs only the llama.cpp that it built from the pinned commit, or the one that you name.
+
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).

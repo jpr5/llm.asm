@@ -25,8 +25,11 @@ elif [ -f "$HERE/../baremetal/config.local.sh" ]; then . "$HERE/../baremetal/con
 export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 TYPE=${1:-c7g.2xlarge}
 STATE="$HERE/.state"; OUT="$HERE/out"; mkdir -p "$STATE" "$OUT"
-[ ! -s "$STATE/instance" ] || { echo "an instance of an earlier run is recorded ($(cat "$STATE/instance")): run 2-cleanup.sh first" >&2; exit 1; }
-RUN=$(date -u +%Y%m%d-%H%M%S); D="$OUT/$RUN"; mkdir -p "$D/bin"
+RIGS="$REPO/scripts/baremetal"
+. "$RIGS/rig.sh"
+place "$AWS_PROFILE in $AWS_REGION" instance
+vacant instance "" 2-cleanup.sh
+RUN=$(new_run); D="$OUT/$RUN"; mkdir -p "$D/bin"
 S3="s3://$BUCKET/$LPREFIX/$RUN"
 aws s3 ls "s3://$BUCKET/$MODEL_PREFIX/$MODEL" >/dev/null || { echo "not in s3://$BUCKET/$MODEL_PREFIX/: $MODEL" >&2; exit 1; }
 
@@ -45,9 +48,9 @@ fi
 git -C "$REPO" archive --format=tar.gz HEAD > "$D/src.tgz"
 aws s3 cp --only-show-errors "$D/src.tgz" "$S3/src.tgz"
 aws s3 cp --only-show-errors --recursive "$D/bin" "$S3/bin"
-sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@LPREFIX@|$LPREFIX|g" -e "s|@MODEL_PREFIX@|$MODEL_PREFIX|g" \
-    -e "s|@MODEL@|$MODEL|g" -e "s|@MAX_HOURS@|$MAX_HOURS|g" -e "s|@STEP@|$STEP|g" -e "s|@SOAK@|$SOAK|g" -e "s|@TYPE@|$TYPE|g" -e "s|@SCRIPT@|${SCRIPT:-run.sh}|g" -e "s|@WORKER_SETS@|${WORKER_SETS:-1 2 3 4 6 12}|g" \
-    "$HERE/userdata.sh" > "$D/userdata.sh"
+fill "$HERE/userdata.sh" "$D/userdata.sh" "RUN=$RUN" "BUCKET=$BUCKET" "LPREFIX=$LPREFIX" "MODEL_PREFIX=$MODEL_PREFIX" \
+	"MODEL=$MODEL" "MAX_HOURS=$MAX_HOURS" "STEP=$STEP" "SOAK=$SOAK" "TYPE=$TYPE" "SCRIPT=${SCRIPT:-run.sh}" \
+	"WORKER_SETS=${WORKER_SETS:-1 2 3 4 6 12}"
 "$LAUNCH" "$TYPE" arm64 "$D/userdata.sh" | tee "$D/launch.txt"
 ID=$(grep -o 'i-[0-9a-f]\{8,\}' "$D/launch.txt" | head -1)
 [ -n "$ID" ] || { echo "no instance id in the launch script's output" >&2; exit 1; }
@@ -55,7 +58,8 @@ echo "$ID" > "$STATE/instance"; date -u +%s > "$STATE/instance-started"
 echo "run $RUN: $TYPE $ID, source $(git -C "$REPO" rev-parse --short HEAD), results at $S3/"
 stop() {
 	if [ "${KEEP:-0}" = 1 ]; then echo "kept $ID (2-cleanup.sh terminates it)"; return; fi
-	aws ec2 terminate-instances --instance-ids "$ID" >/dev/null && rm -f "$STATE/instance"
+	ended "$ID" || { left "$ID" 2-cleanup.sh; exit 1; }
+	del instance
 	echo "terminated $ID after about $(( ($(date -u +%s) - $(cat "$STATE/instance-started")) / 60 + 1 )) minutes"
 }
 trap stop EXIT

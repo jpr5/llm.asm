@@ -164,6 +164,13 @@ describe_drive() {
     esac
 }
 
+mounted() {   # Linux: the partitions of $1 with a mounted filesystem. Fails when lsblk doesn't say
+    local l
+    l=$(lsblk -rn -o KNAME,MOUNTPOINTS "$DEV/$1") || return 1
+    grep -qE "^$1( |$)" <<<"$l" || return 1
+    awk 'NF>1{print $1}' <<<"$l" | sort -u
+}
+
 list_drives() {
     local d n=0 all
     all=$(usb_disks)
@@ -345,8 +352,9 @@ img_sz=$(fsize "$IMG")
 dev_sz=$(drive_size "$DRIVE")
 (( img_sz <= dev_sz )) || die "image ($((img_sz>>20)) MiB) is larger than $DEV/$DRIVE ($((dev_sz>>20)) MiB)"
 
+stick=$(describe_drive "$DRIVE") || die "could not read what $DEV/$DRIVE is; refusing"
 echo
-echo "About to ERASE $DEV/$DRIVE: $(describe_drive "$DRIVE")"
+echo "About to ERASE $DEV/$DRIVE: $stick"
 case $OS in
 Linux) lsblk -n -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$DEV/$DRIVE" | sed 's/^/    /' ;;
 Darwin) diskutil list "$DRIVE" | sed 's/^/    /' ;;
@@ -357,15 +365,24 @@ if (( ! YES )); then
     [[ $ans == "$DRIVE" || $ans == "/dev/$DRIVE" ]] || die "not confirmed; nothing written"
 fi
 
+# the stick could have been swapped while the question stood
+same_stick() {
+    check_drive "$DRIVE"
+    [[ $(describe_drive "$DRIVE") == "$stick" ]] || die "$DEV/$DRIVE is another drive now; nothing written"
+}
+
 case $OS in
 Linux)
     # unmount every mountpoint of every partition on the stick (including multi-mounts)
+    parts=$(mounted "$DRIVE") || die "could not find out what is mounted from $DEV/$DRIVE; refusing"
     while read -r part; do
         [[ -n $part ]] || continue
         info "Unmounting $DEV/$part"
         sudo umount --all-targets "$DEV/$part" || die "failed to unmount $DEV/$part"
-    done < <(lsblk -rn -o KNAME,MOUNTPOINTS "$DEV/$DRIVE" | awk 'NF>1{print $1}' | sort -u)
-    [[ -z $(lsblk -rn -o MOUNTPOINTS "$DEV/$DRIVE" | awk 'NF') ]] || die "$DEV/$DRIVE still has mounted filesystems; refusing to write"
+    done <<<"$parts"
+    same_stick
+    parts=$(mounted "$DRIVE") || die "could not find out what is mounted from $DEV/$DRIVE; refusing"
+    [[ -z $parts ]] || die "$DEV/$DRIVE still has mounted filesystems; refusing to write"
     out="$DEV/$DRIVE" oflag="" iflag=""
     [[ -b $out ]] && oflag="oflag=direct" iflag="iflag=direct"
     info "Writing to $out"
@@ -373,6 +390,7 @@ Linux)
     sync ;;
 Darwin)
     diskutil unmountDisk "$DEV/$DRIVE" || die "failed to unmount $DEV/$DRIVE"
+    same_stick
     out="$DEV/r$DRIVE" iflag=""             # the raw node: much faster than the buffered one
     is_dev "$out" || out="$DEV/$DRIVE"
     info "Writing to $out (no progress shown; Ctrl-T prints it)"

@@ -20,6 +20,7 @@
 # start with token= in it. LICENSES_DIR=dir puts dir's files (BUILD.JSON: the
 # measured build manifest) in \LICENSES; with BUILD=docker it must be inside
 # the repository.
+RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 if [ "$CVM" = 1 ]; then
 	[ -z "${TOKEN_FROM:-}" ] || [ "$TOKEN_FROM" = metadata ] || { echo "CVM=1 takes the token from the user data only" >&2; exit 1; }
@@ -27,8 +28,9 @@ if [ "$CVM" = 1 ]; then
 fi
 IMG=${1:-}
 
-RUN=$(date -u +%Y%m%d-%H%M%S)
+RUN=$(new_run)
 put run "$RUN"
+put https "$HTTPS"
 put token-from "${TOKEN_FROM:-}"
 
 if [ -n "$IMG" ]; then
@@ -50,7 +52,8 @@ CFG
 	if [ "$ENGINE" = echo ]; then
 		TAGDIR="echo"
 	else
-		[ -f "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
+		[ -n "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
+		model_link "$MODEL"
 		TAGDIR=asmllm-fast
 	fi
 	if [ "$ARCH" = x64 ]; then
@@ -80,16 +83,15 @@ CFG
 		fi
 		MARG=""
 		if [ "$ENGINE" != echo ]; then
-			MDIR=$(cd "$(dirname "$MODEL")" && pwd)
-			set -- "$@" -v "$MDIR:/model:ro"
-			MARG="MODEL=/model/$(basename "$MODEL")"
+			set -- "$@" --mount "$(mount_of "$MODEL_FILE" /model.asmbin)"
+			MARG="MODEL=/model.asmbin"
 		fi
 		docker run --rm --platform "$PLATFORM" "$@" -w /src "$DOCKER_IMAGE" sh -c \
 		  "apt-get -qq update && apt-get -qq install -y $PKGS >/dev/null && make $MK $MARG"
 	elif [ "$ENGINE" = echo ]; then
 		make -C "$REPO" $MK
 	else
-		make -C "$REPO" $MK MODEL="$MODEL"
+		make -C "$REPO" $MK MODEL="${OUT#"$REPO"/}/model/model.asmbin"
 	fi
 	if [ "$ARCH" = x64 ]; then IMG="$REPO/build/x86/bm/$TAGDIR/disk.img"; else IMG="$REPO/build/a64/bm/$TAGDIR/disk.img"; fi
 fi

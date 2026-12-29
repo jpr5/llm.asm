@@ -5,8 +5,8 @@
 ; the matrices, the router, the experts' down rows and sum, the shared expert.
 ; The host's n-gram rows, the copy of the embedding to each stream and the
 ; indexer's "every cell" are fast mode's kernels: copies and a fill. The indexer
-; past its dense positions: exact_q4i.inc; an sm120 build has every cell alone
-; (qwen4_args.inc p_qsa). The cards: x_ran (exact_moe_args.inc).
+; past its dense positions: exact_q4i.inc (qwen4_args.inc p_qsa: every cell). The
+; cards: x_ran (exact_moe_args.inc), and pack_ctx_max for the longer contexts.
 ; ============================================================================
 %define LQ8 LAY_Q8ROWS
 EROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_hcf, 0, k_x_norm4f, 200, 0x400, 32, 1, a_x4_hcpre, 0, 0, 0

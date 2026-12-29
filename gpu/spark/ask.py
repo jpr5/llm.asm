@@ -42,7 +42,9 @@ and after each written token, as long as both wrote the same.  The scores take s
 in ~/tie-spark/build until the end.  With --how 115 none of a prompt's matrices is in 8 bits, with
 1075 all but the Q6_K ones of 1,024 rows (gpu/spark/spark.inc, HOW_NEXT and HOW_FEW6).  With Nemotron 3.5 Lightning --how 291: its
 experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.  With
-gpt-oss-20b --how 2099: fast mode with its own programs for a prompt's experts, under test (HOW_EXPERTS).
+gpt-oss-20b --how 563: fast mode without its own programs for a prompt's experts.
+Qwen's 35Bs --how 4131, and with --fast 4147: the experts' converted rows kept beside the
+model, under test (HOW_KEEP): up to 11 GiB more with Qwen3.6, where 16 GiB stay free.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -322,7 +324,7 @@ def judge(questions, lines, rounds=ROUNDS):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(4096), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(8192), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
@@ -338,8 +340,13 @@ def mixture(model):
 
 
 def oss(model):
-    """Is it gpt-oss-20b, which has programs of its own under test (HOW_EXPERTS)?"""
+    """Is it gpt-oss-20b, whose fast mode has programs of its own for a prompt?"""
     return model["file"].startswith("gpt-oss")
+
+
+def converts(model):
+    """Is it one of Qwen's mixtures, whose experts' rows are converted for a prompt and can be kept (HOW_KEEP)?"""
+    return re.search(r"Qwen[^/]*-A3B-", model["file"]) is not None
 
 
 def play(folder, path, a):

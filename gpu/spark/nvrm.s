@@ -87,6 +87,7 @@ g_coherent:     .skip   4
 g_nown:         .skip   4               // buffers that the GPU gets for its own at the next doorbell
 g_nlarge:       .skip   4
         .balign 16
+g_refused:      .skip   8                       // how often there were no pages of 2 MiB
 g_large:        .skip   LARGES * 16     // the first large buffers, for a failure's report: address, bytes
 g_owns:         .skip   OWNS * 16       // address, bytes
         .balign 16
@@ -103,7 +104,7 @@ g_membar:       .word   0x44010000              // at a launch's end: a barrier 
         .balign 8
 g_mem_piece:    .quad   MEM_PIECE               // (big.s can ask for one piece, as it was)
 
-        .equ    OWNS, 192
+        .equ    OWNS, 1024
         .equ    LARGES, 16
 
         .section .rodata
@@ -355,7 +356,19 @@ mem_at:
         mov     x0, x25
         mov     x1, x20
         bl      mem_piece
-        cbz     x0, 9f
+        cbnz    x0, 3f
+        cmn     w1, #1                          // no pages of 2 MiB for so much at once: in smaller pieces, so that
+        b.ne    9f                              // one without them doesn't cost the others theirs
+        add     x21, x21, #0x1ff, lsl #12
+        add     x21, x21, #0xfff
+        and     x21, x21, #~0x1fffff
+        lsr     x24, x25, #22
+        lsl     x24, x24, #21
+        mov     x9, #PIECE_LEAST
+        cmp     x24, x9
+        csel    x24, x24, x9, hi
+        b       1b
+3:
         cmp     w22, #0
         csel    w22, w1, w22, eq
         add     x20, x20, x25
@@ -375,7 +388,8 @@ mem_at:
         mov     w1, w22
 9:      leave
 
-// mem_piece(x0 = bytes, x1 = address) -> the same: one request to the driver
+// mem_piece(x0 = bytes, x1 = address) -> the same: one request to the driver.  x0 = 0 and w1 = -1: it has no pages of 2 MiB
+//   for all of it, and it is more than PIECE_LEAST
 mem_piece:
         enter   128
         lsr     x9, x0, #25                     // under 32 MiB a buffer is asked for as a notifier: the driver maps
@@ -387,7 +401,10 @@ mem_piece:
         cmp     w9, #1
         and     w10, w23, #~HOW_L2
         csel    w23, w10, w23, ne
-        lsr     x9, x0, #21                     // pages of 2 MiB: for buffers that have one
+        lsr     x9, x0, #21                     // pages of 2 MiB: for buffers that have one, until too many were refused
+        ldg     w10, g_refused
+        cmp     w10, #REFUSALS
+        csel    x9, x9, xzr, lo
         cmp     x9, #0
         and     w10, w23, #~HOW_HUGE
         csel    w23, w10, w23, eq
@@ -437,7 +454,16 @@ mem_piece:
         bl      rm_alloc
         cbnz    w0, 1f
         tbz     w23, #0, 2f
-        puts    "# no pages of 2 MiB for a buffer: 0x"
+        ldg     w9, g_refused
+        add     w9, w9, #1
+        stg     w9, g_refused
+        mov     x10, #PIECE_LEAST
+        cmp     x19, x10
+        b.ls    3f
+        mov     x0, #0                          // mem_at asks for less at a time
+        mov     w1, #-1
+        leave
+3:      puts    "# no pages of 2 MiB for a buffer: 0x"
         ldg     w0, g_err
         bl      out_hex
         puts    "\n"
@@ -550,6 +576,7 @@ mem_piece:
         mov     w1, w21
         leave
 9:      mov     x0, #0
+        mov     w1, #0
         leave
 
 // ----------------------------------------------------------------------------

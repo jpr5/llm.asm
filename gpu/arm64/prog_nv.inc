@@ -1576,6 +1576,29 @@ run_graph:
         SETG    w9, g_err
         b       stopped
 
+// keep_rows(): room for the experts' converted rows (moe.s, "Converted rows, kept")
+keep_rows:
+        FRAME
+        LDRG    x9, g_keep
+        cbz     x9, 9f
+        bl      keep_open
+        LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+1:      cbz     x20, 2f
+        mov     x0, x19
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]            // (0: not the program's)
+        ldr     x1, [x1, #NT_VA]
+        cbz     w9, 3f
+        ldr     w2, [x19, #TR_TYPE]
+        bl      keep_want
+3:      add     x19, x19, #48
+        sub     x20, x20, #1
+        b       1b
+2:      bl      keep_make
+9:      UNFRAME
+
 // buffers(): activations, states, RoPE tables, the scratch forms
 buffers:
         FRAME
@@ -1994,6 +2017,7 @@ nv_setup:
         SETG    x9, enc_layer
         bl      load
         bl      buffers
+        bl      keep_rows
         bl      mine_rows
         bl      derive
         bl      record_step                     // what writes a token, recorded once

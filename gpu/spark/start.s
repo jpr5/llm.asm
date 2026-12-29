@@ -27,7 +27,7 @@ s_meminfo:      .asciz  "/proc/meminfo"
 s_avail:        .ascii  "MemAvailable:"
 
         .text
-        .globl  begin, stopped, quit
+        .globl  begin, stopped, quit, free_kib
 begin:
         enter
         la      x9, g_limit                     // once

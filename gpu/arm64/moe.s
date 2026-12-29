@@ -536,7 +536,7 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         bl      down_lists
         cbz     x0, 9f
         b       7f
-45:     ldr     w9, [x19, #OPA_M]               // of Q5_K or Q6_K: so many experts' Q8_0 rows at a time as fit
+45:     ldr     w9, [x19, #OPA_M]               // of Q5_K or Q6_K: so many experts' Q8_0 rows at a time as fit, or kept ones
         mov     w10, #WT_Q8_0
         bl      row_bytes
         ldr     w10, [x19, #OPA_K]
@@ -547,6 +547,8 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         cmp     w9, w10
         csel    w9, w9, w10, lo
         STRG    w9, xm_pass
+        ldr     x0, [x19, #OPA_W2]
+        bl      kept
 46:     ldr     w9, [x19, #MOA_NEXP]
         LDRG    w10, xm_first
         subs    w9, w9, w10
@@ -555,6 +557,8 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         cmp     w9, w10
         csel    w9, w9, w10, ls
         STRG    w9, xm_count
+        bl      made
+        cbnz    w9, 49f
         ldr     w28, [x19, #OPA_WT2]
         cmp     w28, #WT_Q5_K
         b.ne    47f
@@ -564,8 +568,8 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
 48:     cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
-        XM      x24, xm_cv
-        str     x24, [x0, #0x160]
+        XM      x9, xm_to
+        str     x9, [x0, #0x160]
         ldr     w9, [x19, #OPA_M]
         str     w9, [x0, #0x170]
         mov     w10, w28
@@ -589,6 +593,7 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         lsr     w9, w9, #4
         mov     w10, #1
         GRID    w9, w10, w10
+49:     XM      x24, xm_to
         mov     w28, #WT_Q8_0
         bl      down_lists
         cbz     x0, 9f
@@ -804,6 +809,8 @@ gu_iq4: str     x24, [sp, #-16]!
         mov     w10, #XM_CV
         udiv    w9, w10, w9
         STRG    w9, xm_pass
+        mov     x0, x24
+        bl      kept
 1:      ldr     w9, [x19, #MOA_NEXP]
         LDRG    w10, xm_first
         subs    w9, w9, w10
@@ -812,11 +819,13 @@ gu_iq4: str     x24, [sp, #-16]!
         cmp     w9, w10
         csel    w9, w9, w10, ls
         STRG    w9, xm_count
+        bl      made
+        cbnz    w9, 2f
         QNEW    k_x_cvg_iq4xs
         cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
-        XM      x9, xm_cv
+        XM      x9, xm_to
         str     x9, [x0, #0x160]
         ldr     w9, [x19, #OPA_K]
         str     w9, [x0, #0x170]
@@ -841,7 +850,7 @@ gu_iq4: str     x24, [sp, #-16]!
         lsr     w9, w9, #4
         mov     w10, #1
         GRID    w9, w10, w10
-        XM      x24, xm_cv
+2:      XM      x24, xm_to
         mov     w28, #WT_Q8_0
         str     xzr, [sp, #8]
         stp     x29, x30, [sp, #-16]!
@@ -974,8 +983,135 @@ gm_lists:
 9:      ldp     x29, x30, [sp], #16
         ret
 
+// ------------------------------------------------- Converted rows, kept --
+// Under test (HOW_KEEP), both modes: the Q8_0 rows of the experts' Q5_K, Q6_K (down) and IQ4_XS (gate, up) matrices stay
+// beside the model, where the computer has the memory: as many matrices, in the file's order, as fit into what is free
+// now, KEEP_SPARE_KIB aside.  The first chunk that reads a matrix makes them, all experts at once, and later ones only
+// read them.  A few tokens at a time read the file's rows.  The x86-64 form, at load: prog.asm, keep_rows.
+//   keep_open()                         how much room there is
+//   keep_want(x0 = a tensor's record, x1 = its address on the GPU, w2 = its type)
+//   keep_make()                         the memory for those that fit
+        .globl  keep_open, keep_want, keep_make
+        .equ    KEEP_MAX, 256
+        .equ    KEEP_SPARE_KIB, 16 << 20        // (8 GiB that every program here leaves, and as much for the rest)
+        .equ    KP_VA, 0                        // the matrix, its rows, 1: they are made
+        .equ    KP_ROWS, 8
+        .equ    KP_MADE, 16
+        .equ    KP_SIZE, 24
+keep_open:
+        ENTER
+        bl      free_kib
+        mov     x9, #KEEP_SPARE_KIB
+        subs    x0, x0, x9
+        csel    x0, x0, xzr, hi
+        lsl     x0, x0, #10
+        STRG    x0, x_kroom
+        LEAVE
+keep_want:
+        stp     x29, x30, [sp, #-16]!
+        LDRG    x12, x_kroom
+        mov     w6, w2                          // (the record has its type elsewhere than TR_TYPE says here)
+        ldr     w2, [x0, #TR_NLEN]
+        cmp     w2, #24
+        b.lo    9f
+        ldr     x3, [x0, #TR_NAME]              // "blk.N.ffn_down_exps.weight"
+        add     x3, x3, x2
+        ldur    w4, [x3, #-12]
+        ldr     w5, =0x7078655f                 // "_exp"
+        cmp     w4, w5
+        b.ne    9f
+        ldur    w4, [x3, #-16]
+        ldr     w5, =0x6e776f64                 // "down"
+        cmp     w4, w5
+        b.eq    1f
+        cmp     w6, #WT_IQ4_XS
+        b.ne    9f
+        b       2f
+1:      cmp     w6, #WT_Q5_K
+        ccmp    w6, #WT_Q6_K, #4, ne
+        b.ne    9f
+2:      ldr     x9, [x0, #TR_NE0]
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        ldr     x10, [x0, #TR_NE1]
+        mul     x9, x9, x10
+        add     x9, x9, #255
+        and     x9, x9, #~255
+        LDRG    x10, x_kbytes
+        add     x9, x9, x10
+        LDRG    w11, x_nkept
+        cmp     x9, x12
+        b.hi    9f
+        cmp     w11, #KEEP_MAX
+        b.hs    9f
+        STRG    x9, x_kbytes
+        LADR    x13, x_kepts
+        mov     w14, #KP_SIZE
+        umaddl  x13, w11, w14, x13
+        stp     x1, x10, [x13]                  // (from the start of their memory on, for now)
+        str     xzr, [x13, #KP_MADE]
+        add     w11, w11, #1
+        STRG    w11, x_nkept
+9:      ldp     x29, x30, [sp], #16
+        ret
+keep_make:
+        ENTER
+        LDRG    x0, x_kbytes
+        cbz     x0, 9f
+        bl      mem_new
+        LDRG    w20, x_nkept
+        cbnz    x0, 1f
+        STRG    wzr, x_nkept                    // (none after all: made anew for each chunk)
+        b       9f
+1:      LADR    x9, x_kepts
+2:      ldr     x10, [x9, #KP_ROWS]
+        add     x10, x10, x0
+        str     x10, [x9, #KP_ROWS]
+        add     x9, x9, #KP_SIZE
+        subs    w20, w20, #1
+        b.ne    2b
+        LADR    x0, s_kept
+        bl      out_str
+        LDRG    x0, x_kbytes
+        lsr     x0, x0, #20
+        bl      out_dec
+        LADR    x0, s_kept_of
+        bl      out_str
+9:      LEAVE
+// kept(x0 = a matrix): its launches' rows are in xm_to: kept ones, then all experts are one pass; or the scratch, a pass
+// at a time.  made() -> w9 = 1: they are there; else they will be, by the launch that follows.  Both keep x19 to x28
+kept:   XM      x9, xm_cv
+        STRG    x9, xm_to
+        STRG    xzr, xm_kept
+        LADR    x10, x_kepts
+        LDRG    w11, x_nkept
+1:      cbz     w11, 9f
+        ldr     x9, [x10, #KP_VA]
+        cmp     x9, x0
+        b.eq    2f
+        add     x10, x10, #KP_SIZE
+        sub     w11, w11, #1
+        b       1b
+2:      ldr     x9, [x10, #KP_ROWS]
+        STRG    x9, xm_to
+        STRG    x10, xm_kept
+        ldr     w9, [x19, #MOA_NEXP]
+        STRG    w9, xm_pass
+9:      ret
+made:   LDRG    x10, xm_kept
+        mov     w9, #0
+        cbz     x10, 9f
+        ldr     w9, [x10, #KP_MADE]
+        mov     w11, #1
+        str     w11, [x10, #KP_MADE]            // (a chunk that can't be recorded or run ends the program)
+9:      ret
+        .pushsection .rodata
+s_kept: .asciz  "kept beside the model: "
+s_kept_of: .asciz " MiB of the experts' rows\n"
+        .popsection
+
 // ------------------------------------------------------- Fast mode's own --
-// Under test (HOW_EXPERTS): the products of a gpt-oss prompt with one sum an output, where exact mode's have four
+// A DGX Spark ran them right on December 28, 2026: the products of a gpt-oss prompt with one sum an output, where exact mode's have four
 // (gpu/bm/kernels/sm86/moe_fast.inc): tiles of 128 rows by 64 tokens, two on a core; the constants are exact mode's
         .globl  a_xgw, p_fx_mm_o, a_fx_quant, p_fx_q_o
         .equ    FX_ROWS, 128                    // for a chunk of so many tokens or more (moe_fast_args.inc)
@@ -1527,7 +1663,7 @@ mx_code:        .byte   0, 1, 2, 3, 8, 9, 10, 11, 0, 5, 6, 7, 12, 13, 14, 15    
         .bss
         .balign 8
         .globl  g_oss, g_moe, g_ahead, g_fx, xm_logits
-g_fx:           .skip   8                       // 1: fast mode's own products for gpt-oss (HOW_EXPERTS)
+g_fx:           .skip   8                       // 1: fast mode's own products for gpt-oss (main.s)
 g_oss:          .skip   8                       // 1: the file is a gpt-oss
 g_moe:          .skip   8                       // 1: it has experts
 g_ahead:        .skip   8                       // 1: experts' rows fetched ahead into the L2 cache (HOW_AHEAD)
@@ -1540,6 +1676,15 @@ xm_list:        .skip   8
 xm_logits:      .skip   8
 xm_split:       .skip   8
 xm_cv:          .skip   8
+xm_to:          .skip   8                       // where the Q8_0 rows go, and the record of kept ones, or 0 (kept)
+xm_kept:        .skip   8
+        .globl  g_keep
+g_keep:         .skip   8                       // 1: HOW_KEEP
+x_kroom:        .skip   8
+x_kbytes:       .skip   8
+x_kepts:        .skip   KEEP_MAX * KP_SIZE
+x_nkept:        .skip   4
+                .skip   4
 xm_first:       .skip   4                       // the experts whose lists a launch takes: from which on, how many
 xm_count:       .skip   4
 xm_pass:        .skip   4                       // how many at most

@@ -57,8 +57,12 @@ def main():
     t.check("2 GiB: one piece", rc == 0 and not m.wrong and [n for _, n in pieces(m)] == [2 * GIB] and "32768 numbers right of 32768" in out, (rc, m.wrong, m.own, out))
     m = gpu(mem=6 * GIB, no_huge=True)
     rc, out = run(m, 0, 5120)
-    t.check("no pages of 2 MiB are free: small ones, for each piece", rc == 0 and not m.wrong and not m.own and out.count("# no pages of 2 MiB") == 4 and
-            "81920 numbers right of 81920" in out, (rc, m.wrong, m.how, out))      # (three pieces, and the 64 MiB)
+    t.check("no pages of 2 MiB are free: small ones, for each piece, and it stops asking", rc == 0 and not m.wrong and not m.own and m.refused == 64 and
+            "81920 numbers right of 81920" in out, (rc, m.wrong, m.how, getattr(m, "refused", 0), out))
+    m = gpu(mem=8 * GIB, huge=(3 << 30) + (200 << 20))
+    rc, out = run(m, 0, 5121)
+    t.check("pages of 2 MiB for 3,272 of 5,121 MiB: the buffer gets all but the last few of them, the rest is small, without a gap", rc == 0 and not m.wrong and
+            sum(m.own.values()) >= 3 << 30 and m.given == m.own and m.refused < 64 and "81936 numbers right of 81936" in out, (rc, m.wrong, m.how, getattr(m, "refused", 0), out))
 
     keep, big.ask.available, big.iommu = (big.ask.available, big.iommu), lambda: 100.0, lambda: "DMA-FQ"
     m = gpu()

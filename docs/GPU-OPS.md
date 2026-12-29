@@ -1995,7 +1995,17 @@ the first token was another one than exact mode's after 20 and 18 of the 96.  Us
 
 So gpt-oss-20b starts by itself on an RTX PRO 4500, in both modes.  What ran there is the engine by itself, with `TIE_FAST=t` and `TIE_EXACT=t`; the
 container and an image without an operating system haven't run it on that card.  `make test-gpu-blackwell` checks that it starts there with the launches of
-those two switches, and that it's refused on another Blackwell card and in confidential mode.  An RTX PRO 6000 and a DGX Spark haven't run these kernels.  Qwen's and Gemma's experts (Q4_K, Q8_0) don't use them.
+those two switches, and that it's refused on another Blackwell card and in confidential mode.  An RTX PRO 6000 hasn't run these kernels.
+
+A DGX Spark ran them the same day with its own engine (driver 580.196.07, chunks of 512 tokens), which takes them in fast mode since.  `versus.py`, tokens read a second:
+
+| tokens | fast mode | fast mode with exact mode's kernels | exact mode | llama.cpp |
+|---|---|---|---|---|
+| 512 | 4,931 | 3,969 | 3,757 | 5,063 |
+| 4,096 | 5,394 | 4,075 | 2,733 | 5,291 |
+
+It wrote 81 to 84 tokens a second, as before and as llama.cpp did.  The KL divergence was at most 8.4e-03 on the four recorded questions.  Attention's matrices ran at 31 to
+32 T products/s, the experts' at 17 to 19.  Qwen's and Gemma's experts (Q4_K, Q8_0) don't use them.
 `make test-exact-gpu-moe120` has them on the emulator (`test_moe_fast.py`), and `PACK=sm120 sh scripts/gpu/test_fast_prompts.sh` small gpt-oss files.
 
 Gemma's fast mode against its exact mode, on chat answers and articles, one token at a time: a mean KL divergence of 0.003 and 0.007.  llama.cpp's float

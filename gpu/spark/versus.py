@@ -21,7 +21,8 @@ TIE         a file of ask.py's, fast mode, then exact mode, where one of ask.py'
             asks for memory (pace.py; 35, the engine's own way, without it).  --next:
             both once more as they were before December 28, 2026, whose exact answers after
             both prompts have to be the same, and fast mode with Q6_K matrices of 1,024 rows in 16 bits.
-            With gpt-oss-20b: fast mode once more, with its own programs for a prompt's experts, under test
+            With gpt-oss-20b: fast mode once more as it was, without its own programs for a prompt's experts.
+            With Qwen's 35Bs: both once more with the experts' converted rows kept beside the model, under test
 llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
             pieces of 512 and of 2,048 tokens, of which the faster counts
 vLLM        with Qwen3-4B only: a checkpoint of its own, because its GGUF support is experimental and
@@ -297,8 +298,9 @@ def play(folder, path, a):
     large = ask.mixture(model)
     SIZES = (512, 1792) if "ple" in model else (512, 4096)
     oss = ask.oss(model)
-    if a.next and large and not oss:
-        say("--next", "those kernels are for the two Qwen 4B files and gpt-oss-20b")
+    keep = ask.converts(model)
+    if a.next and large and not (oss or keep):
+        say("--next", "that is for the two Qwen 4B files, gpt-oss-20b and Qwen's 35Bs")
         return 8
     if (a.vllm or a.vllm_image) and not model["file"].startswith("Qwen3-4B"):
         say("vLLM", "its checkpoint is Qwen3-4B's, the file is another model's")
@@ -311,10 +313,12 @@ def play(folder, path, a):
     texts, table, long = prompts(questions), [], next(q for q in questions if q["name"] == "long")
     parts = [("TIE fast", "fast mode, the same file" if large else "fast mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long, True)),
              ("TIE exact", "exact mode, the same file", lambda: tie(engine, path, folder, texts, a.how, long)),
-             *([("TIE fast, new", "fast mode with its own programs for a prompt's experts", lambda: tie(engine, path, folder, texts, a.how | 2048, long, True))] if a.next and oss else []),
+             *([("TIE fast, was", "fast mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long, True))] if a.next and oss else []),
+             *([("TIE fast, kept", "fast mode with the experts' converted rows kept", lambda: tie(engine, path, folder, texts, a.how | 4096, long, True)),
+                ("TIE exact, kept", "exact mode with them", lambda: tie(engine, path, folder, texts, a.how | 4096, long))] if a.next and keep else []),
              *([("TIE fast, was", "fast mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long, True)),
                 ("TIE fast, few", "fast mode with a prompt's Q6_K matrices of 1,024 rows in 16 bits", lambda: tie(engine, path, folder, texts, a.how | 1024, long, True)),
-                ("TIE exact, was", "exact mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long))] if a.next and not oss else []),
+                ("TIE exact, was", "exact mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long))] if a.next and not large else []),
              ("llama.cpp", "the same file", a.llama_bench and (lambda: llama(a.llama_bench, path) or
                                                                   # (Qwen4's table in the CPU's part: how it ran on other cards)
                                                                   ("ple" in model and alone() and llama(a.llama_bench, path, "-ot", "per_layer_token_embd=CPU")))),

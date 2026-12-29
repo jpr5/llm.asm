@@ -87,8 +87,14 @@ attention and delta rule alone.  1,024 more, so 1075, is under test: Q6_K matric
 multiplied one of those in 49 to 51 us in 16 bits and in 57 to 58 in 8.  But the rows in 16 bits take a launch of their own,
 39 us, so the engine leaves these matrices in 8 bits.  Q4_K ones of 1,024 rows took as long either way.
 
-2,048 more, so 2099, is gpt-oss's alone, under test in fast mode: programs of its own for a prompt's experts and Q8_0 matrices
-(`moe.s`, [what they are](../../docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell)).  An RTX PRO 4500 has run them, and no Spark.
+gpt-oss's fast mode has programs of its own for a prompt's experts and Q8_0 matrices (`moe.s`,
+[what they are](../../docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell)), since a Spark ran them on December 28, 2026.  563 is fast mode without them.
+
+4,096 more, so 4131 or 4147, is for Qwen's mixtures of experts, under test in both modes.  Their experts' matrices in Q5_K, Q6_K (down) and
+IQ4_XS (gate, up) become Q8_0 rows for a prompt, and the engine converts them again for every chunk.  With this it keeps them beside the
+model (`moe.s`, "Converted rows, kept"): the first prompt that reads a matrix converts all its experts, and later chunks only read
+them.  It keeps as many matrices as fit into the memory that is free after the model, 16 GiB aside, and says how much that is.  The answers are the same
+in exact mode, because the rows are the same.  No Spark has run it.
 
 256 more is Nemotron's alone, under test in both modes: the rows of a prompt's experts are fetched ahead into the
 GPU's L2 cache (`moe.s`).  No Spark has run it.
@@ -105,6 +111,8 @@ proven there any more, and the engine says so.  A chip without a row is told and
 all the same, but not for a mixture of experts (above).
 
 ## Tests, without a GPU
+
+`python3 gpu/arm64/tests/engine_test.py keep` compares small files' scores with and without the kept rows, on the emulator.
 
 `make test-arm64-engine`: the program runs (natively or under qemu-aarch64)
 against a model of the driver and the GPU, and the x86-64 engine's Blackwell

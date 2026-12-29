@@ -72,8 +72,10 @@ Tokens a second, one request, Q4_K_M files.  TIE is in fast mode, and llama.cpp 
 | | llama.cpp | 6,211 | 5,777 | 76.2 | 64.9 |
 | Qwen3.5-4B | TIE fast | 5,902 | 6,063 | 71.4 | 70.5 |
 | | llama.cpp | 5,277 | 5,264 | 70.1 | 67.6 |
+| gpt-oss-20b, MXFP4 | TIE fast | 4,931 | 5,394 | 83.7 | 81.0 |
+| | llama.cpp | 5,063 | 5,291 | 84.2 | 81.2 |
 
-What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
+What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
 
 **RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.13; TIE's engine without the container, medians, llama.cpp's the mean of 5 and the faster of its default and `-ub 2048`):
 

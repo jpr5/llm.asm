@@ -16,8 +16,9 @@ clock on fast mode and the fastest of the others.  --tiles: fast mode as it was
 against the kernels and tiles that the x86-64 engine takes on Blackwell (HOW 59, as in job 10), in
 turn, then a clock on both.  --next: fast mode as it was against
 its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits too, which is the
-engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it is
-against its own programs for a prompt's experts and Q8_0 matrices, under test (HOW 2099).  --ahead, Nemotron 3.5 Lightning's alone: exact and
+engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it was
+against its own programs for a prompt's experts and Q8_0 matrices, which the engine takes; with Qwen's 35Bs both
+modes as they are and with the experts' converted rows kept beside the model, under test (HOW 4147, 4131).  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -60,7 +61,8 @@ TILES = ((563, "fast mode as it was"), (59, "fast mode with the x86-64 engine's 
 NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer kernels"), (51, "and its matrices in 8 bits: the engine as it is"),
         (1075, "but the Q6_K matrices of 1,024 rows in 16 bits"),
         (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
-EXPERTS = ((51, "fast mode"), (2099, "its own programs for a prompt's experts and Q8_0 matrices"), (51, "fast mode, again"), (2099, "its own programs, again"))
+EXPERTS = ((563, "fast mode as it was"), (51, "its own programs for a prompt's experts and Q8_0 matrices: the engine as it is"), (563, "fast mode as it was, again"), (51, "the engine as it is, again"))
+KEEP = ((51, "fast mode"), (4147, "fast mode, its experts' converted rows kept"), (35, "exact mode"), (4131, "exact mode, its experts' converted rows kept"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
@@ -151,7 +153,9 @@ def graphs(path):
             rows, width, stride = struct.unpack_from("<III", b, at + 48 + (0x18 if k.startswith(("k_matvec_", "q35_k_gemv_")) else 0x28))
             if k == "k_x_route":
                 experts, _, used = struct.unpack_from("<3I", b, at + 48 + 0x18)
-            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80", "k_fx_"))
+            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80", "k_fx_glu_", "k_fx_mx", "k_fx_q80"))
+            if k.startswith("k_fx_glu_"):                   # (gate and up in one)
+                rows *= 2
             lists = many and struct.unpack_from("<Q", b, at + 48 + 0x48)[0]                      # (the experts' tokens: OP_MOE_GLU)
             each = used if lists else y if k.startswith(("k_x_gr_", "k_x_ge_q80")) else 1        # (a route in y)
             g["launches"].append((k, end - last, (x, y, z), rows * stride * (experts if lists else x if many else each) if one or many else 0,
@@ -196,6 +200,8 @@ def play(folder, path, a):
     global LIMIT, WHOLE
     JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next else "MEASURED: every run in exact mode wrote the right tokens"
     model, questions = ask.model_of(path)
+    if a.next and ask.converts(model):
+        JOB[4][0] = "MEASURED: every run in exact mode wrote the right tokens"
     questions = [q for name in NAMES for q in questions if q["name"] == name] * ask.ROUNDS
     need = ask.needed(model)
     free = ask.available()
@@ -205,8 +211,8 @@ def play(folder, path, a):
     if not ask.right_file(path, model):
         return 6
     if ask.mixture(model):
-        if a.kernels or a.tiles or a.next and not ask.oss(model):
-            say("the kernels", "those under test are for the two Qwen 4B files, --next also for gpt-oss-20b")
+        if a.kernels or a.tiles or a.next and not (ask.oss(model) or ask.converts(model)):
+            say("the kernels", "those under test are for the two Qwen 4B files, --next also for gpt-oss-20b and Qwen's 35Bs")
             return 8
         LIMIT, WHOLE = 150, 1200
     if a.ahead and "Lightning" not in model["file"]:
@@ -223,7 +229,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else NEXT if a.next else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else KEEP if a.next and ask.converts(model) else NEXT if a.next else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -251,6 +257,8 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
         m = re.search(r"^memory: (\d+) MiB, in pages of 2 MiB: (\d+)", text, re.M)
         say("  a prompt of %d tokens at %.0f tokens/s; answers at %.1f tokens/s, after the long prompt at %.1f" % (b[0], *speed))
         say("  %s of %s MiB in pages of 2 MiB; %s" % (m.group(2), m.group(1), seen))
+        for kept in re.findall(r"^kept beside the model: .*", text, re.M):
+            say("  " + kept)
         if how != ways[0][0] and (best is None or speed[0] * speed[1] > best[0]):
             best = speed[0] * speed[1], how, words
     for how, words in (ways[0], best[1:]):        # the first way, and the fastest of the others

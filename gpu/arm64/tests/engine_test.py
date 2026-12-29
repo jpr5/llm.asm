@@ -10,6 +10,7 @@ NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
     engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
+    engine_test.py keep                        the experts' converted rows kept beside the model: the same scores
     engine_test.py turned                      Qwen3.5's Q5_K GEMM with x and y in each other's place writes the same, and
                                                Qwen3's GEMMs write what Qwen3.5's own do from the same rows
 
@@ -884,6 +885,35 @@ def whole(a, work):
             check("%s: %d tokens written, each one and its log-probability the CPU engine's" % (name, steps), want == list(zip(lnp, got)), (want, lnp, got))
 
 
+KEPT = {"k_x_cvf_q5kg", "k_x_cvf_q6kg", "k_x_cvg_iq4xs"}
+
+
+def keep(a, work):
+    """The experts' converted rows kept beside the model (HOW_KEEP): a prompt read twice gives the scores it
+    gives without them, bit by bit, both times (Qwen4 in exact mode alone: its small file takes long); each matrix is converted once, whole; without the memory for them nothing is kept"""
+    program, image = build(os.path.join(work, "b"))
+    for name, family, prompt, modes in (("Qwen3.6", "qwen35moe", 40, 2), ("Qwen4", "qwen4", 33, 1)):
+        if a.only and name != a.only:
+            continue
+        file = os.path.join(work, "model.gguf")
+        tape.model(family, file, ())
+        ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
+        for mode, how in (("exact", 35), ("fast", 51))[:modes]:
+            got = {}
+            for what, more, free, times in (("as it was", 0, 100, 1), ("kept", 4096, 100, 2), ("no memory for them", 4096, 16, 1)):
+                gpu = Gpu(image, emulator() if free > 16 else None)
+                if free <= 16:
+                    gpu.free_kib = free << 20
+                rc, out, scores = engine(program, gpu, file, ids, 1, 1024, work, None, times=times, more=("-", str(how + more)))
+                cv = [l for l in gpu.list if kernel_names()[l["at"]] in KEPT]
+                got[what] = scores, sum(l["grid"][0] for l in cv), len(cv), out
+                check("%s, %s mode, the experts' rows %s: the program ends well" % (name, mode, what), rc == 0 and not gpu.wrong, (rc, gpu.wrong, out[-400:]))
+            was, kept, none = got["as it was"], got["kept"], got["no memory for them"]
+            check("    the same scores, both times", was[0] and was[0] * 2 == kept[0], (len(was[0]), len(kept[0])))
+            check("    converted once, not twice", kept[1] == was[1] > 0 and "kept beside the model" in kept[3], (was[1:3], kept[1:3], kept[3][-300:]))
+            check("    without the memory for them: as it was", none[1:3] == was[1:3] and "kept beside the model" not in none[3], (was[1:3], none[1:3]))
+
+
 def fast(a, work):
     """Fast mode, small models from the file to the scores, against the CPU engine's exact ones.  It keeps no contract:
     the bounds are tests/exact/gpu/fast_prompts.py's.  A score has to be within 0.005 of the scores' spread after a prompt,
@@ -1038,7 +1068,7 @@ def deltas(xemu, o, rnd):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("launches", "shape", "whole", "fast", "turned"))
+    ap.add_argument("what", choices=("launches", "shape", "whole", "fast", "keep", "turned"))
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--only", help="this file alone")

@@ -306,7 +306,8 @@ of its own with a limit on time and, on Linux, memory, never in an image
   it once and notes that beside it, so that later starts don't read it all for
   that again. Whoever can write to the volume can put another model and another note
   there. Give the volume to TIE's servers alone. A receipt has the SHA-256 of the
-  file that is there, so another model shows in it.
+  file that is there, so another model shows in it. A server that attests doesn't go by that note: it hashes the
+  whole of each file at every start ([what is measured](ATTESTATION.md#what-is-measured-of-a-models-volume)).
 - **The layer-2 segment.** An attacker on the same segment, which a cloud
   VPC does not give to other tenants, can still answer DHCP and ARP first
   when it sees the image's requests, and can forge the metadata service's

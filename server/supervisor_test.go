@@ -202,16 +202,23 @@ func fakeWorker(mode string) {
 
 func newTestSupervisor(t *testing.T, mode string, cancelTimeout time.Duration) *Supervisor {
 	t.Helper()
+	return newTestSupervisorWith(t, mode, cancelTimeout, func(*SupervisorConfig) {})
+}
+
+func newTestSupervisorWith(t *testing.T, mode string, cancelTimeout time.Duration, change func(*SupervisorConfig)) *Supervisor {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_WORKER", mode)
-	s := NewSupervisor(SupervisorConfig{
+	c := SupervisorConfig{
 		Argv: []string{exe, "-test.run=^$"}, StartupTimeout: 2 * time.Second, CancelTimeout: cancelTimeout,
 		StopTimeout: time.Second, BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond,
 		StableAfter: time.Minute,
-	}, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	change(&c)
+	s := NewSupervisor(c, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	go s.Run()
 	t.Cleanup(s.Stop)
 	return s

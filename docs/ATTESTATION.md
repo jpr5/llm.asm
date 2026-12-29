@@ -510,6 +510,15 @@ base64, digests hex:
 | `event_log`, `gpu` | `google-vtpm`: the firmware's boot log; [the GPU's report](#nvidia-gpu-reports). `quote`, `pcrs` (0-9, 11-15) and `ak` are there as on Azure, with Google's certificate for the key (NV `0x01C10002`) |
 | `build` | the build manifest's bytes as measured |
 
+### What is measured of a model's volume
+
+| on the volume | measured | otherwise |
+|---|---|---|
+| the model, a PLE table, a draft model, a Kev head | yes: all their bytes, at every start, whatever the notes beside them say | |
+| the check file (`.crc`) and the note of a finished download (`.sha256`) | no | they only find damage and save time. Somebody who writes the volume can write them too, and the evidence then shows the other model's digest |
+| a file changed after it was measured | no | each time an engine has loaded its files, the server looks whether the engine, the model, the PLE table and the draft model are still the ones measured (inode, size, times of change). If not, it doesn't use that engine and answers 503 until it is started again |
+| what an engine reads later from a file that it has mapped, a PLE table above all | no | mount the volume read-only once the files are there |
+
 ## The TLS key
 
 With `TLS_CERT` and `TLS_KEY` set, the server measures one more event,
@@ -1064,7 +1073,7 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   that extends it later breaks verification until a restart.
   `ATTEST_PCR` picks another of 8..15.
 - **Model file between hash and load**: the server hashes the file, then
-  the engine opens it; mount it read-only (the image is read-only already).
+  the engine opens it; mount it read-only (the image is read-only already). What is seen of a change: [the model's volume](#what-is-measured-of-a-models-volume).
 - **Settings are not measured** (container): the evidence covers files and keys,
   not the environment or the command line the server was started with
   (`TIE_EXACT`, `ENGINE_ARGS`, `TIE_VERIFY`, ...), and `mode` in it is only what

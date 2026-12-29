@@ -261,6 +261,7 @@ type SupervisorConfig struct {
 	CPUs           []int               // the engine's affinity (its threads inherit it); empty = this process's
 	Name           string              // worker name in log lines, e.g. "w1"; empty with one worker
 	Slots          int                 // > 1: start the engine with --slots (Argv already has it); requests per slot
+	Unchanged      func() error        // nil, or looked at when an engine has loaded its files: an error, and it isn't used
 	OnRefused      func(reason string) // the engine does not start with this model and these settings (engineRefused): Run has given up
 }
 
@@ -394,6 +395,11 @@ func (s *Supervisor) Run() {
 		first = false
 		t0 := time.Now()
 		p, err := s.start()
+		if err == nil && s.cfg.Unchanged != nil {
+			if err = s.cfg.Unchanged(); err != nil {
+				s.shutdownWorker(p)
+			}
+		}
 		if err != nil {
 			s.log.Error("engine start failed", "err", err)
 			var ref *refusedError

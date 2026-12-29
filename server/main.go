@@ -633,7 +633,9 @@ func main() {
 
 	// measured before the engine reads the model
 	var att *attDevice
+	var asMeasured func() error
 	if cfg.Attest {
+		asMeasured = filesStay(cfg.EnginePath, cfg.ModelPath, cfg.PLEPath, cfg.DraftModel)
 		var cert *x509.Certificate
 		if reloader != nil {
 			cert = reloader.pinKey()
@@ -687,7 +689,7 @@ func main() {
 		sup := NewSupervisor(SupervisorConfig{
 			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: startupTimeout(cfg, cfg.ModelPath, cfg.PLEPath), CancelTimeout: cfg.CancelTimeout,
 			StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
-			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots, OnRefused: onRefused,
+			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots, Unchanged: asMeasured, OnRefused: onRefused,
 		}, reaper, log)
 		go sup.Run()
 		sups = append(sups, sup)
@@ -701,7 +703,7 @@ func main() {
 			dsup := NewSupervisor(SupervisorConfig{
 				Argv: engineArgvModel(dc, cfg.DraftModel, pl.Threads), StartupTimeout: startupTimeout(cfg, cfg.DraftModel),
 				CancelTimeout: cfg.CancelTimeout, StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond,
-				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1, OnRefused: onRefused,
+				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1, Unchanged: asMeasured, OnRefused: onRefused,
 			}, reaper, log)
 			go dsup.Run()
 			sups = append(sups, dsup)

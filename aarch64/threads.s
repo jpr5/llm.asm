@@ -235,6 +235,7 @@
         .global tp_set_cgroup_root
         .global tp_cg_read
         .global mem_avail
+        .global mem_strict
         .global tp_cg_buf
         .global tp_set_proc_cgroup
         .global tp_get_spin_us
@@ -2345,8 +2346,9 @@ tp_cg_cat:
 // MemAvailable of /proc/meminfo, and where the cgroup mount root (or
 // --cgroup-root) has a limit, at most it less the usage (v2 memory.max and
 // memory.current; v1 memory/memory.limit_in_bytes and usage_in_bytes, a
-// limit of 2^62 or more being none; the usage less the inactive file pages
-// of memory.stat, which the kernel can drop, as MemAvailable counts them).
+// limit of 2^62 or more being none; the usage less the file pages of
+// memory.stat, inactive and active, which the kernel can drop, as MemAvailable
+// counts them: the model file was read, not mapped).
 // 0 = /proc/meminfo unreadable.
 // ----------------------------------------------------------------------------
         .type mem_avail, %function
@@ -2404,11 +2406,13 @@ mem_avail:
         ADDR    x1, s_cg_mcur
         ADDR    x2, s_cg_mstat
         ADDR    x3, s_cg_inact
+        ADDR    x4, s_cg_act
         bl      .Lma_cg
         ADDR    x0, s_cg1_lim
         ADDR    x1, s_cg1_use
         ADDR    x2, s_cg1_stat
         ADDR    x3, s_cg1_inact
+        ADDR    x4, s_cg1_act
         bl      .Lma_cg
 9:
         mov     x0, x19
@@ -2416,13 +2420,14 @@ mem_avail:
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #320
         ret
-        // x19 = min(x19, limit file x0 - (usage file x1 - inactive file pages: the
-        // line x3 of stat file x2)) when the limit is a number below 2^62
+        // x19 = min(x19, limit file x0 - (usage file x1 - file pages: the lines x3
+        // and x4 of stat file x2)) when the limit is a number below 2^62
 .Lma_cg:
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x1, x2, [sp, #16]
         str     x3, [sp, #32]
+        str     x4, [sp, #56]
         mov     x1, #0
         mov     x2, #0
         ADDR    x3, s_mempty
@@ -2456,6 +2461,13 @@ mem_avail:
         ldr     x9, [sp, #48]
         subs    x9, x9, x0
         csel    x9, xzr, x9, lo                 // usage less the inactive file pages
+        str     x9, [sp, #48]
+        ldr     x0, [sp, #24]
+        ldr     x1, [sp, #56]
+        bl      .Lma_stat
+        ldr     x9, [sp, #48]
+        subs    x9, x9, x0
+        csel    x9, xzr, x9, lo                 // and the active ones
         ldr     x10, [sp, #40]
         subs    x10, x10, x9
         csel    x10, xzr, x10, lo
@@ -2530,6 +2542,34 @@ mem_avail:
         ret
         .size mem_avail, . - mem_avail
 
+// mem_strict() -> x0 = 1: the kernel counts a mapping as memory at once
+// (vm.overcommit_memory is 2). Clobbers what mem_avail does.
+        .type mem_strict, %function
+mem_strict:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADDR    x0, s_overcommit
+        bl      sys_openat_ro
+        tbnz    x0, #63, 9f
+        mov     x19, x0
+        strb    wzr, [sp, #24]
+        add     x1, sp, #24
+        mov     x2, #1
+        mov     x8, #SYS_read
+        svc     #0
+        mov     x0, x19
+        bl      sys_close
+        ldrb    w9, [sp, #24]
+        cmp     w9, #'2'
+        cset    x0, eq
+        b       8f
+9:      mov     x0, #0
+8:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size mem_strict, . - mem_strict
+
 // int64 tp_cg_read(x0 = C string, x1 = dir, x2 = dir length, x3 = C string):
 // read <root><x0><dir><x3> into tp_cg_buf (at most 63 bytes, NUL-terminated)
 // -> bytes read, <= 0 if unreadable / empty / the path is too long.
@@ -2594,6 +2634,7 @@ tp_cg_read:
 s_cg_root:  .asciz "/sys/fs/cgroup"
 s_meminfo:      .asciz "/proc/meminfo"
 s_memavail:     .asciz "MemAvailable:"
+s_overcommit:   .asciz "/proc/sys/vm/overcommit_memory"
 s_cg_mmax:      .asciz "/memory.max"
 s_cg_mcur:      .asciz "/memory.current"
 s_cg1_lim:      .asciz "/memory/memory.limit_in_bytes"
@@ -2601,8 +2642,10 @@ s_cg1_use:      .asciz "/memory/memory.usage_in_bytes"
 s_mempty:       .asciz ""
 s_cg_mstat:     .asciz "/memory.stat"
 s_cg_inact:     .asciz "\ninactive_file "
+s_cg_act:     .asciz "\nactive_file "
 s_cg1_stat:     .asciz "/memory/memory.stat"
 s_cg1_inact:    .asciz "\ntotal_inactive_file "
+s_cg1_act:    .asciz "\ntotal_active_file "
 
 s_proc_cg:  .asciz "/proc/self/cgroup"
 s_cg_none:  .asciz ""

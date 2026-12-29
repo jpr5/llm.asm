@@ -10,7 +10,10 @@
 //   read write close fstat openat   files registered with la_add_file, fd 0/1
 //                                   through the guest_stdin/stdout/poll hooks
 //   mmap munmap madvise             plat_alloc / plat_free (thread stacks:
-//                                   plat_stack_alloc, with a guard page)
+//                                   plat_stack_alloc, with a guard page); a KV
+//                                   cache in it (g_kv_raw) isn't zeroed
+//   /proc/meminfo                   MemAvailable alone, where the adapter says so
+//                                   (g_la_mem_told): the largest free piece
 //   clone exit                      one core per thread (plat_cpu_start)
 //   futex                           plat_event_wait / plat_event_wake
 //   clock_gettime sched_getaffinity ppoll exit_group; anything else: -ENOSYS
@@ -37,7 +40,7 @@
         .equ    CTX_SAVE,       96 + 64         // x19..x30, d8..d15
 
         .text
-        .global la_start, la_resume, la_add_file, g_la_exit_code
+        .global la_start, la_resume, la_add_file, g_la_exit_code, g_la_mem_told
         .global la_hwcap2, la_midr
 
 // la_hwcap2() -> x0 = the guest's AT_HWCAP2: i8mm (bit 13), and for the
@@ -412,8 +415,27 @@ la_trap:
         cbnz    x0, .Lret
         mov     x0, #-ENOMEM
         b       .Lret
-5:      bl      plat_alloc
+5:      ADRL    x9, g_kv_raw                    // the arena with a KV cache: gigabytes, and no
+        ldp     x20, x21, [x9]                  // zeros needed there
+        cmp     x20, x21
+        b.lo    51f
+        bl      plat_alloc
         cbnz    x0, .Lret
+52:     mov     x0, #-ENOMEM
+        b       .Lret
+51:     mov     x22, x1                         // zeros before it and after it
+        bl      plat_alloc_raw
+        cbz     x0, 52b
+        mov     x23, x0
+        mov     w1, #0
+        mov     x2, x20
+        bl      k_memset
+        add     x0, x23, x21
+        mov     w1, #0
+        sub     x2, x22, x21
+        bl      k_memset
+        mov     x0, x23
+        b       .Lret
         mov     x0, #-ENOMEM
         b       .Lret
 6:      sub     x9, x4, #3
@@ -446,7 +468,12 @@ la_trap:
         mov     x0, #-EROFS
         b       .Lret
 9:      mov     x20, x1
-        ADRL    x21, g_la_files
+        LDG     x9, g_la_mem_told
+        cbz     x9, 91f
+        ADRL    x0, s_meminfo
+        bl      k_strcaseeq
+        cbnz    x0, 15f
+91:     ADRL    x21, g_la_files
         LDG     x22, g_la_nfiles
 10:     cbz     x22, 13f
         ldr     x0, [x21]
@@ -472,6 +499,29 @@ la_trap:
         b       .Lret
 13:     mov     x0, #-ENOENT
         b       .Lret
+15:     bl      plat_mem_piece                  // "MemAvailable: N kB", as it is now
+        lsr     x0, x0, #10
+        ADRL    x9, g_la_mem_digits
+        add     x10, x9, #20
+        mov     w11, #10
+        strb    w11, [x10]
+        mov     x11, #10
+16:     udiv    x12, x0, x11
+        msub    x13, x12, x11, x0
+        add     w13, w13, #'0'
+        strb    w13, [x10, #-1]!
+        mov     x0, x12
+        cbnz    x0, 16b
+        mov     w13, #' '                       // blanks in front of the number
+17:     cmp     x10, x9
+        b.ls    18f
+        strb    w13, [x10, #-1]!
+        b       17b
+18:     ADRL    x21, g_la_mem_file
+        ADRL    x9, g_la_mem_text
+        mov     x10, #13 + 21
+        stp     x9, x10, [x21, #8]
+        b       11b
 
 .Lclose:
         sub     x9, x0, #3
@@ -624,12 +674,20 @@ fp_restore:
 s_midr_path:    .asciz "/sys/devices/system/cpu/cpu0/regs/identification/midr_el1"
 s_resumed:      .asciz "guest resumed after exit"
 
+        .data
+g_la_mem_text:  .ascii  "MemAvailable:"
+g_la_mem_digits: .skip  21, ' '                 // the number, a line feed
+        .section .rodata
+s_meminfo:      .asciz  "/proc/meminfo"
+
         .bss
         .balign 16
 g_la_fpsave:    .skip FPSAVE                    // fd 0/1 are used by one thread
 g_la_clone_frame: .skip FR_SIZE
 g_la_files:     .skip LA_MAX_FILES * 24         // name, data, length
 g_la_fds:       .skip LA_MAX_FDS * 32           // data, length, position
+g_la_mem_told:  .quad 0                         // 1: the guest finds /proc/meminfo (the adapter's: ctx= says nothing)
+g_la_mem_file:  .quad 0, 0, 0                   // as g_la_files
 g_la_nfiles:    .quad 0
 g_la_plat_sp:   .quad 0
 g_la_guest_ksp: .quad 0

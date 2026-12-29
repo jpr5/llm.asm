@@ -121,6 +121,8 @@ extern write_cstr
 extern g_mem_div
 extern g_mem_share
 extern g_mem_low
+extern g_ctx_auto
+extern g_ctx_least
 extern write_u64
 extern write_f64_2dp
 
@@ -747,13 +749,27 @@ _start:
     lea     rsi, [rel flg_memshare]
     call    str_eq
     test    eax, eax
-    jz      .chk_cpus
+    jz      .chk_least
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rdi, [r13 + rbx*8]
     call    parse_u64
     mov     [rel opt_mem_share], rax
+    jmp     .arg_next
+.chk_least:
+    ; --ctx-least N: -c auto takes no fewer tokens, whatever the memory (the no-OS image)
+    mov     rdi, r14
+    lea     rsi, [rel flg_least]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_cpus
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    parse_u64
+    mov     [rel g_ctx_least], rax
     jmp     .arg_next
 
 .chk_cpus:
@@ -950,6 +966,10 @@ _start:
 
     ; Load & mmap model
     mov     rsi, [rel opt_ctx_len]
+    xor     eax, eax
+    test    rsi, rsi                        ; -c auto, or 0
+    setz    al
+    mov     [rel g_ctx_auto], rax
     call    model_init
     test    rax, rax
     js      .err_model
@@ -6061,6 +6081,7 @@ flg_chat:       db "--chat", 0
 flg_worker:     db "--worker", 0
 flg_slots:      db "--slots", 0
 flg_memshare:   db "--mem-share", 0
+flg_least:      db "--ctx-least", 0
 msg_memcap1:    db "[asm-llm] context: ", 0
 msg_memcap2:    db " tokens, what the memory available holds of the KV cache (asked for ", 0
 msg_memcap3:    db ")", 10, 0
@@ -6164,8 +6185,8 @@ msg_usage:
     db "  -p <prompt>          Prompt text (default: Hello!)", 10
     db "  -n <max_tokens>      Max generated tokens (default: 128)", 10
     db "  -t <threads>         Thread count (default: auto)", 10
-    db "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),", 10
-    db "                       lowered to what the memory available holds of the KV cache", 10
+    db "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the longest that", 10
+    db "                       the model and the memory allow); lowered to what the memory holds", 10
     db "  --chat               Interactive multi-turn chat (preserves KV-cache)", 10
     db "  --think, --no-think  Reason first, or answer directly (default: directly; Granite 4.2", 10
     db "                       and Nemotron reason, as their templates have it)", 10

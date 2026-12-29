@@ -92,6 +92,8 @@ global tp_n_threads                     ; read-only outside: threads in the pool
 global tp_set_cpus
 global tp_set_cgroup_root
 global mem_avail
+global g_mem_active
+global mem_strict
 global tp_set_proc_cgroup
 global tp_set_sysfs_cpu                 ; test hooks of the thread placement
 global tp_place_report
@@ -2956,10 +2958,12 @@ cg_read:
 ; uint64 mem_avail(void) -> rax: bytes of memory this process can still use,
 ; as ARM's mem_avail (threads.s): MemAvailable of /proc/meminfo, at most the
 ; cgroup limit at the mount root (or --cgroup-root) less its usage less the
-; inactive file pages of memory.stat (v2 memory.max, memory.current,
-; inactive_file; v1 memory/memory.limit_in_bytes, usage_in_bytes,
-; total_inactive_file; a limit of 2^62 or more is none). 0 = /proc/meminfo
-; unreadable. Clobbers rcx, rdx, rsi, rdi, r8-r11.
+; file pages of memory.stat (v2 memory.max, memory.current, inactive_file and
+; active_file; v1 memory/memory.limit_in_bytes, usage_in_bytes,
+; total_inactive_file and total_active_file; a limit of 2^62 or more is none).
+; The active ones only with g_mem_active: the model file that was read is
+; there, which the kernel can drop, but a mapped one's pages have to stay.
+; 0 = /proc/meminfo unreadable. Clobbers rcx, rdx, rsi, rdi, r8-r11.
 ; ----------------------------------------------------------------------------
 mem_avail:
     push    rbx
@@ -3002,17 +3006,48 @@ mem_avail:
     lea     rsi, [rel s_cg_mcur]
     lea     rdx, [rel s_cg_mstat]
     lea     rcx, [rel s_cg_inact]
+    lea     r8, [rel s_cg_act]
     call    ma_cg
     lea     rdi, [rel s_cg1_lim]
     lea     rsi, [rel s_cg1_use]
     lea     rdx, [rel s_cg1_stat]
     lea     rcx, [rel s_cg1_inact]
+    lea     r8, [rel s_cg1_act]
     call    ma_cg
 .out:
     mov     rax, r12
     add     rsp, 272
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+; mem_strict() -> eax = 1: the kernel counts a mapping as memory at once
+; (vm.overcommit_memory is 2). Clobbers what mem_avail does.
+mem_strict:
+    push    rbx
+    sub     rsp, 16
+    lea     rdi, [rel s_overcommit]
+    call    sys_openat_ro
+    test    rax, rax
+    js      .no
+    mov     rbx, rax
+    mov     byte [rsp], 0
+    mov     rdi, rax
+    mov     rsi, rsp
+    mov     edx, 1
+    mov     eax, SYS_read
+    syscall
+    mov     rdi, rbx
+    call    sys_close
+    xor     eax, eax
+    cmp     byte [rsp], '2'
+    sete    al
+    jmp     .ret
+.no:
+    xor     eax, eax
+.ret:
+    add     rsp, 16
     pop     rbx
     ret
 
@@ -3042,15 +3077,15 @@ ma_find:
     xor     eax, eax
     ret
 
-; ma_cg(rdi = limit file, rsi = usage file, rdx = stat file, rcx = stat key):
-; r12 = min(r12, limit - (usage - inactive file pages)) when the limit is a
+; ma_cg(rdi = limit file, rsi = usage file, rdx = stat file, rcx, r8 = stat keys):
+; r12 = min(r12, limit - (usage - file pages)) when the limit is a
 ; number below 2^62. Clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
 ma_cg:
     push    rbx
     push    r13
     push    r14
     push    r15
-    sub     rsp, 8
+    push    r8
     mov     r13, rsi
     mov     r14, rdx
     mov     r15, rcx
@@ -3084,6 +3119,15 @@ ma_cg:
 .use:
     mov     rdi, r14                    ; the inactive file pages
     mov     rsi, r15
+    call    ma_stat
+    sub     r13, rax
+    jae     .act
+    xor     r13d, r13d
+.act:
+    cmp     dword [rel g_mem_active], 0
+    je      .u
+    mov     rdi, r14
+    mov     rsi, [rsp]
     call    ma_stat
     sub     r13, rax
     jae     .u
@@ -3189,15 +3233,18 @@ s_pl_comma: db ",", 0
 s_pl_nl:    db 10, 0
 s_cg_root:  db CGROUP_ROOT, 0
 s_meminfo:      db "/proc/meminfo", 0
+s_overcommit:   db "/proc/sys/vm/overcommit_memory", 0
 s_memavail:     db "MemAvailable:", 0
 s_cg_mmax:      db "/memory.max", 0
 s_cg_mcur:      db "/memory.current", 0
 s_cg_mstat:     db "/memory.stat", 0
 s_cg_inact:     db 10, "inactive_file ", 0
+s_cg_act:      db 10, "active_file ", 0
 s_cg1_lim:      db "/memory/memory.limit_in_bytes", 0
 s_cg1_use:      db "/memory/memory.usage_in_bytes", 0
 s_cg1_stat:     db "/memory/memory.stat", 0
 s_cg1_inact:    db 10, "total_inactive_file ", 0
+s_cg1_act:     db 10, "total_active_file ", 0
 s_mempty:       db 0
 s_proc_cg:  db PROC_CGROUP, 0
 s_cg_none:  db 0
@@ -3308,6 +3355,7 @@ pl_path:      resb 96
 pl_digits:    resb 16
 pl_buf:       resb 32
 tp_cg_root:   resq 1                    ; tp_set_cgroup_root value (0 = default)
+g_mem_active:   resq 1                  ; mem_avail: active file pages are free too
 tp_proc_cg:   resq 1                    ; tp_set_proc_cgroup value (0 = default)
 tp_cg_path:   resb CG_PATH_BYTES
 tp_cg_proc:   resb CG_PROC_BYTES

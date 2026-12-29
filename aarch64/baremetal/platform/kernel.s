@@ -22,7 +22,7 @@
         .equ    REG_SIZE,       24
 
         .text
-        .global kernel_main, plat_alloc, plat_free, plat_clock_ns, plat_unix_time
+        .global kernel_main, plat_alloc, plat_alloc_raw, plat_mem_piece, plat_free, plat_clock_ns, plat_unix_time
         .global plat_exit, plat_set_trap_hook, plat_frame_resume, plat_mem_total
         .global psci_call, plat_fatal
 
@@ -379,12 +379,51 @@ plat_mem_total:
         LDG     x0, g_mem_total
         ret
 
+// plat_mem_piece() -> x0 = the free bytes of the region that has the most, less
+// what the engine has to leave (g_mem_cap): blocks of 2 MiB and more that come
+// to less than that together all fit in it. Leaf; clobbers x9-x14.
+        .type plat_mem_piece, %function
+plat_mem_piece:
+        mov     x0, #0
+        ADRL    x12, g_regions
+        LDG     x13, g_nregions
+        mov     x11, #0x1FFFFF
+1:      cbz     x13, 2f
+        ldr     x14, [x12, #REG_CUR]
+        add     x14, x14, x11
+        bic     x14, x14, x11
+        ldr     x10, [x12, #REG_END]
+        subs    x10, x10, x14
+        csel    x10, xzr, x10, lo
+        cmp     x10, x0
+        csel    x0, x10, x0, hi
+        add     x12, x12, #REG_SIZE
+        sub     x13, x13, #1
+        b       1b
+2:      LDG     x13, g_mem_cap
+        cbz     x13, 3f
+        LDG     x14, g_mem_used
+        subs    x13, x13, x14
+        csel    x13, xzr, x13, lo
+        cmp     x0, x13
+        csel    x0, x13, x0, hi
+3:      ret
+        .size plat_mem_piece, . - plat_mem_piece
+
 // ----------------------------------------------------------------------------
 // plat_alloc(x0 = bytes) -> x0 = zeroed block (4 KiB aligned; 2 MiB aligned
 // from 2 MiB up), or 0. Bump allocation, first region that fits.
+// plat_alloc_raw(x0 = bytes): the same, but not zeroed: whatever was in memory
+// at boot is still there.
 // ----------------------------------------------------------------------------
+        .type plat_alloc_raw, %function
+plat_alloc_raw:
+        mov     w3, #1
+        b       alloc_any
         .type plat_alloc, %function
 plat_alloc:
+        mov     w3, #0
+alloc_any:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -430,6 +469,7 @@ plat_alloc:
         str     x13, [x12]
 41:     stlr    wzr, [x9]
         cbz     x20, 5f
+        cbnz    w3, 5f
         mov     x0, x20
         mov     w1, #0
         mov     x2, x19

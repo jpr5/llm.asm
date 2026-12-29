@@ -82,12 +82,23 @@ build_argv:
         ADRL    x9, g_num_t
         ARG     x9
 1:      ldr     x0, [x19, #ENV_CTX]
-        cbz     x0, 2f
+        cbz     x0, 12f
         ADRL    x1, g_num_c
         bl      fmt_u
         ADRL    x9, s_c
         ARG     x9
         ADRL    x9, g_num_c
+        ARG     x9
+        b       2f
+12:     mov     x9, #1                          // as many tokens as the memory allows, 2,048 at least
+        STG     x9, g_la_mem_told
+        ADRL    x9, s_c
+        ARG     x9
+        ADRL    x9, s_auto
+        ARG     x9
+        ADRL    x9, s_least
+        ARG     x9
+        ADRL    x9, s_least_n
         ARG     x9
 2:      ADRL    x9, s_worker
         ARG     x9
@@ -1091,6 +1102,9 @@ s_arg0:         .asciz "asm-llm"
 s_m:            .asciz "-m"
 s_t:            .asciz "-t"
 s_c:            .asciz "-c"
+s_auto:         .asciz "auto"
+s_least:        .asciz "--ctx-least"
+s_least_n:      .asciz "2048"
 s_worker:       .asciz "--worker"
 s_kernel:       .asciz "--kernel"
 s_q4kernel:     .asciz "--q4-kernel"

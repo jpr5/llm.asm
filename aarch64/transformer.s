@@ -55,6 +55,9 @@
         .global g_kv_f16
         .global g_mem_div
         .global g_mem_low
+        .global g_kv_raw
+        .global g_ctx_auto
+        .global g_ctx_least
         .global g_mem_share
         .global g_prompt_cap
         .global g_gb_widen
@@ -467,33 +470,143 @@ model_init:
 
 // ----------------------------------------------------------------------------
 // int64 ctx_mem_cap(void): with g_mem_div set (main.s: the slots times
-// --mem-share; 0 = no check), CTX_MAX_SEQ at most the positions whose KV
-// cache (K and V of every layer with one, g_mem_div copies) fits in 7/8 of
-// mem_avail() (main.s; 0 = unknown: no cap), and not below min(256, the
-// context asked for). g_mem_low = the context asked for when it was lowered
-// (else 0). The recurrent state (one an engine, g_mem_share engines) and what Qwen4's
-// indexer keeps come off first. -> x0 = 0, or the error line: the state alone is more
-// than that. Called by model_init once the cache format is settled.
+// --mem-share; 0 = no check), CTX_MAX_SEQ at most the positions that the memory
+// holds. g_mem_low = the context asked for when it was lowered (else 0).
+// - A context of so many tokens (-c N): the positions whose KV cache (kv_fits)
+//   fits in 7/8 of mem_avail() (threads.s; 0 = unknown: no cap), and not below
+//   min(256, N). Gemma 4 (g_gm_on 1) isn't sized then.
+// - The longest (-c auto, g_ctx_auto): what fits in 3/4 of mem_avail() less
+//   CTX_SPARE, with a cache for each request that this model runs at once and
+//   the attention scratch of a prompt chunk counted too. The rest is for what
+//   the engine still allocates, the server's answers and the others on the
+//   machine. Never less than CTX_PLAIN as far as -c CTX_PLAIN would have given
+//   it, nor than --ctx-least, whatever the memory. No more than that where a
+//   mapping counts as memory at once (vm.overcommit_memory 2) or the memory
+//   isn't known.
+// -> x0 = 0, or the error line: the recurrent state alone is more than there is.
+// Called by model_init once the cache format is settled. The x86 engine's
+// (shared/transformer.asm) gives the same numbers, but for a mapped .asmbin.
 // ----------------------------------------------------------------------------
+        .equ    CTX_PLAIN, 8192
+        .equ    CTX_SPARE, 0x10000000           // 256 MiB: all that answers may keep (server: ANSWER_MEMORY)
         .type ctx_mem_cap, %function
 ctx_mem_cap:
-        stp     x29, x30, [sp, #-32]!
+        stp     x29, x30, [sp, #-48]!
         mov     x29, sp
-        str     x19, [sp, #16]
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
         ADDR    x19, g_ctx
         ADDR    x9, g_mem_low
         str     xzr, [x9]
         ADDR    x9, g_mem_div
-        ldr     x9, [x9]
-        cbz     x9, 9f
+        ldr     x22, [x9]
+        cbz     x22, 9f
+        ADDR    x9, g_ctx_auto
+        ldr     x21, [x9]
+        cbnz    x21, 1f
         ADDR    x9, g_gm_on                     // Gemma 4 (1): its own KV store, not sized
-        ldr     x9, [x9]                        // here (gpt-oss, 2, is)
+        ldr     x9, [x9]                        // for -c N (gpt-oss, 2, is)
         cmp     x9, #1
         b.eq    9f
-        bl      mem_avail
-        cbz     x0, 9f
-        lsr     x1, x0, #3
-        sub     x0, x0, x1                      // 7/8 of it
+1:      bl      mem_avail
+        mov     x20, x0
+        cbnz    x21, 2f
+        cbz     x20, 9f
+        sub     x0, x20, x20, lsr #3            // 7/8 of it
+        mov     x1, x22
+        mov     x2, #0
+        bl      kv_fits
+        cbnz    x1, 7f
+        b       6f
+2:      ADDR    x9, g_ctx_least
+        ldr     x21, [x9]
+        cbnz    x21, 3f
+        mov     x21, #CTX_PLAIN
+        cbz     x20, 3f
+        sub     x0, x20, x20, lsr #3
+        mov     x1, x22
+        mov     x2, #0
+        bl      kv_fits
+        cbnz    x1, 7f
+        cmp     x0, x21
+        csel    x21, x0, x21, lo
+3:      cbz     x20, 5f                         // x21 = at least so many
+        bl      mem_strict
+        cbnz    x0, 5f
+        bl      one_at_a_time
+        ADDR    x9, g_mem_share
+        ldr     x9, [x9]
+        cmp     x0, #0
+        csel    x1, x9, x22, ne
+        sub     x0, x20, x20, lsr #2            // 3/4 of it, less CTX_SPARE
+        mov     x9, #CTX_SPARE
+        subs    x0, x0, x9
+        csel    x0, x0, xzr, hs
+        mov     x2, #1
+        bl      kv_fits
+        cmp     x1, #0
+        csel    x0, x0, xzr, eq
+        cmp     x0, x21
+        csel    x0, x0, x21, hs
+        b       6f
+5:      mov     x0, x21
+6:      ldr     x11, [x19, #CTX_MAX_SEQ]        // x0 positions
+        cmp     x0, x11
+        b.hs    9f
+        mov     x12, #256
+        cmp     x11, x12
+        csel    x12, x11, x12, lo
+        cmp     x0, x12
+        csel    x0, x12, x0, lo
+        str     x0, [x19, #CTX_MAX_SEQ]
+        ADDR    x9, g_mem_low
+        str     x11, [x9]
+9:
+        mov     x0, #0
+8:
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+7:
+        ADDR    x0, msg_err_state
+        b       8b
+        .size ctx_mem_cap, . - ctx_mem_cap
+
+// one_at_a_time() -> x0 = 1: the model runs one request at a time, whatever --slots says (as
+// ws_init in main.s and tfb_setup have it). x19 = g_ctx. Leaf; clobbers x9, x10.
+        .type one_at_a_time, %function
+one_at_a_time:
+        ADDR    x9, g_q4_on
+        ldr     x10, [x9]
+        ADDR    x9, g_gm_on
+        ldr     x9, [x9]
+        orr     x10, x10, x9
+        ldr     w9, [x19, #CTX_MOE_E]
+        orr     x10, x10, x9
+        ldr     w9, [x19, #CTX_Q4_LAYERS]
+        orr     x10, x10, x9
+        ldr     w9, [x19, #CTX_Q4_EMBED]
+        orr     x10, x10, x9
+        ldr     x9, [x19, #CTX_GATE_DIM]
+        orr     x10, x10, x9
+        ldr     x9, [x19, #CTX_N_LIN]
+        orr     x10, x10, x9
+        ldr     x9, [x19, #CTX_N_SSM]
+        orr     x10, x10, x9
+        cmp     x10, #0
+        cset    x0, ne
+        ret
+        .size one_at_a_time, . - one_at_a_time
+
+// kv_fits(x0 = bytes, x1 = caches, x2 = 1: the attention scratch of a prompt chunk counts too) -> x0 =
+// the positions whose KV cache (K and V of every layer with one) fits, -1 for a model without one;
+// x1 = 1: the recurrent state (one an engine, g_mem_share engines) alone is more. That and what
+// Qwen4's indexer keeps come off first. x19 = g_ctx. Leaf; clobbers x3, x4, x9-x14.
+        .type kv_fits, %function
+kv_fits:
+        mov     x3, x1
+        mov     x4, x2
         ldr     x9, [x19, #CTX_LIN_HEADS]       // DeltaNet states, H * 128 * 128 * 4
         lsl     x9, x9, #16
         ldr     x10, [x19, #CTX_N_LIN]
@@ -522,9 +635,19 @@ ctx_mem_cap:
         ldr     x10, [x19, #CTX_N_SSM]          // cache has a place for every layer
         add     x9, x9, x10
         ldr     x10, [x19, #CTX_KV_DIM]
-        mul     x9, x9, x10
+        ADDR    x11, g_gm_on                    // Gemma 4: a place for its first layers alone, as
+        ldr     x11, [x11]                      // wide as a global layer's (ctx_alloc_arena)
+        cmp     x11, #1
+        b.ne    3f
+        ADDR    x11, g_gm_s
+        ldr     x9, [x11]
+        ADDR    x11, g_gm_kva
+        ldr     x10, [x11]
+        ldr     x11, [x19, #CTX_HEAD_DIM]
+        mul     x10, x10, x11
+3:      mul     x9, x9, x10
         lsl     x9, x9, #2
-        cbz     x9, 9f
+        cbz     x9, 6f
         KVHALF  x9, x10
         lsl     x9, x9, #1                      // K and V of one position
         ADDR    x10, g_q4_on
@@ -552,31 +675,31 @@ ctx_mem_cap:
         add     x9, x9, x10
         add     x9, x9, #1
 2:
-        ADDR    x10, g_mem_div
-        ldr     x10, [x10]
-        mul     x9, x9, x10
-        udiv    x0, x0, x9                      // positions that fit
-        ldr     x11, [x19, #CTX_MAX_SEQ]
-        cmp     x0, x11
-        b.hs    9f
-        mov     x12, #256
-        cmp     x11, x12
-        csel    x12, x11, x12, lo
-        cmp     x0, x12
-        csel    x0, x12, x0, lo
-        str     x0, [x19, #CTX_MAX_SEQ]
-        ADDR    x9, g_mem_low
-        str     x11, [x9]
-9:
-        mov     x0, #0
-8:
-        ldr     x19, [sp, #16]
-        ldp     x29, x30, [sp], #32
+        mul     x9, x9, x3
+        cbz     x4, 4f
+        // a prompt chunk's scores (4 bytes a head and position) and its chunk results
+        // (head_dim * 4 + 64 every 2^ATT_CHUNK_SHIFT positions), for each of its tokens
+        ldr     x10, [x19, #CTX_HEAD_DIM]
+        lsl     x10, x10, #2
+        add     x10, x10, #64
+        lsr     x10, x10, #ATT_CHUNK_SHIFT
+        add     x10, x10, #5
+        ldr     x11, [x19, #CTX_N_HEADS]
+        mul     x10, x10, x11
+        mov     x11, #TFB_PF_MAX
+        mul     x10, x10, x11
+        ADDR    x11, g_mem_share
+        ldr     x11, [x11]
+        madd    x9, x10, x11, x9
+4:      udiv    x0, x0, x9                      // positions that fit
+        mov     x1, #0
         ret
-7:
-        ADDR    x0, msg_err_state
-        b       8b
-        .size ctx_mem_cap, . - ctx_mem_cap
+6:      mov     x0, #-1
+        mov     x1, #0
+        ret
+7:      mov     x1, #1
+        ret
+        .size kv_fits, . - kv_fits
 
 // state_room(x0 bytes) -> x0 = 0: this process can have them, as far as mem_avail
 // knows; else 1. Clobbers what mem_avail does.
@@ -733,6 +856,9 @@ ctx_alloc_arena:
         csel    x9, x9, xzr, eq
         ALLOC_BUF CTX_BUF_K_CACHE, x9
         ALLOC_BUF CTX_BUF_V_CACHE, x9
+        ldr     x9, [x19, #CTX_BUF_K_CACHE]     // no zeros needed there: a position is written before
+        ADDR    x10, g_kv_raw                   // it is read (the no-OS image's linux_abi.s)
+        stp     x9, x24, [x10]
 
         // DeltaNet state S [n_lin][H][128][128] f32, then the conv history
         // [n_lin][3][conv_dim] f32: adjacent, cleared together at pos 0
@@ -784,6 +910,8 @@ ctx_alloc_arena:
         // Allocate arena via anonymous mmap
         mov     x0, x24
         bl      sys_mmap_anon
+        ADDR    x9, g_kv_raw
+        stp     xzr, xzr, [x9]
         tbnz    x0, #63, 8f
         str     x0, [x19, #CTX_ARENA_BASE]
 
@@ -7517,6 +7645,10 @@ g_slot_len:                                     // byte length of the 12 slots o
         .skip   192                             // then of a type 1 layer (0: slot not used)
 g_mem_div: .skip  8                          // ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_share: .skip 8                         // ctx_mem_cap: engines that share the memory (--mem-share)
+        .balign 8
+g_kv_raw: .skip 16                           // from, to: the bytes of the next mapping that need no zeros
+g_ctx_auto: .skip 8                          // ctx_mem_cap: the longest context that the memory allows (-c auto)
+g_ctx_least: .skip 8                         // and at least so many tokens, whatever the memory (--ctx-least), or 0
 g_mem_low: .skip  8                          // ctx_mem_cap: the context asked for, when memory lowered it
 g_kv_f16:  .skip  8                          // KV cache: 0 f32, 1 f16 (main: 2 = --kv f16)
 g_prompt_cap: .skip 8                        // prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)

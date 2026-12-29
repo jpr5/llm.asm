@@ -115,10 +115,15 @@ extern arch_logits
 extern init_rope_freqs
 %ifndef BARE_METAL
 extern mem_avail
+extern mem_strict
+extern g_mem_active
 extern sys_exit_group
 %endif
 global g_mem_div
 global g_mem_low
+global g_kv_raw
+global g_ctx_auto
+global g_ctx_least
 global g_mem_share
 ; q8_scores_zq's record (--kv q8 prompt scores on AVX-512 VNNI)
 %define Q8Z_NQ      0
@@ -2985,7 +2990,9 @@ kv_reserve:
     jne     .mapped
     mov     rdi, [rbx + CTX_KV_V_OFF]
     shl     rdi, 1                       ; K and V of the whole context
+    mov     qword [rel g_kv_raw], 1      ; a position is written before it is read
     call    sys_mmap_anon
+    mov     qword [rel g_kv_raw], 0
     test    rax, rax
     js      .oom
     mov     rcx, [rbx + CTX_KV_MAX_BLOCKS]
@@ -9790,39 +9797,191 @@ gbz_on:
 %endif
 %ifndef BARE_METAL
 ; ----------------------------------------------------------------------------
-; ctx_mem_cap(rbx = context): ARM's ctx_mem_cap (transformer.s): with
-; g_mem_div set (main: the slots times --mem-share), CTX_MAX_SEQ at most the
-; positions whose KV cache (K and V of every layer with one, g_mem_div
-; copies) fits in 7/8 of mem_avail (0: unknown, no cap), not below min(256,
-; the context asked for); g_mem_low = the context asked for when it was
-; lowered, and g_prompt_cap follows the new context. The recurrent state (one an
-; engine, g_mem_share engines) and what Qwen4's indexer keeps come off first.
-; -> rax = 0, or the error line: the state alone is more than that. Called by
-; model_init once g_kv_f16 is settled, before the KV geometry. Clobbers rcx, rdx.
+; ctx_mem_cap(rbx = context, r14 = the model file's bytes): ARM's ctx_mem_cap
+; (transformer.s): with g_mem_div set (main: the slots times --mem-share),
+; CTX_MAX_SEQ at most the positions that the memory holds, and g_prompt_cap
+; follows it; g_mem_low = the context asked for when it was lowered.
+; - A context of so many tokens (-c N): the positions whose KV cache (kv_fits)
+;   fits in 7/8 of mem_avail (0: unknown, no cap), not below min(256, N).
+;   Gemma 4 (g_gm_on 1) isn't sized then.
+; - The longest (-c auto, g_ctx_auto): what fits in 3/4 of mem_avail less
+;   CTX_SPARE, with a cache for each request that this model runs at once and
+;   the attention scratch of a prompt chunk counted too. The rest is for what
+;   the engine still allocates, the server's answers and the others on the
+;   machine. A model file that is mapped, not read, comes off first. Never less
+;   than CTX_PLAIN as far as -c CTX_PLAIN would have given it, nor than
+;   --ctx-least, whatever the memory. No more than that where a mapping counts
+;   as memory at once (vm.overcommit_memory 2) or the memory isn't known.
+; -> rax = 0, or the error line: the recurrent state alone is more than there
+; is. Called by model_init once g_kv_f16 is settled, before the KV geometry.
+; Clobbers rcx, rdx.
 ; ----------------------------------------------------------------------------
+%define CTX_PLAIN   8192
+%define CTX_SPARE   0x10000000              ; 256 MiB: all that answers may keep (server: ANSWER_MEMORY)
 ctx_mem_cap:
     xor     eax, eax
     mov     qword [rel g_mem_low], 0
     cmp     qword [rel g_mem_div], 0
     je      .ret
 %ifndef QWEN35
+    cmp     qword [rel g_ctx_auto], 0
+    jne     .sized
     cmp     qword [rel g_gm_on], 1      ; Gemma 4 (1): its own KV store, not sized
-    je      .ret                        ; here (gpt-oss, 2, is)
+    je      .ret                        ; for -c N (gpt-oss, 2, is)
+.sized:
 %endif
     push    rsi
     push    rdi
+    push    rbp
     push    r8
     push    r9
     push    r10
     push    r11
     push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     eax, [rel mi_anon]
+    mov     [rel g_mem_active], rax
     call    mem_avail
-    test    rax, rax
+    mov     rbp, rax
+    mov     r13, [rel g_mem_div]
+    cmp     qword [rel g_ctx_auto], 0
+    jne     .auto
+    test    rbp, rbp
     jz      .out
-    mov     rcx, rax
-    shr     rcx, 3
-    sub     rax, rcx                    ; 7/8 of it
-    mov     r12, rax
+    mov     r12, rbp
+    shr     r12, 3
+    neg     r12
+    add     r12, rbp                    ; 7/8 of it
+    xor     r15d, r15d
+    call    kv_fits
+    jc      .state
+    jmp     .take
+.auto:
+    mov     rax, [rel g_ctx_least]
+    test    rax, rax
+    jnz     .least
+    mov     eax, CTX_PLAIN
+    test    rbp, rbp
+    jz      .least
+    mov     r12, rbp
+    shr     r12, 3
+    neg     r12
+    add     r12, rbp
+    xor     r15d, r15d
+    call    kv_fits
+    jc      .state
+    mov     ecx, CTX_PLAIN
+    cmp     rax, rcx
+    cmova   rax, rcx
+.least:
+    push    rax                         ; at least so many
+    sub     rsp, 8
+    test    rbp, rbp
+    jz      .auto_least
+    call    mem_strict
+    test    eax, eax
+    jnz     .auto_least
+    mov     r12, rbp
+    cmp     qword [rel g_ctx_least], 0  ; (the no-OS image: its memory is counted without the file)
+    jne     .read
+    cmp     dword [rel mi_anon], 0      ; a mapped .asmbin: its pages have to stay
+    jne     .read
+    sub     r12, r14
+    jae     .read
+    xor     r12d, r12d
+.read:
+    mov     rax, r12
+    shr     rax, 2
+    sub     r12, rax
+    sub     r12, CTX_SPARE
+    jae     .spare
+    xor     r12d, r12d
+.spare:
+    call    one_at_a_time
+    test    eax, eax
+    jz      .copies
+    mov     r13, [rel g_mem_share]
+.copies:
+    mov     r15d, 1
+    call    kv_fits
+    jnc     .fits
+    xor     eax, eax
+.fits:
+    cmp     rax, [rsp + 8]
+    cmovb   rax, [rsp + 8]
+    jmp     .auto_done
+.auto_least:
+    mov     rax, [rsp + 8]
+.auto_done:
+    add     rsp, 16
+.take:                                  ; rax positions
+    mov     rcx, [rbx + CTX_MAX_SEQ]
+    cmp     rax, rcx
+    jae     .out
+    mov     edx, 256
+    cmp     rcx, rdx
+    cmovb   rdx, rcx
+    cmp     rax, rdx
+    cmovb   rax, rdx
+    mov     [rbx + CTX_MAX_SEQ], rax
+    mov     [rel g_mem_low], rcx
+    mov     ecx, MAX_PROMPT_TOKENS
+    cmp     rax, rcx
+    cmovb   rax, rcx
+    mov     [rel g_prompt_cap], rax
+.out:
+    xor     eax, eax
+.out_err:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rbp
+    pop     rdi
+    pop     rsi
+.ret:
+    ret
+.state:
+    lea     rax, [rel msg_err_state]
+    jmp     .out_err
+
+; one_at_a_time() -> eax = 1: the model runs one request at a time, whatever --slots says (ws_init
+; in main.asm has the same list). Clobbers nothing else.
+one_at_a_time:
+%ifndef QWEN35
+    xor     eax, eax
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4, gpt-oss
+    jne     .one
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H
+    jne     .one
+%endif
+    cmp     dword [rbx + CTX_Q4_EMBED], 0
+    jne     .one
+    cmp     dword [rbx + CTX_Q4_LAYERS], 0
+    je      .r
+%if ARCH_GG
+    cmp     dword [rbx + CTX_Q4_LAYERS], Q4C_PL
+    jne     .one
+    cmp     dword [rel g_gg_q4any], 0
+    je      .r
+%endif
+.one:
+%endif
+    mov     eax, 1
+.r: ret
+
+; kv_fits(rbx = context, r12 = bytes, r13 = caches, r15 = 1: the attention scratch of a prompt chunk
+; counts too) -> rax = the positions whose KV cache (K and V of every layer with one) fits, -1 for a
+; model without one; CF = 1: the recurrent state (one an engine, g_mem_share engines) alone is more.
+; That and what Qwen4's indexer keeps come off first. Clobbers rcx, rdx, rdi, r12.
+kv_fits:
     xor     eax, eax                    ; the recurrent state and its conv history
 %ifdef QWEN35
     mov     rax, [rbx + CTX_LIN_HEADS]
@@ -9844,8 +10003,8 @@ ctx_mem_cap:
     imul    rax, [rel g_gh_nssm]
 .st:
 %endif
-    cmp     rax, r12
-    ja      .state
+    cmp     r12, rax
+    jb      .r                          ; (CF)
     imul    rax, [rel g_mem_share]
     sub     r12, rax
     jae     .st_ok
@@ -9866,9 +10025,18 @@ ctx_mem_cap:
 %ifdef QWEN35
     imul    rax, [rbx + CTX_N_FULL]
 %else
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 1      ; Gemma 4: a place for its first layers alone, as wide
+    jne     .layers                     ; as a global layer's (model_init's KV geometry)
+    imul    rax, [rel g_gm_kva]
+    imul    rax, [rel g_gm_s]
+    jmp     .kv2
+.layers:
+%endif
     imul    rax, [rbx + CTX_N_LAYERS]
 %endif
     imul    rax, [rbx + CTX_N_KV_HEADS]
+.kv2:
     shl     rax, 1                      ; K and V of one position
 %if Q4X_ON
     cmp     qword [rel g_q4_on], 0
@@ -9892,42 +10060,32 @@ ctx_mem_cap:
     lea     rax, [rdi + rax + 1]
 .no_q4:
 %endif
-    imul    rax, [rel g_mem_div]
     test    rax, rax
-    jz      .out
+    jz      .none
+    imul    rax, r13
+    test    r15d, r15d
+    jz      .each
+    ; a prompt chunk's scores (4 bytes a head and position) and its chunk results
+    ; (head_dim * 4 + 64 every 2^ATT_CHUNK_SHIFT positions), for each of its tokens
+    mov     rcx, [rbx + CTX_HEAD_DIM]
+    lea     rcx, [rcx*4 + 64]
+    shr     rcx, ATT_CHUNK_SHIFT
+    add     rcx, 5
+    imul    rcx, [rbx + CTX_N_HEADS]
+    imul    rcx, rcx, PREFILL_BATCH_MAX
+    imul    rcx, [rel g_mem_share]
+    add     rax, rcx
+.each:
     mov     rcx, rax
     mov     rax, r12
     xor     edx, edx
     div     rcx                         ; positions that fit
-    mov     rcx, [rbx + CTX_MAX_SEQ]
-    cmp     rax, rcx
-    jae     .out
-    mov     edx, 256
-    cmp     rcx, rdx
-    cmovb   rdx, rcx
-    cmp     rax, rdx
-    cmovb   rax, rdx
-    mov     [rbx + CTX_MAX_SEQ], rax
-    mov     [rel g_mem_low], rcx
-    mov     ecx, MAX_PROMPT_TOKENS
-    cmp     rax, rcx
-    cmovb   rax, rcx
-    mov     [rel g_prompt_cap], rax
-.out:
-    xor     eax, eax
-.out_err:
-    pop     r12
-    pop     r11
-    pop     r10
-    pop     r9
-    pop     r8
-    pop     rdi
-    pop     rsi
-.ret:
+    clc
+.r: ret
+.none:
+    mov     rax, -1
+    clc
     ret
-.state:
-    lea     rax, [rel msg_err_state]
-    jmp     .out_err
 
 ; state_room(rdi = bytes) -> rax = 0: this process can have them, as far as
 ; mem_avail knows; else 1. Keeps rdi; clobbers rcx, rdx, rsi, r8-r11.
@@ -10992,6 +11150,9 @@ g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_T
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
 g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_share: resq 1                     ; ctx_mem_cap: engines that share the memory (--mem-share)
+g_kv_raw: resq 1                        ; 1: the next mapping needs no zeros (the no-OS image's linux_abi.asm)
+g_ctx_auto: resq 1                      ; ctx_mem_cap: the longest context that the memory allows (-c auto)
+g_ctx_least: resq 1                     ; and at least so many tokens, whatever the memory (--ctx-least), or 0
 g_mem_low: resq 1                       ; ctx_mem_cap: the context asked for, when memory lowered it
 mi_anon: resd 1                         ; model_init: the model is gguf_load's image, not an .asmbin file
 %if SSE2 == 0

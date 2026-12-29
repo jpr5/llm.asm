@@ -1696,7 +1696,7 @@ check "licenses nemotron: the line NVIDIA asks for" grep -qx "  Licensed by NVID
 check "licenses nemotron: the GGUF file's commit" grep -qF "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF (revision ba223d14e45525f7fae81db77ea8cabeb2fc6c25)" "$T/lic-nemo/NOTICE.TXT"
 for _r in granite-4.0-h-micro-q8_0 granite-4.1-3b-q4_k_m granite-4.2-3b-q4_k_m gemma-4-e2b-it-q8_0 gemma-4-e4b-it-q8_0 gpt-oss-20b-mxfp4; do
 	reset; runs sh "$D/licenses.sh" "$_r" server "$T/lic-$_r"
-	check "licenses $_r: its own notice, no Qwen one" sh -c "grep -q '^Model weights: ' '$T/lic-$_r/NOTICE.TXT' && ! grep -q 'Alibaba' '$T/lic-$_r/NOTICE.TXT'"
+	check "licenses $_r: its own notice, no Qwen one" sh -c "grep -q '^Model weights: ' '$T/lic-$_r/NOTICE.TXT' && ! grep -q '^Model weights: .*Alibaba' '$T/lic-$_r/NOTICE.TXT'"
 done
 reset; runs sh "$D/build-push.sh" --dry-run nemotron-3-nano-30b-a3b-q4_k_m server
 check "build-push nemotron: the licence label names NVIDIA's licence" out_has "org.opencontainers.image.licenses=MIT AND LicenseRef-NVIDIA-Nemotron-Open-Model-License AND BSD-3-Clause"

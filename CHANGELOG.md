@@ -130,6 +130,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, which is the default up to v0.9.1, weren't affected.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 - The `tie` program's notices name the chat templates in it, and Google's and NVIDIA's certificates.
+- The server's notices name the makers of the words that it uses to tell a model about tools.
 
 ## v0.9.1 (December 28, 2026)
 

@@ -2117,7 +2117,7 @@ eval:
     ret
 
 ; array_ends(r14, r15 = two arrays of whole numbers, at their element types) -> rax the largest
-; a[i] + b[i]; 2^63 when a sum has more than 32 bits, a b[i] is 0, or the arrays are not of one
+; a[i] + b[i]; 2^63 when a sum has more than 32 bits, a b[i] is 0, one is negative, or the arrays are not of one
 ; length. Clobbers rcx, rdx, rsi, rdi, r8, r9
 array_ends:
     mov rcx,[r14+4]
@@ -2150,7 +2150,7 @@ array_ends:
     mov eax,1
     shl rax,63
     ret
-.at:                                    ; rdi[r9] -> rax, CF: not 32 bits, or not a whole number
+.at:                                    ; rdi[r9] -> rax, CF: not 32 bits, negative, or not a whole number
     mov edx,[rdi]
     and edx,~1
     cmp edx,4                           ; UINT32, INT32
@@ -2164,6 +2164,10 @@ array_ends:
     clc
     ret
 .w: mov eax,[rdi+12+r9*4]
+    mov edx,[rdi]                       ; (INT32: its bit 0)
+    shl edx,31
+    test eax,edx
+    jnz .cf
     clc
     ret
 .cf:

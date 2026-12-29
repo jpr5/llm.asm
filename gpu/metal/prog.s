@@ -148,8 +148,8 @@ meta_at:
         ret
 
 // array_ends(x0, x1 = two arrays of whole numbers, at their elements' types) -> x0
-// the largest a[i] + b[i]; 2^63 when a sum has more than 32 bits, a b[i] is 0, or the
-// arrays are not of one length (gpu/bm/runtime/ops/prog.asm array_ends).  Leaf
+// the largest a[i] + b[i]; 2^63 when a sum has more than 32 bits, a b[i] is 0, one is
+// negative, or the arrays are not of one length (gpu/bm/runtime/ops/prog.asm array_ends).  Leaf
 array_ends:
         ldr     x2, [x0, #4]
         ldr     x3, [x1, #4]
@@ -165,6 +165,9 @@ array_ends:
         cmp     w5, #4                          // UINT32, INT32
         b.ne    2f
         ldr     w7, [x6, x3, lsl #2]
+        ldr     w5, [x0]                        // (INT32: its bit 0)
+        and     w5, w5, w7, lsr #31
+        cbnz    w5, 9f
         b       3f
 2:      cmp     w5, #10                         // UINT64, INT64
         b.ne    9f
@@ -177,6 +180,9 @@ array_ends:
         cmp     w5, #4
         b.ne    4f
         ldr     w8, [x6, x3, lsl #2]
+        ldr     w5, [x1]
+        and     w5, w5, w8, lsr #31
+        cbnz    w5, 9f
         b       5f
 4:      cmp     w5, #10
         b.ne    9f

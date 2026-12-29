@@ -118,6 +118,17 @@ p_plerows:
     call q4_u64s
     test eax,eax
     jz .no
+    xor ecx,ecx                         ; the numbers that the program's check has looked at (prog.asm array_ends):
+.fit:                                   ; none negative, none past 32 bits
+    lea rax,[rel q4_ple_off]
+    mov rdx,[rax+rcx*8]
+    lea rax,[rel q4_ple_voc]
+    or rdx,[rax+rcx*8]
+    shr rdx,32
+    jnz .no
+    inc ecx
+    cmp ecx,[rel q4_ple_nh]
+    jb .fit
     mov eax,1
     jmp .r
 .no:

@@ -375,7 +375,17 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define NS_TCP_COOKIE_OK 20
 %define NS_TCP_COOKIE_WAIT 21
 %define NS_TCP_PEER_FULL 22             ; SYNs (and cookie ACKs) dropped: the peer holds its share (the TCP per-peer cap)
-%define NS_COUNT        23
+%define NS_TLS_MEMORY   23              ; the TLS code gave a connection up (shared/tls/src/image.rs): no memory,
+%define NS_TLS_RANDOM   24              ; no random number,
+%define NS_TLS_OTHER    25              ; anything else
+%define NS_COUNT        26
+; why the server resets a connection (g_tcp_why, tcp.asm), as on ARM
+%define WHY_SERVER      0               ; a stop, or an answer that nobody read
+%define WHY_TIMEOUT     1
+%define WHY_FULL        2               ; its record went to another client
+%define WHY_UNKNOWN     3               ; no such connection
+%define WHY_NUMBER      4               ; an ACK in the handshake for what we didn't send
+%define WHY_TLS         5               ; the TLS code gave up in its handshake: 5 to 7 as NS_TLS_*, 8 to 10 after it
 ; NSTAT n: count one
 %macro  NSTAT 1
     inc     qword [rel g_net_stat + 8 * %1]

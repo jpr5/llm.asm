@@ -28,6 +28,8 @@ __attribute__((aligned(64))) struct tcb g_tcbs[CONNS];
 extern struct tl g_tls[CONNS]; /* build.sh makes it visible */
 uint32_t g_net_ip = 0x0100007f;
 uint64_t g_md_public;
+uint64_t g_net_stat[26]; /* bm.inc: NS_COUNT */
+uint32_t g_tcp_why;
 
 long tls_key(void), tls_init(void), tls_turn(void), tls_new(void *), tls_pump(void *), tls_tx(void *, const void *, size_t), tls_bye(void *), tls_forget(void *);
 

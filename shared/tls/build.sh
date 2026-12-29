@@ -173,7 +173,7 @@ lib() { # OUT.o [cargo's options]
 		gives="g_efi_systab plat_unix_time tls_abort tls_alloc tls_cpu_has tls_cpu_random tls_free " ;;
 	*)
 		keep="tls_key tls_init tls_new tls_turn tls_pump tls_text tls_tx tls_bye tls_forget g_tls_info ${inside:-}"
-		gives="g_efi_systab g_md_public g_net_ip g_tcbs k_memset kputs kputu kputx plat_alloc plat_clock_ns plat_fatal plat_unix_time \
+		gives="g_efi_systab g_md_public g_net_ip g_net_stat g_tcbs g_tcp_why k_memset kputs kputu kputx plat_alloc plat_clock_ns plat_fatal plat_unix_time \
 tcp_flush tcp_reset tls_abort tls_cpu_has tls_cpu_name tls_cpu_random tls_guard tls_pool_size " ;;
 	esac
 	roots=; globals=

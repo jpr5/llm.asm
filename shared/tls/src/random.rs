@@ -130,6 +130,7 @@ fn from_cpu(cpu: u32, out: &mut [u8]) {
                     core::hint::spin_loop();
                 }
             }
+            unsafe { crate::CAUSE = 1 };
             None
         };
         last = word().unwrap(); // or the call ends here

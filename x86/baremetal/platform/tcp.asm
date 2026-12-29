@@ -40,6 +40,7 @@
 %define SILENT_NS       5000000000      ; closed by us, peer silent this long: given up
 %define COOKIE_SHIFT    36              ; a SYN cookie's time slot: 2^36 ns, 69 s; this one and the last are good
 %define MSS_ENTRIES     6
+%define RST_LINES       16              ; resets that the console tells of after a start: nobody gets more out of it
 
 extern siphash24, g_net_key
 extern plat_alloc, plat_clock_ns, k_memcpy, inet_sum, ip_send, net_poll
@@ -53,7 +54,7 @@ global tcp_reset
 
 section .text
 global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
-global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port
+global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port, g_tcp_why
 
 ; tcp_init() -> rax = 0; buffers for every connection record
 tcp_init:
@@ -200,11 +201,41 @@ tcp_xmit:
     mov     r8d, [rel g_net_ip]
     call    ip_send
     and     dword [rbx + T_FLAGS], ~TF_ACK_NOW
-    pop     r15
+    test    r12d, F_RST
+    jz      .r
+    call    tcp_tell
+.r: pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; tcp_tell(rbx = tcb): a line on the console about the reset just sent, for the first
+; RST_LINES of them after a start: the client's port, how far its connection was, and
+; why (g_tcp_why, set by whoever ends it). Not its address: the cloud keeps the console.
+tcp_tell:
+    sub     rsp, 8
+    cmp     dword [rel g_tcp_told], RST_LINES
+    jae     .r
+    inc     dword [rel g_tcp_told]
+    KPUTS   "tcp: reset sent: client port "
+    movzx   edi, word [rbx + T_PEER_PORT]
+    rol     di, 8
+    call    kputu
+    KPUTS   ", connection "
+    mov     eax, [rbx + T_STATE]
+    lea     rcx, [rel tcp_states]
+    mov     rdi, [rcx + rax * 8]
+    call    kputs
+    KPUTS   ", "
+    mov     eax, [rel g_tcp_why]
+    lea     rcx, [rel tcp_whys]
+    mov     rdi, [rcx + rax * 8]
+    call    kputs
+    KPUTS   `\n`
+.r: mov     dword [rel g_tcp_why], WHY_SERVER
+    add     rsp, 8
     ret
 
 ; tcp_arm(rbx = tcb): (re)start the retransmission timer. Clobbers rax, rcx, rdx.
@@ -585,6 +616,7 @@ tcp_take_record:
     jz      .r
 .evict:
     NSTAT   NS_TCP_EVICTED
+    mov     dword [rel g_tcp_why], WHY_FULL
     mov     rbx, r12
     mov     rdi, rbx
     call    tcp_reset                   ; (says nothing for a handshake)
@@ -949,7 +981,12 @@ tcp_input:
 .peer_full:                             ; the peer has its share: dropped, it may
     NSTAT   NS_TCP_PEER_FULL            ; send again once one of its connections ends
     jmp     .ret
+.refuse_number:
+    mov     dword [rel g_tcp_why], WHY_NUMBER
+    jmp     .refuse_as
 .refuse:                                ; RST for a segment nobody owns
+    mov     dword [rel g_tcp_why], WHY_UNKNOWN
+.refuse_as:
     NSTAT   NS_TCP_NOCONN
     lea     rbx, [rel g_tcp_scratch]    ; a throwaway record for tcp_xmit
     mov     eax, [r13 + 12]
@@ -1052,7 +1089,7 @@ tcp_input:
     mov     eax, [rbx + T_SND_UNA]
     inc     eax
     cmp     [rsp + TI_ACK], eax
-    jne     .refuse                     ; acknowledges a SYN-ACK we never sent: RST
+    jne     .refuse_number              ; acknowledges a SYN-ACK we never sent: RST
     mov     [rbx + T_SND_UNA], eax      ; our SYN is acknowledged
     mov     dword [rbx + T_STATE], TS_OPEN
     mov     qword [rbx + T_RTO_AT], 0
@@ -1209,6 +1246,7 @@ tcp_timers:
     jb      .rto
 .give_up:
     NSTAT   NS_TCP_GIVEN_UP
+    mov     dword [rel g_tcp_why], WHY_TIMEOUT
     mov     rdi, rbx
     call    tcp_reset
     jmp     .next
@@ -1272,7 +1310,8 @@ tcp_timers:
     pop     rbx
     ret
 
-; tcp_reset(rdi = tcb): send RST and mark the connection dead
+; tcp_reset(rdi = tcb): send RST and mark the connection dead. g_tcp_why: why, for the
+; console; 0 again after it
 tcp_reset:
     push    rbx
     mov     rbx, rdi
@@ -1286,6 +1325,7 @@ tcp_reset:
     xor     ecx, ecx
     call    tcp_xmit
 .kill:
+    mov     dword [rel g_tcp_why], WHY_SERVER ; (nothing was sent: nor is it the next one's)
     call    tcp_kill
     pop     rbx
     ret
@@ -1392,6 +1432,7 @@ tcp_send_all:
     cmp     rcx, rdx
     jb      .poll
     NSTAT   NS_TCP_GIVEN_UP
+    mov     dword [rel g_tcp_why], WHY_TIMEOUT
     mov     rdi, rbx
     call    tcp_reset
     jmp     .fail
@@ -1418,10 +1459,31 @@ align 2
 mss_table:      dw 536, 1220, 1360, 1440, 1460, 8960    ; the MSS a cookie can say
 s_tcp_hdr:      db `\r\nX-TIE-TCP-Peer-Cap: `, 0
 s_tcp_one:      db "1", 0
+s_state0:       db "none", 0
+s_state1:       db "in its handshake", 0
+s_state2:       db "open", 0
+s_why0:         db "ended by the server: a stop, or an answer that nobody read", 0
+s_why1:         db "timeout", 0
+s_why2:         db "table full", 0
+s_why3:         db "unknown connection", 0
+s_why4:         db "a wrong number in the handshake", 0
+s_why5:         db "the TLS code gave up in the handshake: no memory", 0
+s_why6:         db "the TLS code gave up in the handshake: no random number", 0
+s_why7:         db "the TLS code gave up in the handshake: other", 0
+s_why8:         db "the TLS code gave up after the handshake: no memory", 0
+s_why9:         db "the TLS code gave up after the handshake: no random number", 0
+s_why10:        db "the TLS code gave up after the handshake: other", 0
+
+section .data
+align 8
+tcp_states:     dq s_state0, s_state1, s_state2     ; TS_*
+tcp_whys:       dq s_why0, s_why1, s_why2, s_why3, s_why4, s_why5, s_why6, s_why7, s_why8, s_why9, s_why10
 
 section .bss
 alignb 16
 g_tcp_port:     resq 1                  ; listen port, network byte order
+g_tcp_why:      resd 1                  ; WHY_*, for the next reset
+g_tcp_told:     resd 1                  ; lines about resets so far
 g_cookie_slot:  resq 1                  ; the last time slot in which a SYN cookie was sent, + 1
 g_tcp_scratch:  resb T_SIZE
 g_tcbs:         resb TCP_MAX_CONN * T_SIZE

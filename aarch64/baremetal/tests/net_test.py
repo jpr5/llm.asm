@@ -827,13 +827,56 @@ def case_closing(args, t):
         m.close()
 
 
+def case_told(args, t):
+    """What the console says of the resets that the server sends: the client's port, how far its connection was, and why.
+    16 lines after a start, whoever sends what."""
+    net, m = boot(args)
+    t.net = net
+    said = lambda: re.findall(r"tcp: reset sent: client port (\d+), connection (.*), (.*?)\r?\n", m.serial().decode("latin1"))
+    try:
+        m.wait_for(b"http: listening")
+        if not t.check(net.arp() is not None, "told: ARP answered"):
+            return
+        want = []
+        net.send(47001, 1000, 777000, ACK)
+        t.check(net.recv(47001, 1.0) is not None, "told: an ACK for no connection: answered")
+        want.append(("47001", "none", "unknown connection"))
+        c = Conn(net, 47002)
+        c.syn()
+        s = c.synack(1.0)
+        net.send(47002, c.iss + 1, (s.seq + 99) & 0xFFFFFFFF, ACK)
+        s = net.recv(47002, 1.0)
+        t.check(s is not None and s.flags & RST, "told: a wrong number in the handshake: RST")
+        want.append(("47002", "none", "a wrong number in the handshake"))
+        c.rst()
+        c = Conn(net, 47003)                    # answered, and then silent
+        c.open()
+        c.write(tcp_test.request())
+        c.pump(1.0, ack=False)
+        t.check(any(s.flags & RST for s in net.quiet(47003, 8)), "told: a client silent after its answer: RST")
+        want.append(("47003", "open", "timeout"))
+        got = said()
+        t.check(got == want, "told: the console has these three, and why%s" % ("" if got == want else ": %s" % got))
+        for p in range(47100, 47200):
+            net.send(p, 1000, 777000, ACK)
+            net.recv(p, 1.0)
+        n = counters_from(t, tcp_test.MY_IP)
+        got = said()
+        t.check(len(got) == 16 and all(g[2] == "unknown connection" for g in got[3:]) and n and n["tcp_no_connection"] >= 101,
+                "told: 100 more resets: %d lines in all, %s counted" % (len(got), n and n["tcp_no_connection"]))
+        dt, body = get_from(t, tcp_test.MY_IP)
+        t.check(body == b"ok\n" and b"*** " not in m.serial(), "told: a request afterwards is answered (%.3f s)" % dt)
+    finally:
+        m.close()
+
+
 def case_peer(args, t):
     peer_case(args, t, "peer (default)", "", 16)
     peer_case(args, t, "peer (tcp_peer_conns=8)", "tcp_peer_conns=8\n", 8)
 
 CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood),
          ("cookie_data", case_cookie_data), ("peer", case_peer), ("closing", case_closing),
-         ("dhcp", case_dhcp), ("arp", case_arp)]
+         ("told", case_told), ("dhcp", case_dhcp), ("arp", case_arp)]
 
 
 def main():

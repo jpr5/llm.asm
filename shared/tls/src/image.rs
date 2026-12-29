@@ -19,7 +19,7 @@ use core::ffi::{c_char, c_void, CStr};
 use core::ptr::{addr_of, addr_of_mut, null, null_mut};
 use core::{mem::offset_of, slice};
 
-use crate::{hacl, pool, random, Conn, Next, Server, MORE};
+use crate::{hacl, pool, random, Conn, Next, Server, CAUSE, MORE};
 
 // The platform's tls.asm and tls.s compare their own numbers with these.
 const CONNS: usize = 32; // TCP_MAX_CONN
@@ -49,6 +49,8 @@ pub struct Tcb {
     start: u64, // H_START: from when HTTP's READ_TIMEOUT_S counts
     _more: [u64; 2],
 }
+const NS_TLS: usize = 23; // NS_TLS_MEMORY, and as CAUSE goes on
+const WHY_TLS: u32 = 5; // the same, for a connection in its handshake; 3 more after it
 const TS_OPEN: u32 = 2;
 const TF_FIN_RCVD: u32 = 1; // the other side has closed its half
 const TF_ACK_NOW: u32 = 8;
@@ -74,6 +76,8 @@ const OVER: u64 = 3; // and 0: nobody has looked at it
 extern "C" {
     static mut g_tcbs: [Tcb; CONNS];
     static g_net_ip: u32;
+    static mut g_net_stat: [u64; 26]; // the counters in /v1/internal/boot,
+    static mut g_tcp_why: u32; // and why the next reset is sent, for the console
     static g_md_public: u32; // the address that the cloud gives the machine on the outside, or 0
     static tls_pool_size: usize;
     static tls_cpu_name: [c_char; 0];
@@ -112,6 +116,7 @@ fn guarded<R, F: FnOnce() -> R>(f: F) -> Option<R> {
         a.1 = a.0.take().map(|f| f());
     }
     let mut a = (Some(f), None);
+    unsafe { CAUSE = 2 };
     unsafe { tls_guard(run::<R, F>, addr_of_mut!(a).cast()) };
     a.1
 }
@@ -185,7 +190,10 @@ extern "C" fn tls_new(t: *mut Tcb) -> usize {
     let (_, _, l) = at(t);
     (l.state, l.text_len, l.turns, l.seen) = (0, 0, 0, 0);
     unsafe { pool::empty(l.pool, tls_pool_size) };
-    let Some(c) = guarded(|| Box::into_raw(Box::new(Conn::new(unsafe { &*SERVER })))) else { return 1 };
+    let Some(c) = guarded(|| Box::into_raw(Box::new(Conn::new(unsafe { &*SERVER })))) else {
+        count();
+        return 1;
+    };
     (l.conn, l.state) = (c, HELLO);
     0
 }
@@ -275,8 +283,19 @@ extern "C" fn tls_pump(t: *mut Tcb) -> isize {
     if step.more && tcb.flags & TF_FIN_RCVD != 0 { 2 } else { 1 }
 }
 
+/// One more that was given up, by its cause.
+fn count() {
+    unsafe {
+        let n = addr_of_mut!(g_net_stat).cast::<u64>().add(NS_TLS + CAUSE);
+        *n = (*n).wrapping_add(1);
+    }
+}
+
 fn reset(t: *mut Tcb) -> isize {
-    at(t).2.state = OVER;
+    let (_, _, l) = at(t);
+    count();
+    unsafe { g_tcp_why = WHY_TLS + CAUSE as u32 + if l.state == HELLO { 0 } else { 3 } };
+    l.state = OVER;
     unsafe { tcp_reset(t) };
     -1
 }
@@ -298,6 +317,7 @@ extern "C" fn tls_tx(t: *mut Tcb, text: *const u8, n: usize) -> usize {
     if n == 0 || tcb.flags & TF_DEAD != 0 {
         return 0;
     }
+    unsafe { CAUSE = 2 }; // of a reset for a connection that isn't open
     let mut left = unsafe { slice::from_raw_parts(text, n) };
     while !left.is_empty() {
         // as much as fits, with room kept for the last word and an alert
@@ -334,7 +354,9 @@ extern "C" fn tls_bye(t: *mut Tcb) {
     let (_, tcb, l) = at(t);
     if l.state == OPEN && tcb.flags & TF_DEAD == 0 {
         let room = TX - tcb.tx_len;
-        say(tcb, l, &[], true, room);
+        if !say(tcb, l, &[], true, room) {
+            count();
+        }
     }
     tls_forget(t);
 }

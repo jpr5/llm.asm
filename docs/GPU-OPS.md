@@ -2287,12 +2287,13 @@ scoreboard checks on the pack's kernels; needs nvdisasm) and
 
 ### The SM90 build (Hopper)
 
-For NVIDIA's H100 and H200.  **No card has run it yet.**  So the container refuses such a GPU and names the switch that
-starts it all the same: `TIE_HOPPER=t`.  Its answers are unproven until somebody has run
-[the card job](#trying-it-on-a-card) below.
+For NVIDIA's H100 and H200.  **No card has run it yet.**  So the containers that we ship don't have it: they refuse such a
+GPU and say why, with `TIE_HOPPER=t` too.  `HOPPER=1 sh scripts/gpu/vfio.sh nvidia-linux` builds the engine with it, for a
+test, and `TIE_HOPPER=t` starts that one.  Its answers are unproven until somebody has run
+[the card job](#trying-it-on-a-card) below.  A release's check (`scripts/gpu/check_container.py`) stops a container that has it.
 
 `scripts/gpu/ops_sm90.sh` builds the SM120 pack once more, from the same sources, with `-DSASS_SM90` on top.  The result
-is `build/gpu/ops_sm90/tieops`, a Linux test program, and `tops.blob`, one more pack in the container's `tie-gpu`
+is `build/gpu/ops_sm90/tieops`, a Linux test program, and `tops.blob`, with `HOPPER=1` one more pack in `tie-gpu`
 (`PACK_SM90`).  `gpu/bm/linux/family.asm` asks the driver for the chip's architecture (`gpu_arch`, `linux/arch.asm`) when a
 GPU has none of the compute classes that the other packs use.
 
@@ -2327,7 +2328,7 @@ Blackwell card with 96 GB goes the same way, in pages of 2 MiB.
 - The timing between instructions is Blackwell's.  In small programs of our own that NVIDIA's compiler scheduled for each
   chip, Hopper's distances were SM86's and nowhere longer than Blackwell's.
 
-| model (Q4_K_M) | with `TIE_HOPPER=t` |
+| model (Q4_K_M) | built with `HOPPER=1`, and `TIE_HOPPER=t` |
 |---|---|
 | dense Qwen3 and Qwen3.5 | start, in fast and exact mode |
 | all others | as on a Blackwell card that hasn't run them ([above](#the-sm120-build-blackwell)); not checked for Hopper, but that the engine refuses Qwen3.5-35B-A3B's kind in exact mode |
@@ -2351,7 +2352,7 @@ mode ([what that needs](GPU-CC.md#hopper-h100-and-h200)) and an H200's larger me
 
 #### Trying it on a card
 
-`python3 scripts/gpu/hopper_card.py` writes one file, `build/gpu/hopper-card.pyz`.  It needs an x86-64 Linux machine with an H100
+After `HOPPER=1 sh scripts/gpu/vfio.sh nvidia-linux`, `python3 scripts/gpu/hopper_card.py` writes one file, `build/gpu/hopper-card.pyz`.  It needs an x86-64 Linux machine with an H100
 or H200, NVIDIA's driver from 550 on and Python 3.8.  No root, no CUDA, no container:
 
 ```

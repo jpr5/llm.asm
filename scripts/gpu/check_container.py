@@ -11,6 +11,7 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
   the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names. In an image that
                downloads its model (a fetch row) there is none, and its settings are the pin file's: the address, the
                sha256 and the size, of a PLE table too, and a volume for them
+  the engine   for NVIDIA has no kernels for Hopper (H100, H200): no card has run them (HOPPER=1, scripts/gpu/bm.sh)
   the server   is the one built for a GPU container: its build tags and modules (scripts/dist/check_image.py)
   the notices  NOTICE.TXT, filled in, and the licence texts it names as they are in licenses/
   amd-v710     the five firmware files and LICENSE.amdgpu byte for byte as pinned in gpu/firmware.pins, that licence in
@@ -18,6 +19,7 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
   the labels   version, commit, licences, model
 
 and prints every fault it finds. --model-json writes what scripts/dist/sign.sh attests, from the labels.
+--program FILE: that one thing of the engine alone, of a tie-gpu that scripts/gpu/vfio.sh has built.
 Its own test, without an image: scripts/gpu/test_check_container.py (make test-dist)."""
 import argparse
 import hashlib
@@ -82,6 +84,12 @@ def amd_notice(commit):
         return f.read().replace("@AMD_COMMIT@", commit)
 
 
+def engine_faults(b):
+    """What a tie-gpu must not have: the sm90 pack, by its name in it, or the driver code that starts it"""
+    return ["tie-gpu has %s for Hopper GPUs, which no card has run: it was built with HOPPER=1" % what
+            for mark, what in ((b"sm90\0", "kernels"), (b"Hopper: kernels sm90", "the start")) if mark in b]
+
+
 def problems(image, row, family, version, revision=None):
     """What is wrong with image: {"platforms": [...], "predicates": {type: document}, "config": {...},
     "files": {name: {"mode", "sha256", "text" (of /licenses)}}, "dirs": {name: mode}}"""
@@ -130,6 +138,8 @@ def problems(image, row, family, version, revision=None):
     is_("model/model.gguf", model_pin(row), "the file scripts/dist/pins/%s.tsv pins" % row)
     is_("model/model.gguf", label(NS + "model.sha256"), "what its label says")
     is_("tie-gpu", label(NS + "program-sha256"), "what its label says")
+    if "tie-gpu" in files:
+        bad.extend(engine_faults(files["tie-gpu"].get("bytes", b"")))
     for name, source in TEXTS.items():
         is_("licenses/" + name, sha256_of(os.path.join(ROOT, "licenses", source)), "licenses/" + source)
     if "server" in files:
@@ -213,16 +223,20 @@ def read(ref):
                     if not b:
                         break
                     h.update(b)
-                    if name.startswith("licenses/") or name == "server":
+                    if name.startswith("licenses/") or name in ("server", "tie-gpu"):
                         text += b
                 f["sha256"] = h.hexdigest()
-                f.update({"bytes": text} if name == "server" else {"text": text.decode("utf-8", "replace")})
+                f.update({"bytes": text} if name in ("server", "tie-gpu") else {"text": text.decode("utf-8", "replace")})
     if p.wait():
         sys.exit("check_container.py: crane export failed")
     return image
 
 
 def main():
+    if sys.argv[1:2] == ["--program"] and len(sys.argv) == 3:
+        with open(sys.argv[2], "rb") as f:
+            bad = engine_faults(f.read())
+        sys.exit("\n".join("check_container.py: " + b for b in bad) if bad else 0)
     ap = argparse.ArgumentParser(usage=__doc__.split("\n")[0])
     ap.add_argument("ref")
     ap.add_argument("--row", required=True)

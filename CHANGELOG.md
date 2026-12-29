@@ -13,7 +13,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **The NVIDIA container keeps the start of each prompt for the next request with the same token,** not only with a `prompt_cache_key`.  Whoever has the token can find out by guessing how somebody else's last prompt begins.  If your users mustn't, set `PROMPT_CACHE=key`, or `off` ([docs](server/README.md#the-next-message-of-a-chat)).
 - **The released no-OS images have no prompt at the serial console any more.**  Without a network they say why there and end as `onexit` says; before, they waited at the prompt.  `mode=console` stops with a line, and nothing that is typed there does anything: on x86, Ctrl-D stopped a running server before.  An image that you build yourself still has the prompt ([docs](docs/BAREMETAL.md#without-a-network)).
 - **A `tie` that you installed needs `--server FILE` for `tie replay --engine`,** also when you run it in a checkout.  The one that `make` writes to `build/tie` finds its server by itself, as before.
-
 - **A server image proves by itself what it runs, where its machine can** (below).  If your container already has `--device /dev/tpmrm0` or `/dev/sev-guest`, it now measures its files at the start, which takes longer with a large model, and with a TPM it writes into PCR 15.  `TIE_ATTEST=0` switches it off.
 
 **Security**
@@ -27,6 +26,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - Images that carry their model can't download one.  They had the code for it, but no certificates to do it with.
   - GPU containers have none for Kev models and draft models, which only the CPU images run.
   - ARM64 images have only AWS's NitroTPM in them, the one proof there is on ARM, and nothing for AMD, Intel, Azure and Google.
+- **The NVIDIA containers don't have the kernels for the H100 and H200 any more.**  No card has run them yet.  The container refuses such a GPU, as before, and `TIE_HOPPER=t` doesn't start it now.  If you have such a card and want to try it, build the test yourself ([docs](docs/GPU-OPS.md#trying-it-on-a-card)).
 - A release checks each CPU image, as it already did each GPU container: a file, setting or Go module in it that isn't on the list stops the release.
 - `tie chip` no longer takes a command to run the engine with from `TIE_ENGINE_RUN`.  It was there for our tests.
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.
@@ -73,6 +73,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - A GPU in confidential mode, which is in no release yet, starts its work only when the data for it has arrived, by an order on the card itself ([docs](docs/GPU-CC.md#starting-work)).
 
 **New**
+- **The no-OS images say on the console when the server resets a connection, and why:** a timeout, a full table, an unknown connection, or HTTPS code without memory.  The line has the client's port and no address, and there are at most 16 after a start.  `/v1/internal/boot` counts the connections that the HTTPS code had to end ([docs](docs/BAREMETAL.md#adding-a-network-card-or-cloud)).
 - **The context is as long as the memory allows, without a setting,** in the CPU containers and the no-OS CPU images, as on GPUs.  All requests that run at once can fill theirs at the same time ([docs](server/README.md#slots)).  Gemma 4's memory is counted too, and models that run one request at a time get the memory of the unused slots.
 - **An answer whose request names no length ends with what it has when `REQUEST_TIMEOUT` is over,** with `finish_reason` `length`.  Before, it was thrown away with a 504.  A request that names a length still gets the 504.
 - **More requests wait in line in place of an error:** 32 in the containers (they were 4), 8 in one with less than 2 GiB of memory, and 24 in the no-OS images (they were 16).  Behind a load balancer with several instances a short line is better: `QUEUE_SIZE=4` ([docs](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own)).
@@ -83,6 +84,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **A no-OS image whose address comes late goes on asking for five minutes** before it gives up.
 - **A CPU container with too little memory for its model says so and ends,** with what the model needs and what there is.  Until now the kernel killed the engine while it was loading, again and again.  `ENGINE_ARGS=--no-mem-check` starts it in any case ([docs](server/README.md#too-little-memory)).
 - A server without a token says at its start that requests from one address count as one client: they share kept prompts and turns.  Behind a load balancer set `TRUSTED_PROXIES`.
+- **The NVIDIA container answers up to four requests at a time,** without a setting, on an A10G, L4 or L40S: Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B.  The memory for contexts is shared out, so each request can be
+  shorter than before; `SLOTS=1` gives all of it to one again, and `SLOTS=8` takes more requests.  Exact mode's answers are the same alone and beside others.  In fast mode an answer can differ when others are computed with it
+  ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, and in both modes with a context of up to 32,768 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
 - If you build a no-OS image yourself, you can leave the network, the server and the proofs out of it and use it at the serial console: `make baremetal-min-a64` or `baremetal-min-x86`.  It has run under QEMU only ([docs](docs/BAREMETAL.md#without-a-network)).
@@ -94,13 +98,19 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   ([docs](docs/GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
 - **Exact mode writes faster on an NVIDIA RTX PRO 4500 Blackwell** with the same three and with Qwen4-35B-A3B (UD-IQ4_XS).  The answers are the same, byte for byte.  Gemma 4 26B-A4B writes faster in fast mode
   too ([docs](docs/GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
+- **NVIDIA container with `SLOTS` above 1: a new prompt is read in large parts while others write,** and they write in between.  Until now it was read 64 tokens at a time beside them.  Exact mode's answers stay the same ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
+- NVIDIA container with `SLOTS` above 1: where the context would be under 8,192 tokens for each request, there are fewer slots, and the engine says how many.  Until now it went down to 2,048 tokens.  A smaller `CTX_LEN` keeps the slots ([docs](docs/GPU-OPS.md#the-context-by-itself)).
 
 **Fixed**
+- `tie build --form container --gpu nvidia-ga10x` and `nvidia-ad10x`, the containers without NVIDIA's driver, stopped with an error of the linker (v0.8.7 to v0.9.1).  They build again.  No card has run them since.
 - `tie-metal --ids` refuses token ids that the model doesn't have, and more of them than the context has room for; `-n` no longer takes a number so large that the sum wraps.  The GPU read, and with such an `-n` wrote, past the model's own data.
 - The images without an operating system take a `seed` of 19 digits whole.  They cut off its last digit before, so an answer could differ from the container's.  A whole number that doesn't fit in 64 bits is refused, as the container does.
 - The NVIDIA and AMD engines leave out the soft cap on the logits for a Gemma 4 or Muse Glimmer file that has none.  Before, they applied one of 0.
 - The ARM64 CPU engine and the ARM64 images without an operating system leave out a second copy of the matrix kernels, which nothing used, and the memory that it reserved.
 - The NVIDIA container and image say that they can't run Qwen3-Next, and stop.  Before, they gave another engine's error, and the container's server tried again and again.
+- **NVIDIA container with `SLOTS` above 1, fast mode: the engine could stop** ("no answer from the GPU in 30 s", Xid 13 in the host's log), and everybody's answers ended with an error.  It took a prompt that had one token left to read, while others
+  were being answered.  Exact mode wasn't seen to, and one slot, which is the default in the releases so far, can't.
+- **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, which is the default, weren't affected.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 - The `tie` program's notices name the chat templates in it, and Google's and NVIDIA's certificates.
 

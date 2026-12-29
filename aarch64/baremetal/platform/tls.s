@@ -14,7 +14,7 @@
         .if     T_SIZE != 128 || T_STATE != 0 || T_FLAGS != 4 || T_RX != 64 || T_RX_LEN != 72 || T_TX != 80 || T_TX_LEN != 88 || T_APP + 8 != 104
         .error  "struct Tcb in shared/tls/src/image.rs"
         .endif
-        .if     TS_OPEN != 2 || TF_FIN_RCVD != 1 || TF_ACK_NOW != 8 || TF_DEAD != 16 || TCP_MAX_CONN != 32 || TCP_RAW_SIZE != 131072 || TCP_TX_SIZE != 65536 || TCP_RX_SIZE != 1114112 || TLS_INFO != 91
+        .if     TS_OPEN != 2 || TF_FIN_RCVD != 1 || TF_ACK_NOW != 8 || TF_DEAD != 16 || TCP_MAX_CONN != 32 || TCP_RAW_SIZE != 131072 || TCP_TX_SIZE != 65536 || TCP_RX_SIZE != 1114112 || TLS_INFO != 91 || NS_TLS_MEMORY != 23 || NS_COUNT != 26 || WHY_TLS != 5
         .error  "the constants in shared/tls/src/image.rs"
         .endif
         .ifndef TLS_POOL                        // (a test makes it smaller)

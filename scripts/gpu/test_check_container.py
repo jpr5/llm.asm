@@ -115,6 +115,11 @@ class Check(unittest.TestCase):
         self.finds("amd-v710", "licenses", lambda i: i["config"]["Labels"].update({c.OCI + "licenses": "MIT"}))
         self.finds("nvidia-linux", "not expected: firmware/", lambda i: i["files"].update({"firmware/gc_11_0_3_mec.bin": {"mode": 0o555, "sha256": "0"}}))
 
+    def test_no_hopper(self):
+        for mark in (b"sm90\0", b" MiB free for the model, Hopper: kernels sm90, which"):
+            self.finds("nvidia-linux", "built with HOPPER=1", lambda i: i["files"]["tie-gpu"].update(bytes=b"x" + mark + b"y"))
+        self.assertEqual(c.engine_faults(b"sm86\0sm120\0 sm90 "), [])
+
     def test_every_family(self):
         for family in c.KINDS:
             for said, change in (

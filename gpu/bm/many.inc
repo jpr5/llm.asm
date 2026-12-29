@@ -6,7 +6,8 @@
 ;   many_open     a GENERATE's payload for a slot that has no request: read and checked, its prompt waits its turn
 ;   many_cancel   its request ends before the next pass
 ;   many_step     what each request chose goes out, those that are done end, and one pass of the model runs: a token of
-;                 each request that writes, and beside them a piece of the prompt that came first
+;                 each request that writes, and beside them a piece of the prompt that came first.  A longer rest of that
+;                 prompt is read alone, up to MS_TURN ids, and the others write in the pass after it
 ;   many_prompt   its request ends once its prompt is read
 ;   many_full     a request that ended for its length did so because the context was full
 ;
@@ -26,6 +27,7 @@
 %define MS_STEP         72
 %define MS_SHOW         80
 %define MS_PIECE        88
+%define MS_TURN         96
 
 %define MANY_MAX        16
 %define MANY_PIECE      64              ; a prompt's ids in a pass beside requests that write
@@ -48,7 +50,8 @@
 %define ML_NEW          96              ; u32 1: its slot's cache has not been looked at yet
 %define ML_LPN          100             ; u32 bytes of ML_LP: the log-probabilities of ML_TOK, 0: none asked for
 %define ML_LP           104             ; as FE_LOGPROBS made them while its logits were on the host
-%define ML_SIZE         112
+%define ML_UNSENT       112             ; u32 1: ML_TOK has not gone out (a request that waits while a prompt is read alone keeps it)
+%define ML_SIZE         120
 %define ML_LP_MAX       8192            ; (20 of 16 + 255 bytes and 24)
 %define ML_FREE         0
 %define ML_READS        1
@@ -386,6 +389,7 @@ ml_choose:
     call call_es
 .has:
     mov [rbx+ML_TOK],r13d
+    mov dword [rbx+ML_UNSENT],1
     add rsp,8
     pop r13
     pop r12
@@ -417,6 +421,9 @@ many_step:
 .goes:
     cmp dword [rbx+ML_STATE],ML_WRITES
     jne .out_n
+    cmp dword [rbx+ML_UNSENT],0         ; (it waited: nothing new)
+    je .out_n
+    mov dword [rbx+ML_UNSENT],0
     call ml_send
 .out_n:
     inc ebp
@@ -478,6 +485,20 @@ many_step:
     sub rcx,[rbx+ML_READ]
     cmp dword [rsp],0
     je .alone
+    cmp rcx,MANY_PIECE
+    jbe .beside
+    xor dword [rel g_turn],1            ; more than one piece: turns, the prompt's and theirs
+    jz .theirs
+    mov edi,ecx
+    mov rax,[r15+MS_TURN]
+    call call_es
+    mov dword [rsp],0
+    jmp .is
+.theirs:
+    xor eax,eax
+    jmp .is
+.beside:
+    mov dword [rel g_turn],0
     mov edi,ecx
     mov esi,MANY_PIECE
     mov rax,[r15+MS_PIECE]
@@ -536,6 +557,7 @@ many_step:
     mov rax,[rsp+16]
     add [rbx+ML_DECODE],rax
     mov dword [rbx+ML_TOK],TOK_FAILED
+    mov dword [rbx+ML_UNSENT],1
     test r12d,r12d
     jnz .tok_n
     mov edi,ebp
@@ -555,6 +577,7 @@ many_step:
     test r12d,r12d
     jz .read
     mov dword [rbx+ML_TOK],TOK_FAILED
+    mov dword [rbx+ML_UNSENT],1
     mov dword [rbx+ML_STATE],ML_WRITES
     jmp .done
 .read:
@@ -587,6 +610,7 @@ many_step:
 section .data
 align 4
 g_nslots:       dd 1
+g_turn:         dd 0                    ; 1: the last pass was a prompt's alone, while others wait to write
 section .bss
 alignb 8
 g_ms:           resq 1                  ; the runtime's ops_slots

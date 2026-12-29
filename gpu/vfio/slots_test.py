@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""slots_test.py TIE_GPU MODEL.gguf [--slots N] [--card | --fails] [--exact|--fast]
+"""slots_test.py TIE_GPU MODEL.gguf [--slots N] [--card [--sure] | --fails] [--exact|--fast]
 
 Several requests at a time in the GPU container's worker (tie-gpu --slots N: gpu/vfio/worker.asm serve_many, gpu/bm/many.inc)
 over the worker protocol (aarch64/DESIGN.md, "Slots").  Without a GPU TIE_GPU is a test's build whose GPU is none
 (scripts/gpu/test_slots_worker.sh): its tokens mean nothing, and what is checked is each request's frames.  --card, on a GPU:
-the answers too, against each request alone; in exact mode they have to be the same tokens.
+the answers too, against each request alone; in exact mode they have to be the same tokens.  --sure: in fast mode too (a
+test's model, whose tokens hang on the ones before them alone: test_slots_server.sh).
 
   READY says N slots
   together   requests that come one after another, of all lengths: each gets its own TOKEN frames in its own slot, as many as it
@@ -13,7 +14,7 @@ the answers too, against each request alone; in exact mode they have to be the s
              never fatal, and nobody else notices
   cancel     one of them, while it writes and while its prompt is read; the slot takes a new request at once
   max_tokens 0, the context full, PROMPT's ids, SCORE alone in a slot other than 0
-  kept       (OWNER, gpu/bm/runtime/ops/prefix.inc) a slot's next prompt of the same owner starts behind what its last one there began
+  kept       (CTX=1536: a prompt that takes several passes, so that one can be cancelled between them)  (OWNER, gpu/bm/runtime/ops/prefix.inc) a slot's next prompt of the same owner starts behind what its last one there began
              with too, also when that was read in pieces beside others; not another slot's, not another owner's, not nobody's
   end        EOF: a DONE for each, exit 0; a damaged header: DONEs, ERROR 2, exit 5
   --fails    (a build with -DNULL_FAIL) the GPU doesn't answer the first pass, the second and so on, while some write, one's prompt
@@ -153,7 +154,7 @@ def main():
         os.write(9, b"\0")
         os.set_inheritable(9, True)
     n = int(a[a.index("--slots") + 1]) if "--slots" in a else 4
-    card, mode = "--card" in a, "--fast" if "--fast" in a else "--exact"
+    card, sure, mode = "--card" in a, "--sure" in a, "--fast" if "--fast" in a else "--exact"
     prog, model = os.path.abspath(a[0]), os.path.abspath(a[1])
     w = Worker(prog, model, n, mode)
     vocab, ctx, eos = w.ready[1], w.ready[2], set(w.ready[5:7])
@@ -191,7 +192,7 @@ def main():
             w.send(gen(1, ids, m))
             w.take(g, g[1].over)
             same += g[1].ids == ends[k].ids and g[1].text == ends[k].text
-        check("together: the tokens each has alone", same == len(reqs) or mode == "--fast", "%d of %d" % (same, len(reqs)))
+        check("together: the tokens each has alone", same == len(reqs) or mode == "--fast" and not sure, "%d of %d" % (same, len(reqs)))
         ids, m = some(50), 24
         g = {s: Got() for s in range(n)}
         for s in range(n):
@@ -302,7 +303,7 @@ def main():
         w.send(gen(0, some(3), 0))                         # (nobody's: nothing of it is left)
         got[0] = Got()
         w.take(got, got[0].over)
-    check("kept: a prompt cancelled in its pieces: what was read of it", not wrong and (most > 0 or mode == "--fast"), str(wrong[:1] or most))
+    check("kept: a prompt cancelled in its pieces: what was read of it", not wrong and (most > 0 or mode == "--fast" or ctx < 1200), str(wrong[:1] or most))
     tokens = []
     for owner, scored in ((A, False), (None, False), (A, False), (A, False), (A, True)):
         if scored:

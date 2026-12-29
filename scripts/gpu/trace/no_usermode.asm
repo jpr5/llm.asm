@@ -8,11 +8,16 @@
 ; build's then, with 32 GB.
 ; -DNEWER -DHOPPER (link.sh gpu90): the Blackwell driver code answers -24 too, and
 ; the driver calls the GPU a GH100; the tracing NVRM is the SM90 build's, with 80 GB.
+; -DNO_SM90 too: for a tie-gpu without the SM90 build, which stops there; no tracing NVRM.
 bits 64
 default rel
 global gpu_init
 %ifdef HOPPER
+%ifdef NO_SM90
+%define OTHER   v120_g_gpu
+%else
 %define OTHER   v90_g_gpu
+%endif
 %define FB_GIB  80
 %define STEP    -24
 global v120_gpu_init, gpu_arch

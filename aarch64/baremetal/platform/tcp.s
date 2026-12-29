@@ -40,10 +40,11 @@
         .equ    CLOSE_MAX_NS,   10000000000     // a closed connection has this long to take what is queued
         .equ    COOKIE_SHIFT,   36              // a SYN cookie's time slot: 2^36 ns, 69 s; this one and the last are good
         .equ    MSS_ENTRIES,    6
+        .equ    RST_LINES,      16              // resets that the console tells of after a start: nobody gets more out of it
 
         .text
         .global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
-        .global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port
+        .global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port, g_tcp_why
         .ifdef BM_TLS
         .global tcp_reset
         .endif
@@ -199,8 +200,46 @@ tcp_xmit:
         ldr     w9, [x19, #T_FLAGS]
         and     w9, w9, #~TF_ACK_NOW
         str     w9, [x19, #T_FLAGS]
-        LEAVE
+        tbz     w20, #2, 3f
+        mov     x0, x19
+        bl      tcp_tell
+3:      LEAVE
         .size tcp_xmit, . - tcp_xmit
+
+// tcp_tell(x0 = tcb): a line on the console about the reset just sent, for the first
+// RST_LINES of them after a start: the client's port, how far its connection was, and
+// why (g_tcp_why, set by whoever ends it). Not its address: the cloud keeps the console.
+        .type tcp_tell, %function
+tcp_tell:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+        LDG     w9, g_tcp_told
+        cmp     w9, #RST_LINES
+        b.hs    1f
+        add     w9, w9, #1
+        STG     w9, g_tcp_told
+        KPUTS   "tcp: reset sent: client port "
+        ldrh    w0, [x19, #T_PEER_PORT]
+        rev16   w0, w0
+        bl      kputu
+        KPUTS   ", connection "
+        ldr     w9, [x19, #T_STATE]
+        ADRL    x10, tcp_states
+        ldr     x0, [x10, x9, lsl #3]
+        bl      kputs
+        KPUTS   ", "
+        LDG     w9, g_tcp_why
+        ADRL    x10, tcp_whys
+        ldr     x0, [x10, x9, lsl #3]
+        bl      kputs
+        KPUTS   "\n"
+1:      STG     wzr, g_tcp_why
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size tcp_tell, . - tcp_tell
         .ltorg
 
 // tcp_arm(x19 = tcb): (re)start the retransmission timer. Clobbers x0, x9-x12.
@@ -586,7 +625,13 @@ tcp_input:
         NSTAT   NS_TCP_PEER_FULL                // send again once one of its connections ends
         b       .Lti_ret
 
+.Lti_refuse_number:
+        mov     w9, #WHY_NUMBER
+        b       .Lti_refuse_as
 .Lti_refuse:                                    // RST for a segment nobody owns
+        mov     w9, #WHY_UNKNOWN
+.Lti_refuse_as:
+        STG     w9, g_tcp_why
         NSTAT   NS_TCP_NOCONN
         ADRL    x19, g_tcp_scratch              // a throwaway record for tcp_xmit
         ldr     w9, [x21, #12]
@@ -678,7 +723,7 @@ tcp_input:
         ldr     w9, [x19, #T_SND_UNA]
         add     w9, w9, #1
         cmp     w27, w9
-        b.ne    .Lti_refuse                     // acknowledges a SYN-ACK we never sent: RST
+        b.ne    .Lti_refuse_number              // acknowledges a SYN-ACK we never sent: RST
         str     w9, [x19, #T_SND_UNA]           // our SYN is acknowledged
         mov     w9, #TS_OPEN
         str     w9, [x19, #T_STATE]
@@ -998,6 +1043,8 @@ tcp_take_record:
         neg     x0, x22                         // none: 0, or -1
         cbz     x13, 9f
 36:     NSTAT   NS_TCP_EVICTED
+        mov     w9, #WHY_FULL
+        STG     w9, g_tcp_why
         mov     x19, x13
         mov     x0, x19
         bl      tcp_reset                       // (says nothing for a handshake)
@@ -1099,6 +1146,8 @@ tcp_timers:
         cmp     x9, x10
         b.lo    3f
 2:      NSTAT   NS_TCP_GIVEN_UP
+        mov     w9, #WHY_TIMEOUT
+        STG     w9, g_tcp_why
         mov     x0, x19
         bl      tcp_reset
         b       .Ltt_next
@@ -1112,6 +1161,8 @@ tcp_timers:
         cmp     w9, #MAX_BACKOFF
         b.ls    4f
         NSTAT   NS_TCP_GIVEN_UP
+        mov     w9, #WHY_TIMEOUT
+        STG     w9, g_tcp_why
         mov     x0, x19
         bl      tcp_reset
         b       .Ltt_next
@@ -1120,6 +1171,8 @@ tcp_timers:
         cmp     w9, #SYN_RETRIES
         b.ls    41f
         NSTAT   NS_TCP_GIVEN_UP
+        mov     w9, #WHY_TIMEOUT
+        STG     w9, g_tcp_why
         mov     x0, x19
         bl      tcp_reset
         b       .Ltt_next
@@ -1162,7 +1215,8 @@ tcp_timers:
         .size tcp_timers, . - tcp_timers
         .ltorg
 
-// tcp_reset(x0 = tcb): send RST and mark the connection dead
+// tcp_reset(x0 = tcb): send RST and mark the connection dead. g_tcp_why: why, for the
+// console; 0 again after it
         .type tcp_reset, %function
 tcp_reset:
         stp     x29, x30, [sp, #-32]!
@@ -1180,7 +1234,8 @@ tcp_reset:
         mov     w1, #(F_RST | F_ACK)
         mov     x3, #0
         bl      tcp_xmit
-1:      bl      tcp_kill
+1:      STG     wzr, g_tcp_why                  // (nothing was sent: nor is it the next one's)
+        bl      tcp_kill
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -1296,6 +1351,8 @@ tcp_send_all:
         cmp     x10, x11
         b.lo    2f
         NSTAT   NS_TCP_GIVEN_UP
+        mov     w9, #WHY_TIMEOUT
+        STG     w9, g_tcp_why
         mov     x0, x19
         bl      tcp_reset
         b       8f
@@ -1319,10 +1376,31 @@ tcp_send_all:
 mss_table:      .hword 536, 1220, 1360, 1440, 1460, 8960   // the MSS a cookie can say
 s_tcp_hdr:      .asciz "\r\nX-TIE-TCP-Peer-Cap: "
 s_tcp_one:      .asciz "1"
+s_state0:       .asciz "none"
+s_state1:       .asciz "in its handshake"
+s_state2:       .asciz "open"
+s_why0:         .asciz "ended by the server: a stop, or an answer that nobody read"
+s_why1:         .asciz "timeout"
+s_why2:         .asciz "table full"
+s_why3:         .asciz "unknown connection"
+s_why4:         .asciz "a wrong number in the handshake"
+s_why5:         .asciz "the TLS code gave up in the handshake: no memory"
+s_why6:         .asciz "the TLS code gave up in the handshake: no random number"
+s_why7:         .asciz "the TLS code gave up in the handshake: other"
+s_why8:         .asciz "the TLS code gave up after the handshake: no memory"
+s_why9:         .asciz "the TLS code gave up after the handshake: no random number"
+s_why10:        .asciz "the TLS code gave up after the handshake: other"
+
+        .data
+        .balign 8
+tcp_states:     .quad s_state0, s_state1, s_state2      // TS_*
+tcp_whys:       .quad s_why0, s_why1, s_why2, s_why3, s_why4, s_why5, s_why6, s_why7, s_why8, s_why9, s_why10
 
         .bss
         .balign 16
 g_tcp_port:     .quad 0                         // listen port, network byte order
+g_tcp_why:      .word 0                         // WHY_*, for the next reset
+g_tcp_told:     .word 0                         // lines about resets so far
 g_cookie_slot:  .quad 0                         // the last time slot in which a SYN cookie was sent, + 1
 g_tcp_scratch:  .skip T_SIZE
 g_tcbs:         .skip TCP_MAX_CONN * T_SIZE

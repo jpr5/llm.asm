@@ -3521,10 +3521,14 @@ ctx_best:
     mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK  ; (rows_fit's to say)
 .min:
 %endif
-    cmp rbx,2048
+    mov ecx,2048
+%ifdef OPS_SLOTS
+    call sl_floor                       ; several requests at a time: more for each of them
+%endif
+    cmp rbx,rcx
     jae .r
 %ifdef OPS_SLOTS
-    call sl_fewer                       ; not even that for so many requests at a time: for fewer
+    call sl_fewer                       ; not that many for so many requests at a time: for fewer
     mov rbx,[rsp+16]
     jnc .again
 %endif

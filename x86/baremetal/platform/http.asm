@@ -55,7 +55,7 @@ extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api
 extern api_busy, api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
 extern g_unprot, g_tcp_cap_off, g_tcp_hdr, wd_start, g_wd_beat
-extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
+extern g_cfg, g_net_ip, g_tcp_port, g_tcp_why, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 %ifdef BM_ATTEST
 extern attest_http, asks_receipt, g_md_attest_open, g_md_disk_token
 global attest_take
@@ -472,6 +472,7 @@ http_conn:
     mov     rcx, READ_TIMEOUT_S * 1000000000
     cmp     rax, rcx
     jb      .ret
+    mov     dword [rel g_tcp_why], WHY_TIMEOUT
     mov     rdi, rbx
     call    tcp_abort
     jmp     .ret

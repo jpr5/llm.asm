@@ -327,7 +327,17 @@
 .equ    NS_TCP_COOKIE_WAIT, 21          // cookie peers' segments dropped without RST (no record free,
                                         // or not the first one); the client sends them again
 .equ    NS_TCP_PEER_FULL, 22            // SYNs (and cookie ACKs) dropped: the peer holds its share (the TCP per-peer cap)
-.equ    NS_COUNT,       23
+.equ    NS_TLS_MEMORY,  23              // the TLS code gave a connection up (shared/tls/src/image.rs): no memory,
+.equ    NS_TLS_RANDOM,  24              // no random number,
+.equ    NS_TLS_OTHER,   25              // anything else
+.equ    NS_COUNT,       26
+// why the server resets a connection (g_tcp_why, tcp.s)
+.equ    WHY_SERVER,     0               // a stop, or an answer that nobody read
+.equ    WHY_TIMEOUT,    1
+.equ    WHY_FULL,       2               // its record went to another client
+.equ    WHY_UNKNOWN,    3               // no such connection
+.equ    WHY_NUMBER,     4               // an ACK in the handshake for what we didn't send
+.equ    WHY_TLS,        5               // the TLS code gave up in its handshake: 5 to 7 as NS_TLS_*, 8 to 10 after it
 // NSTAT n: count one. Clobbers x16, x17.
 .macro  NSTAT n
         adrp    x16, g_net_stat + 8 * \n

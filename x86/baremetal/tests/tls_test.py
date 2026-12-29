@@ -29,7 +29,8 @@ https is what the others don't ask:
   tiny         (the same) four streams while ten strangers send records of one byte: the
                same text, not much later
   memory       (--small-efi: an image whose connections get 8 KB instead of 96) a long
-               record ends its connection, 100 times, and nothing else
+               record ends its connection, 100 times, and nothing else; so does a hello that takes
+               more than that to read, and the console and a counter say so
 """
 import argparse, errno, http.server, itertools, json, multiprocessing, os, random, re, select, socket, ssl, subprocess, sys, tempfile, threading, time, types
 
@@ -544,8 +545,36 @@ def memory(args):
     port = bm_test.free_port()
     m = bm_test.Machine(a, CFG, 1, None, net_port=port)
     ended = good = 0
+    many = context()                            # a hello that is all right, and takes more memory to read than a connection has
+    many.set_alpn_protocols(["protocol-%04d" % i for i in range(1000)])
+
+    def hellos(n):
+        ports, fine = [], 0
+        for _ in range(n):
+            s = plain_connect(("127.0.0.1", port), timeout=60)
+            ports.append(s.getsockname()[1])
+            try:
+                wrap(s, many).close()
+            except OSError:                     # (QEMU's network makes an end of the image's reset)
+                pass
+            else:
+                check("a hello for which there is no memory: refused", False, "the handshake went on")
+            s.close()
+            fine += post(port, "/healthz", None, method="GET", timeout=60)[0] == 200
+        return ports, fine
+
+    def gave_up():
+        return json.loads(post(port, "/v1/internal/boot", None, method="GET")[2])["nic"]["tls_gave_up_no_memory"]
+
+    def told():
+        return re.findall(r"tcp: reset sent: client port (\d+), connection (.*), (.*?)\r?\n", m.serial().decode("latin1"))
     try:
         m.wait_for(b"http: listening")
+        ports, fine = hellos(8)
+        lines, n = told(), gave_up()
+        check("out of memory in 8 handshakes: each is reset, the next client is answered", fine == 8, "(%d answered)" % fine)
+        check("the console says so, with the client's port", lines == [(str(p), "open", "the TLS code gave up in the handshake: no memory") for p in ports], lines[:2])
+        check("and the counter", n == 8, "(tls_gave_up_no_memory %d)" % n)
         for _ in range(100):
             try:
                 post(port, "/v1/chat/completions", {"messages": [U("x" * 20000)]}, timeout=60)
@@ -554,6 +583,14 @@ def memory(args):
             good += post(port, "/healthz", None, method="GET", timeout=60)[0] == 200
         check("out of memory: the connection ends, the next one is answered", ended == good == 100 and b"*** " not in m.serial(),
               "(%d ended, %d answered)" % (ended, good))
+        lines = told()
+        check("no more than 16 lines of it on the console", len(lines) == 16 and
+              all(re.fullmatch("the TLS code gave up (in|after) the handshake: no memory", l[2]) for l in lines[8:]),
+              "" if len(lines) == 16 else lines)    # (in: the request came together with the handshake's last word)
+        n = gave_up()
+        _, fine = hellos(20)
+        check("nor any after 20 more, which are counted", len(told()) == 16 and gave_up() == n + 20 and fine == 20,
+              "(%d lines, tls_gave_up_no_memory %d, was %d)" % (len(told()), gave_up(), n))
     finally:
         m.close()
 

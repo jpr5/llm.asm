@@ -530,8 +530,9 @@ The program is `gpu/bm/linux/family.asm`: upstream's `nvrm.o`, which speaks
 the kernel driver's ioctls, under the GPU engine and worker described below.
 It takes the first GPU, by PCI address, that the container may open, one
 per container, and sizes the context by the memory the driver reports free.
-One request at a time, unless you ask for more with `SLOTS`, for example `-e SLOTS=8`
-([which models](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); the server queues the rest. On Kubernetes:
+Up to four requests at a time with Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B, one with the others; each has a
+context of its own.  `-e SLOTS=8` asks for more, `-e SLOTS=1` leaves the
+whole context to one ([which models](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); the server queues the rest. On Kubernetes:
 [docs/kubernetes.md](../docs/kubernetes.md), "NVIDIA GPUs".
 
 Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver
@@ -548,8 +549,8 @@ with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100 or T4
 is not supported: the engine says so and does not start.  An H100 or H200 is
-refused too, because no card has run its kernels yet; `TIE_HOPPER=t` starts it
-for a test ([docs](../docs/GPU-OPS.md#the-sm90-build-hopper)).
+refused too: no card has run TIE's kernels for it yet, so the container has none.
+You can build one that has them, for a test ([docs](../docs/GPU-OPS.md#the-sm90-build-hopper)).
 
 ### Images that download their model
 

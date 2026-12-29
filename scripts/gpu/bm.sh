@@ -81,6 +81,8 @@ esac
 case $https$dir in
 -httpslinux | -httpscc | -httpsamd) echo "bm.sh: NOOS_HTTPS=1 is for an image: $fam is none" >&2; exit 2 ;;
 esac
+case ${HOPPER:-0} in 0 | 1) ;; *) echo "bm.sh: HOPPER is 1 or 0" >&2; exit 2 ;; esac
+[ "${HOPPER:-0}" = 0 ] || [ "$dir" = linux ] || { echo "bm.sh: HOPPER=1 is for nvidia-linux" >&2; exit 2; }
 out=$top/build/gpu/bm/$fam$https
 src=$top/build/gpu/bm-src
 rm -rf "$src" "$out"
@@ -171,9 +173,10 @@ blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end)
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
 blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
 fi
-# on NVIDIA's own driver a Volta GPU (Tesla V100), a Blackwell and a Hopper one
-# too: the op runtime with the sm70, sm120 and sm90 packs, three more blobs, which
-# the engine takes when the family says so
+# on NVIDIA's own driver a Volta GPU (Tesla V100) and a Blackwell one too: the op
+# runtime with the sm70 and sm120 packs, two more blobs, which the engine takes when
+# the family says so. HOPPER=1: the sm90 pack as well, for a test on an H100 or H200
+# (docs/GPU-OPS.md, "The SM90 build"); what we ship has none, since no card has run it
 if [ "$dir" = linux ]; then
 	sh "$top/scripts/gpu/ops_sm70.sh" > "$out/ops_sm70.log"
 	cp "$top/build/gpu/ops_sm70/tops.blob" "$out/tops70.blob"
@@ -184,11 +187,13 @@ if [ "$dir" = linux ]; then
 	cp "$top/build/gpu/ops_sm120/tops.blob" "$out/tops120.blob"
 	blobsyms="$blobsyms -DBLOB120_FILE='$out/tops120.blob'$(opsyms BLOB120 "$top/build/gpu/ops_sm120/tops.elf")"
 	objcopy --prefix-symbols=v120_ "$top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$out/nvrm_v120.o"
+	if [ "${HOPPER:-0}" = 1 ]; then
 	# and Hopper's, which start with TIE_HOPPER=t alone
 	sh "$top/scripts/gpu/ops_sm90.sh" > "$out/ops_sm90.log"
 	cp "$top/build/gpu/ops_sm90/tops.blob" "$out/tops90.blob"
 	blobsyms="$blobsyms -DBLOB90_FILE='$out/tops90.blob'$(opsyms BLOB90 "$top/build/gpu/ops_sm90/tops.elf")"
 	objcopy --prefix-symbols=v90_ "$top/build/gpu/ops_sm90-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$out/nvrm_v90.o"
+	fi
 	nasm -Werror -f elf64 -I"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/" "$top/gpu/bm/linux/arch.asm" -o "$out/arch.o"
 fi
 
@@ -207,6 +212,7 @@ bmb_image() { # [nasm options]: that driver with TIE's hook
 }
 if [ "$dir" = linux ]; then
 	famflags="-I$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/"
+	[ "${HOPPER:-0}" = 0 ] || famflags="$famflags -DWITH_SM90"
 elif [ -n "${GB20X_SIM:-}" ] && [ "$dir" = gb20x ]; then
 	# a test build (scripts/gpu/test_gb20x.sh): upstream's simulated GPU behind
 	# QEMU's edu device, made-up firmware, GSP.DAT for its disk beside it

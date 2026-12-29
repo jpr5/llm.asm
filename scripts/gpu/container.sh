@@ -117,7 +117,13 @@ if [ "$fam" = amd-v710 ]; then
 	sed "s|@AMD_COMMIT@|$(awk '$1 == "amd-commit" { print $2 }' "$top/gpu/firmware.pins")|" "$top/licenses/notices/amd-firmware.txt" >> "$ctx/licenses/NOTICE.TXT"
 	fwcopy="COPY --chmod=0555 firmware/ /firmware/"         # (the directory too: root without a capability has to enter it)
 fi
+slots=1
 if [ "$fam" = nvidia-linux ]; then
+	# as imagebuild/gpu.go gpuSlots, which knows the file's architecture; here it goes by the name
+	case $(basename "$WEIGHTS" | tr A-Z a-z) in
+	*qwen3-*a3b*) ;;
+	*qwen3-[0-9]*b*|*gpt-oss-20b*|*gemma-4-12b*|*gemma-4-26b*) slots=4 ;;
+	esac
 	form=gpu-container-linux
 	who='# NVIDIA'"'"'s device nodes are open to every user
 USER 65532:65532'
@@ -196,7 +202,7 @@ $modelcrc
 COPY licenses/ /licenses/
 $who
 ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast $modelenv \\
-    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv
+    MODEL_NAME=$name CTX_LEN=auto SLOTS=$slots WORKERS=1$fwenv
 $volume
 EXPOSE $HTTP_PORT
 LABEL io.github.jpr5.tie.form="$form" io.github.jpr5.tie.gpu-family="$fam" \\

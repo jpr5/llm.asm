@@ -1038,6 +1038,10 @@ enc_again:
     mov rbx,rdi
     mov [rel g_cur],rbx
     mov word [rbx+GRA_WFI+2],0
+    xor eax,eax                         ; side by side, as it was laid out: a decode graph recorded since has cleared this
+    cmp dword [rbx+GRA_LANES],3
+    sete al
+    mov [rel enc_forks],eax
     mov eax,[rbx+GRA_SLOT0]
     add eax,[rbx+GRA_N]
     sub eax,DYN_SLOT0

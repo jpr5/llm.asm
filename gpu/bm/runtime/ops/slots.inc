@@ -28,12 +28,15 @@
 %define SL_HEAD         96              ; last), which gets the token
 %define SL_FAST_MIN     33              ; fast mode: the kernels that give attention's rows as float32 take so many
 %define SL_FLD          8               ; state fields of a call at most
+%define SL_LEAST        8192            ; positions that each of several requests has at least; where they don't fit, there are fewer
+%define SL_TURN         512             ; ids of a prompt that are read alone while others wait to write, and so many more
+%define SL_TURN_REST    128             ; when the prompt ends with them
 %define SL_Q            2               ; calls recorded together, row by row (RoPE and its attention: one kernel in fast mode)
 
 extern ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n, ops_rows_x
 extern enc_prof_buf, enc_side, enc_lane, ops_lane, ops_side_part, ops_side_q8e, ops_lanes_off, x_q8e_n, hl_lanes, hl_lane, hl_among, x_list_rows
 global sl_n, sl_lists, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
-global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
+global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_turn, sl_kept
 %ifdef SL_FITS                          ; (scripts/gpu/slots_fits.asm)
 global sl_fits, sl_pos, sl_cur, sl_who, sl_ids, sl_sig, g_pos
 %endif
@@ -47,12 +50,13 @@ sl_keep:        dd 0                    ; the host's: 1: a pass keeps each row's
 global ops_slots
 align 8
 ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end, sl_pc_ids
-                dq sl_select, sl_step, sl_show, sl_piece
+                dq sl_select, sl_step, sl_show, sl_piece, sl_turn
 section .rodata
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
 s_sl_few:       db "ops: requests at a time: ", 0
-s_sl_few2:      db ", as many as fit with 2048 tokens each", 10, 0
+s_sl_few2:      db ", as many as fit with ", 0
+s_sl_few3:      db " tokens each", 10, 0
 s_sl_shared:    db "@attention.shared_kv_layers", 0
 s_sl_fit:       db "ops: a pass that doesn't fit: too many requests or rows, one twice, or one past its context", 10, 0
 
@@ -104,6 +108,7 @@ sl_fin:         resd SL_MAX
 sl_sig:         resd 1 + SL_MAX * 2     ; the graph that stays: requests, each one's name and regime
 sl_sig2:        resd 1 + SL_MAX * 2     ; the one asked for
 sl_sig_dyn:     resd 1                  ; ops_dyn_n as it was recorded (0: none stays)
+sl_least:       resd 1                  ; what sl_floor said for several
 sl_kept:        resd 1                  ; passes that ran a graph again
 
 section .text
@@ -176,6 +181,18 @@ sl_times:
     pop rax
 .r: ret
 
+; sl_floor() -> rcx: a context that a request has at least where there are several: SL_LEAST positions, or as many as the
+; model has or were asked for (g_ctx_lim).  2048 for one alone.  Keeps the rest
+sl_floor:
+    mov ecx,2048
+    cmp dword [rel sl_n],2
+    jb .r
+    mov ecx,SL_LEAST
+    cmp rcx,[rel g_ctx_lim]
+    cmova rcx,[rel g_ctx_lim]
+    mov [rel sl_least],ecx
+.r: ret
+
 ; sl_fewer() -> CF clear: one request at a time fewer, or CF set: it's one already
 sl_fewer:
     cmp dword [rel sl_n],2
@@ -199,6 +216,10 @@ sl_said:
     adc edi,0                           ; (0: one)
     call say_dec
     lea rdi,[rel s_sl_few2]
+    call say
+    mov edi,[rel sl_least]
+    call say_dec
+    lea rdi,[rel s_sl_few3]
     call say
     add rsp,8
 .r: ret
@@ -1270,6 +1291,20 @@ sl_piece:
     cmova eax,esi
     cmp eax,edx
     cmova eax,edx
+    ret
+
+; sl_turn(edi = tokens a prompt still has) -> eax: how many it reads alone before the others write again.  In fast mode a
+; whole chunk at least: only those are kept for the prompt's next one (prefix.inc)
+sl_turn:
+    mov eax,SL_TURN
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .n
+    mov edx,[rel g_chunk_max]
+    cmp eax,edx
+    cmovb eax,edx
+.n: lea edx,[rax+SL_TURN_REST]
+    cmp edi,edx
+    cmovbe eax,edi
     ret
 
 ; sl_fits(edi = writers) -> eax 1: the pass asked for fits: requests there are, none of them twice, no

@@ -17,7 +17,8 @@
 #            --fast|--exact --worker; its launches' symbols are in
 #            build/gpu/ops_sm70/tops.elf
 #   gpu120   the same on a Blackwell GPU (build/gpu/ops_sm120/tops.elf)
-#   gpu90    the same on a Hopper GPU, with TIE_HOPPER=t (build/gpu/ops_sm90/tops.elf)
+#   gpu90    the same on a Hopper GPU (HOPPER=1 scripts/gpu/vfio.sh nvidia-linux first), with TIE_HOPPER=t
+#            (build/gpu/ops_sm90/tops.elf). Without HOPPER=1: the program that we ship, which refuses such a GPU
 #   gpu86    the same on an A10G or a 4090 (build/gpu/ops/tops.elf)
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
@@ -40,6 +41,8 @@ v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70 | gpu70) v02="-DQMD_V02 -DNO_SM
 nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SHORT:+-DTRACE_SHORT} ${TRACE_GUARD:+-DTRACE_GUARD} ${TRACE_FB_MB:+-DTRACE_FB_MB=$TRACE_FB_MB} -DTRACE_SMS=${TRACE_SMS:-$sms} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 [ -z "${NVRM_OBJ:-}" ] || cp "$NVRM_OBJ" "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
+# (nothing, or the driver code of a tie-gpu built with HOPPER=1)
+v90=$top/build/gpu/bm/nvidia-linux/nvrm_v90.o; [ -f "$v90" ] || v90=
 case $1 in
 ops)
 	o=$top/build/gpu/ops; d=$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build
@@ -68,23 +71,30 @@ gpu70)
 	objcopy --prefix-symbols=v70_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$b/nvrm_v70.o $b/nvrm_v120.o $b/nvrm_v90.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+		$b/nvrm_v70.o $b/nvrm_v120.o $v90 $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu120)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	objcopy --prefix-symbols=v120_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$b/nvrm_v120.o $b/nvrm_v70.o $b/nvrm_v90.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+		$b/nvrm_v120.o $b/nvrm_v70.o $v90 $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu86)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	$L $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o $b/nvrm_v90.o $b/arch.o ;;
+		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o $v90 $b/arch.o ;;
 gpu90)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
+	if [ -z "$v90" ]; then	# (it launches nothing: nothing to trace)
+		nasm -f elf64 -DNEWER -DHOPPER -DNO_SM90 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
+		$LD -static -nostdlib -z noexecstack -z muldefs -o "$2" $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+			$b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o
+		echo "trace: $2 (gpu90, without kernels for it)"
+		exit 0
+	fi
 	objcopy --prefix-symbols=v90_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER -DHOPPER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
-		$b/nvrm_v90.o $b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+		$v90 $b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 *) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120, gpu90, gpu86)" >&2; exit 2 ;;
 esac
 case $1$ada in

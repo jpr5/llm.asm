@@ -83,7 +83,7 @@ endpoints:
     status: tested
     text: "System, developer, user and assistant messages rendered as the file's template does; earlier answers lose their reasoning. `reasoning_effort` sets the reasoning level, `think` shows the reasoning. Run through the server image with the real file as linux/arm64 (Apple Mac)."
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"reasoning_effort":"low","max_tokens":256}'
 sizing:

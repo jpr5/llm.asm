@@ -107,7 +107,8 @@
     pip install torch transformers peft safetensors sentencepiece jinja2 numpy
     git clone --depth 1 --branch #{BYO_LLAMA_CPP} https://github.com/ggml-org/llama.cpp.git
     cmake -S llama.cpp -B llama.cpp/build && cmake --build llama.cpp/build --target llama-quantize -j 8
-    V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)")   # newest release
+    # the newest release
+    V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)")
     git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git
     OS=$(uname -s | sed 's/Darwin/macos/; s/Linux/linux/') CPU=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
     curl -fL -o .venv/bin/tie.new #{r['release_url']}/download/$V/tie-$OS-$CPU

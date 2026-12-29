@@ -89,7 +89,7 @@ endpoints:
     status: tested
     text: OpenAI chat completions, as for every model.
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"Write a Python function that reverses a string."}],"max_tokens":256}'
 sizing:

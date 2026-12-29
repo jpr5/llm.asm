@@ -110,7 +110,7 @@ endpoints:
     status: tested
     text: "The file's template for the conversation, thinking off. One request at a time. Run through the 4B server image as linux/arm64 (Apple Mac); the 30B-A3B not through the server yet."
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
     answer_label: "The 4B's answer:"

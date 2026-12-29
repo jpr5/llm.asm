@@ -96,7 +96,7 @@ endpoints:
     status: untested
     text: OpenAI chat completions, as for every model.
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"model":"qwen3-next-80b-a3b","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 sizing:

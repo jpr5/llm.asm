@@ -141,7 +141,7 @@ endpoints:
     status: tested
     text: "Chat in each file's own format (Llama 3.1+, Qwen2.5, DeepSeek-R1). The server stops when the model ends its turn."
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
     answer_label: "Every file in the table answers:"
@@ -153,7 +153,7 @@ endpoints:
       model's probability that landed on your options. Here Qwen2.5-0.5B put only 6% on "yes" and "no", so its
       0.65 for "yes" is weak evidence. Reword the prompt, or use a bigger model, until the mass is high.
     code: |-
-      curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+      curl -s http://localhost:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
         -d '{"input": "The invoice is three weeks overdue.", "questions": [{"id": "late", "prompt": "Is a payment late?", "type": "bool"}]}'
 sizing:
   - model: Qwen2.5-0.5B, Llama-3.2-1B

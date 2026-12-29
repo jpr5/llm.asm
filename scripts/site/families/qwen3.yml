@@ -164,8 +164,6 @@ container:
   image_size: the model plus a few MB
   docker_status: tested
   k8s_status: tested
-  aci_status: tested
-  vm_status: tested
   docker_gotchas:
     - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine and no server: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` gives you a chat in the terminal."
     - "For embeddings or reranking, run `server-qwen3-embedding-0.6b-q8_0` or `server-qwen3-reranker-0.6b-q8_0` the same way: see [`/v1/embeddings`](#post-v1-embeddings) and [`/v1/rerank`](#post-v1-rerank)."
@@ -195,16 +193,16 @@ structured:
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
-    text: "OpenAI chat completions. `stream: true` gives server-sent events. Existing OpenAI clients work with the base URL `http://$HOST:8080/v1`."
+    text: "OpenAI chat completions. `stream: true` gives server-sent events. Existing OpenAI clients work with the base URL `http://localhost:8080/v1`."
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
   - path: POST /v1/decide
     status: tested
     text: "Questions with a fixed set of answers, scored in one pass. `bool` questions answer yes or no; `options` lists the allowed answers."
     code: |-
-      curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/decide -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' -d '{
         "input": "My card was charged twice for the same order and nobody answers my emails. I want my money back.",
         "questions": [
@@ -225,8 +223,7 @@ endpoints:
       TOKEN=$(openssl rand -hex 24)
       docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
       until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
-      HOST=localhost
-      curl -s http://$HOST:8080/v1/embeddings -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/embeddings -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"input": ["Paris is the capital of France.", "Berlin is in Germany."], "dimensions": 1024}'
   - path: POST /v1/rerank
@@ -236,8 +233,7 @@ endpoints:
       TOKEN=$(openssl rand -hex 24)
       docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
       until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
-      HOST=localhost
-      curl -s http://$HOST:8080/v1/rerank -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/rerank -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"query": "capital of France", "documents": ["Berlin is in Germany.", "Paris is the capital of France."], "top_n": 1}'
     answer: |-
@@ -245,7 +241,7 @@ endpoints:
   - path: GET /v1/models, /readyz, /metrics
     status: tested
     text: "The model id (`qwen3-0.6b`, `qwen3-1.7b`, `qwen3-embedding-0.6b` or `qwen3-reranker-0.6b`), readiness (200 once loaded, no token needed) and Prometheus metrics."
-    code: 'curl -s http://$HOST:8080/v1/models -H "Authorization: Bearer $TOKEN"'
+    code: 'curl -s http://localhost:8080/v1/models -H "Authorization: Bearer $TOKEN"'
 sizing:
   - model: Qwen3-0.6B
     memory: 1 GB

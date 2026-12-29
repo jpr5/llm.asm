@@ -159,7 +159,7 @@ endpoints:
     status: tested
     text: "System, user and assistant messages in Gemma 4's turns; earlier answers lose their thought channels, as the file's template does. The server stops at `<turn|>`. Run with the 8-bit file on an Apple M5 Max (ARM64)."
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
     answer_label: "The answer, from the command line and the server alike:"
@@ -168,7 +168,7 @@ endpoints:
     status: untested
     text: Scored decisions, as on the [Qwen3 page](/models/qwen3/#call).
     code: |-
-      curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+      curl -s http://localhost:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
         -d '{"input": "The invoice is three weeks overdue.", "questions": [{"id": "late", "prompt": "Is a payment late?", "type": "bool"}]}'
 sizing:
   - model: gemma-4-12B-it, Q8_0

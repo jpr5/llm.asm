@@ -542,9 +542,11 @@ another company's products; the endpoint path and the model name
 
 ## Concurrency, timeouts, cancellation
 
-Each engine runs `SLOTS` requests at once, 4 by default ([Slots](#slots)),
-where its build and model allow it, otherwise one; [Workers](#workers) runs
-several engines. Further requests wait in a FIFO queue of `QUEUE_SIZE`; when it is full the server answers 503 with `Retry-After`.
+Each engine runs `SLOTS` requests at once, 4 by default, where the model allows it. **Many run one at a
+time whatever `SLOTS` says:** on a CPU every file with 4-bit weights (Q4_K_M, Q4_0), Qwen3.5 and Gemma 4, among others
+([Slots](#slots)), and an NVIDIA container that comes with `SLOTS=1`. `asmllm_workers_up` in `/metrics` is the number that there is.
+[Workers](#workers) runs several engines. Further requests wait in a line of `QUEUE_SIZE`, 32 by default (8 in a
+container with less than 2 GiB of memory); when it is full the server answers 503 with `Retry-After`.
 `REQUEST_TIMEOUT` covers queueing and generation (504, or an error event in
 a stream; an answer that names no length ends with what it has). When the client disconnects or the timeout fires, the server sends
 the worker a CANCEL frame for the request's slot; the worker checks for it
@@ -586,10 +588,11 @@ a quarter of it, or 64 MiB if that is more, and one client half.
   connection carries up to 100 requests at a time.
 
 A body is read and decoded only while the request holds one of
-`MAX_PENDING` places (by default workers × `SLOTS` + `QUEUE_SIZE`); the
+`MAX_PENDING` places (by default workers × `SLOTS` + 4); the
 place is given back once the request is parsed and reaches the queue.
-Without a place the request is answered 503 `server_busy` with
-`Retry-After`, its body unread. Before decoding, the body's shape is
+Without a place it waits for one, its body unread, for 10 seconds at most. As many as `QUEUE_SIZE` wait
+like that; the next one is answered 503 `server_busy` with
+`Retry-After`. Before decoding, the body's shape is
 checked without building anything: at most 64 levels of nesting,
 `MAX_BODY_BYTES`/64 objects and arrays, `MAX_BODY_BYTES`/4 values and
 `MAX_BODY_BYTES`/256 (at least 4096) elements in one array unless they are
@@ -702,18 +705,17 @@ one of 64, but with 64 clients and a queue of 64 a request waited up to
 38 s before it started ([Under load](#under-load)). So the choice is
 between a quick 503 and a long wait.
 
-- **Several instances behind a load balancer: keep it short** (the default,
-  4). A full instance answers 503 `queue_full` with `Retry-After` at once,
+- **Several instances behind a load balancer: make it short** (`QUEUE_SIZE=4`). A full instance answers 503 `queue_full` with `Retry-After` at once,
   the client or balancer tries another instance, and nothing piles up
   behind a busy one. Scale on queue depth ([deploy/aws/README.md](../deploy/aws/README.md#scaling)).
-- **One instance, nothing in front of it: make it long** (for example 32 or
-  64). Clients wait instead of failing and retrying. Set `REQUEST_TIMEOUT`
+- **One instance, nothing in front of it: leave it long** (the default,
+  32). Clients wait instead of failing and retrying. Set `REQUEST_TIMEOUT`
   (which covers the wait in the queue) and the clients' own timeouts above
   the longest wait you expect: about the queue length times one request's
   time. A request still waiting when `REQUEST_TIMEOUT` ends gets 504.
 
-The waiting requests cost the server next to nothing: a goroutine and the
-request body each.
+A waiting request keeps its prompt in memory, at most about three times
+`MAX_BODY_BYTES` (1 MiB): 32 of the largest take less than 100 MiB, ordinary chats next to nothing.
 
 ## Slots
 
@@ -951,7 +953,7 @@ Every flag has an environment variable; the flag wins.
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
-| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
+| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, as with a Q4_K_M file on a CPU, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | `auto` | the context in tokens, engine `-c`. `auto`, `0` or empty: as many as the memory allows for every slot at once, up to the model's own maximum ([how](#slots)); 8192 with `WORKERS` above 1 or a draft model. A number is lowered to the model's maximum and to what the memory holds of the KV cache ([USAGE.md](../docs/USAGE.md#context-length)). `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
 | `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
@@ -960,7 +962,7 @@ Every flag has an environment variable; the flag wins.
 | `-draft-adapt` | `DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `DRAFT_K` every pass |
 | | `TIE_DRAFT` | off | Qwen4 in the NVIDIA GPU container: tokens drafted with the model's own layer, the same answers sooner ([docs](../docs/QWEN4.md#drafting)); `1` to turn on |
 | | `TIE_KEEP_MB` | what's free | the NVIDIA GPU container in exact mode: how many MiB of converted weights it may keep on the card to read prompts faster ([docs](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16)). Set it, or `0` for none, when several containers share a card |
-| `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
+| `-queue` | `QUEUE_SIZE` | 32 | waiting requests; 8 in a container with less than 2 GiB of memory |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole one may take beyond its time at 16 KiB a second |
 | `-shutdown-timeout` | `SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
@@ -968,7 +970,7 @@ Every flag has an environment variable; the flag wins.
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
 | `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work, or else of one whose client has taken nothing of its answer for 2 seconds |
-| `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
+| `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more wait, then get 503 (0: workers × `SLOTS` + 4) |
 | `-answer-memory` | `ANSWER_MEMORY` | 0 | bytes that all answers together may keep until their clients have them, at least 1048576 (0: 256 MiB, or an eighth of the container's memory limit if that is less) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 4096 | the most tokens of an answer whose request names no `max_tokens`, 1..8192; the context's end cuts it too, and so does `REQUEST_TIMEOUT` |
@@ -1189,7 +1191,7 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 - Generated tokens: at most 8192 per request, and generation stops when the
   context is full.
 - Up to `SLOTS` requests at a time per engine where it has slots, otherwise
-  one ([Slots](#slots)); `WORKERS` runs several engines in one container
+  one, as with every Q4_K_M file on a CPU ([Slots](#slots)); `WORKERS` runs several engines in one container
   ([Workers](#workers)), or run more containers.
 - `/v1/systemone`: see its own [limits](#limits-of-v1systemone).
 

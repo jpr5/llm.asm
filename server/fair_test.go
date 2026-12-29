@@ -278,7 +278,8 @@ func TestOneClientCantKeepOthersOut(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	// ---- the places for bodies
+	// ---- the places for bodies (nobody waits for one: TestPlacesWait)
+	s.pending.line = 0
 	var half []chan string
 	for i := range 3 {
 		_, g := send("198.51.100.1", whole[:20], len(whole))

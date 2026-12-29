@@ -1168,7 +1168,7 @@ api_chat:
 %define JF_OVER         8               ; its answer buffer filled, or it stalled: reset
 %define JF_DEFER        16              ; a structured stream, or one with a receipt: its head waits for the first token
 %define OUT_SIZE        4194304         ; the largest answer (as RESP_SIZE of http.asm)
-%define DEF_QUEUE       16              ; half the connections; a one-slot model still takes 6 at once
+%define DEF_QUEUE       24              ; with 4 running it leaves 4 of the 32 connections for health checks
 %define SEND_STALL_NS   10000000000     ; a client may leave its send buffer full this long
 
 ; api_init(): two answer buffer pairs per engine slot, the queue limit

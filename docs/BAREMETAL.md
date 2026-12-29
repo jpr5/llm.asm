@@ -141,7 +141,7 @@ default.  With anything else in one of these four, or in `queue`, `port` or `sto
 | `name` | engine's id | model id reported by the API |
 | `max_tokens` | 4096 (console: 128) | completion length when the request has none; the end of the context cuts it too |
 | `slots` | 4 | chat requests the engine runs at once, 1 to 16 ([Requests at once](#requests-at-once)); a model without batched decode runs one |
-| `queue` | 16 | chat requests that may wait for a slot; one more is answered 503 (half of the 32 connections, so health checks still get in) |
+| `queue` | 24 | chat requests that may wait for a slot; one more is answered 503.  With 4 running that leaves 4 of the 32 connections, so health checks still get in |
 | `prompt` | | console mode: answer this prompt once, then exit |
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
@@ -227,7 +227,7 @@ advances one token in one batched step, each weight matrix read once for
 all of them. Each request gets the bytes it would get alone, streamed or
 not, chunk for chunk; the console says how many slots the engine has:
 
-    http: slots 4, queue 16
+    http: slots 4, queue 24
 
 A model without batched decode (Qwen3.5, 4-bit weights, an ARM CPU without
 i8mm) has one slot: its requests run one after the other. A Qwen3.5 model

@@ -68,7 +68,7 @@ either only when asked to.
 | authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`) | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
-| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 16) waiting, then 503; 32 connections, 16 per client address (the TCP per-peer cap) | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
+| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 24) waiting, then 503; 32 connections, 16 per client address (the TCP per-peer cap) | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
 ## What is defended
 

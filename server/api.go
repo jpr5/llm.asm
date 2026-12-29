@@ -55,7 +55,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
-		pending: newPlaces(pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
+		pending: newPlaces(pendingLimit(cfg), cfg.QueueSize), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
 	if cfg.AnswerMemory == 0 {
 		cfg.AnswerMemory = answerMemory(cgroupMemFiles)
 	}
@@ -1192,6 +1192,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info.stream = p.stream
+	raw, req = nil, chatRequest{} // a request that waits keeps its prompt alone
 
 	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {

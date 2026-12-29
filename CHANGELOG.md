@@ -75,6 +75,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **New**
 - **The context is as long as the memory allows, without a setting,** in the CPU containers and the no-OS CPU images, as on GPUs.  All requests that run at once can fill theirs at the same time ([docs](server/README.md#slots)).  Gemma 4's memory is counted too, and models that run one request at a time get the memory of the unused slots.
 - **An answer whose request names no length ends with what it has when `REQUEST_TIMEOUT` is over,** with `finish_reason` `length`.  Before, it was thrown away with a 504.  A request that names a length still gets the 504.
+- **More requests wait in line in place of an error:** 32 in the containers (they were 4), 8 in one with less than 2 GiB of memory, and 24 in the no-OS images (they were 16).  Behind a load balancer with several instances a short line is better: `QUEUE_SIZE=4` ([docs](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own)).
 - **On NVIDIA, a chat's next message is read from where the last one ended, with any OpenAI client.**  Until now a request had to carry a `prompt_cache_key`.  The answers are the same, byte for byte ([docs](server/README.md#the-next-message-of-a-chat)).
 - **A no-OS image whose address comes late goes on asking for five minutes** before it gives up.
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, and in both modes with a context of up to 32,768 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).

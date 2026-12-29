@@ -52,7 +52,7 @@ type Config struct {
 	QueueSize          int
 	MaxConns           int            // open connections (connlimit.go)
 	TrustedProxies     []netip.Prefix // load balancers whose X-Forwarded-For names the client (client.go)
-	MaxPending         int            // requests that may be read and parsed at once; 0: Workers*Slots+QueueSize
+	MaxPending         int            // requests that may be read and parsed at once; 0: Workers*Slots+pendingBodies
 	RequestTimeout     time.Duration
 	ShutdownTimeout    time.Duration
 	StartupTimeout     time.Duration
@@ -215,8 +215,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 0, "context length (KV cache) in tokens; 0 or auto: as long as the memory allows for every slot at once, up to the model's own; a number is lowered to the model's own and to what the free memory holds of its KV cache; READY and /v1/models report it. Not given, with -workers above 1 or a draft model: 8192, since several engines load at once and none sees what the others will take")
 	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
-	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
-	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
+	num(&c.QueueSize, "queue", "QUEUE_SIZE", defaultQueue(cgroupMemFiles), "requests that may wait for the engine (8 in a container with less than 2 GiB)")
+	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; as many as the queue holds wait for that, more are answered 503 unread (0 = workers*slots + 4)")
 	num(&c.MaxConns, "max-connections", "MAX_CONNECTIONS", 2048, "open connections; one more takes the place of the one that has waited longest without a request in work")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&answers, "answer-memory", "ANSWER_MEMORY", 0, "bytes that all answers together may keep in memory until their clients have them; one answer may take a quarter of it, or 64 MiB if that is more, and one client half (0 = 256 MiB, or an eighth of the container's memory if that is less)")

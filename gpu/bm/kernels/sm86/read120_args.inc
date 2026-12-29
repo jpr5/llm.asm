@@ -26,6 +26,7 @@ section .text
 
 ; r8_mode(rdi = the file's architecture, ecx = its width, esi = the GPU's SMs, edx = 1 in confidential mode): PM_R8 in
 ; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t, and for Qwen3.5's mixtures
+; and Qwen4
 global r8_mode
 r8_mode:
     and dword [rel ops_mode],~PM_R8
@@ -39,6 +40,8 @@ r8_mode:
     movzx eax,ax
     jmp .q
 .q35:
+    cmp eax,'4exp'                      ; "qwen4exp": the same, and its Q5_K and Q6_K matrices
+    je .moe
     and eax,0xffffff
     cmp eax,'35m'                       ; "qwen35moe": its attention and its delta rule (r8_p_att256, r8_p_delta; its matrices are
     je .moe                             ; in Q8_0), on an RTX PRO 4500 or with TIE_FAST=t
@@ -531,7 +534,21 @@ r8_p_delta:                             ; more than 32 tokens; p_delta_pf: value
     cmp dword [rdi+OPA_ROWS],32
     jbe .r
     cmp dword [rdi+DTA_NV],R8_HEADS
-    jbe p_delta_pf
+    ja .r
+    cmp dword [rdi+OPA_A3+12],NO_ACT    ; (Qwen4's: r8_p_delta4)
+    je p_delta_pf
+.r: ret
+r8_p_delta4:                            ; [beta | alpha] rows, and A6 to have the gates in
+    xor eax,eax
+    cmp qword [rel r8_wy],0
+    je .r
+    cmp dword [rdi+OPA_ROWS],32
+    jbe .r
+    cmp dword [rdi+DTA_NV],R8_HEADS
+    ja .r
+    call p_delta_q4
+    test eax,eax
+    jnz p_delta_pf
 .r: ret
 ; the gates, a record for each head and 32 tokens, then the states through the records
 r8_delta:
@@ -557,8 +574,16 @@ r8_delta:
     lea ecx,[r12-1]
     mov [rdi+QA(0x24)],ecx
     mov r15,[rel r8_wy]
+    cmp dword [rbx+OPA_A3+12],NO_ACT
+    jne .q4
     mov [rdi+QA(0x28)],r15
     mov qword [rdi+QA(0x30)],0
+    jmp .g
+.q4:                                    ; k_fx_q4_lgates: the logarithms, sigmoid(beta) into A6, the rows
+    mov [rdi+QA(0x00)],r15
+    A64 0x08, [rbx+OPA_A3_VA+24]
+    A64 0x28, [rbx+OPA_A3_VA+16]
+.g:
     add eax,127
     shr eax,7
     mov [r13+12*4],eax
@@ -573,7 +598,11 @@ r8_delta:
     A64 0x08, [rbx+OPA_IN2_VA]
     A64 0x10, [rbx+OPA_A3_VA]
     mov [rdi+QA(0x18)],r15
-    A64 0x20, [rbx+OPA_A3_VA+16]
+    mov rax,[rbx+OPA_A3_VA+16]          ; sigmoid(beta)
+    cmp dword [rbx+OPA_A3+12],NO_ACT
+    je .b
+    mov rax,[rbx+OPA_A3_VA+24]
+.b: mov [rdi+QA(0x20)],rax
     mov eax,[rel ops_ctx+OC_MAX_CHUNK]  ; the records are behind the logarithms, one a token and head
     imul rax,r12
     lea r15,[r15+rax*4]

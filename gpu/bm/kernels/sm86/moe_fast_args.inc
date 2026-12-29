@@ -1,7 +1,7 @@
 ; ============================================================================
 ; kernels/sm86/moe_fast_args.inc - when fast mode takes moe_fast.inc's kernels
 ; ============================================================================
-; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, or a mixture of Qwen3.5's or 3.6's in fast mode, on an RTX PRO 4500 (82 SMs),
+; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, a Qwen4, or a mixture of Qwen3.5's or 3.6's in fast mode, on an RTX PRO 4500 (82 SMs),
 ; which has run them, or with the rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
 ; which has a switch of its own.  Nor in confidential mode, where no card has run them.  FX_OFF (PACK_DEFS=-DFX_OFF): never, to compare.  Keeps the registers
 fx_on:
@@ -20,6 +20,8 @@ fx_on:
     cmp dword [rel g_arch_buf+4],'oss'
     je .ran
     cmp dword [rel g_arch_buf+4],'a4'   ; Gemma 4
+    je .ran
+    cmp dword [rel g_arch_buf+4],'4exp' ; Qwen4
     je .ran
     cmp dword [rel g_arch_buf+4],'35mo' ; Qwen3.5's and 3.6's mixtures
     jne .r
@@ -43,6 +45,8 @@ fx_many:
     je fx_on
     cmp dword [rbx+OPA_WT],WT_Q4_K
     je fx_on
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je fx_on
     test dword [rel ops_mode],PM_FTEST
     jnz fx_on
 .no:
@@ -58,12 +62,13 @@ p_fx_mm_o:                              ; FX_ROWS tokens or more of rows of 64 k
     xor eax,eax
     ret
 
-p_fx_q35:                               ; gate and up in Q4_K, down in Q4_K or Q5_K; h's rows fit the scratch
+p_fx_q35:                               ; gate and up in the row's type (Q4_K, IQ4_XS), down in Q4_K or Q5_K; h's rows fit the scratch
     call fx_on
     jz .no
     cmp dword [rdi+OPA_ROWS],FX_ROWS
     jb .no
-    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    mov eax,[rdi+OPA_WT]
+    cmp [rdi+OPA_WT1],eax
     jne .no
     cmp dword [rdi+OPA_WT2],WT_Q5_K
     je .t
@@ -157,6 +162,8 @@ x_fx_glu:
     jz .not
     cmp dword [rbx+OPA_WT],WT_Q4_K
     je .q4
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je .iq4
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     jne .not
     cmp qword [rbx+OPA_W1],0
@@ -168,6 +175,10 @@ x_fx_glu:
 .not:
     or eax,1
     ret
+.iq4:                                   ; Qwen4's: silu(gate) up
+    cmp dword [rbx+MOA_ACT],0
+    jne .not
+    jmp .go
 .q4:                                    ; Gemma's and Qwen's: gelu(gate) up, silu(gate) up
     cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
     je .go
@@ -185,11 +196,16 @@ x_fx_glu:
     jz .r
     cmp dword [rbx+OPA_WT],WT_MXFP4
     je .mx
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je .iq
     cmp dword [rbx+OPA_WT],WT_Q4_K
     jne .q8
     cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
     je .ge
     QNEW k_fx_glu_q4g_si, 254, 0x8000, 128, FX_CFG, 0
+    jmp .new
+.iq:
+    QNEW k_fx_glu_iq4_si, 254, 0x8000, 128, FX_CFG, 0
     jmp .new
 .ge:
     QNEW k_fx_glu_q4g_ge, 254, 0x8000, 128, FX_CFG, 0
@@ -249,6 +265,8 @@ x_fx_glu:
     mov rax,[rel xm_xs]
     cmp dword [rbx+OPA_WT],WT_Q4_K
     je .ahead
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je .ahead
     mov [rdi+0x1d0],rax
     mov rax,[rbx+MOA_BG]
     mov [rdi+0x1d8],rax
@@ -274,3 +292,95 @@ x_fx_glu:
     mov rax,r15
     cmp eax,eax
     ret
+
+; one token's experts of Qwen4: gate and up with exact mode's kernel for IQ4_XS rows (an RTX PRO 4500: 19 us a layer, upstream's
+; k_moe_gate_up_swiglu_iq4xs 29), then silu(gate) up as floats and upstream's down matrix
+p_fx_q4_1:
+    call fx_on
+    jz .no
+    call p_mg
+    test eax,eax
+    jz .no
+    jmp p_xmg                           ; (A4 and its room)
+.no:
+    xor eax,eax
+    ret
+fx_q4_1:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,16
+    mov rbx,rsi
+    mov r12,rdx
+    mov r15,rcx
+    mov edi,[rbx+OPA_WT]
+    mov esi,[rbx+OPA_K]
+    call moe_row_bytes
+    mov [rsp+4],eax                     ; (x_mg.gu's frame)
+    lea rdi,[r15+256]
+    mov rax,[rbx+OPA_W]
+    call x_mg.gu
+    mov rax,[rbx+OPA_W1]
+    mov [rdi+0x1c0],rax
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+0x1b8],ecx
+    add ecx,ecx
+    mov [rdi+0x188],ecx
+    add ecx,15
+    shr ecx,4
+    mov edx,[rbx+MOA_USED]
+    QG r15, ecx, edx, 1
+    QNEW k_fx_q4_act, 32, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+OPA_A3_VA]
+    mov [rdi+0x168],rcx
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+0x170],ecx
+    add ecx,255
+    shr ecx,8
+    mov edx,[rbx+MOA_USED]
+    QG rax, ecx, edx, 1
+    mov r13,[rbx+OPA_IN2_VA]            ; ids, then their weights
+    mov eax,[rbx+MOA_USED]
+    lea r14,[r13+rax*4]
+    call mg_down_accum
+.r: add rsp,16
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+p_fx_bf16:                              ; Qwen4's BF16 and Q6_K matrices as Q8_0 rows
+    call fx_on
+    mov eax,0
+    jz .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+; fx_w8(rbx = a tensor's record) -> ZF clear: a matrix of Qwen4 that fast mode reads as the Q8_0 rows that exact mode has of it: BF16, and
+; Q6_K but for the vocabulary's: a token's are read faster so (an RTX PRO 4500 wrote 150 tokens a second instead of 148).  Its Q5_K ones aren't
+fx_w8:
+    call fx_on
+    jz .r
+    cmp dword [rel g_arch_buf+4],'4exp'
+    jne .no
+    cmp dword [rbx+TR_TYPE],WT_BF16
+    je .y
+    cmp dword [rbx+TR_TYPE],WT_Q6_K
+    jne .no
+    cmp qword [rbx+TR_NE1],65535
+    jbe .y
+.no:
+    cmp esp,esp
+    ret
+.y: test esp,esp
+.r: ret

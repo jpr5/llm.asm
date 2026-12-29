@@ -255,12 +255,14 @@ func (s *shape) blackwell() string {
 	switch {
 	case s.arch == "gemma4" && s.dim == 2816 && s.onlyTypes("F32", "Q4_K", "Q5_1", "Q8_0"):
 		return "fast and exact mode, on an RTX PRO 4500 alone"
+	case s.arch == "qwen4exp" && slices.Contains(s.types, "IQ4_XS") && s.onlyTypes("F32", "F16", "BF16", "IQ4_XS", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
+		return "fast and exact mode, on an RTX PRO 4500 alone"
 	case s.arch == "qwen35moe" && s.onlyTypes("F32", "Q4_K", "Q6_K"):
 		return "fast mode, on an RTX PRO 4500 exact mode too"
 	case s.arch == "qwen35moe" && s.onlyTypes("F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
 		return "fast and exact mode, on an RTX PRO 4500 alone"
 	case s.arch != "qwen3" && s.arch != "qwen35" || !s.onlyTypes("F32", "Q4_K", "Q6_K"):
-		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are, and the UD-Q4_K_M files of Gemma 4 26B-A4B and Qwen3.6-35B-A3B)"
+		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are, the UD-Q4_K_M files of Gemma 4 26B-A4B and Qwen3.6-35B-A3B, and the UD-IQ4_XS file of Qwen4-35B-A3B)"
 	}
 	return "fast and exact mode"
 }

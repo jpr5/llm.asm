@@ -192,10 +192,6 @@ md_token:
         .ifdef BM_TLS
         bl      md_public
         .endif
-        LDG     x0, g_md_buf                    // nothing of the answer stays in memory
-        mov     w1, #0
-        ldr     x2, =BUF_SIZE
-        bl      k_memset
         cbz     w27, .Lnone
         ADRL    x9, g_md_token
         str     x9, [x19, #CFG_TOKEN]
@@ -243,7 +239,12 @@ md_token:
         udiv    x0, x0, x9
         bl      kputu
         KPUTS   " ms)\n"
-        ADRL    x0, g_md_req
+        LDG     x0, g_md_buf                    // nothing of the answers stays in memory, whatever
+        cbz     x0, 91f                         // came of them
+        mov     w1, #0
+        ldr     x2, =BUF_SIZE
+        bl      k_memset
+91:     ADRL    x0, g_md_req
         mov     w1, #0
         mov     x2, #REQ_MAX
         bl      k_memset

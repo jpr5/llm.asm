@@ -41,6 +41,9 @@ CLI and --chat REPL (make test-worker-a64, make test-worker-x86):
              equal with and without the mask path, the same at -t 1, a
              refused schema's ERROR 14 message is the reference's, errors
              of the block; --grammar-out writes the ids (x86 vs ARM)
+  vocab      a model whose tokens don't fit the request: a grammar that allows
+             none of the ids it can generate ends with ERROR 16, and the worker
+             serves on (--arch qwen35, whose files say which ids those are)
   fuzz       random malformed / truncated / oversized / mutated frames; the
              process must answer with ERROR/DONE frames or exit 0 or 5,
              never die by a signal or hang
@@ -78,6 +81,7 @@ S_EOS, S_MAX, S_CTX, S_CANCEL, S_ERROR, S_SCORED, S_POINTED = 1, 2, 3, 4, 5, 6, 
 D_CTX_RESET, D_KV_DISCARDED = 1, 2
 (E_FRAME, E_VERSION, E_TOO_LARGE, E_TYPE, E_FIELD, E_SEGMENT, E_TOKEN,
  E_PROMPT_LEN, E_EMPTY, E_PROTOCOL, E_TRUNCATED) = range(1, 12)
+E_FAILED = 16
 EXIT_WORKER = 5
 MAX_PAYLOAD = 1 << 20  # largest frame the engine reads (W_MAX_REQUEST)
 # Qwen3 ids (.asmbin v1 / v2). --arch qwen35 replaces VOCAB, EOS and the
@@ -838,6 +842,41 @@ def g_grammar(cfg):
                 f.write(",".join(map(str, ids)) + "\n")
 
 
+HDR_TOKENIZER, HDR_ARGMAX_LIMIT = 64, 212         # .asmbin header: u64 offset, v3's u32
+
+
+class Changed:
+    """a copy of a model file, its bytes changed by fn(bytearray), for a with block"""
+    def __init__(self, cfg, model, fn):
+        with open(os.path.join(cfg.models, model), "rb") as f:
+            b = bytearray(f.read())
+        fn(b)
+        self.f = tempfile.NamedTemporaryFile(suffix=".asmbin")
+        self.f.write(b)
+        self.f.flush()
+
+    def __enter__(self):
+        return self.f.name
+
+    def __exit__(self, *a):
+        self.f.close()
+
+
+def g_vocab(cfg):
+    prompt = [seg_tokens([5, 6, 7])]
+    if cfg.arch == "qwen35":
+        def one_id(b):                            # id 0 alone can be generated: neither "{" nor the end of text
+            struct.pack_into("<I", b, HDR_ARGMAX_LIMIT, 1)
+        with Changed(cfg, S1, one_id) as path:
+            w = Worker(cfg, path).start()
+            for kw in (dict(), dict(temp=0.9, seed=3), dict(top_n=5), dict(temp=0.9, seed=3, top_n=5)):
+                r = w.request(prompt, max_tokens=8, grammar=(1, b""), **kw)
+                check(r["kind"] == "error" and r["code"] == E_FAILED and r["ids"] == [], "no token allowed %s: %r" % (kw, r))
+                r = w.request(prompt, max_tokens=3)
+                check(r["kind"] == "done" and r["ids"] == [0, 0, 0], "the request after it: %r" % r)
+            check(w.stop() == 0, "worker exit")
+
+
 def g_fuzz(cfg):
     rng = random.Random(cfg.seed)
     bases = [
@@ -1434,6 +1473,7 @@ def g_q4(cfg):
 GROUPS = [("ready", g_ready), ("single", g_single), ("session", g_session), ("continue", g_continue),
           ("limits", g_limits), ("cancel", g_cancel), ("errors", g_errors), ("score", g_score), ("logprobs", g_logprobs),
           ("point", g_point), ("grammar", g_grammar),
+          ("vocab", g_vocab),
           ("fuzz", g_fuzz),
           ("q4", g_q4)]
 

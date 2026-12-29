@@ -284,6 +284,7 @@
 .equ    START_AGAIN,    3               // engine_start: not now, call again after engine_step
 .equ    GEN_BAD_SCHEMA, 4               // the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 .equ    GEN_NOT_FINITE, 5               // an infinity or a NaN in the model's output (docs/EXACT.md)
+.equ    GEN_FAILED,     6               // the answer could not go on: no usable token
 .equ    MAX_SLOTS,      16
 .equ    BM_DEF_SLOTS,   4               // slots= absent (DEF_SLOTS of the engines)
 .equ    MEM_PER_SLOT,   0x900000        // 2 answer buffers of api.s (OUT_SIZE + CONTENT_SIZE)

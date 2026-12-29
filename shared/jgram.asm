@@ -3476,7 +3476,8 @@ jg_check:
     pop     rbx
     ret
 
-; jg_accept(rdi = arena, esi = id) -> rax = 0, or 1: refused (dead from here)
+; jg_accept(rdi = arena, esi = id) -> rax = 0, or 1: refused (dead from here).
+; Text of more than MAX_TOKLEN bytes is refused: H_EV holds the events of that many.
 ; r13 = bytes, r14 = left, r15d = the depth before the byte, ebp = 1: white space in front of the arguments
 jg_accept:
     push    rbx
@@ -3504,6 +3505,8 @@ jg_accept:
     jz      .bad
     cmp     dword [rbx + H_PROG], 0
     jne     .prog
+    cmp     r14, MAX_TOKLEN
+    ja      .bad
 .f: test    r14, r14
     jz      .ok
     movzx   edi, byte [r13]
@@ -3536,11 +3539,14 @@ jg_accept:
     jmp     .ok
 .q: inc     r12d
     cmp     r12d, [rbx + H_LEX]
-    jne     .p
+    jne     .text
     cmp     dword [rbx + H_DEPTH], 1
     je      .bad
     lea     r13, [s_quote]
     mov     r14d, 1
+.text:
+    cmp     r14, MAX_TOKLEN
+    ja      .bad
 .p: test    r14, r14
     jz      .ok
     mov     r15d, [rbx + H_DEPTH]

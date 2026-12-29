@@ -2017,6 +2017,9 @@ worker_main:
     mov     edi, WE_NOT_FINITE          ; ERROR in place of DONE
     cmp     dword [rel w_stop], WS_NOT_FINITE
     je      .err
+    mov     edi, WE_FAILED
+    cmp     dword [rel w_stop], WS_FAILED
+    je      .err
 
     ; DONE: {u32 stop, flags, n_prompt, n_gen, u64 prefill_ns, decode_ns,
     ;        u32 ctx_pos, max_seq}
@@ -2464,6 +2467,8 @@ run_tokens:
 .decode_lp:
     cmp     r14, -1
     je      .not_finite
+    cmp     r14, -2
+    je      .no_token
     cmp     r15, rbx
     jae     .stop_max
     ; Stop on EOS (<|im_end|> or <|endoftext|>)
@@ -2757,9 +2762,15 @@ run_tokens:
     cmp     dword [rel opt_worker], 0
     je      .not_finite_exit
     mov     dword [rel w_stop], WS_NOT_FINITE
+.drop:
     xor     r13d, r13d
     mov     qword [rel g_chat_pos], 0
     jmp     .rt_worker_ret
+    ; The request's grammar allows no token of the model (only a worker has
+    ; grammars): the same, with ERROR WE_FAILED.
+.no_token:
+    mov     dword [rel w_stop], WS_FAILED
+    jmp     .drop
 .not_finite_exit:
     mov     edi, 2
     lea     rsi, [rel msg_err_finite]
@@ -4977,6 +4988,9 @@ ws_after:
     mov     esi, WS_NOT_FINITE          ; the logits were not finite
     cmp     r13, -1
     je      .fin
+    mov     esi, WS_FAILED              ; the grammar allows no token
+    cmp     r13, -2
+    je      .fin
     mov     [rel w_tag], r12d
     mov     [rbx + SL_TOK], r13
     mov     esi, WS_MAX_TOKENS
@@ -5022,8 +5036,8 @@ ws_after:
     pop     rbx
     ret
 
-; void ws_finish(edi slot, esi stop reason): DONE for the slot (WS_NOT_FINITE:
-; that ERROR in its place), the pages of
+; void ws_finish(edi slot, esi stop reason): DONE for the slot (WS_NOT_FINITE,
+; WS_FAILED: that ERROR in its place), the pages of
 ; the KV blocks it wrote given back (madvise MADV_DONTNEED: the next request
 ; reads zeros), the slot free.
 ws_finish:
@@ -5037,9 +5051,13 @@ ws_finish:
     call    ws_slot_ptr
     mov     rbx, rax
     mov     [rel w_tag], r12d
+    mov     edi, WE_FAILED
+    cmp     r13d, WS_FAILED
+    je      .error
     cmp     r13d, WS_NOT_FINITE
     jne     .done
     mov     edi, WE_NOT_FINITE
+.error:
     call    w_send_error
     jmp     .sent
 .done:
@@ -5990,7 +6008,7 @@ d_1e6:          dq 1000000.0
 d_1e9:          dq 1000000000.0
 w_err_tab:
     dq      w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
-    dq      w_e14, w_e15
+    dq      w_e14, w_e15, w_e16
 w_temp_max:     dd 100.0                ; max temperature
 
 w_one:          dd 1.0
@@ -6010,6 +6028,7 @@ w_e12:          db "out of memory", 0
 w_e13:          db "slot busy", 0
 w_e14:          db "invalid schema", 0
 w_e15:          db "the model's output is not finite", 0
+w_e16:          db "the model has no usable token here", 0
 
 
 flg_m:          db "-m", 0

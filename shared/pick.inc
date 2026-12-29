@@ -257,6 +257,8 @@ pick_finite:
 ; Greedy argmax when PK_TEMP <= 0.0f, else temperature + top-p sampling.
 ; -1, and no token, when a logit is not finite: checked before the bias and
 ; before the grammar's mask, whose -inf is legal.
+; -2, and no token, when the grammar allows none of the ids the engine can
+; generate (its end of text may be one of the others).
 ; ----------------------------------------------------------------------------
 pick_token:
     push    rbx
@@ -344,7 +346,8 @@ pick_tee:                               ; (rbx = record)
 ; the model's own pick when the grammar allows it (the argmax of the masked
 ; logits is then the same id), else the mask; otherwise the mask first (the
 ; logits of refused ids -> -inf), then the usual pick. The token is fed to
-; the grammar. rax = the token.
+; the grammar. rax = the token, or -2: the mask is empty, or the grammar refused
+; the pick.
 ; ----------------------------------------------------------------------------
 pick_gram:
     push    rbx
@@ -380,11 +383,13 @@ pick_gram:
     mov     rdi, [r12 + PK_LOGITS]      ; refused ids: -inf
     mov     rsi, [rel g_ctx + CTX_SCORE_N]
     xor     ecx, ecx                    ; first id of the word
+    xor     r13d, r13d                  ; the ids allowed, all words together
     vbroadcastss ymm0, [rel gram_ninf]
 .w: cmp     rcx, rsi
     jae     .pick
     mov     rdx, [r15]
     add     r15, 8
+    or      r13, rdx
     not     rdx
     cmp     rdx, -1                     ; 64 refused ids: 8 stores
     jne     .b
@@ -412,6 +417,8 @@ pick_gram:
     add     rcx, 64
     jmp     .w
 .pick:
+    test    r13, r13                    ; none: the logits are all -inf
+    jz      .none
     test    r14d, r14d
     jnz     .sample
     mov     rdi, [r12 + PK_LOGITS]
@@ -427,13 +434,19 @@ pick_gram:
     mov     rdi, rbx
     mov     esi, r13d
     call    jg_accept
+    test    eax, eax
+    jnz     .none
     mov     rax, r13
+.r:
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
     ret
+.none:
+    mov     rax, -2
+    jmp     .r
 
 ; ----------------------------------------------------------------------------
 ; void pick_lp_prep(rdi = record): from its logits, over the ids the engine can

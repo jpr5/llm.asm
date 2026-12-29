@@ -4,7 +4,7 @@ that somebody made for it, and with prompt ids that the model doesn't have.
 
   keys     a key twice, and a list of tokens that isn't as long as the embedding: refused
   tokens   a token with a very long text: all of it in its TOKEN frame, the next answer as ever
-  ids      --ids past the vocabulary or the context: refused before anything runs
+  ids      --ids past the vocabulary or the context, -n past what is left of it: refused before anything runs
 
 TIE_METAL of scripts/metal/build.sh null needs no GPU and says which token comes next
 (gpu/metal/tests/null.s); --gpu: the real one, without the part that needs to know that.
@@ -112,6 +112,10 @@ def main():
                                    ("100,000 of them", ",".join(["5"] * 100000), False)):
                 rc, out, err = ids(text)
                 check("%s --ids, %s: %s" % (mode, what, "taken" if ok else "refused"), (rc == 0 and out.strip() != b"") if ok else (rc == 1 and out == b"" and b"tie-metal: " in err),
+                      (rc, out[:60], err[-200:]))
+            for n, ok in ((254, True), (255, False), ((1 << 64) - 2, False), ((1 << 64) - 1, False)):
+                rc, out, err = ids("5,7", str(n))
+                check("%s -n %d after two ids: %s" % (mode, n, "taken" if ok else "refused"), (rc == 0 and out.strip() != b"") if ok else (rc == 1 and out == b"" and b"context" in err),
                       (rc, out[:60], err[-200:]))
     print("hostile_test: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0

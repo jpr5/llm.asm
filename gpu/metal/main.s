@@ -406,8 +406,8 @@ run_gen:
         bl      die
 3:      LADR    x0, g_m
         ldr     x0, [x0, #M_CTX]
-        add     x1, x23, x24
-        cmp     x1, x0
+        sub     x1, x0, x23                     // (what is left: the sum of the two can wrap)
+        cmp     x24, x1
         b.ls    4f
 35:     LADR    x0, s_ctx
         bl      die

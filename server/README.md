@@ -544,7 +544,8 @@ another company's products; the endpoint path and the model name
 
 Each engine runs `SLOTS` requests at once, 4 by default, where the model allows it. **Many run one at a
 time whatever `SLOTS` says:** on a CPU every file with 4-bit weights (Q4_K_M, Q4_0), Qwen3.5 and Gemma 4, among others
-([Slots](#slots)), and an NVIDIA container that comes with `SLOTS=1`. `asmllm_workers_up` in `/metrics` is the number that there is.
+([Slots](#slots)). An NVIDIA container comes with `SLOTS=auto`: the engine takes four where that has been tested with the model
+on the card, else one ([gpu/README.md](../gpu/README.md#the-gpu-container)). `asmllm_workers_up` in `/metrics` is the number that there is.
 [Workers](#workers) runs several engines. Further requests wait in a line of `QUEUE_SIZE`, 32 by default (8 in a
 container with less than 2 GiB of memory); when it is full the server answers 503 with `Retry-After`.
 A request waits at most `QUEUE_TIMEOUT` (5 minutes) in line, and from the moment that it has a slot it may
@@ -984,7 +985,7 @@ Every flag has an environment variable; the flag wins.
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
-| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, as with a Q4_K_M file on a CPU, see [Slots](#slots) |
+| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16, or `auto`: the GPU engine's own choice by model and card, 4 for the other engines; one where the engine has no slots, as with a Q4_K_M file on a CPU, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | `auto` | the context in tokens, engine `-c`. `auto`, `0` or empty: as many as the memory allows for every slot at once, up to the model's own maximum ([how](#slots)); 8192 with `WORKERS` above 1 or a draft model. A number is lowered to the model's maximum and to what the memory holds of the KV cache ([USAGE.md](../docs/USAGE.md#context-length)). `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
 | `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |

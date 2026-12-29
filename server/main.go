@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -48,6 +49,7 @@ type Config struct {
 	Threads            int
 	Workers            int
 	Slots              int
+	SlotsAuto          bool // SLOTS=auto, as in the NVIDIA container: 4, or what the engine makes of it
 	CtxLen             int
 	QueueSize          int
 	MaxConns           int            // open connections (connlimit.go)
@@ -301,6 +303,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if c.ModelName == "" {
 		c.ModelName = modelNameFor(c.ModelPath)
 	}
+	if c.Slots == slotsAuto { // the queue follows what the engine reports
+		c.Slots, c.SlotsAuto = 4, true
+	}
 	switch {
 	case c.Threads < 0 || c.Threads > 64:
 		return c, false, errors.New("threads must be 0..64")
@@ -406,7 +411,11 @@ func engineArgvModel(c Config, model string, threads int) []string {
 		argv = append(argv, "--ple", c.PLEPath)
 	}
 	if c.Slots > 1 {
-		argv = append(argv, "--slots", strconv.Itoa(c.Slots))
+		n := strconv.Itoa(c.Slots)
+		if c.SlotsAuto && strings.HasPrefix(filepath.Base(c.EnginePath), "tie-gpu") {
+			n = "auto" // the GPU engine goes by what its card has shown with the model
+		}
+		argv = append(argv, "--slots", n)
 	}
 	if c.Workers > 1 { // the engines share the memory their KV caches may take
 		argv = append(argv, "--mem-share", strconv.Itoa(c.Workers))
@@ -827,10 +836,16 @@ func main() {
 // asked for: they load side by side, so what is free when one of them looks isn't its to take.
 const severalCtx = 8192
 
-// atoiAuto is strconv.Atoi, and "auto" for CTX_LEN is 0 (the engine's -c auto).
+// slotsAuto is SLOTS=auto before it is settled: no number that anybody can ask for.
+const slotsAuto = -1 << 31
+
+// atoiAuto is strconv.Atoi, and "auto" for CTX_LEN is 0 (the engine's -c auto), for SLOTS slotsAuto.
 func atoiAuto(name, s string) (int, error) {
 	if name == "CTX_LEN" && s == "auto" {
 		return 0, nil
+	}
+	if name == "SLOTS" && s == "auto" {
+		return slotsAuto, nil
 	}
 	return strconv.Atoi(s)
 }

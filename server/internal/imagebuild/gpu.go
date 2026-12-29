@@ -277,16 +277,6 @@ func (s *shape) only() string {
 	return ""
 }
 
-// gpuSlots: the requests that a container answers at a time unless SLOTS says otherwise: four where a card has shown that each has the
-// bytes in exact mode that it has alone, else one. Qwen3.5's and 3.6's models keep the start of a conversation only with one
-// (docs/GPU-OPS.md, "Several requests in one pass"). scripts/gpu/container.sh has the same.
-func gpuSlots(s *shape) string {
-	if s != nil && (s.arch == "qwen3" || s.arch == "gpt-oss" || s.arch == "gemma4" && s.dim != 5376) {
-		return "4"
-	}
-	return "1"
-}
-
 // gpuContainer writes the image's archive and gives its line for the summary.
 func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcrc.Sidecar, m *Object, engine string, s *shape, parts *Parts, when time.Time) (string, error) {
 	const platform = "linux/amd64"
@@ -349,7 +339,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	c := b.config("server", tag, sha, size, digestOf(text), parts)
 	port := env("HTTP_PORT", "8080")
 	c["Env"] = append([]string{c["Env"].([]string)[0]}, "LISTEN=:"+port, "ENGINE_PATH=/tie-gpu", "ENGINE_DEFAULT_MODE=fast", "MODEL_PATH=/model/model.gguf",
-		"MODEL_NAME="+b.Name, "CTX_LEN=auto", "SLOTS="+gpuSlots(s), "WORKERS=1")
+		"MODEL_NAME="+b.Name, "CTX_LEN=auto", "SLOTS=auto", "WORKERS=1")
 	if b.PLE != "" {
 		c["Env"] = append(c["Env"].([]string), "PLE_PATH=/model/ple.gguf")
 	}

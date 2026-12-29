@@ -198,7 +198,7 @@ global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 global engine_frame, engine_front, engine_keeps, engine_file_ctx
 global g_exact_ask, g_ple, g_ctx, g_full
-global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask, g_ctx_ask
+global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask, g_ctx_ask, g_ms
 global g_lhost                          ; (gpu/bm/null: a test's logits)
 
 %include "frames.inc"

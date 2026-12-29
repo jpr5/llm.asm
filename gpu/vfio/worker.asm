@@ -5,7 +5,7 @@
 ; TIE's Go server (server/) runs the GPU engine exactly as it runs asm-llm: a
 ; supervised child process, binary frames on stdin/stdout, started as
 ;
-;   tie-gpu -m MODEL.gguf -c CTX|auto -t N [--fast] [--slots N]
+;   tie-gpu -m MODEL.gguf -c CTX|auto -t N [--fast] [--slots N|auto]
 ;           [--ple FILE] [--gpu-options WORDS] --worker
 ;
 ; The Go server is the HTTP front end of every Linux form (TLS, auth, limits,
@@ -70,6 +70,7 @@
 %include "bm.inc"
 %include "front.inc"
 
+%define SLOTS_AUTO      0x80000004      ; --slots auto: runtime/ops/slots.inc's SL_AUTO, and four
 %define SYS_READ        0
 %define SYS_WRITE       1
 %define SYS_OPEN        2
@@ -139,7 +140,7 @@ extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows un
 extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
 extern g_keep_ask                      ; how much exact mode may keep on the card
 extern g_ctx_ask                       ; the context asked for (gpu/bm/engine.asm)
-extern g_slots_ask, engine_slots       ; requests at a time: asked for, and there are
+extern g_ms, g_slots_ask, engine_slots       ; requests at a time: asked for, and there are
 extern many_open, many_cancel, many_prompt, many_full, many_step
 extern g_ctx                           ; the context the engine checks a prompt against
 extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
@@ -267,11 +268,18 @@ lv_main:
     call .val
     mov rbx,rax
     mov rdi,rax
+    lea rsi,[rel s_auto]
+    call streq
+    test eax,eax
+    mov eax,SLOTS_AUTO                  ; auto: as many as this model has shown on this GPU (slots.inc sl_ran), else one
+    jnz .slots
+    mov rdi,rbx
     call atou
     cmp rax,1
     jl .bad_num
     cmp rax,MAX_SLOTS
     jg .bad_num
+.slots:
     mov byte [rel g_slots_mode],1
     mov [rel g_slots_ask],eax
     jmp .arg
@@ -440,7 +448,14 @@ lv_main:
     call engine_slots
     cmp eax,1
     ja .several
-    KPUTS ` tokens, one request at a time\n`
+    KPUTS " tokens, one request at a time"
+    cmp dword [rel g_slots_ask],2       ; (SLOTS_AUTO too)
+    jb .one_said
+    cmp qword [rel g_ms],0              ; (many.inc: the runtime for this GPU has no passes for several)
+    jne .one_said
+    KPUTS " (this GPU's engine takes no more, whatever SLOTS says)"
+.one_said:
+    KPUTS `\n`
     call serve                          ; does not return
 .several:
     mov [rel g_many],eax
@@ -1710,7 +1725,7 @@ f_exactq6:      db "--exact-q6", 0
 f_ple:          db "--ple", 0
 f_memshare:     db "--mem-share", 0
 s_auto:         db "auto", 0
-s_usage:        db "usage: tie-gpu -m MODEL.gguf [-c CTX|auto] [-t N] [--fast|--exact] [--slots N]", 10
+s_usage:        db "usage: tie-gpu -m MODEL.gguf [-c CTX|auto] [-t N] [--fast|--exact] [--slots N|auto]", 10
                 db "               [--ple FILE] [--gpu-options WORDS] --worker", 10
                 db "TIE's GPU engine as a worker of TIE's Go server (server/, ENGINE_PATH=/tie-gpu):", 10
                 db "the worker protocol on stdin/stdout (aarch64/DESIGN.md, Worker mode); the GPU", 10

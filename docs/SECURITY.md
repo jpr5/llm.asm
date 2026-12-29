@@ -176,11 +176,15 @@ Container (`server/`):
   must keep coming (10 s, then 64 kB a second); 64 kB of
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
   waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
-  `WRITE_TIMEOUT` per write to the client.
+  `WRITE_TIMEOUT` for each piece of an answer, and for a whole answer that and
+  its time at 16 kB a second, over HTTP/1.1 and HTTP/2. No lock is held while
+  a client reads. Tests: `TestAnswerHasToKeepGoing`,
+  `TestHTTP2StalledConnectionEnds`, `TestMetricsSlowReaderHoldsNobody`.
 - Connections: `MAX_CONNECTIONS` (2048) open at once. One more takes the
   place of the one that has waited longest without a request in work, so a client that
   opens connections and leaves them takes neither the memory nor the last
-  place. Test: `TestConnectionFlood`.
+  place. When there is none, one goes whose client has taken nothing of its
+  answer for 2 s. Tests: `TestConnectionFlood`, `TestStalledOutputsMakeRoom`.
 - Slow work for one client: evidence is made one at a time and four more
   requests may wait; the first receipt, which reads the whole model file, is waited
   for by four requests that hold no admission place. More get 503.
@@ -191,6 +195,10 @@ Container (`server/`):
   measure ends its own answer and not the server, and so does one client. The frames of
   an engine that wait for their request have a limit too (32 MB). Tests:
   `TestChatAnswerHasALimit`, `TestEmbeddingsKeepTheirMemory`.
+- An engine that has gone changes nothing for the one that was started after
+  it: a request that finds out late can't take the new one out of service, and
+  the steps of one answer stay with the engine that began it. Test:
+  `TestSupervisorLateFailureLeavesNewWorker`.
 - Clients take turns: when the queue or the places for bodies are full, a
   client that has fewer requests in work than another gets one of that
   one's, which is answered 429. A client is a client certificate or an address, and

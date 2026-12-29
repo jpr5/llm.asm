@@ -930,6 +930,14 @@ model_load:
         subs    x10, x10, #1
         b.ne    .Lml_tk_ht
         cbz     x11, .Lml_err_tokids
+        ldr     x0, [x19, #CTX_HT_PTR]          // nor so many used ones in a row that a search is slow
+        add     x0, x0, #HT_RANK
+        ldr     x1, [x19, #CTX_HT_MASK]
+        add     x1, x1, #1
+        mov     x2, #16
+        mov     w3, #HT_EMPTY_RANK
+        bl      ht_runs
+        cbnz    x0, .Lml_err_tokids
 
 92:
         // ---- the matrices, in file order. A matrix in the .asmbin layout

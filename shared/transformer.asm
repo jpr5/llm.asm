@@ -2225,6 +2225,16 @@ model_check:
     jnz     .mc_ht
     test    ecx, ecx
     jz      .mc_ret
+    mov     rdi, [r12 + TOKH_OFF_HT]    ; nor so many used ones in a row that a search is slow
+    lea     rdi, [r12 + rdi + HT_RANK]
+    mov     ecx, MODEL_HT_MASK + 1
+    mov     edx, 16
+    mov     r8d, HT_EMPTY_RANK
+    push    rax
+    call    ht_runs
+    test    eax, eax
+    pop     rax
+    jnz     .mc_ret
     xor     eax, eax
 .mc_ret:
     pop     r15
@@ -2756,6 +2766,16 @@ model_check:
     jnz     .mc_ht
     test    ecx, ecx
     jz      .mc_ret
+    mov     rdi, [r12 + TOKH_OFF_HT]    ; nor so many used ones in a row that a search is slow
+    lea     rdi, [r12 + rdi + HT_RANK]
+    mov     ecx, MODEL_HT_MASK + 1
+    mov     edx, 16
+    mov     r8d, HT_EMPTY_RANK
+    push    rax
+    call    ht_runs
+    test    eax, eax
+    pop     rax
+    jnz     .mc_ret
     xor     eax, eax
 .mc_ret:
     add     rsp, MC_FRAME
@@ -9781,6 +9801,7 @@ gbz_on:
 ; model_init once g_kv_f16 is settled, before the KV geometry. Clobbers rcx, rdx.
 ; ----------------------------------------------------------------------------
 ctx_mem_cap:
+    xor     eax, eax
     mov     qword [rel g_mem_low], 0
     cmp     qword [rel g_mem_div], 0
     je      .ret
@@ -9801,28 +9822,7 @@ ctx_mem_cap:
     mov     rcx, rax
     shr     rcx, 3
     sub     rax, rcx                    ; 7/8 of it
-    xor     eax, eax
     mov     r12, rax
-    mov     rax, [rbx + CTX_HEAD_DIM]   ; bytes of a cached row
-    cmp     dword [rel g_kv_f16], 2
-    je      .q8
-    shl     rax, 2
-    mov     ecx, [rel g_kv_f16]
-    shr     rax, cl
-    jmp     .rb
-.q8:
-    mov     rcx, rax
-    shr     rcx, 4
-    add     rax, rcx
-.rb:
-%ifdef QWEN35
-    imul    rax, [rbx + CTX_N_FULL]
-%else
-    imul    rax, [rbx + CTX_N_LAYERS]
-%endif
-    imul    rax, [rbx + CTX_N_KV_HEADS]
-    shl     rax, 1                      ; K and V of one position
-    imul    rax, [rel g_mem_div]
     xor     eax, eax                    ; the recurrent state and its conv history
 %ifdef QWEN35
     mov     rax, [rbx + CTX_LIN_HEADS]
@@ -9851,25 +9851,25 @@ ctx_mem_cap:
     jae     .st_ok
     xor     r12d, r12d
 .st_ok:
-    test    rax, rax
-    jz      .out
+    mov     rax, [rbx + CTX_HEAD_DIM]   ; bytes of a cached row
+    cmp     dword [rel g_kv_f16], 2
+    je      .q8
+    shl     rax, 2
+    mov     ecx, [rel g_kv_f16]
+    shr     rax, cl
+    jmp     .rb
+.q8:
     mov     rcx, rax
-    mov     rax, r12
-    xor     edx, edx
-    div     rcx                         ; positions that fit
-    mov     rcx, [rbx + CTX_MAX_SEQ]
-    cmp     rax, rcx
-    jae     .out
-    mov     edx, 256
-    cmp     rcx, rdx
-    cmovb   rdx, rcx
-    cmp     rax, rdx
-    cmovb   rax, rdx
-    mov     [rbx + CTX_MAX_SEQ], rax
-    mov     [rel g_mem_low], rcx
-    mov     ecx, MAX_PROMPT_TOKENS
-    cmp     rax, rcx
-    cmovb   rax, rcx
+    shr     rcx, 4
+    add     rax, rcx
+.rb:
+%ifdef QWEN35
+    imul    rax, [rbx + CTX_N_FULL]
+%else
+    imul    rax, [rbx + CTX_N_LAYERS]
+%endif
+    imul    rax, [rbx + CTX_N_KV_HEADS]
+    shl     rax, 1                      ; K and V of one position
 %if Q4X_ON
     cmp     qword [rel g_q4_on], 0
     je      .no_q4
@@ -9892,8 +9892,30 @@ ctx_mem_cap:
     lea     rax, [rdi + rax + 1]
 .no_q4:
 %endif
+    imul    rax, [rel g_mem_div]
+    test    rax, rax
+    jz      .out
+    mov     rcx, rax
+    mov     rax, r12
+    xor     edx, edx
+    div     rcx                         ; positions that fit
+    mov     rcx, [rbx + CTX_MAX_SEQ]
+    cmp     rax, rcx
+    jae     .out
+    mov     edx, 256
+    cmp     rcx, rdx
+    cmovb   rdx, rcx
+    cmp     rax, rdx
+    cmovb   rax, rdx
+    mov     [rbx + CTX_MAX_SEQ], rax
+    mov     [rel g_mem_low], rcx
+    mov     ecx, MAX_PROMPT_TOKENS
+    cmp     rax, rcx
+    cmovb   rax, rcx
     mov     [rel g_prompt_cap], rax
 .out:
+    xor     eax, eax
+.out_err:
     pop     r12
     pop     r11
     pop     r10
@@ -9903,28 +9925,6 @@ ctx_mem_cap:
     pop     rsi
 .ret:
     ret
-%endif
-%if FAST_Q8
-%if SSE2 == 0
-;
-%if SSE2 == 0 && AVX1 == 0
-; ----------------------------------------------------------------------------
-; kvq_row: one row of head_dim float32 values at r10 into the 8-bit cache row
-; at r11 (--kv q8), llama.cpp's q8_0 per block of 32: amax = the largest |x|,
-; d = amax / 127 (float32 division), the scale is d rounded to a 16-bit float
-; (to nearest even), stored after the row's head_dim int8; q = x * (1 / d)
-; rounded to the nearest integer, ties to even (0 when the scale is 0). The
-    xor     eax, eax
-.out_err:
-; same operations as ARM (fdiv, fcvt, fcvtns). Clobbers rax, rcx, ymm0-ymm7.
-; ----------------------------------------------------------------------------
-kvq_row:
-    push    r10
-    push    r11
-    mov     rcx, [rel g_ctx + CTX_HEAD_DIM]
-    lea     rax, [r11 + rcx]            ; the scales
-    shr     rcx, 5
-.b:
 .state:
     lea     rax, [rel msg_err_state]
     jmp     .out_err
@@ -9947,6 +9947,26 @@ state_room:
 .no:
     mov     eax, 1
     ret
+%endif
+%if FAST_Q8
+%if SSE2 == 0
+;
+%if SSE2 == 0 && AVX1 == 0
+; ----------------------------------------------------------------------------
+; kvq_row: one row of head_dim float32 values at r10 into the 8-bit cache row
+; at r11 (--kv q8), llama.cpp's q8_0 per block of 32: amax = the largest |x|,
+; d = amax / 127 (float32 division), the scale is d rounded to a 16-bit float
+; (to nearest even), stored after the row's head_dim int8; q = x * (1 / d)
+; rounded to the nearest integer, ties to even (0 when the scale is 0). The
+; same operations as ARM (fdiv, fcvt, fcvtns). Clobbers rax, rcx, ymm0-ymm7.
+; ----------------------------------------------------------------------------
+kvq_row:
+    push    r10
+    push    r11
+    mov     rcx, [rel g_ctx + CTX_HEAD_DIM]
+    lea     rax, [r11 + rcx]            ; the scales
+    shr     rcx, 5
+.b:
     vmovups ymm0, [r10]
     vmovups ymm1, [r10 + 32]
     vmovups ymm2, [r10 + 64]
@@ -10771,6 +10791,7 @@ g_kv_f16_ok:
 %endif
 %ifndef BARE_METAL
 msg_err_kv16: db "error: --kv f16: this model keeps its KV cache in 32-bit floats", 10, 0
+msg_err_state: db "error: not enough memory for the model's recurrent state", 10, 0
 msg_err_kvq8: db "error: --kv q8: not for this model (Qwen3.5 or Gemma 4 layers, or head_dim over 128)", 10, 0
 %endif
 %ifdef QWEN35
@@ -10791,7 +10812,6 @@ t_one: dd 1.0
 me_trunc:  db "error: model file is shorter than its header says (truncated or incomplete copy)", 10, 0
 me_short:  db "error: model file is shorter than the 128-byte .asmbin header", 10, 0
 me_tiedhead: db "error: model header sets both tied embeddings and an lm_head offset", 10, 0
-msg_err_state: db "error: not enough memory for the model's recurrent state", 10, 0
 me_lmhead: db "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header", 10, 0
 me_nohead: db "error: model header has neither tied embeddings nor an lm_head", 10, 0
 me_q4embed: db "error: Q4 embedding / LM head flag is only valid when embeddings are tied", 10, 0
@@ -10971,6 +10991,7 @@ g_kv_f16: resq 1                        ; 1: the KV cache in 16-bit floats (--kv
 g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
 g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
+g_mem_share: resq 1                     ; ctx_mem_cap: engines that share the memory (--mem-share)
 g_mem_low: resq 1                       ; ctx_mem_cap: the context asked for, when memory lowered it
 mi_anon: resd 1                         ; model_init: the model is gguf_load's image, not an .asmbin file
 %if SSE2 == 0
@@ -10990,4 +11011,3 @@ alignb 8
 q6_ptrs: resq 4                        ; the layer's Q6_K copies (LAYER_PTRS): QKV, O, GU, DOWN
 q6m_ptr: resq 1                        ; ... its q|k Q4_K + v Q6_K copy
 %endif
-g_mem_share: resq 1                     ; ctx_mem_cap: engines that share the memory (--mem-share)

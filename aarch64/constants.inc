@@ -154,6 +154,8 @@
 .equ HT_MERGED,             8
 .equ HT_RANK,               12
 .equ HT_EMPTY_RANK,         0xFFFFFFFF
+.equ HT_MAX_RUN,            2048        // the most slots in a row a hash table of a file may have in use: what a
+                                        // search for something absent reads (gpt-oss, 85% full: 425)
 .equ HT_SHIFT,              45          // 64 - 19 (524,288 slots)
 // FIB_MULT_64 = 0x9E3779B97F4A7C15 (build with movz/movk; too wide for most immediates)
 .equ FIB_MULT_64,           0x9E3779B97F4A7C15

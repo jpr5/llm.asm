@@ -1020,6 +1020,13 @@ MR_FOUR    .req    x21
         b       gg_fail
 .endm
 
+// PROBED w: one more slot looked at to place an entry (w counts them)
+.macro  PROBED w
+        add     \w, \w, #1
+        cmp     \w, #HT_MAX_RUN
+        b.hi    gg_slow
+.endm
+
 gg_fail:
         ADDR    x9, g_gg
         ldr     x9, [x9, #GG_SP]
@@ -1837,17 +1844,10 @@ gg_parse:
         bl      gg_u32                          // not a key the engine reads
         bl      gg_skip_value
         b       .Lkv
-7:
-        str     x27, [x20, #GG_KIDX]
-        cmp     x27, #KEY_IK9                   // inkling2_loop.*: keys 1..9 under its prefix,
-        b.hi    .Lkv_ik                         // then its own (GG_IK)
-        cmp     x27, #KEY_Q35_NEXTN
-        b.eq    .Lkv_nextn
-        cmp     x27, #KEY_MUX                   // muse-glimmer's logit_scale
 .Lkv_twice:
         FAIL    gg_e_twice
-        b.eq    .Lkv_mux
-        cmp     x27, #KEY_Q4X
+7:
+        str     x27, [x20, #GG_KIDX]
         ADDR    x9, g_gg + GG_KSEEN             // once in a file: another reader could take the other one
         lsr     x10, x27, #6
         ldr     x11, [x9, x10, lsl #3]
@@ -1857,6 +1857,13 @@ gg_parse:
         b.ne    .Lkv_twice
         orr     x11, x11, x12
         str     x11, [x9, x10, lsl #3]
+        cmp     x27, #KEY_IK9                   // inkling2_loop.*: keys 1..9 under its prefix,
+        b.hi    .Lkv_ik                         // then its own (GG_IK)
+        cmp     x27, #KEY_Q35_NEXTN
+        b.eq    .Lkv_nextn
+        cmp     x27, #KEY_MUX                   // muse-glimmer's logit_scale
+        b.eq    .Lkv_mux
+        cmp     x27, #KEY_Q4X
         b.hs    .Lkv_q4
         cmp     x27, #KEY_GHX
         b.hs    .Lkv_ghx
@@ -8385,11 +8392,13 @@ gg_tokenizer:
         mul     x10, x9, x10
         lsr     x10, x10, #HT_SHIFT
         ldr     x11, [x19, #CTX_HT_PTR]
+        mov     w14, #0
 21:
         add     x12, x11, x10, lsl #4
         ldr     w13, [x12, #HT_RANK]
         cmn     w13, #1
         b.eq    22f
+        PROBED  w14
         add     x10, x10, #1
         and     x10, x10, #MODEL_HT_MASK
         b       21b
@@ -8402,6 +8411,12 @@ gg_tokenizer:
 .Lmg_bad:
         FAIL    gg_e_merge
 .Lmg_done:
+        ldr     x0, [x19, #CTX_HT_PTR]
+        add     x0, x0, #HT_RANK
+        mov     x1, #(MODEL_HT_MASK + 1)
+        mov     x2, #16
+        mov     w3, #HT_EMPTY_RANK
+        bl      gg_runs
         // ---- the ids the engine has built in must be these tokens (Qwen3;
         // the ids of a Qwen3.5 file are where gg_parse found the texts) ----
         ldr     x9, [x20, #GG_ARCH]             // llama, qwen2, granite: the template's tokens by
@@ -8459,6 +8474,56 @@ gg_tokenizer:
         bl      ld_free
         b       gg_ok
         .size gg_tokenizer, . - gg_tokenizer
+
+// ----------------------------------------------------------------------------
+// ht_runs(x0 = a u32 of a hash table's first slot, x1 = slots, x2 = bytes of a slot, w3 =
+// that u32 in a free slot) -> x0 = 0, or 1: no slot is free, or more than HT_MAX_RUN in a
+// row are in use (linear probing: a search for something absent reads them all). Leaf;
+// clobbers x1, x4-x6.
+// ----------------------------------------------------------------------------
+        .global ht_runs
+        .type ht_runs, %function
+ht_runs:
+        mov     w4, #0                          // in use, up to here
+        mov     w5, #-1                         // before the first free one: the last run goes on there
+1:
+        ldr     w6, [x0]
+        cmp     w6, w3
+        b.eq    2f
+        add     w4, w4, #1
+        cmp     w4, #HT_MAX_RUN
+        b.hi    9f
+        b       3f
+2:
+        cmn     w5, #1
+        csel    w5, w4, w5, eq
+        mov     w4, #0
+3:
+        add     x0, x0, x2
+        subs    x1, x1, #1
+        b.ne    1b
+        cmn     w5, #1
+        b.eq    9f
+        add     w4, w4, w5
+        cmp     w4, #HT_MAX_RUN
+        b.hi    9f
+        mov     x0, #0
+        ret
+9:
+        mov     x0, #1
+        ret
+        .size ht_runs, . - ht_runs
+
+// gg_runs: ht_runs, and the file is refused when a search in the table could be slow
+gg_runs:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      ht_runs
+        cbnz    x0, gg_slow
+        ldp     x29, x30, [sp], #16
+        ret
+gg_slow:
+        FAIL    gg_e_runs
 
 // ----------------------------------------------------------------------------
 // gg_gm_ranks (gg_tokenizer, gemma4): the merges ("left right", rank = their
@@ -8521,6 +8586,7 @@ gg_gm_ranks:
         lsr     x5, x5, #(64 - SPM_RBITS)
         ror     x3, x3, #32                     // as stored: {u32 left, u32 right}
         ldr     x6, [x21, #SPM_RANK]
+        mov     w10, #0
 5:
         add     x7, x6, x5, lsl #4
         ldr     w8, [x7, #8]
@@ -8528,6 +8594,7 @@ gg_gm_ranks:
         ldr     x9, [x7]
         cmp     x9, x3
         b.eq    7f                              // the pair is there: the first merge keeps it
+        PROBED  w10
         add     x5, x5, #1
         and     x5, x5, #(SPM_RSLOTS - 1)
         b       5b
@@ -8539,6 +8606,12 @@ gg_gm_ranks:
         add     x23, x23, #1
         b       2b
 8:
+        ldr     x0, [x21, #SPM_RANK]
+        add     x0, x0, #8
+        mov     x1, #SPM_RSLOTS
+        mov     x2, #16
+        mov     w3, #0
+        bl      gg_runs
         ldp     x21, x22, [sp, #16]
         ldp     x23, x24, [sp, #32]
         ldp     x25, x26, [sp, #48]
@@ -8574,7 +8647,7 @@ gg_whole:
         mov     x10, #0                         // id
 2:
         cmp     x10, x12
-        b.hs    9f
+        b.hs    81f
         ldr     w16, [x25, x10, lsl #2]
         cmp     w16, #TOK_NORMAL
         b.ne    7f
@@ -8597,6 +8670,7 @@ gg_whole:
         b.ne    3b
         eor     x2, x2, x2, lsr #32
         and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+        mov     w17, #0
 4:
         ldr     w3, [x9, x2, lsl #2]
         cbz     w3, 6f
@@ -8618,6 +8692,7 @@ gg_whole:
         b.lo    41b
         b       7f                              // yes: the first one keeps the slot
 5:
+        PROBED  w17
         add     x2, x2, #1
         and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
         b       4b
@@ -8627,6 +8702,12 @@ gg_whole:
 7:
         add     x10, x10, #1
         b       2b
+81:
+        mov     x0, x9
+        mov     x1, #(1 << TOK_WHOLE_BITS)
+        mov     x2, #4
+        mov     w3, #0
+        b       gg_runs
 8:
         str     xzr, [x19, #CTX_TOK_WHOLE]      // (a vocabulary this large: merges only)
 9:
@@ -8833,6 +8914,7 @@ gg_spm_post:
         b.ne    11b
         eor     x2, x2, x2, lsr #32
         and     x2, x2, x16
+        mov     w17, #0
 12:
         ldr     w3, [x9, x2, lsl #2]
         cbz     w3, 17f
@@ -8854,6 +8936,7 @@ gg_spm_post:
         b.lo    13b
         b       17f                             // yes: the later id takes the slot
 16:
+        PROBED  w17
         add     x2, x2, #1
         and     x2, x2, x16
         b       12b
@@ -8864,6 +8947,12 @@ gg_spm_post:
         add     x23, x23, #1
         cmp     x23, x22
         b.lo    10b
+        ldr     x0, [x21, #SPM_HASH]
+        ldr     x1, [x21, #SPM_HMASK]
+        add     x1, x1, #1
+        mov     x2, #4
+        mov     w3, #0
+        bl      gg_runs
         // ---- byte table: "<0xNN>", else the byte itself ----
         mov     x23, #0
 20:
@@ -9227,6 +9316,7 @@ gg_lookup:
         eor     x13, x13, x13, lsr #32
         and     x13, x13, #((1 << HASH_BITS) - 1)
         add     x14, x5, x7                     // length looked for
+        mov     w3, #0
 5:
         add     x1, x26, x13, lsl #2
         ldr     w15, [x1]
@@ -9261,6 +9351,7 @@ gg_lookup:
         mov     x0, x15
         ret
 8:
+        PROBED  w3
         add     x13, x13, #1
         and     x13, x13, #((1 << HASH_BITS) - 1)
         b       5b
@@ -9375,6 +9466,7 @@ gg_m_missing:   .asciz  " is missing"
 gg_m_shape:     .asciz  " does not have the shape the model's dimensions give"
 gg_m_type:      .asciz  " has type "
 gg_m_type2:     .asciz  ", which is not supported\n"
+gg_e_twice:     .asciz  "error: GGUF file with a metadata key that is there twice\n"
 gg_e_meta:      .asciz  "error: GGUF metadata is malformed, or the file ends inside it\n"
 gg_e_q4keys:    .asciz  "error: Qwen4 GGUF file without its hyper-connection, indexer or PLE keys\n"
 gg_e_q4shape:   .asciz  "error: unsupported Qwen4 shape (needs 2 to 8 hyper-connection streams, a low rank in blocks of 32 up to 4096, 1 to 16 indexer heads of 32 to 256 in blocks of 32, one compress ratio above 1 that divides top_k, n-grams of 2 to 8 with at most 32 PLE heads, PLE conv kernel 4, one PLE layer that is a DeltaNet layer)\n"
@@ -9397,6 +9489,7 @@ gg_e_mixed:     .asciz  "error: GGUF tensors that the engine runs as one matrix 
 gg_e_embq4:     .asciz  "error: GGUF tensor token_embd.weight has type Q4_K, which is not supported for the embedding\n"
 gg_e_notbpe:    .asciz  "error: GGUF tokenizer: a token is not text of the byte-level BPE alphabet\n"
 gg_e_nobyte:    .asciz  "error: GGUF tokenizer: a byte value has no token\n"
+gg_e_runs:      .asciz  "error: GGUF tokenizer: too many of its texts or merges share one place in the engine's tables (a damaged file, or one made to be slow)\n"
 gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table holds\n"
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
@@ -9466,7 +9559,6 @@ gg_suffixes:
 gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohcu, 19, TN_OHCU
                 .quad   gg_n_iken, 22, TN_IKEN, gg_n_ikoq, 23, TN_IKOQ, 0 // (and inkling2_loop's)
 // FNV-1a (64 bit) of the Qwen4 chat templates the built-in one (arch_tpls 18) stands for
-gg_e_twice:     .asciz  "error: GGUF file with a metadata key that is there twice\n"
 gg_templates_q4:
         MR_READ MR_TPL_qwen4
         .quad   0

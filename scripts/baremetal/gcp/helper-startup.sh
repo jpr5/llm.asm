@@ -1,7 +1,6 @@
 #!/bin/bash
 # helper-startup.sh -- startup script of an arm64 Debian helper instance.
-# @RUN@, @BUCKET@, @PREFIX@, @MODEL_OBJECT@, @PROMPT@, @MAX_TOKENS@ are filled
-# in by 2-make-image.sh. The instance's service account needs to read and
+# 2-make-image.sh fills in the settings, each one as a quoted word (rig.py fill). The instance's service account needs to read and
 # write objects in the bucket.
 #
 # Builds the image natively, runs the driver tests, records what the Linux
@@ -11,7 +10,9 @@
 # shows of its own hardware: ACPI tables, the gVNIC function, the kernel's
 # gve lines.
 set -uxo pipefail
-GS="gs://@BUCKET@/@PREFIX@/@RUN@"
+RUN=@RUN@ BUCKET=@BUCKET@ PREFIX=@PREFIX@ MODEL_OBJECT=@MODEL_OBJECT@
+PROMPT=@PROMPT@ MAX_TOKENS=@MAX_TOKENS@
+GS="gs://$BUCKET/$PREFIX/$RUN"
 W=/var/tmp/bm
 mkdir -p $W && cd $W
 exec > >(tee -a $W/helper.log) 2>&1
@@ -55,14 +56,14 @@ tar -czf machine.tgz machine && gscp machine.tgz "$GS/machine.tgz" || true
 
 gscp "$GS/src.tgz" src.tgz
 gscp "$GS/llm.cfg" llm.cfg
-gscp "gs://@BUCKET@/@MODEL_OBJECT@" model.asmbin
+gscp "gs://$BUCKET/$MODEL_OBJECT" model.asmbin
 rm -rf src && mkdir -p src && tar -xzf src.tgz -C src && cd src
 
 make baremetal-a64 inference-a64-fast
 make test-ena-a64 test-gvnic-a64 || echo "a driver test failed (continuing; see log)"
 
 # what the same engine answers under Linux, for 5-http-test.sh
-build/a64/fast/asm-llm -m ../model.asmbin -p '@PROMPT@' -n @MAX_TOKENS@ > ../expected.txt 2> ../expected.err
+build/a64/fast/asm-llm -m ../model.asmbin -p "$PROMPT" -n "$MAX_TOKENS" > ../expected.txt 2> ../expected.err
 gscp ../expected.txt "$GS/expected.txt"
 gscp ../expected.err "$GS/expected.err"
 

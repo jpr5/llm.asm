@@ -26,8 +26,7 @@ export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 STATE="$HERE/.state"                    # ids of what was created, one file each
 OUT="$HERE/out"
 mkdir -p "$STATE" "$OUT"
+RIGS="$REPO/scripts/baremetal"
+. "$RIGS/rig.sh"
 S3="s3://$BUCKET/$QPREFIX"
 
-put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
-get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
-del() { rm -f "${STATE:?}/${1:?}"; }

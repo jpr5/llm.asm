@@ -5,7 +5,7 @@
 # the token as user data (TIE_TOKEN=...).
 . "$(dirname "$0")/config.sh"
 
-RUN=$(date -u +%Y%m%d-%H%M%S)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')      # no other run has it
+RUN=$(new_run)
 put run "$RUN"
 TOKEN=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 24)
 put token "$TOKEN"

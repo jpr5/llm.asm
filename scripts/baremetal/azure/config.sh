@@ -63,19 +63,18 @@ export AZURE_CONFIG_DIR
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
+RIGS="$REPO/scripts/baremetal"
 STATE="$HERE/.state"                            # names of what was created, one file each
 OUT="$HERE/out"
 mkdir -p "$STATE" "$OUT"
 chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
+. "$RIGS/rig.sh"
+plain MODEL_NAME "$MODEL_NAME"
 TAG="purpose=llm-asm-baremetal"                 # marks the resource group as this rig's
 
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi
 if [ -s "$STATE/rg" ]; then RG=$(cat "$STATE/rg"); fi
 
-put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
-get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
-del() { rm -f "${STATE:?}/${1:?}"; }
-need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
 
 # every call names the subscription: the profile's default is never changed
 az() { command az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }

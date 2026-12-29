@@ -23,8 +23,8 @@ aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 
     --cidr "$MYIP/32" >/dev/null 2>&1 || true
 
 # ---- 1. bake ----
-sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@PREFIX@|$PREFIX|g" -e "s|@MODEL_KEY@|$MODEL_KEY|g" \
-    -e "s|@MODEL_NAME@|$MODEL_NAME|g" "$HERE/linux-userdata.sh" > "$OUT/linux-userdata.sh"
+fill "$HERE/linux-userdata.sh" "$OUT/linux-userdata.sh" "RUN=$RUN" "BUCKET=$BUCKET" "PREFIX=$PREFIX" \
+	"MODEL_KEY=$MODEL_KEY" "MODEL_NAME=$MODEL_NAME"
 BAKE=${BAKE_ID:-}
 if [ -z "$BAKE" ]; then
 	"$LAUNCH" "$HELPER_TYPE" arm64 "$OUT/linux-userdata.sh" | tee "$OUT/linux-launch.txt"

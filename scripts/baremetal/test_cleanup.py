@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else: its scripts (EC2) and those of azure/ and gcp/ against
-stand-ins for aws, az and gcloud that keep what exists in a file. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
+"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else, and take a model file's name as a name: the scripts
+here (EC2), in azure/, gcp/, ../quality and ../load against stand-ins for aws, az and gcloud that keep what exists in a file. No cloud.
+Run by scripts/dist/test.sh (make test-dist)."""
+import csv
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -78,6 +81,9 @@ class Rig(unittest.TestCase):
         """a copy of the rig, as on another person's computer"""
         d = "%s/%s/scripts/baremetal/%s" % (self.t, name, self.cloud)
         shutil.copytree(os.path.join(HERE, self.cloud), d, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
+        for f in ("rig.sh", "rig.py"):
+            if not os.path.exists("%s/%s/scripts/baremetal/%s" % (self.t, name, f)):
+                shutil.copy(os.path.join(HERE, f), "%s/%s/scripts/baremetal/" % (self.t, name))
         os.makedirs(d + "/out")
         os.makedirs(d + "/.state")
         return d
@@ -242,6 +248,114 @@ class Google(Rig):
         self.change(say=[])
         self.run_(d, "6-cleanup.sh")
         self.assertEqual(self.things(), [])
+
+
+BAD = "a b$(touch PWNED)`touch PWNED`;touch PWNED;'\"|&#,:.asmbin"        # a file may be called that
+
+
+class Names(Rig):
+    """a model file's name is data to the shell, make, sed and docker"""
+
+    def model(self):
+        os.makedirs(self.t + "/m", exist_ok=True)
+        p = self.t + "/m/" + BAD
+        with open(p, "w") as f:
+            f.write("the model")
+        return p
+
+    def tool(self, name, text):
+        with open(self.t + "/bin/" + name, "w") as f:
+            f.write(text)
+        os.chmod(self.t + "/bin/" + name, 0o755)
+
+    def unharmed(self):
+        found = [os.path.join(d, "PWNED") for d, _, fs in os.walk(self.t) if "PWNED" in fs]
+        self.assertEqual(found + [p for p in ("PWNED", os.path.join(HERE, "PWNED")) if os.path.exists(p)], [])
+
+    # make: what it is given as MODEL, read as make reads a command line's variable ($ is make's own there)
+    MAKE = """#!/bin/sh
+for a; do case $a in MODEL=*) M=${a#MODEL=} ;; esac; done
+case $M in *'$'*) echo "make expands $M" >&2; exit 1 ;; esac
+[ "$1" != -C ] || cd "$2"
+[ -z "$M" ] || cat "$M" > "$SEEN"
+mkdir -p build/a64/bm/asmllm-fast build/x86/bm/asmllm build/a64/fast
+echo disk > build/a64/bm/asmllm-fast/disk.img; echo disk > build/x86/bm/asmllm/disk.img
+printf '#!/bin/sh\\ncat "$2"\\n' > build/a64/fast/asm-llm; chmod +x build/a64/fast/asm-llm
+"""
+
+    def test_builds(self):
+        self.tool("make", self.MAKE)
+        self.tool("git", "#!/bin/sh\necho 0123456\n")
+        self.tool("docker", "#!/usr/bin/env python3\nimport json, os, sys\njson.dump(sys.argv, open(os.environ['SEEN'], 'w'))\n")
+        seen = self.t + "/seen"
+        for self.cloud, script, env, archs in (("gcp", "1-prebuilt.sh", {"PROJECT": "p"}, ("arm64", "x86_64")),
+                                               ("azure", "1-make-vhd.sh", {"SUBSCRIPTION": "s"}, ("arm64", "x64"))):
+            for arch in archs:
+                d = self.rig(self.cloud + arch)
+                for f in ("pack.py", "vhd.py"):
+                    with open(d + "/" + f, "w") as h:
+                        h.write("import sys; open(sys.argv[2], 'w').write('packed')")
+                env = dict(env, ARCH=arch, MODEL=self.model(), SEEN=seen)
+                self.run_(d, script, BUILD="make", **env)
+                self.unharmed()
+                with open(seen) as f:
+                    self.assertEqual(f.read(), "the model")
+                if (self.cloud, arch) == ("gcp", "arm64"):
+                    with open(d + "/out/expected.txt") as f:
+                        self.assertEqual(f.read(), "the model")
+                if os.path.exists(d + "/.state/image"):
+                    os.unlink(d + "/.state/image")
+                self.run_(d, script, BUILD="docker", **env)         # (builds nothing: what make left is there to be packed)
+                self.unharmed()
+                with open(seen) as f:
+                    a = json.load(f)
+                self.assertEqual(next(csv.reader([a[a.index("--mount") + 1]])),
+                                 ["type=bind", "source=" + self.model(), "target=/model.asmbin", "readonly"])
+                self.assertIn("MODEL=/model.asmbin", a[-1])
+                self.assertNotIn("PWNED", a[-1])
+
+    def script_says(self, path, *names):
+        """what the settings of a filled-in user data script are when a shell reads it: its assignments and its copies from the bucket"""
+        with open(path) as f:
+            text = f.read()
+        lines = [x for x in text.splitlines() if x.startswith(("RUN=", "PROMPT=", "S3=", "GS=", "export MODELS=")) or
+                 (" cp " in x and "status" not in x and "log" not in x and "()" not in x and "||" not in x and x.startswith(("aws", "gscp")))]
+        self.tool("aws", '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        p = subprocess.run(["bash", "-c", "gscp() { printf '%s\\n' \"$@\"; }\n" + "\n".join(lines) + "\nprintf '%s\\n' \"${MODELS:-}\""], cwd=self.t,
+                           env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True, text=True)
+        self.unharmed()
+        for n in names:
+            self.assertIn(n, p.stdout.splitlines(), p.stderr)
+        self.assertEqual(subprocess.run(["bash", "-n", path], capture_output=True).returncode, 0)
+
+    def test_user_data(self):
+        aws = {"BUCKET": "b", "LAUNCH": "false"}
+        self.cloud = ""
+        d = self.rig("one")
+        with open(d + "/.state/run", "w") as f:
+            f.write("r1\n")
+        for script, out in (("2-make-ami.sh", "helper-userdata.sh"), ("8-linux-baseline.sh", "linux-userdata.sh")):
+            self.run_(d, script, "c7g.large", ok=False, MODEL_KEY="in/" + BAD, MYIP="192.0.2.1", PROMPT="It's $(touch PWNED)", **aws)
+            self.script_says(d + "/out/" + out, "s3://b/in/" + BAD)
+        with open(d + "/out/linux-userdata.sh") as f:
+            self.assertIn(shlex.quote(BAD[:-7]), f.read())      # the name that the server gets
+        self.tool("git", "#!/bin/sh\necho 0123456\n")
+        for part, env in (("quality", {"MODELS": BAD}), ("load", {"MODEL": BAD, "BIN_DIR": self.t + "/bin"})):
+            q = self.t + "/one/scripts/" + part
+            shutil.copytree(os.path.join(HERE, "..", part), q, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
+            for f in ("server", "loadgen"):
+                self.tool(f, "")
+            self.tool("aws", "#!/bin/sh\n")
+            self.run_(q, "1-run.sh", ok=False, **env, **aws)
+            (run,) = os.listdir(q + "/out")
+            self.script_says(q + "/out/%s/userdata.sh" % run, BAD if part == "quality" else "s3://b/in/" + BAD)
+
+    def test_a_line_break_is_no_name(self):
+        self.cloud = ""
+        d = self.rig("one")
+        for k in ("MODEL_KEY", "MODEL_NAME"):
+            self.assertIn("control character", self.run_(d, "1-upload-source.sh", ok=False, BUCKET="b", LAUNCH="false", **{k: "in/x\ntoken=\ny"}))
+        self.assertEqual(self.get()["calls"], [])
 
 
 if __name__ == "__main__":

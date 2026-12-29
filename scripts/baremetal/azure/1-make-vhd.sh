@@ -27,7 +27,7 @@ if [ "$CVM" = 1 ]; then
 fi
 IMG=${1:-}
 
-RUN=$(date -u +%Y%m%d-%H%M%S)
+RUN=$(new_run)
 put run "$RUN"
 put token-from "${TOKEN_FROM:-}"
 
@@ -50,7 +50,8 @@ CFG
 	if [ "$ENGINE" = echo ]; then
 		TAGDIR="echo"
 	else
-		[ -f "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
+		[ -n "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
+		model_link "$MODEL"
 		TAGDIR=asmllm-fast
 	fi
 	if [ "$ARCH" = x64 ]; then
@@ -80,16 +81,15 @@ CFG
 		fi
 		MARG=""
 		if [ "$ENGINE" != echo ]; then
-			MDIR=$(cd "$(dirname "$MODEL")" && pwd)
-			set -- "$@" -v "$MDIR:/model:ro"
-			MARG="MODEL=/model/$(basename "$MODEL")"
+			set -- "$@" --mount "$(mount_of "$MODEL_FILE" /model.asmbin)"
+			MARG="MODEL=/model.asmbin"
 		fi
 		docker run --rm --platform "$PLATFORM" "$@" -w /src "$DOCKER_IMAGE" sh -c \
 		  "apt-get -qq update && apt-get -qq install -y $PKGS >/dev/null && make $MK $MARG"
 	elif [ "$ENGINE" = echo ]; then
 		make -C "$REPO" $MK
 	else
-		make -C "$REPO" $MK MODEL="$MODEL"
+		make -C "$REPO" $MK MODEL="${OUT#"$REPO"/}/model/model.asmbin"
 	fi
 	if [ "$ARCH" = x64 ]; then IMG="$REPO/build/x86/bm/$TAGDIR/disk.img"; else IMG="$REPO/build/a64/bm/$TAGDIR/disk.img"; fi
 fi

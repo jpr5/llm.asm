@@ -61,18 +61,14 @@ export CLOUDSDK_CONFIG CLOUDSDK_CORE_PROJECT="$PROJECT" CLOUDSDK_CORE_DISABLE_PR
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
+RIGS="$REPO/scripts/baremetal"
 STATE="$HERE/.state"                            # names of what was created, one file each
 OUT="$HERE/out"
 mkdir -p "$STATE" "$OUT"
 chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
+. "$RIGS/rig.sh"
+number MAX_TOKENS "$MAX_TOKENS"
 
-put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
-get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
-del() { rm -f "${STATE:?}/${1:?}"; }
-need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
-
-# new_run: a run id that no other run has, whoever starts one at the same second
-new_run() { printf '%s-%s\n' "$(date -u +%Y%m%d-%H%M%S)" "$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; }
 # one run id from 1-upload-source.sh until 6-cleanup.sh; every name derives from it
 RUN=$(get run)
 GS="gs://$BUCKET/$PREFIX/$RUN"

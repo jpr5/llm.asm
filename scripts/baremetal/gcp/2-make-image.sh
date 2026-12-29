@@ -18,9 +18,8 @@ if exists image "$NAME"; then
 else
 	if [ "$(status)" != image-written ]; then
 		if ! exists instance "$HELPER"; then
-			sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@PREFIX@|$PREFIX|g" \
-			    -e "s|@MODEL_OBJECT@|$(get model-object)|g" -e "s|@PROMPT@|$PROMPT|g" \
-			    -e "s|@MAX_TOKENS@|$MAX_TOKENS|g" "$HERE/helper-startup.sh" > "$OUT/helper-startup.sh"
+			fill "$HERE/helper-startup.sh" "$OUT/helper-startup.sh" "RUN=$RUN" "BUCKET=$BUCKET" "PREFIX=$PREFIX" \
+				"MODEL_OBJECT=$(get model-object)" "PROMPT=$PROMPT" "MAX_TOKENS=$MAX_TOKENS"
 			# the helper runs as the project's default Compute Engine service
 			# account; that account may read and write this bucket
 			NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')

@@ -1,7 +1,7 @@
 #!/bin/bash
 # linux-userdata.sh -- user data of the instance the Linux baseline AMI is
-# baked from (arm64 Amazon Linux 2023). @RUN@, @BUCKET@, @PREFIX@,
-# @MODEL_KEY@ are filled in by 8-linux-baseline.sh. Needs S3 read/write on
+# baked from (arm64 Amazon Linux 2023). 8-linux-baseline.sh fills in the
+# settings, each one as a quoted word (rig.py fill). Needs S3 read/write on
 # the bucket (instance profile).
 #
 # Installs the same engine and model behind the repo's Go server as a systemd
@@ -9,7 +9,8 @@
 # installation when it boots. A second, tiny service publishes /proc/meminfo
 # and the thread count on port 8081 for the memory comparison.
 set -uxo pipefail
-S3="s3://@BUCKET@/@PREFIX@/@RUN@"
+RUN=@RUN@ BUCKET=@BUCKET@ PREFIX=@PREFIX@ MODEL_KEY=@MODEL_KEY@
+S3="s3://$BUCKET/$PREFIX/$RUN"
 W=/var/tmp/bm
 mkdir -p $W && cd $W
 exec > >(tee $W/linux.log) 2>&1
@@ -27,7 +28,7 @@ make inference-a64-fast
 make build/server/server
 install -d /opt/llm-asm /run/llm-asm
 install -m 755 build/a64/fast/asm-llm build/server/server /opt/llm-asm/
-aws s3 cp "s3://@BUCKET@/@MODEL_KEY@" /opt/llm-asm/model.asmbin
+aws s3 cp "s3://$BUCKET/$MODEL_KEY" /opt/llm-asm/model.asmbin
 
 cat > /opt/llm-asm/start.sh <<'SH'
 #!/bin/sh

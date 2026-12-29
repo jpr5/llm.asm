@@ -30,11 +30,13 @@ export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
+RIGS=$HERE
 : "${RIG:=}"
 STATE="$HERE/.state${RIG:+-$RIG}"               # ids of what was created, one file each
 OUT="$HERE/out${RIG:+-$RIG}"
 mkdir -p "$STATE" "$OUT"
 chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
+. "$RIGS/rig.sh"
 
 # key of the model file in $BUCKET (any file the engine loads: .asmbin with Q8_0,
 # Q4_K, Q4_0 or Qwen3.5, or a Qwen3 GGUF file) and the model id the API reports; remembered by 1-upload-source.sh
@@ -43,15 +45,14 @@ _base=${MODEL_KEY##*/}
 [ "$MODEL_KEY" = in/qwen3-0.6b-q8_0.asmbin ] && _base=qwen3-0.6b.asmbin
 _base=${_base%.asmbin}
 : "${MODEL_NAME:=$(cat "$STATE/model-name" 2>/dev/null || echo "${_base%.gguf}")}"
+plain MODEL_KEY "$MODEL_KEY"
+plain MODEL_NAME "$MODEL_NAME"
+number MAX_TOKENS "$MAX_TOKENS"
 
 # one run id per source upload; later steps reuse it
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi
 S3="s3://$BUCKET/$PREFIX"
 
-put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
-get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
-del() { rm -f "${STATE:?}/${1:?}"; }
-need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
 
 # removed ARGS: aws ARGS, which deletes something: 0 if AWS did it or says that it doesn't exist.
 # Any other failure (a login that ran out, no connection) is no such answer

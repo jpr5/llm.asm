@@ -115,6 +115,7 @@ static void on_fault(int sig, siginfo_t *si, void *c) {
 		else if (i[0] == 0xE4) n = 2, r[REG_RAX] = (r[REG_RAX] & ~0xFFll) | (i[1] == 0x42 ? (clocks += 85) & 0xFF : 0x20); /* the PIT, the same */
 		else if (i[0] == 0xE6) n = 2;
 		else if (i[0] == 0xFA) n = 1;
+		else if (i[0] == 0x0F && i[1] == 0x32) n = 2, r[REG_RDX] = 0, r[REG_RAX] = 2500000000; /* under Hyper-V: its clock's speed */
 		else if (i[0] == 0xF4) for (;;) pause(); /* this core has stopped */
 		else if (i[0] == 0x0F && i[1] == 0x20 && i[2] == 0xD8) n = 3, r[REG_RAX] = (greg_t)cr3;
 		else if (i[0] == 0x0F && i[1] == 0x22 && i[2] == 0xD8) n = 3, cr3 = (u64)r[REG_RAX];

@@ -248,8 +248,6 @@ jobs:
           python3 scripts/test_model_check.py build/avx1/asm-llm
       - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
         run: make test-hostile-files
-      - name: Every number of a model file, tried on what reads it (tests/readers, the part for every change)
-        run: make test-readers-cpu && python3 tests/readers/tables.py
       - name: Quality check and calibration tools (make test-eval)
         run: make test-eval
       - name: tie check and the template rewrite (make test-tie)
@@ -267,6 +265,24 @@ jobs:
         run: make fuzz-net
       - name: Short bounded fuzz of the network stack
         run: make fuzz-net-run FUZZ_SECONDS=30
+
+  # Beside the build, which would run out of its time with it
+  readers:
+    name: every number of a model file, tried on what reads it
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - uses: ./.github/actions/nasm-cache
+      - name: The part for every change (tests/readers)
+        run: make -j"$(nproc)" inference tie && make test-readers-cpu && python3 tests/readers/tables.py
 
   # What of tests/security/cases.txt no other job runs.  Beside the build, which is near its limit already
   security:

@@ -8,18 +8,18 @@
 . "$(dirname "$0")/config.sh"
 need run 1-upload-source.sh
 need model-object 1-upload-source.sh
+need model-sha256 1-upload-source.sh
 HELPER="$NAME-helper"
 
 status() { gcloud storage cat "$GS/status" 2>/dev/null || true; }
 
-if exists image "$NAME"; then
-	put image "$NAME"
+if ours image image "$NAME"; then
 	echo "image $NAME exists"
 else
 	if [ "$(status)" != image-written ]; then
-		if ! exists instance "$HELPER"; then
+		if ! ours helper instance "$HELPER"; then
 			fill "$HERE/helper-startup.sh" "$OUT/helper-startup.sh" "RUN=$RUN" "BUCKET=$BUCKET" "PREFIX=$PREFIX" \
-				"MODEL_OBJECT=$(get model-object)" "PROMPT=$PROMPT" "MAX_TOKENS=$MAX_TOKENS"
+				"MODEL_OBJECT=$(get model-object)" "MODEL_SHA256=$(get model-sha256)" "PROMPT=$PROMPT" "MAX_TOKENS=$MAX_TOKENS"
 			# the helper runs as the project's default Compute Engine service
 			# account; that account may read and write this bucket
 			NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
@@ -35,7 +35,6 @@ else
 				--metadata-from-file "startup-script=$OUT/helper-startup.sh" \
 				--labels "$LABELS" $(limit_flags)
 		fi
-		put helper "$HELPER"
 		echo "helper $HELPER is building; waiting for $GS/status"
 		i=0
 		while :; do
@@ -60,7 +59,7 @@ else
 fi
 [ -f "$OUT/expected.txt" ] || gcloud storage cp "$GS/expected.txt" "$OUT/expected.txt"
 
-if exists instance "$HELPER"; then
+if ! gone instance "$HELPER" --zone "$ZONE"; then
 	gcloud compute instances delete "$HELPER" --zone "$ZONE"
 fi
 del helper

@@ -1,7 +1,7 @@
 #!/bin/bash
 # helper-startup.sh -- startup script of an arm64 Debian helper instance.
-# 2-make-image.sh fills in the settings, each one as a quoted word (rig.py fill). The instance's service account needs to read and
-# write objects in the bucket.
+# 2-make-image.sh fills in the settings, each one as a quoted word (rig.py
+# fill). The instance's service account needs to read and write objects in the bucket.
 #
 # Builds the image natively, runs the driver tests, records what the Linux
 # binary answers with the same model (the expected output of the HTTP test),
@@ -10,7 +10,7 @@
 # shows of its own hardware: ACPI tables, the gVNIC function, the kernel's
 # gve lines.
 set -uxo pipefail
-RUN=@RUN@ BUCKET=@BUCKET@ PREFIX=@PREFIX@ MODEL_OBJECT=@MODEL_OBJECT@
+RUN=@RUN@ BUCKET=@BUCKET@ PREFIX=@PREFIX@ MODEL_OBJECT=@MODEL_OBJECT@ MODEL_SHA256=@MODEL_SHA256@
 PROMPT=@PROMPT@ MAX_TOKENS=@MAX_TOKENS@
 GS="gs://$BUCKET/$PREFIX/$RUN"
 W=/var/tmp/bm
@@ -57,6 +57,7 @@ tar -czf machine.tgz machine && gscp machine.tgz "$GS/machine.tgz" || true
 gscp "$GS/src.tgz" src.tgz
 gscp "$GS/llm.cfg" llm.cfg
 gscp "gs://$BUCKET/$MODEL_OBJECT" model.asmbin
+echo "$MODEL_SHA256  model.asmbin" | sha256sum -c -      # (if not: delete that object, then 1-upload-source.sh again)
 rm -rf src && mkdir -p src && tar -xzf src.tgz -C src && cd src
 
 make baremetal-a64 inference-a64-fast

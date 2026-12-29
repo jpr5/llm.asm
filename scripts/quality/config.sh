@@ -29,4 +29,4 @@ mkdir -p "$STATE" "$OUT"
 RIGS="$REPO/scripts/baremetal"
 . "$RIGS/rig.sh"
 S3="s3://$BUCKET/$QPREFIX"
-
+place "$AWS_PROFILE in $AWS_REGION" instance

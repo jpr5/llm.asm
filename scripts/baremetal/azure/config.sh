@@ -59,7 +59,7 @@ TAG="purpose=llm-asm-baremetal"                 # marks the resource group as th
 
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi
 if [ -s "$STATE/rg" ]; then RG=$(cat "$STATE/rg"); fi
-
+place "$SUBSCRIPTION" rg vm
 
 # every call names the subscription: the profile's default is never changed
 az() { command az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }

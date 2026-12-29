@@ -4,6 +4,8 @@
   rig.py fill TEMPLATE OUT NAME=VALUE ...   TEMPLATE with every @NAME@ replaced by its value, quoted for the shell
   rig.py console-key < CONSOLE              the newest key that the image names there, as curl's --pinnedpubkey takes it
   rig.py owns PORT PID                      status 0 if PID, or a child of it, listens on 127.0.0.1:PORT
+  rig.py tables CONSOLE DIR                 the ACPI tables that facts-startup.sh printed there, as DIR/NAME.dat
+  rig.py own DIR                            status 0 if DIR is this user's, and nobody else can put anything in it or in its place
   rig.py ask TOKENFILE OUT SECONDS PATH     one request; prints the status (000: no answer), the answer goes to OUT
 
 ask's other settings come from the environment: RIG_URL, RIG_PIN, RIG_BODY, RIG_TUNNEL ("PORT PID").
@@ -16,9 +18,11 @@ import io
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import urllib.error
+import zlib
 
 
 class Refused(Exception):
@@ -36,6 +40,45 @@ def fill(text, values):
 def console_key(text):
     k = re.findall("tls: the key.s SHA-256: ([0-9a-f]{64})", text)
     return base64.b64encode(bytes.fromhex(k[-1])).decode() if k else ""
+
+
+TABLE = "==== begin (SPCR|DSDT|APIC|IORT|MCFG|FACP|SSDT[0-9]{0,3})\n(.*?)==== end \\1\n"      # what facts-startup.sh prints, and no other name
+TABLE_MAX = 4 << 20
+
+
+def tables(text):
+    """[(name, bytes or what is wrong)] of the tables on a serial console"""
+    found = {}
+    for name, body in re.findall(TABLE, text.replace("\r", "") + "\n", re.S):
+        try:
+            b = base64.b64decode("".join(x.split("]", 1)[-1].strip() if x.startswith("[") else x.strip() for x in body.splitlines()))
+            z = zlib.decompressobj(31)
+            data = z.decompress(b, TABLE_MAX)
+            found[name] = data if z.eof else "cut off, or more than %d bytes" % TABLE_MAX
+        except (ValueError, zlib.error) as e:
+            found[name] = str(e)
+    return sorted(found.items())
+
+
+def own(path):
+    """What is wrong with path as a folder of this user's alone ("" if nothing): it, or one above it, could be changed by another."""
+    p, me = os.path.abspath(path), os.geteuid()
+    if os.path.islink(p):
+        return "%s is a link" % p
+    p = os.path.realpath(p)
+    s = os.stat(p)
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != me:
+        return "%s is not a folder of this user's" % p
+    if s.st_mode & 0o022:
+        return "others can write to %s" % p
+    while p != "/":
+        p = os.path.dirname(p)
+        s = os.stat(p)
+        # (a user's own group, which many systems give everybody, is nobody else)
+        others = s.st_mode & 0o002 or s.st_mode & 0o020 and s.st_gid not in (0, os.getegid())
+        if s.st_uid not in (0, me) or others and not s.st_mode & stat.S_ISVTX:
+            return "others can change %s" % p
+    return ""
 
 
 def family(pid):
@@ -157,6 +200,22 @@ def main():
         print(console_key(sys.stdin.buffer.read().decode("utf-8", "replace")))
     elif what == "owns" and len(a) == 2:
         sys.exit(0 if owns(int(a[0]), int(a[1])) else 1)
+    elif what == "tables" and len(a) == 2:
+        with open(a[0], errors="replace") as f:
+            text = f.read()
+        for name, data in tables(text):
+            if isinstance(data, str):
+                print("   %s: not decoded (%s)" % (name, data))
+                continue
+            fd = os.open(os.path.join(a[1], name + ".dat"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            print("   %s.dat %d bytes" % (name, len(data)))
+    elif what == "own" and len(a) == 1:
+        try:
+            sys.exit(own(a[0]) or 0)
+        except OSError as x:
+            sys.exit(str(x))
     elif what == "ask" and len(a) == 4:
         ask(*a)
     else:

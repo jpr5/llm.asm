@@ -14,6 +14,10 @@
 # 7-coldstart.sh on the same TYPE (out/coldstart.csv holds both).
 . "$(dirname "$0")/config.sh"
 need run 1-upload-source.sh
+vacant linux-bake "${BAKE_ID:-}"
+vacant linux-instance
+vacant linux-ami
+vacant linux-snapshots
 TYPE=${1:?usage: 8-linux-baseline.sh INSTANCE_TYPE [N]}
 N=${2:-3}
 CSV="$OUT/coldstart.csv"
@@ -74,11 +78,8 @@ aws ec2 terminate-instances --instance-ids "$ID" >/dev/null
 del linux-instance
 
 # ---- 4. the baked AMI and its snapshots ----
-SNAPS=$(aws ec2 describe-images --image-ids "$LAMI" \
-        --query 'Images[0].BlockDeviceMappings[].Ebs.SnapshotId' --output text)
-aws ec2 deregister-image --image-id "$LAMI"
-for s in $SNAPS; do aws ec2 delete-snapshot --snapshot-id "$s" || true; done
-del linux-ami
+drop_linux_ami
 
 python3 "$HERE/summary.py" "$CSV"
 python3 "$HERE/memory.py" "$OUT/linux-meminfo-$TYPE.txt" "$OUT/boot-$TYPE.json" || true
+exit $LEFT

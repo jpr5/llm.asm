@@ -53,6 +53,7 @@ chmod 700 "$STATE" "$OUT"                        # the token of the image is in 
 . "$RIGS/rig.sh"
 transport
 number MAX_TOKENS "$MAX_TOKENS"
+place "$PROJECT, $ZONE" instance helper facts firewall image bucket-created
 
 # one run id from 1-upload-source.sh until 6-cleanup.sh; every name derives from it
 RUN=$(get run)
@@ -87,6 +88,12 @@ exists() {
 	object) gcloud storage objects describe "$1" --format='value(name)' >/dev/null 2>&1 ;;
 	esac
 }
+# ours KEY KIND NAME: does this run's own NAME exist? Its name was written down as KEY before it was made.
+# One that exists and isn't written down is somebody else's: that ends the script
+ours() {
+	exists "$2" "$3" || return 1
+	[ "$(get "$1")" = "$3" ] || { echo "$2 $3 exists, and this run did not make it: it is left alone" >&2; exit 1; }
+}
 # gone KIND NAME [flags]: does Google Cloud say that it does not exist? Any other failure to
 # find it (a login that ran out, no connection) is no such answer
 gone() {
@@ -108,8 +115,9 @@ limit_flags() {
 
 # make_image URI: the UEFI image of the run from an image.tar.gz
 make_image() {
+	if ours image image "$NAME"; then return 0; fi
 	put image "$NAME"
-	exists image "$NAME" || gcloud compute images create "$NAME" --source-uri "$1" --architecture "$GCP_ARCH" \
+	gcloud compute images create "$NAME" --source-uri "$1" --architecture "$GCP_ARCH" \
 		--guest-os-features "$GCP_FEATURES" --storage-location "$REGION" --labels "$LABELS"
 }
 # ensure_bucket: create the bucket if it does not exist, and remember that

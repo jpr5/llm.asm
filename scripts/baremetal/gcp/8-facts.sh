@@ -9,6 +9,7 @@
 # Independent of the run: needs no image and no bucket.
 . "$(dirname "$0")/config.sh"
 TYPE=${1:-c4a-standard-1}
+case $TYPE in *[!a-z0-9-]*) echo "no machine type: $TYPE" >&2; exit 1 ;; esac
 [ -z "$(get facts)" ] || { echo "instance $(get facts) of an earlier run is written down: ./6-cleanup.sh first" >&2; exit 1; }
 INST="llm-asm-bm-facts-$TYPE-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"      # another run's has another name
 F="$OUT/facts-$TYPE.txt"
@@ -35,18 +36,7 @@ gcloud compute instances delete "$INST" --zone "$ZONE" && del facts
 
 [ -f "$F" ] || exit 1
 mkdir -p "$OUT/facts-$TYPE"
-python3 - "$F" "$OUT/facts-$TYPE" <<'PY'
-import base64, gzip, re, sys
-text = open(sys.argv[1], errors="replace").read().replace("\r", "")
-for name, body in re.findall(r"==== begin (\S+)\n(.*?)==== end \1", text, re.S):
-    lines = [l.split("]", 1)[-1].strip() if l.startswith("[") else l.strip() for l in body.splitlines()]
-    try:
-        data = gzip.decompress(base64.b64decode("".join(lines)))
-    except Exception as e:
-        print("   %s: not decoded (%s)" % (name, e))
-        continue
-    open("%s/%s.dat" % (sys.argv[2], name), "wb").write(data)
-    print("   %s.dat %d bytes" % (name, len(data)))
-PY
+python3 "$RIGS/rig.py" tables "$F" "$OUT/facts-$TYPE"
 echo "---- $F"
-sed -n '/==== llm-asm facts start/,/== ACPI tables/p' "$F" | grep -a -i -e 'machine-types' -e spcr -e 'queue format' -e gve -e 'power button' -e ttyS -e ttyAMA -e 0x1ae0 | head -n 30
+sed -n '/==== llm-asm facts start/,/== ACPI tables/p' "$F" | grep -a -i -e 'machine-types' -e spcr -e 'queue format' -e gve -e 'power button' -e ttyS -e ttyAMA -e 0x1ae0 |
+	head -n 30 | LC_ALL=C tr -d '\000-\010\013-\037\177'

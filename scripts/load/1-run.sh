@@ -27,7 +27,8 @@ TYPE=${1:-c7g.2xlarge}
 STATE="$HERE/.state"; OUT="$HERE/out"; mkdir -p "$STATE" "$OUT"
 RIGS="$REPO/scripts/baremetal"
 . "$RIGS/rig.sh"
-[ ! -s "$STATE/instance" ] || { echo "an instance of an earlier run is recorded ($(cat "$STATE/instance")): run 2-cleanup.sh first" >&2; exit 1; }
+place "$AWS_PROFILE in $AWS_REGION" instance
+vacant instance "" 2-cleanup.sh
 RUN=$(new_run); D="$OUT/$RUN"; mkdir -p "$D/bin"
 S3="s3://$BUCKET/$LPREFIX/$RUN"
 aws s3 ls "s3://$BUCKET/$MODEL_PREFIX/$MODEL" >/dev/null || { echo "not in s3://$BUCKET/$MODEL_PREFIX/: $MODEL" >&2; exit 1; }
@@ -57,7 +58,8 @@ echo "$ID" > "$STATE/instance"; date -u +%s > "$STATE/instance-started"
 echo "run $RUN: $TYPE $ID, source $(git -C "$REPO" rev-parse --short HEAD), results at $S3/"
 stop() {
 	if [ "${KEEP:-0}" = 1 ]; then echo "kept $ID (2-cleanup.sh terminates it)"; return; fi
-	aws ec2 terminate-instances --instance-ids "$ID" >/dev/null && rm -f "$STATE/instance"
+	ended "$ID" || { left "$ID" 2-cleanup.sh; exit 1; }
+	del instance
 	echo "terminated $ID after about $(( ($(date -u +%s) - $(cat "$STATE/instance-started")) / 60 + 1 )) minutes"
 }
 trap stop EXIT

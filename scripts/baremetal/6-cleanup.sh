@@ -6,14 +6,10 @@
 . "$(dirname "$0")/config.sh"
 KEEP=${1:-}
 
-LEFT=0
-left() { echo "NOT deleted, or AWS does not say so: $1 (run this script again)" >&2; LEFT=1; }
-
 for k in instance helper linux-instance linux-bake; do
 	ID=$(get "$k")
 	[ -n "$ID" ] || continue
-	if removed ec2 terminate-instances --instance-ids "$ID"; then
-		aws ec2 wait instance-terminated --instance-ids "$ID" 2>/dev/null || true
+	if ended "$ID"; then
 		del "$k"
 		echo "terminated $ID"
 	else left "$ID"; fi
@@ -42,23 +38,7 @@ if [ "$KEEP" = --keep-ami ]; then
 	echo "kept AMI $(get ami)"
 	exit $LEFT
 fi
-LAMI=$(get linux-ami)
-if [ -n "$LAMI" ]; then
-	# its snapshots are written down before it goes: after that nothing says which they were
-	if [ -z "$(get linux-snapshots)" ]; then
-		SNAPS=$(aws ec2 describe-images --image-ids "$LAMI" \
-		        --query 'Images[0].BlockDeviceMappings[].Ebs.SnapshotId' --output text 2>/dev/null | tr '\t' ' ') || SNAPS=""
-		case $SNAPS in snap-*) put linux-snapshots "$SNAPS" ;; esac
-	fi
-	if removed ec2 deregister-image --image-id "$LAMI"; then del linux-ami; echo "deregistered $LAMI"; else left "$LAMI"; fi
-fi
-if [ -z "$(get linux-ami)" ] && [ -n "$(get linux-snapshots)" ]; then
-	REST=""
-	for s in $(get linux-snapshots); do
-		if removed ec2 delete-snapshot --snapshot-id "$s"; then echo "deleted $s"; else left "$s"; REST="$REST $s"; fi
-	done
-	if [ -n "$REST" ]; then put linux-snapshots "$REST"; else del linux-snapshots; fi
-fi
+drop_linux_ami
 AMI=$(get ami)
 if [ -n "$AMI" ]; then
 	if removed ec2 deregister-image --image-id "$AMI"; then del ami; echo "deregistered $AMI"; else left "$AMI"; fi

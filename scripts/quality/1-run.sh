@@ -41,7 +41,8 @@ echo "run $RUN: $TYPE $ID, source $COMMIT, results at $S3/$RUN/"
 
 stop() {
 	if [ "${KEEP:-0}" = 1 ]; then echo "kept $ID (2-cleanup.sh terminates it)"; return; fi
-	aws ec2 terminate-instances --instance-ids "$ID" >/dev/null && del instance
+	ended "$ID" || { left "$ID" 2-cleanup.sh; exit 1; }
+	del instance
 	echo "terminated $ID after about $(( ($(date -u +%s) - $(get instance-started)) / 60 + 1 )) minutes"
 	del instance-started
 }

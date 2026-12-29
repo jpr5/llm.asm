@@ -23,12 +23,16 @@ put token-from "${TOKEN_FROM:-}"
 
 ensure_bucket
 
-# the model: once per bucket
+# the model: once per bucket, under its checksum, which the helper holds against what it gets
 MODEL_OBJECT=$(get model-object)
+[ -n "$(get model-sha256)" ] || MODEL_OBJECT=""
 if [ -n "$MODEL" ]; then
 	[ -f "$MODEL" ] || { echo "MODEL=$MODEL: no such file" >&2; exit 1; }
-	MODEL_OBJECT="in/$(basename "$MODEL")"
+	SUM=$(sha256_of "$MODEL")
+	[ ${#SUM} -eq 64 ] || { echo "no checksum of $MODEL" >&2; exit 1; }
+	MODEL_OBJECT="in/$SUM.asmbin"
 	put model-object "$MODEL_OBJECT"
+	put model-sha256 "$SUM"
 	have=$(gcloud storage objects describe "gs://$BUCKET/$MODEL_OBJECT" --format='value(size)' 2>/dev/null || true)
 	if [ "$have" = "$(wc -c < "$MODEL" | tr -d ' ')" ]; then
 		echo "model already in the bucket: gs://$BUCKET/$MODEL_OBJECT"

@@ -2,7 +2,9 @@
 """test_cleanup.py -- the cloud test rigs delete what they made and nothing else, take a model file's name as a name, and give the
 image's token to the image alone: the scripts here (EC2), in azure/, gcp/, ../quality and ../load against stand-ins for aws, az and gcloud
 that keep what exists in a file, and a server on this computer. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
+import base64
 import csv
+import gzip
 import json
 import os
 import shlex
@@ -49,6 +51,7 @@ if sys.argv[0].endswith("az"):
         g[n] = t; end()
     if a[:2] == ["group", "delete"]: g.pop(n); end()
     if a[:3] == ["storage", "account", "keys"]: end("key")
+    if a[:2] == ["vm", "list"]: end(str(s.get("vms", 0)))
     end()
 kind = {"instances": "instance", "images": "image", "firewall-rules": "firewall", "buckets": "bucket"}.get(a[1], "object")
 if kind == "object":
@@ -128,7 +131,7 @@ class Amazon(Rig):
     OTHERS = {i: {} for i in ("i-7", "vol-7", "sg-7", "ami-7", "snap-7")}
 
     def written(self, d):
-        return sorted(f for f in os.listdir(d + "/.state") if f != "run")
+        return sorted(f for f in os.listdir(d + "/.state") if f not in ("run", "place"))
 
     def up(self):
         d = self.rig("one")
@@ -156,6 +159,46 @@ class Amazon(Rig):
         self.run_(d, "6-cleanup.sh")
         self.assertEqual((self.things(), self.written(d)), (sorted(self.OTHERS), []))
 
+    def test_an_instance_that_has_not_ended(self):
+        d = self.up()
+        self.change(say=[["wait instance-terminated", 255, "Waiter InstanceTerminated failed: Max attempts exceeded"]])
+        self.assertIn("AWS does not say so", self.run_(d, "6-cleanup.sh", ok=False))
+        self.assertIn("instance", self.written(d))
+        self.change(say=[])
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual(self.written(d), [])
+
+    def test_another_region(self):
+        """there AWS says of everything that it doesn't exist"""
+        d = self.up()
+        self.run_(d, "3-launch.sh", "c7g.large", ok=False)
+        before = len(self.get()["calls"])
+        self.assertIn("use the settings of then", self.run_(d, "6-cleanup.sh", ok=False, AWS_REGION="eu-west-1"))
+        self.assertEqual((len(self.get()["calls"]), self.written(d)), (before, sorted(self.IDS)))
+
+    def test_nothing_is_written_over(self):
+        d = self.up()
+        with open(d + "/.state/run", "w") as f:
+            f.write("r1\n")
+        for script, what in (("2-make-ami.sh", "vol-1"), ("3-launch.sh", "i-1"), ("8-linux-baseline.sh", "ami-2")):
+            self.assertIn(what + " of an earlier run", self.run_(d, script, "c7g.large", ok=False))
+        self.assertEqual(self.get()["calls"], [])
+
+    def test_the_benchmarks_instance(self):
+        self.up()
+        for part in ("quality", "load"):
+            q = self.t + "/one/scripts/" + part
+            shutil.copytree(os.path.join(HERE, "..", part), q, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
+            os.makedirs(q + "/.state")
+            self.change(things={"i-5": {}}, say=[["terminate-instances", 255, "Token has expired"]])
+            with open(q + "/.state/instance", "w") as f:
+                f.write("i-5\n")
+            self.assertIn("AWS does not say so", self.run_(q, "2-cleanup.sh", ok=False))
+            self.assertTrue(os.path.exists(q + "/.state/instance"))
+            self.change(say=[])
+            self.run_(q, "2-cleanup.sh")
+            self.assertEqual((self.things(), os.path.exists(q + "/.state/instance")), ([], False))
+
 
 class Azure(Rig):
     cloud, env = "azure", {"SUBSCRIPTION": "s"}
@@ -177,6 +220,17 @@ class Azure(Rig):
         self.run_(d, "6-cleanup.sh")
         self.assertEqual(self.things(), [])
         self.assertIn("nothing to delete", self.run_(d, "6-cleanup.sh"))
+
+    def test_a_machine_that_is_still_there(self):
+        d, _ = self.up("one")
+        with open(d + "/.state/vm", "w") as f:
+            f.write("v\n")
+        self.change(vms=1)
+        self.assertIn("NOT deleted", self.run_(d, "6-cleanup.sh", "--keep-image", ok=False))
+        self.assertTrue(os.path.exists(d + "/.state/vm"))
+        self.change(vms=0)
+        self.run_(d, "6-cleanup.sh", "--keep-image")
+        self.assertFalse(os.path.exists(d + "/.state/vm"))
 
     def test_two_runs(self):
         a, _ = self.up("one", RG="same")
@@ -258,6 +312,76 @@ class Google(Rig):
         self.run_(d, "6-cleanup.sh")
         self.assertEqual(self.things(), [])
 
+    def test_somebody_elses_of_the_same_name(self):
+        """is neither used nor deleted"""
+        d = self.up("one")
+        self.run_(d, "6-cleanup.sh", "--keep-image")
+        with open(d + "/.state/run") as f:
+            name = "llm-asm-bm-" + f.read().strip()
+        theirs = {"instance %s-c4a-standard-4" % name: {}, "firewall " + name: {}}
+        for t in theirs:
+            s = self.get()
+            s["things"][t] = {}
+            self.put(s)
+            self.assertIn("this run did not make it", self.run_(d, "3-launch.sh", "c4a-standard-4", ok=False))
+            self.run_(d, "6-cleanup.sh", "--keep-image")
+            self.assertIn(t, self.things())
+            s = self.get()
+            del s["things"][t]
+            self.put(s)
+        s = self.get()
+        s["things"]["image " + name] = {}
+        self.put(s)
+        os.unlink(d + "/.state/image")
+        self.assertIn("this run did not make it", self.run_(d, "1-prebuilt.sh", self.t + "/disk", ok=False))
+
+    def test_another_zone(self):
+        d = self.up("one")
+        before = self.things()
+        self.assertIn("use the settings of then", self.run_(d, "6-cleanup.sh", ok=False, ZONE="europe-west4-a"))
+        self.assertEqual(self.things(), before)
+
+    def test_the_model_that_was_chosen(self):
+        """another file of the same name and length is another object, and the helper takes no other bytes"""
+        d = self.rig("one")
+        with open(self.t + "/bin/git", "w") as f:
+            f.write("#!/bin/sh\necho 0123456\n")
+        os.chmod(self.t + "/bin/git", 0o755)
+        for text in ("first", "other"):
+            with open(self.t + "/m.asmbin", "w") as f:
+                f.write(text)
+            self.run_(d, "1-upload-source.sh", MODEL=self.t + "/m.asmbin")
+        self.assertEqual(len([t for t in self.things() if "/in/" in t]), 2)
+        self.run_(d, "2-make-image.sh", ok=False)
+        with open(d + "/out/helper-startup.sh") as f:
+            lines = [x for x in f.read().splitlines() if "MODEL_SHA256" in x]
+        self.assertEqual(len(lines), 2)
+        if shutil.which("sha256sum"):
+            for text, rc in (("other", 0), ("first", 1)):
+                with open(self.t + "/model.asmbin", "w") as f:
+                    f.write(text)
+                self.assertEqual(subprocess.run(["bash", "-c", "\n".join(lines)], cwd=self.t, capture_output=True).returncode, rc)
+
+    def test_tables_on_a_console(self):
+        """only the tables that are asked for, as files in their folder, and none without an end"""
+        d = self.rig("one")
+
+        def blob(name, data):
+            return "==== begin %s\r\n%s\r\n==== end %s\r\n" % (name, base64.encodebytes(gzip.compress(data)).decode().strip(), name)
+        with open(self.t + "/x.dat", "w") as f:
+            f.write("mine")
+        os.makedirs(d + "/out/facts-c4a-standard-1")
+        os.symlink(self.t + "/x.dat", d + "/out/facts-c4a-standard-1/DSDT.dat")
+        good = blob("SPCR", b"S" * 80) + blob("SSDT12", b"T" * 5000)
+        bad = blob("../../../../../../x", b"PWNED") + blob(self.t + "/x", b"PWNED") + blob("OTHER", b"PWNED") + blob("APIC", bytes(5 << 20))
+        for more, ok in (("", True), (blob("DSDT", b"PWNED"), False)):
+            self.change(console="==== llm-asm facts start\n" + bad + good + more + "==== llm-asm facts end\n")
+            self.run_(d, "8-facts.sh", ok=ok)
+            with open(self.t + "/x.dat") as f:
+                self.assertEqual(f.read(), "mine")
+        self.assertEqual(sorted(os.listdir(d + "/out/facts-c4a-standard-1")), ["DSDT.dat", "SPCR.dat", "SSDT12.dat"])
+        self.assertEqual(os.path.getsize(d + "/out/facts-c4a-standard-1/SSDT12.dat"), 5000)
+
 
 BAD = "a b$(touch PWNED)`touch PWNED`;touch PWNED;'\"|&#,:.asmbin"        # a file may be called that
 
@@ -314,6 +438,7 @@ printf '#!/bin/sh\\ncat "$2"\\n' > build/a64/fast/asm-llm; chmod +x build/a64/fa
                         self.assertEqual(f.read(), "the model")
                 if os.path.exists(d + "/.state/image"):
                     os.unlink(d + "/.state/image")
+                    self.change(things={})
                 self.run_(d, script, BUILD="docker", **env)         # (builds nothing: what make left is there to be packed)
                 self.unharmed()
                 with open(seen) as f:
@@ -365,6 +490,46 @@ printf '#!/bin/sh\\ncat "$2"\\n' > build/a64/fast/asm-llm; chmod +x build/a64/fa
         for k in ("MODEL_KEY", "MODEL_NAME"):
             self.assertIn("control character", self.run_(d, "1-upload-source.sh", ok=False, BUCKET="b", LAUNCH="false", **{k: "in/x\ntoken=\ny"}))
         self.assertEqual(self.get()["calls"], [])
+
+
+class Folders(Rig):
+    """the quality comparison runs programs out of its folder: that is this user's alone, and what is run was built from the pinned source"""
+
+    def quality(self, work):
+        self.rig("one")
+        shutil.rmtree(self.t + "/one/scripts/quality", ignore_errors=True)
+        shutil.copytree(os.path.join(HERE, "..", "quality"), self.t + "/one/scripts/quality")
+        with open(self.t + "/bin/git", "w") as f:
+            f.write("#!/bin/sh\necho \"$*\" >> %s/git\nexit 1\n" % self.t)
+        os.chmod(self.t + "/bin/git", 0o755)
+        p = subprocess.run(["bash", self.t + "/one/scripts/quality/run.sh"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], WORK=work, SCRATCH=work + "/s", MODEL_SRC=self.t))
+        shutil.rmtree(self.t + "/one")
+        self.assertNotEqual(p.returncode, 0)
+        return p.stdout + p.stderr
+
+    def test_quality(self):
+        w = self.t + "/w"
+        b = w + "/llama.cpp/build/bin/llama-perplexity"
+        os.makedirs(os.path.dirname(b))
+        with open(b, "w") as f:
+            f.write("#!/bin/sh\ntouch %s/PWNED\n" % self.t)
+        os.chmod(b, 0o755)
+        os.chmod(w, 0o777)
+        self.assertIn("others can write", self.quality(w))
+        self.assertFalse(os.path.exists(self.t + "/git"))
+        os.chmod(w, 0o755)
+        self.quality(w)                         # (the stand-in for git gives no source)
+        with open(self.t + "/git") as f:
+            self.assertIn("clone", f.read())
+        self.assertFalse(os.path.exists(b) or os.path.exists(self.t + "/PWNED"))
+        os.symlink(w, self.t + "/l")
+        self.assertIn("is a link", self.quality(self.t + "/l"))
+        if os.geteuid():
+            self.assertIn("not a folder of this user's", self.quality("/usr"))
+        os.makedirs(self.t + "/open/w", 0o755)
+        os.chmod(self.t + "/open", 0o777)
+        self.assertIn("others can change", self.quality(self.t + "/open/w"))
 
 
 SERVER = """import http.server, json, os, ssl, sys, time
@@ -516,7 +681,7 @@ class Requests(Rig):
     def test_somebody_elses_port(self):
         """a program that sits on the tunnel's port gets no token and no prompt; one that comes when the tunnel has died neither"""
         self.serve()
-        self.change(things={"instance i-1": {}})
+        self.change(things={"instance i-1": {}}, console="http: listening\n")
         d = self.machine("gcp")
         for script in ("5-http-test.sh", "9-soak.sh"):
             self.assertIn("no IAP tunnel", self.run_(d, script, ok=False, PROJECT="p"))

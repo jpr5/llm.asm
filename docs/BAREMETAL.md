@@ -1094,6 +1094,10 @@ first:
   (also `POST /v1/internal/poweroff`) terminates an instance started by
   `3-launch.sh` (`--instance-initiated-shutdown-behavior terminate`).
   `6-cleanup.sh --keep-ami` keeps the AMI for another `3-launch.sh`.
+- What AWS doesn't say is gone stays written down in `.state/`: `6-cleanup.sh`
+  then ends with an error, and you run it again. It has to be the same
+  `AWS_PROFILE` and `AWS_REGION` as before. The scripts don't start a second
+  instance or image while the first is written down.
 - The first boot of each new instance reads its volume from the snapshot, about
   10 to 22 MB/s: 4 to 9 minutes for a 5 GB model
   ([above](#models-of-4-gib-and-more)).
@@ -1318,6 +1322,10 @@ Secure Boot off).
   `VM_SIZES` (Standard_D2pls_v6, then Standard_D2pls_v5: 2 vCPU and 4 GiB
   each). The release's own script, `scripts/dist/boot-azure.sh`, uses the v7
   sizes (Cobalt 200).
+- `HTTPS=1` is for an image with HTTPS of its own, as the released ones are.
+  Give it to `1-make-vhd.sh`, which writes it down for the later steps. The
+  token then goes only to the key that the machine's serial log names (the
+  Google Cloud scripts do the same).
 - `7-stop-test.sh` (`stoptest.py`) decides whether Azure's stop and restart
   reach the image, without the serial log: around `az vm stop` and
   `az vm restart` a connection waits on `GET /v1/internal/power/event`. An
@@ -1547,8 +1555,9 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
   address instead and opens the port to the workstation's address only.
 - `5-http-test.sh` and `7-stop.sh` reach the instance at its external
   address if it has one, and otherwise open `gcloud compute
-  start-iap-tunnel` to `localhost:18080` (`TUNNEL_PORT`) and close it
-  again. IAP does not know a new instance for some seconds (error 4047, met
+  start-iap-tunnel` to `127.0.0.1:18080` (`TUNNEL_PORT`) and close it
+  again. If another program has that port, they stop: the token goes only
+  through the tunnel that they opened. IAP does not know a new instance for some seconds (error 4047, met
   on the first run) and refuses while the guest does not listen (4003):
   both are tried again for 2 minutes (`TUNNEL_WAIT`). The owner account of
   the project could open the tunnel without further roles. If the tunnel
@@ -1574,11 +1583,14 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
   builds natively, runs the driver tests, records `expected.txt` and packs
   the image. It installs packages and so needs an external address, which
   an organisation policy refused; it has not run.
-- Each script skips what already exists, so a second run does no harm.
+  The model is in the bucket under its SHA-256 (`in/<sha256>.asmbin`), and
+  the helper takes no other bytes.
+- Each script skips what this run has made already, so a second run does no
+  harm. Something of the same name that the run didn't make ends the script.
   Every instance is created with `--max-run-duration` (`MAX_RUN`, 2 h):
   Compute Engine deletes it then, whatever the workstation does.
-- `6-cleanup.sh` closes a tunnel left open, deletes by recorded name and by
-  label, and the bucket only if the rig created it. `--keep-bucket` keeps
+- `6-cleanup.sh` closes a tunnel left open, deletes by recorded name alone,
+  and the bucket only if the rig created it. `--keep-bucket` keeps
   the bucket for the next run; `--keep-image` also keeps image and run id
   for another `3-launch.sh`.
 

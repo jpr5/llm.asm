@@ -25,7 +25,11 @@ case $(rg_ours && echo 0 || echo $?) in
 	if [ "$KEEP" = --keep-image ]; then
 		VM=$(get vm)
 		if [ -n "$VM" ]; then
-			az vm delete -g "$RG" -n "$VM" --yes -o none 2>/dev/null || true
+			az vm delete -g "$RG" -n "$VM" --yes -o none || true
+			if [ "$(az vm list -g "$RG" --query 'length(@)' -o tsv)" != 0 ]; then
+				echo "NOT deleted, or Azure does not say so: VM $VM in $RG (run this script again)" >&2
+				exit 1
+			fi
 			echo "deleted VM $VM"
 		fi
 		for n in $(az network nic list -g "$RG" --query '[].name' -o tsv); do

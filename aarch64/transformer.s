@@ -55,6 +55,7 @@
         .global g_kv_f16
         .global g_mem_div
         .global g_mem_low
+        .global g_mem_share
         .global g_prompt_cap
         .global g_gb_widen
         .global model_init
@@ -402,6 +403,7 @@ model_init:
 3:
         str     x11, [x10]
         bl      ctx_mem_cap                     // as much context as memory holds
+        cbnz    x0, 1f                          // not even the recurrent state
         // prompt buffer: the larger of MAX_PROMPT_TOKENS and the context
         ldr     x9, [x19, #CTX_MAX_SEQ]
         mov     x10, #MAX_PROMPT_TOKENS
@@ -410,7 +412,28 @@ model_init:
         ADDR    x10, g_prompt_cap
         str     x9, [x10]
         bl      ctx_alloc_arena
+        cbnz    x0, .Lmi_ret
+        // what a model sets up once, now: an engine that is ready has its memory
+        ldr     x9, [x19, #CTX_BUF_DN_STATE]    // (cleared at position 0 anyway; its pages come now)
+        ldr     x10, [x19, #CTX_DN_ZERO_BYTES]
+        add     x10, x9, x10
+2:
+        cmp     x9, x10
+        b.hs    2f
+        stp     xzr, xzr, [x9], #16             // (whole 64-byte blocks)
+        b       2b
+2:
+        ADDR    x9, g_q4_on
+        ldr     x9, [x9]
+        cbz     x9, 2f
+        ADDR    x9, q4_ready
+        ldr     w9, [x9]
+        cbnz    w9, 2f
+        bl      q4_setup
+        cbnz    x0, 1f
+2:
         bl      q4_ple_warm                     // Qwen4: its table into the page cache
+        mov     x0, #0
         b       .Lmi_ret
 .Lmi_err_kvq:
         ADDR    x0, msg_err_kvq8
@@ -443,12 +466,14 @@ model_init:
 
 
 // ----------------------------------------------------------------------------
-// void ctx_mem_cap(void): with g_mem_div set (main.s: the slots times
+// int64 ctx_mem_cap(void): with g_mem_div set (main.s: the slots times
 // --mem-share; 0 = no check), CTX_MAX_SEQ at most the positions whose KV
 // cache (K and V of every layer with one, g_mem_div copies) fits in 7/8 of
 // mem_avail() (main.s; 0 = unknown: no cap), and not below min(256, the
 // context asked for). g_mem_low = the context asked for when it was lowered
-// (else 0). Called by model_init once the cache format is settled.
+// (else 0). The recurrent state (one an engine, g_mem_share engines) and what Qwen4's
+// indexer keeps come off first. -> x0 = 0, or the error line: the state alone is more
+// than that. Called by model_init once the cache format is settled.
 // ----------------------------------------------------------------------------
         .type ctx_mem_cap, %function
 ctx_mem_cap:
@@ -469,6 +494,30 @@ ctx_mem_cap:
         cbz     x0, 9f
         lsr     x1, x0, #3
         sub     x0, x0, x1                      // 7/8 of it
+        ldr     x9, [x19, #CTX_LIN_HEADS]       // DeltaNet states, H * 128 * 128 * 4
+        lsl     x9, x9, #16
+        ldr     x10, [x19, #CTX_N_LIN]
+        mul     x9, x9, x10
+        ldr     x11, [x19, #CTX_N_SSM]          // Mamba-2 states, H * N * P * 4
+        ldr     x12, [x19, #CTX_SSM_HEADS]
+        mul     x12, x12, x11
+        ldr     x13, [x19, #CTX_SSM_HDIM]
+        mul     x12, x12, x13
+        ldr     x13, [x19, #CTX_SSM_STATE]
+        mul     x12, x12, x13
+        add     x9, x9, x12, lsl #2
+        add     x10, x10, x11                   // and the conv history of either
+        ldr     x11, [x19, #CTX_CONV_DIM]
+        mul     x10, x10, x11
+        mov     x11, #12
+        madd    x9, x10, x11, x9
+        cmp     x9, x0
+        b.hi    7f
+        ADDR    x10, g_mem_share
+        ldr     x10, [x10]
+        mul     x9, x9, x10
+        subs    x0, x0, x9
+        csel    x0, x0, xzr, hs
         ldr     x9, [x19, #CTX_N_FULL]          // Mamba-2 layers too, as the x86 engine's
         ldr     x10, [x19, #CTX_N_SSM]          // cache has a place for every layer
         add     x9, x9, x10
@@ -478,6 +527,31 @@ ctx_mem_cap:
         cbz     x9, 9f
         KVHALF  x9, x10
         lsl     x9, x9, #1                      // K and V of one position
+        ADDR    x10, g_q4_on
+        ldr     x10, [x10]
+        cbz     x10, 2f
+        ADDR    x13, g_q4k
+        ldr     x14, [x13, #(Q4K_CR * 8)]
+        ldr     x10, [x13, #(Q4K_TOPK * 8)]
+        ldr     x11, [x19, #CTX_MAX_SEQ]
+        cmp     x10, x11                        // the rows the indexer selects, a copy of them
+        b.hs    1f                              // (none: every position is attended)
+        add     x10, x10, x14
+        mul     x10, x10, x9
+        ADDR    x11, g_mem_share
+        ldr     x11, [x11]
+        mul     x10, x10, x11
+        subs    x0, x0, x10
+        csel    x0, x0, xzr, hs
+1:
+        ldr     x10, [x13, #(Q4K_IKL * 8)]      // and a pooled key every CR positions
+        lsl     x10, x10, #2
+        ldr     x11, [x19, #CTX_N_FULL]
+        mul     x10, x10, x11
+        udiv    x10, x10, x14
+        add     x9, x9, x10
+        add     x9, x9, #1
+2:
         ADDR    x10, g_mem_div
         ldr     x10, [x10]
         mul     x9, x9, x10
@@ -494,10 +568,33 @@ ctx_mem_cap:
         ADDR    x9, g_mem_low
         str     x11, [x9]
 9:
+        mov     x0, #0
+8:
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
+7:
+        ADDR    x0, msg_err_state
+        b       8b
         .size ctx_mem_cap, . - ctx_mem_cap
+
+// state_room(x0 bytes) -> x0 = 0: this process can have them, as far as mem_avail
+// knows; else 1. Clobbers what mem_avail does.
+        .type state_room, %function
+state_room:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+        bl      mem_avail
+        sub     x0, x0, x0, lsr #3              // 7/8 of it, as ctx_mem_cap
+        cmp     x0, #0                          // (0: unknown)
+        ccmp    x19, x0, #0, ne
+        cset    x0, hi
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size state_room, . - state_room
 
 // ----------------------------------------------------------------------------
 // int64 ctx_alloc_arena(void): allocate the activation buffers, KV cache and
@@ -1458,6 +1555,7 @@ model_check:
 // model_check messages (byte-identical in shared/transformer.asm)
 me_trunc:  .asciz "error: model file is shorter than its header says (truncated or incomplete copy)\n"
 msg_err_kv16: .asciz "error: --kv f16: this model keeps its KV cache in 32-bit floats\n"
+msg_err_state: .asciz "error: not enough memory for the model's recurrent state\n"
 msg_err_kvq8: .asciz "error: --kv q8: not for this model (Qwen3.5 or Gemma 4 layers, or head_dim over 128)\n"
 me_short:  .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
 me_tiedhead: .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
@@ -7418,6 +7516,7 @@ g_ctx:
 g_slot_len:                                     // byte length of the 12 slots of a type 0 layer,
         .skip   192                             // then of a type 1 layer (0: slot not used)
 g_mem_div: .skip  8                          // ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
+g_mem_share: .skip 8                         // ctx_mem_cap: engines that share the memory (--mem-share)
 g_mem_low: .skip  8                          // ctx_mem_cap: the context asked for, when memory lowered it
 g_kv_f16:  .skip  8                          // KV cache: 0 f32, 1 f16 (main: 2 = --kv f16)
 g_prompt_cap: .skip 8                        // prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)

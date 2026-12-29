@@ -373,7 +373,8 @@ q4_ple_open:
 // q4_setup: once per model (q4_ready): the buffers (one mapping), the PLE conv weights
 // as float32 tap-major, the PLE table (q4_ple_open). -> x0 = 0, or the error line.
 // x19 = g_ctx, x20 = g_q4k, x21 = q4_sz, x22 = dim, x23 = hc dim, x24 = blocks of the
-// cache, x25 = cells attended at most (top_k + CR), x26 = a cache row's bytes.
+// cache, x25 = cells attended at most by the indexer's choice (top_k + CR), x26 = a cache
+// row's bytes. top_k counts as 0 where the context is too short for it to leave a position out.
         .type q4_setup, %function
 q4_setup:
         stp     x29, x30, [sp, #-96]!
@@ -392,9 +393,12 @@ q4_setup:
         ldr     x27, [x20, #(Q4K_LR * 8)]
         ldr     x10, [x20, #(Q4K_CR * 8)]
         ldr     x11, [x19, #CTX_MAX_SEQ]
-        udiv    x24, x11, x10
+        udiv    x24, x11, x10                   // the most complete blocks (q4_idx_sel needs
+        ldr     x11, [x20, #(Q4K_TOPK * 8)]     // more than top_k / CR)
+        udiv    x12, x11, x10
+        cmp     x24, x12
+        csel    x11, x11, xzr, hi
         add     x24, x24, #1
-        ldr     x11, [x20, #(Q4K_TOPK * 8)]
         add     x25, x11, x10
         ldr     x26, [x19, #CTX_HEAD_DIM]
         lsl     x26, x26, #2
@@ -468,7 +472,7 @@ q4_setup:
         lsl     x10, x24, #2
         str     x10, [x21, #(Q4B_ISC * 8)]
         str     x24, [x21, #(Q4B_ISEL * 8)]
-        ldr     x9, [x20, #(Q4K_TOPK * 8)]
+        sub     x9, x25, x12
         udiv    x10, x9, x12
         lsl     x10, x10, #3
         str     x10, [x21, #(Q4B_IHEAP * 8)]
@@ -493,6 +497,10 @@ q4_setup:
         add     x10, x10, #1
         cmp     x10, #Q4B_N
         b.lo    1b
+        mov     x28, x0
+        bl      state_room
+        cbnz    x0, 7f
+        mov     x0, x28
         bl      sys_mmap_anon
         tbnz    x0, #63, 7f
         cbz     x0, 7f

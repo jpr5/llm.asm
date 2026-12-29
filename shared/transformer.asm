@@ -115,9 +115,11 @@ extern arch_logits
 extern init_rope_freqs
 %ifndef BARE_METAL
 extern mem_avail
+extern sys_exit_group
 %endif
 global g_mem_div
 global g_mem_low
+global g_mem_share
 ; q8_scores_zq's record (--kv q8 prompt scores on AVX-512 VNNI)
 %define Q8Z_NQ      0
 %define Q8Z_T0      8
@@ -1268,6 +1270,8 @@ model_init:
     call    ctx_mem_cap                 ; as much context as memory holds
     pop     rdx
     pop     rcx
+    test    rax, rax                    ; not even the recurrent state
+    jnz     .err_shape
 %endif
     mov     rax, [rbx + CTX_MAX_SEQ]
     add     rax, KV_BLOCK_MASK
@@ -1491,6 +1495,40 @@ model_init:
 %endif
 %endif
 %endif
+%ifndef BARE_METAL
+    ; what a model sets up once, now: an engine that is ready has its memory
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0
+    je      .no_gh_state
+    call    gh_setup
+    test    eax, eax
+    lea     rax, [rel msg_err_state]
+    jnz     .err_shape
+    mov     rdi, [rel gh_state]         ; (cleared at position 0 anyway; its pages come now)
+    mov     rcx, [rel gh_zbytes]
+    shr     rcx, 3
+    xor     eax, eax
+    rep     stosq
+.no_gh_state:
+%endif
+%ifdef QWEN35
+    mov     rdi, [rbx + CTX_BUF_DN_STATE]
+    mov     rcx, [rbx + CTX_DN_ZERO_BYTES]
+    shr     rcx, 3
+    xor     eax, eax
+    rep     stosq
+%endif
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0
+    je      .no_q4_state
+    cmp     dword [rel q4_ready], 0
+    jne     .no_q4_state
+    call    q4_setup
+    test    rax, rax
+    jnz     .err_shape
+.no_q4_state:
+%endif
+%endif
 %if Q4X_ON
     call    q4_ple_warm                 ; Qwen4: its table into the page cache
 %endif
@@ -1554,6 +1592,8 @@ model_init:
     pop     rbp
     pop     rbx
     ret
+
+%include "ht_runs.inc"
 
 %ifndef BARE_METAL
 ; ----------------------------------------------------------------------------
@@ -9735,8 +9775,10 @@ gbz_on:
 ; positions whose KV cache (K and V of every layer with one, g_mem_div
 ; copies) fits in 7/8 of mem_avail (0: unknown, no cap), not below min(256,
 ; the context asked for); g_mem_low = the context asked for when it was
-; lowered, and g_prompt_cap follows the new context. Called by model_init once
-; g_kv_f16 is settled, before the KV geometry. Clobbers rax, rcx, rdx.
+; lowered, and g_prompt_cap follows the new context. The recurrent state (one an
+; engine, g_mem_share engines) and what Qwen4's indexer keeps come off first.
+; -> rax = 0, or the error line: the state alone is more than that. Called by
+; model_init once g_kv_f16 is settled, before the KV geometry. Clobbers rcx, rdx.
 ; ----------------------------------------------------------------------------
 ctx_mem_cap:
     mov     qword [rel g_mem_low], 0
@@ -9759,6 +9801,7 @@ ctx_mem_cap:
     mov     rcx, rax
     shr     rcx, 3
     sub     rax, rcx                    ; 7/8 of it
+    xor     eax, eax
     mov     r12, rax
     mov     rax, [rbx + CTX_HEAD_DIM]   ; bytes of a cached row
     cmp     dword [rel g_kv_f16], 2
@@ -9780,6 +9823,34 @@ ctx_mem_cap:
     imul    rax, [rbx + CTX_N_KV_HEADS]
     shl     rax, 1                      ; K and V of one position
     imul    rax, [rel g_mem_div]
+    xor     eax, eax                    ; the recurrent state and its conv history
+%ifdef QWEN35
+    mov     rax, [rbx + CTX_LIN_HEADS]
+    shl     rax, 16
+    mov     rcx, [rbx + CTX_CONV_DIM]
+    lea     rcx, [rcx + rcx*2]
+    lea     rax, [rax + rcx*4]
+    imul    rax, [rbx + CTX_N_LIN]
+%elif GH_ON
+    cmp     qword [rel g_gh_on], 0
+    je      .st
+    mov     rax, [rel g_gh_h]
+    imul    rax, [rel g_gh_p]
+    imul    rax, [rel g_gh_n]
+    mov     rcx, [rel g_gh_c]
+    lea     rcx, [rcx + rcx*2]
+    add     rax, rcx
+    shl     rax, 2
+    imul    rax, [rel g_gh_nssm]
+.st:
+%endif
+    cmp     rax, r12
+    ja      .state
+    imul    rax, [rel g_mem_share]
+    sub     r12, rax
+    jae     .st_ok
+    xor     r12d, r12d
+.st_ok:
     test    rax, rax
     jz      .out
     mov     rcx, rax
@@ -9799,6 +9870,28 @@ ctx_mem_cap:
     mov     ecx, MAX_PROMPT_TOKENS
     cmp     rax, rcx
     cmovb   rax, rcx
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0
+    je      .no_q4
+    mov     rdi, rax
+    mov     rcx, [rel g_q4k + Q4K_TOPK*8]
+    cmp     rcx, [rbx + CTX_MAX_SEQ]    ; the rows the indexer selects, a copy of them
+    jae     .q4_keys                    ; (none: every position is attended)
+    add     rcx, [rel g_q4k + Q4K_CR*8]
+    imul    rcx, rax
+    imul    rcx, [rel g_mem_share]
+    sub     r12, rcx
+    jae     .q4_keys
+    xor     r12d, r12d
+.q4_keys:
+    mov     rax, [rel g_q4k + Q4K_IKL*8] ; and a pooled key every CR positions
+    shl     rax, 2
+    imul    rax, [rbx + CTX_N_FULL]
+    xor     edx, edx
+    div     qword [rel g_q4k + Q4K_CR*8]
+    lea     rax, [rdi + rax + 1]
+.no_q4:
+%endif
     mov     [rel g_prompt_cap], rax
 .out:
     pop     r12
@@ -9821,6 +9914,8 @@ ctx_mem_cap:
 ; d = amax / 127 (float32 division), the scale is d rounded to a 16-bit float
 ; (to nearest even), stored after the row's head_dim int8; q = x * (1 / d)
 ; rounded to the nearest integer, ties to even (0 when the scale is 0). The
+    xor     eax, eax
+.out_err:
 ; same operations as ARM (fdiv, fcvt, fcvtns). Clobbers rax, rcx, ymm0-ymm7.
 ; ----------------------------------------------------------------------------
 kvq_row:
@@ -9830,6 +9925,28 @@ kvq_row:
     lea     rax, [r11 + rcx]            ; the scales
     shr     rcx, 5
 .b:
+.state:
+    lea     rax, [rel msg_err_state]
+    jmp     .out_err
+
+; state_room(rdi = bytes) -> rax = 0: this process can have them, as far as
+; mem_avail knows; else 1. Keeps rdi; clobbers rcx, rdx, rsi, r8-r11.
+state_room:
+    push    rdi
+    call    mem_avail
+    pop     rdi
+    mov     rcx, rax
+    shr     rcx, 3
+    sub     rax, rcx                    ; 7/8 of it, as ctx_mem_cap
+    jz      .yes                        ; unknown
+    cmp     rdi, rax
+    ja      .no
+.yes:
+    xor     eax, eax
+    ret
+.no:
+    mov     eax, 1
+    ret
     vmovups ymm0, [r10]
     vmovups ymm1, [r10 + 32]
     vmovups ymm2, [r10 + 64]
@@ -10674,6 +10791,7 @@ t_one: dd 1.0
 me_trunc:  db "error: model file is shorter than its header says (truncated or incomplete copy)", 10, 0
 me_short:  db "error: model file is shorter than the 128-byte .asmbin header", 10, 0
 me_tiedhead: db "error: model header sets both tied embeddings and an lm_head offset", 10, 0
+msg_err_state: db "error: not enough memory for the model's recurrent state", 10, 0
 me_lmhead: db "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header", 10, 0
 me_nohead: db "error: model header has neither tied embeddings nor an lm_head", 10, 0
 me_q4embed: db "error: Q4 embedding / LM head flag is only valid when embeddings are tied", 10, 0
@@ -10872,3 +10990,4 @@ alignb 8
 q6_ptrs: resq 4                        ; the layer's Q6_K copies (LAYER_PTRS): QKV, O, GU, DOWN
 q6m_ptr: resq 1                        ; ... its q|k Q4_K + v Q6_K copy
 %endif
+g_mem_share: resq 1                     ; ctx_mem_cap: engines that share the memory (--mem-share)

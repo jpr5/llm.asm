@@ -1757,14 +1757,12 @@ gemma_forward:
     pop     rbx
     ret
 .oom:
-    mov     eax, 1                      ; write(2, ...), exit(1): no memory for
-    mov     edi, 2                      ; the global layers' buffers
+    mov     edi, 2                      ; no memory for the global layers' buffers
     lea     rsi, [rel gm_e_mem]
     mov     edx, gm_e_mem_len
-    syscall
-    mov     eax, 60
+    call    sys_write_all
     mov     edi, 1
-    syscall
+    call    sys_exit_group              ; (every thread: the pool's too)
 
 ; ----------------------------------------------------------------------------
 ; gm_prep(rdi layer entry, rsi pos, rdx layer, rcx the row's q (k and v

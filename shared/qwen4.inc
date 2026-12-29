@@ -418,7 +418,8 @@ q4_ple_open:
 ; weights as float32 tap-major, the gathered cells' block table, the PLE table
 ; (q4_ple_open). -> rax = 0, or the error line. rbx = g_ctx, r12 = g_q4k,
 ; r13 = q4_sz, r14 = dim, r15 = hc dim; [rsp] blocks of the cache, [rsp + 8]
-; rows a gathered head has room for (gcap), [rsp + 16] a cache row's bytes.
+; rows a gathered head has room for (gcap), [rsp + 16] a cache row's bytes, [rsp + 24]
+; top_k, 0 where the context is too short for the indexer to leave a position out.
 q4_setup:
     push    rbx
     push    rbp
@@ -438,9 +439,18 @@ q4_setup:
     mov     rax, [rbx + CTX_MAX_SEQ]
     xor     edx, edx
     div     qword [r12 + Q4K_CR*8]
-    inc     rax
+    mov     rsi, rax                    ; the most complete blocks (q4_idx_sel needs more
+    inc     rax                         ; than top_k / CR)
     mov     [rsp], rax                  ; blocks per layer
     mov     rax, [r12 + Q4K_TOPK*8]
+    xor     edx, edx
+    div     qword [r12 + Q4K_CR*8]
+    mov     rcx, [r12 + Q4K_TOPK*8]
+    xor     edx, edx
+    cmp     rsi, rax
+    cmovbe  rcx, rdx
+    mov     [rsp + 24], rcx
+    mov     rax, rcx
     add     rax, [r12 + Q4K_CR*8]
     add     rax, KV_BLOCK_TOKENS - 1
     and     rax, -KV_BLOCK_TOKENS
@@ -517,7 +527,7 @@ q4_setup:
     mov     [r13 + Q4B_ISEL*8], rax
     shl     rax, 2
     mov     [r13 + Q4B_ISC*8], rax
-    mov     rax, [r12 + Q4K_TOPK*8]
+    mov     rax, [rsp + 24]
     xor     edx, edx
     div     qword [r12 + Q4K_CR*8]
     shl     rax, 3
@@ -531,7 +541,7 @@ q4_setup:
     mov     rax, [rbx + CTX_ROT_DIM]
     shl     rax, 2
     mov     [r13 + Q4B_RCS*8], rax
-    mov     rax, [r12 + Q4K_TOPK*8]
+    mov     rax, [rsp + 24]
     add     rax, [r12 + Q4K_CR*8]
     shl     rax, 2
     mov     [r13 + Q4B_CELLS*8], rax
@@ -557,6 +567,9 @@ q4_setup:
     inc     ecx
     cmp     ecx, Q4B_N
     jb      .sz
+    call    state_room
+    test    eax, eax
+    jnz     .mem
     call    sys_mmap_anon
     cmp     rax, -4096
     ja      .mem

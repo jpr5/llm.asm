@@ -127,6 +127,40 @@ func TestRulesAreTheEngines(t *testing.T) {
 }
 
 // The estimate against what the images had in use on EC2.
+// A recurrent state that the weights hardly show is in the machine's memory: three layers
+// of 24,576 channels with 4,096 numbers each take 1.125 GiB.
+func TestRawMemoryOfState(t *testing.T) {
+	gib := func(n int64) int64 {
+		var tensors []Tensor
+		for l := range 3 {
+			tensors = append(tensors, Tensor{fmt.Sprintf("blk.%d.ssm_a", l), []uint64{192, 1}, "F32"})
+		}
+		b := ggufFile([][3]any{{"general.architecture", 8, "granitehybrid"}, {"granitehybrid.embedding_length", 4, uint32(256)},
+			{"granitehybrid.attention.head_count", 4, uint32(4)}, {"granitehybrid.ssm.inner_size", 4, uint32(24576)},
+			{"granitehybrid.ssm.state_size", 4, uint32(n)}}, noTensors)
+		p := filepath.Join(t.TempDir(), "m.gguf")
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := ReadGGUF(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Tensors = tensors
+		x, err := g.RawGiB("amd64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	if small, large := gib(16), gib(4096); large < small+1 || large < 2 {
+		t.Errorf("%d GiB with a small state, %d with one of 1.125 GiB", small, large)
+	}
+	if x := gib(1<<32 - 1); x < 1<<19 {
+		t.Errorf("%d GiB for a state of a million", x)
+	}
+}
+
 func TestRawMemory(t *testing.T) {
 	var files map[string]struct {
 		Arch         string

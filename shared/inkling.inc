@@ -2058,9 +2058,8 @@ ik_oom:
     lea     rsi, [rel ik_e_mem]
     mov     edx, ik_e_mem_len
     call    sys_write_all
-    mov     eax, 60
     mov     edi, 1
-    syscall
+    call    sys_exit_group              ; (every thread: the pool's too)
 
 section .rodata
 align 32

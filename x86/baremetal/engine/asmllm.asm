@@ -44,6 +44,7 @@
 %define SEG_TEXT        2
 %define WE_PROMPT_LEN   8
 %define WE_NOT_FINITE   15
+%define WE_FAILED       16
 %define RX_SIZE         W_MAX_PAYLOAD + 4096
 %define MAX_ARGS        32
 %define GGUF_MAGIC      0x46554747      ; "GGUF"
@@ -630,6 +631,8 @@ engine_start:
     mov     [rcx + r12 * 8], rbx
     lea     rcx, [rel g_sl_cancel]
     mov     qword [rcx + r12 * 8], 0
+    lea     rcx, [rel g_sl_big]
+    mov     byte [rcx + r12], 0
     xor     eax, eax
 .r: add     rsp, 8
     pop     r12
@@ -838,11 +841,48 @@ guest_poll:
     ret
 
 ; ----------------------------------------------------------------------------
-; guest_stdout(rdi = buf, rsi = n): collect bytes, act on every complete frame
-; rbx = g_rx, r12 = bytes held, r13 = start of the current frame,
-; r14 = payload, r15d = payload length
+; guest_stdout(rdi = buf, rsi = n): collect bytes, act on every complete frame.
+; A frame of more than W_MAX_PAYLOAD (a token's text or a vector can be as long
+; as the model file says) is passed over, however long it is, and its request
+; is cancelled and ends with GEN_FAILED: the frames after it are still found.
 ; ----------------------------------------------------------------------------
 guest_stdout:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+.part:
+    test    r12, r12
+    jz      .r
+    mov     rax, [rel g_rx_skip]        ; the rest of a frame passed over
+    test    rax, rax
+    jz      .take
+    cmp     rax, r12
+    cmova   rax, r12
+    sub     [rel g_rx_skip], rax
+    add     rbx, rax
+    sub     r12, rax
+    jmp     .part
+.take:
+    mov     esi, RX_SIZE                ; (g_rx holds less than one frame: there is room)
+    sub     rsi, [rel g_rx_len]
+    cmp     rsi, r12
+    cmova   rsi, r12
+    mov     rdi, rbx
+    add     rbx, rsi
+    sub     r12, rsi
+    call    rx_part
+    jmp     .part
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; rx_part(rdi = bytes, rsi = n, at most what g_rx has room for)
+; rbx = g_rx, r12 = bytes held, r13 = start of the current frame,
+; r14 = payload, r15d = payload length
+rx_part:
     push    rbx
     push    rbp
     push    r12
@@ -852,9 +892,6 @@ guest_stdout:
     sub     rsp, 8                      ; the frame's request
     lea     rbx, [rel g_rx]
     mov     r12, [rel g_rx_len]
-    lea     rax, [r12 + rsi]
-    cmp     rax, RX_SIZE
-    ja      .ret                        ; cannot happen with a sane guest
     mov     rdx, rsi
     mov     rsi, rdi
     lea     rdi, [rbx + r12]
@@ -869,6 +906,8 @@ guest_stdout:
     lea     r14, [rbx + r13]            ; frame
     mov     r15d, [r14]                 ; payload length
     lea     rcx, [r15 + 8]
+    cmp     r15d, W_MAX_PAYLOAD
+    ja      .big
     cmp     rax, rcx
     jb      .tail
     movzx   eax, byte [r14 + 5]
@@ -882,6 +921,21 @@ guest_stdout:
     mov     rcx, [rdx + rbp * 8]
 .typ:
     mov     [rsp], rcx
+    test    rcx, rcx
+    jz      .live
+    lea     rdx, [rel g_sl_big]         ; nothing more of a request that lost a frame
+    cmp     byte [rdx + rbp], 0
+    je      .live
+    cmp     eax, WT_DONE
+    je      .lost
+    cmp     eax, WT_ERROR
+    jne     .frame
+.lost:
+    mov     byte [rdx + rbp], 0
+    mov     qword [rcx + GR_STOP], GS_CANCELLED
+    mov     eax, GEN_FAILED
+    jmp     .ended
+.live:
     cmp     eax, WT_TOKEN
     je      .token
     cmp     eax, WT_SCORED
@@ -1028,6 +1082,9 @@ guest_stdout:
     mov     eax, GEN_NOT_FINITE
     cmp     dword [r14], WE_NOT_FINITE
     je      .ended
+    mov     eax, GEN_FAILED
+    cmp     dword [r14], WE_FAILED
+    je      .ended
     mov     eax, GEN_BAD_REQUEST
     cmp     dword [r14], WE_PROMPT_LEN
     jne     .ended
@@ -1038,6 +1095,26 @@ guest_stdout:
     lea     rdx, [rel g_sl_req]
     mov     qword [rdx + rbp * 8], 0
     jmp     .frame
+.big:                                   ; rax = bytes held of it, rcx = its length with the header
+    movzx   edi, word [r14 + 6]         ; the slot
+    cmp     edi, MAX_SLOTS
+    jae     .pass
+    lea     rdx, [rel g_sl_big]
+    mov     byte [rdx + rdi], 1
+    push    rax
+    push    rcx
+    call    engine_cancel               ; (nothing without a request)
+    pop     rcx
+    pop     rax
+.pass:
+    cmp     rax, rcx
+    jb      .cut
+    add     r13, rcx                    ; all of it is here
+    jmp     .frame
+.cut:
+    sub     rcx, rax
+    mov     [rel g_rx_skip], rcx
+    mov     r13, r12                    ; nothing of it is kept
 .tail:
     ; keep the incomplete tail at the front
     mov     rdx, r12
@@ -1110,6 +1187,8 @@ g_sl_cancel:    resq MAX_SLOTS          ; its CANCEL is queued
 g_tx_len:       resq 1                  ; frames for the guest: g_tx[pos, len)
 g_tx_pos:       resq 1
 g_rx_len:       resq 1
+g_rx_skip:      resq 1                  ; bytes still to come of a frame that is passed over
+g_sl_big:       resb MAX_SLOTS          ; 1: a frame of the slot's request was passed over
 g_errmsg:       resb 256 * MAX_SLOTS
 g_tx:           resb 8 + W_MAX_REQUEST + 8 * MAX_SLOTS + 64
 g_rx:           resb RX_SIZE

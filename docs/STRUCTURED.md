@@ -101,6 +101,10 @@ stream waits for the first token: a schema the engine refuses is a plain
 schema allowed: the others count as probability 0 (-9999 in the answer).
 `logit_bias` is added first, then the schema decides.
 
+A token of more than 255 bytes is never part of a structured answer. A model
+that has no token at all for the next piece of the JSON, not even the end of
+text, gets a 500 with `code` `engine_error` in place of an answer.
+
 ## The schema subset
 
 | keyword | |

@@ -60,6 +60,7 @@
 %define WS_SCORED           6
 %define WS_POINTED          7
 %define WS_NOT_FINITE       8           ; never sent: ERROR in place of DONE
+%define WS_FAILED           9           ; never sent: ERROR WE_FAILED in place of DONE
 %define WD_CTX_RESET        1           ; DONE flags
 %define WD_KV_DISCARDED     2
 %define WE_FRAME            1           ; ERROR codes (index into w_err_tab)
@@ -77,3 +78,4 @@
 %define WE_BUSY             13          ; --slots: the slot is in use
 %define WE_SCHEMA           14          ; the grammar block's schema is refused
 %define WE_NOT_FINITE       15          ; an infinity or a NaN in the logits or a hidden vector
+%define WE_FAILED           16          ; the answer cannot go on: the model has no usable token (a GPU: no result)

@@ -1203,6 +1203,11 @@ $(GOLDEN_Q35)/MANIFEST.json: $(Q35_TARGET) $(SYNTH_PY) $(E2E_PY)
 
 golden-q35-x86: $(GOLDEN_Q35)/MANIFEST.json
 
+# one Qwen3.5 model without the recordings
+Q35_ONE := $(BUILD)/q35-one/synth-q1-v3.asmbin
+$(Q35_ONE): $(SYNTH_PY)
+	$(PYTHON) $(SYNTH_PY) --arch qwen35 --shapes q1 --out $(BUILD)/q35-one
+
 golden-q35-check:
 	@test -f $(GOLDEN_Q35)/MANIFEST.json || { echo "missing $(GOLDEN_Q35)/MANIFEST.json: the Qwen3.5 recordings and models are made on x86 (make golden-pack there, then make test-a64-native GOLDEN=<tarball> here)"; exit 1; }
 
@@ -3300,6 +3305,11 @@ test-baremetal-bigfile-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARG
 	$(PYTHON) $(BM_TEST_PY) bigfile --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(firstword $(BM_PARTS_MODELS)) --smp 2 --mem 3G --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
+# As test-baremetal-vocab-x86
+.PHONY: test-baremetal-vocab-a64
+test-baremetal-vocab-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(Q35_ONE)
+	$(PYTHON) $(BM_TEST_PY) vocab --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --smp 2 --model $(Q35_ONE)
+
 # The default (both-mode) image: each mode picked by engine= in LLM.CFG gives the
 # Linux binary's bytes with the same flag (released images: engine=--fast).
 test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
@@ -4027,6 +4037,12 @@ test-baremetal-wd-gpu:
 	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
 		--gpu-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf
 	rm -rf $(BUILD)/wd-gpu $(BUILD)/gpu/bm/null
+
+# A model file whose vocabulary has no usable token (bm_test.py vocab): the requests end with an error
+.PHONY: test-baremetal-vocab-x86
+test-baremetal-vocab-x86: $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(Q35_ONE)
+	$(PYTHON) $(BM_TEST_PY) vocab --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --smp 2 --model $(Q35_ONE) \
+		--efi $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI
 
 test-baremetal-sec-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py $(BMX_TEST_ARGS) \

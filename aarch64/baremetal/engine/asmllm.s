@@ -39,6 +39,7 @@
         .equ    SEG_TEXT,       2
         .equ    WE_PROMPT_LEN,  8
         .equ    WE_NOT_FINITE,  15
+        .equ    WE_FAILED,      16
         .equ    RX_SIZE,        W_MAX_PAYLOAD + 4096
         .equ    MAX_ARGS,       32
         .equ    DEF_SLOTS,      4               // slots= absent (server/'s SLOTS default)
@@ -663,6 +664,8 @@ engine_start:
         str     x19, [x9, x20, lsl #3]
         ADRL    x9, g_sl_cancel
         str     xzr, [x9, x20, lsl #3]
+        ADRL    x9, g_sl_big
+        strb    wzr, [x9, x20]
         mov     x0, #0
 9:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
@@ -829,16 +832,50 @@ guest_poll:
         .size guest_poll, . - guest_poll
 
 // ----------------------------------------------------------------------------
-// guest_stdout(x0 = buf, x1 = n): collect bytes, act on every complete frame
+// guest_stdout(x0 = buf, x1 = n): collect bytes, act on every complete frame.
+// A frame of more than W_MAX_PAYLOAD (a token's text or a vector can be as long
+// as the model file says) is passed over, however long it is, and its request
+// is cancelled and ends with GEN_FAILED: the frames after it are still found.
 // ----------------------------------------------------------------------------
         .type guest_stdout, %function
 guest_stdout:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, x1
+1:      cbz     x20, 3f
+        LDG     x9, g_rx_skip                   // the rest of a frame passed over
+        cbz     x9, 2f
+        cmp     x9, x20
+        csel    x10, x9, x20, lo
+        sub     x9, x9, x10
+        STG     x9, g_rx_skip, x11
+        add     x19, x19, x10
+        sub     x20, x20, x10
+        b       1b
+2:      ldr     x1, =RX_SIZE                    // (g_rx holds less than one frame: there is room)
+        LDG     x9, g_rx_len
+        sub     x1, x1, x9
+        cmp     x1, x20
+        csel    x1, x1, x20, lo
+        mov     x0, x19
+        add     x19, x19, x1
+        sub     x20, x20, x1
+        bl      rx_part
+        b       1b
+3:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .ltorg
+        .size guest_stdout, . - guest_stdout
+
+// rx_part(x0 = bytes, x1 = n, at most what g_rx has room for)
+        .type rx_part, %function
+rx_part:
         ENTER
         ADRL    x19, g_rx
         LDG     x20, g_rx_len
-        add     x9, x20, x1
-        cmp     x9, #RX_SIZE
-        b.hi    9f                              // cannot happen with a sane guest
         mov     x21, x1
         mov     x1, x0
         add     x0, x19, x20
@@ -852,6 +889,8 @@ guest_stdout:
         add     x23, x19, x22                   // frame
         ldr     w24, [x23]                      // payload length
         add     x10, x24, #8
+        cmp     w24, #W_MAX_PAYLOAD
+        b.hi    .Lbig
         cmp     x9, x10
         b.lo    8f
         ldrb    w9, [x23, #5]
@@ -863,6 +902,19 @@ guest_stdout:
         b.hs    10f
         ADRL    x10, g_sl_req
         ldr     x26, [x10, x27, lsl #3]
+        cbz     x26, 10f
+        ADRL    x10, g_sl_big                   // nothing more of a request that lost a frame
+        ldrb    w11, [x10, x27]
+        cbz     w11, 10f
+        cmp     w9, #WT_DONE
+        b.eq    13f
+        cmp     w9, #WT_ERROR
+        b.ne    1b
+13:     strb    wzr, [x10, x27]
+        mov     x9, #GS_CANCELLED
+        str     x9, [x26, #GR_STOP]
+        mov     w9, #GEN_FAILED
+        b       .Lended
 10:     cmp     w9, #WT_TOKEN
         b.eq    .Ltoken
         cmp     w9, #WT_SCORED
@@ -993,6 +1045,9 @@ guest_stdout:
         mov     w9, #GEN_NOT_FINITE
         cmp     w10, #WE_NOT_FINITE
         b.eq    .Lended
+        mov     w9, #GEN_FAILED
+        cmp     w10, #WE_FAILED
+        b.eq    .Lended
         mov     w9, #GEN_BAD_REQUEST
         cmp     w10, #WE_PROMPT_LEN
         b.ne    .Lended
@@ -1004,6 +1059,22 @@ guest_stdout:
         ADRL    x10, g_sl_req
         str     xzr, [x10, x27, lsl #3]
         b       1b
+.Lbig:                                          // x9 = bytes held of it, x10 = its length with the header
+        cmp     x9, x10
+        b.lo    14f
+        add     x22, x22, x10                   // all of it is here
+        b       15f
+14:     sub     x10, x10, x9
+        STG     x10, g_rx_skip, x11
+        mov     x22, x20                        // nothing of it is kept
+15:     ldrh    w0, [x23, #6]                   // the slot
+        cmp     x0, #MAX_SLOTS
+        b.hs    1b
+        ADRL    x10, g_sl_big
+        mov     w11, #1
+        strb    w11, [x10, x0]
+        bl      engine_cancel                   // (nothing without a request)
+        b       1b
 8:      // keep the incomplete tail at the front
         sub     x2, x20, x22
         STG     x2, g_rx_len
@@ -1012,7 +1083,7 @@ guest_stdout:
         add     x1, x19, x22
         bl      k_memcpy                        // forward copy: overlap is safe
 9:      LEAVE
-        .size guest_stdout, . - guest_stdout
+        .size rx_part, . - rx_part
 
         .section .rodata
 s_rf_prefix:    .ascii "response_format: "
@@ -1069,6 +1140,8 @@ g_sl_cancel:    .skip 8 * MAX_SLOTS             // its CANCEL is queued
 g_tx_len:       .quad 0                         // frames for the guest: g_tx[pos, len)
 g_tx_pos:       .quad 0
 g_rx_len:       .quad 0
+g_rx_skip:      .quad 0                         // bytes still to come of a frame that is passed over
+g_sl_big:       .skip MAX_SLOTS                 // 1: a frame of the slot's request was passed over
 g_errmsg:       .skip 256 * MAX_SLOTS
 g_tx:           .skip 8 + W_MAX_REQUEST + 8 * MAX_SLOTS + 64
 g_rx:           .skip RX_SIZE

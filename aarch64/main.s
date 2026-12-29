@@ -116,6 +116,7 @@
         .equ    WS_SCORED,      6
         .equ    WS_POINTED,     7
         .equ    WS_NOT_FINITE,  8               // never sent: ERROR in place of DONE
+        .equ    WS_FAILED,      9               // never sent: ERROR WE_FAILED in place of DONE
         .equ    WD_CTX_RESET,   1               // DONE flags
         .equ    WD_KV_DISCARDED, 2
         .equ    WE_FRAME,       1               // ERROR codes (index into w_err_tab)
@@ -133,6 +134,7 @@
         .equ    WE_BUSY,        13              // --slots: the slot is in use
         .equ    WE_SCHEMA,      14              // the grammar block's schema is refused
         .equ    WE_NOT_FINITE,  15              // an infinity or a NaN in the logits or a hidden vector
+        .equ    WE_FAILED,      16              // the answer cannot go on: the model has no usable token
         .equ    EXIT_WORKER,    5               // exit code after a fatal protocol error
 
         // worker slots (--slots): an entry of sl_tab ("Worker slots" below);
@@ -1650,12 +1652,17 @@ run_tokens:
         ret
 
         // The logits were not finite: no token. Worker: ERROR in place of DONE,
-        // and the next request starts a new conversation. Else exit 1.
+        // and the next request starts a new conversation. Else exit 1. x22 = -2:
+        // the request's grammar allows no token of the model; the same, with
+        // ERROR WE_FAILED (only a worker has grammars).
 .Lrt_not_finite:
         LDQ     w10, opt_worker
         cbz     w10, not_finite_exit
+        cmn     x22, #2
+        mov     w10, #WS_FAILED
+        b.eq    1f
         mov     w10, #WS_NOT_FINITE
-        STQ     w10, w_stop
+1:      STQ     w10, w_stop
         mov     x21, #0
         STQ     xzr, g_chat_pos
         b       .Lrt_worker_ret
@@ -2799,7 +2806,8 @@ not_finite_exit:
 // Greedy argmax when !(opt_temp > 0.0f) (NaN -> greedy, as vucomiss/ja),
 // else temperature + top-p sampling. -1, and no token, when a logit is not
 // finite: checked before the bias and before the grammar's mask, whose -inf
-// is legal.
+// is legal. -2, and no token, when the grammar allows none of the ids the
+// engine can generate (its end of text may be one of the others).
 // ----------------------------------------------------------------------------
         .type pick_next_token, %function
 pick_next_token:
@@ -2885,10 +2893,12 @@ pick_gram:
         mov     w11, #0xFF800000
         dup     v16.4s, w11
         mov     x12, #0                         // first id of the word
+        mov     x16, #0                         // the ids allowed, all words together
 2:
         cmp     x12, x10
         b.hs    4f
         ldr     x13, [x22], #8
+        orr     x16, x16, x13
         mvn     x13, x13
         cmn     x13, #1                         // 64 refused ids: 16 stores
         b.ne    3f
@@ -2915,6 +2925,7 @@ pick_gram:
         add     x12, x12, #64
         b       2b
 4:
+        cbz     x16, 6f                         // none: the logits are all -inf
         ldr     x0, [x20, #CTX_BUF_LOGITS]
         cbnz    w21, 41f
         ldr     x1, [x20, #CTX_SAMPLE_N]
@@ -2933,11 +2944,16 @@ pick_gram:
         mov     x0, x19
         mov     x1, x22
         bl      jg_accept
+        cbnz    x0, 6f                          // refused
         mov     x0, x22
+7:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x29, x30, [sp], #48
         ret
+6:
+        mov     x0, #-2
+        b       7b
         .size pick_gram, . - pick_gram
 
 // ----------------------------------------------------------------------------
@@ -3711,6 +3727,9 @@ worker_main:
         cmp     w10, #WS_NOT_FINITE
         mov     w0, #WE_NOT_FINITE              // ERROR in place of DONE
         b.eq    .Lw_err
+        cmp     w10, #WS_FAILED
+        mov     w0, #WE_FAILED
+        b.eq    .Lw_err
 
         // DONE: {u32 stop, flags, n_prompt, n_gen, u64 prefill_ns, decode_ns,
         //        u32 ctx_pos, max_seq}
@@ -4196,6 +4215,9 @@ ws_after:
         bl      ws_slot_ptr
         mov     x20, x0
         mov     w1, #WS_NOT_FINITE              // the logits were not finite
+        cmn     x21, #1
+        b.eq    8f
+        mov     w1, #WS_FAILED                  // the grammar allows no token
         tbnz    x21, #63, 8f
         STQ     w19, w_tag
         str     x21, [x20, #SL_TOK]
@@ -4250,7 +4272,7 @@ ws_after:
         .size ws_after, . - ws_after
 
 // void ws_finish(x0 slot, w1 stop reason; the slot's buffers in g_ctx):
-// DONE for the slot (WS_NOT_FINITE: that ERROR in its place), its KV pages
+// DONE for the slot (WS_NOT_FINITE, WS_FAILED: that ERROR in its place), its KV pages
 // given back, the slot free.
         .type ws_finish, %function
 ws_finish:
@@ -4263,10 +4285,13 @@ ws_finish:
         bl      ws_slot_ptr
         mov     x20, x0
         STQ     w19, w_tag
+        cmp     w22, #WS_FAILED
+        mov     w0, #WE_FAILED
+        b.eq    3f
         cmp     w22, #WS_NOT_FINITE
         b.ne    1f
         mov     w0, #WE_NOT_FINITE
-        bl      w_send_error
+3:      bl      w_send_error
         b       2f
 1:
         bl      sys_clock_ns
@@ -6510,7 +6535,7 @@ w_fconsts:
         .balign 8
 w_err_tab:
         .quad   w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
-        .quad   w_e14, w_e15
+        .quad   w_e14, w_e15, w_e16
 w_e0:           .asciz "ok"
 w_e1:           .asciz "bad frame header"
 w_e2:           .asciz "unsupported protocol version"
@@ -6527,6 +6552,7 @@ w_e12:          .asciz "out of memory"
 w_e13:          .asciz "slot busy"
 w_e14:          .asciz "invalid schema"
 w_e15:          .asciz "the model's output is not finite"
+w_e16:          .asciz "the model has no usable token here"
 
 flg_m:          .asciz "-m"
 flg_p:          .asciz "-p"

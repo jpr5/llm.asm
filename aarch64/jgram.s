@@ -3369,7 +3369,8 @@ jg_check:
         ret
 
 // jg_accept(x0 = arena, x1 = id) -> x0 = 0, or 1: refused (the grammar is
-// dead from here: end of text only)
+// dead from here: end of text only). Text of more than MAX_TOKLEN bytes is
+// refused: H_EV holds the events of that many.
 // x21 = bytes, x22 = left, w25 = the byte, w23 = the depth before it, w24 =
 // 1: white space in front of the arguments
 jg_accept:
@@ -3396,6 +3397,8 @@ jg_accept:
         cbz     x22, 8f
         ldr     w9, [x19, #H_PROG]
         cbnz    w9, 2f
+        cmp     x22, #MAX_TOKLEN
+        b.hi    8f
 1:      cbz     x22, 7f
         ldrb    w0, [x21], #1
         bl      feed1
@@ -3420,12 +3423,14 @@ jg_accept:
 21:     ldr     w9, [x19, #H_LEX]
         add     w10, w20, #1
         cmp     w9, w10
-        b.ne    3f
+        b.ne    22f
         ldr     w9, [x19, #H_DEPTH]
         cmp     w9, #1
         b.eq    8f
         ADDR    x21, s_quote
         mov     x22, #1
+22:     cmp     x22, #MAX_TOKLEN
+        b.hi    8f
 3:      cbz     x22, 7f
         ldrb    w25, [x21], #1
         ldr     w23, [x19, #H_DEPTH]

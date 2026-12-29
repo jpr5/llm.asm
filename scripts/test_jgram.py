@@ -1283,6 +1283,22 @@ def deep_calls(bins, voc, rng, fail, cases):
     print("ok   recursion in calls: %d schemas (%d refused), %d calls finished, down to level %d" % (cases, refused, done, deepest))
 
 
+def long_token(bins, voc, fail):
+    """a token of more than 255 bytes is refused where its text would fit, and none of it is told"""
+    tid = voc.toks.index(b"x" * 300)
+    tool = [(b"get", b'{"type": "object", "properties": {"a": {"type": "string"}}}', 0)]
+    for kind, src, before in ((2, b'{"type": "string"}', b'"a'), (3, FORMS[0](tool, "auto", True, True), b"a")):
+        for b in bins:
+            if b.compile(kind, src) is not None:
+                fail("a token of 300 bytes: kind %d does not compile" % kind)
+                continue
+            b.feed(before)
+            got = b.check(tid), b.accept(tid), [e for e in b.events() if e[0] == R.E_ARGS]
+            if got != (0, 1, []):
+                fail("a token of 300 bytes, kind %d: check, accept, arguments %s" % (kind, got))
+    print("ok   a token longer than a token may be")
+
+
 def many_functions(bins, voc, fail):
     """as many functions as a request may have, in each model's form"""
     names = ["s", "se", "sel", "selfie", "c", "comment", "u", "use", "users"] + ["function_number_%d" % i for i in range(R.MAX_VALUES - 9)]
@@ -1389,6 +1405,7 @@ def main():
         gemma_texts(bins, voc, random.Random(args.seed), fail, 5 * args.tools)
         deep_calls(bins, voc, random.Random(args.seed), fail, args.tools)
         many_functions(bins, voc, fail)
+        long_token(bins, voc, fail)
         for b in bins:
             b.close()
         print("%d failures" % fails)
@@ -1532,6 +1549,7 @@ def main():
         gemma_texts(bins, voc, random.Random(args.seed), fail, 40 * args.walks)
         deep_calls(bins, voc, random.Random(args.seed), fail, 15 * args.walks)
         many_functions(bins, voc, fail)
+        long_token(bins, voc, fail)
     for b in bins:
         b.close()
     print("%d failures" % fails)

@@ -3,26 +3,21 @@ package main
 import (
 	"errors"
 	"sync"
-	"sync/atomic"
 )
 
 // Bounds on what a streaming answer may keep in memory while its client
 // reads slower than the engine writes. Past them the request is cancelled
 // as if the client had gone: the engine is never made to wait on a socket.
-const (
-	sseMaxQueued   = 16 << 20  // one request
-	sseMaxBuffered = 256 << 20 // all requests together
-)
+// What all of them keep together is the answers' budget (budget.go).
+const sseMaxQueued = 16 << 20 // one request
 
-var (
-	sseBuffered      atomic.Int64 // bytes queued across all streams
-	errClientTooSlow = errors.New("client reads too slowly")
-)
+var errClientTooSlow = errors.New("client reads too slowly")
 
 // sseQueue decouples the producer (the engine callback) from the writes to
 // the client. push never blocks; a single goroutine writes queued chunks in
 // order, batching what has piled up into one write and one flush.
 type sseQueue struct {
+	ans    *answer // whose memory the chunks are
 	mu     sync.Mutex
 	cond   *sync.Cond
 	bufs   [][]byte
@@ -32,8 +27,8 @@ type sseQueue struct {
 	done   chan struct{}
 }
 
-func newSSEQueue(write func([]byte) error) *sseQueue {
-	q := &sseQueue{done: make(chan struct{})}
+func newSSEQueue(ans *answer, write func([]byte) error) *sseQueue {
+	q := &sseQueue{ans: ans, done: make(chan struct{})}
 	q.cond = sync.NewCond(&q.mu)
 	go q.run(write)
 	return q
@@ -61,9 +56,10 @@ func (q *sseQueue) run(write func([]byte) error) {
 			for _, b := range bufs {
 				batch = append(batch, b...)
 			}
+			bufs = nil // the batch has them now
 		}
 		err := write(batch) // bounded by WRITE_TIMEOUT per write
-		sseBuffered.Add(-int64(n))
+		q.ans.give(n)
 		if err != nil {
 			q.mu.Lock()
 			if q.err == nil {
@@ -78,7 +74,7 @@ func (q *sseQueue) run(write func([]byte) error) {
 
 // dropLocked forgets what is still queued (the writer has stopped).
 func (q *sseQueue) dropLocked() {
-	sseBuffered.Add(-int64(q.queued))
+	q.ans.give(q.queued)
 	q.bufs, q.queued = nil, 0
 }
 
@@ -93,7 +89,7 @@ func (q *sseQueue) push(b []byte) error {
 	if q.closed {
 		return errors.New("sse queue closed")
 	}
-	if q.queued+len(b) > sseMaxQueued || sseBuffered.Load()+int64(len(b)) > sseMaxBuffered {
+	if q.queued+len(b) > sseMaxQueued || q.ans.take(len(b)) != nil {
 		q.err = errClientTooSlow
 		q.dropLocked()
 		q.cond.Broadcast()
@@ -101,7 +97,6 @@ func (q *sseQueue) push(b []byte) error {
 	}
 	q.bufs = append(q.bufs, b)
 	q.queued += len(b)
-	sseBuffered.Add(int64(len(b)))
 	q.cond.Broadcast()
 	return nil
 }

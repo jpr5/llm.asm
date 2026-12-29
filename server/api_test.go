@@ -164,6 +164,10 @@ func (f *fakeEngine) Point(ctx context.Context, req *PointRequest) ([]Hidden, *D
 				v = make([]float32, f.dim)
 				v[(g*8+m)%len(v)] = 1
 			}
+			if req.Keep != nil && req.Keep(hiddenCost(len(v))) != nil {
+				d.Stop = stopCancelled
+				return out, d, nil
+			}
 			out = append(out, Hidden{Group: uint32(g), Mark: uint32(m), Vec: v})
 		}
 	}

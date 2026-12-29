@@ -32,11 +32,11 @@ All but `/healthz` and `/readyz` need the token, or a client certificate where o
 <!-- checked: server-routes -->
 | route | kinds | what stands in the way | tests |
 |---|---|---|---|
-| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue, where clients take turns | `TestOneClientCantKeepOthersOut` `TestQueueNobodyStarves` `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `FuzzChatBody` |
+| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue, where clients take turns; what an answer keeps is reserved first | `TestOneClientCantKeepOthersOut` `TestQueueNobodyStarves` `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `TestChatAnswerHasALimit` `FuzzChatBody` |
 | `/v1/decide` | 1 2 4 | the same | `TestDecideValidation` `FuzzDecideBody` |
 | `/v1/systemone` | 1 2 4 | the same | `TestKevValidation` `FuzzSystemOneBody` |
-| `/v1/embeddings` | 1 2 4 | the same; the frame is packed once | `TestFramesPackedOnce` `TestEmbeddingsValidation` `FuzzEmbeddingsBody` |
-| `/v1/rerank` | 1 2 4 | the same | `TestFramesPackedOnce` `TestRerankValidation` `FuzzRerankBody` |
+| `/v1/embeddings` | 1 2 4 | the same; the frame is packed once | `TestFramesPackedOnce` `TestEmbeddingsKeepTheirMemory` `TestEmbeddingsValidation` `FuzzEmbeddingsBody` |
+| `/v1/rerank` | 1 2 4 | the same | `TestFramesPackedOnce` `TestRerankAndDecideKeepTheirMemory` `TestRerankValidation` `FuzzRerankBody` |
 | `/v1/attestation` | 1 2 6 10 | one at a time, four wait; the nonce's form is checked | `TestEvidenceTurns` `TestAttestOpen` |
 | `/v1/models` `/v1/build` `/metrics` | 5 | the token; no text of a request in them | `TestAPIKey` `TestBuildManifestNeedsToken` |
 | `/healthz` `/readyz` | 1 | say only yes or no | `TestOtherEndpoints` `TestConnectionFlood` |
@@ -56,7 +56,7 @@ Environment variables; most have a flag too.
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
 | `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
 | `TIE_KEEP_MB` | 3 | what is no number stops the start; it only decides how much of the card's free memory exact mode uses, and an answer is the same either way | `TestKeepMB` |
-| `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
+| `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `ANSWER_MEMORY` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` `TestAnswerBudget` `TestAnswerMemorySetting` |
 | `PROMPT_CACHE` | 3 7 | without a `prompt_cache_key` nothing is kept, and what is kept is for the same token, certificate and key; `token` doesn't start on an open server | `TestOwnerOf` `TestPromptCacheKey` `TestPromptCacheSetting` `gpu/vfio/state_test.py` |
 | `TRUSTED_PROXIES` | 1 3 6 | without it `X-Forwarded-For` isn't looked at; what is no address or range stops the start | `TestClientOf` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |

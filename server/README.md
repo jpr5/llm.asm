@@ -553,11 +553,25 @@ input within that time.
 A client that stops reading its answer does not keep the engine. The engine
 is released as soon as it finishes generating: a streamed answer goes through
 a buffer that a separate writer drains, and a complete answer is written after
-the engine is free. That buffer holds at most 16 MiB per request and 256 MiB
-across all requests; a client that falls further behind gets its connection
-dropped (`client_too_slow`). Every write to a client has `WRITE_TIMEOUT` to
+the engine is free. That buffer holds at most 16 MiB per request; a client that
+falls further behind gets its connection dropped (`client_too_slow`). Every write to a client has `WRITE_TIMEOUT` to
 reach its socket, after which the connection is dropped. Requests are also limited on the way in: 10 s for the headers, 60 s
 for the whole request, 64 kB of headers, `MAX_BODY_BYTES` of body.
+
+**The memory of answers** has one budget, `ANSWER_MEMORY`: 256 MiB, or an
+eighth of the container's memory limit if that is less. What an answer keeps is
+reserved there first, and given back when the client has it: a chat's text and
+log-probabilities, the vectors of `/v1/embeddings`, what a stream has ready, the
+results of `/v1/rerank`, `/v1/decide` and `/v1/systemone`. One answer may take
+a quarter of it, or 64 MiB if that is more, and one client half.
+
+- An answer that needs more than one may have ends with 400 `answer_too_large` (in a
+  stream, with an error event). The largest request for embeddings, 2,048 inputs of 4,096
+  values, keeps 32 MiB, and a chat of 8,192 tokens with 20 alternatives each about 15 MiB.
+- With the budget used up by answers that clients haven't read yet, a new request gets
+  503 `server_busy` with `Retry-After`, as a rule before the engine starts on it. Every answer
+  that starts has 64 KiB for itself, so an ordinary one is never cut off for that.
+- Behind a load balancer set `TRUSTED_PROXIES`, or all clients share one client's half.
 
 A body is read and decoded only while the request holds one of
 `MAX_PENDING` places (by default workers × `SLOTS` + `QUEUE_SIZE`); the
@@ -935,6 +949,7 @@ Every flag has an environment variable; the flag wins.
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
 | `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work |
 | `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
+| `-answer-memory` | `ANSWER_MEMORY` | 0 | bytes that all answers together may keep until their clients have them, at least 1048576 (0: 256 MiB, or an eighth of the container's memory limit if that is less) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
 | `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |

@@ -179,11 +179,23 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
-	release := s.acquire(ctx, w, r, info)
+	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return
 	}
+	defer ans.close()
 	defer release()
+	size := 256 * len(docs) // the scores and the results
+	if req.ReturnDocuments {
+		for _, d := range docs {
+			size += 8 * len(d)
+		}
+	}
+	if err := ans.take(size); err != nil {
+		release()
+		s.fail(w, r, s.engineFailure(ctx, err))
+		return
+	}
 
 	lp := make([][2]float64, len(docs))
 	got := make([]int, len(docs))

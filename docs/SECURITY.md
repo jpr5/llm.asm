@@ -184,6 +184,13 @@ Container (`server/`):
 - Slow work for one client: evidence is made one at a time and four more
   requests may wait; the first receipt, which reads the whole model file, is waited
   for by four requests that hold no admission place. More get 503.
+- Memory of answers: what an answer keeps is reserved in one budget
+  (`ANSWER_MEMORY`, 256 MB or an eighth of the container's memory) before it is
+  kept, and held until the client has it, though the engine is free long
+  before. One answer has a limit, so a model that writes tokens without
+  measure ends its own answer and not the server, and so does one client. The frames of
+  an engine that wait for their request have a limit too (32 MB). Tests:
+  `TestChatAnswerHasALimit`, `TestEmbeddingsKeepTheirMemory`.
 - Clients take turns: when the queue or the places for bodies are full, a
   client that has fewer requests in work than another gets one of that
   one's, which is answered 429. A client is a client certificate or an address, and

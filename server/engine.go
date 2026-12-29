@@ -124,11 +124,60 @@ type workerProc struct {
 	stdout *os.File
 	frames chan frame   // closed when stdout ends or a frame is malformed
 	slotCh []chan frame // --slots: frames by slot (dispatch), else nil
+	room   frameRoom    // what the frames that wait to be read may take
 	exited chan struct{}
 	status syscall.WaitStatus
 	info   ReadyInfo
 	log    *slog.Logger
 	killed atomic.Bool
+}
+
+// maxFramesHeld bounds the frames that were read from one engine and wait for their request.
+// Ordinary ones are tens of bytes (a token) to tens of kilobytes (a vector); the largest a
+// frame may be is maxResponsePayload. Past it the engine waits.
+const maxFramesHeld = 32 << 20
+
+type frameRoom struct {
+	mu   sync.Mutex
+	free *sync.Cond
+	held int
+	gone bool
+}
+
+func frameCostOf(f frame) int { return len(f.payload) + 64 }
+
+// take waits until f fits; false: nobody reads the engine's frames any more.
+func (r *frameRoom) take(f frame) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.free == nil {
+		r.free = sync.NewCond(&r.mu)
+	}
+	for r.held > 0 && r.held+frameCostOf(f) > maxFramesHeld && !r.gone {
+		r.free.Wait()
+	}
+	r.held += frameCostOf(f)
+	return !r.gone
+}
+
+func (r *frameRoom) give(f frame) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.held -= frameCostOf(f)
+	r.wake()
+}
+
+func (r *frameRoom) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gone = true
+	r.wake()
+}
+
+func (r *frameRoom) wake() {
+	if r.free != nil {
+		r.free.Broadcast()
+	}
 }
 
 func (p *workerProc) kill() {
@@ -150,6 +199,9 @@ func (p *workerProc) readLoop() {
 				p.log.Error("engine output", "err", err)
 				p.kill()
 			}
+			return
+		}
+		if !p.room.take(f) {
 			return
 		}
 		p.frames <- f
@@ -522,6 +574,7 @@ func (s *Supervisor) start() (*workerProc, error) {
 			}
 			return nil, fmt.Errorf("engine exited before READY (%s)", describe(p.status))
 		}
+		p.room.give(f)
 		if f.typ != frameReady {
 			p.kill()
 			return nil, fmt.Errorf("first engine frame is 0x%02x, not READY", f.typ)
@@ -587,6 +640,7 @@ func (s *Supervisor) Stop() {
 func (s *Supervisor) fail(p *workerProc) {
 	s.setReady(false)
 	p.kill()
+	p.room.close()
 }
 
 func (s *Supervisor) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
@@ -631,9 +685,15 @@ func (s *Supervisor) point(ctx context.Context, slot int, req *PointRequest) ([]
 	}
 	var out []Hidden
 	var t0 time.Time
-	d, err := s.run(ctx, slot, true, data, handlers{onHidden: func(h Hidden) {
+	d, err := s.run(ctx, slot, true, data, handlers{onHidden: func(h Hidden) error {
+		if req.Keep != nil {
+			if err := req.Keep(hiddenCost(len(h.Vec))); err != nil {
+				return err
+			}
+		}
 		h.At = time.Since(t0)
 		out = append(out, h)
+		return nil
 	}, onSent: func() { t0 = time.Now() }})
 	return out, d, err
 }
@@ -647,7 +707,7 @@ type handlers struct {
 	onNotes    func(string)
 	onCall     func([]CallEvent)
 	onScored   func(Scored)
-	onHidden   func(Hidden)
+	onHidden   func(Hidden) error // an error cancels the request
 	onSpecd    func(SpecD)
 	onSent     func()
 }
@@ -746,6 +806,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 			if !ok {
 				return nil, errEngineDied
 			}
+			p.room.give(f)
 			if p.slotCh == nil && f.slot != 0 {
 				s.fail(p)
 				return nil, fmt.Errorf("engine frame for slot %d without slots", f.slot)
@@ -816,7 +877,11 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 					s.fail(p)
 					return nil, fmt.Errorf("unexpected or malformed HIDDEN frame (%d bytes)", len(f.payload))
 				}
-				onHidden(h)
+				if cancelled {
+					dropped = true
+				} else if err := onHidden(h); err != nil {
+					cancel()
+				}
 			case frameSpecd:
 				sd, err := parseSpecd(f.payload)
 				if err != nil || h.onSpecd == nil {

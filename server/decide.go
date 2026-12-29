@@ -250,11 +250,24 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 	t0 := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
-	release := s.acquire(ctx, w, r, info)
+	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return
 	}
+	defer ans.close()
 	defer release()
+	size := 0 // an option's text is there three times, with a number each
+	for _, q := range p.questions {
+		size += 512 + 8*len(q.ID)
+		for _, o := range q.Options {
+			size += 256 + 3*8*len(o)
+		}
+	}
+	if err := ans.take(size); err != nil {
+		release()
+		s.fail(w, r, s.engineFailure(ctx, err))
+		return
+	}
 
 	scored, done, err := s.eng.Score(ctx, &p.score)
 	release() // the answer is in memory: a slow client must not hold the engine

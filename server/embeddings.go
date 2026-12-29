@@ -8,6 +8,7 @@ package main
 // normalised again (Matryoshka).
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -209,11 +210,27 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
-	release := s.acquire(ctx, w, r, info)
+	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return
 	}
+	defer ans.close()
 	defer release()
+
+	// The vectors are kept until the client has the last of them. How long one is shows with
+	// the first answer; from then on their memory is there before the engine starts.
+	var over error
+	if d := int(s.embedDim.Load()); d > 0 {
+		if err := ans.expect(len(inputs) * hiddenCost(d)); err != nil {
+			release()
+			s.fail(w, r, s.engineFailure(ctx, err))
+			return
+		}
+	}
+	keep := func(n int) error {
+		over = ans.take(n)
+		return over
+	}
 
 	vecs := make([][]float32, len(inputs))
 	var nPrompt uint32
@@ -221,13 +238,17 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	for k, f := range frames {
 		var hidden []Hidden
 		var done *Done
+		f.Keep = keep
 		hidden, done, err = s.eng.Point(ctx, f)
 		if done != nil {
 			s.metrics.Decision(done, len(f.Groups))
 			nPrompt += done.NPrompt
 		}
 		if err == nil && done.Stop != stopPointed {
-			if err = ctx.Err(); err == nil {
+			if err = over; err == nil {
+				err = ctx.Err()
+			}
+			if err == nil {
 				err = errors.New("cancelled")
 			}
 		}
@@ -269,6 +290,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dim := len(vecs[0])
+	s.embedDim.Store(int64(dim))
 	n := dim
 	if req.Dimensions != nil {
 		if *req.Dimensions < 1 || *req.Dimensions > dim {
@@ -278,8 +300,13 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		n = *req.Dimensions
 	}
 
-	b := make([]byte, 0, 64+len(vecs)*(n*12+48))
-	b = append(b, `{"object":"list","data":[`...)
+	s.metrics.Request(http.StatusOK)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	// written one vector at a time: the text of all of them is several times their size
+	out := bufio.NewWriterSize(w, 32<<10)
+	defer out.Flush()
+	b := append([]byte(nil), `{"object":"list","data":[`...)
 	for i, v := range vecs {
 		u := embedVector(v, n)
 		if i > 0 {
@@ -307,6 +334,10 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 			b = append(b, ']')
 		}
 		b = append(b, '}')
+		if _, err := out.Write(b); err != nil {
+			return
+		}
+		b = b[:0]
 	}
 	b = append(b, `],"model":`...)
 	mb, _ := json.Marshal(s.cfg.ModelName)
@@ -316,8 +347,5 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	b = append(b, `,"total_tokens":`...)
 	b = strconv.AppendUint(b, uint64(nPrompt), 10)
 	b = append(b, "}}\n"...)
-	s.metrics.Request(http.StatusOK)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(b)
+	out.Write(b)
 }

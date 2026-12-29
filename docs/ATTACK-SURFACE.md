@@ -63,6 +63,7 @@ Environment variables; most have a flag too.
 | `QUEUE_TIMEOUT` `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default; one client's long answers make room for others after 5 minutes | `TestTimeout` `TestWaitAndWork` `TestOneClientMakesRoom` `TestStalledReaderReleasesEngine` `TestAnswerHasToKeepGoing` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
 | `MODEL_PATH` `PLE_PATH` `DRAFT_MODEL_PATH` `KEV_HEAD` `BUILD_MANIFEST` `MODEL_NAME` | 9 | the files are the operator's; what's in them is under [File formats](#file-formats) | `TestCheckModels` `TestCheckPLE` `TestKevHeadFile` `TestBuildManifest` `TestGPUServerRefuses` |
+| `TIE_STEER` `TIE_STEER_ALPHA` | 4 5 9 10 | off by default; what isn't understood stops the start, `--steer` in `ENGINE_ARGS` too; the file is read once, and named in receipts and evidence | `TestSteerRefused` `TestSteerSaid` `TestSteering` `make test-steer` |
 | `ENGINE_PATH` `ENGINE_RUN` `ENGINE_ARGS` | 5 | no shell: a list of arguments | `TestEngineArgvThreads` |
 | `LISTEN` `LOG_FORMAT` `THREADS` `WORKERS` `SLOTS` `CTX_LEN` `DRAFT_K` `DRAFT_ADAPT` `DRAFT_P_MIN` `DEFAULT_MAX_TOKENS` `DEFAULT_TEMPERATURE` `DEFAULT_TOP_P` | 3 | out of range stops the start | `TestConfigEnvAndFlags` |
 
@@ -158,6 +159,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | `.asmbin` | 4 9 | both CPU engines, versions 1 to 4; a flag without a meaning is refused by both | `make fuzz-files` `scripts/test_model_check.py` `make test-baremetal-vocab-x86` `make test-baremetal-vocab-a64` |
 | `MODEL.CRC` | 4 9 | the server and the images | `TestParseRefusesDamage` `make test-baremetal-verify-a64` |
 | `Kev head` | 4 9 | the server | `FuzzKevHeadFile` |
+| `steering file` | 4 5 9 10 | the server and `tie`, once and whole; the CPU engines get what was read out of it and check that again | `FuzzParse` `TestRefused` `TestWhole` `make test-steer` |
 | `BUILD.JSON` | 5 10 | the server, which serves it as it is; `tie` | `TestBuildManifest` |
 | `expect.json` | 3 10 | `tie verify`, `tie start` | `TestExpectFile` |
 | `saved evidence` | 4 6 10 | `tie verify`, `tie offline` | `TestAzureForgeries` `TestManifestLeftOut` `TestNamesNobodySigned` `TestStartsFrom` `TestSimBareMetalForged` `FuzzEventLog` `FuzzParseGPUReport` |

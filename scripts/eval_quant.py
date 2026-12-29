@@ -172,6 +172,7 @@ class Bf16Ref:
         N = len(tokens)
         A = getattr(self, "act_quant", None) or (lambda x: x)    # what a matmul does to its input vector
         KR = getattr(self, "kv_round", None) or (lambda x: x)    # what the KV cache does to a stored row
+        S = getattr(self, "steer", None) or (lambda place, l, x: x)    # what steering does to x of layer l: "att" and "ffn", what they add; "out", the stream after both
         token_ids, inverse = np.unique(tokens, return_inverse=True)
         # Unique IDs are sorted. Read adjacent rows together without spanning gaps.
         runs, start = [], 0
@@ -223,14 +224,14 @@ class Bf16Ref:
             for hh in range(H):
                 att[:, hh, :] = causal_attention(q[:, hh], k[:, hh // g], v[:, hh // g])
             self._acc(f"{l}.o", att.reshape(N, H * hd))
-            h = h + A(att.reshape(N, H * hd)) @ W("self_attn.o_proj").T
+            h = h + S("att", l, A(att.reshape(N, H * hd)) @ W("self_attn.o_proj").T)
             xn = rms(h, W("post_attention_layernorm"))
             self._acc(f"{l}.gate_up", xn)
             gt = A(xn) @ W("mlp.gate_proj").T
             up = A(xn) @ W("mlp.up_proj").T
             act = (gt / (1.0 + np.exp(-gt))) * up
             self._acc(f"{l}.down", act)
-            h = h + A(act) @ W("mlp.down_proj").T
+            h = S("out", l, h + S("ffn", l, A(act) @ W("mlp.down_proj").T))
         if not compute_logits:
             return None
         h = rms(h, self.t("model.norm.weight"))

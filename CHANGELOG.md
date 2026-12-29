@@ -2,6 +2,14 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+**Steering (a prototype)**
+- **`TIE_STEER=FILE` steers a Qwen3 model with a file in the GLP format, versions 1 to 4,** in the CPU containers.  The weights stay as they are.  It is off unless you set it, and without it every answer keeps its bytes ([docs](docs/STEERING.md)).
+  - The start log, `/v1/models`, receipts and attestation evidence name the file by its SHA-256, with the strength and the layers.
+  - `tie verify` fails a steered model unless `--steer FILE` or `--steer-sha256` says that you expect it.  `tie replay --steer FILE` computes a steered answer again, and refuses another file.
+  - A server that can't apply its file doesn't start.
+
 ## v0.9.2 (December 29, 2026)
 
 **Before you upgrade**

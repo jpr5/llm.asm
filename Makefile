@@ -303,7 +303,7 @@ $(CHAT_SESSIONS_STAMP): | $(BUILD)
 $(BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
-$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
+$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/steerload.inc $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD)
@@ -317,7 +317,7 @@ $(TEST): $(TEST_OBJS)
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
 $(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/matmul_q4g.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
-$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc $(SHARED_DIR)/ht_runs.inc
+$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/steer.inc $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc $(SHARED_DIR)/ht_runs.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
 # AVX1=1 checks Q4_0 only
@@ -747,7 +747,7 @@ $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 $(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/steer.inc $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -2220,7 +2220,7 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 # the same with the x86 engine (x86_64 host).
 # the exact-mode contract's version (docs/EXACT.md): the server embeds the file, the bare-metal images get it here
 EXACT_VERSION := $(strip $(shell cat server/exact.version))
-SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go) server/go.mod server/exact.version
+SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go server/internal/steer/*.go) server/go.mod server/exact.version
 # Without HOME (cloud-init, some CI runners) go has no build cache directory.
 GO_ENV     := $(if $(HOME)$(GOCACHE),,GOCACHE=$(abspath $(BUILD))/gocache)
 
@@ -2585,7 +2585,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/steer.inc $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2788,6 +2788,14 @@ $(GGUF_DIR)/gguf.json: $(A64_DIR)/tests/gen_gguf.py $(A64_DIR)/tests/qwen3_chat_
                        $(A64_DIR)/tests/qwen35_chat_template.jinja $(wildcard $(A64_DIR)/tests/qwen3_chat_template_*.jinja) \
                        $(A64_DIR)/tests/smollm2_chat_template.jinja $(A64_DIR)/tests/granite31_chat_template.jinja
 	$(PYTHON) $(A64_DIR)/tests/gen_gguf.py --out $(GGUF_DIR)
+
+# Steering (docs/STEERING.md) in this machine's engine: the reference's logits, the same bytes on every chip, broken plans refused
+STEER_BIN ?= $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET))
+.PHONY: test-steer
+test-steer: $(STEER_BIN) $(BUILD)/tie $(BUILD)/server/server $(GGUF_DIR)/gguf.json
+	$(PYTHON) tests/steer/steer_test.py --bin $(STEER_BIN) --tie $(BUILD)/tie --gguf $(GGUF_DIR)/synth-g10-f32.gguf
+	$(PYTHON) tests/steer/steer_test.py --bin $(STEER_BIN) --tie $(BUILD)/tie --gguf $(GGUF_DIR)/synth-g2-q4k.gguf
+	$(PYTHON) tests/steer/server_test.py --bin $(STEER_BIN) --server $(BUILD)/server/server --tie $(BUILD)/tie --gguf $(GGUF_DIR)/synth-g2-q4k.gguf
 
 test-gguf-quant:
 	$(PYTHON) $(A64_DIR)/tests/gguf_quant_test.py

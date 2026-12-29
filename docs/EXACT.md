@@ -240,6 +240,18 @@ Apply to each head (`h = head_dim / 2`): `x1' = fma(-x2, sin_i, fl(x1 * cos_i))`
 
 Residual add (`vec_add`): `x_i = fl(x_i + y_i)`.
 
+### Steering
+
+Only with a steering file ([STEERING.md](STEERING.md)), and only in a layer that it names. `n`, the model's width, is a multiple of 32. The layer has `k` directions, each with a vector to read `r`, a vector to write `w` (the same one without probes), a strength `a` and a bias `b` (0 without biases). `h` is the token's residual stream after the layer's last residual add, or the FFN's or the attention's output just before its residual add. For each direction `j` in order, all from `h` as it came:
+
+1. 32 lanes from +0: `s_l = fl(s_l + fl(r_i * h_i))` with `l = i mod 32`, two roundings. `v_l = fl(fl(s_l + s_{l+8}) + fl(s_{l+16} + s_{l+24}))` for `l = 0..7`, `u_l = fl(v_l + v_{l+4})`, `t = fl(fl(u0 + u1) + fl(u2 + u3))`.
+2. `t = fl(t - b)`; with a clamp, `t = t` if `t > 0`, else +0.
+3. `c_j = fl(a * t)`. For a vector that is added: `c_j = -a`, and nothing is read.
+
+Then for each direction in order: `h_i = fl(h_i - fl(c_j * w_i))`.
+
+`a` is the file's strength (or the one given) times the direction's scale times the layer's, multiplied in binary64 in that order and rounded once to 32 bits. A direction with `a = 0` is left out. The sums are per token, so chunks of a prompt and threads change nothing. This adds an operation and changes none: without a steering file every byte stays as it was, and the version is the same.
+
 ### Embeddings
 
 A token's row of a Q8_0 embedding: `x_i = fl(float(w_i) * ws_b)`; Q4_0: `fl(float(c - 8) * d)`. A Q6_K embedding is widened to its Q8_0 row by the integer route first.

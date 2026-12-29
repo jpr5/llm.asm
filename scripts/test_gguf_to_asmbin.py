@@ -41,6 +41,15 @@ def main():
                 r.returncode != 0 and line in err and "Traceback" not in err and not os.path.exists(out)
             fails += not ok
             print("%s %s: %s" % ("ok  " if ok else "FAIL", what, err.split("\n")[-1] or "status %d" % r.returncode))
+        fuzz_gguf.apply(g, [], src)                     # the output is a second name of the input
+        if os.path.exists(out):
+            os.unlink(out)
+        os.link(src, out)
+        before = open(src, "rb").read()
+        r = subprocess.run([sys.executable, os.path.join(HERE, "gguf_to_asmbin.py"), src, out], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ok = r.returncode == 0 and open(src, "rb").read() == before and open(out, "rb").read(4) != before[:4] and sorted(os.listdir(tmp)) == sorted({"m.gguf", "m.asmbin"} | ({"small.gguf"} if len(sys.argv) < 2 else set()))
+        fails += not ok
+        print("%s the output a second name of the input: the input stays as it is" % ("ok  " if ok else "FAIL"))
     print("test_gguf_to_asmbin: %d failure(s)" % fails)
     return fails != 0
 

@@ -235,7 +235,8 @@ do_build() {
 	# whose work it is, and what went in
 	for f in "$d"/usr/share/doc/*/copyright; do cp "$f" "$r/licenses/packages/$(basename "$(dirname "$f")").txt"; done
 	cp "$top/LICENSE" "$r/licenses/LICENSE.txt"
-	cp "$top/licenses/notices/server-attest.txt" "$top/licenses/notices/nvidia-open.txt" "$r/licenses/"
+	cp "$top/licenses/notices/server-attest.txt" "$top/licenses/notices/nvidia-open.txt" "$top/licenses/notices/tie.txt" \
+		"$top/licenses/Apache-2.0.txt" "$top/licenses/BSD-3-Clause-Go.txt" "$top/licenses/MIT-llm.asm.txt" "$r/licenses/"
 	python3 - "$r/licenses/BUILD.JSON" "$tmp/packages" "$VERSION" "$REVISION" "$kver" "$drv" "$GPU" "$SELFTEST" "$r" "${MODEL##*.}" <<'PY'
 import hashlib, json, os, sys
 out, packages, version, rev, kver, drv, gpu, selftest, root, ext = sys.argv[1:]

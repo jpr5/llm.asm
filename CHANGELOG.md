@@ -102,6 +102,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The ARM64 CPU engine and the ARM64 images without an operating system leave out a second copy of the matrix kernels, which nothing used, and the memory that it reserved.
 - The NVIDIA container and image say that they can't run Qwen3-Next, and stop.  Before, they gave another engine's error, and the container's server tried again and again.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
+- The `tie` program's notices name the chat templates in it, and Google's and NVIDIA's certificates.
 
 ## v0.9.1 (December 28, 2026)
 

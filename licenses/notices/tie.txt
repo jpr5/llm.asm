@@ -1,7 +1,11 @@
 tie (server/cmd/tie) starts TIE servers and checks what they prove. A release has
 it as a program for each system, with this notice beside it as tie-NOTICE.txt;
-no image carries it. Besides TIE's own code
-and the Go standard library it links these modules. None has a NOTICE file.
+no image carries it. The parked Linux image for GPUs in confidential mode has
+this notice too: its programs tie-boot and tie-gpu-cc link some of the same
+modules, and have the certificates below but NVIDIA's rim-root.pem.
+
+Besides TIE's own code and the Go standard library tie links these modules.
+None has a NOTICE file.
 
   Apache-2.0 (the text in Apache-2.0.txt):
     github.com/google/go-tpm                Copyright (c) 2018, Google LLC
@@ -27,9 +31,42 @@ and the Go standard library it links these modules. None has a NOTICE file.
   MPL-2.0 (https://www.mozilla.org/MPL/2.0/):
     github.com/veraison/go-cose             unchanged; its source is at that address
 
-  BSD-2-Clause (the text below):
+  BSD-2-Clause (the text at the end):
     github.com/beevik/etree                 Copyright 2015-2024 Brett Vickers. All rights reserved.
     github.com/pkg/errors                   Copyright (c) 2015, Dave Cheney. All rights reserved.
+
+It also has files of others in it.
+
+  Chat templates, to recognise the one in a model file:
+
+    Qwen3's, from the files of the models
+    License: Apache-2.0 (the text in Apache-2.0.txt). No NOTICE file.
+    Copyright 2024 Alibaba Cloud
+      qwen3_chat_template.jinja, qwen3_chat_template_hf.jinja
+      qwen3_chat_template_unsloth_a.jinja, qwen3_chat_template_unsloth_b.jinja:
+      as Unsloth changed them for its files, which are under Apache-2.0 too
+
+    Qwen3.5's, Qwen3.6's and Qwen3.8's, as Unsloth changed them for its files,
+    which are under Apache-2.0 too
+    License: Apache-2.0 (the text in Apache-2.0.txt). No NOTICE file.
+    Copyright 2026 Alibaba Cloud
+      qwen35_chat_template.jinja, qwen36_chat_template.jinja,
+      qwen38_chat_template.jinja
+
+    Ornith 1.5's, from https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF
+    License: MIT, as the model's page says (the terms are in MIT-llm.asm.txt).
+    Neither the page nor the files there have a copyright line.
+      ornith15_chat_template.jinja
+
+  Certificates that Google and NVIDIA publish, to check signatures with:
+
+    Google LLC           google-root.pem (EK/AK CA Root)
+    NVIDIA Corporation   nvidia-device-root.pem (NVIDIA Device Identity CA),
+                         nvidia-gb202.pem (NVIDIA GB20X Identity, NVIDIA GB202
+                         Provisioner ICA 00000), rim-root.pem (NVIDIA CoRIM
+                         signing Root CA)
+
+The text of the BSD-2-Clause license:
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions

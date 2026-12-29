@@ -28,11 +28,13 @@ ms_off() {
 	[ -n "$found" ]
 }
 
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
 update() {
 	for i in 1 2 3; do
-		apt-get update -q 2> /tmp/apt-update.err && return 0
-		cat /tmp/apt-update.err >&2
-		if grep -q 'packages\.microsoft\.com' /tmp/apt-update.err && ms_off; then
+		apt-get update -q 2> "$err" && return 0
+		cat "$err" >&2
+		if grep -q 'packages\.microsoft\.com' "$err" && ms_off; then
 			apt-get update -q && return 0
 		fi
 		echo "apt-update: apt-get update failed (try $i of 3)" >&2

@@ -12,6 +12,9 @@
 set -uo pipefail
 : "${WORK:=/var/tmp/load}" "${STEP:=60}" "${SERVER_CPUS:=0-11}" "${LG_CPUS:=12-15}" "${SLOT_SETS:=1:1 1:2 1:4 1:8 1:16 4:1}"
 : "${MODEL:?}" "${SERVER_NEW:?}" "${LOADGEN:?}" "${ENGINE:?}"
+RIGS=$(cd "$(dirname "$0")/../baremetal" && pwd)
+. "$RIGS/rig.sh"
+own_dir "$WORK"
 OUT=$WORK/out; mkdir -p "$OUT"
 R=$OUT/results.md
 say() { echo "== $(date +%H:%M:%S) $*"; }

@@ -168,7 +168,7 @@
   </div>
 
   <h2 id="call">Call it</h2>
-  <p><%= md(f['call_intro'] || 'Set `HOST` to the address and `TOKEN` to the bearer token from above.') %></p>
+  <p><%= md(f['call_intro'] || 'These commands are for a server on this computer; `TOKEN` is the bearer token from above. For one in a cloud, put its recipe\'s last `curl` command, up to and with `:8443`, in place of `curl -s http://localhost:8080`.') %></p>
 <% endpoints.each do |e| -%>
   <section class="endpoint">
     <h3 id="<%= slug(e['path']) %>"><code><%= h e['path'] %></code> <%= badge(e['status']) %></h3>

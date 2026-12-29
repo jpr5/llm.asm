@@ -169,7 +169,7 @@ endpoints:
     status: tested
     text: "Granite 4.0-H's turns with its default system message; Granite 4.1's without one; Granite 4.2's ChatML with thinking off. One request at a time. Run through each of the three server images as linux/arm64 (Apple Mac)."
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
     answer_label: "The answer from each of the three images:"

@@ -85,18 +85,18 @@ recipes:
       On the machine you built on, start the server on the model file; `API_KEY` turns on the bearer token.
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+      API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
         -model models/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -model-name qwen3-next-80b-a3b
     gotchas:
       - "One request at a time per engine."
       - "Loading 48.5 GB takes one to two minutes (1 min 42 s on an r7i.4xlarge from EBS); `/readyz` answers 503 until then."
-      - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer."
+      - "It answers on this machine only. For others to reach it, give it a certificate and its key with `-tls-cert` and `-tls-key`, and put `-listen :8443`: without TLS the token can be read on the way."
 endpoints:
   - path: POST /v1/chat/completions
     status: untested
     text: OpenAI chat completions, as for every model.
     code: |-
-      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"model":"qwen3-next-80b-a3b","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 sizing:

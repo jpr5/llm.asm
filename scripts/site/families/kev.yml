@@ -62,8 +62,6 @@ container:
   image: server-kev-4b-q8_0
   image_size: about 4.5 GB
   docker_status: tested
-  aci_status: tested
-  vm_status: tested
   docker_gotchas:
     - "Give it at least 8 GB of memory: the model alone is 4.5 GB."
   aci:
@@ -82,7 +80,6 @@ container:
     size: c4a-highcpu-16
     desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
     speed: "Not measured on Google Cloud."
-call_intro: Set `HOST` to the address (`localhost` for Docker) and `TOKEN` to the token you gave the server.
 endpoints:
   - path: POST /v1/systemone
     status: tested
@@ -90,7 +87,7 @@ endpoints:
       Kev's own request, unchanged. `noul` is a yes/no probability, `choice` picks one of the named criteria,
       `score` is a level on the scale you give. The model id can be anything Kev's clients send.
     code: |-
-      curl -s http://$HOST:8080/v1/systemone -H "Authorization: Bearer $TOKEN" \
+      curl -s http://localhost:8080/v1/systemone -H "Authorization: Bearer $TOKEN" \
         -H 'content-type: application/json' -d '{
         "state": "Shoes arrived two weeks late and in the wrong size. Also I see two charges on my card.",
         "model": "kev-latest",
@@ -117,11 +114,11 @@ endpoints:
   - path: GET /v1/models
     status: tested
     text: The model, plus a `models` list in Kev's shape (`kev-latest`).
-    code: 'curl -s http://$HOST:8080/v1/models -H "Authorization: Bearer $TOKEN"'
+    code: 'curl -s http://localhost:8080/v1/models -H "Authorization: Bearer $TOKEN"'
   - path: GET /readyz
     status: tested
     text: 200 once the model is loaded, 503 before. No token needed; use it for health checks.
-    code: curl -s -o /dev/null -w '%{http_code}\n' http://$HOST:8080/readyz
+    code: curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/readyz
 sizing:
   - model: Kev-4B
     memory: 8 GB

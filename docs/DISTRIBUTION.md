@@ -964,7 +964,8 @@ What to do, on `main`:
 What a user runs (the model pages have the full commands):
 
 ```bash
-install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=$(openssl rand -hex 32)" > ud.txt      # for you alone; delete it afterwards
+# ud.txt has the token in it, for you alone: delete it afterwards
+install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=$(openssl rand -hex 32)" > ud.txt
 # Azure: the community gallery's public name is GALLERY
 az vm create -g tie -n tie --size Standard_D2pls_v7 --disk-controller-type NVMe \
   --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \

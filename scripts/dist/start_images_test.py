@@ -31,15 +31,16 @@ def layer(files):
 
 
 class Registry(http.server.BaseHTTPRequestHandler):
-    blobs, tags = {}, {}
+    blobs, tags, realm, asked = {}, {}, None, []
 
     def do_GET(self):
         # as ghcr.io: a token first, for nothing
+        self.asked.append(self.headers.get("Authorization"))
         if self.path.startswith("/token"):
             return self.answer(200, b'{"token":"t"}')
         if self.headers.get("Authorization") != "Bearer t":
             self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Bearer realm="http://%s/token",service="s",scope="repository:o/tie:pull"' % self.headers["Host"])
+            self.send_header("WWW-Authenticate", 'Bearer realm="%s",service="s",scope="repository:o/tie:pull"' % (self.realm or "http://%s/token" % self.headers["Host"]))
             self.send_header("Content-Length", "0")
             return self.end_headers()
         ref = self.path.split("/")[-1]
@@ -58,7 +59,7 @@ class Registry(http.server.BaseHTTPRequestHandler):
 
 class Test(unittest.TestCase):
     def setUp(self):
-        Registry.blobs, Registry.tags = {}, {}
+        Registry.blobs, Registry.tags, Registry.realm, Registry.asked = {}, {}, None, []
         self.s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
         threading.Thread(target=self.s.serve_forever, daemon=True).start()
         self.host = "127.0.0.1:%d" % self.s.server_port
@@ -113,6 +114,16 @@ class Test(unittest.TestCase):
         self.assertTrue(code == 1 and "other bytes" in said, said)
         for arg in ("m", "M X=y:z", "m=no-tag/at-all"):
             self.assertEqual(self.run_it(arg)[0], 1, arg)
+
+    def test_token_from_elsewhere(self):
+        self.push("v1-attest")
+        kept = os.path.join(self.dir, "kept.json")
+        with open(kept, "w") as f:
+            json.dump({"token": "of-this-machine"}, f)
+        for realm in ("file://" + kept, "file://" + kept + "#", "file://127.0.0.1" + kept, "FILE:" + kept, "ftp://127.0.0.1/x", "http://example.invalid/token", "", kept):
+            Registry.realm, Registry.asked = realm or "/", []
+            code, said = self.run_it("m=%s/o/tie:v1-attest" % self.host)
+            self.assertEqual((code, "no https address" in said, Registry.asked), (1, True, [None]), (realm, said))
 
     def test_containers(self):
         def push(tag, env):

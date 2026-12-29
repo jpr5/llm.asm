@@ -4157,6 +4157,15 @@ test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
 
+# The query of /v1/attestation with a nonce and a receipt of every length
+# (x86/baremetal/tests/query_attack.c, a Linux program)
+$(BMX_BUILD)/query_attack: $(BMX_DIR)/tests/query_attack.c $(BMX_BUILD)/platform-cvm/evidence.o
+	$(X86_OBJCOPY) $(foreach s,rec rec_on bind,--globalize-symbol=g_att_$(s)) $(BMX_BUILD)/platform-cvm/evidence.o $@.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,noexecstack,--unresolved-symbols=ignore-all $< $@.o -o $@
+.PHONY: test-query-attack-x86
+test-query-attack-x86: $(BMX_BUILD)/query_attack
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/query_attack
+
 # A disk controller that lies to the GPU images' driver (x86/baremetal/tests/nvme_attack.c, a Linux
 # program around it). NVME_ATTACK="SECONDS SEED"
 NVME_ATTACK  ?= 20 1

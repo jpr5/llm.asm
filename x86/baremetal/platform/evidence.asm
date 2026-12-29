@@ -481,6 +481,7 @@ parse_nonce:
     lea     r10, [rel s_q_nonce]
     mov     r11d, 6
     lea     r9, [rel g_att_nonce]
+    mov     edx, 64
     call    parse_param
     cmp     rax, 16
     jge     .r
@@ -494,6 +495,7 @@ parse_receipt:
     lea     r10, [rel s_q_receipt]
     mov     r11d, 8
     lea     r9, [rel g_att_rec]
+    mov     edx, 32
     call    parse_param
     xor     ecx, ecx
     cmp     rax, 32
@@ -515,6 +517,7 @@ asks_receipt:
     lea     r10, [rel s_q_receipt]
     mov     r11d, 8
     mov     r9, rsp
+    mov     edx, 64
     call    parse_param
     xor     ecx, ecx
     cmp     rax, -2
@@ -551,10 +554,16 @@ att_bind:
     mov     esi, 79
     jmp     sha_of
 
-; parse_param(rdi = request, rsi = header length, r10 = "NAME=", r11 = its length, r9 = 64
+; parse_param(rdi = request, rsi = header length, r10 = "NAME=", r11 = its length, r9 = rdx
 ; bytes) -> rax = how many bytes NAME=HEX in the request line's query has, now at r9;
-; -1: no whole bytes of hex, or more than 64; -2: no such parameter
+; -1: no whole bytes of hex, or more than rdx; -2: no such parameter
 parse_param:
+    push    rbx
+    mov     rbx, rdx
+    call    .look
+    pop     rbx
+    ret
+.look:
     xor     ecx, ecx
 .q: cmp     rcx, rsi                    ; the '?' of the request line
     jae     .none
@@ -592,7 +601,7 @@ parse_param:
     js      .bad                        ; an odd digit count
     shl     edx, 4
     or      eax, edx
-    cmp     r8, 64
+    cmp     r8, rbx                     ; the buffer is full
     jae     .bad
     mov     [r9 + r8], al
     inc     r8

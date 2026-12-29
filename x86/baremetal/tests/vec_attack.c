@@ -10,6 +10,7 @@
  *   - its engine frames fit the 1 MiB the engine reads
  *   - its answer fits the 4 MiB of the answer buffer, or is refused with 413
  * Of a chat request only the reading: it ends at the queue, which has no place here.
+ * Every body that stops early, at any byte, is refused without a look past its end.
  *
  *   vec_attack [random bodies, default 200000] [seed]
  * ========================================================================== */
@@ -232,9 +233,17 @@ int main(int argc, char **argv) {
 		"{\"model\":\"qwen3\",\"messages\":[{\"content\":\"\\ud83d\\ude00\",\"role\":\"user\",\"name\":null}],\"stop\":[],\"tools\":[],\"n\":1,\"chat_template_kwargs\":{\"enable_thinking\":true},"
 		"\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"x\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[1,\"\\\"\"]}}}}}}",
 	};
-	static const char alphabet[] = "\"\"\"\\\\,,,:[]{}  xu0123456789-.eEnult\x01\xE2\x80\xA8<&";
 	static char name[64];
 	now = name;
+	for (u32 k = 0; k < sizeof seeds / sizeof *seeds; k++)
+		for (u32 n = 0; n < strlen(seeds[k]) && fails < 10; n++) {
+			snprintf(name, sizeof name, "body %u cut off after %u bytes", k, n);
+			memcpy(big, seeds[k], n);
+			int got = k > 3 ? chat(big, n) : ask(k < 2 ? 2 : 1, big, n, k < 2 ? DOC_MAX : VIN_MAX);
+			if (got != 400) BAD("%d, want 400", got);
+		}
+	if (!fails) puts("ok   bodies cut off at every byte: refused");
+	static const char alphabet[] = "\"\"\"\\\\,,,:[]{}  xu0123456789-.eEnult\x01\xE2\x80\xA8<&";
 	u64 taken = 0, queued = 0;
 	for (u64 r = 0; r < rounds && fails < 10; r++) {
 		snprintf(name, sizeof name, "random body %llu", (unsigned long long)r);

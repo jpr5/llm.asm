@@ -678,6 +678,8 @@ dhcp_input:
     ja      .opts_done
     cmp     eax, 53
     jne     .o4
+    cmp     ecx, 1                      ; one byte, or it's no message type
+    jne     .o4
     movzx   r13d, byte [rsi]
 .o4:
     cmp     ecx, 4

@@ -397,9 +397,9 @@ eval:
         b.eq    .Lmetaarr
         cmp     w0, #0x25
         b.eq    .Lmetaarr
-.ifdef NVOPS
         cmp     w0, #0x28
         b.eq    .Lserves
+.ifdef NVOPS
         cmp     w0, #0x23
         b.eq    .Lring
 .endif
@@ -582,11 +582,16 @@ eval:
         ldr     x0, [sp, #312]
         bl      array_ends
         b       .Lpush
-.ifdef NVOPS
 .Lserves:                                       // serves(op): the pack has a row for it
         ldr     w0, [x19], #4
+.ifdef NVOPS
         bl      ops_serves
         b       .Lpush
+.else
+        mov     x0, #0                          // (none of the ops that a program asks for: opg.inc OPG_XSERVES)
+        b       .Lpush
+.endif
+.ifdef NVOPS
 .Lring:                                         // ring(w): the rows of a cache read through a window of w positions (0: all);
         sub     x21, x21, #1                    // a chunk's rows are all written before its first is read
         ldr     x1, [x20, x21, lsl #3]

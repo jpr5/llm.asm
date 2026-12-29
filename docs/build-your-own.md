@@ -63,7 +63,7 @@ tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
 
 | Option | |
 |---|---|
-| `FILE.gguf` or a URL | the model; a URL needs `--sha256` |
+| `FILE.gguf` or a URL | the model; a URL needs `--sha256`.  `tie` works from a copy of its own in the output folder, so that nobody can change the file between the checks and the image: leave room for the model once more, and for its PLE table while it builds |
 | `--name` | lower case; names the image tags and files |
 | `--base REPO@COMMIT` | the Hugging Face repository (and commit) of the base model, recorded |
 | `--license FILE` | the licence of the weights; goes into every image as `/licenses/WEIGHTS-LICENSE.TXT` |

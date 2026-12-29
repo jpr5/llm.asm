@@ -292,7 +292,7 @@ make golden-pack                                          # x86-64: -> build/gol
 make test-a64-native GOLDEN=/path/to/golden-a64.tar.gz    # aarch64: every a64 suite, one PASS/FAIL/SKIP line each
 ```
 
-`test-a64-native` unpacks the tarball into `build/golden-native/`, records nothing, and exits non-zero if any suite fails. Logs are in `build/native-logs/`. `NATIVE_SUITES="e2e rt"` runs a subset.
+`test-a64-native` unpacks the tarball into `build/golden-native/` (plain files with plain names, at most 100,000 and 64 GiB; anything else and nothing is unpacked), records nothing, and exits non-zero if any suite fails. Logs are in `build/native-logs/`. `NATIVE_SUITES="e2e rt"` runs a subset. The end-to-end cases that run are this tree's own: a tarball recorded from a tree with other cases is refused. The kernel records in it still go into the test drivers, which trust their input, so take a tarball only from a machine of your own.
 
 Suites it runs:
 

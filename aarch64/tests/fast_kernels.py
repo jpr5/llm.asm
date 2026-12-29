@@ -51,7 +51,6 @@ the bound check (overflow can then depend on the order) and counted.
 """
 
 import argparse
-import json
 import math
 import os
 import random
@@ -59,6 +58,8 @@ import shlex
 import struct
 import subprocess
 import sys
+
+import golden_pack
 
 HDR = 128
 OP_QUANT, OP_MATMUL = 17, 19
@@ -257,7 +258,7 @@ def check_case(rep, label, v, got, exp_fill, r0, r1, M, ref_bytes, ref_kind, bou
 
 # ----------------------------------------------------------------------------
 def part_a(args, kts, exact_kt):
-    man = json.load(open(os.path.join(args.golden, "MANIFEST.json")))
+    man = golden_pack.kernels(args.golden)
     k = next(k for k in man["kernels"] if k["name"] == "matmul_q8_0_range")
     cases = []
     n_total = 0

@@ -86,6 +86,8 @@ import sys
 import tempfile
 import time
 
+import golden_pack
+
 MANIFEST = "MANIFEST.json"
 FORMAT = 1
 
@@ -111,7 +113,26 @@ def load_manifest(golden):
             open(usage_h + ".stdout", "rb").read() + open(usage_h + ".stderr", "rb").read()):
         sys.exit(f"{golden}: recorded by an x86 binary older than upstream's automatic -t; re-record")
     X86_DEFAULT_THREADS = int(man["x86_default_threads"])
+    check_manifest(golden, man)
     return man
+
+
+def check_manifest(golden, man):
+    """A recording comes from another machine: what runs here is this file's matrix. A case that it does not have, or has with
+    other arguments (they name files to read and to write), is not run; nor is a file outside the recording's folders used."""
+    try:
+        known = {c["name"]: c for c in (build_matrix_q35() if man.get("matrix") == "qwen35" else build_matrix())}
+        for c in man["cases"]:
+            k = known.get(c["name"])
+            if k is None or any(c.get(x) != k.get(x) for x in ("args", "stdin", "timeout_scale", "group", "stdin_pause", "slow")):
+                sys.exit(f"{golden}: the case {ascii(c['name'])[:200]} is not the one in aarch64/tests/e2e.py: record it again with this tree")
+            if set(c["files"]) - {"dump"}:
+                sys.exit(f"{golden}: the case {c['name']} has a file that e2e.py does not write")
+        for m in man["models"]["models"]:
+            if not golden_pack.plain(m["file"]):
+                sys.exit(f"{golden}: the model {ascii(m['file'])[:200]} is not a plain file name")
+    except (KeyError, TypeError, AttributeError) as e:
+        sys.exit(f"{golden}: {MANIFEST} is not one that e2e.py writes ({type(e).__name__}: {e})")
 
 
 def usage_to_a64(golden_stderr):

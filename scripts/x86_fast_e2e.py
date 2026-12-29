@@ -36,6 +36,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     a = ap.parse_args()
     man = json.load(open(os.path.join(a.golden, e2e.MANIFEST)))
+    e2e.check_manifest(a.golden, man)
     e2e.X86_DEFAULT_THREADS = int(man["x86_default_threads"])
     e2e.usage_to_a64 = lambda g: e2e.strip_kernel_suffix(g)[0]
     cases = man["cases"]

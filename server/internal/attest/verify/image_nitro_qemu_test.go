@@ -283,14 +283,13 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		last := len(ev.Events) - 1
 		ev.Events[last].Absent = true
 		mustFail(t, Verify(&ev, exp), "measured "+ev.Events[last].Name+" is said to be absent")
-		// without any manifest the GPU firmware is compared with nothing
+		// a manifest that was measured has to be there: without it the model and the GPU firmware are compared with nothing
 		ev.Events[last].Absent, ev.Build = false, nil
 		e := exp
 		e.Manifest = nil
+		mustFail(t, Verify(&ev, e), "build manifest present")
 		if gpu {
-			hasCheck(t, Verify(&ev, e), "warn", "measured GPU firmware")
-		} else {
-			hasCheck(t, Verify(&ev, e), "warn", "no build manifest")
+			mustFail(t, Verify(&ev, e), "measured GPU firmware")
 		}
 
 		m.receipts(ctx, t, exp, "it holds the hash of the nonce and the receipt", func() int {

@@ -2018,7 +2018,8 @@ Settled:
    `ec2:DescribeSnapshots` and the read-only checks in those three
    regions, `servicequotas:GetServiceQuota` on
    `ec2/L-0E3CBAB9` only (added 2026-12-03 for the quota check), the bucket's
-   `dist/` prefix, and `iam:PassRole` on `vmimport`. The `boot` job launches
+   `dist/` prefix (`s3:PutObject`, `s3:DeleteObject`, and `s3:GetObject`, with which `staged.py`
+   looks at what was uploaded), and `iam:PassRole` on `vmimport`. The `boot` job launches
    through the statement `BootRunInstance` (`ec2:RunInstances` in
    us-west-2), which names the instance types it may start: c7g.large,
    c7i.large, m7g.large and m7i.large (the last two added 2026-12-11 for

@@ -56,6 +56,14 @@ does not help: the card reads an entry's pushbuffer ahead, as soon as it sees th
 then has read what was there before. Our engine's first launch on a card never ran for this reason; NVIDIA's
 own code sets a flag (SYNC_WAIT) on entries that must not be read ahead.
 
+The counters that say "done" are in shared memory, where the host can write them too, and it decides when a doorbell arrives.
+So they only tell the CPU when to go on.  What must not happen before a copy waits for it on the card:
+the security engine writes a launch's queue entry, but the queue's end is moved by the copy channel that brings the launch's data,
+after its copies, as in [a turn](#what-crosses-for-one-token).  A doorbell before that finds nothing to run.  Bytes that come out
+wait for a count in protected memory, which the same channel writes after each of its messages.  And before one of the 16 places
+for a channel's pushbuffers is written again, an answer that only the card can have sealed has to say that it is free.
+This order has run on the model of a card, not on a card yet.
+
 Answers come back through the copy engine. It waits for the compute channel's
 semaphore in protected memory, encrypts the bytes into shared memory with a tag,
 then copies a counter the CPU left in shared memory to where the CPU watches.

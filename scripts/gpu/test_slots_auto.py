@@ -33,14 +33,14 @@ def main():
         subprocess.run([sys.executable, os.path.join(M.ROOT, "aarch64/tests/gen_gguf.py"), "--out", d], check=True, stdout=subprocess.DEVNULL)
         src = M.read(os.path.join(d, "synth-g4-turns.gguf"))
         files = {}
-        for name, width in (("Qwen3-4B", 2560), ("a width that no card has run", 1024)):
+        for name, width in (("Qwen3-4B", 2560), ("Qwen3-8B", 4096), ("a width that no card has run", 1024)):
             files[name] = os.path.join(d, "%d.gguf" % width)
             M.write(files[name], src, *M.qwen3(width))
         for prog in ("tie-gpu86-58", "tie-gpu86-80", "tie-gpu86-142", "tie-gpu86-48", "tie-gpu120"):
-            for name, slots, mode in (("Qwen3-4B", "auto", "--fast"), ("Qwen3-4B", "auto", "--exact"), ("Qwen3-4B", "3", "--fast"), ("a width that no card has run", "auto", "--fast"),
+            for name, slots, mode in (("Qwen3-4B", "auto", "--fast"), ("Qwen3-4B", "auto", "--exact"), ("Qwen3-4B", "3", "--fast"), ("Qwen3-8B", "auto", "--fast"), ("a width that no card has run", "auto", "--fast"),
                                       ("a width that no card has run", "6", "--fast")):
                 none = prog == "tie-gpu120"
-                ran = name == "Qwen3-4B" and prog != "tie-gpu86-48"
+                ran = name in ("Qwen3-4B", "Qwen3-8B") and prog != "tie-gpu86-48"
                 want = 1 if none else int(slots) if slots != "auto" else 4 if ran else 1
                 line = r"one request at a time \(this GPU's engine takes no more" if none else "" if slots != "auto" else r"up to 4 requests at a time: tested" if ran else r"one request at a time: more aren't tested"
                 got, t = ready(os.path.join(folder, prog), files[name], mode, slots)

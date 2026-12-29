@@ -7,7 +7,8 @@
 // the tensors' blocks where they lie in the file.  Nothing is read through a
 // length, count or offset of the file's before gguf_whole has held every one
 // of them against its end; whether a tensor's shape is the model's, prog.s
-// asks (check_file).
+// asks (check_file).  A key that is there twice is refused, so that whoever else reads
+// the file (the tokenizer: cpuglue.s) can't take the other one.
 // ============================================================================
         .include "metal.inc"
 
@@ -120,8 +121,28 @@ gguf_load:
         sub     x21, x21, #1
         b       6b
 
+        // no key twice: the program would take the first, the tokenizer the last (cpuglue.s)
+20:     LADR    x27, g_kv
+        ldr     x21, [x22, #M_NKVS]
+11:     cbz     x21, 14f
+        sub     x21, x21, #1
+        add     x23, x27, #32                   // the keys after it
+        mov     x28, x21
+12:     cbz     x28, 13f
+        ldp     x0, x2, [x27]
+        ldp     x1, x3, [x23], #32
+        sub     x28, x28, #1
+        cmp     x2, x3
+        b.ne    12b
+        bl      memeq
+        cbz     x0, 12b
+        LADR    x0, s_twice
+        bl      die
+13:     add     x27, x27, #32
+        b       11b
+
         // ---- tensor infos: {name, length, ne0, ne1, type, offset} -------------
-20:     LADR    x27, g_t
+14:     LADR    x27, g_t
         mov     x28, x26
 21:     cbz     x28, 40f
         ldr     x0, [x19]                       // name length
@@ -816,6 +837,7 @@ s_arch:   .asciz "GGUF without general.architecture"
 s_trunc:  .asciz "the GGUF file is cut short, or its header is damaged"
 s_pleopen: .asciz "cannot open the --ple file"
 s_plemap: .asciz "cannot map the --ple file beside the model file"
+s_twice:  .asciz "the GGUF file has a key twice"
 s_pletr:  .asciz "the --ple file is not a GGUF file we can read"
 
         .globl g_m

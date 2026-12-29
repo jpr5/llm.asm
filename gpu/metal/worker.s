@@ -629,9 +629,15 @@ worker_main:
         bl      tok_load
         cbz     x0, 1f
         bl      die
-1:      LADR    x9, g_ctx
-        ldr     x0, [x9, #CTX_VOCAB_SIZE]
-        lsl     x0, x0, #2
+1:      LADR    x9, g_ctx                       // a logit and an embedding row for every token:
+        ldr     x0, [x9, #CTX_VOCAB_SIZE]       // requests are held against the tokenizer's count,
+        LADR    x10, g_m                        // the program's buffers have the file's rows
+        ldr     x10, [x10, #M_VOCAB]
+        cmp     x0, x10
+        b.eq    11f
+        LADR    x0, s_vocab
+        bl      die
+11:     lsl     x0, x0, #2
         mov     x1, #0
         bl      ld_alloc
         adrp    x1, g_probs@PAGE
@@ -1411,6 +1417,7 @@ w_score:
         b       .Ls_ret
 
         .section __TEXT,__cstring
+s_vocab:    .asciz "the tokenizer's tokens are not the rows of the model's embedding"
 s_e10:      .asciz "a frame other than CANCEL arrived during a request"
 s_trunc:    .asciz "truncated frame"
 s_nf:       .asciz "the model's output is not finite"

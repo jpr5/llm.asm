@@ -2,6 +2,11 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+**New**
+- **See for yourself that the same question can get another decision on another computer.**  [scripts/flip](scripts/flip/README.md) has 1,101 invented close calls, what llama.cpp and TIE in exact mode decided on an Intel, an AMD, an ARM and an NVIDIA machine, and a script that asks your own server and counts the differences.
+
 ## v0.9.1 (December 28, 2026)
 
 **Before you upgrade**

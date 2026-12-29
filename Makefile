@@ -3250,6 +3250,30 @@ test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
 test-real-headers: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
 	$(PYTHON) scripts/test_real_headers.py $(if $(filter x86_64,$(HOST_ARCH)),--x86 $(TARGET) --x86-35 $(Q35_TARGET),--a64 $(A64_DUAL_TARGET))
 
+# Every reader of a model file on the same files (tests/readers/run.py): each key that a reader's source reads and each kind of
+# tensor with other numbers, for every family.  readers-files makes the files; test-readers-cpu asks this machine's CPU engine and
+# tie check, test-readers-gpu the GPU engines without a GPU (x86-64 Linux), beside what the CPU engine said if that ran before.
+# READERS=--every: all of the numbers, not one of each kind.
+.PHONY: readers-files test-readers-cpu test-readers-gpu test-readers-nv
+READERS ?=
+READERS_DIR := $(BUILD)/readers
+READERS_RUN = $(PYTHON) tests/readers/run.py --guard $(GUARD_RUN) --go $(BUILD)/tie --jobs $(FAULT_JOBS) $(READERS)
+readers-files: hostile-asmbin $(GUARD_RUN) $(BUILD)/tie $(HOSTILE_TINY) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
+	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/hostile-gpu
+	mkdir -p $(BUILD)/hostile-gpu/golden
+	$(PYTHON) tests/exact/models_test.py --lib-dir $(BUILD)/hostile-gpu/golden/lib --save $(BUILD)/hostile-gpu/golden --only qwen4-ud > /dev/null
+	$(PYTHON) tests/readers/small.py $(foreach f,llama:ll-g4 qwen2:q2-g4 qwen3moe:q3moe-g4 qwen35:q35-g4 qwen35moe:q35moe-g4,$(BUILD)/hostile-gpu/synth-$(lastword $(subst :, ,$(f))).gguf $(READERS_DIR)/$(firstword $(subst :, ,$(f))).gguf) \
+		$(MOE_DIR)/synth-n1.gguf $(READERS_DIR)/qwen3next.gguf $(BUILD)/hostile-gpu/golden/qwen4-ud.gguf $(READERS_DIR)/qwen4exp.gguf
+test-readers-cpu: $(HOSTILE_DEPS) readers-files
+	$(READERS_RUN) $(HOSTILE_BINS) --json $(READERS_DIR)/cpu.json
+test-readers-nv: readers-files
+	$(PYTHON) tests/readers/run.py --nv --jobs $(FAULT_JOBS) $(READERS)
+test-readers-gpu: readers-files
+	sh scripts/gpu/null_linux.sh
+	sh scripts/gpu/ops.sh > /dev/null
+	sh scripts/gpu/trace/link.sh ops $(BUILD)/hostile-gpu/tieops-trace
+	$(READERS_RUN) --gpu $(BUILD)/gpu/vfio/null-linux/tie-gpu --trace $(BUILD)/hostile-gpu/tieops-trace $(addprefix --with ,$(wildcard $(READERS_DIR)/cpu.json))
+
 fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
@@ -4356,12 +4380,31 @@ $(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(B
 # What the images make of the firmware's tables and memory map, of addresses in LLM.CFG and
 # of a firmware call that hangs (x86/baremetal/tests/firmware_test.c, linked the same way)
 $(BMX_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
-		$(addprefix $(BMX_BUILD)/platform/,$(addsuffix .o,acpi console smp kernel mmu watchdog power sha256 util)) \
-		$(BMX_BUILD)/platform-gpu-cc/google.o $(BMX_BUILD)/platform-gpu-cc/evidence.o
-	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@ -lpthread
+		$(addprefix $(BMX_BUILD)/platform/,$(addsuffix .o,acpi console smp kernel mmu watchdog power sha256 util pci clock clock_pick tpm)) \
+		$(BMX_BUILD)/platform-gpu-cc/google.o $(BMX_BUILD)/platform-gpu-cc/evidence.o $(BMX_BUILD)/platform-cvm/tdx.o
+	$(X86_OBJCOPY) --globalize-symbol=crb_find $(BMX_BUILD)/platform/tpm.o $@.tpm.o
+	$(X86_OBJCOPY) --globalize-symbol=log_len --globalize-symbol=mailbox $(BMX_BUILD)/platform-cvm/tdx.o $@.tdx.o
+	$(BMX_CC) $(VEC_ATTACK_LD) $(filter-out %/tpm.o %/tdx.o,$^) $@.tpm.o $@.tdx.o -o $@ -lpthread
 $(BM_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
-		$(addprefix $(BM_BUILD)/platform/,$(addsuffix .o,acpi console smp smmu watchdog power util))
-	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@ -lpthread
+		$(addprefix $(BM_BUILD)/platform/,$(addsuffix .o,acpi console smp smmu watchdog power util pci gvnic vmbus))
+	$(A64_OBJCOPY) --globalize-symbol=gv_its $(BM_BUILD)/platform/gvnic.o $@.gvnic.o
+	$(A64_OBJCOPY) --redefine-sym hv_detect=hv_detect_fadt $(BM_BUILD)/platform/vmbus.o $@.vmbus.o
+	$(A64_CC) $(VEC_ATTACK_LD) $(filter-out %/gvnic.o %/vmbus.o,$^) $@.gvnic.o $@.vmbus.o -o $@ -lpthread
+# Frames, HTTP requests, the metadata service's answers and LLM.CFG, cut off at every byte and with other bytes
+# (x86/baremetal/tests/input_attack.c, linked the same way; its private entry points made global)
+INPUT_NAMES := eth_input g_dhcp_xid g_dhcp_state http_conn md_parse md_userdata md_tcp g_net_mask g_net_gw g_net_ip g_tcp_port
+INPUT_OBJS  := net tcp http metadata cfg util
+$(BMX_BUILD)/input_attack: $(BMX_DIR)/tests/input_attack.c $(foreach o,$(INPUT_OBJS),$(BMX_BUILD)/platform/$(o).o)
+	for o in $(INPUT_OBJS); do $(X86_OBJCOPY) $(addprefix --globalize-symbol=,$(INPUT_NAMES)) $(BMX_BUILD)/platform/$$o.o $@.$$o.o || exit 1; done
+	$(BMX_CC) $(VEC_ATTACK_LD) $< $(foreach o,$(INPUT_OBJS),$@.$(o).o) -o $@
+$(BM_BUILD)/input_attack: $(BMX_DIR)/tests/input_attack.c $(foreach o,$(INPUT_OBJS),$(BM_BUILD)/platform/$(o).o)
+	for o in $(INPUT_OBJS); do $(A64_OBJCOPY) $(addprefix --globalize-symbol=,$(INPUT_NAMES)) $(BM_BUILD)/platform/$$o.o $@.$$o.o || exit 1; done
+	$(A64_CC) $(VEC_ATTACK_LD) $< $(foreach o,$(INPUT_OBJS),$@.$(o).o) -o $@
+.PHONY: test-input-attack-x86 test-input-attack-a64
+test-input-attack-x86: $(BMX_BUILD)/input_attack
+	$(BMX_MOCK_RUN) $<
+test-input-attack-a64: $(BM_BUILD)/input_attack
+	$(A64_RUN) $<
 .PHONY: test-firmware-x86 test-firmware-a64
 test-firmware-x86: $(BMX_BUILD)/firmware_test
 	$(BMX_MOCK_RUN) $<

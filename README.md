@@ -189,14 +189,14 @@ Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/is
 | `server/` | The Go server ([server/README.md](server/README.md)) |
 | `docker/`, `deploy/` | Container images, Helm chart, AWS templates |
 | `server/cmd/tie/` | The program `tie`: start, build, verify and replay |
-| `00-engine/`, `02-` to `06-` | llm.asm's own work |
+| `00-engine/`, `02-`, `03-` | llm.asm's own work |
 
 ## Upstream and license
 
-The x86-64 engine, the `.asmbin` format, the exporter, the GPU drivers and engine in `00-engine/`, and phases 02 to 06 are the work of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm) and its contributors, under the MIT license.  TIE's changes to the x86-64 engine and the exporter are described in [docs/USAGE.md](docs/USAGE.md#x86-64-engine) and [docs/MODELS.md](docs/MODELS.md#exporter).  TIE's GPU images build on llm.asm's drivers and kernels; the CPU engine and images build to the same bytes with or without them.  The phases are documented in the [upstream README](https://github.com/alesha-pro/llm.asm#readme).
+The x86-64 engine, the `.asmbin` format, the exporter, the GPU drivers and engine in `00-engine/`, and phases 02 and 03 are the work of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm) and its contributors, under the MIT license.  TIE's changes to the x86-64 engine and the exporter are described in [docs/USAGE.md](docs/USAGE.md#x86-64-engine) and [docs/MODELS.md](docs/MODELS.md#exporter).  TIE's GPU images build on llm.asm's drivers and kernels; the CPU engine and images build to the same bytes with or without them.  The phases are documented in the [upstream README](https://github.com/alesha-pro/llm.asm#readme).
 
 The Qwen3.5 format (`.asmbin` v3), its exporter support and the x86 Qwen3.5 kernel are the work of tcsenpai (upstream pull requests [#5](https://github.com/alesha-pro/llm.asm/pull/5) and [#6](https://github.com/alesha-pro/llm.asm/pull/6)).
 
-This repository includes upstream's code up to its last MIT commit, `c875cf6`, and keeps its original name.
+This repository includes upstream's code up to its last MIT commit, `c875cf6`, and keeps its original name.  Upstream's experiments 04 to 06 aren't part of TIE and aren't here any more.
 
 **License:** [MIT](LICENSE).  Copyright for the upstream code stays with its authors.

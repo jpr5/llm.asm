@@ -371,7 +371,7 @@ jobs:
         run: make os TLOG=1 NET=1
 
       - name: Build the network test image (make nettest)
-        run: make nettest
+        run: make nettest test-nettest-screen
 
       - name: Enable KVM
         run: |

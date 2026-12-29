@@ -2451,6 +2451,14 @@ $(NT_BUILD)/%.o: $(SHARED_DIR)/net/drivers/%.asm $(NT_DEPS) | $(NT_BUILD)
 $(NT_BUILD)/%.o: $(SHARED_DIR)/usb/%.asm $(NT_DEPS) | $(NT_BUILD)
 	$(NT_AS)
 
+# its console on screens of any size, as a Linux program (screen_test.asm)
+.PHONY: test-nettest-screen
+$(NT_BUILD)/screen_test: $(NT_DIR)/screen_test.asm $(NT_DIR)/nettest.asm $(P2_DIR)/font8x8.inc | $(NT_BUILD)
+	$(NASM) -f elf64 -I$(P2_DIR)/ -I$(NT_DIR)/ $< -o $@.o
+	$(X86_LD) -static -z noexecstack --unresolved-symbols=ignore-all $@.o -o $@
+test-nettest-screen: $(NT_BUILD)/screen_test
+	$(BMX_MOCK_RUN) $< && echo ok
+
 # linked as ELF64, then rewritten as the ELF32 that Multiboot 1 loaders take
 $(BUILD)/nettest.elf: $(NT_BUILD)/video.o $(NT_MODS) $(NT_DIR)/linker.ld
 $(BUILD)/nettest-serial.elf: $(NT_BUILD)/serial.o $(NT_MODS) $(NT_DIR)/linker.ld

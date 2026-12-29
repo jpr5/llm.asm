@@ -28,6 +28,14 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
 
+**Security**
+- **A private image without an operating system always has the token you gave it.**  With a model file whose name has a backslash in it, `scripts/gpu/image.sh` could make an image that asked for no token, or another than yours, and showed yours as the model's name (`BAKE_TOKEN=yes`, releases up to v0.9.1).  Such names are refused now, and so is a token file whose first line is empty.  If you made an image from a file with a name like that, make it again with a new token.  `tie build` makes no such images, and neither do our releases.
+- **`set-config.sh` takes a token out of the whole image.**  Before, an old token was gone from `LLM.CFG` but could still be read from the free space of the disk, and with a `LLM.CFG` whose lines end in a carriage return alone the token was shown on the screen and could stay (releases up to v0.9.1).  If you gave away an image after changing or removing its token this way, use a new token.  The scripts refuse to publish an image with anything in its free space.
+- `publish-azure.sh VISIBILITY=private` refuses a gallery that is shared, and doesn't take a missing answer for a private one.  It shares no private gallery that already has images in it.
+- The release goes by the ids of the AMIs that it made and tried, not by their names; takes a tag for free only when the registry says so of that very tag; and moves the tags that follow the newest release once that is out, one release at a time.
+- `tie build` and `tie verify --image` follow a registry to no address of your own computer or of its link, also when a name leads there (releases up to v0.9.1).  A registry that you run on your own computer works as before.
+- For those who build from the source: `make tls-sources` uses of a cache (`TLS_CACHE`) only the crates that `Cargo.lock` names, and a build stops if they would be built with other features than the recorded ones.
+
 **Faster**
 - **Qwen4-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and writes a little faster.  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - **Exact mode reads prompts faster on an NVIDIA RTX PRO 4500 Blackwell** with Gemma 4 26B-A4B (UD-Q4_K_M), Qwen3.5-35B-A3B (Q4_K_M) and Qwen3.6-35B-A3B (UD-Q4_K_M).  The answers are the same, byte for byte.  With

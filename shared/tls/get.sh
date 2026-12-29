@@ -75,3 +75,27 @@ get() ( # SHA256 FILE ADDRESS..: in a shell of its own, so that no variable of t
 		pause "$turn"
 	done
 )
+
+# locked LOCK: Cargo.lock's crates, one in a line: SHA256 NAME-VERSION.crate
+locked() { awk '$1 == "name" { n = $3 } $1 == "version" { v = $3 } $1 == "checksum" { print $3, n "-" v ".crate" }' "$1" | tr -d '"'; }
+
+# crates_ok FOLDER LOCK: is that what cargo keeps of crates.io (index/ONE and cache/ONE, the same ONE), and no more: plain files and
+# folders alone, and of the crates none but LOCK's, each with its sha256. What is wrong otherwise in $why
+crates_ok() {
+	why="no such folder"
+	[ -d "$1" ] && [ ! -L "$1" ] || return 1
+	why="something that is neither a file nor a folder"
+	[ -z "$(find "$1" ! -type f ! -type d | head -n 1)" ] || return 1
+	why="other folders than those of one registry"
+	[ "$(ls -A "$1" | LC_ALL=C sort | tr '\n' ' ')" = "cache index " ] || return 1
+	_one=$(ls -A "$1/cache")
+	case $_one in index.crates.io-*[!0-9a-f]*|*[[:space:]]*) return 1 ;; index.crates.io-?*) ;; *) return 1 ;; esac
+	[ "$(ls -A "$1/index")" = "$_one" ] && [ -d "$1/index/$_one" ] && [ -d "$1/cache/$_one" ] || return 1
+	why="a file that Cargo.lock has no crate for, or one with another sha256"
+	for _f in $(ls -A "$1/cache/$_one"); do
+		case $_f in *[!A-Za-z0-9._+-]*) return 1 ;; esac
+		[ -f "$1/cache/$_one/$_f" ] || return 1
+		locked "$2" | grep -qxF "$(sha "$1/cache/$_one/$_f") $_f" || return 1
+	done
+	why=
+}

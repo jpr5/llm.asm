@@ -11,7 +11,8 @@
 #                     A family gives the image made last, whatever its version,
 #                     so an image made while a newer release is out goes into
 #                     none (newest-release.sh; NEWEST=yes or no answers it by
-#                     hand)
+#                     hand), nor one made while the family has a newer
+#                     release's image: that release may not be out yet
 #   VISIBILITY        public (default) or private
 #   IMG               the image file (default: what raw-image.sh built)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images
@@ -45,7 +46,7 @@ row "$1"
 [ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
 need_var GCP_PROJECT "the Google Cloud project id that holds the images"
-: "${GCP_LOCATION:=us}"
+: "${GCP_LOCATION:=us}" "${NEWEST:=}"
 : "${BUCKET:=$(safe "$PROJECT")-images-$GCP_PROJECT}"
 raw_image
 case ${GPU_FAMILY:-} in ''|nvidia-gb20x-cc) ;; *) die "Google Cloud gets no image of $GPU_FAMILY" ;; esac
@@ -73,11 +74,22 @@ READY*"raw image sha256 $ISHA") say "# image $NAME exists in $GCP_PROJECT, of th
 *) die "image $NAME exists in $GCP_PROJECT already and is not READY or not of this raw image (sha256 $ISHA): $HAVE. Delete it first to publish it again" ;;
 esac
 
-if [ -n "$DRY_RUN" ] && [ -z "${NEWEST:-}" ]; then
+# newer_there: has the family an image of a newer release (its label version, v0-9-1)?
+newer_there() {
+	_l=$(gcloud compute images list --project "$GCP_PROJECT" --no-standard-images --filter="family=$FAMILY" --format='value(labels.version)') ||
+		die "cannot read what is in family $FAMILY"
+	printf '%s\n' "$_l" | awk -v me="$VERSION" '
+		BEGIN { sub(/-.*/, "", me); split(me, m, ".") }
+		/^v[0-9]+-[0-9]+-[0-9]+$/ { split(substr($0, 2), x, "-"); for (i = 1; i <= 3; i++) if (x[i] + 0 != m[i] + 0) { if (x[i] + 0 > m[i] + 0) y = 1; break } }
+		END { exit !y }'
+}
+
+if [ -n "$DRY_RUN" ] && [ -z "$NEWEST" ]; then
 	say "# note: in no family if a newer release than v$VERSION is out (newest-release.sh)"
 elif [ -z "$HAVE" ]; then
-	N=$(sh "$DIST/newest-release.sh") || die "nothing was created"
+	N=$(NEWEST=$NEWEST sh "$DIST/newest-release.sh") || die "nothing was created"
 	[ "$N" = yes ] || FAMILY=""
+	if [ -n "$FAMILY" ] && [ -z "$NEWEST" ] && newer_there; then FAMILY=""; fi
 else
 	FAMILY=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(family)') || die "cannot read the family of $NAME"
 fi
@@ -148,6 +160,11 @@ retry gcloud compute images update "$NAME" ${FAMILY:+--family "$FAMILY"} \
 	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA" --project "$GCP_PROJECT"
 g storage rm "$OBJ${GEN:+#$GEN}"
 trap - EXIT
+# (a newer release may have put its image there in the meantime: the family gives the image made last)
+if [ -n "$FAMILY" ] && [ -z "$DRY_RUN$NEWEST" ] && newer_there; then
+	retry gcloud compute images update "$NAME" --clear-family --project "$GCP_PROJECT"
+	FAMILY="" IN="no family (a newer release is out)"
+fi
 [ -n "$DRY_RUN" ] || rm -f "$TAR"
 fi
 

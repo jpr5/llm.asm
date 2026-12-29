@@ -72,7 +72,7 @@ cp -R "$SRC/scripts/ci" "$R/scripts/ci"
 # of NVIDIA's firmware and licence, already "fetched" into build/), so the
 # GPU image checks run without NVIDIA's package
 mkdir -p "$R/scripts/gpu" "$R/gpu" "$T/fw/firmware"
-cp "$SRC/scripts/gpu/firmware.sh" "$R/scripts/gpu/"
+cp "$SRC/scripts/gpu/firmware.sh" "$SRC/scripts/gpu/image.sh" "$R/scripts/gpu/"
 head -c 70000 /dev/urandom > "$T/fw/firmware/gsp_ga10x.bin"
 printf 'Stand-in licence text.\n' > "$T/fw/LICENSE"
 {
@@ -138,7 +138,7 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/sh
 echo "docker $*" >> "$STUB/calls"
 [ "$1 $2 $3" = "buildx imagetools inspect" ] || exit 0
-[ ! -f "$STUB/docker.down" ] || { echo "ERROR: failed to do request: connection reset by peer" >&2; exit 1; }
+[ ! -f "$STUB/docker.down" ] || { if [ -s "$STUB/docker.down" ]; then cat "$STUB/docker.down"; else echo "ERROR: failed to do request: connection reset by peer"; fi >&2; exit 1; }
 [ -f "$STUB/docker.digest" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
 case "$*" in
 *".Manifest.Digest"*) cat "$STUB/docker.digest" ;;
@@ -216,6 +216,8 @@ case "$1 $2" in
 	*"[Name,ImageId,State"*) cat "$STUB/amis.$region" 2>/dev/null ;;
 	*"block-device-mapping.snapshot-id"*) s=$(printf '%s\n' "$*" | sed -n 's/.*snapshot-id,Values=\([^ ]*\).*/\1/p'); cat "$STUB/used.$s" 2>/dev/null ;;
 	*"[ImageId,Description]"*) cat "$STUB/have.$region" 2>/dev/null || echo None ;;
+	*"[ImageId,SourceImageId]"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/ids.$region.$n" 2>/dev/null ;;
+	*--image-ids*"[ImageId,Public"*) i=$(printf '%s\n' "$*" | sed -n 's/.*--image-ids \([^ ]*\).*/\1/p') n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" "$STUB/old.$region.$n" 2>/dev/null | grep "^$i	" || echo None ;;
 	*"[ImageId,Public"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" 2>/dev/null || echo None ;;
 	*Ebs.SnapshotId*) cat "$STUB/ami-snapshot" 2>/dev/null || echo None ;;
 	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
@@ -251,10 +253,11 @@ cat > "$T/bin/crane" <<'EOF'
 echo "crane $*" >> "$STUB/calls"
 f="$STUB/crane.$(printf '%s' "$2" | tr '/:' '__')"
 case $1 in
-digest) l=$(cat "$f" 2>/dev/null || echo '!MANIFEST_UNKNOWN: manifest unknown')
+digest) p=${2#*/}; none="!GET https://${2%%/*}/v2/${p%:*}/manifests/${p##*:}: MANIFEST_UNKNOWN: manifest unknown"
+	l=$(cat "$f" 2>/dev/null || echo "$none")
 	# ($STUB/crane.late: so many questions after a copy the tag isn't known yet)
 	n=$(cat "$STUB/crane.late" 2>/dev/null || echo 0)
-	if [ -f "$f" ] && [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/crane.late"; l='!MANIFEST_UNKNOWN: manifest unknown'; fi
+	if [ -f "$f" ] && [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/crane.late"; l=$none; fi
 	case $l in '!'*) echo "Error: ${l#?}" >&2; exit 1 ;; esac; echo "$l" ;;
 copy) echo "${2#*@}" > "$STUB/crane.$(printf '%s' "$3" | tr '/:' '__')" ;;
 manifest|config) cat "$STUB/$1.${2#*@}" 2>/dev/null || { echo "Error: MANIFEST_UNKNOWN" >&2; exit 1; } ;;
@@ -275,9 +278,10 @@ echo "az $*" >> "$STUB/calls"
 [ ! -s "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 1
 case "$1 $2" in
 "storage account") case "$3" in keys) echo key ;; esac ;;
+"sig create") case "$*" in *"--permissions community"*) echo Community ;; *) echo ;; esac > "$STUB/az.gallery" ;;
 "sig show")
 	[ -f "$STUB/az.gallery" ] || exit 3
-	case "$*" in *sharingProfile.permissions*) cat "$STUB/az.gallery" ;; *publicNames*) echo pub-name ;; *) echo gallery ;; esac ;;
+	case "$*" in *sharingProfile.permissions*) if [ -f "$STUB/az.shared-later" ] && grep -q 'blob upload' "$STUB/calls"; then cat "$STUB/az.shared-later"; else cat "$STUB/az.gallery"; fi ;; *publicNames*) echo pub-name ;; *) echo gallery ;; esac ;;
 "sig image-definition") case "$3" in list) cat "$STUB/az.defs" 2>/dev/null ;; show) cat "$STUB/az.definition" 2>/dev/null || exit 3 ;; esac ;;
 "sig image-version") case "$3" in
 	list) d=$(printf '%s\n' "$*" | sed -n 's/.*--gallery-image-definition \([^ ]*\).*/\1/p'); cat "$STUB/az.versions.$d" 2>/dev/null ;;
@@ -299,6 +303,7 @@ case "$*" in
 "compute project-info describe "*) cat "$STUB/gcloud.quotas" 2>/dev/null || exit 1 ;;
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
+"compute images update "*) [ ! -f "$STUB/gcloud.later" ] || cp "$STUB/gcloud.later" "$STUB/gcloud.images" ;;
 "projects describe "*) cat "$STUB/gcloud.number" 2>/dev/null || exit 1 ;;
 # one object: its bytes and its generation. $STUB/gcs.early: another writer's are there right after the upload;
 # $STUB/gcs.swap: they come while the image is made
@@ -558,6 +563,30 @@ echo sha256:bb > "$STUB/crane.$MT"; mi
 check "mirror: there with another digest: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
 echo '!read: connection reset by peer' > "$STUB/crane.$MT"; mi
 check "mirror: the registry does not say: refused, not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
+for _m in 'GET https://public.ecr.aws/token/?scope=repository%3Aalias%2Ftie%3Apull&service=x: unexpected status code 404 Not Found: 404 page not found' \
+	'GET https://public.ecr.aws/token/?scope=repository%3Aalias%2Ftie%3Apull&service=x: NAME_UNKNOWN: no' 'GET https://public.ecr.aws/v2/alias/tie/manifests/other: MANIFEST_UNKNOWN: manifest unknown'; do
+	reset; echo "!$_m" > "$STUB/crane.$MT"; mi
+	check "mirror: no login, or an answer about something else: not taken for free ($_m)" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+done
+td() { reset; [ -z "$2" ] || echo "!$2" > "$STUB/crane.$(printf '%s' "$1" | tr '/:' '__')"; runs sh "$R/scripts/ci/tag-digest.sh" "$1"; }
+td docker.io/a/b:t 'GET https://index.docker.io/v2/a/b/manifests/t: MANIFEST_UNKNOWN: manifest unknown; unknown tag=t'
+check "tag-digest: no such tag, from Docker Hub's other name: nothing, and no error" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+td ghcr.io/a/b:t 'HEAD https://ghcr.io/v2/a/b/manifests/t: unexpected status code 404 Not Found (HEAD responses have no body, use GET for details)'
+check "tag-digest: 404 for this very manifest: nothing, and no error" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+td ghcr.io/a/b:t 'GET https://ghcr.io/token?scope=repository%3Aa%2Fb%3Apull&service=ghcr.io: unexpected status code 404 Not Found'
+check "tag-digest: 404 for the login: an error" rc_is 1
+td ghcr.io/a/b:t "$(printf 'GET https://ghcr.io/v2/a/b/manifests/t: unexpected status code 500\nHEAD https://ghcr.io/v2/a/b/manifests/t: unexpected status code 404 Not Found')"
+check "tag-digest: 404 first, and then another answer: an error" rc_is 1
+# the other two tools of mirror.sh
+printf '#!/bin/sh\necho "skopeo $*" >> "$STUB/calls"\n[ "$1" = inspect ] || { touch "$STUB/skopeo.there"; exit 0; }\n[ ! -s "$STUB/skopeo.says" ] || { cat "$STUB/skopeo.says" >&2; exit 1; }\n[ -f "$STUB/skopeo.there" ] || { echo "level=fatal msg=\\"Error parsing image name: reading manifest t in public.ecr.aws/alias/tie: manifest unknown\\"" >&2; exit 1; }\nprintf manifest\n' > "$T/bin/skopeo"; chmod +x "$T/bin/skopeo"
+MD=sha256:$(printf manifest | sha256sum | cut -d ' ' -f 1)
+ms() { : > "$STUB/calls"; runs env COPY_TOOL="$1" DIGEST="$MD" sh "$D/mirror.sh" qwen3-0.6b-q8_0 server; }
+reset; ms skopeo; check "mirror with skopeo: not there: copied" sh -c "[ $_rc -eq 0 ] && grep -q 'skopeo copy' '$STUB/calls'"
+reset; echo 'requesting bearer token: invalid status code from registry 404 (Not Found)' > "$STUB/skopeo.says"; ms skopeo
+check "mirror with skopeo: no login: not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'skopeo copy' '$STUB/calls'"
+reset; echo 'ERROR: failed to authorize: 404 Not Found' > "$STUB/docker.down"; ms imagetools
+check "mirror with imagetools: no login: not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'imagetools create' '$STUB/calls'"
+rm "$T/bin/skopeo"
 rm -rf "$R/build/dist/$_row"
 
 # --- raw-sizes.tsv: a size for every raw row that ships ----------------------
@@ -706,6 +735,11 @@ check "build-push: says which label differs" out_has "org.opencontainers.image.r
 reset; image_json "$REV" "$RUNURL"
 touch "$STUB/docker.down"; : > "$STUB/calls"; bp
 check "build-push: the registry does not say whether the tag exists: stops, no build" sh -c "[ $_rc -ne 0 ] && ! grep -q 'make -C' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+for _m in 'ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=x: 404 Not Found' \
+	'ERROR: failed to authorize: https://ghcr.io/token: not found' 'ERROR: ghcr.io/jpr5/other:tag: not found'; do
+	echo "$_m" > "$STUB/docker.down"; : > "$STUB/calls"; bp
+	check "build-push: no login, or an answer about something else: not taken for a free tag ($_m)" sh -c "[ $_rc -ne 0 ] && ! grep -q 'make -C' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+done
 rm "$STUB/docker.down"
 bp FORCE_TAG=1
 check "build-push: FORCE_TAG=1 builds over an existing tag" calls_have "make -C"
@@ -1042,6 +1076,8 @@ CFG
 	check "publish-aws: run again, the AMI of this raw image is there: taken up" rc_is 0
 	check "publish-aws: taken up: no upload, no second AMI" sh -c "! grep -q 's3 cp\|import-snapshot\|register-image' '$STUB/calls'"
 	check "publish-aws: taken up: the copy that is missing is made" calls_have "copy-image --region eu-west-1 --source-region us-west-2 --source-image-id ami-there"
+	check "publish-aws DEFER_PUBLIC: which AMIs they are, for public-amis.sh" [ "$(cat "$RX.amis.txt")" = "us-west-2 tie-$ROW-v0.5.0-amd64 ami-there
+eu-west-1 tie-$ROW-v0.5.0-amd64 ami-eu-west-1" ]
 	cp "$STUB/have.us-west-2" "$STUB/have.eu-west-1"; ap
 	check "publish-aws: both there: nothing made" sh -c "[ $_rc -eq 0 ] && ! grep -q 'copy-image' '$STUB/calls'"
 	printf 'ami-there\ttie 0.5.0, raw image sha256 %064d\n' 1 > "$STUB/have.us-west-2"; ap
@@ -1057,10 +1093,31 @@ CFG
 	check "publish-azure amd64: the sha256 as a tag" calls_re "image-version create .*--tags sha256=[0-9a-f]\{64\} release=v0.5.0"
 	check "publish-azure amd64: the upload is deleted" calls_have "storage account delete"
 	check "publish-azure amd64: the id for the release" grep -q "/versions/v" "$RX.azure.txt"
-	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
+	rm "$STUB/az.gallery"; : > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: no gallery and no CREATE_GALLERY: refused" rc_not0
 	check "publish-azure: no gallery: nothing created" calls_lack " create "
-	touch "$STUB/az.gallery"
+	zv() { : > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private "$@" sh "$D/publish-azure.sh" "$ROW"; }
+	for _s in Community Groups Something; do
+		echo $_s > "$STUB/az.gallery"; zv
+		check "publish-azure private: into a gallery that is shared ($_s): refused, nothing uploaded" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls' && grep -q 'is shared' '$T/out'"
+	done
+	for _s in '' Private; do
+		echo $_s > "$STUB/az.gallery"; zv
+		check "publish-azure private: into a private gallery ('$_s')" sh -c "[ $_rc -eq 0 ] && grep -q 'image-version create' '$STUB/calls' && ! grep -q 'enable-community' '$STUB/calls'"
+	done
+	echo Private > "$STUB/az.gallery"; echo sharingProfile.permissions > "$STUB/fail"; zv
+	check "publish-azure private: Azure doesn't say whom it is shared with: refused, nothing uploaded" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls'"
+	echo 'sig show' > "$STUB/fail"; zv CREATE_GALLERY=yes
+	check "publish-azure private: no answer about the gallery isn't no gallery" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls'"
+	rm "$STUB/fail"; echo Community > "$STUB/az.shared-later"; zv
+	check "publish-azure private: shared while it was uploaded: no image goes in" sh -c "[ $_rc -ne 0 ] && grep -q 'blob upload' '$STUB/calls' && ! grep -q 'image-version create' '$STUB/calls'"
+	rm "$STUB/az.shared-later"; echo tie-private-one > "$STUB/az.defs"
+	zv VISIBILITY=public CREATE_GALLERY=yes PUBLISHER_EMAIL=a@example.invalid EULA_URL=https://example.invalid
+	check "publish-azure: a private gallery with images in it isn't shared" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload \|enable-community' '$STUB/calls'"
+	rm "$STUB/az.defs"
+	zv VISIBILITY=public CREATE_GALLERY=yes PUBLISHER_EMAIL=a@example.invalid EULA_URL=https://example.invalid
+	check "publish-azure: an empty one is" calls_have "enable-community"
+	rm -f "$RX.azure.txt"; echo > "$STUB/az.gallery"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: public into a gallery that is not shared: refused" rc_not0
 	echo Community > "$STUB/az.gallery"
@@ -1119,6 +1176,13 @@ CFG
 	rm "$STUB/gcs.swap"; echo nothing-fails > "$STUB/fail"; unset NEWEST
 	rm "$STUB/fail"; gp
 	check "publish-gcp: the newest release: in its family" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
+	printf 'v0-4-9\nv0-5-0\n' > "$STUB/gcloud.images"; gp
+	check "publish-gcp: older releases' images in the family: in it, too" sh -c "[ $_rc -eq 0 ] && grep -q -- '--family tie-qwen3-0-6b-q8-0-amd64 ' '$STUB/calls' && ! grep -q 'clear-family' '$STUB/calls'"
+	printf 'v0-4-9\nv0-10-0\n' > "$STUB/gcloud.images"; gp
+	check "publish-gcp: the family has a newer release's image, which isn't out yet: in no family" sh -c "[ $_rc -eq 0 ] && ! grep -q -- '--family' '$STUB/calls' && ! grep -q 'images/family' '$RX.gcp.txt'"
+	rm "$STUB/gcloud.images"; echo v0-10-0 > "$STUB/gcloud.later"; gp
+	check "publish-gcp: one came there at the same time: out of the family again" sh -c "[ $_rc -eq 0 ] && grep -q 'images update tie-qwen3-0-6b-q8-0-v0-5-0-amd64 --clear-family ' '$STUB/calls' && ! grep -q 'images/family' '$RX.gcp.txt'"
+	rm "$STUB/gcloud.images" "$STUB/gcloud.later"
 	printf 'v0.5.0\nv0.10.0\n' > "$STUB/gh.releases"; gp
 	check "publish-gcp: a newer release is out: made" sh -c "[ $_rc -eq 0 ] && grep -q 'images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64' '$STUB/calls'"
 	check "publish-gcp: a newer release is out: in no family" calls_lack "--family"
@@ -1299,6 +1363,7 @@ EOF
 	check "publish-aws GPU: left private" calls_lack "Group=all"
 	# a changed licence on the image: refused before anything
 	printf 'changed\n' > "$T/lic"; mcopy -o -i "$GI@@1M" "$T/lic" ::/NVIDIA/LICENSE.txt
+	python3 "$D/fat-rest.py" clear "$GI"
 	(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
 	: > "$STUB/calls"; runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: changed NVIDIA licence: refused" rc_not0
@@ -1337,6 +1402,79 @@ EOF
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU: arm64: refused" rc_not0
+
+	# --- scripts/gpu/image.sh: a token that was asked for is in LLM.CFG, whatever the model's file is called -----
+	GB="$T/gpu-baked.img"; echo s3cret > "$T/token"; printf '\nsecond line\n' > "$T/token.empty"
+	mkdir -p "$T/names"; : > "$STUB/calls"
+	gb() {  # gb FILE [NAME=VALUE...]: a private GPU image of a model file of that name
+		reset; gpuimg; rm -f "$GB"; head -c 5000 /dev/zero > "$T/names/$1"; _f=$1; shift
+		runs env WEIGHTS="$T/names/$_f" GPU_EFI="$T/efi" NOOS_HTTPS=0 BAKE_TOKEN=yes TOKEN_FILE="$T/token" "$@" sh "$R/scripts/gpu/image.sh" nvidia-ga10x "$GB"
+	}
+	gb_cfg() { MTOOLS_SKIP_CHECK=1 mtype -i "$GB@@1048576" ::/LLM.CFG 2>/dev/null; }
+	# made with its token on a line of its own, or not made
+	gb_safe() { if [ "$_rc" -eq 0 ]; then gb_cfg | grep -qx 'token=s3cret'; else [ ! -e "$GB" ]; fi; }
+	gb model.gguf
+	check "gpu image, private: made" rc_is 0
+	check "gpu image, private: token=, and the name" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$GB@@1048576' ::/LLM.CFG > '$T/gbcfg'; grep -qx token=s3cret '$T/gbcfg' && grep -qx name=model '$T/gbcfg'"
+	gb "My Model 1.5 (Q4).gguf"
+	check "gpu image, private: a name with spaces" sh -c "[ $_rc -eq 0 ] && MTOOLS_SKIP_CHECK=1 mtype -i '$GB@@1048576' ::/LLM.CFG | grep -qx 'name=My Model 1.5 (Q4)'"
+	for _n in 'model\c.gguf' 'model\nmetadata=off\c.gguf' "$(printf 'a\nmetadata=off').gguf" "$(printf 'a\rtoken=').gguf" 'a"b.gguf'; do
+		gb "$_n"
+		check "gpu image, private, of $(printf '%s' "$_n" | od -An -c | tr -s ' \n' ' '): with its token, or none" gb_safe
+		check "gpu image: and that name is refused" rc_not0
+	done
+	gb model.gguf MODEL_NAME='x\c'; check "gpu image, private: MODEL_NAME with a backslash: refused" sh -c "[ $_rc -ne 0 ] && [ ! -e '$GB' ]"
+	gb model.gguf EXTRA_CFG='ctx=4096\c'; check "gpu image, private: a backslash in EXTRA_CFG: with its token, or none" gb_safe
+	gb model.gguf EXTRA_CFG="$(printf 'ctx=1\rtoken=')"; check "gpu image, private: a second token by EXTRA_CFG: refused" rc_not0
+	gb model.gguf BAKE_TOKEN='' EXTRA_CFG="$(printf 'ctx=1\ttoken=x')"; check "gpu image: a token by EXTRA_CFG: refused" rc_not0
+	gb model.gguf EXTRA_CFG='ctx=4096 engine=--e*'; check "gpu image: EXTRA_CFG as it is given" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$GB@@1048576' ::/LLM.CFG | grep -qx 'engine=--e\*'"
+	gb model.gguf TOKEN_FILE="$T/token.empty"; check "gpu image, private: an empty first line in the token's file: refused" rc_not0
+	reset; ri STEPS=build BAKE_TOKEN=yes TOKEN_FILE="$T/token.empty"
+	check "raw-image, private: an empty first line in the token's file: refused" rc_not0
+	reset; ri STEPS=build BAKE_TOKEN=yes TOKEN_FILE="$T/token" EXTRA_CFG="$(printf 'ctx=1\rtoken=')"
+	check "raw-image, private: a second token by EXTRA_CFG: refused" rc_not0
+
+	# --- set-config.sh, fat-rest.py: a token that is taken out is gone from the disk --------------------------------
+	SC="$T/sc.img"
+	sc() { runs sh "$D/set-config.sh" "$SC" "$@"; }
+	sc_cfg() { MTOOLS_SKIP_CHECK=1 mtype -i "$SC@@1048576" ::/LLM.CFG; }
+	mkimg sc.img token=old-s3cret-one
+	check "fat-rest: an image as it is made has nothing beside its files" python3 "$D/fat-rest.py" check "$SC"
+	sc --no-token
+	check "set-config --no-token: no token= in LLM.CFG" sh -c "[ $_rc -eq 0 ] && ! MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -q token"
+	check "set-config --no-token: nor anywhere else in the image" sh -c "! grep -aq old-s3cret-one '$SC'"
+	check "set-config --no-token: LLM.CFG has the rest" [ "$(sc_cfg | tr '\n' ' ')" = "mode=server model=MODEL.BIN port=8080 name=qwen3-0.6b " ]
+	echo new-s3cret-two > "$T/token.new"
+	mkimg sc.img token=old-s3cret-one; sc --token-file "$T/token.new" threads=8
+	check "set-config --token-file: the new one, and the old one nowhere" sh -c "[ $_rc -eq 0 ] && grep -aq new-s3cret-two '$SC' && ! grep -aq old-s3cret-one '$SC'"
+	check "set-config --token-file: neither is shown" sh -c "! grep -q 's3cret' '$T/out'"
+	check "fat-rest: nothing left after set-config" python3 "$D/fat-rest.py" check "$SC"
+	# edited by hand, with mtools alone: the gate sees what is left, and says nothing of what it is
+	mkimg by-hand.img token=old-s3cret-one; sed '/^token=/d' "$T/llm.cfg" > "$T/llm.new"
+	MTOOLS_SKIP_CHECK=1 mdel -i "$T/by-hand.img@@1048576" ::/LLM.CFG; head -c 300000 /dev/zero > "$T/zeros"
+	MTOOLS_SKIP_CHECK=1 mcopy -i "$T/by-hand.img@@1048576" "$T/llm.new" ::/LLM.CFG
+	if grep -aq old-s3cret-one "$T/by-hand.img"; then :; else      # (mtools took the same place: then in another)
+		mkimg by-hand.img; printf old-s3cret-one | dd of="$T/by-hand.img" bs=1 seek=$((30 << 20)) conv=notrunc 2>/dev/null
+	fi
+	(cd "$T" && sha256sum by-hand.img > by-hand.img.sha256)
+	reset; runs env IMG="$T/by-hand.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
+	check "publish: something left in the free space: refused, no aws call, not shown" sh -c "[ $_rc -ne 0 ] && [ ! -s '$STUB/calls' ] && grep -q 'more on its disk than its files' '$T/out' && ! grep -q s3cret '$T/out'"
+	python3 "$D/fat-rest.py" clear "$T/by-hand.img"
+	check "fat-rest clear: gone, and the files are as they were" sh -c "! grep -aq old-s3cret-one '$T/by-hand.img' && MTOOLS_SKIP_CHECK=1 mtype -i '$T/by-hand.img@@1048576' ::/LLM.CFG | grep -q '^mode=server'"
+	# LLM.CFG with CR alone between its lines, as the image reads it, too
+	mkimg sc.img "$(printf 'trace=0\rtoken=old-s3cret-one\rctx=4096')"; sc --dry-run threads=8
+	sc threads=8
+	check "set-config, CR: the token is not shown" sh -c "[ $_rc -eq 0 ] && ! grep -q s3cret '$T/out'"
+	check "set-config, CR: it stays, a line of its own" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -qx token=old-s3cret-one"
+	sc --no-token
+	check "set-config, CR, --no-token: gone, and only that" sh -c "[ $_rc -eq 0 ] && ! grep -aq s3cret '$SC' && MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -qx ctx=4096"
+	mkimg sc.img "$(printf 'trace=0\r')" "$(printf 'token=old-s3cret-one\r')"; sc --token-file "$T/token.new"
+	check "set-config, CR LF: replaced, no empty lines" sh -c "[ $_rc -eq 0 ] && ! grep -aq old-s3cret '$SC' && [ \$(MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -c .) = 6 ] && ! MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -q '^\$'"
+	mkimg sc.img "# token=old-s3cret-one"; sc threads=8
+	check "set-config: one that is commented out isn't shown either" sh -c "[ $_rc -eq 0 ] && ! grep -q s3cret '$T/out'"
+	sc --no-token; check "set-config --no-token: and goes, too" sh -c "! grep -aq s3cret '$SC'"
+	mkimg sc.img; cp "$SC" "$T/sc.was"; sc --token-file "$T/token.empty"
+	check "set-config: an empty first line in the token's file: refused, nothing changed" sh -c "[ $_rc -ne 0 ] && cmp -s '$SC' '$T/sc.was'"
 
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
@@ -1609,6 +1747,38 @@ runs env PUBLISH=yes SHARE_SNAPSHOTS=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:
 check "public-amis SHARE_SNAPSHOTS: no snapshot: refused, and not public" sh -c "[ $_rc -ne 0 ] && ! grep -q 'launch-permission' '$STUB/calls'"
 runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
 check "public-amis GPU: list beside the GPU image" grep -q "^us-west-2 ami-g5\$" "$R/build/dist/qwen3-4b-q4_k_m/gpu/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x.img.aws.txt"
+# by the ids that were looked at, whatever has the name by now
+GN=tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x; GX=qwen3-4b-q4_k_m:amd64:nvidia-ga10x
+byid() { reset; mkdir -p "$T/got"; rm -f "$T/got"/*; echo snap-shown > "$STUB/ami-snapshot"
+	printf 'ami-other\tFalse\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' 8 > "$STUB/img.us-west-2.$GN"; }
+pi() { runs env PUBLISH=yes SHARE_SNAPSHOTS=yes AMI_IDS="$T/ids" sh "$D/public-amis.sh" $GX; }
+echo "us-west-2 $GN ami-shown" > "$T/ids"
+byid; printf 'ami-shown\tFalse\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' 9 > "$STUB/old.us-west-2.$GN"; pi
+check "public-amis AMI_IDS: the one that was shown, and no other of that name" sh -c "[ $_rc -eq 0 ] && grep -q -- '--image-id ami-shown --launch-permission' '$STUB/calls' && ! grep -q ami-other '$STUB/calls'"
+check "public-amis AMI_IDS: its own snapshot" calls_have "describe-images --region us-west-2 --image-ids ami-shown --query Images[0].BlockDeviceMappings[0].Ebs.SnapshotId"
+check "public-amis AMI_IDS: it is the one in the release's list" grep -q "^us-west-2 ami-shown\$" "$R/build/dist/qwen3-4b-q4_k_m/gpu/$GN.img.aws.txt"
+byid; pi
+check "public-amis AMI_IDS: it is gone, and another has its name: refused, nothing shared" sh -c "[ $_rc -ne 0 ] && ! grep -q 'modify-' '$STUB/calls'"
+byid; echo "us-east-1 $GN ami-shown" > "$T/ids"; pi
+check "public-amis AMI_IDS: none for the region: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'modify-' '$STUB/calls'"
+byid; : > "$T/ids"; pi
+check "public-amis AMI_IDS: an empty file: refused" rc_not0
+# ami-ids.sh
+ai() { runs env PUBLISH_REGIONS="us-west-2 eu-west-1" sh "$D/ami-ids.sh" list $GX; }
+reset; printf 'ami-shown\tNone\n' > "$STUB/ids.us-west-2.$GN"; printf 'ami-copy\tami-shown\n' > "$STUB/ids.eu-west-1.$GN"; ai
+check "ami-ids list: the AMI and its copy" [ "$(cat "$T/out")" = "us-west-2 $GN ami-shown
+eu-west-1 $GN ami-copy" ]
+printf 'ami-copy\tami-else\n' > "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: a copy of another: refused" rc_not0
+printf 'ami-copy\tNone\n' > "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: one that is no copy: refused" rc_not0
+rm "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: none in a region: refused" rc_not0
+echo "us-west-2 $GN ami-shown" > "$T/ids"; rm -rf "$T/got"; mkdir "$T/got"
+pr() { runs sh "$D/ami-ids.sh" proved "$T/ids" "$T/got" $GX; }
+echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered ami-shown" > "$T/got/a"; pr; check "ami-ids proved: this very AMI answered" rc_is 0
+echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered ami-other" > "$T/got/a"; pr; check "ami-ids proved: another of that name did: no" rc_not0
+echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered" > "$T/got/a"; pr; check "ami-ids proved: without an id: no" rc_not0
+printf 'qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge failed ami-shown\nqwen3-4b-q4_k_m nvidia-ad10x g6.xlarge answered ami-shown\n' > "$T/got/a"; pr; check "ami-ids proved: it failed: no" rc_not0
+check "gpu-amis.yml: looks an AMI's name up nowhere but in ami-ids.sh" sh -c "! grep -q 'describe-images' '$SRC/.github/workflows/gpu-amis.yml'"
+check "release.yml: makes public and boots what its own jobs made" sh -c "! sed -n '/^  public:/,/^  prune:/p' '$SRC/.github/workflows/release.yml' | grep -q 'describe-images' && grep -q 'AMI_IDS=amis.txt sh scripts/dist/public-amis.sh' '$SRC/.github/workflows/release.yml'"
 reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:amd64:nvidia-ga10x
 check "public-amis GPU: a row without that GPU form: refused" rc_not0
 
@@ -1711,7 +1881,7 @@ H1=$(printf '%064d' 1) H2=$(printf '%064d' 2)
 printf "tls: the key's SHA-256: %s\r\nhttp: x\r\ntls: the key's SHA-256: %s\r\n" "$H1" "$H2" > "$T/con1"
 printf '"a\\r\\ntls: the key'"'"'s SHA-256: %s\\r\\nhttp: x\\u0000"\n' "$H2" > "$T/con2"
 printf "tls: the key's SHA-256: 0123\n" > "$T/con3"
-cpin() { (cd "$R" && sh -c '. "$1/config.sh"; [ "$(console_pin < "$2" && echo "$PIN")" = "$3" ]' x "$D" "$1" "$2"); }
+cpin() { (cd "$R" && sh -c '. "$1/config.sh"; [ "$(console_pin < "$2" && echo "$PIN")" = "$3" ]' "$D/x" "$D" "$1" "$2"); }
 B2=$(python3 -c 'import base64; print(base64.b64encode(bytes(31) + b"\2").decode())')
 check "console_pin: the newest start's key" cpin "$T/con1" "$B2"
 check "console_pin: Azure's one line of JSON" cpin "$T/con2" "$B2"

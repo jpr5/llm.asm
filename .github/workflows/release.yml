@@ -713,16 +713,6 @@ jobs:
             sh scripts/dist/verify.sh "$repo@$DIGEST"
           done
 
-      - name: Move the tags that follow the newest release
-        if: github.ref_type == 'tag' && needs.plan.outputs.dry != 'true'
-        env:
-          VERIFY_WAIT: "300"
-          GH_TOKEN: ${{ github.token }}   # is a newer release out? (newest-release.sh)
-        run: |
-          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
-          export CERT_IDENTITY_REGEXP
-          sh scripts/dist/promote.sh "$ROW" "$KIND"
-
       - name: Summary
         if: always()
         run: |
@@ -1335,6 +1325,14 @@ jobs:
           IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
           AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
             IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
+      # (the public and boot jobs take these very AMIs, whatever has their names by then)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: amis-${{ matrix.row }}-${{ matrix.arch }}
+          path: build/dist/${{ matrix.row }}/raw/*.img.amis.txt
+          if-no-files-found: error
+          overwrite: true      # an earlier attempt's
+          retention-days: 30
 
   # The no-OS GPU disk image of each row of DIST_GPU_ROWS and each GPU family
   # it lists (a form gpu-FAMILY in models.tsv): TIE's x86 bare-metal platform
@@ -1652,13 +1650,20 @@ jobs:
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
           aws-region: us-west-2
+      - name: The AMIs that this run made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: amis-*
+          path: made
+          merge-multiple: true
       - name: Public, as the quota allows
         env:
           PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
           SHARE_SNAPSHOTS: ${{ vars.DIST_AMI_SHARE_SNAPSHOTS }}
         run: |
+          cat made/* > amis.txt
           # shellcheck disable=SC2086
-          PUBLISH=yes sh scripts/dist/public-amis.sh $PUBLIC
+          PUBLISH=yes AMI_IDS=amis.txt sh scripts/dist/public-amis.sh $PUBLIC
       - name: AMI lists to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1721,12 +1726,16 @@ jobs:
       - name: The program that checks it
         run: make tie
 
-      # by name in this account, public or not (a row the quota left
+      # the one that this run made, public or not (a row the quota left
       # private is still booted)
+      - name: Which AMI this run made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: amis-${{ matrix.row }}-${{ matrix.arch }}
+          path: made
       - name: AMI of the row
         run: |
-          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$PROJECT-$ROW-v$VERSION-$ARCH" \
-                --query 'Images[0].ImageId' --output text)
+          AMI=$(awk -v r="$AWS_REGION" -v n="$PROJECT-$ROW-v$VERSION-$ARCH" '$1 == r && $2 == n { print $3 }' made/*)
           case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI named $PROJECT-$ROW-v$VERSION-$ARCH"; exit 1 ;; esac
           echo "AMI=$AMI" >> "$GITHUB_ENV"
 
@@ -2301,6 +2310,9 @@ jobs:
       (needs.boot-gcp.result == 'success' || (needs.boot-gcp.result == 'skipped' && vars.DIST_GCP_WIF_PROVIDER == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:           # which one is the newest is asked and answered by one release at a time
+      group: publish-release
+      cancel-in-progress: false
     permissions:
       contents: write      # publish the release
     steps:
@@ -2339,6 +2351,86 @@ jobs:
           echo "### $TAG published$([ "$LATEST" = true ] || echo ", not as latest: a newer release is out")" >> "$GITHUB_STEP_SUMMARY"
           [ "$GPU" = success ] || [ "$GPU" = skipped ] || echo "::warning::$TAG is published without all of its GPU images (DIST_PUBLISH_WITHOUT_GPU)"
           [ "$V710" = success ] || [ "$V710" = skipped ] || echo "::warning::$TAG is published without its container for the Radeon PRO V710 (DIST_PUBLISH_WITHOUT_GPU)"
+
+  # The tags that follow the newest release (KIND-ROW, KIND-MODEL), in every
+  # registry. After publish, and for one release at a time: two releases that run
+  # side by side both see then which of them is the newer one
+  # (newest-release.sh), and the older one moves nothing back. The digest is
+  # that of the version tag, if this very run's commit signed it (signed-ref.sh).
+  promote:
+    name: move the tags that follow the newest release
+    needs: [plan, publish]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' &&
+      needs.plan.result == 'success' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: moving-tags
+      cancel-in-progress: false
+    permissions:
+      contents: read       # is a newer release out? (newest-release.sh)
+      packages: write      # the tags on ghcr.io
+      id-token: write      # the role for ECR Public
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      MATRIX: ${{ needs.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
+      - name: Log in to ghcr.io
+        if: vars.DIST_REGISTRY == 'ghcr.io'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to the canonical registry
+        if: vars.DIST_REGISTRY != 'ghcr.io'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ vars.DIST_REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - name: Log in to Docker Hub
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'docker.io/')
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: AWS credentials for ECR Public
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Log in to ECR Public
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
+
+      - name: Move them
+        env:
+          VERIFY_WAIT: "300"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          BAD=""
+          for X in $(printf '%s' "$MATRIX" | jq -r '.[] | "\(.row):\(.kind):\(.attest // "")"'); do
+            ROW=${X%%:*} SUFFIX=${X##*:}; KIND=${X#*:}; KIND=${KIND%%:*}
+            ATTEST=0; [ -z "$SUFFIX" ] || ATTEST=1
+            export ATTEST
+            REF=$(sh scripts/dist/signed-ref.sh "$REGISTRY/$OWNER/$IMAGE_NAME:$KIND-$ROW-v$VERSION$SUFFIX") &&
+              DIGEST=${REF##*@} sh scripts/dist/promote.sh "$ROW" "$KIND" || BAD="$BAD $KIND-$ROW$SUFFIX"
+          done
+          [ -z "$BAD" ] || { echo "::error::not moved:$BAD"; exit 1; }
 
   # The Helm chart (deploy/helm/tie) as an OCI artifact beside the images,
   # REGISTRY/OWNER/charts/tie:VERSION, signed like them, once the release is

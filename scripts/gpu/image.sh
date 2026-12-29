@@ -40,6 +40,8 @@
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "image.sh: $*" >&2; exit 1; }
+# shellcheck source=scripts/dist/cfg.sh
+. "$top/scripts/dist/cfg.sh"
 [ $# -eq 2 ] || die "usage: image.sh FAMILY OUT.img (WEIGHTS=model.gguf)"
 fam=$1 img=$2
 # an RTX PRO 6000 in confidential mode, on Google Cloud's g4-standard-48 (docs/CONFIDENTIAL-GPU.md): the family
@@ -71,6 +73,7 @@ bytes=$(size "$WEIGHTS")
 split=${SPLIT_BYTES:-4194304000}
 [ "$split" -lt 4294967296 ] || die "SPLIT_BYTES must be under 4 GiB"
 name=${MODEL_NAME:-$(basename "$WEIGHTS" .gguf)}
+cfg_value "the model's name (MODEL_NAME, or else the file's)" "$name"
 out=$(cd "$(dirname "$img")" 2>/dev/null && pwd) || { mkdir -p "$(dirname "$img")"; out=$(cd "$(dirname "$img")" && pwd); }
 img=$out/$(basename "$img")
 tmp=$(mktemp -d "$out/.gpuimg.XXXXXX")
@@ -89,19 +92,20 @@ sh "$top/scripts/gpu/firmware.sh" fetch
 version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins")
 gsp=$top/build/gpu/firmware/$version/gsp_ga10x.bin
 
-cfg=$tmp/LLM.CFG
+cfg=$tmp/LLM.CFG baked=no
+[ "${BAKE_TOKEN:-}" != yes ] || baked=yes
+set -f                          # (EXTRA_CFG is words, not file names)
 {
 	echo "mode=server"
 	echo "model=MODEL.GGUF"
 	[ -z "${PLE:-}" ] || echo "ple=PLE.GGUF"
-	echo "port=$HTTP_PORT"
-	echo "name=$name"
-	for kv in $EXTRA_CFG; do echo "$kv"; done
-	if [ "${BAKE_TOKEN:-}" = yes ]; then
-		[ -s "${TOKEN_FILE:-}" ] || die "BAKE_TOKEN=yes needs TOKEN_FILE"
-		printf 'token=%s\n' "$(head -n 1 "$TOKEN_FILE" | tr -d '\r\n')"
-	fi
+	# (printf: some shells' echo reads \c and \n in what it is given)
+	printf 'port=%s\nname=%s\n' "$HTTP_PORT" "$name"
+	for kv in $EXTRA_CFG; do printf '%s\n' "$kv"; done
+	[ $baked = no ] || cfg_token "${TOKEN_FILE:-}"
 } > "$cfg"
+set +f
+cfg_check "$cfg" $baked
 [ "${BAKE_TOKEN:-}" = yes ] && echo "# LLM.CFG has token=: this image is PRIVATE and must not be published"
 
 crc=$tmp/MODEL.CRC

@@ -13,6 +13,9 @@
 #
 #   PUBLISH_REGIONS   the regions with a copy (default us-west-2)
 #   PUBLISH=yes       needed to change anything (publish_gate)
+#   AMI_IDS=FILE      lines of REGION NAME AMI (ami-ids.sh list, publish-aws.sh DEFER_PUBLIC=yes): the AMIs
+#                     are these, and not what has the name by now. The workflows always say so;
+#                     by hand it can be left out, and then the name decides
 #   SHARE_SNAPSHOTS=yes   also share the snapshot of each AMI with everybody: only then can
 #                     another account copy it to its own region (tie start --copy-image).
 #                     Needs ec2:ModifySnapshotAttribute; AWS bills us the transfer of each copy
@@ -26,6 +29,8 @@
 # release carries. It never makes an older AMI private: that is the owner's
 # call (docs/DISTRIBUTION.md, "Public AMIs: the limit and the switch").
 . "$(dirname "$0")/config.sh"
+: "${AMI_IDS:=}"
+[ -z "$AMI_IDS" ] || [ -s "$AMI_IDS" ] || die "AMI_IDS=$AMI_IDS is empty or missing"
 [ $# -ge 1 ] || die "usage: public-amis.sh [--dry-run] ROW[:ARCH[:FAMILY]]..."
 dist_names; dist_version
 : "${PUBLISH_REGIONS:=us-west-2}"
@@ -58,8 +63,16 @@ for ARG in "$@"; do
 	NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX"
 	LIST="" NEED="" MISSING="" SHA="" OWNER=""
 	for R in $PUBLISH_REGIONS; do
-		LINE=$(aws ec2 describe-images --region "$R" --owners self --filters "Name=name,Values=$NAME" \
-		       --query 'Images[0].[ImageId,Public,OwnerId,Description]' --output text)
+		if [ -n "$AMI_IDS" ]; then
+			ID=$(awk -v r="$R" -v n="$NAME" '$1 == r && $2 == n { print $3 }' "$AMI_IDS")
+			case $ID in ami-*[!A-Za-z0-9.-]*) die "$AMI_IDS: not one id of $NAME in $R" ;; ami-*) ;; *) die "$AMI_IDS has no id of $NAME in $R" ;; esac
+			LINE=$(aws ec2 describe-images --region "$R" --owners self --image-ids "$ID" --filters "Name=name,Values=$NAME" \
+			       --query 'Images[0].[ImageId,Public,OwnerId,Description]' --output text) || die "$R: cannot look up $ID"
+			case $LINE in "$ID"[[:space:]]*) ;; *) die "$R: $ID, the AMI of this release that was looked at, is gone or has another name than $NAME" ;; esac
+		else
+			LINE=$(aws ec2 describe-images --region "$R" --owners self --filters "Name=name,Values=$NAME" \
+			       --query 'Images[0].[ImageId,Public,OwnerId,Description]' --output text)
+		fi
 		# shellcheck disable=SC2086
 		set -- $LINE
 		case ${1:-None} in ami-*) ;; *) MISSING="$MISSING $R"; continue ;; esac

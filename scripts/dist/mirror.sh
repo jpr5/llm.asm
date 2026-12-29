@@ -27,8 +27,12 @@ esac
 digest_of() {  # digest_of REF: the manifest digest behind REF, empty if there is none
 	case $COPY_TOOL in
 	crane) sh "$REPO/scripts/ci/tag-digest.sh" "$1" ;;   # fails when the registry does not say
-	skopeo) skopeo inspect --raw "docker://$1" 2>/dev/null | sha256sum | sed -n 's/^\([0-9a-f]\{64\}\).*/sha256:\1/p' ;;
-	imagetools) docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2>/dev/null || true ;;
+	skopeo)
+		_m=$(mktemp -d "${TMPDIR:-/tmp}/mirror.XXXXXX")
+		if skopeo inspect --raw "docker://$1" > "$_m/manifest" 2> "$_m/err"; then printf 'sha256:%s\n' "$(sha256_of "$_m/manifest")"
+		elif ! grep -q 'reading manifest .*: \(manifest\|name\) unknown' "$_m/err"; then cat "$_m/err" >&2; rm -rf "$_m"; return 1; fi
+		rm -rf "$_m" ;;
+	imagetools) if tag_there "$1"; then printf '%s\n' "$HAVE"; fi ;;
 	esac
 }
 copy() {  # copy SRC DST
@@ -44,8 +48,6 @@ for M in $MIRRORS; do
 	DST="$M:$T_VERSION"
 	if [ -z "$DRY_RUN" ]; then
 		HAVE=$(digest_of "$DST") || die "cannot tell whether $DST exists"
-		# skopeo of nothing hashes the empty string
-		[ "$HAVE" = sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] && HAVE=""
 		if [ "$HAVE" = "$DIGEST" ]; then say "$DST is already $DIGEST"; continue; fi
 		[ -z "$HAVE" ] || die "$DST exists with $HAVE, not $DIGEST: a version tag is not moved"
 	fi

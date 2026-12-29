@@ -12,6 +12,7 @@ same folder and the same bytes of every file that run read, and assembles otherw
 A run that isn't one source to one output (-E, -M, a list, no -o, macros from the environment), one that fails, one that
 says anything and one that reads the clock go to nasm as they are and are not kept.  Every place where nasm looks for an
 include ahead of where it is counts too: a new file there would be another answer."""
+import fcntl
 import hashlib
 import os
 import re
@@ -20,8 +21,10 @@ import sys
 import tempfile
 
 VERSION = b"nasm-cache 1\n"
-CLOCK = re.compile(rb"(?im)^[^;\n]*(%![\w'\"`]|__\??(DATE|TIME|UTC|POSIX))")       # outside a comment
-NAMES = re.compile(rb"(?im)^[^;\n]*?(%include|\bincbin|%pathsearch|%depend)\b[ \t]*([^\n]*)")
+# outside a comment; where there is a quote before it, a ; can be a character, and then it always counts
+CLOCK = re.compile(rb"(?im)^(?:[^;\n]*|[^\n]*['\"`][^\n]*)(%![\w'\"`]|%(?:el)?ifn?env\b|__\??(DATE|TIME|UTC|POSIX))")
+OWN = re.compile(rb"(?i)__\??FILE")                 # the source's name
+NAMES = re.compile(rb"(?im)^(?:[^;\n]*?|[^\n]*?['\"`][^\n]*?)(%include|\bincbin|%pathsearch|%depend)\b[ \t]*([^\n]*)")
 QUOTED = re.compile(rb"""\s*(?:"([^"\n]*)"|'([^'\n]*)'|`([^`\\\n]*)`)""")
 
 
@@ -131,8 +134,11 @@ def inputs(text, inc):
 
 
 DATA = re.compile(rb"^[ \t]*(dq|dd)[ \t]+([-0-9a-fxA-FX()|&<>+*~^/ \t,]+)$")
-WORD = re.compile(rb"\b(?!0[xX][0-9a-fA-F]+\b|[0-9]+\b)\w|&&|(?<!<)<(?!<)|(?<!>)>(?!>)|<<<|>>>|//")
-SHIFT = re.compile(rb"(<<|>>)(?!\s*\(?\s*\(?\s*(?:[0-9]|[1-5][0-9]|6[0-3])\b(?!\s*[-+*/]))")      # by anything but a number under 64
+# what isn't a plain sum, or isn't read alike: words, comparisons, ** (Python's power), more digits than 64 bits are sure to hold
+WORD = re.compile(rb"\b(?!0[xX][0-9a-fA-F]+\b|[0-9]+\b)\w|[0-9a-fA-F]{17}|\*\*|&&|(?<!<)<(?!<)|(?<!>)>(?!>)|<<<|>>>|//")
+_N = r"(?:[0-9]|[1-5][0-9]|6[0-3])\b"
+SHIFT = re.compile((r"(<<|>>)(?!\s*(?:%s|\(\s*%s\s*\)|\(\s*\(\s*%s\s*\)\s*\))(?!\s*[-+*/]))" % (_N, _N, _N)).encode())      # by anything but a number under 64
+LATER = re.compile(rb"(?m)^[ \t]*%(?!line\b)|\\\r?$")      # something for the preprocessor is left, or a line goes on in the next one
 NUMBER = re.compile(r"\b(0[xX][0-9a-fA-F]+|[0-9]+)\b")
 
 
@@ -212,16 +218,24 @@ def fold(text):
 
 def assemble(nasm, args, src, out):
     """nasm's run; of a long source through fold().  Whatever doesn't go through there without a word is nasm's own run"""
-    if len(open(src, "rb").read()) > int(os.environ.get("NASM_CACHE_LONG", 20 << 20)) and src.endswith(".i") and "-felf64" in "".join(args):
-        # (an object holds its source's name, so the short text stands in its place meanwhile)
-        long = src + ".long"
-        os.rename(src, long)
-        try:
-            with open(long, "rb") as f, open(src, "wb") as g:
-                g.write(fold(f.read()))
-            r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        finally:
-            os.replace(long, src)
+    if os.path.getsize(src) > int(os.environ.get("NASM_CACHE_LONG", 20 << 20)) and src.endswith(".i") and "-felf64" in "".join(args) and "-g" not in args:
+        # (an object holds its source's name, so the short text stands in its place meanwhile: one at a time)
+        long, r = src + ".long", None
+        lock = os.path.join(tempfile.gettempdir(), "nasm-cache-%d-%s" % (os.getuid(), hashlib.sha256(os.fsencode(os.path.realpath(src))).hexdigest()[:32]))
+        with open(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "wb") as k:
+            fcntl.flock(k, fcntl.LOCK_EX)
+            with open(src, "rb") as f:
+                text = f.read()
+            if not LATER.search(text):
+                os.rename(src, long)
+                try:
+                    with open(src, "wb") as g:
+                        g.write(fold(text))
+                    r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                finally:
+                    os.replace(long, src)
+        if not r:
+            return subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if not r.returncode and not r.stdout:
             log("folded", src)
             return r
@@ -272,6 +286,8 @@ def main():
         if any(os.fsencode(d) in m[0] for m in NAMES.finditer(text)):
             plain(nasm, args, "a folder of this run")
         text = text.replace(os.fsencode(d) + b"/", b"HERE/")
+        if OWN.search(text):
+            plain(nasm, args, "its own name")
         if any(d in f for f in fields):
             plain(nasm, args, "a folder of this run")
     with open(nasm, "rb") as f:
@@ -287,7 +303,8 @@ def main():
     files = inputs(text, inc)
     if isinstance(files, str):
         plain(nasm, args, files)
-    kept = base + "." + hashlib.sha256(state(files).encode()).hexdigest()[:32]
+    was = state(files)
+    kept = base + "." + hashlib.sha256(was.encode()).hexdigest()[:32]
     try:
         data = open(kept + ".out", "rb").read()
         m = open(kept + ".map", "rb").read() if maps else None
@@ -307,6 +324,13 @@ def main():
     if r.returncode or r.stdout:
         log("plain (%s)" % ("it fails" if r.returncode else "it says something"), src)
         return r.returncode
+    with open(src, "rb") as f:
+        now = f.read()
+    if passing:
+        now = now.replace(os.fsencode(d) + b"/", b"HERE/")
+    if now != text or state(files) != was:
+        log("plain (changed meanwhile)", src)
+        return 0
     try:                                # a cache that can't be written costs time and nothing else
         os.makedirs(os.path.dirname(base), exist_ok=True)
         if maps:

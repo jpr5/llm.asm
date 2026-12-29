@@ -8,13 +8,17 @@
 # then imports my.img into the own account (publish-*.sh VISIBILITY=private).
 # A given key replaces the line with that key, or is added. The token is
 # read from a file, never from the command line, and never printed.
-# Needs mtools. The image is the one mkimage.sh makes: GPT, the FAT
+# What the change leaves on the disk is overwritten (fat-rest.py): a token that was
+# in LLM.CFG is no longer anywhere in the image.
+# Needs mtools and python3. The image is the one mkimage.sh makes: GPT, the FAT
 # partition at sector 2048.
 . "$(dirname "$0")/config.sh"
 [ $# -ge 1 ] || die "usage: set-config.sh [--dry-run] IMAGE.img [--token-file FILE | --no-token] [KEY=VALUE ...]"
 IMG=$1; shift
 [ -f "$IMG" ] || die "no such image: $IMG"
-for _t in mtype mcopy; do need_tool "$_t" mtools; done
+need_tool mcopy mtools
+need_tool python3
+set -f                          # (KEY=VALUE is words, not file names)
 PART="$IMG@@1048576"
 TOKEN_FILE=""; NO_TOKEN=""; SETS=""
 while [ $# -gt 0 ]; do
@@ -22,38 +26,41 @@ while [ $# -gt 0 ]; do
 	--token-file) TOKEN_FILE=${2:?--token-file FILE}; shift ;;
 	--no-token) NO_TOKEN=1 ;;
 	token=*) die "the token is given with --token-file, not on the command line" ;;
-	[a-z]*=*) case $1 in *" "*) die "no spaces in $1" ;; esac; SETS="$SETS $1" ;;
+	[a-z]*=*) case $1 in *" "*) die "no spaces in $1" ;; esac; cfg_value "${1%%=*}=" "${1#*=}"; SETS="$SETS $1" ;;
 	*) die "not KEY=VALUE: $1" ;;
 	esac
 	shift
 done
 if [ -n "$TOKEN_FILE" ]; then
-	[ -s "$TOKEN_FILE" ] || die "$TOKEN_FILE is empty or missing"
 	[ -z "$NO_TOKEN" ] || die "--token-file and --no-token together"
 fi
 
-OLD=$(MTOOLS_SKIP_CHECK=1 mtype -i "$PART" ::/LLM.CFG 2>/dev/null) || die "$IMG: no LLM.CFG on a FAT partition at sector 2048"
-TMP=$(mktemp "${TMPDIR:-/tmp}/llmcfg.XXXXXX")
-trap 'rm -f "${TMP:?}"' EXIT
-chmod 600 "$TMP"
-{
-	printf '%s\n' "$OLD" | tr -d '\r' | while IFS= read -r LINE; do
+TMPD=$(mktemp -d "${TMPDIR:-/tmp}/llmcfg.XXXXXX")
+trap 'rm -rf "${TMPD:?}"' EXIT
+OLD=$TMPD/old TMP=$TMPD/LLM.CFG
+( umask 077; MTOOLS_SKIP_CHECK=1 mcopy -n -i "$PART" ::/LLM.CFG "$OLD" >/dev/null 2>&1 ) || die "$IMG: no LLM.CFG on a FAT partition at sector 2048"
+[ "$(LC_ALL=C tr -d '\t\n\r\040-\176\200-\377' < "$OLD" | wc -c | tr -d ' ')" = 0 ] || die "$IMG: a control character in LLM.CFG: not changed"
+( umask 077
+	# the lines as the image reads them: a CR alone ends one, too
+	LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' "$OLD" | while IFS= read -r LINE; do
 		KEY=${LINE%%=*}
 		DROP=""
+		# a token that is commented out goes with the other one
+		if [ -n "$TOKEN_FILE$NO_TOKEN" ] && printf '%s\n' "$LINE" | grep -q '^[#[:space:]]*token='; then DROP=1; fi
 		case $LINE in "#"*|"") ;; *)
-			for KV in $SETS; do [ "${KV%%=*}" = "$KEY" ] && DROP=1; done
-			if [ "$KEY" = token ] && [ -n "$TOKEN_FILE$NO_TOKEN" ]; then DROP=1; fi ;;
+			for KV in $SETS; do [ "${KV%%=*}" != "$KEY" ] || DROP=1; done ;;
 		esac
 		[ -n "$DROP" ] || printf '%s\n' "$LINE"
 	done
 	for KV in $SETS; do printf '%s\n' "$KV"; done
-	if [ -n "$TOKEN_FILE" ]; then printf 'token=%s\n' "$(head -n 1 "$TOKEN_FILE" | tr -d '\r\n')"; fi
-} > "$TMP"
+	[ -z "$TOKEN_FILE" ] || cfg_token "$TOKEN_FILE"
+) > "$TMP" || exit 1
 
 say "# LLM.CFG of $IMG $([ -n "$DRY_RUN" ] && echo 'would read' || echo 'now reads'):"
-sed -e 's/^token=..*/token=<set, not shown>/' -e 's/^/    /' "$TMP"
+sed -e 's/token=..*/token=<set, not shown>/' -e 's/^/    /' "$TMP"
 if [ -n "$DRY_RUN" ]; then exit 0; fi
 MTOOLS_SKIP_CHECK=1 mcopy -o -i "$PART" "$TMP" ::/LLM.CFG
+python3 "$DIST/fat-rest.py" clear "$IMG" || die "$IMG: the old LLM.CFG can still be read from the disk's free space: don't give this image to anybody"
 if grep -q '^token=.' "$TMP"; then
 	say "# this image now carries a secret: keep it private, and do not attach it to a release"
 fi

@@ -11,7 +11,9 @@ name: GPU AMIs
 # with IMG.expect.json, a file of the release), and whose key the HTTPS has (ask-aws.sh), and only with make_public, once every row and family answered
 # on at least one of its instance types, makes them public as the account's
 # public AMI quota allows (scripts/dist/public-amis.sh) and attaches the AMI
-# lists to the release. An instance type without capacity counts as not
+# lists to the release. Which AMIs these are is looked up once, by their names, at the start; from
+# then on it goes by their ids (scripts/dist/ami-ids.sh): the one that proved itself is the one
+# that goes public. An instance type without capacity counts as not
 # booted, not as a failure; the first type of a family is asked again for 15
 # minutes. While a family none of whose types booted is left, nothing is made
 # public: run that boot job again from the Actions page, and `public` follows. GitHub's runners have no GPU, so this is the only GPU check of a
@@ -29,13 +31,17 @@ on:
         type: string
         default: ""
       instances:
-        description: "FAMILY=INSTANCE_TYPE pairs to boot, space separated (none: no boots, for AMIs that a run before showed; GitHub fills an empty one in)"
+        description: "FAMILY=INSTANCE_TYPE pairs to boot, space separated (none: no boots, for AMIs that a run before showed: name it in shown_by; GitHub fills an empty one in)"
         type: string
         default: "nvidia-ga10x=g5.xlarge nvidia-ad10x=g6.xlarge nvidia-ad10x=g6e.xlarge nvidia-gb20x=g7.2xlarge nvidia-gb20x=g7e.2xlarge"
       make_public:
-        description: "Make the AMIs public once each row and family answered (with no boots: without that check)"
+        description: "Make the AMIs public once each row and family answered"
         type: boolean
         default: false
+      shown_by:
+        description: "With instances=none and make_public: the number of the run of this workflow, at this tag, in which these AMIs answered (30 days back at most)"
+        type: string
+        default: ""
 
 concurrency:
   group: gpu-amis-${{ github.ref }}
@@ -59,6 +65,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write      # the files of a release that is still a draft
+      id-token: write      # the role for the AMIs: their ids
     outputs:
       boot: ${{ steps.p.outputs.boot }}
       public: ${{ steps.p.outputs.public }}
@@ -73,6 +80,8 @@ jobs:
           IN_ROWS: ${{ inputs.rows || vars.DIST_GPU_ROWS }}
           IN_INSTANCES: ${{ inputs.instances }}
           DISK_ROWS: ${{ inputs.rows || vars.DIST_GPU_DISK_ROWS }}
+          MAKE_PUBLIC: ${{ inputs.make_public }}
+          SHOWN_BY: ${{ inputs.shown_by }}
         run: |
           python3 - "$IN_ROWS" "$IN_INSTANCES" <<'PY'
           import csv, json, os, re, sys
@@ -115,6 +124,24 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}"
           } >> "$GITHUB_OUTPUT"
           cat boot.json; echo; cat public.txt
+          case "$SHOWN_BY" in *[!0-9]*) echo "::error::shown_by is the number of a run"; exit 1 ;; esac
+          if [ "$MAKE_PUBLIC" = true ] && [ "$(cat boot.json)" = "[]" ] && [ -s public.txt ] && [ -z "$SHOWN_BY" ]; then
+            echo "::error::no boots, and no run named that showed these AMIs (shown_by): nothing is made public unseen"; exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Which AMIs they are, by their ids
+        env:
+          PUBLIC: ${{ steps.p.outputs.public }}
+          VERSION: ${{ steps.p.outputs.version }}
+          PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+        run: |
+          mkdir -p expect
+          # shellcheck disable=SC2086
+          [ -z "$PUBLIC" ] || sh scripts/dist/ami-ids.sh list $PUBLIC | tee expect/amis.txt
+          [ -z "$PUBLIC" ] || [ -s expect/amis.txt ]
       - name: What the images have to prove
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,10 +200,10 @@ jobs:
       - name: AMI of the row and family
         run: |
           N="$PROJECT-$ROW-v$VERSION-amd64-$FAMILY"
-          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$N" --query 'Images[0].ImageId' --output text)
+          AMI=$(awk -v n="$N" '$1 == "us-west-2" && $2 == n { print $3 }' expect/amis.txt)
           case "$AMI" in ami-*) ;; *) echo "::error::no us-west-2 AMI named $N"; exit 1 ;; esac
           echo "AMI=$AMI" >> "$GITHUB_ENV"
-          mkdir -p outcome; echo "$ROW $FAMILY $INSTANCE_TYPE none" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+          mkdir -p outcome; echo "$ROW $FAMILY $INSTANCE_TYPE none $AMI" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
       - name: Launch
         env:
           CAPACITY_WAIT: ${{ matrix.wait }}   # seconds
@@ -216,7 +243,7 @@ jobs:
           rm -f userdata.txt
           if [ -z "$ID" ]; then
             echo "::warning::no $INSTANCE_TYPE capacity in us-west-2: $ROW $FAMILY not booted on it"
-            echo "$ROW $FAMILY $INSTANCE_TYPE no-capacity" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+            echo "$ROW $FAMILY $INSTANCE_TYPE no-capacity $AMI" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
             exit 0
           fi
           echo "ID=$ID" >> "$GITHUB_ENV"
@@ -232,10 +259,10 @@ jobs:
         run: |
           # its proof first, over HTTPS; then the token goes to the key that the proof names
           if EXPECT="expect/$PROJECT-$ROW-v$VERSION-amd64-$FAMILY.img.expect.json" sh scripts/dist/ask-aws.sh "$ROW" "$IP" "$ID"; then
-            echo "$ROW $FAMILY $INSTANCE_TYPE answered" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+            echo "$ROW $FAMILY $INSTANCE_TYPE answered $AMI" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
             echo "### $ROW $FAMILY v$VERSION: $AMI answered on $INSTANCE_TYPE, and proved what it runs" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "$ROW $FAMILY $INSTANCE_TYPE failed" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+            echo "$ROW $FAMILY $INSTANCE_TYPE failed $AMI" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
             echo "::error::$AMI gave no proof or no answer on $INSTANCE_TYPE"
             aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -60 || true
             exit 1
@@ -245,7 +272,8 @@ jobs:
         with:
           name: outcome-${{ matrix.row }}-${{ matrix.family }}-${{ matrix.instance }}
           path: outcome/
-          retention-days: 7
+          retention-days: 30   # (another run can name this one, shown_by)
+          overwrite: true      # an earlier attempt's
       - name: Terminate
         if: always()
         run: |
@@ -273,6 +301,7 @@ jobs:
     permissions:
       contents: write      # upload the AMI lists
       id-token: write      # the role for the AMIs
+      actions: read        # what the run of shown_by wrote down
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       PUBLIC: ${{ needs.plan.outputs.public }}
@@ -287,17 +316,29 @@ jobs:
           pattern: outcome-*
           path: outcome
           merge-multiple: true
-      - name: Every row and family answered on a GPU
-        if: needs.boot.result == 'success'
+      - name: No boots asked for, so what the named run wrote down
+        if: needs.boot.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHOWN_BY: ${{ inputs.shown_by }}
+        run: |
+          case "$SHOWN_BY" in ''|*[!0-9]*) echo "::error::no boots, and no run named that showed these AMIs (shown_by)"; exit 1 ;; esac
+          IS=$(gh api "repos/$GH_REPO/actions/runs/$SHOWN_BY" --jq '[.path, .head_branch, .head_sha] | join(" ")')
+          [ "$IS" = ".github/workflows/gpu-amis.yml $GITHUB_REF_NAME $GITHUB_SHA" ] ||
+            { echo "::error::run $SHOWN_BY is not one of this workflow at $GITHUB_REF_NAME ($IS)"; exit 1; }
+          gh run download "$SHOWN_BY" --pattern 'outcome-*' --dir shown
+          mkdir -p outcome; cp shown/*/* outcome/
+      - name: Which AMIs were started
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: expect
+          path: expect
+      - name: Every one of them answered on a GPU
         run: |
           cat outcome/* | tee -a "$GITHUB_STEP_SUMMARY"
-          for X in $PUBLIC; do
-            R=${X%%:*} F=${X##*:}
-            grep -q "^$R $F .* answered\$" outcome/* || { echo "::error::$R $F answered on none of its instance types: nothing made public. Without capacity: run its boot job again (the button beside the job, not \"failed jobs\"), and this one follows"; exit 1; }
-          done
-      - name: No boots asked for
-        if: needs.boot.result == 'skipped'
-        run: echo "::warning::made public without a GPU boot in this run (instances=none)"
+          # shellcheck disable=SC2086
+          sh scripts/dist/ami-ids.sh proved expect/amis.txt outcome $PUBLIC
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
@@ -308,7 +349,7 @@ jobs:
           SHARE_SNAPSHOTS: ${{ vars.DIST_AMI_SHARE_SNAPSHOTS }}
         run: |
           # shellcheck disable=SC2086
-          PUBLISH=yes sh scripts/dist/public-amis.sh $PUBLIC
+          PUBLISH=yes AMI_IDS=expect/amis.txt sh scripts/dist/public-amis.sh $PUBLIC
       - name: AMI lists to the release
         env:
           GH_TOKEN: ${{ github.token }}

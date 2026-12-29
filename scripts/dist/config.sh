@@ -26,6 +26,8 @@ DRY_RUN=${DRY_RUN:-}
 if [ "${1:-}" = --dry-run ]; then DRY_RUN=1; shift; fi
 
 die() { echo "$(basename "$0"): $*" >&2; exit 1; }
+# shellcheck source=scripts/dist/cfg.sh
+. "$DIST/cfg.sh"
 say() { printf '%s\n' "$*"; }
 
 # q WORD...: the words quoted for a shell, on one line
@@ -220,6 +222,21 @@ digest() {
 	for _m in $MIRRORS; do REFS="$REFS $_m@$DIGEST"; done
 }
 
+# tag_there REF: HAVE, the digest behind the tag (docker buildx); returns 1 when
+# the registry says that there is none, of this very reference. Anything else, a login
+# that isn't given among it, is tried again and then stops the script: a tag
+# that could not be read is not free
+tag_there() {
+	_e=$(mktemp "${TMPDIR:-/tmp}/tag-there.XXXXXX")
+	for _p in 5 10 20 0; do
+		if HAVE=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2> "$_e") && [ -n "$HAVE" ]; then rm -f "$_e"; return 0; fi
+		if grep -qxF -e "ERROR: $1: not found" -e "$1: not found" "$_e"; then rm -f "$_e"; return 1; fi
+		[ "$_p" = 0 ] || sleep "$_p"
+	done
+	cat "$_e" >&2; rm -f "$_e"
+	die "cannot tell whether $1 exists"
+}
+
 # signing identity. Keyless: the certificate names the workflow that signed.
 #   COSIGN_KEY     a key reference for cosign sign --key (file, KMS URI): signing with a key
 #   COSIGN_PUBKEY  the public key for verification with a key
@@ -253,7 +270,8 @@ safe() { printf '%s' "$1" | tr 'A-Z._' 'a-z--' | tr -cd 'a-z0-9-'; }
 # in the image), metadata=off without a token (the API would be open to
 # whoever reaches the port), metadata_addr= (a test setting). An image whose
 # LLM.CFG cannot be read is refused too. CR counts as a line end, as in
-# platform/cfg.s.
+# platform/cfg.s. And so is one with anything but zeros where no file is: an
+# earlier LLM.CFG with a token could be there (fat-rest.py).
 cfg_gate() {
 	: "${VISIBILITY:=public}"
 	_raw=$(MTOOLS_SKIP_CHECK=1 mtype -i "$1@@1048576" ::/LLM.CFG 2>/dev/null) || die "$1: cannot read LLM.CFG (mtools)"
@@ -266,6 +284,9 @@ cfg_gate() {
 	fi
 	if printf '%s\n' "$_cfg" | grep -q '^metadata_addr='; then
 		[ "$VISIBILITY" = private ] || die "$1 has metadata_addr= in LLM.CFG (a test setting): not made public"
+	fi
+	if [ "$VISIBILITY" = public ]; then
+		python3 "$DIST/fat-rest.py" check "$1" || die "$1 has more on its disk than its files, an earlier LLM.CFG perhaps: not made public. Build it again, or clear it (fat-rest.py clear)"
 	fi
 	if printf '%s\n' "$_cfg" | grep -q '^trace=1'; then say "# note: LLM.CFG has trace=1 (verbose console)"; fi
 	return 0

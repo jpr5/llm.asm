@@ -4,7 +4,10 @@ package imagebuild
 // could do to the computer that tie build and tie verify --image run on.
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -35,6 +39,7 @@ func TestRegistryLeadsNowhereElse(t *testing.T) {
 		{"registry.example", "https://LOCALHOST./x", false},
 		{"registry.example", "https://a.localhost/x", false},
 		{"registry.example", "https://0.0.0.0/x", false},
+		{"registry.example", "https://169.254.169.254/x", false},
 		{"127.0.0.1:5000", "http://127.0.0.1:9000/x", true},
 		{"127.0.0.1:5000", "http://cdn.example/x", false},
 	} {
@@ -72,6 +77,74 @@ func TestRegistryLeadsNowhereElse(t *testing.T) {
 				t.Errorf("%s from %s to %s: asked %q, %v", how, c.from, c.to, asked, err)
 			}
 		}
+	}
+}
+
+// Nor through a name: what counts is the address that it leads to.
+func TestRegistryNamesOfThisMachine(t *testing.T) {
+	names := map[string][4]byte{"other.example": {127, 0, 0, 1}, "zero.example": {0, 0, 0, 0}, "meta.example": {169, 254, 169, 254}, "mine.example": {127, 0, 0, 1}}
+	dns, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dns.Close()
+	go func() { // answers A questions out of names
+		b := make([]byte, 1500)
+		for {
+			n, from, err := dns.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			name, i := "", 12
+			for i < n && b[i] != 0 {
+				name += string(b[i+1:i+1+int(b[i])]) + "."
+				i += 1 + int(b[i])
+			}
+			a := append([]byte{b[0], b[1], 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0}, b[12:i+5]...)
+			if ip, ok := names[strings.TrimSuffix(name, ".")]; ok && b[i+2] == 1 {
+				a[7] = 1
+				a = append(append(a, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4), ip[:]...)
+			}
+			dns.WriteTo(a, from)
+		}
+	}()
+	was := net.DefaultResolver
+	defer func() { net.DefaultResolver = was }()
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "udp", dns.LocalAddr().String())
+	}}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	r, err := newRegistry("mine.example:"+port+"/me/model", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func(name string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		c, err := r.http.Transport.(*http.Transport).DialContext(ctx, "tcp", name+":"+port)
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	for _, name := range []string{"other.example", "zero.example", "meta.example"} {
+		if err := dial(name); !errors.As(err, new(final)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// a registry that the user has on this machine under a name, and its login server beside it
+	for _, name := range []string{"mine.example", "other.example"} {
+		if err := dial(name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := dial("meta.example"); !errors.As(err, new(final)) {
+		t.Errorf("meta.example: %v", err)
 	}
 }
 

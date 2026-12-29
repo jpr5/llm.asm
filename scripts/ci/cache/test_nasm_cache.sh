@@ -36,6 +36,9 @@ printf 'dd 5\n' >> s.asm; run made "the source changed" $F s.asm
 printf 'db __DATE__\n' > d.asm; run plain "the date" -f bin d.asm
 printf 'db __?TIME?__\n' > b/clock.inc; printf '%%include "clock.inc"\n' > e.asm; run plain "the time, in an include" -f bin -Ib/ e.asm
 printf '%%defstr H %%!HOME\ndb H\n' > g.asm; run plain "the environment" -f bin g.asm
+printf '%%ifenv NASM_CACHE_TEST\ndb 1\n%%else\ndb 2\n%%endif\n' > v.asm; run plain "whether something is in the environment" -f bin v.asm
+printf "db ';', __?DATE?__\n" > s2.asm; run plain "the date behind a ; that is a character" -f bin s2.asm
+printf 'zz' > b/late; printf "db ';'\nx: db \";\"\n%%define A ';'\nincbin \"late\"\n" > l.asm; run made "a ; that is a character" -f bin -Ib/ l.asm
 printf '%%warning hello\ndb 1\n' > w.asm; run plain "one that says something" -f bin w.asm; run plain "and again" -f bin w.asm
 printf 'nonsense here\n' > bad.asm
 if "$here/nasm" -f bin bad.asm -o bad.o 2> "$t/err"; then echo "FAIL a source with a fault passes"; fail=1
@@ -62,6 +65,28 @@ export NASM_CACHE_LONG=500000
 if "$here/nasm" -Werror -f elf64 over.i -o over.o 2> "$t/err"; then echo "FAIL a number too large for dd passes in a long source"; fail=1
 elif grep -q 'over.i.*exceeds bounds\|exceeds bounds' "$t/err"; then echo "ok   a number too large for dd is an error, in a long source too"; else echo "FAIL $(head -2 "$t/err")"; fail=1; fi
 rm over.i
+# an include that changes while nasm runs: what came out isn't kept under the old one's name
+printf 'dd 1\n' > b/moves.inc; printf 'bits 64\n%%include "moves.inc"\n' > mv.asm
+printf '#!/bin/sh\necho "dd 2" > "%s/w/b/moves.inc"\nexec "%s" "$@"\n' "$t" "$real" > "$t/slow"; chmod +x "$t/slow"
+NASM_REAL="$t/slow" "$here/nasm" -f bin -Ib/ mv.asm -o mv.o
+printf 'dd 1\n' > b/moves.inc; NASM_REAL="$t/slow" "$here/nasm" -f bin -Ib/ mv.asm -o mv.o 2> /dev/null
+case $(last) in hit) echo "FAIL what was made of a changed include is kept for the one before"; fail=1 ;; *) echo "ok   an include that changes meanwhile: not kept" ;; esac
+# sums that Python and nasm read differently, in a long source: the same bytes as nasm's, or its error
+n=0
+for e in '1 << (3) + 70' '1 << (3 | 64)' '1 << (2) * 40' '1 << ((3) + 64)' '0x8000000000000000 >> (1 | 64)' '1 << 3 | 64' '(1 << 3) * 40' '-8 / 2' '~0 >> 60' '1 << ((5))' '7 - 2 - 1' '6 ^ 3 & 1 | 8' \
+	'0x1ffffffffffffffff' '18446744073709551616' '2**3' '010' '-1 >> 4 << 2'; do
+	n=$((n + 1)); { python3 "$here/long_source.py"; echo " dq $e"; } > "sum$n.i"
+	a=0; "$real" -Werror -f elf64 "sum$n.i" -o ref.o 2> /dev/null || a=1
+	b=0; "$here/nasm" -Werror -f elf64 "sum$n.i" -o out.o 2> /dev/null || b=1
+	if [ $a = $b ] && { [ $a = 1 ] || cmp -s ref.o out.o; }; then echo "ok   $e in a long source: as nasm has it"; else echo "FAIL $e in a long source (nasm $a, here $b)"; fail=1; fi
+	rm "sum$n.i"
+done
+{ python3 "$here/long_source.py"; printf '; a comment that goes on \\\n dq 5\n'; } > cont.i; run made "a line that goes on in the next one, long" -f elf64 cont.i; rm cont.i
+python3 "$here/long_source.py" > dbg.i; run made "with line numbers for a debugger, long" -f elf64 -g dbg.i; rm dbg.i
+# two at once of one long source: it stays what it was
+python3 "$here/long_source.py" > two.i; cp two.i two.was; rm -rf "$t/cache"; mkdir "$t/cache"
+"$here/nasm" -f elf64 two.i -o two1.o & "$here/nasm" -f elf64 -DX two.i -o two2.o & "$here/nasm" -f elf64 -DY two.i -o two3.o & wait
+if cmp -s two.i two.was && [ ! -e two.i.long ] && cmp -s two1.o two2.o && cmp -s two1.o two3.o; then echo "ok   three at once of one long source"; else echo "FAIL three at once of one long source"; fail=1; fi
 # a long source out of nasm -E, whose constants the cache works out itself: the same object, and the source as it was
 python3 "$here/long_source.py" > long.i; cp long.i long.was
 run made "a long source, folded" -f elf64 long.i

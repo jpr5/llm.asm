@@ -369,7 +369,7 @@ static double secs(void) {
 	return (double)plat_clock_ns() / 1e9;
 #endif
 }
-static volatile u32 done;
+static volatile u32 done, left_open; /* left_open: a core came back from the firmware with the tables for its call */
 static void look(double s) { for (double end = secs() + s; secs() < end;) wd_look(), usleep(50); }
 static void handlers(void);
 static void *core(void *a) {
@@ -379,7 +379,13 @@ static void *core(void *a) {
 	cr3 = g_pml4;
 #endif
 	while (!entered) wd_look(), usleep(50);
-	while (!done) wd_look(), usleep(50);
+	while (!done) {
+		wd_look();
+#ifdef __x86_64__
+		if (g_mmu_live && cr3 != g_pml4) left_open = 1;
+#endif
+		usleep(50);
+	}
 	return 0;
 }
 static void wd_begin(void) {
@@ -421,6 +427,7 @@ static void wd_refused(void) { /* the firmware does not keep the variable */
 	if (resets) BAD("restarted without a count");
 	const char *e = check_in();
 	if (e) BAD("%s", e);
+	if (left_open) BAD("after the call the firmware's code stays executable in the core that called it");
 }
 
 #ifdef __x86_64__

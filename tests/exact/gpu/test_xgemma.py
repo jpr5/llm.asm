@@ -282,6 +282,8 @@ def t_softcap(rng):
     k, L, ok = kern(), ref(), True
     for n, c in [(4099, 30.0), (1024, 3.0)]:
         x = edge_values(rng, n) * F(8)
+        none = [5, 300, n - 1]                  # what is no number stays none: the check of the logits looks after the cap
+        x[none] = [np.inf, -np.inf, np.nan]
         want, cf = x.copy(), F(c)
         L.ref_softcap(xtest.ptr(want), n, cf)
         mem = xemu.Memory()
@@ -289,7 +291,11 @@ def t_softcap(rng):
         p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, Y).d(0x170, n).d(0x174, n).d(0x178, n).f(0x17c, float(cf))
              .f(0x180, float(F(1) / cf)))
         k.launch("k_x_softcap", ((n + 255) // 256, 1, 1), 256, p.bytes(), mem)
-        ok &= xtest.report("softcap n=%d c=%g" % (n, c), mem.get(Y, F, n), want) and untouched("softcap", mem.get(Y + n * 4, np.uint8, 256))
+        got = mem.get(Y, F, n).copy()
+        good = bool(np.isnan(got[none]).all() and np.isnan(want[none]).all() and np.isfinite(np.delete(got, none)).all())
+        print("%s softcap n=%d of numbers that are none" % ("PASS" if good else "FAIL", n))
+        got[none] = want[none] = 0
+        ok &= good and xtest.report("softcap n=%d c=%g" % (n, c), got, want) and untouched("softcap", mem.get(Y + n * 4, np.uint8, 256))
     return ok
 
 

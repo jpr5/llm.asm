@@ -870,6 +870,8 @@ softcap_c:                              ; the same with c in xmm0
     vdivps  ymm1, ymm1, ymm0            ; tanh |v|
     vandps  ymm2, ymm6, ymm9            ; v's sign
     vorps   ymm1, ymm1, ymm2
+    vsubps  ymm2, ymm6, ymm6            ; no bit of a finite v; an infinity or a NaN stays one
+    vorps   ymm1, ymm1, ymm2            ; (NaN), for the check of the logits
     vmulps  ymm1, ymm1, ymm12           ; * c
     vmovups [rbx], ymm1
     ret

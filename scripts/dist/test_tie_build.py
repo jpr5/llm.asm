@@ -272,9 +272,12 @@ def main():
     shutil.rmtree(layout, ignore_errors=True)
     repo, tags = registry(first.values(), layout)
     parts, bm = os.path.join(a.work, "parts.json"), os.path.join(REPO, "build")
+    gpu_server = os.path.join(a.work, "server-gpu")         # as scripts/gpu/container.sh builds it: Go gives the same bytes
+    subprocess.run(["go", "build", "-trimpath", "-tags", "gpu,nofetch", "-ldflags=-s -w", "-buildvcs=false", "-o", gpu_server, "."], check=True,
+                   cwd=os.path.join(REPO, "server"), env=dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0"))
     subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout, "--boot", "arm64=%s/a64/bm/tls-asmllm-dual/BOOTAA64.EFI" % bm,
                     "--boot", "amd64:qwen3=%s/x86/bm/nitro-tls-asmllm/BOOTX64.EFI" % bm,
-                    "--boot", "gpu-nvidia-linux=%s/gpu/vfio/nvidia-linux/tie-gpu" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
+                    "--boot", "server-gpu=" + gpu_server, "--boot", "gpu-nvidia-linux=%s/gpu/vfio/nvidia-linux/tie-gpu" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
 
     for name, model, arch, options, forms in models:
         out = os.path.join(a.work, "tie-" + name)

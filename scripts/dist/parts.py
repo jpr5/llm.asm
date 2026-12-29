@@ -24,6 +24,7 @@ model's image is deleted. Only there are the boot files of the images without an
   --boot amd64:qwen3=build/x86/bm/nitro-tls-asmllm/BOOTX64.EFI
   --boot amd64:qwen35=build/x86/bm/nitro-tls-asmllm-qwen35/BOOTX64.EFI
   --boot gpu-nvidia-linux=build/gpu/vfio/nvidia-linux/tie-gpu     no boot file: the GPU container's program
+  --boot server-gpu=FILE     no boot file either: that container's server, where there is no published container to take it from
   --boot amd64:qwen3:attest=build/x86/bm/tls-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
   --boot gpu-nvidia-ga10x:disk=build/gpu/bm/nvidia-ga10x-https/BOOTX64.EFI     a GPU's (and nvidia-ad10x, nvidia-gb20x)
   --boot firmware-nvidia=build/gpu/firmware/VERSION     what those load into the GPU: NVIDIA's file, unmodified,
@@ -158,10 +159,10 @@ def firmware(folder, repository):
 
 def boot(spec, repository):
     """The parts and the layer of a boot file: [part, ...], the layer's bytes."""
-    gpu = re.fullmatch(r"(gpu-nvidia-linux)=(.+)", spec)
+    gpu = re.fullmatch(r"(gpu-nvidia-linux|server-gpu)=(.+)", spec)
     if gpu:
         with open(gpu[2], "rb") as f:
-            part, b = made_here("tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
+            part, b = made_here("server" if gpu[1] == "server-gpu" else "tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
         return [dict(part, name=gpu[1], platform="linux/amd64")], b
     disk = re.fullmatch(r"gpu-(nvidia-(?:ga10x|ad10x|gb20x)):disk=(.+)", spec)
     if disk:
@@ -174,7 +175,7 @@ def boot(spec, repository):
     m = re.fullmatch(r"(arm64|amd64:(qwen3|qwen35)(:attest)?)=(.+)", spec)
     if not m:
         raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE, amd64:BUILD:attest=FILE, "
-                      "gpu-nvidia-linux=FILE, gpu-FAMILY:disk=FILE or firmware-nvidia=FOLDER" % spec)
+                      "gpu-nvidia-linux=FILE, server-gpu=FILE, gpu-FAMILY:disk=FILE or firmware-nvidia=FOLDER" % spec)
     machine = m[1].split(":")[0]
     with open(m[4], "rb") as f:
         part, b = made_here({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine], f.read(), b"MZ", 0o644, repository, m[4])

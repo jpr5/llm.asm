@@ -106,3 +106,34 @@ func TestFirmwareReadme(t *testing.T) {
 		t.Errorf("%s\nwant\n%s", got, want)
 	}
 }
+
+// A GPU container gets the server that was built for one. A release's list from before there was
+// such a server has one for all, and the user's own goes before both.
+func TestGPUServer(t *testing.T) {
+	old := Part{Name: "server", Platform: "linux/amd64", SHA256: "every image's"}
+	p := &Parts{List: []Part{old}}
+	if x, err := p.gpuServer("linux/amd64"); err != nil || x.SHA256 != old.SHA256 {
+		t.Fatal(x, err)
+	}
+	p.List = append(p.List, Part{Name: "server-gpu", Platform: "linux/amd64", SHA256: "the containers'"})
+	if x, err := p.gpuServer("linux/amd64"); err != nil || x.SHA256 != "the containers'" {
+		t.Fatal(x, err)
+	}
+	if _, err := (&Parts{}).gpuServer("linux/amd64"); err == nil || !strings.Contains(err.Error(), "server for a GPU container") || !strings.Contains(err.Error(), "--server") {
+		t.Error(err)
+	}
+	mine := append(elfHead(62), 's')
+	file := t.TempDir() + "/server"
+	if err := os.WriteFile(file, mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := &Build{Servers: []string{file}, GPU: true, Say: func(string, ...any) {}}
+	said, err := b.own(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := strings.TrimPrefix(digestOf(mine), "sha256:")
+	if x, err := p.gpuServer("linux/amd64"); err != nil || x.SHA256 != sum || said.Get("server-gpu linux/amd64") != sum {
+		t.Error(x, err, said)
+	}
+}

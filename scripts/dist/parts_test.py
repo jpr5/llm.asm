@@ -149,8 +149,10 @@ class Parts(unittest.TestCase):
                 f.write(b"\x7fELF gpu")
             self.assertIn("no boot file", self.run_parts("--layout", "DIR/l", "--boot", "arm64=%s/no" % t, *self.refs("q3")))
             p = self.run_parts("--layout", "DIR/l", "--boot", "arm64=%s/a" % t, "--boot", "amd64:qwen3=%s/b" % t, "--boot", "amd64:qwen35:attest=%s/a" % t,
-                               "--boot", "gpu-nvidia-linux=%s/gpu" % t, "--boot", "gpu-nvidia-ad10x:disk=%s/b" % t,
+                               "--boot", "gpu-nvidia-linux=%s/gpu" % t, "--boot", "gpu-nvidia-ad10x:disk=%s/b" % t, "--boot", "server-gpu=%s/gpu" % t,
                                *self.refs("q3", "q35"))
+        gpu = [x for x in p["parts"] if x["name"] == "server-gpu"]
+        self.assertEqual([(x["platform"], x["sha256"]) for x in gpu], [("linux/amd64", hashlib.sha256(b"\x7fELF gpu").hexdigest())])
         boots = {(x["name"], x["platform"], x.get("arch")): x for x in p["parts"] if x["name"].startswith("boot")}
         self.assertEqual(set(boots), {("boot", "linux/arm64", "qwen3"), ("boot", "linux/arm64", "qwen35"), ("boot", "linux/amd64", "qwen3"),
                                       ("boot-attest", "linux/amd64", "qwen35"), ("boot-gpu-nvidia-ad10x", "linux/amd64", None)})

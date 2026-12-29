@@ -18,11 +18,21 @@ import urllib.error
 import urllib.request
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib takes the token along to wherever a redirect leads, over plain HTTP too.  An answer that is one is an error."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+urlopen = urllib.request.build_opener(NoRedirect).open
+
+
 def http(url, token=None, timeout=5.0):
     req = urllib.request.Request(url)
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urlopen(req, timeout=timeout) as r:
         return r.status, r.read()
 
 

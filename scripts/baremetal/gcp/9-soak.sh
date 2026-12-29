@@ -16,7 +16,7 @@ N=${1:-300}
 tunnel_open
 trap tunnel_close EXIT
 URL="$URL" TOKEN="$(get token)" N="$N" OUT="$OUT" python3 - <<'PY'
-import http.client, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, os, sys, time, urllib.parse
 url, token, n = os.environ["URL"], os.environ["TOKEN"], int(os.environ["N"])
 auth = {"Authorization": "Bearer " + token}
 body = json.dumps({"messages": [{"role": "user", "content": "soak"}], "max_tokens": 4}).encode()
@@ -54,8 +54,12 @@ for i in range(n):
         print("slow request %d (%s): %.1f s (%s)" % (i, name, dt, where), flush=True)
 print("%d requests in %.0f s: %d lost, %d slower than 2 s" % (n, time.time() - t_all, len(lost), slow))
 try:
-    with urllib.request.urlopen(urllib.request.Request(url + "/v1/internal/boot", None, auth), timeout=15) as r:
-        boot = json.loads(r.read())
+    c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=15)  # (as above: it follows no redirect with the token)
+    c.request("GET", u.path + "/v1/internal/boot", None, auth)
+    r = c.getresponse()
+    if r.status != 200:
+        raise OSError("status %d" % r.status)
+    boot = json.loads(r.read())
     json.dump(boot, open(os.environ["OUT"] + "/soak-boot.json", "w"), indent=1)
     print("the image's counters: %s" % json.dumps(boot.get("nic", "(none in this image)")))
 except Exception as e:

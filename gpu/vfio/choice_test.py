@@ -238,6 +238,16 @@ class NoRows:
     count = lambda self: 0
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib takes the token along to wherever a redirect leads, over plain HTTP too.  An answer that is one is an error."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+urlopen = urllib.request.build_opener(NoRedirect).open
+
+
 class Image:
     """a server on another machine, or what it answered (kept: request to answer)"""
 
@@ -251,7 +261,7 @@ class Image:
         if self.kept is not None:
             return tuple(self.kept[body.decode()])
         try:
-            with urllib.request.urlopen(urllib.request.Request(self.url + "/v1/chat/completions", body, self.head), timeout=900) as r:
+            with urlopen(urllib.request.Request(self.url + "/v1/chat/completions", body, self.head), timeout=900) as r:
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()

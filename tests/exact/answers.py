@@ -259,12 +259,22 @@ def listing(a):
 
 
 # -------------------------------------------------------------- a server --
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib takes the token along to wherever a redirect leads, over plain HTTP too.  An answer that is one is an error."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+urlopen = urllib.request.build_opener(NoRedirect).open
+
+
 def call(url, token, path, body=None, timeout=7200):
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = "Bearer " + token
     r = urllib.request.Request(url.rstrip("/") + path, None if body is None else json.dumps(body).encode(), h)
-    with urllib.request.urlopen(r, timeout=timeout) as f:
+    with urlopen(r, timeout=timeout) as f:
         return f.read()
 
 

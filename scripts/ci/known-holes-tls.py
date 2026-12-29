@@ -19,11 +19,12 @@ found = []
 
 def ask(url, body=None, missing=None):
     head = {"User-Agent": "tie-known-holes", "Accept": "application/json, */*"}
+    q = urllib.request.Request(url, body and json.dumps(body).encode(), head)
     if url.startswith("https://api.github.com/") and os.environ.get("GH_TOKEN"):
-        head["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
+        q.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])      # not to where a redirect leads
     for left in (2, 1, 0):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, body and json.dumps(body).encode(), head), timeout=60) as r:
+            with urllib.request.urlopen(q, timeout=60) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404 and missing is not None:

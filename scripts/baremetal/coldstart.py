@@ -52,13 +52,23 @@ def aws(*args):
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib takes the token along to wherever a redirect leads, over plain HTTP too.  An answer that is one is an error."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+urlopen = urllib.request.build_opener(NoRedirect).open
+
+
 def http(url, token=None, body=None, timeout=2.0):
     req = urllib.request.Request(url, data=body)
     if token:
         req.add_header("Authorization", "Bearer " + token)
     if body is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urlopen(req, timeout=timeout) as r:
         return r.status, r.read()
 
 

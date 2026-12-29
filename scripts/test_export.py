@@ -431,6 +431,24 @@ def main():
         make(d, "--shape", "tiny")
         edit_st_header(os.path.join(d, "model.safetensors"), fn)
         refused(label, d, o, expect)
+    # What a small checkpoint can make of itself: no bytes used twice, no size that only config.json claims, no deep nesting.
+    def share(h):
+        one, two = [n for n in sorted(h) if n.endswith("layernorm.weight")][:2]
+        h[one]["data_offsets"] = h[two]["data_offsets"]
+    for label, fn, expect in (
+            ("two tensors with the same bytes", share, "share bytes"),
+            ("a shape larger than its bytes", lambda h: h[norm].update(shape=[1 << 40]), "data size does not match"),
+            ("a tensor of nine dimensions", lambda h: h[norm].update(shape=h[norm]["shape"] + [1] * 8), "9 dimensions"),
+            ("a header nested 100,000 deep", lambda h: json.dumps(h)[:-1] + ',"x":' + "[" * 100000 + "]" * 100000 + "}", "nested too deep"),
+            ("a header of 33 MB", lambda h: json.dumps(h) + " " * (33 << 20), "safetensors header of")):
+        make(d, "--shape", "tiny")
+        edit_st_header(os.path.join(d, "model.safetensors"), fn)
+        refused(label, d, o, expect)
+    for shape, change, expect in (("tiny", dict(vocab_size=1 << 50), "embed_tokens.weight: got"), ("q35a", dict(vocab_size=1 << 50), "embed_tokens.weight: got"),
+                                  ("q35a", dict(num_hidden_layers=1 << 50, layer_types=None), "layers")):
+        make(d, "--shape", shape)
+        edit_json(os.path.join(d, "config.json"), lambda c: c.get("text_config", c).update(change))
+        refused(f"{shape}: config.json says {' '.join(change)} 2^50", d, o, expect)
     make(d, "--shape", "tiny", "--shards", "2")
     shard = os.path.join(d, "model-00002-of-00002.safetensors")
     os.truncate(shard, os.path.getsize(shard) - 1)

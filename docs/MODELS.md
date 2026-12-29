@@ -983,6 +983,7 @@ The prebuilt images carry exported weights: `qwen3-0.6b`, `qwen3-1.7b` (1.8 GB o
 `scripts/export_weights.py` is upstream's exporter, extended:
 
 - It reads sharded checkpoints (`model-0000N-of-0000M.safetensors`, with or without the index file).
+- It refuses a file whose tensors share bytes or don't have the bytes of their shape, and a safetensors header or index of more than 32 MiB.
 - It quantizes a block of rows at a time: peak RSS 148 MB on a full-size random-weight 4B checkpoint. Qwen's real tokenizer adds some tens of MB.
 - It needs the output's size in free disk.
 - It writes the untied LM head of Qwen3-8B and larger after the final norm (upstream's layout); `make qwen3-8b-check`, part of `make export-check`, holds Qwen3-8B's shapes and file size to upstream's contract.

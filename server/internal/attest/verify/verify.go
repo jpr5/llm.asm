@@ -304,7 +304,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		return r
 	}
 	r.add(akPub.ObjectAttributes.Restricted && akPub.ObjectAttributes.SignEncrypt && akPub.ObjectAttributes.FixedTPM,
-		"attestation key is a restricted signing key that cannot leave its TPM")
+		"attestation key: by its description in the evidence, which nobody signed, a restricted signing key that cannot leave its TPM")
 
 	// 1. The quote: signed by the AK over our nonce, covering the PCRs given.
 	qa, err := tpm2.Unmarshal[tpm2.TPMSAttest](ev.Quote.Attest)

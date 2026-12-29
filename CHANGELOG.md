@@ -16,6 +16,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **`tie verify --image --rerun` gives the engine out of the image one file to write into, of 256 MiB at most.**  An image from somebody you shouldn't trust could fill your disk, or keep `tie` busy long after its time was up (releases up to v0.9.1).  `tie build` runs its engine the same way.
 - **`tie chip` and `tie replay --engine` run nothing out of the folder that they are started in.**  Both took an engine or a server from `build/` there, whoever had put it there (releases up to v0.9.1).  They look beside `tie` itself now, if `make` wrote it.  Name another one with `--engine` or `--server`.
 - For those who build from the source: the tools that ask a server with its token (`tests/exact/answers.py`, and the ones that time or stop the cloud test machines) follow no redirect any more.  The token could have gone to another address, or over plain HTTP (releases up to v0.9.1).
+- `tie verify` says of the attestation key's description that nobody signed it.  It stood there like something proven; whose key it is was and is checked by itself.
 
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).

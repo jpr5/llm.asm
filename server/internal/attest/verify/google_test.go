@@ -258,6 +258,7 @@ func TestGoogle(t *testing.T) {
 	for _, l := range [][2]string{
 		{"warn", "Google says that this VM booted this, and NVIDIA says that this GPU is genuine"},
 		{"warn", "does not protect against Google"},
+		{"ok", "attestation key: by its description in the evidence, which nobody signed, "},
 		{"ok", "chained to Google's root"},
 		{"ok", "for the key that signed the quote"},
 		{"ok", "Google's firmware says AMD SEV"},

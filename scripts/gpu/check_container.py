@@ -6,7 +6,8 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
 
   the index    one linux/amd64 image, and buildx's SBOM (SPDX) and provenance (SLSA) of that image
   the files    the server, the engine, the model and its check file, the licences, and for amd-v710 AMD's firmware:
-               no other. All of them can be read, and every directory entered, without a capability
+               no other. All of them can be read, and every directory entered, without a capability, and nobody but their
+               owner may write to them
   the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names. In an image that
                downloads its model (a fetch row) there is none, and its settings are the pin file's: the address, the
                sha256 and the size, of a PLE table too, and a volume for them
@@ -112,6 +113,8 @@ def problems(image, row, family, version, revision=None):
     want(not set(files) - expect, "not expected: " + " ".join(sorted(set(files) - expect)))
     closed = [n for n, f in files.items() if ~f["mode"] & 0o444] + [n for n, m in image["dirs"].items() if ~m & 0o555]
     want(not closed, "cannot be read without a capability: " + " ".join(sorted(closed)))
+    loose = [n for n, f in files.items() if f["mode"] & 0o7022] + [n for n, m in image["dirs"].items() if m & 0o7022]
+    want(not loose, "others than the owner may write to it, or it runs as its owner: " + " ".join(sorted(loose)))
 
     def is_(name, sha, what):
         if name in files:

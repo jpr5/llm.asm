@@ -83,6 +83,15 @@ class Kit(unittest.TestCase):
         got = sorted(os.path.relpath(os.path.join(d, f), self.p("out")) for d, _, fs in os.walk(self.p("out")) for f in fs)
         self.assertEqual(got, ["firmware/a.bin", "firmware/b.bin", "server"])
 
+    def test_a_layer_that_ends_early(self):
+        """in the middle of the model file: an error, and soon"""
+        cut = self.layers[1][:3 << 20]
+        with open(self.p("cut.tar"), "wb") as f:
+            f.write(tar(("c.json", self.config), ("0", cut), ("manifest.json", json.dumps([{"Config": "c.json", "Layers": ["0"]}]).encode())))
+        r = subprocess.run([sys.executable, KIT, "pack", self.p("cut.tar"), self.p("cut")], capture_output=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"before the end of its model/model.gguf", r.stderr)
+
     def test_refused(self):
         def refuses(kit, model, why):
             r = run("load", kit, model)

@@ -241,7 +241,9 @@ func allowed(ctx context.Context, given string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// (what it answers is let in through the firewall: from that one address alone)
+	cl := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := cl.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("this computer's address on the internet: %v.  Give it with --allow ADDRESS", err)
 	}

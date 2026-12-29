@@ -422,7 +422,8 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 		clean()
 	}
 	url = "https://" + addr
-	look := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: a.own}, DisableKeepAlives: true}}
+	look := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: a.own}, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for {
 		resp, e := look.Get(url + "/readyz")
 		if e == nil {

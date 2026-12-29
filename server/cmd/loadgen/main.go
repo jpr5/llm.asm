@@ -318,7 +318,7 @@ func (c *client) once(ctx context.Context, kind string, abortAfter int, start ti
 				CompletionTokens int `json:"completion_tokens"`
 			} `json:"usage"`
 		}
-		err := json.NewDecoder(resp.Body).Decode(&v)
+		err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&v)
 		r.latency = time.Since(start)
 		if err != nil {
 			r.outcome = classifyErr(err)

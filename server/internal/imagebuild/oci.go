@@ -245,11 +245,17 @@ func (img *image) push(r *registry, tag string, say func(string, ...any)) error 
 			return err
 		}
 	}
-	read := func(b *blob) []byte { d, _ := io.ReadAll(b.open()); return d }
+	put := func(name, kind string, b *blob) error {
+		d, err := io.ReadAll(b.open())
+		if err != nil {
+			return err
+		}
+		return r.pushManifest(name, kind, d)
+	}
 	for _, m := range img.manifests {
-		if err := r.pushManifest(m.Digest, typeManifest, read(m)); err != nil {
+		if err := put(m.Digest, typeManifest, m); err != nil {
 			return err
 		}
 	}
-	return r.pushManifest(tag, typeIndex, read(img.top))
+	return put(tag, typeIndex, img.top)
 }

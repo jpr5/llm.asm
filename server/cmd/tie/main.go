@@ -270,11 +270,11 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	}
 	https := 0
 	for _, f := range c.efis {
-		d, err := verify.ImageDigestsFile(f)
+		program, err := os.ReadFile(f)
 		if err != nil {
 			return e, fmt.Errorf("--efi %s: %v", f, err)
 		}
-		program, err := os.ReadFile(f)
+		d, err := verify.ImageDigests(program)
 		if err != nil {
 			return e, fmt.Errorf("--efi %s: %v", f, err)
 		}
@@ -787,13 +787,16 @@ func (c *common) collateral(exp *verify.Expect, ev *attest.Evidence, dir string)
 	return nv, err
 }
 
-// savedKey is the key of the connection that the evidence in file came over, as saveEvidence kept it.
-func savedKey(file string) string {
+// savedKey is the key of the connection that the evidence in file came over, as saveEvidence kept it; "" if it kept none.
+func savedKey(file string) (string, error) {
 	if filepath.Base(file) != "evidence.json" {
-		return ""
+		return "", nil
 	}
-	b, _ := os.ReadFile(filepath.Join(filepath.Dir(file), "tls-key.hex"))
-	return strings.TrimSpace(string(b))
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "tls-key.hex"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(b)), err
 }
 
 // plainHTTP is the same for evidence and for a receipt, so that tie start says it once.
@@ -906,7 +909,9 @@ func cmdOffline(args []string) (bool, error) {
 	}
 	exp.TLSKey, exp.Saved = strings.TrimSpace(*tlsKey), true
 	if exp.TLSKey == "" {
-		exp.TLSKey = savedKey(*evFile)
+		if exp.TLSKey, err = savedKey(*evFile); err != nil {
+			return false, err
+		}
 	}
 	if _, err := c.collateral(&exp, &ev, filepath.Dir(*evFile)); err != nil {
 		return false, err
@@ -961,7 +966,9 @@ func verifySaved(c *common, recFile, reqFile, evFile, at string, key []byte) (bo
 		return false, err
 	}
 	if exp.TLSKey = hex.EncodeToString(key); key == nil {
-		exp.TLSKey = savedKey(evFile)
+		if exp.TLSKey, err = savedKey(evFile); err != nil {
+			return false, err
+		}
 	}
 	if _, err := c.collateral(&exp, &ev, filepath.Dir(evFile)); err != nil {
 		return false, err

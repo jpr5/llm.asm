@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -128,7 +129,8 @@ func (azure) Price(ctx context.Context, s *Server) (float64, string) {
 	if err != nil {
 		return 0, ""
 	}
-	resp, err := http.DefaultClient.Do(req)
+	cl := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := cl.Do(req)
 	if err != nil {
 		return 0, ""
 	}
@@ -139,7 +141,7 @@ func (azure) Price(ctx context.Context, s *Server) (float64, string) {
 			ProductName, SkuName, Type, UnitOfMeasure, CurrencyCode string
 		}
 	}
-	if json.NewDecoder(resp.Body).Decode(&l) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&l) != nil {
 		return 0, ""
 	}
 	for _, i := range l.Items {

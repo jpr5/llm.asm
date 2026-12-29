@@ -192,6 +192,23 @@ class Publish(unittest.TestCase):
             self.assertRegex(jobs[j], r"\n    concurrency:.*\n      group: %s\n      cancel-in-progress: false\n" % group)
 
 
+class Runners(unittest.TestCase):
+    def test_what_makes_model_files_and_images_names_its_ubuntu(self):
+        """an export rounds as the runner's numpy and BLAS do, and the Kev rows' sha256 are pinned"""
+        makes = re.compile(r"fetch-weights\.sh|ci_fetch_model\.sh|build/tie build|tie-linux-amd64 build|docker buildx build|scripts/gpu/bm\.sh")
+        folder, seen = os.path.dirname(WORKFLOW), []
+        for f in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, f), encoding="utf-8") as g:
+                text = "".join(x for x in g if not x.lstrip().startswith("#"))
+            for job in re.split(r"\n(?=  [a-z][\w-]*:\n)", text.partition("\njobs:")[2]):
+                if makes.search(job):
+                    seen.append(f)
+                    self.assertNotRegex(job, r"ubuntu-latest|ubuntu-24", f + job[:40])
+        self.assertEqual(sorted(set(seen)), ["ci.yml", "exact-answers.yml", "gpu-container.yml", "release.yml"])
+        with open(WORKFLOW, encoding="utf-8") as g:
+            self.assertRegex(g.read(), r'runner = \{"amd64": "ubuntu-26.04", "arm64": "ubuntu-26.04-arm"\}')
+
+
 class Plan(unittest.TestCase):
     def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", cc="", fails=False, forms=None):
         with open(WORKFLOW, encoding="utf-8") as f:

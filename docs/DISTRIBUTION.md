@@ -236,10 +236,10 @@ The exports pinned are the files that were validated: for Kev-4B the export
 run on Graviton (accuracy 0.840 on `transfer-v4`, [MODELS.md](MODELS.md#kev-decision-models)),
 for Kev-0.8B the one MODELS.md names. A release job whose export differs
 fails before anything is pushed. The merge of the adapter rounds as the machine's
-BLAS does: the pinned Kev-4B comes out on GitHub's `ubuntu-latest` of December 2026
-(Ubuntu 26.04 with packages for x86-64-v3) and not on Ubuntu 24.04 (December 29, 2026).
-If the job for a Kev row stops with another sha256, look first whether the runner's
-image has changed. Kev-4B is pinned to the Hugging Face
+BLAS does: the pinned Kev-4B comes out on GitHub's `ubuntu-26.04` (packages for x86-64-v3)
+and not on Ubuntu 24.04 (December 29, 2026). So the jobs that make model files and images
+name that runner, and `ubuntu-26.04-arm`, and don't move with `ubuntu-latest`. Before they go to
+another one, export each Kev row there. Kev-4B is pinned to the Hugging Face
 `main` of `jaredpalmer/kev-4b` (`6cfce5c2`); Kev's card names Kev 1.0 as
 `139fdd94`, and the adapter and head are the bytes that were validated (the
 `.kev` header holds their checksums).
@@ -607,7 +607,7 @@ token in the user data and port 8080 open to the runner only, waits up to
 10 minutes for the answer `smoke.sh` asks of the row, and always terminates
 the instance and deletes its security group. It also needs the `smoke` job: each server image of the
 run, on each platform, pulled by its version tag on a runner of that
-architecture (`ubuntu-latest`, `ubuntu-24.04-arm`; no emulation), started,
+architecture (`ubuntu-26.04`, `ubuntu-26.04-arm`; no emulation), started,
 and asked what its model answers by `smoke.sh ROW URL`: three texts to
 `/v1/embeddings` for an embedding model (unit vectors, the query nearer the
 passage that answers it), a query and three documents to `/v1/rerank` for a

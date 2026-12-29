@@ -143,7 +143,8 @@ jobs:
   build:
     name: ${{ matrix.row }}
     needs: plan
-    runs-on: ubuntu-latest
+    # (not ubuntu-latest: an exported model's bytes depend on the numpy and BLAS of the runner's Ubuntu, and Kev's are pinned: docs/DISTRIBUTION.md, "Kev rows")
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
       contents: read

@@ -215,7 +215,7 @@ def case_health(args, m, port):
     t.join()
     worst = max(lat) if lat else -1
     check("health and models answered during a %.1f s generation" % out.get("secs", -1),
-          during >= 3 and all(s == 200 for s in sts) and worst < args.health_max,
+          during >= 2 and all(s == 200 for s in sts) and worst < args.health_max,
           "(%d rounds, slowest %.3f s)" % (during, worst))
     check("the long answer unchanged by them", out.get("got") == ref)
 

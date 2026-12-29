@@ -7,7 +7,9 @@ whose own context is a million tokens, far beyond the memory; the memory is a cg
   - the KV caches of all slots, a prompt chunk's scratch, a quarter of the memory and 256 MiB fit together;
   - a model that runs one request at a time gets one cache's worth of tokens, whatever --slots says;
   - Gemma 4's cache is sized like the others';
-  - --ctx-least; a short prompt has the same bytes in every context, exact and fast.
+  - --ctx-least; a short prompt has the same bytes in every context, exact and fast;
+  - a model that the memory can't hold: a line with both numbers and status 78 before the weights are read, the server ends with that line,
+    --no-mem-check starts all the same, and where there is room for it nothing is refused.
 With root and systemd-run (sudo without a password), and --server: a real limit, and four requests at once that fill their contexts:
 the machine's kernel stops nothing, and all four are answered."""
 import argparse, concurrent.futures as cf, json, os, re, shlex, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
@@ -53,6 +55,45 @@ def ready(cmd):
     m = re.search(r"slots[^0-9]*(\d+)", err.decode(errors="replace"))
     words = struct.unpack("<%dI" % (len(b) // 4), b)
     return words[2], words, err.decode(errors="replace")
+
+
+def too_small(a, exe, run, model, tmp):
+    """a model that the memory can't hold: said before the weights are read"""
+    def go(mib, *more):
+        cg = cgroup(os.path.join(tmp, "small"), mib, 0)
+        open(os.path.join(cg, "memory.swap.max"), "w").write("0\n")
+        r = subprocess.run(run + [exe, "-m", model, "-t", "2", "-p", "hi", "-n", "1", "--cgroup-root", cg] + list(more), capture_output=True, timeout=600)
+        return r.returncode, r.stderr.decode(errors="replace")
+    line = r"error: not enough memory: the model needs (\d+) MiB, and (\d+) MiB are available here \(--no-mem-check starts in any case\)\n$"
+    rc, err = go(40)
+    m = re.search(line, err)
+    need = int(m.group(1)) if m else 0
+    check("a model of %d MiB with 40 MiB of memory: both numbers and status 78" % need, rc == 78 and m and m.group(2) == "40" and need > 64, (rc, err))
+    check("--no-mem-check starts it all the same", go(40, "--no-mem-check")[0] == 0, go(40, "--no-mem-check"))
+    check("%d MiB are enough, %d aren't" % (need, need - 1), go(need)[0] == 0 and go(need - 1)[0] == 78, (go(need), go(need - 1)))
+    if not a.server:
+        return
+    for more, want in (("", 1), (" --no-mem-check", None)):
+        port = 18000 + os.getpid() % 20000
+        cg = cgroup(os.path.join(tmp, "small"), 40, 0)
+        p = subprocess.Popen([a.server], stderr=subprocess.PIPE, env=dict(os.environ, LISTEN="127.0.0.1:%d" % port, NO_API_KEY="1", MODEL_PATH=model, ENGINE_PATH=exe,
+                             ENGINE_RUN=a.run, THREADS="2", ENGINE_ARGS="--cgroup-root " + cg + more))
+        if want is None:
+            up = False
+            for _ in range(300):
+                try:
+                    up = up or urllib.request.urlopen("http://127.0.0.1:%d/readyz" % port, timeout=2).status == 200
+                except (urllib.error.URLError, OSError):
+                    time.sleep(0.2)
+                if up:
+                    break
+            p.terminate()
+        _, err = p.communicate(timeout=300)
+        last = err.decode(errors="replace").strip().splitlines()[-1]
+        if want is None:
+            check("the server with ENGINE_ARGS=--no-mem-check: ready", up, last)
+        else:
+            check("the server ends, and its last line has both numbers", p.returncode == want and "the model needs %d MiB, and 40 MiB" % need in last, (p.returncode, last))
 
 
 def real_limit(a, model, mib):
@@ -185,6 +226,8 @@ def main():
                                               "--cgroup-root", cgroup(os.path.join(tmp, "cg"), 1200)], capture_output=True, timeout=600)
                     outs.append((r.returncode, r.stdout, open(lf, "rb").read() if os.path.exists(lf) else b""))
                 check("%s, %s: the same text and logits with -c 512, 8192 and auto" % (name, mode), outs[0] == outs[1] == outs[2] and outs[0][0] == 0, [o[0] for o in outs])
+        if not a.only_limit:        # (synth-q10-9b is a Qwen3.5 model of about 100 MB)
+            too_small(a, a.bin35 or a.bin, run, os.path.abspath(os.path.join(a.gguf_dir, "synth-q10-9b.gguf")), tmp)
         if a.server:
             for mib in map(int, a.limit.split(",")):
                 real_limit(a, os.path.abspath(a.model) if a.model else first, mib)

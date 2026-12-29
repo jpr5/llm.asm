@@ -660,6 +660,17 @@ different tokens.  But there is one token for everybody, so:
   shorter than 32 characters doesn't take the address's place.  People behind one address, or one load balancer without `TRUSTED_PROXIES`, are one there.
 - Somebody else's prompt that isn't used again costs as much as the first one after a start, and that answer says `cached_tokens` 0.
 
+### Too little memory
+
+A CPU engine looks before it reads the weights whether they fit.  If not, the server ends, and its last line says what the model
+needs and what there is.  Give the container more memory (`--memory`) or take a smaller model file.
+
+- What the model needs is the weights as the engine keeps them, which can be more or less than the file: a 4-bit file grows, a 16-bit file shrinks to
+  about half.
+- What there is counts everything that could be free: the container's limit less what is in use, or the machine's free memory, and swap.  So
+  a model that just fits can still be stopped by the kernel when its prompts come.
+- `ENGINE_ARGS=--no-mem-check` starts the engine in any case.
+
 ### Clients take turns
 
 There is one token for everybody, so the server tells clients apart by the
@@ -705,11 +716,12 @@ The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
 it exits; `/readyz` fails while it is down and requests get 503.  The one
 exception: exit status 78 before it is ready says that this engine cannot run
 this model here, and no restart would change that.  The server then stops with
-status 1, and its last log line has the engine's reason.  Only the GPU engine
-has that status (exact mode for Qwen4, attention heads it has
-no kernels for: [gpu/README.md](../gpu/README.md#what-the-images-serve)).  The
-CPU engines exit with 2 whenever a model does not load, also for lack of
-memory, and are restarted.  On SIGTERM or
+status 1, and its last log line has the engine's reason.  The GPU engine
+has that status for exact mode with Qwen4 or attention heads it has
+no kernels for ([gpu/README.md](../gpu/README.md#what-the-images-serve)), the
+CPU engines for a model that this machine or its container has too little memory for
+([Too little memory](#too-little-memory)).  When a model does not load for another reason, the
+CPU engines exit with 2 and are restarted.  On SIGTERM or
 SIGINT the server fails readiness, stops accepting connections, lets running
 requests finish for `SHUTDOWN_TIMEOUT`, then cancels them, then stops the
 worker (EOF on its stdin, then SIGTERM, then SIGKILL). As PID 1 it also reaps

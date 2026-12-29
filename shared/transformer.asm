@@ -117,6 +117,8 @@ extern init_rope_freqs
 extern mem_avail
 extern mem_strict
 extern g_mem_active
+extern mem_enough
+extern g_gg_fill
 extern sys_exit_group
 %endif
 global g_mem_div
@@ -1746,6 +1748,12 @@ ld_linux_alloc:
     push    r13
     mov     rbx, rdi
     mov     r12, rsi
+    test    r12d, LD_ALLOC_HUGE         ; the weights: is there so much?
+    jz      .map
+    mov     rdi, [rel g_gg_fill]        ; (the image has places that nothing is written to,
+    call    mem_enough                  ; which take no memory)
+    mov     rdi, rbx
+.map:
     call    sys_mmap_anon               ; (zeros)
     cmp     rax, -4096
     ja      .none

@@ -236,6 +236,8 @@
         .global tp_cg_read
         .global mem_avail
         .global mem_strict
+        .global mem_enough
+        .global g_mem_any
         .global tp_cg_buf
         .global tp_set_proc_cgroup
         .global tp_get_spin_us
@@ -2401,6 +2403,11 @@ mem_avail:
 6:
         bl      parse_u64
         lsl     x19, x0, #10                    // kB -> bytes
+        ADDR    x9, ma_most                     // mem_enough: the kernel's number is a careful guess
+        ldr     x9, [x9]
+        cbz     x9, 7f
+        add     x19, x19, x19, lsr #4
+7:
         // cgroup v2, then v1
         ADDR    x0, s_cg_mmax
         ADDR    x1, s_cg_mcur
@@ -2476,6 +2483,14 @@ mem_avail:
 8:
         ldp     x29, x30, [sp], #64
         ret
+        // x0 = the number after the line x1 and blanks in the file x0, as .Lma_stat
+.Lma_file:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        mov     x21, x1
+        mov     x20, #0
+        b       .Lma_open
         // x0 = the number after the line x1 (a C string: "\n" name " ") of the
         // file x0 under the cgroup root, 0 if none; reads up to 4095 bytes
 .Lma_stat:
@@ -2499,6 +2514,7 @@ mem_avail:
         b.hs    9f
         strb    wzr, [x4, x5]
         mov     x0, x4
+.Lma_open:
         bl      sys_openat_ro
         tbnz    x0, #63, 9f
         mov     x20, x0
@@ -2533,6 +2549,13 @@ mem_avail:
         b       2b
 4:
         add     x0, x10, x12
+6:
+        ldrb    w11, [x0]
+        cmp     w11, #' '
+        b.ne    7f
+        add     x0, x0, #1
+        b       6b
+7:
         bl      parse_u64
         mov     x20, x0
 9:
@@ -2541,6 +2564,89 @@ mem_avail:
         ldp     x29, x30, [sp], #32
         ret
         .size mem_avail, . - mem_avail
+
+// ----------------------------------------------------------------------------
+// void mem_enough(x0 bytes): before the weights are read into so much memory: if
+// this machine or its container can't have them and MEM_LEAST for what every
+// start needs beside them, a line that says how much there is, and the end with
+// status 78 (the server then ends too: server/engine.go engineRefused). The
+// kernel would kill the engine part way through. It counts what could be free at
+// most: mem_avail, 1/16 more where only MemAvailable says it, and swap. Returns
+// if there is enough, if nothing says how much there is, for less than
+// MEM_SMALL, and with g_mem_any (--no-mem-check).
+// ----------------------------------------------------------------------------
+        .equ    MEM_LEAST, 0x800000             // 8 MiB: less than any start has been seen to take
+        .equ    MEM_SMALL, 0x4000000            // 64 MiB
+        .type mem_enough, %function
+mem_enough:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        ADDR    x9, g_mem_any
+        ldr     x9, [x9]
+        cbnz    x9, 9f
+        mov     x9, #MEM_SMALL
+        cmp     x0, x9
+        b.lo    9f
+        mov     x9, #MEM_LEAST
+        add     x19, x0, x9
+        ADDR    x9, ma_most
+        mov     x10, #1
+        str     x10, [x9]
+        bl      mem_avail
+        ADDR    x9, ma_most
+        str     xzr, [x9]
+        cbz     x0, 9f
+        mov     x20, x0
+        ADDR    x0, s_meminfo                   // swap: what is free, at most the container's
+        ADDR    x1, s_swapfree
+        bl      .Lma_file
+        lsl     x21, x0, #10
+        ADDR    x0, s_cg_smax
+        mov     x1, #0
+        mov     x2, #0
+        ADDR    x3, s_mempty
+        bl      tp_cg_read
+        cmp     x0, #0
+        b.le    1f
+        ADDR    x0, tp_cg_buf
+        ldrb    w9, [x0]
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.hi    1f                              // "max"
+        bl      parse_u64
+        cmp     x0, x21
+        csel    x21, x0, x21, lo
+1:
+        add     x20, x20, x21
+        cmp     x19, x20
+        b.ls    9f
+        mov     x0, #2
+        ADDR    x1, s_me_needs
+        bl      write_cstr
+        mov     x0, #2
+        add     x1, x19, #0xFF, lsl #12
+        add     x1, x1, #0xFFF
+        lsr     x1, x1, #20
+        bl      write_u64
+        mov     x0, #2
+        ADDR    x1, s_me_has
+        bl      write_cstr
+        mov     x0, #2
+        lsr     x1, x20, #20
+        bl      write_u64
+        mov     x0, #2
+        ADDR    x1, s_me_end
+        bl      write_cstr
+        mov     x0, #78
+        bl      sys_exit_group
+9:
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size mem_enough, . - mem_enough
 
 // mem_strict() -> x0 = 1: the kernel counts a mapping as memory at once
 // (vm.overcommit_memory is 2). Clobbers what mem_avail does.
@@ -2636,6 +2742,11 @@ s_meminfo:      .asciz "/proc/meminfo"
 s_memavail:     .asciz "MemAvailable:"
 s_overcommit:   .asciz "/proc/sys/vm/overcommit_memory"
 s_cg_mmax:      .asciz "/memory.max"
+s_cg_smax:      .asciz "/memory.swap.max"
+s_swapfree:     .asciz "\nSwapFree:"
+s_me_needs:     .asciz "error: not enough memory: the model needs "
+s_me_has:       .asciz " MiB, and "
+s_me_end:       .asciz " MiB are available here (--no-mem-check starts in any case)\n"
 s_cg_mcur:      .asciz "/memory.current"
 s_cg1_lim:      .asciz "/memory/memory.limit_in_bytes"
 s_cg1_use:      .asciz "/memory/memory.usage_in_bytes"
@@ -3004,6 +3115,10 @@ tp_proc_cg:
         .skip   8                       // tp_set_proc_cgroup value (0 = default)
 tp_spin_us:
         .skip   16                      // u64 worker, u64 join spin budget (us)
+g_mem_any:
+        .skip   8                       // --no-mem-check: mem_enough lets everything through
+ma_most:
+        .skip   8                       // mem_avail: 1/16 more than MemAvailable
 tp_cg_path:
         .skip   CG_PATH_BYTES
 tp_cg_buf:

@@ -28,12 +28,14 @@
 %define SL_HEAD         96              ; last), which gets the token
 %define SL_FAST_MIN     33              ; fast mode: the kernels that give attention's rows as float32 take so many
 %define SL_FLD          8               ; state fields of a call at most
+%define SL_TURN         512             ; ids of a prompt that are read alone while others wait to write, and so many more
+%define SL_TURN_REST    128             ; when the prompt ends with them
 %define SL_Q            2               ; calls recorded together, row by row (RoPE and its attention: one kernel in fast mode)
 
 extern ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n, ops_rows_x
 extern enc_prof_buf, enc_side, enc_lane, ops_lane, ops_side_part, ops_side_q8e, ops_lanes_off, x_q8e_n, hl_lanes, hl_lane, hl_among, x_list_rows
 global sl_n, sl_lists, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
-global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
+global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_turn, sl_kept
 %ifdef SL_FITS                          ; (scripts/gpu/slots_fits.asm)
 global sl_fits, sl_pos, sl_cur, sl_who, sl_ids, sl_sig, g_pos
 %endif
@@ -47,7 +49,7 @@ sl_keep:        dd 0                    ; the host's: 1: a pass keeps each row's
 global ops_slots
 align 8
 ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end, sl_pc_ids
-                dq sl_select, sl_step, sl_show, sl_piece
+                dq sl_select, sl_step, sl_show, sl_piece, sl_turn
 section .rodata
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
@@ -1270,6 +1272,20 @@ sl_piece:
     cmova eax,esi
     cmp eax,edx
     cmova eax,edx
+    ret
+
+; sl_turn(edi = tokens a prompt still has) -> eax: how many it reads alone before the others write again.  In fast mode a
+; whole chunk at least: only those are kept for the prompt's next one (prefix.inc)
+sl_turn:
+    mov eax,SL_TURN
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .n
+    mov edx,[rel g_chunk_max]
+    cmp eax,edx
+    cmovb eax,edx
+.n: lea edx,[rax+SL_TURN_REST]
+    cmp edi,edx
+    cmovbe eax,edi
     ret
 
 ; sl_fits(edi = writers) -> eax 1: the pass asked for fits: requests there are, none of them twice, no

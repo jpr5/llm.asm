@@ -6,7 +6,8 @@
 ;   many_open     a GENERATE's payload for a slot that has no request: read and checked, its prompt waits its turn
 ;   many_cancel   its request ends before the next pass
 ;   many_step     what each request chose goes out, those that are done end, and one pass of the model runs: a token of
-;                 each request that writes, and beside them a piece of the prompt that came first
+;                 each request that writes, and beside them a piece of the prompt that came first.  A longer rest of that
+;                 prompt is read alone, up to MS_TURN ids, and the others write in the pass after it
 ;   many_prompt   its request ends once its prompt is read
 ;   many_full     a request that ended for its length did so because the context was full
 ;
@@ -26,6 +27,7 @@
 %define MS_STEP         72
 %define MS_SHOW         80
 %define MS_PIECE        88
+%define MS_TURN         96
 
 %define MANY_MAX        16
 %define MANY_PIECE      64              ; a prompt's ids in a pass beside requests that write
@@ -483,6 +485,20 @@ many_step:
     sub rcx,[rbx+ML_READ]
     cmp dword [rsp],0
     je .alone
+    cmp rcx,MANY_PIECE
+    jbe .beside
+    xor dword [rel g_turn],1            ; more than one piece: turns, the prompt's and theirs
+    jz .theirs
+    mov edi,ecx
+    mov rax,[r15+MS_TURN]
+    call call_es
+    mov dword [rsp],0
+    jmp .is
+.theirs:
+    xor eax,eax
+    jmp .is
+.beside:
+    mov dword [rel g_turn],0
     mov edi,ecx
     mov esi,MANY_PIECE
     mov rax,[r15+MS_PIECE]
@@ -594,6 +610,7 @@ many_step:
 section .data
 align 4
 g_nslots:       dd 1
+g_turn:         dd 0                    ; 1: the last pass was a prompt's alone, while others wait to write
 section .bss
 alignb 8
 g_ms:           resq 1                  ; the runtime's ops_slots

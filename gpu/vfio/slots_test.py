@@ -14,7 +14,7 @@ test's model, whose tokens hang on the ones before them alone: test_slots_server
              never fatal, and nobody else notices
   cancel     one of them, while it writes and while its prompt is read; the slot takes a new request at once
   max_tokens 0, the context full, PROMPT's ids, SCORE alone in a slot other than 0
-  kept       (OWNER, gpu/bm/runtime/ops/prefix.inc) a slot's next prompt of the same owner starts behind what its last one there began
+  kept       (CTX=1536: a prompt that takes several passes, so that one can be cancelled between them)  (OWNER, gpu/bm/runtime/ops/prefix.inc) a slot's next prompt of the same owner starts behind what its last one there began
              with too, also when that was read in pieces beside others; not another slot's, not another owner's, not nobody's
   end        EOF: a DONE for each, exit 0; a damaged header: DONEs, ERROR 2, exit 5
   --fails    (a build with -DNULL_FAIL) the GPU doesn't answer the first pass, the second and so on, while some write, one's prompt
@@ -303,7 +303,7 @@ def main():
         w.send(gen(0, some(3), 0))                         # (nobody's: nothing of it is left)
         got[0] = Got()
         w.take(got, got[0].over)
-    check("kept: a prompt cancelled in its pieces: what was read of it", not wrong and (most > 0 or mode == "--fast"), str(wrong[:1] or most))
+    check("kept: a prompt cancelled in its pieces: what was read of it", not wrong and (most > 0 or mode == "--fast" or ctx < 1200), str(wrong[:1] or most))
     tokens = []
     for owner, scored in ((A, False), (None, False), (A, False), (A, False), (A, True)):
         if scored:

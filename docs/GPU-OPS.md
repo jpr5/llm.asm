@@ -1563,9 +1563,11 @@ choice of rows made by their number, and has to find that; and it asks for passe
 `make fuzz-gpu-slots` does it at random, for every family: requests that come, write and end at any pass, and take each other's places (`TIE_SLOTS`), with what the last one left there or without (`X:FILE`, whose prompt it is).
 
 `gpu/bm/many.inc` keeps a record for each slot: its prompt, how much of it is read, who chooses its tokens, its counts.  `many_step` sends what each request chose, ends those that are done and runs one pass.
+A prompt that still has more than 64 tokens while others write is read in turns: the prompt alone, 512 tokens (in fast mode a whole chunk, up to 2,048), then one pass for those who write.  They wait for that long, and
+nobody waits behind a prompt that is read 64 tokens at a time.  A shorter rest is a piece beside them.
 The worker looks for frames between two passes, so a request comes, or is cancelled, within one pass.  A SCORE or a POINT runs alone, when no slot has a request; else it gets ERROR 13, as a GENERATE for a busy slot does.
 When a pass fails, each request in it ends with ERROR 16.
-Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in pieces.  In fast mode only whole chunks count, and a piece is none.
+Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in turns or in pieces.  In fast mode only whole chunks count, and a piece is none.
 Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
 `make test-gpu-slots-worker` checks the frames without a GPU.
 

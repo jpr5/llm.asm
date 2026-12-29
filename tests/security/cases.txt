@@ -12,6 +12,7 @@ go | a late failure leaves the engine started after it alone | ci race | go . Te
 go | the memory for answers has a limit | ci race | go . TestAnswerBudget TestChatAnswerHasALimit TestFrameRoom TestWriteAnswer
 go | embeddings that nobody reads keep to that limit | ci race | go . TestEmbeddingsKeepTheirMemory TestRerankAndDecideKeepTheirMemory TestSupervisorPointKeepsNoMore
 go | clients that don't read hold no connection for ever | ci race | go . TestHTTP2StalledConnectionEnds TestStalledOutputsMakeRoom TestAnswerHasToKeepGoing TestOutputPlaces
+go | on no route does a client that doesn't read, or doesn't send, hold up another | ci race | go . TestNoRouteHoldsTheOthers
 go | an engine whose files changed after they were measured isn't used | ci race | go . TestFilesStay TestSupervisorFilesChanged
 go | loadgen follows no redirect | ci race | go ./cmd/loadgen TestNoRedirect
 
@@ -75,6 +76,7 @@ noos@a64 | the ACPI bytecode and tables are read to their end, ARM64 | baremetal
 noos@x86 | a halt shows no registers, private and shared memory never meet | baremetal test-baremetal-tdx-x86 | make test-baremetal-tdx-x86 test-baremetal-sev-x86
 noos@x86 | the watchdog's restart leaves no page writable and executable | baremetal test-baremetal-wd-x86 | make test-baremetal-wd-x86
 noos | whole numbers in a request are exact in 64 bits | baremetal test-baremetal-server-x86 | inside aarch64/baremetal/tests/bm_test.py seed of 19 digits
+scripts | every address that an image takes from the firmware or LLM.CFG is known and kept out of memory | - | python3 tests/security/addresses.py --self-test
 noos@x86 | the network test image draws inside its screen | ci test-nettest-screen | make test-nettest-screen
 noos@x86 | a receipt's name stays in its buffer | baremetal test-query-attack-x86 | make test-query-attack-x86
 noos@x86 | the sealed GPU image starts no other system | baremetal test-gpu-cc-image | make test-gpu-cc-image

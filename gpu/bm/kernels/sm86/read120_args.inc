@@ -40,8 +40,12 @@ r8_mode:
     movzx eax,ax
     jmp .q
 .q35:
-    cmp eax,'4exp'                      ; "qwen4exp": the same, and its Q5_K and Q6_K matrices
-    je .moe
+    cmp eax,'4exp'                      ; "qwen4exp": the same, and its Q5_K matrices; not for a DGX Spark, whose engine reads it another way
+    jne .q35m
+    cmp esi,SMS_SPARK
+    jne .moe
+    ret
+.q35m:
     and eax,0xffffff
     cmp eax,'35m'                       ; "qwen35moe": its attention and its delta rule (r8_p_att256, r8_p_delta; its matrices are
     je .moe                             ; in Q8_0), on an RTX PRO 4500 or with TIE_FAST=t

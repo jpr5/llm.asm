@@ -244,8 +244,8 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5, also on an L4 and, the engine by itself, on an RTX PRO 4500 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
-| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5, also on an L4 and an RTX PRO 4500 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
+| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers, 1 of 5 different |
 | Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
 | gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4, an L40S and, the engine by itself, on an RTX PRO 4500 | sensible answers |
@@ -388,7 +388,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`,
-Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning, and Qwen3.5's and 3.6's 35B-A3B.  Asked for exact mode where it has none, the engine does not
+Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning, and the 35B-A3Bs of Qwen3.5, 3.6 and Qwen4.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
@@ -554,10 +554,10 @@ engine and the server, a few MB, and downloads the model at the first start:
 
 | Image tag | The model file, from Hugging Face | Download | Exact mode on |
 |---|---|---|---|
-| `gpu-gpt-oss-20b-mxfp4-vVERSION` | ggml-org's MXFP4 | 12.1 GB | A10G, L4, L40S |
+| `gpu-gpt-oss-20b-mxfp4-vVERSION` | ggml-org's MXFP4 | 12.1 GB | A10G, L4, L40S; RTX PRO 4500 from v0.9.1 on |
 | `gpu-gemma-4-26b-a4b-it-ud-q4_k_m-vVERSION` | Unsloth's UD-Q4_K_M | 16.9 GB | A10G, L4, L40S |
 | `gpu-qwen3.8-27b-q4_k_m-vVERSION` | LM Studio's Q4_K_M | 16.8 GB | L40S |
-| `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S |
+| `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S; RTX PRO 4500 from the release after v0.9.1 on |
 | `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` | ggml-org's Q4_0 | 18.9 GB | A10G, L4, L40S |
 | `gpu-muse-glimmer-1.5-30b-q4_k-vVERSION`, from v0.8.9 on | Meta's Q4_K | 15.7 GB | A10G, L4, L40S |
 | `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, from v0.8.9 on | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
@@ -624,8 +624,8 @@ V100 on PCIe.
 The image has a third set of kernels, for NVIDIA's
 Blackwell GPUs, and takes them when the driver says that the card is one.  Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
 can't run stops with the reason.  On an RTX PRO 4500 Gemma 4 26B-A4B's UD-Q4_K_M file from Unsloth and Nemotron 3.5 Lightning's Q4_0 file start too,
-in both modes ([speeds](../docs/GPU-OPS.md#mixtures-on-blackwell)), and gpt-oss-20b's MXFP4 file and Qwen3.6-35B-A3B's UD-Q4_K_M from Unsloth, which the container hasn't run on that
-card ([gpt-oss](../docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell), [Qwen](../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  Exact mode starts for Qwen3 and Qwen3.5, on an RTX PRO 4500 also for Qwen3.5-35B-A3B: 0.2 of
+in both modes ([speeds](../docs/GPU-OPS.md#mixtures-on-blackwell)), and gpt-oss-20b's MXFP4 file, Qwen3.6-35B-A3B's UD-Q4_K_M and Qwen4-35B-A3B's UD-IQ4_XS from Unsloth
+([gpt-oss](../docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell), [Qwen](../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell), [Qwen4](../docs/GPU-OPS.md#qwen4-on-blackwell)).  Exact mode starts for Qwen3 and Qwen3.5, on an RTX PRO 4500 also for the 35B-A3Bs of Qwen3.5, 3.6 and Qwen4: 0.2 of
 its arithmetic ran on an RTX PRO 6000, driver 610.43.02, and gave the CPU engines'
 bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  An RTX PRO 4500 gave Qwen3-4B's recorded answers.  For every
 other file `TIE_EXACT=1` stops the container with the reason.  Give the card to one container
@@ -637,7 +637,9 @@ capabilities: Qwen3-4B, ready 4 s after the start, answered three requests in
 fast mode.  On an RTX PRO 6000 the engine and the Go server ran without the
 container.  On December 25 the engine and the
 Go server ran Qwen3-4B on the RTX PRO 4500 in exact mode, also without the container.
-Not run: the container on an RTX PRO 6000, Qwen3.5 in the container, `--gpus all`.  `make
+On December 28 the container ran gpt-oss-20b, Qwen3.6-35B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B there, with `--gpus all`,
+in fast mode and with its recorded answers in exact mode ([more](../docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
+Not run: the container on an RTX PRO 6000, Qwen3.5-4B in the container.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 
 ### Tests without a card

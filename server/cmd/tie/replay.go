@@ -353,12 +353,11 @@ func ownCertificate(dir string) (*x509.CertPool, error) {
 func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	server := a.server
 	if server == "" {
-		server = filepath.Join("build", "server", "server")
-		if exe, err := os.Executable(); err == nil { // build/tie
-			if f := filepath.Join(filepath.Dir(exe), "server", "server"); exists(f) {
-				server = f
-			}
+		dir := ownBuild()
+		if dir == "" {
+			return "", nil, errors.New("--engine needs --server, the server to start with it: this tie wasn't made in a checkout, where the two are side by side (make server tie)")
 		}
+		server = filepath.Join(dir, "server", "server")
 	}
 	files := []string{server, a.engine, a.model}
 	if a.ple != "" {
@@ -505,7 +504,7 @@ func cmdReplay(args []string) (bool, error) {
 	oneVar(fs, &a.engine, "engine", "an asm-llm binary: start the server here with it")
 	oneVar(fs, &a.model, "model", "the model file: with --engine the one to run, with --url one that the receipt has to name")
 	oneVar(fs, &a.ple, "ple", "the same for the PLE table, a Qwen4 model's second file")
-	oneVar(fs, &a.server, "server", "with --engine: the server binary (default: build/server/server)")
+	oneVar(fs, &a.server, "server", "with --engine: the server binary (default, for a tie that make wrote to build/: build/server/server)")
 	oneVar(fs, &a.save, "save", "write the replay's own receipt")
 	var files []string
 	for fs.Parse(args); fs.NArg() > 0; fs.Parse(args) { // options before, between and after the two files

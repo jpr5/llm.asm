@@ -6,6 +6,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Before you upgrade**
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
+- **A `tie` that you installed needs `--server FILE` for `tie replay --engine`,** also when you run it in a checkout.  The one that `make` writes to `build/tie` finds its server by itself, as before.
 
 **Security**
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.
@@ -13,6 +14,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **On Google Cloud's confidential GPU machine, `tie verify` takes the word that memory encryption is on from the firmware alone.**  Somebody with full rights on a machine could have written that word themselves, on a machine without encryption (releases up to v0.9.1).  The same goes for the line on Secure Boot.  Proofs of genuine machines pass as before.
 - A boot log of Google's made for it could make `tie verify` crash (releases up to v0.9.1).
 - **`tie verify --image --rerun` gives the engine out of the image one file to write into, of 256 MiB at most.**  An image from somebody you shouldn't trust could fill your disk, or keep `tie` busy long after its time was up (releases up to v0.9.1).  `tie build` runs its engine the same way.
+- **`tie chip` and `tie replay --engine` run nothing out of the folder that they are started in.**  Both took an engine or a server from `build/` there, whoever had put it there (releases up to v0.9.1).  They look beside `tie` itself now, if `make` wrote it.  Name another one with `--engine` or `--server`.
 
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).

@@ -137,8 +137,22 @@ func executable(p string) bool {
 
 func chipLog(f string, a ...any) { fmt.Fprintf(os.Stderr, "tie: "+f+"\n", a...) }
 
-// findEngine: --engine, TIE_ENGINE, the release image's /asm-llm, this checkout's build,
-// asm-llm on PATH, else the engine that this release published.
+// ownBuild is the folder build/ of the checkout that this tie was made in, where the other
+// programs of the same make are; "" for a tie from anywhere else. The folder that tie is
+// run in says nothing: its files can be anybody's.
+func ownBuild() string {
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if dir := filepath.Dir(exe); err == nil && strings.HasPrefix(filepath.Base(dir), "build") { // (make BUILD=build-sse2)
+		return dir
+	}
+	return ""
+}
+
+// findEngine: --engine, TIE_ENGINE, the release image's /asm-llm, the engine made in the same
+// checkout as this tie, asm-llm on PATH, else the engine that this release published.
 func findEngine(given, partsFile, work string) (*chipEngine, error) {
 	for _, p := range []string{given, os.Getenv("TIE_ENGINE")} {
 		if p != "" {
@@ -152,9 +166,15 @@ func findEngine(given, partsFile, work string) (*chipEngine, error) {
 		}
 	}
 	if runtime.GOOS == "linux" {
-		onPath, _ := exec.LookPath("asm-llm")
-		for _, p := range []string{"/asm-llm", map[string]string{"arm64": "./build/a64/asm-llm", "amd64": "./build/asm-llm"}[runtime.GOARCH], onPath} {
-			if p != "" && executable(p) {
+		candidates := []string{"/asm-llm"}
+		if dir := ownBuild(); dir != "" {
+			candidates = append(candidates, filepath.Join(dir, map[string]string{"arm64": "a64/asm-llm", "amd64": "asm-llm"}[runtime.GOARCH]))
+		}
+		if p, err := exec.LookPath("asm-llm"); err == nil { // an error: none, or one that is in PATH as the folder tie is run in
+			candidates = append(candidates, p)
+		}
+		for _, p := range candidates {
+			if executable(p) {
 				return &chipEngine{path: p}, nil
 			}
 		}
@@ -588,7 +608,7 @@ func cmdChip(args []string) (bool, error) {
 	for _, n := range []string{"t", "threads"} {
 		fs.StringVar(&t, n, "", "thread counts, one or more (default: 4, or fewer if the CPU has fewer, and all)")
 	}
-	engine := oneOf(fs, "engine", "the asm-llm binary (default: TIE_ENGINE, /asm-llm, a checkout's build, asm-llm on PATH, the release's)")
+	engine := oneOf(fs, "engine", "the asm-llm binary (default: TIE_ENGINE, /asm-llm, the one made beside a tie in build/, asm-llm on PATH, the release's)")
 	parts := oneOf(fs, "parts", "take the release's engine from this list (scripts/dist/parts.py)")
 	fs.IntVar(&a.cpus, "cpus", 0, "")
 	// -t takes every number that follows it

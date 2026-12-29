@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -78,5 +80,29 @@ func TestOwnPrograms(t *testing.T) {
 		if _, err := b.own(release()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v, want %q", err, want)
 		}
+	}
+}
+
+// The README beside NVIDIA's firmware is the one that the release's script writes.
+func TestFirmwareReadme(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script")
+	}
+	root, err := Checkout(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := (&Row{root: root}).firmware("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := exec.Command("sh", filepath.Join(root, "scripts", "gpu", "firmware.sh"), "readme").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, _ := pin.Get("version").(string)
+	sum, _ := pin.Get("sha256").(string)
+	if got := firmwareReadme(version, sum); string(got) != string(want) {
+		t.Errorf("%s\nwant\n%s", got, want)
 	}
 }

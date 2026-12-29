@@ -7,7 +7,6 @@ import (
 	"debug/elf"
 	"debug/pe"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -168,6 +167,15 @@ func (b *Build) own(p *Parts) (*Object, error) {
 	return said, nil
 }
 
+// firmwareReadme is what scripts/gpu/firmware.sh readme writes. The script isn't run for it: for a
+// disk from programs of one's own nothing else runs what is in the folder.
+func firmwareReadme(version, sum string) []byte {
+	return []byte("GSP.DAT is gsp_ga10x.bin from NVIDIA's Linux driver package " + version + ",\n" +
+		"unmodified (sha256 " + sum + ").\n" +
+		"It is NVIDIA's firmware, distributed under the NVIDIA Driver License\n" +
+		"Agreement in LICENSE.txt beside this file, not under TIE's MIT licence.\n")
+}
+
 // checkoutFirmware is NVIDIA's firmware as `sh scripts/gpu/firmware.sh fetch` leaves it in the checkout that this is
 // run in, for a disk where no release has published it; nil if it isn't there.
 func checkoutFirmware() (*Part, error) {
@@ -189,11 +197,8 @@ func checkoutFirmware() (*Part, error) {
 	if err != nil {
 		return nil, err
 	}
-	readme, err := exec.Command("sh", filepath.Join(root, "scripts", "gpu", "firmware.sh"), "readme").Output()
-	if err != nil {
-		return nil, err
-	}
-	p, err := ownPart(dir, gsp, firmwarePart, "amd64", layerFile{name: "NVIDIA/LICENSE.txt", b: license}, layerFile{name: "NVIDIA/README.txt", b: readme})
+	sum, _ := pin.Get("sha256").(string)
+	p, err := ownPart(dir, gsp, firmwarePart, "amd64", layerFile{name: "NVIDIA/LICENSE.txt", b: license}, layerFile{name: "NVIDIA/README.txt", b: firmwareReadme(version, sum)})
 	if err != nil {
 		return nil, err
 	}

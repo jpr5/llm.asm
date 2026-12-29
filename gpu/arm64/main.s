@@ -358,7 +358,11 @@ _start:
         step    "its answer"
         mov     w25, #0                         // written
         mov     x24, #0                         // the steps' time
-5:      la      x9, g_wrote
+5:      la      x9, g_m                         // no token (-1): a score that isn't finite
+        ldr     x9, [x9, #M_VOCAB]
+        cmp     x9, w23, uxtw
+        b.ls    no_token
+        la      x9, g_wrote
         str     w23, [x9, w25, uxtw #2]
         mov     w0, w23
         mov     w1, w25
@@ -650,6 +654,9 @@ read_text:
         leave
 no_ids: la      x0, s_ids
         bl      die
+no_token:
+        la      x0, s_token
+        bl      die
 no_scores:
         la      x0, s_scores
         bl      die
@@ -662,5 +669,6 @@ s_ask_fast:     .asciz  "TIE_FAST=t"
 s_ask_end:
 s_locked:       .asciz  "no GPU of this kind has run this model yet, so it starts only with TIE_EXACT=t, or in fast mode with TIE_FAST=t"
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
+s_token:        .asciz  "the model's scores aren't all finite numbers, so there is no token to write"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

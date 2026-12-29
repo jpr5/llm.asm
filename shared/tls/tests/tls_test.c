@@ -100,10 +100,11 @@ static int vectors(void) {
 		struct arg args[64];
 		size_t n = 0, at = 0;
 		for (char *s = strtok(line + 1, " \n"); s; s = strtok(NULL, " \n")) {
+			if (n == sizeof args / sizeof *args) { fprintf(stderr, "a line with more than %zu arguments\n", n); return 2; }
 			args[n].p = raw + at;
 			for (; s[0] != '-' && s[0] && s[1]; s += 2) { /* "-": nothing */
 				unsigned b;
-				sscanf(s, "%2x", &b);
+				if (sscanf(s, "%2x", &b) != 1) { fprintf(stderr, "not hex: %.2s\n", s); return 2; }
 				raw[at++] = b;
 			}
 			args[n].n = raw + at - args[n].p;

@@ -3242,6 +3242,13 @@ test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
 		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
 	$(PYTHON) $(A64_DIR)/tests/state_memory_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET))
 	$(PYTHON) scripts/test_gguf_to_asmbin.py
+	$(MAKE) test-real-headers
+
+# The checks refuse none of the real files: what the headers of the GGUF rows of scripts/dist/models.tsv say, recorded in
+# tests/real-headers.json.xz (no download), on this machine's engines.  After a new row or pin: scripts/record_real_headers.py
+.PHONY: test-real-headers
+test-real-headers: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+	$(PYTHON) scripts/test_real_headers.py $(if $(filter x86_64,$(HOST_ARCH)),--x86 $(TARGET) --x86-35 $(Q35_TARGET),--a64 $(A64_DUAL_TARGET))
 
 fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)

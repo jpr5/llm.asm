@@ -790,15 +790,9 @@ KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-sym
 $(A64_XDIR) $(A64_FDIR) $(A64_VDIR) $(A64_RDIR) $(A64_DDIR):
 	mkdir -p $@
 
-# Both modes in one object: matmul.s assembled exact and fast with A64_DUAL
-# (the data the engine reads directly left to mmdual.s), every defined global
-# renamed mx_* / mf_*, linked with the stubs of mmdual.s.
-$(A64_DDIR)/mx.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_DDIR)
-	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=1 --defsym A64_DUAL=1 $< -o $@.tmp
-	$(A64_NM) -g --defined-only $@.tmp | awk '{print $$3" mx_"$$3}' > $@.syms
-	$(A64_OBJCOPY) --redefine-syms=$@.syms $@.tmp $@
-	rm -f $@.tmp $@.syms
-
+# Both modes in one object: matmul.s assembled with A64_DUAL (the data the engine
+# reads directly left to mmdual.s), every defined global renamed mf_*, linked
+# with the stubs of mmdual.s.
 $(A64_DDIR)/mf.o: $(A64_MM_DEPS) $(A64_FDIR)/.variant_$(Q8_VARIANT) $(A64_PSTAMP) | $(A64_DDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=0 $(Q8_FAST_DEFSYM) --defsym A64_DUAL=1 $< -o $@.tmp
 	$(A64_NM) -g --defined-only $@.tmp | awk '{print $$3" mf_"$$3}' > $@.syms
@@ -808,7 +802,7 @@ $(A64_DDIR)/mf.o: $(A64_MM_DEPS) $(A64_FDIR)/.variant_$(Q8_VARIANT) $(A64_PSTAMP
 $(A64_DDIR)/mmdual.o: $(A64_DIR)/mmdual.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_DDIR)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_DDIR)/matmul.o: $(A64_DDIR)/mx.o $(A64_DDIR)/mf.o $(A64_DDIR)/mmdual.o
+$(A64_DDIR)/matmul.o: $(A64_DDIR)/mf.o $(A64_DDIR)/mmdual.o
 	$(A64_LD) -r $^ -o $@
 
 $(A64_XDIR)/matmul.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_XDIR)

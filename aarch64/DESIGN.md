@@ -866,16 +866,13 @@ Since December 2026 exact mode is the A5 arithmetic for Q8 and Q4-A5 for Q4 (doc
   in [-127, 127] (what the exporter writes).
 - Unset (the Makefile default): both, in one binary (`build/a64/dual/`,
   `mmdual.s`), chosen at run time with the x86 flags and meanings: `--exact`
-  (default), `--fast`, `--fast-prompt`. `matmul.s` is assembled twice with
+  (default), `--fast`, `--fast-prompt`. `matmul.s` is assembled once with
   `A64_DUAL` (the data the rest of the engine reads directly, `q8b_n`,
-  `q8b_out`, `q8_prefer_mmla`, `q4kb_off`, is left to `mmdual.s`), every
-  defined global renamed `mx_*` / `mf_*`, and `mmdual.s` routes each name the
-  engine takes from `matmul.o`: kernels by the current phase (`mm_prompt`,
-  called where x86 calls `q8_prompt`: prefill start / end / cancel, worker
-  slots, prompt chunks of SCORE / POINT runs), start-up and load-time calls
-  by the mode. `--fast-prompt` keeps the file layout that the exact kernels
-  read: the fast object runs `r2pf512` / `q4r1`, no interleaved copies, no
-  NUMA copy. One-mode builds take only their own mode (other mode flags:
+  `q8b_out`, `q8_prefer_mmla`, `q4kb_off`, is left to `mmdual.s`) and every
+  defined global renamed `mf_*`; `mmdual.s` has a jump for each name the
+  engine takes from `matmul.o`. Its kernels are exact ones, so every mode runs
+  on them; what a mode changes is set at start (`mm_mode_set`: the Q4_K prompt
+  chunks of `q4kb`). One-mode builds take only their own mode (other mode flags:
   exit 1). `make test-dual-a64` checks each mode against the one-mode builds.
 
 Builds (only `matmul.o` depends on the mode; it is assembled per mode into its

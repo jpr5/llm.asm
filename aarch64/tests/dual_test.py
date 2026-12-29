@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The default A64 build carries both matmul builds (aarch64/mmdual.s).
+"""The default A64 build has every mode (aarch64/mmdual.s).
 
 Checks, per model, prompt and thread count:
   1. no flag and --exact give the bytes of the one-mode exact build;

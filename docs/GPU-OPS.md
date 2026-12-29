@@ -2087,7 +2087,7 @@ first one, fast mode in the same session:
 | | 4,096 | 7,153 | 10,355 |
 | | 8,000 | 5,935 | 9,891 |
 
-Writing is as it was, 144 tokens a second with Gemma and 129 with Qwen's two.  Fast mode wrote 151, 189 and 196.
+Writing is as it was: 128 tokens at 138 a second with Gemma, and at 129 with Qwen's two.  Fast mode wrote them at 151, 187 (Qwen3.6) and 194.
 
 All three wrote their recorded answers there.  After each of those questions, after pieces of a text of 1 to 8,000 tokens, and after each token written, the logits were the older kernels', byte for byte.  On the
 emulator every kernel gives the older one's values (`make test-exact-gpu-moe120`), and small files of both families the CPU engine's logits (`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh q35moe`, and

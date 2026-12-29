@@ -96,14 +96,15 @@
 %define HDR_FLAG_Q4_LAYERS  8           ; v3/v4: the 7 per-layer projections are Q4_0 / Q4_K
 %define HDR_FLAG_Q4_EMBED   16          ; v3/v4: tied embedding / LM head is Q4_0
 %define HDR_FLAG_Q4K        32          ; v3/v4: the Q4 layer projections use the Q4_K layout
-%define HDR_FLAG_Q1         64          ; upstream's v4 packed Q1_0 matrices: no kernel here; model_check
-                                        ; refuses the file by its sizes, the UEFI loader by this flag
+%define HDR_FLAG_Q1         64          ; upstream's v4 packed Q1_0 matrices: no kernel here; model_init and
+                                        ; the UEFI loader refuse the file by this flag
 %define HDR_FLAG_Q4_PL      128         ; v3/v4: a group may be Q4_K in some layers only: it has the
                                         ; Q8_0 slot in every layer, Q4_K rows from the slot's start
                                         ; (or Q6_K rows, as in the file) where the layer's u32 says so
                                         ; (Q4C_* of its Q4_K groups | Q4C_* of its Q6_K groups << 4);
                                         ; that u32 starts the last Q4_PL_TAIL bytes of the layer
 %define Q4_PL_TAIL          64
+%define HDR_FLAG_ALL        (HDR_FLAG_TIED_EMB | HDR_FLAG_QK_NORM | HDR_FLAG_FP16_SCALES | HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4_EMBED | HDR_FLAG_Q4K | HDR_FLAG_Q4_PL)
 
 %define HDR_MAGIC           0
 %define HDR_VERSION         4
@@ -145,6 +146,7 @@
 %define HDR_FLAG2_THINK_Q3 16           ; Qwen3's template: --think appends nothing (GGUF qwen3moe)
 %define HDR_FLAG2_KEEP_THINK 32         ; earlier answers keep their think block (GGUF: Ornith 1.5, Qwen3.8)
 %define HDR_FLAG2_EFFORT 64             ; and with thinking on the system turn names the effort (GGUF: Qwen3.8)
+%define HDR_FLAG2_ALL    127            ; an .asmbin file sets no other bit
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180

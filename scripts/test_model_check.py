@@ -47,6 +47,8 @@ MSG_RANGE = "error: a tensor in the model header lies outside the file\n"
 MSG_TOKHDR = "error: tokenizer section header lies outside the file\n"
 MSG_TOK = "error: a tokenizer table lies outside the file\n"
 MSG_TOKOFFS = "error: tokenizer token offsets descend or run past the token bytes\n"
+MSG_FLAGS = "error: model header sets a flag that this engine does not know, or per-layer Q4_K groups without Q4_K layers\n"
+MSG_TAIL = "error: a layer's tail word sets a bit other than those of its Q4_K groups\n"
 MSG_TOKIDS = "error: a token id in the tokenizer tables is outside the vocabulary, or the merge table is full\n"
 
 
@@ -110,8 +112,11 @@ def v4_layer_rows(dim, q4_mask):
     return rows, align64(layer)
 
 
-def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False):
-    """Valid tied v4 model with a single layer; scales are zero until populated."""
+def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False, tail=None):
+    """Valid tied v4 model with a single layer; scales are zero until populated. TAIL: Q4_K groups per
+    layer (every matrix has a Q8_0 slot), and this is the layer's tail word."""
+    if tail is not None:
+        q4_mask, q4k = 0x80, True         # (no bit of the seven)
     dim = 256 if q4k else V4_DIM
     row_embed = (dim >> q4_embed) + (dim >> 4)
     tok = bytearray(64)
@@ -127,13 +132,15 @@ def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False):
         pos = len(tok)
 
     _, layer = v4_layer_rows(dim, q4_mask)
+    if tail is not None:
+        q4_mask, layer = 0, layer + 64
     off_tok = 128
     off_embed = align64(off_tok + len(tok))
     off_layers = align64(off_embed + VOCAB * row_embed)
     off_norm = off_layers + layer
     size = align64(off_norm + dim * 4)
     flags = 1 | 2 | 4 | 8                 # tied, QK-norm, fp16, Q4_LAYERS
-    flags |= (16 if q4_embed else 0) | (32 if q4k else 0)
+    flags |= (16 if q4_embed else 0) | (32 if q4k else 0) | (128 if tail is not None else 0)
     header = struct.pack(
         "<4sIIIIIIIIIffIIIIQQQQQQQI4s", b"ASML", 4, dim, dim, 1, 1, 1, dim, VOCAB, 64,
         1e-6, 1e6, 151645, 151643, HT_SLOTS - 1, flags,
@@ -142,6 +149,8 @@ def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False):
     data = bytearray(size)
     data[:128] = header
     data[off_tok:off_tok + len(tok)] = tok
+    if tail is not None:
+        struct.pack_into("<I", data, off_layers + layer - 64, tail)
     return data
 
 
@@ -207,6 +216,40 @@ class ModelCheckTests(unittest.TestCase):
             with self.subTest(version=version):
                 result = self.run_model(self.base[version])
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_flags_without_a_meaning(self):
+        """A flag that no exporter of this project writes is refused, on x86-64 and ARM64 alike."""
+        for version in (1, 2):
+            flags = get(self.base[version], *HDR["flags"])
+            for bit in (6, 7, 8, 15, 16, 31):
+                with self.subTest(version=version, bit=bit):
+                    self.refused(MSG_FLAGS, self.header("flags", flags | 1 << bit), version)
+        if BINARY.parent.name == "avx1":
+            return                                      # (no Q4_K there)
+        whole = make_asmbin_v4(q4k=True)
+        flags = get(whole, *HDR["flags"])
+        for value in (flags | 64, flags | 256, flags & ~8 | 128, flags & ~32 | 128):
+            with self.subTest(flags=value):
+                data = bytearray(whole)
+                self.header("flags", value)(data)
+                self.wrong(data, MSG_FLAGS)
+
+    def wrong(self, data, message):
+        result = self.run_model(data)
+        self.assertEqual((result.returncode, result.stderr.decode(), result.stdout), (2, message, b""))
+
+    def test_tail_words(self):
+        """The word at a layer's end names its Q4_K groups (bits 0 to 3) and nothing else."""
+        if BINARY.parent.name == "avx1":
+            return
+        for tail in (0, 1, 8, 15):
+            with self.subTest(tail=tail):
+                result = self.run_model(make_asmbin_v4(tail=tail))
+                self.assertEqual(result.returncode, 0, result.stderr)
+        for bit in (4, 5, 6, 7, 8, 9, 12, 31):
+            with self.subTest(bit=bit):
+                self.wrong(make_asmbin_v4(tail=1 << bit), MSG_TAIL)
+                self.wrong(make_asmbin_v4(tail=15 | 1 << bit), MSG_TAIL)
 
     def test_file_shorter_than_header(self):
         for size in (1, 64, 127):

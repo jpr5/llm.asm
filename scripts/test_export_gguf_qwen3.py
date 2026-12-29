@@ -461,8 +461,9 @@ def verify_q1(root, metadata, engine, *, expect_rejection):
     assert dst.read_bytes() == previous and not list(root.glob(f"{dst.name}.tmp*"))
     print("PASS refused non-finite Q1_0 scale without replacing the previous export")
     if engine and expect_rejection:
-        # no Q1_0 kernel in this tree: model_check refuses the file by its sizes
-        diagnostic = b"error: layer_stride is smaller than one layer's tensors"
+        # no Q1_0 kernel in this tree: the engines refuse the file by its flag
+        diagnostic = (b"error: model header sets a flag that this engine does not know, "
+                      b"or per-layer Q4_K groups without Q4_K layers")
         for model in models:
             run = subprocess.run([engine, "-m", str(model), "-t", "1", "-c", "32", "-n", "1",
                                   "--tokens", PROMPT_IDS], capture_output=True, timeout=30)

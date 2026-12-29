@@ -570,9 +570,7 @@ model_init:
     pop     rdi
 %endif
 
-%if ARCH_GG
     mov     dword [rel mi_anon], 0
-%endif
     ; Open .asmbin read-only
     call    sys_openat_ro
     test    rax, rax
@@ -634,9 +632,7 @@ model_init:
     mov     r15, [rel g_ld_img]
     mov     r14, [rel g_ld_imgsz]
     mov     qword [rel g_ld_img], 0
-%if ARCH_GG
     mov     dword [rel mi_anon], 1      ; the image is ours
-%endif
 %if Q6_ON
     call    ld_q6
     cmp     eax, [rel g_gg_q6]
@@ -666,6 +662,15 @@ model_init:
     lea     rax, [rel me_v3_q35q4]
     test    dword [r15 + HDR_FLAGS], HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4_EMBED | HDR_FLAG_Q4K
     jnz     .err_shape
+    ; A file sets no flag that has no meaning (same rules as aarch64/loader.s)
+    cmp     dword [rel mi_anon], 0
+    jne     .flags_ok
+    lea     rax, [rel me_flags]
+    test    dword [r15 + HDR_FLAGS], ~(HDR_FLAG_TIED_EMB | HDR_FLAG_QK_NORM | HDR_FLAG_FP16_SCALES)
+    jnz     .err_shape
+    test    dword [r15 + HDR_FLAGS2], ~HDR_FLAG2_ALL
+    jnz     .err_shape
+.flags_ok:
     ; Shape / layout checks (same order and messages as aarch64/transformer.s, v3 part)
     mov     rdi, r15
     mov     rsi, r14
@@ -692,6 +697,22 @@ model_init:
     jb      .err_bad_hdr
     cmp     eax, ASMBIN_VERSION_V4
     ja      .err_bad_hdr
+    ; A file sets no flag that has no meaning, and per-layer groups with Q4_K
+    ; layers alone (same rules as aarch64/loader.s)
+    cmp     dword [rel mi_anon], 0
+    jne     .flags_ok
+    mov     edx, [r15 + HDR_FLAGS]
+    test    edx, ~HDR_FLAG_ALL
+    jnz     .err_flags
+    test    edx, HDR_FLAG_Q4_PL
+    jz      .flags_ok
+    and     edx, HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4K
+    cmp     edx, HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4K
+    je      .flags_ok
+.err_flags:
+    lea     rax, [rel me_flags]
+    jmp     .err_shape
+.flags_ok:
     mov     r10d, HDR_Q4_MASK_V3        ; where the projection mask is
     cmp     eax, ASMBIN_VERSION_V3
     je      .ver_v3
@@ -2055,6 +2076,24 @@ model_check:
     cmp     [rdi + HDR_LAYER_STRIDE], rax
     lea     rax, [rel me_range]
     ja      .mc_ret
+    ; the layers' tail words: an .asmbin file names its Q4_K groups there and
+    ; no more (gguf.asm writes further bits, into its own image)
+    test    ebp, Q4C_PL
+    jz      .mc_tails_ok
+    cmp     dword [rel mi_anon], 0
+    jne     .mc_tails_ok
+    mov     rdx, [rdi + HDR_OFF_LAYERS]
+    add     rdx, rdi
+    mov     rcx, r12
+.mc_tail:
+    add     rdx, [rdi + HDR_LAYER_STRIDE]
+    test    dword [rdx - Q4_PL_TAIL], ~Q4C_ALL
+    lea     rax, [rel me_tail]
+    jnz     .mc_ret
+    dec     rcx
+    jnz     .mc_tail
+    lea     rax, [rel me_range]
+.mc_tails_ok:
     mov     esi, [rdi + HDR_VOCAB_SIZE]
     imul    rsi, r8                     ; vocab * row_stride(dim) < 2^32 * 2^16
     mov     rdx, [rdi + HDR_OFF_EMBED]
@@ -10659,6 +10698,8 @@ me_hd:     db "error: head_dim must be a multiple of 32", 10, 0
 me_gqa:    db "error: n_heads must be a multiple of n_kv_heads", 10, 0
 me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 32768", 10, 0
 me_vocab:  db "error: vocab_size is too small for the Qwen3 special tokens", 10, 0
+me_flags:  db "error: model header sets a flag that this engine does not know, or per-layer Q4_K groups without Q4_K layers", 10, 0
+me_tail:   db "error: a layer's tail word sets a bit other than those of its Q4_K groups", 10, 0
 me_v3_q35: db "error: this is a Qwen3.5 model file (.asmbin v3 with a layer table); use the qwen35 build (make inference-qwen35)", 10, 0
 me_v3_q4tab: db "error: .asmbin v3 with a uniform layer stride and a 256-byte header: neither a Q4 nor a Qwen3.5 file", 10, 0
 me_q4k:    db "error: Q4 weights need row lengths that are multiples of 64 (Q4_0) or 256 (Q4_K)", 10, 0
@@ -10674,6 +10715,7 @@ me_short:  db "error: model file is shorter than the 128-byte .asmbin header", 1
 %ifndef BARE_METAL
 ; model_check messages
 me_v3_q4:  db "error: this is a Q4 model file (.asmbin v3 with a uniform layer stride); use the default build (make inference)", 10, 0
+me_flags:  db "error: model header sets a flag that this engine does not know, or per-layer Q4_K groups without Q4_K layers", 10, 0
 me_v3_q35q4: db "error: Qwen3.5 model file with Q4 flags, which is not supported", 10, 0
 me_trunc:  db "error: model file is shorter than its header says (truncated or incomplete copy)", 10, 0
 me_tiedhead: db "error: model header sets both tied embeddings and an lm_head offset", 10, 0
@@ -10820,9 +10862,7 @@ g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_T
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
 g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_low: resq 1                       ; ctx_mem_cap: the context asked for, when memory lowered it
-%if ARCH_GG
-mi_anon: resd 1                         ; model_init: the model is gguf_load's image
-%endif
+mi_anon: resd 1                         ; model_init: the model is gguf_load's image, not an .asmbin file
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
 ; the pool's atomic decrements bounce no line other threads read (heads <=

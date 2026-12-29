@@ -526,8 +526,9 @@ The program is `gpu/bm/linux/family.asm`: upstream's `nvrm.o`, which speaks
 the kernel driver's ioctls, under the GPU engine and worker described below.
 It takes the first GPU, by PCI address, that the container may open, one
 per container, and sizes the context by the memory the driver reports free.
-One request at a time, unless you ask for more with `SLOTS`, for example `-e SLOTS=8`
-([which models](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); the server queues the rest. On Kubernetes:
+Up to four requests at a time with Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B, one with the others; each has a
+context of its own.  `-e SLOTS=8` asks for more, `-e SLOTS=1` leaves the
+whole context to one ([which models](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); the server queues the rest. On Kubernetes:
 [docs/kubernetes.md](../docs/kubernetes.md), "NVIDIA GPUs".
 
 Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver

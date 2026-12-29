@@ -1523,7 +1523,7 @@ rows are adjacent in device memory.
 
 `runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Two
 programs use it, for the architectures in `s_sl_archs`: `tieops MODEL slots START P FILE [START P FILE ..]`, and the container's worker when it's started with `--slots N` (`gpu/bm/many.inc`, below).
-The container asks for one slot, so it still runs one request at a time.
+The container asks for four slots (`SLOTS`) with the models that a card has run so: Qwen3's dense ones, gpt-oss-20b, Gemma 4 12B and 26B-A4B (`gpuSlots`).  With the others it asks for one.  A card without such passes has one.
 
 - The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
 - An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request: on its rows, on its part of the caches (`g_st_bytes` apart), and with a

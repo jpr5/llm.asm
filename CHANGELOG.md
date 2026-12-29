@@ -8,6 +8,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 
 **New**
+- **The NVIDIA container answers up to four requests at a time,** without a setting, on an A10G, L4 or L40S: Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B.  The memory for contexts is shared out, so each request can be
+  shorter than before; `SLOTS=1` gives all of it to one again, and `SLOTS=8` takes more requests.  Exact mode's answers are the same alone and beside others.  In fast mode an answer can differ when others are computed with it
+  ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, and in both modes with a context of up to 32,768 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
 

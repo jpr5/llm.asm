@@ -164,6 +164,7 @@ container:
   image_size: the model plus a few MB
   docker_status: tested
   k8s_status: tested
+  aci_status: tested   # with HTTPS, v0.9.0, Dec 28
   docker_gotchas:
     - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine and no server: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` gives you a chat in the terminal."
     - "For embeddings or reranking, run `server-qwen3-embedding-0.6b-q8_0` or `server-qwen3-reranker-0.6b-q8_0` the same way: see [`/v1/embeddings`](#post-v1-embeddings) and [`/v1/rerank`](#post-v1-rerank)."
@@ -222,7 +223,8 @@ endpoints:
     code: |-
       TOKEN=$(openssl rand -hex 24)
       docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
-      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
+      # the model loads first
+      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done
       curl -s http://localhost:8080/v1/embeddings -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"input": ["Paris is the capital of France.", "Berlin is in Germany."], "dimensions": 1024}'
@@ -232,7 +234,8 @@ endpoints:
     code: |-
       TOKEN=$(openssl rand -hex 24)
       docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
-      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
+      # the model loads first
+      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done
       curl -s http://localhost:8080/v1/rerank -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"query": "capital of France", "documents": ["Berlin is in Germany.", "Paris is the capital of France."], "top_n": 1}'
@@ -487,7 +490,8 @@ drafting:
       docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro \
         -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
         -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
-      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # both models load first
+      # both models load first
+      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done
     check_label: "Ask with `temperature` 0 (the default), then count the guesses the big model kept:"
     check: |-
       curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \

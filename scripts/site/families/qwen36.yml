@@ -123,12 +123,12 @@ recipes:
       This also runs the 8-bit file, which no image carries.
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+      API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
         -model models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -model-name qwen3.6-35b-a3b
     gotchas:
       - "One request at a time per engine: a mixture of experts doesn't decode several requests together yet."
       - "The model loads before the server answers; with 25 to 35 GiB to read, give it time."
-      - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer."
+      - "It answers on this machine only. For others to reach it, give it a certificate and its key with `-tls-cert` and `-tls-key`, and put `-listen :8443`: without TLS the token can be read on the way."
 endpoints:
   - path: POST /v1/chat/completions
     status: untested

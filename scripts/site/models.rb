@@ -176,7 +176,7 @@ class Page
       'code' => "git clone --depth 1 https://github.com/jpr5/llm.asm.git\n" \
                 "helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \\\n" \
                 "  --set model=#{row}\n" \
-                "kubectl -n tie rollout status #{kind}/tie --timeout #{p['fetch'] ? '60m' : '15m'}   # #{p['fetch'] ? 'the download and ' : ''}the model load\n" \
+                "# #{p['fetch'] ? 'the download and ' : ''}the model load\nkubectl -n tie rollout status #{kind}/tie --timeout #{p['fetch'] ? '60m' : '15m'}\n" \
                 "TOKEN=$(kubectl -n tie get secret tie -o jsonpath='{.data.api-key}' | base64 -d)\n" \
                 'kubectl -n tie port-forward svc/tie 8080:8080 >/dev/null &',
       'gotchas' => [
@@ -221,7 +221,7 @@ class Page
       'text' => c['docker_text'] || "Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. `API_KEY` is the bearer token.",
       'code' => fetch + "TOKEN=$(openssl rand -hex 24)\n" \
                 "docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{env}#{img['ref']}\n" \
-                "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
+                "# the model loads first\nuntil curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
       'gotchas' => [
         "The tag follows the latest release. To pin one, add its number: `#{img['tag']}-v<release>`. `docker buildx imagetools inspect #{img['ref']}` shows the digest.",
         "`--cpus N` limits the engine too: it runs N threads.",
@@ -462,7 +462,7 @@ class Page
   # Waits for a bare-metal image of the row and asks it. It has HTTPS with a key
   # of its own, which the machine's console names (console: the command that prints it).
   def bm_up(row, console)
-    "until curl -fsk -m 5 https://$HOST:8443/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
+    "# the model loads first\nuntil curl -fsk -m 5 https://$HOST:8443/healthz >/dev/null; do sleep 5; done\n" \
       "# the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late\n" \
       "until K=$(#{console} | sed -n 's/.*key.s SHA-256: \\([0-9a-f]\\{64\\}\\).*/\\1/p' | tail -1); [ -n \"$K\" ]; do sleep 10; done\n" \
       "PIN=$(printf %s $K | xxd -r -p | base64)\n" + bm_probe(row, '$HOST')
@@ -573,7 +573,7 @@ class Page
   def aws_import_recipe(row, b, limited)
     img = "#{r['registry']}:import-$V"
     code = lambda do |arch|
-      "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+      "# the newest release\nV=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")\n" \
       "AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \\\n" \
       "  #{img} #{row} --region us-west-2#{arch ? " --arch #{arch}" : ''})"
     end
@@ -597,7 +597,7 @@ class Page
         "The snapshot is billed to you as EBS snapshot storage. Any other release: put its tag in place of `$V`."
       ],
       'teardown' => "aws ec2 deregister-image --region us-west-2 --image-id $AMI\n" \
-                    "aws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX   # printed by the import"
+                    "# the import printed the snapshot\naws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX"
     }
   end
 
@@ -652,12 +652,12 @@ class Page
     azure_code = lambda do |arch, env|
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
-        "export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv\nexport HTTPS=1\n#{env}" \
+        "# az account show --query id -o tsv\nexport SUBSCRIPTION=your-subscription-id\nexport HTTPS=1\n#{env}" \
         "export TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
         "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
         "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh && rm ud.txt\n" \
-        "until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
-        "./5-http-test.sh     # /healthz, /v1/models, a chat"
+        "# the model loads first\nuntil curl -fsk -m 5 https://$(cat .state/ip):8443/healthz >/dev/null; do sleep 5; done\n" \
+        "# asks for /healthz, /v1/models and a chat\n./5-http-test.sh"
     end
     pub = public_cloud_images?
     # the Azure scripts pick a 4 GiB Arm64 size and an 8 GiB x86-64 one: a row that
@@ -680,7 +680,7 @@ class Page
         "Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.",
         "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group. A size counts against the region's vCPU quota and its family's (4 each on a new subscription)."
       ],
-      'teardown' => './6-cleanup.sh     # deletes the resource group'
+      'teardown' => "# deletes the resource group\n./6-cleanup.sh"
     }
     gcp_code = lambda do |arch, env, type|
       fetch.call(arch) + \
@@ -689,7 +689,7 @@ class Page
         "export TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
         "./0-check.sh #{type} && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
         "USERDATA=$PWD/ud.txt ./3-launch.sh #{type} && rm ud.txt\n" \
-        "./5-http-test.sh     # through an IAP tunnel"
+        "# through an IAP tunnel\n./5-http-test.sh"
     end
     out << gcp_public_recipe(row, b) if pub
     out << {
@@ -707,7 +707,7 @@ class Page
         "`3-launch.sh` gives the instance no external address; the test script reaches it through an IAP tunnel.",
         "Metadata is readable by anyone with read access to the instance."
       ],
-      'teardown' => './6-cleanup.sh     # instances, firewall rule, image, bucket'
+      'teardown' => "# deletes the instances, the firewall rule, the image and the bucket\n./6-cleanup.sh"
     }
     out
   end
@@ -722,11 +722,11 @@ class Page
       docker = {
         'id' => "docker-gpu-#{id}", 'platform' => 'docker', 'title' => "#{g['label']}: Docker, NVIDIA GPU", 'status' => g['docker_status'] || 'untested',
         'text' => "#{g['label']} in a container, on a Linux host with #{g['cards']}, NVIDIA's driver and its container toolkit. The first start downloads the model, #{g['download']}, into the volume `tie-models` and checks its sha256. `API_KEY` turns on the bearer token.",
-        'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+        'code' => "# the newest release\nV=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
                   "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \\\n" \
                   "  #{r['registry']}:gpu-#{g['row']}-$V\n" \
-                  "until curl -fs localhost:8080/readyz >/dev/null; do sleep 5; done   # the download comes first",
+                  "# the download comes first\nuntil curl -fs localhost:8080/readyz >/dev/null; do sleep 5; done",
         'gotchas' => [
           "It starts in fast mode. #{g['exact']}",
           *g['notes'],
@@ -734,7 +734,7 @@ class Page
           "Keep the volume: the next start, and the next release, find the model there.",
           "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
         ],
-        'teardown' => "docker rm -f tie     # and docker volume rm tie-models, to free the disk"
+        'teardown' => "docker rm -f tie\n# this deletes the downloaded model too\ndocker volume rm tie-models"
       }
       next [docker] unless (r['gpu_proof_rows'] || []).include?(g['row'])
       [docker, {
@@ -783,10 +783,10 @@ class Page
       {
         'id' => 'docker-gpu', 'title' => 'Docker, NVIDIA GPU', 'status' => g['docker_status'] || 'untested',
         'text' => "#{label} in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA's driver and its container toolkit. `API_KEY` turns on the bearer token.",
-        'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+        'code' => "# the newest release\nV=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
                   "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{r['registry']}:gpu-#{row}-$V\n" \
-                  "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
+                  "# the model loads first\nuntil curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
         'gotchas' => [
           "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
           "By itself it answers one request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work from v0.8.9 on, `tools` from v0.9.0 on.",

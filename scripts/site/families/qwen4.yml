@@ -68,11 +68,11 @@ recipes:
       On the machine you built on, start the server on both files; `API_KEY` turns on the bearer token.
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+      API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
         -model models/qwen4-35b-a3b.gguf -ple models/qwen4-table.gguf -ctx 8192
     gotchas:
       - "Without `-ple` the server stops and says which file is missing."
-      - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer."
+      - "It answers on this machine only. For others to reach it, give it a certificate and its key with `-tls-cert` and `-tls-key`, and put `-listen :8443`: without TLS the token can be read on the way."
 gpu_large:
   - row: qwen4-35b-a3b-ud-iq4_xs
     model: qwen4-35b-a3b

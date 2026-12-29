@@ -17,12 +17,14 @@ has to go on to its SM120 driver code and kernels by itself.
   mixtures  Qwen3.5's experts in fast mode, and gpt-oss's, Qwen3.5's, Nemotron's and Gemma 4's under test, on such a card (80 SMs, not a DGX Spark's 48):
             every launch of a prompt and of a written token finds its kernel
   opened    gpt-oss on an RTX PRO 4500 (82 SMs) starts by itself, with the launches that ran on the card under test; not on
-            another card nor in confidential mode, and experts in Q8_0 don't take the kernels that no card has run
+            another card nor in confidential mode, and experts in Q8_0 don't take the kernels that no card has run; Gemma 4 26B-A4B
+            and Qwen3.6-35B-A3B on that card, in fast mode with their own programs for a prompt's experts, as under test
 
 make test-gpu-blackwell builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
 """
 import difflib
+import json
 import os
 import re
 import subprocess
@@ -37,6 +39,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 from longer import longer  # noqa: E402
 
 gen_fam_gguf = v.gen_fam_gguf
+import test_real_files  # noqa: E402
 B, G = v.B, os.path.join(v.B, "gpu")
 v.OPS, v.ELF = os.path.join(B, "tieops120"), os.path.join(G, "ops_sm120", "tops.elf")
 GPU = os.path.join(B, "tie-gpu120")
@@ -87,11 +90,14 @@ def opened(td, rng):
         subprocess.run(["sh", os.path.join(v.ROOT, "scripts", "gpu", "trace", "link120.sh"), "ops", exe[name]], check=True, env=dict(os.environ, TRACE_SMS=sms, **more),
                        stdout=subprocess.DEVNULL)
     with open(os.path.join(td, "long.ids"), "w") as f:
-        f.write(",".join(str(30 + i % 900) for i in range(2500)))
+        f.write(",".join(str(30 + i % 800) for i in range(2500)))
     clean = {k: x for k, x in os.environ.items() if k not in ("TIE_FAST", "TIE_EXACT")}
 
-    def go(name, file, env, out):
-        r = subprocess.run([exe[name], file, "ids", "long.ids", "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
+    with open(os.path.join(td, "short.ids"), "w") as f:
+        f.write(",".join(str(30 + i) for i in range(20)))
+
+    def go(name, file, env, out, ids="long.ids"):
+        r = subprocess.run([exe[name], file, "ids", ids, "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
                            env=dict(clean, TIE_MAX_SEQ="4096", **env))
         if r.returncode == 0:
             os.replace(os.path.join(td, "trace.bin"), os.path.join(td, out))
@@ -115,7 +121,37 @@ def opened(td, rng):
             check("gpt-oss, %s mode, %s: does not start" % (mode, other), r.returncode != 0 and "ops_err 0x00000E02" in r.stderr, r.stderr[-300:])
     r = go("an RTX PRO 4500", "oss8.gguf", {}, "d.bin")
     check("gpt-oss with experts in Q8_0, fast mode, an RTX PRO 4500: starts", r.returncode == 0, r.stderr[-300:] if r.returncode else "")
+    with open(os.path.join(v.ROOT, "tests", "exact", "gpu", "real_files.json")) as f:
+        head = json.load(f)["gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"]
+    test_real_files.write(os.path.join(td, "gm26.gguf"), head["keys"], head["tensors"])      # (the real one's shapes, few layers, zeros)
+    with open(os.path.join(td, "q36.gguf"), "wb") as f:
+        f.write(gen_fam_gguf.build_moe36(rng(7)))
+    longer(os.path.join(td, "q36.gguf"), 8192)
+    for name, file, own in (("Gemma 4 26B-A4B", "gm26.gguf", "k_fx_glu_q4g_ge"), ("Qwen3.6-35B-A3B's kind", "q36.gguf", "k_fx_glu_q4g_si")):
+        for mode, env, test in (("fast", {}, {"TIE_FAST": "t"}), ("exact", {"TIE_EXACT": "1"}, {"TIE_EXACT": "t"})):
+            r = go("an RTX PRO 4500", file, env, "c.bin", "short.ids")
+            check("%s, %s mode, an RTX PRO 4500: starts by itself with 20 tokens" % (name, mode), r.returncode == 0, r.stderr[-300:] if r.returncode else "")
+            a, b = go("an RTX PRO 4500", file, env, "a.bin"), go("an RTX PRO 4500", file, test, "b.bin")
+            ok = a.returncode == 0 == b.returncode
+            check("%s, %s mode, an RTX PRO 4500: starts by itself" % (name, mode), ok, "" if ok else (a.stderr + b.stderr)[-400:])
+            if not ok:
+                continue
+            same, said = compare2(exe["an RTX PRO 4500"], td)
+            check("    its launches are those under test", same, said)
+            names = kernels(exe["an RTX PRO 4500"], os.path.join(td, "a.bin"))
+            check("    with its own programs for a prompt's experts, in fast mode alone", names and (own in names) == (mode == "fast"), " ".join(names))
+        for other in ("another card", *(("an RTX PRO 4500 in confidential mode",) if file == "q36.gguf" else ())):
+            r = go(other, file, {}, "c.bin")
+            check("%s, fast mode, %s: does not start" % (name, other), r.returncode != 0, r.stderr[-300:])
+        os.remove(os.path.join(td, file))
     v.OPS = keep
+
+
+def kernels(exe, trace):
+    """a trace's kernels, each once"""
+    out = subprocess.run([sys.executable, "-B", os.path.join(v.ROOT, "scripts", "gpu", "trace", "cmp.py"), exe, trace, exe, trace, "--names"], capture_output=True, text=True, timeout=300).stdout
+    m = re.search(r"^kernels: (.*)$", out, re.M)
+    return m[1].split() if m else []
 
 
 def compare2(exe, td):

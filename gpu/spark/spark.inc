@@ -70,6 +70,7 @@
         .equ    HOW_FEW6, 1024                  // (gpu/arm64: under test in fast mode, a prompt's Q6_K matrices of 1,024 rows or fewer in 16 bits, fast.s)
         .equ    HOW_AHEAD, 256                  // (gpu/arm64: under test, Nemotron's experts' rows fetched ahead into the L2 cache, moe.s)
         .equ    HOW_KEEP, 4096                  // (gpu/arm64: under test, the Q8_0 rows of a mixture's Q5_K, Q6_K and IQ4_XS experts kept beside the model, moe.s)
+        .equ    HOW_EXPERTS, 8192               // (gpu/arm64: under test in fast mode, own programs for a prompt's experts in Q4_K and Q5_K, of Gemma 4 and Qwen3.5 and 3.6, moe.s)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

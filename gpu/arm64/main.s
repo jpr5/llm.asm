@@ -216,7 +216,13 @@ _start:
         tst     w25, w9
         cset    x9, eq
         stg     x9, g_fx
-295:
+295:    ldg     x9, g_gemma                     // Gemma's, Qwen3.5's and 3.6's: under test
+        cmp     w26, #3
+        ccmp    x9, #0, #0, ne
+        b.eq    296f
+        ubfx    x9, x25, #13, #1                // HOW_EXPERTS
+        stg     x9, g_fx
+296:
         cmp     w26, #1                         // the dense Qwens (chips.s's bits 0 and 1): unless HOW says otherwise,
         b.hi    294f                            // what a Spark ran faster
         tst     w25, #HOW_BEFORE

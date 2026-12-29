@@ -4435,6 +4435,7 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 563
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only gpt-oss --how 563
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only gpt-oss-q8 --how 563
+	for m in Gemma-4 Qwen3.6 Qwen3.6-Q4_K_M; do $(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only $$m --how 8243 || exit 1; done
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py keep
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null

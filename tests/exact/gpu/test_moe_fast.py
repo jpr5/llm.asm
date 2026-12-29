@@ -3,11 +3,12 @@
 moe_fast.inc) on the SASS emulator, with and without lists of tokens, and gpt-oss's gate and up with their
 activation: near the contract's reference, nothing written past a row.  Its first hazard ends it (XEMU_SCHED=sm120: a Blackwell build's schedule).
 
-  test_moe_fast.py [mx] [q80] [glu-mx] [glu-q80] [rest]"""
+  test_moe_fast.py [mx] [q80] [q4g] [q5g] [glu-mx] [glu-q80] [glu-q4g-ge] [glu-q4g-si] [rest]"""
 import sys
 
 import numpy as np
 
+import xlayout as XL
 import xtest
 import xemu
 from test_xgptoss import mx_rows, REF_MXFP4, SRC as XSRC
@@ -22,13 +23,75 @@ def mx_plain(rng, n, Kd):
     return ref, dev
 
 
+def q4g_rows(rng, n, Kd):
+    """n rows of a file's Q4_K blocks, as the contract's reference has them and as the file does"""
+    g = XL.q4k_gguf(rng, n, Kd)
+    f = g.reshape(n, Kd // 256, 144)[:, :, :4]
+    f[:] = (rng.random((n, Kd // 256, 2)) * 0.002 + 0.0005).astype(np.float16).view(np.uint8).reshape(f.shape)      # (scales of a usual size)
+    return XL.q4k_ref_rows(g, Kd), np.ascontiguousarray(g.reshape(n, -1))
+
+
+def q5g_rows(rng, n, Kd):
+    """... of its Q5_K blocks, which the contract reads as other rows: their weights as floats"""
+    g = XL.q5k_gguf(rng, n, Kd)
+    b = g.reshape(n, Kd // 256, 176)
+    b[:, :, :4] = (rng.random((n, Kd // 256, 2)) * 0.002 + 0.0005).astype(np.float16).view(np.uint8).reshape(n, Kd // 256, 4)
+    d = b[:, :, :4].copy().view(np.float16).astype(np.float64)
+    sc, mn = XL.k4_scales(b[:, :, 4:16])
+    qs, qh = b[:, :, 48:].reshape(n, -1, 4, 32), b[:, :, 16:48]
+    w = np.zeros((n, Kd // 256, 8, 32))
+    for j in range(8):
+        q = ((qs[:, :, j // 2] >> (4 * (j & 1))) & 15) + 16 * ((qh >> j) & 1)
+        w[:, :, j] = d[:, :, :1] * sc[:, :, j:j + 1] * q - d[:, :, 1:] * mn[:, :, j:j + 1]
+    return w.reshape(n, Kd), np.ascontiguousarray(g.reshape(n, -1))
+
+
+class Floats(Case):
+    """a Case whose reference rows are floats"""
+
+    def __init__(self, L, rng, M, Kd, B, E, used, xmode, rows, _):
+        super().__init__(L, rng, 64, Kd, B, E, used, xmode)
+        self.M, (self.ref, self.dev) = M, rows(rng, E * M, Kd)
+        x = self.q.reshape(self.nrow, -1, 32) * self.s[:, :, None].astype(np.float64)
+        y = x.reshape(self.nrow, Kd) @ self.ref.T                               # [rows in][experts' rows]
+        n = np.arange(B * used)
+        b, e = n // used, self.ids.ravel()
+        self.want = np.stack([y[(i if xmode else b[i]), e[i] * M:(e[i] + 1) * M] for i in n]).astype(np.float32)
+        self.y0 = rng.standard_normal((B * used, M)).astype(np.float32)
+
+
+def gelu(g):
+    """as k_x_geglu's steps have it"""
+    return g / (1 + np.exp(-g * (g * g * np.uint32(0x3d922279).view(np.float32) + np.uint32(0x3fcc422a).view(np.float32))))
+
+
 SRC = XSRC + '%include "moe_fast.inc"\n'
-GLU = {"glu-mx": ("k_fx_glu_mx", (mx_plain, REF_MXFP4)), "glu-q80": ("k_fx_glu_q80", ())}
-KINDS = {"mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ())}
+GLU = {"glu-mx": ("k_fx_glu_mx", (mx_plain, REF_MXFP4)), "glu-q80": ("k_fx_glu_q80", ()),
+       "glu-q4g-ge": ("k_fx_glu_q4g_ge", (q4g_rows, XL.REF_Q4_K)), "glu-q4g-si": ("k_fx_glu_q4g_si", (q4g_rows, XL.REF_Q4_K))}
+KINDS = {"mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ()), "q80a": ("k_fx_q80a", ()), "q4g": ("k_fx_q4g", (q4g_rows, XL.REF_Q4_K)), "q5g": ("k_fx_q5g", (q5g_rows, None))}
 # M, K, B, experts, routes a token, an input row a slot, add: one step and several, odd and even; half a tile of rows; tiles with 1 to 64
 # tokens and more than one of them
 CASES = ((64, 64, 3, 1, 1, 0, 0), (128, 128, 33, 1, 1, 0, 1), (192, 192, 66, 1, 1, 0, 0), (128, 448, 32, 1, 1, 0, 0), (64, 320, 11, 3, 2, 1, 0),
          (192, 576, 40, 5, 4, 0, 0), (128, 256, 90, 2, 2, 0, 1), (128, 2880, 34, 4, 2, 1, 0))
+# ... of Q4_K's blocks of 256
+CASES4 = ((128, 256, 3, 1, 1, 0, 0), (64, 512, 33, 1, 1, 0, 1), (192, 768, 66, 1, 1, 0, 0), (128, 1024, 32, 3, 2, 1, 0), (192, 512, 70, 5, 4, 0, 0), (128, 2816, 40, 4, 2, 0, 1))
+# (the minimums' sums have 11 bits of each factor)
+NEAR = {"q4g": 1e-3, "q5g": 1e-3}
+
+
+AHEAD = "k_fx_q4g", "k_fx_q5g", "k_fx_q80a", "k_fx_glu_q4g"             # their grid has the rows first, and they fetch a later tile's rows
+
+
+def grid(p, name, tiles, rows, groups, later):
+    """the launch's grid; the CTA whose rows each has come into the L2 cache: so many later (moe_ahead.inc)"""
+    if not name.startswith(AHEAD):
+        return tiles, rows, 1
+    p.d(0x1d4, later % rows).d(0x1d8, later // rows).d(0x1dc, tiles if later else 0).d(0x1e0, rows).d(0x1e4, groups)
+    return rows, tiles, 1
+
+
+def regs(name):
+    return 254 if name.startswith(AHEAD) else 244
 
 
 def run(K, c, name, tag, add):
@@ -43,13 +106,13 @@ def run(K, c, name, tag, add):
         words = tiles(cnt, 2)
         x = len(words)
         p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    K.launch(name, (x, (c.M + 127) // 128, 1), 128, p.bytes(), mem, shmem=0x8000, regs=244)
+    K.launch(name, grid(p, name, x, (c.M + 127) // 128, 2, 3 if c.E > 1 else 0), 128, p.bytes(), mem, shmem=0x8000, regs=regs(name))
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(-1, ldy)
     want = c.y0 + c.want if add else c.want
     e = c.dev[:, c.Kd // 2:c.Kd // 2 + c.Kd // 32].reshape(c.E, c.M, -1).max((0, 2)) < 200 if name == "k_fx_mx" else np.full(c.M, True)
     d, w = np.abs(got[:, :c.M] - want)[:, e], np.abs(want)[:, e]        # (without the rows whose scales leave a float's range)
     off = (d.max(0) / w.max(0)).max()                                   # each row of weights by itself: some have subnormal scales
-    ok = bool(off < 2e-6) and bool((got[:, c.M:] == 7.5).all())
+    ok = bool(off < NEAR.get(tag, 2e-6)) and bool((got[:, c.M:] == 7.5).all())
     print("%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d: off by %.1e of the largest%s" % (
         "PASS" if ok else "FAIL", tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add, off, "" if (got[:, c.M:] == 7.5).all() else ", wrote past a row"))
     return ok
@@ -67,9 +130,14 @@ def glu(K, L, name, tag, i, M, Kd, B, E, used, rows):
     ldb = (n + 31) // 32 * 32
     Q, S = mem.zeros(n * M + 64, 0xA5), mem.zeros(4 * ldb * M // 32 + 64, 0xA5)
     p = c.params(mem, Q, M, 0)
-    p.q(0x168, mem.put(np.ascontiguousarray(w[:, 0]))).q(0x1c8, mem.put(np.ascontiguousarray(w[:, 1]))).d(0x188, M).d(0x1c0, M * rs)
-    p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, B).d(0x1bc, 1).q(0x1d0, S).q(0x1d8, mem.put(bg)).q(0x1e0, mem.put(bu)).d(0x1e8, ldb)
-    K.launch(name, (len(words), M // 64, 1), 128, p.bytes(), mem, shmem=0x8000, regs=244)
+    U = mem.zeros(4 * ldb * M // 32 + 64, 0xA5)
+    p.q(0x1f0, U).q(0x168, mem.put(np.ascontiguousarray(w[:, 0]))).q(0x1c8, mem.put(np.ascontiguousarray(w[:, 1]))).d(0x188, M).d(0x1c0, M * rs)
+    p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, B).d(0x1bc, 1).d(0x1e8, ldb)
+    if name.startswith(AHEAD):
+        p.q(0x1f8, S)
+    else:
+        p.q(0x1d0, S).q(0x1d8, mem.put(bg)).q(0x1e0, mem.put(bu))
+    K.launch(name, grid(p, name, len(words), M // 64, 1, i), 128, p.bytes(), mem, shmem=0x8000, regs=regs(name))
     q = mem.get(Q, np.int8, n * M + 64)
     s = mem.get(S, np.float32, ldb * M // 32).reshape(-1, ldb)[:, :n].T
     clean = (q[n * M:].view(np.uint8) == 0xA5).all()
@@ -77,12 +145,19 @@ def glu(K, L, name, tag, i, M, Kd, B, E, used, rows):
     want = np.zeros((n, M), np.float32)
     for r in range(n):
         e, g = int(c.ids[r // used, r % used]), c.want[r, :M].copy()
+        if "q4g" in name:
+            g, up = g.astype(np.float64), c.want[r, M:]
+            want[r] = (gelu(g) if name.endswith("_ge") else g / (1 + np.exp(-g))) * up
+            continue
         L.ref_oai_act(xtest.ptr(g), xtest.ptr(c.want[r, M:].copy()), xtest.ptr(bg[e].copy()), xtest.ptr(bu[e].copy()), M)
         want[r] = g
     want = want.reshape(n, M // 32, 32)
     top = np.abs(want).max(2)
     off = (np.abs(got - want).max(2) / np.maximum(top, 1e-30)).max()        # half a step of 127, and the rounding of the sums
-    ok = bool(off < 0.504 / 127 and np.abs(s - top / 127).max() <= 2e-5 * top.max() and clean)
+    if name.endswith("_si"):                                                # the codes' sums
+        u = mem.get(U, np.float32, ldb * M // 32).reshape(-1, ldb)[:, :n].T
+        clean &= bool(np.allclose(u, q[:n * M].reshape(n, M // 32, 32).sum(2) * s, rtol=1e-6, atol=0))
+    ok = bool(off < (0.8 if "q4g" in name else 0.504) / 127 and np.abs(s - top / 127).max() <= (3e-3 if "q4g" in name else 2e-5) * top.max() and clean)
     print("%s %s M=%d K=%d B=%d E=%d used=%d: at most %.3f of a step off, values up to %.1f%s" % (
         "PASS" if ok else "FAIL", tag, M, Kd, B, E, used, off * 127, top.max(), "" if clean else ", wrote past the rows"))
     return ok
@@ -135,12 +210,12 @@ def main():
             ok &= quant(K, L) & summed(K)
             continue
         if kind in GLU:
-            for i, shape in enumerate(((64, 128, 3, 1, 1), (128, 192, 40, 3, 2), (64, 512, 100, 2, 1), (192, 2880, 9, 5, 4))):
+            for i, shape in enumerate(((64, 256, 3, 1, 1), (128, 512, 40, 3, 2), (64, 1024, 100, 2, 1), (192, 2816, 9, 5, 4)) if "q4g" in kind else ((64, 128, 3, 1, 1), (128, 192, 40, 3, 2), (64, 512, 100, 2, 1), (192, 2880, 9, 5, 4))):
                 ok &= glu(K, L, GLU[kind][0], kind, i, *shape, GLU[kind][1])
             continue
         name, rows = KINDS[kind]
-        for i, (*shape, add) in enumerate(CASES[kind == "mx":]):          # (mx_rows wants four scales a row)
-            ok &= run(K, Case(L, np.random.default_rng(i), *shape, *rows), name, kind, add)
+        for i, (*shape, add) in enumerate(CASES4 if kind in NEAR else CASES[kind == "mx":]):          # (mx_rows wants four scales a row)
+            ok &= run(K, (Floats if kind == "q5g" else Case)(L, np.random.default_rng(i), *shape, *rows), name, kind, add)
     print("moe_fast: %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 

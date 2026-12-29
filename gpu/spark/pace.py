@@ -2,7 +2,7 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --ahead]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --experts | --ahead]
 
 The file is one of ask.py's nine (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
@@ -18,7 +18,8 @@ turn, then a clock on both.  --next: fast mode as it was against
 its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits too, which is the
 engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it was
 against its own programs for a prompt's experts and Q8_0 matrices, which the engine takes; with Qwen's 35Bs both
-modes as they are and with the experts' converted rows kept beside the model, under test (HOW 4147, 4131).  --ahead, Nemotron 3.5 Lightning's alone: exact and
+modes as they are and with the experts' converted rows kept beside the model, under test (HOW 4147, 4131).  --experts, for Gemma 4 26B-A4B, Qwen3.5-35B-A3B
+and Qwen3.6-35B-A3B: fast mode against its own programs for a prompt's experts, under test (HOW 8243), also with their rows fetched ahead into the L2 cache (8499).  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -62,6 +63,8 @@ NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer
         (1075, "but the Q6_K matrices of 1,024 rows in 16 bits"),
         (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
 EXPERTS = ((563, "fast mode as it was"), (51, "its own programs for a prompt's experts and Q8_0 matrices: the engine as it is"), (563, "fast mode as it was, again"), (51, "the engine as it is, again"))
+BLOCKS = ((51, "fast mode"), (8243, "its own programs for a prompt's experts"), (8499, "its own programs, which fetch rows ahead"),
+          (51, "fast mode, again"), (8243, "its own programs, again"), (8499, "its own programs, which fetch rows ahead, again"))
 KEEP = ((51, "fast mode"), (4147, "fast mode, its experts' converted rows kept"), (35, "exact mode"), (4131, "exact mode, its experts' converted rows kept"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
@@ -153,7 +156,7 @@ def graphs(path):
             rows, width, stride = struct.unpack_from("<III", b, at + 48 + (0x18 if k.startswith(("k_matvec_", "q35_k_gemv_")) else 0x28))
             if k == "k_x_route":
                 experts, _, used = struct.unpack_from("<3I", b, at + 48 + 0x18)
-            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80", "k_fx_glu_", "k_fx_mx", "k_fx_q80"))
+            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80", "k_fx_glu_", "k_fx_mx", "k_fx_q")) and k != "k_fx_quant"
             if k.startswith("k_fx_glu_"):                   # (gate and up in one)
                 rows *= 2
             lists = many and struct.unpack_from("<Q", b, at + 48 + 0x48)[0]                      # (the experts' tokens: OP_MOE_GLU)
@@ -198,7 +201,7 @@ def table(title, gs):
 
 def play(folder, path, a):
     global LIMIT, WHOLE
-    JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next else "MEASURED: every run in exact mode wrote the right tokens"
+    JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next or a.experts else "MEASURED: every run in exact mode wrote the right tokens"
     model, questions = ask.model_of(path)
     if a.next and ask.converts(model):
         JOB[4][0] = "MEASURED: every run in exact mode wrote the right tokens"
@@ -215,6 +218,9 @@ def play(folder, path, a):
             say("the kernels", "those under test are for the two Qwen 4B files, --next also for gpt-oss-20b and Qwen's 35Bs")
             return 8
         LIMIT, WHOLE = 150, 1200
+    if a.experts and not ask.blocks(model):
+        say("--experts", "that is for Gemma 4 26B-A4B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B")
+        return 8
     if a.ahead and "Lightning" not in model["file"]:
         say("--ahead", "that is for Nemotron 3.5 Lightning alone")
         return 8
@@ -229,7 +235,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else KEEP if a.next and ask.converts(model) else NEXT if a.next else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else BLOCKS if a.experts else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else KEEP if a.next and ask.converts(model) else NEXT if a.next else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -297,6 +303,7 @@ def options(ap):
     one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
     one.add_argument("--tiles", action="store_true", help="fast mode as it was against the x86-64 engine's kernels and tiles")
     one.add_argument("--next", action="store_true", help="fast mode as it was against its newer kernels")
+    one.add_argument("--experts", action="store_true", help="fast mode against its own programs for a prompt's experts (Gemma 4 26B-A4B, Qwen3.5 and 3.6)")
     one.add_argument("--ahead", action="store_true", help="both modes, and with the experts' rows fetched ahead (Nemotron 3.5 Lightning)")
     one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 

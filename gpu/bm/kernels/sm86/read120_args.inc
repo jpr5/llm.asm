@@ -25,7 +25,7 @@ r8_ran120:                              ; "qwen3" or "qwen35" (bytes 4 to 7), th
 section .text
 
 ; r8_mode(rdi = the file's architecture, ecx = its width, esi = the GPU's SMs, edx = 1 in confidential mode): PM_R8 in
-; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t
+; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t, and for Qwen3.5's mixtures
 global r8_mode
 r8_mode:
     and dword [rel ops_mode],~PM_R8
@@ -40,6 +40,8 @@ r8_mode:
     jmp .q
 .q35:
     and eax,0xffffff
+    cmp eax,'35m'                       ; "qwen35moe": its attention and its delta rule (r8_p_att256, r8_p_delta; its matrices are
+    je .moe                             ; in Q8_0), on an RTX PRO 4500 or with TIE_FAST=t
     cmp eax,'35'
     jne .r
 .q: test edx,edx
@@ -57,6 +59,17 @@ r8_mode:
     je .y
 .n: add r8,12
     jmp .l
+.moe:
+%ifndef FX_OFF                          ; (as moe_fast_args.inc's)
+    test edx,edx
+    jnz .r
+    cmp esi,SMS_4500
+    je .y
+    test dword [rel ops_mode],PM_FTEST
+    jz .r
+%else
+    jmp .r
+%endif
 .y: or dword [rel ops_mode],PM_R8
 .r: ret
 

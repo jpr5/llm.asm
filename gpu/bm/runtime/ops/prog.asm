@@ -520,7 +520,7 @@ ops_probe:
 ; (q35_ran), so ours or no engine's. 2: F32 ssm_alpha alone, in fast mode. 0: none of
 ; these. tie's gpu_check has the same rules, but for the GPU, which it can't know.
 ; A mixture of experts with F32 ssm_alpha is Qwen3.6-35B-A3B's kind: 0 on the GPUs that have
-; run it (q36_sms), in either mode
+; run it (q36_ran), in either mode
 q35_untried:
     push rbx
     push r12
@@ -631,11 +631,18 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
-    cmp dword [rel pack_name],'sm12'    ; (on Blackwell only for a test, however many SMs it has)
-    je .r
+    mov edx,[rel gpu_sm_count]
     cmp dword [rel pack_name],'sm90'
     je .r
-    mov edx,[rel gpu_sm_count]
+    cmp dword [rel pack_name],'sm12'    ; (on Blackwell an RTX PRO 4500 alone, however many SMs another has)
+    jne .t
+    cmp edx,82
+    jne .r
+    cmp qword [rel g_fam_send],0        ; (not in confidential mode)
+    jne .r
+    inc eax
+    ret
+.t:
     lea rcx,[rel q36_sms]
 .l: cmp dword [rcx],0
     je .r

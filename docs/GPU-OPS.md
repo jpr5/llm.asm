@@ -362,8 +362,8 @@ the context (`rows_max`, `rows_fit`), else in shorter ones; exact mode's have 51
 
 The L4's writing, both lines, is from a session of its own, with the rows in one piece. The five recorded answers came out in exact mode on all three.
 
-*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G, an L4 and an L40S
-(`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there on
+*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G, an L4, an L40S
+and [an RTX PRO 4500](#experts-in-4-bits-on-blackwell) (`q36_ran` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran on the first three on
 December 25, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07), and exact mode gave the five
 recorded answers on all three.  `lbench` at the context that
 `CTX_LEN=auto` finds, 128 tokens written, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the
@@ -1820,10 +1820,10 @@ differs from sm86:
 | Qwen3.5-4B | runs | runs |
 | other dense Qwen3, Qwen3.5 | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
-| Qwen3.5-35B-A3B | runs | ran on a card, doesn't start by itself: `TIE_EXACT=t` |
+| Qwen3.5-35B-A3B | runs | runs on an RTX PRO 4500; on another card `TIE_EXACT=t` |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| Nemotron 3.5 Lightning (Q4_0), Gemma 4 26B-A4B (UD-Q4_K_M), gpt-oss-20b (MXFP4) | run on an RTX PRO 4500; on another card `TIE_FAST=t` | run on an RTX PRO 4500; on another card `TIE_EXACT=t` |
-| Qwen3.6-35B-A3B, Qwen4-35B-A3B | ran on a card, doesn't start by itself ([below](#mixtures-on-blackwell)) | the same |
+| Nemotron 3.5 Lightning (Q4_0), Gemma 4 26B-A4B (UD-Q4_K_M), gpt-oss-20b (MXFP4), Qwen3.6-35B-A3B (UD-Q4_K_M) | run on an RTX PRO 4500; on another card `TIE_FAST=t` | run on an RTX PRO 4500; on another card `TIE_EXACT=t` |
+| Qwen4-35B-A3B | ran on a card, doesn't start by itself ([below](#mixtures-on-blackwell)) | the same |
 | Nemotron 3 Nano 4B | the same: `TIE_FAST=t` | the same: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
@@ -1907,8 +1907,8 @@ The first choice was exact mode's after all 96 prompts here too.
 
 <a id="mixtures-on-blackwell"></a>
 **Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
-Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for gpt-oss-20b, which starts by itself on an RTX PRO 4500 (`x_ran120`) and on
-another card with `TIE_FAST=t` or `TIE_EXACT=t` alone.  Qwen3.6-35B-A3B's fast mode takes `TIE_FAST=t` everywhere: upstream's kernels for Q6_K experts are SM86 code, so
+Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for the first three, which start by themselves on an RTX PRO 4500 (`x_ran120`) and on
+another card with `TIE_FAST=t` or `TIE_EXACT=t` alone, but for Qwen3.5-35B-A3B's fast mode.  Upstream's kernels for Q6_K experts are SM86 code, so in Qwen3.6-35B-A3B's fast mode
 the layers that have such experts run them on exact mode's kernels.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`).  The engine for a DGX Spark reads the same models with them in both
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
 
@@ -1950,8 +1950,9 @@ built for this card, as it comes and with 2,048 tokens at once (`-ub 2048`):
 | | 8,000 | 4,916 | 2,277 | 6,351 | 8,452 | | | |
 
 So Lightning and Gemma 4 26B-A4B start by themselves on this card, in both modes: they read as fast as llama.cpp as it comes, or faster, and
-write level with it.  With `-ub 2048` llama.cpp reads 8,000 tokens faster than TIE with both.  Qwen3.5-35B-A3B's fast mode starts as before.
-gpt-oss-20b starts by itself since it has [kernels of its own for prompts](#gpt-oss-prompts-on-blackwell), which this table doesn't have yet.
+write level with it.  With `-ub 2048` llama.cpp reads 8,000 tokens faster than TIE with both.
+This table is older than fast mode's own kernels for [gpt-oss's prompts](#gpt-oss-prompts-on-blackwell) and for [the experts of Gemma and of Qwen's two 35Bs](#experts-in-4-bits-on-blackwell).  With them
+those four read faster, and as fast as llama.cpp or faster, so gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B start by themselves there in both modes too.
 Everything else in the table reads more slowly than llama.cpp and takes `TIE_FAST=t` or `TIE_EXACT=t`.  llama.cpp's readings of 512 tokens
 of gpt-oss and Qwen3.6 spread by 7 to 8%.
 
@@ -2005,14 +2006,59 @@ A DGX Spark ran them the same day with its own engine (driver 580.196.07, chunks
 | 4,096 | 5,394 | 4,075 | 2,733 | 5,291 |
 
 It wrote 81 to 84 tokens a second, as before and as llama.cpp did.  The KL divergence was at most 8.4e-03 on the four recorded questions.  Attention's matrices ran at 31 to
-32 T products/s, the experts' at 17 to 19.  Qwen's and Gemma's experts (Q4_K, Q8_0) don't use them.
+32 T products/s, the experts' at 17 to 19.
 `make test-exact-gpu-moe120` has them on the emulator (`test_moe_fast.py`), and `PACK=sm120 sh scripts/gpu/test_fast_prompts.sh` small gpt-oss files.
+
+<a id="experts-in-4-bits-on-blackwell"></a>
+**Gemma 4's and Qwen's experts in fast mode.**  The same way of working for a prompt's experts in the file's own Q4_K and Q5_K blocks (`moe_fast.inc`), for chunks of 128 tokens or more:
+
+- `k_fx_glu_q4g_ge` and `k_fx_glu_q4g_si`: gate, up and the activation in one launch, GELU for Gemma 4, SiLU for Qwen3.5 and 3.6.
+- `k_fx_q4g`, `k_fx_q5g`: a down matrix in Q4_K or Q5_K, read as it is in the file.  Gemma's, which are Q8_0 rows on the card, take `k_fx_q80a`.
+- The blocks of both formats have a minimum besides their scale.  What it takes off a sum goes through the tensor cores as numbers with 11 bits of precision, for two steps of 64 weights at a time.  Each
+  factor is rounded to that first.
+- While a tile is computed, the rows of the one that runs about 80 tiles later come into the L2 cache, as [on the L40S](#mixture-of-experts-ops-14-16).
+
+All three models take them by themselves on an RTX PRO 4500, on another Blackwell card with `TIE_FAST=t` alone, and not in confidential mode.  Exact
+mode never does.  Dense Q8_0 matrices keep their kernel in this engine.  Qwen's two also take the attention and the delta rule of [the 4B models](#prompts-in-8-bits-on-blackwell).
+
+Tokens read a second with Gemma 4 26B-A4B (UD-Q4_K_M) on a g7.2xlarge (RTX PRO 4500, driver 595.112.13), December 28, 2026, with the engine by itself (`tieops`, `TIE_FAST=t`).  At 512 and 4,096 ours are
+means of two medians.  llama.cpp v1.2.0's are means of five:
+
+| tokens | fast mode | fast mode with exact mode's kernels | exact mode | llama.cpp | `-ub 2048` |
+|---|---|---|---|---|---|
+| 512 | 8,453 | 6,748 | 5,828 | 6,531 | 6,539 |
+| 4,096 | 8,710 | 7,236 | 4,019 | 6,206 | 7,421 |
+| 8,000 | 7,579 | 6,383 | | 5,998 | 7,200 |
+
+It wrote 151 tokens a second, as before and as llama.cpp did.  With 130 tokens at once it read 3,877, and 3,221 with the older kernels.  Without `TIE_FAST=t` it read 4,096 tokens at 8,696.  Exact mode wrote the recorded tokens of the four
+questions.  Fast mode's scores were at most 2.2e-02 from exact mode's there, as KL divergence, with either set of kernels.  But one question alone, the long one, is of 128 tokens or more and takes the new ones:
+5.5e-06 at most with them, 7.9e-07 without.  After 96 pieces of a text, cut anywhere and without a chat format, the median was 2.0e-03 and the mean 0.53, with the older
+kernels 1.3e-03 and 0.33, and the first token was another one than exact mode's after 13 and 10 of them.  With Qwen3.6-35B-A3B it was exact mode's after all 96, with either set.  Gate, up and the activation took 16.6 of the
+61.3 ms of a chunk of 512 tokens, and the down matrices 11.3.  With the older kernels it was 28.6 and 16.8 of 79.1.
+
+Qwen's two on the same machine, told that the card has 31,000 MiB (`TIE_FREE_MB=31000`), so that they read chunks of up to 2,048 tokens:
+
+| model | tokens | fast mode | fast mode with the older kernels | exact mode | llama.cpp | `-ub 2048` |
+|---|---|---|---|---|---|---|
+| Qwen3.6-35B-A3B, UD-Q4_K_M | 512 | 7,651 | 6,215 | 3,702 | 6,952 | 6,893 |
+| | 4,096 | 9,752 | 6,735 | 4,015 | 6,610 | 8,683 |
+| | 8,000 | 9,308 | 5,855 | | 6,377 | 8,449 |
+| Qwen3.5-35B-A3B, Q4_K_M | 512 | 8,268 | 6,627 | 3,734 | 6,754 | 6,806 |
+| | 4,096 | 10,304 | 6,922 | 4,037 | 6,553 | 8,640 |
+| | 8,000 | 9,823 | 6,009 | | 6,297 | 8,381 |
+
+With 130 tokens at once they read 3,490 and 3,832, and 3,101 and 3,466 with the older kernels.  Without `TIE_FAST=t` they read 512 and 4,096 tokens at 7,672 and 9,830, and at 8,232 and 10,171.  They wrote 187 to 189 and 194 to 196 tokens a second, llama.cpp 182 and 181.  Exact mode wrote the recorded
+tokens of all their questions.  Fast mode wrote the same ones.  Its KL divergence from exact mode there was at most 2.4e-02 with Qwen3.6, and 1.2e-02 with three of Qwen3.5's four questions.  With the fourth, the long one, it was
+8.2e-03 after the prompt and up to 0.93 at one of the 24 tokens written; with the older kernels it was 1.0e-02 and up to 1.4.  Use exact mode where that matters.
+
+What ran there is the engine by itself.  The container hasn't run Qwen's two with these kernels, and no RTX PRO 6000 and no DGX Spark has run them.  The Spark's engine has them behind a switch
+([gpu/arm64](../gpu/arm64/README.md)).  `make test-exact-gpu-moe120` has these kernels on the emulator, and `make test-gpu-blackwell` checks which cards start with them.
 
 Gemma's fast mode against its exact mode, on chat answers and articles, one token at a time: a mean KL divergence of 0.003 and 0.007.  llama.cpp's float
 logits are 0.002 and 0.007 from the exact ones there.
 
 **Exact mode** starts for the architectures that have run in it on such a card,
-`qwen3` (with the embedding and the reranking model) and `qwen35`, on an RTX PRO 4500 also Nemotron 3.5 Lightning, Gemma 4 26B-A4B and gpt-oss-20b, and refuses
+`qwen3` (with the embedding and the reranking model) and `qwen35`, on an RTX PRO 4500 also Nemotron 3.5 Lightning, Gemma 4 26B-A4B, gpt-oss-20b, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B, and refuses
 every other file (`p_x_k256` in `kernels/sm86/exact_args.inc`; `TIE_EXACT=t`
 takes them all).  tie-exact/0.2 ran on one card, an RTX PRO 6000 Blackwell Server
 Edition in an ordinary Google Cloud g4-standard-48, driver 610.43.02 (the open

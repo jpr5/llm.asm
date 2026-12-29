@@ -48,7 +48,8 @@ import (
 type nitroDevice struct {
 	sim  transport.TPM
 	fake *nitrotest.TPM
-	pcr  func(cmd []byte) []byte // an answer in place of the TPM's to what the GPU image asks about PCR 15, or nil
+	pcr  func(cmd []byte) []byte          // an answer in place of the TPM's to what the GPU image asks about PCR 15, or nil
+	own  func(cmd []byte) ([]byte, error) // the index's commands to sim too: its answer if it refuses, else nil (image_lockout_qemu_test.go)
 }
 
 func (d nitroDevice) Send(cmd []byte) ([]byte, error) {
@@ -65,6 +66,11 @@ func (d nitroDevice) Send(cmd []byte) ([]byte, error) {
 	case tpm2.TPMCCNVRead, tpm2.TPMCCNVWrite:
 		if binary.BigEndian.Uint32(cmd[14:]) == 0x01000000 {
 			to = d.fake.RM()
+		}
+	}
+	if d.own != nil && to != d.sim {
+		if r, err := d.own(cmd); r != nil || err != nil {
+			return r, err
 		}
 	}
 	return to.Send(cmd)

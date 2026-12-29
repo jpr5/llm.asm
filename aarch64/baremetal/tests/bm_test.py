@@ -1113,7 +1113,8 @@ def start_go(args, model, threads, port, extra=()):
     cmd = [args.go_server, "--listen", "127.0.0.1:%d" % port, "--engine", args.linux,
            "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads),
            "-exact", "-no-api-key"] + list(extra)
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # (PROMPT_CACHE=off: the image keeps no prompt for the next request, and its usage has no cached_tokens)
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, PROMPT_CACHE="off"))
     end = time.time() + 120
     while time.time() < end:
         try:

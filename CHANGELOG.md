@@ -22,6 +22,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - NVIDIA container with `SLOTS` above 1: where the context would be under 8,192 tokens for each request, there are fewer slots, and the engine says how many.  Until now it went down to 2,048 tokens.  A smaller `CTX_LEN` keeps the slots ([docs](docs/GPU-OPS.md#the-context-by-itself)).
 
 **Fixed**
+- **NVIDIA container with `SLOTS` above 1, fast mode: the engine could stop** ("no answer from the GPU in 30 s", Xid 13 in the host's log), and everybody's answers ended with an error.  It took a prompt that had one token left to read, while others
+  were being answered.  Exact mode wasn't seen to, and one slot, which is the default in the releases so far, can't.
 - **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, which is the default, weren't affected.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 

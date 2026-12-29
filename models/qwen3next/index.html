@@ -138,12 +138,12 @@ build/a64/asm-llm -m models/qwen/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -p &quo
     <h3 id="server" class="notoc">Your own server <span class="badge warn">needs verification</span></h3>
     <p>On the machine you built on, start the server on the model file; <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
   -model models/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -model-name qwen3-next-80b-a3b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>One request at a time per engine.</li>
       <li>Loading 48.5 GB takes one to two minutes (1 min 42 s on an r7i.4xlarge from EBS); <code>/readyz</code> answers 503 until then.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer.</li>
+      <li>It answers on this machine only. For others to reach it, give it a certificate and its key with <code>-tls-cert</code> and <code>-tls-key</code>, and put <code>-listen :8443</code>: without TLS the token can be read on the way.</li>
     </ul>
   </section>
     </div>

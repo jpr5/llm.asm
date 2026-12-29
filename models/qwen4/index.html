@@ -130,11 +130,13 @@ tie build models/qwen4-gpu.gguf --ple models/qwen4-gpu-table.gguf --name qwen4-g
   <section class="recipe">
     <h3 id="docker-gpu-qwen4-35b-a3b" class="notoc">Qwen4-35B-A3B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
     <p>Qwen4-35B-A3B (4-bit) in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 32.0 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
-    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <div class="cmd multi"><pre class="snippet"><code># the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-qwen4-35b-a3b-ud-iq4_xs-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the download comes first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
       <li>By itself it takes as long a context as fits on the card, up to 32,768 tokens, which an L40S holds. <code>-e CTX_LEN=32768</code> asks for as much on an A10G or L4.</li>
@@ -142,7 +144,9 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the dow
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
       <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
     </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie
+# this deletes the downloaded model too
+docker volume rm tie-models</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-aws" data-platform="aws">
@@ -164,11 +168,11 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the dow
     <h3 id="server" class="notoc">Your own server <span class="badge warn">needs verification</span></h3>
     <p>On the machine you built on, start the server on both files; <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
   -model models/qwen4-35b-a3b.gguf -ple models/qwen4-table.gguf -ctx 8192</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>Without <code>-ple</code> the server stops and says which file is missing.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer.</li>
+      <li>It answers on this machine only. For others to reach it, give it a certificate and its key with <code>-tls-cert</code> and <code>-tls-key</code>, and put <code>-listen :8443</code>: without TLS the token can be read on the way.</li>
     </ul>
   </section>
     </div>

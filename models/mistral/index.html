@@ -138,7 +138,8 @@ build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> is the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-mistral-7b-instruct-v0.3-q8_0
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-mistral-7b-instruct-v0.3-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-mistral-7b-instruct-v0.3-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
@@ -168,7 +169,8 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
     <div class="cmd multi"><pre class="snippet"><code>git clone --depth 1 https://github.com/jpr5/llm.asm.git
 helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
   --set model=mistral-7b-instruct-v0.3-q8_0
-kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
+# the model load
+kubectl -n tie rollout status deployment/tie --timeout 15m
 TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
 kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">

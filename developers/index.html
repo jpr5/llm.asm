@@ -404,8 +404,9 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
       <p class="cloud-intro">On a Linux host with an A10G, L4 or L40S, NVIDIA's driver and its container toolkit, pull the container for Qwen3-4B, or put <code>qwen3.5-4b</code> in the tag for Qwen3.5-4B.  <code>TIE_EXACT=1</code> is exact mode; leave it out for the faster one.</p>
       <div class="console">
         <div class="cmd">
-          <pre tabindex="0"><code id="gpu-run">V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' \
-  https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+          <pre tabindex="0"><code id="gpu-run"># the newest release
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' \
+  https://github.com/jpr5/llm.asm/releases/latest)")
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 \
   -e API_KEY=$TOKEN -e TIE_EXACT=1 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V</code></pre>

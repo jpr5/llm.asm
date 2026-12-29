@@ -229,7 +229,8 @@ tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \
   <div class="cmd multi"><pre class="snippet"><code>IMAGE=$(docker load -i build/tie/my-model/my-model-server.oci.tar | sed -n &#39;s/^Loaded image: //p&#39;)
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name my-model -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done
 curl -s localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Give me one tip for better sleep.&quot;}], &quot;max_tokens&quot;: 64}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>

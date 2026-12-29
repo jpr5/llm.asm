@@ -164,7 +164,8 @@ build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> is the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-gemma-4-12b-it-q4_k_m-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
@@ -191,34 +192,42 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
   <section class="recipe">
     <h3 id="docker-gpu-gemma-4-26b-a4b-it" class="notoc">Gemma 4 26B-A4B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
     <p>Gemma 4 26B-A4B (4-bit) in a container, on a Linux host with an A10G, L4, L40S or RTX PRO 4500 Blackwell, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 16.9 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
-    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <div class="cmd multi"><pre class="snippet"><code># the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gemma-4-26b-a4b-it-ud-q4_k_m-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the download comes first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
       <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
       <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
     </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie
+# this deletes the downloaded model too
+docker volume rm tie-models</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
     <h3 id="docker-gpu-gemma-4-31b-it" class="notoc">Gemma 4 31B (4-bit): Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
     <p>Gemma 4 31B (4-bit) in a container, on a Linux host with an L40S, the only card that runs it, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 18.3 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
-    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <div class="cmd multi"><pre class="snippet"><code># the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gemma-4-31b-it-q4_k_m-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the download comes first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
       <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
       <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
     </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie
+# this deletes the downloaded model too
+docker volume rm tie-models</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-k8s" data-platform="k8s">
@@ -228,7 +237,8 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the dow
     <div class="cmd multi"><pre class="snippet"><code>git clone --depth 1 https://github.com/jpr5/llm.asm.git
 helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
   --set model=gemma-4-12b-it-q4_k_m
-kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
+# the model load
+kubectl -n tie rollout status deployment/tie --timeout 15m
 TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
 kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">

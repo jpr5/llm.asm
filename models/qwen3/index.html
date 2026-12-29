@@ -189,7 +189,8 @@ build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> is the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3-0.6b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
@@ -202,10 +203,12 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   <section class="recipe">
     <h3 id="docker-gpu" class="notoc">Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
     <p>Qwen3-4B (4-bit) in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA&#39;s driver and its container toolkit. <code>API_KEY</code> turns on the bearer token.</p>
-    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <div class="cmd multi"><pre class="snippet"><code># the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code> and <code>logit_bias</code> work from v0.8.9 on, <code>tools</code> from v0.9.0 on.</li>
@@ -225,7 +228,8 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <div class="cmd multi"><pre class="snippet"><code>git clone --depth 1 https://github.com/jpr5/llm.asm.git
 helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
   --set model=qwen3-0.6b-q8_0
-kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
+# the model load
+kubectl -n tie rollout status deployment/tie --timeout 15m
 TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
 kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
@@ -328,9 +332,11 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
   <section class="recipe">
     <h3 id="aws-import" class="notoc">AWS, your own AMI </h3>
     <p>For any release in any region, this makes a private AMI in your own account: for a release older than the ten that stay public, for a region other than us-west-2 without a copy, or to run only an AMI you made from the signed raw image. The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above.</p>
-    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="aws-import-arm64-tab" aria-controls="aws-import-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64 (Graviton)</button><button type="button" role="tab" id="aws-import-amd64-tab" aria-controls="aws-import-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64 (Intel)</button></div><div class="arch-panel" id="aws-import-arm64" data-arch="arm64"><p class="cmd-label">arm64 AMI, for Graviton: <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="aws-import-arm64-tab" aria-controls="aws-import-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64 (Graviton)</button><button type="button" role="tab" id="aws-import-amd64-tab" aria-controls="aws-import-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64 (Intel)</button></div><div class="arch-panel" id="aws-import-arm64" data-arch="arm64"><p class="cmd-label">arm64 AMI, for Graviton: <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code># the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
-  ghcr.io/jpr5/tie:import-$V qwen3-0.6b-q8_0 --region us-west-2)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="aws-import-amd64" data-arch="amd64"><p class="cmd-label">x86-64 AMI, for Intel and AMD: <span class="badge warn">needs verification</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+  ghcr.io/jpr5/tie:import-$V qwen3-0.6b-q8_0 --region us-west-2)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="aws-import-amd64" data-arch="amd64"><p class="cmd-label">x86-64 AMI, for Intel and AMD: <span class="badge warn">needs verification</span></p><div class="cmd multi"><pre class="snippet"><code># the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
   ghcr.io/jpr5/tie:import-$V qwen3-0.6b-q8_0 --region us-west-2 --arch amd64)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
@@ -342,7 +348,8 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
       <li>The snapshot is billed to you as EBS snapshot storage. Any other release: put its tag in place of <code>$V</code>.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 deregister-image --region us-west-2 --image-id $AMI
-aws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX   # printed by the import</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# the import printed the snapshot
+aws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
     <h3 id="aws-gpu" class="notoc">AWS, NVIDIA GPU <span class="badge ok">verified</span></h3>
@@ -361,7 +368,8 @@ ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \
 aws ec2 wait instance-running --region us-west-2 --instance-ids $ID
 HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \
   --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(aws ec2 get-console-output --region us-west-2 --instance-id $ID --latest --query Output --output text | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -380,7 +388,8 @@ ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \
 aws ec2 wait instance-running --region us-west-2 --instance-ids $ID
 HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \
   --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(aws ec2 get-console-output --region us-west-2 --instance-id $ID --latest --query Output --output text | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -402,7 +411,7 @@ curl -sk --pinnedpubkey &quot;sha256//$PIN&quot; https://$HOST:8443/v1/chat/comp
     </div>
     <div class="platform-panel" id="stand-azure" data-platform="azure">
   <section class="recipe">
-    <h3 id="aci" class="notoc">Azure Container Instances <span class="badge warn">needs verification</span></h3>
+    <h3 id="aci" class="notoc">Azure Container Instances <span class="badge ok">verified</span></h3>
     <p>The quickest way onto Azure. One container, a public IP, billed per second.</p>
     <div class="cmd multi"><pre class="snippet"><code># once per subscription
 az provider register --namespace Microsoft.ContainerInstance --wait
@@ -498,7 +507,8 @@ az vm create -g tie -n tie --size Standard_D2pls_v7 \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term &amp;&amp; rm ud.txt
 HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
 az vm boot-diagnostics enable -g tie -n tie
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(az vm boot-diagnostics get-boot-log -g tie -n tie | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -516,7 +526,8 @@ az vm create -g tie -n tie --size Standard_D2as_v7 \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term &amp;&amp; rm ud.txt
 HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
 az vm boot-diagnostics enable -g tie -n tie
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(az vm boot-diagnostics get-boot-log -g tie -n tie | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -544,15 +555,18 @@ cosign verify-blob $F --bundle $F.sigstore.json \
   --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
-export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv
+# az account show --query id -o tsv
+export SUBSCRIPTION=your-subscription-id
 export HTTPS=1
 export TOKEN=$(openssl rand -hex 24)
 # ud.txt has the token in it, for you alone
 install -m 600 /dev/null ud.txt &amp;&amp; echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
 ./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh &amp;&amp; rm ud.txt
-until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="azure-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD): <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code># the newest release
+# the model loads first
+until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz &gt;/dev/null; do sleep 5; done
+# asks for /healthz, /v1/models and a chat
+./5-http-test.sh</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="azure-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD): <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code># the newest release
 V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 F=tie-qwen3-0.6b-q8_0-$V-amd64.img.gz
 curl -fLO https://github.com/jpr5/llm.asm/releases/download/$V/$F -fLO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sigstore.json
@@ -560,7 +574,8 @@ cosign verify-blob $F --bundle $F.sigstore.json \
   --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
-export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv
+# az account show --query id -o tsv
+export SUBSCRIPTION=your-subscription-id
 export HTTPS=1
 export ARCH=x64
 export TOKEN=$(openssl rand -hex 24)
@@ -568,15 +583,18 @@ export TOKEN=$(openssl rand -hex 24)
 install -m 600 /dev/null ud.txt &amp;&amp; echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
 ./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh &amp;&amp; rm ud.txt
-until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
-./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
+# the model loads first
+until curl -fsk -m 5 https://$(cat .state/ip):8443/healthz &gt;/dev/null; do sleep 5; done
+# asks for /healthz, /v1/models and a chat
+./5-http-test.sh</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
       <li>Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served <code>/healthz</code> and refused requests without the token. The chat check through <code>5-http-test.sh</code> has not run with these exact commands yet.</li>
       <li>x86-64: we ran these commands on the 0.6.1 release&#39;s Qwen3-0.6B file on a Standard_D2s_v7 (Intel, 2 vCPU) in westus2: <code>/healthz</code> answered 50 s after <code>az vm create</code> started (most of it the first read of the model from the new disk; 5 s on a restart), then <code>5-http-test.sh</code> passed (401 without the token, a chat answer, a streamed one), and <code>az vm stop</code> reached the image 1.5 s after the command (<code>7-stop-test.sh</code>). D2as_v7 (AMD) has run these scripts with an image built from main.</li>
       <li>Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.</li>
       <li><code>LOCATION</code> (default westus2), <code>RG</code> and <code>VM_SIZE</code> can be set the same way as <code>SUBSCRIPTION</code>, or in <code>config.local.sh</code> next to the scripts. Everything goes into one resource group. A size counts against the region&#39;s vCPU quota and its family&#39;s (4 each on a new subscription).</li>
     </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # deletes the resource group</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code># deletes the resource group
+./6-cleanup.sh</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-gcp" data-platform="gcp">
@@ -642,7 +660,8 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt &amp;&amp; rm ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -658,7 +677,8 @@ gcloud compute instances create tie --zone us-central1-a --machine-type n2-stand
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt &amp;&amp; rm ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -692,7 +712,8 @@ export TOKEN=$(openssl rand -hex 24)
 install -m 600 /dev/null ud.txt &amp;&amp; echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh c4a-standard-4 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
 USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4 &amp;&amp; rm ud.txt
-./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="gcp-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on an n2-standard-2 (Intel): <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code># the newest release
+# through an IAP tunnel
+./5-http-test.sh</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="gcp-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on an n2-standard-2 (Intel): <span class="badge ok">verified</span></p><div class="cmd multi"><pre class="snippet"><code># the newest release
 V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 F=tie-qwen3-0.6b-q8_0-$V-amd64.img.gz
 curl -fLO https://github.com/jpr5/llm.asm/releases/download/$V/$F -fLO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sigstore.json
@@ -707,14 +728,16 @@ export TOKEN=$(openssl rand -hex 24)
 install -m 600 /dev/null ud.txt &amp;&amp; echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh n2-standard-2 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
 USERDATA=$PWD/ud.txt ./3-launch.sh n2-standard-2 &amp;&amp; rm ud.txt
-./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
+# through an IAP tunnel
+./5-http-test.sh</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
       <li>The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.</li>
       <li>x86-64: we ran these commands on the 0.6.1 release&#39;s Qwen3-0.6B file on an n2-standard-2 (Intel, 2 vCPU) in us-central1-a: <code>3-launch.sh</code> returned in 26 s and <code>5-http-test.sh</code> passed through the IAP tunnel (401 without the token, a chat answer, a streamed one); the image listened 5 to 7 s after the firmware started it, the model read in 4 to 6.5 s. <code>gcloud compute instances stop</code> reached the image as the power button (<code>7-stop.sh</code>), and after a start it answered <code>/healthz</code> again in 18 s. Qwen3-4B&#39;s image has run on N2, C3, C4, N4 and C4D, and the scripts pick the boot disk each one takes: Hyperdisk on C4, N4 and C4D.  Qwen3-4B runs on a c4-standard-2, which has 7 GB of memory.</li>
       <li><code>3-launch.sh</code> gives the instance no external address; the test script reaches it through an IAP tunnel.</li>
       <li>Metadata is readable by anyone with read access to the instance.</li>
     </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # instances, firewall rule, image, bucket</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code># deletes the instances, the firewall rule, the image and the bucket
+./6-cleanup.sh</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
     <h3 id="gcp-gpu" class="notoc">Google Cloud, NVIDIA L4 <span class="badge warn">needs verification</span></h3>
@@ -731,7 +754,8 @@ gcloud compute instances create tie --zone us-central1-a --machine-type g2-stand
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt &amp;&amp; rm ud.txt
 HOST=$(gcloud compute instances describe tie --zone us-central1-a \
   --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
-until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+# the model loads first
+until curl -fsk -m 5 https://$HOST:8443/healthz &gt;/dev/null; do sleep 5; done
 # the key of its HTTPS, from the console, which only your account can read; it can be a few minutes late
 until K=$(gcloud compute instances get-serial-port-output tie --zone us-central1-a 2&gt;/dev/null | sed -n &#39;s/.*key.s SHA-256: \([0-9a-f]\{64\}\).*/\1/p&#39; | tail -1); [ -n &quot;$K&quot; ]; do sleep 10; done
 PIN=$(printf %s $K | xxd -r -p | base64)
@@ -806,7 +830,8 @@ gcloud compute firewall-rules delete tie-8443 --quiet</code></pre><button type="
     <p>OpenAI embeddings, from the <code>server-qwen3-embedding-0.6b-q8_0</code> image: 1,024 numbers per input, unit length; <code>dimensions</code> keeps the first N (32 to 1,024). Qwen recommends <code>Instruct: {task}\nQuery: {text}</code> for queries and plain text for documents. Remove any other <code>tie</code> container first: <code>docker rm -f tie</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done
 curl -s http://localhost:8080/v1/embeddings -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: [&quot;Paris is the capital of France.&quot;, &quot;Berlin is in Germany.&quot;], &quot;dimensions&quot;: 1024}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -816,7 +841,8 @@ curl -s http://localhost:8080/v1/embeddings -H &quot;Authorization: Bearer $TOKE
     <p>From the <code>server-qwen3-reranker-0.6b-q8_0</code> image: how relevant each document is to a query, best first (<code>relevance_score</code>, from 0 to 1). <code>top_n</code> keeps the best N; <code>instruction</code> replaces the default task. Remove any other <code>tie</code> container first: <code>docker rm -f tie</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first
+# the model loads first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done
 curl -s http://localhost:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -945,7 +971,8 @@ TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro \
   -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
   -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # both models load first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+# both models load first
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <p class="cmd-label">Ask with <code>temperature</code> 0 (the default), then count the guesses the big model kept:</p><div class="cmd multi"><pre class="snippet"><code>curl -s localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Explain in three sentences why the sky is blue.&quot;}],&quot;max_tokens&quot;:128,&quot;temperature&quot;:0}&#39;

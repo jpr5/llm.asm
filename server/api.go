@@ -438,6 +438,8 @@ type parsedChat struct {
 	effort       string      // the reasoning effort, for templates that have one
 	receipt      *receiptRun // nil: none asked for
 	model        string
+	openEnd      bool   // the request names no length, so its time can end the answer (timeUp)
+	sent         uint32 // tokens of the answer so far
 }
 
 // cut: a reply token's bytes as the client gets them
@@ -634,7 +636,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if maxGen == 0 {
 		maxGen = 8192
 	}
-	maxTokens := min(int64(s.cfg.DefaultMaxTokens), maxGen)
+	maxTokens, openEnd := min(int64(s.cfg.DefaultMaxTokens), maxGen), true
 	param := "max_tokens"
 	mt := req.MaxTokens
 	if req.MaxCompletionTokens != nil {
@@ -644,7 +646,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		if *mt < 1 || *mt > maxGen {
 			return nil, badRequest(param, "invalid_value", "%s must be between 1 and %d", param, maxGen)
 		}
-		maxTokens = *mt
+		maxTokens, openEnd = *mt, false
 	}
 	temp := s.cfg.DefaultTemperature
 	if req.Temperature != nil {
@@ -779,7 +781,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		segs = BuildPromptFor(info, msgs, think)
 	}
 	p := &parsedChat{
-		date: date, effort: effort,
+		date: date, effort: effort, openEnd: openEnd,
 		gen: GenRequest{
 			Segments: segs, MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
@@ -849,6 +851,21 @@ func newID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return "chatcmpl-" + hex.EncodeToString(b[:])
+}
+
+// timeUp: an answer whose request names no length and whose time is over ends there, as at its length
+// (finish_reason "length"), with what it has: the length is the server's choice, and an error would throw
+// the text away. A receipt then names the tokens that there are as the most asked for: the same request
+// with that length gives the same answer. One with a length of its own gets the 504, as before.
+func (p *parsedChat) timeUp(ctx context.Context, r *http.Request, done *Done, err, over error) {
+	if err != nil || over != nil || done.Stop != stopCancelled || !p.openEnd || p.sent == 0 ||
+		!errors.Is(ctx.Err(), context.DeadlineExceeded) || r.Context().Err() != nil {
+		return
+	}
+	done.Stop, done.NGen = stopMaxTokens, p.sent // (not those that came after the cancel)
+	if p.receipt != nil {
+		p.receipt.r.Settings.MaxTokens = p.sent
+	}
 }
 
 // engineFailure maps a Generate error to an HTTP error.
@@ -1207,6 +1224,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
+		p.sent++
 		n := len(b)
 		if p.tools != nil {
 			n += callCost(p.tools.next)
@@ -1229,6 +1247,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return over
 	})
 	release() // the answer is in memory: a slow client must not hold the engine
+	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
 		info.promptTokens, info.genTokens = int(done.NPrompt), int(done.NGen)
@@ -1433,6 +1452,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
+		p.sent++
 		if p.tools != nil {
 			// a stream keeps the calls for the receipt, and white space until more follows
 			if over = ans.take(2*len(b) + 2*callCost(p.tools.next)); over != nil {
@@ -1460,6 +1480,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return nil
 	})
 	release() // the rest goes from memory
+	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
 		info.promptTokens, info.genTokens = int(done.NPrompt), int(done.NGen)

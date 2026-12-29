@@ -181,7 +181,7 @@ licence:
 limits:
   - No bare-metal image yet (the bare-metal server has no `/v1/systemone`).
   - About 8,000 bytes of state and questions per request.
-  - "Context: 4,096 tokens, less where the free memory holds less. `CTX_LEN` lowers it."
+  - "Context: 4,096 tokens, less where the memory holds less. `CTX_LEN` lowers it."
   - "Our numbers are for the 8-bit model TIE runs, not Kev's full-precision original; the server README measures the difference."
   - "`/v1/systemone/permute` and `/v1/systemone/separate` from Kev's server are not implemented."
   - Kev-0.8B, Kev-9B and Kev-27B are not shipped.

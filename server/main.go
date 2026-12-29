@@ -57,6 +57,7 @@ type Config struct {
 	ShutdownTimeout    time.Duration
 	StartupTimeout     time.Duration
 	startupSet         bool // StartupTimeout was given (startupTimeout)
+	ctxSet             bool // CtxLen was given
 	CancelTimeout      time.Duration
 	WriteTimeout       time.Duration
 	MaxBodyBytes       int64
@@ -207,12 +208,12 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	proxies := os.Getenv("TRUSTED_PROXIES")
 	fs.StringVar(&proxies, "trusted-proxies", proxies, "load balancers in front, as addresses or ranges with commas between them (10.0.0.0/8,192.0.2.7): their X-Forwarded-For says which client a request is from, for the turns that clients take when the queue is full. Without it all that comes from one address is one client (env TRUSTED_PROXIES)")
 	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
-	str(&c.PromptCache, "prompt-cache", "PROMPT_CACHE", keepByKey, "for whom a GPU keeps the start of a prompt, so that the next message of a chat is answered sooner: key (requests with the same prompt_cache_key), token (also those without a key: everyone with the token can then find out, by the time an answer takes, how others' prompts begin) or off")
+	str(&c.PromptCache, "prompt-cache", "PROMPT_CACHE", keepByToken, "for whom a GPU keeps the start of a prompt, so that the next message of a chat is answered sooner: token (all requests with the same token and client certificate, or without either from the same address: they can find out, by the time an answer takes, how each other's prompts begin, unless they send a prompt_cache_key of their own), key (only requests with a prompt_cache_key) or off")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
-	num(&c.CtxLen, "ctx", "CTX_LEN", 8192, "context length (KV cache) in tokens; auto: the model's own; the engine lowers any context to the model's own and to what the free memory holds of its KV cache, and READY and /v1/models report it")
+	num(&c.CtxLen, "ctx", "CTX_LEN", 0, "context length (KV cache) in tokens; 0 or auto: as long as the memory allows for every slot at once, up to the model's own; a number is lowered to the model's own and to what the free memory holds of its KV cache; READY and /v1/models report it. Not given, with -workers above 1 or a draft model: 8192, since several engines load at once and none sees what the others will take")
 	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
@@ -220,7 +221,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&answers, "answer-memory", "ANSWER_MEMORY", 0, "bytes that all answers together may keep in memory until their clients have them; one answer may take a quarter of it, or 64 MiB if that is more, and one client half (0 = 256 MiB, or an eighth of the container's memory if that is less)")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
-	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
+	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 4096, "max_tokens when the request has none; such an answer also ends, as at its length, when request-timeout is over")
 	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "Retry-After seconds on 503 and 429")
 	flt(&c.DraftPMin, "draft-p-min", "DRAFT_P_MIN", 0.6, "the draft stops proposing at a token it gives a probability below this (0..1; 0 = always DRAFT_K tokens)")
 	flt(&c.DefaultTemperature, "default-temperature", "DEFAULT_TEMPERATURE", 0, "temperature when the request has none (0 = greedy, as the CLI)")
@@ -236,6 +237,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	// environment for the numeric settings, before flags override them
 	for name, p := range ints {
 		if v, ok := os.LookupEnv(name); ok {
+			if name == "CTX_LEN" && v == "" { // as not given: an image's or a chart's empty setting
+				continue
+			}
+			c.ctxSet = c.ctxSet || p == &c.CtxLen
 			n, err := atoiAuto(name, v)
 			if err != nil {
 				return c, false, fmt.Errorf("%s=%q: %v", name, v, err)
@@ -268,6 +273,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	c.startupSet = c.startupSet || given["startup-timeout"]
+	if c.ctxSet = c.ctxSet || given["ctx"]; !c.ctxSet && (c.Workers > 1 || c.DraftModel != "") {
+		c.CtxLen = severalCtx
+	}
 	if err := emptyProtection(c, given); err != nil {
 		return c, false, err
 	}
@@ -356,9 +364,6 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 			return c, false, fmt.Errorf("api-key-file: %v", err)
 		}
 		c.APIKey = key
-	}
-	if c.PromptCache == keepByToken && c.APIKey == "" && c.TLSClientCA == "" {
-		return c, false, errors.New("prompt-cache=token (PROMPT_CACHE) needs a token or client certificates: without them everyone would share what is kept")
 	}
 	if strings.ContainsAny(c.APIKey, " \t\r\n") {
 		return c, false, errors.New("api-key must not contain blanks or line breaks")
@@ -807,6 +812,10 @@ func main() {
 	}
 	log.Info("stopped")
 }
+
+// severalCtx is the context of several engines on one machine (workers, a draft model) when none is
+// asked for: they load side by side, so what is free when one of them looks isn't its to take.
+const severalCtx = 8192
 
 // atoiAuto is strconv.Atoi, and "auto" for CTX_LEN is 0 (the engine's -c auto).
 func atoiAuto(name, s string) (int, error) {

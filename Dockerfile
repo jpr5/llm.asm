@@ -190,8 +190,8 @@ ENTRYPOINT ["/server"]
 # downloads the pinned file (MODEL_URL, MODEL_SHA256, MODEL_SIZE) into
 # /models on first start and checks it (server/fetch.go): for a model too
 # large to carry in an image. PLE_*: the second file of a Qwen4 model, its
-# PLE table, fetched the same way. CTX_LEN: the image's default context,
-# the server's own. Mount a volume on /models to keep it:
+# PLE table, fetched the same way. CTX_LEN: the image's default context;
+# empty: the server's own, as long as the memory allows. Mount a volume on /models to keep it:
 #   docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models IMAGE
 FROM tools AS fetchdir
 RUN mkdir -p /models /fetch-licenses \
@@ -208,7 +208,7 @@ ARG PLE_FILE=""
 ARG PLE_URL=""
 ARG PLE_SHA256=""
 ARG PLE_SIZE=""
-ARG CTX_LEN=8192
+ARG CTX_LEN=""
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm

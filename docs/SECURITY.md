@@ -212,21 +212,22 @@ Container (`server/`):
   ([server/README.md](../server/README.md#clients-take-turns)). It doesn't hold
   against somebody with many addresses, and a request that runs isn't stopped:
   the others wait until one of them ends. Test: `TestOneClientCantKeepOthersOut`.
-- What one client's prompt leaves for the next (`prompt_cache_key`, NVIDIA
+- What one client's prompt leaves for the next (`PROMPT_CACHE`, on by default in the NVIDIA
   container): how long an answer takes, or a count in it, could tell how somebody else's prompt
   begins. So a prompt's start is used again only for the same owner: the
   token, the client certificate and the key of the request, hashed under a
-  key that the server draws when it starts. Without an owner nothing is kept; with another
-  one the GPU gets the same launches as after a start, and the answer names no
-  cache. A kept start ends at a whole chunk (fast mode) or a multiple of 128 tokens (exact
-  mode), so a guess must be right for that many tokens at once to show anything. An address is no owner. With `NO_API_KEY=1` a key of less than 32
-  characters doesn't count. What shows still: one's own prompt was dropped,
+  key that the server draws when it starts. All who have the one token are one owner unless
+  they send a key: they can find out how each other's last prompt begins by guessing it, and
+  `PROMPT_CACHE=key` or `off` ends that ([server/README.md](../server/README.md#the-next-message-of-a-chat)).
+  For another owner the GPU gets the same launches as after a start, and the answer counts
+  no cached tokens. A kept start ends at a whole chunk (fast mode) or a multiple of 128 tokens (exact
+  mode), so a guess must be right for that many tokens at once to show anything. With `NO_API_KEY=1` the client's address counts too, unless the key has 32
+  characters or more. What shows still: one's own prompt was dropped,
   so somebody asked something in between, which the queue shows too. And `/metrics`
   adds up all requests' tokens and prompt times, so whoever may read it before and after somebody's
   request sees that it was read quickly; with `NO_API_KEY=1` and no client
   certificates that is everybody. Whoever knows
-  the token and guesses a key can ask how that chat begins, and with
-  `PROMPT_CACHE=token` everyone with the token can. Tests: `TestOwnerOf`, `TestPromptCacheKey`,
+  the token and guesses a key can ask how that chat begins. Tests: `TestOwnerOf`, `TestPromptCacheKey`, `gpu/vfio/cache_default_test.py`,
   `gpu/vfio/state_test.py`.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's

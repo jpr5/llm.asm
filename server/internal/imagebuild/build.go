@@ -222,15 +222,27 @@ func Shown(s string) string {
 	return m[1] + m[2][strings.LastIndex(m[2], "@")+1:] + m[3]
 }
 
+// download is a client for a model file's address. Where that leads isn't told the address, which can have
+// a signature in it that opens the file.
+func download() *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			req.Header.Del("Referer")
+			if len(via) >= 10 {
+				return errors.New("it redirects without end")
+			}
+			return nil
+		}}
+}
+
 // Download gets a file, which has to have this sha256.
 func Download(address, sum, to string) error {
-	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute}}
 	req, err := http.NewRequest("GET", address, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "tie-build")
-	resp, err := c.Do(req)
+	resp, err := download().Do(req)
 	if x := new(url.Error); errors.As(err, &x) { // it has the whole address, or the one that was led to
 		err = fmt.Errorf("%s: %v", Shown(address), x.Err)
 	}

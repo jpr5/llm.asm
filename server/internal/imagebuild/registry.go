@@ -57,6 +57,10 @@ func newRegistry(name string, login bool) (*registry, error) {
 		Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second,
 		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			req.Header.Del("Referer") // an upload's address can have a signature in it
+			if req.URL.Host != via[0].URL.Host {
+				req.Header.Del("Authorization") // net/http keeps it for a host below the first
+			}
 			if len(via) >= 10 {
 				return errors.New("it redirects without end")
 			}
@@ -133,10 +137,22 @@ func (r *registry) do(method, address string, header map[string]string, size int
 			return resp, nil
 		}
 		resp.Body.Close()
+		if from := resp.Request.URL.Host; from != r.at() { // storage that the registry sent us on to
+			return nil, final{fmt.Errorf("%s sends its client on to %s, which wants a login of its own: it gets none", r.host, from)}
+		}
 		if err := r.authorize(resp.Header.Get("WWW-Authenticate")); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// loginHosts are the registries whose login goes to another host than their own.
+var loginHosts = map[string]string{"docker.io": "auth.docker.io", "registry.gitlab.com": "gitlab.com", "registry.digitalocean.com": "api.digitalocean.com"}
+
+// loginAt: the registry's login may go to this host: its own, the one that is known for it, or
+// the one that the user names.
+func (r *registry) loginAt(host string) bool {
+	return host == r.at() || host == loginHosts[r.host] || host == os.Getenv("TIE_REGISTRY_LOGIN_AT")
 }
 
 // authorize gets what the registry's challenge asks for.
@@ -163,6 +179,9 @@ func (r *registry) authorize(challenge string) error {
 	u, err := url.Parse(p["realm"])
 	if !strings.EqualFold(kind, "bearer") || err != nil || !r.mayAsk(u) {
 		return fmt.Errorf("%s asks for a login that tie doesn't know", r.host)
+	}
+	if user != "" && !r.loginAt(u.Host) {
+		return final{fmt.Errorf("%s wants its login sent to another host, %s, and tie doesn't know that the two belong together.  If they do: TIE_REGISTRY_LOGIN_AT=%s", r.host, u.Host, u.Host)}
 	}
 	q := u.Query()
 	if p["service"] != "" {

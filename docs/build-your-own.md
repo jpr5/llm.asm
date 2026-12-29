@@ -75,7 +75,7 @@ tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
 | `--raw amd64-attest` | the disk for confidential VMs, AMD SEV-SNP and Intel TDX ([ATTESTATION.md](ATTESTATION.md)) |
 | `--form raw` | the disks alone, without the container images |
 | `--ami` | also a private AMI of each disk in your account, by the AWS CLI (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`).  The disk passes through the bucket, and is deleted there afterwards.  For `arm64`, `amd64` and the disks of `--gpu` |
-| `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
+| `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`, which goes to that registry alone (one that takes logins at another host: name it in `TIE_REGISTRY_LOGIN_AT`); without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--out DIR` | another folder than `build/tie/NAME/` |
 | `--skip-reference` | no reference answer |
 | `--engine FILE`, `--server FILE` | programs that you compiled, in place of the release's ([below](#an-engine-that-you-changed)) |

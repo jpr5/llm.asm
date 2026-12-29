@@ -310,7 +310,9 @@ kind, the row and the engine version:
   `server-kev-0.8b-q8_0-v0.1.0`, moving tags `server-kev-0.8b-q8_0` and
   `server-kev-0.8b`. There is no `eval-kev-*` image.
 - There is no `latest`: an image without a model in its tag does not exist.
-- The moving tags are set by `promote.sh` only after the digest verifies.
+- The moving tags are set by `promote.sh` only after the digest verifies, and
+  after the release is out: the workflow's `promote` job, one release at a time.
+  Two releases that run side by side can't put them back to the older one.
 - Nothing moves back.  What follows the newest release (the moving tags,
   GitHub's "latest", the Compute Engine image family) stays where it is while a
   release with a higher number is published: a fix release of an older line,
@@ -318,7 +320,8 @@ kind, the row and the engine version:
   isn't "latest", and a Compute Engine image in no family.  Azure's `latest` and
   Helm take the highest version by themselves.  `newest-release.sh` asks GitHub
   each time, right before a tag, "latest" or a family would move, and stops the
-  job when it gets no answer.
+  job when it gets no answer.  An image goes into no family either while a newer
+  release's image is in it, also if that release isn't out yet.
 - A version is the engine's. New weights for an old engine version (a
   re-export, another upstream revision) need a new version; the version
   tag is not reused.

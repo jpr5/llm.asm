@@ -301,6 +301,7 @@ case "$*" in
 "compute project-info describe "*) cat "$STUB/gcloud.quotas" 2>/dev/null || exit 1 ;;
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
+"compute images update "*) [ ! -f "$STUB/gcloud.later" ] || cp "$STUB/gcloud.later" "$STUB/gcloud.images" ;;
 "projects describe "*) cat "$STUB/gcloud.number" 2>/dev/null || exit 1 ;;
 # one object: its bytes and its generation. $STUB/gcs.early: another writer's are there right after the upload;
 # $STUB/gcs.swap: they come while the image is made
@@ -1150,6 +1151,13 @@ eu-west-1 tie-$ROW-v0.5.0-amd64 ami-eu-west-1" ]
 	rm "$STUB/gcs.swap"; echo nothing-fails > "$STUB/fail"; unset NEWEST
 	rm "$STUB/fail"; gp
 	check "publish-gcp: the newest release: in its family" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
+	printf 'v0-4-9\nv0-5-0\n' > "$STUB/gcloud.images"; gp
+	check "publish-gcp: older releases' images in the family: in it, too" sh -c "[ $_rc -eq 0 ] && grep -q -- '--family tie-qwen3-0-6b-q8-0-amd64 ' '$STUB/calls' && ! grep -q 'clear-family' '$STUB/calls'"
+	printf 'v0-4-9\nv0-10-0\n' > "$STUB/gcloud.images"; gp
+	check "publish-gcp: the family has a newer release's image, which isn't out yet: in no family" sh -c "[ $_rc -eq 0 ] && ! grep -q -- '--family' '$STUB/calls' && ! grep -q 'images/family' '$RX.gcp.txt'"
+	rm "$STUB/gcloud.images"; echo v0-10-0 > "$STUB/gcloud.later"; gp
+	check "publish-gcp: one came there at the same time: out of the family again" sh -c "[ $_rc -eq 0 ] && grep -q 'images update tie-qwen3-0-6b-q8-0-v0-5-0-amd64 --clear-family ' '$STUB/calls' && ! grep -q 'images/family' '$RX.gcp.txt'"
+	rm "$STUB/gcloud.images" "$STUB/gcloud.later"
 	printf 'v0.5.0\nv0.10.0\n' > "$STUB/gh.releases"; gp
 	check "publish-gcp: a newer release is out: made" sh -c "[ $_rc -eq 0 ] && grep -q 'images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64' '$STUB/calls'"
 	check "publish-gcp: a newer release is out: in no family" calls_lack "--family"

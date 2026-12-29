@@ -176,6 +176,22 @@ class Publish(unittest.TestCase):
             self.assertTrue(runs(r, ref="branch", tag_jobs=True, dry="true"), r)
 
 
+    def test_the_moving_tags_come_after_publish_one_release_at_a_time(self):
+        needs, cond = publish_job(name="promote")
+        n = {"cancelled": False, "github.ref_type": "tag", "needs.plan.result": "success", "needs.publish.result": "success"}
+        self.assertEqual(needs, ["plan", "publish"])
+        self.assertTrue(evaluate(cond, n))
+        for r in ("failure", "cancelled", "skipped"):
+            self.assertFalse(evaluate(cond, dict(n, **{"needs.publish.result": r})))
+        self.assertFalse(evaluate(cond, dict(n, **{"github.ref_type": "branch"})))
+        with open(WORKFLOW, encoding="utf-8") as f:
+            parts = re.split(r"\n  ([\w-]+):\n", f.read())
+        jobs = {j: "\n" + t for j, t in zip(parts[1::2], parts[2::2])}
+        self.assertEqual([j for j, t in jobs.items() if "promote.sh" in "".join(x for x in t.split("\n") if not x.lstrip().startswith("#"))], ["promote"])
+        for j, group in (("promote", "moving-tags"), ("publish", "publish-release")):
+            self.assertRegex(jobs[j], r"\n    concurrency:.*\n      group: %s\n      cancel-in-progress: false\n" % group)
+
+
 class Plan(unittest.TestCase):
     def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", cc="", fails=False, forms=None):
         with open(WORKFLOW, encoding="utf-8") as f:

@@ -1865,6 +1865,18 @@ model_free:
         str     x10, [x9]
         .endm
 
+// this layer's steering of a buffer, if it has any (steer.inc). Clobbers what steer_vec does
+.macro  TF_STEER place, buf
+        ldr     x9, [sp, #TF_L]
+        ADDR    x10, (g_steer_tab + \place)
+        ldr     x1, [x10, x9, lsl #3]
+        cbz     x1, 804f
+        ldr     x0, [x19, #\buf]
+        ldr     x2, [x19, #CTX_DIM]
+        bl      steer_vec
+804:
+.endm
+
         .type transformer_forward, %function
 transformer_forward:
         adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc), gpt-oss (2:
@@ -2179,6 +2191,7 @@ transformer_forward:
         bl      tp_matmul_q8_0
 
 .Ltf_attn_residual:
+        TF_STEER STEER_ATT, CTX_BUF_XB
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
@@ -2236,12 +2249,14 @@ transformer_forward:
         ldr     x4, [x19, #CTX_HIDDEN_DIM]
         bl      tp_matmul_q8_0
 2:
+        TF_STEER STEER_FFN, CTX_BUF_XB
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
 
 .Ltf_next_layer:
+        TF_STEER STEER_OUT, CTX_BUF_X
         ldr     x9, [sp, #TF_L]
         add     x9, x9, #1
         str     x9, [sp, #TF_L]
@@ -2592,6 +2607,16 @@ tfb_setup:
 .macro  SLOTP reg, field
         ldr     \reg, [x19, #(\field - TFB_LO)]
 .endm
+// steering of this sequence's buffer (steer.inc): g_steer_in, g_steer_out
+.macro  PH_STEER which, buf
+        ADDR    x9, \which
+        ldr     x1, [x9]
+        cbz     x1, 804f
+        SLOTP   x0, \buf
+        ldr     x2, [x20, #CTX_DIM]
+        bl      steer_vec
+804:
+.endm
 
 // tfb_phase_range(x3 s0, x4 s1): tfb_phase_one for s in [s0, s1)
         .type tfb_phase_range, %function
@@ -2679,16 +2704,20 @@ tfb_phase_one:
         ldr     x1, [x20, #CTX_DIM]
         b       .Lph_quant
 .Lph_res_in:
+        PH_STEER g_steer_in, CTX_BUF_XB
         SLOTP   x0, CTX_BUF_X
         SLOTP   x1, CTX_BUF_XB
         ldr     x2, [x20, #CTX_DIM]
         bl      vec_add_avx2
+        PH_STEER g_steer_out, CTX_BUF_X
         b       .Lph_in
 .Lph_res_fin:
+        PH_STEER g_steer_in, CTX_BUF_XB
         SLOTP   x0, CTX_BUF_X
         SLOTP   x1, CTX_BUF_XB
         ldr     x2, [x20, #CTX_DIM]
         bl      vec_add_avx2
+        PH_STEER g_steer_out, CTX_BUF_X
         SLOTP   x0, CTX_BUF_X
         SLOTP   x1, CTX_BUF_X
         ldr     x2, [x20, #CTX_FINAL_NORM_PTR]
@@ -2699,6 +2728,7 @@ tfb_phase_one:
         ldr     x1, [x20, #CTX_DIM]
         b       .Lph_quant
 .Lph_post:
+        PH_STEER g_steer_in, CTX_BUF_XB
         SLOTP   x0, CTX_BUF_X
         SLOTP   x1, CTX_BUF_XB
         ldr     x2, [x20, #CTX_DIM]
@@ -3591,6 +3621,16 @@ tfb_verify:
         .endif
 .endm
 
+// this layer's steering, or 0, for the phase that comes (steer.inc)
+.macro  TB_STEER place, which
+        ldr     x9, [x19, #CTX_N_LAYERS]
+        sub     x9, x9, x28
+        ADDR    x10, (g_steer_tab + \place)
+        ldr     x9, [x10, x9, lsl #3]
+        ADDR    x10, \which
+        str     x9, [x10]
+.endm
+
         .type transformer_forward_batch, %function
 transformer_forward_batch:
         stp     x29, x30, [sp, #-TB_FRAME]!
@@ -3972,6 +4012,7 @@ transformer_forward_batch:
         ldrb    w9, [x27, #LT_NOFFN]            // Nemotron-H: a mixer with no FFN block (its
         cbnz    w9, .Ltb_ffn_done               // output goes in with PH_RES_IN / PH_RES_FIN)
         Q4_TB   1, 9101f
+        TB_STEER STEER_ATT, g_steer_in          // for PH_POST
         mov     x0, #PH_POST
         PROF_B
         TRC_B   (TRC_K_PH+PH_POST)
@@ -4034,6 +4075,8 @@ transformer_forward_batch:
         PROF_E 0
         TRC_E   TRC_K_DOWN
 .Ltb_ffn_done:
+        TB_STEER STEER_FFN, g_steer_in          // for PH_RES_IN, PH_RES_FIN
+        TB_STEER STEER_OUT, g_steer_out
         add     x27, x27, #LT_STRIDE
         subs    x28, x28, #1
         b.eq    2f
@@ -7745,3 +7788,4 @@ g_q6split: .skip 8                              // ... its first Q6_K row (at g_
         .include "inkling.inc"
         .include "qwen4.inc"
         .include "state.inc"
+        .include "steer.inc"

@@ -488,6 +488,12 @@
 .equ LT_WT_DOWN,            123         //   down_proj
 .equ LT_WT_V,               124         //   v_proj when it is a matrix of its own (slot LT_V_SLOT), else LT_WT_FUSED
 .equ LT_WT_FUSED,           0xFF
+// --steer (steer.inc): g_steer_flags, and where a place's table lies in g_steer_tab
+.equ STEER_RELU,            1           // a negative part stays
+.equ STEER_ADD,             4           // h + alpha * write, and nothing is read
+.equ STEER_OUT,             0           // the stream after the layer
+.equ STEER_FFN,             256 * 8     // what the FFN adds to it
+.equ STEER_ATT,             512 * 8     // what the attention adds to it
 .equ LT_NOFFN,              125         // byte: 1 = no FFN block after the mixer (Nemotron-H)
 .equ LT_V_SLOT,             8           // slot of a separate v_proj (free in a full-attention layer)
 // W_proj of a Qwen3.5 layer in a GGUF file whose runs have different weight types in the engine

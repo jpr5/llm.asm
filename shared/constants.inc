@@ -756,3 +756,10 @@
 %define Q4_MAX_HC           8
 %define Q4_MAX_PH           32          ; PLE heads ((ngram - 1) * per)
 %define Q4_MAX_NG           8
+
+; --steer (steer.inc): g_steer_flags, and where a place's table lies in g_steer_tab
+%define STEER_RELU          1           ; a negative part stays
+%define STEER_ADD           4           ; h + alpha * write, and nothing is read
+%define STEER_OUT           0           ; the stream after the layer
+%define STEER_FFN           (256 * 8)   ; what the FFN adds to it
+%define STEER_ATT           (512 * 8)   ; what the attention adds to it

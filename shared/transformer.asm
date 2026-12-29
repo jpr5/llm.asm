@@ -81,6 +81,14 @@ extern f_2m64                           ; 2^-64
 %define Q4X_ON 1
 %endif
 %endif
+; STEER_ON: steering (steer.inc), the Linux engine for Qwen3
+%define STEER_ON 0
+%ifndef QWEN35
+%ifndef BARE_METAL
+%undef STEER_ON
+%define STEER_ON 1
+%endif
+%endif
 %if Q4X_ON
 extern g_q4k                            ; gguf.asm: a Qwen4 file's keys (qwen4.inc)
 %endif
@@ -3168,6 +3176,44 @@ kv_discard:
 ; compute_logits = 2 stops after the final RMSNorm and leaves the normed
 ; vector in buf_x
 ; ----------------------------------------------------------------------------
+%if STEER_ON
+; this layer's steering of a buffer, if it has any (steer.inc)
+%macro TF_STEER 2                       ; place, CTX_BUF_*
+    mov     rax, [rsp + 16]
+    lea     rsi, [rel g_steer_tab + %1]
+    mov     rsi, [rsi + rax * 8]
+    test    rsi, rsi
+    jz      %%none
+    mov     rdi, [rbx + %2]
+    mov     rdx, [rbx + CTX_DIM]
+    call    steer_vec
+%%none:
+%endmacro
+; the steering of row r14 of a buffer (r14 = its offset), in bb_j_norm
+%macro BB_STEER 2                       ; g_steer_in or g_steer_out, CTX_BB_*
+    mov     rsi, [rel %1]
+    test    rsi, rsi
+    jz      %%none
+    mov     rdi, r14
+    add     rdi, [rbx + %2]
+    mov     rdx, [rbx + CTX_DIM]
+    call    steer_vec
+%%none:
+%endmacro
+; for the sum that comes: layer %1's records of place %2 -> %3; layer -1 has none
+%macro STEER_SET 3
+    mov     rax, %1
+    test    rax, rax
+    js      %%none
+    lea     rcx, [rel g_steer_tab + %2]
+    mov     rax, [rcx + rax * 8]
+    jmp     %%set
+%%none:
+    xor     eax, eax
+%%set:
+    mov     [rel %3], rax
+%endmacro
+%endif
 transformer_forward:
 %if Q4X_ON
     cmp     qword [rel g_q4_on], 0      ; Qwen4 (qwen4.inc)
@@ -3834,6 +3880,9 @@ transformer_forward:
 %if GH_ON
 .gh_resid:
 %endif
+%if STEER_ON
+    TF_STEER STEER_ATT, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -3951,10 +4000,16 @@ transformer_forward:
 %ifdef QWEN35
 .ffn_residual:
 %endif
+%if STEER_ON
+    TF_STEER STEER_FFN, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
+%endif
 
 %if GH_ON
 .gh_next_layer:
@@ -4559,12 +4614,18 @@ bb_j_norm:
     imul    r14, [rbp + 152]            ; row offset
     cmp     qword [rbp + 264], 0
     je      .norm
+%if STEER_ON
+    BB_STEER g_steer_in, CTX_BB_XB
+%endif
     mov     rdi, r14
     add     rdi, [rbx + CTX_BB_X]
     mov     rsi, r14
     add     rsi, [rbx + CTX_BB_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    BB_STEER g_steer_out, CTX_BB_X
+%endif
 .norm:
     mov     rdi, r14
     add     rdi, [rbp + 272]
@@ -5075,6 +5136,12 @@ transformer_forward_batch:
     mov     [rsp + 264], rax
     mov     rax, [rbx + CTX_BB_XB]
     mov     [rsp + 272], rax
+%if STEER_ON
+    dec     qword [rsp + 16]            ; the layer before: this one's 2a ends it
+    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+    inc     qword [rsp + 16]
+%endif
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
@@ -5251,6 +5318,10 @@ transformer_forward_batch:
     mov     rax, [rsp + 48]
     mov     [rsp + 256], rax
     mov     qword [rsp + 264], 1
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_ATT, g_steer_in
+    mov     qword [rel g_steer_out], 0  ; (2e ends no layer)
+%endif
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
@@ -5317,19 +5388,31 @@ transformer_forward_batch:
 .layers_done:
     cmp     qword [rsp + 8], 0
     je      .done
+%if STEER_ON
+    dec     qword [rsp + 16]            ; the last layer
+    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+%endif
     cmp     qword [rsp + 224], 0
     jne     .logits_all
 
     ; 3. Last token only: BX[B-1] += BXB[B-1] -> CTX_BUF_X, final RMSNorm +
     ; tied LM head
-    mov     rdi, [rsp + 136]
-    dec     rdi
-    imul    rdi, [rsp + 152]
-    mov     rsi, rdi
+    mov     r14, [rsp + 136]
+    dec     r14
+    imul    r14, [rsp + 152]
+%if STEER_ON
+    BB_STEER g_steer_in, CTX_BB_XB
+%endif
+    mov     rdi, r14
+    mov     rsi, r14
     add     rdi, [rbx + CTX_BB_X]
     add     rsi, [rbx + CTX_BB_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    BB_STEER g_steer_out, CTX_BB_X
+%endif
     mov     rsi, [rsp + 136]
     dec     rsi
     imul    rsi, [rsp + 152]
@@ -10990,6 +11073,9 @@ ga_merge:
 %endif
 %ifndef BARE_METAL
 %include "state.inc"
+%if STEER_ON
+%include "steer.inc"
+%endif
 %endif
 
 section .rodata

@@ -598,9 +598,14 @@ _start:
         STQ     x0, opt_cg_root
         b       .Larg_next
 .Lchk_ple:
-        FLAG    flg_ple, .Lchk_proc_cg          // Qwen4: its PLE table (qwen4.inc)
+        FLAG    flg_ple, .Lchk_steer            // Qwen4: its PLE table (qwen4.inc)
         NEXTARG
         STQ     x0, g_q4_ple_path
+        b       .Larg_next
+.Lchk_steer:
+        FLAG    flg_steer, .Lchk_proc_cg        // a direction to take out after layers (steerload.inc)
+        NEXTARG
+        STQ     x0, opt_steer
         b       .Larg_next
 .Lchk_proc_cg:
         FLAG    flg_proc_cg, .Lchk_pretok
@@ -796,6 +801,10 @@ _start:
         LDQ     x1, opt_ctx_len
         bl      model_init
         tbnz    x0, #63, .Lerr_model
+        LDQ     x0, opt_steer
+        cbz     x0, 1f
+        bl      steer_load
+1:
         mov     x0, #2                          // the cpu line, once the model is in
         bl      cpu_line
         ADDR    x9, g_mem_low                   // the context lowered to what memory holds
@@ -6646,6 +6655,7 @@ flg_numa_online: .asciz "--numa-online"
 flg_cpus:       .asciz "--cpus"
 flg_cg_root:    .asciz "--cgroup-root"
 flg_ple:        .asciz "--ple"
+flg_steer:      .asciz "--steer"
 flg_proc_cg:    .asciz "--proc-cgroup"
 flg_pretok:     .asciz "--pretok"
 flg_nopretok:   .asciz "--no-pretok"
@@ -6748,6 +6758,7 @@ msg_usage:
         .ascii "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them\n"
         .ascii "  --exact-q6           The same as --exact (kept for scripts)\n"
         .ascii "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)\n"
+        .ascii "  --steer <path>       Steering plan of a Qwen3 model, made by tie steer (docs/STEERING.md)\n"
         .asciz "  -h, --help           Show this help\n"
 
         .bss
@@ -6779,6 +6790,7 @@ opt_numa_online:  .skip 8
 opt_cpus:         .skip 8
 opt_cg_root:      .skip 8
 opt_proc_cg:      .skip 8
+opt_steer:        .skip 8                 // --steer: its plan's path
 g_hwcap2:         .skip 8
 g_hwcap:          .skip 8
 opt_cpuinfo:      .skip 8
@@ -6868,3 +6880,6 @@ g_stdin_pos:      .skip 8
 g_stdin_end:      .skip 8
 g_stdin_buf:      .skip STDIN_BUF_SIZE
 g_line_buf:       .skip CHAT_LINE_CAP
+
+        .text
+        .include "steerload.inc"

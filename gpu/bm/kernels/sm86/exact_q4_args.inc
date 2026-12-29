@@ -749,7 +749,6 @@ a_x4_mg:
     mov r9,[rel xm_list]
     jmp x4_gu
 
-%ifndef SASS_SM120
 ; ---- the indexer (exact_q4i.inc): four heads of 128, blocks of four cells
 extern g_angles_va
 %ifdef OPS_DRAFT
@@ -955,10 +954,12 @@ a_x4_att:
     ret
 
 ; one token's, a CTA a chunk of 512 chosen cells, then the merge (exact_attn35b.inc XATTN35C with a list): where a launch of
-; one CTA a KV head took as long as nearly all the rest of a step, an L40S (docs/GPU-OPS.md).  The outputs of the chunks fit FMT_Q8E's int8 rows (p_x35_att_c)
+; one CTA a KV head took as long as nearly all the rest of a step, an L40S (docs/GPU-OPS.md), and on Blackwell.  The outputs of the chunks fit FMT_Q8E's int8 rows (p_x35_att_c)
 p_x4_att_c:
+%ifndef SASS_SM120
     cmp dword [rel ops_ctx+OC_SMS],142
     jne .no
+%endif
     call p_x4_att
     test eax,eax
     jz .no
@@ -1098,7 +1099,6 @@ a_q4_att:
     add eax,eax                         ; (halves of a group)
 .g: GRID eax,r9w,1
 .r: ret
-%endif
 
 section .bss
 alignb 16

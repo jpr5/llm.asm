@@ -1604,16 +1604,17 @@ pack_tail_batch:
 ; and there the files whose attention has no kernel further on: Gemma 4, Muse
 ; Glimmer, Nemotron 3.5 Lightning
 extern prog_gguf_meta
-%ifndef SASS_SM120
 extern g_ctx_fours
-%endif
 pack_ctx_max:
     lea rdi,[rel k_qsa_top]
     call prog_gguf_meta
     jc .any
     mov eax,eax
     add rax,3                           ; kpool 4 (families/qwen4.asm)
-%ifndef SASS_SM120
+%ifdef SASS_SM120
+    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
+    je .dense                           ; (its own engine has no indexer, and its launches are held to this one's)
+%endif
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .past                           ; past them (exact_q4i.inc, heads_long256.inc): the GPUs that have run it
     lea rdx,[rel q4_sms]
@@ -1626,19 +1627,16 @@ pack_ctx_max:
     add rdx,4
     jmp .sms
 .dense:
-%endif
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     and eax,-32
     ret
-%ifndef SASS_SM120
 .past:
     call q4_long
     jc .dense
     mov [rel g_ctx_fours],rax           ; (past them the blocks of four cells are whole: prog.asm size_context)
     mov eax,32768
     ret
-%endif
 .any:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -1660,7 +1658,6 @@ pack_ctx_max:
 .x3:
     mov eax,48128
 .r: ret
-%ifndef SASS_SM120
 ; q4_long(rax = top_k + 3) -> CF clear: rows for longer contexts, in the mode asked for (exact_q4_args.inc p_x4_idx, p_x4_att,
 ; p_q4_att have the same conditions); rax kept
 q4_long:
@@ -1731,9 +1728,12 @@ k_q4_rot:   db "@rope.dimension_count", 0
 k_q4_hd:    db "@attention.key_length", 0
 k_q4_nh:    db "@attention.head_count", 0
 k_q4_nkv:   db "@attention.head_count_kv", 0
-%endif
 align 4
+%ifndef SASS_SM120
 q4_sms:     dd 58, 80, 142, 0           ; SMs (L4 58, A10G 80, L40S 142), then 0
+%else
+q4_sms:     dd 82, 0                    ; (RTX PRO 4500)
+%endif
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the

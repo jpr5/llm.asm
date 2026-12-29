@@ -1106,7 +1106,7 @@ and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
 which `size_context` rounds down to 2,048 by itself.
 
-*Past them:* the A10G, the L4 and the L40S take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
+*Past them:* the A10G, the L4, the L40S and the RTX PRO 4500 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
 Any other card ends at 2,048; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
 That goes for files of Qwen4-35B-A3B's shapes, for which there are kernels (`q4_long`); any other file with an indexer keeps
 the cap of `top_k + 3`.  A context past the cap is a multiple of four: `size_context` rounds down what `CTX_LEN` asks for.
@@ -1653,6 +1653,7 @@ by itself.  The bold ones were filled: a text with ten numbers all along it, the
 
 The others started with the file's header and zeros for its weights.  That shows the size and that it's allocated, not the answers.
 
+- *The RTX PRO 4500* takes 32,768 tokens with Qwen4 in both modes ([more](#qwen4-on-blackwell)).
 - *The answers.*  Qwen4 had all ten numbers right in both modes.  Qwen3.5-4B had all ten in fast mode on each card.  In exact mode it had nine, and the same wrong digits in the tenth on all three cards.
   Llama 3.1 8B had all ten in exact mode.  In fast mode, at two to three times the length, it had eight or nine, the one near the end among them, and it repeated some cities.
   gpt-oss-20b: [below](#gpt-oss-20b-in-long-contexts).
@@ -2148,7 +2149,7 @@ Tokens a second on a g7.2xlarge (RTX PRO 4500, driver 595.112.13), December 28, 
 | reading 1,920 | 8,033 | 5,056 | 3,390 | 5,425 | 6,467 |
 | writing | 150 | 141 | 103 ([116 since](#exact-writing-of-experts-on-blackwell)) | 145 | 147 |
 
-With 130 tokens at once it read 3,081, with 256 4,868, and 2,379 and 3,476 with the older kernels.  The context is 2,048 tokens there: past them this build has no kernels for the indexer.
+With 130 tokens at once it read 3,081, with 256 4,868, and 2,379 and 3,476 with the older kernels.
 
 Exact mode wrote the recorded tokens of the four questions.  Fast mode's KL divergence from it was at most 4.8e-02 after the questions.  While it wrote their answers, 65 tokens compared, it was above 5e-02 at two of them, 5.5e-02 and 6.2e-02.  At one,
 the 15th of the long question's answer, it chose another token than exact mode; the comparison of that answer ends there.  With the older kernels it was up to 0.65.  After 96 pieces of a text, cut anywhere and without a chat format, the median was 6.2e-05 and the mean 0.11, and the first
@@ -2157,6 +2158,33 @@ more than other models'.  Use exact mode where that matters.
 
 The NVIDIA container has run the model there as well, that day, with this engine and v0.9.1's server: a chat, a stream and a function's call in fast mode and in exact mode, and the CPU engine's recorded answers in exact mode, 5 of 5.  It found the two files in its volume and checked them.  `make test-exact-gpu-moe120` has the new kernels on the emulator, `sh scripts/gpu/test_fast_lists.sh q4` whole prompts of a small file, and `make test-gpu-blackwell` checks which cards start with them.
 No DGX Spark has them: its engine reads Qwen4 as before.
+
+*Past 2,048 tokens* the RTX PRO 4500 takes the kernels of the A10G, the L4 and the L40S for the indexer and the attention over the cells that it chooses ([above](#qwen4-on-sm86-ops-20-26-fast-mode)), with one written token's attention
+in exact mode shared out among several CTAs, as on the L40S.  By itself the engine takes 32,768 tokens in both modes.  It had 21,939 MiB of the card in use in fast mode and 24,199 in exact mode.  Of ten numbers along a text of 32,618 tokens it had all ten right in both modes.
+
+*The same bytes.*  On December 29, 2026, on a g7.2xlarge (driver 595.112.13), exact mode's logits after 2,051, 2,052, 2,100, 4,000, 8,000 and 32,000 tokens were the CPU engine's (ARM64, run for all six that day) and the L40S's.  So were they after 8,000 tokens in chunks of 512 and 4,000 in chunks of 100,
+in a context of 8,192, and where the last 60 of 2,100 and the last 10 of 4,000 were read one at a time.
+
+*Speed.*  Tokens a second on that machine, with the engine by itself in a context of 32,768: medians of four runs after the first, in fast mode of six at 8,000 and 32,000.  llama.cpp v1.2.0's are from the same day (`-ngl 99 -fa 1 -ot per_layer_token_embd=CPU`, three runs):
+
+| | fast mode | exact mode | llama.cpp | `-ub 2048` |
+|---|---|---|---|---|
+| reading 512 | 6,135 | 2,579 | | |
+| reading 1,920 | 7,629 | 3,285 | 5,288 | 5,607 |
+| reading 4,000 | 7,049 | 3,149 | 5,344 | 6,026 |
+| reading 8,000 | 6,760 | 3,044 | 5,277 | 6,131 |
+| reading 32,000 | 6,411 | 2,922 | 5,038 | 6,001 |
+| writing after 1,920 | 148 | 115 | 139 | |
+| writing after 32,000 | 148 | 115 | 134 | |
+
+The first prompt after a start is slower, because the token table comes from the disk then.
+
+*Fast mode against exact mode.*  Along 6,000 tokens of a manual, 123 places compared, the mean KL divergence was 0.012 and the median 0.007, and the first choice was the same at 118.  From about 2,500 tokens on the mean was 0.010.
+
+*In the container*, with this engine: `CTX_LEN` unset, it took 32,768 tokens in both modes.  In exact mode it gave the CPU engine's recorded answers, 5 of 5, and in both modes a chat, the same as a stream, and a function's call and what came of it.  A chat with a prompt of 29,105 tokens had
+ten of ten numbers right in both modes.  Gemma 4 26B-A4B and Qwen3.5-35B-A3B did the same with this engine, without the long chat.
+
+Drafts (`TIE_DRAFT=1`) are not in this build.
 
 <a id="the-container-on-an-rtx-pro-4500"></a>
 **The container on an RTX PRO 4500.**  On December 28, 2026 the NVIDIA container ran gpt-oss-20b (MXFP4), Qwen3.6-35B-A3B (UD-Q4_K_M) and Qwen3.5-35B-A3B (Q4_K_M) on a g7.2xlarge (driver 595.112.13, Docker 29.1.3, `--gpus all`), built from the commit 95eb616b: it downloaded the models at the first start, answered a chat, the same as a stream, and called a function and used its result, in fast mode.  Started again from the volume with `TIE_EXACT=1`, read-only and without capabilities, it did the same, and gave the CPU engine's recorded answers, 5 of 5 for each.

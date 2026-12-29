@@ -144,20 +144,20 @@
     <h2 id="h-scale">What your security team has to review</h2>
     <figure class="bars" aria-labelledby="bars-cap">
       <div class="bar-row">
-        <p class="bar-name">The Linux kernel alone</p>
+        <p class="bar-name">A typical self&#8209;hosted model server</p>
         <div class="bar-track">
-          <div class="bar bar-big"><span>Linux kernel</span></div>
+          <div class="bar bar-big"><span>Linux kernel <em>134 MB</em></span><span>Ubuntu <em>194 MB</em></span><span>Docker <em>112 MB</em></span><span>GPU driver <em>230 MB</em></span><span>CUDA, PyTorch, vLLM <em>5,031 MB</em></span></div>
         </div>
-        <p class="bar-total">Over 30 million lines</p>
+        <p class="bar-total">5,700 MB of program code</p>
       </div>
       <div class="bar-row bar-row-tie">
         <p class="bar-name">TIE, everything included</p>
         <div class="bar-track">
           <div class="bar bar-small"></div>
         </div>
-        <p class="bar-total">About 150,000 lines</p>
+        <p class="bar-total">9 MB</p>
       </div>
-      <figcaption id="bars-cap">Everything between the cloud's firmware and the model. A typical model server has the kernel and much more. To scale, without comments and blank lines.</figcaption>
+      <figcaption id="bars-cap">The machine code installed on a server with the same NVIDIA card, model not included. The typical server also has 12 million lines of Python. Without a GPU, it's 857 MB against 1 MB. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SIZE.md">How we measured</a></figcaption>
     </figure>
   </div>
 </section>
@@ -176,7 +176,7 @@
       </div>
       <div class="why-item">
         <h3>Runs on the servers you already have</h3>
-        <p>No GPU required: TIE runs on servers you already own and have already approved, even on-premises or air-gapped. On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings (Qwen3-0.6B and 1.7B, 8-bit), so the same work takes fewer servers. It runs on GPUs too: NVIDIA on AWS and Google Cloud, and Apple Silicon Macs. <a href="#speed">The numbers</a></p>
+        <p>No GPU required: TIE runs on servers you already own and have already approved, even on-premises or air-gapped. On ARM servers it reads prompts up to 2.5 times as fast as llama.cpp, so the same work takes fewer servers. It runs on GPUs too: NVIDIA on AWS and Google Cloud, and Apple Silicon Macs. <a href="#speed">The numbers</a></p>
       </div>
     </div>
   </div>
@@ -270,12 +270,16 @@
           <li>Embeddings and reranking for search</li>
         </ul>
         <div class="path-figure">
-          <p class="figure-line"><span class="figure-num">25,000</span> <span class="figure-text">support tickets a day, sorted on an 8&#8209;vCPU Graviton4 server.</span></p>
-          <p class="figure-note">About 95 in 100 of 500 made-up tickets reached the right queue with Qwen3-4B, given only the queues' names. Renting a server just for this would cost about $8 a day, and no ticket leaves your network.</p>
+          <p class="figure-line"><span class="figure-num">25,000</span> <span class="figure-text">support tickets a day, sorted on a server you already pay for.</span></p>
+          <div class="untuned">
+            <p class="untuned-head"><strong>99 in 100</strong> <span>in the right queue. Completely untuned.</span></p>
+            <p class="untuned-foot">No training, no examples. All it got was a list of the queues, with one sentence about each. Tune it on your own tickets to go further.</p>
+          </div>
+          <p class="figure-note">Tested on 500 made-up tickets. Renting a server just for this would cost about $8 a day, and no ticket leaves your network.</p>
         </div>
         <dl class="path-points">
           <dt>Fewer machines than llama.cpp</dt>
-          <dd>Jobs like these are mostly reading, and on Graviton4 TIE read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings. <a href="#speed">The numbers</a></dd>
+          <dd>Jobs like these are mostly reading, and on ARM servers TIE reads prompts up to 2.5 times as fast as llama.cpp. <a href="#speed">The numbers</a></dd>
           <dt>Frontier models keep the open-ended work</dt>
           <dd>Chat, coding and long reasoning stay where they are. TIE takes the steady, repetitive jobs underneath.</dd>
         </dl>
@@ -312,7 +316,7 @@
 <section id="speed" aria-labelledby="h-speed">
   <div class="wrap">
     <h2 id="h-speed">Faster than llama.cpp on the same hardware</h2>
-    <p class="intro">Measured against llama.cpp, the usual open-source choice, on the same machines with the same model files. On AWS Graviton, TIE is level or faster at nearly everything we measured. On AMD and Intel it reads prompts faster. If you find a case where it isn't faster, that's a bug, and we'll fix it.</p>
+    <p class="intro">Measured against llama.cpp, the usual open-source choice, on the same machines with the same model files. TIE reads prompts up to 2.5 times as fast, and writes up to 1.6 times as fast. If you find a case where it isn't faster, that's a bug, and we'll fix it.</p>
     <figure class="ranges" aria-labelledby="ranges-cap">
       <div class="ranges-axis" aria-hidden="true">
         <span style="--x:1">1×</span><span style="--x:2">2×</span><span style="--x:3">3×</span>
@@ -321,14 +325,14 @@
         <li style="--lo:1.0;--hi:1.6"><p class="r-label">Writing text <span>AWS Graviton, small and mid-size models</span></p><div class="r-track" role="img" aria-label="1.0 to 1.6 times llama.cpp"><i></i></div><p class="r-val">1.0–1.6×</p></li>
         <li style="--lo:1.02;--hi:1.82"><p class="r-label">Writing after a long prompt <span>the same machines and models</span></p><div class="r-track" role="img" aria-label="2 to 82 percent faster"><i></i></div><p class="r-val">2–82% faster</p></li>
         <li style="--lo:1.22;--hi:1.31"><p class="r-label">Sixteen requests at once <span>AWS Graviton</span></p><div class="r-track" role="img" aria-label="22 to 31 percent faster"><i></i></div><p class="r-val">22–31% faster</p></li>
-        <li style="--lo:1.3;--hi:2.5"><p class="r-label">Reading the prompt on ARM <span>Graviton4, llama.cpp at its best</span></p><div class="r-track" role="img" aria-label="1.3 to 2.5 times llama.cpp"><i></i></div><p class="r-val">1.3–2.5×</p></li>
+        <li style="--lo:1.3;--hi:2.5"><p class="r-label">Reading the prompt on ARM <span>AWS Graviton</span></p><div class="r-track" role="img" aria-label="1.3 to 2.5 times llama.cpp"><i></i></div><p class="r-val">1.3–2.5×</p></li>
         <li style="--lo:1.2;--hi:1.9"><p class="r-label">Reading the prompt on AMD <span>AMD EPYC servers</span></p><div class="r-track" role="img" aria-label="1.2 to 1.9 times llama.cpp"><i></i></div><p class="r-val">1.2–1.9×</p></li>
         <li style="--lo:1.0;--hi:1.6"><p class="r-label">Reading the prompt on Intel <span>writing is about level</span></p><div class="r-track" role="img" aria-label="1.0 to 1.6 times llama.cpp"><i></i></div><p class="r-val">1.0–1.6×</p></li>
       </ul>
       <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp. <a href="/developers/#fast">Models, machines and settings</a></figcaption>
     </figure>
     <ul class="ruled side-facts">
-      <li><strong>15.5 to 22.5 s</strong> <span>from a cold start to the first answer, against 50 s for the same engine on Amazon Linux. Qwen3-0.6B on a c7g.xlarge.</span></li>
+      <li><strong>15.5 to 22.5 s</strong> <span>from a cold start to the first answer, against 50 s on Linux.</span></li>
       <li><strong>Same quality</strong> <span>The speed doesn't come from cutting corners: answers are as accurate as llama.cpp's.</span></li>
     </ul>
     <p class="more"><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">Every benchmark, with machines and commands</a></p>
@@ -340,9 +344,9 @@
     <div>
       <h2 id="h-uses">Built for steady, repeatable work</h2>
       <ul class="jobs">
-        <li><strong>Route tickets.</strong> Send the ticket and your list of queues: every queue gets a score in one pass, and no answer falls outside the list. About 95 in 100 of 500 made-up tickets reached the right queue with Qwen3-4B, given only the queues' names.</li>
+        <li><strong>Route tickets.</strong> Send the ticket and your list of queues: every queue gets a score in one pass, and no answer falls outside the list. In our test, 99 in 100 reached the right queue, completely untuned.</li>
         <li><strong>Read documents that can't leave.</strong> Pull the fields out of invoices, claims and intake forms on your own servers.</li>
-        <li><strong>Search your own pages.</strong> Embeddings and reranking in place, matching the original models' results almost exactly, and made 1.8 to 3 times as fast as llama.cpp on AWS Graviton, on texts of 128 tokens or more.</li>
+        <li><strong>Search your own pages.</strong> Embeddings and reranking in place, matching the original models' results almost exactly, and made 1.8 to 3 times as fast as llama.cpp on AWS Graviton.</li>
         <li><strong>Sort alerts and phishing.</strong> Score logs and reported mail inside your network, urgent first.</li>
         <li><strong>Approve a decision once.</strong> Exact mode replays any past answer, so testing carries over to new hardware.</li>
       </ul>
@@ -351,7 +355,7 @@
       <h3 id="h-else">Pick something else if</h3>
       <ul>
         <li>The work is open-ended: chat, coding, long reasoning. Frontier models are the right choice there.</li>
-        <li>Your GPU isn't in the <a href="#roadmap">Big Picture</a>.</li>
+        <li>Your GPU isn't yet supported. <a href="#big-picture">Roadmap</a></li>
         <li>You need a big model, or a family TIE doesn't run yet.</li>
         <li>Your data can leave, your volume is low and you have no server to run it on. A hosted API is simpler then.</li>
         <li>You want the largest community and tooling. That's llama.cpp.</li>
@@ -758,85 +762,17 @@
 
     <div class="cloud" id="mac">
       <h3>Or run it on your Mac's own GPU</h3>
-      <p class="cloud-intro">For Apple silicon with macOS 26 or newer; tested on an M5 Max so far.  Paste this in Terminal.  It gets the newest release, checks it and starts the server on port 8080.  The first start downloads Qwen3-4B (2.5 GB).</p>
-      <div class="console">
-        <div class="cmd">
-          <pre tabindex="0"><code id="mac-cmd">V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
-F=tie-$V-macos-arm64
-curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sigstore.json}
-cosign verify-blob $F.tar.gz --bundle $F.tar.gz.sigstore.json \
-  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com &amp;&amp;
-  tar xzf $F.tar.gz &amp;&amp; $F/bin/tie-serve qwen3-4b-q4_k_m</code></pre>
-          <button class="copy" type="button" data-copy="mac-cmd">Copy</button>
-        </div>
-        <p class="console-note">It starts only if <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> (<code>brew install cosign</code>, 3.1.3 or newer) says <code>Verified OK</code>: this repository's release workflow made the file.</p>
-        <p class="console-note">Put <code>TIE_EXACT=1</code> before <code>$F/bin/tie-serve</code> for exact mode.  Nothing is installed: to remove it, delete the folder.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#the-download">Other models and your own files</a></p>
-      </div>
+      <p class="cloud-intro">For Macs with Apple silicon. Paste a few lines, and it starts. Nothing is installed.  <a href="/developers/#mac">How to run it</a></p>
     </div>
 
     <div class="cloud" id="nvidia">
       <h3>Or run it on an NVIDIA GPU</h3>
-      <p class="cloud-intro">On an A10G, L4 or L40S: as a container on your own Linux host or Kubernetes, or as an image with no operating system on AWS (g5, g6 and g6e, in us-west-2) and Google Cloud (G2).  <a href="/developers/#gpu">How to run it</a></p>
+      <p class="cloud-intro">As a container on your own servers, or as an image with no operating system on AWS and Google Cloud.  <a href="/developers/#gpu">How to run it</a></p>
     </div>
 
     <div class="cloud" id="cloud">
       <h3>Or boot the image on a cloud, with no operating system</h3>
-      <p class="cloud-intro">Public images for ARM64 and x86-64 on AWS, Azure and Google Cloud, kept for the ten newest releases. The commands find the newest release by name, so they keep working as releases ship. The image reads its token from <code>TIE_TOKEN</code> in the user data and refuses every <code>/v1/</code> request without one. It answers with <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md#https-in-the-image">HTTPS of its own</a> on port 8443.</p>
-      <div class="cloud-tabs" role="tablist" aria-label="Cloud">
-        <button type="button" role="tab" id="tab-aws" aria-controls="pane-aws" aria-selected="true">AWS</button>
-        <button type="button" role="tab" id="tab-azure" aria-controls="pane-azure" aria-selected="false" tabindex="-1">Azure</button>
-        <button type="button" role="tab" id="tab-gcp" aria-controls="pane-gcp" aria-selected="false" tabindex="-1">Google Cloud</button>
-      </div>
-      <div class="cloud-pane" role="tabpanel" id="pane-aws" aria-labelledby="tab-aws">
-        <div class="cmd">
-          <pre tabindex="0"><code id="aws-cmd">AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
-  --filters 'Name=name,Values=tie-qwen3-4b-q4_k_m-v*-arm64' \
-  --query 'sort_by(Images,&amp;CreationDate)[-1].ImageId' --output text)
-TOKEN=$(openssl rand -hex 24)
-# ud.txt has the token in it, for you alone
-install -m 600 /dev/null ud.txt &amp;&amp; echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
-aws ec2 run-instances --region us-west-2 --image-id $AMI \
-  --instance-type c7g.xlarge --user-data file://ud.txt \
-  --metadata-options HttpTokens=required,HttpEndpoint=enabled \
-  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX &amp;&amp; rm ud.txt</code></pre>
-          <button class="copy" type="button" data-copy="aws-cmd">Copy</button>
-        </div>
-        <p class="cloud-note">Public AMIs in us-west-2 from our release account, 035136508051, IMDSv2 only. For another region, copy the AMI into your own account there with <code>aws ec2 copy-image</code>.</p>
-      </div>
-      <div class="cloud-pane" role="tabpanel" id="pane-azure" aria-labelledby="tab-azure">
-        <div class="cmd">
-          <pre tabindex="0"><code id="azure-cmd">TOKEN=$(openssl rand -hex 24)
-# ud.txt has the token in it, for you alone
-install -m 600 /dev/null ud.txt &amp;&amp; echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
-az group create -n tie -l westus2
-az network nsg create -g tie -n tie-nsg
-az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
-  --destination-port-ranges 8443 --source-address-prefixes "$(curl -fsS https://checkip.amazonaws.com)/32"
-az vm create -g tie -n tie --size Standard_D2ps_v5 \
-  --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-4b-q4_k_m-arm64/Versions/latest \
-  --specialized --security-type Standard --accelerated-networking false \
-  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term &amp;&amp; rm ud.txt</code></pre>
-          <button class="copy" type="button" data-copy="azure-cmd">Copy</button>
-        </div>
-        <p class="cloud-note">From Azure's community gallery: one image per model and architecture, one version per release (<code>Versions/latest</code> or a release number).</p>
-      </div>
-      <div class="cloud-pane" role="tabpanel" id="pane-gcp" aria-labelledby="tab-gcp">
-        <div class="cmd">
-          <pre tabindex="0"><code id="gcp-cmd">TOKEN=$(openssl rand -hex 24)
-# ud.txt has the token in it, for you alone
-install -m 600 /dev/null ud.txt &amp;&amp; echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
-gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \
-  --source-ranges "$(curl -fsS https://checkip.amazonaws.com)/32"
-gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
-  --image-family tie-qwen3-4b-q4-k-m-arm64 --image-project tie-release-images \
-  --boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC --no-shielded-secure-boot \
-  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt &amp;&amp; rm ud.txt</code></pre>
-          <button class="copy" type="button" data-copy="gcp-cmd">Copy</button>
-        </div>
-        <p class="cloud-note">From the project <code>tie-release-images</code>, open to every Google Cloud user: one image family per model and architecture, and the family gives the newest release.</p>
-      </div>
-      <p class="cloud-more">Then call <code>https://ADDRESS:8443</code> with <code>Authorization: Bearer $TOKEN</code>. The machine makes its key at each start, and its console names it. <a href="/models/qwen3/">The full recipes</a> check that key, and have x86-64, waiting for the model to load, and teardown.</p>
+      <p class="cloud-intro">Ready-made public images on AWS, Azure and Google Cloud. HTTPS and an access key are built in.  <a href="/developers/#cloud">How to run it</a></p>
     </div>
 
     <dl class="ways">

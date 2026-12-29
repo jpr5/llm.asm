@@ -2232,10 +2232,8 @@ gg_parse:
     cmp     r14, r13
     jae     .kv
     call    gg_u32
-    cmp     eax, 255                    ; (0 or too many: the header checks refuse it)
-    jbe     .gm_kvh_ok
-    xor     eax, eax
-.gm_kvh_ok:
+    cmp     eax, 255                    ; (a byte each; 0 is the header checks' to judge)
+    ja      .kv_type
     lea     rcx, [rel gg_gm_kvh]
     mov     [rcx + r14], al
     test    r14, r14
@@ -5110,6 +5108,8 @@ gg_header_gm:
     jmp     .kv_scan
 .kv_one:
     mov     rax, [rel gg_val + 6*8]
+    cmp     rax, 255                    ; (a byte each)
+    ja      .shape
     lea     r10, [rel gg_gm_kvh]
     xor     r9d, r9d
 .kv_fill:

@@ -782,6 +782,8 @@ func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 			s.kevFail(w, r, errOthersWait.status, errOthersWait.code, errOthersWait.msg)
 		case errors.Is(err, errQueueFull):
 			s.kevFail(w, r, http.StatusServiceUnavailable, "queue_full", "too many requests waiting; retry later")
+		case errors.Is(err, errTooLong):
+			s.kevFail(w, r, apiTooLong.status, apiTooLong.code, apiTooLong.msg)
 		case errors.Is(err, context.DeadlineExceeded):
 			s.kevFail(w, r, http.StatusGatewayTimeout, "timeout", "timed out waiting for the engine")
 		default:

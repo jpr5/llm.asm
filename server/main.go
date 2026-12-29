@@ -223,7 +223,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&answers, "answer-memory", "ANSWER_MEMORY", 0, "bytes that all answers together may keep in memory until their clients have them; one answer may take a quarter of it, or 64 MiB if that is more, and one client half (0 = 256 MiB, or an eighth of the container's memory if that is less)")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 4096, "max_tokens when the request has none; such an answer also ends, as at its length, when request-timeout is over")
-	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "Retry-After seconds on 503 and 429")
+	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "the least Retry-After on 503 and 429, in seconds; it is the wait that there would be, 60 at most, once answers have been timed")
 	flt(&c.DraftPMin, "draft-p-min", "DRAFT_P_MIN", 0.6, "the draft stops proposing at a token it gives a probability below this (0..1; 0 = always DRAFT_K tokens)")
 	flt(&c.DefaultTemperature, "default-temperature", "DEFAULT_TEMPERATURE", 0, "temperature when the request has none (0 = greedy, as the CLI)")
 	flt(&c.DefaultTopP, "default-top-p", "DEFAULT_TOP_P", 0.95, "top_p when the request has none (as the CLI)")

@@ -13,6 +13,8 @@ var (
 	errQueueFull = errors.New("queue full")
 	// errOverShare: others wait, and this client has more in work than they do.
 	errOverShare = errors.New("over this client's share of the queue")
+	// errTooLong: the wait would end with a timeout, as far as can be told.
+	errTooLong = errors.New("the wait would be too long")
 )
 
 // Queue admits up to slots requests to the engines at a time (one per
@@ -35,7 +37,9 @@ type Queue struct {
 	clients  map[string]*share
 	turn     uint64 // of the request that ran last
 
-	runs []*running
+	runs  []*running
+	each  float64 // seconds that a request has the engine: the recent ones count more
+	timed int     // how many have been timed
 
 	signAfter, signEvery, yieldAfter time.Duration // line.go's
 }
@@ -103,6 +107,10 @@ func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) 
 		}
 		q.mu.Unlock()
 		return nil, err
+	}
+	if c, ok := ctx.(*clock); ok && q.timed >= timedLeast && q.expected(who) > time.Duration(tooLong*float64(c.first)) {
+		q.mu.Unlock()
+		return nil, errTooLong
 	}
 	w := &waiter{ch: make(chan struct{}), who: who}
 	e := q.waiters.PushBack(w)
@@ -233,6 +241,34 @@ func (q *Queue) most(who string) bool {
 	return others
 }
 
+// expected is how long the client's next request would wait, by the time that the last ones had the engine;
+// 0: nothing is known. q.mu held. Clients take turns, so of another client only as many are in front as
+// this one then has waiting.
+func (q *Queue) expected(who string) time.Duration {
+	if q.timed == 0 {
+		return 0
+	}
+	line := map[string]int{}
+	for e := q.waiters.Front(); e != nil; e = e.Next() {
+		line[e.Value.(*waiter).who]++
+	}
+	mine := line[who] + 1
+	front := mine
+	for c, n := range line {
+		if c != who {
+			front += min(n, mine)
+		}
+	}
+	return time.Duration(q.each * float64(front) / float64(q.limit()) * float64(time.Second))
+}
+
+// Expected is what somebody who is sent away is told: how long the wait would have been.
+func (q *Queue) Expected(who string) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.expected(who)
+}
+
 // start notes that the caller's request, which has been counted (run), begins to work, and is what it
 // hands the engine back with.
 func (q *Queue) start(ctx context.Context, who string) func() {
@@ -249,6 +285,8 @@ func (q *Queue) start(ctx context.Context, who string) func() {
 		once.Do(func() {
 			q.mu.Lock()
 			q.runs = slices.Delete(q.runs, slices.Index(q.runs, r), slices.Index(q.runs, r)+1)
+			q.timed++ // the mean of the first ones, then the newest counts an eighth
+			q.each += (time.Since(r.since).Seconds() - q.each) / float64(min(q.timed, 8))
 			q.mu.Unlock()
 			q.release(who)
 		})

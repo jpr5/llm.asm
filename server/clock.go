@@ -19,6 +19,7 @@ type clock struct {
 	err             error
 	timer           *time.Timer
 	work            time.Duration // from working on; 0: the time runs on
+	first           time.Duration // what the wait may take
 }
 
 // requestTime is the context for a request that is about to wait in line; the caller calls stop.
@@ -27,7 +28,7 @@ func (s *Server) requestTime(ctx context.Context) (c *clock, stop func()) {
 	if first <= 0 {
 		first, work = s.cfg.RequestTimeout, 0
 	}
-	c = &clock{Context: ctx, done: make(chan struct{}), work: work}
+	c = &clock{Context: ctx, done: make(chan struct{}), work: work, first: first}
 	c.timer = time.AfterFunc(first, c.over)
 	unhook := context.AfterFunc(ctx, func() { c.end(ctx.Err()) })
 	return c, func() {

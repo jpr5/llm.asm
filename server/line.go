@@ -26,6 +26,12 @@ const (
 	// yieldAfter: while one client's requests are all that run, a request of another one that waits
 	// gets the slot of the one that has worked longest, once that has had this long.
 	yieldAfter = 5 * time.Minute
+	// retryMost is the longest Retry-After: whoever comes back sooner than its turn waits in line.
+	retryMost = 60 * time.Second
+	// Somebody who would wait longer than tooLong times the limit is told at once, once timedLeast
+	// answers have been timed.
+	tooLong    = 1.5
+	timedLeast = 3
 )
 
 // defaultQueue is the line's length when none is asked for; files: the cgroup's memory limit.

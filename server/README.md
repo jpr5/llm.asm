@@ -557,6 +557,11 @@ and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TI
 restarted, and so is an engine that does not take a request frame from its
 input within that time.
 
+**Whoever has to come back is told when.** `Retry-After` is the wait that there would be now: the requests in front, by
+the time that the last answers took, by the slots; 60 seconds at most. And when that wait would be more than one
+and a half times `QUEUE_TIMEOUT`, a request is answered 503 `wait_too_long` at once instead of a timeout
+minutes later. Before three answers have been timed nobody is sent away for that.
+
 **While a stream waits its client sees that somebody is there:** after 10 seconds in line it gets the
 stream's head (200) and a comment, `: waiting`, and the next comments every 15 seconds. Clients of
 server-sent events pass over comments; OpenAI's libraries for Python and Node do. So proxies don't take the
@@ -990,7 +995,7 @@ Every flag has an environment variable; the flag wins.
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 4096 | the most tokens of an answer whose request names no `max_tokens`, 1..8192; the context's end cuts it too, and so does `REQUEST_TIMEOUT` |
 | `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |
 | `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
-| `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 and 429 |
+| `-retry-after` | `RETRY_AFTER` | 1 | the least `Retry-After` on 503 and 429, in seconds; it is the wait that there would be, 60 at most |
 | `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
 | `-prompt-cache` | `PROMPT_CACHE` | `token` | for whom the start of a prompt is kept: `token` (everybody with the same token and client certificate), `key` (only requests with a `prompt_cache_key`) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
 | `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |

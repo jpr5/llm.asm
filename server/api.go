@@ -371,13 +371,20 @@ func writeError(w http.ResponseWriter, status int, typ, code, param, msg string)
 	writeJSON(w, status, map[string]any{"error": e})
 }
 
+// retryAfter is when to come back, in seconds: after the wait that there would be now, as far as it's
+// known, at least RETRY_AFTER and at most retryMost.
+func (s *Server) retryAfter(r *http.Request) string {
+	wait := int(math.Ceil(min(s.queue.Expected(s.clientOf(r)), retryMost).Seconds()))
+	return strconv.Itoa(max(wait, s.cfg.RetryAfter))
+}
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, e *apiError) {
 	if info, ok := r.Context().Value(ctxKey{}).(*logInfo); ok {
 		info.errCode = e.code
 	}
 	s.metrics.Request(e.status)
 	if e.status == http.StatusServiceUnavailable || e.status == http.StatusTooManyRequests {
-		w.Header().Set("Retry-After", strconv.Itoa(s.cfg.RetryAfter))
+		w.Header().Set("Retry-After", s.retryAfter(r))
 	}
 	writeError(w, e.status, e.typ, e.code, e.param, e.msg)
 }
@@ -1014,6 +1021,9 @@ func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Req
 	return s.acquireFor(ctx, r, info, nil, func(e *apiError) { s.fail(w, r, e) })
 }
 
+// apiTooLong: told at once, in place of a timeout minutes later.
+var apiTooLong = &apiError{http.StatusServiceUnavailable, "server_error", "wait_too_long", "", "so many requests wait that this one wouldn't have its turn in time; retry later"}
+
 // acquireFor is acquire with a sign of life for the client while the request waits (sign, or nil),
 // and refuse for the answer that says why it doesn't run.
 func (s *Server) acquireFor(ctx context.Context, r *http.Request, info *logInfo, sign func() error, refuse func(*apiError)) (release func(), ans *answer) {
@@ -1030,6 +1040,8 @@ func (s *Server) acquireFor(ctx context.Context, r *http.Request, info *logInfo,
 			refuse(errOthersWait)
 		case errors.Is(err, errQueueFull):
 			refuse(&apiError{http.StatusServiceUnavailable, "server_error", "queue_full", "", "too many requests waiting; retry later"})
+		case errors.Is(err, errTooLong):
+			refuse(apiTooLong)
 		case errors.Is(err, context.DeadlineExceeded):
 			refuse(&apiError{http.StatusGatewayTimeout, "server_error", "timeout", "", "timed out waiting for the engine"})
 		default: // client went away while queued

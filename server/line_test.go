@@ -424,3 +424,98 @@ func TestOneClientMakesRoom(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// How long somebody would wait, by the time that the last answers took; whoever would wait for a timeout is told at once.
+func TestExpectedWait(t *testing.T) {
+	s := &Server{cfg: Config{QueueTimeout: 10 * time.Second, RequestTimeout: time.Minute}}
+	q := NewQueueSlots(100, 2)
+	join := func(who string) error { // it waits, or is refused at once
+		c, stop := s.requestTime(context.Background())
+		t.Cleanup(stop)
+		n, got := q.Depth()+q.InFlight(), make(chan error, 1)
+		go func() { _, err := q.AcquireFor(c, who); got <- err }()
+		for {
+			select {
+			case err := <-got:
+				return err
+			case <-time.After(time.Millisecond):
+				if q.Depth()+q.InFlight() > n {
+					return nil
+				}
+			}
+		}
+	}
+	if q.Expected("a") != 0 {
+		t.Error("a wait that nobody has timed")
+	}
+	is := func(what, who string, want time.Duration) {
+		t.Helper()
+		if got := q.Expected(who); got < want-want/100 || got > want+want/100 {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+	for range 2 {
+		if err := join("a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q.each, q.timed = 2, 2 // two seconds each, but only two of them: nobody is refused
+	for range 20 {
+		if err := join("a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is("a's next one, behind 20 of its own", "a", 21*time.Second)
+	is("b's first one, behind one of a's", "b", 2*time.Second)
+	q.timed = 3
+	if err := join("a"); err != errTooLong { // 21 s, with 10 allowed
+		t.Errorf("%v", err)
+	}
+	if err := join("b"); err != nil {
+		t.Errorf("b: %v", err)
+	}
+	is("b's second one", "b", 4*time.Second)
+	// what is timed: the mean of the first ones, then the newest counts an eighth
+	q = NewQueueSlots(1, 1)
+	for range 3 {
+		rel, _ := q.Acquire(context.Background())
+		time.Sleep(50 * time.Millisecond)
+		rel()
+	}
+	if e := q.Expected(""); q.timed != 3 || e < 50*time.Millisecond || e > 200*time.Millisecond {
+		t.Errorf("%d timed, %v", q.timed, e)
+	}
+
+	// over HTTP
+	f := newFake("a")
+	f.hold = make(chan struct{})
+	srv, ts := newTestServer(t, f, func(c *Config) { c.QueueSize, c.QueueTimeout, c.RequestTimeout = 1, 10*time.Second, time.Minute })
+	rel, _ := srv.queue.AcquireFor(context.Background(), "somebody else")
+	set := func(each float64, timed int) {
+		srv.queue.mu.Lock()
+		srv.queue.each, srv.queue.timed = each, timed
+		srv.queue.mu.Unlock()
+	}
+	ask := func() (int, string, string) {
+		resp, m := post(t, ts, `{"messages":[{"role":"user","content":"hi"}]}`)
+		return resp.StatusCode, errCode(m), resp.Header.Get("Retry-After")
+	}
+	set(20, 3)
+	if c, code, after := ask(); c != 503 || code != "wait_too_long" || after != "20" {
+		t.Errorf("a wait of 20 s, with 10 allowed: %d %s %s", c, code, after)
+	}
+	set(500, 9)
+	if c, code, after := ask(); c != 503 || code != "wait_too_long" || after != "60" {
+		t.Errorf("a wait of 500 s: %d %s %s", c, code, after)
+	}
+	srv.queue.max = 0
+	set(4.2, 9)
+	if c, code, after := ask(); c != 503 || code != "queue_full" || after != "5" {
+		t.Errorf("a full queue: %d %s %s", c, code, after)
+	}
+	set(0.1, 9)
+	if _, _, after := ask(); after != "3" {
+		t.Errorf("RETRY_AFTER is the least: %s", after)
+	}
+	rel()
+}

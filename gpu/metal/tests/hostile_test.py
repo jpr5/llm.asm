@@ -94,12 +94,12 @@ def main():
             first = 31 * 5 % 1000                                               # what null.s answers to the prompt 5
             for n in (65535, 65536, 65537, 300000, 1000000):
                 fuzz.apply(g, [["tok", first, b"a".hex(), n], ["elem", TYPES, first, 1]], file)
-                ask = W.frame(W.T_GENERATE, W.generate_payload([W.seg_tokens([5])], max_tokens=1))
+                ask = W.frame(W.T_GENERATE, W.generate_payload([W.seg_tokens([5])], max_tokens=2))     # (null.s looks between the two)
                 then = W.frame(W.T_SCORE, W.score_payload([W.seg_tokens([5])], [([], [[W.seg_tokens([6, 7])]])]))
                 rc, out, err = worker(a.metal, file, ask, then, ask)
                 token = (W.T_TOKEN, struct.pack("<II", first, n) + b"a" * n)
-                kinds = [W.T_READY, W.T_TOKEN, W.T_DONE, W.T_SCORED, W.T_DONE, W.T_TOKEN, W.T_DONE]
-                check("a token of %d bytes" % n, rc == 0 and out and [t for t, _ in out] == kinds and out[1] == out[5] == token,
+                kinds = [W.T_READY, W.T_TOKEN, W.T_TOKEN, W.T_DONE, W.T_SCORED, W.T_DONE, W.T_TOKEN, W.T_TOKEN, W.T_DONE]
+                check("a token of %d bytes" % n, rc == 0 and out and [t for t, _ in out] == kinds and out[1] == out[6] == token,
                       (rc, out and [(t, len(p)) for t, p in out], err[-200:]))
 
         for mode in ("--exact", "--fast"):

@@ -8,6 +8,10 @@
 // A token is (31 * the token before + 7 * its position) mod 1000, so an answer
 // follows from the prompt and never ends by itself with the Qwen vocabularies;
 // the logits, which a sampled answer is picked from, are all 0.
+//
+// Between two tokens it looks at the request's buffer, which lies behind the one
+// that a token's frame is put together in: a text of more than 64 KiB of 'a'
+// (hostile_test.py) that was put there ends the program with a line.
 // ============================================================================
         .include "metal.inc"
         .include "ops.inc"
@@ -18,12 +22,19 @@
         .text
         .p2align 2
         .globl mtl_init, mtl_prof_report, prog_clear, ops_begin, ops_run
+ops_begin:
+        LADR    x9, g_in
+        ldr     x9, [x9, #0x4000]
+        ldr     x10, =0x6161616161616161
+        cmp     x9, x10
+        b.eq    1f
 mtl_init:
 mtl_prof_report:
 prog_clear:
-ops_begin:
 ops_run:
         ret
+1:      LADR    x0, s_behind
+        bl      die
 
         .globl prog_arena, prog_snap, ops_end
 prog_arena:
@@ -96,6 +107,7 @@ null_next:
 
         .section __TEXT,__cstring
 s_nomem:    .asciz "no memory for the logits"
+s_behind:   .asciz "a token's text was written behind the buffer of its frame"
 
         .data
         .p2align 3

@@ -1469,6 +1469,8 @@ s_own:      .asciz "a later group without tokens of its own"
         .zerofill __DATA,__bss,g_marks,(MAXMARKS * 8),3
         .zerofill __DATA,__bss,g_first,(MAXMARKS * 8),3
         .zerofill __DATA,__bss,g_out,(65536 + 64),4
+        .private_extern g_in                    // (tests/null.s looks at it)
+        .globl  g_in
         .zerofill __DATA,__bss,g_in,(MAXREQ + 64),4
         .zerofill __DATA,__bss,g_cbuf,(MAXREQ + 64),4
         .zerofill __DATA,__bss,g_toks,(PMAX * 4 + 256),4

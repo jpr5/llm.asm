@@ -81,8 +81,13 @@ elif what == "ec2 import-snapshot":     # a whole image
     sn[new] = {"State": "completed", "VolumeSize": -(-i * 524288 >> 30) or 1, "Encrypted": False, "Tags": [], "blocks": bl, "put": {}}
     s["import"] = new; save(s); print("import-1")
 elif what == "ec2 describe-import-snapshot-tasks": print("completed\t" + s["import"])
-elif what == "s3 cp": import shutil; shutil.copyfile(a[2], D + "/s3")
+elif what == "s3 cp": import shutil; shutil.copyfile(a[-2], D + "/s3")
 elif what == "s3 rm": os.remove(D + "/s3")
+elif what == "s3api head-object":
+    b = open(D + "/s3", "rb").read(); P = 8 << 20
+    p = [hashlib.sha256(b[i:i + P]).digest() for i in range(0, len(b), P)]
+    print(json.dumps({"ContentLength": min(P, len(b)) if "--part-number" in a else len(b), "LastModified": "t", "ETag": "e",
+                      "ChecksumSHA256": base64.b64encode(hashlib.sha256(b"".join(p)).digest()).decode() + "-%d" % len(p)}))
 elif what == "ec2 register-image":
     n = "ami-%d" % len(s["amis"]); m = " ".join(a)
     s["amis"][n] = {"name": opt("--name"), "snap": m.split("SnapshotId=")[1].split(",")[0]}; save(s); print(n)

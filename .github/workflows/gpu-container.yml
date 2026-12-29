@@ -28,8 +28,8 @@ name: GPU containers
 # its certificate names this file at the tag
 # (gpu-container.yml@refs/tags/vVERSION), also when release.yml calls it. A
 # version tag is never moved: one that is there is taken up, without a build,
-# when this workflow signed it at this tag and commit, or when an earlier attempt of the
-# same run pushed it and did not get to sign it. Then it is checked, mirrored
+# when this workflow signed it at this tag and commit, or when its digest is the one that an
+# earlier attempt of the same run wrote down (an artifact of the run) and did not get to sign. Then it is checked, mirrored
 # and signed again. Any other stops the job.
 #
 # GitHub's runners have no GPU: run the container on one before the tag
@@ -181,6 +181,15 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
+      # The digest that an earlier attempt of this run was about to push. Only this run's jobs
+      # can write its artifacts; the registry's tags and labels others can too
+      - name: What an earlier attempt built
+        if: github.run_attempt > 1 && inputs.push && github.ref_type == 'tag'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: pushed-${{ env.KIND }}-${{ matrix.row }}
+          path: pushed          # (nothing there: no failure)
+
       - name: The version tag, if it is there already
         id: have
         if: inputs.push && github.ref_type == 'tag'
@@ -196,11 +205,10 @@ jobs:
                --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null; then
             echo "$REF is there, signed by this workflow at this tag: $D"
           else
-            RUN=$(docker buildx imagetools inspect "$REPO@$D" --format '{{json .Image}}' | python3 -c '
-          import json, sys
-          print(((json.load(sys.stdin).get("config") or {}).get("Labels") or {}).get("io.github.jpr5.tie.build.run", ""))')
-            [ "$RUN" = "$RUN_URL" ] || { echo "::error::$REF exists ($D): a version tag is not moved"; exit 1; }
-            echo "$REF was pushed by an earlier attempt of this run, not signed: $D"
+            F="pushed/pushed-$KIND-$ROW/$KIND.digest"
+            [ -s "$F" ] && [ "$(cat "$F")" = "$D" ] ||
+              { echo "::error::$REF exists ($D), and neither this workflow signed it nor did an earlier attempt of this run build it: a version tag is not moved"; exit 1; }
+            echo "$REF was built and pushed by an earlier attempt of this run, not signed: $D"
           fi
           echo "digest=$D" >> "$GITHUB_OUTPUT"
 
@@ -324,6 +332,16 @@ jobs:
             sh scripts/dist/verify.sh --dry-run "$repo@${REF#*@}"
           done
           echo "### $KIND-$ROW: built and checked, nothing pushed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write down what is pushed (for another attempt of this run)
+        if: inputs.push && github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pushed-${{ env.KIND }}-${{ matrix.row }}
+          path: build/dist/${{ matrix.row }}/${{ env.KIND }}.digest
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
       - name: Push the image that was checked
         if: inputs.push && github.ref_type == 'tag' && steps.have.outputs.digest == ''

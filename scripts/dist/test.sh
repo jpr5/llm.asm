@@ -3,6 +3,7 @@
 # make, aws and sleep: no registry, no cloud, no build. Run: make test-dist
 #   verify.sh      waiting while a registry says "not there yet", and failing
 #                  at once on a signature or attestation that does not verify
+#   signed-ref.sh, scripts/ci/index-of.sh  what of the registry the release takes for its own
 #   build-push.sh  a version tag that exists: taken up when it is this
 #                  release's own image, refused otherwise
 #   publish-aws.sh the plan, the gate, block public access for AMIs, EBS
@@ -105,6 +106,11 @@ cat > "$T/bin/cosign" <<'EOF'
 echo "cosign $*" >> "$STUB/calls"
 if [ "$1" = sign-blob ]; then
 	prev=""; for a in "$@"; do [ "$prev" = --bundle ] && echo '{"stub":"bundle"}' > "$a"; prev=$a; done
+	exit 0
+fi
+if [ "$1" = verify-blob ]; then
+	case " $* " in *" --help "*) echo "Verify a signature on the supplied blob"; exit 0 ;; esac
+	[ -f "$STUB/cosign.quiet" ] || echo "Verified OK" >&2
 	exit 0
 fi
 case $1 in verify) f=$STUB/cosign.verify ;; verify-attestation) f=$STUB/cosign.att ;; *) exit 0 ;; esac
@@ -212,11 +218,31 @@ case "$1 $2" in
 	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
 "service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
 "iam get-role") echo '{}' ;;
+# one object: its bytes, and a number for when it was written. $STUB/s3.early: another writer's bytes are
+# there right after the upload; $STUB/s3.swap: they come while AWS imports; $STUB/s3.touch: written again, the same bytes
+"s3 cp")
+	for a in "$@"; do case $a in s3://*) echo "$a" > "$STUB/s3.key" ;; /*) cp "$a" "$STUB/s3.object" ;; esac; done
+	echo 1 > "$STUB/s3.when"; [ ! -f "$STUB/s3.early" ] || cp "$STUB/s3.early" "$STUB/s3.object" ;;
+"s3api head-object") python3 "$STUB/../s3head.py" "$STUB/s3.object" "$(cat "$STUB/s3.when")" "$*" || exit 254 ;;
 esac
+if [ "$1 $2" = "ec2 import-snapshot" ]; then
+	[ ! -f "$STUB/s3.swap" ] || { cp "$STUB/s3.swap" "$STUB/s3.object"; echo 2 > "$STUB/s3.when"; }
+	[ ! -f "$STUB/s3.touch" ] || echo 2 > "$STUB/s3.when"
+fi
 exit 0
 EOF
+# what S3 says of an object (staged.py): a sum over the parts' own, or with S3_PART=1000000000000 of one piece
+cat > "$T/s3head.py" <<'EOF'
+import base64, hashlib, json, os, sys
+b, part = open(sys.argv[1], "rb").read(), int(os.environ.get("S3_PART", 8 << 20))
+p = [hashlib.sha256(b[i:i + part]).digest() for i in range(0, len(b), part)]
+h = p[0] if part > len(b) else hashlib.sha256(b"".join(p)).digest()
+print(json.dumps({"ContentLength": min(part, len(b)) if "--part-number" in sys.argv[3] else len(b), "LastModified": sys.argv[2],
+                  "ETag": "e", "ChecksumSHA256": base64.b64encode(h).decode() + ("" if part > len(b) else "-%d" % len(p))}))
+EOF
 # crane: digest answers from $STUB/crane.REF (/ and : as _): a digest, or an
-# error text that starts with "!"; no such file: MANIFEST_UNKNOWN
+# error text that starts with "!"; no such file: MANIFEST_UNKNOWN. manifest and
+# config of a digest: $STUB/manifest.DIGEST, $STUB/config.DIGEST
 cat > "$T/bin/crane" <<'EOF'
 #!/bin/sh
 echo "crane $*" >> "$STUB/calls"
@@ -228,6 +254,7 @@ digest) l=$(cat "$f" 2>/dev/null || echo '!MANIFEST_UNKNOWN: manifest unknown')
 	if [ -f "$f" ] && [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/crane.late"; l='!MANIFEST_UNKNOWN: manifest unknown'; fi
 	case $l in '!'*) echo "Error: ${l#?}" >&2; exit 1 ;; esac; echo "$l" ;;
 copy) echo "${2#*@}" > "$STUB/crane.$(printf '%s' "$3" | tr '/:' '__')" ;;
+manifest|config) cat "$STUB/$1.${2#*@}" 2>/dev/null || { echo "Error: MANIFEST_UNKNOWN" >&2; exit 1; } ;;
 esac
 EOF
 # az, gcloud: every call recorded; a storage key, a gallery's public name.
@@ -270,6 +297,12 @@ case "$*" in
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
 "projects describe "*) cat "$STUB/gcloud.number" 2>/dev/null || exit 1 ;;
+# one object: its bytes and its generation. $STUB/gcs.early: another writer's are there right after the upload;
+# $STUB/gcs.swap: they come while the image is made
+"storage cp "*) for a in "$@"; do case $a in /*) cp "$a" "$STUB/gcs.object" ;; esac; done; echo 1001 > "$STUB/gcs.gen"
+	[ ! -f "$STUB/gcs.early" ] || cp "$STUB/gcs.early" "$STUB/gcs.object" ;;
+"compute images create "*) [ ! -f "$STUB/gcs.swap" ] || echo 1002 > "$STUB/gcs.gen" ;;
+"storage objects describe "*) printf '%s\t%s\n' "$(cat "$STUB/gcs.gen")" "$(python3 -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.md5(open(sys.argv[1], "rb").read()).digest()).decode())' "$STUB/gcs.object")" ;;
 "compute instances get-serial-port-output "*) cat "$STUB/console" 2>/dev/null ;;
 "compute instances describe "*) case "$*" in *"value(id)"*) echo 77 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
@@ -340,14 +373,33 @@ check "cosign: no workflow installs another" sh -c "! grep -rq 'uses: .*cosign' 
 
 # --- signed-ref.sh: a tag's digest, if this release signed it -----------------
 SR="env SOURCE_URL=https://github.com/jpr5/llm.asm GITHUB_REF=refs/tags/v0.5.0 RETRIES=1"
-reset; echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_server-x-v0.5.0"; F=cosign.verify seq_file ok
-runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
+signed_image() {  # signed_image TAG NAME-AMD64 [NAME-ARM64]: the tag, on an index of images built under those names
+	reset; F=cosign.verify seq_file ok
+	echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_$1"
+	printf '{"manifests":[{"digest":"sha256:x8","platform":{"os":"linux","architecture":"amd64"}},{"digest":"sha256:a6","platform":{"os":"linux","architecture":"arm64"}},{"digest":"sha256:sb","platform":{"os":"unknown","architecture":"unknown"}}]}' > "$STUB/manifest.sha256:aa"
+	printf '{"config":{"Labels":{"org.opencontainers.image.ref.name":"%s"}}}' "$2" > "$STUB/config.sha256:x8"
+	printf '{"config":{"Labels":{"org.opencontainers.image.ref.name":"%s"}}}' "${3:-$2}" > "$STUB/config.sha256:a6"
+}
+signed_image server-x-v0.5.0 server-x-v0.5.0
+runs $SR GITHUB_SHA=c0ffee sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
 check "signed-ref: the tag with its digest" grep -qx "ghcr.io/jpr5/tie:server-x-v0.5.0@sha256:aa" "$T/out"
 check "signed-ref: asks for the digest's signature, not the tag's" calls_have "cosign verify ghcr.io/jpr5/tie@sha256:aa "
 check "signed-ref: by this repository's workflows at this very tag" calls_have '^https://github\.com/jpr5/llm\.asm/\.github/workflows/(release|gpu-container)\.yml@refs/tags/v0\.5\.0$'
-reset; echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_server-x-v0.5.0"; F=cosign.verify seq_file "$HARDSIG"
+check "signed-ref: and of this very commit" calls_have "--certificate-github-workflow-sha c0ffee"
+signed_image server-x-v0.5.0 server-x-v0.5.0; F=cosign.verify seq_file "$HARDSIG"
 runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
 check "signed-ref: signed by another: refused, and no digest" sh -c "[ $_rc -ne 0 ] && ! grep -q '@sha256:aa$' '$T/out'"
+for _is in server-y-v0.5.0 eval-x-v0.5.0 server-x-v0.4.9 server-x-v0.5.0-attest ""; do
+	signed_image server-x-v0.5.0 "$_is"
+	runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
+	check "signed-ref: signed, but built as '$_is': refused, and no digest" sh -c "[ $_rc -ne 0 ] && ! grep -q '@sha256:aa$' '$T/out' && grep -q 'the tag is on another image' '$T/out'"
+done
+signed_image server-x-v0.5.0 server-x-v0.5.0 server-y-v0.5.0
+runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
+check "signed-ref: one platform of another row: refused" rc_not0
+signed_image server-x-v0.5.0 server-x-v0.5.0; rm "$STUB/config.sha256:a6"
+runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
+check "signed-ref: settings that can't be read: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q '@sha256:aa$' '$T/out'"
 reset; runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie
 check "signed-ref: no tag: refused" rc_not0
 
@@ -432,6 +484,14 @@ echo '{}' > "$T/dl.img.sigstore.json"
 reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
 check "verify --raw with a bundle" rc_is 0
 check "verify --raw with a bundle: cosign checks it against the release workflow" calls_re "verify-blob --bundle .*dl.img.sigstore.json --certificate-identity-regexp .*release"
+# a name that a tool would take for an option
+mkdir -p "$T/opt"; (cd "$T/opt" && echo x > ./--help && sha256sum ./--help | sed 's,\./,,' > ./--help.sha256 && echo '{}' > ./--help.sigstore.json)
+: > "$STUB/calls"; runs sh -c "cd '$T/opt' && sh '$D/verify.sh' --raw --help"
+check "verify --raw of a file named --help: it is what cosign verifies" sh -c "[ $_rc -eq 0 ] && grep -q 'verify-blob --bundle ./--help.sigstore.json .* ./--help\$' '$STUB/calls'"
+touch "$STUB/cosign.quiet"; runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw: cosign ends well without a word of having verified: refused" rc_not0
+rm "$STUB/cosign.quiet"
+for _r in --help "" "x y"; do runs sh "$D/verify.sh" "$_r"; check "verify '$_r': no image reference: refused" rc_not0; done
 # (an image too large for cosign: its checksum is signed)
 mv "$T/dl.img.sigstore.json" "$T/dl.img.sha256.sigstore.json"
 reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
@@ -455,6 +515,18 @@ check "fetch-raw: says so" out_has "no signature"
 echo '{}' > "$T/rel/$_img.sigstore.json"
 runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
 check "fetch-raw: signed" rc_is 0
+# the release's files against what this run built
+mr() { rm -rf "$R/build"; runs env MADE="$T/made" PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"; }
+cp "$T/rel/$_img.sha256" "$T/made"; mr
+check "fetch-raw MADE: the image that this run built" rc_is 0
+printf '%064d  %s\n' 5 "$_img" > "$T/made"; mr
+check "fetch-raw MADE: another one, with its own checksum and signature: refused, and not kept" sh -c "[ $_rc -ne 0 ] && grep -q 'not the image that this run built' '$T/out' && [ ! -f '$R/build/dist/$_row/raw/$_img' ]"
+sed 's/  .*/  tie-other.img/' "$T/rel/$_img.sha256" > "$T/made"; mr
+check "fetch-raw MADE: the checksum of another file: refused" rc_not0
+: > "$T/made"; mr
+check "fetch-raw MADE: an empty one: refused" rc_not0
+rm "$T/made"; mr
+check "fetch-raw MADE: none: refused" rc_not0
 printf '#!/bin/sh\n[ -f "%s/dropped" ] || { touch "%s/dropped"; echo "connection reset by peer" >&2; exit 1; }\nwhile [ "$1" != --dir ]; do shift; done\ncp "%s"/* "$2"\n' "$T" "$T" "$T/rel" > "$T/ghbin/gh"
 reset; runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
 check "fetch-raw: a dropped download is tried again" rc_is 0
@@ -501,6 +573,27 @@ check "raw_size: arm64 Azure of the 4B row: 8 GiB" [ "$(_rs qwen3-4b-q4_k_m arm6
 check "raw_size: amd64 Google of the Qwen3.5 row" [ "$(_rs qwen3.5-4b-q4_k_m amd64 gcp)" = n2-standard-2 ]
 check "raw_size: a row without a line" [ -z "$(_rs qwen3-4b-q8_0 arm64 aws)" ]
 
+# --- index-of.sh: an index of this run's own images ----------------------------
+IA=sha256:$(printf '%064d' 11) IB=sha256:$(printf '%064d' 12) IX=sha256:$(printf '%064d' 13)
+desc() { printf '{"digest":"sha256:%s","platform":{"os":"%s","architecture":"%s"}}' "$1" "$2" "$3"; }
+index() { _f=$1; shift; printf '{"manifests":[%s]}' "$(IFS=,; echo "$*")" > "$STUB/manifest.$_f"; }
+two_builds() { reset; index "$IA" "$(desc a linux amd64)" "$(desc as unknown unknown)"; index "$IB" "$(desc b linux arm64)" "$(desc bs unknown unknown)"; }
+io() { runs env RETRIES=1 sh "$R/scripts/ci/index-of.sh" "ghcr.io/jpr5/tie@$IX" "$IA" "$IB"; }
+two_builds; index "$IX" "$(desc a linux amd64)" "$(desc as unknown unknown)" "$(desc b linux arm64)" "$(desc bs unknown unknown)"; io
+check "index-of: the two builds' images: yes" rc_is 0
+two_builds; index "$IX" "$(desc a linux amd64)" "$(desc as unknown unknown)" "$(desc c linux arm64)" "$(desc bs unknown unknown)"; io
+check "index-of: another image for a platform: no" sh -c "[ $_rc -ne 0 ] && grep -q 'not of this build: sha256:c' '$T/out'"
+two_builds; index "$IX" "$(desc a linux arm64)" "$(desc as unknown unknown)" "$(desc b linux amd64)" "$(desc bs unknown unknown)"; io
+check "index-of: under each other's platform: no" rc_not0
+two_builds; index "$IX" "$(desc a linux amd64)" "$(desc as unknown unknown)"; io
+check "index-of: a build is missing: no" rc_not0
+two_builds; index "$IX" "$(desc a linux amd64)" "$(desc as unknown unknown)" "$(desc b linux arm64)" "$(desc bs unknown unknown)" "$(desc c linux riscv64)"; io
+check "index-of: one more: no" rc_not0
+two_builds; io
+check "index-of: an index that can't be read: no" rc_not0
+two_builds; echo '{"layers":[]}' > "$STUB/manifest.$IA"; index "$IX" "$(desc "${IA#sha256:}" linux amd64)" "$(desc b linux arm64)" "$(desc bs unknown unknown)"; io
+check "index-of: a build of one image without attestations: yes" rc_is 0
+
 # --- build-push.sh ---------------------------------------------------------
 W="$T/qwen3-0.6b-q8_0.asmbin"
 head -c 5000 /dev/zero > "$W"
@@ -510,9 +603,9 @@ WORK="$R/build/dist/$ROW"
 OLD=sha256:$(printf '%064d' 1)
 RUNURL=https://github.com/jpr5/llm.asm/actions/runs/42
 EXACT='^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v0\.5\.0$'
-image_json() {  # image_json REVISION RUNLABEL
+image_json() {  # image_json REVISION RUNLABEL [TAG]
 	_extra=""; [ -z "$2" ] || _extra=",\"io.github.jpr5.tie.build.run\":\"$2\""
-	_l="{\"org.opencontainers.image.revision\":\"$1\",\"org.opencontainers.image.version\":\"0.5.0\",\"io.github.jpr5.tie.model.sha256\":\"$SHA\"$_extra}"
+	_l="{\"org.opencontainers.image.revision\":\"$1\",\"org.opencontainers.image.version\":\"0.5.0\",\"org.opencontainers.image.ref.name\":\"${3:-server-$ROW-v0.5.0}\",\"io.github.jpr5.tie.model.sha256\":\"$SHA\"$_extra}"
 	printf '{"linux/amd64":{"os":"linux","architecture":"amd64","config":{"Labels":%s}},"linux/arm64":{"os":"linux","architecture":"arm64","config":{"Labels":%s}},"unknown/unknown":{"os":"unknown","architecture":"unknown","config":{}}}\n' "$_l" "$_l" > "$STUB/docker.image.json"
 	echo "$OLD" > "$STUB/docker.digest"
 }
@@ -565,13 +658,24 @@ bp ATTEST=yes
 check "build-push ATTEST=yes: refused" rc_not0
 check "build-push ATTEST=yes: no build" calls_lack "make -C"
 
-reset; image_json "$REV" "$RUNURL"
-bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com
+reset; image_json "$REV" "$RUNURL"; echo "$OLD" > "$STUB/pushed"
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com PUSHED_DIGEST="$STUB/pushed"
 check "build-push: tag of an earlier attempt of this run: taken up" rc_is 0
 check "build-push: taken up without a build" calls_lack "make -C"
 check "build-push: taken up without asking cosign" calls_lack "cosign"
 check "build-push: existing digest recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "$OLD" ]
 check "build-push: model.json for sign.sh" grep -q "\"sha256\":\"$SHA\"" "$WORK/server.model.json"
+
+# whoever can write to the registry can write the run's URL into a label
+reset; image_json "$REV" "$RUNURL"; F=cosign.verify seq_file "$NOSIG"
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com PUSHED_DIGEST="$STUB/none"
+check "build-push: the label of this run, and no digest written down: refused" sh -c "[ $_rc -ne 0 ] && grep -q 'a version tag is not moved' '$T/out' && [ ! -s '$WORK/server.digest' ]"
+echo "sha256:$(printf '%064d' 2)" > "$STUB/pushed"
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com PUSHED_DIGEST="$STUB/pushed"
+check "build-push: the label of this run on another digest than it pushed: refused" sh -c "[ $_rc -ne 0 ] && [ ! -s '$WORK/server.digest' ]"
+reset; image_json "$REV" "$RUNURL" server-other-v0.5.0; F=cosign.verify seq_file ok; echo "$OLD" > "$STUB/pushed"
+bp PUSHED_DIGEST="$STUB/pushed" CERT_IDENTITY_REGEXP="$EXACT"
+check "build-push: this release's image under another tag: refused" sh -c "[ $_rc -ne 0 ] && grep -q 'ref.name' '$T/out'"
 
 reset; image_json "$REV" ""; F=cosign.verify seq_file ok
 bp CERT_IDENTITY_REGEXP="$EXACT"
@@ -659,11 +763,27 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: AMI list written" grep -q "^us-east-1 ami-us-east-1\$" "$IMGF.aws.txt"
 	check "publish-aws: AMI list names the owner and the sha256" grep -q "owner account 111122223333" "$IMGF.aws.txt"
 	check "publish-aws: S3 object removed" calls_have "s3 rm s3://b/dist/"
+	K1=$(cat "$STUB/s3.key")
+	check "publish-aws: the object that it uploaded is the one imported" calls_have "S3Key=${K1#s3://b/}}"
+	check "publish-aws: and the one removed" calls_have "aws s3 rm $K1"
 	check "publish-aws: read the public AMI quota in each region" [ "$(count 'get-service-quota')" = 2 ]
 	check "publish-aws: counted public AMIs, deprecated included" calls_re "describe-images --region us-east-1 --owners self --include-deprecated --filters Name=is-public,Values=true"
 	check "publish-aws: deprecation time on both AMIs" [ "$(count 'enable-image-deprecation')" = 2 ]
 	check "publish-aws: deprecation on the copy" calls_re "enable-image-deprecation --region us-east-1 --image-id ami-us-east-1 --deprecate-at 20[0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:00Z"
 	check "publish-aws: deprecation about a year out" sh -c "y=\$(grep -o 'deprecate-at 20[0-9][0-9]' '$STUB/calls' | head -1 | cut -c14-); [ \"\$y\" -ge \$((\$(date -u +%Y) + 1)) ]"
+	rm -f "$IMGF.aws.txt"
+
+	reset; pa PUBLISH=yes
+	check "publish-aws: another run, another key" [ "$K1" != "$(cat "$STUB/s3.key")" ]
+	reset; pa PUBLISH=yes S3_PART=1000000000000
+	check "publish-aws: an object uploaded in one piece" calls_have "register-image"
+	reset; echo other > "$STUB/s3.swap"; pa PUBLISH=yes
+	check "publish-aws: another object under the key after the import: no AMI" sh -c "[ $_rc -ne 0 ] && ! grep -q 'register-image' '$STUB/calls' && grep -q 'snap-1 may hold another image' '$T/out'"
+	check "publish-aws: and that object isn't ours to delete" calls_lack "s3 rm"
+	reset; touch "$STUB/s3.touch"; pa PUBLISH=yes
+	check "publish-aws: written again during the import, the same bytes at the end: no AMI" sh -c "[ $_rc -ne 0 ] && ! grep -q 'register-image\|s3 rm' '$STUB/calls'"
+	reset; echo other > "$STUB/s3.early"; pa PUBLISH=yes
+	check "publish-aws: another object right after the upload: nothing imported, nothing deleted" sh -c "[ $_rc -ne 0 ] && ! grep -q 'import-snapshot \|s3 rm' '$STUB/calls'"
 	rm -f "$IMGF.aws.txt"
 
 	reset; echo 4 > "$STUB/public.us-east-1"
@@ -913,7 +1033,7 @@ CFG
 	check "publish-aws amd64: registered" rc_is 0
 	check "publish-aws amd64: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
 	check "publish-aws amd64: AMI named amd64" calls_have "--name tie-$ROW-v0.5.0-amd64"
-	check "publish-aws amd64: uploads the amd64 image" calls_have "s3 cp $RX "
+	check "publish-aws amd64: uploads the amd64 image" calls_have "s3 cp --checksum-algorithm SHA256 $RX "
 	ap() { : > "$STUB/calls"; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes PUBLISH_REGIONS="us-west-2 eu-west-1" sh "$D/publish-aws.sh" "$ROW"; }
 	printf 'ami-there\ttie 0.5.0, raw image sha256 %s\n' "$(cut -d ' ' -f 1 < "$RX.sha256")" > "$STUB/have.us-west-2"; ap
 	check "publish-aws: run again, the AMI of this raw image is there: taken up" rc_is 0
@@ -966,7 +1086,7 @@ CFG
 	reset; ri RAW_ARCH=amd64 BUILD_MANIFEST="$T/https.json" STEPS="build pack"
 	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: published" rc_is 0
-	check "publish-gcp amd64: X86_64 UEFI image with the gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE,GVNIC --family"
+	check "publish-gcp amd64: X86_64 UEFI image with the gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE,GVNIC --storage-location us "
 	check "publish-gcp amd64: family of the row and arch" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
 	check "publish-gcp amd64: private: no IAM binding" calls_lack "add-iam-policy-binding"
 	check "publish-gcp amd64: the sha256 in the description" calls_re "raw image sha256 [0-9a-f]\{64\}"
@@ -988,7 +1108,12 @@ CFG
 	check "publish-gcp: taken up: the paths for the release" grep -q "family/tie-qwen3-0-6b-q8-0-amd64" "$RX.gcp.txt"
 	rm "$STUB/gcloud.exists"; echo "images create" > "$STUB/fail"; gp
 	check "publish-gcp: the image cannot be made: fails" rc_not0
-	check "publish-gcp: and the upload is deleted" calls_have "storage rm gs://tie-images-p/dist/tie-qwen3-0-6b-q8-0-v0-5-0-amd64.tar.gz"
+	check "publish-gcp: and the upload is deleted" calls_re "storage rm gs://tie-images-p/dist/[0-9a-f]\{32\}/tie-qwen3-0-6b-q8-0-v0-5-0-amd64.tar.gz#1001 "
+	rm "$STUB/fail"; echo other > "$STUB/gcs.early"; NEWEST=yes; export NEWEST; gp
+	check "publish-gcp: another object right after the upload: nothing made of it, nothing deleted" sh -c "[ $_rc -ne 0 ] && ! grep -q 'images create\|storage rm\|add-iam' '$STUB/calls'"
+	rm "$STUB/gcs.early"; touch "$STUB/gcs.swap"; gp
+	check "publish-gcp: written to while the image was made: not public, in no family, not to be taken up" sh -c "[ $_rc -ne 0 ] && grep -q 'images create' '$STUB/calls' && ! grep -q 'images update\|storage rm\|add-iam\|raw image sha256' '$STUB/calls'"
+	rm "$STUB/gcs.swap"; echo nothing-fails > "$STUB/fail"; unset NEWEST
 	rm "$STUB/fail"; gp
 	check "publish-gcp: the newest release: in its family" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
 	printf 'v0.5.0\nv0.10.0\n' > "$STUB/gh.releases"; gp
@@ -1025,7 +1150,7 @@ CFG
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 ATTEST=1 LOCATION=westus SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure ATTEST=1 in that region: once" calls_have "--target-regions westus --"
 	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 ATTEST=1 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
-	check "publish-gcp ATTEST=1: for Intel TDX, in a family of its own" calls_re "images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest .*GVNIC,TDX_CAPABLE --family tie-qwen3-0-6b-q8-0-amd64-attest "
+	check "publish-gcp ATTEST=1: for Intel TDX, in a family of its own" sh -c "grep -q 'images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest .*GVNIC,TDX_CAPABLE ' '$STUB/calls' && grep -q 'images update tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest --family tie-qwen3-0-6b-q8-0-amd64-attest ' '$STUB/calls'"
 	# machines.sh: what tie start gets
 	mkdir -p "$T/ex/a" "$T/ex/g" "$T/na/z" "$T/na/c"
 	cp "$RA.expect.json" "$T/ex/a/"; echo '{}' > "$T/ex/g/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x.img.expect.json"
@@ -1162,7 +1287,7 @@ EOF
 	check "publish-aws GPU: Muse Glimmer's description names Meta's usage policy" out_has "description: .*, under Meta's usage policy, raw image sha256 "
 	runs env GPU_FAMILY=nvidia-gb20x BUCKET=b sh "$D/publish-aws.sh" --dry-run gemma-4-26b-a4b-it-ud-q4_k_m
 	check "publish-aws GPU: Blackwell's description names its cards" out_has "description: .*NVIDIA RTX PRO 4500 and 6000 Blackwell (g7, g7e), with NVIDIA's GSP firmware"
-	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
+	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp --checksum-algorithm SHA256 $GI "
 	check "publish-aws GPU: left private" calls_lack "Group=all"
 	# a changed licence on the image: refused before anything
 	printf 'changed\n' > "$T/lic"; mcopy -o -i "$GI@@1M" "$T/lic" ::/NVIDIA/LICENSE.txt
@@ -1199,7 +1324,7 @@ EOF
 	reset; runs env GPU_FAMILY=nvidia-ga10x GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" --dry-run "$GR"
 	check "publish-gcp: not an AWS GPU's image" rc_not0
 	reset; runs env NEWEST=yes GPU_FAMILY=nvidia-gb20x-cc GCP_PROJECT=p sh "$D/publish-gcp.sh" --dry-run "$GR"
-	check "publish-gcp: the image for a GPU in confidential mode" out_has "images create tie-qwen3-4b-q4-k-m-v0-5-0-amd64-nvidia-gb20x-cc .*GVNIC,SEV_CAPABLE --family tie-qwen3-4b-q4-k-m-amd64-nvidia-gb20x-cc "
+	check "publish-gcp: the image for a GPU in confidential mode" sh -c "grep -q 'images create tie-qwen3-4b-q4-k-m-v0-5-0-amd64-nvidia-gb20x-cc .*GVNIC,SEV_CAPABLE ' '$T/out' && grep -q 'images update tie-qwen3-4b-q4-k-m-v0-5-0-amd64-nvidia-gb20x-cc --family tie-qwen3-4b-q4-k-m-amd64-nvidia-gb20x-cc ' '$T/out'"
 	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: an unknown family: refused" rc_not0
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"

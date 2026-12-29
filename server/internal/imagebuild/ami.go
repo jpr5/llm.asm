@@ -2,8 +2,15 @@ package imagebuild
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,14 +123,97 @@ func (b *Build) machineImage(a *amazon, path, sum, machine, cards, version strin
 	return id, err
 }
 
-// importDisk brings the disk into a snapshot.
-func (b *Build) importDisk(a *amazon, path, name string) (snapshot string, err error) {
-	at := "tie-build/" + filepath.Base(path)
-	b.Say("# uploading %s to s3://%s, for the import", filepath.Base(path), a.bucket)
-	if _, err := a.run("s3", "cp", "--only-show-errors", path, "s3://"+a.bucket+"/"+at); err != nil {
+// staged asks S3 for the SHA-256 of the object, which has to be the file's, and gives when it was
+// written, with its ETag: the same answer twice means that nobody wrote it in between.  Of an upload
+// in parts S3's sum is one over the parts' own.
+func (a *amazon) staged(path, key string) (string, error) {
+	type object struct {
+		ChecksumSHA256, LastModified, ETag string
+		ContentLength                      int64
+	}
+	head := func(more ...string) (o object, err error) {
+		s, err := a.run(append([]string{"s3api", "head-object", "--bucket", a.bucket, "--key", key, "--checksum-mode", "ENABLED", "--output", "json"}, more...)...)
+		if err == nil {
+			err = json.Unmarshal([]byte(s), &o)
+		}
+		return o, err
+	}
+	o, err := head()
+	if err != nil {
 		return "", err
 	}
+	other := fmt.Errorf("s3://%s/%s is not %s", a.bucket, key, path)
+	if o.ChecksumSHA256 == "" || o.LastModified == "" {
+		return "", other
+	}
+	size := int64(math.MaxInt64)
+	_, _, parts := strings.Cut(o.ChecksumSHA256, "-")
+	if parts {
+		p, err := head("--part-number", "1")
+		if err != nil {
+			return "", err
+		}
+		if size = p.ContentLength; size <= 0 {
+			return "", other
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var sums []byte
+	for {
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(f, size))
+		if err != nil {
+			return "", err
+		}
+		if n > 0 || !parts {
+			sums = h.Sum(sums)
+		}
+		if n < size {
+			break
+		}
+	}
+	sum := base64.StdEncoding.EncodeToString(sums)
+	if parts {
+		all := sha256.Sum256(sums)
+		sum = fmt.Sprintf("%s-%d", base64.StdEncoding.EncodeToString(all[:]), len(sums)/sha256.Size)
+	}
+	if sum != o.ChecksumSHA256 {
+		return "", other
+	}
+	return o.LastModified + " " + o.ETag, nil
+}
+
+// importDisk brings the disk into a snapshot.
+func (b *Build) importDisk(a *amazon, path, name string) (snapshot string, err error) {
+	// a key of this build's own: two builds, or two disks of one name, never share an object
+	var own [16]byte
+	if _, err := rand.Read(own[:]); err != nil {
+		return "", err
+	}
+	at := "tie-build/" + hex.EncodeToString(own[:]) + "/" + filepath.Base(path)
+	b.Say("# uploading %s to s3://%s, for the import", filepath.Base(path), a.bucket)
+	if _, err := a.run("s3", "cp", "--only-show-errors", "--checksum-algorithm", "SHA256", path, "s3://"+a.bucket+"/"+at); err != nil {
+		return "", err
+	}
+	// AWS imports what the bucket has at that moment: the object has to be the disk now, and not
+	// written to since when the import is done.  One that somebody else wrote isn't ours to delete
+	was, err := a.staged(path, at)
+	if err != nil {
+		return "", fmt.Errorf("nothing was imported: %w", err)
+	}
 	defer func() { // whatever comes of it
+		if now, e := a.staged(path, at); e != nil || now != was {
+			if snapshot != "" {
+				e = errors.Join(e, fmt.Errorf("the snapshot %s may hold another disk: no image was made of it", snapshot))
+				snapshot = ""
+			}
+			err = errors.Join(err, fmt.Errorf("s3://%s/%s is no longer what was uploaded, or can't be read, and stays", a.bucket, at), e)
+			return
+		}
 		if _, e := a.run("s3", "rm", "--only-show-errors", "s3://"+a.bucket+"/"+at); e != nil {
 			err = errors.Join(err, fmt.Errorf("s3://%s/%s is still there: %v", a.bucket, at, e))
 		}

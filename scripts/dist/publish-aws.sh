@@ -44,7 +44,10 @@
 # How the image gets in: the file is uploaded to S3 and imported as an EBS
 # snapshot (aws ec2 import-snapshot, format RAW; the account needs the
 # "vmimport" service role, docs/DISTRIBUTION.md). The released file is used
-# byte for byte; the test rig (scripts/baremetal/2-make-ami.sh) instead
+# byte for byte, under a key that no other run has. The object is held to the
+# file's SHA-256 after the upload and again after the import (staged.py): one that
+# somebody else wrote is neither registered nor deleted. The test rig
+# (scripts/baremetal/2-make-ami.sh) instead
 # builds on a helper instance and bakes a random token, so it is not what
 # gets published. The AMI is registered with the rig's parameters: arm64
 # or x86_64, UEFI, ENA, gp3 root. Its description carries the sha256 of the raw image,
@@ -110,7 +113,8 @@ export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 raw_image
 need_tool aws "the AWS CLI"
 AMI_NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX"
-KEY="$PREFIX/$RAWNAME"
+# (a name of this run's own: two runs, or two images of one name, never share an object)
+KEY="$PREFIX/$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')/$RAWNAME"
 STATE="$WORK/publish"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
 case ${GPU_FAMILY:-} in
@@ -269,7 +273,23 @@ if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 	if [ -z "$DRY_RUN" ] && ! aws iam get-role --role-name vmimport >/dev/null 2>&1; then
 		say "# note: no IAM role 'vmimport' could be read; import-snapshot needs it (docs/DISTRIBUTION.md)"
 	fi
-	run aws s3 cp "$IMG" "s3://$BUCKET/$KEY"
+	STAGED=""
+	unstage() {   # delete the object, if it is still the one that this run wrote
+		[ -n "$STAGED" ] || return 0
+		_was=$STAGED STAGED=""
+		_now=$(python3 "$DIST/staged.py" "$IMG" "$BUCKET" "$KEY" "$AWS_REGION") || _now=""
+		if [ "$_now" != "$_was" ]; then
+			say "::warning::s3://$BUCKET/$KEY is not deleted: it is no longer what this run uploaded, or it cannot be read"
+			return 1
+		fi
+		aws s3 rm "s3://$BUCKET/$KEY"
+	}
+	run aws s3 cp --checksum-algorithm SHA256 "$IMG" "s3://$BUCKET/$KEY"
+	if [ -n "$DRY_RUN" ]; then say "+ $(q python3 "$DIST/staged.py" "$IMG" "$BUCKET" "$KEY" "$AWS_REGION")   # is the object this file?"
+	else
+		STAGED=$(python3 "$DIST/staged.py" "$IMG" "$BUCKET" "$KEY" "$AWS_REGION") || die "the object in the bucket is not the image: nothing was imported"
+		trap 'unstage || true' EXIT
+	fi
 	cap TASK aws ec2 import-snapshot --description "$AMI_NAME" \
 		--disk-container "Description=$AMI_NAME,Format=RAW,UserBucket={S3Bucket=$BUCKET,S3Key=$KEY}" \
 		--query ImportTaskId --output text
@@ -289,7 +309,11 @@ if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 			sleep 15
 		done
 	fi
-	run aws s3 rm "s3://$BUCKET/$KEY"
+	if [ -n "$DRY_RUN" ]; then say "+ $(q aws s3 rm "s3://$BUCKET/$KEY")   # once staged.py says the same again"
+	else
+		unstage || die "s3://$BUCKET/$KEY changed during the import, or could not be read or deleted, so $SNAPSHOT_ID may hold another image: no AMI was made of it. Look at who writes to the bucket, delete the snapshot, and run again"
+		trap - EXIT
+	fi
 fi
 
 # 2. the AMI in the home region (parameters of scripts/baremetal/2-make-ami.sh)

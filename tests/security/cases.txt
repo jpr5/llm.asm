@@ -36,14 +36,14 @@ go | the engine out of an image can fill no disk, and only the manifest's runs |
 go | tie verify runs only the manifest's engine | ci race | go ./cmd/tie TestVerify
 go | a registry leads its client to no address of this machine | ci race | go ./internal/imagebuild TestRegistryNamesOfThisMachine
 go | the memory that a model needs counts its recurrent state | ci race | go ./internal/imagebuild TestRawMemoryOfState
-go | a GPU in confidential mode starts on no forged or old answer | ci race | go ./internal/gpucc/card TestForgedAnswer TestOldAnswer
+go@x86 | a GPU in confidential mode starts on no forged or old answer | gpu test-gpu-cc | go ./internal/gpucc/card TestForgedAnswer TestOldAnswer
 
 # --- scripts: the release, the build, the tools
 scripts | CI believes only its own workflow's records | gpu scripts/ci/needed/test_needed.sh | sh scripts/ci/needed/test_needed.sh
 scripts | the release takes, signs and publishes only its own | ci test-dist | sh scripts/dist/test.sh
 scripts | the cloud test rigs delete only what they made | ci test-dist | inside scripts/dist/test.sh scripts/baremetal/test_cleanup.py
 scripts | what the release publishes, and when | ci test-dist | inside scripts/dist/test.sh scripts/dist/release_test.py
-scripts | the USB installer writes to no disk that it can't check | ci scripts/test_buildusb.sh | sh scripts/test_buildusb.sh
+scripts | the USB installer writes to no disk that it can't check | ci scripts/test_buildusb.sh | bash scripts/test_buildusb.sh
 scripts | a download's index names files beside it alone | ci test-dist | inside scripts/dist/test.sh docker/test_export_weights.py
 scripts | start-images.py asks for a token over https alone | ci test-dist | inside scripts/dist/test.sh scripts/dist/start_images_test.py
 scripts | a layer that ends early ends the packer | ci test-dist | inside scripts/dist/test.sh scripts/gpu/test_image_kit.py

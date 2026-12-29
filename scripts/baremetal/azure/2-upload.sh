@@ -5,18 +5,15 @@
 need run 1-make-vhd.sh
 [ -f "$OUT/disk.vhd" ] || { echo "no $OUT/disk.vhd: run 1-make-vhd.sh first" >&2; exit 1; }
 
-# Azure makes a resource group NetworkWatcherRG by itself when the first
-# virtual network of a region is created. Note whether it is there already,
-# so 6-cleanup.sh removes it only if this rig caused it.
-if [ -z "$(get netwatcher-before)" ]; then
-	put netwatcher-before "$(az group exists --name NetworkWatcherRG)"
-fi
-
 case $(rg_ours && echo 0 || echo $?) in
 0) ;;
-1) az group create --name "$RG" --location "$LOCATION" --tags "$TAG" -o none
+1) [ -n "$(get rg)" ] || new_rg
+   # ("az group create" takes a group that is there for its own, and changes its tags)
+   [ "$(az group exists --name "$RG")" = false ] || { echo "Azure does not say that $RG is free: nothing was made" >&2; exit 1; }
+   az group create --name "$RG" --location "$LOCATION" --tags "$TAG" "run=$(get rg-run)" -o none
    echo "resource group $RG in $LOCATION" ;;
-*) echo "resource group $RG exists and is not this rig's: set RG= to another name" >&2; exit 1 ;;
+2) echo "resource group $RG exists and is not this run's: nothing was made" >&2; exit 1 ;;
+*) echo "Azure did not say whether resource group $RG exists: nothing was made; run this script again" >&2; exit 1 ;;
 esac
 
 SA=$(get storage)

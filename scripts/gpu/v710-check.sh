@@ -120,7 +120,10 @@ sys.exit(most > cap)' "$MINUTES" "$PRICE" "$TRIES" "$CAP" || die "more than the 
 [ "${GO:-}" = yes ] || { echo "GO=yes starts it.  Nothing was created."; exit 0; }
 
 # ---- what costs nothing or cents
-RG=tie-v710-check-$(date +%Y%m%d%H%M%S)
+NAME=tie-v710-check-$(date +%Y%m%d%H%M%S)-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')      # no other run has it
+# ("az group create" takes a group that is there for its own; from here on the group is deleted at the end)
+[ "$(az_ group exists -n "$NAME")" = false ] || die "Azure does not say that $NAME is free"
+RG=$NAME
 say "resource group $RG"
 az_ group create -n "$RG" -l "$LOCATION" --tags purpose=v710-check -o none
 ssh-keygen -q -t rsa -b 3072 -N '' -f "$D/key"

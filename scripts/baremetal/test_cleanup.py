@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else: the scripts of azure/ and gcp/ against
+stand-ins for az and gcloud that keep what exists in a file. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAKE = '''#!/usr/bin/env python3
+import json, os, sys
+F = os.environ["CLOUD"]; s = json.load(open(F)); a = sys.argv[1:]; all = " ".join(a)
+s["calls"].append(os.path.basename(sys.argv[0]) + " " + all)
+def save(): json.dump(s, open(F, "w"))
+def end(text="", rc=0):
+    save()
+    if text: print(text, file=sys.stderr if rc else sys.stdout)
+    sys.exit(rc)
+def opt(*n): return next((a[i + 1] for i, x in enumerate(a) if x in n and i + 1 < len(a)), "")
+for text, rc, says in s["say"]:
+    if text in all: end(says, rc)
+g = s["things"]
+if sys.argv[0].endswith("az"):
+    n = opt("--name", "-n")
+    if a[:2] == ["group", "exists"]: end("true" if n in g else "false")
+    if a[:2] == ["group", "show"]: end("\\t".join(g[n].get(k, "") for k in ("purpose", "run")) if n in g else "no group", 0 if n in g else 3)
+    if a[:2] == ["group", "create"]:        # one that is there is taken, with new tags
+        i = a.index("--tags") + 1; t = {}
+        while i < len(a) and not a[i].startswith("-"): k, _, v = a[i].partition("="); t[k] = v; i += 1
+        g[n] = t; end()
+    if a[:2] == ["group", "delete"]: g.pop(n); end()
+    if a[:3] == ["storage", "account", "keys"]: end("key")
+    end()
+kind = {"instances": "instance", "images": "image", "firewall-rules": "firewall", "buckets": "bucket"}.get(a[1], "object")
+if kind == "object":
+    n = a[-1] if a[1] in ("cp", "rm") else a[3]
+    if a[1] == "cp": g["object " + n] = {}; end()
+    if a[1] == "rm":
+        r = [k for k in g if k == "object " + n or "-r" in a and k.startswith("object " + n)]
+        for k in r: del g[k]
+        end("" if r else "not found", 0 if r else 1)
+    end(rc=0 if "object " + n in g else 1)
+n = kind + " " + a[3].replace("gs://", "") if len(a) > 3 else ""
+if a[2] == "create":
+    if n in g: end("already exists", 1)
+    g[n] = {}; end()
+if n not in g: end("ERROR: The resource '%s' was not found" % n, 1)
+if a[2] == "delete":
+    if kind == "bucket" and any(k.startswith("object gs://" + n[7:] + "/") for k in g): end("not empty", 1)
+    del g[n]
+end("x")
+'''
+
+
+class Rig(unittest.TestCase):
+    cloud, env = "", {}
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="rig-test")
+        self.addCleanup(shutil.rmtree, self.t)
+        os.makedirs(self.t + "/bin")
+        for n in ("az", "gcloud"):
+            with open(self.t + "/bin/" + n, "w") as f:
+                f.write(FAKE)
+            os.chmod(self.t + "/bin/" + n, 0o755)
+        self.put({"things": {}, "say": [], "calls": []})
+
+    def rig(self, name):
+        """a copy of the rig, as on another person's computer"""
+        d = "%s/%s/scripts/baremetal/%s" % (self.t, name, self.cloud)
+        shutil.copytree(os.path.join(HERE, self.cloud), d, ignore=shutil.ignore_patterns(".state", "out", "config.local.sh"))
+        os.makedirs(d + "/out")
+        os.makedirs(d + "/.state")
+        return d
+
+    def put(self, s):
+        with open(self.t + "/cloud", "w") as f:
+            json.dump(s, f)
+
+    def get(self):
+        with open(self.t + "/cloud") as f:
+            return json.load(f)
+
+    def change(self, **k):
+        self.put(dict(self.get(), **k))
+
+    def things(self):
+        return sorted(self.get()["things"])
+
+    def deleted(self):
+        return [c for c in self.get()["calls"] if " delete" in c or " rm " in c]
+
+    def run_(self, d, script, *a, ok=True, **env):
+        e = dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], CLOUD=self.t + "/cloud", **self.env, **env)
+        p = subprocess.run(["sh", d + "/" + script, *a], env=e, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+
+class Azure(Rig):
+    cloud, env = "azure", {"SUBSCRIPTION": "s"}
+
+    def up(self, name, **k):
+        d = self.rig(name)
+        with open(d + "/.state/run", "w") as f:
+            f.write("r1\n")
+        with open(d + "/out/disk.vhd", "w") as f:
+            f.write("x")
+        return d, self.run_(d, "2-upload.sh", **k)
+
+    def test_its_own_group(self):
+        d, _ = self.up("one")
+        (g,) = self.things()
+        self.assertRegex(g, "^llm-asm-baremetal-[0-9a-f]{16}$")
+        self.run_(d, "2-upload.sh")         # again: the same one
+        self.assertEqual(self.things(), [g])
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual(self.things(), [])
+        self.assertIn("nothing to delete", self.run_(d, "6-cleanup.sh"))
+
+    def test_two_runs(self):
+        a, _ = self.up("one", RG="same")
+        first = self.things()
+        b, _ = self.up("two", RG="same")
+        self.assertEqual(len(self.things()), 2)
+        self.run_(b, "6-cleanup.sh")
+        self.assertEqual(self.things(), first)
+
+    def test_a_group_that_was_there(self):
+        self.change(things={"llm-asm-baremetal": {"purpose": "llm-asm-baremetal"}, "NetworkWatcherRG": {}})
+        d = self.rig("one")
+        self.run_(d, "6-cleanup.sh")        # nothing was made here
+        self.assertEqual(self.deleted(), [])
+        d, _ = self.up("two")
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual(self.things(), ["NetworkWatcherRG", "llm-asm-baremetal"])
+
+    def test_no_clear_answer_makes_and_deletes_nothing(self):
+        for says in ([1, "ERROR: Please run 'az login'"], [0, ""], [0, "maybe"]):
+            self.put({"things": {}, "say": [["group exists"] + says], "calls": []})
+            d = self.rig("up%d%s" % (says[0], says[1][:3]))
+            for f in ("run", "../out/disk.vhd"):
+                with open(d + "/.state/" + f, "w") as h:
+                    h.write("r1\n")
+            self.run_(d, "2-upload.sh", ok=False)
+            self.assertFalse([c for c in self.get()["calls"] if "create" in c])
+        self.put({"things": {}, "say": [], "calls": []})
+        d, _ = self.up("one")
+        g = self.things()
+        for call, *says in (["group exists", 1, "no login"], ["group exists", 0, ""], ["group show", 1, "no login"], ["group show", 0, ""]):
+            self.change(say=[[call] + says])
+            self.assertIn("nothing deleted", self.run_(d, "6-cleanup.sh", ok=False))
+            self.assertEqual((self.things(), self.deleted()), (g, []))
+        self.change(say=[], things={g[0]: {"purpose": "llm-asm-baremetal", "run": "another"}})
+        self.assertIn("not this run's", self.run_(d, "6-cleanup.sh", ok=False))
+        self.assertEqual(self.deleted(), [])
+
+
+class Google(Rig):
+    cloud, env = "gcp", {"PROJECT": "p", "MAX_RUN": ""}
+    OTHERS = {"instance llm-asm-bm-20260101-000000-t": {}, "firewall llm-asm-bm-20260101-000000": {}, "image llm-asm-bm-20260101-000000": {},
+              "instance llm-asm-bm-facts-c4a-standard-1": {}}
+
+    def up(self, name):
+        d = self.rig(name)
+        with open(self.t + "/disk", "wb") as f:
+            f.write(bytes(1 << 20))
+        with open(d + "/pack.py", "w") as f:
+            f.write("import sys, shutil; shutil.copyfile(*sys.argv[1:3])")
+        self.run_(d, "1-prebuilt.sh", self.t + "/disk", TOKEN="t")
+        self.run_(d, "3-launch.sh", "c4a-standard-4")
+        return d
+
+    def test_other_runs_stay(self):
+        self.change(things=dict(self.OTHERS))
+        a = self.up("one")
+        first = self.things()
+        b = self.up("two")
+        self.assertEqual(len(self.things()), len(first) + 4)       # its image, instance, firewall rule and upload
+        self.run_(b, "6-cleanup.sh")
+        self.assertEqual(self.things(), first)
+        self.run_(a, "6-cleanup.sh")
+        self.assertEqual(self.things(), sorted(self.OTHERS))       # and the bucket that it had made
+
+    def test_a_bucket_with_something_of_somebody_elses(self):
+        a = self.up("one")
+        s = self.get()
+        s["things"]["object gs://llm-asm-bm-p/theirs"] = {}
+        self.put(s)
+        self.run_(a, "6-cleanup.sh")
+        self.assertEqual(self.things(), ["bucket llm-asm-bm-p", "object gs://llm-asm-bm-p/theirs"])
+
+    def test_what_may_still_be_there_stays_written_down(self):
+        d = self.up("one")
+        self.change(say=[["compute", 1, "ERROR: (gcloud) There was a problem refreshing your current auth tokens"]])
+        self.assertIn("does not say so", self.run_(d, "6-cleanup.sh", ok=False))
+        self.change(say=[])
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual(self.things(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

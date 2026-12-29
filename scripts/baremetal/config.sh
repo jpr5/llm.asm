@@ -34,6 +34,7 @@ REPO=$(cd "$HERE/../.." && pwd)
 STATE="$HERE/.state${RIG:+-$RIG}"               # ids of what was created, one file each
 OUT="$HERE/out${RIG:+-$RIG}"
 mkdir -p "$STATE" "$OUT"
+chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
 
 # key of the model file in $BUCKET (any file the engine loads: .asmbin with Q8_0,
 # Q4_K, Q4_0 or Qwen3.5, or a Qwen3 GGUF file) and the model id the API reports; remembered by 1-upload-source.sh

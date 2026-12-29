@@ -3,8 +3,11 @@
 # everything the scripts created (VM, disk, network interface, public address,
 # virtual network, security group, storage account with the VHD and the boot
 # diagnostics). Waits until Azure reports the group gone. Safe to run twice.
-# The NetworkWatcherRG group Azure creates by itself with the first virtual
-# network of a region goes too, if 2-upload.sh found it absent.
+# Only the group that 2-upload.sh made and wrote down (.state/rg), and only
+# while it has the run's number as a tag. When Azure does not answer clearly
+# nothing is deleted and what is written down stays.
+# NetworkWatcherRG, which Azure creates by itself with the first virtual network
+# of a region, stays: it is free, and other networks may have come to use it.
 #
 # --keep-image deletes only what a launch creates (VM, its disk, network
 # interface and public address) and keeps the uploaded VHD for another
@@ -14,8 +17,10 @@ KEEP=${1:-}
 
 T0=$(get vm-started)
 case $(rg_ours && echo 0 || echo $?) in
-1) echo "resource group $RG does not exist: nothing to delete" ;;
-2) echo "resource group $RG is not this rig's: nothing deleted" >&2; exit 1 ;;
+1) if [ -n "$(get rg)" ]; then echo "resource group $RG does not exist: nothing to delete"
+   else echo "no resource group is written down here: nothing to delete"; fi
+   for k in rg rg-run storage blob; do del "$k"; done ;;
+2) echo "resource group $RG is not this run's: nothing deleted" >&2; exit 1 ;;
 0)
 	if [ "$KEEP" = --keep-image ]; then
 		VM=$(get vm)
@@ -36,26 +41,14 @@ case $(rg_ours && echo 0 || echo $?) in
 		az resource list -g "$RG" --query '[].{name:name, type:type}' -o table
 	else
 		az group delete --name "$RG" --yes -o none
-		if [ "$(az group exists --name "$RG")" = true ]; then
-			echo "NOT deleted: resource group $RG (run this script again)" >&2
+		if [ "$(az group exists --name "$RG")" != false ]; then
+			echo "NOT deleted, or Azure does not say so: resource group $RG (run this script again)" >&2
 			exit 1
 		fi
 		echo "deleted resource group $RG and everything in it"
-		# the NetworkWatcherRG Azure made for the rig's virtual network, if it
-		# was not there before and holds nothing but that region's watcher
-		if [ "$(get netwatcher-before)" = false ] && [ "$(az group exists --name NetworkWatcherRG)" = true ]; then
-			others=$(az resource list -g NetworkWatcherRG --query "[?name!='NetworkWatcher_$LOCATION'].name" -o tsv)
-			if [ -z "$others" ]; then
-				az group delete --name NetworkWatcherRG --yes -o none
-				echo "deleted resource group NetworkWatcherRG (Azure made it for the rig's virtual network)"
-			else
-				echo "kept NetworkWatcherRG: it holds more than NetworkWatcher_$LOCATION" >&2
-			fi
-		fi
-		del netwatcher-before
-		del storage
-		del blob
+		for k in rg rg-run storage blob; do del "$k"; done
 	fi ;;
+*) echo "Azure did not say whether resource group $RG exists, or whose it is: nothing deleted; run this script again" >&2; exit 1 ;;
 esac
 if [ -n "$T0" ]; then
 	echo "the VM existed for about $(( ($(date -u +%s) - T0) / 60 + 1 )) minutes"

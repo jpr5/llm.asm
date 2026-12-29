@@ -33,6 +33,7 @@
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
 #   rehearse_test.py   what a dry run hands from job to job (rehearse.py)
 #   release_test.py    when the release workflow publishes, and what its plan job plans
+#   ../baremetal/test_cleanup.py  that the cloud test rigs delete only what they made
 #   share_aws_test.py  the no-OS GPU images' models, stored once at AWS
 #   ATTEST=1       the raw image for confidential VMs: raw-image.sh, fetch-raw.sh,
 #                  publish-*.sh, prune-gcp.sh, quota-gcp.sh, boot-*.sh, machines.sh
@@ -1223,6 +1224,11 @@ EOF
 	check "boot-gcp ATTEST=1: it has to prove what it runs, and whose it is" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform tdx --fetch-certs --save .* --machine-id 42/us-central1-a/77' '$STUB/calls'"
 	rm "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-gcp ATTEST=1: a project whose number can't be read: said" sh -c "[ $_rc -eq 0 ] && grep -q 'whose machine it is' '$T/out' && ! grep -q -- '--machine-id' '$STUB/calls'"
+	echo "resource list" > "$STUB/fail"; bo boot-azure.sh
+	check "boot-azure: Azure does not say what is left: not taken for nothing" sh -c "[ $_rc -ne 0 ] && grep -q 'does not say what is left' '$T/out'"
+	echo "compute instances list" > "$STUB/fail"; bo boot-gcp.sh
+	check "boot-gcp: Google Cloud does not say what is left: not taken for nothing" sh -c "[ $_rc -ne 0 ] && grep -q 'does not say whether' '$T/out'"
+	rm "$STUB/fail"
 	bo boot-gcp.sh
 	check "boot-gcp: the ordinary image: the key that the console names" sh -c "grep -q 'firewall-rules create .*--allow tcp:8443' '$STUB/calls' && grep -q 'smoke https://.*:8443 pin=$KPIN' '$STUB/calls'"
 	check "boot-gcp: the ordinary image: no confidential VM" sh -c "[ $_rc -eq 0 ] && ! grep -q 'confidential\|^tie ' '$STUB/calls'"
@@ -2131,6 +2137,8 @@ runs python3 "$SRC/scripts/gpu/test_check_container.py"
 check "GPU containers: check_container.py passes good images and finds each fault" rc_is 0
 runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
+runs python3 "$SRC/scripts/baremetal/test_cleanup.py"
+check "the cloud test rigs delete what they made and nothing else (test_cleanup.py)" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes, and what it plans (release_test.py)" rc_is 0
 if command -v mkfs.fat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1 && command -v sgdisk >/dev/null 2>&1; then

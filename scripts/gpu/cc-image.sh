@@ -280,7 +280,9 @@ PY
 	hash=$(veritysetup format --no-superblock --hash=sha256 --data-block-size=4096 --hash-block-size=4096 --data-blocks="$blocks" \
 		--hash-offset=$((blocks * 4096)) --salt="$salt" "$OUT/system.img" "$OUT/system.img" | sed -n 's/^Root hash:[[:space:]]*//p')
 	[ ${#hash} -eq 64 ] || die "veritysetup gave no root hash"
-	printf '%s' "console=ttyS0,115200 tie.verity=$blocks:$hash:$salt module.sig_enforce=1 lockdown=integrity panic=10 oops=panic init_on_alloc=1${GPU:+ tie.gpu=none}${SELFTEST:+ tie.selftest=1}" > "$OUT/cmdline"
+	# What follows the "--" is for the first program and no option of the kernel's: systemd's stub puts words from the
+	# machine's SMBIOS at the end, and none of them can name another first program or another disk to start from
+	printf '%s' "console=ttyS0,115200 tie.verity=$blocks:$hash:$salt module.sig_enforce=1 lockdown=integrity panic=10 oops=panic init_on_alloc=1${GPU:+ tie.gpu=none}${SELFTEST:+ tie.selftest=1} --" > "$OUT/cmdline"
 	cp "$OUT/cmdline" "$i/cmdline"            # the first program compares the two
 	py cpio "$tmp/initrd.cpio" "$i"
 	printf 'ID=tie\nNAME=TIE\nPRETTY_NAME="TIE, NVIDIA GPU in confidential mode"\n' > "$tmp/os-release"

@@ -267,7 +267,9 @@ func TestSimResettablePCR(t *testing.T) {
 	ev.PCR, ev.PCRBase, ev.PCRs = 23, strings.Repeat("00", 32), map[string]string{"23": hex.EncodeToString(value)}
 	ev.AK.Public = tpm2.Marshal(pub)
 	ev.Quote = &attest.Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}
-	onlyFail(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true}), "PCR 23 is one software cannot reset")
+	r := Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true})
+	wantFail(t, r, "PCR 23 is one software cannot reset")
+	wantFail(t, r, "the server measured the names") // of PCR 15
 }
 
 func TestSimMissingModel(t *testing.T) {
@@ -288,8 +290,8 @@ func TestSimAbsentManifest(t *testing.T) {
 	if !ev.Events[2].Absent {
 		t.Fatal("manifest event not marked absent")
 	}
-	res := Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true})
-	wantOK(t, res)
+	wantFail(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true}), "the server has no build manifest")
+	wantOK(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true, ModelSHA256: hexSHA("w")}))
 	// a client that expects a manifest sees it was not measured
 	wantFail(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true, Manifest: f.manifest}), "measured build manifest")
 }

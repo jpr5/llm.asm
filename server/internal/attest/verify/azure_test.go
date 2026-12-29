@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,19 @@ func load(t *testing.T, name string) (*attest.Evidence, []byte) {
 	}
 	return &ev, nonce
 }
+
+// recordedBases are the values that the recordings' measurement PCRs started from. Their
+// servers didn't measure them, so whoever checks such evidence has to know them.
+var recordedBases = func() (l []string) {
+	files, _ := filepath.Glob("testdata/*-evidence.json")
+	for _, f := range files {
+		var ev attest.Evidence
+		if json.Unmarshal(must(os.ReadFile(f)), &ev) == nil {
+			l = append(l, ev.PCRBase)
+		}
+	}
+	return l
+}()
 
 func manifest(t *testing.T) []byte {
 	b, err := os.ReadFile("testdata/qwen3-0.6b-BUILD.JSON")
@@ -72,7 +86,7 @@ func mustFail(t *testing.T, r *Result, substr string) {
 
 func TestAzureEvidence(t *testing.T) {
 	ev, nonce := load(t, "azure-snp")
-	exp := Expect{Nonce: nonce, Manifest: manifest(t), SNPMeasurements: []string{azureMeasurement}, Now: recorded}
+	exp := Expect{Nonce: nonce, Manifest: manifest(t), PCRBases: recordedBases, SNPMeasurements: []string{azureMeasurement}, Now: recorded}
 	res := Verify(ev, exp)
 	if !res.OK() {
 		t.Fatalf("failed: %q", failedChecks(res))
@@ -82,19 +96,19 @@ func TestAzureEvidence(t *testing.T) {
 
 func TestAzureTamperedModel(t *testing.T) {
 	ev, nonce := load(t, "azure-snp-tampered")
-	res := Verify(ev, Expect{Nonce: nonce, Manifest: manifest(t), SNPMeasurements: []string{azureMeasurement}, Now: recorded})
+	res := Verify(ev, Expect{Nonce: nonce, Manifest: manifest(t), PCRBases: recordedBases, SNPMeasurements: []string{azureMeasurement}, Now: recorded})
 	mustFail(t, res, "is the manifest's model")
 	if n := len(failedChecks(res)); n != 1 {
 		t.Fatalf("want only the model check to fail, failed: %q", failedChecks(res))
 	}
 	// claiming the genuine model's digest breaks the replay
 	ev.Events[3].SHA256 = "14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796"
-	mustFail(t, Verify(ev, Expect{Nonce: nonce, Manifest: manifest(t), Now: recorded}), "replay")
+	mustFail(t, Verify(ev, Expect{Nonce: nonce, Manifest: manifest(t), PCRBases: recordedBases, Now: recorded}), "replay")
 }
 
 func TestAzureForgeries(t *testing.T) {
 	exp := func(nonce []byte) Expect {
-		return Expect{Nonce: nonce, Manifest: manifest(t), SNPMeasurements: []string{azureMeasurement}, Now: recorded}
+		return Expect{Nonce: nonce, Manifest: manifest(t), PCRBases: recordedBases, SNPMeasurements: []string{azureMeasurement}, Now: recorded}
 	}
 	ev, nonce := load(t, "azure-snp")
 	// a byte of the SNP report (its measurement) changed
@@ -160,7 +174,7 @@ func TestAzureTLSKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	exp := func(nonce []byte, key string) Expect {
-		return Expect{Nonce: nonce, Manifest: man, SNPMeasurements: []string{azureMeasurement}, Now: recordedTLS, TLSKey: key}
+		return Expect{Nonce: nonce, Manifest: man, PCRBases: recordedBases, SNPMeasurements: []string{azureMeasurement}, Now: recordedTLS, TLSKey: key}
 	}
 	ev, nonce := load(t, "azure-snp-tls")
 	if r := Verify(ev, exp(nonce, tlsKey(t, "azure-snp-tls"))); !r.OK() {

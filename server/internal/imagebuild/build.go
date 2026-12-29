@@ -222,15 +222,27 @@ func Shown(s string) string {
 	return m[1] + m[2][strings.LastIndex(m[2], "@")+1:] + m[3]
 }
 
+// download is a client for a model file's address. Where that leads isn't told the address, which can have
+// a signature in it that opens the file.
+func download() *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			req.Header.Del("Referer")
+			if len(via) >= 10 {
+				return errors.New("it redirects without end")
+			}
+			return nil
+		}}
+}
+
 // Download gets a file, which has to have this sha256.
 func Download(address, sum, to string) error {
-	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute}}
 	req, err := http.NewRequest("GET", address, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "tie-build")
-	resp, err := c.Do(req)
+	resp, err := download().Do(req)
 	if x := new(url.Error); errors.As(err, &x) { // it has the whole address, or the one that was led to
 		err = fmt.Errorf("%s: %v", Shown(address), x.Err)
 	}
@@ -253,34 +265,25 @@ func Download(address, sum, to string) error {
 	})
 }
 
-// place puts the model file into the output folder under its new name: another name for
-// the same file where the disk allows it, else a copy.
-func place(src, to string) error {
-	from, err := filepath.EvalSymlinks(src)
+// ownCopy copies a file of the user's into a folder of its own under dir, with its name, and gives the
+// copy and its sha256. A build reads a model file many times, and whoever can write to the
+// folder it came from must not have the checks read one file and the image get another.
+func ownCopy(src, dir string) (path, sum string, err error) {
+	f, err := os.Open(src)
 	if err != nil {
-		return err
-	}
-	a, err := os.Stat(from)
-	if err != nil {
-		return err
-	}
-	if b, err := os.Lstat(to); err == nil {
-		if os.SameFile(a, b) {
-			return nil
-		}
-		if err := os.Remove(to); err != nil {
-			return err
-		}
-	}
-	if os.Link(from, to) == nil {
-		return nil
-	}
-	f, err := os.Open(from)
-	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer f.Close()
-	return writeFile(to, func(w io.Writer) error { _, err := io.Copy(w, f); return err })
+	if dir, err = os.MkdirTemp(dir, "input-"); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(dir, filepath.Base(src))
+	h := sha256.New()
+	err = writeFile(path, func(w io.Writer) error {
+		_, err := io.CopyBuffer(struct{ io.Writer }{io.MultiWriter(w, h)}, struct{ io.Reader }{f}, make([]byte, 1<<20))
+		return err
+	})
+	return path, hex.EncodeToString(h.Sum(nil)), err
 }
 
 // forGPU: something of it runs on a GPU.
@@ -321,29 +324,33 @@ func (b *Build) Run() error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	src := b.Model
+	inputs, err := os.MkdirTemp(out, ".tie-build-") // on the output's disk, which has to hold them anyway
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(inputs)
+	src, inSHA := b.Model, b.SHA256
 	if httpURL.MatchString(src) {
 		if b.SHA256 == "" {
 			return refuse("a model given by URL needs --sha256")
 		}
-		src = filepath.Join(out, "input.gguf")
+		src = filepath.Join(inputs, "input.gguf")
 		b.Say("# downloading %s", Shown(b.Model))
 		if err := Download(b.Model, b.SHA256, src); err != nil {
 			return err
 		}
 	} else if st, err := os.Stat(src); err != nil || !st.Mode().IsRegular() {
 		return refuse("%s is not a file", src)
-	}
-	inSHA := ""
-	if b.SHA256 != "" { // before anything is read out of it
-		if inSHA, err = fileSHA256(src); err != nil {
+	} else {
+		b.Say("# copying %s", src)
+		if src, inSHA, err = ownCopy(src, inputs); err != nil {
 			return err
 		}
-		if inSHA != b.SHA256 {
-			return refuse("%s: sha256 %s, --sha256 says %s", src, inSHA, b.SHA256)
+		if b.SHA256 != "" && inSHA != b.SHA256 { // before anything is read out of it
+			return refuse("%s: sha256 %s, --sha256 says %s", b.Model, inSHA, b.SHA256)
 		}
 	}
-	b.Say("# checking %s", src)
+	b.Say("# checking %s", Shown(b.Model))
 	report, g, err := Check(src, CheckOptions{TemplateAs: b.TemplateAs, Raw: len(b.Raw) > 0})
 	if err != nil {
 		return err
@@ -375,12 +382,12 @@ func (b *Build) Run() error {
 		return refuse("a Qwen4 model needs its PLE table: --ple FILE")
 	}
 	weights := filepath.Join(out, b.Name+".gguf")
-	if report.Fixed != nil {
-		if inSHA == "" {
-			if inSHA, err = fileSHA256(src); err != nil {
-				return err
-			}
+	if b.PLE != "" {
+		if b.PLE, _, err = ownCopy(b.PLE, inputs); err != nil {
+			return err
 		}
+	}
+	if report.Fixed != nil {
 		b.Say("# writing %s with the known chat template", weights)
 		if err := g.WriteWith(weights, "tokenizer.chat_template", report.Fixed); err != nil {
 			return err
@@ -390,7 +397,7 @@ func (b *Build) Run() error {
 			return err
 		}
 		report.JSON.Get("template").(*Object).Set("after", after.JSON.Get("template"))
-	} else if err := place(src, weights); err != nil {
+	} else if err := os.Rename(src, weights); err != nil {
 		return err
 	}
 
@@ -405,10 +412,8 @@ func (b *Build) Run() error {
 		return err
 	}
 	sha := hex.EncodeToString(sum.Sum(nil))
-	if inSHA == "" {
-		inSHA = sha
-	} else if report.Fixed == nil && sha != inSHA {
-		return refuse("%s changed while it was read", src)
+	if report.Fixed == nil && sha != inSHA {
+		return refuse("%s changed while it was read", weights)
 	}
 	crcLayer, err := newLayer("model", []layerFile{{name: "model.asmbin" + modelcrc.Suffix, b: crc.Sidecar().Marshal()}}, when, nil)
 	if err != nil {

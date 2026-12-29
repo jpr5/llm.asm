@@ -33,7 +33,7 @@ func TestCloudNitroTPM(t *testing.T) {
 		}
 		return b
 	}
-	pinned := Expect{Manifest: read("nitrotpm-BUILD.JSON"), PCRs: map[int]string{4: nitroPCR4, 7: nitroPCR7},
+	pinned := Expect{Manifest: read("nitrotpm-BUILD.JSON"), PCRBases: recordedBases, PCRs: map[int]string{4: nitroPCR4, 7: nitroPCR7},
 		Platforms: []string{"nitrotpm"}, Now: nitroRecorded}
 	live := func(nonce []byte, key string) Expect {
 		e := pinned

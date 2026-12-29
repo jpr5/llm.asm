@@ -57,10 +57,10 @@ func pemCert(der []byte) string {
 func OpenSNP(guest SNPGuest, fetch SNPCerts, opt Options) (*Device, error) {
 	d := &Device{opt: opt, snp: &snpState{guest: guest}}
 	d.opt.PCR = 0
+	d.base = make([]byte, sha256.Size)
 	if _, err := d.measure(); err != nil {
 		return nil, err
 	}
-	d.base = make([]byte, sha256.Size)
 	v, err := Replay(d.base, d.events)
 	if err != nil {
 		return nil, err

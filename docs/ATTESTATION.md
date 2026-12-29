@@ -180,7 +180,9 @@ At start, before the engine reads the model, the server hashes
 absent) and `MODEL_PATH` (and `PLE_PATH`, `DRAFT_MODEL_PATH`, `KEV_HEAD` when set),
 takes the SHA-256 of its TLS certificate's public key when `TLS_CERT` is
 set ([The TLS key](#the-tls-key)), makes [the receipt key](#the-receipt-key)
-and takes the SHA-256 of its public half, and logs every digest. On Azure it
+and takes the SHA-256 of its public half, and logs every digest. Last comes `start`:
+which measurement is which, and the value that they start from
+([below](#names-and-the-value-before-them)). On Azure it
 extends `ATTEST_PCR` (default 15) with each, reads the PCR back and checks
 it equals the replay; on `sev-snp` it keeps the replayed value for the
 reports and asks for one report to check the device works. Any
@@ -247,10 +249,11 @@ a fresh 32-byte nonce, `GET /v1/attestation`, then every check below, one
 line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;
 `--insecure-tls` accepts a certificate no CA signed (self-signed, in a
-VPC), whose key the attestation then vouches for. The evidence is asked for without the token
-first. Only a server that refuses that, or holds it back for 30 seconds, gets the token before the check, and over https a warning says so
-([`ATTEST_OPEN=1`](#evidence-without-a-token) avoids it). With a certificate that a CA signed for the
-host, the token goes with the first request. `--save DIR` keeps the evidence, the nonce and the
+VPC), whose key the attestation then vouches for. The token doesn't go to such a server
+before its evidence has passed, for [the machine that you named](#whose-machine-it-is). So a server that gives no evidence without the token
+([`ATTEST_OPEN=1`](#evidence-without-a-token) opens it) can only be checked with `--tls-key HEX`, its key (SHA-256 of the
+SubjectPublicKeyInfo) as you know it from the machine itself: a server with another key gets nothing. With a certificate that a CA signed for the
+host, the token goes with the first request. Over plain HTTP it goes to a server that asks for it, and anybody on the way can read it. `--save DIR` keeps the evidence, the nonce and the
 connection's TLS key, which `tie offline --evidence FILE --nonce HEX
 [--tls-key HEX]` checks again later, offline. The same directory is what
 `tie verify --receipt FILE --evidence DIR` checks a signed receipt
@@ -264,10 +267,11 @@ against; it holds for one start of the server, so save it after each.
 | runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request. A live server whose report was not fails. In saved evidence (`tie offline`, `--receipt`) that is a warning: the firmware and launch measurement are then those of some earlier time |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
-| the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
+| the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order. The names, and a base other than zero, have to be measured too ([below](#names-and-the-value-before-them)), or known to you |
+| beside the boot file (`google-vtpm`) | PCR 12 and 13 are zero, or as pinned. A signed boot file that is given other options there could start another system. For [the sealed image](GPU-CC.md#the-image-for-it) `--pcr 4=` and `--pcr 7=` are needed too |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
 | whose machine | `--machine-id`, `--machine-secret` ([below](#whose-machine-it-is)); with neither, a warning |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the same for a Qwen4 model's second file, the PLE table, with `--ple-sha256`; `--model FILE` and `--ple FILE` take the files themselves; a draft model and a Kev head are compared only when given (`--draft-sha256`, `--kev-sha256`), and a warning says so otherwise; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so).  If the server measured one and it isn't in the evidence, the check fails; if the server measured that it has none, `--model-sha256` is needed; the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the same for a Qwen4 model's second file, the PLE table, with `--ple-sha256`; `--model FILE` and `--ple FILE` take the files themselves; a draft model and a Kev head are compared only when given (`--draft-sha256`, `--kev-sha256`), and a warning says so otherwise; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` counts when the server measured it (`start`), or else `--engine-sha256` is needed; a warning says when the engine is for another machine and was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -287,6 +291,26 @@ on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measuremen
 `tie verify` takes `--attest`, `--receipt` or both (the receipt against evidence it asks for
 now), and refuses an option that nothing in the command would check.  They don't go
 with `--url` or `--image`, which are checks of their own. `--model FILE` beside them is the model you expect.
+
+### Names and the value before them
+
+A register holds a chain of digests. It holds no names, and it needn't have been zero when the server started: on Ubuntu systemd has
+measured the machine's id into PCR 15 by then, and a container that is started again goes on from the value of its last start. So the server measures one more thing, last,
+as the event `start`: the SHA-256 of a text with its architecture, its mode, the register's number, the value it found there, and the names of the events in their order
+(`StartStatement` in `server/internal/attest/evidence.go`). Whoever hands the evidence on can't call a measurement something else, or
+count one into the value before.
+
+**Evidence without that event** is from a server of v0.9.0 or older, or from an image without an operating system. It still passes where the digests alone settle it:
+
+| evidence | passes | fails, and what helps |
+|---|---|---|
+| containers on AWS and Google Cloud (`sev-snp`, `tdx`) | yes | |
+| containers on Azure; on `nitrotpm` and `google-vtpm` after another start | with `--pcr-base HEX` | without it: nothing signed says what was in the PCR before. Take the value from the machine itself, before the server starts (`tpm2_pcrread sha256:15`), not from the evidence. Or start the server from a newer image |
+| a model built for the engine's `qwen35` form, Qwen4 among others, with a TLS key, a draft model or a Kev head that nothing is compared with | when one of them is compared | without: it could be a Qwen4 model's table under another name. `--tls-key`, `--draft-sha256` or `--kev-sha256`. Over https, and with what `--save` wrote, the key is compared by itself |
+| `nitrotpm`, a container on another architecture than the manifest's engine | with `--engine-sha256` | without: the architecture is only the server's word |
+| an image without an operating system with HTTPS, from saved evidence | over https, with what `--save` wrote, with `--expect`, or with `--efi` | with `--image-digest` alone: nothing says whether that image has a key. `--tls-key` |
+
+An older `tie` refuses evidence with the event `start`, and says that it needs an update.
 
 ### Whose machine it is
 
@@ -478,13 +502,22 @@ base64, digests hex:
 | field | |
 |---|---|
 | `nonce`, `arch`, `mode` | the nonce as given; `runtime.GOARCH`; the engine's prompt mode |
-| `pcr`, `pcr_base`, `events` | the measurement PCR (Azure; absent on `sev-snp`), its value before the server's first extend (on Ubuntu, systemd has already measured the machine id into PCR 15; a restarted container finds its previous run's value; zeros on `sev-snp`), and `{name, path, sha256, absent}` per measurement: `engine`, `server`, `manifest`, `model`, then `ple`, `draft`, `kev`, `tls` where they apply, then `receipt` (no path). Verifiers from before the `receipt` event refuse it as unknown |
+| `pcr`, `pcr_base`, `events` | the measurement PCR (Azure; absent on `sev-snp`), its value before the server's first extend (on Ubuntu, systemd has already measured the machine id into PCR 15; a restarted container finds its previous run's value; zeros on `sev-snp`; [measured as part of `start`](#names-and-the-value-before-them)), and `{name, path, sha256, absent}` per measurement: `engine`, `server`, `manifest`, `model`, then `ple`, `draft`, `kev`, `tls` where they apply, then `receipt` and `start` (no path). Verifiers from before one of these events refuse it as unknown |
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |
 | `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `azure-tdx`: the HCL report, the user data, and the TD quote for the TD report in it (`td_quote`). `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start. `nitrotpm`: the attestation document (`document`, COSE_Sign1 over CBOR); `pcr_base` is then a SHA-384 value. `google-vtpm`: the CA certificates below Google's root (`chain`, PEM) |
 | `event_log`, `gpu` | `google-vtpm`: the firmware's boot log; [the GPU's report](#nvidia-gpu-reports). `quote`, `pcrs` (0-9, 11-15) and `ak` are there as on Azure, with Google's certificate for the key (NV `0x01C10002`) |
 | `build` | the build manifest's bytes as measured |
+
+### What is measured of a model's volume
+
+| on the volume | measured | otherwise |
+|---|---|---|
+| the model, a PLE table, a draft model, a Kev head | yes: all their bytes, at every start, whatever the notes beside them say | |
+| the check file (`.crc`) and the note of a finished download (`.sha256`) | no | they only find damage and save time. Somebody who writes the volume can write them too, and the evidence then shows the other model's digest |
+| a file changed after it was measured | no | each time an engine has loaded its files, the server looks whether the engine, the model, the PLE table and the draft model are still the ones measured (inode, size, times of change). If not, it doesn't use that engine and answers 503 until it is started again. The Kev head is read once, at the start, and looked at then: if it changed, the server stops |
+| what an engine reads later from a file that it has mapped, a PLE table above all | no | mount the volume read-only once the files are there |
 
 ## The TLS key
 
@@ -507,8 +540,8 @@ server directly, or let the load balancer pass TLS through.
 ## The receipt key
 
 Every start makes an Ed25519 key pair in the server's memory (Go's
-`crypto/ed25519`, the kernel's random numbers) and measures it as the last
-event, `receipt`: SHA-256 of the public key's SubjectPublicKeyInfo, the
+`crypto/ed25519`, the kernel's random numbers) and measures it as the
+event `receipt`: SHA-256 of the public key's SubjectPublicKeyInfo, the
 rule the TLS key follows. The server signs every
 [replay receipt](RECEIPTS.md#signed-receipts) with it and uses it for
 nothing else. TIE never writes the private key out and no route returns
@@ -1040,7 +1073,7 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   that extends it later breaks verification until a restart.
   `ATTEST_PCR` picks another of 8..15.
 - **Model file between hash and load**: the server hashes the file, then
-  the engine opens it; mount it read-only (the image is read-only already).
+  the engine opens it; mount it read-only (the image is read-only already). What is seen of a change: [the model's volume](#what-is-measured-of-a-models-volume).
 - **Settings are not measured** (container): the evidence covers files and keys,
   not the environment or the command line the server was started with
   (`TIE_EXACT`, `ENGINE_ARGS`, `TIE_VERIFY`, ...), and `mode` in it is only what

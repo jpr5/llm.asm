@@ -41,24 +41,39 @@ func TestEngineComparedWhateverTheServerSays(t *testing.T) {
 			c.exp.Nonce, c.exp.Manifest = nonce, man
 			ev := must(c.d.Evidence(nonce, man))
 			onlyFail(t, Verify(ev, c.exp), same)
-			ev.Arch = "arm64" // there are no such machines
-			onlyFail(t, Verify(ev, c.exp), same)
-			ev.Arch = ""
-			onlyFail(t, Verify(ev, c.exp), same)
+			for _, arch := range []string{"arm64", ""} { // there are no such machines
+				ev.Arch = arch
+				mustFail(t, Verify(ev, c.exp), same)
+				mustFail(t, Verify(ev, c.exp), "the server measured the names")
+			}
 			ev.Arch, ev.Kind = "amd64", attest.KindBareMetal
 			mustFail(t, Verify(ev, c.exp), map[string]string{"sev-snp": `evidence of kind "baremetal"`, "tdx": "events: engine, server, "}[name])
 		})
 	}
 
-	// NitroTPM is on both architectures and signs neither
+	// NitroTPM is on both architectures and signs neither; the server measures it
 	m := &nitrotest.TPM{Signer: nitroSigner(t), Now: nitroNow}
 	man = build("linux/arm64")
 	exp := Expect{Nonce: nonce, nitroRoots: m.Signer.Roots(), Manifest: man, Now: nitroNow, Platforms: []string{"nitrotpm"}}
 	ev := nitroEvidence(t, openNitro(t, m, files(man)), nonce, man)
 	onlyFail(t, Verify(ev, exp), same)
 	ev.Arch = "amd64"
-	r := Verify(ev, exp)
-	hasCheck(t, r, "warn", "measured engine NOT compared: the manifest's is for linux/arm64, and the server says it is linux/amd64")
+	mustFail(t, Verify(ev, exp), "the server measured the names")
+	mustFail(t, Verify(ev, exp), "which nobody signed (--engine-sha256)")
+	ev.Arch = "arm64"
+	other := exp
+	other.Manifest = build("linux/amd64")
+	r := Verify(nitroEvidence(t, openNitro(t, m, files(other.Manifest)), nonce, other.Manifest), other)
+	wantNone(t, r)
+	hasCheck(t, r, "warn", "measured engine NOT compared: the manifest's is for linux/amd64, this machine is linux/arm64")
+	// recorded from a server that only said it
+	old, oldNonce := load(t, "nitrotpm")
+	oldExp := Expect{Nonce: oldNonce, Platforms: []string{"nitrotpm"}, Now: nitroRecorded}
+	wantNone(t, Verify(old, oldExp))
+	old.Arch = "amd64"
+	onlyFail(t, Verify(old, oldExp), "which nobody signed (--engine-sha256)")
+	oldExp.EngineSHA256 = old.Events[0].SHA256
+	wantNone(t, Verify(old, oldExp))
 	exp.EngineSHA256 = hexSHA("the engine of the manifest")
 	onlyFail(t, Verify(ev, exp), "measured engine is the expected one")
 	exp.EngineSHA256 = hexSHA("engine")
@@ -71,5 +86,5 @@ func TestEngineComparedWhateverTheServerSays(t *testing.T) {
 func TestUnknownKind(t *testing.T) {
 	ev, nonce := load(t, "azure-snp-tls")
 	ev.Kind = "something"
-	onlyFail(t, Verify(ev, Expect{Nonce: nonce, Now: recordedTLS}), `evidence of kind "something"`)
+	onlyFail(t, Verify(ev, Expect{Nonce: nonce, Now: recordedTLS, PCRBases: recordedBases}), `evidence of kind "something"`)
 }

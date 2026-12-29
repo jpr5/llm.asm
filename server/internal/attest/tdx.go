@@ -146,10 +146,10 @@ func tdxQuoteReportData(q []byte) ([]byte, error) {
 func OpenTDX(guest TDXGuest, opt Options) (*Device, error) {
 	d := &Device{opt: opt, tdx: guest}
 	d.opt.PCR = 0
+	d.base = make([]byte, sha256.Size)
 	if _, err := d.measure(); err != nil {
 		return nil, err
 	}
-	d.base = make([]byte, sha256.Size)
 	v, err := Replay(d.base, d.events)
 	if err != nil {
 		return nil, err

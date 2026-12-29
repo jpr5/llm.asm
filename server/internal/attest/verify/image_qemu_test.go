@@ -175,6 +175,12 @@ func bootTDX(t *testing.T, f *fakeTDX, flags uint32, cfg string, smp int) *tdxHo
 	return h
 }
 
+// imageHTTPS is what tie verify --efi finds out of an image.
+func imageHTTPS(file string) *bool {
+	yes := HasHTTPS(must(os.ReadFile(file)))
+	return &yes
+}
+
 // https: this image serves HTTPS. From here on every connection has to be with one key.
 func (h *qemuGuest) https(t *testing.T) {
 	t.Helper()
@@ -421,7 +427,7 @@ func TestTDXImage(t *testing.T) {
 	f := newFakeTDX()
 	exp := f.expect()
 	exp.TLSKey, exp.RTMRs, exp.TDXMeasurements = "", nil, nil
-	exp.ImageDigests, exp.ConfigSHA256 = must(ImageDigestsFile(image)), hexSHA(cfg)
+	exp.ImageDigests, exp.ImageHTTPS, exp.ConfigSHA256 = must(ImageDigestsFile(image)), imageHTTPS(image), hexSHA(cfg)
 	nonce := hex.EncodeToString(exp.Nonce)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()

@@ -66,7 +66,8 @@ func TestTieVerifyReceipt(t *testing.T) {
 		code int
 		want string
 	}{
-		{"an answer", []string{"--receipt", answer, "--evidence", dir, "--request", request, "--allow-no-platform", "--at", "2026-12-22"}, 0, "\nverified\n"},
+		{"an answer", []string{"--receipt", answer, "--evidence", dir, "--request", request, "--allow-no-platform", "--at", "2026-12-22", "--model-sha256", sha("weights")}, 0, "\nverified\n"},
+		{"no manifest, no model given", []string{"--receipt", answer, "--evidence", dir, "--allow-no-platform"}, 1, "FAIL the server has no build manifest"},
 		{"not tied to hardware", []string{"--receipt", answer, "--evidence", dir}, 1, "FAIL platform report present"},
 		{"another platform asked for", []string{"--receipt", answer, "--evidence", dir, "--allow-no-platform", "--attest-platform", "sev-snp"}, 1, "FAIL platform none is an accepted one (sev-snp)"},
 		{"changed", []string{"--receipt", write("changed.json", strings.Replace(signed, `"m"`, `"n"`, 1)), "--evidence", dir, "--allow-no-platform"}, 1, "the receipt was changed"},

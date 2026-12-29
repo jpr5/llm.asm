@@ -43,14 +43,14 @@ var verifyUses = []struct {
 	what, arg string
 	options   []string
 }{
-	{"attest", " URL", strings.Fields("manifest insecure-tls snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr engine-sha256 server-sha256 model-sha256 ple ple-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform save json collateral")},
-	{"receipt", " FILE", strings.Fields("manifest snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr engine-sha256 server-sha256 model-sha256 ple ple-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform evidence request at json collateral")},
+	{"attest", " URL", strings.Fields("manifest insecure-tls tls-key snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 model-sha256 ple ple-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform save json collateral")},
+	{"receipt", " FILE", strings.Fields("manifest tls-key snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 model-sha256 ple ple-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform evidence request at json collateral")},
 	{"url", "", []string{"manifest"}},
 	{"image", "", []string{"manifest", "platform", "rerun"}},
 	{"model", "", []string{"manifest"}},
 }
 
-var verifyOrder = strings.Fields("url image platform rerun model manifest attest insecure-tls snp-measurement tdx-measurement rtmr fetch-certs machine-id machine-secret nvidia-collateral attest-platform pcr engine-sha256 server-sha256 efi image-digest config expect model-sha256 ple ple-sha256 draft-sha256 kev-sha256 allow-no-platform save receipt evidence request at json collateral")
+var verifyOrder = strings.Fields("url image platform rerun model manifest attest insecure-tls tls-key snp-measurement tdx-measurement rtmr fetch-certs machine-id machine-secret nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 efi image-digest config expect model-sha256 ple ple-sha256 draft-sha256 kev-sha256 allow-no-platform save receipt evidence request at json collateral")
 
 func verifyOptions(given map[string]bool) error {
 	var what []string

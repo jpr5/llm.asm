@@ -213,6 +213,41 @@ func logWith(t *testing.T, log []byte, pcr, kind uint32, change func(data []byte
 	return nil
 }
 
+// The sealed image (scripts/gpu/cc-image.sh): PCR 12 has what its boot file was given beside
+// itself, which could be another system to start. It is looked at whether anybody asks or not.
+func TestGoogleBesideTheBootFile(t *testing.T) {
+	g := newFakeGoogle(t)
+	exp := g.expect()
+	resealed := func(e *attest.Evidence) *attest.Evidence { // seal would take the log's
+		e.PCRs["15"] = hex.EncodeToString(must(attest.Replay(must(hex.DecodeString(e.PCRBase)), e.Events)))
+		quote(e, g.key, googleQuoted)
+		e.GPU = g.gpu.report(attest.GPUNonce(exp.Nonce, must(attest.Replay(make([]byte, 32), e.Events))))
+		return e
+	}
+	for _, p := range []string{"12", "13"} {
+		ev := g.evidence(t, exp.Nonce)
+		ev.PCRs[p] = strings.Repeat("5a", 32)
+		resealed(ev)
+		onlyFail(t, Verify(ev, exp), "nothing was given to the boot file beside itself: PCR "+p)
+		pinned := g.expect()
+		pinned.PCRs = map[int]string{must(strconv.Atoi(p)): strings.Repeat("5a", 32)}
+		wantNone(t, Verify(ev, pinned))
+	}
+	ev := g.evidence(t, exp.Nonce)
+	ev.Build = []byte(`{"form":"gpu-cc-image","model":{"sha256":"` + hexSHA("weights") + `"}}`)
+	ev.Events[2].SHA256 = hexSHA(string(ev.Build))
+	resealed(ev)
+	exp.TLSKey = hexSHA("key")
+	for _, man := range [][]byte{nil, ev.Build} {
+		exp.Manifest, exp.PCRs = man, nil
+		onlyFail(t, Verify(ev, exp), "the sealed image's PCR 4 and 7 are given")
+		exp.PCRs = map[int]string{4: ev.PCRs["4"]}
+		onlyFail(t, Verify(ev, exp), "the sealed image's PCR 4 and 7 are given")
+		exp.PCRs[7] = ev.PCRs["7"]
+		wantNone(t, Verify(ev, exp))
+	}
+}
+
 func TestGoogle(t *testing.T) {
 	g := newFakeGoogle(t)
 	exp := g.expect()
@@ -306,6 +341,7 @@ func TestGoogle(t *testing.T) {
 		})
 		model := func(own bool, h string) *Result {
 			return Verify(e, with(func(x *Expect) {
+				x.TLSKey, x.PCRs = hexSHA("key"), map[int]string{4: e.PCRs["4"], 7: e.PCRs["7"]}
 				if x.ModelSHA256 = h; !own {
 					x.Manifest = nil
 				} else {

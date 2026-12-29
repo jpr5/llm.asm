@@ -424,11 +424,11 @@ server.
 | keys of our own | a platform key, a key exchange key and a signing key (`cc-image.sh keys`), given to Google with the image. The firmware then starts what we signed, not every system that Microsoft's key covers |
 | the signing key away from the build machine | three steps, `build`, `sign`, `pack`. Only `sign` needs the key, and any machine with `sbsign` can do it. `pack` checks that what comes back is the file that was built |
 | one signed file | made with `ukify`. No shim, no GRUB, so no keys that an owner could add |
-| a fixed command line | the disk's root hash, `module.sig_enforce=1`, `lockdown=integrity`. A line from the boot entry is ignored. Words from the machine's SMBIOS are not: systemd's stub adds them, even under Secure Boot. So `tie-boot` compares the line with the one that was built, before it reads the disk, and stops |
+| a fixed command line | the disk's root hash, `module.sig_enforce=1`, `lockdown=integrity`. A line from the boot entry is ignored. Words from the machine's SMBIOS are not: systemd's stub adds them, even under Secure Boot. So the line ends with `--`: the kernel hands what follows to the first program and takes no option from it, neither another first program nor another disk to start from. `tie-boot` then compares the line with the one that was built, looks that PCR 12 and 13 are zero, both before it reads the disk, and stops otherwise |
 | a read-only system disk | squashfs under dm-verity. One wrong block stops the machine. What changes is in memory |
 | NVIDIA's modules, signed | from Ubuntu's package, signed by Canonical, which Ubuntu's kernel trusts. `cc-image.lock` pins eleven packages by SHA-256, and the kernel and module versions belong together |
 | module loading closed | `kernel.modules_disabled=1` once the network, NVIDIA's two modules and the signature code that they need are in |
-| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME` and `TIE_CTX` from the instance's user data. Any other line is left alone. Without a token nothing starts |
+| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME`, `TIE_CTX` and `TIE_ATTEST_OPEN` from the instance's user data. Any other line is left alone. Without a token nothing starts |
 | the driver's start | NVIDIA's daemon, then a report of the card for a fresh number, checked up to NVIDIA's root, and only then the ready state |
 | a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
 | the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |
@@ -448,7 +448,7 @@ The keys go in as certificates. Google's page allows raw lists too, but every VM
 certificates or as the forbidden list alone, wrote nothing to the console, Ubuntu's own image included; Google ended two of them with a host error. The
 forbidden list needs an entry: without one it is Google's list, which changes, and PCR 7 with it. Ours has the platform key's
 certificate, which signs no boot file.
-Pin 4, 7, 12 and 13: `--pcr 12` and `13` at zero mean that nothing was added beside the file.
+Pin 4 and 7: without them `tie verify` fails on this image. It also fails unless PCR 12 and 13 are zero, asked or not: nothing was added beside the file.
 
 **Tested** with `make test-gpu-cc-image` (`scripts/gpu/test_cc_image.py`; also in the bare-metal workflow; the way through Docker has not been tried), under QEMU with
 OVMF, Secure Boot, a software TPM, and a stand-in for Google's metadata service:
@@ -466,7 +466,7 @@ OVMF, Secure Boot, a software TPM, and a stand-in for Google's metadata service:
 - PCR 4, 7, 12 and 13 are what the build said, with the key lists as Google makes them. Two builds from the same files and keys give the same system partition and the same
   PCR 4; the disk files differ, by the time in the signature.
 - The real image stops, says why and opens no port: without a card, without user data, without a token, with Secure Boot off, and
-  with words added to the command line through SMBIOS.
+  with words added to the command line through SMBIOS. Words that name another disk with a system of its own start nothing from it.
 
 **On Google without a card** (n2d-standard-2 Confidential VMs with AMD SEV, December 23, 2026): Google took the image and our keys. The test
 image passed its 14 checks from inside, PCR 4, 7, 12 and 13 were what the build said, the network card (gVNIC) came up, and an answer
@@ -539,19 +539,19 @@ None of it may come from the server that you check:
 
 ```bash
 tie verify --attest https://HOST:8443 --insecure-tls --attest-platform google-vtpm \
-  --pcr 4=HEX --pcr 7=HEX --pcr 12=$(printf '0%.0s' $(seq 64)) --pcr 13=$(printf '0%.0s' $(seq 64)) \
+  --pcr 4=HEX --pcr 7=HEX \
   --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --fetch-certs --save DIR
 ```
 
-The token comes from `TIE_TOKEN`. **It is sent before the TLS key is checked**, so use one made for the check, or change it when the
-check fails. The command ends with 0 only if no line says `FAIL`. Read the `warn` lines too: they are what the check leaves open.
+The token comes from `TIE_TOKEN`. **This image gives no evidence without it, and `tie` doesn't send it to a server that hasn't been checked.** So give the server's key
+as well, `--tls-key HEX` (it is on the serial console), or put `TIE_ATTEST_OPEN=1` into the user data and name the machine (`--machine-id`). The command ends with 0 only if no line says `FAIL`. Read the `warn` lines too: they are what the check leaves open.
 
 | step | what it proves | what it does not |
 |---|---|---|
 | 1. The certificate leads to Google's root, and its key signed the quote | A virtual TPM of a Compute Engine VM answered. The line `VM:` names the project and the VM: **compare them with yours** | That nobody at Google made it up. No CPU vendor signs |
 | 2. The quote covers our nonce | The answer was made now, for this request | |
 | 3. The boot log replays to PCR 0 and names AMD SEV | Google's firmware says that the VM's memory is encrypted | That it is. AMD's SEV, without SNP, signs nothing |
-| 4. PCR 4, 7, 12 and 13 are the pinned ones | The VM started our one signed file and nothing beside it: that kernel, that command line, and by the root hash on it that disk, NVIDIA's modules and our programs included | That those programs have no holes. **Without these pins every later step is the VM's own word** |
+| 4. PCR 4 and 7 are the pinned ones, 12 and 13 are zero | The VM started our one signed file and nothing beside it: that kernel, that command line, and by the root hash on it that disk, NVIDIA's modules and our programs included | That those programs have no holes. **Without these pins every later step is the VM's own word** |
 | 5. Engine, server, manifest and model are the expected ones | The server measured those files at its start | It measured them itself, so this is as good as step 4. Settings are not measured: context length, the model's name. What the image fixes is on its disk, so step 4 covers it |
 | 6. The TLS key is the one of this connection | The connection ends in that server, not in something between | Anything about a load balancer behind which other servers answer: check each |
 | 7. NVIDIA certified the key of the GPU's report, and the report is for this nonce and these measurements | A genuine NVIDIA GPU signed it now, for a server with this TLS key, model and engine | See the next two sections |

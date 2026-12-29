@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -108,6 +109,18 @@ func googleKey(ev *attest.Evidence, exp Expect) (*x509.Certificate, error) {
 	return c, nil
 }
 
+// sealedImage: the build manifest is one of scripts/gpu/cc-image.sh.
+func sealedImage(ev *attest.Evidence, exp Expect) bool {
+	man := exp.Manifest
+	if man == nil {
+		man = ev.Build
+	}
+	var m struct {
+		Form string `json:"form"`
+	}
+	return json.Unmarshal(man, &m) == nil && m.Form == "gpu-cc-image"
+}
+
 // quoted: the PCRs that the quote covers. A value of another one, served beside
 // it, is nobody's word.
 func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted []int, bare bool, exp Expect) {
@@ -166,6 +179,13 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 	} else {
 		r.note("warn", "Secure Boot was off: the VM would have started any system")
 	}
+	// What a boot file is given beside itself, words for the kernel's command line among them,
+	// goes into 12 and 13. It can start another system than the file has, so there is none unless it's pinned.
+	for _, p := range []int{12, 13} {
+		if v := ev.PCRs[strconv.Itoa(p)]; exp.PCRs[p] == "" {
+			r.add(v == strings.Repeat("0", 2*sha256.Size), "nothing was given to the boot file beside itself: PCR %d is zero (%s)", p, short(v))
+		}
+	}
 	grub := strings.Trim(ev.PCRs["8"], "0") != "" // GRUB measures into 8 and 9
 	if line := attest.KernelCommandLine(log); line != "" && replays(log, 8) {
 		r.note("info", "kernel command line (boot log): %q", line)
@@ -182,6 +202,10 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 			open = append(open, strconv.Itoa(p))
 		}
 		r.note("info", "PCR %d %s", p, ev.PCRs[strconv.Itoa(p)])
+	}
+	if sealedImage(ev, exp) {
+		// the one image whose values are known before it starts: they are beside it, and say that it's this one
+		r.add(exp.PCRs[4] != "" && exp.PCRs[7] != "", "the sealed image's PCR 4 and 7 are given (--pcr 4=HEX --pcr 7=HEX, from the .img.json beside the image)")
 	}
 	if len(open) > 0 {
 		r.note("warn", "PCR %s not pinned (--pcr N=HEX): what the VM booted is as it says, and so is the NVIDIA driver that checked the GPU",

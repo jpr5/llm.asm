@@ -58,7 +58,7 @@ func TestCloudAzureTDX(t *testing.T) {
 	}
 	first, nonce := load(t, "azure-tdx")
 	second, _ := load(t, "azure-tdx-restart")
-	exp := Expect{Manifest: read("BUILD.JSON"), Now: collateral.Fetched, Platforms: []string{"azure-tdx"},
+	exp := Expect{Manifest: read("BUILD.JSON"), PCRBases: recordedBases, Now: collateral.Fetched, Platforms: []string{"azure-tdx"},
 		PCRs: map[int]string{4: first.PCRs["4"], 7: first.PCRs["7"]}}
 	exp.TDXMeasurements = []string{azureMRTD}
 	exp.RTMRs = map[int]string{}
@@ -119,6 +119,7 @@ func TestCloudAzureTDX(t *testing.T) {
 	f := newFakeTDX()
 	e = f.expect()
 	e.Nonce, e.Manifest, e.Now, e.TLSKey = nonce, exp.Manifest, exp.Now, live.TLSKey
+	e.PCRBases = recordedBases
 	signed := func() *attest.Evidence {
 		ev, _ := load(t, "azure-tdx")
 		h := must(attest.ParseHCLReport(ev.Platform.HCLReport))

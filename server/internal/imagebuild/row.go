@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Row builds one form of a row of scripts/dist/models.tsv, in a checkout, as the release
@@ -505,8 +504,7 @@ func firstBytes(url string, n int64) ([]byte, error) {
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", n-1))
 	req.Header.Set("User-Agent", "tie-build")
-	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute}}
-	resp, err := c.Do(req)
+	resp, err := download().Do(req)
 	if err != nil {
 		return nil, err
 	}

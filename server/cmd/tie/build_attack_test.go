@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,6 +51,52 @@ func TestBuildKeepsTheAddressSecret(t *testing.T) {
 	}
 	if strings.Contains(said, "5ec7e7") {
 		t.Errorf("the secret of an address:\n%s", said)
+	}
+}
+
+// The file that the pin was held against is the one in the image, also when somebody writes to
+// the original while the build looks at its chat template and writes a known one in its place.
+func TestBuildFromItsOwnCopy(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	mine := qwen3Model(t)
+	raw := mine.set("tokenizer.chat_template", 8, "{{ 'mine' }}").bytes()
+	model := write(t, b.dir, "model.gguf", string(raw))
+	changed := bytes.Clone(raw)
+	for i := len(changed) - 4096; i < len(changed); i++ { // weights
+		changed[i] ^= 0x55
+	}
+	other := write(t, b.dir, "other.gguf", string(changed))
+	// where the build asks for jinja2, the original gets other weights: the same file, written to
+	write(t, filepath.Join(b.dir, "bin"), "python3", "#!/bin/sh\n/bin/cat '"+other+"' > '"+model+"'\nexit 3\n")
+	os.Chmod(filepath.Join(b.dir, "bin", "python3"), 0o755)
+	code, out := b.run(model, "--skip-reference", "--template-as", "qwen3", "--sha256", hexSum(raw))
+	if now, _ := os.ReadFile(model); !bytes.Equal(now, changed) {
+		t.Fatalf("the original was not written to: exit %d\n%s", code, out)
+	}
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	_, files, _ := archive(t, filepath.Join(b.dir, "out", "my-model-server.oci.tar"), "amd64")
+	if got := files["model/model.asmbin"]; !strings.HasSuffix(got, string(raw[len(raw)-4096:])) {
+		t.Error("the image has other weights than the file with this sha256")
+	}
+	manifest, _ := os.ReadFile(filepath.Join(b.dir, "out", "BUILD-server.json"))
+	if !strings.Contains(string(manifest), hexSum(raw)) || !strings.Contains(string(manifest), `"file": "model.gguf"`) {
+		t.Errorf("BUILD.JSON: %s", manifest)
+	}
+	if left, _ := filepath.Glob(filepath.Join(b.dir, "out", ".tie-build-*")); left != nil {
+		t.Errorf("left behind: %q", left)
+	}
+	// and a later write to the original doesn't reach the file in the output folder
+	model = write(t, b.dir, "plain.gguf", string(qwen3Model(t).bytes()))
+	if code, out := b.run(model, "--skip-reference"); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	x, _ := os.Stat(model)
+	y, err := os.Stat(filepath.Join(b.dir, "out", "my-model.gguf"))
+	if err != nil || os.SameFile(x, y) {
+		t.Errorf("the output has the original itself: %v", err)
 	}
 }
 

@@ -41,6 +41,7 @@ import re
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "server", "internal", "start", "images.json")
@@ -76,10 +77,21 @@ class Registry:
             except urllib.error.HTTPError as e:
                 if e.code != 401 or self.token:
                     raise Refused("%s: %s" % (self.base + path, e))
-                a = dict(re.findall(r'(\w+)="([^"]*)"', e.headers.get("WWW-Authenticate", "")))
-                with urllib.request.urlopen("%s?service=%s&scope=%s" % (a["realm"], a.get("service", ""), a["scope"]), timeout=60) as f:
-                    self.token = json.load(f)["token"]
+                self.token = self.access(e.headers.get("WWW-Authenticate", ""))
         raise Refused("%s: no access" % path)
+
+    def access(self, challenge):
+        """The token that the registry sends its clients for. Where to is its word, and urllib would open a file of this machine too."""
+        a = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+        u = urllib.parse.urlsplit(a.get("realm", ""))
+        if not u.hostname or u.scheme != "https" and not (u.scheme == "http" and self.base.startswith("http://") and u.hostname == "127.0.0.1"):
+            raise Refused("%s: it asks for a token at %r, which is no https address" % (self.base, a.get("realm")))
+        ask = urllib.parse.urlencode({"service": a.get("service", ""), "scope": a.get("scope", "")})
+        with urllib.request.urlopen(urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, ask, "")), timeout=60) as f:
+            t = json.loads(f.read(1 << 20))["token"]
+        if not isinstance(t, str) or not re.fullmatch(r"[!-~]+", t):
+            raise Refused("%s: the token is none" % self.base)
+        return t
 
     def blob(self, d):
         b = self.get("blobs/" + d["digest"])

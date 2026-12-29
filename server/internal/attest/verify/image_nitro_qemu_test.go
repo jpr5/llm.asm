@@ -205,7 +205,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 	}
 	expect := func(d disk) Expect {
 		return Expect{Nonce: nonce, Platforms: []string{"nitrotpm"}, nitroRoots: signer.Roots(), Manifest: manifest("weights", "firmware"),
-			ImageDigests: must(ImageDigestsFile(path)), ConfigSHA256: hexSHA(d.cfg)}
+			ImageDigests: must(ImageDigestsFile(path)), ImageHTTPS: imageHTTPS(path), ConfigSHA256: hexSHA(d.cfg)}
 	}
 
 	t.Run("right", func(t *testing.T) {
@@ -283,14 +283,13 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		last := len(ev.Events) - 1
 		ev.Events[last].Absent = true
 		mustFail(t, Verify(&ev, exp), "measured "+ev.Events[last].Name+" is said to be absent")
-		// without any manifest the GPU firmware is compared with nothing
+		// a manifest that was measured has to be there: without it the model and the GPU firmware are compared with nothing
 		ev.Events[last].Absent, ev.Build = false, nil
 		e := exp
 		e.Manifest = nil
+		mustFail(t, Verify(&ev, e), "build manifest present")
 		if gpu {
-			hasCheck(t, Verify(&ev, e), "warn", "measured GPU firmware")
-		} else {
-			hasCheck(t, Verify(&ev, e), "warn", "no build manifest")
+			mustFail(t, Verify(&ev, e), "measured GPU firmware")
 		}
 
 		m.receipts(ctx, t, exp, "it holds the hash of the nonce and the receipt", func() int {
@@ -571,7 +570,7 @@ func TestNitroEngine(t *testing.T) {
 		m, build := start(t, gguf)
 		m.says("payload 0 bytes")
 		wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), Expect{Nonce: nonce, Platforms: []string{"nitrotpm"},
-			nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ConfigSHA256: hexSHA(cfg)}))
+			nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ImageHTTPS: imageHTTPS(path), ConfigSHA256: hexSHA(cfg)}))
 	})
 	// the file and the engine's own copy don't both fit: it starts as without a TPM, and proves nothing
 	t.Run("no room", func(t *testing.T) {

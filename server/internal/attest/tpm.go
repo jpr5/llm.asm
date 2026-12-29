@@ -139,7 +139,7 @@ func readPCR(t transport.TPM, pcr int) ([]byte, error) {
 }
 
 // measure makes the receipt key, hashes opt.Files and the key in order into
-// d.events and returns the digests.
+// d.events, then StartStatement over them and d.base, and returns the digests.
 func (d *Device) measure() ([][]byte, error) {
 	key, err := d.newReceiptKey()
 	if err != nil {
@@ -167,6 +167,9 @@ func (d *Device) measure() ([][]byte, error) {
 		d.events = append(d.events, ev)
 		digests = append(digests, h)
 	}
+	start := sha256.Sum256(StartStatement(d.opt.Arch, d.opt.Mode, d.opt.PCR, hex.EncodeToString(d.base), d.events))
+	d.events = append(d.events, Event{Name: StartEvent, SHA256: hex.EncodeToString(start[:])})
+	digests = append(digests, start[:])
 	if err := CheckEventNames(d.events); err != nil {
 		return nil, err
 	}
@@ -192,11 +195,11 @@ func openTPM(t transport.TPMCloser, opt Options, openKey func(*Device) error) (d
 			d = nil
 		}
 	}()
-	digests, err := d.measure()
-	if err != nil {
+	if d.base, err = readPCR(t, opt.PCR); err != nil {
 		return nil, err
 	}
-	if d.base, err = readPCR(t, opt.PCR); err != nil {
+	digests, err := d.measure()
+	if err != nil {
 		return nil, err
 	}
 	for i, h := range digests {

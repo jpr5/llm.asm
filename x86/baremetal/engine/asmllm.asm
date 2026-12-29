@@ -55,6 +55,7 @@
 
 
 extern kputs, kputu, plat_unix_time, plat_date
+extern g_la_mem_told
 extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq, cpu_vec_on
 extern g_layers_run, model_load, mode_pick, mode_settle, cpu_has_isa, g_model_err ; the engine's
 
@@ -100,12 +101,23 @@ build_argv:
 .ctx:
     mov     rdi, [r13 + ENV_CTX]
     test    rdi, rdi
-    jz      .worker
+    jz      .ctx_auto
     lea     rsi, [rel g_num_c]
     call    fmt_u
     lea     rax, [rel s_c]
     ARG     rax
     lea     rax, [rel g_num_c]
+    ARG     rax
+    jmp     .worker
+.ctx_auto:                              ; as many tokens as the memory allows, 2,048 at least
+    mov     qword [rel g_la_mem_told], 1
+    lea     rax, [rel s_c]
+    ARG     rax
+    lea     rax, [rel s_auto]
+    ARG     rax
+    lea     rax, [rel s_least]
+    ARG     rax
+    lea     rax, [rel s_least_n]
     ARG     rax
 .worker:
     lea     rax, [rel s_worker]
@@ -1141,6 +1153,9 @@ s_arg0:         db "asm-llm", 0
 s_m:            db "-m", 0
 s_t:            db "-t", 0
 s_c:            db "-c", 0
+s_auto:         db "auto", 0
+s_least:        db "--ctx-least", 0
+s_least_n:      db "2048", 0
 s_worker:       db "--worker", 0
 s_slots:        db "--slots", 0
 s_kv:           db "--kv", 0

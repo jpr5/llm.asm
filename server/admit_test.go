@@ -170,6 +170,7 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 // places are free requests are served again.
 func TestAdmissionBusy(t *testing.T) {
 	s, ts := newTestServer(t, newFake("a"), func(c *Config) { c.MaxPending = 2 })
+	s.pending.line = 0 // nobody waits for a place: TestPlacesWait
 	var writers []*io.PipeWriter
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {

@@ -5,7 +5,7 @@
 ; before it, in that slot, at that place: a start kept that isn't the prompt's, a slot taken for another one's or a
 ; position that is off gives another answer.  It says letters, spaces and line ends, and in one place of 61 the turn's end.
 ; ============================================================================
-%define NM_MAX          4096            ; positions (a test's contexts are smaller)
+%define NM_MAX          8192            ; positions a slot (a test's contexts are at most that)
 %define NM_BYTES        1000            ; synth-g4-turns.gguf's token of byte 0
 
 section .bss

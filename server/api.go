@@ -55,11 +55,14 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
-		pending: newPlaces(pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
+		pending: newPlaces(pendingLimit(cfg), cfg.QueueSize), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
 	if cfg.AnswerMemory == 0 {
 		cfg.AnswerMemory = answerMemory(cgroupMemFiles)
 	}
 	s.answers = newAnswerBudget(cfg.AnswerMemory)
+	if cfg.QueueTimeout <= 0 {
+		s.queue.yieldAfter = 0 // REQUEST_TIMEOUT is the operator's: nothing ends before it
+	}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -368,13 +371,20 @@ func writeError(w http.ResponseWriter, status int, typ, code, param, msg string)
 	writeJSON(w, status, map[string]any{"error": e})
 }
 
+// retryAfter is when to come back, in seconds: after the wait that there would be now, as far as it's
+// known, at least RETRY_AFTER and at most retryMost.
+func (s *Server) retryAfter(r *http.Request) string {
+	wait := int(math.Ceil(min(s.queue.Expected(s.clientOf(r)), retryMost).Seconds()))
+	return strconv.Itoa(max(wait, s.cfg.RetryAfter))
+}
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, e *apiError) {
 	if info, ok := r.Context().Value(ctxKey{}).(*logInfo); ok {
 		info.errCode = e.code
 	}
 	s.metrics.Request(e.status)
 	if e.status == http.StatusServiceUnavailable || e.status == http.StatusTooManyRequests {
-		w.Header().Set("Retry-After", strconv.Itoa(s.cfg.RetryAfter))
+		w.Header().Set("Retry-After", s.retryAfter(r))
 	}
 	writeError(w, e.status, e.typ, e.code, e.param, e.msg)
 }
@@ -438,6 +448,8 @@ type parsedChat struct {
 	effort       string      // the reasoning effort, for templates that have one
 	receipt      *receiptRun // nil: none asked for
 	model        string
+	openEnd      bool   // the request names no length, so its time can end the answer (timeUp)
+	sent         uint32 // tokens of the answer so far
 }
 
 // cut: a reply token's bytes as the client gets them
@@ -634,7 +646,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if maxGen == 0 {
 		maxGen = 8192
 	}
-	maxTokens := min(int64(s.cfg.DefaultMaxTokens), maxGen)
+	maxTokens, openEnd := min(int64(s.cfg.DefaultMaxTokens), maxGen), true
 	param := "max_tokens"
 	mt := req.MaxTokens
 	if req.MaxCompletionTokens != nil {
@@ -644,7 +656,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		if *mt < 1 || *mt > maxGen {
 			return nil, badRequest(param, "invalid_value", "%s must be between 1 and %d", param, maxGen)
 		}
-		maxTokens = *mt
+		maxTokens, openEnd = *mt, false
 	}
 	temp := s.cfg.DefaultTemperature
 	if req.Temperature != nil {
@@ -779,7 +791,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		segs = BuildPromptFor(info, msgs, think)
 	}
 	p := &parsedChat{
-		date: date, effort: effort,
+		date: date, effort: effort, openEnd: openEnd,
 		gen: GenRequest{
 			Segments: segs, MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
@@ -849,6 +861,21 @@ func newID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return "chatcmpl-" + hex.EncodeToString(b[:])
+}
+
+// timeUp: an answer whose request names no length and whose time is over ends there, as at its length
+// (finish_reason "length"), with what it has: the length is the server's choice, and an error would throw
+// the text away. A receipt then names the tokens that there are as the most asked for: the same request
+// with that length gives the same answer. One with a length of its own gets the 504, as before.
+func (p *parsedChat) timeUp(ctx context.Context, r *http.Request, done *Done, err, over error) {
+	if err != nil || over != nil || done.Stop != stopCancelled || !p.openEnd || p.sent == 0 ||
+		!errors.Is(ctx.Err(), context.DeadlineExceeded) || r.Context().Err() != nil {
+		return
+	}
+	done.Stop, done.NGen = stopMaxTokens, p.sent // (not those that came after the cancel)
+	if p.receipt != nil {
+		p.receipt.r.Settings.MaxTokens = p.sent
+	}
 }
 
 // engineFailure maps a Generate error to an HTTP error.
@@ -991,18 +1018,32 @@ func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byt
 // engine back with release and the memory with ans.close, once the answer is written. On
 // failure the response is written (or the client is gone) and release is nil.
 func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request, info *logInfo) (release func(), ans *answer) {
+	return s.acquireFor(ctx, r, info, nil, func(e *apiError) { s.fail(w, r, e) })
+}
+
+// apiTooLong: told at once, in place of a timeout minutes later.
+var apiTooLong = &apiError{http.StatusServiceUnavailable, "server_error", "wait_too_long", "", "so many requests wait that this one wouldn't have its turn in time; retry later"}
+
+// acquireFor is acquire with a sign of life for the client while the request waits (sign, or nil),
+// and refuse for the answer that says why it doesn't run.
+func (s *Server) acquireFor(ctx context.Context, r *http.Request, info *logInfo, sign func() error, refuse func(*apiError)) (release func(), ans *answer) {
 	admitted(r)
 	tq := time.Now()
-	release, err := s.queue.AcquireFor(ctx, s.clientOf(r))
+	release, err := s.queue.AcquireSign(ctx, s.clientOf(r), sign)
 	info.queueWait = time.Since(tq)
 	if err != nil {
+		var e *apiError
 		switch {
+		case errors.As(err, &e):
+			refuse(e)
 		case errors.Is(err, errOverShare):
-			s.fail(w, r, errOthersWait)
+			refuse(errOthersWait)
 		case errors.Is(err, errQueueFull):
-			s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "queue_full", "", "too many requests waiting; retry later"})
+			refuse(&apiError{http.StatusServiceUnavailable, "server_error", "queue_full", "", "too many requests waiting; retry later"})
+		case errors.Is(err, errTooLong):
+			refuse(apiTooLong)
 		case errors.Is(err, context.DeadlineExceeded):
-			s.fail(w, r, &apiError{http.StatusGatewayTimeout, "server_error", "timeout", "", "timed out waiting for the engine"})
+			refuse(&apiError{http.StatusGatewayTimeout, "server_error", "timeout", "", "timed out waiting for the engine"})
 		default: // client went away while queued
 			info.errCode = "client_closed"
 			s.metrics.Request(499)
@@ -1011,12 +1052,12 @@ func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 	if !s.eng.Ready() {
 		release()
-		s.fail(w, r, s.engineFailure(ctx, errEngineUnavailable))
+		refuse(s.engineFailure(ctx, errEngineUnavailable))
 		return nil, nil
 	}
 	if ans = s.answers.open(s.clientOf(r)); ans == nil {
 		release()
-		s.fail(w, r, apiAnswersFull)
+		refuse(apiAnswersFull)
 		return nil, nil
 	}
 	return engineDone(r, release), ans
@@ -1163,7 +1204,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		p.gen.Owner, e = s.ownerOf(r, req.PromptCacheKey)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
 	if e == nil && req.Receipt != nil && *req.Receipt {
 		if e = s.receiptMode(); e == nil {
@@ -1175,8 +1216,14 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info.stream = p.stream
+	raw, req = nil, chatRequest{} // a request that waits keeps its prompt alone
 
-	release, ans := s.acquire(ctx, w, r, info)
+	early := sseHead{s: s, w: w, r: r, info: info}
+	var sign func() error
+	if p.stream && p.headFirst() {
+		sign = early.sign
+	}
+	release, ans := s.acquireFor(ctx, r, info, sign, early.refuse)
 	if release == nil {
 		return
 	}
@@ -1185,7 +1232,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	id, created := newID(), time.Now().Unix()
 	if p.stream {
-		s.streamChat(ctx, w, r, p, id, created, info, release, ans)
+		s.streamChat(ctx, w, r, p, id, created, info, release, ans, early.sent)
 		return
 	}
 	var out []byte
@@ -1207,6 +1254,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
+		p.sent++
 		n := len(b)
 		if p.tools != nil {
 			n += callCost(p.tools.next)
@@ -1229,6 +1277,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return over
 	})
 	release() // the answer is in memory: a slow client must not hold the engine
+	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
 		info.promptTokens, info.genTokens = int(done.NPrompt), int(done.NGen)
@@ -1347,8 +1396,70 @@ func sseReceipt(id string, created int64, model string, receipt json.RawMessage)
 
 var sseDone = []byte("data: [DONE]\n\n")
 
+// sseError is the event of an error whose stream has begun.
+func sseError(e *apiError) []byte {
+	b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": e.msg, "type": e.typ, "code": e.code}})
+	return append(append([]byte("data: "), b...), '\n', '\n')
+}
+
+// setSSE: the headers of a stream.
+func setSSE(h http.Header) {
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+}
+
+// headFirst: a stream's head goes out before the engine has said anything. With a grammar the engine may
+// still refuse the schema, and with a receipt the request, both with a plain 400.
+func (p *parsedChat) headFirst() bool { return p.gen.Grammar == nil && p.receipt == nil }
+
+// sseHead is the head of a stream whose request still waits for the engine: from signAfter on the
+// client sees that somebody is there. After that a refusal is an event of the stream.
+type sseHead struct {
+	s    *Server
+	w    http.ResponseWriter
+	r    *http.Request
+	info *logInfo
+	sent bool
+}
+
+// sign sends the head, once, and a comment, which every SSE client passes over. Whatever can be refused by
+// now is refused before that, with a status of its own.
+func (h *sseHead) sign() error {
+	if !h.sent {
+		if !h.s.eng.Ready() {
+			return h.s.engineFailure(h.r.Context(), errEngineUnavailable)
+		}
+		if h.s.draining.Load() {
+			return errShuttingDown
+		}
+		setSSE(h.w.Header())
+		h.w.WriteHeader(http.StatusOK)
+		h.sent = true
+	}
+	if w, ok := h.w.(*statusWriter); ok { // the slot may come at any moment: no long wait for this client
+		defer func(t time.Duration) { w.timeout = t }(w.timeout)
+		w.timeout = min(w.timeout, signWrite)
+	}
+	if _, err := h.w.Write([]byte(": waiting\n\n")); err != nil {
+		return err
+	}
+	return http.NewResponseController(h.w).Flush()
+}
+
+func (h *sseHead) refuse(e *apiError) {
+	if !h.sent {
+		h.s.fail(h.w, h.r, e)
+		return
+	}
+	h.info.errCode = e.code
+	h.s.metrics.Request(e.status)
+	_, _ = h.w.Write(append(sseError(e), sseDone...))
+}
+
 func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.Request, p *parsedChat,
-	id string, created int64, info *logInfo, release func(), ans *answer) {
+	id string, created int64, info *logInfo, release func(), ans *answer, begun bool) {
 	rc := http.NewResponseController(w)
 	// The engine writes into q and never waits on the client's socket: a
 	// writer goroutine drains q to the connection. A client that stops
@@ -1360,15 +1471,13 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	headSent := false
 	head := func() error {
 		headSent = true
-		h := w.Header()
-		h.Set("Content-Type", "text/event-stream")
-		h.Set("Cache-Control", "no-cache")
-		h.Set("Connection", "keep-alive")
-		h.Set("X-Accel-Buffering", "no")
-		if p.tools != nil && p.tools.notes != "" {
-			h.Set(notesHeader, p.tools.says(p.tools.notes))
+		if !begun { // (sseHead)
+			setSSE(w.Header())
+			if p.tools != nil && p.tools.notes != "" {
+				w.Header().Set(notesHeader, p.tools.says(p.tools.notes))
+			}
+			w.WriteHeader(http.StatusOK)
 		}
-		w.WriteHeader(http.StatusOK)
 		q = newSSEQueue(ans, func(b []byte) error {
 			if _, err := w.Write(b); err != nil {
 				return err
@@ -1392,7 +1501,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 	}
 	defer finish()
-	if p.gen.Grammar == nil && p.receipt == nil {
+	if p.headFirst() {
 		if err := head(); err != nil {
 			info.errCode = "client_closed"
 			s.metrics.Request(499)
@@ -1433,6 +1542,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
+		p.sent++
 		if p.tools != nil {
 			// a stream keeps the calls for the receipt, and white space until more follows
 			if over = ans.take(2*len(b) + 2*callCost(p.tools.next)); over != nil {
@@ -1460,6 +1570,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return nil
 	})
 	release() // the rest goes from memory
+	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
 		info.promptTokens, info.genTokens = int(done.NPrompt), int(done.NGen)
@@ -1469,9 +1580,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		if s.draining.Load() { // cancelled by shutdown: tell the client if it is still there
 			info.errCode = errShuttingDown.code
 			s.metrics.Request(errShuttingDown.status)
-			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": errShuttingDown.msg,
-				"type": errShuttingDown.typ, "code": errShuttingDown.code}})
-			_ = send(append(append([]byte("data: "), b...), '\n', '\n'))
+			_ = send(sseError(errShuttingDown))
 			_ = send(sseDone)
 			return
 		}
@@ -1504,8 +1613,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		e := s.engineFailure(ctx, err)
 		info.errCode = e.code
 		s.metrics.Request(e.status)
-		b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": e.msg, "type": e.typ, "code": e.code}})
-		_ = send(append(append([]byte("data: "), b...), '\n', '\n'))
+		_ = send(sseError(e))
 		_ = send(sseDone)
 		return
 	}

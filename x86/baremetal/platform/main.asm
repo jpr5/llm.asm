@@ -1,20 +1,25 @@
 ; ============================================================================
 ; main.asm -- what the machine does once the platform is up: start the
-; engine, then serve HTTP (default) or fall back to the serial console.
+; engine, then serve HTTP. Without a network it says why and ends as onexit=
+; says. An image that one builds for oneself (BM_PROMPT: the Makefile's without
+; HTTPS) has a prompt at the serial console instead, for that and mode=console.
 ; Talks to the payload only through the engine interface (docs/BAREMETAL.md).
 ; The x86 counterpart of aarch64/baremetal/platform/main.s. Server mode
-; brings the network card up (net.asm) and serves HTTP (http.asm); without
-; a card it falls back to the console as the ARM image does. Before serving,
+; brings the network card up (net.asm) and serves HTTP (http.asm). Before serving,
 ; md_token settles the bearer token (metadata.asm).
 ; ============================================================================
 
 %include "bm.inc"
 
+%ifdef BM_PROMPT
+extern con_readline
+%endif
 %define LINE_MAX        4096
+%define NO_NET_EXIT     4               ; [exit 4]: no network
 
 extern tcp_cap_note
 extern net_start, http_serve, md_token, g_power_console, power_poll, power_expired
-extern kputs, kputu, kputx, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
+extern kputs, kputu, kputx, kwrite, kputc, plat_exit, plat_ncpus, plat_mem_total
 extern g_mem_used, g_mem_want
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
@@ -278,6 +283,17 @@ plat_main:
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
     call    http_serve                  ; does not return
 .no_net:
+%ifndef BM_PROMPT
+    KPUTS   `no network: an image that only answers over the network has nothing left to do\n`
+    xor     edi, edi
+    call    boot_print
+    mov     edi, NO_NET_EXIT
+    call    plat_exit
+.console:
+    KPUTS   `error: mode=console: this image has no prompt at the serial console\n`
+    mov     edi, 2
+    call    plat_exit
+%else
     KPUTS   `no network: serial console\n`
     xor     edi, edi
     call    boot_print
@@ -416,6 +432,7 @@ emit_text:
     xor     eax, eax
     add     rsp, 8
     ret
+%endif
 
 ; env_fill() -> rax = g_env with what LLM.CFG says (name, threads, context,
 ; engine options). Called by efi.asm before engine_load.
@@ -471,6 +488,8 @@ g_net_up:       resq 1
 alignb 16
 g_env:          resb ENV_SIZE
 g_engine_info:  resb EI_SIZE
+%ifdef BM_PROMPT
 g_req:          resb GR_SIZE
 g_msg:          resb MSG_SIZE
 g_line:         resb LINE_MAX
+%endif

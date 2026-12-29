@@ -699,16 +699,19 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	if c.QueueSize != 3 || c.Threads != 16 || c.RequestTimeout != 7*time.Second || c.ModelPath != "/m.asmbin" || c.DefaultTopP != 0.5 {
 		t.Fatalf("%+v", c)
 	}
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 8192 -t 16 --slots 4 --worker" {
+	if c.DefaultMaxTokens != 4096 {
+		t.Errorf("an answer without a length: %d tokens", c.DefaultMaxTokens)
+	}
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 16 --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = "--fast-prompt"
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 8192 -t 16 --fast-prompt --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 16 --fast-prompt --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = ""
 	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
-	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 8192 -t %d --worker", defaultThreads(cpuCount()))
+	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c auto -t %d --worker", defaultThreads(cpuCount()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
 	}
@@ -730,6 +733,17 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	c.EngineRun = ""
 	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 4 --mem-share 2 --worker" {
 		t.Fatalf("argv %q", a)
+	}
+	// not given: auto, but 8192 for several engines, which load side by side; an empty CTX_LEN is not given
+	for _, s := range []struct {
+		env, args string
+		want      int
+	}{{"", "", 0}, {"", "-workers 2", 8192}, {"", "-draft-model /d", 8192}, {"", "-workers 2 -ctx auto", 0}, {"auto", "-workers 2", 0},
+		{"4096", "-workers 2", 4096}, {"4096", "", 4096}, {"4096", "-ctx 100", 100}} {
+		t.Setenv("CTX_LEN", s.env)
+		if c, _, err := parseConfig(strings.Fields(s.args), io.Discard); err != nil || c.CtxLen != s.want {
+			t.Errorf("CTX_LEN=%q %s: %d, %v; want %d", s.env, s.args, c.CtxLen, err, s.want)
+		}
 	}
 	if _, _, err := parseConfig([]string{"-ctx", "-1"}, io.Discard); err == nil {
 		t.Error("-ctx -1 accepted")
@@ -773,5 +787,42 @@ func TestShutdownCancelsInFlight(t *testing.T) {
 		}
 		resp.Body.Close()
 		ts.Close()
+	}
+}
+
+// An answer whose request names no length ends when its time is over, with what it has; one with a length of its own, and
+// one that has nothing yet, is an error.
+func TestTimeUp(t *testing.T) {
+	for _, c := range []struct {
+		name, more string
+		tokens     int
+		want       []string
+	}{
+		{"no length", "", 100, []string{`"finish_reason":"length"`, "yyy", `"completion_tokens":`}},
+		{"no length, streamed", `,"stream":true,"stream_options":{"include_usage":true}`, 100, []string{`"finish_reason":"length"`, `"content":"y"`, `"completion_tokens":`, "[DONE]"}},
+		{"a length", `,"max_tokens":50`, 100, []string{"timed out"}},
+		{"a length, streamed", `,"max_completion_tokens":50,"stream":true`, 100, []string{"timed out", "[DONE]"}},
+		{"nothing yet", "", 0, []string{"timed out"}},
+	} {
+		f := newFake(strings.Split(strings.Repeat("y", max(c.tokens, 1)), "")...)
+		f.delay = 20 * time.Millisecond
+		if c.tokens == 0 {
+			f.delay = time.Minute
+		}
+		_, ts := newTestServer(t, f, func(c *Config) { c.RequestTimeout = 300 * time.Millisecond })
+		resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]`+c.more+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		for _, w := range c.want {
+			if !strings.Contains(string(b), w) {
+				t.Errorf("%s: %d, no %s in %s", c.name, resp.StatusCode, w, b)
+			}
+		}
+		if ends := strings.Contains(string(b), `"finish_reason":"length"`); ends != (c.want[0] != "timed out") {
+			t.Errorf("%s: %d %s", c.name, resp.StatusCode, b)
+		}
 	}
 }

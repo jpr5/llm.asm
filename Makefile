@@ -1486,12 +1486,19 @@ $(GOLDEN_FAST)/MANIFEST.json: $(A64_FAST_TARGET) $(SYNTH_PY) $(E2E_PY)
 
 golden-fast-a64: $(GOLDEN_FAST)/MANIFEST.json
 
+GGUF_DIR ?= $(BUILD)/gguf
+.PHONY: test-context-auto test-context-auto-a64
+# The context that nobody asks for (-c auto): scripts/test_context_auto.py. With root also under a real memory limit
+test-context-auto: $(TARGET) $(Q35_TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/server/server
+	$(PYTHON) scripts/test_context_auto.py --bin $(TARGET) --bin35 $(Q35_TARGET) --run "$(X86_RUN)" --gguf-dir $(GGUF_DIR) --server $(BUILD)/server/server
+test-context-auto-a64: $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/server/server
+	$(PYTHON) scripts/test_context_auto.py --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" --gguf-dir $(GGUF_DIR) --server $(BUILD)/server/server
+
 # What does not depend on the CPU behaves the same on both engines: usage text,
 # refusals (error line, exit status), each mode's bytes, the other engine's
 # --kernel names (scripts/arch_parity_test.py). x86-64 host with AVX-512 VNNI;
 # the A64 binary runs under qemu.
 .PHONY: test-arch-parity
-GGUF_DIR ?= $(BUILD)/gguf
 test-arch-parity: $(TARGET) $(Q35_TARGET) $(A64_DUAL_TARGET) $(GOLDEN_E2E_DEP) $(GGUF_DIR)/gguf.json
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs both engines: x86_64 host only"; exit 1; }
 	$(PYTHON) scripts/arch_parity_test.py --x86 $(TARGET) --x86-q35 $(Q35_TARGET) --a64 $(A64_DUAL_TARGET) \
@@ -2562,7 +2569,7 @@ baremetal-min-a64: $(BM_BUILD)/min-$(patsubst min-%,%,$(BM_TAG))/BOOTAA64.EFI
 
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_PROMPT=1 $< -o $@
 $(BM_BUILD)/platform/fmt.o: $(BM_DIR)/platform/pow10.inc
 $(foreach d,platform platform-st platform-tls,$(BM_BUILD)/$(d)/receipt.o) $(BM_BUILD)/platform/min.o: $(BM_DIR)/platform/date.inc
 $(A64_BUILD)/jgram.o $(A64_BUILD)/jgram_steps.o $(BM_BUILD)/platform/min.o: $(A64_DIR)/jgfind.inc
@@ -2610,12 +2617,29 @@ $(BM_BUILD)/min-$(1)/BOOTAA64.EFI: $(BM_BUILD)/min-$(1)/image.elf
 endef
 $(foreach t,asmllm-exact asmllm-fast asmllm-dual echo,$(eval $(call BM_MIN_RULES,$(t))))
 
+# What a released image (baremetal-a64-tls) does without a network, with the echo engine and without HTTPS: no prompt
+# at the serial console (BM_PROMPT, which the images above have), and it asks 45 s for an address in place of 300.
+BM_SHIP_OBJS := $(foreach o,main net console,$(BM_BUILD)/platform-ship/$(o).o)
+$(BM_SHIP_OBJS): $(BM_BUILD)/platform-ship/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) --defsym NET_WAIT_S=45 $< -o $@
+$(BM_BUILD)/ship-echo/BOOTAA64.EFI: $(BM_SHIP_OBJS) $(BM_PLAT_OBJS) $(BM_ENG_echo) $(BM_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(A64_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BM_DIR)/platform/link.ld $(BM_SHIP_OBJS) $(filter-out %/main.o %/net.o %/console.o,$(BM_PLAT_OBJS)) $(BM_ENG_echo) -o $(dir $@)image.elf
+	$(A64_OBJCOPY) -O binary $(dir $@)image.elf $@
+	truncate -s %4096 $@
+.PHONY: test-baremetal-defaults-a64
+test-baremetal-defaults-a64: $(BM_BUILD)/ship-echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_DIR)/tests/defaults_test.py net --efi $(BM_BUILD)/ship-echo/BOOTAA64.EFI --qemu "$(BM_QEMU)"
+	$(PYTHON) $(BM_DIR)/tests/defaults_test.py ctx --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --qemu "$(BM_QEMU)" --model $(GGUF_DIR)/synth-g1.gguf
+
 # The test image of the memory protection: the platform assembled with
 # BM_SELFTEST (selftest.s, LLM.CFG selftest=) and the echo engine. Never shipped.
 BM_ST_OBJS := $(foreach o,$(BM_PLAT_SRC) selftest,$(BM_BUILD)/platform-st/$(o).o)
 $(BM_BUILD)/platform-st/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(A64_AS) $(BM_ASFLAGS) --defsym BM_SELFTEST=1 $< -o $@
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_SELFTEST=1 --defsym BM_PROMPT=1 $< -o $@
 $(BM_BUILD)/selftest/image.elf: $(BM_ST_OBJS) $(BM_ENG_echo) $(BM_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(A64_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
@@ -3716,7 +3740,7 @@ baremetal-min-x86: $(BMX_BUILD)/min-$(if $(filter file,$(origin BMX_ENGINE)),asm
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_NITRO_CPU $< -o $@
+	$(BMX_NASM) -DBM_NITRO_CPU -DBM_PROMPT $< -o $@
 
 $(BMX_BUILD)/engine/asmllm.o: $(SHARED_DIR)/chat.inc $(SHARED_DIR)/chat_rules.inc
 $(BMX_BUILD)/engine/%.o: $(BMX_DIR)/engine/%.asm $(BMX_DIR)/platform/bm.inc
@@ -3740,7 +3764,7 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_IMAGE_RULES,$(t))))
 # the same without a network
 $(BMX_BUILD)/platform-min/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) $< -o $@
+	$(BMX_NASM) -DBM_PROMPT $< -o $@
 define BMX_MIN_RULES
 $(BMX_BUILD)/min-$(1)/image.elf: $$(BMX_MIN_OBJS) $$(filter-out %/jgram.o,$$(BMX_ENG_$(1))) $$(BMX_DIR)/platform/link.ld
 	@mkdir -p $$(dir $$@)
@@ -3754,12 +3778,28 @@ $(BMX_BUILD)/min-$(1)/BOOTX64.EFI: $(BMX_BUILD)/min-$(1)/image.elf
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_MIN_RULES,$(t))))
 
+# As ship-echo on ARM: what a released image does without a network
+BMX_SHIP_OBJS := $(foreach o,main net console,$(BMX_BUILD)/platform-ship/$(o).o)
+$(BMX_SHIP_OBJS): $(BMX_BUILD)/platform-ship/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO_CPU -DNET_WAIT_S=45 $< -o $@
+$(BMX_BUILD)/ship-echo/BOOTX64.EFI: $(BMX_SHIP_OBJS) $(BMX_PLAT_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_SHIP_OBJS) $(filter-out %/main.o %/net.o %/console.o,$(BMX_PLAT_OBJS)) $(BMX_ENG_echo) -o $(dir $@)image.elf
+	$(X86_OBJCOPY) -O binary $(dir $@)image.elf $@
+	truncate -s %4096 $@
+.PHONY: test-baremetal-defaults-x86
+test-baremetal-defaults-x86: $(BMX_BUILD)/ship-echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_DIR)/tests/defaults_test.py net --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/ship-echo/BOOTX64.EFI
+	$(PYTHON) $(BM_DIR)/tests/defaults_test.py ctx --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/asmllm/BOOTX64.EFI --model $(GGUF_DIR)/synth-g1.gguf
+
 # The test image of the memory protection: the platform assembled with
 # BM_SELFTEST (selftest.asm, LLM.CFG selftest=) and the echo engine. Never shipped.
 BMX_ST_OBJS := $(foreach o,$(BMX_PLAT_SRC) selftest,$(BMX_BUILD)/platform-st/$(o).o)
 $(BMX_BUILD)/platform-st/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_SELFTEST $< -o $@
+	$(BMX_NASM) -DBM_SELFTEST -DBM_PROMPT $< -o $@
 $(BMX_BUILD)/selftest/image.elf: $(BMX_ST_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
@@ -3774,7 +3814,7 @@ $(BMX_BUILD)/selftest/BOOTX64.EFI: $(BMX_BUILD)/selftest/image.elf
 BMX_PR_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvmprobe,$(BMX_BUILD)/platform-probe/$(o).o)
 $(BMX_BUILD)/platform-probe/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_CVMPROBE $< -o $@
+	$(BMX_NASM) -DBM_CVMPROBE -DBM_PROMPT $< -o $@
 $(BMX_BUILD)/probe/image.elf: $(BMX_PR_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
@@ -3940,7 +3980,7 @@ BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple late
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_NITRO $(BM_GPU_FLAGS) $< -o $@
+	$(BMX_NASM) -DBM_NITRO -DBM_PROMPT $(BM_GPU_FLAGS) $< -o $@
 $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_NITRO $< -o $@

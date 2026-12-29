@@ -475,6 +475,13 @@ _start:
         STQ     x0, opt_mem_share
         b       .Larg_next
 .Lchk_memshare:
+        FLAG    flg_least, .Lchk_least          // --ctx-least N: -c auto takes no fewer tokens,
+        NEXTARG                                 // whatever the memory (the no-OS image)
+        bl      parse_u64
+        ADDR    x9, g_ctx_least
+        str     x0, [x9]
+        b       .Larg_next
+.Lchk_least:
         FLAG    flg_nobatch, .Lchk_nopfb        // --no-batch: x86's name
         b       .Lnopfb
 .Lchk_nopfb:
@@ -775,6 +782,12 @@ _start:
         str     x11, [x10]
 
         // Load the model
+        LDQ     x1, opt_ctx_len
+        cmp     x1, #0                          // -c auto, or 0
+        cset    x10, eq
+        ADDR    x9, g_ctx_auto
+        str     x10, [x9]
+        LDQ     x0, opt_model
         LDQ     x1, opt_ctx_len
         bl      model_init
         tbnz    x0, #63, .Lerr_model
@@ -6605,6 +6618,7 @@ flg_nobatch:    .asciz "--no-batch"
 flg_pfcount:    .asciz "--print-prompt-chunks"
 flg_slots:      .asciz "--slots"
 flg_memshare:   .asciz "--mem-share"
+flg_least:      .asciz "--ctx-least"
 msg_memcap1:    .asciz "[asm-llm] context: "
 msg_memcap2:    .asciz " tokens, what the memory available holds of the KV cache (asked for "
 msg_memcap3:    .asciz ")\n"
@@ -6710,8 +6724,8 @@ msg_usage:
         .ascii "  -p <prompt>          Prompt text (default: Hello!)\n"
         .ascii "  -n <max_tokens>      Max generated tokens (default: 128)\n"
         .ascii "  -t <threads>         Thread count (default: auto)\n"
-        .ascii "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),\n"
-        .ascii "                       lowered to what the memory available holds of the KV cache\n"
+        .ascii "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the longest that\n"
+        .ascii "                       the model and the memory allow); lowered to what the memory holds\n"
         .ascii "  --chat               Interactive multi-turn chat (preserves KV-cache)\n"
         .ascii "  --think, --no-think  Reason first, or answer directly (default: directly; Granite 4.2\n"
         .ascii "                       and Nemotron reason, as their templates have it)\n"

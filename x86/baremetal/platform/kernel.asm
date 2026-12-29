@@ -42,7 +42,7 @@ extern pg_open, pg_fault, late_read
 extern attest_late
 %endif
 section .text
-global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
+global kernel_main, plat_alloc, plat_alloc_raw, plat_mem_piece, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
 global plat_reset, plat_reset_raw
 global acpi_s5, cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
 
@@ -476,16 +476,47 @@ plat_mem_total:
     mov     rax, [rel g_mem_total]
     ret
 
+; plat_mem_piece() -> rax = the free bytes of the region that has the most:
+; blocks of 2 MiB and more that come to less than that together all fit in it.
+; Clobbers rcx, rdx, r8.
+plat_mem_piece:
+    lea     rcx, [rel g_regions]
+    mov     rdx, [rel g_nregions]
+    xor     eax, eax
+.r: test    rdx, rdx
+    jz      .done
+    mov     r8, [rcx + REG_CUR]
+    add     r8, 0x1FFFFF
+    and     r8, -0x200000
+    neg     r8
+    add     r8, [rcx + REG_END]
+    jnc     .n                          ; (less than the alignment is left)
+    cmp     r8, rax
+    cmova   rax, r8
+.n: add     rcx, REG_SIZE
+    dec     rdx
+    jmp     .r
+.done:
+    ret
+
 ; ----------------------------------------------------------------------------
 ; plat_alloc(rdi = bytes) -> rax = zeroed block (4 KiB aligned; 2 MiB aligned
 ; from 2 MiB up), or 0. Bump allocation, first region that fits.
 ; plat_alloc_low(rdi = bytes): the same, below 4 GiB (page tables, which the
 ; other cores' start sequence loads in 32-bit mode).
+; plat_alloc_raw(rdi = bytes): plat_alloc's, but not zeroed: whatever was in
+; memory at boot is still there.
 ; ----------------------------------------------------------------------------
+plat_alloc_raw:
+    mov     r9d, 1
+    mov     rsi, -1
+    jmp     alloc_below
 plat_alloc:
+    xor     r9d, r9d
     mov     rsi, -1
     jmp     alloc_below
 plat_alloc_low:
+    xor     r9d, r9d
     mov     rsi, 0x100000000
 alloc_below:
     push    rbx
@@ -535,6 +566,8 @@ alloc_below:
     mov     dword [rel g_mem_lock], 0
     test    r13, r13
     jz      .ret
+    test    r9d, r9d
+    jnz     .ret
     mov     rdi, r13
     xor     eax, eax
     mov     rcx, rbx

@@ -148,6 +148,9 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define CFG_NAME        48
 %define CFG_PROMPT      56
 %define CFG_ENGINE      64
+%ifndef NET_WAIT_S
+%define NET_WAIT_S      300             ; how long an image without a prompt asks for an address
+%endif
 %define CFG_ONEXIT      72
 %define CFG_IP          80
 %define CFG_GW          88

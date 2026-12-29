@@ -14,7 +14,10 @@
         .include "bm.inc"
 
         .text
-        .global con_init, kputc, kputs, kwrite, kputu, kputx, con_getc, con_readline
+        .global con_init, kputc, kputs, kwrite, kputu, kputx, con_getc
+.ifdef BM_PROMPT
+        .global con_readline
+.endif
 
 // con_init(): locate the UART. Without an SPCR the console stays silent.
         .type con_init, %function
@@ -263,6 +266,7 @@ con_getc:
 9:      ret
         .size con_getc, . - con_getc
 
+.ifdef BM_PROMPT
 // con_readline(x0 = buffer, x1 = size) -> x0 = length (no line end), or -1 on
 // Ctrl-D at the start of a line. Echoes; backspace / DEL erase.
         .type con_readline, %function
@@ -317,6 +321,7 @@ con_readline:
         ldp     x29, x30, [sp], #48
         ret
         .size con_readline, . - con_readline
+.endif
 
         .bss
         .balign 8

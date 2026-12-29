@@ -16,7 +16,8 @@ import (
 const longKey = "0123456789abcdef0123456789abcdef"
 
 // Whose prompt a request brings: two requests have the same owner only with the same token,
-// certificate and key; without a key there is none, unless PROMPT_CACHE says token.
+// certificate and key; with PROMPT_CACHE=key there is none without a key. On a server that asks for
+// neither token nor certificate the address counts.
 func TestOwnerOf(t *testing.T) {
 	cert := func(raw string) *tls.ConnectionState {
 		return &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Raw: []byte(raw)}}}}
@@ -50,7 +51,7 @@ func TestOwnerOf(t *testing.T) {
 		{"a certificate, a short key", of("key", "", cert("one"), str("k")), true},
 		{"a certificate, by token", of("token", "", cert("one"), nil), true},
 		{"a certificate, no key", of("key", "", cert("one"), nil), false},
-		{"no certificate, by token, open", of("token", "", nil, nil), false},
+		{"by token, open: the address", of("token", "", nil, nil), true},
 		{"unverified: no chain", of("key", "", &tls.ConnectionState{}, str("k")), false},
 		{"no-cache", of("token", "tok", nil, str("k"), "max-age=0, No-Cache"), false},
 		{"no-store", of("key", "tok", nil, str("k"), "x", "no-store"), false},
@@ -65,6 +66,8 @@ func TestOwnerOf(t *testing.T) {
 		"k": of("key", "tok", nil, str("k")), "another key": of("key", "tok", nil, str("l")), "another token": of("key", "tok2", nil, str("k")),
 		"moved over": of("key", "tokk", nil, str(longKey)), "the token's end in the key": of("key", "tok", nil, str("k"+longKey)),
 		"a certificate": of("key", "tok", cert("one"), str("k")), "another one": of("key", "tok", cert("two"), str("k")), "no key": of("token", "tok", nil, nil),
+		"a certificate, no key": of("token", "tok", cert("one"), nil), "another one, no key": of("token", "tok", cert("two"), nil),
+		"no token, no key": of("token", "", nil, nil), "no token, a short key": of("token", "", nil, str("k")),
 	} {
 		if other, ok := seen[*o]; ok {
 			t.Errorf("%s and %s have one owner", name, other)
@@ -73,6 +76,19 @@ func TestOwnerOf(t *testing.T) {
 	}
 	if *of("key", "tok", cert("one"), str("k")) != *of("token", "tok", cert("one"), str("k")) {
 		t.Error("the same request has another owner the second time")
+	}
+	from := func(addr string, key *string) [32]byte {
+		r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		r.RemoteAddr = addr
+		o, e := (&Server{cfg: Config{PromptCache: "token"}}).ownerOf(r, key)
+		if e != nil || o == nil {
+			t.Fatal(o, e)
+		}
+		return *o
+	}
+	if from("192.0.2.1:1", nil) != from("192.0.2.1:2", nil) || from("192.0.2.1:1", nil) == from("192.0.2.2:1", nil) ||
+		from("192.0.2.1:1", str("k")) == from("192.0.2.2:1", str("k")) || from("192.0.2.1:1", str(longKey)) != from("192.0.2.2:1", str(longKey)) {
+		t.Error("an open server: the owner doesn't go by the address, or by a key that nobody guesses")
 	}
 	if _, e := (&Server{}).ownerOf(httptest.NewRequest("POST", "/", nil), str(strings.Repeat("k", maxCacheKey+1))); e == nil || e.param != "prompt_cache_key" {
 		t.Errorf("a key that is too long: %v", e)
@@ -160,7 +176,7 @@ func TestPoolKeepsOwners(t *testing.T) {
 	p, _, _ := newCountingPool(3, 0)
 	a, b, c := &[32]byte{1}, &[32]byte{2}, &[32]byte{3}
 	at := func(o *[32]byte) int {
-		i, err := p.take(context.Background(), o)
+		i, err := p.take(context.Background(), o, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +196,44 @@ func TestPoolKeepsOwners(t *testing.T) {
 	}
 	if i := at(a); i == 0 { // its slot is busy: another one, without waiting
 		t.Fatal("two requests in one slot")
+	}
+}
+
+// Everybody with the one token is one owner, so the prompts themselves say which slot a chat's next message goes to: the
+// one that has the whole last one, and a new chat with the same instructions leaves that alone while there is another.
+func TestPoolChatsOfOneOwner(t *testing.T) {
+	p, _, _ := newCountingPool(3, 0)
+	o := &[32]byte{1}
+	once := func(o *[32]byte, segs ...Segment) int {
+		i, err := p.take(context.Background(), o, segs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.give(i)
+		return i
+	}
+	text := func(parts ...string) Segment { return Segment{Kind: segText, Text: []byte(strings.Join(parts, ""))} }
+	sys, end := strings.Repeat("the same instructions ", 100), "<|im_end|>\n<|im_start|>assistant\n"
+	a1, b1 := sys+strings.Repeat("chat A ", 20), sys+strings.Repeat("chat B ", 20)
+	a2, b2 := a1+"<|im_end|>\n<|im_start|>user\n"+strings.Repeat("more ", 50), b1+"<|im_end|>\n<|im_start|>user\n"+strings.Repeat("others ", 50)
+	for i, s := range []struct {
+		name string
+		got  int
+		want int
+	}{
+		{"A begins", once(o, text(a1, end)), 0},
+		{"B begins the same way", once(o, text(b1, end)), 1},
+		{"A goes on", once(o, text(a2, end)), 0},
+		{"B goes on", once(o, text(b2, end)), 1},
+		{"B once more", once(o, text(b2, end)), 1},
+		{"A's words from somebody else", once(&[32]byte{2}, text(a2, end)), 2},
+		{"another chat: the slot unused for the longest", once(o, text(strings.Repeat("something else ", 40))), 0},
+		{"tokens in place of text", once(o, Segment{Kind: segTokens, Tokens: make([]uint32, 100)}), 1},
+		{"and more of them", once(o, Segment{Kind: segTokens, Tokens: make([]uint32, 200)}), 1},
+	} {
+		if s.got != s.want {
+			t.Errorf("%d, %s: slot %d, want %d", i, s.name, s.got, s.want)
+		}
 	}
 }
 
@@ -233,7 +287,7 @@ func TestPoolKeyWithoutCache(t *testing.T) {
 func TestPromptCacheSetting(t *testing.T) {
 	for _, c := range []struct {
 		args, want string
-	}{{"", "key"}, {"-prompt-cache off", "off"}, {"-prompt-cache token -api-key x", "token"}, {"-prompt-cache token", ""}, {"-prompt-cache token -no-api-key", ""},
+	}{{"", "token"}, {"-prompt-cache off", "off"}, {"-prompt-cache key", "key"}, {"-prompt-cache token -api-key x", "token"}, {"-no-api-key", "token"},
 		{"-prompt-cache yes", ""}, {"-prompt-cache=", ""}} {
 		got, _, err := parseConfig(strings.Fields(c.args), io.Discard)
 		if (err == nil) != (c.want != "") || err == nil && got.PromptCache != c.want {

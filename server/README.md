@@ -42,7 +42,7 @@ Request fields used: `model` (empty or `MODEL_NAME`, otherwise 404),
 `messages` (roles `system`, `developer` = system, `user`, `assistant`, `tool`;
 content as a string or an array of `text` parts; the last message must be
 `user` or `tool`), `max_tokens` / `max_completion_tokens` (1..8192, default
-`DEFAULT_MAX_TOKENS`), `temperature` (0..2, default 0 = greedy, as the CLI),
+`DEFAULT_MAX_TOKENS`, 4,096), `temperature` (0..2, default 0 = greedy, as the CLI),
 `top_p` ((0, 1], default 0.95, as the CLI), `seed` (default: random),
 `stream`, `stream_options.include_usage`, `logprobs`, `top_logprobs`,
 `logit_bias` ([below](#log-probabilities-and-logit-bias)), `response_format`
@@ -68,7 +68,9 @@ Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` f
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
 for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4, `<|eot|>` and `<|end_of_text|>` for Muse Glimmer; neither is in
 `content`) and `length` at
-`max_tokens` or when the context (`CTX_LEN`) is full. It is `tool_calls` when the answer is
+`max_tokens` or when the context (`CTX_LEN`) is full. A request without `max_tokens` also gets
+`length`, with the text so far, when `REQUEST_TIMEOUT` is over: its length is the server's choice, so
+the time may end it too. One that names a length gets a 504 then. It is `tool_calls` when the answer is
 [calls](../docs/TOOLS.md). `usage` reports the
 engine's prompt and generated token counts.
 
@@ -500,7 +502,7 @@ asked alone.
   request must fit one engine frame (1 MiB) and the engine's prompt buffer
   (the larger of 8,192 tokens and `CTX_LEN`); every delimiter takes one slot
   and every piece of text as many as it has tokens. The state plus any one
-  question must also fit the context (`CTX_LEN`, default 8,192 tokens; the
+  question must also fit the context (`CTX_LEN`, by itself as long as the memory allows; the
   export's `--max-seq-len`, default 4096, is the ceiling). Longer requests
   get 422.
 - At most 1024 markers per request: one per question, one per option and one
@@ -540,16 +542,33 @@ another company's products; the endpoint path and the model name
 
 ## Concurrency, timeouts, cancellation
 
-Each engine runs `SLOTS` requests at once, 4 by default ([Slots](#slots)),
-where its build and model allow it, otherwise one; [Workers](#workers) runs
-several engines. Further requests wait in a FIFO queue of `QUEUE_SIZE`; when it is full the server answers 503 with `Retry-After`.
-`REQUEST_TIMEOUT` covers queueing and generation (504, or an error event in
-a stream). When the client disconnects or the timeout fires, the server sends
+Each engine runs `SLOTS` requests at once, 4 by default, where the model allows it. **Many run one at a
+time whatever `SLOTS` says:** on a CPU every file with 4-bit weights (Q4_K_M, Q4_0), Qwen3.5 and Gemma 4, among others
+([Slots](#slots)), and an NVIDIA container that comes with `SLOTS=1`. `asmllm_workers_up` in `/metrics` is the number that there is.
+[Workers](#workers) runs several engines. Further requests wait in a line of `QUEUE_SIZE`, 32 by default (8 in a
+container with less than 2 GiB of memory); when it is full the server answers 503 with `Retry-After`.
+A request waits at most `QUEUE_TIMEOUT` (5 minutes) in line, and from the moment that it has a slot it may
+work for `REQUEST_TIMEOUT` (30 minutes): then it's a 504, or an error event in
+a stream; an answer that names no length ends with what it has. Set `REQUEST_TIMEOUT` alone and it covers both
+together, waiting and working, as in releases up to v0.9.1. When the client disconnects or the timeout fires, the server sends
 the worker a CANCEL frame for the request's slot; the worker checks for it
 before every piece of the prompt and after every generated token, stops,
 and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
 restarted, and so is an engine that does not take a request frame from its
 input within that time.
+
+**Whoever has to come back is told when.** `Retry-After` is the wait that there would be now: the requests in front, by
+the time that the last answers took, by the slots; 60 seconds at most. And when that wait would be more than one
+and a half times `QUEUE_TIMEOUT`, a request is answered 503 `wait_too_long` at once instead of a timeout
+minutes later. Before three answers have been timed nobody is sent away for that.
+
+**While a stream waits its client sees that somebody is there:** after 10 seconds in line it gets the
+stream's head (200) and a comment, `: waiting`, and the next comments every 15 seconds. Clients of
+server-sent events pass over comments; OpenAI's libraries for Python and Node do. So proxies don't take the
+connection for dead. What goes wrong after that comes as an error event in the stream, no longer as a status: a request that has
+to go because others wait (429 `rate_limited`), or whose time in line is over (504 `timeout`). What can be refused
+before is refused with its status. Requests with `response_format`, `tools` with schemas or a receipt get no head early, since the
+engine can still refuse them, and answers in one piece can't show anything.
 
 A client that stops reading its answer does not keep the engine. The engine
 is released as soon as it finishes generating: a streamed answer goes through
@@ -584,10 +603,11 @@ a quarter of it, or 64 MiB if that is more, and one client half.
   connection carries up to 100 requests at a time.
 
 A body is read and decoded only while the request holds one of
-`MAX_PENDING` places (by default workers × `SLOTS` + `QUEUE_SIZE`); the
+`MAX_PENDING` places (by default workers × `SLOTS` + 4); the
 place is given back once the request is parsed and reaches the queue.
-Without a place the request is answered 503 `server_busy` with
-`Retry-After`, its body unread. Before decoding, the body's shape is
+Without a place it waits for one, its body unread, for 10 seconds at most. As many as `QUEUE_SIZE` wait
+like that; the next one is answered 503 `server_busy` with
+`Retry-After`. Before decoding, the body's shape is
 checked without building anything: at most 64 levels of nesting,
 `MAX_BODY_BYTES`/64 objects and arrays, `MAX_BODY_BYTES`/4 values and
 `MAX_BODY_BYTES`/256 (at least 4096) elements in one array unless they are
@@ -601,44 +621,44 @@ limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
 ### The next message of a chat
 
-A chat sends its whole history with every message.  With `prompt_cache_key`
-in the request the NVIDIA container reads only what is new: it keeps what the
-last request left in the card's memory, and the next one with the same key
-begins where the two part.
+A chat sends its whole history with every message.  The NVIDIA container reads
+only what is new, without anything in the request: it keeps what the last
+prompt left in the card's memory, and the next one goes on where the two part.
 
-- Send the same key with every request of one chat: a random text such as a
-  UUID, at most 512 bytes.  Use another one for each chat, or at least for each
-  user, and never one for a whole application: its users could find out, by the
-  time an answer takes, how each other's prompts begin.
-- The answer is the same as without a key, byte for byte, in fast and in exact
+- The answer is the same as from a prompt read whole, byte for byte, in fast and in exact
   mode.  `usage.prompt_tokens_details.cached_tokens` says how many of the
   prompt's tokens weren't read again; `prompt_tokens` counts them all.
 - Only what is still there can be used.  Each slot holds one prompt, the last
-  one, so another request in between takes it away.
+  one.  With one slot another chat in between takes it away, and the prompt is read whole,
+  as it always was.  With several slots the server sends a chat's next message to the
+  slot that has the whole last one, and a new chat to an empty slot, or else to the one that hasn't been
+  used for the longest time.
 - Fast mode goes on from the end of a whole chunk of the prompt (512 tokens or more),
   exact mode from a multiple of 128 tokens.
 - Qwen3.5, 3.6, 3.8, Qwen4 and Nemotron go on from a copy that the engine keeps
-  on the card (A10G, L4, L40S).  With little memory left beside the context there are
+  on the card (A10G, L4, L40S), with one slot only.  With little memory left beside the context there are
   fewer copies or none, and the whole prompt is read.
-- The CPU engines, Macs and the no-OS images read every prompt whole and ignore the field.
+- The CPU engines, Macs, the AMD container and the no-OS images read every prompt whole.
 - `Cache-Control: no-cache` in the request's header has the whole prompt read;
   `tie replay` sends it.
+- Nothing is kept past the engine: after a restart every prompt is read whole.
 
 **Who shares it.**  How long an answer takes can tell how much of its prompt was
-there, and so how somebody else's prompt begins.  So nothing is kept or used
-unless the token, the client certificate (if you ask for them) and the
-key are all the same.  A request without a key, or with another one, does the same work as
-the first request after a start, and its answer says nothing about a cache.
+there.  Clients with different certificates (`TLS_CLIENT_CA`) never share anything, nor do two servers with
+different tokens.  But there is one token for everybody, so:
 
-- Everybody has the same token, so among them the key is what keeps chats apart.  Don't
-  use one that others can guess, such as a user's name.
-- Without a token and without client certificates (`NO_API_KEY=1`), a key shorter than 32
-  characters is ignored.
-- `PROMPT_CACHE=token` also keeps the prompts of requests without a key, for
-  everybody who has the token.  That's for a server that one person or one
-  program uses, or whose users may find out how each other's prompts begin.  It
-  needs a token or client certificates.
-- `PROMPT_CACHE=off` keeps nothing.
+- **Everyone who has the token can find out how somebody else's last prompt begins, by guessing it.**  They send a
+  prompt that begins the way they think, and see in `cached_tokens`, or in the time, whether that was right.  A guess has to be right
+  for 128 tokens in exact mode, or a whole chunk in fast mode, before anything shows.  What an answer says never
+  has anything of another request in it.
+- **A `prompt_cache_key` keeps chats apart.**  What was kept with a key is only for requests with the same key:
+  a random text such as a UUID, at most 512 bytes, for each chat or each user.  Don't use one that others can guess, such as a
+  user's name, or one for a whole application.
+- **`PROMPT_CACHE=key`** keeps nothing for requests without a key, and `PROMPT_CACHE=off` nothing at all.  Take one of them
+  when the people who have the token must not learn how each other's prompts begin.
+- Without a token and without client certificates (`NO_API_KEY=1`) only requests from the same address share, and a key
+  shorter than 32 characters doesn't take the address's place.  People behind one address, or one load balancer without `TRUSTED_PROXIES`, are one there.
+- Somebody else's prompt that isn't used again costs as much as the first one after a start, and that answer says `cached_tokens` 0.
 
 ### Clients take turns
 
@@ -654,7 +674,11 @@ run and those that wait.
   request of the one that has the most in work, if that one has at least two
   more.  The request that has to go is answered 429 `rate_limited` with
   `Retry-After`, before any of its answer was sent.  So is a new one of the
-  client that has the most.  A request that runs is never stopped.
+  client that has the most.
+- **One client can't keep the others out with long answers.**  When everything that runs is one client's and somebody else
+  waits, the request that has worked the longest makes room once it has had 5 minutes: it ends as when its time is over, so an
+  answer that names no length keeps its text.  For each other client that waits one request goes.  Clients who run one request each
+  aren't stopped for a third: that one waits.  With a `REQUEST_TIMEOUT` of your own nothing is stopped before it.
 - One client alone sees a plain queue: first come, first served, and 503 when
   it is full.  There is nothing to set, and no fixed number of requests for each
   client: whoever is alone can use all of it.
@@ -700,18 +724,16 @@ one of 64, but with 64 clients and a queue of 64 a request waited up to
 38 s before it started ([Under load](#under-load)). So the choice is
 between a quick 503 and a long wait.
 
-- **Several instances behind a load balancer: keep it short** (the default,
-  4). A full instance answers 503 `queue_full` with `Retry-After` at once,
+- **Several instances behind a load balancer: make it short** (`QUEUE_SIZE=4`). A full instance answers 503 `queue_full` with `Retry-After` at once,
   the client or balancer tries another instance, and nothing piles up
   behind a busy one. Scale on queue depth ([deploy/aws/README.md](../deploy/aws/README.md#scaling)).
-- **One instance, nothing in front of it: make it long** (for example 32 or
-  64). Clients wait instead of failing and retrying. Set `REQUEST_TIMEOUT`
-  (which covers the wait in the queue) and the clients' own timeouts above
-  the longest wait you expect: about the queue length times one request's
-  time. A request still waiting when `REQUEST_TIMEOUT` ends gets 504.
+- **One instance, nothing in front of it: leave it long** (the default,
+  32). Clients wait instead of failing and retrying. A request that has waited `QUEUE_TIMEOUT` gets a 504. The
+  clients' own timeouts should be above the longest wait you expect: about the queue length times one request's
+  time, divided by the slots.
 
-The waiting requests cost the server next to nothing: a goroutine and the
-request body each.
+A waiting request keeps its prompt in memory, at most about three times
+`MAX_BODY_BYTES` (1 MiB): 32 of the largest take less than 100 MiB, ordinary chats next to nothing.
 
 ## Slots
 
@@ -740,12 +762,20 @@ floats where the server starts the engine with `--fast`, `--fast-prompt` or
 `--fast-native` (Qwen3-0.6B 112 KiB per token, 896 MiB at 8,192 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
 `--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
-follows the requests that are running. The engine lowers its context to
-what the memory available after the model holds of `SLOTS` full caches
-(per worker: the server passes `--mem-share WORKERS`), so a request that
-would not fit is refused with 400 `context_length_exceeded` instead of the
-engine running out of memory in the middle of it; `CTX_LEN=auto` takes as
-much as fits.
+follows the requests that are running.
+
+**How long the context is.** Without `CTX_LEN` the engine takes as many tokens
+as the memory allows, up to the model's own maximum, and says how many
+(`GET /v1/models`, `context_length`). Every slot can have a whole one at the
+same time: memory goes to all `SLOTS` first, and the context is what each of
+them gets. So nobody's long prompt can make another one's request fail. With
+`SLOTS=1` one request can be up to four times as long. A model that runs one
+request at a time anyway gets all of it. The engine leaves a quarter of the
+free memory and 256 MiB for everything else ([the rule](../docs/USAGE.md#context-length)),
+and a request that would not fit is refused with 400 `context_length_exceeded`.
+`CTX_LEN=N` asks for N tokens. With `WORKERS` above 1 or a draft model the
+default is 8,192: several engines load at once, and none can see what the
+others will take.
 
 On 12 CPUs of a Graviton3 (c7g.4xlarge) with Qwen3-0.6B Q8_0, answers of
 46 tokens (64 at most), median answer time (`scripts/load/slots.sh`; the x86
@@ -941,8 +971,8 @@ Every flag has an environment variable; the flag wins.
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
-| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
-| `-ctx` | `CTX_LEN` | 8192 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
+| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, as with a Q4_K_M file on a CPU, see [Slots](#slots) |
+| `-ctx` | `CTX_LEN` | `auto` | the context in tokens, engine `-c`. `auto`, `0` or empty: as many as the memory allows for every slot at once, up to the model's own maximum ([how](#slots)); 8192 with `WORKERS` above 1 or a draft model. A number is lowered to the model's maximum and to what the memory holds of the KV cache ([USAGE.md](../docs/USAGE.md#context-length)). `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
 | `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
@@ -950,23 +980,24 @@ Every flag has an environment variable; the flag wins.
 | `-draft-adapt` | `DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `DRAFT_K` every pass |
 | | `TIE_DRAFT` | off | Qwen4 in the NVIDIA GPU container: tokens drafted with the model's own layer, the same answers sooner ([docs](../docs/QWEN4.md#drafting)); `1` to turn on |
 | | `TIE_KEEP_MB` | what's free | the NVIDIA GPU container in exact mode: how many MiB of converted weights it may keep on the card to read prompts faster ([docs](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16)). Set it, or `0` for none, when several containers share a card |
-| `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
-| `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
+| `-queue` | `QUEUE_SIZE` | 32 | waiting requests; 8 in a container with less than 2 GiB of memory |
+| `-queue-timeout` | `QUEUE_TIMEOUT` | 5m | how long a request may wait in line |
+| `-request-timeout` | `REQUEST_TIMEOUT` | 30m | how long a request may work, from the moment that it has a slot; set without `QUEUE_TIMEOUT`, it counts the wait too |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole one may take beyond its time at 16 KiB a second |
 | `-shutdown-timeout` | `SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
 | `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
 | `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work, or else of one whose client has taken nothing of its answer for 2 seconds |
-| `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
+| `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more wait, then get 503 (0: workers × `SLOTS` + 4) |
 | `-answer-memory` | `ANSWER_MEMORY` | 0 | bytes that all answers together may keep until their clients have them, at least 1048576 (0: 256 MiB, or an eighth of the container's memory limit if that is less) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
-| `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
+| `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 4096 | the most tokens of an answer whose request names no `max_tokens`, 1..8192; the context's end cuts it too, and so does `REQUEST_TIMEOUT` |
 | `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |
 | `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
-| `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 and 429 |
+| `-retry-after` | `RETRY_AFTER` | 1 | the least `Retry-After` on 503 and 429, in seconds; it is the wait that there would be, 60 at most |
 | `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
-| `-prompt-cache` | `PROMPT_CACHE` | `key` | for whom the start of a prompt is kept: `key` (requests with the same `prompt_cache_key`), `token` (also those without one) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
+| `-prompt-cache` | `PROMPT_CACHE` | `token` | for whom the start of a prompt is kept: `token` (everybody with the same token and client certificate), `key` (only requests with a `prompt_cache_key`) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
 | `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |
 | `-tls-cert` | `TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
 | `-tls-key` | `TLS_KEY` | empty | private key file (PEM) |
@@ -1179,7 +1210,7 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 - Generated tokens: at most 8192 per request, and generation stops when the
   context is full.
 - Up to `SLOTS` requests at a time per engine where it has slots, otherwise
-  one ([Slots](#slots)); `WORKERS` runs several engines in one container
+  one, as with every Q4_K_M file on a CPU ([Slots](#slots)); `WORKERS` runs several engines in one container
   ([Workers](#workers)), or run more containers.
 - `/v1/systemone`: see its own [limits](#limits-of-v1systemone).
 

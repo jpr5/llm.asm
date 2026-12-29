@@ -26,7 +26,7 @@ PCs, so it is the default for a stick you plug into a desktop or laptop. The
 `x86`, `arm64` and GPU images are the cloud images' bytes: on a physical
 machine they serve the API only on the cards listed (a desktop's onboard
 Intel or Realtek card is not one of them) and otherwise give the prompt on the
-serial console.
+serial console, which the cloud images don't have ([BAREMETAL.md](BAREMETAL.md#the-prompt-at-the-serial-console)).
 
 Models: `os` boots an `.asmbin` (Qwen3 v1 / v2, v4 Q4_0 / Q4_K; models over
 4 GiB are split into `\LLM\MODEL.000`, `.001` ...); `--qwen35` (with `--iso`)

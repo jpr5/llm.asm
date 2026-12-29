@@ -45,8 +45,8 @@ context:
   text: >-
     Each new token looks back at every token before it, so writing slows as the context fills. On a
     c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s
-    after a 2,000-token one. The default context is 8,192 tokens (`CTX_LEN`), less where the free memory holds less. The most you can set is the model's own limit: 4,096 for TIE's own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Raise it only if you need to:
-    memory use grows with it. [Long-context benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)
+    after a 2,000-token one. By itself the context is as long as the memory allows, up to the model's own limit: 4,096 for TIE's own model files (the released images), or what a GGUF file says (32,768 for Mistral, 40,960 for Qwen3; Phi-4-mini stays at 4,096). Memory use
+    grows as it fills. [Long-context benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)
 
 slots:
   title: Several requests at once

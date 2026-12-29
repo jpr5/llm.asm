@@ -15,7 +15,10 @@
 ;   mmap munmap madvise             plat_alloc / plat_free (thread stacks:
 ;                                   plat_stack_alloc, with a guard page); a
 ;                                   file's mmap is the file itself (it is in
-;                                   memory already)
+;                                   memory already); the KV cache's (g_kv_raw)
+;                                   isn't zeroed
+;   /proc/meminfo                   MemAvailable alone, where the adapter says so
+;                                   (g_la_mem_told): the largest free piece
 ;   clone exit                      one core per thread (plat_cpu_start)
 ;   futex                           plat_event_seq / wait / wake
 ;   clock_gettime sched_getaffinity sched_setaffinity sched_yield ppoll
@@ -71,14 +74,14 @@
 %define S_RSP           120             ; guest RSP
 %define S_SIZE          128
 
-extern plat_alloc, plat_stack_alloc, plat_free, plat_ncpus, plat_clock_ns, plat_cpu_start, plat_cpu_park
+extern plat_alloc, plat_alloc_raw, plat_mem_piece, g_kv_raw, plat_stack_alloc, plat_free, plat_ncpus, plat_clock_ns, plat_cpu_start, plat_cpu_park
 extern plat_event_seq, plat_event_wait, plat_event_wake, plat_fatal, wd_look
 extern k_memcpy, k_memset, kwrite
 extern guest_stdin, guest_stdout, guest_poll
 extern _start
 
 section .text
-global la_start, la_resume, la_add_file, g_la_exit_code
+global la_start, la_resume, la_add_file, g_la_exit_code, g_la_mem_told
 
 ; la_add_file(rdi = name, rsi = data, rdx = length): the guest can open it by name
 la_add_file:
@@ -488,7 +491,12 @@ la_syscall:
     call    plat_stack_alloc
     jmp     .mmap_got
 .mmap_heap:
+    cmp     qword [rel g_kv_raw], 0     ; the KV cache: gigabytes, and no zeros needed
+    jne     .mmap_raw
     call    plat_alloc
+    jmp     .mmap_got
+.mmap_raw:
+    call    plat_alloc_raw
 .mmap_got:
     test    rax, rax
     jnz     .ret
@@ -531,6 +539,14 @@ la_syscall:
     mov     rax, -EROFS
     jmp     .ret
 .open_ro:
+    cmp     qword [rel g_la_mem_told], 0
+    je      .open_files
+    lea     rdi, [rel s_meminfo]
+    mov     rsi, [rbx + S_RSI]
+    call    strcaseeq
+    test    eax, eax
+    jnz     .open_mem
+.open_files:
     lea     r12, [rel g_la_files]
     mov     r13, [rel g_la_nfiles]
 .of:
@@ -568,6 +584,37 @@ la_syscall:
 .enoent:
     mov     rax, -ENOENT
     jmp     .ret
+.open_mem:                              ; "MemAvailable: N kB", as it is now
+    call    plat_mem_piece
+    shr     rax, 10
+    lea     rdi, [rel g_la_mem_digits + 20]
+    mov     byte [rdi], 10
+    mov     ecx, 10
+.mem_digit:
+    xor     edx, edx
+    div     rcx
+    add     dl, '0'
+    dec     rdi
+    mov     [rdi], dl
+    test    rax, rax
+    jnz     .mem_digit
+    lea     rax, [rel g_la_mem_digits]
+.mem_blank:                             ; blanks in front of the number
+    cmp     rdi, rax
+    jbe     .mem_said
+    dec     rdi
+    mov     byte [rdi], ' '
+    jmp     .mem_blank
+.mem_said:
+    lea     r12, [rel g_la_mem_file]
+    lea     rax, [rel g_la_mem_text]
+    mov     [r12 + 8], rax
+    mov     qword [r12 + 16], 13 + 21
+    mov     rax, 'MemAvail'
+    mov     [rel g_la_mem_text], rax
+    mov     dword [rel g_la_mem_text + 8], 'able'
+    mov     byte [rel g_la_mem_text + 12], ':'
+    jmp     .of_found
 
 .close:
     call    fd_slot
@@ -711,6 +758,7 @@ la_thread:
 
 section .rodata
 s_resumed:      db "guest resumed after exit", 0
+s_meminfo:      db "/proc/meminfo", 0
 
 section .bss
 alignb 16
@@ -718,6 +766,11 @@ g_la_clone_frame: resb S_SIZE
 g_la_files:     resb LA_MAX_FILES * 24  ; name, data, length
 g_la_fds:       resb LA_MAX_FDS * 32    ; data, length, position
 g_la_nfiles:    resq 1
+g_la_mem_told:  resq 1                  ; 1: the guest finds /proc/meminfo (the adapter's: ctx= says nothing)
+g_la_mem_file:  resq 3                  ; as g_la_files
+g_la_mem_text:  resb 13                 ; "MemAvailable:", and
+g_la_mem_digits: resb 21                ; the number, a line feed
+alignb 8
 g_la_xsave:     resq 1                  ; XSAVE area (4 KiB aligned)
 g_la_xsave_ok:  resq 1
 g_la_plat_sp:   resq 1

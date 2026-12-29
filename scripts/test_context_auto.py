@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""test_context_auto.py --bin ENGINE [--bin35 X86_QWEN35_ENGINE] [--run RUNNER] --gguf-dir DIR [--server SERVER]
+
+The context that nobody asks for (-c auto, the server's default): as long as the memory allows, up to the model's own.  Generated models
+whose own context is a million tokens, far beyond the memory; the memory is a cgroup's, as --cgroup-root says it:
+  - never fewer tokens than -c 8192 gave, with a slot fewer never, and a start wherever -c 8192 starts;
+  - the KV caches of all slots, a prompt chunk's scratch, a quarter of the memory and 256 MiB fit together;
+  - a model that runs one request at a time gets one cache's worth of tokens, whatever --slots says;
+  - Gemma 4's cache is sized like the others';
+  - --ctx-least; a short prompt has the same bytes in every context, exact and fast.
+With root and systemd-run (sudo without a password), and --server: a real limit, and four requests at once that fill their contexts:
+the machine's kernel stops nothing, and all four are answered."""
+import argparse, concurrent.futures as cf, json, os, re, shlex, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import fuzz_gguf  # noqa: E402
+
+fails = 0
+SPARE, PLAIN, CHUNK = 256 << 20, 8192, 128
+LONG = 1 << 20
+
+
+def check(what, ok, more=""):
+    global fails
+    fails += not ok
+    print("%s %s%s" % ("ok  " if ok else "FAIL", what, "" if ok else ": " + str(more)), flush=True)
+
+
+def longer(src, dst):
+    """the model with a context of LONG tokens of its own"""
+    g = fuzz_gguf.Gguf(src)
+    fuzz_gguf.apply(g, [["num", g.arch + ".context_length", LONG]], dst)
+    return dst
+
+
+def cgroup(d, mib, file_mib=0, active_mib=0):
+    os.makedirs(d, exist_ok=True)
+    for name, text in (("memory.max", "%d\n" % (mib << 20)), ("memory.current", "%d\n" % ((file_mib + active_mib) << 20)),
+                       ("memory.stat", "anon 5\ninactive_file %d\nactive_file %d\n" % (file_mib << 20, active_mib << 20))):
+        open(os.path.join(d, name), "w").write(text)
+    return d
+
+
+def ready(cmd):
+    """(context, slots, stderr) of a worker's READY; (0, 0, stderr): it didn't start"""
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    head = p.stdout.read(8)
+    b = p.stdout.read(struct.unpack("<I", head[:4])[0]) if len(head) == 8 else b""
+    _, err = p.communicate(timeout=300)
+    if not b:
+        return 0, 0, err.decode(errors="replace")
+    m = re.search(r"slots[^0-9]*(\d+)", err.decode(errors="replace"))
+    words = struct.unpack("<%dI" % (len(b) // 4), b)
+    return words[2], words, err.decode(errors="replace")
+
+
+def real_limit(a, model, mib):
+    """four requests that fill their contexts, in a cgroup with a real limit"""
+    if subprocess.run(["sudo", "-n", "systemd-run", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        print("skip  a real memory limit: no root or no systemd-run here")
+        return
+    port, unit = 18000 + os.getpid() % 20000, "tie-context-%d" % os.getpid()
+    env = ["LISTEN=127.0.0.1:%d" % port, "NO_API_KEY=1", "MODEL_PATH=" + model, "ENGINE_PATH=" + a.bin, "ENGINE_RUN=" + a.run, "MAX_BODY_BYTES=8388608", "REQUEST_TIMEOUT=30m", "THREADS=%d" % a.threads]
+    log = open(os.path.join(a.tmp, "server.log"), "w+b")
+    # its own cgroup, seen at /sys/fs/cgroup as in a container
+    p = subprocess.Popen(["sudo", "-n", "systemd-run", "--scope", "-q", "--unit", unit, "-p", "MemoryMax=%dM" % mib, "-p", "MemorySwapMax=0", "unshare", "-Cm", "sh", "-c",
+                          "umount -R /sys/fs/cgroup 2>/dev/null; mount -t cgroup2 none /sys/fs/cgroup && exec env \"$@\"", "sh"] + env + [a.server], stdout=log, stderr=log)
+    url = "http://127.0.0.1:%d" % port
+    group = subprocess.run(["systemctl", "show", "-p", "ControlGroup", "--value", unit + ".scope"], capture_output=True, text=True)
+    try:
+        for _ in range(600):
+            try:
+                if urllib.request.urlopen(url + "/readyz", timeout=2).status == 200:
+                    break
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.2)
+        else:
+            check("%d MiB: the server starts" % mib, False, open(log.name).read()[-600:])
+            return
+        group = subprocess.run(["systemctl", "show", "-p", "ControlGroup", "--value", unit + ".scope"], capture_output=True, text=True).stdout.strip()
+        ctx = json.load(urllib.request.urlopen(url + "/v1/models"))["data"][0]
+        ctx = ctx.get("context_length") or ctx.get("max_model_len") or ctx.get("context_window")
+
+        def ask(words, most):
+            body = json.dumps({"messages": [{"role": "user", "content": "ab " * words}], "max_tokens": most}).encode()
+            try:
+                r = urllib.request.urlopen(urllib.request.Request(url + "/v1/chat/completions", body, {"Content-Type": "application/json"}), timeout=1800)
+                return r.status, json.load(r)["usage"]
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()[:300]
+            except OSError as e:
+                return 0, repr(e)
+        st, u = ask(100, 1)
+        per = (u["prompt_tokens"]) / 100 if st == 200 else 0
+        check("%d MiB: a short request is answered" % mib, st == 200, u)
+        if st != 200:
+            return
+        words = int((ctx - 64) / per) - 40
+        peak, over = [0], threading.Event()    # what the processes have, without the file pages that the kernel can drop
+
+        def look():
+            while not over.wait(0.02):
+                peak[0] = max(peak[0], *(int(l.split()[1]) >> 20 for l in open("/sys/fs/cgroup%s/memory.stat" % group) if l.startswith("anon ")))
+        t = threading.Thread(target=look)
+        t.start()
+        with cf.ThreadPoolExecutor(4) as ex:
+            out = list(ex.map(lambda _: ask(words, 8), range(4)))
+        over.set()
+        t.join()
+        ev = dict(l.split() for l in open("/sys/fs/cgroup%s/memory.events" % group))
+        check("%d MiB: context %d, four requests at once of %s tokens: all answered, nothing killed (at most %d MiB of their own)" %
+              (mib, ctx, "/".join(str(u["prompt_tokens"]) if s == 200 else "?" for s, u in out), peak[0]),
+              all(s == 200 for s, _ in out) and ev.get("oom_kill") == "0", "%s, %s" % (out, ev))
+    finally:
+        subprocess.run(["sudo", "-n", "systemctl", "stop", unit + ".scope"], stderr=subprocess.DEVNULL)
+        p.wait()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--bin", required=True)
+    ap.add_argument("--bin35", help="default: --bin")
+    ap.add_argument("--run", default="")
+    ap.add_argument("--gguf-dir", required=True, help="the generated models (make build/gguf/gguf.json)")
+    ap.add_argument("--gemma", help="a generated Gemma 4 file")
+    ap.add_argument("--server")
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--limit", default="380,420", help="MiB of the real limits")
+    ap.add_argument("--model", help="the model under the real limits (default: a generated one)")
+    ap.add_argument("--only-limit", action="store_true")
+    a = ap.parse_args()
+    a.bin, a.server = os.path.abspath(a.bin), a.server and os.path.abspath(a.server)
+    run = shlex.split(a.run)
+    with tempfile.TemporaryDirectory() as tmp:
+        a.tmp = tmp
+        mem = [int(l.split()[1]) >> 10 for l in open("/proc/meminfo") if l.startswith("MemAvailable")][0]
+        files = [("Qwen3, Q8_0 (slots)", "synth-g1.gguf", a.bin, False), ("Qwen3, Q4_K (one at a time)", "synth-g2-q4k.gguf", a.bin, True)]
+        if a.bin35 or not run:
+            files.append(("Qwen3.5 (one at a time)", "synth-q1.gguf", a.bin35 or a.bin, True))
+        if a.gemma:
+            files.append(("Gemma 4 (one at a time)", os.path.abspath(a.gemma), a.bin, True))
+        first = None
+        for name, f, exe, single in files[:1] if a.only_limit else files:
+            m = longer(os.path.join(a.gguf_dir, f), os.path.join(tmp, os.path.basename(f)))
+            first = first or m
+            if a.only_limit:
+                break
+            last, one, sizes = 0, 0, [s for s in (8, 64, 300, 400, 700, 1200, 2500, 5000) if s < mem * 3 // 4]
+            for mib in sizes:
+                cg = cgroup(os.path.join(tmp, "cg"), mib)
+                w = run + [exe, "-m", m, "-t", "2", "--worker", "--cgroup-root", cg]
+                plain, pw, perr = ready(w + ["-c", "8192", "--slots", "4"])
+                auto, aw, aerr = ready(w + ["-c", "auto", "--slots", "4"])
+                same = lambda x: x and (x[:2] + x[3:]) if isinstance(x, tuple) else x
+                check("%s, %d MiB: %d tokens, %d with -c 8192" % (name, mib, auto, plain),
+                      (not plain or auto >= (plain if "Gemma" not in name else 256)) and auto >= last and (plain == 0) == (auto == 0) and
+                      (not plain or aw[9:] == pw[9:]), "%s %s %s" % (last, aerr[-200:], perr[-200:]))
+                last = auto
+                single1, _, _ = ready(w + ["-c", "auto", "--slots", "1"])
+                if single:
+                    check("%s, %d MiB: --slots 4 costs no context" % (name, mib), single1 == auto or auto <= PLAIN, "%d and %d" % (single1, auto))
+                elif PLAIN < auto < LONG:
+                    # K and V of a position come off what is asked with one slot and with four
+                    room = (mib << 20) * 3 // 4 - SPARE
+                    per4, per1 = room / auto, room / single1 if single1 < LONG else 0
+                    if per1:
+                        kv, scratch = (per4 - per1) / 3, (4 * per1 - per4) / 3
+                        check("%s, %d MiB: %d bytes a token in each of four caches and %d of scratch fit" % (name, mib, kv, scratch),
+                              kv > 0 and scratch > 0 and auto * (4 * kv + scratch) <= room * 1.001, (per4, per1))
+            check("%s: more memory, more context, past 8,192 tokens" % name, last > PLAIN, last)
+            # the model file's pages, which the kernel can drop, are free memory, also those that it has used twice
+            w = run + [exe, "-m", m, "-t", "2", "--worker", "-c", "auto", "--slots", "4", "--cgroup-root"]
+            want = ready(w + [cgroup(os.path.join(tmp, "cg"), 1200)])[0]
+            got = ready(w + [cgroup(os.path.join(tmp, "cg"), 1200, 300, 400)])[0]
+            check("%s: 700 MiB of file pages in use take nothing off" % name, got == want, "%d, without them %d" % (got, want))
+            least = ready(run + [exe, "-m", m, "-t", "2", "--worker", "-c", "auto", "--ctx-least", "2048", "--cgroup-root", cgroup(os.path.join(tmp, "cg"), 1)])[0]
+            check("%s: --ctx-least 2048 with 1 MiB of memory" % name, least == 2048, least)
+            # the same bytes in every context
+            for mode in ("--exact", "--fast"):
+                outs = []
+                for c in ("512", "8192", "auto"):
+                    lf = os.path.join(tmp, "logits")
+                    r = subprocess.run(run + [exe, "-m", m, "-p", "hello world this is a test", "--raw", "-n", "24", "-t", "2", "-c", c, "--dump-logits", lf, mode,
+                                              "--cgroup-root", cgroup(os.path.join(tmp, "cg"), 1200)], capture_output=True, timeout=600)
+                    outs.append((r.returncode, r.stdout, open(lf, "rb").read() if os.path.exists(lf) else b""))
+                check("%s, %s: the same text and logits with -c 512, 8192 and auto" % (name, mode), outs[0] == outs[1] == outs[2] and outs[0][0] == 0, [o[0] for o in outs])
+        if a.server:
+            for mib in map(int, a.limit.split(",")):
+                real_limit(a, os.path.abspath(a.model) if a.model else first, mib)
+    print("%d failed" % fails if fails else "all passed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

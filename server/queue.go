@@ -4,13 +4,17 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"slices"
 	"sync"
+	"time"
 )
 
 var (
 	errQueueFull = errors.New("queue full")
 	// errOverShare: others wait, and this client has more in work than they do.
 	errOverShare = errors.New("over this client's share of the queue")
+	// errTooLong: the wait would end with a timeout, as far as can be told.
+	errTooLong = errors.New("the wait would be too long")
 )
 
 // Queue admits up to slots requests to the engines at a time (one per
@@ -32,6 +36,20 @@ type Queue struct {
 	waiters  list.List // of *waiter, oldest first
 	clients  map[string]*share
 	turn     uint64 // of the request that ran last
+
+	runs  []*running
+	each  float64 // seconds that a request has the engine: the recent ones count more
+	timed int     // how many have been timed
+
+	signAfter, signEvery, yieldAfter time.Duration // line.go's
+}
+
+// running is a request that has the engine.
+type running struct {
+	who     string
+	since   time.Time
+	stop    func() // ends it as when its time is over; nil: it can't be ended
+	stopped bool
 }
 
 // share is what one client has in the queue.
@@ -51,7 +69,7 @@ func NewQueue(max int) *Queue { return NewQueueSlots(max, 1) }
 
 // NewQueueSlots: a queue in front of slots workers.
 func NewQueueSlots(waiting, slots int) *Queue {
-	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}}
+	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}, signAfter: signAfter, signEvery: signEvery, yieldAfter: yieldAfter}
 }
 
 // limit is the number of requests that may run; q.mu held.
@@ -70,11 +88,17 @@ func (q *Queue) Acquire(ctx context.Context) (func(), error) { return q.AcquireF
 // waits) or ctx ends (ctx.Err()). On success the caller must call the returned release
 // exactly once.
 func (q *Queue) AcquireFor(ctx context.Context, who string) (func(), error) {
+	return q.AcquireSign(ctx, who, nil)
+}
+
+// AcquireSign is AcquireFor that calls sign while the request waits, after signAfter and then
+// every signEvery; its error ends the waiting.
+func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) (func(), error) {
 	q.mu.Lock()
 	if q.busy < q.limit() && q.waiters.Len() == 0 {
 		q.run(q.share(who))
 		q.mu.Unlock()
-		return q.releaseOnce(who), nil
+		return q.start(ctx, who), nil
 	}
 	if q.waiters.Len() >= q.max && !q.makeRoom(who) {
 		err := errQueueFull
@@ -84,30 +108,53 @@ func (q *Queue) AcquireFor(ctx context.Context, who string) (func(), error) {
 		q.mu.Unlock()
 		return nil, err
 	}
+	if c, ok := ctx.(*clock); ok && q.timed >= timedLeast && q.expected(who) > time.Duration(tooLong*float64(c.first)) {
+		q.mu.Unlock()
+		return nil, errTooLong
+	}
 	w := &waiter{ch: make(chan struct{}), who: who}
 	e := q.waiters.PushBack(w)
 	q.share(who).waiting++
 	q.mu.Unlock()
-	select {
-	case <-w.ch:
-		if w.err != nil {
-			return nil, w.err
-		}
-		return q.releaseOnce(who), nil
-	case <-ctx.Done():
-		q.mu.Lock()
-		if w.out && w.err == nil { // handed over just as ctx ended: pass it on
-			q.mu.Unlock()
-			q.release(who)
-		} else {
-			if !w.out {
-				q.leave(e)
-				q.forget()
-			}
-			q.mu.Unlock()
-		}
-		return nil, ctx.Err()
+	var signs *time.Timer
+	var tick <-chan time.Time
+	if sign != nil {
+		signs = time.NewTimer(q.signAfter)
+		defer signs.Stop()
+		tick = signs.C
 	}
+	turn := time.NewTimer(q.yieldNext())
+	defer turn.Stop()
+	var gone error // sign's
+	for gone == nil {
+		select {
+		case <-w.ch:
+			if w.err != nil {
+				return nil, w.err
+			}
+			return q.start(ctx, who), nil
+		case <-tick:
+			gone = sign()
+			signs.Reset(q.signEvery)
+		case <-turn.C:
+			q.yield(who)
+			turn.Reset(q.yieldNext())
+		case <-ctx.Done():
+			gone = ctx.Err()
+		}
+	}
+	q.mu.Lock()
+	if w.out && w.err == nil { // handed over just as it left: pass it on
+		q.mu.Unlock()
+		q.release(who)
+	} else {
+		if !w.out {
+			q.leave(e)
+			q.forget()
+		}
+		q.mu.Unlock()
+	}
+	return nil, gone
 }
 
 // share is the client's, made when it has none; q.mu held.
@@ -194,9 +241,97 @@ func (q *Queue) most(who string) bool {
 	return others
 }
 
-func (q *Queue) releaseOnce(who string) func() {
+// expected is how long the client's next request would wait, by the time that the last ones had the engine;
+// 0: nothing is known. q.mu held. Clients take turns, so of another client only as many are in front as
+// this one then has waiting.
+func (q *Queue) expected(who string) time.Duration {
+	if q.timed == 0 {
+		return 0
+	}
+	line := map[string]int{}
+	for e := q.waiters.Front(); e != nil; e = e.Next() {
+		line[e.Value.(*waiter).who]++
+	}
+	mine := line[who] + 1
+	front := mine
+	for c, n := range line {
+		if c != who {
+			front += min(n, mine)
+		}
+	}
+	return time.Duration(q.each * float64(front) / float64(q.limit()) * float64(time.Second))
+}
+
+// Expected is what somebody who is sent away is told: how long the wait would have been.
+func (q *Queue) Expected(who string) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.expected(who)
+}
+
+// start notes that the caller's request, which has been counted (run), begins to work, and is what it
+// hands the engine back with.
+func (q *Queue) start(ctx context.Context, who string) func() {
+	r := &running{who: who, since: time.Now()}
+	if c, ok := ctx.(*clock); ok {
+		c.working()
+		r.stop = c.over
+	}
+	q.mu.Lock()
+	q.runs = append(q.runs, r)
+	q.mu.Unlock()
 	var once sync.Once
-	return func() { once.Do(func() { q.release(who) }) }
+	return func() {
+		once.Do(func() {
+			q.mu.Lock()
+			q.runs = slices.Delete(q.runs, slices.Index(q.runs, r), slices.Index(q.runs, r)+1)
+			q.timed++ // the mean of the first ones, then the newest counts an eighth
+			q.each += (time.Since(r.since).Seconds() - q.each) / float64(min(q.timed, 8))
+			q.mu.Unlock()
+			q.release(who)
+		})
+	}
+}
+
+// yieldNext is when to look again whether somebody has to make room.
+func (q *Queue) yieldNext() time.Duration {
+	if q.yieldAfter <= 0 {
+		return 24 * time.Hour
+	}
+	return max(q.yieldAfter/60, time.Millisecond)
+}
+
+// yield: who waits. When everything that runs is one other client's, the longest of it has had yieldAfter,
+// and nobody has been stopped for this client yet, it ends as when its time is over: an answer that
+// names no length keeps what it has. So one client with long answers can't keep the others out for
+// longer than they'd wait. Clients that run one request each are never stopped for a third.
+func (q *Queue) yield(who string) {
+	q.mu.Lock()
+	var old *running
+	stopped, waiting := 0, map[string]bool{}
+	ok := q.yieldAfter > 0 && q.busy >= q.limit()
+	for _, r := range q.runs {
+		if r.who == who || r.who != q.runs[0].who {
+			ok = false
+		}
+		if r.stopped {
+			stopped++
+		} else if r.stop != nil && (old == nil || r.since.Before(old.since)) {
+			old = r
+		}
+	}
+	for e := q.waiters.Front(); e != nil; e = e.Next() {
+		if c := e.Value.(*waiter).who; q.clients[c].running == 0 {
+			waiting[c] = true
+		}
+	}
+	if !ok || old == nil || stopped >= len(waiting) || time.Since(old.since) < q.yieldAfter {
+		q.mu.Unlock()
+		return
+	}
+	old.stopped = true
+	q.mu.Unlock()
+	old.stop()
 }
 
 func (q *Queue) release(who string) {

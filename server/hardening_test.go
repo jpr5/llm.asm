@@ -155,12 +155,12 @@ func TestSlowBodies(t *testing.T) {
 		}()
 	}
 	time.Sleep(100 * time.Millisecond)
-	if c := ask(); c != 503 {
-		t.Fatalf("with every place taken: %d", c)
-	}
-	time.Sleep(800 * time.Millisecond)
-	if c := ask(); c != 200 {
+	start := time.Now()
+	if c := ask(); c != 200 { // it waits for a place, until the slow bodies have had their time
 		t.Errorf("the slow bodies still hold the places: %d", c)
+	}
+	if d := time.Since(start); d < 150*time.Millisecond || d > 5*time.Second {
+		t.Errorf("with every place taken a request waited %v for one", d)
 	}
 	r, err := http.ReadResponse(bufio.NewReader(conns[0]), nil)
 	if err != nil || r.StatusCode != 408 {

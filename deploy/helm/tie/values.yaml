@@ -19,7 +19,7 @@ imagePullSecrets: []
 # Per model: memory (limit and request), cpu where 4 cores are too few and,
 # for an image that downloads its model on first start, fetch, storage (the
 # volume) and startupTimeout (the engine's model load). Memory is the model plus a cache of 4 x 2048
-# tokens with headroom. The engine lowers CTX_LEN (8192) to what the limit holds for each of SLOTS (4): raise it for longer prompts.
+# tokens with headroom. The engine takes as long a context as the limit holds for each of SLOTS (4): raise it for longer prompts.
 presets:
   qwen3-0.6b-q8_0: {memory: 2Gi}
   qwen3-1.7b-q8_0: {memory: 4Gi}

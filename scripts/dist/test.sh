@@ -1659,7 +1659,7 @@ check "build-push ple: the x86 engine's Qwen3.5 build" out_has "MODEL_ARCH=qwen3
 reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push ple: nothing of it in another fetch row" sh -c "! grep -q 'PLE_' '$T/out'"
 check "build-push fetch: the default context is the Dockerfile's" sh -c "! grep -q CTX_LEN '$T/out'"
-check "Dockerfile: the default context is the server's" sh -c "grep -qx 'ARG CTX_LEN=8192' '$SRC/Dockerfile' && grep -q '\"CTX_LEN\", 8192,' '$SRC/server/main.go'"
+check "Dockerfile: the default context is the server's" sh -c "grep -qx 'ARG CTX_LEN=\"\"' '$SRC/Dockerfile' && grep -q '\"CTX_LEN\", 0,' '$SRC/server/main.go'"
 reset; runs sh "$D/licenses.sh" "$QR" server "$T/lic-q4"
 check "licenses ple: written" rc_is 0
 check "licenses ple: the model" grep -q '^Model weights: Qwen/Qwen4-35B-A3B (Alibaba Cloud, Qwen team)' "$T/lic-q4/NOTICE.TXT"

@@ -3,8 +3,9 @@ package main
 // Admission before a body is read. A request body is read, checked and
 // decoded only while the request holds one of a fixed number of places; the
 // place is handed back once the request has been parsed and goes to the
-// engine queue (or fails). Without a place the request is answered 503 at
-// once, its body unread. Together with the shape limits below this bounds the
+// engine queue (or fails). Without a place the request waits for one, its body
+// unread, for placeWait at most and in a line as long as the engines' queue; beyond
+// that it is answered 503. Together with the shape limits below this bounds the
 // memory that requests not yet admitted can take, whatever the number of
 // connections.
 
@@ -69,9 +70,11 @@ func admitted(r *http.Request) {
 // than another gets one of that one's (client.go): the newest whose body is still on its
 // way. Its request is answered 429, and the place changes hands once it has let go.
 type places struct {
-	mu   sync.Mutex
-	max  int
-	held []*place // oldest first
+	mu      sync.Mutex
+	max     int
+	held    []*place // oldest first
+	waiting []*place // for a place, oldest first; at most line
+	line    int
 }
 
 type place struct {
@@ -79,14 +82,19 @@ type place struct {
 	who     string
 	gone    chan struct{} // closed when the request has let go of it
 	freed   bool
-	lost    bool   // to another client
-	reading func() // stops the reading of the body; nil when it isn't being read
+	lost    bool          // to another client
+	reading func()        // stops the reading of the body; nil when it isn't being read
+	got     chan struct{} // of one that waits: closed when it has the place
 }
 
 // handover is how long a request waits for a place that was taken for it.
 const handover = 2 * time.Second
 
-func newPlaces(n int) *places { return &places{max: n} }
+// placeWait is how long a request waits for a place when all are taken: bodies are read in
+// moments, and one that comes slowly has bodyGrace.
+const placeWait = 10 * time.Second
+
+func newPlaces(n, line int) *places { return &places{max: n, line: line} }
 
 func (ps *places) len() int {
 	ps.mu.Lock()
@@ -98,7 +106,7 @@ func (ps *places) len() int {
 func (ps *places) take(ctx context.Context, who string) *place {
 	n := &place{p: ps, who: who, gone: make(chan struct{})}
 	ps.mu.Lock()
-	if len(ps.held) < ps.max {
+	if len(ps.held) < ps.max && len(ps.waiting) == 0 {
 		ps.held = append(ps.held, n)
 		ps.mu.Unlock()
 		return n
@@ -114,7 +122,22 @@ func (ps *places) take(ctx context.Context, who string) *place {
 		}
 	}
 	if at < 0 {
+		if len(ps.waiting) >= ps.line {
+			ps.mu.Unlock()
+			return nil
+		}
+		n.got = make(chan struct{})
+		ps.waiting = append(ps.waiting, n)
 		ps.mu.Unlock()
+		t := time.NewTimer(placeWait)
+		defer t.Stop()
+		select {
+		case <-n.got:
+			return n
+		case <-ctx.Done():
+		case <-t.C:
+		}
+		n.free() // (also one that it has just got)
 		return nil
 	}
 	old := ps.held[at]
@@ -144,6 +167,15 @@ func (p *place) free() {
 	p.freed, p.reading = true, nil
 	if i := slices.Index(p.p.held, p); i >= 0 {
 		p.p.held = slices.Delete(p.p.held, i, i+1)
+	}
+	if i := slices.Index(p.p.waiting, p); i >= 0 {
+		p.p.waiting = slices.Delete(p.p.waiting, i, i+1)
+	}
+	for len(p.p.held) < p.p.max && len(p.p.waiting) > 0 {
+		next := p.p.waiting[0]
+		p.p.waiting = slices.Delete(p.p.waiting, 0, 1)
+		p.p.held = append(p.p.held, next)
+		close(next.got)
 	}
 	close(p.gone)
 }
@@ -180,12 +212,12 @@ func (s *Server) busyKev(w http.ResponseWriter, r *http.Request) {
 }
 
 // pendingLimit: places for requests being read and parsed. Default: as many
-// as the engines run at once plus the queue.
+// as the engines run at once, and pendingBodies.
 func pendingLimit(c Config) int {
 	if c.MaxPending > 0 {
 		return c.MaxPending
 	}
-	return max(1, c.Workers*c.Slots+c.QueueSize)
+	return max(1, c.Workers*c.Slots) + pendingBodies
 }
 
 // ------------------------------------------------------------ body shape --

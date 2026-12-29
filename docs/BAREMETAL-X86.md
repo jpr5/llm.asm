@@ -35,7 +35,7 @@ and Phase 7 ([virtio-net](#phase-7-first-half-virtio-net-on-google-clouds-older-
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
-                parallel-for pool, clock, power-off, console prompt loop,
+                parallel-for pool, clock, power-off, console prompt loop (BM_PROMPT),
                 PCI (ECAM, or ports 0xCF8 / 0xCFC), network card
                 interface, ENA, virtio-net (modern and legacy) and netvsc
                 drivers, VMBus and Hyper-V's shutdown channel,
@@ -109,10 +109,10 @@ of this platform:
 with it, as the released ones are (`port=8443`, [tls](../shared/tls/README.md)). A stop comes from the power
 button, `POST /v1/internal/poweroff` or `/reboot` (with a token), or Ctrl-D
 on the serial console; the server finishes what is in flight and powers off
-or resets. Without a card it prints the boot summary and falls
-back to the console prompt, as the ARM image does.
+or resets. Without a card it prints why and the boot summary, and ends as `onexit` says; an image
+built for oneself falls back to [the console prompt](BAREMETAL.md#the-prompt-at-the-serial-console), as on ARM.
 
-What a boot prints (QEMU 8.2 TCG, OVMF 2024.02, `-smp 4 -m 2G`, `trace=1`,
+What a boot of an image with the prompt prints (QEMU 8.2 TCG, OVMF 2024.02, `-smp 4 -m 2G`, `trace=1`,
 one line typed at the prompt, then Ctrl-D; emulated time means nothing):
 
     llm.asm bare metal (UEFI, x86-64)

@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
@@ -25,7 +24,7 @@ func (s *Server) kevFail(w http.ResponseWriter, r *http.Request, status int, cod
 	}
 	s.metrics.Request(status)
 	if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
-		w.Header().Set("Retry-After", strconv.Itoa(s.cfg.RetryAfter))
+		w.Header().Set("Retry-After", s.retryAfter(r))
 	}
 	writeJSON(w, status, map[string]any{"detail": detail})
 }

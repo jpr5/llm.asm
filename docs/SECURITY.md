@@ -68,7 +68,7 @@ either only when asked to.
 | authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`) | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
-| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 16) waiting, then 503; 32 connections, 16 per client address (the TCP per-peer cap) | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
+| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 24) waiting, then 503; 32 connections, 16 per client address (the TCP per-peer cap) | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
 ## What is defended
 
@@ -181,7 +181,7 @@ Container (`server/`):
 - Limits: 10 s for request headers, 60 s for the request, and a body that
   must keep coming (10 s, then 64 kB a second); 64 kB of
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
-  waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
+  waiting requests (503 beyond), `QUEUE_TIMEOUT` in line and `REQUEST_TIMEOUT` at work per request,
   `WRITE_TIMEOUT` for each piece of an answer, and for a whole answer that and
   its time at 16 kB a second, over HTTP/1.1 and HTTP/2. No lock is held while
   a client reads. Tests: `TestAnswerHasToKeepGoing`,
@@ -210,23 +210,26 @@ Container (`server/`):
   one's, which is answered 429. A client is a client certificate or an address, and
   behind a load balancer what `TRUSTED_PROXIES` makes of its `X-Forwarded-For`
   ([server/README.md](../server/README.md#clients-take-turns)). It doesn't hold
-  against somebody with many addresses, and a request that runs isn't stopped:
-  the others wait until one of them ends. Test: `TestOneClientCantKeepOthersOut`.
-- What one client's prompt leaves for the next (`prompt_cache_key`, NVIDIA
+  against somebody with many addresses. While all that runs is one client's, its
+  longest request makes room for another client after 5 minutes. Behind a load balancer without
+  `TRUSTED_PROXIES` all are one client, and its answers may take `REQUEST_TIMEOUT` each. Tests: `TestOneClientCantKeepOthersOut`,
+  `TestOneClientMakesRoom`.
+- What one client's prompt leaves for the next (`PROMPT_CACHE`, on by default in the NVIDIA
   container): how long an answer takes, or a count in it, could tell how somebody else's prompt
   begins. So a prompt's start is used again only for the same owner: the
   token, the client certificate and the key of the request, hashed under a
-  key that the server draws when it starts. Without an owner nothing is kept; with another
-  one the GPU gets the same launches as after a start, and the answer names no
-  cache. A kept start ends at a whole chunk (fast mode) or a multiple of 128 tokens (exact
-  mode), so a guess must be right for that many tokens at once to show anything. An address is no owner. With `NO_API_KEY=1` a key of less than 32
-  characters doesn't count. What shows still: one's own prompt was dropped,
+  key that the server draws when it starts. All who have the one token are one owner unless
+  they send a key: they can find out how each other's last prompt begins by guessing it, and
+  `PROMPT_CACHE=key` or `off` ends that ([server/README.md](../server/README.md#the-next-message-of-a-chat)).
+  For another owner the GPU gets the same launches as after a start, and the answer counts
+  no cached tokens. A kept start ends at a whole chunk (fast mode) or a multiple of 128 tokens (exact
+  mode), so a guess must be right for that many tokens at once to show anything. With `NO_API_KEY=1` the client's address counts too, unless the key has 32
+  characters or more. What shows still: one's own prompt was dropped,
   so somebody asked something in between, which the queue shows too. And `/metrics`
   adds up all requests' tokens and prompt times, so whoever may read it before and after somebody's
   request sees that it was read quickly; with `NO_API_KEY=1` and no client
   certificates that is everybody. Whoever knows
-  the token and guesses a key can ask how that chat begins, and with
-  `PROMPT_CACHE=token` everyone with the token can. Tests: `TestOwnerOf`, `TestPromptCacheKey`,
+  the token and guesses a key can ask how that chat begins. Tests: `TestOwnerOf`, `TestPromptCacheKey`, `gpu/vfio/cache_default_test.py`,
   `gpu/vfio/state_test.py`.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's

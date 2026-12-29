@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"time"
 )
@@ -23,6 +24,7 @@ type Pool struct {
 	mu    sync.Mutex
 	busy  []bool
 	keeps []*[32]byte // whose prompt each slot read last; nil: nobody's
+	marks [][]uint64  // and what it was (promptMarks)
 	used  []uint64    // when that was, in requests
 	count uint64
 	wake  chan struct{} // closed (and replaced) when a worker is given back
@@ -30,7 +32,7 @@ type Pool struct {
 
 func NewPool(ws []poolWorker) *Pool {
 	p := &Pool{ws: ws, owner: make([]any, len(ws)), busy: make([]bool, len(ws)),
-		keeps: make([]*[32]byte, len(ws)), used: make([]uint64, len(ws)), wake: make(chan struct{})}
+		keeps: make([]*[32]byte, len(ws)), marks: make([][]uint64, len(ws)), used: make([]uint64, len(ws)), wake: make(chan struct{})}
 	for i, w := range ws {
 		p.owner[i] = w
 		if o, ok := w.(interface{ Owner() any }); ok {
@@ -93,13 +95,74 @@ func (p *Pool) OnChange(f func()) {
 	}
 }
 
-// take marks an idle, ready worker busy and returns its index: the one that read
-// the owner's last prompt (keep.go), if there is an owner and it is idle; else one on the
+// markStep: a prompt's marks are this many bytes of it apart.
+const markStep = 64
+
+// promptMarks says where two prompts part, without their text: a hash of all that comes before
+// each markStep bytes of the segments. Only the choice of a slot goes by it: what an engine
+// uses again it compares itself. (The hash is FNV-1a, 64 bits.)
+func promptMarks(segs []Segment) []uint64 {
+	h := uint64(14695981039346656037)
+	var marks []uint64
+	n := 0
+	add := func(b []byte) {
+		for len(b) > 0 {
+			k := min(len(b), markStep-n)
+			for _, c := range b[:k] {
+				h = (h ^ uint64(c)) * 1099511628211
+			}
+			b = b[k:]
+			if n += k; n == markStep {
+				marks, n = append(marks, h), 0
+			}
+		}
+	}
+	for _, s := range segs {
+		if s.Kind != segTokens {
+			add(s.Text)
+			continue
+		}
+		var ids []byte
+		for _, id := range s.Tokens {
+			ids = binary.LittleEndian.AppendUint32(ids, id)
+		}
+		add(ids)
+	}
+	return marks
+}
+
+// markTail: a chat's next prompt repeats the last one but for its very end, where the template
+// had the answer begin.
+const markTail = 2
+
+// goesOn is how much of slot k's prompt the owner's new one repeats, in marks and one, or 0: it is
+// somebody else's, or the new one doesn't go on from it. Two chats that begin with the same
+// instructions don't: the slot is worth more to the chat it has, as long as there is another one.
+func (p *Pool) goesOn(k int, owner *[32]byte, marks []uint64) int {
+	if owner == nil || p.keeps[k] == nil || *p.keeps[k] != *owner {
+		return 0
+	}
+	had, n := p.marks[k], 0
+	for n < min(len(had), len(marks)) && had[n] == marks[n] {
+		n++
+	}
+	if len(had)-n > markTail || n == 0 && len(marks) > 0 {
+		return 0
+	}
+	return 1 + n
+}
+
+// take marks an idle, ready worker busy and returns its index: the one whose
+// last prompt the owner's new one goes on from (keep.go), if there is an owner and it is idle; else one on the
 // engine with the fewest busy slots, so that requests spread over the
 // engines before they share one, and there the one that nobody has used for the longest
 // time, whose prompt is the least missed. While every ready worker is busy it waits
 // (until ctx ends); with none ready it fails.
-func (p *Pool) take(ctx context.Context, owner *[32]byte) (int, error) {
+func (p *Pool) take(ctx context.Context, owner *[32]byte, segs []Segment) (int, error) {
+	var marks []uint64
+	if owner != nil {
+		marks = promptMarks(segs)
+	}
 	load := map[any]int{}
 	for {
 		p.mu.Lock()
@@ -113,7 +176,7 @@ func (p *Pool) take(ctx context.Context, owner *[32]byte) (int, error) {
 		for i, w := range p.ws {
 			if w.Ready() {
 				up = true
-				if !p.busy[i] && (best < 0 || p.better(i, best, owner, load)) {
+				if !p.busy[i] && (best < 0 || p.better(i, best, owner, marks, load)) {
 					best = i
 				}
 			}
@@ -121,7 +184,7 @@ func (p *Pool) take(ctx context.Context, owner *[32]byte) (int, error) {
 		if best >= 0 {
 			p.busy[best] = true
 			p.count++
-			p.keeps[best], p.used[best] = owner, p.count
+			p.keeps[best], p.marks[best], p.used[best] = owner, marks, p.count
 			p.mu.Unlock()
 			return best, nil
 		}
@@ -140,10 +203,9 @@ func (p *Pool) take(ctx context.Context, owner *[32]byte) (int, error) {
 }
 
 // better: slot i suits the owner's request better than slot j; p.mu held.
-func (p *Pool) better(i, j int, owner *[32]byte, load map[any]int) bool {
-	mine := func(k int) bool { return owner != nil && p.keeps[k] != nil && *p.keeps[k] == *owner }
-	if mine(i) != mine(j) {
-		return mine(i)
+func (p *Pool) better(i, j int, owner *[32]byte, marks []uint64, load map[any]int) bool {
+	if a, b := p.goesOn(i, owner, marks), p.goesOn(j, owner, marks); a != b {
+		return a > b
 	}
 	if a, b := load[p.owner[i]], load[p.owner[j]]; a != b {
 		return a < b
@@ -167,7 +229,7 @@ func (p *Pool) Generate(ctx context.Context, req *GenRequest, onToken func(uint3
 	if p.Info().Features&readyKeepsPrompt == 0 { // nothing is kept: no slot is better for it than another
 		owner = nil
 	}
-	i, err := p.take(ctx, owner)
+	i, err := p.take(ctx, owner, req.Segments)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +238,7 @@ func (p *Pool) Generate(ctx context.Context, req *GenRequest, onToken func(uint3
 }
 
 func (p *Pool) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, error) {
-	i, err := p.take(ctx, nil)
+	i, err := p.take(ctx, nil, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -185,7 +247,7 @@ func (p *Pool) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, e
 }
 
 func (p *Pool) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
-	i, err := p.take(ctx, nil)
+	i, err := p.take(ctx, nil, nil)
 	if err != nil {
 		return nil, nil, err
 	}

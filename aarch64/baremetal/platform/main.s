@@ -1,6 +1,8 @@
 // ============================================================================
 // main.s -- what the machine does once the platform is up: start the engine,
-// then serve HTTP (default) or fall back to the serial console.
+// then serve HTTP. Without a network it says why and ends as onexit= says. An
+// image that one builds for oneself (BM_PROMPT: the Makefile's without HTTPS)
+// has a prompt at the serial console instead, for that and mode=console.
 // Talks to the payload only through the engine interface (docs/BAREMETAL.md).
 // ============================================================================
 
@@ -8,6 +10,8 @@
         .include "bm.inc"
 
         .equ    LINE_MAX,       4096
+
+        .equ    NO_NET_EXIT, 4                  // [exit 4]: no network
 
         .text
         .global plat_main, g_engine_info, env_fill, g_unprot, g_allow_unprot
@@ -180,7 +184,20 @@ plat_main:
         bl      prot_gate
         bl      tcp_cap_note                    // the TCP per-peer cap (tcp.s)
         bl      http_serve                      // does not return
-3:      KPUTS   "no network: serial console\n"
+3:
+.ifndef BM_PROMPT
+        KPUTS   "no network: an image that only answers over the network has nothing left to do\n"
+        mov     w0, #0
+        bl      boot_print
+        mov     x0, #NO_NET_EXIT
+        bl      plat_exit
+.Lconsole:
+        KPUTS   "error: mode=console: this image has no prompt at the serial console\n"
+        mov     x0, #2
+        bl      plat_exit
+        .size plat_main, . - plat_main
+.else
+        KPUTS   "no network: serial console\n"
         mov     w0, #0
         bl      boot_print
 
@@ -312,6 +329,7 @@ emit_text:
         mov     x0, #0
         ldp     x29, x30, [sp], #16
         ret
+.endif
 
 // env_fill() -> x0 = g_env with what LLM.CFG says (name, threads, context,
 // engine options). Called by efi.s before engine_load.

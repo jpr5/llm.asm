@@ -29,7 +29,7 @@
 
         .equ    MAX_MESSAGES,   256
         .equ    CONTENT_SIZE,   524288
-        .equ    DEF_MAX_TOKENS, 512
+        .equ    DEF_MAX_TOKENS, 4096
 
         .text
         .global api_chat
@@ -787,7 +787,7 @@ api_chat:
         str     w9, [x22, #GR_SCHEMA_LEN]
         LDG     x9, c_rf_schema
         str     x9, [x22, #GR_SCHEMA]
-        // max_tokens: 1 .. the engine's limit; default from LLM.CFG or 512
+        // max_tokens: 1 .. the engine's limit; default from LLM.CFG or 4096
         ldr     x23, [x28, #EI_MAX_TOKENS]
         ADRL    x9, s_max_ctokens
         LDG     x10, c_max_ctokens
@@ -993,7 +993,7 @@ api_chat:
         .equ    JF_OVER,        8               // its answer buffer filled, or it stalled: reset
         .equ    JF_DEFER,       16              // a structured stream, or one with a receipt: its head waits for the first token
         .equ    OUT_SIZE,       4194304         // the largest answer (as RESP_SIZE of http.s)
-        .equ    DEF_QUEUE,      16              // half the connections; a one-slot model still takes 6 at once
+        .equ    DEF_QUEUE,      24              // with 4 running it leaves 4 of the 32 connections for health checks
         .equ    SEND_STALL_NS,  10000000000     // a client may leave its send buffer full this long
 
         .global api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all

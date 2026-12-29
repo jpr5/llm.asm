@@ -24,7 +24,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **If you build the GPU engine with `make gpu`:** a Qwen4 model that is too narrow for its second file (`--ple-gguf`) is refused.  Its rows were copied past their place on the card.  None of our images runs Qwen4 with this engine.
 
 **Fixed**
-- `tie-metal --ids` refuses token ids that the model doesn't have, and more of them than the context has room for.  The GPU read past the embedding for them.
+- `tie-metal --ids` refuses token ids that the model doesn't have, and more of them than the context has room for; `-n` no longer takes a number so large that the sum wraps.  The GPU read, and with such an `-n` wrote, past the model's own data.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.1 (December 28, 2026)

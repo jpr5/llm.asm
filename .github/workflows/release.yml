@@ -335,7 +335,7 @@ jobs:
           IN_ATTEST_ROWS: ${{ inputs.attest_rows || vars.DIST_ATTEST_ROWS }}
           IN_CVM: ${{ inputs.cvm == true && 'yes' || vars.DIST_CVM }}
         run: |
-          if [ "$IN_GPU_ROWS" = none ]; then IN_GPU_ROWS=; fi # an empty input means the variable's rows
+          if [ "$IN_GPU_ROWS" = none ]; then IN_GPU_ROWS='' IN_GPU_DISK_ROWS=''; fi # an empty input means the variables' rows
           if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=${GITHUB_REF_NAME#v}; else VERSION=$IN_VERSION; fi
           if [ "$IN_DRY" = true ] && [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::a dry run is started by hand on a branch, not by a tag"; exit 1; fi
           # (the whole text, a second line too: it goes into outputs, tags and file names)

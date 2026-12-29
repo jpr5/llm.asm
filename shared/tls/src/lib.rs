@@ -43,6 +43,9 @@ extern "C" {
     fn tls_abort() -> !;
 }
 
+/// Why a call ends in tls_abort: 0, no memory; 1, no random number; 2, anything else. In the order of the image's counters.
+static mut CAUSE: usize = 2;
+
 struct Memory;
 
 unsafe impl GlobalAlloc for Memory {

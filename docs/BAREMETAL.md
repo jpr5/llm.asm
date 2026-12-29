@@ -1070,6 +1070,17 @@ per look). A request that took seconds with `tcp_syn` equal to
 `tcp_accepted`, nothing sent again and no poll gap did not lose its time in
 the image.
 
+`tls_gave_up_no_memory`, `tls_gave_up_no_random_number` and `tls_gave_up_other`
+count the connections that the HTTPS code had to end: it can't go on without
+memory or random numbers, or after a fault of its own. The next client isn't
+affected.
+
+When the server resets a connection, the console says so, for the first 16
+after a start: `tcp: reset sent: client port 51234, connection open, timeout`.
+It names the client's port, not its address, because the cloud keeps the
+console. If a client reports a reset and there is no line with its port, and
+there are fewer than 16, something between it and the image sent the reset.
+
 | cloud | card | state |
 |---|---|---|
 | AWS | ENA | `platform/ena.s`; runs on c7g |

@@ -404,6 +404,8 @@ http_conn:
         ldr     x9, =READ_TIMEOUT_S * 1000000000
         cmp     x0, x9
         b.lo    .Lhc_ret
+        mov     w9, #WHY_TIMEOUT
+        STG     w9, g_tcp_why
         mov     x0, x19
         bl      tcp_abort
         b       .Lhc_ret

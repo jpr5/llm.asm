@@ -67,6 +67,7 @@ pub unsafe extern "C" fn tls_alloc(size: usize, align: usize) -> *mut u8 {
             b = after(b);
         }
     }
+    unsafe { crate::CAUSE = 0 };
     null_mut()
 }
 

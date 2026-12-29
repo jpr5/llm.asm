@@ -1889,6 +1889,7 @@ checks the others.
    | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |
    | `DIST_GPU_CC_ROWS` | no [image for a GPU in confidential mode](#the-image-for-a-gpu-in-confidential-mode), and its guide says so | not set |
    | `DIST_AMI_SHARE_SNAPSHOTS`: `yes` | nobody can copy our GPU images into another region ([how](#images-with-attestation-and-the-program-tie)) | `yes` |
+   | `DIST_SITE_HOLD`: `yes` | the release writes the new list of images to the site's `/images` by itself.  With it, run `scripts/dist/site-images.sh` when the site may change | `yes`, from December 28 on |
    | `DIST_PUBLISH_WITHOUT_GPU` | the release waits for its GPU images, as it should | not set |
 
    **Without `DIST_ATTEST_ROWS` the release stops here,** because the guide needs the program `tie`.

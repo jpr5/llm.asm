@@ -166,7 +166,7 @@ jobs:
           binof() { case $2 in q35*) echo bin/$1-q35;; *) echo bin/$1;; esac; }
           margs() { local a=""; [ "$1" = def ] || a="--$1"; [ "$2" = auto ] || a="$a -t $2"; echo "$a"; }
           one() { # bin model metric mode threads -> tok/s
-            local b=$(binof $1 $2) p n k=prefill
+            local b p n k=prefill; b=$(binof $1 $2)
             case $3 in p512) p=$P512 n=1;; p2k) p=$P2K n=1;; p4k) p=$P4K n=1;;
                        d0) p=$SENT n=64 k=decode;; d2k) p=$P2K n=64 k=decode;; d4k) p=$P4K n=64 k=decode;; esac
             timeout 1200 $b -m models/$2.gguf -p "$p" --raw -n $n -c 8192 $(margs $4 $5) > /dev/null 2> out/err.txt < /dev/null

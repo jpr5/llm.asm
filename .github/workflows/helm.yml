@@ -127,7 +127,7 @@ jobs:
           echo "without the token: $code"; [ "$code" = 401 ]
           code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' localhost:8080/v1/models)
           echo "with a wrong token: $code"; [ "$code" = 401 ]
-          curl -fsS localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+          printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -fsS -K - localhost:8080/v1/chat/completions \
             -H 'Content-Type: application/json' \
             -d '{"messages":[{"role":"user","content":"What is the capital of France? One word."}],"max_tokens":200}' \
             | tee /tmp/chat.json
@@ -158,7 +158,7 @@ jobs:
       - name: The NetworkPolicy keeps other namespaces out
         run: |
           kubectl create namespace other
-          kubectl -n other run probe --image=curlimages/curl:8.11.1 --restart=Never --command -- \
+          kubectl -n other run probe --image=curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69 --restart=Never --command -- \
             curl -s -m 5 -o /dev/null -w '%{http_code}' http://fetch-tie.tie:8080/readyz
           kubectl -n other wait --for=jsonpath='{.status.phase}'=Failed pod/probe --timeout 2m
           kubectl -n other logs probe; echo

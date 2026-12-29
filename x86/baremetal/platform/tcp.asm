@@ -645,7 +645,7 @@ tcp_syn_mss:
     ret
 
 ; tcp_cookie(edi = peer address, esi = both ports as on the wire, edx = the
-; SYN's sequence number, rcx = time slot) -> eax = 24 bits of SipHash-2-4 of
+; SYN's sequence number, rcx = time slot) -> eax = 28 bits of SipHash-2-4 of
 ; those and our address under the cookie key (siphash.asm)
 tcp_cookie:
     sub     rsp, 40
@@ -659,7 +659,7 @@ tcp_cookie:
     mov     rsi, rsp
     mov     edx, 24
     call    siphash24
-    and     eax, 0xFFFFFF
+    and     eax, 0xFFFFFFF
     add     rsp, 40
     ret
 
@@ -674,6 +674,7 @@ tcp_cookie:
 %define TI_NOW          40
 %define TI_NEW          48              ; new bytes taken
 %define TI_FRAME        56
+%define TI_COOKIE       64
 tcp_input:
     push    rbx
     push    r12
@@ -828,12 +829,16 @@ tcp_input:
     mov     edx, [rsp + TI_SEQ]
     mov     rcx, rax
     call    tcp_cookie
+    mov     [rsp + TI_COOKIE], eax
     mov     rcx, [rsp + TI_NOW]
-    and     ecx, 31
+    lea     rax, [rcx + 1]
+    mov     [rel g_cookie_slot], rax    ; one was sent: good in this slot and the next
+    mov     eax, [rsp + TI_COOKIE]
+    and     ecx, 1
     shl     ecx, 3
     or      ecx, [rsp + TI_NEW]
-    shl     eax, 8
-    or      eax, ecx                    ; the cookie
+    shl     eax, 4
+    or      eax, ecx                    ; the cookie: hash, slot's last bit, MSS
     mov     r12d, eax
     lea     rbx, [rel g_tcp_scratch]    ; a throwaway record for tcp_xmit
     mov     eax, [r13 + 12]
@@ -871,21 +876,19 @@ tcp_input:
     shr     rax, COOKIE_SHIFT
     mov     ecx, r12d
     shr     ecx, 3
-    and     ecx, 31
-    mov     rdx, rax
-    sub     rdx, rcx
-    and     edx, 31                     ; slots since it was made
-    cmp     edx, 1
-    ja      .refuse                     ; this slot or the one before only
-    sub     rax, rdx
+    xor     ecx, eax
+    and     ecx, 1                      ; it was made in this slot, or in the one before
+    sub     rax, rcx
     mov     rcx, rax
+    cmp     rcx, [rel g_cookie_slot]    ; none was sent then or since: this one is made up
+    jae     .refuse
     mov     edi, [r13 + 12]
     mov     esi, [r14]
     mov     edx, [rsp + TI_SEQ]
     dec     edx                         ; the SYN's sequence number
     call    tcp_cookie
     mov     ecx, r12d
-    shr     ecx, 8
+    shr     ecx, 4
     cmp     eax, ecx
     jne     .ca_other
     mov     edi, [r13 + 12]             ; a good cookie, but not past the peer's share
@@ -1419,6 +1422,7 @@ s_tcp_one:      db "1", 0
 section .bss
 alignb 16
 g_tcp_port:     resq 1                  ; listen port, network byte order
+g_cookie_slot:  resq 1                  ; the last time slot in which a SYN cookie was sent, + 1
 g_tcp_scratch:  resb T_SIZE
 g_tcbs:         resb TCP_MAX_CONN * T_SIZE
 g_tcp_peer_max: resq 1                  ; records per peer, the cap in force

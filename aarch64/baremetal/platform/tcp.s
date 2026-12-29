@@ -442,10 +442,12 @@ tcp_input:
         // ---- SYN cookies ----
         // Every record holds a connection the application is working on, or a
         // handshake too young to give way: the SYN is answered without a
-        // record. The SYN-ACK's sequence number is the cookie: 24 bits of
-        // tcp_cookie, the time slot (5 bits) and the peer's MSS as an index
-        // into mss_table (3 bits). The ACK that ends the handshake brings it
-        // back; only then is a record taken.
+        // record. The SYN-ACK's sequence number is the cookie: 28 bits of
+        // tcp_cookie, the last bit of the time slot and the peer's MSS as an
+        // index into mss_table (3 bits). The ACK that ends the handshake brings
+        // it back; only then is a record taken. When no cookie was sent in this
+        // slot or the one before, none is looked at: whoever brings one has
+        // made it up, and with enough of them would hit upon a good one.
 .Lti_cookie_syn:
         NSTAT   NS_TCP_FULL
         NSTAT   NS_TCP_COOKIE_SENT
@@ -469,10 +471,12 @@ tcp_input:
         mov     w2, w26
         bl      tcp_cookie
         ldr     x9, [x29, #104]
-        and     x9, x9, #31
+        add     x10, x9, #1
+        STG     x10, g_cookie_slot              // one was sent: good in this slot and the next
+        and     x9, x9, #1
         ldr     x10, [x29, #96]
         orr     w10, w10, w9, lsl #3
-        orr     w27, w10, w0, lsl #8            // the cookie
+        orr     w27, w10, w0, lsl #4            // the cookie
         ADRL    x19, g_tcp_scratch              // a throwaway record for tcp_xmit
         ldr     w9, [x21, #12]
         str     w9, [x19, #T_PEER_IP]
@@ -507,18 +511,18 @@ tcp_input:
         bl      plat_clock_ns
         lsr     x3, x0, #COOKIE_SHIFT
         ldr     x9, [x29, #96]
-        ubfx    x10, x9, #3, #5
-        sub     x11, x3, x10
-        and     x11, x11, #31                   // slots since it was made
-        cmp     x11, #1
-        b.hi    .Lti_refuse                     // this slot or the one before only
-        sub     x3, x3, x11
+        eor     x10, x3, x9, lsr #3
+        and     x10, x10, #1                    // it was made in this slot, or in the one before
+        sub     x3, x3, x10
+        LDG     x10, g_cookie_slot              // none was sent then or since
+        cmp     x3, x10
+        b.hs    .Lti_refuse
         ldr     w0, [x21, #12]
         ldr     w1, [x22]
         sub     w2, w26, #1                     // the SYN's sequence number
         bl      tcp_cookie
         ldr     x9, [x29, #96]
-        cmp     w0, w9, lsr #8
+        cmp     w0, w9, lsr #4
         b.ne    54f
         ldr     w0, [x21, #12]                  // a good cookie, but not past the peer's share
         bl      tcp_take_record
@@ -1063,7 +1067,7 @@ tcp_cookie:
         add     x1, sp, #16
         mov     x2, #24
         bl      siphash24
-        and     w0, w0, #0xFFFFFF
+        and     w0, w0, #0xFFFFFFF
         ldp     x29, x30, [sp], #48
         ret
 
@@ -1319,6 +1323,7 @@ s_tcp_one:      .asciz "1"
         .bss
         .balign 16
 g_tcp_port:     .quad 0                         // listen port, network byte order
+g_cookie_slot:  .quad 0                         // the last time slot in which a SYN cookie was sent, + 1
 g_tcp_scratch:  .skip T_SIZE
 g_tcbs:         .skip TCP_MAX_CONN * T_SIZE
 g_tcp_peer_max: .quad 0                         // records per peer, the cap in force

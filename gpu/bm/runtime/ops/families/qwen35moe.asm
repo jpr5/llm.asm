@@ -119,28 +119,60 @@ graph forward
   for L in nlayer
     norm in=x out=xn weight=attn_norm[L] eps=eps k=dim
     if (L + 1) % interval != 0
-      matmul w=wqkv[L] in=xn out=qkv
-      matmul w=wz[L] in=xn out=z
-      matmul w=walpha[L] in=xn out=a a3=gu    ; gu: scratch where a pack may
-                                              ; put alpha|beta for the delta
-      matmul w=wbeta[L] in=xn out=b
-      conv_l2 in=qkv out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd
-      delta in=q in2=k a3=v a4=a a5=b out=o w=ssm_a[L] w2=dt_bias[L] state=ss nqk=hk nv=hv dk=128 dv=128 m=vd
+      if serves(lane)                         ; (two branches side by side: neither needs anything of the other)
+        lane m=3
+        matmul w=wqkv[L] in=xn out=qkv
+        conv_l2 in=qkv out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd
+        lane m=4
+        matmul w=walpha[L] in=xn out=a a3=gu
+        matmul w=wbeta[L] in=xn out=b
+        lane m=3                              ; (the rule's launches are small, and z's product waits for memory)
+        delta in=q in2=k a3=v a4=a a5=b out=o w=ssm_a[L] w2=dt_bias[L] state=ss nqk=hk nv=hv dk=128 dv=128 m=vd
+        lane m=4
+        matmul w=wz[L] in=xn out=z
+        lane m=0
+      else
+        matmul w=wqkv[L] in=xn out=qkv
+        matmul w=wz[L] in=xn out=z
+        matmul w=walpha[L] in=xn out=a a3=gu    ; gu: scratch where a pack may
+                                                ; put alpha|beta for the delta
+        matmul w=wbeta[L] in=xn out=b
+        conv_l2 in=qkv out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd
+        delta in=q in2=k a3=v a4=a a5=b out=o w=ssm_a[L] w2=dt_bias[L] state=ss nqk=hk nv=hv dk=128 dv=128 m=vd
+      end
       gated_norm in=o in2=z out=og w=ssm_norm[L] eps=eps hdim=128 m=vd
       matmul w=ssm_out[L] in=og out=x add=1
     else
+      if serves(lane)
+        lane m=3
+      end
       matmul w=wq[L] in=xn out=qkv
+      if serves(lane)
+        lane m=4
+      end
       matmul w=wk[L] in=xn out=k
       matmul w=wv[L] in=xn out=v
+      if serves(lane)
+        lane m=0
+      end
       rope_kv in=qkv in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot kvstride=MAXSEQ*hd*kvb eps=eps flags=27
       attention in=q in2=qkv a3=asc out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb flags=26
       matmul w=wo[L] in=og out=x add=1
     end
     norm in=x out=xn weight=post_norm[L] eps=eps k=dim
+    if serves(lane)
+      lane m=3
+    end
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
     moe_glu in=xn in2=rt out=o a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
+    if serves(lane)
+      lane m=4
+    end
     ffn_glu w=wgs[L] w1=wus[L] in=xn out=sw a3=gu m=sff k=dim
     matmul w=wds[L] in=sw out=og
+    if serves(lane)
+      lane m=0
+    end
     gate_add in=og in2=xn a3=o out=x w=wsg[L] k=dim   ; every read of xn before x moves
   end
 end

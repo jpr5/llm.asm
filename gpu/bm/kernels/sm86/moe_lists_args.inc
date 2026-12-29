@@ -547,6 +547,15 @@ x_ml_glu:
     je .gvmx
     cmp dword [rbx+OPA_WT2],WT_Q4_0
     je .gv4
+%ifdef SASS_SM120
+    call ml_even
+    jz .gvn
+    mov eax,[rel xev_warps88]
+    mov [rel xm_ev],eax
+    QNEW k_x_ge_q80, 88, 0x400, 128, 0, 0
+    jmp .gvt
+.gvn:
+%endif
     call x_new
     jz .gvo
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
@@ -591,6 +600,22 @@ x_ml_glu:
 ; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's and _nv's warps take as many as
 ; a_xwv_even gives them, over all routes
 .gvgrid:
+%ifdef SASS_SM120
+    mov r9d,[rel xm_ev]
+    test r9d,r9d
+    jz .gvfix
+    mov dword [rel xm_ev],0
+    push rdi
+    lea rdi,[r15+256]
+    mov eax,ecx
+    mov r8d,[rbx+MOA_USED]
+    imul r8d,[rbx+OPA_ROWS]
+    call x_even
+    pop rdi
+    mov ecx,eax
+    jmp .gvg
+.gvfix:
+%endif
     cmp dword [rbx+OPA_WT2],WT_NVFP4
     je .gvev
     cmp dword [rbx+OPA_WT2],WT_Q4_0
@@ -1085,6 +1110,31 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     XLDB
     mov [rdi+0x198],eax
     mov dword [rdi+0x1b0],0             ; the input row is the token's
+%ifdef SASS_SM120
+    call ml_even
+    jz .nev
+    cmp dword [rbx+OPA_WT],WT_Q4_K      ; (k_x_ge_q4kg)
+    jne .nev
+    mov eax,[rel xev_warps96]
+    mov [rel xm_ev],eax
+.nev:
+%endif
     mov ecx,r13d
     call x_ml_glu.gvgrid
     jmp x_ml_glu.act
+%ifdef SASS_SM120
+; ml_even(rbx = OPA) -> ZF clear: Gemma 4's few tokens' products in even shares of the rows (x_neww)
+ml_even:
+%ifdef XEV_OFF
+    cmp eax,eax
+    ret
+%endif
+    cmp dword [rel g_arch_buf+4],'a4'
+    je x_neww
+    cmp eax,eax
+    ret
+section .bss
+alignb 4
+xm_ev:          resd 1                  ; warps an SM of the launch whose grid comes next, 0: 16 rows a CTA
+section .text
+%endif

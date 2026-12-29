@@ -170,6 +170,16 @@ ops_begin:
     xor eax,eax
     cmp qword [rel enc_prof_buf],0
     jne .lanes
+%ifdef LANES_BW
+    extern g_fam_turn
+    cmp qword [rel g_fam_turn],0        ; (a card in confidential mode runs a graph as one chain: enc_turn)
+    jne .lanes
+    cmp dword [rel ops_ctx+OC_SMS],82   ; the card that has run branches, an RTX PRO 4500, or a test
+    je .ran
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jz .lanes
+.ran:
+%endif
     mov ecx,[rel ops_lanes_off]         ; 1: a chunk's graph has none, 2: none has
     add ecx,edx
     cmp ecx,2
@@ -179,11 +189,21 @@ ops_begin:
     mov [rel g_lanes_ok],eax
     ret
 
-; lane_call(rdi = OP_LANE's OPA) -> rax 0
+; lane_call(rdi = OP_LANE's OPA) -> rax 0.  Lanes 3 and 4 are 1 and 2 on Blackwell alone (LANES_BW): branches that
+; no other card has run side by side
 lane_call:
     xor eax,eax
     cmp dword [rel g_lanes_ok],0
     je .r
+    mov ecx,[rdi+OPA_M]
+    cmp ecx,2
+    jbe .known
+%ifndef LANES_BW
+    ret
+%endif
+    sub ecx,2
+    mov [rdi+OPA_M],ecx
+.known:
 %ifdef OPS_SLOTS
     cmp dword [rel enc_side],0          ; (the lanes are requests': a model's own branches are one after the other)
     jne .r
@@ -589,6 +609,26 @@ opa_reads:
 ; ready_inputs(rdi = OPA, rsi = row) -> rax 0 | -1: IN in the form the row
 ; reads; every other input slot f32 (held producers emitted)
 ready_inputs:
+%ifdef LANES_BW                         ; who owns the scratch depends on the lane: the call's, from here on.  A held producer
+    push rdi                            ; goes out in its own, and then the input is looked at once more
+    push rsi
+    sub rsp,8
+.lane:
+    mov eax,[rel g_call_lane]
+    call lane_go
+    mov rdi,[rsp+16]
+    mov rsi,[rsp+8]
+    call .form
+    test rax,rax
+    jnz .lr
+    mov ecx,[rel g_call_lane]
+    cmp ecx,[rel enc_lane]
+    jne .lane
+.lr:
+    add rsp,24
+    ret
+.form:
+%endif
     push rbx
     push r12
     mov r12,rdi
@@ -1673,7 +1713,15 @@ ops_ctx:        resb OC_SIZE
 g_acts:         resb MAX_ACTS * AC_SIZE
 alignb 16
 %ifdef OPS_LANES
+%ifdef LANES_BW                         ; (Blackwell: written tokens alone)
+section .data
+align 4
+ops_lanes_off:  dd 1
+section .bss
+alignb 16
+%else
 ops_lanes_off:  resd 1                  ; 1: in a prompt's chunk every launch after the one before it, 2: always
+%endif
 g_lanes_ok:     resd 1                  ; the graph being recorded may have lanes
 ops_lane:
 g_lane:         resd 1                  ; the lane of the calls from here on

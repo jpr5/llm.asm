@@ -291,7 +291,7 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if (pred or "").endswith(("_nb", "_nb_g")):     # for cards that have run them (x_newb), and a Spark's GPU never takes them
+        if (pred or "").endswith(("_nb", "_nb_g", "_nw")):     # for cards that have run them (x_newb, x_neww), and a Spark's GPU never takes them
             continue
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]

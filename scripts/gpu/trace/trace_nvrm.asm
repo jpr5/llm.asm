@@ -353,10 +353,17 @@ gpu_submit_compute:
     pop rbx
     ret
 
-; walk(rdi = root QMD): record each QMD and its cbuf0 along DEP0, then the releases
+; walk(rdi = root QMD): record each QMD and its cbuf0 along DEP0, then the releases.
+; SM120: along the v05 forms' dependents, two of them where branches run side by side
+; (qmd3_dag.inc): the first branch, the second, then what counts for both; the record's
+; dword at 4 says which branch a launch is in (1, 2; 0: none)
 walk:
     push rbx
     push r12
+    push r13
+    push r14
+    xor r13d,r13d                       ; the branch
+    xor r14d,r14d                       ; the second one's first, while the first runs
     mov rbx,rdi
 %ifdef SASS_SM120
     sub rbx,1024                        ; SM120: the root is a v05 shadow at
@@ -377,6 +384,7 @@ walk:
     call tdata
 %endif
     mov byte [rel rec],'L'
+    mov [rel rec+4],r13d
     mov [rel rec+8],rbx
     lea rsi,[rel rec]
     mov edx,16
@@ -426,6 +434,38 @@ walk:
     inc r12d
     cmp r12d,100000
     jae .r
+%ifdef SASS_SM120
+    movzx eax,word [rbx+1024+42]        ; a byte a dependent: enable, action << 1, prefetch << 4
+    test eax,1
+    jz .r
+    mov ecx,eax
+    shr ecx,1
+    and ecx,7
+    cmp ecx,1                           ; it starts it
+    je .deps
+    test r14,r14                        ; it counts for it: the other branch first
+    jz .deps
+    mov rbx,r14
+    xor r14d,r14d
+    mov r13d,2
+    jmp .l
+.deps:
+    cmp ecx,1
+    je .same
+    xor r13d,r13d
+.same:
+    test eax,1 << 8
+    jz .dep0
+    mov r14d,[rbx+1024+52]
+    shl r14,8
+    sub r14,1024
+    mov r13d,1
+.dep0:
+    mov eax,[rbx+1024+48]
+    shl rax,8
+    lea rbx,[rax-1024]
+    jmp .l
+%else
 %ifdef QMD_V02
     mov eax,[rbx+4*4]
     test eax,1 << 13
@@ -438,7 +478,10 @@ walk:
     shl rax,8
     mov rbx,rax
     jmp .l
+%endif
 .r:
+    pop r14
+    pop r13
     pop r12
     pop rbx
     ret

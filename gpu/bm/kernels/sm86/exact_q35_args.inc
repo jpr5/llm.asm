@@ -881,6 +881,36 @@ X35_GLU a_x35_glubl, k_x_gl_q4k, 254, 4, 0
 X35_GLU a_x35_glubq8l, k_x_gl_q80, 254, 5, 0
 X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
+%ifdef SASS_SM120
+; one token's gate and up in one launch, in even shares of the rows (k_x_ge_q80, exact_moe_args.inc x_even)
+a_x35_glu1e:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    mov rax,[rbx+OPA_W]
+    xor r8d,r8d
+    call x35_glu_bank
+    mov dword [rdi+0x198],32
+    mov dword [rdi+0x1a8],1
+    mov dword [rdi+0x1ac],0
+    mov qword [rdi+0x1b0],0
+    mov rax,[rbx+OPA_W1]                ; up: the rows from M on
+    mov [rdi+0x1c0],rax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x1b8],eax
+    add eax,eax
+    mov [rdi+0x188],eax
+    mov r8d,1
+    mov r9d,[rel xev_warps88]
+    call x_even
+    mov rcx,r13
+    QG rcx, eax, 1, 1
+    jmp x35_glu_mul
+%endif
+
 ; the last launch of either: k_x_swiglu (the writers' frame)
 x35_glu_mul:
 %ifdef SASS_SM120

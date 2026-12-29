@@ -33,6 +33,12 @@ default rel
 %include "ops.inc"
 %include "nvrm_consts.inc"
 
+%ifdef OPS_DRAFT
+%define ENC_FORKS                       ; branches side by side (qmd3_forks.inc): with drafting's lanes, or
+%elifdef OPS_LANES
+%define ENC_FORKS                       ; ... by themselves (Blackwell: qmd3_dag.inc)
+%endif
+
 ; QMD_V02 (scripts/gpu/ops_sm70.sh): the same encoder for Volta GV100 (QMD
 ; v02_02, kernels/sm70/dense's nvrm_consts.inc): compute class C3C0 and
 ; GPFIFO C36F have the methods below at the same offsets, but the signalling
@@ -298,7 +304,7 @@ enc_begin:
     mov [rdi+GRA_DYN],edx
     mov dword [rdi+GRA_N],0
     mov dword [rdi+GRA_WFI],0
-%ifdef OPS_DRAFT
+%ifdef ENC_FORKS
     mov dword [rdi+GRA_LANES],0
     mov dword [rel enc_lane],0
     mov dword [rel enc_forks],0
@@ -328,7 +334,7 @@ enc_slot:
 .ok:
     mov [rel g_cur_next],edx
     add [rcx+GRA_N],edi
-%ifdef OPS_DRAFT
+%ifdef ENC_FORKS
     lea rcx,[rel g_slot_lane]           ; (qmd3_forks.inc)
     push rax
     mov dl,[rel enc_lane]
@@ -519,7 +525,7 @@ enc_end:
 %endif
     cmp dword [rbx+GRA_DYN],0
     jne .linked
-%ifdef OPS_DRAFT
+%ifdef ENC_FORKS
     cmp dword [rel enc_forks],0
     je .chain
     call enc_end_forks
@@ -631,7 +637,7 @@ stream:
 ; for its tail (and so for every segment before it)
 enc_run:
     cmp qword [rel g_stamps],0
-%ifdef OPS_DRAFT
+%ifdef ENC_FORKS
     je .plain
     cmp dword [rdi+GRA_LANES],0         ; (no launch of a lane has a launch before it that
     je .prof                            ; its time could count from)
@@ -1100,6 +1106,8 @@ enc_flush:
 %ifdef OPS_SLOTS
 %include "encoders/qmd3_side.inc"
 %endif
+%elifdef ENC_FORKS
+%include "encoders/qmd3_dag.inc"
 %endif
 
 enc_cur_graph:
@@ -1112,7 +1120,7 @@ enc_split_at:   dd 24                   ; launches of a dynamic graph's first se
 enc_row_cfg:    dd 0
 enc_row_pf:     dd 0
 enc_row_op:     dd 0                    ; the op of the row being written (a profile's record)
-%ifdef OPS_DRAFT
+%ifdef ENC_FORKS
 global enc_lane, enc_forks
 global dev_of
 enc_lane:       dd 0                    ; the lane of the launches asked for from now on

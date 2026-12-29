@@ -985,7 +985,13 @@ XGVR k_x_ge_q6k, 4, 2, 1
 XGVR k_x_gr_q80s, 0, 3
 %endif
 XGVR k_x_gr_q4kg, 3, 2
+%ifndef XGE_NO_Q4KG                     ; (Blackwell's pack alone: exact_code.inc)
+XGVR k_x_ge_q4kg, 3, 2, 1
+%endif
 XGVR k_x_gr_iq4xs, 5, 2
+%ifndef XGE_NO_Q4KG
+XGVR k_x_ge_iq4xs, 5, 2, 1
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_cvg_iq4xs: k_x_cvf_iq4xs (exact_q4.inc: its bank, grid, block and bytes) by

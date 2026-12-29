@@ -20,7 +20,7 @@ import gguf_to_asmbin as g2a  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
        '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_q35.inc"\n'
-       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n')
+       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "gate120.inc"\n')
 
 
 def quant_rows(L, X):
@@ -171,6 +171,12 @@ def t_gemv(K, L, rng):
             K.launch(kn, ((M + 15) // 16, used, B), 128, p.bytes(), mem)
             ok &= xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (kn, M, Kd, B, E, used, xmode, add),
                                mem.get(Y, np.float32, B * used * M), want)
+        for rows in (1, 3, 7) if typ == "q4" else ():           # (a warp's rows from the launch: exact_moe_args.inc x_even)
+            Y = mem.put(c.y0)
+            p.q(0x160, Y).d(0x1bc, rows)
+            K.launch("k_x_ge_q4kg", ((M + 4 * rows - 1) // (4 * rows), used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("k_x_ge_q4kg, %d rows a warp, M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (rows, M, Kd, B, E, used, xmode, add),
+                               mem.get(Y, np.float32, B * used * M), want)
     return ok
 
 
@@ -191,6 +197,12 @@ def t_pair(K, L, rng):
             K.launch(kn, ((2 * M + 15) // 16, used, B), 128, p.bytes(), mem)
             ok &= xtest.report("%s gate|up M=%d K=%d B=%d E=%d used=%d" % (kn, M, Kd, B, E, used), mem.get(Y, np.float32, B * used * 2 * M),
                                np.concatenate([c.want(0), d.want(0)], 1).ravel())
+        for rows in (1, 2, 5):
+            Y = mem.zeros(4 * B * used * 2 * M, 0xA5)
+            p.q(0x160, Y).d(0x1bc, rows)
+            K.launch("k_x_ge_q4kg", ((2 * M + 4 * rows - 1) // (4 * rows), used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("k_x_ge_q4kg gate|up, %d rows a warp, M=%d K=%d B=%d E=%d used=%d" % (rows, M, Kd, B, E, used),
+                               mem.get(Y, np.float32, B * used * 2 * M), np.concatenate([c.want(0), d.want(0)], 1).ravel())
     return ok
 
 
@@ -500,14 +512,16 @@ def t_gate(K, L, rng):
     import ctypes
     L.ref_exp.restype, L.ref_exp.argtypes = ctypes.c_double, [ctypes.c_double]
     ok = True
-    for M, B, big in [(256, 3, 1), (768, 2, 30), (512, 4, 200), (256, 12, 1500), (256, 12, 160)]:      # the last: past the ends of exp's range
+    for M, B, big, name in [(256, 3, 1, "k_x_gate_add"), (768, 2, 30, "k_x_gate_add"), (512, 4, 200, "k_x_gate_add"),
+                            (256, 12, 1500, "k_x_gate_add"), (256, 12, 160, "k_x_gate_add"),       # the last: past the ends of exp's range
+                            (2048, 1, 1, "k_x_gate_add1"), (2048, 3, 30, "k_x_gate_add1"), (2048, 5, 400, "k_x_gate_add1")]:
         w = (rng.standard_normal(M) * big / 16).astype(np.float32)
         x, a0, a3, o = (rng.standard_normal((B, M)).astype(np.float32) for _ in range(4))
         mem = xemu.Memory()
         O = mem.put(o)
         p = (xemu.Params().q(0x160, mem.put(w)).q(0x168, mem.put(x)).q(0x170, mem.put(a0)).q(0x178, mem.put(a3))
              .q(0x180, O).d(0x188, M))
-        K.launch("k_x_gate_add", (B, 1, 1), 256, p.bytes(), mem, shmem=0x400)
+        K.launch(name, (B, 1, 1), 256, p.bytes(), mem, shmem=0x400)
         want = np.zeros((B, M), np.float32)
         for b in range(B):
             r = np.ascontiguousarray(x[b])
@@ -515,7 +529,7 @@ def t_gate(K, L, rng):
             gs = cut(1.0 / (L.ref_exp(-float(d)) + 1.0))
             for i in range(M):
                 want[b, i] = np.float32(o[b, i] + fma32(gs, a0[b, i], a3[b, i]))
-        ok &= xtest.report("gate_add K=%d B=%d" % (M, B), mem.get(O, np.float32, B * M), want.ravel())
+        ok &= xtest.report("%s K=%d B=%d" % (name[4:], M, B), mem.get(O, np.float32, B * M), want.ravel())
     return ok
 
 

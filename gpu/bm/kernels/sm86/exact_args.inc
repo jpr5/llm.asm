@@ -98,7 +98,17 @@ pack_forms_alloc:
 .q8e:
     ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]; Gemma's
     ; and Inkling's twice (a branch has the second half: runtime/ops/graph.asm "Lanes")
-%ifdef OPS_DRAFT
+%ifdef OPS_LANES                        ; (Blackwell's build: Qwen's mixtures too)
+    cmp dword [rel g_arch_buf],'gemm'
+    je .q8e2
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je .q8e2
+    cmp dword [rel g_arch_buf+4],'4exp'
+    jne .q8e1
+.q8e2:
+    add r12d,r12d
+.q8e1:
+%elifdef OPS_DRAFT
     cmp dword [rel g_arch_buf],'gemm'
     je .q8e2
     cmp dword [rel g_arch_buf],'inkl'
@@ -231,12 +241,17 @@ a_x_norm_q:
     mov [rcx+18*4],eax                  ; block = 32 W
     ret
 
-%ifndef X_NO_KEEP
 ; k_x_norm_f, _qf (exact_gptoss.inc): sixteen warps a row
+%ifndef X_NO_KEEP
 a_x_norm_f:
     call a_x_norm
     mov dword [rcx+18*4],(512 << 16) | X_QMD_VERSION
     jmp x_norm_1n
+%define X_NORM_QF
+%elifdef SASS_SM120
+%define X_NORM_QF                       ; (a written token's: new120_rows.inc)
+%endif
+%ifdef X_NORM_QF
 a_x_norm_qf:
     call a_x_norm_q
 x_norm_1n:
@@ -817,7 +832,7 @@ p_x_norm16:                             ; k_x_norm_16: whole 512s
     ret
 %endif
 %endif
-%ifndef X_NO_KEEP
+%ifdef X_NORM_QF
 p_x_norm_f:                             ; k_x_norm_f, _qf: 96 blocks of 32 at most
     xor eax,eax
     cmp dword [rdi+OPA_K],3072

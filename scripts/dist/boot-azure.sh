@@ -66,7 +66,7 @@ need_tool az "the Azure CLI"
 need_tool openssl
 need_tool ssh-keygen
 : "${MYIP:=$(curl -fsS --retry 5 --retry-all-errors https://checkip.amazonaws.com)}"
-N="$(safe "$PROJECT")-boot-$(date +%s)-$$"
+N="$(safe "$PROJECT")-boot-$(date +%s)-$(openssl rand -hex 6)"      # (jobs on several runners start at one second)
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 az_() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
 
@@ -79,7 +79,7 @@ cleanup() {
 		az_ ${t%%:*} delete -g "$RG" -n "${t#*:}" -o none 2>/dev/null
 	done
 	az_ disk delete -g "$RG" -n "$N-os" --yes -o none 2>/dev/null
-	left=$(az_ resource list -g "$RG" --query "[?starts_with(name, '$N')].id" -o tsv 2>/dev/null)
+	left=$(az_ resource list -g "$RG" --query "[?starts_with(name, '$N')].id" -o tsv) || left="Azure does not say what is left of $N in $RG"
 	[ -z "$left" ] || { say "::error::left behind: $left"; return 1; }
 	return 0
 }

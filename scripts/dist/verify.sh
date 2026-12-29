@@ -45,8 +45,18 @@ else
 	IDARGS="--certificate-identity-regexp $CERT_IDENTITY_REGEXP --certificate-oidc-issuer $CERT_ISSUER"
 fi
 
+# blob BUNDLE FILE IDENTITY...: cosign's status alone doesn't do, it has to say that it verified the file
+blob() {
+	_b=$1 _f=$2; shift 2
+	if [ -n "$DRY_RUN" ]; then run cosign verify-blob --bundle "$_b" "$@" "$_f"; return; fi
+	_said=$(cosign verify-blob --bundle "$_b" "$@" "$_f" 2>&1) || { printf '%s\n' "$_said" >&2; die "$_f: not signed by the expected signer"; }
+	printf '%s\n' "$_said" | grep -qx 'Verified OK' || { printf '%s\n' "$_said" >&2; die "$_f: cosign did not say that it verified it"; }
+	say "$_f: signature ok"
+}
+
 if [ "$MODE" = raw ]; then
 	F=$1
+	case $F in -*) F="./$F" ;; esac     # (or a tool below would take it for an option)
 	[ -f "$F" ] || die "no such file: $F"
 	[ -f "$F.sha256" ] || die "no $F.sha256 beside the image"
 	WANT=$(cut -d ' ' -f 1 < "$F.sha256")
@@ -56,13 +66,13 @@ if [ "$MODE" = raw ]; then
 	if [ -f "$F.sigstore.json" ]; then
 		need_tool cosign
 		# shellcheck disable=SC2086
-		run cosign verify-blob --bundle "$F.sigstore.json" $IDARGS "$F"
+		blob "$F.sigstore.json" "$F" $IDARGS
 	elif [ -f "$F.sha256.sigstore.json" ]; then
 		need_tool cosign
 		_n=$(sed -n '1s/^[0-9a-f]*  //p' "$F.sha256")
 		[ "$_n" = "$(basename "$F")" ] || die "$F.sha256 is the checksum of $_n"     # (another image of the same signer)
 		# shellcheck disable=SC2086
-		run cosign verify-blob --bundle "$F.sha256.sigstore.json" $IDARGS "$F.sha256"
+		blob "$F.sha256.sigstore.json" "$F.sha256" $IDARGS
 	elif [ "${CHECKSUM_ONLY:-}" = 1 ]; then
 		say "$F: no signature bundle ($F.sigstore.json) beside it: checksum only, which does not show who made it"
 	else
@@ -72,6 +82,7 @@ if [ "$MODE" = raw ]; then
 fi
 
 REF=$1
+case $REF in ""|-*|*[!A-Za-z0-9:/@._-]*) die "'$REF' is no image reference" ;; esac
 need_tool cosign
 : "${VERIFY_WAIT:=0}" "${VERIFY_BACKOFF:=5}"
 case $VERIFY_WAIT$VERIFY_BACKOFF in *[!0-9]*) die "VERIFY_WAIT and VERIFY_BACKOFF are whole seconds" ;; esac

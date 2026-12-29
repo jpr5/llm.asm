@@ -12,7 +12,7 @@ if [ -n "$(get image)" ]; then
 	echo "run $RUN already has an image: ./6-cleanup.sh --keep-bucket, then this script, for a new one" >&2; exit 1
 fi
 if [ -z "$RUN" ]; then
-	RUN=$(date -u +%Y%m%d-%H%M%S)
+	RUN=$(new_run)
 	put run "$RUN"
 	GS="gs://$BUCKET/$PREFIX/$RUN"
 fi
@@ -32,6 +32,7 @@ if [ -n "$MODEL" ]; then
 		echo "model already in the bucket: gs://$BUCKET/$MODEL_OBJECT"
 	else
 		gcloud storage cp "$MODEL" "gs://$BUCKET/$MODEL_OBJECT"
+		put model-uploaded "$MODEL_OBJECT"
 	fi
 fi
 if [ -z "$MODEL_OBJECT" ] || ! exists object "gs://$BUCKET/$MODEL_OBJECT"; then

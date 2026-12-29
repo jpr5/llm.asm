@@ -64,12 +64,15 @@ REPO=$(cd "$HERE/../../.." && pwd)
 STATE="$HERE/.state"                            # names of what was created, one file each
 OUT="$HERE/out"
 mkdir -p "$STATE" "$OUT"
+chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
 
 put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
 get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
 del() { rm -f "${STATE:?}/${1:?}"; }
 need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
 
+# new_run: a run id that no other run has, whoever starts one at the same second
+new_run() { printf '%s-%s\n' "$(date -u +%Y%m%d-%H%M%S)" "$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; }
 # one run id from 1-upload-source.sh until 6-cleanup.sh; every name derives from it
 RUN=$(get run)
 GS="gs://$BUCKET/$PREFIX/$RUN"
@@ -102,6 +105,19 @@ exists() {
 	bucket) gcloud storage buckets describe "gs://$1" --format='value(name)' >/dev/null 2>&1 ;;
 	object) gcloud storage objects describe "$1" --format='value(name)' >/dev/null 2>&1 ;;
 	esac
+}
+# gone KIND NAME [flags]: does Google Cloud say that it does not exist? Any other failure to
+# find it (a login that ran out, no connection) is no such answer
+gone() {
+	_kind=$1; shift
+	case "$_kind" in
+	instance) set -- compute instances describe "$@" ;;
+	image) set -- compute images describe "$@" ;;
+	firewall) set -- compute firewall-rules describe "$@" ;;
+	bucket) set -- storage buckets describe "gs://$1" ;;
+	esac
+	_say=$(gcloud "$@" --format='value(name)' 2>&1 >/dev/null) && return 1
+	printf '%s\n' "$_say" | grep -qiE 'not found|was not found|404'
 }
 # limit flags for an instance: Compute Engine deletes it after $MAX_RUN whatever this machine does
 limit_flags() {

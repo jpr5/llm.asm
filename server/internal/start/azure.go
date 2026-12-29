@@ -16,9 +16,17 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// azure: one resource group per server, with everything in it. The group's name is
-// the server's, and its tag says that start made it.
+// azure: one resource group per server, with everything in it. Its tags say which start made
+// it. Its name has that start's number too: "az group create" takes a group that is there for its own.
 type azure struct{}
+
+// AzureGroup is the name of the server's resource group.
+func (s *Server) AzureGroup() string {
+	if len(s.Run) < 16 { // (made by a release without numbers)
+		return s.Name
+	}
+	return s.Name + "-" + s.Run[:16]
+}
 
 func (azure) ID() string    { return "azure" }
 func (azure) Title() string { return "Azure" }
@@ -148,7 +156,7 @@ func (azure) Create(s *Server, init string) ([][]string, error) {
 	cmd := func(a ...string) []string {
 		return append(append([]string{"az"}, a...), "--subscription", s.Account, "-o", "none")
 	}
-	vm := []string{"vm", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region, "--size", s.Size, "--nsg", s.Name, "--public-ip-sku", "Standard", "--storage-sku", "StandardSSD_LRS",
+	vm := []string{"vm", "create", "-g", s.AzureGroup(), "-n", s.Name, "-l", s.Region, "--size", s.Size, "--nsg", s.Name, "--public-ip-sku", "Standard", "--storage-sku", "StandardSSD_LRS",
 		"--security-type", "ConfidentialVM", "--os-disk-security-encryption-type", "VMGuestStateOnly", "--enable-vtpm", "true"}
 	// az wants an ssh key for every Linux machine. Neither has a user to log in as, and the
 	// key's private half is gone already.
@@ -165,16 +173,16 @@ func (azure) Create(s *Server, init string) ([][]string, error) {
 		vm = append(vm, "--enable-secure-boot", "true", "--image", "Canonical:ubuntu-24_04-lts:cvm:latest", "--custom-data", init, "--admin-username", "tie")
 	}
 	cmds := [][]string{
-		cmd("group", "create", "-n", s.Name, "-l", s.Region, "--tags", Tag+"="+s.Name),
-		cmd("network", "nsg", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region),
-		cmd("network", "nsg", "rule", "create", "-g", s.Name, "--nsg-name", s.Name, "-n", "tie", "--priority", "1000", "--direction", "Inbound", "--access", "Allow",
+		cmd("group", "create", "-n", s.AzureGroup(), "-l", s.Region, "--tags", Tag+"="+s.Name, RunTag+"="+s.Run),
+		cmd("network", "nsg", "create", "-g", s.AzureGroup(), "-n", s.Name, "-l", s.Region),
+		cmd("network", "nsg", "rule", "create", "-g", s.AzureGroup(), "--nsg-name", s.Name, "-n", "tie", "--priority", "1000", "--direction", "Inbound", "--access", "Allow",
 			"--protocol", "Tcp", "--source-address-prefixes", s.Allow, "--destination-port-ranges", strconv.Itoa(s.Port())),
 		cmd(vm...),
 	}
 	if s.OffAfter > 0 {
-		cmds = append(cmds, cmd("vm", "auto-shutdown", "-g", s.Name, "-n", s.Name, "--time", offAt(s).UTC().Format("1504")))
+		cmds = append(cmds, cmd("vm", "auto-shutdown", "-g", s.AzureGroup(), "-n", s.Name, "--time", offAt(s).UTC().Format("1504")))
 	}
-	return append(cmds, cmd("vm", "boot-diagnostics", "enable", "-g", s.Name, "-n", s.Name)), nil
+	return append(cmds, cmd("vm", "boot-diagnostics", "enable", "-g", s.AzureGroup(), "-n", s.Name)), nil
 }
 
 // throwaway is the public half of a new ssh key whose private half is not kept.
@@ -192,11 +200,11 @@ func throwaway() (string, error) {
 
 func (azure) Address(ctx context.Context, r *Runner, s *Server) (string, error) {
 	var ips []struct{ IPAddress string }
-	if err := r.JSON(ctx, &ips, "az", "network", "public-ip", "list", "-g", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
+	if err := r.JSON(ctx, &ips, "az", "network", "public-ip", "list", "-g", s.AzureGroup(), "--subscription", s.Account, "-o", "json"); err != nil {
 		return "", err
 	}
 	var vm struct{ VMID string }
-	if err := r.JSON(ctx, &vm, "az", "vm", "show", "-g", s.Name, "-n", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
+	if err := r.JSON(ctx, &vm, "az", "vm", "show", "-g", s.AzureGroup(), "-n", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
 		return "", err
 	}
 	if vm.VMID == "" {
@@ -212,7 +220,7 @@ func (azure) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 }
 
 func (azure) Console(ctx context.Context, r *Runner, s *Server) string {
-	b, _ := r.Run(ctx, "az", "vm", "boot-diagnostics", "get-boot-log", "-g", s.Name, "-n", s.Name, "--subscription", s.Account)
+	b, _ := r.Run(ctx, "az", "vm", "boot-diagnostics", "get-boot-log", "-g", s.AzureGroup(), "-n", s.Name, "--subscription", s.Account)
 	var text string // az gives it as one JSON string, with the unused end of the buffer
 	if json.Unmarshal(b, &text) != nil {
 		text = string(b)
@@ -222,40 +230,54 @@ func (azure) Console(ctx context.Context, r *Runner, s *Server) string {
 
 // Left: the group and what is in it.
 func (azure) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
+	var gs []struct {
+		Name string
+		Tags map[string]string
+	}
+	if err := r.Must(ctx, &gs, "az", "group", "list", "--tag", Tag+"="+s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
+		return nil, err
+	}
+	o, plain, items := owners{s: s}, false, []Item{}
+	for _, g := range gs {
+		plain = plain || g.Name == s.Name
+		if !o.ours("resource group", g.Tags[Tag], g.Tags[RunTag]) {
+			continue
+		}
+		items = append(items, Item{Kind: "resource group", Name: g.Name})
+		var in []struct{ Name, Type string }
+		if err := r.Must(ctx, &in, "az", "resource", "list", "-g", g.Name, "--subscription", s.Account, "-o", "json"); err != nil {
+			return nil, err
+		}
+		for _, i := range in {
+			items = append(items, Item{Kind: "in it: " + i.Type[strings.LastIndex(i.Type, "/")+1:], Name: i.Name})
+		}
+	}
+	if plain {
+		return o.end(items)
+	}
+	// a group with the server's name and without the mark
 	b, err := r.Run(ctx, "az", "group", "exists", "-n", s.Name, "--subscription", s.Account)
 	if err != nil {
 		return nil, err
 	}
 	switch strings.TrimSpace(string(b)) {
 	case "false":
-		return nil, nil
 	case "true":
+		o.ours("resource group", "", "")
 	default:
 		return nil, fmt.Errorf("az group exists: %q", b)
 	}
-	var g struct{ Tags map[string]string }
-	if err := r.JSON(ctx, &g, "az", "group", "show", "-n", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
-		return nil, err
-	}
-	if g.Tags[Tag] != s.Name {
-		return nil, fmt.Errorf("the resource group %s was not made by tie start (it has no tag %s=%s), so this program leaves it alone", s.Name, Tag, s.Name)
-	}
-	items := []Item{{Kind: "resource group", Name: s.Name}}
-	var in []struct{ Name, Type string }
-	if err := r.JSON(ctx, &in, "az", "resource", "list", "-g", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
-		return nil, err
-	}
-	for _, i := range in {
-		items = append(items, Item{Kind: "in it: " + i.Type[strings.LastIndex(i.Type, "/")+1:], Name: i.Name})
-	}
-	return items, nil
+	return o.end(items)
 }
 
 func (azure) Delete(s *Server, left []Item) [][]string {
-	if len(left) == 0 {
-		return nil
+	var out [][]string
+	for _, i := range left {
+		if i.Kind == "resource group" {
+			out = append(out, []string{"az", "group", "delete", "-n", i.Name, "--subscription", s.Account, "--yes"})
+		}
 	}
-	return [][]string{{"az", "group", "delete", "-n", s.Name, "--subscription", s.Account, "--yes"}}
+	return out
 }
 
 func (azure) List(ctx context.Context, r *Runner, s *Server) ([]Found, error) {
@@ -268,10 +290,11 @@ func (azure) List(ctx context.Context, r *Runner, s *Server) ([]Found, error) {
 	}
 	var out []Found
 	for _, g := range gs {
-		if g.Tags[Tag] != g.Name || CheckName(g.Name) != nil {
+		of := Server{Name: g.Tags[Tag], Run: g.Tags[RunTag]}
+		if g.Name != of.AzureGroup() || CheckName(of.Name) != nil {
 			continue
 		}
-		f := Found{Name: g.Name, Region: g.Location, State: "no machine"}
+		f := Found{Name: of.Name, Region: g.Location, State: "no machine"}
 		var vms []struct{ PowerState, PublicIPs string }
 		if err := r.JSON(ctx, &vms, "az", "vm", "list", "-d", "-g", g.Name, "--subscription", s.Account, "-o", "json"); err != nil {
 			return nil, err

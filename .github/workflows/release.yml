@@ -563,12 +563,23 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-numpy
           sh scripts/dist/fetch-weights.sh "$ROW"
 
+      # The digest that an earlier attempt of this run pushed, as its build gave it. Only this
+      # run's jobs can write its artifacts; the registry's tags and labels others can too
+      - name: What an earlier attempt pushed
+        if: github.run_attempt > 1 && needs.plan.outputs.dry != 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: pushed-${{ matrix.kind }}-${{ matrix.row }}${{ matrix.attest }}
+          path: pushed          # (nothing there: no failure)
+
       - name: Build and push the version tag (tie build --row)
+        env:
+          PUSHED_DIGEST: ${{ github.workspace }}/pushed/pushed-${{ matrix.kind }}-${{ matrix.row }}${{ matrix.attest }}/${{ matrix.kind }}.digest
         # Checks the model file, records its reference answer in exact mode
         # and writes the build manifest (/licenses/BUILD.JSON), then
         # build-push.sh. On a re-run the tag may exist: build-push.sh takes it
-        # up when an earlier attempt of this run pushed it or this ref's
-        # workflow signed it. --attest for a row of DIST_ATTEST_ROWS only: the
+        # up when it has the digest that an earlier attempt of this run wrote down, or
+        # this ref's workflow signed it. --attest for a row of DIST_ATTEST_ROWS only: the
         # ordinary server image carries no TPM code (docs/ATTESTATION.md)
         run: |
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
@@ -576,6 +587,16 @@ jobs:
           if [ "$ATTEST" = 1 ]; then set -- --attest; else set --; fi
           make tie
           build/tie build --row "$ROW" --form "$KIND" --push "$@"
+
+      - name: Write down what was pushed (for another attempt of this run)
+        if: needs.plan.outputs.dry != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pushed-${{ matrix.kind }}-${{ matrix.row }}${{ matrix.attest }}
+          path: build/dist/${{ matrix.row }}/${{ matrix.kind }}.digest
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
       - name: The image as it was built before (dry run, compare_ref)
         if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
@@ -953,14 +974,11 @@ jobs:
           IDENT="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           HAVE=$(sh scripts/ci/tag-digest.sh "$REPO:$TAG")
           if [ -n "$HAVE" ]; then
-            # a re-run: take the tag up only if this ref's workflow signed it, or
-            # an earlier attempt of this run made it (the label build.run of
-            # each platform's image) and did not get to sign it
+            # a re-run: take the tag up only if this ref's workflow signed it, or it is
+            # made of the very images whose digests this run's builds wrote down
             if ! cosign verify "$REPO@$HAVE" --certificate-identity-regexp "$IDENT" \
                    --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null; then
-              docker buildx imagetools inspect "$REPO@$HAVE" --format '{{json .Image}}' > image.json
-              jq -e --arg k "io.github.$OWNER.$PROJECT.build.run" --arg run "$SOURCE_URL/actions/runs/$GITHUB_RUN_ID" \
-                '[.[] | select(.config? and .os != "unknown") | .config.Labels[$k]] | length == 2 and all(. == $run)' image.json > /dev/null \
+              sh scripts/ci/index-of.sh "$REPO@$HAVE" "$(cat digest-amd64)" "$(cat digest-arm64)" \
                 || { echo "::error::$REPO:$TAG exists and is not this release's: a version tag is not moved"; exit 1; }
             fi
             echo "DIGEST=$HAVE" >> "$GITHUB_ENV"; exit 0
@@ -968,6 +986,9 @@ jobs:
           docker buildx imagetools create -t "$REPO:$TAG" "$REPO@$(cat digest-amd64)" "$REPO@$(cat digest-arm64)"
           DIGEST=$(sh scripts/ci/tag-digest.sh "$REPO:$TAG")
           [ -n "$DIGEST" ] || { echo "::error::$REPO:$TAG is not there after the push"; exit 1; }
+          # (the tag was read back from the registry: it has to be of this run's images)
+          sh scripts/ci/index-of.sh "$REPO@$DIGEST" "$(cat digest-amd64)" "$(cat digest-arm64)" ||
+            { echo "::error::$REPO:$TAG is not what this run pushed"; exit 1; }
           echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
       - name: AWS credentials for ECR Public
         if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
@@ -1200,6 +1221,16 @@ jobs:
             --expect-same /MODEL.BIN /LLM.CFG "/EFI/BOOT/$([ "$RAW_ARCH" = arm64 ] && echo BOOTAA64.EFI || echo BOOTX64.EFI)" \
             --markdown "$GITHUB_STEP_SUMMARY"
 
+      - name: Write down which image this is (for the cloud jobs)
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: made-${{ matrix.row }}-${{ matrix.arch }}${{ matrix.attest }}
+          path: build/dist/${{ matrix.row }}/raw/*.img.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
       - name: Sign (keyless, this run's identity)
         if: github.ref_type == 'tag'
         run: STEPS=sign sh scripts/dist/raw-image.sh "$ROW"
@@ -1269,10 +1300,16 @@ jobs:
         run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools dosfstools gdisk
+      - name: Which image this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: made-${{ matrix.row }}-${{ matrix.arch }}
+          path: made
       - name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MADE: made/${{ vars.DIST_PROJECT }}-${{ matrix.row }}-v${{ needs.plan.outputs.version }}-${{ matrix.arch }}.img.sha256
         run: sh scripts/dist/fetch-raw.sh "$ROW"
       - name: Made and signed by this run
         run: |
@@ -1388,6 +1425,16 @@ jobs:
 
       - name: Gzip
         run: STEPS=pack sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: Write down which image this is (for the cloud job)
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: made-${{ matrix.row }}-${{ matrix.family }}
+          path: build/dist/${{ matrix.row }}/gpu/*.img.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
       - name: Sign (keyless, this run's identity)
         if: github.ref_type == 'tag'
@@ -1822,10 +1869,16 @@ jobs:
         run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
+      - name: Which image this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: made-${{ matrix.row }}-${{ matrix.arch }}${{ matrix.attest }}
+          path: made
       - name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MADE: made/${{ vars.DIST_PROJECT }}-${{ matrix.row }}-v${{ needs.plan.outputs.version }}-${{ matrix.arch }}${{ matrix.attest }}.img.sha256
         run: sh scripts/dist/fetch-raw.sh "$ROW"
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -1886,10 +1939,16 @@ jobs:
         run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
+      - name: Which image this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: made-${{ matrix.row }}-${{ matrix.arch }}${{ matrix.attest }}
+          path: made
       - name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MADE: made/${{ vars.DIST_PROJECT }}-${{ matrix.row }}-v${{ needs.plan.outputs.version }}-${{ matrix.arch }}${{ matrix.attest }}.img.sha256
         run: sh scripts/dist/fetch-raw.sh "$ROW"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
@@ -1956,10 +2015,16 @@ jobs:
         run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG and NVIDIA's files)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
+      - name: Which image this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: made-${{ matrix.row }}-${{ matrix.family }}
+          path: made
       - name: The image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MADE: made/${{ vars.DIST_PROJECT }}-${{ matrix.row }}-v${{ needs.plan.outputs.version }}-amd64-${{ matrix.family }}.img.sha256
         run: sh scripts/dist/fetch-raw.sh "$ROW"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:

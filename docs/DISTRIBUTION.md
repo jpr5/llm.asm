@@ -474,7 +474,14 @@ registry.
 The cloud jobs (`ami`, `azure`, `gcp`) go on where they stopped:
 `publish-aws.sh`, `publish-azure.sh` and `publish-gcp.sh` take up an image of
 that name that was made of the same raw image (by its sha256), and refuse any
-other. `gpu-amis.yml` waits 15 minutes for the first instance type of a GPU
+other. They take the raw image from the draft release, and hold it to the sha256 that the
+job which built it wrote down as an artifact of the run (`made-ROW-ARCH`): a release's
+files can be exchanged, and another image of the release is signed too. What passes through a
+bucket has a key that no other run has (`dist/32 hex digits/NAME`). S3's SHA-256 of it, or
+Google's MD5, has to be the file's after the upload, and the object has to be the very same one after the
+import (when it was written; its generation); otherwise no AMI is registered, or the Google image gets neither its
+family, its description nor its users, and the object stays, because it is somebody else's. The snapshot or
+image that was made of it stays too, private: the log names it. `gpu-amis.yml` waits 15 minutes for the first instance type of a GPU
 family when there is no capacity; after that, run that boot job again with
 the button beside it.
 
@@ -487,27 +494,29 @@ later steps go on with that digest. `mirror.sh` already skips a mirror that
 holds it. The rule:
 
 1. every platform image behind the tag has this build's labels:
-   `org.opencontainers.image.revision` (the commit), `.version`, and
-   `LABEL_NS.model.sha256` (the weights just fetched), **and**
-2. either it was pushed by an earlier attempt of the same workflow run:
-   `build-push.sh` labels every image it pushes in GitHub Actions with
-   `LABEL_NS.build.run`, the run's URL
-   (`https://github.com/OWNER/REPO/actions/runs/RUN_ID`), and a re-run keeps
-   the run id; or its digest carries a valid cosign signature by this
+   `org.opencontainers.image.revision` (the commit), `.version`, `.ref.name` (the
+   tag), and `LABEL_NS.model.sha256` (the weights just fetched), **and**
+2. either its digest is the one that an earlier attempt of the same workflow run
+   wrote down: the job keeps the digest that its own build gave as an artifact of the
+   run, `pushed-KIND-ROW`, and `build-push.sh` gets it as `PUSHED_DIGEST`; or it
+   carries a valid cosign signature by this
    ref's release workflow (the workflow passes
    `CERT_IDENTITY_REGEXP` for exactly `release.yml@<this ref>`).
 
 Any other existing version tag is refused as before; `FORCE_TAG=1` still
-builds over it. Both checks read only what is in the registry:
-`docker buildx imagetools inspect` for the labels, `cosign verify` for the
-signature. The label can be written by anyone who can push to the
-repository, as can the image itself; the signature can only be made by the
-workflow. A re-run signs and attests the digest once more, so a digest
+builds over it. Labels can be written by anyone who can push to the
+repository, as can the image itself, so they never decide alone
+(`LABEL_NS.build.run`, the run's URL, is only there to be read); the artifact can only
+be written by the run's own jobs, and the signature only be made by the
+workflow. When a job stopped between its push and that artifact, the tag has
+neither: delete the tag, and run the job again. The import image is taken up when
+its index is made of the digests that the run's two builds wrote down
+(`scripts/ci/index-of.sh`), a GPU container by the same kind of artifact.
+A re-run signs and attests the digest once more, so a digest
 taken up after its signing step carries two signatures and two model
 attestations from the same identity.
 
-The 0.5.0 release predates this: the images it pushed have no
-`build.run` label, and a re-run of its jobs runs the scripts as they were at
+The 0.5.0 release predates this: a re-run of its jobs runs the scripts as they were at
 `v0.5.0`. Its `eval-qwen3-1.7b-q8_0` image was signed, so it is finished by
 hand with `promote.sh` (which verifies first), from a checkout with logins
 on both registries:
@@ -955,11 +964,12 @@ What to do, on `main`:
 What a user runs (the model pages have the full commands):
 
 ```bash
+install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=$(openssl rand -hex 32)" > ud.txt      # for you alone; delete it afterwards
 # Azure: the community gallery's public name is GALLERY
 az vm create -g tie -n tie --size Standard_D2pls_v7 --disk-controller-type NVMe \
   --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false \
-  --generate-ssh-keys --user-data ud.txt      # ud.txt: TIE_TOKEN=...
+  --generate-ssh-keys --user-data ud.txt
 # Google Cloud: the images' project is PROJECT
 gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
   --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project PROJECT \
@@ -1157,7 +1167,7 @@ cosign verify-blob --bundle $F.gz.sigstore.json $F.gz \
   --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gunzip $F.gz
-aws s3 cp $F s3://BUCKET/$F            # a bucket in the AMI's region
+aws s3 cp $F s3://BUCKET/$F            # a bucket in the AMI's region that nobody else writes to
 T=$(aws ec2 import-snapshot --disk-container "Format=RAW,UserBucket={S3Bucket=BUCKET,S3Key=$F}" \
   --query ImportTaskId --output text)
 aws ec2 describe-import-snapshot-tasks --import-task-ids $T \
@@ -2008,7 +2018,8 @@ Settled:
    `ec2:DescribeSnapshots` and the read-only checks in those three
    regions, `servicequotas:GetServiceQuota` on
    `ec2/L-0E3CBAB9` only (added 2026-12-03 for the quota check), the bucket's
-   `dist/` prefix, and `iam:PassRole` on `vmimport`. The `boot` job launches
+   `dist/` prefix (`s3:PutObject`, `s3:DeleteObject`, and `s3:GetObject`, with which `staged.py`
+   looks at what was uploaded), and `iam:PassRole` on `vmimport`. The `boot` job launches
    through the statement `BootRunInstance` (`ec2:RunInstances` in
    us-west-2), which names the instance types it may start: c7g.large,
    c7i.large, m7g.large and m7i.large (the last two added 2026-12-11 for

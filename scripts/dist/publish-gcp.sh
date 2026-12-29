@@ -37,7 +37,8 @@
 #
 # Run again after a failure it goes on where it stopped: an image of this name
 # whose description has this raw image's sha256 is taken up; any other is
-# refused. The upload is deleted when a step fails.
+# refused. The upload has a name of its own, is held to the archive's MD5 and to its
+# generation before the image gets that description, and is deleted when a step fails.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-gcp.sh [--dry-run] ROW"
 row "$1"
@@ -62,7 +63,8 @@ NAME=$(safe "$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX")
 [ "${#FAMILY}" -le 63 ] || die "family $FAMILY is longer than 63 characters"
 STATE="$WORK/publish"
 TAR="$STATE/$NAME.tar.gz"
-OBJ="gs://$BUCKET/dist/$NAME.tar.gz"
+# (a name of this run's own: two runs never share an object)
+OBJ="gs://$BUCKET/dist/$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')/$NAME.tar.gz"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
 HAVE=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(status,description)' 2>/dev/null) || HAVE=""
 case $HAVE in
@@ -111,15 +113,40 @@ if [ -n "$DRY_RUN" ]; then
 elif ! gcloud storage buckets describe "gs://$BUCKET" --project "$GCP_PROJECT" --format='value(name)' >/dev/null 2>&1; then
 	g storage buckets create "gs://$BUCKET" --location "$GCP_LOCATION" --uniform-bucket-level-access --public-access-prevention
 fi
-[ -n "$DRY_RUN" ] || trap 'gcloud storage rm "$OBJ" --project "$GCP_PROJECT" >/dev/null 2>&1 || true' EXIT
-g storage cp "$TAR" "$OBJ"
+# The image is made of what the bucket has at that moment. So the object is looked at before and after: its MD5
+# has to be the archive's, and its generation, which is another one after every write, the same. (An upload in
+# pieces would have no MD5.) What somebody else wrote is neither published nor deleted
+export CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED=False
+GEN=""
+uploaded() { gcloud storage objects describe "$OBJ" --project "$GCP_PROJECT" --format='value(generation,md5_hash)' | tr '\t' ' '; }
+[ -n "$DRY_RUN" ] || trap '[ -z "$GEN" ] || gcloud storage rm "$OBJ#$GEN" --project "$GCP_PROJECT" >/dev/null 2>&1 || true' EXIT
+g storage cp --if-generation-match=0 "$TAR" "$OBJ"
+if [ -n "$DRY_RUN" ]; then say "+ $(q gcloud storage objects describe "$OBJ" --format='value(generation,md5_hash)')   # the MD5 of $TAR"
+else
+	WAS=$(uploaded) || die "cannot read $OBJ"
+	MD5=$(python3 -c 'import base64, hashlib, sys
+h = hashlib.md5()
+with open(sys.argv[1], "rb") as f:
+    while b := f.read(1 << 22): h.update(b)
+print(base64.b64encode(h.digest()).decode())' "$TAR")
+	case ${WAS%% *} in ''|*[!0-9]*) die "cannot read the generation of $OBJ ($WAS)" ;; esac
+	[ "${WAS#* }" = "$MD5" ] || die "$OBJ is not the archive that was uploaded: nothing was made of it"
+	GEN=${WAS%% *}
+fi
 
-# 3. image (rig: make_image of gcp/config.sh, plus the family)
+# 3. image (rig: make_image of gcp/config.sh). It gets its description, by which another run would take it
+# up, and its family once the object is known to be the one uploaded
 g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
-	--guest-os-features "$GCP_FEATURES" ${FAMILY:+--family "$FAMILY"} --storage-location "$GCP_LOCATION" \
-	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA" \
+	--guest-os-features "$GCP_FEATURES" --storage-location "$GCP_LOCATION" \
+	--description "$PROJECT $VERSION, not checked yet" \
 	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION"),arch=$RAW_ARCH"
-g storage rm "$OBJ"
+if [ -z "$DRY_RUN" ]; then
+	NOW=$(uploaded) || NOW=""
+	[ "$NOW" = "$WAS" ] || { GEN=""; die "$OBJ changed while $NAME was made of it, or could not be read: $NAME may hold another image, and stays private. Look at who writes to the bucket, delete the image, and run again"; }
+fi
+retry gcloud compute images update "$NAME" ${FAMILY:+--family "$FAMILY"} \
+	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA" --project "$GCP_PROJECT"
+g storage rm "$OBJ${GEN:+#$GEN}"
 trap - EXIT
 [ -n "$DRY_RUN" ] || rm -f "$TAR"
 fi

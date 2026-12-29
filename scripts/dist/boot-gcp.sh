@@ -63,7 +63,7 @@ esac
 need_tool gcloud "the Google Cloud CLI"
 need_tool openssl
 export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT" CLOUDSDK_CORE_DISABLE_PROMPTS=1
-N="$(safe "$PROJECT")-boot-$(date +%s)-$$"
+N="$(safe "$PROJECT")-boot-$(date +%s)-$(openssl rand -hex 6)"      # (jobs on several runners start at one second)
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TPID=""
 g() { gcloud "$@" --project "$GCP_PROJECT"; }
@@ -74,8 +74,8 @@ cleanup() {
 	say "removing $N ..."
 	g compute instances delete "$N" --zone "$ZONE" --quiet 2>/dev/null
 	[ -n "$FIREWALL_TAG" ] || g compute firewall-rules delete "$N" --quiet 2>/dev/null
-	left=$(g compute instances list --filter="name=$N" --format='value(name)' 2>/dev/null)
-	left="$left$(g compute firewall-rules list --filter="name=$N" --format='value(name)' 2>/dev/null)"
+	left=$(g compute instances list --filter="name=$N" --format='value(name)') || left="Google Cloud does not say whether $N is gone "
+	left="$left$(g compute firewall-rules list --filter="name=$N" --format='value(name)')" || left="${left}Google Cloud does not say whether the firewall rule $N is gone"
 	[ -z "$left" ] || { say "::error::left behind: $left"; return 1; }
 	return 0
 }

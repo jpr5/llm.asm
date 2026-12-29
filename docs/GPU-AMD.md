@@ -94,10 +94,13 @@ Run it:
 
 ```sh
 export API_KEY=$(openssl rand -hex 32)     # the bearer token
-docker run -d --name tie -p 8080:8080 -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
   --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
   --mount type=bind,source=/sys/bus/pci/devices/0002:00:00.0/resource0_wc,target=/bar0 IMAGE
 ```
+
+It answers on this machine only.  For others to reach it, give it a certificate (`TLS_CERT`, `TLS_KEY`:
+[server/README.md](../server/README.md#tls)) and use `-p 8443:8080`: over plain HTTP the token can be read on the way.
 
 `IMAGE` is the one you built, or a release's.  With the newest release, from a
 machine without this repository:

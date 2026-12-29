@@ -40,7 +40,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-worker
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-worker
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -144,6 +144,6 @@ jobs:
       - run: python3 scripts/ci/needed/needed.py merge needed got
       - uses: actions/upload-artifact@v7
         with:
-          name: needed-worker
+          name: needed-v2-worker
           path: needed/
           retention-days: 14

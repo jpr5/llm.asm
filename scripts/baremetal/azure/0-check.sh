@@ -38,7 +38,8 @@ fi
 echo "---- 3-launch.sh would take: $(pick_size || true)"
 case $(rg_ours && echo 0 || echo $?) in
 0) echo "---- resource group $RG exists (this rig's):"; az resource list -g "$RG" --query '[].{name:name, type:type}' -o table ;;
-1) echo "---- resource group $RG does not exist yet" ;;
-*) echo "---- resource group $RG exists and is NOT this rig's: set RG= to another name" ;;
+1) echo "---- no resource group of this run yet: 2-upload.sh makes one, $RG-(16 hex digits)" ;;
+2) echo "---- resource group $RG exists and is NOT this run's" ;;
+*) echo "---- resource group $RG: Azure did not say whether it exists" ;;
 esac
 exit $bad

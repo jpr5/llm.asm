@@ -47,7 +47,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-gpu
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-gpu
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -883,6 +883,6 @@ jobs:
       - run: python3 scripts/ci/needed/needed.py merge needed got
       - uses: actions/upload-artifact@v7
         with:
-          name: needed-gpu
+          name: needed-v2-gpu
           path: needed/
           retention-days: 14

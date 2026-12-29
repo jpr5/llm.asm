@@ -41,8 +41,15 @@ So the result can only hold those values and float32 arrays; a file that
 names any other callable or class, uses another opcode, another storage
 type, a storage outside its own archive or an inconsistent size is refused
 with ValueError. Tensors must be contiguous (stride of a C-ordered array).
+
+What a small file can make of itself is bounded: the members of the archive
+are stored, not compressed (as torch.save writes them), a storage is read
+once, all tensors together have at most _MAX_STORAGE bytes, and the result
+has at most _MAX_VALUES values, each counted as often as it appears. In the
+adapter no two tensors share bytes, so it holds no more than its file does.
 """
 import json
+import math
 import os
 import re
 import struct
@@ -63,13 +70,19 @@ _ALLOWED = ("collections OrderedDict", "torch._utils _rebuild_tensor_v2", "torch
 _MARK = object()
 _MAX_PKL = 1 << 20
 _MAX_STORAGE = 1 << 28
+_MAX_VALUES = 1 << 16
+_MAX_HEADER = 1 << 24
 
 
 class _OD(dict):
     """a dict made by collections.OrderedDict (the only BUILD target)"""
 
 
-def _plain(v, depth=0):
+def _plain(v, depth=0, seen=None):
+    seen = [0] if seen is None else seen
+    seen[0] += 1
+    if seen[0] > _MAX_VALUES:
+        raise ValueError(f"head.pt: more than {_MAX_VALUES} values")
     if depth > 16:
         raise ValueError("head.pt: nesting too deep")
     if isinstance(v, np.ndarray) or v is None or isinstance(v, (str, int, float, bool)):
@@ -77,9 +90,9 @@ def _plain(v, depth=0):
     if isinstance(v, dict):
         if not all(isinstance(k, str) for k in v):
             raise ValueError("head.pt: a dictionary key is not a string")
-        return {k: _plain(x, depth + 1) for k, x in v.items()}
+        return {k: _plain(x, depth + 1, seen) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
-        return [_plain(x, depth + 1) for x in v]
+        return [_plain(x, depth + 1, seen) for x in v]
     raise ValueError("head.pt: unexpected object in the result")
 
 
@@ -90,12 +103,19 @@ def read_head(path):
         if len(pkl) != 1:
             raise ValueError("head.pt: expected one <root>/data.pkl")
         root = pkl[0].split("/")[0]
-        if z.getinfo(pkl[0]).file_size > _MAX_PKL:
-            raise ValueError("head.pt: data.pkl is too large")
+        members, storages, copied = set(names), {}, 0
+
+        def read(member, most, what):
+            m = z.getinfo(member)
+            if m.compress_type != zipfile.ZIP_STORED or m.compress_size != m.file_size:
+                raise ValueError(f"head.pt: {what} is compressed, which torch.save does not do")
+            if m.file_size > most:
+                raise ValueError(f"head.pt: {what} is too large")
+            return z.read(member)
         bo = root + "/byteorder"
-        if bo in names and z.read(bo).strip() != b"little":
+        if bo in members and read(bo, 16, "byteorder").strip() != b"little":
             raise ValueError("head.pt: not little endian")
-        d = z.read(pkl[0])
+        d = read(pkl[0], _MAX_PKL, "data.pkl")
 
         def storage(pid):
             if not (isinstance(pid, tuple) and len(pid) == 5 and pid[0] == "storage"
@@ -104,14 +124,19 @@ def read_head(path):
                     and isinstance(pid[4], int) and not isinstance(pid[4], bool)):
                 raise ValueError("head.pt: persistent id is not a float32 storage of this archive")
             member = f"{root}/data/{pid[2]}"
-            if member not in names:
+            if member not in members:
                 raise ValueError(f"head.pt: storage {pid[2]} is missing")
             size = z.getinfo(member).file_size
             if size != 4 * pid[4] or size > _MAX_STORAGE:
                 raise ValueError(f"head.pt: storage {pid[2]} has {size} bytes for {pid[4]} float32 values")
-            return np.frombuffer(z.read(member), dtype="<f4")
+            if member not in storages:
+                if size + sum(s.nbytes for s in storages.values()) > _MAX_STORAGE:
+                    raise ValueError(f"head.pt: its storages have more than {_MAX_STORAGE} bytes")
+                storages[member] = np.frombuffer(read(member, _MAX_STORAGE, f"storage {pid[2]}"), dtype="<f4")
+            return storages[member]
 
         def rebuild(args):
+            nonlocal copied
             if len(args) not in (6, 7):
                 raise ValueError("head.pt: _rebuild_tensor_v2 with unexpected arguments")
             st, off, size, stride = args[:4]
@@ -119,13 +144,16 @@ def read_head(path):
                     and isinstance(stride, tuple) and len(size) == len(stride) <= 4
                     and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in size + stride + (off,))):
                 raise ValueError("head.pt: malformed tensor description")
-            n = int(np.prod(size, dtype=np.int64)) if size else 1
+            n = math.prod(size)
             want, acc = [], 1
             for s in reversed(size):
                 want.insert(0, acc)
                 acc *= s
             if tuple(want) != stride or off + n > st.size:
                 raise ValueError("head.pt: tensor is not a contiguous part of its storage")
+            copied += 4 * n + 64        # (an empty one is an object too)
+            if copied > _MAX_STORAGE:
+                raise ValueError(f"head.pt: its tensors have more than {_MAX_STORAGE} bytes")
             return st[off:off + n].astype(np.float32).reshape(size)
 
         stack, memo, i, result = [], {}, 0, None
@@ -309,10 +337,41 @@ def _loads_unique(text, path):
 
 def st_header(path):
     with open(path, "rb") as f:
-        n = struct.unpack("<Q", f.read(8))[0]
+        b = f.read(8)
+        n = struct.unpack("<Q", b)[0] if len(b) == 8 else 1 << 64
         if n > os.path.getsize(path) - 8:
             raise ValueError(f"{path}: safetensors header runs past the end of the file")
-        return _loads_unique(f.read(n), path), 8 + n
+        if n > _MAX_HEADER:
+            raise ValueError(f"{path}: safetensors header of {n} bytes")
+        try:
+            hdr = _loads_unique(f.read(n), path)
+        except RecursionError:
+            raise ValueError(f"{path}: safetensors header is nested too deep") from None
+    if not isinstance(hdr, dict):
+        raise ValueError(f"{path}: safetensors header is not a JSON object")
+    _st_ranges(path, hdr, os.path.getsize(path) - 8 - n)
+    return hdr, 8 + n
+
+
+def _st_ranges(path, hdr, size):
+    """every tensor has the bytes of its shape, in the file, and shares none with another"""
+    ranges = []
+    for name, m in hdr.items():
+        if name == "__metadata__":
+            continue
+        try:
+            (a, b), shape, item = m["data_offsets"], m["shape"], {"F32": 4, "BF16": 2, "F16": 2}.get(m["dtype"])
+            ok = all(type(v) is int and v >= 0 for v in [a, b] + shape) and len(shape) <= 8
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        if not ok or not a <= b <= size or item and b - a != item * math.prod(shape):
+            raise ValueError(f"{path}: tensor {name} has no data of its own in the file")
+        ranges.append((a, b, name))
+    end = 0
+    for a, b, name in sorted(ranges):
+        if a < end:
+            raise ValueError(f"{path}: tensor {name} shares bytes with another")
+        end = b
 
 
 def st_read(path, hdr, base, name):

@@ -10,8 +10,9 @@
 # AMD SEV-SNP size, or VM_SIZE=Standard_DC2es_v6 for Intel TDX, booted through a Compute Gallery image definition of
 # security type ConfidentialVMSupported, the token in the user data).
 #
-# Everything the scripts create lives in one resource group ($RG), which
-# 6-cleanup.sh deletes.
+# Everything the scripts create lives in one resource group, which 2-upload.sh makes
+# under a name that no other run has ($RG, a hyphen and 16 hex digits) and 6-cleanup.sh
+# deletes: that group, if it still has this run's number as a tag, and no other.
 set -eu
 
 # Account settings (AZURE_CONFIG_DIR, SUBSCRIPTION) come from the environment
@@ -26,7 +27,7 @@ fi
 : "${AZURE_CONFIG_DIR:=$HOME/.azure}"
 : "${SUBSCRIPTION:?set SUBSCRIPTION: the Azure subscription id (environment or config.local.sh)}"
 : "${LOCATION:=westus2}"
-: "${RG:=llm-asm-baremetal}"
+: "${RG:=llm-asm-baremetal}"                     # the start of the group's name; from 2-upload.sh on, its name
 : "${ARCH:=arm64}"                              # arm64 or x64: which image, which VM sizes
 : "${VM_SIZE:=}"                                # empty: the first of $VM_SIZES offered to the subscription
 case $ARCH in
@@ -65,9 +66,11 @@ REPO=$(cd "$HERE/../../.." && pwd)
 STATE="$HERE/.state"                            # names of what was created, one file each
 OUT="$HERE/out"
 mkdir -p "$STATE" "$OUT"
+chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
 TAG="purpose=llm-asm-baremetal"                 # marks the resource group as this rig's
 
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi
+if [ -s "$STATE/rg" ]; then RG=$(cat "$STATE/rg"); fi
 
 put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
 get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
@@ -77,11 +80,25 @@ need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; e
 # every call names the subscription: the profile's default is never changed
 az() { command az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
 
-# rg_ours: 0 if $RG exists and carries this rig's tag, 1 if it does not exist,
-# 2 if it exists and is somebody else's
+# new_rg: name the run's group and write down its number, before anything is made
+new_rg() {
+	_n=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+	[ ${#_n} -eq 32 ] || { echo "no random number for the resource group" >&2; exit 1; }
+	RG="$RG-$(printf %.16s "$_n")"
+	put rg-run "$_n"
+	put rg "$RG"
+}
+# rg_ours: 0 if the run's group exists and has the run's number, 1 if there is none (2-upload.sh
+# made none, or Azure says that it does not exist), 2 if a group of that name has another
+# number, 3 if Azure's answer says neither: then nothing is made or deleted
 rg_ours() {
-	[ "$(az group exists --name "$RG")" = true ] || return 1
-	[ "$(az group show --name "$RG" --query tags.purpose -o tsv)" = llm-asm-baremetal ] || return 2
+	[ -n "$(get rg)" ] && [ -n "$(get rg-run)" ] || return 1
+	_e=$(az group exists --name "$RG") || return 3
+	case $_e in true) ;; false) return 1 ;; *) return 3 ;; esac
+	_t=$(az group show --name "$RG" --query "[tags.purpose, tags.run]" -o tsv | tr '\t\n' '  ') || return 3
+	set -- $_t
+	case $# in 0) return 3 ;; esac
+	[ "$*" = "llm-asm-baremetal $(get rg-run)" ] || return 2
 }
 
 # pick_size: print $VM_SIZE, or the first size of $VM_SIZES that $LOCATION

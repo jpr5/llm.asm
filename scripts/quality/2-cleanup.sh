@@ -6,7 +6,10 @@
 . "$(dirname "$0")/config.sh"
 ID=$(get instance)
 if [ -n "$ID" ]; then
-	aws ec2 terminate-instances --instance-ids "$ID" >/dev/null 2>&1 || true
+	SAY=$(aws ec2 terminate-instances --instance-ids "$ID" 2>&1 >/dev/null) || case $SAY in
+	*InvalidInstanceID.NotFound*) ;;
+	*) echo "NOT terminated, or AWS does not say so: $ID (run this script again): $SAY" >&2; exit 1 ;;
+	esac
 	aws ec2 wait instance-terminated --instance-ids "$ID" 2>/dev/null || true
 	T0=$(get instance-started)
 	echo "terminated $ID${T0:+ (launched about $(( ($(date -u +%s) - T0) / 60 + 1 )) minutes ago)}"

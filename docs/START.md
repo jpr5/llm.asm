@@ -40,7 +40,7 @@ cosign verify-blob --bundle $F.sigstore.json $F \
 ## What start does
 
 1. It shows the account, the region, the machine, who may connect and the price an hour.  Then it asks.  Only `yes` creates anything.
-2. It creates the machine and everything it needs under one name.  On Azure that is a resource group of its own, on Google Cloud a network of its own, on AWS a security group.  Each carries the mark `tie-start=NAME`.
+2. It creates the machine and everything it needs under one name.  On Azure that is a resource group of its own, on Google Cloud a network of its own, on AWS a security group.  Each carries the mark `tie-start=NAME`, and a second one, `tie-run=NUMBER`, that no other start has.  On Azure the group is called NAME and the start of that number.
 3. The machine installs Docker and starts the image.  Port 8443 (https) is open to your address only.  There is no ssh and no user to log in as.  The TLS key is made in the machine, in memory.
 4. It checks the proof, as `tie verify --attest` does ([what is checked](ATTESTATION.md#verifying)): a genuine AMD chip vouches for a VM, that VM says it runs this engine, this server and this model, your connection ends in it, and [it is the VM that `start` created](ATTESTATION.md#whose-machine-it-is).  Only then does it send the access token.
 5. It asks a question, and checks that the signed answer is this server's.
@@ -48,7 +48,7 @@ cosign verify-blob --bundle $F.sigstore.json $F \
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`,** or until [the time that you give it](#a-machine-that-ends-by-itself) is over.  `start` says what an hour and a day cost.  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
+**It costs money until you run `tie stop`,** or until [the time that you give it](#a-machine-that-ends-by-itself) is over.  `start` says what an hour and a day cost.  `stop` deletes everything with the server's marks, and nothing that only has its name, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
 
 | cloud | machine | about | default place |
 |---|---|---|---|

@@ -51,6 +51,9 @@ if [ "$have" = 0 ] && [ "$n_asmbin" = 1 ]; then
 fi
 
 fetch() {  # fetch <file> <dest dir>; exit 3 if the file does not exist (404)
+    case $1 in
+    ''|.*|-*|*[!A-Za-z0-9._-]*) echo "weights: '$1' is not a plain file name: nothing is fetched under it" >&2; exit 1 ;;
+    esac
     python3 - "$HF_ENDPOINT/$HF_REPO/resolve/$HF_REVISION/$1" "$2/$1" <<'PY'
 import shutil, sys, urllib.error, urllib.request
 url, dst = sys.argv[1], sys.argv[2]
@@ -82,8 +85,22 @@ if [ "$have" = 0 ]; then
     rc=0
     fetch model.safetensors.index.json "$WEIGHTS_IN" || rc=$?
     if [ "$rc" = 0 ]; then
-        shards=$(python3 -c 'import json,sys; print(" ".join(sorted(set(json.load(open(sys.argv[1]))["weight_map"].values()))))' \
-                 "$WEIGHTS_IN/model.safetensors.index.json")
+        # the source chose these names: all of them are looked at before any is fetched
+        shards=$(python3 - "$WEIGHTS_IN/model.safetensors.index.json" <<'PY'
+import json, re, sys
+try:
+    names = json.load(open(sys.argv[1]))["weight_map"].values()
+except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    sys.exit("weights: model.safetensors.index.json has no weight_map")
+bad = [n for n in names if not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.safetensors", n)]
+if bad or not names:
+    sys.exit("weights: model.safetensors.index.json names %s, which is not a .safetensors file beside it: nothing of it is fetched"
+             % (ascii(bad[0])[:200] if bad else "no file"))
+if len(set(names)) > 1000:
+    sys.exit("weights: model.safetensors.index.json names %d files" % len(set(names)))
+print(" ".join(sorted(set(names))))
+PY
+        )
         for s in $shards; do fetch "$s" "$WEIGHTS_IN"; done
     elif [ "$rc" = 3 ]; then
         fetch model.safetensors "$WEIGHTS_IN"

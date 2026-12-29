@@ -551,6 +551,11 @@ func TestBuildPush(t *testing.T) {
 	if code, out := b.run(model, "--skip-reference", "--push", to, "--llama-cpp", "x"); code != 0 {
 		t.Errorf("FORCE_TAG: exit %d\n%s", code, out)
 	}
+	// the first image is still in the registry, but the tag names the other one now: it isn't moved back
+	b.env = nil
+	if code, out := b.run(model, "--skip-reference", "--push", to); code != 2 || !strings.Contains(out, "a version tag is not moved") {
+		t.Errorf("an image that the registry has, under another one's tag: exit %d\n%s", code, out)
+	}
 	// a registry that isn't on this machine is spoken to over https only
 	if code, out := b.run(model, "--skip-reference", "--push", "registry.invalid/me/mymodel"); code != 2 || !strings.Contains(out, "https://registry.invalid/") {
 		t.Errorf("elsewhere: exit %d\n%s", code, out)

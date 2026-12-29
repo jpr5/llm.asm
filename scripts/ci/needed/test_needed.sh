@@ -127,4 +127,40 @@ for x in $k $l $o; do echo $x > "$t/got/needed-records/memo/$x"; done; echo $l >
 day=$(($(date +%s) / 86400)); echo "{\"$k\": $((day - 3)), \"$l\": $((day - 30)), \"$o\": $((day - 30))}" > "$t/got/needed-records/memo/when"
 python3 scripts/ci/needed/needed.py merge "$t/kept" "$t/got" > /dev/null
 if [ "$(cd "$t/kept/memo" && echo *)" = "$(printf %064d 5) $k $l when" ] && grep -q "$l\": $day" "$t/kept/memo/when" && grep -q "$k\": $((day - 3))" "$t/kept/memo/when"; then echo "ok   the emulator's memo: used ones stay, old ones go"; else echo "FAIL the emulator's memo: $(cat "$t/kept/memo/when")"; bad=1; fi
+# whose records are believed: GitHub's answers from a folder, and the runs whose record arrives
+mkdir -p "$t/bin" "$t/api"
+cat > "$t/bin/gh" <<'P'
+#!/usr/bin/env python3
+import io, json, os, re, sys, zipfile
+d = json.load(open(os.environ["RUNS"]))
+p = sys.argv[2]
+if p == "repos/o/r": print(json.dumps({"id": 1, "default_branch": "main"}))
+elif "artifacts?" in p:
+    print(json.dumps({"artifacts": [{"id": i, "name": "needed-v2-gpu", "expired": False, "workflow_run": {"id": i, "head_branch": r["head_branch"], "head_repository_id": r["head_repository"]["id"]}} for i, r in enumerate(d)]}))
+elif p.endswith("/zip"):
+    b = io.BytesIO(); z = zipfile.ZipFile(b, "w")
+    z.writestr("records.json", json.dumps([{"job": "job-" + d[int(p.split("/")[-2])]["n"], "make": [], "on": "x", "says": "", "files": {}, "folders": {}, "absent": []}])); z.close()
+    sys.stdout.buffer.write(b.getvalue())
+else: print(json.dumps(d[int(p.split("/")[-1])]))
+P
+chmod +x "$t/bin/gh"
+python3 - > "$t/runs.json" <<'P'
+import json
+ok = {"head_branch": "main", "event": "push", "status": "completed", "conclusion": "success", "path": ".github/workflows/gpu.yml", "repository": {"id": 1}, "head_repository": {"id": 1}}
+print(json.dumps([dict(ok, n=n, **c) for n, c in (
+    ("main", {}), ("red", {"conclusion": "failure"}), ("stopped", {"conclusion": "cancelled"}), ("running", {"status": "in_progress", "conclusion": None}),
+    ("workflow", {"path": ".github/workflows/other.yml"}), ("request", {"event": "pull_request"}), ("fork", {"head_repository": {"id": 2}}),
+    ("mine", {"head_branch": "mine", "event": "pull_request"}), ("theirs", {"head_branch": "theirs"}))]))
+P
+believes() {  # believes WHAT "THE RUNS" NAME=VALUE...
+	w=$1 want=$2; shift 2; rm -rf "$t/f"
+	env PATH="$t/bin:$PATH" RUNS="$t/runs.json" GITHUB_REPOSITORY=o/r "$@" python3 scripts/ci/needed/needed.py fetch "$t/f" needed-v2-gpu > "$t/out" 2>&1 || :
+	got=$(python3 -c 'import json, sys; print(" ".join(sorted(r["job"][4:] for r in json.load(open(sys.argv[1])))))' "$t/f/records.json")
+	if [ "$got" = "$want" ]; then echo "ok   whose records: $w"; else echo "FAIL whose records: $w: '$got', not '$want'"; cat "$t/out"; bad=1; fi
+}
+believes "main: its own" "main red" GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main GITHUB_HEAD_REF=
+believes "a branch: main's and its own" "main mine red" GITHUB_REF_TYPE=branch GITHUB_REF_NAME=mine GITHUB_HEAD_REF=
+believes "a pull request: main's and its branch's" "main mine red" GITHUB_REF_TYPE=branch GITHUB_REF_NAME=7/merge GITHUB_HEAD_REF=mine
+believes "a tag of a branch's name: main's" "main red" GITHUB_REF_TYPE=tag GITHUB_REF_NAME=mine GITHUB_HEAD_REF=
+rm -rf "$t/f"; if env PATH="$t/bin:$PATH" RUNS="$t/runs.json" GITHUB_REPOSITORY=o/r python3 scripts/ci/needed/needed.py fetch "$t/f" other > /dev/null 2>&1; then echo "FAIL records that no workflow keeps"; bad=1; else echo "ok   records that no workflow keeps"; fi
 [ $bad = 0 ] && echo "test_needed: ok" || { echo "test_needed: FAIL"; exit 1; }

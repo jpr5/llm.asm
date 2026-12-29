@@ -9,20 +9,18 @@
 # Independent of the run: needs no image and no bucket.
 . "$(dirname "$0")/config.sh"
 TYPE=${1:-c4a-standard-1}
-INST="llm-asm-bm-facts-$TYPE"
+[ -z "$(get facts)" ] || { echo "instance $(get facts) of an earlier run is written down: ./6-cleanup.sh first" >&2; exit 1; }
+INST="llm-asm-bm-facts-$TYPE-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"      # another run's has another name
 F="$OUT/facts-$TYPE.txt"
 
-if ! exists instance "$INST"; then
-	put facts "$INST"
-	gcloud compute instances create "$INST" --zone "$ZONE" --machine-type "$TYPE" \
-		--image-family "$HELPER_IMAGE_FAMILY" --image-project "$HELPER_IMAGE_PROJECT" \
-		--boot-disk-size 10GB --boot-disk-type "$(disk_type "$TYPE")" \
-		--network-interface "network=$NETWORK,nic-type=GVNIC,no-address" \
-		--no-service-account --no-scopes \
-		--metadata-from-file "startup-script=$HERE/facts-startup.sh" \
-		--labels rig=llm-asm-baremetal --max-run-duration=1800s --instance-termination-action=DELETE
-fi
 put facts "$INST"
+gcloud compute instances create "$INST" --zone "$ZONE" --machine-type "$TYPE" \
+	--image-family "$HELPER_IMAGE_FAMILY" --image-project "$HELPER_IMAGE_PROJECT" \
+	--boot-disk-size 10GB --boot-disk-type "$(disk_type "$TYPE")" \
+	--network-interface "network=$NETWORK,nic-type=GVNIC,no-address" \
+	--no-service-account --no-scopes \
+	--metadata-from-file "startup-script=$HERE/facts-startup.sh" \
+	--labels rig=llm-asm-baremetal --max-run-duration=1800s --instance-termination-action=DELETE
 i=0
 while :; do
 	gcloud compute instances get-serial-port-output "$INST" --zone "$ZONE" --port 1 > "$F.new" 2>/dev/null || true

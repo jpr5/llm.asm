@@ -8,9 +8,9 @@ A job of the workflows GPU, Bare metal, Models, Worker and Exact contract runs o
 
 A job always runs when there is no record of it, when its record can't be read, when its arguments or the kind of machine differ, and when it is one of those that leave no record: a job that failed, that read git's history, or that started with something already built.
 
-The records are the artifact `needed-<workflow>` of the newest runs of this repository's own branches.  To see what a checkout would run:
+The records are the artifact `needed-v2-<workflow>` of the newest runs of that very workflow in this repository.  A run on main believes only records of main's own runs (a push, the schedule, or started by hand); a run on a branch believes those and the ones of its own branch.  Records from a fork, from another workflow, from another branch, or from a run that was stopped are not looked at.  To see what a checkout would run:
 
-    GITHUB_REPOSITORY=jpr5/llm.asm python3 scripts/ci/needed/needed.py fetch build/needed needed-gpu
+    GITHUB_REPOSITORY=jpr5/llm.asm python3 scripts/ci/needed/needed.py fetch build/needed needed-v2-gpu
     python3 scripts/ci/needed/needed.py plan build/needed/records.json -v
 
 A job shows as run there on another kind of machine than CI's.

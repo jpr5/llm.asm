@@ -72,6 +72,9 @@ func fakeTool() {
 			die(text)
 		}
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, "mute")); err == nil && strings.HasPrefix(all, string(b)) {
+		return // it ends well, and says nothing
+	}
 	path := func(kind, name string) string { return filepath.Join(dir, kind+"~"+name) }
 	put := func(kind, name, mark string) {
 		if _, err := os.Stat(path(kind, name)); err == nil {
@@ -100,6 +103,32 @@ func fakeTool() {
 			die("no user data: " + f)
 		}
 	}
+	// marks reads "tie-start=NAME tie-run=RUN", with a space or a comma
+	marks := func(s string) m {
+		out := m{}
+		for _, x := range strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == ',' }) {
+			k, v, _ := strings.Cut(x, "=")
+			out[k] = v
+		}
+		return out
+	}
+	// awsMarks reads the tags of --tag-specifications, and gives them as AWS does
+	awsMarks := func(s string) string {
+		out := []string{}
+		for _, k := range []string{"tie-start", "tie-run"} {
+			if _, v, ok := strings.Cut(s, "{Key="+k+",Value="); ok {
+				v, _, _ = strings.Cut(v, "}")
+				out = append(out, k+"="+v)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	awsTags := func(s string) (out []m) {
+		for k, v := range marks(s) {
+			out = append(out, m{"Key": k, "Value": v})
+		}
+		return
+	}
 	is := func(p string) bool { return strings.HasPrefix(all+" ", p+" ") }
 
 	switch g := opt("-g", "-n"); { // az
@@ -119,20 +148,18 @@ func fakeTool() {
 	case is("group exists"):
 		_, err := os.Stat(path("group", opt("-n")))
 		fmt.Println(err == nil)
-	case is("group show"):
-		b, _ := os.ReadFile(path("group", g))
-		k, v, _ := strings.Cut(string(b), "=")
-		say(m{"name": g, "tags": m{k: v}})
 	case is("group list"):
 		out := []m{}
+		k, v, _ := strings.Cut(opt("--tag"), "=")
 		for _, i := range list("group") {
-			if k, v, _ := strings.Cut(i[1], "="); k == opt("--tag") {
-				out = append(out, m{"name": i[0], "location": "westus", "tags": m{k: v}})
+			if t := marks(i[1]); t[k] != nil && (v == "" || t[k] == v) {
+				out = append(out, m{"name": i[0], "location": "westus", "tags": t})
 			}
 		}
 		say(out)
-	case is("group create"):
-		put("group", g, opt("--tags"))
+	case is("group create"): // a group that is there already is taken, and gets the new tags
+		i := slices.Index(os.Args, "--tags")
+		os.WriteFile(path("group", g), []byte(strings.Join(os.Args[i+1:i+3], " ")), 0o644)
 	case is("group delete"):
 		del("group", g)
 		for _, k := range []string{"nsg", "vm"} {
@@ -210,14 +237,17 @@ func fakeTool() {
 					continue
 				}
 				e := m{"name": x[0], "description": x[1], "status": "RUNNING"}
-				if k, v, ok := strings.Cut(x[1], "="); kind == "instances" && ok {
-					e["labels"], e["description"] = m{k: v}, ""
+				if kind == "instances" {
+					e["labels"], e["description"] = marks(x[1]), ""
 				}
 				if kind == "instances" {
 					e["networkInterfaces"] = []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}
 				}
 				if kind == "instances" || kind == "disks" {
 					e["zone"] = "https://x/zones/us-central1-a"
+					if kind == "disks" && x[1] != "" { // (a test's own)
+						e["zone"] = "https://x/zones/" + x[1]
+					}
 				} else if kind == "networks-subnets" {
 					e["region"] = "https://x/regions/us-central1"
 				}
@@ -287,7 +317,7 @@ func fakeTool() {
 			{"Associations": []m{{"Main": false, "SubnetId": "subnet-0b0b0b0b"}}, "Routes": []m{{"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-1", "State": "active"}}},
 			{"Associations": []m{{"Main": true}}, "Routes": []m{{"DestinationCidrBlock": "10.0.0.0/16", "GatewayId": "local"}, {"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-1", "State": "active"}}}}})
 	case is("ec2 create-security-group"):
-		put("sg", opt("--group-name"), "")
+		put("sg", opt("--group-name"), awsMarks(all))
 		if opt("--vpc-id") != "" {
 			fmt.Println("sg-0c0c0c0c")
 		}
@@ -302,10 +332,10 @@ func fakeTool() {
 			if g != "sg-0c0c0c0c" || opt("--subnet-id") == "" {
 				die("InvalidGroup.NotFound: " + g)
 			}
-			put("ec2", list("sg")[0][0], "")
+			put("ec2", list("sg")[0][0], awsMarks(all))
 			return
 		}
-		put("ec2", opt("--security-groups"), "")
+		put("ec2", opt("--security-groups"), awsMarks(all))
 	case is("ec2 describe-instances"):
 		in, state := []m{}, "running"
 		if _, err := os.Stat(filepath.Join(dir, "ending")); err == nil {
@@ -319,7 +349,7 @@ func fakeTool() {
 			if _, err := os.Stat(filepath.Join(dir, "off")); err == nil {
 				address = ""
 			}
-			in = append(in, m{"InstanceId": id, "PublicIpAddress": address, "State": m{"Name": state}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
+			in = append(in, m{"InstanceId": id, "PublicIpAddress": address, "State": m{"Name": state}, "Tags": awsTags(x[1])})
 		}
 		say(m{"Reservations": []m{{"Instances": in}}})
 	case is("ec2 get-console-output"):
@@ -330,11 +360,7 @@ func fakeTool() {
 	case is("ec2 describe-security-groups"):
 		out := []m{}
 		for _, x := range list("sg") {
-			tags := []m{{"Key": "tie-start", "Value": x[0]}}
-			if x[1] == "foreign" {
-				tags = nil
-			}
-			out = append(out, m{"GroupId": "sg-1", "GroupName": x[0], "Tags": tags})
+			out = append(out, m{"GroupId": "sg-1", "GroupName": x[0], "Tags": awsTags(x[1])})
 		}
 		say(m{"SecurityGroups": out})
 	case is("ec2 terminate-instances"):
@@ -736,6 +762,150 @@ func TestListAndStop(t *testing.T) {
 		}
 		if ok, _, errs := w.run(cmdStop, "yes\n", "tie-d"); !ok || !strings.Contains(errs, "There is nothing of tie-d") {
 			t.Errorf("%s: a second time: %v %s", id, ok, errs)
+		}
+	}
+}
+
+// Two starts of one name at the same moment: both have looked, and there was nothing. The one that comes
+// second fails or has its own, and what it cleans up is its own alone.
+func TestTwoStartsOfOneName(t *testing.T) {
+	for id := range accounts {
+		w := newWorld(t, up)
+		c, _ := start.ByID(id)
+		var both [2]*start.Server
+		for i := range both {
+			if ok, _, errs := w.run(cmdStart, "", w.own(id, "--account", accounts[id], "--name", "tie-r", "--dry-run")...); !ok {
+				t.Fatalf("%s: %s", id, errs)
+			}
+			both[i], _ = load("tie-r")
+			if len(both[i].Run) != 32 {
+				t.Fatalf("%s: run %q", id, both[i].Run)
+			}
+		}
+		if both[0].Run == both[1].Run {
+			t.Fatalf("%s: one number twice", id)
+		}
+		init := filepath.Join(w.home, "tie-r", "cloud-init.yaml")
+		make := func(s *start.Server) (failed bool) {
+			cmds, err := c.Create(s, init)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range cmds {
+				if _, err := runner.Run(t.Context(), a...); err != nil {
+					return true
+				}
+			}
+			return false
+		}
+		if make(both[0]) {
+			t.Fatalf("%s: the first one failed\n%s", id, w.log())
+		}
+		first := w.things()
+		if failed := make(both[1]); failed == (id == "azure") { // (there each has a resource group of its own)
+			t.Errorf("%s: the second one failed: %v", id, failed)
+		}
+		if id == "azure" { // from another computer nobody can say which one is meant
+			os.RemoveAll(filepath.Join(w.home, "tie-r"))
+			before := w.things()
+			if ok, _, errs := w.run(cmdStop, "yes\n", "tie-r", "--cloud", id, "--account", accounts[id]); ok || w.things() != before || !strings.Contains(errs, "2 different starts") {
+				t.Errorf("azure: two of one name: %v %s", ok, errs)
+			}
+		}
+		if err := remove(c, both[1]); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+		if w.things() != first {
+			t.Errorf("%s: the first one had %q, and after the second one's cleaning up there is %q", id, first, w.things())
+		}
+		// the server's own is found and deleted as ever, and there is nothing left of it
+		if err := remove(c, both[0]); err != nil || w.things() != "" {
+			t.Errorf("%s: %v, left %q", id, err, w.things())
+		}
+	}
+}
+
+// On one computer they share a directory: the second one touches nothing in it.
+func TestStartOfANameAtWork(t *testing.T) {
+	w := newWorld(t, up)
+	dir := filepath.Join(w.home, "tie-w")
+	if ok, _, errs := w.run(cmdStart, "", w.own("google", "--account", accounts["google"], "--name", "tie-w", "--dry-run")...); !ok || exists(filepath.Join(dir, starting)) {
+		t.Fatalf("%v %s", ok, errs)
+	}
+	old, _ := load("tie-w")
+	os.WriteFile(filepath.Join(dir, starting), nil, 0o600)
+	before, _ := os.ReadFile(filepath.Join(dir, "server.json"))
+	ok, _, errs := w.run(cmdStart, "", w.own("google", "--yes", "--account", accounts["google"], "--name", "tie-w")...)
+	after, _ := os.ReadFile(filepath.Join(dir, "server.json"))
+	if ok || !strings.Contains(errs, "another tie start is making tie-w") || string(before) != string(after) || w.things() != "" {
+		t.Errorf("one is at work: %v %q\n%s", ok, w.things(), errs)
+	}
+	// one that was cut off: stop clears it away
+	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-w"); !ok || exists(filepath.Join(dir, starting)) {
+		t.Errorf("stop: %v %s", ok, errs)
+	}
+	// another one has been here since this one looked
+	if _, err := claim(dir, old); err == nil || !strings.Contains(err.Error(), "in the meantime") || exists(filepath.Join(dir, starting)) {
+		t.Errorf("changed since: %v", err)
+	}
+	if _, err := claim(dir, nil); err == nil {
+		t.Error("there since: taken")
+	}
+	now, _ := load("tie-w")
+	release, err := claim(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if exists(filepath.Join(dir, starting)) {
+		t.Error("not released")
+	}
+}
+
+// A disk has a name and no mark. Only the machine's own goes, with the machine.
+func TestDiskOfTheSameName(t *testing.T) {
+	for zone, said := range map[string]bool{"us-central1-a": true, "europe-west1-b": false} {
+		w := newWorld(t, up)
+		w.write("fail", "compute instances create|The resource 'projects/p/zones/us-central1-a/disks/tie-k' already exists")
+		// it comes after start has looked
+		c, _ := start.ByID("google")
+		if ok, _, errs := w.run(cmdStart, "", w.own("google", "--account", accounts["google"], "--name", "tie-k", "--dry-run")...); !ok {
+			t.Fatal(errs)
+		}
+		s, _ := load("tie-k")
+		cmds, _ := c.Create(s, filepath.Join(w.home, "tie-k", "cloud-init.yaml"))
+		for _, a := range cmds[:3] {
+			if _, err := runner.Run(t.Context(), a...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		disk := w.write("disks~tie-k", zone)
+		w.log()
+		ok, _, errs := w.run(cmdStop, "yes\n", "tie-k")
+		if !ok || w.things() != "disks~tie-k" || !exists(disk) || strings.Contains(w.log(), "disks delete") {
+			t.Errorf("%s: %v, left %q\n%s", zone, ok, w.things(), errs)
+		}
+		if strings.Contains(errs, "there is a disk tie-k in "+zone) != said {
+			t.Errorf("%s: %s", zone, errs)
+		}
+	}
+}
+
+// A tool that says nothing has not said that there is nothing.
+func TestNoAnswerIsNoAnswer(t *testing.T) {
+	for id, cmd := range map[string]string{"azure": "group list", "google": "compute instances list", "aws": "ec2 describe-instances"} {
+		w := newWorld(t, up)
+		c, _ := start.ByID(id)
+		if ok, _, errs := w.run(cmdStart, "", w.own(id, "--account", accounts[id], "--name", "tie-n", "--dry-run")...); !ok {
+			t.Fatal(errs)
+		}
+		s, _ := load("tie-n")
+		w.write("mute", cmd)
+		if left, err := c.Left(t.Context(), runner, s); err == nil || !strings.Contains(err.Error(), "no answer") {
+			t.Errorf("%s: %v %v", id, left, err)
+		}
+		if ok, _, errs := w.run(cmdStop, "yes\n", "tie-n"); ok {
+			t.Errorf("%s: stop: %s", id, errs)
 		}
 	}
 }
@@ -1215,7 +1385,7 @@ func TestOffAfter(t *testing.T) {
 	}{
 		{"aws", []string{"aws", "--off-after", "2h"}, true, []string{"  ends     it switches itself off 2 hours after its start, and AWS then deletes it", ", $2.48 a day"}, []string{"--instance-initiated-shutdown-behavior terminate"}},
 		{"google", []string{"google", "--off-after", "3d"}, true, []string{"Google Cloud deletes it 3 days after its start"}, []string{"--max-run-duration=4320m --instance-termination-action=DELETE"}},
-		{"azure", []string{"azure", "--off-after", "90m"}, true, []string{"Azure switches it off at ", "in UTC: paste them soon"}, []string{"az vm auto-shutdown -g tie-o -n tie-o --time "}},
+		{"azure", []string{"azure", "--off-after", "90m"}, true, []string{"Azure switches it off at ", "in UTC: paste them soon"}, []string{" -n tie-o --time "}},
 		{"azure, a time that would be the next day's", []string{"azure", "--off-after", "30m"}, false, []string{"from 1h to 23h"}, nil},
 		{"azure, more than a day", []string{"azure", "--off-after", "2d"}, false, []string{"from 1h to 23h"}, nil},
 		{"no time", []string{"aws", "--off-after", "2"}, false, []string{"a time from 10m to 6d"}, nil},

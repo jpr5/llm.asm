@@ -34,6 +34,7 @@ REPO=$(cd "$HERE/../.." && pwd)
 STATE="$HERE/.state${RIG:+-$RIG}"               # ids of what was created, one file each
 OUT="$HERE/out${RIG:+-$RIG}"
 mkdir -p "$STATE" "$OUT"
+chmod 700 "$STATE" "$OUT"                        # the token of the image is in both
 
 # key of the model file in $BUCKET (any file the engine loads: .asmbin with Q8_0,
 # Q4_K, Q4_0 or Qwen3.5, or a Qwen3 GGUF file) and the model id the API reports; remembered by 1-upload-source.sh
@@ -51,6 +52,13 @@ put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
 get() { cat "${STATE:?}/${1:?}" 2>/dev/null || true; }
 del() { rm -f "${STATE:?}/${1:?}"; }
 need() { [ -n "$(get "$1")" ] || { echo "missing $STATE/$1: run $2 first" >&2; exit 1; }; }
+
+# removed ARGS: aws ARGS, which deletes something: 0 if AWS did it or says that it doesn't exist.
+# Any other failure (a login that ran out, no connection) is no such answer
+removed() {
+	_say=$(aws "$@" 2>&1 >/dev/null) && return 0
+	printf '%s\n' "$_say" | grep -qE '\(Invalid[A-Za-z]+\.(NotFound|Unavailable)\)'
+}
 
 # ensure_sg: print the id of the run's security group, creating it if needed
 # (HTTP port open to this machine's public address only)

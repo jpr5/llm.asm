@@ -124,6 +124,32 @@ func load(name string) (*start.Server, error) {
 	return s, s.Check()
 }
 
+// starting is there while a start is at work on a server's directory.
+const starting = "starting"
+
+// claim keeps every other start of this name on this computer out of its directory, until release. old is
+// what the directory said when this start looked: if it says something else by now, another start was here.
+func claim(dir string, old *start.Server) (release func(), err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	name, lock := filepath.Base(dir), filepath.Join(dir, starting)
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("another tie start is making %s on this computer, or one was cut off.  Give another --name; or, if none is running: tie stop %s, then try again", name, name)
+	} else if err != nil {
+		return nil, err
+	}
+	f.Close()
+	release = func() { os.Remove(lock) }
+	now, err := load(name)
+	if old != nil && err == nil && now.Run == old.Run && now.Address == old.Address && now.Created.Equal(old.Created) && now.Stopped.Equal(old.Stopped) || old == nil && err != nil {
+		return release, nil
+	}
+	release()
+	return nil, fmt.Errorf("another tie start has made %s on this computer in the meantime: give another --name", name)
+}
+
 func say(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 
 // first takes a word in front of the options.
@@ -430,7 +456,13 @@ func cmdStart(args []string) (bool, error) {
 	if s.Allow, err = allowed(ctx, *allow); err != nil {
 		return false, err
 	}
-	if left, err := c.Left(ctx, runner, s); err != nil {
+	if s.Run, err = start.NewRun(); err != nil {
+		return false, err
+	}
+	var foreign *start.Foreign
+	if left, err := c.Left(ctx, runner, s); errors.As(err, &foreign) {
+		return false, fmt.Errorf("on %s %w.  Give another --name", c.Title(), err)
+	} else if err != nil {
 		return false, err
 	} else if len(left) > 0 {
 		return false, fmt.Errorf("%s has a %s already: give another --name", c.Title(), left[0])
@@ -467,7 +499,7 @@ func cmdStart(args []string) (bool, error) {
 	if s.Kind == start.GPULinux {
 		say("  proves   nothing about what runs on it")
 	}
-	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
+	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.AzureGroup(), "google": "a network of its own, " + s.Name,
 		"aws": map[bool]string{true: "your default network", false: "your subnet " + s.Subnet}[s.Subnet == ""] + ", with the tag " + start.Tag + "=" + s.Name}[id])
 	if s.OffAfter > 0 {
 		say("  price    %s", price)
@@ -514,6 +546,11 @@ func cmdStart(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	release, err := claim(dir, old)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	if err := save(s); err != nil {
 		return false, err
 	}
@@ -1138,21 +1175,33 @@ func cost(s *start.Server) string {
 func stopped(s *start.Server) error {
 	s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
 	if dir, err := dirOf(s.Name); err == nil {
-		for _, f := range []string{"curl.conf", certificate, "cloud-init.yaml", "user-data.txt"} {
+		for _, f := range []string{"curl.conf", certificate, "cloud-init.yaml", "user-data.txt", starting} {
 			os.Remove(filepath.Join(dir, f))
 		}
 	}
 	return save(s)
 }
 
-// remove deletes everything that carries the server's mark and looks again. The error
-// names what is left.
+// remove deletes everything that carries the server's marks and looks again. The error
+// names what is left. What only has its name is somebody else's: it says so, and leaves it.
 func remove(c start.Cloud, s *start.Server) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	defer cancel()
 	sctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	left, err := c.Left(sctx, runner, s)
+	told := false
+	look := func(ctx context.Context) ([]start.Item, error) {
+		left, err := c.Left(ctx, runner, s)
+		var foreign *start.Foreign
+		if errors.As(err, &foreign) {
+			if !told {
+				say("  note  %s", printable(foreign.Error()))
+			}
+			told, err = true, nil
+		}
+		return left, err
+	}
+	left, err := look(sctx)
 	if err == nil {
 		for _, a := range c.Delete(s, left) {
 			t := time.Now()
@@ -1170,7 +1219,7 @@ func remove(c start.Cloud, s *start.Server) error {
 	// what the cloud says now counts, whatever the commands said
 	var still error
 	for i := 0; i < 5; i++ {
-		if left, still = c.Left(ctx, runner, s); still == nil && len(left) == 0 {
+		if left, still = look(ctx); still == nil && len(left) == 0 {
 			return stopped(s)
 		}
 		if err != nil {
@@ -1231,6 +1280,7 @@ func cmdStop(args []string) (bool, error) {
 		return false, err
 	}
 	if s == ask {
+		s.AnyRun = true
 		if err := s.Check(); err != nil {
 			return false, err
 		}
@@ -1247,7 +1297,10 @@ func cmdStop(args []string) (bool, error) {
 		return false, fmt.Errorf("%s was started in the account %s, not in %s", name, started, who(s))
 	}
 	left, err := c.Left(ctx, runner, s)
-	if err != nil {
+	var foreign *start.Foreign
+	if errors.As(err, &foreign) && (len(left) > 0 || s != ask) {
+		say("On %s %s.\n", c.Title(), printable(foreign.Error()))
+	} else if err != nil {
 		return false, err
 	}
 	if len(left) == 0 {

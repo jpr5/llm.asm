@@ -1264,8 +1264,9 @@ has no driver for either and does not need one:
 Run from a workstation with the Azure CLI signed in (`AZURE_CONFIG_DIR`,
 `SUBSCRIPTION`, `LOCATION`, `RG`, `VM_SIZE` in `config.sh`). Every `az` call
 names the subscription; the profile's default is not changed. Everything is
-created in one resource group, tagged as this rig's, and `6-cleanup.sh`
-deletes that group. Names of what exists are kept in `.state/`, results in
+created in one resource group with a name of the run's own (`RG`, a hyphen and
+16 hex digits) and the run's number as a tag, and `6-cleanup.sh`
+deletes that group and no other. Names of what exists are kept in `.state/`, results in
 `out/`. `ARCH=x64` does the same with the x86-64 image
 ([BAREMETAL-X86.md](BAREMETAL-X86.md#phase-8-hyper-v-azure)): built with
 `make baremetal-image-x86`, an x64 disk, the sizes `Standard_D2s_v7`,
@@ -1326,13 +1327,13 @@ Secure Boot off).
   returns, when `/healthz` is back, and the serial log before, during
   (polled: Azure starts the log again at each boot) and after, in
   `out/stop-test-<vm>.json` and `out/stop-console-<vm>-*.txt`.
-- `6-cleanup.sh` also deletes the resource group `NetworkWatcherRG`, which
-  Azure creates by itself with the first virtual network of a region, if
-  `2-upload.sh` found it absent and it holds nothing but that region's
-  watcher.
-- Each script can be run twice: what exists is kept or reported, and
-  `6-cleanup.sh` deletes nothing in a resource group that does not carry the
-  rig's tag.
+- The resource group `NetworkWatcherRG`, which Azure creates by itself with the
+  first virtual network of a region, stays. It costs nothing, and other
+  networks may use it.
+- Each script can be run twice: what exists is kept or reported. When Azure
+  doesn't say clearly whether the group exists or whose it is, nothing is made
+  or deleted. A group that an older version of these scripts made has no number:
+  delete it by hand.
 
 Cost, at pay-as-you-go prices of about $0.07/h for a 2 vCPU size, from
 memory, not looked up: one round of scripts 0 to 7 keeps the VM for 10 to 20

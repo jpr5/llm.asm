@@ -336,6 +336,35 @@ func (r *registry) has(path string) (bool, error) {
 	return there, err
 }
 
+// behind gives the digest of what the tag names now, "" if there is no such tag.
+func (r *registry) behind(tag string) (digest string, err error) {
+	err = again(func() error {
+		resp, err := r.do("GET", r.url("manifests/"+tag), map[string]string{"Accept": typeIndex + ", " + typeManifest +
+			", application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"}, 0, nil)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return status(resp)
+		}
+		defer resp.Body.Close()
+		const most = 4 << 20 // a registry takes no larger one
+		b, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
+		if err == nil && len(b) > most {
+			err = fmt.Errorf("%s: the manifest of %s is too large", r.host, tag)
+		}
+		if err == nil {
+			digest = digestOf(b)
+		}
+		return err
+	})
+	return digest, err
+}
+
 // pushBlob uploads a blob in one piece, unless the registry has it.
 func (r *registry) pushBlob(b *blob) error {
 	if there, err := r.has("blobs/" + b.Digest); err != nil || there {

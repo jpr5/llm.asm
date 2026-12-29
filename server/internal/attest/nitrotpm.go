@@ -318,7 +318,9 @@ func (d *Device) nitroDocument(nonce []byte) (doc []byte, err error) {
 			Auth:       tpm2.TPM2BAuth{Buffer: auth},
 			PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{
 				NVIndex: index, NameAlg: tpm2.TPMAlgSHA512, DataSize: uint16(size),
-				Attributes: tpm2.TPMANV{AuthRead: true, AuthWrite: true, NT: tpm2.TPMNTOrdinary},
+				// NoDA: else the TPM takes each power cut after a request for a wrong password, and after a few of them
+				// it lets nobody write there for a while. Nobody guesses 64 random bytes, and the index lives for one request
+				Attributes: tpm2.TPMANV{AuthRead: true, AuthWrite: true, NoDA: true, NT: tpm2.TPMNTOrdinary},
 			}),
 		}.Execute(d.t)
 		if err == nil {

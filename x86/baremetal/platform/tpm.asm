@@ -15,6 +15,7 @@
 ;   rsp_u16, rsp_u32          its fields
 ;   tpm_nv_*                  NV indices
 ;   tpm_pcr_*                 a PCR: extended by an event, read (the GPU images)
+;   tpm_bye                   TPM2_Shutdown, which power_off calls once a TPM has answered here
 ; ============================================================================
 
 %include "bm.inc"
@@ -49,7 +50,7 @@ extern g_map_top
 %ifndef BM_CVM
 extern acpi_find
 %endif
-extern kputs, kputx, plat_map_mmio, plat_clock_ns
+extern kputs, kputx, plat_map_mmio, plat_clock_ns, g_power_bye
 
 section .text
 global cb_u8, cb_u16, cb_u32, cb_mem, cb_start, cb_pw, cb_send, rsp_u16, rsp_u32
@@ -313,7 +314,7 @@ cb_send:
     cmp     rax, RC_YIELDED
     je      .again
     cmp     rax, RC_TESTING
-    jne     .r
+    jne     .answer
 .again:
     cmp     ebx, 160000000
     ja      .r
@@ -327,9 +328,28 @@ cb_send:
     add     ebx, ebx
     mov     rax, [rsp]
     jmp     .l
+.answer:
+    lea     rcx, [rel tpm_bye]          ; a TPM that answers is told before the machine stops,
+    xor     edx, edx                    ; one that doesn't isn't waited for then
+    cmp     rax, -1
+    cmove   rcx, rdx
+    mov     [rel g_power_bye], rcx
 .r: add     rsp, 8
     pop     r12
     pop     rbx
+    ret
+
+; tpm_bye(): TPM2_Shutdown(CLEAR), the last command before a power-off or a restart of ours. A TPM
+; that isn't told takes the next start for one after a power cut
+tpm_bye:
+    sub     rsp, 8
+    mov     edi, 0x8001
+    mov     esi, 0x145                  ; Shutdown
+    call    cb_start
+    xor     edi, edi                    ; TPM_SU_CLEAR
+    call    cb_u16
+    call    cb_send
+    add     rsp, 8
     ret
 
 ; rsp_u16(edi = offset) -> eax, rsp_u32(edi = offset) -> eax: big-endian

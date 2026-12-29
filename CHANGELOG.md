@@ -14,6 +14,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Faster**
 - **Qwen4-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and writes a little faster.  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 
+**Fixed**
+- `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
+
 ## v0.9.1 (December 28, 2026)
 
 **Before you upgrade**
@@ -79,7 +82,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **If you build it yourself**
 - `tie build --row ROW --form gpu --gpu nvidia-gb20x-cc` builds the image for a GPU in confidential mode, with NVIDIA's firmware 595.112.07.  The release workflow makes it for the rows in `DIST_GPU_CC_ROWS`, which is empty by default ([docs](docs/DISTRIBUTION.md#the-image-for-a-gpu-in-confidential-mode)).
 - The experiments from llm.asm that TIE never used (phases 04, 05 and 06) are no longer in this repository.
-- `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.0 (December 27, 2026)
 

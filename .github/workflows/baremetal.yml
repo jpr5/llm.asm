@@ -153,7 +153,7 @@ jobs:
           job: arm64 ${{ matrix.suite }}
           # (test-baremetal-models-a64 and -load-a64 boot a Qwen3.5 synthetic model)
           make: ${{ (matrix.suite == 'models' || matrix.suite == 'load') && 'golden-q35-models' || '' }} ${{ matrix.targets }}
-          packages: python3-numpy qemu-system-arm qemu-efi-aarch64 ipxe-qemu mtools dosfstools gdisk libssl-dev
+          packages: python3-numpy qemu-system-arm qemu-efi-aarch64 ipxe-qemu mtools dosfstools gdisk swtpm libssl-dev
           go: true
           tls: ${{ startsWith(matrix.suite, 'tls') }}
           before: |

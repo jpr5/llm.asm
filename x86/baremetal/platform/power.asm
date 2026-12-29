@@ -62,7 +62,7 @@ extern ob_s, ob_u, acpi_find, g_cfg, hv_detect, hv_ic_init, hv_ic_poll
 
 section .text
 global power_init, power_poll, power_request, power_expired, power_late, power_off
-global power_json, g_power_at, g_power_cut
+global power_json, g_power_at, g_power_cut, g_power_bye
 %ifdef BM_PAGER
 global g_power_after
 %endif
@@ -452,7 +452,12 @@ power_off:
     jmp     .x
 .reset:
     KPUTS   `power: reset\n`
-.x: xor     edi, edi
+.x: mov     rax, [rel g_power_bye]
+    test    rax, rax
+    jz      .bye
+    call    rax                         ; (tpm.asm)
+.bye:
+    xor     edi, edi
     call    plat_exit
 
 section .rodata
@@ -498,6 +503,7 @@ g_power_mask:   resq 1                  ; PWRBTN / SLPBTN watched
 g_sleep_reset:  resq 1                  ; sleep_button=: 0 off, 1 reboot, 2 ignore
 g_power_why:    resq 1                  ; WHY_* of the request
 g_power_reset:  resq 1                  ; 1: reset instead of power off
+g_power_bye:    resq 1                  ; who wants to know before that, or 0: the TPM's driver, once it has one
 g_power_last:   resq 1                  ; last look (ns)
 g_power_grace:  resq 1                  ; stop_ms in ns
 g_power_at:     resq 1                  ; when the stop was requested (0: not)

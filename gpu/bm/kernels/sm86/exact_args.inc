@@ -98,7 +98,9 @@ pack_forms_alloc:
 .q8e:
     ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]; Gemma's
     ; and Inkling's twice (a branch has the second half: runtime/ops/graph.asm "Lanes")
-%ifdef OPS_LANES                        ; (Blackwell's build: Qwen's mixtures too)
+%ifdef OPS_LANES                        ; (Blackwell's build: Qwen's mixtures too; a DGX Spark's GPU has no branches)
+    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
+    je .q8e1
     cmp dword [rel g_arch_buf],'gemm'
     je .q8e2
     cmp dword [rel g_arch_buf+4],'35mo'

@@ -354,9 +354,15 @@ gpu_submit_compute:
     ret
 
 ; walk(rdi = root QMD): record each QMD and its cbuf0 along DEP0, then the releases.
-; SM120: along the v05 forms' dependents, two of them where branches run side by side
+; Blackwell: along the v05 forms' dependents, two of them where branches run side by side
 ; (qmd3_dag.inc): the first branch, the second, then what counts for both; the record's
-; dword at 4 says which branch a launch is in (1, 2; 0: none)
+; dword at 4 says which branch a launch is in (1, 2; 0: none).  Hopper's forms are v04 and
+; its graphs one chain: along the v03 forms, as on the other cards
+%ifdef SASS_SM120
+%ifndef SASS_SM90
+%define WALK_V5
+%endif
+%endif
 walk:
     push rbx
     push r12
@@ -434,7 +440,7 @@ walk:
     inc r12d
     cmp r12d,100000
     jae .r
-%ifdef SASS_SM120
+%ifdef WALK_V5
     movzx eax,word [rbx+1024+42]        ; a byte a dependent: enable, action << 1, prefetch << 4
     test eax,1
     jz .r

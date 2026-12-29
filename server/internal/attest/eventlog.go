@@ -152,6 +152,26 @@ func ReplayLog(events []LogEvent, pcr uint32) []byte {
 	return v
 }
 
+// FirmwarePart is what the firmware measured into one of its PCRs (0 to 7) before it
+// started any program: the events up to the separator that it puts there then. Whatever
+// runs on the machine can extend these PCRs later, so an event behind the separator is not
+// the firmware's word, whatever it says. The separator is known by its digest, since the
+// log's types are the word of whoever serves the log; a second one changes nothing. The
+// log must have been replayed to a PCR somebody signed.
+func FirmwarePart(log []LogEvent, pcr uint32) ([]LogEvent, error) {
+	var out []LogEvent
+	for _, e := range log {
+		if e.PCR != pcr || e.Type == EvNoAction || e.Digest == nil { // as ReplayLog
+			continue
+		}
+		if e.Holds(make([]byte, 4)) {
+			return out, nil
+		}
+		out = append(out, e)
+	}
+	return nil, fmt.Errorf("the boot log has no separator in PCR %d, so nothing says what the firmware itself measured", pcr)
+}
+
 // Holds: the event's digest is the SHA-256 of b, so b is what was measured.
 func (e *LogEvent) Holds(b []byte) bool {
 	h := sha256.Sum256(b)

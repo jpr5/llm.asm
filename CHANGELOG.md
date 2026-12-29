@@ -10,6 +10,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Security**
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.
 - `tie verify --receipt` refuses an answer with anything beside its message that the receipt doesn't cover, and calls that could be read as others (releases up to v0.9.1).
+- **On Google Cloud's confidential GPU machine, `tie verify` takes the word that memory encryption is on from the firmware alone.**  Somebody with full rights on a machine could have written that word themselves, on a machine without encryption (releases up to v0.9.1).  The same goes for the line on Secure Boot.  Proofs of genuine machines pass as before.
 - A boot log of Google's made for it could make `tie verify` crash (releases up to v0.9.1).
 
 **New**

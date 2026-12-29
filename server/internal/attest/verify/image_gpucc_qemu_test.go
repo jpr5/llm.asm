@@ -115,6 +115,7 @@ func bootGPUCC(t *testing.T, g *fakeGoogle, dir, more string, change func(*x509.
 }
 
 func TestGPUCCImage(t *testing.T) {
+	t.Setenv("TIE_TEST_GOOGLE_WORD", "1")
 	dir := t.TempDir()
 	g := newFakeGoogle(t)
 	buildGPUCC(t, g, dir)

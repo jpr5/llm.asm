@@ -462,6 +462,53 @@ func TestGoogleLogLengths(t *testing.T) {
 	}
 }
 
+// What the firmware says of the machine counts from the firmware alone: its PCRs can be extended later too.
+func TestGoogleFirmwarePart(t *testing.T) {
+	g := newFakeGoogle(t)
+	exp := g.expect()
+	check := func(log []byte) *Result {
+		ev := g.evidence(t, exp.Nonce)
+		ev.EventLog = log
+		g.seal(t, ev)
+		return Verify(ev, exp)
+	}
+	word := append([]byte("GCE NonHostInfo\x00\x01"), make([]byte, 15)...)
+	none := sampleFile(t, "google-ubuntu-2104-none.eventlog")
+	retyped := func(log []byte, pcr, kind, to uint32) []byte { // the type is in front of the digests, and nobody signs it
+		out := bytes.Clone(log)
+		for _, e := range must(attest.ParseEventLog(log)) {
+			if e.PCR == pcr && e.Type == kind {
+				head := binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, pcr), kind)
+				at := bytes.LastIndex(out[:cap(log)-cap(e.Digest)], head)
+				binary.LittleEndian.PutUint32(out[at+4:], to)
+				return out
+			}
+		}
+		t.Fatal("no such event")
+		return nil
+	}
+	t.Run("said again", func(t *testing.T) { // no harm: the firmware has said it
+		wantNone(t, check(extended(g.log, 0, attest.EvNonHostInfo, word)))
+		onlyFail(t, check(extended(none, 0, attest.EvNonHostInfo, word)), `the boot log says "none"`)
+	})
+	hidden := retyped(none, 0, attest.EvNonHostInfo, 8)
+	t.Run("said by another", func(t *testing.T) {
+		onlyFail(t, check(extended(hidden, 0, attest.EvNonHostInfo, word)), "no entry from Google on memory encryption")
+	})
+	// a separator of one's own, and the firmware's under another type
+	again := extended(extended(hidden, 0, attest.EvNonHostInfo, word), 0, 4, make([]byte, 4))
+	t.Run("with a separator", func(t *testing.T) {
+		onlyFail(t, check(again), "no entry from Google on memory encryption")
+		onlyFail(t, check(retyped(again, 0, 4, 8)), "no entry from Google on memory encryption")
+	})
+
+	t.Run("Secure Boot", func(t *testing.T) {
+		if r := check(extended(retyped(g.log, 7, attest.EvEFIVariable, 8), 7, attest.EvEFIVariable, secureBoot(1, 1))); hasLine(r, "info", "Secure Boot was on") || !hasLine(r, "warn", "Secure Boot: the boot log does not say") {
+			t.Errorf("%q", r.Checks)
+		}
+	})
+}
+
 func wantNone(t *testing.T, r *Result) {
 	t.Helper()
 	if f := failedChecks(r); len(f) != 0 {

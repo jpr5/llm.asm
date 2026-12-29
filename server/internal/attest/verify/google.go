@@ -61,6 +61,8 @@ var googleRoots = func() (*x509.CertPool, error) { // (a variable for tests)
 	return p, nil
 }
 
+var googleMemory = attest.GoogleMemoryEncryption // (a variable for tests)
+
 // FillGoogleCA: the no-OS image doesn't fetch the certificates between its VM's key and
 // Google's root, so they are fetched here, from the addresses that the certificates name, and
 // put in the evidence. Nothing fetched is trusted: the root is ours.
@@ -163,7 +165,7 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 		!r.add(replays(log, 0), "boot log replays to the quoted PCR 0") {
 		return
 	}
-	kind, err := attest.GoogleMemoryEncryption(log)
+	kind, err := googleMemory(log)
 	if err != nil {
 		r.add(false, "memory encryption: %s", err)
 	} else {

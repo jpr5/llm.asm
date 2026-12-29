@@ -8,6 +8,9 @@ package verify
 import (
 	"crypto/x509"
 	"os"
+	"slices"
+
+	"llm-asm/server/internal/attest"
 )
 
 func init() {
@@ -27,6 +30,19 @@ func init() {
 			p.AppendCertsFromPEM(b)
 		}
 		return p, err
+	}
+	// The no-OS image's test runs on OVMF, which has no word on the memory's encryption: the test image writes
+	// one, when the firmware's part of the log has ended.
+	googleMemory = func(log []attest.LogEvent) (string, error) {
+		if os.Getenv("TIE_TEST_GOOGLE_WORD") == "" {
+			return attest.GoogleMemoryEncryption(log)
+		}
+		word := func(e attest.LogEvent) bool { return e.PCR == 0 && e.Type == attest.EvNonHostInfo }
+		at := slices.IndexFunc(log, word)
+		if at < 0 {
+			return attest.GoogleMemoryEncryption(log)
+		}
+		return attest.GoogleMemoryEncryption(slices.Insert(slices.DeleteFunc(slices.Clone(log), word), 0, log[at]))
 	}
 	nvidiaRoots = func() *x509.CertPool {
 		p := nvidia()

@@ -141,6 +141,7 @@ func TestStartGPUCCImage(t *testing.T) {
 		}
 	}
 	t.Setenv("TIE_TEST_GOOGLE_ROOT", filepath.Join(dir, "google.pem"))
+	t.Setenv("TIE_TEST_GOOGLE_WORD", "1")
 	t.Setenv("TIE_TEST_NVIDIA_ROOT", filepath.Join(dir, "nvidia.pem"))
 	oldNVIDIA, oldGoogle := fetchNVIDIA, fetchGoogleCA
 	defer func() { fetchNVIDIA, fetchGoogleCA = oldNVIDIA, oldGoogle }()

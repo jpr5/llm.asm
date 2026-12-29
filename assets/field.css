@@ -1,8 +1,8 @@
 /* The compute field (field.js) is the ground the hero
-   stands on, behind the copy and the audit replay. The field clears to the
+   stands on, behind the copy and the film. The field clears to the
    page's own colour (--field-bg), so it reads as printed on the page; behind
    the copy it fades to paper, and it shows at full strength in the floor
-   below the content and around the replay box, which stands on it.
+   below the content and around the film, which stands on it.
    Light: pale blocks lit in the lane colours. Dark (theme.css): the
    homepage's field, with its 1px LED pitch. */
 .field {
@@ -21,7 +21,7 @@
 }
 
 .hero-floor { position: relative; isolation: isolate; overflow: hidden; }
-.hero-floor .hero-copy, .hero-floor .audit { position: relative; z-index: 1; }
+.hero-floor .hero-copy, .hero-floor .film { position: relative; z-index: 1; }
 .hero-ground {
   --scrim:
     radial-gradient(ellipse 40% 46% at 27% 44%, var(--paper) 52%, transparent 100%),
@@ -31,7 +31,7 @@
    plate of paper, as a label on a map does, so a pulse passing behind it
    never takes the text */
 .hero-floor .btn-quiet { background: var(--paper); }
-.hero-floor .audit figcaption {
+.hero-floor .film figcaption {
   width: fit-content; margin-left: -0.6rem; padding: 0.3rem 0.6rem; border-radius: 7px;
   background: color-mix(in srgb, var(--paper) 90%, transparent);
 }
@@ -46,7 +46,7 @@
     margin: calc(-1 * clamp(2.5rem, 1rem + 4vw, 4rem) + 0.5rem) calc(-1 * var(--gutter)) 0;
     --scrim: linear-gradient(to bottom, var(--paper) 0, transparent 30%);
   }
-  .hero-floor .audit { margin-top: calc(-1 * clamp(2.5rem, 1rem + 4vw, 4rem) - 1.6rem); }
+  .hero-floor .film { margin-top: calc(-1 * clamp(2.5rem, 1rem + 4vw, 4rem) - 1.6rem); }
 }
 .hero-ground.fallback {
   background:

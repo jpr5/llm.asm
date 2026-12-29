@@ -1,5 +1,5 @@
 // the homepage's compute field (/field.js) as the ground
-// the hero stands on, behind the copy and the audit replay. Adapted from
+// the hero stands on, behind the copy and the film. Adapted from
 // an earlier field variant; nothing here is shared with them, and the
 // live field.js is untouched.
 //

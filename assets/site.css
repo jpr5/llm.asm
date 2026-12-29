@@ -115,132 +115,28 @@ h1 {
   .copy { border-left: 0; border-top: 1px solid var(--night-line); align-self: stretch; text-align: right; padding: 0 0.85rem; }
 }
 
-/* hero: an audit replay. The dashed line is the edge of the buyer's network.
-   A past decision comes first; the same ticket replayed today on three kinds
-   of server comes back with the same answer and the same fingerprint. The
-   fingerprint is also drawn as a stripe, so a match shows without reading hex.
-   Rows still to replay carry --hide: 1 (set by the script, or before it runs);
-   the finished state, with no script, is the default. */
-.audit { margin: 0; align-self: center; --ok: oklch(0.5 0.12 155); --ok-deep: oklch(0.42 0.11 155); }
-.fp-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
-.audit-box {
-  position: relative; container: audit / inline-size; background: oklch(1 0 0); border: 1.5px dashed oklch(0.235 0.035 280 / 0.42);
-  border-radius: 16px; padding: 1.5rem clamp(1.1rem, 0.6rem + 1.4vw, 1.6rem) 2.2rem;
+/* hero: the film (film.js).  One case, four computers: first they disagree, then TIE.  The picture in the page is TIE's answers,
+   for whoever has no script or wants no motion. */
+/* as wide as the header, so the film is large and both line up */
+.hero-film .wrap { max-width: calc(82rem + 2 * var(--gutter)); }
+@media (min-width: 1000px) {
+  .hero-film .hero-grid { grid-template-columns: minmax(0, 4.3fr) minmax(0, 8fr); gap: clamp(1.8rem, 0.8rem + 2vw, 3rem); }
+  .hero-film h1 { font-size: clamp(2.5rem, 0.9rem + 2.7vw, 3.9rem); }
+  .hero-film .lede { font-size: clamp(1.05rem, 0.85rem + 0.4vw, 1.25rem); }
 }
-.audit-edge {
-  position: absolute; top: 0; left: clamp(0.9rem, 0.4rem + 1.6vw, 1.6rem); transform: translateY(-50%);
-  margin: 0; padding: 0 0.55rem; background: var(--bg, var(--paper)); font-weight: 600; font-size: 1.02rem; letter-spacing: -0.01em;
+.film { margin: 0; align-self: center; min-width: 0; }
+.film-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.7rem; min-height: 2.75rem; }
+.film-cases { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.film-cases[hidden], .film-stop[hidden] { display: none; }
+.film button {
+  font: 600 0.9rem var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong);
+  border-radius: 6px; min-height: 2.75rem; padding: 0 0.95rem; cursor: pointer;
 }
-.audit-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 2.5rem; margin-top: 0.9rem; }
-.audit-when { margin: 0; color: var(--graphite); font-size: 0.9rem; line-height: 1.35; }
-/* the example switch: native radios, drawn as one segmented control */
-.domains { display: inline-flex; margin: 0; padding: 3px; border: 1px solid var(--line-strong); border-radius: 999px; min-width: 0; }
-.domains[hidden] { display: none; }
-.domains label { position: relative; cursor: pointer; }
-.domains input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.domains span {
-  display: flex; align-items: center; min-height: 2.1rem; padding: 0 0.8rem; border-radius: 999px;
-  font-weight: 600; font-size: 0.88rem; white-space: nowrap; color: var(--ink);
-}
-.domains label:hover span { background: var(--band); }
-.domains input:checked + span { background: var(--ink); color: var(--paper); }
-.domains input:focus-visible + span { outline: 3px solid var(--indigo); outline-offset: 2px; }
-@container audit (max-width: 25rem) {
-  .domains { width: 100%; }
-  .domains label { flex: 1 1 auto; }
-  .domains span { justify-content: center; padding: 0 0.35rem; font-size: 0.8rem; }
-}
-/* on touch screens the switch reaches 44 px */
-@media (pointer: coarse) { .domains span { min-height: 2.75rem; } }
-.audit-ticket { font-size: clamp(1.08rem, 0.98rem + 0.4vw, 1.2rem); line-height: 1.4; letter-spacing: -0.01em; font-weight: 520; margin: 0.2rem 0 1.1rem; max-width: 42ch; min-height: 2.8em; }
-
-.runs-head, .run {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 8.5rem) 1.4rem; grid-template-areas: "m a ok" "fp fp fp";
-  column-gap: 0.9rem; align-items: center;
-}
-.runs-head { font-size: 0.82rem; color: var(--graphite); padding-bottom: 0.45rem; border-bottom: 1px solid var(--line-strong); row-gap: 0.1rem; }
-.runs-head span:nth-child(1) { grid-area: m; }
-.runs-head span:nth-child(2) { grid-area: a; }
-.runs-head span:nth-child(3) { grid-area: fp; }
-.runs { list-style: none; margin: 0; padding: 0; }
-.run { padding: 0.6rem 0; border-bottom: 1px solid var(--line); row-gap: 0.45rem; }
-.run-first { border-bottom-color: var(--line-strong); }
-.r-m { grid-area: m; min-width: 0; line-height: 1.25; }
-.r-m strong { display: block; font-weight: 580; font-size: 0.97rem; }
-.r-m > span { font-size: 0.84rem; color: var(--graphite); }
-.r-ans { grid-area: a; position: relative; font-size: 0.97rem; line-height: 1.25; min-width: 4.2rem; }
-.r-ans b { font-weight: 600; }
-.r-fp { grid-area: fp; position: relative; display: flex; align-items: center; gap: 0.6rem; min-height: 1.4rem; }
-.r-fp svg { flex: none; width: 4.8rem; height: 1.2rem; color: var(--ink); }
-.r-fp code { font-size: 0.76rem; color: var(--graphite); white-space: nowrap; }
-.r-ok, .verdict::before {
-  position: relative; flex: none; width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--ok);
-}
-.r-ok::after, .verdict::after {
-  content: ""; position: absolute; left: 0.39rem; top: 0.37rem; width: 0.6rem; height: 0.32rem;
-  border-left: 2px solid #fff; border-bottom: 2px solid #fff; transform: rotate(-45deg);
-}
-.r-ok { grid-area: ok; justify-self: end; }
-.verdict {
-  position: relative; display: flex; align-items: center; gap: 0.65rem; margin: 0.85rem 0 0;
-  font-weight: 600; font-size: 1.02rem; line-height: 1.35; color: var(--ok-deep);
-}
-.verdict::before { content: ""; }
-.verdict::after { left: 0.39rem; top: calc(50% - 0.27rem); }
-.verdict { text-wrap: balance; }
-/* one row per machine once the answer column can hold "Hold for review" on
-   one line; narrower, the fingerprint drops under the machine and answer */
-@container audit (min-width: 30rem) {
-  .runs-head, .run { grid-template-columns: 7rem minmax(0, 1fr) 10.6rem 1.4rem; column-gap: 0.8rem; grid-template-areas: "m a fp ok"; }
-  .runs-head span:nth-child(3) { white-space: nowrap; }
-}
-
-/* waiting to replay, and replaying */
-.again.wait, .again.going, .verdict.wait { --hide: 1; }
-.again.wait { --note: "Waiting"; }
-.again.going { --note: "Replaying"; }
-.r-ans b, .r-fp code { opacity: calc(1 - var(--hide, 0)); }
-.r-fp svg { clip-path: inset(0 calc(var(--hide, 0) * 100%) 0 0); }
-.r-ok { opacity: calc(1 - var(--hide, 0)); transform: scale(calc(1 - var(--hide, 0) * 0.4)); }
-.verdict { opacity: calc(1 - var(--hide, 0)); }
-.again:is(.wait, .going) .r-ans::before { content: var(--note); position: absolute; left: 0; top: 0; color: var(--graphite); font-weight: 400; white-space: nowrap; }
-.again .r-fp::before {
-  content: ""; position: absolute; left: 0; top: 50%; width: 4.8rem; border-top: 1.5px dashed var(--line-strong);
-  opacity: var(--hide, 0);
-}
-/* before the script takes over: show the waiting state, so the page doesn't
-   flash the finished replay first; if the script never runs, finish anyway */
-@media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
-  .again.pre, .verdict.pre { --hide: 1; --note: "Waiting"; animation: audit-fallback 0s 5s forwards; }
-  .again.pre .r-ans::before { content: var(--note); position: absolute; left: 0; top: 0; color: var(--graphite); font-weight: 400; }
-}
-@keyframes audit-fallback { to { --hide: 0; --note: ""; } }
-@media (prefers-reduced-motion: no-preference) {
-  .audit.live .r-ans b { transition: opacity 0.3s var(--ease); }
-  .audit.live .r-fp svg { transition: clip-path 0.7s var(--ease) 0.1s; }
-  .audit.live .r-fp code { transition: opacity 0.35s var(--ease) 0.55s; }
-  .audit.live .r-fp::before { transition: opacity 0.3s var(--ease); }
-  .audit.live .r-ok { transition: opacity 0.25s var(--ease) 0.75s, transform 0.4s var(--ease) 0.75s; }
-  .audit.live .verdict { transition: opacity 0.5s var(--ease); }
-}
-
-.locks { margin: 1rem 0 0; padding-top: 0.8rem; border-top: 1px solid var(--line); display: grid; gap: 0.35rem; }
-.locks div { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; font-size: 0.9rem; line-height: 1.35; }
-.locks dt { color: var(--graphite); white-space: nowrap; }
-.locks dd { margin: 0; font-weight: 580; text-align: right; }
-@container audit (min-width: 28rem) {
-  .locks { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; }
-  .locks div { display: block; }
-  .locks dt { white-space: normal; }
-  .locks dd { text-align: left; margin-top: 0.15rem; }
-}
-.audit-out {
-  position: absolute; bottom: 0; right: clamp(0.9rem, 0.4rem + 1.6vw, 1.6rem); transform: translateY(50%);
-  margin: 0; background: var(--ink); color: var(--paper); border-radius: 999px; padding: 0.4rem 0.9rem; font-size: 0.9rem; white-space: nowrap;
-}
-.audit-out strong { font-weight: 560; }
-/* half the 0-bytes pill hangs below the box, so the caption clears it */
-.audit figcaption { color: var(--graphite); font-size: 0.86rem; line-height: 1.5; margin-top: 2.1rem; max-width: 66ch; }
+.film button:hover { border-color: var(--ink); }
+.film button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.film-screen { display: block; width: 100%; height: auto; background: #111318; border-radius: 10px; }
+.film figcaption { color: var(--graphite); font-size: 0.9rem; line-height: 1.5; margin-top: 0.8rem; max-width: 84ch; }
+.film figcaption strong { color: var(--ink); font-weight: 600; }
 
 /* sections */
 section { padding: var(--space) 0; --bg: var(--paper); }

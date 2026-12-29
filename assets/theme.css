@@ -109,8 +109,6 @@
 .btn-primary { background: var(--btn); }
 .btn-primary:hover { background: var(--btn-hover); }
 .cmd { background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--code-edge); }
-.audit { --ok: var(--ok-fill); --ok-deep: var(--ok-text); }
-.audit-box { background: var(--card); border-color: var(--card-edge); }
 .figure-num { color: var(--figure); }
 .bar-row-tie .bar-total { color: var(--figure-deep); }
 .hashes tbody tr:first-child { background: var(--row-mark); }

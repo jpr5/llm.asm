@@ -34,6 +34,7 @@
 #   rehearse_test.py   what a dry run hands from job to job (rehearse.py)
 #   release_test.py    when the release workflow publishes, and what its plan job plans
 #   ../baremetal/test_cleanup.py  that the cloud test rigs delete only what they made
+#   ../../docker/test_export_weights.py  the names that a download's index gives
 #   share_aws_test.py  the no-OS GPU images' models, stored once at AWS
 #   ATTEST=1       the raw image for confidential VMs: raw-image.sh, fetch-raw.sh,
 #                  publish-*.sh, prune-gcp.sh, quota-gcp.sh, boot-*.sh, machines.sh
@@ -2139,6 +2140,8 @@ runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/baremetal/test_cleanup.py"
 check "the cloud test rigs delete what they made and nothing else (test_cleanup.py)" rc_is 0
+runs python3 "$SRC/docker/test_export_weights.py"
+check "export_weights.sh: plain .safetensors names alone (test_export_weights.py)" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes, and what it plans (release_test.py)" rc_is 0
 if command -v mkfs.fat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1 && command -v sgdisk >/dev/null 2>&1; then

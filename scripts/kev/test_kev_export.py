@@ -15,7 +15,9 @@ head. python3 + numpy; no torch, no engine.
      with trained delimiter rows, a head of another width.
   4. kevfiles.read_head: the fabricated head.pt reads back; hostile or
      malformed files are refused (other globals, other opcodes, a storage
-     outside the archive, wrong sizes, a tensor that is not contiguous).
+     outside the archive, wrong sizes, a tensor that is not contiguous,
+     and small ones that would grow: compressed, one storage copied many
+     times, lists that hold each other).
 
   python3 scripts/kev/test_kev_export.py --work build/kev-export-test
 """
@@ -208,6 +210,24 @@ def main():
                                                                         "k.weight": p_tensor("0", (dim, hd))}))
     refused_head("a non-string dictionary key", head_pickle(head, extra=p_int(3) + p_int(4)))
     refused_head("big-endian storages", mutate=lambda p: rezip(p, {"head/byteorder": b"big"}))
+    def lists(n):       # ten references to one list, n deep: 10^n values in a few bytes
+        inner = lists(n - 1) + b"h" + bytes([n - 1]) if n else p_int(1) + p_int(1)
+        return b"]q" + bytes([n]) + b"(" + inner + (b"h" + bytes([max(n - 1, 0)])) * 8 * bool(n) + b"e"
+    says = refused_head("lists that hold each other", head_pickle(head, extra=p_str("x") + lists(9)))
+    check("  for its number of values", "values" in (says or ""), str(says))
+    big = 1 << 20
+    says = refused_head("one storage copied many times", head_pickle(head, extra=p_str("x") + b"](" + p_tensor("9", (big,)) * 65 + b"e"),
+                        members={"head/data/9": bytes(4 * big)})
+    check("  for the size of its tensors", "its tensors have more than" in (says or ""), str(says))
+
+    def deflate(p):
+        with zipfile.ZipFile(p) as z:
+            items = [(i.filename, z.read(i.filename)) for i in z.infolist()]
+        with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+            for i in items:
+                z.writestr(*i)
+    says = refused_head("a compressed archive", mutate=deflate)
+    check("  for being compressed", "compressed" in (says or ""), str(says))
     check("no hostile pickle ran", not os.path.exists(marker))
 
     # ---- 1. export --kev == export of the merged checkpoint ----
@@ -302,6 +322,28 @@ def main():
         with open(path, "wb") as f:
             f.write(struct.pack("<Q", len(hb)) + hb + data)
     refused("an adapter tensor name given twice", f"{json.dumps(lora[0][0])} is given twice", edit_st=name_twice)
+
+    def header(change):
+        def edit(path):
+            with open(path, "rb") as f:
+                n = struct.unpack("<Q", f.read(8))[0]
+                h, data = json.loads(f.read(n)), f.read()
+            hb = change(h)
+            with open(path, "wb") as f:
+                f.write(struct.pack("<Q", len(hb)) + hb + data)
+        return edit
+
+    def one_place(h):
+        other = next(m for k, m in h.items() if k != lora[0][0] and m["shape"] == h[lora[0][0]]["shape"])
+        h[lora[0][0]]["data_offsets"] = other["data_offsets"]
+        return json.dumps(h).encode()
+
+    def another_size(h):
+        h[lora[0][0]]["shape"][0] += 1
+        return json.dumps(h).encode()
+    refused("adapter tensors that share bytes", "shares bytes with another", edit_st=header(one_place))
+    refused("an adapter tensor of another size than its shape", "no data of its own", edit_st=header(another_size))
+    refused("a safetensors header nested without end", "nested too deep", edit_st=header(lambda h: b"[" * 200000))
     refused("a head with trained delimiter rows", "trained delimiter embeddings", head_kw={"special": True})
     h2 = {k: (v[:, :dim - 32] if v.ndim == 2 else v) for k, v in head.items()}
     refused("a head of another width", "the model has dim", head_arr=h2)

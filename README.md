@@ -1,6 +1,6 @@
 # TIE: Trusted Inference Engine
 
-**An LLM server your security team can sign off on.**  It's self-hosted: it serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have.  And it has the smallest surface possible, so there's the least to audit, patch and defend.  Two forms:
+**An LLM server your security team can sign off on.**  It's built to be audited, secured and trusted: the smallest surface possible, no operating system needed, proof of what's running, and answers that you can replay.  And it's self-hosted: it serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have.  Two forms:
 
 - **A container:** the engine behind a small Go server, one image for ARM64 and x86-64.  Runs anywhere containers run, with TLS and a bearer token built in.
 - **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly, and HTTPS from two components the industry already trusts, [rustls and HACL\*](shared/tls/README.md).  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).

@@ -384,7 +384,8 @@ GPU report  (signed by the GPU, certified by NVIDIA)
   number and name, the VM's number and name, a security version and whether it is production. Which
   technology is on stands in the boot log, in an event of PCR 0 (`GCE NonHostInfo`: 0 none, 1 SEV, 2
   SEV-ES, 3 TDX, 4 SEV-SNP). So the evidence carries the boot log, the verifier replays it to the
-  quoted PCR 0, and fails if the log is missing or says "none".
+  quoted PCR 0, and fails if the log is missing or says "none".  Only an entry from before the firmware's
+  separator counts, since root can extend PCR 0 after the start.
 - **Privacy.** The certificate names the Google Cloud project and the VM in clear text. Google's
   signature covers it, so it cannot be cut out. Whoever gets the evidence can read it.
 

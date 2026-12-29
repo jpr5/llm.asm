@@ -348,8 +348,10 @@ func (p *plainVerify) inImage(c *common, man *object, result func(bool, string, 
 	if err != nil {
 		return nil, false, err
 	}
+	another := false
 	if refPlatform != "" && (p.platform == "" || p.platform == refPlatform) {
-		result(equal(engine, ref.get("engine_sha256")), "engine binary is the one the reference was recorded with")
+		another = !equal(engine, ref.get("engine_sha256"))
+		result(!another, "engine binary is the one the reference was recorded with")
 	} else {
 		on := refPlatform
 		if on == "" {
@@ -370,6 +372,9 @@ func (p *plainVerify) inImage(c *common, man *object, result func(bool, string, 
 		return man, true, nil
 	case !ok:
 		note("NOT RUN: --rerun: the manifest has no reference to compare with")
+		return man, true, nil
+	case another:
+		note("NOT RUN: --rerun: the engine is another one than the manifest's")
 		return man, true, nil
 	}
 	on := p.platform

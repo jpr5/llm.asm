@@ -100,10 +100,14 @@ var googleMemory = []string{"none", "AMD SEV", "AMD SEV-ES", "Intel TDX", "AMD S
 // Google's firmware says is on. An error: it says "none", or nothing. The log
 // must have been replayed to a PCR 0 somebody signed.
 func GoogleMemoryEncryption(log []LogEvent) (string, error) {
+	firmware, err := FirmwarePart(log, 0)
+	if err != nil {
+		return "", err
+	}
 	kind := ""
-	for i := range log {
-		e := &log[i]
-		if e.PCR != 0 || e.Type != EvNonHostInfo {
+	for i := range firmware {
+		e := &firmware[i]
+		if e.Type != EvNonHostInfo {
 			continue
 		}
 		if !e.Holds(e.Data) || len(e.Data) != 32 || !bytes.HasPrefix(e.Data, []byte(googleNonHostInfo)) {
@@ -127,18 +131,23 @@ func GoogleMemoryEncryption(log []LogEvent) (string, error) {
 	return kind, nil
 }
 
-// SecureBoot reads from a boot log whether the firmware had Secure Boot on.
+// SecureBoot reads from a boot log whether the firmware had Secure Boot on. The
+// log must have been replayed to a PCR 7 somebody signed.
 func SecureBoot(log []LogEvent) (on, found bool) {
-	for i := range log {
-		e := &log[i]
-		if e.PCR != 7 || e.Type != EvEFIVariable || len(e.Data) < 32 || !e.Holds(e.Data) {
+	firmware, err := FirmwarePart(log, 7)
+	if err != nil {
+		return false, false
+	}
+	for i := range firmware {
+		e := &firmware[i]
+		if e.Type != EvEFIVariable || len(e.Data) < 32 || !e.Holds(e.Data) {
 			continue
 		}
 		// UEFI_VARIABLE_DATA: GUID, lengths of the name (in UTF-16 units) and
 		// of the value, name, value
 		n, v := binary.LittleEndian.Uint64(e.Data[16:]), binary.LittleEndian.Uint64(e.Data[24:])
 		rest := e.Data[32:]
-		if n > 64 || uint64(len(rest)) != 2*n+v {
+		if n > 64 || uint64(len(rest)) < 2*n || uint64(len(rest))-2*n != v { // (2*n+v could wrap)
 			continue
 		}
 		u := make([]uint16, n)

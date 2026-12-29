@@ -77,6 +77,9 @@ func NewRunner() (*Runner, error) {
 // file it reads, can be a stranger's: without a limit it could fill this machine's memory.
 const outputMost = 16 << 20
 
+// scoresMost is the same for the file with its scores: some ten times what the widest vocabulary has.
+const scoresMost = 256 << 20
+
 // limited keeps what a program writes, and stops the program when that is too much.
 type limited struct {
 	b    bytes.Buffer // not embedded: its ReadFrom would go round Write
@@ -93,13 +96,14 @@ func (l *limited) Write(p []byte) (int, error) {
 	return l.b.Write(p)
 }
 
-// Container begins the command line of a container that runs an engine, without a network
-// and without rights, and gives the name to stop it by.
+// Container begins the command line of a container that runs an engine, without a network, without
+// rights and with nothing on a disk that it could fill, and gives the name to stop it by.
 func (r *Runner) Container(arch string) (name string, args []string) {
 	var b [8]byte
 	rand.Read(b[:])
 	name = "tie-" + hex.EncodeToString(b[:])
-	args = []string{"run", "--rm", "--name", name, "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+	args = []string{"run", "--rm", "--name", name, "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--read-only", "--ulimit", fmt.Sprintf("fsize=%d:%d", scoresMost, scoresMost)}
 	if strings.HasPrefix(filepath.Base(r.tool), "podman") {
 		args = append(args, "--security-opt", "label=disable") // its root is this user
 	} else if runtime.GOOS != "windows" {
@@ -109,7 +113,8 @@ func (r *Runner) Container(arch string) (name string, args []string) {
 }
 
 // run gives the exit status and what the engine wrote. dir holds the engine as
-// asm-llm; out is where "/o/" in an argument leads.
+// asm-llm; out is where "/o/" in an argument leads. In a container that is one file, made here:
+// the engine can write into it, up to scoresMost, and into nothing else of this computer.
 func (r *Runner) run(arch, dir, model, out string, args []string) (int, []byte, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
@@ -131,7 +136,20 @@ func (r *Runner) run(arch, dir, model, out string, args []string) (int, []byte, 
 	} else {
 		var a []string
 		name, a = r.Container(arch)
-		for _, m := range [][2]string{{dir, "/e:ro"}, {filepath.Dir(model), "/m:ro"}, {out, "/o"}} {
+		mounts := [][2]string{{dir, "/e:ro"}, {filepath.Dir(model), "/m:ro"}}
+		for _, x := range args {
+			if s, ok := strings.CutPrefix(x, "/o/"); ok {
+				file := filepath.Join(out, s)
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					return 0, nil, "", err
+				}
+				if err := os.Chmod(file, 0o666); err != nil { // the container's user can be another one; the folder above is this user's
+					return 0, nil, "", err
+				}
+				mounts = append(mounts, [2]string{file, x})
+			}
+		}
+		for _, m := range mounts {
 			if strings.ContainsAny(m[0], ":,") {
 				return 0, nil, "", fmt.Errorf("%s: a container can't be given a folder with a colon or a comma in its name", m[0])
 			}
@@ -196,9 +214,6 @@ func (r *Runner) reference(arch, dir, engineSHA, model string, withChat bool) (*
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(out, 0o777); err != nil {
-		return nil, err
-	}
 	raw := []string{"--raw", "-p", refRawPrompt, "-n", strconv.Itoa(refTokens), "--exact", "--print-tokens"}
 	rc, so, se, err := r.run(arch, dir, model, out, append(raw[:len(raw):len(raw)], "--dump-logits", "/o/raw.logits"))
 	if err != nil {
@@ -209,8 +224,12 @@ func (r *Runner) reference(arch, dir, engineSHA, model string, withChat bool) (*
 	}
 	// a link that the engine left there would lead to a file of this computer
 	logits := filepath.Join(out, "raw.logits")
-	if st, err := os.Lstat(logits); err != nil || !st.Mode().IsRegular() {
+	st, err := os.Lstat(logits)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return nil, refuse("the engine wrote no logits")
+	}
+	if st.Size() > scoresMost {
+		return nil, refuse("the engine wrote more than %d MiB of logits", scoresMost>>20)
 	}
 	f, err := os.Open(logits)
 	if err != nil {
@@ -218,7 +237,7 @@ func (r *Runner) reference(arch, dir, engineSHA, model string, withChat bool) (*
 	}
 	defer f.Close()
 	h := md5.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, io.LimitReader(f, st.Size())); err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(so)
@@ -259,9 +278,6 @@ func (r *Runner) Again(arch, dir, engineSHA, model string, withChat bool) (strin
 func (r *Runner) loadCheck(arch, dir, model string) error {
 	out, err := os.MkdirTemp(dir, "load-")
 	if err != nil {
-		return err
-	}
-	if err := os.Chmod(out, 0o777); err != nil {
 		return err
 	}
 	rc, _, se, err := r.run(arch, dir, model, out, []string{"--raw", "-p", "Hi", "-n", "1", "--exact"})

@@ -25,7 +25,7 @@ case "$1" in
 create) [ "$2" != gone ] || { echo "no such image" >&2; exit 125; }; echo cid ;;
 cp) f="$d/$(basename "$2")"; [ -e "$f" ] || [ -L "$f" ] || { echo "no such file" >&2; exit 1; }; cp -P "$f" "$3" ;;
 image) cat "$d/labels" ;;
-run) for a; do case $a in *:/o) o=${a%:/o} ;; esac; done
+run) for a; do case $a in *:/o/raw.logits) o=${a%/raw.logits:/o/raw.logits} ;; esac; done
 	[ ! -e "$d/broken" ] || { printf 'broken\033[2J\n' >&2; exit 2; }
 	case "$*" in *--raw*) printf logits > "$o/raw.logits"; echo "GEN_TOKENS:3,4" >&2; echo raw ;; *) cat "$d/chat" ;; esac ;;
 rm) ;;
@@ -119,6 +119,7 @@ func TestVerify(t *testing.T) {
 		{"the other platform", nil, []string{"--image", "x", "--platform", "linux/arm64", "--rerun"}, 0, "note: the engine binary was not compared: the manifest's is for linux/amd64"},
 		{"another model", func() { put("model.asmbin", "others") }, []string{"--image", "x"}, 1, "FAIL model file in the image"},
 		{"another engine", func() { put("asm-llm", "another") }, []string{"--image", "x"}, 1, "FAIL engine binary"},
+		{"another engine, which isn't run", func() { put("asm-llm", "another"); put("broken", "") }, []string{"--image", "x", "--manifest", good, "--rerun"}, 1, "NOT RUN: --rerun: the engine is another one than the manifest's"},
 		{"another label", func() { put("labels", `{"x.build.manifest.sha256":"aa"}`) }, []string{"--image", "x"}, 1, "FAIL label build.manifest.sha256"},
 		{"no labels", func() { put("labels", "null") }, []string{"--image", "x"}, 1, "FAIL label build.manifest.sha256"},
 		{"another chat", func() { put("chat", "Hi\n") }, []string{"--image", "x", "--rerun"}, 1, "FAIL re-run on linux/amd64: chat text identical"},

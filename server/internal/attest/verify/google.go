@@ -61,6 +61,8 @@ var googleRoots = func() (*x509.CertPool, error) { // (a variable for tests)
 	return p, nil
 }
 
+var googleMemory = attest.GoogleMemoryEncryption // (a variable for tests)
+
 // FillGoogleCA: the no-OS image doesn't fetch the certificates between its VM's key and
 // Google's root, so they are fetched here, from the addresses that the certificates name, and
 // put in the evidence. Nothing fetched is trusted: the root is ours.
@@ -163,7 +165,7 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 		!r.add(replays(log, 0), "boot log replays to the quoted PCR 0") {
 		return
 	}
-	kind, err := attest.GoogleMemoryEncryption(log)
+	kind, err := googleMemory(log)
 	if err != nil {
 		r.add(false, "memory encryption: %s", err)
 	} else {
@@ -172,7 +174,11 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 	if bare { // our own program, and no Linux: PCR 4 is held to it (verifyBareMetal)
 		return
 	}
-	if on, found := attest.SecureBoot(log); !found || !replays(log, 7) {
+	on, found := false, false
+	if replays(log, 7) {
+		on, found = attest.SecureBoot(log)
+	}
+	if !found {
 		r.note("warn", "Secure Boot: the boot log does not say")
 	} else if on {
 		r.note("info", "Secure Boot was on (boot log)")
@@ -187,8 +193,10 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 		}
 	}
 	grub := strings.Trim(ev.PCRs["8"], "0") != "" // GRUB measures into 8 and 9
-	if line := attest.KernelCommandLine(log); line != "" && replays(log, 8) {
-		r.note("info", "kernel command line (boot log): %q", line)
+	if replays(log, 8) {
+		if line := attest.KernelCommandLine(log); line != "" {
+			r.note("info", "kernel command line (boot log): %q", line)
+		}
 	}
 
 	// 3. What booted is a matter of pins.

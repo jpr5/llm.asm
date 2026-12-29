@@ -964,10 +964,10 @@ tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --i
 |---|---|
 | the key is a VM's of Google's | its certificate chains to Google's root `EK/AK CA Root`, which is built into the verifier and pinned by its SHA-256 (`594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2`). It must be for a key that signs, and name a Compute Engine VM in production. Google's documentation prints no fingerprint that we found; the certificate is in Google's [go-tpm-tools](https://github.com/google/go-tpm-tools/tree/main/server/ca-certs) and at the address that its intermediates name, the same in both. Revocation is not checked |
 | the quote | signed by that key, over the nonce, covering PCRs 0-9 and 11-15. Not 10, which Linux extends as it runs |
-| the VM's memory is encrypted | the boot log replays to the quoted PCR 0, and Google's entry in it names AMD SEV (or SEV-ES, SEV-SNP, TDX). **Evidence without the log, or whose log says "none", fails.** The certificate says nothing about it |
+| the VM's memory is encrypted | the boot log replays to the quoted PCR 0, and Google's entry in it names AMD SEV (or SEV-ES, SEV-SNP, TDX). Only an entry from before the firmware's separator counts: any program with full rights can extend PCR 0 later. **Evidence without the log, or whose log says "none", fails.** The certificate says nothing about it |
 | the GPU | its report must be there and pass, for this nonce and these measurements ([NVIDIA GPU reports](#nvidia-gpu-reports)) |
 | what runs, the TLS key | as for the others |
-| the boot chain | `--pcr`. With an image that GRUB starts, as Ubuntu's: 4, 7, 8 and 9. Without them a warning says that nothing covers what booted, nor the NVIDIA driver that checked the GPU. Secure Boot and the kernel's command line are shown from the log, where it replays |
+| the boot chain | `--pcr`. With an image that GRUB starts, as Ubuntu's: 4, 7, 8 and 9. Without them a warning says that nothing covers what booted, nor the NVIDIA driver that checked the GPU. Secure Boot (by the firmware's own entry) and the kernel's command line are shown from the log, where it replays |
 
 What a stock image leaves open, and what an image has to do about it, is in [GPU-CC.md](GPU-CC.md#the-image-for-it).
 

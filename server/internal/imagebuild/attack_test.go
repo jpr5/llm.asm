@@ -179,16 +179,17 @@ func TestHostileEngine(t *testing.T) {
 		return p
 	}
 	secret, model := file("secret", "of this user", 0o600), file("model.gguf", "", 0o644)
-	// as docker is called: the folder that is /o in the container is the third volume
-	log := filepath.Join(dir, "log")
+	// as docker is called: of this computer the engine has one file to write into
+	log, other := filepath.Join(dir, "log"), filepath.Join(dir, "other")
 	docker := func(does string) *Runner {
-		return InContainer(file("docker", "#!/bin/sh\necho \"$@\" >> "+log+"\n[ \"$1\" = run ] || exit 0\nfor a; do case $a in *:/o) o=${a%:/o} ;; esac; done\n"+does, 0o755))
+		return InContainer(file("docker", "#!/bin/sh\necho \"$@\" >> "+log+"\n[ \"$1\" = run ] || exit 0\nfor a; do case $a in *:/o/raw.logits) o=${a%/raw.logits:/o/raw.logits} ;; *:/e:ro | *:/m:ro) ;; /*:*) echo \"$a\" >> "+other+" ;; esac; done\n"+does, 0o755))
 	}
 	for what, c := range map[string]struct{ does, want string }{
 		"well-behaved":              {"echo x > $o/raw.logits", ""},
-		"a link to a file here":     {"ln -s " + secret + " $o/raw.logits", "wrote no logits"},
-		"a link to an endless file": {"ln -s /dev/zero $o/raw.logits", "wrote no logits"},
-		"a folder":                  {"mkdir $o/raw.logits", "wrote no logits"},
+		"a link to a file here":     {"ln -sf " + secret + " $o/raw.logits", "wrote no logits"},
+		"a link to an endless file": {"ln -sf /dev/zero $o/raw.logits", "wrote no logits"},
+		"a folder":                  {"rm $o/raw.logits; mkdir $o/raw.logits", "wrote no logits"},
+		"more than a disk has":      {"dd if=/dev/zero of=$o/raw.logits bs=1 count=0 seek=1099511627776 2>/dev/null", "more than 256 MiB of logits"},
 		"no logits":                 {"", "wrote no logits"},
 		"endless output":            {"dd if=/dev/zero bs=1048576 count=40 2>/dev/null; echo x > $o/raw.logits", "wrote more than 16 MiB"},
 		"endless errors":            {"dd if=/dev/zero bs=1048576 count=40 >&2 2>/dev/null; echo x > $o/raw.logits", "wrote more than 16 MiB"},
@@ -200,12 +201,15 @@ func TestHostileEngine(t *testing.T) {
 		}
 		said, _ := os.ReadFile(log)
 		lines := strings.Split(strings.TrimSpace(string(said)), "\n")
-		for _, flag := range []string{"--network none", "--cap-drop ALL", "no-new-privileges"} {
+		for _, flag := range []string{"--network none", "--cap-drop ALL", "no-new-privileges", "--read-only", "--ulimit fsize=268435456:268435456"} {
 			if !strings.Contains(lines[0], flag) {
 				t.Errorf("%s: no %s: %s", what, flag, lines[0])
 			}
 		}
-		if strings.Contains(c.want, "more than") { // docker's client is gone: the container has to be stopped by name
+		if b, err := os.ReadFile(other); err == nil {
+			t.Fatalf("%s: the engine has more of this computer: %s", what, b)
+		}
+		if strings.Contains(c.want, "more than 16") { // docker's client is gone: the container has to be stopped by name
 			_, name, _ := strings.Cut(lines[0], " --name ")
 			name, _, _ = strings.Cut(name, " ")
 			if len(lines) != 2 || name == "" || lines[1] != "rm -f "+name {

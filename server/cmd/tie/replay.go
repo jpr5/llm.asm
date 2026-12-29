@@ -121,46 +121,28 @@ func cutShort(rec, now any) string {
 		"  takes fewer, its memory or the model file's own context is the limit (docs/RECEIPTS.md)", has, had, had)
 }
 
-type part struct {
-	name  string
-	value any
+// answerChoices are an answer's choices, as they are; none for a stream's chunks, which have no message.
+func answerChoices(answer any) []any {
+	v := field(answer, "choices")
+	if v == nil {
+		return nil
+	}
+	choices, ok := v.([]any)
+	if !ok {
+		return []any{v} // like no answer of a server's: it differs from every one
+	}
+	if !slices.ContainsFunc(choices, func(c any) bool { return !isChunk(c) }) {
+		return nil
+	}
+	return choices
 }
 
-// answerParts is what a chat answer says: every choice, its message field by field, and
-// why it stopped. Nothing for a stream's chunk, which has no message.
-func answerParts(answer any) []part {
-	var out []part
-	choices, _ := field(answer, "choices").([]any)
-	for i, c := range choices {
-		o, ok := c.(*object)
-		if !ok {
-			continue
-		}
-		if _, chunk := o.at["delta"]; chunk {
-			continue
-		}
-		at := ""
-		if i > 0 {
-			at = fmt.Sprintf("choices[%d].", i)
-		}
-		if m, ok := o.get("message").(*object); ok {
-			for _, k := range slices.Sorted(slices.Values(m.keys)) {
-				name := k
-				if k == "content" {
-					name = "text"
-				}
-				v := m.get(k)
-				if k == "tool_calls" {
-					v = withoutIDs(v)
-				}
-				out = append(out, part{at + name, v})
-			}
-		} else {
-			out = append(out, part{at + "message", o.get("message")})
-		}
-		out = append(out, part{at + "finish_reason", o.get("finish_reason")})
-	}
-	return out
+// isChunk: a choice with a delta and nothing beside it that a program could show as the answer.
+func isChunk(c any) bool {
+	o, ok := c.(*object)
+	return ok && slices.Contains(o.keys, "delta") && !slices.ContainsFunc(o.keys, func(k string) bool {
+		return !slices.Contains([]string{"index", "delta", "finish_reason", "logprobs"}, k)
+	})
 }
 
 // withoutIDs: calls without their ids, which the server makes up anew for each answer.
@@ -174,7 +156,7 @@ func withoutIDs(calls any) any {
 		if o, ok := c.(*object); ok {
 			n := &object{at: map[string]any{}}
 			for _, k := range o.keys {
-				if k != "id" {
+				if _, text := o.get(k).(string); k != "id" || !text {
 					n.set(k, o.get(k))
 				}
 			}
@@ -185,38 +167,76 @@ func withoutIDs(calls any) any {
 	return out
 }
 
-// firstChanged names the first part that differs, the text before all others; "" when none does.
-func firstChanged(have, want []part) string {
-	if slices.EqualFunc(have, want, func(a, b part) bool { return a.name == b.name && equal(a.value, b.value) }) {
-		return ""
-	}
-	h, w := map[string]any{}, map[string]any{}
-	var names []string
-	for _, p := range have {
-		h[p.name] = p.value
-		names = append(names, p.name)
-	}
-	for _, p := range want {
-		w[p.name] = p.value
-		names = append(names, p.name)
-	}
-	slices.Sort(names)
-	if slices.Contains(names, "text") {
-		names = append([]string{"text"}, names...)
-	}
-	for _, n := range names {
-		a, inHave := h[n]
-		b, inWant := w[n]
-		if inHave != inWant || !equal(a, b) {
-			return n
+// firstChanged finds the first thing in which two answers' choices differ, the text before all others. Whether there is one
+// is said by itself: a name is for the message alone, and whoever wrote the answer chose it.
+func firstChanged(have, want []any) (name string, changed bool) {
+	for i := range max(len(have), len(want)) {
+		at := ""
+		if i > 0 {
+			at = fmt.Sprintf("choices[%d].", i)
+		}
+		if i >= len(have) || i >= len(want) {
+			return fmt.Sprintf("choices[%d]", i), true
+		}
+		h, ok1 := have[i].(*object)
+		w, ok2 := want[i].(*object)
+		if !ok1 || !ok2 {
+			return fmt.Sprintf("choices[%d]", i), true
+		}
+		if k, changed := messageChanged(h, w); changed {
+			return at + k, true
+		}
+		if !sameMember(h, w, "finish_reason") {
+			return at + "finish_reason", true
+		}
+		// what else a program could show. The log-probabilities aren't asked for again, and a note says so
+		for _, k := range slices.Sorted(slices.Values(h.keys)) {
+			if !slices.Contains([]string{"index", "message", "finish_reason", "logprobs"}, k) && !sameMember(h, w, k) {
+				return fmt.Sprintf("choices[%d].%s", i, k), true
+			}
 		}
 	}
-	return "answer" // a name that is there twice
+	return "", false
+}
+
+// messageChanged is firstChanged for the messages of two choices.
+func messageChanged(have, want *object) (name string, changed bool) {
+	h, ok1 := have.get("message").(*object)
+	w, ok2 := want.get("message").(*object)
+	if !ok1 || !ok2 {
+		return "message", !sameMember(have, want, "message")
+	}
+	if !sameMember(h, w, "content") {
+		return "text", true
+	}
+	for _, k := range slices.Sorted(slices.Values(slices.Concat(h.keys, w.keys))) {
+		if k == "tool_calls" {
+			_, inHave := h.at[k]
+			_, inWant := w.at[k]
+			if inHave == inWant && equal(withoutIDs(h.get(k)), withoutIDs(w.get(k))) {
+				continue
+			}
+		} else if sameMember(h, w, k) {
+			continue
+		}
+		if k == "" || k == "text" { // the text is the message's content
+			k = "message." + dump(k, ", ", ": ")
+		}
+		return k, true
+	}
+	return "", false
+}
+
+// sameMember: both have it, with the same value, or neither has it.
+func sameMember(a, b *object, k string) bool {
+	x, inA := a.at[k]
+	y, inB := b.at[k]
+	return inA == inB && equal(x, y)
 }
 
 // loadReceipt reads the receipt, and what the answer says when the file is the whole answer.
 // noWords: the file is an answer, or a part of one, with nothing in it to compare.
-func loadReceipt(path string) (receipt *object, says []part, noWords bool, err error) {
+func loadReceipt(path string) (receipt *object, says []any, noWords bool, err error) {
 	var b []byte
 	if path == "-" {
 		b, err = io.ReadAll(os.Stdin)
@@ -230,14 +250,16 @@ func loadReceipt(path string) (receipt *object, says []part, noWords bool, err e
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("%s: %v", path, err)
 	}
-	parts, inAnswer := answerParts(v), false
+	choices, inAnswer := answerChoices(v), false
 	rec, _ := v.(*object)
-	if rec != nil && !slices.Contains(rec.keys, "spec") {
+	if rec != nil {
 		for _, k := range rec.keys { // Go's programs read "Choices" as choices, and would show that
 			if k != "choices" && strings.EqualFold(k, "choices") {
 				return nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
 			}
 		}
+	}
+	if rec != nil && !slices.Contains(rec.keys, "spec") {
 		rec, _ = rec.get("receipt").(*object)
 		inAnswer = true
 	}
@@ -255,7 +277,7 @@ func loadReceipt(path string) (receipt *object, says []part, noWords bool, err e
 			return nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
 		}
 	}
-	return rec, parts, inAnswer && len(parts) == 0, nil
+	return rec, choices, inAnswer && len(choices) == 0, nil
 }
 
 // replayBody is the request again, with every setting as the receipt has it.
@@ -331,12 +353,11 @@ func ownCertificate(dir string) (*x509.CertPool, error) {
 func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	server := a.server
 	if server == "" {
-		server = filepath.Join("build", "server", "server")
-		if exe, err := os.Executable(); err == nil { // build/tie
-			if f := filepath.Join(filepath.Dir(exe), "server", "server"); exists(f) {
-				server = f
-			}
+		dir := ownBuild()
+		if dir == "" {
+			return "", nil, errors.New("--engine needs --server, the server to start with it: this tie wasn't made in a checkout, where the two are side by side (make server tie)")
 		}
+		server = filepath.Join(dir, "server", "server")
 	}
 	files := []string{server, a.engine, a.model}
 	if a.ple != "" {
@@ -483,7 +504,7 @@ func cmdReplay(args []string) (bool, error) {
 	oneVar(fs, &a.engine, "engine", "an asm-llm binary: start the server here with it")
 	oneVar(fs, &a.model, "model", "the model file: with --engine the one to run, with --url one that the receipt has to name")
 	oneVar(fs, &a.ple, "ple", "the same for the PLE table, a Qwen4 model's second file")
-	oneVar(fs, &a.server, "server", "with --engine: the server binary (default: build/server/server)")
+	oneVar(fs, &a.server, "server", "with --engine: the server binary (default, for a tie that make wrote to build/: build/server/server)")
 	oneVar(fs, &a.save, "save", "write the replay's own receipt")
 	var files []string
 	for fs.Parse(args); fs.NArg() > 0; fs.Parse(args) { // options before, between and after the two files
@@ -504,7 +525,7 @@ func cmdReplay(args []string) (bool, error) {
 func (a *replayer) run(receipt, request string) (bool, error) {
 	say := func(format string, v ...any) { fmt.Printf(format+"\n", v...) }
 	js := func(v any) string { return dump(v, ", ", ": ") }
-	rec, parts, noWords, err := loadReceipt(receipt)
+	rec, choices, noWords, err := loadReceipt(receipt)
 	if err != nil {
 		return false, err
 	}
@@ -610,8 +631,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		return false, nil
 	}
 	text := ""
-	if len(parts) > 0 {
-		if f := printable(firstChanged(parts, answerParts(answer))); f != "" {
+	if len(choices) > 0 {
+		if f, changed := firstChanged(choices, answerChoices(answer)); changed {
+			f = printable(f)
 			say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s", f, f, receipt)
 			say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
 			return false, nil
@@ -621,6 +643,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 	say("MATCH: %s output tokens, sha256 %s%s", plain(field(rec, "output.tokens")), plain(field(rec, "output.sha256")), text)
 	if noWords {
 		say("  note: only the tokens were compared: there is no text in %s", receipt)
+	}
+	if slices.ContainsFunc(choices, func(c any) bool { return field(c, "logprobs") != nil }) {
+		say("  note: the log-probabilities in %s were not compared", receipt)
 	}
 	asked, _ := readJSON(raw) // replayBody has read it
 	for _, k := range [][2]string{{"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},

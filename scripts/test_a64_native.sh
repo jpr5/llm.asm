@@ -48,7 +48,7 @@ logs=$root/build/native-logs
 sum=$(cksum < "$tarball" | tr ' ' -)
 if [ "$(cat "$dest/.tarball" 2>/dev/null)" != "$sum" ]; then
 	rm -rf "$dest"; mkdir -p "$dest"
-	tar xzf "$tarball" -C "$dest" || { echo "test-a64-native: cannot unpack $tarball"; exit 2; }
+	python3 "$root/aarch64/tests/golden_pack.py" unpack "$tarball" "$dest" || { echo "test-a64-native: cannot unpack $tarball"; exit 2; }
 	echo "$sum" > "$dest/.tarball"
 fi
 for d in golden golden-e2e golden-rss; do

@@ -53,6 +53,8 @@ def pack(img, kit):
             h, left = hashlib.sha256(), at.size
             while left:
                 b = f.read(min(PIECE, left))
+                if not b:
+                    die("%s ends %d bytes before the end of its %s" % (name, left, MODEL))
                 h.update(b)
                 left -= len(b)
             add(n + ".tail", f.read())

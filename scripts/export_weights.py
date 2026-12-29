@@ -159,6 +159,12 @@ def bytes_to_unicode():
     return dict(zip(bs, [chr(c) for c in cs]))
 
 
+# A safetensors header or index longer than this is refused before it is read into memory (that of a model with
+# 100,000 tensors has about half of it)
+MAX_HEADER = 32 << 20
+ITEM_BYTES = {"BF16": 2, "F16": 2, "F32": 4}
+
+
 class Checkpoint:
     """Tensors of a Hugging Face checkpoint: one model.safetensors, or shards
     (model-0000N-of-0000M.safetensors, listed by model.safetensors.index.json
@@ -172,6 +178,8 @@ class Checkpoint:
         if os.path.isfile(single):
             files = [single]
         elif os.path.isfile(index):
+            if os.path.getsize(index) > MAX_HEADER:
+                raise ExportError(f"{index}: longer than {MAX_HEADER} bytes")
             try:
                 with open(index, "r") as f:
                     weight_map = loads_unique(f.read(), index)["weight_map"]
@@ -200,6 +208,8 @@ class Checkpoint:
                 hdr_len = struct.unpack("<Q", raw)[0] if len(raw) == 8 else size
                 if hdr_len > size - 8:
                     raise ExportError(f"{path}: safetensors header runs past the end of the file")
+                if hdr_len > MAX_HEADER:
+                    raise ExportError(f"{path}: safetensors header of {hdr_len} bytes, more than {MAX_HEADER}")
                 try:
                     hdr = loads_unique(f.read(hdr_len), path)
                 except ValueError:
@@ -208,6 +218,7 @@ class Checkpoint:
                 raise ExportError(f"{path}: safetensors header is not a JSON object")
             base = 8 + hdr_len
             data_size = size - base
+            ranges = []
             for name, meta in hdr.items():
                 if name == "__metadata__":
                     continue
@@ -224,7 +235,17 @@ class Checkpoint:
                     raise ExportError(f"{path}: tensor {name} starts at {start}, after its end {end}")
                 if end > data_size:
                     raise ExportError(f"{path}: tensor {name} runs past the end of the file (truncated shard?)")
+                if len(shape) > 8:
+                    raise ExportError(f"{path}: tensor {name} has {len(shape)} dimensions")
+                if dtype in ITEM_BYTES and end - start != math.prod(shape) * ITEM_BYTES[dtype]:
+                    raise ExportError(f"tensor {name}: data size does not match shape {shape} {dtype}")
+                ranges.append((start, end, name))
                 self.tensors[name] = (path, dtype, shape, base + start, base + end)
+            # what is read is never more than the file has: no two tensors share bytes
+            ranges.sort()
+            for (_, end, one), (start, _, two) in zip(ranges, ranges[1:]):
+                if start < end:
+                    raise ExportError(f"{path}: tensors {one} and {two} share bytes")
         if weight_map is not None:
             for name, shard in weight_map.items():
                 t = self.tensors.get(name)
@@ -244,6 +265,10 @@ class Checkpoint:
 
     def shape(self, name):
         return self._get(name)[2]
+
+    def expect_shape(self, name, expected):
+        if self.shape(name) != tuple(expected):
+            raise ExportError(f"{name}: got {self.shape(name)}, expected {tuple(expected)}")
 
     def _get(self, name):
         t = self.tensors.get(name)
@@ -333,13 +358,18 @@ def loads_unique(text, path: str):
         if type(v) is list:
             return [build(x, parent) for x in v]
         return v
-    return build(json.loads(text, object_pairs_hook=Obj), None)
+    try:
+        return build(json.loads(text, object_pairs_hook=Obj), None)
+    except RecursionError:
+        raise ExportError(f"{path}: JSON nested too deep") from None
 
 
 def load_safetensors_header(path: str):
     """Header and data offset of one safetensors file (used by scripts/verify_export_qwen35.py)."""
     with open(path, "rb") as f:
         hdr_len = struct.unpack("<Q", f.read(8))[0]
+        if hdr_len > min(MAX_HEADER, os.path.getsize(path) - 8):
+            raise ExportError(f"{path}: safetensors header of {hdr_len} bytes")
         hdr = loads_unique(f.read(hdr_len), path)
     data_offset = 8 + hdr_len
     return hdr, data_offset
@@ -862,10 +892,8 @@ def write_q8_matrix(out, ck: Checkpoint, name: str, expected_shape, scale_dtype:
     bytes: Q4_0 / Q4_K) and write it, a block of rows at a time. Rows are
     independent, so the bytes equal quantizing the whole matrix at once.
     tied_check: name of a tensor that must be equal."""
-    shape = ck.shape(name)
-    if shape != tuple(expected_shape):
-        raise ExportError(f"{name}: got {shape}, expected {tuple(expected_shape)}")
-    M, K = shape
+    ck.expect_shape(name, expected_shape)
+    M, K = expected_shape
     step = max(1, CHUNK_ELEMS // K)
     max_diff = 0.0
     for r0 in range(0, M, step):
@@ -974,6 +1002,7 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
           f"layers={n_layers} heads={n_heads}/{n_kv_heads} head_dim={head_dim} vocab={vocab_size}")
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    ck.expect_shape("model.embed_tokens.weight", (vocab_size, dim))      # so the table of the pieces is no longer than that
     tok_blob = build_tokenizer_blob(tok_path, vocab_size, os.path.join(model_dir, "tokenizer_config.json"))
     expect = asmbin_size(c, len(tok_blob), scale_dtype, q4_mask, q4_embed)
     print(f"Expected output size: {expect:,} bytes ({expect / (1024**3):.2f} GiB)")
@@ -1135,6 +1164,8 @@ def read_config_v3(model_dir: str) -> dict:
 
     tcfg = cfg.get("text_config", cfg)
     n_layers = int(tcfg["num_hidden_layers"])
+    if n_layers > V3_MAX_LAYERS:
+        refuse(f"more than {V3_MAX_LAYERS} layers")
     layer_types = tcfg.get("layer_types") or ["full_attention"] * n_layers
     if len(layer_types) != n_layers:
         refuse(f"layer_types has {len(layer_types)} entries for {n_layers} layers")
@@ -1174,8 +1205,6 @@ def read_config_v3(model_dir: str) -> dict:
         refuse("num_attention_heads must be a multiple of num_key_value_heads")
     if c["rot_dim"] <= 0 or c["rot_dim"] % 16 or c["rot_dim"] > c["head_dim"]:
         refuse(f"rotary dims per head ({c['rot_dim']}) must be a multiple of 16 and at most head_dim")
-    if n_layers > V3_MAX_LAYERS:
-        refuse(f"more than {V3_MAX_LAYERS} layers")
     if "linear_attention" in layer_types:
         if c["lk_dim"] != c["lv_dim"] or not 0 < c["n_lk"] <= c["n_lv"] or c["n_lv"] % c["n_lk"]:
             refuse("linear attention needs equal key and value head dims and a whole number of value heads per key head")
@@ -1288,6 +1317,7 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
           f"vocab={vocab_size}")
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    ck.expect_shape(pre + "embed_tokens.weight", (vocab_size, dim))
     tok_blob = build_tokenizer_blob(tok_path, vocab_size, tok_cfg)
     try:
         tids = tokenizer_ids(tok_path, tok_cfg)
@@ -1554,8 +1584,8 @@ def main():
                          quant=args.quant, embed_quant=args.embed_quant, q4_search=args.q4_search,
                          q8_keep=[g for g in args.q8_keep.split(",") if g], imatrix=args.imatrix,
                          q4_version=args.q4_version)
-    except ExportError as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (ExportError, RecursionError) as e:
+        print(f"error: {'a JSON file of the checkpoint is nested too deep' if isinstance(e, RecursionError) else e}", file=sys.stderr)
         sys.exit(2)
 
 

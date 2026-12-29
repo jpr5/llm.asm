@@ -16,13 +16,14 @@ driver failure, or a corrupted golden file.
 
 import argparse
 import hashlib
-import json
 import os
 import shlex
 import struct
 import subprocess
 import sys
 import time
+
+import golden_pack
 
 
 def describe(exp, got, maxshow=4):
@@ -50,8 +51,7 @@ def main():
     ap.add_argument("--max-report", type=int, default=5)
     args = ap.parse_args()
 
-    with open(os.path.join(args.golden, "MANIFEST.json")) as f:
-        man = json.load(f)
+    man = golden_pack.kernels(args.golden)
     if args.list:
         for k in man["kernels"]:
             print(f"{k['name']:20s} {k['cases']:6d} cases  {len(k['chunks'])} chunk(s)")

@@ -29,7 +29,7 @@ ARCHIVE=${1:-build/golden-a64.tar.gz}
 BUILD=build/rock-4d
 DEST=build/rock-4d-golden
 rm -rf "$DEST"; mkdir -p "$DEST"
-tar xzf "$ARCHIVE" -C "$DEST"
+python3 aarch64/tests/golden_pack.py unpack "$ARCHIVE" "$DEST" || exit 2
 GOLDEN="$DEST/golden"
 GOLDEN_E2E="$DEST/golden-e2e"
 [ -f "$GOLDEN/MANIFEST.json" ] || { echo "archive has no golden/MANIFEST.json" >&2; exit 2; }
@@ -42,7 +42,7 @@ BUILD="$BUILD" ./rock-4d/build.sh
 # in NaN payload bits (0x7fcf330c vs 0xffc00000), and the unmodified A64 exact
 # build has the same four; test-math-a64 checks those kernels against NumPy.
 KERNELS=$(python3 aarch64/tests/cmp_golden.py --a64 x --golden "$GOLDEN" --list |
-          awk '{print $1}' | grep -v -E '^test_math$' | paste -sd, -)
+          awk '{print $1}' | grep -v -E '^test_math$' | paste -sd, -) || exit 2
 E2E_ARGS=()
 [ "$QEMU_GOLDENS" = 1 ] && E2E_ARGS+=(--ignore-threads)
 

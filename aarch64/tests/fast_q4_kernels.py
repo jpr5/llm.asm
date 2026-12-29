@@ -46,12 +46,13 @@ counted.
 """
 
 import argparse
-import json
 import math
 import os
 import random
 import struct
 import sys
+
+import golden_pack
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fast_kernels import (FILL, FLT_MAX, U, Rec, Report, f32, f32s, ranges_for, run_driver,  # noqa: E402
@@ -170,7 +171,7 @@ def check_out(rep, name, label, got, fill, r0, r1, M, ref_bytes, ref_kind, bound
 
 # ----------------------------------------------------------------------------
 def part_a(args, kts):
-    man = json.load(open(os.path.join(args.golden, "MANIFEST.json")))
+    man = golden_pack.kernels(args.golden)
     cases = []
     for kname in ("matmul_q4_0_range", "matmul_q4k_range"):
         k = next((k for k in man["kernels"] if k["name"] == kname), None)

@@ -73,7 +73,7 @@ def found(pattern, text):
 class Machine:
     """One start of a disk image. log is what the serial console shows."""
 
-    def __init__(self, out, disk, secure=True, user_data="TIE_TOKEN=%s\nENGINE_PATH=/bin/sh\n" % TOKEN, options=None, smbios=None, nvme=False):
+    def __init__(self, out, disk, secure=True, user_data="TIE_TOKEN=%s\nENGINE_PATH=/bin/sh\n" % TOKEN, options=None, smbios=None, nvme=False, beside=None):
         self.dir = tempfile.mkdtemp(prefix="cc-image-")
         d, self.log = self.dir, ""
         self.variables(out, secure, options)
@@ -97,6 +97,8 @@ class Machine:
              "guestfwd=tcp:169.254.169.254:80-cmd:%s %s/metadata.py %s/user-data,hostfwd=tcp:127.0.0.1:%d-:8443" % (sys.executable, d, d, self.port),
              "-device", "virtio-net-pci,netdev=n,romfile="]
         a += ["-device", "nvme,drive=d,serial=1,bootindex=0"] if nvme else ["-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=d,bootindex=0"]
+        if beside:
+            a += ["-drive", "if=none,id=e,format=raw,readonly=on,file=" + beside, "-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=e"]
         if smbios:
             a += ["-smbios", "type=11,value=" + smbios]
         self.p = subprocess.Popen(a, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -357,7 +359,20 @@ class Tests:
         with Machine(self.plain, self.disk(self.plain), nvme=True, smbios="io.systemd.stub.kernel-cmdline-extra=" + EXTRA) as m:
             self.check(m.wait("STOPPED: the kernel's command line is not the one"), "from the machine's SMBIOS: stops before it reads the disk", m)
         with Machine(self.plain, self.disk(self.plain), nvme=True, smbios="io.systemd.stub.kernel-cmdline-extra=rdinit=/bin/sh") as m:
-            self.check(m.wait("Kernel panic") and m.has("rdinit=/bin/sh failed") and not m.has("tie-boot"), "another first program, from there: there is none", m)
+            self.check(m.wait("STOPPED: the kernel's command line is not the one") and not m.has("rdinit=/bin/sh failed"), "another first program, from there: ours is the first", m)
+        with Machine(self.plain, self.disk(self.plain), nvme=True, beside=self.other_system(),
+                     smbios="io.systemd.stub.kernel-cmdline-extra=rdinit=/none root=/dev/sda rootfstype=squashfs init=/other") as m:
+            self.check(m.wait("STOPPED: the kernel's command line is not the one") and not m.has("ANOTHER SYSTEM"), "another disk to start from, from there: not started", m)
+
+    def other_system(self):
+        """A disk with a system on it that nobody signed: one program, which says that it runs."""
+        top, disk = os.path.join(self.tmp, "other"), os.path.join(self.tmp, "other.img")
+        os.makedirs(top)
+        with open(self.tmp + "/other.c", "w") as f:
+            f.write('#include <unistd.h>\nint main(void) { for (;;) { write(1, "ANOTHER SYSTEM\\n", 15); sleep(1); } }\n')
+        subprocess.run(["cc", "-static", "-o", top + "/other", self.tmp + "/other.c"], check=True)
+        subprocess.run(["mksquashfs", top, disk, "-quiet", "-no-progress", "-all-root", "-noappend"], check=True, capture_output=True)
+        return disk
 
     def case_plain(self):
         """The real image where it must not serve"""

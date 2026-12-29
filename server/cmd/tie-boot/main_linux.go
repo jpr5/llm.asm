@@ -95,6 +95,9 @@ func initrd() error {
 	if err != nil {
 		return err
 	}
+	if err := nothingBeside(); err != nil {
+		return err
+	}
 	if err := loadModules("/modules"); err != nil {
 		return err
 	}
@@ -127,6 +130,21 @@ func initrd() error {
 		return err
 	}
 	return syscall.Exec("/sbin/tie-boot", []string{"/sbin/tie-boot"}, []string{})
+}
+
+// nothingBeside: the stub measures what it takes besides the signed file (words from the
+// SMBIOS, files beside the boot file) into PCR 12 and 13. This image takes nothing.
+func nothingBeside() error {
+	for _, p := range []int{12, 13} {
+		v, err := os.ReadFile(fmt.Sprintf("/sys/class/tpm/tpm0/pcr-sha256/%d", p))
+		if err != nil {
+			return fmt.Errorf("the TPM: %v", err)
+		}
+		if s := strings.TrimSpace(string(v)); s != strings.Repeat("0", 64) {
+			return fmt.Errorf("something was added beside the signed boot file: PCR %d is %s", p, s)
+		}
+	}
+	return nil
 }
 
 // findPartition finds the partition of that name. The name is only how it is

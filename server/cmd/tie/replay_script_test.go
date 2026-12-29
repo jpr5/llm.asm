@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
@@ -283,10 +284,10 @@ func TestReplayStartsAServer(t *testing.T) {
 	receipt := strings.Replace(receiptFor(request), strings.Repeat("0", 64), hex.EncodeToString(h[:]), 1)
 	// the stand-in writes how it was started, answers, and says when it is told to stop
 	server := write(t, dir, "server", "#!"+python+`
-import http.server, os, signal, sys, time
+import http.server, os, signal, ssl, sys, time
 d = os.path.dirname(sys.argv[0])
 note = lambda s: open(d + "/log", "a").write(s + "\n")
-note(" ".join(a for a in sys.argv[3:]) + " " + os.environ.get("ENGINE_ARGS", "clean") + os.environ.get("API_KEY", ""))
+note(" ".join(a for a in sys.argv[3:]) + " " + os.environ.get("ENGINE_ARGS", "clean") + os.environ.get("TIE_TOKEN", ""))
 if os.path.exists(d + "/broken"):
     sys.exit("  no such engine\n")
 def stop(*a):
@@ -300,9 +301,24 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self): self.reply(200 if time.time() - start > 0.3 else 503, b"")
     def do_POST(self):
+        if self.headers.get("Authorization") != "Bearer " + os.environ["API_KEY"] or len(os.environ["API_KEY"]) != 64: return self.reply(401, b"")
         self.rfile.read(int(self.headers["Content-Length"])); self.reply(200, open(d + "/answer", "rb").read())
 host, port = sys.argv[2].split(":")
-http.server.HTTPServer((host, int(port)), H).serve_forever()
+if os.path.exists(d + "/taken"): # another program has the port, and says yes to everything
+    class H(http.server.BaseHTTPRequestHandler):
+        def reply(self):
+            note("told: " + self.requestline + " " + str(self.headers.get("Authorization")))
+            b = open(d + "/answer", "rb").read()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        do_GET = do_POST = reply
+        def log_message(self, *a): pass
+s = http.server.HTTPServer((host, int(port)), H)
+if not os.path.exists(d + "/taken"):
+    if os.stat(os.path.dirname(os.environ["TLS_KEY"])).st_mode & 0o77: note("others can read the key")
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(os.environ["TLS_CERT"], os.environ["TLS_KEY"]); s.socket = c.wrap_socket(s.socket, server_side=True)
+elif open(d + "/taken").read(): # with a certificate of its own
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(d + "/taken"); s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
 `)
 	os.Chmod(server, 0o755)
 	write(t, dir, "answer", `{"receipt":`+receipt+`}`)
@@ -317,6 +333,24 @@ http.server.HTTPServer((host, int(port)), H).serve_forever()
 	if want := fmt.Sprintf("-engine %s -model %s -exact -engine-args --exact --kv f32 clean\nstopped\n", model, model); string(b) != want {
 		t.Errorf("the server was started and stopped as\n%s\nwant\n%s", b, want)
 	}
+	// another program took the port first: it is told nothing, and its answer is no match
+	other := httptest.NewUnstartedServer(nil)
+	other.StartTLS()
+	defer other.Close()
+	pk, err := x509.MarshalPKCS8PrivateKey(other.TLS.Certificates[0].PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: other.Certificate().Raw})) + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk}))
+	for _, taken := range []string{"", pair} {
+		os.Remove(filepath.Join(dir, "log"))
+		write(t, dir, "taken", taken)
+		code, out := replayed(t, "", append(args, "--token", "mine")...)
+		if b, _ := os.ReadFile(filepath.Join(dir, "log")); code != 2 || !strings.Contains(out, "another program on this machine answers at 127.0.0.1:") || strings.Contains(string(b), "told: ") {
+			t.Errorf("the port taken: exit %d\n%s\n%s", code, out, b)
+		}
+	}
+	os.Remove(filepath.Join(dir, "taken"))
 	// a receipt can come from anybody: its settings are no options for the engine
 	args[0] = write(t, dir, "receipt.json", strings.Replace(receipt, `"f32"`, `"f32 --fast"`, 1))
 	if code, out := replayed(t, "", args...); code != 2 || !strings.Contains(out, `settings.kv is "f32 --fast": no such cache`) {

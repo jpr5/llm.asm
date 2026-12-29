@@ -5,15 +5,22 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -280,9 +287,47 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 
 type replayer struct {
 	url, token, engine, model, ple, server, save string
+	own                                          *x509.CertPool // of the server that local has started
+}
+
+// ownCertificate makes a key and a certificate for the server that local starts, in dir, and gives what a
+// client has to trust to talk to that server and to no other.
+func ownCertificate(dir string) (*x509.CertPool, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	t := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "tie replay"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(7 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, t, t, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	priv, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	for name, b := range map[string]*pem.Block{"tls.crt": {Type: "CERTIFICATE", Bytes: der}, "tls.key": {Type: "PRIVATE KEY", Bytes: priv}} {
+		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(b), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return pool, nil
 }
 
 // local starts the Go server with the given engine and model on a free local port. stop ends it.
+//
+// The port is free when it is chosen, and another program on this machine can take it before the server
+// does. So the server gets a certificate made for this one start, and nothing is asked or
+// told before whoever answers has shown that it has the key.
 func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	server := a.server
 	if server == "" {
@@ -314,18 +359,36 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	if !strings.ContainsRune(server, filepath.Separator) {
 		server = "." + string(filepath.Separator) + server // the file that was looked at, not one in PATH
 	}
+	keys, err := os.MkdirTemp("", "tie-replay-") // for this user alone
+	if err != nil {
+		return "", nil, err
+	}
+	clean := func() { os.RemoveAll(keys) }
+	defer func() {
+		if err != nil {
+			clean()
+		}
+	}()
+	if a.own, err = ownCertificate(keys); err != nil {
+		return "", nil, err
+	}
+	secret := make([]byte, 32)
+	if _, err = rand.Read(secret); err != nil {
+		return "", nil, err
+	}
+	a.token = hex.EncodeToString(secret) // the server's own, and not the user's for some other server
 	c := exec.Command(server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact", "-engine-args", "--exact --kv "+kv)
 	if a.ple != "" {
 		c.Args = append(c.Args, "-ple", a.ple)
 	}
 	c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 		k, _, _ := strings.Cut(e, "=")
-		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH"}, k)
+		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "TIE_TOKEN"}, k)
 	})
-	c.Env = append(c.Env, "NO_API_KEY=1") // ours alone, on a loopback port, for one request
+	c.Env = append(c.Env, "API_KEY="+a.token, "TLS_CERT="+filepath.Join(keys, "tls.crt"), "TLS_KEY="+filepath.Join(keys, "tls.key"))
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
-	if err := c.Start(); err != nil {
+	if err = c.Start(); err != nil {
 		return "", nil, err
 	}
 	ended := make(chan struct{})
@@ -335,15 +398,21 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 			c.Process.Kill()
 		}
 		<-ended
+		clean()
 	}
-	url = "http://" + addr
-	look := &http.Client{Timeout: 5 * time.Second}
+	url = "https://" + addr
+	look := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: a.own}, DisableKeepAlives: true}}
 	for {
-		if resp, err := look.Get(url + "/readyz"); err == nil {
+		resp, e := look.Get(url + "/readyz")
+		if e == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return url, stop, nil
 			}
+		}
+		if notTLS, cert := new(tls.RecordHeaderError), new(tls.CertificateVerificationError); errors.As(e, notTLS) || errors.As(e, &cert) {
+			stop()
+			return "", nil, fmt.Errorf("another program on this machine answers at %s, the port that the server was to have: try again", addr)
 		}
 		select {
 		case <-ended:
@@ -367,7 +436,9 @@ func (a *replayer) ask(url string, body []byte) (any, error) {
 	}
 	c := newClient(false).http
 	c.Timeout = time.Hour
-	if f := os.Getenv("SSL_CERT_FILE"); f != "" { // Go looks at it by itself, but not on a Mac
+	if a.own != nil {
+		c.Transport.(*http.Transport).TLSClientConfig.RootCAs = a.own
+	} else if f := os.Getenv("SSL_CERT_FILE"); f != "" { // Go looks at it by itself, but not on a Mac
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return nil, err

@@ -665,6 +665,7 @@ dhcp_input:
         cmp     x12, x20
         b.hi    3f
         cmp     w10, #53
+        ccmp    w11, #1, #0, eq                 // one byte, or it's no message type
         b.ne    11f
         ldrb    w21, [x9]
 11:     cmp     w11, #4

@@ -30,7 +30,8 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            shares, one more address still gets in through a SYN cookie
   dhcp     OFFERs with another xid, another chaddr or no server id get no
            REQUEST; an ACK or NAK from another server, an ACK for another
-           chaddr, change nothing; the real OFFER and ACK bind the address
+           chaddr, change nothing; an OFFER whose message type is empty is no
+           OFFER; the real OFFER and ACK bind the address
   arp      the metadata client's ARP for the gateway: replies naming someone
            else as target, gratuitous ones, replies from another address or
            naming a group address are not taken; the real one is, and replies
@@ -403,9 +404,10 @@ def dhcp_frames(net, timeout, until=None):
     return out
 
 
-def send_dhcp(net, msg, src_mac=SERVER_MAC, server_ip="10.0.2.2"):
+def send_dhcp(net, msg, src_mac=SERVER_MAC, server_ip="10.0.2.2", trailer=b""):
+    """`trailer`: bytes of the Ethernet frame behind the IP packet."""
     net.send_frame(BCAST + src_mac + b"\x08\x00" +
-                   ip_udp(socket_aton(server_ip), b"\xff" * 4, 67, 68, msg))
+                   ip_udp(socket_aton(server_ip), b"\xff" * 4, 67, 68, msg) + trailer)
 
 
 def arp_for(net, ip, timeout=1.0):
@@ -441,6 +443,14 @@ def case_dhcp(args, t):
         send_dhcp(net, bootp(2, xid, mac, BAD, None), ROGUE_MAC, "10.0.2.3")
         r = requests(1.5)
         t.check(not r, "dhcp: OFFERs with another xid, another chaddr, no server id: no REQUEST (%d)" % len(r))
+        # a message type without a value, in front of another option and as the last bytes
+        # of the message: what stands behind it (a 2, as in an OFFER) is not its value
+        whole = bootp(2, xid, mac, BAD, S2)
+        head, rest = whole[:240], whole[243:-1]
+        send_dhcp(net, head + bytes([53, 0, 2, 4, 0, 0, 0, 0]) + rest + b"\xff", ROGUE_MAC, "10.0.2.3")
+        send_dhcp(net, head + rest + bytes([53, 0]), ROGUE_MAC, "10.0.2.3", trailer=bytes([2] * 8))
+        r = requests(1.0)
+        t.check(not r, "dhcp: OFFERs whose message type is empty: no REQUEST (%d)" % len(r))
         # the real OFFER
         send_dhcp(net, bootp(2, xid, mac, GOOD, S1))
         r = requests(1.5)

@@ -66,6 +66,8 @@ SYSB=${USB_SYS_BLOCK:-/sys/block}
 MAX_USB_BYTES=$((64 * 1024 * 1024 * 1024))
 
 die()  { echo "error: $*" >&2; exit 1; }
+# shellcheck source=scripts/dist/cfg.sh
+. "$REPO/scripts/dist/cfg.sh"
 info() { echo "==> $*"; }
 gb()   { awk -v b="$1" 'BEGIN{printf "%.1f GB", b/1e9}'; }
 fsize() { wc -c < "$1" | tr -d ' '; }
@@ -248,6 +250,7 @@ build() {
     MODEL=$(cd "$(dirname "$MODEL")" && pwd)/$(basename "$MODEL")
     base=$(basename "$MODEL"); ext=${base##*.}; base=${base%.*}
     [[ -n $NAME ]] || NAME=$base
+    cfg_value "the model's name (--name, or else the file's)" "$NAME"
     mkdir -p "$OUT_DIR"
     OUT_DIR=$(cd "$OUT_DIR" && pwd)
     (( ! ISO )) || [[ $TARGET == os ]] || die "--iso is for --target os"
@@ -299,7 +302,8 @@ build() {
         tmp=$(mktemp -d "$OUT_DIR/.usb.XXXXXX")
         trap 'rm -rf "${tmp:-}"' EXIT
         if [[ -n $CFG ]]; then cp "$CFG" "$tmp/LLM.CFG"; else cfg_default MODEL.BIN > "$tmp/LLM.CFG"; fi
-        grep -q '^token=' "$tmp/LLM.CFG" && info "note: LLM.CFG has token=: keep this stick private"
+        # (a line ends at CR, too)
+        tr '\r' '\n' < "$tmp/LLM.CFG" | grep '^token=' > /dev/null && info "note: LLM.CFG has token=: keep this stick private"
         # the model check file (platform verify): a damaged stick refuses to boot the model
         crc="$tmp/MODEL.CRC"
         if command -v go >/dev/null 2>&1; then
@@ -317,8 +321,8 @@ build() {
         IMG="$OUT_DIR/tie-$TARGET-$base.img"
         local extra=""
         if [[ -n $CFG ]]; then   # image.sh writes mode, model, port and name; the rest of --cfg goes on
-            grep -q '^token=' "$CFG" && die "no token= in --cfg for a GPU image (scripts/gpu/image.sh: BAKE_TOKEN=yes TOKEN_FILE=)"
-            extra=$(grep -vE '^[[:space:]]*(#|$)|^(mode|model|port|name)=' "$CFG" | tr '\n' ' ' || true)
+            tr '\r' '\n' < "$CFG" | grep '^token=' > /dev/null && die "no token= in --cfg for a GPU image (scripts/gpu/image.sh: BAKE_TOKEN=yes TOKEN_FILE=)"
+            extra=$(tr '\r' '\n' < "$CFG" | grep -vE '^[[:space:]]*(#|$)|^(mode|model|port|name)=' | tr '\n' ' ' || true)
         fi
         info "Building the GPU image (scripts/gpu/image.sh nvidia-$TARGET)"
         WEIGHTS="$MODEL" MODEL_NAME="$NAME" EXTRA_CFG="$extra" NOOS_HTTPS="${NOOS_HTTPS:-0}" sh "$REPO/scripts/gpu/image.sh" "nvidia-$TARGET" "$IMG" ;;

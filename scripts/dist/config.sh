@@ -26,6 +26,8 @@ DRY_RUN=${DRY_RUN:-}
 if [ "${1:-}" = --dry-run ]; then DRY_RUN=1; shift; fi
 
 die() { echo "$(basename "$0"): $*" >&2; exit 1; }
+# shellcheck source=scripts/dist/cfg.sh
+. "$DIST/cfg.sh"
 say() { printf '%s\n' "$*"; }
 
 # q WORD...: the words quoted for a shell, on one line

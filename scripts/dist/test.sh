@@ -72,7 +72,7 @@ cp -R "$SRC/scripts/ci" "$R/scripts/ci"
 # of NVIDIA's firmware and licence, already "fetched" into build/), so the
 # GPU image checks run without NVIDIA's package
 mkdir -p "$R/scripts/gpu" "$R/gpu" "$T/fw/firmware"
-cp "$SRC/scripts/gpu/firmware.sh" "$R/scripts/gpu/"
+cp "$SRC/scripts/gpu/firmware.sh" "$SRC/scripts/gpu/image.sh" "$R/scripts/gpu/"
 head -c 70000 /dev/urandom > "$T/fw/firmware/gsp_ga10x.bin"
 printf 'Stand-in licence text.\n' > "$T/fw/LICENSE"
 {
@@ -1337,6 +1337,37 @@ EOF
 	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU: arm64: refused" rc_not0
 
+	# --- scripts/gpu/image.sh: a token that was asked for is in LLM.CFG, whatever the model's file is called -----
+	GB="$T/gpu-baked.img"; echo s3cret > "$T/token"; printf '\nsecond line\n' > "$T/token.empty"
+	mkdir -p "$T/names"; : > "$STUB/calls"
+	gb() {  # gb FILE [NAME=VALUE...]: a private GPU image of a model file of that name
+		reset; gpuimg; rm -f "$GB"; head -c 5000 /dev/zero > "$T/names/$1"; _f=$1; shift
+		runs env WEIGHTS="$T/names/$_f" GPU_EFI="$T/efi" NOOS_HTTPS=0 BAKE_TOKEN=yes TOKEN_FILE="$T/token" "$@" sh "$R/scripts/gpu/image.sh" nvidia-ga10x "$GB"
+	}
+	gb_cfg() { MTOOLS_SKIP_CHECK=1 mtype -i "$GB@@1048576" ::/LLM.CFG 2>/dev/null; }
+	# made with its token on a line of its own, or not made
+	gb_safe() { if [ "$_rc" -eq 0 ]; then gb_cfg | grep -qx 'token=s3cret'; else [ ! -e "$GB" ]; fi; }
+	gb model.gguf
+	check "gpu image, private: made" rc_is 0
+	check "gpu image, private: token=, and the name" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$GB@@1048576' ::/LLM.CFG > '$T/gbcfg'; grep -qx token=s3cret '$T/gbcfg' && grep -qx name=model '$T/gbcfg'"
+	gb "My Model 1.5 (Q4).gguf"
+	check "gpu image, private: a name with spaces" sh -c "[ $_rc -eq 0 ] && MTOOLS_SKIP_CHECK=1 mtype -i '$GB@@1048576' ::/LLM.CFG | grep -qx 'name=My Model 1.5 (Q4)'"
+	for _n in 'model\c.gguf' 'model\nmetadata=off\c.gguf' "$(printf 'a\nmetadata=off').gguf" "$(printf 'a\rtoken=').gguf" 'a"b.gguf'; do
+		gb "$_n"
+		check "gpu image, private, of $(printf '%s' "$_n" | od -An -c | tr -s ' \n' ' '): with its token, or none" gb_safe
+		check "gpu image: and that name is refused" rc_not0
+	done
+	gb model.gguf MODEL_NAME='x\c'; check "gpu image, private: MODEL_NAME with a backslash: refused" sh -c "[ $_rc -ne 0 ] && [ ! -e '$GB' ]"
+	gb model.gguf EXTRA_CFG='ctx=4096\c'; check "gpu image, private: a backslash in EXTRA_CFG: with its token, or none" gb_safe
+	gb model.gguf EXTRA_CFG="$(printf 'ctx=1\rtoken=')"; check "gpu image, private: a second token by EXTRA_CFG: refused" rc_not0
+	gb model.gguf BAKE_TOKEN='' EXTRA_CFG="$(printf 'ctx=1\ttoken=x')"; check "gpu image: a token by EXTRA_CFG: refused" rc_not0
+	gb model.gguf EXTRA_CFG='ctx=4096 engine=--e*'; check "gpu image: EXTRA_CFG as it is given" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$GB@@1048576' ::/LLM.CFG | grep -qx 'engine=--e\*'"
+	gb model.gguf TOKEN_FILE="$T/token.empty"; check "gpu image, private: an empty first line in the token's file: refused" rc_not0
+	reset; ri STEPS=build BAKE_TOKEN=yes TOKEN_FILE="$T/token.empty"
+	check "raw-image, private: an empty first line in the token's file: refused" rc_not0
+	reset; ri STEPS=build BAKE_TOKEN=yes TOKEN_FILE="$T/token" EXTRA_CFG="$(printf 'ctx=1\rtoken=')"
+	check "raw-image, private: a second token by EXTRA_CFG: refused" rc_not0
+
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
 	reset; runs env IMG="$T/crtoken.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
@@ -1710,7 +1741,7 @@ H1=$(printf '%064d' 1) H2=$(printf '%064d' 2)
 printf "tls: the key's SHA-256: %s\r\nhttp: x\r\ntls: the key's SHA-256: %s\r\n" "$H1" "$H2" > "$T/con1"
 printf '"a\\r\\ntls: the key'"'"'s SHA-256: %s\\r\\nhttp: x\\u0000"\n' "$H2" > "$T/con2"
 printf "tls: the key's SHA-256: 0123\n" > "$T/con3"
-cpin() { (cd "$R" && sh -c '. "$1/config.sh"; [ "$(console_pin < "$2" && echo "$PIN")" = "$3" ]' x "$D" "$1" "$2"); }
+cpin() { (cd "$R" && sh -c '. "$1/config.sh"; [ "$(console_pin < "$2" && echo "$PIN")" = "$3" ]' "$D/x" "$D" "$1" "$2"); }
 B2=$(python3 -c 'import base64; print(base64.b64encode(bytes(31) + b"\2").decode())')
 check "console_pin: the newest start's key" cpin "$T/con1" "$B2"
 check "console_pin: Azure's one line of JSON" cpin "$T/con2" "$B2"

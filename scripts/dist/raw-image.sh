@@ -126,11 +126,14 @@ step_build() {
 		say "mode=server"
 		say "model=MODEL.BIN"
 		say "port=$HTTP_PORT"
+		cfg_value "the row's model name" "$R_MODEL"
 		say "name=$R_MODEL"
 		# arm64: as the server picks there. amd64: exact, which runs on any
 		# AVX2 CPU; --fast needs AVX-512 VNNI and changes only Q4_K prompts
 		if [ "$RAW_ARCH" = arm64 ]; then say "engine=--fast"; else say "engine=--exact"; fi
+		set -f
 		for _kv in $EXTRA_CFG; do say "$_kv"; done
+		set +f
 	}
 	if [ "${BAKE_TOKEN:-}" = yes ]; then
 		need_var TOKEN_FILE "the file whose first line is the token (BAKE_TOKEN=yes)"
@@ -145,8 +148,11 @@ step_build() {
 		[ "${BAKE_TOKEN:-}" = yes ] && say "    token=<first line of $TOKEN_FILE>"
 	else
 		mkdir -p "$OUT"
+		_baked=no
+		[ "${BAKE_TOKEN:-}" != yes ] || _baked=yes
 		( umask 077; cfg > "$CFG"
-		  if [ "${BAKE_TOKEN:-}" = yes ]; then printf 'token=%s\n' "$(head -n 1 "$TOKEN_FILE" | tr -d '\r\n')" >> "$CFG"; fi )
+		  [ $_baked = no ] || cfg_token "$TOKEN_FILE" >> "$CFG" ) || exit 1
+		cfg_check "$CFG" $_baked
 	fi
 
 	if [ "$RAW_ARCH" = arm64 ]; then

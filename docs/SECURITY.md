@@ -108,8 +108,11 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   a SYN cookie (SipHash-2-4 under the boot secret, a 69 s time slot, the
   peer's MSS) and no record; a record is taken only when the ACK brings a
   valid cookie back. 32 records (was 8). One client address holds at most
-  16 of them (the TCP per-peer cap), handshakes included; its next SYN is
-  dropped until one ends, so one host cannot take every record.
+  16 of them (the TCP per-peer cap): handshakes, open connections and closed
+  ones the client hasn't finished all count. Its next SYN is dropped until
+  one ends, so one host cannot take every record. The last four free records
+  go only to addresses that hold none, so a few busy addresses leave room for
+  a new one, such as a health check.
   `TIE_TCP_PEER_CONNS=N` in the user data (or `tcp_peer_conns=N`) sizes
   the cap, 1 to 32; `TIE_ALLOW_UNPROTECTED_TCP=1` (or
   `allow_unprotected_tcp=1`) turns it off, with a console warning,
@@ -292,9 +295,10 @@ of its own with a limit on time and, on Linux, memory, never in an image
   that can write anywhere can undo the memory protection. No stack canaries
   (see [BAREMETAL.md](BAREMETAL.md#memory-protection)).
 - **Connection exhaustion in the image.** 32 connection records, at most
-  16 per client address. A flood of SYNs holds none of them (SYN cookies),
-  but two or more addresses that complete the handshake and open again
-  every 30 s keep other clients out for as long as they do. Up to two connections may wait on
+  16 per client address, the last four only for addresses that hold none.
+  A flood of SYNs holds none of them (SYN cookies), but six or more
+  addresses that complete the handshake and open again every 30 s keep
+  other clients out for as long as they do. Up to two connections may wait on
   `/v1/internal/power/event` indefinitely.
 - **No per-client limit.** Both servers run at most `slots=` / `SLOTS`
   requests at once and queue a few more, oldest first, then answer 503;
@@ -464,7 +468,7 @@ receipts.
 | TCP resets and ICMP echo replies were sent for frames addressed to the broadcast address | `platform/net.s` | fixed |
 | a client that stopped reading held the Go server's engine for as long as it kept the connection | `server/api.go` | fixed (`WRITE_TIMEOUT`) |
 | connection table exhaustion by a SYN flood, no SYN cookies | `platform/tcp.s` | fixed (SYN cookies, 32 records) |
-| connection table exhaustion by completed connections from one host | `platform/tcp.s`, `tcp.asm` | fixed (TCP per-peer cap, 16 per address, `TIE_TCP_PEER_CONNS`) |
+| connection table exhaustion by completed connections from one host | `platform/tcp.s`, `tcp.asm` | fixed (TCP per-peer cap, 16 per address in any state, `TIE_TCP_PEER_CONNS`) |
 | connection table exhaustion by completed connections from several hosts | `platform/tcp.s` | open: deployment (above) |
 | no TLS | image | fixed, [HTTPS](#https-in-the-image) |
 | one address space | image | open: by design |

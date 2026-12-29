@@ -89,7 +89,7 @@ tie verify --attest $URL --insecure-tls --attest-platform google-vtpm --fetch-ce
 
 ## 4. Several people at once
 
-The image answers one request at a time.  Sixteen more wait, in the order they came, and whoever comes after that gets status 503 with `Retry-After: 1`.  `queue=N` in `LLM.CFG` changes the sixteen, and the image holds 32 connections in all.  One address gets 16 of them, also when many people share it, such as an office: the next one waits until one of them ends.  An image of your own can change that, with `EXTRA_CFG="tcp_peer_conns=32"`.  A client that goes away while it waits frees its place.  A request for evidence holds up the others while the GPU and the TPM sign.
+The image answers one request at a time.  Sixteen more wait, in the order they came, and whoever comes after that gets status 503 with `Retry-After: 1`.  `queue=N` in `LLM.CFG` changes the sixteen, and the image holds 32 connections in all.  One address gets 16 of them, also when many people share it, such as an office: the next one waits until one of them ends.  The last four are for addresses that have none yet.  An image of your own can change that, with `EXTRA_CFG="tcp_peer_conns=32"`.  A client that goes away while it waits frees its place.  A request for evidence holds up the others while the GPU and the TPM sign.
 
 ## 5. Stop it
 

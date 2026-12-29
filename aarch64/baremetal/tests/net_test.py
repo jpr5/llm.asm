@@ -26,8 +26,13 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            than the cap and holds them: the cap's worth are answered, the other
            SYNs get nothing (no RST, no cookie); another address is answered at
            once without a cookie; once one of the first address's connections
-           ends, its next SYN is answered; with every record held by full
-           shares, one more address still gets in through a SYN cookie
+           ends, its next SYN is answered; the last four records go to addresses
+           that hold none, each answered at once; with every record held, one
+           more address still gets in through a SYN cookie
+  closing  the same cap over connections the image has answered and closed but
+           whose client doesn't finish: they count too, so the address gets no
+           more records than the cap and another one is answered at once; once
+           the client has acknowledged one of them, that one gives way
   dhcp     OFFERs with another xid, another chaddr or no server id get no
            REQUEST; an ACK or NAK from another server, an ACK for another
            chaddr, change nothing; an OFFER whose message type is empty is no
@@ -614,6 +619,9 @@ def case_cookie_data(args, t):
         m.close()
 
 
+KEEP = 4                                        # TCP_KEEP: records only an address without one gets
+
+
 def peer_ip(n):
     """An address off the image's subnet; it comes through this script as the router."""
     return socket_aton("192.0.2.%d" % n)
@@ -657,8 +665,9 @@ def hold(t, src, n, ports):
 def peer_case(args, t, label, cfg_extra, cap):
     """The TCP per-peer cap of `cap` records (the image's default, or set by
     `cfg_extra` in LLM.CFG): one address holds cap + 4 connections, the rest
-    see the cap work, then 32 / cap addresses fill every record and one more
-    gets in through a SYN cookie."""
+    see the cap work, then more addresses fill all but the last four records,
+    which only addresses that hold none get, and with every record held one
+    more gets in through a SYN cookie."""
     net, m = boot(args, cfg=tcp_test.CFG + cfg_extra, tcp_peer_conns=None)
     t.net = net
     held = []
@@ -692,10 +701,27 @@ def peer_case(args, t, label, cfg_extra, cap):
         t.check(body == b"ok\n", "%s: one of them ends: the address's next connection is answered (%.3f s)" % (label, dt))
         more, _ = hold(t, A, 1, ports)
         held += more
-        for k in range(32 // cap - 1):          # more addresses' full shares: every record held
-            more, _ = hold(t, peer_ip(11 + k), cap, ports)
+        k = 0
+        while len(held) < 32 - KEEP and k < 32:  # more addresses, up to the records kept back
+            more, _ = hold(t, peer_ip(11 + k), min(cap, 32 - KEEP - len(held)), ports)
             held += more
-        t.check(len(held) == 32, "%s: %d addresses hold %d records" % (label, 32 // cap, len(held)))
+            k += 1
+        last = peer_ip(10 + k)
+        n = counters_from(t, B)
+        c = Conn(net, t.port(), src=last)       # one of those asks for one more
+        c.syn()
+        c.synack(1.0)
+        dt, body = get_from(t, B)
+        n1 = counters_from(t, B)
+        t.check(n and n1 and n1["tcp_syn_cookies_sent"] == n["tcp_syn_cookies_sent"] + 1,
+                "%s: %d records held: an address that holds some gets a cookie and no record (cookies %s)"
+                % (label, len(held), n and n1 and n1["tcp_syn_cookies_sent"] - n["tcp_syn_cookies_sent"]))
+        t.check(body == b"ok\n" and dt < 1.0, "%s: one that holds none is answered at once (%.3f s)" % (label, dt))
+        n = n1 or n
+        for k in range(KEEP):
+            more, _ = hold(t, peer_ip(50 + k), 1, ports)
+            held += more
+        t.check(len(held) == 32, "%s: with %d more addresses %d records are held" % (label, KEEP, len(held)))
         net.drain()
         c = Conn(net, t.port(), src=peer_ip(60))
         c.syn()
@@ -725,12 +751,66 @@ def peer_case(args, t, label, cfg_extra, cap):
         m.close()
 
 
+def case_closing(args, t):
+    net, m = boot(args, tcp_peer_conns=None)
+    t.net = net
+    A, B, cap = tcp_test.MY_IP, peer_ip(7), 16
+    ports = iter(range(48000, 49000))
+    idle = []
+    try:
+        m.wait_for(b"http: listening")
+        if not t.check(net.arp() is not None, "closing: ARP answered"):
+            return
+        before = counters_from(t, B)
+        shut, _ = hold(t, A, cap, ports)
+        for c in shut:                          # answered and closed by the image; its FIN stays
+            c.write(tcp_test.request())         # unacknowledged, and the client goes on talking
+        for c in shut:
+            c.pump(1.0, ack=False)
+        t.check(len(shut) == cap and all(c.fin for c in shut), "closing: %d connections answered and closed" % len(shut))
+
+        def alive():                            # everything acknowledged but the FIN
+            for c in shut:
+                net.send(c.port, c.snd, c.rcv - 1, ACK, src=A)
+
+        alive()
+        more = [Conn(net, next(ports), src=A) for _ in range(cap)]
+        for c in more:
+            c.syn()
+        for c in more:
+            if c.synack(0.05):
+                c.ack()
+                idle.append(c)
+        alive()
+        dt, body = get_from(t, B)
+        t.check(not idle, "closing: they count: %d of %d more SYNs of that address answered" % (len(idle), cap))
+        t.check(body == b"ok\n" and dt < 1.0, "closing: another address is answered at once (%.3f s)" % dt)
+        alive()
+        shut.pop().ack()                        # the FIN of one acknowledged: nothing left to send
+        dt, body = get_from(t, A)
+        t.check(body == b"ok\n", "closing: one of them is finished: it gives way to the address's next (%.3f s)" % dt)
+        n = counters_from(t, B)
+        t.check(n and n["tcp_peer_full"] - before["tcp_peer_full"] >= cap,
+                "closing: counted as tcp_peer_full (%s)" % (n and n["tcp_peer_full"] - before["tcp_peer_full"]))
+        time.sleep(11)                          # and all of them are given up after 10 s
+        net.drain()
+        dt, body = get_from(t, A)
+        t.check(body == b"ok\n", "closing: given up after 10 s, the address is answered again (%.3f s)" % dt)
+        if b"*** " in m.serial():
+            t.check(False, "the machine reported a fault")
+    finally:
+        for c in idle:
+            c.rst()
+        m.close()
+
+
 def case_peer(args, t):
     peer_case(args, t, "peer (default)", "", 16)
     peer_case(args, t, "peer (tcp_peer_conns=8)", "tcp_peer_conns=8\n", 8)
 
 CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood),
-         ("cookie_data", case_cookie_data), ("peer", case_peer), ("dhcp", case_dhcp), ("arp", case_arp)]
+         ("cookie_data", case_cookie_data), ("peer", case_peer), ("closing", case_closing),
+         ("dhcp", case_dhcp), ("arp", case_arp)]
 
 
 def main():

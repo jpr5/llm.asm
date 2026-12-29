@@ -371,13 +371,13 @@
 // clients may be connected and waiting (a load balancer's connections, the
 // power event's waiters) before a SYN is answered with a cookie instead
 .equ    TCP_MAX_CONN,   32
-// the TCP per-peer cap: at most this many records per peer address
-// (handshakes and connections the application holds), so one host cannot
-// take them all. The default of TIE_TCP_PEER_CONNS / tcp_peer_conns= (1 to
+// the TCP per-peer cap: at most this many records per peer address, in
+// whatever state, so one host cannot take them all. The default of TIE_TCP_PEER_CONNS / tcp_peer_conns= (1 to
 // TCP_MAX_CONN); a build may set it (--defsym TCP_PEER_MAX=N)
 .ifndef TCP_PEER_MAX
 .equ    TCP_PEER_MAX,   16
 .endif
+.equ    TCP_KEEP,       4               // the last records: only for a peer that holds none
 .equ    TCP_RX_SIZE,    1114112         // one request: a 1 MiB GENERATE frame's text and the JSON around it
 .equ    TCP_TX_SIZE,    65536
 .ifdef BM_TLS                           // what TCP received is encrypted, and the request a copy

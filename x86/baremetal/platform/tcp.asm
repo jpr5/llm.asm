@@ -16,9 +16,10 @@
 ; nobody yet: it is freed here when it dies. A SYN for a peer and port that
 ; have a record, and a SYN that finds every record in use, are handled in
 ; tcp_input. One peer address holds at most the TCP per-peer cap's records
-; (16 by default, tcp_cap_parse); its next SYN, and its SYN cookie coming back, are dropped
-; until one of them ends. A port of aarch64/baremetal/platform/tcp.s, rule
-; for rule.
+; (16 by default, tcp_cap_parse), in whatever state; its next SYN, and its SYN
+; cookie coming back, are dropped until one of them ends. The last TCP_KEEP
+; records go to addresses that hold none. A port of
+; aarch64/baremetal/platform/tcp.s, rule for rule.
 ; ============================================================================
 
 %include "bm.inc"
@@ -463,56 +464,63 @@ tcp_cap_note:
     ret
 
 ; ----------------------------------------------------------------------------
-; tcp_peer_full(edi = peer address, raw) -> rax = 1 if that peer holds
-; its share (g_tcp_peer_max, the per-peer cap) already: handshakes, and connections
-; the application has not let go of. As tcp.s on ARM. Clobbers rcx, rdx, rsi.
-; ----------------------------------------------------------------------------
-tcp_peer_full:
-    lea     rsi, [rel g_tcbs]
-    xor     ecx, ecx                    ; records looked at
-    xor     edx, edx                    ; the peer's
-.pf:
-    cmp     dword [rsi + T_STATE], 0
-    je      .pf_next
-    cmp     [rsi + T_PEER_IP], edi
-    jne     .pf_next
-    test    dword [rsi + T_FLAGS], TF_APP_DONE
-    jnz     .pf_next
-    inc     edx
-.pf_next:
-    add     rsi, T_SIZE
-    inc     ecx
-    cmp     ecx, TCP_MAX_CONN
-    jb      .pf
-    xor     eax, eax
-    cmp     rdx, [rel g_tcp_peer_max]
-    setae   al
-    ret
-
-; ----------------------------------------------------------------------------
-; tcp_take_record(edi = 1: any handshake may give way) -> rax = a free
-; record, or 0. As tcp.s on ARM: when every record is in use, the oldest
-; handshake whose SYN-ACK has gone unanswered once already (with edi = 1, for
-; a peer whose cookie came back, any handshake), then the answered connection
-; whose close has waited longest, if the peer has acknowledged everything or
-; been silent for LINGER_NS, gives way. That one is reset.
+; tcp_take_record(edi = peer address, raw) -> rax = a record for that peer, 0:
+; none can be had, or -1: the peer holds its share (g_tcp_peer_max, the
+; per-peer cap) already. As tcp.s on ARM: every record of the peer counts,
+; whatever its state, and with a cap in force the last TCP_KEEP free ones go
+; only to a peer that holds none. When the peer gets no free one, a record the
+; application is not working on gives way, one of the peer's own if it holds
+; its share: the oldest handshake whose SYN-ACK has gone unanswered once
+; already, then the answered connection whose close has waited longest, if the
+; peer has acknowledged everything or been silent for LINGER_NS. That one is
+; reset.
 ; ----------------------------------------------------------------------------
 tcp_take_record:
     push    rbx
     push    r12
     push    r13
     push    r14
-    sub     rsp, 8
+    push    r15
     mov     r14d, edi
+    xor     r15d, r15d                  ; 1: only the peer's own may give way
+    xor     r12d, r12d                  ; the first free record
+    xor     esi, esi                    ; the peer's
+    xor     edi, edi                    ; free ones
     lea     rbx, [rel g_tcbs]
     xor     ecx, ecx
-.free:
-    cmp     dword [rbx + T_STATE], 0
-    je      .got
+.count:
+    cmp     dword [rbx + T_STATE], TS_FREE
+    jne     .used
+    inc     edi
+    test    r12, r12
+    cmovz   r12, rbx
+    jmp     .count_n
+.used:
+    cmp     [rbx + T_PEER_IP], r14d
+    jne     .count_n
+    inc     esi
+.count_n:
     add     rbx, T_SIZE
     inc     ecx
     cmp     ecx, TCP_MAX_CONN
-    jb      .free
+    jb      .count
+    mov     rax, [rel g_tcp_peer_max]
+    cmp     rax, TCP_MAX_CONN           ; no cap: any free one
+    ja      .any
+    cmp     rsi, rax
+    jb      .share
+    mov     r15d, 1
+    jmp     .give_way
+.share:
+    test    esi, esi
+    jz      .any
+    cmp     edi, TCP_KEEP
+    jbe     .give_way
+.any:
+    mov     rbx, r12
+    test    r12, r12
+    jnz     .got
+.give_way:
     call    plat_clock_ns
     mov     r13, rax                    ; now
     xor     r12d, r12d                  ; candidate
@@ -522,9 +530,13 @@ tcp_take_record:
 .hs:
     cmp     dword [rbx + T_STATE], TS_SYN_RCVD
     jne     .hs_n
-    mov     eax, [rbx + T_BACKOFF]      ; not one whose first SYN-ACK is still on its way
-    or      eax, r14d
-    jz      .hs_n
+    cmp     dword [rbx + T_BACKOFF], 0  ; not one whose first SYN-ACK is still on its way
+    je      .hs_n
+    test    r15d, r15d
+    jz      .hs_c
+    cmp     [rbx + T_PEER_IP], r14d
+    jne     .hs_n
+.hs_c:
     mov     rax, [rbx + T_SEEN_AT]
     cmp     rax, r10
     jae     .hs_n
@@ -540,9 +552,16 @@ tcp_take_record:
     lea     rbx, [rel g_tcbs]
     xor     ecx, ecx
 .cl:
+    cmp     dword [rbx + T_STATE], TS_OPEN
+    jne     .cl_n
     mov     edx, [rbx + T_FLAGS]
     test    edx, TF_APP_DONE            ; the application still has it
     jz      .cl_n
+    test    r15d, r15d
+    jz      .cl_o
+    cmp     [rbx + T_PEER_IP], r14d
+    jne     .cl_n
+.cl_o:
     mov     rax, [rbx + T_SEEN_AT]
     test    edx, TF_FIN_ACKED           ; everything acknowledged
     jnz     .cl_c
@@ -560,7 +579,8 @@ tcp_take_record:
     inc     ecx
     cmp     ecx, TCP_MAX_CONN
     jb      .cl
-    xor     eax, eax
+    mov     rax, r15
+    neg     rax                         ; none: 0, or -1
     test    r12, r12
     jz      .r
 .evict:
@@ -571,7 +591,7 @@ tcp_take_record:
     mov     dword [rbx + T_STATE], TS_FREE
 .got:
     mov     rax, rbx
-.r: add     rsp, 8
+.r: pop     r15
     pop     r14
     pop     r13
     pop     r12
@@ -733,12 +753,9 @@ tcp_input:
     jne     .refuse
     NSTAT   NS_TCP_SYN
     mov     edi, [r13 + 12]
-    call    tcp_peer_full
-    test    eax, eax
-    jnz     .peer_full
-    xor     edi, edi
     call    tcp_take_record
     test    rax, rax
+    js      .peer_full
     jz      .cookie_syn                 ; table full: answer with a cookie
     mov     rbx, rax
 .new:                                   ; rbx = the record this SYN gets
@@ -872,12 +889,9 @@ tcp_input:
     cmp     eax, ecx
     jne     .ca_other
     mov     edi, [r13 + 12]             ; a good cookie, but not past the peer's share
-    call    tcp_peer_full
-    test    eax, eax
-    jnz     .peer_full
-    xor     edi, edi                    ; not a handshake whose SYN-ACK is still on
-    call    tcp_take_record             ; its way: that peer's ACK would get RST
+    call    tcp_take_record
     test    rax, rax
+    js      .peer_full
     jnz     .ca_rec
     jmp     .ca_wait                    ; still full: the peer sends again
 .ca_other:                              ; not made with this sequence number: as tcp.s

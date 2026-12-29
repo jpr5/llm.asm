@@ -415,6 +415,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %ifndef TCP_PEER_MAX                    ; the TCP per-peer cap's default size, as on
 %define TCP_PEER_MAX    16              ; ARM (nasm -DTCP_PEER_MAX=N)
 %endif
+%define TCP_KEEP        4               ; the last records: only for a peer that holds none
 %define TCP_RX_SIZE     1114112         ; one request: a 1 MiB GENERATE frame's text and the JSON around it
 %define TCP_TX_SIZE     65536
 %ifdef BM_TLS                           ; what TCP received is encrypted, and the request a copy

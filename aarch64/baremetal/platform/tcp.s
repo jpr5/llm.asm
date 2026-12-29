@@ -16,9 +16,10 @@
 // yet: it is freed here when it dies. A SYN for a peer and port that have a
 // record, and a SYN that finds every record in use, are handled in tcp_input.
 // One peer address holds at most the TCP per-peer cap's records (16 by
-// default, see tcp_cap_parse); its next SYN,
-// and a SYN cookie of its coming back, are dropped until one of them ends, so
-// one host cannot hold every record and leave the others to cookies.
+// default, see tcp_cap_parse), in whatever state; its next SYN, and a SYN
+// cookie of its coming back, are dropped until one of them ends, so one host
+// cannot hold every record and leave the others to cookies. The last TCP_KEEP
+// records go to addresses that hold none.
 // ============================================================================
 
         .arch   armv8.2-a
@@ -387,10 +388,8 @@ tcp_input:
         b.ne    .Lti_refuse
         NSTAT   NS_TCP_SYN
         ldr     w0, [x21, #12]
-        bl      tcp_peer_full
-        cbnz    x0, .Lti_peer_full
-        mov     w0, #0
         bl      tcp_take_record
+        tbnz    x0, #63, .Lti_peer_full
         cbz     x0, .Lti_cookie_syn             // table full: answer with a cookie
         mov     x19, x0
 .Lti_new:                                       // x19 = the record this SYN gets
@@ -522,10 +521,8 @@ tcp_input:
         cmp     w0, w9, lsr #8
         b.ne    54f
         ldr     w0, [x21, #12]                  // a good cookie, but not past the peer's share
-        bl      tcp_peer_full
-        cbnz    x0, .Lti_peer_full
-        mov     w0, #0                          // not a handshake whose SYN-ACK is still on
-        bl      tcp_take_record                 // its way: that peer's ACK would get RST
+        bl      tcp_take_record
+        tbnz    x0, #63, .Lti_peer_full
         cbnz    x0, 53f
         b       55f                             // still full: the peer sends again
 54:     // Not made with this sequence number. A bare ACK is a stray: RST. A segment
@@ -896,56 +893,55 @@ tcp_cap_note:
         .size tcp_cap_note, . - tcp_cap_note
 
 // ----------------------------------------------------------------------------
-// tcp_peer_full(w0 = peer address, raw) -> x0 = 1 if that peer holds its
-// share (g_tcp_peer_max, the per-peer cap) already: handshakes, and connections the application
-// has not let go of (a closed one lingering for its last ACK does not count).
-// Clobbers x9-x12.
-// ----------------------------------------------------------------------------
-        .type tcp_peer_full, %function
-tcp_peer_full:
-        ADRL    x9, g_tcbs
-        mov     x10, #0                         // records looked at
-        mov     x11, #0                         // the peer's
-1:      ldr     w12, [x9, #T_STATE]
-        cbz     w12, 2f
-        ldr     w12, [x9, #T_PEER_IP]
-        cmp     w12, w0
-        b.ne    2f
-        ldr     w12, [x9, #T_FLAGS]
-        tbnz    w12, #5, 2f                     // TF_APP_DONE
-        add     x11, x11, #1
-2:      add     x9, x9, #T_SIZE
-        add     x10, x10, #1
-        cmp     x10, #TCP_MAX_CONN
-        b.lo    1b
-        LDG     x12, g_tcp_peer_max
-        cmp     x11, x12
-        cset    x0, hs
-        ret
-        .size tcp_peer_full, . - tcp_peer_full
-
-// ----------------------------------------------------------------------------
-// tcp_take_record(w0 = 1: any handshake may give way) -> x0 = a free record,
-// or 0. When every record is in use, one the application is not working on
-// gives way: the oldest handshake whose SYN-ACK has gone unanswered once
-// already (a SYN nobody followed up; with w0 = 1, for a peer whose cookie
-// came back, any handshake), then the answered connection whose close has
-// waited longest, if the peer has acknowledged everything or been silent for
-// LINGER_NS. That one is reset.
+// tcp_take_record(w0 = peer address, raw) -> x0 = a record for that peer, 0:
+// none can be had, or -1: the peer holds its share (g_tcp_peer_max, the
+// per-peer cap) already. Every record of the peer counts, whatever its state:
+// a closed connection keeps its record until the peer has finished too. With a
+// cap in force the last TCP_KEEP free ones go only to a peer that holds none,
+// so that a few busy addresses leave room for a new one (a health check).
+// When the peer gets no free one, a record the application is not working on
+// gives way, one of the peer's own if it holds its share: the oldest handshake
+// whose SYN-ACK has gone unanswered once already (a SYN nobody followed up;
+// not one whose SYN-ACK is still on its way: that peer's ACK would get RST),
+// then the answered connection whose close has waited longest, if the peer has
+// acknowledged everything or been silent for LINGER_NS. That one is reset.
 // ----------------------------------------------------------------------------
         .type tcp_take_record, %function
 tcp_take_record:
         ENTER
         mov     w21, w0
+        mov     x22, #0                         // 1: only the peer's own may give way
         ADRL    x19, g_tcbs
         mov     x9, #0
+        mov     x10, #0                         // the peer's
+        mov     x11, #0                         // free ones
+        mov     x13, #0                         // the first of them
 1:      ldr     w12, [x19, #T_STATE]
-        cbz     w12, 8f
-        add     x19, x19, #T_SIZE
+        cbnz    w12, 2f
+        add     x11, x11, #1
+        cmp     x13, #0
+        csel    x13, x19, x13, eq
+        b       3f
+2:      ldr     w12, [x19, #T_PEER_IP]
+        cmp     w12, w21
+        cinc    x10, x10, eq
+3:      add     x19, x19, #T_SIZE
         add     x9, x9, #1
         cmp     x9, #TCP_MAX_CONN
         b.lo    1b
-        bl      plat_clock_ns
+        LDG     x12, g_tcp_peer_max
+        cmp     x12, #TCP_MAX_CONN              // no cap: any free one
+        b.hi    5f
+        cmp     x10, x12
+        b.lo    4f
+        mov     x22, #1
+        b       6f
+4:      cbz     x10, 5f
+        cmp     x11, #TCP_KEEP
+        b.ls    6f
+5:      mov     x19, x13
+        cbnz    x13, 8f
+6:      bl      plat_clock_ns
         mov     x20, x0                         // now
         mov     x13, #0                         // candidate
         mov     x14, #-1                        // its T_SEEN_AT
@@ -955,8 +951,11 @@ tcp_take_record:
         cmp     w12, #TS_SYN_RCVD
         b.ne    32f
         ldr     w10, [x19, #T_BACKOFF]          // not one whose first SYN-ACK is still
-        orr     w10, w10, w21                   // on its way (RTO_NS)
-        cbz     w10, 32f
+        cbz     w10, 32f                        // on its way (RTO_NS)
+        ldr     w10, [x19, #T_PEER_IP]
+        cmp     w10, w21
+        ccmp    x22, #0, #4, ne
+        b.ne    32f
         ldr     x10, [x19, #T_SEEN_AT]
         cmp     x10, x14
         b.hs    32f
@@ -969,8 +968,15 @@ tcp_take_record:
         cbnz    x13, 36f
         ADRL    x19, g_tcbs
         mov     x9, #0
-33:     ldr     w12, [x19, #T_FLAGS]
+33:     ldr     w12, [x19, #T_STATE]
+        cmp     w12, #TS_OPEN
+        b.ne    35f
+        ldr     w12, [x19, #T_FLAGS]
         tbz     w12, #5, 35f                    // the application still has it
+        ldr     w10, [x19, #T_PEER_IP]
+        cmp     w10, w21
+        ccmp    x22, #0, #4, ne
+        b.ne    35f
         ldr     x10, [x19, #T_SEEN_AT]
         tbnz    w12, #6, 34f                    // everything acknowledged
         sub     x11, x20, x10
@@ -985,7 +991,7 @@ tcp_take_record:
         add     x9, x9, #1
         cmp     x9, #TCP_MAX_CONN
         b.lo    33b
-        mov     x0, #0
+        neg     x0, x22                         // none: 0, or -1
         cbz     x13, 9f
 36:     NSTAT   NS_TCP_EVICTED
         mov     x19, x13

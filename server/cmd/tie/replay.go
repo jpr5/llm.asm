@@ -41,12 +41,14 @@ const receiptSpec = "replay-receipt/0"
 // receiptFields are compared in this order. The names of the model and the context
 // length may differ between two servers that give the same answer, so they are not here.
 var receiptFields = []string{"spec", "arithmetic", "mode", "engine.name", "engine.version", "engine.commit", "model.sha256",
+	"steering.sha256", "steering.content_sha256", "steering.alpha", "steering.layers",
 	"model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
 	"settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
 	"settings.kv", "prompt.tokens", "prompt.sha256",
 	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.reasoning_sha256", "output.calls_sha256"}
 
-var receiptMayLack = []string{"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
+var receiptMayLack = []string{"steering.sha256", "steering.content_sha256", "steering.alpha", "steering.layers", // a model that nothing steers
+	"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
 	"output.text_sha256",                             // up to v0.8.6
 	"output.reasoning_sha256", "output.calls_sha256"} // an answer without them
 
@@ -55,6 +57,7 @@ var receiptWhy = map[string]string{
 	"engine":      "replay on the release that made the receipt",
 	"model":       "not the model file the receipt was made with",
 	"prompt":      "the model read other tokens: another chat template",
+	"steering":    "the two answers are from a model steered differently, or only one was steered at all (docs/STEERING.md)",
 	"settings.kv": "start the server with ENGINE_ARGS=--kv and the receipt's value",
 }
 
@@ -310,6 +313,7 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 type replayer struct {
 	url, token, engine, model, ple, server, save string
 	own                                          *x509.CertPool // of the server that local has started
+	steer                                        steerFlags
 }
 
 // ownCertificate makes a key and a certificate for the server that local starts, in dir, and gives what a
@@ -402,9 +406,12 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	if a.ple != "" {
 		c.Args = append(c.Args, "-ple", a.ple)
 	}
+	if a.steer.file != "" {
+		c.Args = append(c.Args, "-steer", a.steer.file, "-steer-alpha", a.steer.alpha)
+	}
 	c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 		k, _, _ := strings.Cut(e, "=")
-		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "TIE_TOKEN"}, k)
+		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH", "TIE_STEER", "TIE_STEER_ALPHA", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "TIE_TOKEN"}, k)
 	})
 	c.Env = append(c.Env, "API_KEY="+a.token, "TLS_CERT="+filepath.Join(keys, "tls.crt"), "TLS_KEY="+filepath.Join(keys, "tls.key"))
 	var stderr bytes.Buffer
@@ -505,6 +512,7 @@ func cmdReplay(args []string) (bool, error) {
 	oneVar(fs, &a.engine, "engine", "an asm-llm binary: start the server here with it")
 	oneVar(fs, &a.model, "model", "the model file: with --engine the one to run, with --url one that the receipt has to name")
 	oneVar(fs, &a.ple, "ple", "the same for the PLE table, a Qwen4 model's second file")
+	oneVar(fs, &a.steer.file, "steer", "the steering file: with --engine the one to steer with, with --url one that the receipt has to name")
 	oneVar(fs, &a.server, "server", "with --engine: the server binary (default, for a tie that make wrote to build/: build/server/server)")
 	oneVar(fs, &a.save, "save", "write the replay's own receipt")
 	var files []string
@@ -520,6 +528,35 @@ func cmdReplay(args []string) (bool, error) {
 		return false, errors.New("--server needs --engine")
 	}
 	return a.run(files[0], files[1])
+}
+
+// steering holds the steering file at hand to the receipt's, before anything runs.
+func (a *replayer) steering(rec *object, receipt string) (bool, error) {
+	sum := field(rec, "steering.sha256")
+	if a.steer.file == "" {
+		if sum != nil && a.url == "" {
+			fmt.Printf("NO MATCH: steering: %s is from a steered model: file %s, alpha %s, layers %s\n  without that file the answer can't be made again: --steer FILE\n", receipt,
+				plain(sum), plain(field(rec, "steering.alpha")), plain(field(rec, "steering.layers")))
+			return false, nil
+		}
+		return true, nil
+	}
+	if sum == nil {
+		fmt.Printf("NO MATCH: steering: --steer is given, and %s is from a model that nothing steered\n", receipt)
+		return false, nil
+	}
+	a.steer.alpha = plain(field(rec, "steering.alpha")) // the receipt's: the file's own may be another
+	_, i, err := a.steer.read()
+	if err != nil {
+		return false, fmt.Errorf("--steer: %v", err)
+	}
+	for _, f := range [][2]string{{"sha256", i.SHA256}, {"content_sha256", i.Content}, {"alpha", string(i.Alpha)}, {"layers", i.Layers}} {
+		if want := field(rec, "steering."+f[0]); !equal(want, f[1]) && plain(want) != f[1] {
+			fmt.Printf("NO MATCH: steering.%s: the receipt has %s, %s has %s\n  not the steering the receipt was made with\n", f[0], plain(want), a.steer.file, f[1])
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // run says whether they match; an error means that the replay could not be run.
@@ -561,6 +598,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			say("  not the file the receipt was made with")
 			return false, nil
 		}
+	}
+	if ok, err := a.steering(rec, receipt); !ok || err != nil {
+		return ok, err
 	}
 	body, err := replayBody(raw, rec)
 	if err != nil {

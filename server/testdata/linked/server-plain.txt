@@ -50,6 +50,7 @@ iter
 llm-asm/server
 llm-asm/server/internal/decimal
 llm-asm/server/internal/modelcrc
+llm-asm/server/internal/steer
 log
 log/slog
 maps

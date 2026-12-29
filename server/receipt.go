@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"llm-asm/server/internal/decimal"
+	"llm-asm/server/internal/steer"
 )
 
 const receiptSpec = "replay-receipt/0"
@@ -94,6 +95,7 @@ type receiptOutput struct {
 type receipt struct {
 	Spec       string          `json:"spec"`
 	Model      receiptModel    `json:"model"`
+	Steering   *steer.Info     `json:"steering,omitempty"` // of a steered model alone (steer.go)
 	Engine     receiptEngine   `json:"engine"`
 	Arithmetic string          `json:"arithmetic"`
 	Mode       string          `json:"mode"`
@@ -336,7 +338,7 @@ func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, 
 	in := sha256.Sum256(raw)
 	g := &p.gen
 	rr := &receiptRun{att: s.att, prompt: newTokenHash(), output: newTokenHash(), words: sha256.New(), r: receipt{
-		Spec: receiptSpec, Model: f.model, Engine: f.engine, Arithmetic: arithmeticVersion(), Mode: "exact",
+		Spec: receiptSpec, Model: f.model, Steering: s.cfg.steerInfo(), Engine: f.engine, Arithmetic: arithmeticVersion(), Mode: "exact",
 		Input: receiptDigest{hex.EncodeToString(in[:])},
 		Settings: receiptSettings{Temperature: float32Number(g.Temperature), TopP: float32Number(g.TopP),
 			Seed: int64(g.Seed), MaxTokens: g.MaxTokens, Thinking: g.Think, Effort: p.effort, Date: p.date,

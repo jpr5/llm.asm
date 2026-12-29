@@ -1,0 +1,461 @@
+package steer
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// kv and tensor are parts of a file as somebody might write them.
+type kv struct {
+	key string
+	typ uint32
+	v   any // string, uint32, float32, bool or []byte
+}
+
+type tensor struct {
+	name  string
+	dims  []uint64
+	typ   uint32
+	at    uint64
+	value []float32
+}
+
+func file(version uint32, keys []kv, tensors []tensor) []byte {
+	le := binary.LittleEndian
+	b := le.AppendUint64(le.AppendUint64(le.AppendUint32([]byte("GGUF"), version), uint64(len(tensors))), uint64(len(keys)))
+	str := func(s string) { b = append(le.AppendUint64(b, uint64(len(s))), s...) }
+	for _, k := range keys {
+		str(k.key)
+		b = le.AppendUint32(b, k.typ)
+		switch v := k.v.(type) {
+		case string:
+			str(v)
+		case uint32:
+			b = le.AppendUint32(b, v)
+		case float32:
+			b = le.AppendUint32(b, math.Float32bits(v))
+		case bool:
+			b = append(b, map[bool]byte{true: 1}[v])
+		case []byte:
+			b = append(b, v...)
+		}
+	}
+	for _, t := range tensors {
+		str(t.name)
+		b = le.AppendUint32(b, uint32(len(t.dims)))
+		for _, d := range t.dims {
+			b = le.AppendUint64(b, d)
+		}
+		b = le.AppendUint64(le.AppendUint32(b, t.typ), t.at)
+	}
+	b = append(b, make([]byte, -len(b)&31)...)
+	for _, t := range tensors {
+		for _, v := range t.value {
+			b = le.AppendUint32(b, math.Float32bits(v))
+		}
+	}
+	return b
+}
+
+func unit(n, at int) []float32 {
+	v := make([]float32, n)
+	v[at], v[at+1] = 0.6, -0.8
+	return v
+}
+
+func good() ([]kv, []tensor) {
+	a, b := unit(64, 3), unit(64, 9)
+	h := sha256.New()
+	binary.Write(h, binary.LittleEndian, a)
+	binary.Write(h, binary.LittleEndian, b)
+	return []kv{{"general.architecture", tString, "controlvector"}, {"controlvector.model_hint", tString, "qwen3"}, {"controlvector.layer_count", tU32, uint32(2)},
+			{"general.name", tString, "a test"}, {"glp.spec_version", tU32, uint32(1)}, {"glp.mode", tString, "project"}, {"glp.alpha_default", tF32, float32(1.5)}, {"glp.rank", tU32, uint32(1)},
+			{"glp.orthonormal", tBool, true}, {"glp.hook_point", tString, "residual_stream_post_layer"}, {"glp.layer_ids_zero_based", tString, "2,11"},
+			{"glp.content_sha256", tString, hex.EncodeToString(h.Sum(nil))}, {"glp.base_model", tString, "some/model"}},
+		[]tensor{{"direction.2", []uint64{64}, 0, 0, a}, {"direction.11", []uint64{64}, 0, 256, b}}
+}
+
+// words of a plan, from byte at on
+func words(b []byte, at, n int) (w []uint32) {
+	for ; n > 0; at, n = at+4, n-1 {
+		w = append(w, binary.LittleEndian.Uint32(b[at:]))
+	}
+	return w
+}
+
+func f32(v float32) uint32 { return math.Float32bits(v) }
+
+func TestGood(t *testing.T) {
+	keys, tensors := good()
+	b := file(3, keys, tensors)
+	f, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	i := f.Info(f.Alpha)
+	if f.SHA256 != hex.EncodeToString(sum[:]) || i.Content != keys[11].v || i.Alpha != "1.5" || i.Layers != "2,11" || f.Width != 64 || f.Base != "some/model" || f.Warnings != nil {
+		t.Errorf("read as %+v, %v", f, i)
+	}
+	p := f.Plan(0.25)
+	if len(p) != 128+2*256 || string(p[:8]) != "TIESTEER" || !slices.Equal(words(p, 8, 14), []uint32{1, 64, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) ||
+		!slices.Equal(words(p, 64, 16), []uint32{2, 1, f32(0.25), 0, 0, 0, 0, 0, 11, 1, f32(0.25), 0, 0, 0, 0, 0}) || !bytes.Equal(p[128:], b[len(b)-512:]) {
+		t.Errorf("the plan is not the file's: % x", p[:128])
+	}
+	if p := f.Plan(0); len(p) != 64 || p[16] != 0 {
+		t.Errorf("alpha 0 is not an empty plan: % x", p)
+	}
+	// the order of the directions in the file is its own affair
+	tensors[0], tensors[1] = tensors[1], tensors[0]
+	tensors[0].at, tensors[1].at = 0, 256
+	if f, err = Parse(file(3, keys, tensors)); err != nil || !bytes.Equal(f.Plan(0.25), p) {
+		t.Errorf("the same directions in another order: %v", err)
+	}
+	// numbers as texts, as the format's own test files have them
+	keys, tensors = good()
+	for i := range keys {
+		switch keys[i].key {
+		case "glp.spec_version", "glp.rank":
+			keys[i].typ, keys[i].v = tString, "1.0"
+		case "glp.alpha_default":
+			keys[i].typ, keys[i].v = tString, "0.25"
+		case "glp.orthonormal":
+			keys[i].typ, keys[i].v = tString, "True"
+		}
+	}
+	if f, err = Parse(file(3, keys, tensors)); err != nil || !bytes.Equal(f.Plan(f.Alpha), p) {
+		t.Errorf("numbers as texts: %v", err)
+	}
+}
+
+// whole is a file with everything that version 4 has: two directions for each of two layers, probes, biases, scales, a clamp.
+func whole() ([]kv, []tensor) {
+	e := func(at int, more ...float32) []float32 { // more: at 40 and on
+		v := make([]float32, 64)
+		v[at] = 1
+		copy(v[40:], more)
+		return v
+	}
+	ts := []tensor{{"direction.0", nil, 0, 0, e(0)}, {"direction.0.1", nil, 0, 0, e(1)}, {"direction.5", nil, 0, 0, e(2)}, {"direction.5.1", nil, 0, 0, e(3)},
+		{"probe.0", nil, 0, 0, e(0, 1)}, {"probe.0.1", nil, 0, 0, e(1, 0, 2)}, {"probe.5", nil, 0, 0, e(2)}, {"probe.5.1", nil, 0, 0, e(3, 0, 0, 3)}}
+	all, probes := sha256.New(), sha256.New()
+	for i := range ts {
+		ts[i].dims, ts[i].at = []uint64{64}, uint64(256*i)
+		binary.Write(all, binary.LittleEndian, ts[i].value)
+		if i >= 4 {
+			binary.Write(probes, binary.LittleEndian, ts[i].value)
+		}
+	}
+	return []kv{{"general.architecture", tString, "controlvector"}, {"controlvector.model_hint", tString, "qwen3"}, {"controlvector.layer_count", tU32, uint32(2)},
+		{"glp.spec_version", tU32, uint32(4)}, {"glp.mode", tString, "project"}, {"glp.hook_point", tString, "residual_stream_post_layer"}, {"glp.alpha_default", tF32, float32(2)},
+		{"glp.rank", tU32, uint32(2)}, {"glp.orthonormal", tBool, true}, {"glp.dir_scales", tString, "1.0,0.5"}, {"glp.layer_scales", tString, "5:0.25"},
+		{"glp.clamp", tString, "relu"}, {"glp.stream_convention", tString, "single"}, {"glp.orientation_margin", tString, "0.0:3,0.1:0.5,5.0:1,5.1:2e-3"},
+		{"glp.layer_biases", tString, "5.0:-1.5,5.1:0.75"}, {"glp.content_sha256", tString, hex.EncodeToString(all.Sum(nil))}, {"glp.probe_sha256", tString, hex.EncodeToString(probes.Sum(nil))},
+		{"general.tags", tArray, append([]byte{8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0}, "ab"...)}}, ts
+}
+
+func TestVersion4(t *testing.T) {
+	keys, tensors := whole()
+	b := file(3, keys, tensors)
+	f, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Plan(f.Alpha)
+	n := func(v float32) uint32 { return f32(v) }
+	if len(p) != 192+8*256 || !slices.Equal(words(p, 8, 4), []uint32{1, 64, 4, 3}) || !bytes.Equal(p[192:], b[len(b)-8*256:]) || !slices.Equal(words(p, 64, 32), []uint32{
+		0, 2, n(2), 0, 0, 0, 0, 0, 0, 1, n(1), 0, 0, 0, 0, 0,
+		5, 2, n(0.5), n(-1.5), 0, 0, 0, 0, 5, 1, n(0.25), n(0.75), 0, 0, 0, 0}) {
+		t.Errorf("the plan: % x", p[:192])
+	}
+	if i := f.Info(f.Alpha); i.Layers != "0,5" || f.Rank != 2 || f.Warnings != nil {
+		t.Errorf("read as %+v", f)
+	}
+	// a direction whose scale is 0 is left out, and the count of its layer goes with it
+	keys[9].v = "0,1"
+	if f, err = Parse(file(3, keys, tensors)); err != nil {
+		t.Fatal(err)
+	}
+	if p = f.Plan(1); len(p) != 128+4*256 || !slices.Equal(words(p, 64, 2), []uint32{0, 1}) || !slices.Equal(words(p, 96, 2), []uint32{5, 1}) || !bytes.Equal(p[128:384], b[len(b)-7*256:][:256]) {
+		t.Errorf("without the first directions: % x", p[:128])
+	}
+}
+
+// A control vector from before the format, with nothing of it in it: it is added, at strength 1.
+func TestAdd(t *testing.T) {
+	v := make([]float32, 32)
+	v[7] = 12
+	f, err := Parse(file(3, []kv{{"general.architecture", tString, "controlvector"}, {"controlvector.model_hint", tString, "qwen3"}, {"controlvector.layer_count", tI32, uint32(1)}},
+		[]tensor{{"direction.3", []uint64{32}, 0, 0, v}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := f.Plan(f.Alpha); !f.Add || !slices.Equal(words(p, 8, 4), []uint32{1, 32, 1, 4}) || !slices.Equal(words(p, 64, 4), []uint32{3, 1, f32(1), 0}) || len(p) != 128+128 {
+		t.Errorf("the plan: % x", p)
+	}
+}
+
+func TestPlaces(t *testing.T) {
+	for i, place := range []string{"residual_stream_post_layer", "ffn_out_pre_residual", "attn_out_pre_residual"} {
+		keys, tensors := good()
+		keys[9].v = place
+		f, err := Parse(file(3, append(keys, kv{"glp.derived_at", tString, "ffn_out_pre_residual"}), tensors))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at := words(f.Plan(1), 20, 1)[0]; at != uint32(i)<<8 || (len(f.Warnings) == 0) != (i == 1) {
+			t.Errorf("%s: flags %#x, warnings %q", place, at, f.Warnings)
+		}
+	}
+}
+
+func TestWarnings(t *testing.T) {
+	keys, tensors := whole()
+	tensors[4].value[41] = 4
+	keys = slices.DeleteFunc(keys, func(k kv) bool {
+		return k.key == "glp.orientation_margin" || k.key == "controlvector.model_hint" || strings.HasSuffix(k.key, "sha256")
+	})
+	f, err := Parse(file(3, keys, tensors))
+	if err != nil || len(f.Warnings) != 3 {
+		t.Errorf("%v, %q: want one for the model, the probe and the margins", err, f)
+	}
+}
+
+// Each part of what is measured changes the measurement, and nothing else is in it.
+func TestDigest(t *testing.T) {
+	a, c := strings.Repeat("a", 64), strings.Repeat("c", 64)
+	i := Info{a, c, "1", "3,4"}
+	want := sha256.Sum256([]byte("TIE steering v1\nfile \"" + a + "\"\ncontent \"" + c + "\"\nalpha \"1\"\nlayers \"3,4\"\n"))
+	if !bytes.Equal(i.Digest(), want[:]) {
+		t.Error("the statement has changed: every measurement made so far says something else now")
+	}
+	for _, o := range []Info{{c, c, "1", "3,4"}, {a, a, "1", "3,4"}, {a, c, "2", "3,4"}, {a, c, "1", "3"}, {a, c, "1\"\nlayers \"3", "4"}} {
+		if bytes.Equal(o.Digest(), i.Digest()) {
+			t.Errorf("%v has the same digest", o)
+		}
+	}
+	if s := AlphaText(float32(math.Copysign(0, -1))); s != "0" {
+		t.Errorf("alpha -0 is written %s", s)
+	}
+}
+
+func TestRefused(t *testing.T) {
+	set := func(key string, typ uint32, v any) func([]kv, []tensor) ([]kv, []tensor) {
+		return func(k []kv, ts []tensor) ([]kv, []tensor) {
+			for i := range k {
+				if k[i].key == key {
+					k[i].typ, k[i].v = typ, v
+					return k, ts
+				}
+			}
+			return append(k, kv{key, typ, v}), ts
+		}
+	}
+	without := func(key string) func([]kv, []tensor) ([]kv, []tensor) {
+		return func(k []kv, ts []tensor) ([]kv, []tensor) {
+			for i := range k {
+				if k[i].key == key {
+					return append(k[:i], k[i+1:]...), ts
+				}
+			}
+			panic(key)
+		}
+	}
+	vec := func(change func(ts []tensor) []tensor) func([]kv, []tensor) ([]kv, []tensor) {
+		return func(k []kv, ts []tensor) ([]kv, []tensor) {
+			k, _ = without("glp.content_sha256")(k, ts)
+			k, _ = without("glp.layer_ids_zero_based")(k, ts)
+			ts = change(ts)
+			return set("controlvector.layer_count", tU32, uint32(len(ts)))(k, ts)
+		}
+	}
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	try := func(what, says string, base func() ([]kv, []tensor), change func([]kv, []tensor) ([]kv, []tensor)) {
+		keys, tensors := change(base())
+		_, err := Parse(file(3, keys, tensors))
+		if err == nil || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %v, want a line with %q", what, err, says)
+		}
+	}
+	type change = func([]kv, []tensor) ([]kv, []tensor)
+	both := func(cs ...change) change {
+		return func(k []kv, ts []tensor) ([]kv, []tensor) {
+			for _, c := range cs {
+				k, ts = c(k, ts)
+			}
+			return k, ts
+		}
+	}
+	for _, c := range []struct {
+		what, says string
+		change     change
+	}{
+		{"a model's file", "general.architecture", set("general.architecture", tString, "qwen3")},
+		{"another architecture", "controlvector.model_hint", set("controlvector.model_hint", tString, "llama")},
+		{"another number of layers", "layer_count is 28", set("controlvector.layer_count", tU32, uint32(28))},
+		{"a mode nobody knows", `glp.mode is "multiply"`, set("glp.mode", tString, "multiply")},
+		{"an empty mode", `glp.mode is ""`, set("glp.mode", tString, "")},
+		{"mode as a number", "glp.mode is no text", set("glp.mode", tU32, uint32(1))},
+		{"version 5", "glp.spec_version is 5", set("glp.spec_version", tU32, uint32(5))},
+		{"version 0", "glp.spec_version is 0", set("glp.spec_version", tU32, uint32(0))},
+		{"version 1.5", "no whole number", set("glp.spec_version", tF32, float32(1.5))},
+		{"version one", "glp.spec_version is no number", set("glp.spec_version", tString, "one")},
+		{"no place", "glp.hook_point is missing", without("glp.hook_point")},
+		{"a place nobody knows", `glp.hook_point is "resid_mid"`, set("glp.hook_point", tString, "resid_mid")},
+		{"several streams", "several residual streams", both(set("glp.hook_point", tString, "hc_fold_pre_engram"), set("glp.spec_version", tU32, uint32(3)))},
+		{"two directions a layer declared", "glp.rank 2 every layer has the directions 0 to 1", set("glp.rank", tU32, uint32(2))},
+		{"rank 0", "glp.rank is 0", set("glp.rank", tU32, uint32(0))},
+		{"rank 33", "glp.rank is 33", set("glp.rank", tU32, uint32(33))},
+		{"scales in version 1", "glp.layer_scales needs glp.spec_version 2", set("glp.layer_scales", tString, "2:0.5")},
+		{"a clamp in version 1", "glp.clamp needs glp.spec_version 4", set("glp.clamp", tString, "relu")},
+		{"a convention in version 1", "glp.stream_convention needs glp.spec_version 4", set("glp.stream_convention", tString, "mean")},
+		{"a threshold", "clamp with a threshold", set("glp.clamp_tau", tF32, float32(0))},
+		{"a key nobody knows", `"glp.anything" is unknown`, set("glp.anything", tU32, uint32(1))},
+		{"a key of nobody", `"tokenizer.ggml.model" is unknown`, set("tokenizer.ggml.model", tString, "gpt2")},
+		{"a list", "plain numbers and texts", set("glp.layer_scales", tArray, []byte{4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})},
+		{"a list that is longer than the file", "cut off", set("general.tags", tArray, []byte{4, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 127})},
+		{"a list of lists", "cut off", set("general.tags", tArray, []byte{9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})},
+		{"alpha NaN", "alpha NaN", set("glp.alpha_default", tF32, nan)},
+		{"alpha infinite", "alpha +Inf", set("glp.alpha_default", tF32, inf)},
+		{"alpha 101", "alpha 101", set("glp.alpha_default", tF32, float32(101))},
+		{"another alignment", "general.alignment is not 32", set("general.alignment", tU32, uint32(64))},
+		{"another list of layers", "glp.layer_ids_zero_based", set("glp.layer_ids_zero_based", tString, "2,12")},
+		{"another content hash", "has been changed", set("glp.content_sha256", tString, strings.Repeat("0", 64))},
+		{"a hash of probes without one", "no probe is", both(set("glp.spec_version", tU32, uint32(4)), set("glp.probe_sha256", tString, strings.Repeat("0", 64)))},
+		{"a key twice", "is there twice", func(k []kv, ts []tensor) ([]kv, []tensor) { return append(k, k[4]), ts }},
+		{"no directions", "0 directions", func(k []kv, ts []tensor) ([]kv, []tensor) { return k, nil }},
+		{"layer 0 of an FFN", "direction.0 is there only", both(set("glp.hook_point", tString, "ffn_out_pre_residual"), vec(func(ts []tensor) []tensor { ts[0].name = "direction.0"; return ts }))},
+		{"layer 255", "layers 0 to", vec(func(ts []tensor) []tensor { ts[0].name = "direction.255"; return ts })},
+		{"layer 02", "a steering file has direction.N", vec(func(ts []tensor) []tensor { ts[0].name = "direction.02"; return ts })},
+		{"layer -1", "layers 0 to", vec(func(ts []tensor) []tensor { ts[0].name = "direction.-1"; return ts })},
+		{"direction 2.0", "a steering file has direction.N", vec(func(ts []tensor) []tensor { ts[0].name = "direction.2.0"; return ts })},
+		{"a layer's 33rd direction", "at most 32", vec(func(ts []tensor) []tensor { ts[0].name = "direction.2.32"; return ts })},
+		{"another tensor", "a steering file has direction.N", vec(func(ts []tensor) []tensor { ts[0].name = "token_embd.weight"; return ts })},
+		{"a second direction of a layer", "glp.rank 1 every layer", vec(func(ts []tensor) []tensor { ts[1].name = "direction.2.1"; return ts })},
+		{"a probe in version 1", "probes need glp.spec_version 4", both(vec(func(ts []tensor) []tensor { ts[1].name = "probe.2"; return ts }), without("controlvector.layer_count"))},
+		{"a layer twice", "is there twice", vec(func(ts []tensor) []tensor { ts[1].name = "direction.2"; return ts })},
+		{"two widths", "the tensor before it", vec(func(ts []tensor) []tensor { ts[1].dims[0], ts[1].value = 96, unit(96, 1); return ts })},
+		{"an odd width", "multiple of 32", vec(func(ts []tensor) []tensor { ts[0].dims[0] = 65; return ts })},
+		{"a width past all", "multiple of 32", vec(func(ts []tensor) []tensor { ts[0].dims[0] = 1 << 62; return ts })},
+		{"width 0", "multiple of 32", vec(func(ts []tensor) []tensor { ts[0].dims[0] = 0; return ts })},
+		{"a matrix", "2 dimensions", vec(func(ts []tensor) []tensor { ts[0].dims = []uint64{64, 1}; return ts })},
+		{"half precision", "type 1", vec(func(ts []tensor) []tensor { ts[0].typ = 1; return ts })},
+		{"two in one place", "one after the other", vec(func(ts []tensor) []tensor { ts[1].at = 0; return ts })},
+		{"one past the end", "one after the other", vec(func(ts []tensor) []tensor { ts[1].at = 1 << 63; return ts })},
+		{"too long a direction", "has length 1.0", vec(func(ts []tensor) []tensor { ts[1].value[9] = 0.61; return ts })},
+		{"a direction of zeros", "has length 0", vec(func(ts []tensor) []tensor { ts[1].value = make([]float32, 64); return ts })},
+		{"a NaN", "no finite number", vec(func(ts []tensor) []tensor { ts[1].value[5] = nan; return ts })},
+		{"an infinity", "no finite number", vec(func(ts []tensor) []tensor { ts[1].value[5] = inf; return ts })},
+		{"zeros to add", "has length 0", both(without("glp.mode"), vec(func(ts []tensor) []tensor { ts[1].value = make([]float32, 64); return ts }))},
+	} {
+		try(c.what, c.says, good, c.change)
+	}
+	// version 4: the hashes away, so that each case is refused for itself
+	bare := both(without("glp.content_sha256"), without("glp.probe_sha256"))
+	for _, c := range []struct {
+		what, says string
+		change     change
+	}{
+		{"another hash of the probes", "glp.probe_sha256 is", set("glp.probe_sha256", tString, strings.Repeat("0", 64))},
+		{"a changed probe", "glp.content_sha256 is", both(without("glp.probe_sha256"), func(k []kv, ts []tensor) ([]kv, []tensor) { ts[4].value[41] = 1.5; return k, ts })},
+		{"probes in version 3", "needs glp.spec_version 4", set("glp.spec_version", tU32, uint32(3))},
+		{"rank 2 in version 1", "needs glp.spec_version", set("glp.spec_version", tU32, uint32(1))},
+		{"not orthonormal by its own word", "glp.orthonormal is not true", set("glp.orthonormal", tBool, false)},
+		{"nothing said of orthonormal", "glp.orthonormal is not true", without("glp.orthonormal")},
+		{"two directions that aren't at right angles", "not at right angles", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { ts[1].value = ts[0].value; return k, ts })},
+		{"a gap", "every layer has the directions 0 to 1", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) {
+			ts[1].name, ts[5].name = "direction.0.2", "probe.0.2"
+			return k, ts
+		})},
+		{"a layer with one of two", "every layer has the directions 0 to 1", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) {
+			ts[3].name, ts[7].name = "direction.7", "probe.7"
+			return k, ts
+		})},
+		{"a probe too few", "one for each, or none", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { return k, ts[:7] })},
+		{"a probe for another layer", "one for each, or none", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { ts[7].name = "probe.6"; return k, ts })},
+		{"a probe with another gain", "probe.5 times direction.5 is 1.01", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { ts[6].value[2] = 1.01; return k, ts })},
+		{"a probe that reads another direction", "probe.5 times direction.5.1 is", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { ts[6].value[3] = 0.01; return k, ts })},
+		{"a probe of zeros", "probe.5 has length 0", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { ts[6].value = make([]float32, 64); return k, ts })},
+		{"a huge probe", "probe.5 has length 2e+06", both(bare, func(k []kv, ts []tensor) ([]kv, []tensor) { ts[6].value[60] = 2e6; return k, ts })},
+		{"a clamp nobody knows", `glp.clamp is "gelu"`, set("glp.clamp", tString, "gelu")},
+		{"a convention nobody knows", `glp.stream_convention is "first"`, set("glp.stream_convention", tString, "first")},
+		{"a margin of 0", "points the wrong way", set("glp.orientation_margin", tString, "0.0:3,0.1:0")},
+		{"half a layer's margins", "not all 2", set("glp.orientation_margin", tString, "0.0:3")},
+		{"half a layer's biases", "not all 2", set("glp.layer_biases", tString, "5.1:1")},
+		{"a bias for a layer", "it is L.j:number", set("glp.layer_biases", tString, "5:1")},
+		{"a bias for another layer", "names nothing", set("glp.layer_biases", tString, "6.0:1,6.1:1")},
+		{"a bias of three numbers", "names nothing", set("glp.layer_biases", tString, "5.1.0:1")},
+		{"a bias twice", "twice", set("glp.layer_biases", tString, "5.0:1,5.1:1,5.0:2")},
+		{"a bias without a number", "no number", set("glp.layer_biases", tString, "5.0:1,5.1")},
+		{"a bias NaN", "not between", set("glp.layer_biases", tString, "5.0:1,5.1:nan")},
+		{"a bias in hex", "no number", set("glp.layer_biases", tString, "5.0:1,5.1:0x1p2")},
+		{"no biases", "names nothing", set("glp.layer_biases", tString, "")},
+		{"a scale too few", "1 numbers for 2 directions", set("glp.dir_scales", tString, "1")},
+		{"a scale infinite", "not between", set("glp.dir_scales", tString, "1,inf")},
+		{"a scale of another layer", "names nothing", set("glp.layer_scales", tString, "4:1")},
+		{"a scale of a direction", "names nothing", set("glp.layer_scales", tString, "5.1:1")},
+		{"scales that make too much", "scales make 200 for direction.5", set("glp.layer_scales", tString, "5:100")},
+		{"several to add", `glp.mode "project" alone`, set("glp.mode", tString, "add")},
+		{"probes to add", `glp.mode "project" alone`, both(bare, set("glp.mode", tString, "add"), set("glp.rank", tU32, uint32(1)), without("glp.dir_scales"), without("glp.layer_scales"),
+			without("glp.layer_biases"), without("glp.orientation_margin"), without("glp.clamp"), without("controlvector.layer_count"),
+			func(k []kv, ts []tensor) ([]kv, []tensor) {
+				ts[1], ts[1].name, ts[1].at = ts[4], "probe.0", 256
+				return k, ts[:2]
+			})},
+	} {
+		try(c.what, c.says, whole, c.change)
+	}
+	add := both(set("glp.mode", tString, "add"), set("glp.spec_version", tU32, uint32(4)))
+	try("biases to add", `glp.mode "project" alone`, good, both(add, set("glp.layer_biases", tString, "2:1")))
+	try("a clamp to add", `glp.mode "project" alone`, good, both(add, set("glp.clamp", tString, "relu")))
+}
+
+// Cut off anywhere, longer, of another version, or with any byte of its directions changed: refused.
+func TestWhole(t *testing.T) {
+	keys, tensors := good()
+	b := file(3, keys, tensors)
+	for n := range b {
+		if _, err := Parse(b[:n]); err == nil {
+			t.Fatalf("taken with its first %d bytes of %d", n, len(b))
+		}
+	}
+	for what, c := range map[string][]byte{"one byte more": append(bytes.Clone(b), 0), "version 2": file(2, keys, tensors), "no GGUF": append([]byte("GGUX"), b[4:]...)} {
+		if _, err := Parse(c); err == nil {
+			t.Errorf("taken: %s", what)
+		}
+	}
+	for n := len(b) - 512; n < len(b); n++ {
+		c := bytes.Clone(b)
+		c[n] ^= 1
+		if _, err := Parse(c); err == nil {
+			t.Fatalf("taken with byte %d changed", n)
+		}
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	keys, tensors := good()
+	b := file(3, keys, tensors)
+	f.Add(b)
+	f.Add(b[:200])
+	keys, tensors = whole()
+	f.Add(file(3, keys, tensors))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s, err := Parse(b)
+		if err != nil {
+			return
+		}
+		p := s.Plan(s.Alpha)
+		rows := int(words(p, 16, 1)[0])
+		vectors := rows * (1 + int(p[20]>>1&1))
+		if len(s.Layers) == 0 || rows > len(s.Layers)*s.Rank || len(p) != (64+32*rows+63)&^63+vectors*s.Width*4 {
+			t.Errorf("a plan of %d bytes for %d directions of %d", len(p), rows, s.Width)
+		}
+	})
+}

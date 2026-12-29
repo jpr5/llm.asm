@@ -63,6 +63,9 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 	for i := range files {
 		files[i].Digest = cfg.sums[files[i].Path] // read already, or nil
 	}
+	if s := cfg.steerInfo(); s != nil {
+		files = append(files, attest.File{Name: attest.SteerEvent, Path: cfg.SteerPath, Digest: s.Digest()})
+	}
 	if tlsCert != nil {
 		key := attest.TLSKeyDigest(tlsCert)
 		files = append(files, attest.File{Name: "tls", Path: cfg.TLSCert, Digest: key})
@@ -137,6 +140,7 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence")
 		return
 	}
+	ev.Steering = s.cfg.steerInfo()
 	if !slices.ContainsFunc(ev.Events, func(e attest.Event) bool { return e.Name == "tls" }) {
 		ev.Note = attest.NoteWithoutTLS
 	}

@@ -26,21 +26,27 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+
+	"llm-asm/server/internal/steer"
 )
 
 // Schema of the evidence served at GET /v1/attestation.
 const Schema = "tie.attestation/v1"
 
 // The measurements, in the order they are extended into the PCR. The first
-// four are always there; ple (a Qwen4 model's table), draft and kev only when
+// four are always there; ple (a Qwen4 model's table), draft, kev and steer only when
 // the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate),
 // machine when it was given a secret (MachineBinding),
 // receipt (ReceiptSignature.KeyDigest of the receipt key) and start (StartStatement) not from
 // servers older than those.
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"ple", "draft", "kev", "tls", MachineEvent, ReceiptEvent, StartEvent}
+	OptionalEvents = []string{"ple", "draft", "kev", SteerEvent, "tls", MachineEvent, ReceiptEvent, StartEvent}
 )
+
+// SteerEvent: the model is steered (docs/STEERING.md). Its digest is steer.Info's, over the file, the strength and the
+// layers; Evidence.Steering has the three to compare.
+const SteerEvent = "steer"
 
 // StartEvent is a server's last measurement, the SHA-256 of StartStatement. A PCR holds
 // digests and no names, and it needn't have been zero before: this measures both.
@@ -245,6 +251,8 @@ type Evidence struct {
 	// stood before ExitBootServices (bare metal); google-vtpm: as the
 	// kernel keeps it.
 	EventLog []byte `json:"event_log,omitempty"`
+	// Steering: what steers the model, when SteerEvent is measured; that event's digest holds it.
+	Steering *steer.Info `json:"steering,omitempty"`
 	// Note: for whoever reads it. Nobody signs it, and nothing is decided by it.
 	Note string `json:"note,omitempty"`
 }

@@ -151,6 +151,7 @@ type common struct {
 	engine, server, model string
 	ple, draft, kev       string
 	modelFile, pleFile    string
+	steer                 steerFlags
 	snp, pcrs, platforms  list
 	bases                 list
 	efis, images          list
@@ -170,6 +171,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.modelFile, "model", "the model file you expect: its sha256 is compared")
 	oneVar(fs, &c.pleFile, "ple", "the PLE table you expect, a Qwen4 model's second file")
 	oneVar(fs, &c.ple, "ple-sha256", "expected sha256 of the PLE table, a Qwen4 model's second file; needed when the manifest does not name it")
+	c.steer.flags(fs)
 	oneVar(fs, &c.draft, "draft-sha256", "expected sha256 of the draft model")
 	oneVar(fs, &c.kev, "kev-sha256", "expected sha256 of the Kev head")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
@@ -208,6 +210,9 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
 		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, MachineID: c.machine}
+	if err := c.steer.expect(&e); err != nil {
+		return e, err
+	}
 	for _, h := range c.bases {
 		if b, err := hex.DecodeString(h); err != nil || len(b) != 32 && len(b) != 48 {
 			return e, fmt.Errorf("--pcr-base %s: want a SHA-256 or a SHA-384 register's value, hex", h)
@@ -384,6 +389,7 @@ func usage() {
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
   tie build MODEL.gguf --name NAME --base REPO --license FILE    a container image of a model of your own
   tie check MODEL.gguf              whether the engine takes a model file, and what is wrong with it
+  tie steer FILE                    what a steering file does, or why it is refused
   tie chip [--bench]                what the engine makes of this machine's CPU, and how fast each of its kernels is
   tie version                       this program's release, and the images it can start
 
@@ -428,6 +434,8 @@ func main() {
 		ok, err = cmdOffline(os.Args[2:])
 	case "expect":
 		ok, err = cmdExpect(os.Args[2:])
+	case "steer":
+		ok, err = cmdSteer(os.Args[2:])
 	case "gpu":
 		ok, err = cmdGPU(os.Args[2:])
 	default:

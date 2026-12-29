@@ -66,6 +66,9 @@ type Expect struct {
 	// their event (ple, draft, kev). A PLE table changes the answers, so one that
 	// neither this nor the manifest names fails, as the model does.
 	FileSHA256 map[string]string
+	// SteerSHA256: the steering file that has to steer the model, and SteerAlpha its strength (steer.Info's
+	// form). A model that is steered fails without the first, and one that isn't fails with it.
+	SteerSHA256, SteerAlpha string
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
 	// bytes). Empty: not pinned; on Azure it must then be one of SeenOnAzure,
 	// elsewhere it is reported with a warning.
@@ -679,6 +682,7 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			r.note("warn", "measured %s %s NOT compared with anything (--%s-sha256)", f.what, short(e.SHA256), f.name)
 		}
 	}
+	checkSteering(r, ev, exp)
 	if fw, has := events["firmware"]; has && !fw.Absent && man == nil {
 		r.add(false, "measured GPU firmware %s is compared with nothing (--manifest)", short(fw.SHA256))
 	}

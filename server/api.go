@@ -186,6 +186,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			"context_length": s.eng.Info().MaxSeq, "max_model_len": s.eng.Info().MaxSeq,
 		}},
 	}
+	if i := s.cfg.steerInfo(); i != nil {
+		out["data"].([]map[string]any)[0]["steering"] = i
+	}
 	if h := s.kev; h != nil { // the list in the shape of Kev's server: both names answer /v1/systemone
 		out["models"] = h.cards()
 	}

@@ -158,6 +158,7 @@ llm-asm/server/internal/imagebuild
 llm-asm/server/internal/modelcrc
 llm-asm/server/internal/nvrim
 llm-asm/server/internal/start
+llm-asm/server/internal/steer
 log
 log/syslog
 maps

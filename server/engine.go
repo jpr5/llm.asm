@@ -341,6 +341,7 @@ type SupervisorConfig struct {
 	Name           string              // worker name in log lines, e.g. "w1"; empty with one worker
 	Slots          int                 // > 1: start the engine with --slots (Argv already has it); requests per slot
 	Unchanged      func() error        // nil, or looked at when an engine has loaded its files: an error, and it isn't used
+	Plan           []byte              // what the engine reads at planPath (--steer); nil: nothing
 	OnRefused      func(reason string) // the engine does not start with this model and these settings (engineRefused): Run has given up
 }
 
@@ -554,6 +555,29 @@ func (s *Supervisor) logExit(p *workerProc) {
 	}
 }
 
+// planPath is where an engine finds its plan: the first file after its stdio.
+const planPath = "/proc/self/fd/3"
+
+// givePlan gives cmd the plan as a pipe, so that no file in between could be changed. send, called once cmd was started or has
+// failed to, writes it; an engine that ends without reading it ends the writing too.
+func givePlan(cmd *exec.Cmd, plan []byte) (send func(), err error) {
+	if plan == nil {
+		return func() {}, nil
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.ExtraFiles = []*os.File{r}
+	return func() {
+		r.Close()
+		go func() {
+			w.Write(plan) // an engine that got only a part of it refuses it
+			w.Close()
+		}()
+	}, nil
+}
+
 func (s *Supervisor) start() (*workerProc, error) {
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
 	inR, inW, err := os.Pipe()
@@ -576,11 +600,19 @@ func (s *Supervisor) start() (*workerProc, error) {
 	}
 	// *os.File stdio: no copying goroutines, nothing that needs cmd.Wait.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
+	sendPlan, err := givePlan(cmd, s.cfg.Plan)
+	if err != nil {
+		for _, f := range []*os.File{inR, inW, outR, outW, errR, errW} {
+			f.Close()
+		}
+		return nil, err
+	}
 	var statusCh <-chan syscall.WaitStatus
 	err = startPinned(s.cfg.CPUs, func() (e error) {
 		statusCh, e = s.reaper.Start(cmd)
 		return e
 	})
+	sendPlan()
 	inR.Close()
 	outW.Close()
 	errW.Close()

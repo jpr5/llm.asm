@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/steer"
 )
 
 // VerifyReceipt checks the evidence (Verify, against exp.Nonce, or when there is
@@ -91,7 +92,8 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 			SHA256 string `json:"sha256"`
 			PLE    string `json:"ple_sha256"`
 		} `json:"model"`
-		Engine struct {
+		Steering *steer.Info `json:"steering"`
+		Engine   struct {
 			Version string `json:"version"`
 			Commit  string `json:"commit"`
 		} `json:"engine"`
@@ -115,6 +117,13 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 		"receipt: its model %s is the measured model %s", short(f.Model.SHA256), short(events["model"]))
 	if f.Model.PLE != "" || events["ple"] != "" {
 		r.add(f.Model.PLE == events["ple"], "receipt: its PLE table %s is the measured one %s", short(f.Model.PLE), short(events["ple"]))
+	}
+	switch want := events[attest.SteerEvent]; {
+	case f.Steering == nil && want == "":
+	case f.Steering == nil:
+		r.add(false, "receipt: it says nothing of steering, and the measured model is steered")
+	default:
+		r.add(hex.EncodeToString(f.Steering.Digest()) == want, "receipt: what steered its model is what was measured: %s", f.Steering)
 	}
 	var m struct {
 		Engine struct{ Version, Revision string }

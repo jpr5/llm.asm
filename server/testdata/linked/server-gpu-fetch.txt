@@ -106,6 +106,7 @@ llm-asm/server/internal/attest
 llm-asm/server/internal/decimal
 llm-asm/server/internal/modelcrc
 llm-asm/server/internal/nvgpu
+llm-asm/server/internal/steer
 log
 log/slog
 log/syslog

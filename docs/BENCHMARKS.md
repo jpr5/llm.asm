@@ -81,10 +81,12 @@ What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wr
 
 | model | | read 512 | read 4,096 | read 8,000 | write |
 |---|---|---:|---:|---:|---:|
-| Qwen3-4B | TIE fast | 12,241 | 10,851 | 9,378 | 208 |
-| | llama.cpp | 11,077 | 9,995 | 8,939 | 210 |
-| Qwen3.5-4B | TIE fast | 10,768 | 10,558 | 10,179 | 189 |
-| | llama.cpp | 9,463 | 9,770 | 9,523 | 191 |
+| Qwen3-4B | TIE fast | 11,951 | 11,430 | 10,097 | 235 |
+| | llama.cpp | 10,958 | 9,943 | 8,857 | 209 |
+| Qwen3.5-4B | TIE fast | 11,401 | 11,444 | 11,067 | 202 |
+| | llama.cpp | 9,802 | 10,031 | 9,751 | 197 |
+| Nemotron 3.5 Lightning, Q4_0 | TIE fast | 6,929 | 10,236 (2,048) | 9,821 | 200 |
+| | llama.cpp | 6,601 | 8,780 (2,048) | 8,596 | 200 |
 | gpt-oss-20b, MXFP4 | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
 | | llama.cpp | 10,728 | 12,094 | 11,661 | 213 |
 | Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 8,453 | 8,710 | 7,579 | 161 |
@@ -97,7 +99,8 @@ What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wr
 | | llama.cpp | 5,447 | 6,026 (4,000) | 6,131 | 147 |
 
 Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, 7,403, 5,324 and 215 with gpt-oss-20b, 7,614, 6,879 and 147 with Gemma, 6,314, 7,327 and 157 with Qwen3.6-35B-A3B, 6,408, 7,153 and 158 with Qwen3.5-35B-A3B, and 2,579, 3,149 of 4,000 and 115 with Qwen4-35B-A3B.  Of 8,000 tokens Gemma, Qwen3.6, Qwen3.5 and Qwen4 read 5,865, 6,062, 5,935 and 3,044 a second in exact mode ([more](GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
-gpt-oss-20b's lines are from another machine of the same kind later that day: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
+The lines of Qwen3-4B, Qwen3.5-4B and Lightning are from December 29, one machine, medians of 6 to 10 runs, llama.cpp's too ([more](GPU-OPS.md#one-token-on-blackwell)); exact mode's above are from the day before.
+gpt-oss-20b's lines are from another machine of the same kind, December 28: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
 readings of 512 tokens spread by 3%, so the two are level there.  Gemma's lines and those of Qwen's two 35Bs are from a third machine, that evening: means of two medians (one with 8,000 tokens)
 ([more](GPU-OPS.md#experts-in-4-bits-on-blackwell)).  Qwen4's are from a sixth, December 29, in a context of 32,768 tokens; llama.cpp's reading of 512 and its writing are from a fourth, the evening before.  Of 32,000 tokens it read 6,411 a second there, and llama.cpp 6,001 ([more](GPU-OPS.md#qwen4-on-blackwell)).
 The tokens that Gemma and Qwen's two 35Bs wrote in exact mode, and Gemma's 161 in fast mode, are from a fifth machine, December 29: medians of three runs ([more](GPU-OPS.md#exact-writing-of-experts-on-blackwell)).

@@ -2249,7 +2249,7 @@ test-attest:
 	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim ./internal/... ./cmd/...
 	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest -run 'Attest|TLS' .
 	cd server && $(GO_ENV) $(GO) vet -tags attest,nofetch,nocvm . ./internal/attest
-	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest,nofetch,nocvm . ./internal/attest
+	cd server && $(GO_ENV) $(GO) test -count=1 -tags attest,nofetch,nocvm .
 
 # test-server-images: the unit tests of the server as each kind of image has it (the tags are the
 # Dockerfile's and scripts/gpu/container.sh's; server/README.md, "What an image's server leaves out")

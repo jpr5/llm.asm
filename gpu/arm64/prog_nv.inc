@@ -653,6 +653,15 @@ place:
 9:      mov     w0, #1
         UNFRAME
 
+// files_at() -> x0, x1: where the model's files are mapped, from and to (q4.s).  Leaf
+        .globl  files_at
+files_at:
+        LADR    x9, g_m
+        ldr     x0, [x9, #M_FILE]
+        ldr     x1, [x9, #M_FSIZE]
+        add     x1, x0, x1
+        ret
+
 // tx_kind(w0 = a tensor's declaration) -> w0: its rows' order (perm), 0: the file's; x10 = its record
 tx_kind:
         LDRG    x9, g_prog

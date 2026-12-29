@@ -616,8 +616,10 @@ ple_reserve:
 9:      LADR    x0, s_plemap
         bl      die
 
-// gguf_ple(): the second file's tensors into the index after the model's,
-// their offsets in the range (its own keys are not kept)
+// gguf_ple(): the second file's table, per_layer_token_embd.weight, into the index after
+// the model's tensors, its offset in the range.  The CPU reads its rows there, so nothing
+// else of the file is taken: another tensor would be a weight that the GPU doesn't have
+// (its own keys are not kept)
 gguf_ple:
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
@@ -654,57 +656,69 @@ gguf_ple:
         b.hi    9f
         sub     x21, x21, #1
         b       1b
-2:      ldr     x21, [x20, #8]                  // tensors, after the model's
-        ldr     x0, [x22, #M_NT]
-        add     x1, x0, x21
-        cmp     x1, #MAXT
-        b.hi    9f
-        mov     x2, #48
-        LADR    x9, g_t
-        madd    x9, x0, x2, x9                  // the first new record
-        str     x1, [x22, #M_NT]
-        mov     x10, x9
-        mov     x11, x21
-3:      cbz     x11, 5f
+2:      ldr     x21, [x20, #8]                  // its tensors
+        mov     x9, #0                          // the table's record
+3:      cbz     x21, 5f
+        sub     x21, x21, #1
         ldr     x0, [x19]
-        add     x1, x19, #8
+        add     x1, x19, #8                     // name
         add     x19, x1, x0
-        stp     x1, x0, [x10]
-        ldr     w0, [x19]
-        add     x1, x19, #4
-        ldr     x2, [x1]
-        mov     x3, #1
-        cmp     w0, #2
-        b.lo    4f
-        ldr     x3, [x1, #8]
-4:      stp     x2, x3, [x10, #16]
-        add     x19, x1, x0, lsl #3
-        ldr     w0, [x19]
-        ldr     x1, [x19, #4]
+        ldr     w3, [x19]                       // dimensions
+        add     x4, x19, #4
+        add     x19, x4, x3, lsl #3
+        ldr     w5, [x19]                       // type, offset
+        ldur    x6, [x19, #4]
         add     x19, x19, #12
-        stp     x0, x1, [x10, #32]
-        add     x10, x10, #48
         cmp     x19, x24
         b.hi    9f
-        sub     x11, x11, #1
+        cmp     x0, #27                         // the table: nothing else of this file is a weight
+        b.ne    3b
+        LADR    x2, k_table
+        ldp     x7, x8, [x1]
+        ldp     x10, x11, [x2]
+        cmp     x7, x10
+        ccmp    x8, x11, #0, eq
+        ldr     x7, [x1, #16]
+        ldr     x10, [x2, #16]
+        ccmp    x7, x10, #0, eq
+        ldur    w7, [x1, #23]
+        ldur    w10, [x2, #23]
+        ccmp    w7, w10, #0, eq
+        b.ne    3b
+        cbnz    x9, 8f                          // once, and rows of values: two dimensions, neither of them 0
+        cmp     w3, #2
+        b.ne    8f
+        ldp     x7, x8, [x4]
+        cbz     x7, 8f
+        cbz     x8, 8f
+        ldr     x10, [x22, #M_NT]               // its record: after the model's
+        cmp     x10, #MAXT
+        b.hs    9f
+        LADR    x9, g_t
+        mov     x11, #48
+        madd    x9, x10, x11, x9
+        add     x10, x10, #1
+        str     x10, [x22, #M_NT]
+        stp     x1, x0, [x9]
+        stp     x7, x8, [x9, #16]
+        stp     x5, x6, [x9, #32]
         b       3b
-5:      sub     x0, x19, x20                    // its data
+5:      cbz     x9, 7f                          // (none: the program misses it)
+        sub     x0, x19, x20                    // its data
         add     x0, x0, x25
         bic     x0, x0, x25
         add     x0, x0, x23
-6:      cbz     x21, 7f
         ldr     x1, [x9, #40]
         add     x1, x1, x0
         str     x1, [x9, #40]
-        add     x9, x9, #48
-        sub     x21, x21, #1
-        b       6b
 7:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
         ldr     x25, [sp, #64]
         ldp     x29, x30, [sp], #80
         ret
+8:      LADR    x0, s_plesh
+        bl      die
 9:      LADR    x0, s_pletr
         bl      die
 
@@ -817,6 +831,8 @@ s_trunc:  .asciz "the GGUF file is cut short, or its header is damaged"
 s_pleopen: .asciz "cannot open the --ple file"
 s_plemap: .asciz "cannot map the --ple file beside the model file"
 s_pletr:  .asciz "the --ple file is not a GGUF file we can read"
+s_plesh:  .asciz "the --ple file's per_layer_token_embd.weight is not one table of rows"
+k_table:  .asciz "per_layer_token_embd.weight"
 
         .globl g_m
         .zerofill __DATA,__bss,g_m,M_SIZE,4

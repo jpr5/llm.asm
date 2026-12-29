@@ -1097,6 +1097,7 @@ OPG_HCKEYS hc_cat
 %endmacro
 
 %define OPG_ID_norm_mix 39              ; (the ops that serves(op) can ask for)
+%define OPG_ID_lane 40                  ; (... a row that no call takes: this file's branches ran side by side on such a card)
 %macro OPG_XSERVES 0                    ; serves(op)
  OPG_NEEDP OPG_X + 1, '(', 'expected ('
  OPG_NEEDP OPG_X + 3, ')', 'expected )'

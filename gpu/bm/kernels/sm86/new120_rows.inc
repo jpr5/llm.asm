@@ -8,6 +8,26 @@
 ; when the context's size is chosen
 ; ============================================================================
 ; ---- one token
+; ... in even shares of the rows (k_x_ge_*, x_even): every Q8_0 matrix (the file's experts: moe120_rows.inc)
+%ifndef XEV_OFF
+EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv_nw, 0, k_x_ge_q80, 88, 0x400, 128, 1, a_xwv_ev, 0, 0, 0
+EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1_nw, 0, k_x_ge_q80, 88, 0x400, 128, 1, a_x35_glu1e, 0, 0, 0
+%endif
+; ... the norm and its reader's codes with sixteen warps a row (exact_gptoss.inc), and the row that says that this card
+; has run the file's branches side by side (runtime/ops/graph.asm "Lanes"; no call takes it)
+%ifndef XNQ_OFF
+EROW OP_NORM, WT_NONE, LA, ONE, FAM_QWEN35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_qfl_nw, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qfl, 0, 0, 0
+EROW OP_NORM, WT_NONE, LA, ONE, FAM_QWEN35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f_nw, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qf, 0, 0, 0
+%endif
+; ... the router's dots with a warp or two a tile (gemma_route.inc), and the shared expert's gate that loads everything up front
+%ifndef XGA_OFF
+EROW OP_MOE_ROUTE, WT_F32, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_xmr_1_nw, 0, k_x_rdots_1, 136, 0x400, 64, 1, a_gm_route_1, 0, 0, 0
+EROW OP_GATE_ADD, WT_F32, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_x35_ga1_nw, 0, k_x_gate_add1, 192, 0x400, 256, 1, a_x35_ga, 0, 0, 0
+EROW OP_GATE_ADD, WT_F32, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_x4_ga1_nw, 0, k_x_gate_fma1, 192, 0x400, 256, 1, a_x4_ga, 0, 0, 0
+%endif
+%ifdef OPS_LANES
+EROW OP_LANE, WT_NONE, LA, ANY, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_lanes_nw, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
+%endif
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv_n, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0

@@ -244,9 +244,18 @@ graph forward
     matmul w=hau[L] in=lh out=hg
     hc_mix in=hn in2=hg out=x k=dim hc=hc
     if (L + 1) % interval != 0
-      matmul w=wqkvz[L] in=x out=qkvz
-      matmul w=wba[L] in=x out=ba a3=gu    ; a3: a hint that a pack may keep these rows f32 (exact mode)
-      conv_l2 in=qkvz out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd ldx=convd + vd
+      if serves(lane)                         ; (two branches side by side, as qwen35moe.asm)
+        lane m=3
+        matmul w=wqkvz[L] in=x out=qkvz
+        conv_l2 in=qkvz out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd ldx=convd + vd
+        lane m=4
+        matmul w=wba[L] in=x out=ba a3=gu    ; a3: a hint that a pack may keep these rows f32 (exact mode)
+        lane m=0
+      else
+        matmul w=wqkvz[L] in=x out=qkvz
+        matmul w=wba[L] in=x out=ba a3=gu    ; a3: a hint that a pack may keep these rows f32 (exact mode)
+        conv_l2 in=qkvz out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd ldx=convd + vd
+      end
       delta in=q in2=k a3=v a4=al a5=ba a6=hg out=o w=ssm_a[L] w2=dt_bias[L] state=ss nqk=hk nv=hv dk=128 dv=128 m=vd
       gated_norm in=o in2=z out=og w=ssm_norm[L] eps=eps hdim=128 m=vd flags=1 ldz=convd + vd
       matmul w=ssm_out[L] in=og out=mo
@@ -273,10 +282,19 @@ graph forward
     hc_act in=li out=lh m=lr hc=hc ldx=lr + hc
     matmul w=hfu[L] in=lh out=hg
     hc_mix in=hn in2=hg out=x k=dim hc=hc
+    if serves(lane)
+      lane m=3
+    end
     moe_route in=x out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
     moe_glu in=x in2=rt out=mo a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
+    if serves(lane)
+      lane m=4
+    end
     ffn_glu w=wgs[L] w1=wus[L] in=x out=sw a3=gu m=sff k=dim
     matmul w=wds[L] in=sw out=sg
+    if serves(lane)
+      lane m=0
+    end
     gate_add in=sg in2=x out=mo w=wsg[L] k=dim
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc
   end

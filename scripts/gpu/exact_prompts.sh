@@ -24,7 +24,8 @@
 #          on the SASS emulator (scripts/gpu/xemu/replay.py) up to the
 #          prompt's argmax, the LM head's first EMU_CTAS CTAs (default 64;
 #          no other launch may be cut), the first EMU_LOGITS logits compared
-#          (default 512); EMU_AUDIT=1: replay.py's --audit too
+#          (default 512); EMU_AUDIT=1: replay.py's --audit too; EMU_LAST=1: of two branches side
+#          by side the second one first (--last-first)
 #   --cosim TIEOPS is the gfx11 tieops linked with emuamd.o
 #          (DRIVER_OBJ=build/gpu/g11run/emuamd.o scripts/gpu/ops_gfx11.sh):
 #          no GPU; its submits run on the wave32 emulator as they come
@@ -80,8 +81,9 @@ for c in "$@"; do
 			"$tie" "$model" ids "$d/ids" $((step + 1)) > tie.out 2> tie.err ) ||
 			{ echo "exact_prompts: $c: tieops failed"; tail -3 "$d/tie.err"; rc=1; continue; }
 		python3 "$top/scripts/gpu/xemu/replay.py" "$tie" "$d/trace.bin" --jobs "${JOBS:-$(nproc)}" --head-ctas "${EMU_CTAS:-64}" \
-			--ids "$d/ids" --made "$tmp/made" --stop-at-argmax $((step + 1)) --logits "$d/gpu.f32" ${CODE:+--code "$CODE"} ${EMU_AUDIT:+--audit} > "$d/replay.log" 2>&1 ||
+			--ids "$d/ids" --made "$tmp/made" --stop-at-argmax $((step + 1)) --logits "$d/gpu.f32" ${CODE:+--code "$CODE"} ${EMU_AUDIT:+--audit} ${EMU_LAST:+--last-first} > "$d/replay.log" 2>&1 ||
 			{ echo "exact_prompts: $c: replay failed"; tail -3 "$d/replay.log"; rc=1; continue; }
+		sed -n "s/^replay: \(.*side by side\)$/$(basename "$c"): \1/p" "$d/replay.log"
 		cmpn=${EMU_LOGITS:-512}
 	elif [ $cosim = 1 ]; then
 		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-64} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \

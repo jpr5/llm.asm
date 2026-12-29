@@ -37,6 +37,10 @@ ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_a
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_o_o, 0, k_h_attn_w, 128, 0xA000, 256, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ; ---- Qwen3.5's and Qwen3.6's experts, exact mode: on the file's Q4_K blocks, a route a row of tiles for a few
 ; tokens, by lists of tokens for more, and a route again where there are too few for lists
+%ifndef XEV_OFF                         ; (in even shares of the rows, x_even)
+EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_few_nw, 0, k_x_ge_q4kg, 96, 0x400, 128, 1, x_mgre, 0, 0, 0
+EROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg_gr_nw, 0, k_x_ge_iq4xs, 112, 0x400, 128, 1, x_mgre, 0, 0, 0
+%endif
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_few, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_grp, 0, k_x_bucket, 48, 0x400, 128, 1, x_mg_grp, 0, 0, 0
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0

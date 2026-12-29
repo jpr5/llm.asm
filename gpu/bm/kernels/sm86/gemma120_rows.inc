@@ -13,6 +13,9 @@ BROW OP_NORM_MUL, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_k3
 BROW OP_SOFTCAP, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_softcap, 48, 0x400, 256, 1, a_gm_softcap, 0, 0, 0
 BROW OP_MOE_ROUTE, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_route_1_g, 0, k_x_rdots_1, 136, 0x400, 64, 1, a_gm_route_1, 0, 0, 0
 BROW OP_MOE_ROUTE, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_route_c_g, 0, k_x_rdots_c, 240, 0x400, 128, 1, a_gm_route_c, 0, 0, 0
+%ifndef XEV_OFF
+BROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few_g_nw, 0, k_x_ge_q4kg, 96, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX
+%endif
 BROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few_g, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX
 BROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_glu_g, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0, PM_MOEX
 BROWF OP_MOE_GLU, WT_Q8_0, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few_g, 0, k_x_gr_q80, 88, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX
@@ -28,6 +31,9 @@ GM_MIX BROW, ONE, FMT_Q8E, a_gm_mix, 0
 GM_MIX ROW, MANY, FMT_Q8, a_gm_mixb, 26
 GM_MIX EROW, ANY, FMT_Q8E, a_gm_mix, 26
 ; one token's Q8_0 matrices, and a few tokens' whose rows are 128 k + 64 values (2,112)
+%ifndef XEV_OFF                         ; (in even shares of the rows: exact_moe_args.inc x_even)
+BROW OP_MATMUL, WT_Q8_0, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_gm_gr_nw, 0, k_x_ge_q80, 88, 0x400, 128, 1, a_xwv_ev, 0, 0, 0
+%endif
 BROW OP_MATMUL, WT_Q8_0, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_gm_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
 ROW OP_QUANT, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_gm_q8e, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
 ROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_gm_few64, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

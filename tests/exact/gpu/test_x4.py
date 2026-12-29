@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
 import gguf_to_asmbin as ga  # noqa: E402
 
 K = None
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_gemmg exact_gemvg exact_q35 exact_attnb exact_attn35b exact_q4 exact_gemmt exact_gemvt exact_gemvr"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_gemmg exact_gemvg exact_q35 exact_attnb exact_attn35b exact_q4 gate120 exact_gemmt exact_gemvt exact_gemvr"
 F, P = np.float32, xtest.ptr
 
 
@@ -206,18 +206,19 @@ def t_gates(rng):
             want[0, b, h], want[1, b, h] = d[0], e[0]
     ok = xtest.report("delta gates, [beta | alpha] rows", mem.get(D, F, 2 * B * H), want.reshape(-1))
 
-    n, B = 512, 3
-    a, a3, x2, w = noise(rng, (B, n)), noise(rng, (B, n)), noise(rng, (B, n), -4, 0), noise(rng, n, -4, 0)
-    mem = xemu.Memory()
-    O = mem.put(a3)
-    p = xemu.Params().q(0x160, mem.put(w)).q(0x168, mem.put(x2)).q(0x170, mem.put(a)).q(0x178, O).q(0x180, O).d(0x188, n)
-    k.launch("k_x_gate_fma", (B, 1, 1), 256, p.bytes(), mem, shmem=16)
-    want = c(a3)
-    for b in range(B):
-        o = c(want[b])
-        L.ref_saxpy(P(o), P(c(a[b])), n, sig(L, F(L.ref_dot_f32(P(c(w)), P(c(x2[b])), n))))
-        want[b] = o
-    return xtest.report("the shared expert into the sum", mem.get(O, F, B * n), want.reshape(-1)) and ok
+    for name, n, B in [("k_x_gate_fma", 512, 3), ("k_x_gate_fma1", 2048, 2)]:
+        a, a3, x2, w = noise(rng, (B, n)), noise(rng, (B, n)), noise(rng, (B, n), -4, 0), noise(rng, n, -4, 0)
+        mem = xemu.Memory()
+        O = mem.put(a3)
+        p = xemu.Params().q(0x160, mem.put(w)).q(0x168, mem.put(x2)).q(0x170, mem.put(a)).q(0x178, O).q(0x180, O).d(0x188, n)
+        k.launch(name, (B, 1, 1), 256, p.bytes(), mem, shmem=16)
+        want = c(a3)
+        for b in range(B):
+            o = c(want[b])
+            L.ref_saxpy(P(o), P(c(a[b])), n, sig(L, F(L.ref_dot_f32(P(c(w)), P(c(x2[b])), n))))
+            want[b] = o
+        ok &= xtest.report("the shared expert into the sum, %d values" % n, mem.get(O, F, B * n), want.reshape(-1))
+    return ok
 
 
 def q8_dev(weights):
@@ -322,6 +323,11 @@ def t_gr(rng):
                     row = c(w8[(r // M * E + e) * M + r % M])
                     want[b, j, r] = L.ref_row_dot(xlayout.REF_Q8_0, P(row), P(q[b]), P(c(xs[:, b])), P(su[b]), n)
         ok &= xtest.report("IQ4_XS products M=%d n=%d E=%d B=%d" % (M, n, E, B), mem.get(Y, F, want.size), want.reshape(-1))
+        for rows in (1, 3):                                     # (a warp's rows from the launch: exact_moe_args.inc x_even)
+            Y = mem.zeros(4 * want.size, 0xA5)
+            p.q(0x160, Y).d(0x1bc, rows)
+            k.launch("k_x_ge_iq4xs", ((m + 4 * rows - 1) // (4 * rows), used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("IQ4_XS products, %d rows a warp, M=%d n=%d E=%d B=%d" % (rows, M, n, E, B), mem.get(Y, F, want.size), want.reshape(-1))
     return ok
 
 

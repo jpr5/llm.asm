@@ -62,19 +62,21 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 # 2. TIE's objects (programs.o: the graph programs)
 ops=$top/gpu/bm/runtime/ops
 inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
-nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
+lanes="-DOPS_LANES -DLANES_BW"; [ "$isa" != sm90 ] || lanes=
+# (OPS_LANES, LANES_BW: a written token's branches side by side, docs/GPU-OPS.md)
+nasm -Werror -f elf64 $lanes $inc -o "$out/graph.o" "$ops/graph.asm"
 # (OPS_READ8: read120_rows.inc's modes and buffers; OPS_BIG: prompts in chunks of up to 2,048 tokens, prog.asm rows_max; STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
 nasm -Werror -f elf64 -DOPS_BIG -DOPS_KEEP -DOPS_READ8 $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
-nasm -Werror -f elf64 $def $inc -I"$ops/encoders/" -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
+nasm -Werror -f elf64 $def $lanes $inc -I"$ops/encoders/" -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)
-nasm -E $def -DOPS_KEEP ${PACK_DEFS:-} $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -E $def -DOPS_KEEP $lanes ${PACK_DEFS:-} $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/ops_pack.o" "$out/ops_pack.i"
 rm "$out/ops_pack.i"
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
-nasm -Werror -f elf64 $def -DCC_HOST -DOPS_KEEP $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 $def -DCC_HOST -DOPS_KEEP $lanes $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 nasm -Werror -f elf64 -o "$out/cc_client.o" "$top/gpu/bm/cc/client.asm"	# a card in confidential mode
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/sm120_absent.o $out/tok.o $out/programs.o \
 	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"

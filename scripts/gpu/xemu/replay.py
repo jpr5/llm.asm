@@ -83,12 +83,13 @@ def image_in(size, images):
     return own[0] if own else min((m for m in images if 0 <= size - m[1] < 0x100000), key=lambda m: size - m[1], default=None)
 
 
-EXACT120 = "k_x_quant_l", "k_x_swiglu_l", "k_x_geglu_l", "k_x_gl_q4ka", "k_x_gl_q80a", "k_x_gl_q5a", "k_x_conv35_4", "k_x_gnorm35_4"
+EXACT120 = "k_x_quant_l", "k_x_swiglu_l", "k_x_geglu_l", "k_x_gl_q4ka", "k_x_gl_q80a", "k_x_gl_q5a", "k_x_conv35_4", "k_x_gnorm35_4", "k_x_ge_q4kg", "k_x_ge_iq4xs", "k_x_gate_add1", "k_x_gate_fma1"
 
 
 def exact_prompt():
     """the sm_86 form of exact mode's kernels that a Blackwell build alone has (exact_elem.inc, exact_gemml.inc)"""
-    parts = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemml exact_elem"
+    parts = ("exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_gemmg exact_gemvg exact_gemvr exact_q35 exact_gemmt exact_gemvt exact_gptoss "
+             "exact_gemms exact_gemmw exact_gemml exact_elem gate120")
     return xemu.Kernels(*xemu.assemble("".join('%%include "%s.inc"\n' % p for p in parts.split())))
 
 
@@ -429,7 +430,7 @@ def run_launch(k, jobs, order, mem, beside=None, log=False, kind=None, **how):
 def records(b, last_first, tell=True):
     """Where the trace's records start, in the order to run them; with each launch that has a chain beside its own,
     their group's number and which of them this one is in, as they run."""
-    p, out, roots, held, pairs = 0, [], [], [], [0]
+    p, out, roots, held, pairs, was = 0, [], [], [], [0], 0
 
     def flush():
         two = len(held) > 1
@@ -460,7 +461,12 @@ def records(b, last_first, tell=True):
                 roots.reverse()
                 now = None
         elif t == "L":
-            va = struct.unpack_from("<Q", b, p + 8)[0]
+            branch, va = struct.unpack_from("<IQ", b, p + 4)
+            if branch != was and branch != 2:           # (Blackwell's, in one submit: trace_nvrm.asm walk)
+                flush()
+            if branch and branch != was:
+                held.append([])
+            was = branch
             if roots and va == roots[-1][0]:
                 g = roots.pop()[1]
                 if g != now:

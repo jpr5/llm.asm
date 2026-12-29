@@ -76,6 +76,8 @@ P_GM p_h_gs_l_nb
 P_GM p_h_gs_h_nb
 P_NEWB p_gm_attb_256
 P_NEWB p_gm_attb_512
+P_NEWW p_ml_few_g
+P_NEWW p_gm_gr
 p_gm_rope_256_r:                        ; ... on a card that has run it
     call p_gm_rope_256
     jmp p_gm_ran

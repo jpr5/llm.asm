@@ -34,6 +34,7 @@ pack_code_start:
 %include "exact_heads.inc"
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "exact_gemvt.inc"             ; ... and the GEMV on them
+%define XGE_NO_Q4KG
 %include "exact_gemvr.inc"             ; ... four rows a warp
 %ifndef SASS_SM120
 %include "exact_q5r.inc"               ; ... and Q5_0 rows for it
@@ -94,6 +95,7 @@ pack_code_start:
 %include "exact_gemml.inc"              ; ... tiles that load whole cache lines
 %include "exact_attnc.inc"              ; ... attention with heads of 256 and 512
 %include "exact_elem.inc"               ; ... the quantizer and the gates
+%include "gate120.inc"                  ; ... the shared expert's gate for one token
 %include "moe_fast.inc"                 ; fast mode's own products for gpt-oss (moe_fast_rows.inc)
 align 256
 %include "../../../arm64/f16p.asm"     ; ... rows into packed f16

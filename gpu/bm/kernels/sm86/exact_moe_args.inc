@@ -1022,6 +1022,83 @@ a_x_norm_lq:
     call a_x_norm_q
     mov dword [rdi+0x1a8],32            ; one row: ldb 32
     jmp x_norm_last
+%ifdef SASS_SM120
+; ... with exact_gptoss.inc's sixteen warps, 96 blocks of 32 at most; p_lanes: the row of OP_LANE
+p_x_norm_qfl:
+    cmp dword [rdi+OPA_K],3072
+    jbe p_x_norm_l
+    xor eax,eax
+    ret
+a_x_norm_qfl:
+    call a_x_norm_qf
+    mov dword [rdi+0x1a8],32
+    jmp x_norm_last
+p_lanes:
+    mov eax,1
+    ret
+; x_even(rdi = the bank, eax = a matrix's rows, r8d = matrices, r9d = warps an SM holds) -> eax CTAs a matrix.  A one-token
+; product is as slow as its last warp: every warp that all SMs hold at once gets the same share of the rows, in as many
+; waves as leave a warp XEV_ROWS at most (exact_gemvr.inc's k_x_ge_*, c0[0x1bc]).  Keeps the other registers but r8, r9
+%ifndef XEV_ROWS
+%define XEV_ROWS        8
+%endif
+x_even:
+    push rbx
+    push rcx
+    push rdx
+    mov ebx,eax                         ; a matrix's rows
+    imul r9d,[rel ops_ctx+OC_SMS]       ; warps in a wave
+    imul eax,r8d
+    dec eax
+    mov ecx,eax                         ; all rows - 1
+    mov eax,r9d
+    imul eax,[rel xev_rows]
+    xchg eax,ecx                        ; rows in a full wave
+    push rax
+    xor edx,edx
+    div ecx
+    inc eax                             ; waves
+    imul r9d,eax                        ; warps in all of them
+    pop rax
+    xor edx,edx
+    div r9d
+    inc eax
+    mov ecx,eax                         ; rows a warp
+    shr r9d,2
+.l: lea r10d,[rcx*4]                    ; each matrix's rows are rounded up to whole CTAs: when that makes
+    lea eax,[rbx+r10-1]                 ; more than there is room for, a row more a warp
+    xor edx,edx
+    div r10d
+    mov r10d,eax
+    imul r10d,r8d
+    cmp r10d,r9d
+    jbe .ok
+    inc ecx
+    jmp .l
+.ok:
+    mov [rdi+0x1bc],ecx
+    mov dword [rdi+0x1c8],0
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+; a_xwv in even shares, 88 registers
+a_xwv_ev:
+    call a_xwv
+    mov eax,[rsi+OPA_M]
+    mov r8d,1
+    mov r9d,[rel xev_warps88]
+    call x_even
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,1,r8w
+    ret
+section .data
+align 4
+xev_warps88:    dd 16                   ; warps an SM holds of a kernel with 88 registers, with 96
+xev_warps96:    dd 12
+xev_rows:       dd XEV_ROWS
+section .text
+%endif
 
 ; ---- the dense rows' RoPE, attention and argmax in this family: its state
 ; block (qwen35_args.inc q35_state) keeps the dense one, whose position they
@@ -1151,8 +1228,14 @@ x_newb:
     test dword [rel ops_mode],PM_EXACT
     jz .t
     push rcx
-    push rdx
     lea rcx,[rel x_newb_ran]
+    call .look
+    pop rcx
+.t: test eax,eax
+    pop rax
+    ret
+.look:                                  ; (rcx = a table, eax = 0) -> eax 1: this file on this card is in it.  Clobbers rcx
+    push rdx
 .l: mov edx,[rcx]
     test edx,edx
     jz .d
@@ -1164,9 +1247,6 @@ x_newb:
     jne .l
     inc eax
 .d: pop rdx
-    pop rcx
-.t: test eax,eax
-    pop rax
     ret
 ; P_NEWB p: p_nb, the predicate p of a row for those cards (gpu/arm64/gen.py leaves such rows out)
 %macro P_NEWB 1
@@ -1176,6 +1256,41 @@ x_newb:
     xor eax,eax
     ret
 %endmacro
+; x_neww() -> ZF clear: a written token's kernels in even shares of the rows (x_even), its norms and its branches side by
+; side: the cards and files that have run them (x_neww_ran), in both modes where both have the row, or rows under test.
+; Keeps the registers
+x_neww:
+    push rax
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
+    je .t
+    cmp dword [rel g_arch_buf+4],'oss'  ; (as x_newb)
+    je .t
+    inc eax
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .t
+    dec eax
+    push rcx
+    lea rcx,[rel x_neww_ran]
+    call x_newb.look
+    pop rcx
+.t: test eax,eax
+    pop rax
+    ret
+%macro P_NEWW 1-2                       ; p_nw, for such rows
+%1_nw:
+    call x_neww
+    jnz %1
+    xor eax,eax
+    ret
+%endmacro
+P_NEWW p_x_norm_qfl
+P_NEWW p_x_norm_f
+P_NEWW p_lanes
+P_NEWW p_x35_mv
+P_NEWW p_x35_glu1
+P_NEWW p_xmg_few
+P_NEWW p_x4_mg_gr
 %endif
 
 ; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
@@ -1501,6 +1616,11 @@ x_newb_ran:                             ; architecture, SMs
     dd '35mo', 82                       ; Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
     dd 'a4', 82                         ; Gemma 4 26B-A4B
     dd 0
+x_neww_ran:
+    dd '35mo', 82
+    dd 'a4', 82
+    dd '4exp', 82                       ; Qwen4-35B-A3B
+    dd 0
 %endif
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text
@@ -1633,12 +1753,18 @@ p_xmg_few:
     setb al
 .r: ret
 
+%ifdef SASS_SM120
+x_mgre:                                 ; ... whose warps have even shares of the rows (k_x_ge_*)
+    mov byte [rel xm_gr],2
+    jmp x_mg.f
+%endif
 x_mgr:                                  ; the same with exact_gemvr.inc's kernels (gate and up: the row's)
     stc
     jmp x_mg.e
 x_mg:
     clc
 .e: setc byte [rel xm_gr]
+.f:
     push rbx
     push r12
     push r13
@@ -1673,8 +1799,13 @@ x_mg:
     mov [rdi+0x1b8],ecx
     add ecx,ecx
     mov [rdi+0x188],ecx
+%ifdef SASS_SM120
+    cmp byte [rel xm_gr],2
+    je .gue
+%endif
     add ecx,15
     shr ecx,4
+.gug:
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
     QG r14, ecx, edx, r8d
@@ -1684,6 +1815,21 @@ x_mg:
     test rax,rax
     jz .r
     ; 4. down: A4[n][0 .. K) = down_e . h_n
+%ifdef SASS_SM120
+%ifdef OPS_KEEP
+    cmp byte [rel xm_gr],2
+    jne .dfile
+    mov rax,[rbx+OPA_W2]                ; (its Q8_0 rows where they are kept: keep_rows)
+    call x_rkept
+    test rax,rax
+    jz .dfile
+    mov [rsp+16],rax
+    mov byte [rel xm_gr],3
+    QNEW k_x_ge_q80, 88, 0x400, 128, 0, 0
+    jmp .dn
+.dfile:
+%endif
+%endif
     cmp dword [rbx+OPA_WT2],WT_Q6_K
     je .d6
     cmp dword [rbx+OPA_WT2],WT_Q5_K
@@ -1693,6 +1839,13 @@ x_mg:
     QNEW k_x_gv_q4kg, 104, 0x400, 128, 0, 0
     jmp .dn
 .d4r:
+%ifdef SASS_SM120
+    cmp byte [rel xm_gr],2
+    jne .d4o
+    QNEW k_x_ge_q4kg, 96, 0x400, 128, 0, 0
+    jmp .dn
+.d4o:
+%endif
     QNEW k_x_gr_q4kg, 96, 0x400, 128, 0, 0
     jmp .dn
 .d5:
@@ -1735,8 +1888,18 @@ x_mg:
     mov dword [rdi+0x1b4],1
     mov dword [rdi+0x1b8],0
     mov ecx,[rbx+OPA_K]
+%ifdef SASS_SM120
+    cmp byte [rel xm_gr],3
+    je .dgk
+    cmp byte [rel xm_gr],2
+    jne .dgo
+    cmp dword [rbx+OPA_WT2],WT_Q4_K
+    je .dge
+.dgo:
+%endif
     add ecx,15
     shr ecx,4
+.dg:
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
@@ -1750,6 +1913,36 @@ x_mg:
     pop r12
     pop rbx
     ret
+%ifdef SASS_SM120
+.gue:
+    call .share
+    jmp .gug
+.dge:
+    call .share
+    jmp .dg
+.dgk:
+    mov rax,[rsp+16]                    ; M codes, then M / 32 scales
+    mov [rdi+0x168],rax
+    mov eax,[rbx+OPA_M]
+    mov edx,eax
+    shr edx,4
+    add eax,edx
+    mov [rdi+0x190],eax
+    imul eax,[rbx+OPA_K]
+    mov [rdi+0x1ac],eax
+    mov r9d,[rel xev_warps88]
+    call .share8
+    jmp .dg
+.share:                                 ; (ecx = a route's rows, rdi = the bank) -> ecx its CTAs
+    mov r9d,[rel xev_warps96]
+.share8:
+    mov eax,ecx
+    mov r8d,[rbx+MOA_USED]
+    imul r8d,[rbx+OPA_ROWS]
+    call x_even
+    mov ecx,eax
+    ret
+%endif
 ; .gu: the gate / up launch's bank (rdi = cbuf, rax = W): Y = A4 (rows 2M
 ; apart), the token's FMT_Q8E rows (the program's x), the routes
 .gu:
@@ -1942,6 +2135,28 @@ p_xmr_c:
     xor eax,eax
     ret
 P_NEWB p_xmr_c
+p_xmr_1:                                ; k_x_rdots_1: a few tokens
+    cmp dword [rdi+OPA_ROWS],8
+    ja .no
+    cmp dword [rdi+OPA_K],3072
+    jbe p_xmr
+.no:
+    xor eax,eax
+    ret
+P_NEWW p_xmr_1
+; k_x_gate_add1, k_x_gate_fma1 (gate120.inc): rows of 2,048 values
+p_x35_ga1:
+    cmp dword [rdi+OPA_K],2048
+    je p_x35_ga
+    xor eax,eax
+    ret
+P_NEWW p_x35_ga1
+p_x4_ga1:
+    cmp dword [rdi+OPA_K],2048
+    je p_x4_ga
+    xor eax,eax
+    ret
+P_NEWW p_x4_ga1
 p_x35_dotc:
     cmp dword [rdi+OPA_ROWS],16
     jb .no

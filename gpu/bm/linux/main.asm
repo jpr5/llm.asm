@@ -97,6 +97,12 @@
 bits 64
 default rel
 
+%ifdef OPS_DRAFT
+%define MAIN_LANES                      ; TIE_LANES
+%elifdef OPS_LANES
+%define MAIN_LANES
+%endif
+
 %define QE_SIZE         256
 %define QE_MAX_SEQ      240
 %define QE_GGUF_BASE    0
@@ -591,6 +597,8 @@ _start:
     jmp .env
 .lists_no:
 %endif
+%endif
+%ifdef MAIN_LANES
     mov rax,'TIE_LANE'                  ; TIE_LANES=0
     cmp [rsi],rax
     jne .lanes_no

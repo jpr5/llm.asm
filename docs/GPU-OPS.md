@@ -130,7 +130,11 @@ chain of its own.  The channel starts both chains, and waits for both before it 
 launches of one then run while the other's matrix product reads memory.  The int8 scratch of
 exact mode's form (`FMT_Q8E`) is there twice for it, and lane 2 has the second half.
 Drafting's lanes (`qmd3_lanes.inc`) are another thing: the same launches for two tokens.
-The sm86 pack's engines have this (`OPS_LANES`).  On the others `lane` does nothing.
+The sm86 pack's engines have this (`OPS_LANES`), and Blackwell's for written tokens alone, on an RTX PRO 4500 and not in confidential mode.  On the others `lane` does nothing.
+`lane m=3` and `lane m=4` are lanes 1 and 2 on Blackwell alone.  A program asks with `if serves(lane)`: the pack's `OP_LANE` row names the files whose branches have run on such a card.
+On Blackwell the graph stays one submit (`encoders/qmd3_dag.inc`).  A launch descriptor there can start two others, and one can wait until two have counted it down.  So the card's scheduler does what the channel
+does elsewhere.  The two counters for it, `DEPENDENCE_COUNTER` and `HW_ONLY_DEPENDENCE_COUNTER`, are both set to 2: without the second one the card stops the channel with
+`SKEDCHECK36_DEPENDENCE_COUNTER_UNDERFLOW`.  A graph can't begin or end with two branches there.
 `TIE_LANES=0` turns it off in `tieops`, and `TIE_LANES=1` leaves it on for written tokens
 alone.  `TIE_PROF` turns it off, because it times one launch after the other.  `replay.py`
 fails when a launch touches what the chain beside it wrote, and with `--last-first` it runs the
@@ -289,7 +293,7 @@ of the Q5_K and Q6_K down matrices, and of Qwen4's IQ4_XS gate and up ones (`kee
 `exact_moe_args.inc`).  The context, the rows of the larger chunks and the program's reserve come first, and 1 GiB stays
 free.  The matrices that fit into the rest are taken in the file's order; the others' rows are made for each chunk, as
 before.  The engine says how much it keeps: `ops: 10880 MiB of the experts' rows for exact mode are kept beside the model`
-for Qwen3.5-35B-A3B.  If several containers share the card, `TIE_KEEP_MB=N` limits it to N MiB, 0 to none.  A few tokens at a time, and writing, read the file's rows.
+for Qwen3.5-35B-A3B.  If several containers share the card, `TIE_KEEP_MB=N` limits it to N MiB, 0 to none.  A few tokens at a time, and writing, read the file's rows.  Only on an RTX PRO 4500 writing takes the kept rows of the down matrices.
 
 On an L40S (AWS g6e.xlarge, December 25, 2026) the logits after 40, 600 and 2,048 tokens of Qwen3.6-35B-A3B, and after 40, 600 and 2,040 of
 Qwen4-35B-A3B, were the CPU engine's bytes with it.  Qwen3.5-35B-A3B's were the same bytes as without it, also after 32,000 tokens in a context of
@@ -2086,11 +2090,25 @@ first one, fast mode in the same session:
 | | 4,096 | 7,153 | 10,355 |
 | | 8,000 | 5,935 | 9,891 |
 
-Writing is as it was: 128 tokens at 138 a second with Gemma, and at 129 with Qwen's two.  Fast mode wrote them at 151, 187 (Qwen3.6) and 194.
+Written tokens are [the next part](#exact-writing-of-experts-on-blackwell).
 
 All three wrote their recorded answers there.  After each of those questions, after pieces of a text of 1 to 8,000 tokens, and after each token written, the logits were the older kernels', byte for byte.  On the
 emulator every kernel gives the older one's values (`make test-exact-gpu-moe120`), and small files of both families the CPU engine's logits (`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh q35moe`, and
 `gemma` with `GEMMA=a4q`).  Neither the container nor an image without an operating system has run them on that card, and nothing has in confidential mode.  An RTX PRO 6000 and a DGX Spark haven't run them either.
+
+<a id="exact-writing-of-experts-on-blackwell"></a>
+**A written token of these mixtures in exact mode.**  Most of a token's time is the wait for the matrices to come from memory, and the rest goes to about 900 launches.  An RTX PRO 4500 takes these for Gemma 4 26B-A4B,
+Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Qwen4-35B-A3B.  The bytes are the older kernels':
+
+- `k_x_ge_q80`, `k_x_ge_q4kg`, `k_x_ge_iq4xs` (`exact_gemvr.inc`): a matrix's rows in even shares, so that no warp has more than another when all of them run at once (`x_even`, `exact_moe_args.inc`).  `xev_warps88`,
+  `xev_warps96` and `xev_rows` say how many warps an SM takes and how many rows one has at most.
+- Gate and up of the shared expert are one launch, and the experts' down matrices are read as the Q8_0 rows that the card keeps, where they are there.
+- `k_x_norm_qf`: the norm and the int8 codes behind it with sixteen warps a row.  `k_x_rdots_1` takes the router.
+- `k_x_gate_add1`, `k_x_gate_fma1` (`gate120.inc`): the shared expert's gate for rows of 2,048 values.  All loads are under way before the first sum.
+- [Branches side by side](#branches-side-by-side): the experts beside the shared expert, q, k and v beside alpha and beta, the delta rule beside z's product, and q beside k and v in the attention layers.  Qwen4 has the first two.
+
+Gemma's written tokens have the branches and `k_x_ge_*` in fast mode too.  `x_neww_ran` names the files and the card.  Another Blackwell card takes all this under test alone.  `XEV_OFF`, `XNQ_OFF` and `XGA_OFF` in `PACK_DEFS`
+build without one part each, `TIE_LANES=0` runs without the branches.
 
 <a id="qwen4-on-blackwell"></a>
 **Qwen4-35B-A3B's fast mode.**  On an RTX PRO 4500 a prompt of Unsloth's UD-IQ4_XS file takes the same kernels as Qwen's two above, where its matrices have the same types, and:

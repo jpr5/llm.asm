@@ -27,7 +27,7 @@ top=$(cd "$(dirname "$0")/../../.." && pwd)
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
+v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; ops90) v02=-DSASS_SM90 ;; esac
 nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} ${TRACE_SHADOW:+-DTRACE_SHADOW} ${TRACE_CC:+-DTRACE_CC} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 [ -z "${NVRM_OBJ:-}" ] || cp "$NVRM_OBJ" "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"

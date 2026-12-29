@@ -176,6 +176,8 @@ ops_begin:
     jne .lanes
     cmp dword [rel ops_ctx+OC_SMS],82   ; the card that has run branches, an RTX PRO 4500, or a test
     je .ran
+    cmp dword [rel ops_ctx+OC_SMS],48   ; (a DGX Spark's GPU, under test neither: its own engine has none, and the launches of both
+    je .lanes                           ; are compared: gpu/arm64/tests/engine_test.py)
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jz .lanes
 .ran:

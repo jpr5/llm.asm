@@ -12,13 +12,13 @@
 %include "bm.inc"
 
 %ifdef BM_PROMPT
-extern con_readline
+extern con_readline, g_power_console
 %endif
 %define LINE_MAX        4096
 %define NO_NET_EXIT     4               ; [exit 4]: no network
 
 extern tcp_cap_note
-extern net_start, http_serve, md_token, g_power_console, power_poll, power_expired
+extern net_start, http_serve, md_token, power_poll, power_expired
 extern kputs, kputu, kputx, kwrite, kputc, plat_exit, plat_ncpus, plat_mem_total
 extern g_mem_used, g_mem_want
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
@@ -280,7 +280,9 @@ plat_main:
 %endif
     call    prot_gate
     call    tcp_cap_note                ; the TCP per-peer cap (tcp.asm)
+%ifdef BM_PROMPT
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
+%endif
     call    http_serve                  ; does not return
 .no_net:
 %ifndef BM_PROMPT

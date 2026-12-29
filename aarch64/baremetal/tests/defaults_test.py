@@ -5,6 +5,7 @@ net   IMAGE has the test engine and no prompt at the serial console, as the rele
       - no network card: the console says so, and the machine ends as onexit= says, [exit 4]
       - a card that gets no address: it goes on asking, then the same
       - the address comes late: it serves
+      - whatever is typed at the serial console does nothing: Ctrl-D, a line, a stream of bytes; it goes on serving
       - mode=console: refused in a line, [exit 2], and nothing of the prompt is in the file
 ctx   IMAGE has the CPU engine; FILE is a small Qwen3 GGUF file, whose own context becomes a million tokens.  With each of the memory sizes:
       - the context is as long as the memory allows, 2,048 tokens at least, longer with more memory, and there are four slots
@@ -16,6 +17,7 @@ import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, tempfi
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "../../../scripts")]
 import bm_test  # noqa: E402
+import min_test  # noqa: E402
 import fuzz_gguf  # noqa: E402
 
 fails = 0
@@ -84,6 +86,20 @@ def net(a):
         check("the address comes late: it serves", False, e)
     finally:
         m.close()
+    a.model = None
+    p = bm_test.free_port()
+    c = min_test.Console(a, a.efi, "metadata=off\n", net_port=p)
+    try:
+        c.upto(b"http: listening")
+        n = len(c.m.serial())
+        c.type(b"\x04\x04\r\x04hello\r\x03\x1b" + bytes(range(256)))
+        time.sleep(3)
+        st = [bm_test.post(p, "/healthz", None, method="GET")[0] for _ in range(3)]
+        check("typed at the serial console: nothing happens, it goes on serving", st == [200] * 3 and c.m.proc.poll() is None and b"power" not in c.m.serial()[n:], c.m.serial()[n:])
+    except RuntimeError as e:
+        check("typed at the serial console: nothing happens, it goes on serving", False, e)
+    finally:
+        c.close()
     m = bm_test.Machine(a, "mode=console\nprompt=hi\n", 1)
     try:
         s = m.wait_exit()

@@ -107,8 +107,8 @@ of this platform:
 `gw=`), settles the bearer token (the cloud's metadata service, then
 `token=`), then serves HTTP on `port=` (8080), or HTTPS alone in an image built
 with it, as the released ones are (`port=8443`, [tls](../shared/tls/README.md)). A stop comes from the power
-button, `POST /v1/internal/poweroff` or `/reboot` (with a token), or Ctrl-D
-on the serial console; the server finishes what is in flight and powers off
+button or `POST /v1/internal/poweroff` or `/reboot` (with a token), and in an image with the
+console prompt from Ctrl-D on the serial console too; a released image doesn't read the console at all. The server finishes what is in flight and powers off
 or resets. Without a card it prints why and the boot summary, and ends as `onexit` says; an image
 built for oneself falls back to [the console prompt](BAREMETAL.md#the-prompt-at-the-serial-console), as on ARM.
 
@@ -447,7 +447,7 @@ the QEMU command line ([Verified under QEMU](#verified-under-qemu)).
   (`power_poll`, `power_request`, `power_expired`, `power_late`,
   `power_off`, `power_json`, `g_power_at`, `g_power_cut`) and no power
   button behind it: `"source":"none"`. A stop comes from the power routes
-  (only with a token, as on ARM) or from Ctrl-D on the serial console,
+  (only with a token, as on ARM) or, in an image with the prompt, from Ctrl-D on the serial console,
   looked at every 5 ms; then new connections are refused, the request in
   flight is cut at `stop_ms`, the power-event waiters are answered, and
   `power_off` goes through `plat_exit` with `onexit` set to power off or,
@@ -493,7 +493,7 @@ About 1,800 lines (`power.asm` 425, replacing phase 3's stand-in;
   then power off, or reset for `/v1/internal/reboot` and a sleep button
   set to `reboot`. The console prompt and its answers see the button too
   (`console_poll`, as on ARM). Ctrl-D on the console stays a stop request
-  in server mode (an x86 addition). `/v1/internal/power` reports
+  in server mode (an x86 addition), in an image with the prompt. `/v1/internal/power` reports
   `{"source":"pm1","address":1536,"power_button":true,"sleep_button":false,..}`
   (QEMU's FADT marks its sleep button a control-method device).
 - **The metadata token** (`metadata.asm`): the ARM client, unchanged in

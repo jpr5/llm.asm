@@ -18,9 +18,10 @@
 ;   stop_ms=N    how long a request in flight may keep running after the
 ;                request (default 2000)
 ;
-; In server mode Ctrl-D on the serial console asks for a stop too (an x86
-; addition: the boot test and an owner at the console use it; the console
-; prompt reads the console itself and takes Ctrl-D as its end). After a request the TCP
+; In an image with the console prompt (BM_PROMPT) Ctrl-D on the serial console
+; asks for a stop in server mode too (an x86 addition: the boot test and an
+; owner at the console use it; the prompt reads the console itself and takes
+; Ctrl-D as its end). A released image doesn't read the console at all. After a request the TCP
 ; layer refuses new connections, the request in flight ends (cut short at
 ; stop_ms), and power_off() powers off or resets through plat_exit.
 ; On Hyper-V (Azure) the stop and restart requests come on the host's
@@ -52,12 +53,16 @@
 %define WHY_CONSOLE     7
 %define WHY_TIME        8
 
-extern plat_clock_ns, plat_exit, con_getc, k_atou, k_atox, kputs, kputu, kputx
+%ifdef BM_PROMPT
+extern con_getc
+global g_power_console
+%endif
+extern plat_clock_ns, plat_exit, k_atou, k_atox, kputs, kputu, kputx
 extern ob_s, ob_u, acpi_find, g_cfg, hv_detect, hv_ic_init, hv_ic_poll
 
 section .text
 global power_init, power_poll, power_request, power_expired, power_late, power_off
-global power_json, g_power_at, g_power_cut, g_power_console
+global power_json, g_power_at, g_power_cut
 %ifdef BM_PAGER
 global g_power_after
 %endif
@@ -266,12 +271,16 @@ power_poll:
     mov     edi, WHY_SLEEP
     jmp     .hit
 .console:
+%ifdef BM_PROMPT
     cmp     qword [rel g_power_console], 0 ; (the console prompt reads it itself)
     je      .no
     call    con_getc
     cmp     rax, 4                      ; Ctrl-D
     jne     .no
     mov     edi, WHY_CONSOLE
+%else
+    jmp     .no
+%endif
 .hit:
     call    power_hit
     add     rsp, 8
@@ -493,7 +502,9 @@ g_power_last:   resq 1                  ; last look (ns)
 g_power_grace:  resq 1                  ; stop_ms in ns
 g_power_at:     resq 1                  ; when the stop was requested (0: not)
 g_power_cut:    resq 1                  ; 1: the stop cut a generation short
+%ifdef BM_PROMPT
 g_power_console: resq 1                 ; 1: Ctrl-D on the console is a stop request (server mode)
+%endif
 %ifdef BM_PAGER
 g_power_after:  resq 1                  ; TIE_OFF_AFTER, ns after the start (0: never)
 %endif

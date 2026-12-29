@@ -3779,14 +3779,14 @@ endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_MIN_RULES,$(t))))
 
 # As ship-echo on ARM: what a released image does without a network
-BMX_SHIP_OBJS := $(foreach o,main net console,$(BMX_BUILD)/platform-ship/$(o).o)
+BMX_SHIP_OBJS := $(foreach o,main net console power,$(BMX_BUILD)/platform-ship/$(o).o)
 $(BMX_SHIP_OBJS): $(BMX_BUILD)/platform-ship/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_NITRO_CPU -DNET_WAIT_S=45 $< -o $@
 $(BMX_BUILD)/ship-echo/BOOTX64.EFI: $(BMX_SHIP_OBJS) $(BMX_PLAT_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
-		-T $(BMX_DIR)/platform/link.ld $(BMX_SHIP_OBJS) $(filter-out %/main.o %/net.o %/console.o,$(BMX_PLAT_OBJS)) $(BMX_ENG_echo) -o $(dir $@)image.elf
+		-T $(BMX_DIR)/platform/link.ld $(BMX_SHIP_OBJS) $(filter-out %/main.o %/net.o %/console.o %/power.o,$(BMX_PLAT_OBJS)) $(BMX_ENG_echo) -o $(dir $@)image.elf
 	$(X86_OBJCOPY) -O binary $(dir $@)image.elf $@
 	truncate -s %4096 $@
 .PHONY: test-baremetal-defaults-x86

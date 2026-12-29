@@ -119,7 +119,8 @@ An image that you build for yourself can also answer at the serial console: `mak
 `make baremetal-x86`, both without a network too (`BM_NET=no`), `scripts/gpu/bm.sh` and the USB sticks of `buildusb-writeusb.sh` have a prompt there,
 for `mode=console` and `prompt=` in `LLM.CFG`, and when there is no network. The images with HTTPS, as releases
 have them (`make baremetal-a64-tls` and the like), and those for confidential VMs don't have that code
-(`BM_PROMPT` in the Makefile), and refuse `mode=console`: `[exit 2]`.
+(`BM_PROMPT` in the Makefile), and refuse `mode=console`: `[exit 2]`. They read nothing from the serial console: whatever is typed
+there does nothing.
 
 ## LLM.CFG
 

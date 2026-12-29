@@ -207,7 +207,13 @@ type Scored struct {
 type PointRequest struct {
 	Prefix []Segment
 	Groups [][][]Segment
+	// Keep is asked for the memory of each vector (hiddenCost) before it is kept; an error
+	// cancels the request. nil: not asked.
+	Keep func(bytes int) error
 }
+
+// hiddenCost is what a vector of n values takes in memory.
+func hiddenCost(n int) int { return 4*n + 128 }
 
 // Hidden is one HIDDEN frame: the vector at the end of part Mark of group
 // Group, the token's position in its row, and when the frame arrived.

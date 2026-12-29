@@ -4,6 +4,7 @@ package main
 // engine), model list, health, readiness and metrics.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -39,6 +40,9 @@ type Server struct {
 	kev      *KevHead      // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
 	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
 	pending  *places       // for requests being read and parsed (admit.go)
+	answers  *answerBudget // the memory answers take (budget.go)
+	outputs  outputs       // answers of the routes that need no engine (connlimit.go)
+	embedDim atomic.Int64  // values of the last embedding; 0: none yet
 	receipts *receiptFacts // what every receipt says about this server (receipt.go)
 	evidence turns         // whose turn it is for evidence (auth.go)
 	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
@@ -51,6 +55,10 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
 		pending: newPlaces(pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
+	if cfg.AnswerMemory == 0 {
+		cfg.AnswerMemory = answerMemory(cgroupMemFiles)
+	}
+	s.answers = newAnswerBudget(cfg.AnswerMemory)
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -123,18 +131,18 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.whenReady(s.admit(s.handleRerank, s.busyAPI), s.loadingAPI)(w, r)
 	})
-	mux.HandleFunc("GET /v1/models", s.handleModels)
-	mux.HandleFunc("GET /v1/build", s.handleBuild)
-	mux.HandleFunc("GET /v1/attestation", s.handleAttestation)
+	mux.HandleFunc("GET /v1/models", s.output(s.handleModels))
+	mux.HandleFunc("GET /v1/build", s.output(s.handleBuild))
+	mux.HandleFunc("GET /v1/attestation", s.output(s.handleAttestation))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", s.handleReady)
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /metrics", s.output(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		s.metrics.Write(w)
-	})
+	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "unknown path "+r.URL.Path)
 	})
@@ -196,6 +204,7 @@ type logInfo struct {
 	stream                  bool
 	errCode                 string
 	questions               int
+	use                     *connUse // of the connection (connlimit.go)
 }
 
 type ctxKey struct{}
@@ -204,15 +213,36 @@ type statusWriter struct {
 	http.ResponseWriter
 	status  int
 	bytes   int64
-	timeout time.Duration // limit for one write to the client (WRITE_TIMEOUT)
+	timeout time.Duration // limit for one piece to the client (WRITE_TIMEOUT)
+	waited  time.Duration // for the client, in all writes so far
+	use     *connUse
 }
 
-// arm gives the next write and flush `timeout` to reach the client's socket.
-// Without it a client that stops reading holds its handler, and with it the
-// engine, for as long as it keeps the connection open.
+// An answer goes out in pieces of writePiece. Each has WRITE_TIMEOUT to reach the client's
+// socket, so that a long answer on a slow line isn't cut off, and all of them together have
+// that and the time they take at writeRate bytes a second, so that a client can't make one
+// last for ever by reading a little now and then. Only the time in which the server waits
+// for the client counts: a stream may take as long as the model does.
+const (
+	writePiece = 64 << 10
+	writeRate  = 16 << 10
+)
+
+// arm sets the time by which the next write and flush have to be done. Without it a client
+// that stops reading holds its handler for as long as it keeps the connection open.
 func (w *statusWriter) arm() {
+	if w.timeout <= 0 {
+		return
+	}
+	left := w.timeout + time.Duration(float64(w.bytes)/writeRate*float64(time.Second)) - w.waited
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(min(w.timeout, max(left, 0))))
+}
+
+// disarm: nothing is on its way. HTTP/2 ends a stream when its deadline passes, also one
+// that has nothing to write because the model is still reading the prompt.
+func (w *statusWriter) disarm() {
 	if w.timeout > 0 {
-		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(w.timeout))
+		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Time{})
 	}
 }
 
@@ -227,17 +257,37 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	w.arm()
-	n, err := w.ResponseWriter.Write(b)
-	w.bytes += int64(n)
-	return n, err
+	done := 0
+	for {
+		piece := b[done:min(len(b), done+writePiece)]
+		w.arm()
+		t0 := time.Now()
+		n, err := w.ResponseWriter.Write(piece)
+		w.waited += time.Since(t0)
+		w.bytes += int64(n)
+		if done += n; err != nil || done >= len(b) {
+			return done, err
+		}
+		w.use.wrote()
+	}
 }
 
-func (w *statusWriter) Flush() {
+func (w *statusWriter) Flush() { _ = w.FlushError() }
+
+// FlushError is what http.ResponseController calls: it says when the client didn't take it.
+func (w *statusWriter) FlushError() error {
 	w.arm()
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
+	t0 := time.Now()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	w.waited += time.Since(t0)
+	if errors.Is(err, http.ErrNotSupported) {
+		err = nil
 	}
+	if err == nil {
+		w.disarm()
+		w.use.wrote()
+	}
+	return err
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -247,11 +297,13 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t0 := time.Now()
-		sw := &statusWriter{ResponseWriter: w, timeout: s.cfg.WriteTimeout}
-		defer working(r)()
-		info := &logInfo{}
+		use := useConn(r)
+		defer use.end()
+		sw := &statusWriter{ResponseWriter: w, timeout: s.cfg.WriteTimeout, use: use}
+		info := &logInfo{use: use}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, info))
 		defer func() {
+			defer sw.arm() // for what the HTTP server still has in its buffers
 			if v := recover(); v != nil {
 				if v == http.ErrAbortHandler {
 					panic(v)
@@ -809,6 +861,10 @@ func newID() string {
 func (s *Server) engineFailure(ctx context.Context, err error) *apiError {
 	var ee *EngineError
 	switch {
+	case errors.Is(err, errAnswerTooLarge):
+		return apiAnswerTooLarge
+	case errors.Is(err, errAnswersFull):
+		return apiAnswersFull
 	case errors.As(err, &ee) && ee.Code == errPromptLen:
 		return badRequest("messages", "context_length_exceeded",
 			"the prompt does not fit the context (%d tokens) or the engine's prompt buffer", s.eng.Info().MaxSeq)
@@ -937,9 +993,10 @@ func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byt
 	return raw, true
 }
 
-// acquire waits for the engine. On failure the response is written (or the
-// client is gone) and release is nil.
-func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request, info *logInfo) (release func()) {
+// acquire waits for the engine, and reserves the answer's memory: the caller hands the
+// engine back with release and the memory with ans.close, once the answer is written. On
+// failure the response is written (or the client is gone) and release is nil.
+func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request, info *logInfo) (release func(), ans *answer) {
 	admitted(r)
 	tq := time.Now()
 	release, err := s.queue.AcquireFor(ctx, s.clientOf(r))
@@ -956,41 +1013,142 @@ func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Req
 			info.errCode = "client_closed"
 			s.metrics.Request(499)
 		}
-		return nil
+		return nil, nil
 	}
 	if !s.eng.Ready() {
 		release()
 		s.fail(w, r, s.engineFailure(ctx, errEngineUnavailable))
-		return nil
+		return nil, nil
 	}
-	return release
+	if ans = s.answers.open(s.clientOf(r)); ans == nil {
+		release()
+		s.fail(w, r, apiAnswersFull)
+		return nil, nil
+	}
+	return engineDone(r, release), ans
 }
 
 // minLogprob stands in for minus infinity, which JSON cannot carry.
 const minLogprob = -9999.0
 
 func jsonLogprob(v float64) decimal.Number {
-	if math.IsNaN(v) || v < minLogprob {
+	if math.IsNaN(v) || v < minLogprob || math.IsInf(v, 1) {
 		return minLogprob
 	}
 	return decimal.Number(v)
 }
 
-func byteInts(b []byte) []int {
-	out := make([]int, len(b))
-	for i, c := range b {
-		out[i] = int(c)
+// appendLogprob writes one token of OpenAI's logprobs.content without the closing brace, as
+// encoding/json writes the object: keys in order, the bytes as numbers.
+func appendLogprob(b, tok []byte, lp float64) []byte {
+	b = append(b, `{"bytes":[`...)
+	for i, c := range tok {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = strconv.AppendUint(b, uint64(c), 10)
 	}
-	return out
+	b = append(b, `],"logprob":`...)
+	n, _ := jsonLogprob(lp).MarshalJSON() // finite: no error
+	b = append(append(b, n...), `,"token":`...)
+	s, _ := json.Marshal(validUTF8(tok))
+	return append(b, s...)
 }
 
 // logprobEntry renders one token as OpenAI's logprobs.content element.
-func logprobEntry(tok []byte, lp *TokenLogprob) map[string]any {
-	top := make([]map[string]any, 0, len(lp.Top))
-	for _, t := range lp.Top {
-		top = append(top, map[string]any{"token": validUTF8(t.Bytes), "logprob": jsonLogprob(t.LogProb), "bytes": byteInts(t.Bytes)})
+func logprobEntry(b, tok []byte, lp *TokenLogprob) []byte {
+	b = append(appendLogprob(b, tok, lp.LogProb), `,"top_logprobs":[`...)
+	for i, t := range lp.Top {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(appendLogprob(b, t.Bytes, t.LogProb), '}')
 	}
-	return map[string]any{"token": validUTF8(tok), "logprob": jsonLogprob(lp.LogProb), "bytes": byteInts(tok), "top_logprobs": top}
+	return append(b, "]}"...)
+}
+
+// logprobSize: logprobEntry writes at most this. A byte is up to 4 characters among the
+// bytes and 6 in the text.
+func logprobSize(tok []byte, lp *TokenLogprob) int {
+	n := 128 + 10*len(tok)
+	for _, t := range lp.Top {
+		n += 128 + 10*len(t.Bytes)
+	}
+	return n
+}
+
+// logprobList is the logprobs.content of an answer, or of the next chunk of a stream. It is
+// kept as the text that goes out, in memory reserved from the answer's budget.
+type logprobList struct {
+	ans     *answer
+	entries []json.RawMessage
+	size    int
+	buf     []byte
+}
+
+func (l *logprobList) add(tok []byte, lp *TokenLogprob) error {
+	most := logprobSize(tok, lp)
+	if err := l.ans.take(most); err != nil {
+		return err
+	}
+	if cap(l.buf) > answerStep { // one very long token, not the next ones' too
+		l.buf = nil
+	}
+	l.buf = logprobEntry(l.buf[:0], tok, lp)
+	l.entries = append(l.entries, bytes.Clone(l.buf))
+	n := min(len(l.buf)+64, most) // and what the slice and the copy cost
+	l.ans.give(most - n)
+	l.size += n
+	return nil
+}
+
+func (l *logprobList) clear() {
+	l.ans.give(l.size)
+	l.entries, l.size = nil, 0
+}
+
+// textCost is what a byte of an answer's text may take until it is written: the bytes, the
+// text without invalid UTF-8, and that text in JSON, each in a buffer that grows.
+const textCost = 16
+
+// callCost: what a token's CALL events add to the calls that are kept.
+func callCost(events []CallEvent) int {
+	n := 0
+	for _, e := range events {
+		n += 256 + len(e.Args)
+	}
+	return n
+}
+
+// writeAnswer sends a chat's answer with its log-probabilities in place, piece by piece: they
+// are most of it, and are not copied into one text first.
+func writeAnswer(w http.ResponseWriter, answer map[string]any, entries []json.RawMessage) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	b, err := json.Marshal(answer)
+	if err != nil {
+		return
+	}
+	b = append(b, '\n')
+	out := bufio.NewWriterSize(w, 32<<10)
+	defer out.Flush()
+	if len(entries) > 0 {
+		// The first such text is the choice's own: only finish_reason and index come before
+		// it, and in a string the quotes would have a backslash.
+		at := []byte(`,"logprobs":{"content":[`)
+		i := bytes.Index(b, at) + len(at)
+		out.Write(b[:i])
+		for k, e := range entries {
+			if k > 0 {
+				out.WriteByte(',')
+			}
+			if _, err := out.Write(e); err != nil {
+				return
+			}
+		}
+		b = b[i:]
+	}
+	out.Write(b)
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -1024,35 +1182,44 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	info.stream = p.stream
 
-	release := s.acquire(ctx, w, r, info)
+	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return
 	}
+	defer ans.close()
 	defer release()
 
 	id, created := newID(), time.Now().Unix()
 	if p.stream {
-		s.streamChat(ctx, w, r, p, id, created, info, release)
+		s.streamChat(ctx, w, r, p, id, created, info, release, ans)
 		return
 	}
 	var out []byte
 	var pending *TokenLogprob
-	entries := []map[string]any{}
+	logprobs := logprobList{ans: ans}
+	var over error // the answer has no more memory
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
-	reasoning := ""
+	var reasoning strings.Builder
 	take := func(ds []toolDelta) {
 		for _, d := range ds {
 			switch d.kind {
 			case 'c':
 				out = append(out, d.text...)
 			case 'r':
-				reasoning += d.text
+				reasoning.WriteString(d.text)
 			}
 		}
 	}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
+		n := len(b)
+		if p.tools != nil {
+			n += callCost(p.tools.next)
+		}
+		if over = ans.take(textCost * n); over != nil {
+			return over
+		}
 		if p.tools != nil {
 			ds, shown := p.tools.token(b)
 			if take(ds); !shown {
@@ -1062,10 +1229,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			out = append(out, p.cut(&trim, id, b)...)
 		}
 		if pending != nil {
-			entries = append(entries, logprobEntry(b, pending))
+			over = logprobs.add(b, pending)
 			pending = nil
 		}
-		return nil
+		return over
 	})
 	release() // the answer is in memory: a slow client must not hold the engine
 	if done != nil {
@@ -1074,7 +1241,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && done.Stop == stopCancelled {
 		err = ctx.Err()
-		if err == nil {
+		if over != nil {
+			err = over
+		} else if err == nil {
 			err = errors.New("cancelled")
 		}
 	}
@@ -1114,8 +1283,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				message["content"] = nil
 			}
 		}
-		if reasoning != "" {
-			message["reasoning_content"] = reasoning
+		if reasoning.Len() > 0 {
+			message["reasoning_content"] = reasoning.String()
 		}
 		if p.tools.notes != "" {
 			w.Header().Set(notesHeader, p.tools.says(p.tools.notes))
@@ -1127,7 +1296,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		"finish_reason": reason,
 	}
 	if p.logprobs {
-		choice["logprobs"] = map[string]any{"content": entries, "refusal": nil}
+		choice["logprobs"] = map[string]any{"content": []any{}, "refusal": nil} // writeAnswer puts them in
 	}
 	answer := map[string]any{
 		"id": id, "object": "chat.completion", "created": created, "model": p.model,
@@ -1137,7 +1306,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if p.receipt != nil {
 		answer["receipt"] = p.receipt.finish(created, reason, p.tools)
 	}
-	writeJSON(w, http.StatusOK, answer)
+	writeAnswer(w, answer, logprobs.entries)
 }
 
 func usage(d *Done) map[string]any {
@@ -1164,9 +1333,9 @@ func sseChunk(id string, created int64, model string, delta map[string]any, fini
 }
 
 // sseChunkLogprobs is a content chunk whose choice carries logprobs.content.
-func sseChunkLogprobs(id string, created int64, model, text string, entries []map[string]any) []byte {
+func sseChunkLogprobs(id string, created int64, model, text string, entries []json.RawMessage) []byte {
 	if entries == nil {
-		entries = []map[string]any{}
+		entries = []json.RawMessage{}
 	}
 	b, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 		"choices": []map[string]any{{"index": 0, "delta": map[string]any{"content": text},
@@ -1185,7 +1354,7 @@ func sseReceipt(id string, created int64, model string, receipt json.RawMessage)
 var sseDone = []byte("data: [DONE]\n\n")
 
 func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.Request, p *parsedChat,
-	id string, created int64, info *logInfo, release func()) {
+	id string, created int64, info *logInfo, release func(), ans *answer) {
 	rc := http.NewResponseController(w)
 	// The engine writes into q and never waits on the client's socket: a
 	// writer goroutine drains q to the connection. A client that stops
@@ -1206,7 +1375,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 			h.Set(notesHeader, p.tools.says(p.tools.notes))
 		}
 		w.WriteHeader(http.StatusOK)
-		q = newSSEQueue(func(b []byte) error {
+		q = newSSEQueue(ans, func(b []byte) error {
 			if _, err := w.Write(b); err != nil {
 				return err
 			}
@@ -1241,13 +1410,14 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	// whose text it ends: a token that stops inside a UTF-8 sequence waits
 	// for the next one.
 	var pending *TokenLogprob
-	var entries []map[string]any
+	logprobs := logprobList{ans: ans}
+	var over error // the answer has no more memory
 	content := func(text string) []byte {
 		if !p.logprobs {
 			return sseChunk(id, created, p.model, map[string]any{"content": text}, nil, nil)
 		}
-		b := sseChunkLogprobs(id, created, p.model, text, entries)
-		entries = nil
+		b := sseChunkLogprobs(id, created, p.model, text, logprobs.entries)
+		logprobs.clear()
 		return b
 	}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
@@ -1270,16 +1440,24 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		p.receipt.token(id)
 		if p.tools != nil {
+			// a stream keeps the calls for the receipt, and white space until more follows
+			if over = ans.take(2*len(b) + 2*callCost(p.tools.next)); over != nil {
+				return over
+			}
 			ds, shown := p.tools.token(b)
 			if shown && pending != nil {
-				entries = append(entries, logprobEntry(b, pending))
+				over = logprobs.add(b, pending)
 			}
-			pending = nil
+			if pending = nil; over != nil {
+				return over
+			}
 			return pass(ds)
 		}
 		if pending != nil {
-			entries = append(entries, logprobEntry(b, pending))
-			pending = nil
+			over = logprobs.add(b, pending)
+			if pending = nil; over != nil {
+				return over
+			}
 		}
 		if text := u.push(p.cut(&trim, id, b)); text != "" {
 			p.receipt.text(text)
@@ -1308,7 +1486,9 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	if err == nil && done.Stop == stopCancelled {
-		err = ctx.Err()
+		if err = ctx.Err(); over != nil {
+			err = over
+		}
 		if err == nil { // a write to the client failed, or it fell too far behind
 			info.errCode, info.stop = "client_closed", "cancelled"
 			if q != nil && errors.Is(q.failure(), errClientTooSlow) {
@@ -1341,7 +1521,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		ds, reason = p.tools.end(done.Stop)
 		_ = pass(ds)
 	}
-	if text := u.flush(); text != "" || len(entries) > 0 {
+	if text := u.flush(); text != "" || len(logprobs.entries) > 0 {
 		p.receipt.text(text)
 		_ = send(content(text))
 	}

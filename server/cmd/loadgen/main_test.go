@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -80,5 +82,24 @@ func TestStepRequestsCSV(t *testing.T) {
 		if r[1] != "stream" || r[4] != "ok" || r[7] == "" || r[8] == "" || r[2] != r[9] || r[3] != r[10] {
 			t.Fatalf("row %v", r)
 		}
+	}
+}
+
+// A redirect is an outcome of its own: nothing of the request goes where it leads.
+func TestNoRedirect(t *testing.T) {
+	var got atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got.Add(1) }))
+	defer other.Close()
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		ts := httptest.NewTLSServer(http.RedirectHandler(other.URL, code))
+		c := newClient(opts{url: ts.URL, key: "k", timeout: 5 * time.Second, insecure: true, maxTokens: 1})
+		if r := c.do(context.Background(), "chat", 0); r.outcome != "redirect" {
+			t.Errorf("%d: %+v", code, r)
+		}
+		scrapeMetrics(c, c.o)
+		ts.Close()
+	}
+	if n := got.Load(); n != 0 {
+		t.Errorf("%d requests went on to the other server", n)
 	}
 }

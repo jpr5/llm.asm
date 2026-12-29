@@ -179,14 +179,29 @@ Container (`server/`):
   must keep coming (10 s, then 64 kB a second); 64 kB of
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
   waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
-  `WRITE_TIMEOUT` per write to the client.
+  `WRITE_TIMEOUT` for each piece of an answer, and for a whole answer that and
+  its time at 16 kB a second, over HTTP/1.1 and HTTP/2. No lock is held while
+  a client reads. Tests: `TestAnswerHasToKeepGoing`,
+  `TestHTTP2StalledConnectionEnds`, `TestMetricsSlowReaderHoldsNobody`.
 - Connections: `MAX_CONNECTIONS` (2048) open at once. One more takes the
   place of the one that has waited longest without a request in work, so a client that
   opens connections and leaves them takes neither the memory nor the last
-  place. Test: `TestConnectionFlood`.
+  place. When there is none, one goes whose client has taken nothing of its
+  answer for 2 s. Tests: `TestConnectionFlood`, `TestStalledOutputsMakeRoom`.
 - Slow work for one client: evidence is made one at a time and four more
   requests may wait; the first receipt, which reads the whole model file, is waited
   for by four requests that hold no admission place. More get 503.
+- Memory of answers: what an answer keeps is reserved in one budget
+  (`ANSWER_MEMORY`, 256 MB or an eighth of the container's memory) before it is
+  kept, and held until the client has it, though the engine is free long
+  before. One answer has a limit, so a model that writes tokens without
+  measure ends its own answer and not the server, and so does one client. The frames of
+  an engine that wait for their request have a limit too (32 MB). Tests:
+  `TestChatAnswerHasALimit`, `TestEmbeddingsKeepTheirMemory`.
+- An engine that has gone changes nothing for the one that was started after
+  it: a request that finds out late can't take the new one out of service, and
+  the steps of one answer stay with the engine that began it. Test:
+  `TestSupervisorLateFailureLeavesNewWorker`.
 - Clients take turns: when the queue or the places for bodies are full, a
   client that has fewer requests in work than another gets one of that
   one's, which is answered 429. A client is a client certificate or an address, and
@@ -300,9 +315,12 @@ of its own with a limit on time and, on Linux, memory, never in an image
   addresses that complete the handshake and open again every 30 s keep
   other clients out for as long as they do. Up to two connections may wait on
   `/v1/internal/power/event` indefinitely.
-- **No per-client limit.** Both servers run at most `slots=` / `SLOTS`
-  requests at once and queue a few more, oldest first, then answer 503;
-  nothing stops one client from taking all of them. Where the engine has no
+- **No quota for a client.** Both servers run at most `slots=` / `SLOTS`
+  requests at once and queue a few more, then answer 503. The image takes them
+  oldest first, and nothing stops one client from taking all of them. In the container
+  clients take turns, but nothing counts what one uses over an hour or a day, everybody has the
+  same token, and somebody with many addresses is many clients. What a shared server needs for
+  that is [in front of it](#a-server-that-many-share). Where the engine has no
   slots (Qwen3.5, 4-bit weights, ARM without i8mm, the x86 AVX1 build, and
   every GPU image) the image runs one request at a time and a long one delays those behind it
   (not the health routes).
@@ -441,6 +459,31 @@ The images without an operating system have HTTPS of their own, from v0.9.0 on: 
    `nic` object of `/v1/internal/boot` and the `http: 503` lines on the
    console (image), and `asmllm_requests_total{code="503"}` (container):
    they rise when something is filling the connection table or the queue.
+
+### A server that many share
+
+Neither server knows accounts, quotas or prices: there is one token, and whoever has it
+may ask for as much as the machine can do. When people or programs that don't trust each other, or
+don't know of each other, share a server, put a gateway in front of it that does this, and let
+nothing else reach the port:
+
+- **It knows who asks.** Each user has a credential of their own there, which can be
+  taken away. Only the gateway has the server's token.
+- **It limits each user:** requests at once, requests and tokens (`usage` in the answer) in a time, and the
+  largest `max_tokens`. Keep all users together below what the server takes at once (`SLOTS` and
+  `QUEUE_SIZE`, or `slots=` and `queue=`), so that they wait at the gateway, where you can say who
+  goes first.
+- **It reads whole requests and keeps answers for slow clients,** with time limits of its own, and it
+  limits connections by address. The image needs this most: it has 32 connections.
+- **It passes on only the routes that users need,** as a rule `/v1/chat/completions`, `/v1/embeddings` and
+  `/v1/models`. `/metrics` adds up everybody's requests, and `/v1/internal/` is the image's own.
+- **It gives the container the client's address** in `X-Forwarded-For`, with the gateway in
+  `TRUSTED_PROXIES`, and each user's own `prompt_cache_key`, or none.
+
+Then measure with your own model and load what the server holds, before users do. A gateway doesn't
+separate the users inside the server: all prompts go through one process, in the image through one address space, so
+a memory-safety bug there would show one user's text to another. Where that can't be accepted,
+give each group its own server.
 
 ## Reporting a problem
 

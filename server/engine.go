@@ -122,13 +122,67 @@ type workerProc struct {
 	proc   *os.Process
 	stdin  *os.File
 	stdout *os.File
-	frames chan frame   // closed when stdout ends or a frame is malformed
-	slotCh []chan frame // --slots: frames by slot (dispatch), else nil
+	frames chan frame    // closed when stdout ends or a frame is malformed
+	slotCh []chan frame  // --slots: frames by slot (dispatch), else nil
+	room   frameRoom     // what the frames that wait to be read may take
+	gone   chan struct{} // closed by leave: nobody reads the frames any more
+	left   sync.Once
 	exited chan struct{}
 	status syscall.WaitStatus
 	info   ReadyInfo
 	log    *slog.Logger
 	killed atomic.Bool
+}
+
+// maxFramesHeld bounds the frames that were read from one engine and wait for their request.
+// Ordinary ones are tens of bytes (a token) to tens of kilobytes (a vector); the largest a
+// frame may be is maxResponsePayload. Past it the engine waits.
+const maxFramesHeld = 32 << 20
+
+type frameRoom struct {
+	mu   sync.Mutex
+	free *sync.Cond
+	held int
+	gone bool
+}
+
+func frameCostOf(f frame) int { return len(f.payload) + 64 }
+
+// take waits until f fits; false: it doesn't, and nobody reads the engine's frames any more.
+func (r *frameRoom) take(f frame) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.free == nil {
+		r.free = sync.NewCond(&r.mu)
+	}
+	for r.held > 0 && r.held+frameCostOf(f) > maxFramesHeld {
+		if r.gone {
+			return false
+		}
+		r.free.Wait()
+	}
+	r.held += frameCostOf(f)
+	return true
+}
+
+func (r *frameRoom) give(f frame) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.held -= frameCostOf(f)
+	r.wake()
+}
+
+func (r *frameRoom) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gone = true
+	r.wake()
+}
+
+func (r *frameRoom) wake() {
+	if r.free != nil {
+		r.free.Broadcast()
+	}
 }
 
 func (p *workerProc) kill() {
@@ -137,6 +191,28 @@ func (p *workerProc) kill() {
 	default:
 		p.killed.Store(true)
 		_ = syscall.Kill(p.pid, syscall.SIGKILL)
+	}
+}
+
+// leave: the worker has ended or is out of service. What there is room for can still be read,
+// and nothing waits for room any more.
+func (p *workerProc) leave() {
+	p.left.Do(func() { close(p.gone) })
+	p.room.close()
+}
+
+// pass hands f on; false: there is no room, and nobody makes any.
+func (p *workerProc) pass(to chan<- frame, f frame) bool {
+	select {
+	case to <- f:
+		return true
+	default:
+	}
+	select {
+	case to <- f:
+		return true
+	case <-p.gone:
+		return false
 	}
 }
 
@@ -152,7 +228,9 @@ func (p *workerProc) readLoop() {
 			}
 			return
 		}
-		p.frames <- f
+		if !p.room.take(f) || !p.pass(p.frames, f) {
+			return
+		}
 	}
 }
 
@@ -168,11 +246,12 @@ func (p *workerProc) dispatch() {
 		if int(f.slot) >= len(p.slotCh) {
 			p.log.Error("engine frame for a slot out of range", "slot", f.slot, "slots", len(p.slotCh))
 			p.kill()
-			for range p.frames {
-			}
+			p.leave()
 			return
 		}
-		p.slotCh[f.slot] <- f
+		if !p.pass(p.slotCh[f.slot], f) {
+			return
+		}
 	}
 }
 
@@ -318,12 +397,45 @@ func (s *Supervisor) UseMetrics(m *Metrics) { s.metrics.Store(m) }
 // SlotsBusy is the number of requests running in the engine.
 func (s *Supervisor) SlotsBusy() int { return int(s.busy.Load()) }
 
-func (s *Supervisor) setReady(v bool) {
-	s.ready.Store(v)
+// began: p is the worker that takes requests from now on.
+func (s *Supervisor) began(p *workerProc) {
+	s.mu.Lock()
+	s.cur = p
+	s.ready.Store(true)
+	s.mu.Unlock()
+	s.changed()
+}
+
+// ended: p takes no more. A request can find that out about its worker when another one runs
+// already, whose readiness is not its business.
+func (s *Supervisor) ended(p *workerProc) {
+	s.mu.Lock()
+	mine := s.cur == p
+	if mine {
+		s.ready.Store(false)
+	}
+	s.mu.Unlock()
+	if mine {
+		s.changed()
+	}
+}
+
+func (s *Supervisor) changed() {
 	if f := s.onChange.Load(); f != nil {
 		(*f)()
 	}
 }
+
+// worker is the one that takes requests now; nil: none does.
+func (s *Supervisor) worker() *workerProc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ready.Load() {
+		return nil
+	}
+	return s.cur
+}
+
 func (s *Supervisor) Restarts() uint64 { return s.restarts.Load() }
 
 // Slots is the number of requests the running engine takes at once (its
@@ -412,18 +524,15 @@ func (s *Supervisor) Run() {
 			backoff = min(backoff*2, s.cfg.BackoffMax)
 			continue
 		}
-		s.mu.Lock()
-		s.cur = p
-		s.mu.Unlock()
-		s.setReady(true)
+		s.began(p)
 		s.log.Info("engine ready", "pid", p.pid, "ctx", p.info.MaxSeq, "threads", p.info.Pool,
 			"startup", time.Since(t0).Round(time.Millisecond).String())
 		select {
 		case <-p.exited:
-			s.setReady(false)
+			s.ended(p)
 			s.logExit(p)
 		case <-s.stop:
-			s.setReady(false)
+			s.ended(p)
 			s.shutdownWorker(p)
 			return
 		}
@@ -482,12 +591,13 @@ func (s *Supervisor) start() (*workerProc, error) {
 		return nil, err
 	}
 	p := &workerProc{pid: cmd.Process.Pid, proc: cmd.Process, stdin: inW, stdout: outR,
-		frames: make(chan frame, 64), exited: make(chan struct{}), log: s.log}
+		frames: make(chan frame, 64), gone: make(chan struct{}), exited: make(chan struct{}), log: s.log}
 	go func() {
 		p.status = <-statusCh
 		close(p.exited)
 		inW.Close()
 		outR.Close()
+		p.leave()
 		_ = p.proc.Release()
 	}()
 	var lastLine string // valid once errDone is closed
@@ -528,6 +638,7 @@ func (s *Supervisor) start() (*workerProc, error) {
 			}
 			return nil, fmt.Errorf("engine exited before READY (%s)", describe(p.status))
 		}
+		p.room.give(f)
 		if f.typ != frameReady {
 			p.kill()
 			return nil, fmt.Errorf("first engine frame is 0x%02x, not READY", f.typ)
@@ -591,8 +702,9 @@ func (s *Supervisor) Stop() {
 
 // fail takes a misbehaving worker out of service; Run restarts it.
 func (s *Supervisor) fail(p *workerProc) {
-	s.setReady(false)
+	s.ended(p)
 	p.kill()
+	p.leave()
 }
 
 func (s *Supervisor) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
@@ -637,9 +749,15 @@ func (s *Supervisor) point(ctx context.Context, slot int, req *PointRequest) ([]
 	}
 	var out []Hidden
 	var t0 time.Time
-	d, err := s.run(ctx, slot, true, data, handlers{onHidden: func(h Hidden) {
+	d, err := s.run(ctx, slot, true, data, handlers{onHidden: func(h Hidden) error {
+		if req.Keep != nil {
+			if err := req.Keep(hiddenCost(len(h.Vec))); err != nil {
+				return err
+			}
+		}
 		h.At = time.Since(t0)
 		out = append(out, h)
+		return nil
 	}, onSent: func() { t0 = time.Now() }})
 	return out, d, err
 }
@@ -653,9 +771,21 @@ type handlers struct {
 	onNotes    func(string)
 	onCall     func([]CallEvent)
 	onScored   func(Scored)
-	onHidden   func(Hidden)
+	onHidden   func(Hidden) error // an error cancels the request
 	onSpecd    func(SpecD)
 	onSent     func()
+	on         *oneWorker
+}
+
+// oneWorker keeps the steps of one answer on the worker that began it: another one doesn't
+// have what the first one read. Used by one goroutine at a time.
+type oneWorker struct{ p *workerProc }
+
+func (o *oneWorker) same(p *workerProc) bool {
+	if o.p == nil {
+		o.p = p
+	}
+	return o.p == p
 }
 
 // write sends one frame to the engine for a slot. An engine that does not
@@ -682,9 +812,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 	m := s.metrics.Load()
 	t0 := time.Now()
 	for {
-		s.mu.Lock()
-		p = s.cur
-		s.mu.Unlock()
+		p = s.worker()
 		exclusive := s.cfg.Slots <= 1 || (decision && (p == nil || !p.info.ScoresInSlot()))
 		if err := s.gate.lock(ctx, exclusive); err != nil {
 			if m != nil && s.cfg.Slots > 1 {
@@ -692,9 +820,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 			}
 			return nil, err
 		}
-		s.mu.Lock()
-		p = s.cur
-		s.mu.Unlock()
+		p = s.worker()
 		if !exclusive && decision && (p == nil || !p.info.ScoresInSlot()) {
 			s.gate.unlock(false) // the engine restarted meanwhile, without the feature
 			continue
@@ -713,8 +839,11 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 		return nil, err
 	}
 	var lastTok time.Time
-	if p == nil || !s.ready.Load() {
+	if p == nil {
 		return nil, errEngineUnavailable
+	}
+	if h.on != nil && !h.on.same(p) {
+		return nil, errEngineDied
 	}
 	frames := p.frames
 	if p.slotCh != nil {
@@ -752,6 +881,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 			if !ok {
 				return nil, errEngineDied
 			}
+			p.room.give(f)
 			if p.slotCh == nil && f.slot != 0 {
 				s.fail(p)
 				return nil, fmt.Errorf("engine frame for slot %d without slots", f.slot)
@@ -822,7 +952,11 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 					s.fail(p)
 					return nil, fmt.Errorf("unexpected or malformed HIDDEN frame (%d bytes)", len(f.payload))
 				}
-				onHidden(h)
+				if cancelled {
+					dropped = true
+				} else if err := onHidden(h); err != nil {
+					cancel()
+				}
 			case frameSpecd:
 				sd, err := parseSpecd(f.payload)
 				if err != nil || h.onSpecd == nil {

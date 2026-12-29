@@ -781,20 +781,43 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	release = engineDone(r, release)
 	defer release()
 	if !s.eng.Ready() {
 		s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")
 		return
 	}
 
-	hidden, done, err := s.eng.Point(ctx, &p.point)
+	ans := s.answers.open(s.clientOf(r))
+	if ans == nil {
+		release()
+		s.kevFail(w, r, apiAnswersFull.status, apiAnswersFull.code, apiAnswersFull.msg)
+		return
+	}
+	defer ans.close()
+	over := ans.take(8 * len(body)) // the answer's text: names and options of the request
+	vectors := 0
+	p.point.Keep = func(n int) error {
+		if over = ans.take(n); over == nil {
+			vectors += n
+		}
+		return over
+	}
+	var hidden []Hidden
+	var done *Done
+	if err = over; err == nil {
+		hidden, done, err = s.eng.Point(ctx, &p.point)
+	}
 	release() // the answer is in memory: a slow client must not hold the engine
 	if done != nil {
 		s.metrics.Decision(done, len(p.questions))
 		info.promptTokens = int(done.NPrompt)
 	}
 	if err == nil && done.Stop != stopPointed {
-		if err = ctx.Err(); err == nil {
+		if err = over; err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
 			err = errors.New("cancelled")
 		}
 	}
@@ -823,6 +846,9 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 			}
 			info.errCode = "client_closed"
 			s.metrics.Request(499)
+		case errors.Is(err, errAnswerTooLarge), errors.Is(err, errAnswersFull):
+			e := s.engineFailure(ctx, err)
+			s.kevFail(w, r, e.status, e.code, e.msg)
 		case errors.As(err, &ee) && ee.Code == errPromptLen:
 			s.kevFail(w, r, http.StatusUnprocessableEntity, "context_length_exceeded", fmt.Sprintf(
 				"the state plus a question does not fit the context (%d tokens), or the request does not fit the "+
@@ -882,6 +908,8 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 		out.num(s.kev.Temperature)
 	}
 	out.WriteString("}\n")
+	hidden = nil // not kept while a slow client reads
+	ans.give(vectors)
 	s.metrics.Request(http.StatusOK)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("server-timing", fmt.Sprintf("app;dur=%.1f", float64(time.Since(tq))/1e6))

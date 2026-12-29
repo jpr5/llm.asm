@@ -4,6 +4,7 @@ package main
 // the standard library.
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"math"
@@ -147,7 +148,15 @@ func (m *Metrics) SlotWait(secs float64) {
 	m.mu.Unlock()
 }
 
-func (m *Metrics) Write(w io.Writer) {
+// Write puts the text together first and sends it afterwards: every request of the engines
+// needs the lock, so it isn't held while a client reads.
+func (m *Metrics) Write(to io.Writer) {
+	var w bytes.Buffer
+	m.text(&w)
+	_, _ = to.Write(w.Bytes())
+}
+
+func (m *Metrics) text(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fmt.Fprintf(w, "# HELP asmllm_requests_total Chat completion and decide requests by HTTP status.\n# TYPE asmllm_requests_total counter\n")

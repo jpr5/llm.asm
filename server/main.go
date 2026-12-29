@@ -60,6 +60,7 @@ type Config struct {
 	CancelTimeout      time.Duration
 	WriteTimeout       time.Duration
 	MaxBodyBytes       int64
+	AnswerMemory       int64 // bytes that all answers together may keep (budget.go); 0: answerMemory
 	MaxMessages        int
 	DefaultMaxTokens   int
 	DefaultTemperature float64
@@ -166,7 +167,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 			return err
 		})
 	}
-	var maxBody int
+	var maxBody, answers int
 	str(&c.Listen, "listen", "LISTEN", ":8080", "listen address")
 	str(&c.EnginePath, "engine", "ENGINE_PATH", "/asm-llm", "asm-llm binary")
 	str(&c.EngineRun, "engine-run", "ENGINE_RUN", "", "runner prefix for the engine, e.g. 'qemu-aarch64 -cpu max'")
@@ -213,6 +214,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
 	num(&c.MaxConns, "max-connections", "MAX_CONNECTIONS", 2048, "open connections; one more takes the place of the one that has waited longest without a request in work")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
+	num(&answers, "answer-memory", "ANSWER_MEMORY", 0, "bytes that all answers together may keep in memory until their clients have them; one answer may take a quarter of it, or 64 MiB if that is more, and one client half (0 = 256 MiB, or an eighth of the container's memory if that is less)")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
 	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "Retry-After seconds on 503 and 429")
@@ -223,7 +225,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	dur(&c.ShutdownTimeout, "shutdown-timeout", "SHUTDOWN_TIMEOUT", 25*time.Second, "time to finish in-flight requests on SIGTERM")
 	dur(&c.StartupTimeout, "startup-timeout", "ENGINE_STARTUP_TIMEOUT", 2*time.Minute, "time for the engine to load the model; when not given, the default plus the time to read the model's files at 50 MB/s")
 	dur(&c.CancelTimeout, "cancel-timeout", "ENGINE_CANCEL_TIMEOUT", 10*time.Second, "time for the engine to stop after a cancel before it is killed")
-	dur(&c.WriteTimeout, "write-timeout", "WRITE_TIMEOUT", 30*time.Second, "time one write of an answer may wait for the client to read; after it the connection is dropped and its request cancelled")
+	dur(&c.WriteTimeout, "write-timeout", "WRITE_TIMEOUT", 30*time.Second, "time a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole answer may take beyond its time at 16 KiB a second; after it the connection is dropped and its request cancelled")
 	dur(&c.TLSReload, "tls-reload", "TLS_RELOAD", 30*time.Second, "how often the certificate and key files are checked for a change")
 	healthcheck := fs.Bool("healthcheck", false, "probe GET /readyz on the listen port and exit 0 (ready) or 1")
 
@@ -275,7 +277,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if c.TrustedProxies, err = parseProxies(proxies); err != nil {
 		return c, false, fmt.Errorf("trusted-proxies (TRUSTED_PROXIES): %v", err)
 	}
-	c.MaxBodyBytes = int64(maxBody)
+	c.MaxBodyBytes, c.AnswerMemory = int64(maxBody), int64(answers)
 	if c.ModelName == "" {
 		c.ModelName = modelNameFor(c.ModelPath)
 	}
@@ -300,6 +302,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("max-pending must be >= 0")
 	case c.MaxBodyBytes < 1024:
 		return c, false, errors.New("max-body must be >= 1024")
+	case c.AnswerMemory != 0 && c.AnswerMemory < leastAnswerMemory:
+		return c, false, fmt.Errorf("answer-memory must be 0 or >= %d", leastAnswerMemory)
 	case c.MaxMessages < 1:
 		return c, false, errors.New("max-messages must be >= 1")
 	case c.DefaultMaxTokens < 1 || c.DefaultMaxTokens > 8192:
@@ -546,6 +550,10 @@ func probe(c Config) int {
 // readTimeout: a whole request, headers and body, has arrived by then.
 const readTimeout = 60 * time.Second
 
+// maxStreams: requests side by side on one HTTP/2 connection, the number that RFC 9113 asks
+// for at least. A client with more opens another connection.
+const maxStreams = 100
+
 func newHTTPServer(cfg Config, h http.Handler, tlsConf *tls.Config, baseCtx context.Context, log *slog.Logger) *http.Server {
 	hs := &http.Server{
 		Addr:              cfg.Listen,
@@ -557,6 +565,9 @@ func newHTTPServer(cfg Config, h http.Handler, tlsConf *tls.Config, baseCtx cont
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ConnContext:       connContext,
 		TLSConfig:         tlsConf,
+		// A client that takes nothing from an HTTP/2 connection is cut off as one on HTTP/1.1
+		// is: the deadlines of its streams don't end a write to the socket.
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: maxStreams, WriteByteTimeout: cfg.WriteTimeout},
 	}
 	if tlsConf != nil {
 		hs.ErrorLog = stdlog.New(tlsErrorLog{log}, "", 0)

@@ -6107,6 +6107,10 @@ gg_walk_gm:
     call    gg_walk_lm
     PAD64
 .mu_tok:
+    cmp     qword [rel gg_pre], 9       ; inkling2: ignore_merges
+    jne     .mu_nowhole
+    call    gg_walk_whole
+.mu_nowhole:
     cmp     byte [rel gg_dry], 0
     jne     gg_walk_ret
     call    gg_tpl_compile

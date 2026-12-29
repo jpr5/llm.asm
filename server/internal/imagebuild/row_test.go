@@ -47,7 +47,7 @@ func fakeCheckout(t *testing.T) (calls func() string, run func(change func(*Row)
 case "$1" in
 version) echo amd64 ;;
 buildx) for a; do case $a in type=local,dest=*) mkdir -p "${a#type=local,dest=}"; echo engine > "${a#type=local,dest=}/asm-llm" ;; esac; done ;;
-run) for a; do case $a in *:/o) o=${a%:/o} ;; esac; done
+run) for a; do case $a in *:/o/raw.logits) o=${a%/raw.logits:/o/raw.logits} ;; esac; done
   case "$*" in *--print-tokens*) echo "GEN_TOKENS:1,2 PROMPT_TOKENS:3" >&2; echo logits > "$o/raw.logits" ;; *) echo Hello ;; esac ;;
 esac
 `, 0o755)

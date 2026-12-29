@@ -12,6 +12,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `tie verify --receipt` refuses an answer with anything beside its message that the receipt doesn't cover, and calls that could be read as others (releases up to v0.9.1).
 - **On Google Cloud's confidential GPU machine, `tie verify` takes the word that memory encryption is on from the firmware alone.**  Somebody with full rights on a machine could have written that word themselves, on a machine without encryption (releases up to v0.9.1).  The same goes for the line on Secure Boot.  Proofs of genuine machines pass as before.
 - A boot log of Google's made for it could make `tie verify` crash (releases up to v0.9.1).
+- **`tie verify --image --rerun` gives the engine out of the image one file to write into, of 256 MiB at most.**  An image from somebody you shouldn't trust could fill your disk, or keep `tie` busy long after its time was up (releases up to v0.9.1).  `tie build` runs its engine the same way.
 
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).

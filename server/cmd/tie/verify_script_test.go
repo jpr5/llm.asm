@@ -25,7 +25,7 @@ case "$1" in
 create) [ "$2" != gone ] || { echo "no such image" >&2; exit 125; }; echo cid ;;
 cp) f="$d/$(basename "$2")"; [ -e "$f" ] || [ -L "$f" ] || { echo "no such file" >&2; exit 1; }; cp -P "$f" "$3" ;;
 image) cat "$d/labels" ;;
-run) for a; do case $a in *:/o) o=${a%:/o} ;; esac; done
+run) for a; do case $a in *:/o/raw.logits) o=${a%/raw.logits:/o/raw.logits} ;; esac; done
 	[ ! -e "$d/broken" ] || { printf 'broken\033[2J\n' >&2; exit 2; }
 	case "$*" in *--raw*) printf logits > "$o/raw.logits"; echo "GEN_TOKENS:3,4" >&2; echo raw ;; *) cat "$d/chat" ;; esac ;;
 rm) ;;

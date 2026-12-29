@@ -42,6 +42,8 @@ EXACT = {
         "biases": "6ecc61ee5a22d0384365d97c8368c3eee14c63bbfdad139a4d5b28bb96bf3fcf",
         "relu": "52ba4b83166ac66ce17bddf414b095e9fa15018f0e0382b671b25cba76949a96",
         "probes": "3934c80c423fe77b0ff694197ceeae62f5507d173cd5e51fc09fceb568446367",
+        "thresholds": "472d0be5e330762fd6ca6b89dc25a1d3175654dd102f3732f421e9df23460d56",
+        "thresholds and biases": "54c26426bab4731c4ef2369dba309ff1c98b4c0480c38fd6a012dbb63e2f7c12",
         "all of version 4": "3ac8384691b749d61238c67d295fb8ea08ac921418f671a445535adea1d00f29",
         "all of version 4, the attention's output": "9ae74f90c2e0ac797ca9b3d8883e87516a9a0ede167a728f4a126076aae21f7b",
         "a vector to add": "b469da2fac8da8d6efb762fdd7bc8e7ccc142420710ab0a9543b9d8e81221f33",
@@ -60,6 +62,8 @@ EXACT = {
         "biases": "91b2fceed7ec065228aa2427b96bc3f5ecb8e7cb50f3c02478afd9402918438f",
         "relu": "a73f1f955cdfaadcf3773534232b3810803b4bcc0d286e0789b3feffccfe4653",
         "probes": "3b6f38ab518ed05e30cd9dcb049a19a84033133b362a60fc8bf51e418aac2c19",
+        "thresholds": "181e3c89eddae36bb2c39ee9a34fdc6f245703fe200bedd8e7650aeaa743f182",
+        "thresholds and biases": "f8b3d2ee157820efa14307b2e1551fb2b69e7f9c4b9452ce2ede5de356548ec6",
         "all of version 4": "9472e78b3b285eb764b23bc0ca4402e8bb21d0588b6aa404fdc52384cc3d2b1a",
         "all of version 4, the attention's output": "f66da093b88c559037a1a98319fe6b3cd8386f42d36bd566524d1241db78c316",
         "a vector to add": "80fa216abb235dfdcc7c43b6f48e21ff7866c7208b684433fa84d5013ebef29d",
@@ -82,7 +86,7 @@ def check(what, ok, info=""):
 class Steer:
     """a made-up steering: its file, and what the reference does with it"""
 
-    def __init__(self, name, layers, dim, place="out", rank=1, alpha=1.0, relu=False, probes=False, biases=False, scales=False, add=False):
+    def __init__(self, name, layers, dim, place="out", rank=1, alpha=1.0, relu=False, probes=False, biases=False, scales=False, add=False, taus=False):
         rng = np.random.default_rng(7)
         self.name, self.place, self.alpha, self.relu, self.add = name, place, alpha, relu, add
         self.meta = {"general.architecture": "controlvector", "controlvector.model_hint": "qwen3", "controlvector.layer_count": len(layers),
@@ -90,6 +94,7 @@ class Steer:
                      "glp.hook_point": PLACES[place], "glp.alpha_default": float(alpha), "glp.rank": rank, "glp.orthonormal": not add,
                      "glp.layer_ids_zero_based": ",".join(map(str, layers))}
         self.rows, self.tensors, reads = {}, {}, {}
+        tau = {l: 0.5 if i % 2 else 0.25 * i for i, l in enumerate(layers)} if taus else {}  # the file's, but for every second layer
         dir_scales = [1.0, 0.5, 1.75, 0.25][:rank] if scales else [1.0] * rank
         layer_scales = {l: 0.25 + 0.5 * i for i, l in enumerate(layers)} if scales else {}
         bias = {}
@@ -109,7 +114,7 @@ class Steer:
                 if biases:
                     bias["%d.%d" % (l, j) if rank > 1 else str(l)] = round(float(rng.standard_normal()), 3)
             b = [bias.get("%d.%d" % (l, j) if rank > 1 else str(l), 0.0) for j in range(rank)]
-            self.rows[l] = [(alpha * dir_scales[j] * layer_scales.get(l, 1.0), w[j].astype(np.float64), v[j].astype(np.float64), b[j]) for j in range(rank)]
+            self.rows[l] = [(alpha * dir_scales[j] * layer_scales.get(l, 1.0), w[j].astype(np.float64), v[j].astype(np.float64), b[j] + tau.get(l, 0.0)) for j in range(rank)]
         self.tensors.update(reads)
         if scales:
             self.meta["glp.dir_scales"] = ",".join(map(str, dir_scales))
@@ -118,6 +123,9 @@ class Steer:
             self.meta["glp.layer_biases"] = ",".join("%s:%s" % p for p in bias.items())
         if relu:
             self.meta["glp.clamp"] = "relu"
+        if taus:
+            self.meta["glp.clamp_tau"] = 0.5
+            self.meta["glp.layer_taus"] = ",".join("%d:%g" % (l, tau[l]) for i, l in enumerate(layers) if i % 2 == 0)
         self.meta["glp.content_sha256"] = hashlib.sha256(b"".join(t.tobytes() for t in self.tensors.values())).hexdigest()
 
     def hook(self, shift=0):
@@ -171,6 +179,7 @@ def main():
              Steer("the FFN's output", every[1:], dim, "ffn", alpha=1.5), Steer("the attention's output", every[1:], dim, "att", alpha=1.5),
              Steer("three directions", every, dim, rank=3), Steer("four, with scales", every, dim, rank=4, scales=True, alpha=1.5),
              Steer("biases", every, dim, biases=True), Steer("relu", every, dim, relu=True, alpha=2), Steer("probes", every, dim, probes=True),
+             Steer("thresholds", every, dim, relu=True, taus=True, alpha=2), Steer("thresholds and biases", every, dim, rank=2, relu=True, taus=True, biases=True),
              Steer("all of version 4", every, dim, rank=3, scales=True, probes=True, biases=True, relu=True, alpha=1.35),
              Steer("all of version 4, the attention's output", behind, dim, "att", rank=2, scales=True, probes=True, biases=True, relu=True, alpha=1.35),
              Steer("a vector to add", every, dim, add=True, alpha=0.5)]
@@ -179,7 +188,7 @@ def main():
         def plan(c, *more):
             f, p = os.path.join(t, "s.gguf"), os.path.join(t, "plan")
             c.write(f)
-            r = subprocess.run([a.tie, "steer", f, "--plan", p, *more], capture_output=True, text=True)
+            r = subprocess.run([a.tie, "steer", f, "--model", a.gguf, "--plan", p, *more], capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
             return p
 

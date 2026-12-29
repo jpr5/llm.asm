@@ -1,0 +1,100 @@
+[
+ {
+  "name": "v1",
+  "file": "v1.gguf",
+  "place": 0,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v1-strong",
+  "file": "v1-strong.gguf",
+  "place": 0,
+  "layers": [
+   1
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v1-ffn",
+  "file": "v1-ffn.gguf",
+  "place": 1,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v1-attention",
+  "file": "v1-attention.gguf",
+  "place": 2,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v1-layer0",
+  "file": "v1-layer0.gguf",
+  "place": 0,
+  "layers": [
+   0,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v2-rank3",
+  "file": "v2-rank3.gguf",
+  "place": 0,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v2-rank2-scales",
+  "file": "v2-rank2-scales.gguf",
+  "place": 0,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v2-layer-scales",
+  "file": "v2-layer-scales.gguf",
+  "place": 0,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v2-ffn-rank4",
+  "file": "v2-ffn-rank4.gguf",
+  "place": 1,
+  "layers": [
+   2
+  ],
+  "within": 1e-06
+ },
+ {
+  "name": "v3-fold",
+  "file": "v3-fold.gguf",
+  "place": 3,
+  "layers": [
+   1,
+   2
+  ],
+  "within": 1e-06
+ }
+]

@@ -69,11 +69,12 @@ func (s *steerFlags) read() (*steer.File, *steer.Info, error) {
 func cmdSteer(args []string) (bool, error) {
 	fs := flag.NewFlagSet("steer", flag.ExitOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: tie steer FILE [--alpha A] [--plan OUT]")
+		fmt.Fprintln(fs.Output(), "usage: tie steer FILE [--model MODEL.gguf] [--alpha A] [--plan OUT]")
 		fs.PrintDefaults()
 	}
 	var s steerFlags
 	oneVar(fs, &s.alpha, "alpha", "the strength, in place of the file's own")
+	model := oneOf(fs, "model", "the model's GGUF file: does the steering file fit it?")
 	out := oneOf(fs, "plan", "write what the engine reads (asm-llm --steer OUT)")
 	var files []string
 	for fs.Parse(args); fs.NArg() > 0; fs.Parse(args) {
@@ -87,8 +88,21 @@ func cmdSteer(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if *model != "" {
+		m, err := steer.ReadModel(*model)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", *model, err)
+		}
+		if err := f.For(m); err != nil {
+			return false, fmt.Errorf("%s: %w", s.file, err)
+		}
+	}
+	kind := f.Hint
+	if kind == "" {
+		kind = "not said"
+	}
 	fmt.Printf("sha256  %s\ncontent %s\nformat  GLP version %d\nmodel   %s, width %d%s\ndoes    %s\nalpha   %s\nlayers  %s\nmeasured as %x\n",
-		i.SHA256, i.Content, f.Version, steer.Arch, f.Width, forWhat(f.Base), f, i.Alpha, i.Layers, i.Digest())
+		i.SHA256, i.Content, f.Version, printable(kind), f.Width, forWhat(f.Base), f, i.Alpha, i.Layers, i.Digest())
 	for _, w := range f.Warnings {
 		fmt.Println("warning: " + printable(w))
 	}

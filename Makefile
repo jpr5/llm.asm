@@ -303,7 +303,7 @@ $(CHAT_SESSIONS_STAMP): | $(BUILD)
 $(BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
-$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/steerload.inc $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
+$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/steerload.inc $(SHARED_DIR)/steercheck.inc $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD)
@@ -2796,6 +2796,22 @@ test-steer: $(STEER_BIN) $(BUILD)/tie $(BUILD)/server/server $(GGUF_DIR)/gguf.js
 	$(PYTHON) tests/steer/steer_test.py --bin $(STEER_BIN) --tie $(BUILD)/tie --gguf $(GGUF_DIR)/synth-g10-f32.gguf
 	$(PYTHON) tests/steer/steer_test.py --bin $(STEER_BIN) --tie $(BUILD)/tie --gguf $(GGUF_DIR)/synth-g2-q4k.gguf
 	$(PYTHON) tests/steer/server_test.py --bin $(STEER_BIN) --server $(BUILD)/server/server --tie $(BUILD)/tie --gguf $(GGUF_DIR)/synth-g2-q4k.gguf
+
+# the two routines of steering by themselves: their arithmetic to the bit, weightless' own files and numbers, broken plans
+$(BUILD)/steer/kernel.so: tests/steer/kernel.asm tests/steer/kernel.s $(SHARED_DIR)/steer.inc $(SHARED_DIR)/steercheck.inc $(A64_DIR)/steer.inc $(A64_DIR)/steercheck.inc
+	mkdir -p $(@D)
+ifeq ($(HOST_ARCH),x86_64)
+	$(NASM) -f elf64 -I$(SHARED_DIR)/ tests/steer/kernel.asm -o $(@D)/kernel.o
+else
+	as -march=armv8.2-a+dotprod -I$(A64_DIR) -I$(SHARED_DIR) tests/steer/kernel.s -o $(@D)/kernel.o
+endif
+	objcopy -L g_steer_tab -L g_steer_flags $(@D)/kernel.o
+	ld -shared -z noexecstack -o $@ $(@D)/kernel.o
+
+.PHONY: test-steer-kernel
+STEER_SECONDS ?= 20
+test-steer-kernel: $(BUILD)/steer/kernel.so $(BUILD)/tie
+	$(PYTHON) tests/steer/kernel_test.py --lib $(BUILD)/steer/kernel.so --tie $(BUILD)/tie --seconds $(STEER_SECONDS)
 
 test-gguf-quant:
 	$(PYTHON) $(A64_DIR)/tests/gguf_quant_test.py

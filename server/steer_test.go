@@ -41,16 +41,38 @@ func steerFile(t *testing.T, alpha bool) string {
 	return f
 }
 
+// modelHead is the head of a model's GGUF file.
+func modelHead(arch string, width, layers uint32) []byte {
+	le := binary.LittleEndian
+	b := le.AppendUint64(le.AppendUint64(le.AppendUint32([]byte("GGUF"), 3), 0), 3)
+	str := func(s string) { b = append(le.AppendUint64(b, uint64(len(s))), s...) }
+	str("general.architecture")
+	b = le.AppendUint32(b, 8)
+	str(arch)
+	str(arch + ".block_count")
+	b = le.AppendUint32(le.AppendUint32(b, 4), layers)
+	str(arch + ".embedding_length")
+	return le.AppendUint32(le.AppendUint32(b, 4), width)
+}
+
 // A server that can't apply its steering, or couldn't say that it does, doesn't start.
 func TestSteerRefused(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	good, silent := steerFile(t, true), steerFile(t, false)
+	good := steerFile(t, true)
 	changed := filepath.Join(t.TempDir(), "changed.gguf")
 	b, _ := os.ReadFile(good)
 	b[len(b)-1] = 0x7f
 	os.WriteFile(changed, b[:len(b)-1], 0o644)
 	llama := filepath.Join(t.TempDir(), "llama.gguf")
-	os.WriteFile(llama, []byte("GGUF\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00general.architecture\x08\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00\x00llama"), 0o644)
+	os.WriteFile(llama, modelHead("llama", 32, 4), 0o644)
+	fits := filepath.Join(t.TempDir(), "fits.gguf")
+	os.WriteFile(fits, modelHead("qwen3", 32, 2), 0o644)
+	small := filepath.Join(t.TempDir(), "small.gguf")
+	os.WriteFile(small, modelHead("qwen3", 32, 1), 0o644)
+	wide := filepath.Join(t.TempDir(), "wide.gguf")
+	os.WriteFile(wide, modelHead("qwen3", 64, 4), 0o644)
+	cut := filepath.Join(t.TempDir(), "cut.gguf")
+	os.WriteFile(cut, modelHead("qwen3", 32, 4)[:60], 0o644)
 	for _, c := range []struct {
 		what, says string
 		cfg        Config
@@ -60,14 +82,17 @@ func TestSteerRefused(t *testing.T) {
 		{"behind the server's back, in one word", "ENGINE_ARGS", Config{SteerPath: good, EngineArgs: "--steer=/x"}},
 		{"with a draft model", "DRAFT_MODEL_PATH", Config{SteerPath: good, DraftModel: "d"}},
 		{"with a Kev head", "KEV_HEAD", Config{SteerPath: good, KevHead: "k"}},
-		{"another kind of model", "this model file is llama", Config{SteerPath: good, ModelPath: llama}},
+		{"another kind of model", `this model is "llama"`, Config{SteerPath: good, ModelPath: llama}},
+		{"a model of another width", "models of width 32, and this model's is 64", Config{SteerPath: good, ModelPath: wide}},
+		{"a model without that layer", "a direction for layer 1, and this model has the layers 0 to 0", Config{SteerPath: good, ModelPath: small}},
+		{"a model file that is cut off", "header can't be read", Config{SteerPath: good, ModelPath: cut}},
+		{"no model file", "no such file", Config{SteerPath: good, ModelPath: small + "x"}},
 		{"no such file", "no such file", Config{SteerPath: good + "x"}},
 		{"a folder", "no regular file", Config{SteerPath: filepath.Dir(good)}},
 		{"a file cut off", "cut off", Config{SteerPath: changed}},
-		{"no strength", "names no strength", Config{SteerPath: silent}},
-		{"a strength that is no number", "is no number", Config{SteerPath: good, SteerAlpha: "strong"}},
-		{"too strong", "not between", Config{SteerPath: good, SteerAlpha: "1000"}},
-		{"NaN", "not between", Config{SteerPath: good, SteerAlpha: "NaN"}},
+		{"a strength that is no number", "is no number", Config{SteerPath: good, SteerAlpha: "strong", ModelPath: fits}},
+		{"too strong", "not between", Config{SteerPath: good, SteerAlpha: "1000", ModelPath: fits}},
+		{"NaN", "not between", Config{SteerPath: good, SteerAlpha: "NaN", ModelPath: fits}},
 	} {
 		if !steerBuilt && c.cfg.SteerPath != "" && c.cfg.EngineArgs == "" {
 			c.says = "GPU engines have no steering"
@@ -123,9 +148,11 @@ func TestSteerSaid(t *testing.T) {
 		return m.Data[0], a.Receipt, engineArgvThreads(cfg, 1)
 	}
 	file := steerFile(t, true)
-	b, _ := os.ReadFile(file)
-	for alpha, want := range map[string]string{"": "1.5", "2.50": "2.5", "-0": "0"} {
-		models, receipt, argv := ask(file, alpha)
+	silent := steerFile(t, false) // it names no strength: 1
+	for _, c := range [][3]string{{file, "", "1.5"}, {file, "2.50", "2.5"}, {file, "-0", "0"}, {silent, "", "1"}} {
+		alpha, want := c[1], c[2]
+		models, receipt, argv := ask(c[0], alpha)
+		b, _ := os.ReadFile(c[0])
 		for where, in := range map[string]map[string]any{"/v1/models": models, "the receipt": receipt} {
 			i, _ := in["steering"].(map[string]any)
 			n, _ := json.Marshal(i["alpha"])

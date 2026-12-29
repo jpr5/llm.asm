@@ -27,16 +27,16 @@ import (
 )
 
 const (
-	// Arch is the one model family that the engines steer (general.architecture of the model's file).
-	Arch = "qwen3"
-
 	maxAlpha  = 100
 	maxLength = 1e6  // of a vector that isn't held to length 1: far past any use, and far from overflow
 	within    = 1e-3 // how far a product of two directions may be from 1 or 0
 )
 
 // places are where a file can ask to be applied (glp.hook_point), by their number in the engine's plan.
-var places = []string{"residual_stream_post_layer", "ffn_out_pre_residual", "attn_out_pre_residual"}
+var places = []string{"residual_stream_post_layer", "ffn_out_pre_residual", "attn_out_pre_residual", fold}
+
+// fold is the place in models that carry several copies of the residual stream: File.For and docs/STEERING.md.
+const fold = "hc_fold_pre_engram"
 
 // File is a steering file that has passed every check.
 type File struct {
@@ -45,14 +45,15 @@ type File struct {
 	Version  int
 	Add      bool // glp.mode add: h + alpha*d
 	Place    string
-	Width    int   // values in a direction: the model's width
-	Rank     int   // directions of a layer
-	Layers   []int // ascending, counted from 0
-	Clamped  bool  // glp.clamp relu: only a positive part is taken out
-	Oblique  bool  // it has probes: what is read is not what is written
+	Hint     string // the kind of model that the file is for (controlvector.model_hint), or empty
+	Width    int    // values in a direction: the model's width
+	Rank     int    // directions of a layer
+	Layers   []int  // ascending, counted from 0
+	Clamped  bool   // glp.clamp relu: only a positive part is taken out
+	Oblique  bool   // it has probes: what is read is not what is written
 	Biased   bool
-	Alpha    float32
-	HasAlpha bool     // the file names a strength (glp.alpha_default), or needs none
+	Above    bool     // the clamp has a threshold (glp.clamp_tau, glp.layer_taus)
+	Alpha    float32  // glp.alpha_default, or 1
 	Base     string   // the model that the file says it was made for; nobody has checked it
 	Warnings []string // what the format wants said and doesn't refuse
 
@@ -64,7 +65,7 @@ type row struct {
 	name
 	write, read []byte // f32, little-endian
 	scale       [2]float64
-	bias        float32
+	bias, tau   float64
 }
 
 // Read reads a file once: the bytes that are hashed are the bytes that steer.
@@ -92,7 +93,8 @@ func Read(path string) (*File, error) {
 var known = map[string]int{"general.architecture": 1, "general.alignment": 1, "controlvector.model_hint": 1, "controlvector.layer_count": 1,
 	"glp.spec_version": 1, "glp.mode": 1, "glp.hook_point": 1, "glp.derived_at": 1, "glp.rank": 1, "glp.orthonormal": 1, "glp.alpha_default": 1,
 	"glp.layer_ids_zero_based": 1, "glp.content_sha256": 1, "glp.base_model": 1, "glp.dir_scales": 2, "glp.layer_scales": 2,
-	"glp.clamp": 4, "glp.stream_convention": 4, "glp.orientation_margin": 4, "glp.layer_biases": 4, "glp.probe_sha256": 4}
+	"glp.clamp": 4, "glp.stream_convention": 4, "glp.orientation_margin": 4, "glp.layer_biases": 4, "glp.probe_sha256": 4,
+	"glp.clamp_tau": 4, "glp.layer_taus": 4}
 
 // informational are the keys that say where a file comes from and change nothing that is computed.
 var informational = []string{"glp.generator", "glp.method", "glp.contrast", "glp.structure", "glp.base_revision", "glp.validation", "glp.created",
@@ -124,8 +126,6 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 	for _, key := range k.names() {
 		since, ok := known[key]
 		switch {
-		case key == "glp.clamp_tau" || key == "glp.layer_taus":
-			return fmt.Errorf("%s: a clamp with a threshold is an experiment of the format, and not taken", key)
 		case !ok && !slices.Contains(informational, key) && !strings.HasPrefix(key, "general."):
 			return fmt.Errorf("key %q is unknown here, and it could change what the file means", key)
 		case since > f.Version && k.err == nil:
@@ -135,9 +135,7 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 	if s, ok := k.text("general.architecture"); ok && s != "controlvector" {
 		return fmt.Errorf("general.architecture is %q: a steering file has \"controlvector\"", s)
 	}
-	if s, ok := k.text("controlvector.model_hint"); ok && s != Arch {
-		return fmt.Errorf("the file is for %q models (controlvector.model_hint): only %q is steered", s, Arch)
-	} else if !ok {
+	if f.Hint, _ = k.text("controlvector.model_hint"); f.Hint == "" {
 		f.warn("the file doesn't say which kind of model it is for (controlvector.model_hint)")
 	}
 	switch s, ok := k.text("glp.mode"); {
@@ -155,8 +153,8 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 		place = places[0]
 	case !ok:
 		return errors.New("glp.hook_point is missing: the file doesn't say where its directions belong")
-	case place == "hc_fold_pre_engram":
-		return errors.New("glp.hook_point is \"hc_fold_pre_engram\": that is for models with several residual streams, and TIE steers none of those yet")
+	case place == fold && f.Version < 3:
+		return fmt.Errorf("glp.hook_point %q needs glp.spec_version 3, and this file says %d", place, f.Version)
 	case !slices.Contains(places, place):
 		return fmt.Errorf("glp.hook_point is %q: %s are taken", place, strings.Join(places, ", "))
 	}
@@ -170,15 +168,16 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 	case ok && s != "none":
 		return fmt.Errorf("glp.clamp is %q: \"none\" and \"relu\" are taken", s)
 	}
-	// a Qwen3 model has one stream of its own width: all four mean the same there
+	// a model with one stream of its own width: all four mean the same there
 	if s, ok := k.text("glp.stream_convention"); ok && !slices.Contains([]string{"single", "mean", "per_stream", "concat"}, s) {
 		return fmt.Errorf("glp.stream_convention is %q: \"single\", \"mean\", \"per_stream\" and \"concat\" are taken", s)
 	}
 	f.Base, _ = k.text("glp.base_model")
+	f.Alpha = 1
 	if v, ok := k.float("glp.alpha_default"); ok {
-		f.Alpha, f.HasAlpha = float32(v), true
-	} else if f.Add {
-		f.Alpha, f.HasAlpha = 1, true // the strength is in the vector
+		f.Alpha = float32(v)
+	} else if !f.Add { // a vector to add has its strength in it
+		f.warn("the file has no glp.alpha_default: the strength is 1 unless you give one")
 	}
 	return nil
 }
@@ -331,7 +330,10 @@ func (f *File) numbers(k *keys, _ map[name][]byte) error {
 		}
 		f.Biased = true
 	}
-	if err := f.list(k, "glp.layer_biases", maxLength, true, func(r *row, v float64) error { r.bias = float32(v); return nil }); err != nil {
+	if err := f.list(k, "glp.layer_biases", maxLength, true, func(r *row, v float64) error { r.bias = v; return nil }); err != nil {
+		return err
+	}
+	if err := f.thresholds(k); err != nil {
 		return err
 	}
 	if f.Clamped {
@@ -348,6 +350,31 @@ func (f *File) numbers(k *keys, _ map[name][]byte) error {
 		}
 		return nil
 	})
+}
+
+// thresholds: with a clamp, only what is above them is taken out. One for the file, and one for a layer goes before it.
+func (f *File) thresholds(k *keys) error {
+	set := func(r *row, v float64) error {
+		if v < 0 {
+			return fmt.Errorf("a threshold of %g for %s: under 0 it would take out what points the other way", v, r.name)
+		}
+		r.tau, f.Above = v, f.Above || v > 0
+		return nil
+	}
+	v, all := k.float("glp.clamp_tau")
+	_, some := k.text("glp.layer_taus")
+	if (all || some) && !f.Clamped {
+		return errors.New("glp.clamp_tau and glp.layer_taus go with glp.clamp \"relu\"")
+	}
+	if all && !(math.Abs(v) <= maxLength) {
+		return fmt.Errorf("glp.clamp_tau is %g: not between 0 and %g", v, float64(maxLength))
+	}
+	for i := range f.rows {
+		if err := set(&f.rows[i], v); err != nil {
+			return err
+		}
+	}
+	return f.list(k, "glp.layer_taus", maxLength, false, set)
 }
 
 // list reads "L:v,..." or, for one of several directions, "L.j:v,...". A layer that is named by its
@@ -548,9 +575,6 @@ func ParseAlpha(s string) (float32, error) {
 // At is the strength asked for, or the file's own when s is empty.
 func (f *File) At(s string) (float32, error) {
 	if s == "" {
-		if !f.HasAlpha {
-			return 0, errors.New("the file names no strength of its own")
-		}
 		return f.Alpha, nil
 	}
 	a, err := ParseAlpha(s)
@@ -597,7 +621,7 @@ func (f *File) String() string {
 	for _, p := range []struct {
 		on   bool
 		text string
-	}{{f.Clamped, "only a positive part (relu)"}, {f.Oblique, "read by probes"}, {f.Biased, "with biases"}} {
+	}{{f.Clamped && !f.Above, "only a positive part (relu)"}, {f.Above, "only what is above a threshold (relu)"}, {f.Oblique, "read by probes"}, {f.Biased, "with biases"}} {
 		if p.on {
 			s += ", " + p.text
 		}
@@ -606,7 +630,7 @@ func (f *File) String() string {
 }
 
 // Plan is what the engine reads (--steer; shared/steerload.inc and aarch64/steerload.inc have the layout).
-// Directions without strength are not in it.
+// Directions without strength are not in it, and a threshold is in the bias: read.h - b - t, as one number.
 func (f *File) Plan(alpha float32) []byte {
 	const relu, reads, add = 1, 2, 4
 	le := binary.LittleEndian
@@ -633,7 +657,7 @@ func (f *File) Plan(alpha float32) []byte {
 			left++
 		}
 		b = le.AppendUint32(le.AppendUint32(b, uint32(r.layer)), uint32(left))
-		b = le.AppendUint32(le.AppendUint32(b, math.Float32bits(r.strength(alpha))), math.Float32bits(r.bias))
+		b = le.AppendUint32(le.AppendUint32(b, math.Float32bits(r.strength(alpha))), math.Float32bits(float32(r.bias+r.tau)))
 		b = append(b, make([]byte, 16)...)
 	}
 	b = append(b, make([]byte, -len(b)&63)...)

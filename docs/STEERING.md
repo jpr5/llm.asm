@@ -72,13 +72,15 @@ For Qwen3 models without experts, on the CPU engines.  "Refused" is one plain li
 | `direction.N` | 1 | applied at layer N, counted from 0, without an offset.  F32, one dimension, all of one width |
 | `direction.0` | 1 | applied for `residual_stream_post_layer`, refused for the other places |
 | `glp.spec_version` | 1 | 1 to 4; absent is 1; others refused.  A part that is newer than the file's version is refused |
-| `glp.mode` | 1 | `project` and `add`; absent is `add`, as in llama.cpp's control vectors; others refused |
-| `glp.hook_point` | 1 | `residual_stream_post_layer`, `ffn_out_pre_residual` and `attn_out_pre_residual` applied.  `hc_fold_pre_engram` (version 3) refused: TIE steers no model with several residual streams yet.  Others refused, and a `project` file without one |
+| `glp.mode` | 1 | `project` and `add`; absent is `add`, as the format says and as in llama.cpp's control vectors, with a warning; others refused |
+| `glp.hook_point` | 1 | `residual_stream_post_layer`, `ffn_out_pre_residual` and `attn_out_pre_residual` applied.  `hc_fold_pre_engram` (version 3) is read and checked, and refused for every model that TIE steers, because they have one residual stream: [the fold](#the-fold).  Others refused, and a `project` file without one |
 | `glp.derived_at` | 1 | another place than `glp.hook_point`: a warning |
-| `glp.alpha_default` | 1 | the strength, if you give none.  Without one, `project` needs `TIE_STEER_ALPHA`; `add` has 1.  It stays a number of its own and never goes into the directions |
+| `glp.alpha_default` | 1 | the strength, if you give none.  Absent is 1, for `project` with a warning.  It stays a number of its own and never goes into the directions |
 | `glp.content_sha256` | 1 | checked if it is there |
 | `glp.layer_ids_zero_based`, `controlvector.layer_count` | 1 | have to agree with the directions |
-| `controlvector.model_hint` | 1 | has to be `qwen3`; absent is a warning |
+| `controlvector.model_hint` | 1 | has to be the model's kind (`general.architecture` of its GGUF file), in Hugging Face's or llama.cpp's spelling; absent is a warning |
+| the width, the layers | 1 | have to fit the model.  Another base model than the file names (`glp.base_model`) is a warning |
+| `general.alignment` | 1 | multiples of 8, as in GGUF |
 | `glp.rank`, `direction.N.j`, `glp.orthonormal` | 2 | up to 32 directions a layer, the same number for each.  `glp.orthonormal` has to be true, and the directions have to be: within 0.001 |
 | `glp.dir_scales`, `glp.layer_scales` | 2 | applied |
 | `glp.clamp` | 4 | `none` and `relu`; others refused |
@@ -86,13 +88,26 @@ For Qwen3 models without experts, on the CPU engines.  "Refused" is one plain li
 | `glp.orientation_margin` | 4 | every one has to be more than 0; absent with `relu` is a warning |
 | `probe.N`, `probe.N.j`, `glp.probe_sha256` | 4 | applied: one for each direction or none, W V^T = I within 0.001.  Longer than 4 is a warning |
 | `glp.layer_biases` | 4 | applied, with or without probes |
-| `glp.clamp_tau`, `glp.layer_taus` | | refused: the format calls them an experiment |
+| `glp.clamp_tau`, `glp.layer_taus` | 4 | with `relu`: only what is above the threshold is taken out.  One number for the file, and `L:t` for layers, which goes before it.  Under 0 refused, one for a single direction (`L.j:t`) too.  The format calls both an experiment and doesn't say how the two go together: this is our reading |
 | `glp.base_model`, `glp.method`, `glp.contrast`, `glp.created` and the like, `general.*` | 1 | change nothing; `tie steer` shows the base model |
 | any other key or tensor | | refused |
 
 A direction that is taken out has to have length 1, within 0.001 for its square, in version 1 too.  Every number has to be finite.  The strength times the file's scales has to stay between -100 and 100.  A direction whose strength comes out as 0 isn't applied at all.
 
 A draft model or a Kev head together with steering is refused.
+
+### The fold
+
+`hc_fold_pre_engram` is for models that carry several copies of the residual stream and mix a layer's output into them later, at a fold, like DeepSeek V4.1.  TIE reads such a file whole and checks it, and `tie steer` shows it.  No engine here applies it yet.  One that does has to do all of this, or refuse the file:
+
+1. Right after the fold, before Engram's memory goes in: `m` = the mean of the copies at the token, then every copy loses the same `alpha * (m . d) * d`.  With several directions, a clamp, biases or probes it is the sum of the terms above, read from `m`.
+2. `direction.N` belongs to the fold that takes in layer N's FFN output.  That fold runs at the start of layer N+1, and after the last layer for the last one.  There is no `direction.0`.
+3. The attention's output (`o_proj`) of the same layers loses the same directions at the same strength before it goes in.
+
+### Not in the file
+
+- **Gating** (steer only some requests, by what the prompt looks like) is something the format leaves to readers.  TIE has none: a server steers every request or none.
+- **Versions 5 and 6** (`glp.apply_scope`, `glp.preserve_norm`, a knee, gates, modulators) are proposals.  Files that use them are refused.
 
 The arithmetic is 32-bit floats, with one order of its sums on every CPU: [EXACT.md](EXACT.md#steering).
 

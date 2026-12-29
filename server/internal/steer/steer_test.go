@@ -1,6 +1,7 @@
 package steer
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -187,6 +188,141 @@ func TestVersion4(t *testing.T) {
 	}
 }
 
+// A threshold goes into the bias: one for the file, and a layer's own goes before it.
+func TestThreshold(t *testing.T) {
+	keys, tensors := whole()
+	keys = append(keys, kv{"glp.clamp_tau", tF32, float32(0.5)}, kv{"glp.layer_taus", tString, "5:2"})
+	f, err := Parse(file(3, keys, tensors))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Plan(1)
+	for i, want := range []float32{0.5, 0.5, -1.5 + 2, 0.75 + 2} {
+		if got := words(p, 64+32*i+12, 1)[0]; got != f32(want) {
+			t.Errorf("record %d has the bias %v, want %v", i, math.Float32frombits(got), want)
+		}
+	}
+	if !strings.Contains(f.String(), "above a threshold") {
+		t.Errorf("it says %q", f)
+	}
+}
+
+// general.alignment as GGUF has it: zeros between the tensors, and after the last one or not.
+func TestAlignment(t *testing.T) {
+	keys, tensors := good()
+	b := file(3, append(keys, kv{"general.alignment", tU32, uint32(1024)}), tensors)
+	i := bytes.Index(b, []byte("direction.2")) - 8
+	info, vectors := b[i:len(b)-512], b[len(b)-512:]
+	info = bytes.TrimRight(info, "\x00")
+	info = append(info, make([]byte, 6)...) // the end of the second offset, 256 -> 1024
+	le := binary.LittleEndian
+	le.PutUint64(info[len(info)-8:], 1024)
+	b = append(bytes.Clone(b[:i]), info...)
+	b = append(b, make([]byte, -len(b)&1023)...)
+	b = append(append(append(b, vectors[:256]...), make([]byte, 768)...), vectors[256:]...)
+	want, _ := Parse(file(3, keys, tensors))
+	for what, b := range map[string][]byte{"to the last value": b, "to the alignment": append(bytes.Clone(b), make([]byte, 768)...)} {
+		f, err := Parse(b)
+		if err != nil || !bytes.Equal(f.Plan(1), want.Plan(1)) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for what, b := range map[string][]byte{"half the zeros": append(bytes.Clone(b), make([]byte, 300)...), "no zeros": append(bytes.Clone(b), bytes.Repeat([]byte{1}, 768)...)} {
+		if _, err := Parse(b); err == nil || !strings.Contains(err.Error(), "after the last tensor") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// A file for a model with several copies of the residual stream is read whole, and no model with one takes it.
+func TestFold(t *testing.T) {
+	keys, tensors := good()
+	keys[4].v, keys[9].v, keys[1].v = uint32(3), "hc_fold_pre_engram", "deepseek_v41"
+	f, err := Parse(file(3, keys, tensors))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.For(&Model{Arch: "qwen3", Width: 64, Layers: 36}); err == nil || !strings.Contains(err.Error(), "several copies of the residual stream") {
+		t.Errorf("a Qwen3 model: %v", err)
+	}
+	if err := f.For(&Model{Arch: "deepseek41", Width: 64, Layers: 36}); err == nil || !strings.Contains(err.Error(), "doesn't steer that kind yet") {
+		t.Errorf("a model of that kind: %v", err)
+	}
+	if at := words(f.Plan(1), 20, 1)[0] & 0x300; at != 0x300 {
+		t.Errorf("the plan's place is %#x: an engine with one stream has to refuse it", at)
+	}
+}
+
+func TestFor(t *testing.T) {
+	is := func(hint, base string) *File {
+		keys, tensors := good()
+		keys[1].v, keys[12].v = hint, base
+		f, err := Parse(file(3, keys, tensors))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	m := Model{Arch: "qwen3", Name: "Qwen3 1.7B Instruct", Width: 64, Layers: 12}
+	for _, hint := range []string{"qwen3", "Qwen3", "qwen-3"} {
+		if err := is(hint, "").For(&m); err != nil {
+			t.Errorf("hint %q: %v", hint, err)
+		}
+	}
+	for base, warns := range map[string]int{"Qwen/Qwen3-1.7B-Instruct": 0, "Qwen/Qwen3-1.7B-Instruct-GGUF": 0, "Qwen/Qwen3-1.7B": 0, "Qwen/Qwen3-4B": 1, "someone/else": 1, "": 0} {
+		f := is("qwen3", base)
+		if err := f.For(&m); err != nil || len(f.Warnings) != warns {
+			t.Errorf("made for %q: %v, warnings %q, want %d", base, err, f.Warnings, warns)
+		}
+	}
+	for what, c := range map[string]struct {
+		hint, says string
+		m          Model
+	}{
+		"another kind":     {"llama", `the file is for "llama" models`, m},
+		"a model we don't": {"qwen3", "doesn't steer that kind yet", Model{Arch: "mamba", Width: 64, Layers: 12}},
+		"another width":    {"qwen3", "width 64, and this model's is 96", Model{Arch: "qwen3", Width: 96, Layers: 12}},
+		"too few layers":   {"qwen3", "direction for layer 11, and this model has the layers 0 to 10", Model{Arch: "qwen3", Width: 64, Layers: 11}},
+	} {
+		if err := is(c.hint, "").For(&c.m); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want %q", what, err, c.says)
+		}
+	}
+}
+
+// head is a model file's beginning, with a list of tokens between the two numbers.
+func head() []byte {
+	le := binary.LittleEndian
+	tokens := le.AppendUint64(le.AppendUint32(nil, tString), 3)
+	for range 3 {
+		tokens = append(le.AppendUint64(tokens, 2), "ab"...)
+	}
+	b := file(3, []kv{{"general.architecture", tString, "qwen3"}, {"general.name", tString, "A model"}, {"general.tags", tArray, le.AppendUint64(le.AppendUint32(nil, tU32), 0)},
+		{"qwen3.block_count", tU32, uint32(28)}, {"tokenizer.ggml.tokens", tArray, tokens}, {"qwen3.embedding_length", tU32, uint32(1024)}}, nil)
+	return b
+}
+
+func TestReadModel(t *testing.T) {
+	m, err := readModel(bufio.NewReader(bytes.NewReader(head())))
+	if err != nil || *m != (Model{"qwen3", "A model", 1024, 28}) {
+		t.Errorf("read as %+v, %v", m, err)
+	}
+	for n := range len(bytes.TrimRight(head(), "\x00")) {
+		if m, err := readModel(bufio.NewReader(bytes.NewReader(head()[:n]))); err == nil {
+			t.Fatalf("read as %+v from its first %d bytes", m, n)
+		}
+	}
+}
+
+func FuzzReadModel(f *testing.F) {
+	f.Add(head())
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if m, err := readModel(bufio.NewReader(bytes.NewReader(b))); err == nil && (m.Width <= 0 || m.Layers <= 0 || m.Arch == "") {
+			t.Errorf("read as %+v", m)
+		}
+	})
+}
+
 // A control vector from before the format, with nothing of it in it: it is added, at strength 1.
 func TestAdd(t *testing.T) {
 	v := make([]float32, 32)
@@ -297,7 +433,7 @@ func TestRefused(t *testing.T) {
 		change     change
 	}{
 		{"a model's file", "general.architecture", set("general.architecture", tString, "qwen3")},
-		{"another architecture", "controlvector.model_hint", set("controlvector.model_hint", tString, "llama")},
+		{"a hint that is no text", "controlvector.model_hint is no text", set("controlvector.model_hint", tU32, uint32(3))},
 		{"another number of layers", "layer_count is 28", set("controlvector.layer_count", tU32, uint32(28))},
 		{"a mode nobody knows", `glp.mode is "multiply"`, set("glp.mode", tString, "multiply")},
 		{"an empty mode", `glp.mode is ""`, set("glp.mode", tString, "")},
@@ -308,14 +444,16 @@ func TestRefused(t *testing.T) {
 		{"version one", "glp.spec_version is no number", set("glp.spec_version", tString, "one")},
 		{"no place", "glp.hook_point is missing", without("glp.hook_point")},
 		{"a place nobody knows", `glp.hook_point is "resid_mid"`, set("glp.hook_point", tString, "resid_mid")},
-		{"several streams", "several residual streams", both(set("glp.hook_point", tString, "hc_fold_pre_engram"), set("glp.spec_version", tU32, uint32(3)))},
+		{"several streams in version 1", "needs glp.spec_version 3", set("glp.hook_point", tString, "hc_fold_pre_engram")},
 		{"two directions a layer declared", "glp.rank 2 every layer has the directions 0 to 1", set("glp.rank", tU32, uint32(2))},
 		{"rank 0", "glp.rank is 0", set("glp.rank", tU32, uint32(0))},
 		{"rank 33", "glp.rank is 33", set("glp.rank", tU32, uint32(33))},
 		{"scales in version 1", "glp.layer_scales needs glp.spec_version 2", set("glp.layer_scales", tString, "2:0.5")},
 		{"a clamp in version 1", "glp.clamp needs glp.spec_version 4", set("glp.clamp", tString, "relu")},
 		{"a convention in version 1", "glp.stream_convention needs glp.spec_version 4", set("glp.stream_convention", tString, "mean")},
-		{"a threshold", "clamp with a threshold", set("glp.clamp_tau", tF32, float32(0))},
+		{"a threshold in version 1", "glp.clamp_tau needs glp.spec_version 4", set("glp.clamp_tau", tF32, float32(0))},
+		{"a threshold without a clamp", "go with glp.clamp", both(set("glp.spec_version", tU32, uint32(4)), set("glp.clamp_tau", tF32, float32(0)))},
+		{"layers' thresholds without a clamp", "go with glp.clamp", both(set("glp.spec_version", tU32, uint32(4)), set("glp.clamp", tString, "none"), set("glp.layer_taus", tString, "2:1"))},
 		{"a key nobody knows", `"glp.anything" is unknown`, set("glp.anything", tU32, uint32(1))},
 		{"a key of nobody", `"tokenizer.ggml.model" is unknown`, set("tokenizer.ggml.model", tString, "gpt2")},
 		{"a list", "plain numbers and texts", set("glp.layer_scales", tArray, []byte{4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})},
@@ -324,7 +462,10 @@ func TestRefused(t *testing.T) {
 		{"alpha NaN", "alpha NaN", set("glp.alpha_default", tF32, nan)},
 		{"alpha infinite", "alpha +Inf", set("glp.alpha_default", tF32, inf)},
 		{"alpha 101", "alpha 101", set("glp.alpha_default", tF32, float32(101))},
-		{"another alignment", "general.alignment is not 32", set("general.alignment", tU32, uint32(64))},
+		{"alignment 0", "general.alignment is no multiple of 8", set("general.alignment", tU32, uint32(0))},
+		{"alignment 12", "general.alignment is no multiple of 8", set("general.alignment", tU32, uint32(12))},
+		{"alignment 1 GB", "general.alignment is no multiple of 8", set("general.alignment", tU32, uint32(1<<30))},
+		{"alignment as a text", "general.alignment is no multiple of 8", set("general.alignment", tString, "32")},
 		{"another list of layers", "glp.layer_ids_zero_based", set("glp.layer_ids_zero_based", tString, "2,12")},
 		{"another content hash", "has been changed", set("glp.content_sha256", tString, strings.Repeat("0", 64))},
 		{"a hash of probes without one", "no probe is", both(set("glp.spec_version", tU32, uint32(4)), set("glp.probe_sha256", tString, strings.Repeat("0", 64)))},
@@ -396,6 +537,13 @@ func TestRefused(t *testing.T) {
 		{"a bias NaN", "not between", set("glp.layer_biases", tString, "5.0:1,5.1:nan")},
 		{"a bias in hex", "no number", set("glp.layer_biases", tString, "5.0:1,5.1:0x1p2")},
 		{"no biases", "names nothing", set("glp.layer_biases", tString, "")},
+		{"a threshold under 0", "under 0", set("glp.clamp_tau", tF32, float32(-1))},
+		{"a threshold NaN", "glp.clamp_tau is NaN", set("glp.clamp_tau", tF32, nan)},
+		{"a threshold infinite", "glp.clamp_tau is +Inf", set("glp.clamp_tau", tF32, inf)},
+		{"a layer's threshold under 0", "under 0", set("glp.layer_taus", tString, "5:-0.5")},
+		{"a direction's threshold", "names nothing", set("glp.layer_taus", tString, "5.1:0.5")},
+		{"a threshold of another layer", "names nothing", set("glp.layer_taus", tString, "4:0.5")},
+		{"a threshold twice", "twice", set("glp.layer_taus", tString, "5:0.5,5:0.5")},
 		{"a scale too few", "1 numbers for 2 directions", set("glp.dir_scales", tString, "1")},
 		{"a scale infinite", "not between", set("glp.dir_scales", tString, "1,inf")},
 		{"a scale of another layer", "names nothing", set("glp.layer_scales", tString, "4:1")},

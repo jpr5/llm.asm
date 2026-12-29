@@ -70,7 +70,7 @@ func TestSteering(t *testing.T) {
 	if f := steerFails(Verify(ev, right)); f != nil {
 		t.Errorf("the expected steering: %q", f)
 	}
-	fails("nobody expected it", Verify(ev, exp), "the model is STEERED, and nothing here says that it should be")
+	fails("nobody expected it", Verify(ev, exp), "add --steer FILE; if you only know its SHA-256, --steer-sha256 "+info.SHA256+"")
 	other := right
 	other.SteerSHA256 = hexSHA("another")
 	fails("another file expected", Verify(ev, other), "steered by the expected file")

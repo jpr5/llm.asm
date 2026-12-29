@@ -19,7 +19,6 @@ const (
 	maxTensors = 2 * 4095 // directions, and as many probes: the engines' own limit
 	maxKeys    = 256
 	maxString  = 1 << 16
-	align      = 32
 )
 
 // value is a metadata value: a text, or a number or bool as its type and bits.
@@ -182,9 +181,13 @@ func container(b []byte) (meta map[string]value, tensors map[name][]byte, width 
 		}
 		meta[k] = v
 	}
-	if v, ok := meta["general.alignment"]; ok && (v.typ != tU32 || v.bits != align) {
-		return fail("general.alignment is not %d", align)
+	align := uint64(32)
+	if v, ok := meta["general.alignment"]; ok {
+		if align = v.bits; v.typ != tU32 || align == 0 || align%8 != 0 || align > 1<<16 {
+			return fail("general.alignment is no multiple of 8 up to %d", 1<<16)
+		}
 	}
+	round := func(n uint64) uint64 { return (n + align - 1) / align * align }
 
 	at := map[name]uint64{}
 	var next uint64
@@ -216,21 +219,22 @@ func container(b []byte) (meta map[string]value, tensors map[name][]byte, width 
 		if int(w) != width {
 			return fail("%s has %d values, and the tensor before it %d", s, w, width)
 		}
-		if offset != next {
-			return fail("%s begins at %d and not at %d: the tensors lie one after the other", s, offset, next)
+		if offset != round(next) {
+			return fail("%s begins at %d and not at %d: the tensors lie one after the other", s, offset, round(next))
 		}
 		at[n] = offset
-		next += w * 4 // a multiple of the alignment
+		next = offset + w*4
 	}
-	if pad := c.take(uint64(-c.at & (align - 1))); !c.bad && len(bytes.Trim(pad, "\x00")) > 0 {
+	if pad := c.take(round(uint64(c.at)) - uint64(c.at)); !c.bad && len(bytes.Trim(pad, "\x00")) > 0 {
 		return fail("something stands between the list of tensors and the first one")
 	}
 	data := c.take(next)
 	if c.bad {
 		return nil, nil, 0, errShort
 	}
-	if c.at != len(c.b) {
-		return fail("%d bytes after the last tensor", len(c.b)-c.at)
+	rest := c.b[c.at:] // zeros up to the alignment, or nothing
+	if n := uint64(len(rest)); n > 0 && n != round(next)-next || len(bytes.Trim(rest, "\x00")) > 0 {
+		return fail("%d bytes after the last tensor", n)
 	}
 	tensors = map[name][]byte{}
 	for n, o := range at {

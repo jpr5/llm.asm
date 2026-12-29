@@ -44,12 +44,16 @@ func checkSteer(cfg *Config, log *slog.Logger) error {
 	if cfg.KevHead != "" {
 		return errors.New("TIE_STEER (-steer) and KEV_HEAD (-kev-head) don't go together: the head was made for the model as it is")
 	}
-	if arch, err := ggufArch(cfg.ModelPath); err == nil && arch != steer.Arch {
-		return errors.New("TIE_STEER (-steer) is for " + steer.Arch + " models, and this model file is " + arch)
-	}
 	f, err := steer.Read(cfg.SteerPath)
 	if err != nil {
 		return err
+	}
+	if m, err := steer.ReadModel(cfg.ModelPath); errors.Is(err, steer.ErrNoGGUF) {
+		log.Warn("steering: the model file doesn't say what kind of model it is, so that isn't compared: the engine compares the width and the layers")
+	} else if err != nil {
+		return fmt.Errorf("%s: %w", cfg.ModelPath, err)
+	} else if err := f.For(m); err != nil {
+		return fmt.Errorf("%s: %w", cfg.SteerPath, err)
 	}
 	alpha, err := f.At(cfg.SteerAlpha)
 	if err != nil {

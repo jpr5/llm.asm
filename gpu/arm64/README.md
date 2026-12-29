@@ -96,6 +96,9 @@ model (`moe.s`, "Converted rows, kept"): the first prompt that reads a matrix co
 them.  It keeps as many matrices as fit into the memory that is free after the model, 16 GiB aside, and says how much that is.  The answers are the same
 in exact mode, because the rows are the same.  No Spark has run it.
 
+8,192 more, so 8243, is fast mode with programs of its own for the experts of a prompt in Q4_K and Q5_K, as gpt-oss's: Gemma 4 26B-A4B's (its dense
+Q8_0 matrices too), Qwen3.5-35B-A3B's and Qwen3.6-35B-A3B's ([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  No Spark has run them.
+
 256 more is Nemotron's alone, under test in both modes: the rows of a prompt's experts are fetched ahead into the
 GPU's L2 cache (`moe.s`).  No Spark has run it.
 

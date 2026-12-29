@@ -114,6 +114,9 @@ align 8
 pack_table:
 %ifdef SASS_SM120
 %include "read120_rows.inc"
+; Qwen3.5's and 3.6's experts of a prompt with moe_fast.inc's kernels, all of moe_lists_args.inc's launches (down in Q4_K or Q5_K; the
+; layers with Q6_K take moe120_rows.inc's): ahead of qwen35_rows.inc's
+ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
 %endif
 %include "qwen4_rows.inc"
 %include "qwen35_rows.inc"

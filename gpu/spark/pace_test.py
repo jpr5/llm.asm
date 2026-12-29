@@ -163,6 +163,11 @@ def main():
     t.check("gpt-oss: gate and up are two matrices, the experts' sum is none", re.search(r"k_fx_glu_mx .*\n +384 x 320 .*, 4 experts a token", out) and not re.search(r"k_fx_(sum|quant).* at ", out), out)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--next"], pace.NAMES, 1)
     t.check("Gemma, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
+    rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--experts"], pace.NAMES, 6)
+    new = [{names[l["at"]] for l in m.list} & {"k_x_gs_q4kg", "k_x_gs_q80", "k_fx_glu_q4g_ge", "k_fx_q80"} for m in machines]
+    t.check("Gemma, --experts: fast mode with exact mode's products and with its own, in turn", rc == 0 and [s & {"k_x_gs_q4kg", "k_fx_glu_q4g_ge", "k_fx_q80"} for s in new[:4]] ==
+            [{"k_x_gs_q4kg"}, {"k_x_gs_q4kg", "k_fx_glu_q4g_ge", "k_fx_q80"}] * 2 and "fast mode alone" in out, (new, out))
+    t.check("... gate and up are two matrices", re.search(r"k_fx_glu_q4g_ge .*\n +1408 x 2816 .*, 8 experts a token", out), out)
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

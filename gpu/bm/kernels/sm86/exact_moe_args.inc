@@ -91,9 +91,13 @@ x_exps_n    equ $ - x_exps
 x_lists:
 %ifdef SASS_SM120
     cmp dword [rel g_arch_buf+4],'35mo' ; (Blackwell: fast mode reads Q6_K down matrices with exact
-    je .d6                              ; mode's kernels, moe120_rows.inc)
+    je .d5                              ; mode's kernels, moe120_rows.inc, or all of them with moe_fast.inc's)
     cmp dword [rel g_arch_buf+4],'4exp'
     jne .any
+    jmp .d6
+.d5:
+    call fx_on
+    jnz .y
 .d6:
     mov eax,WT_Q6_K
     call x_experts_of

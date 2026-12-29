@@ -928,11 +928,11 @@ def fast(a, work):
                                                ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5", "qwen35", (), 32, 2), ("Qwen3.5", "qwen35", (), 41, 2),
                                                ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss", "gptoss", (), 130, 1), ("gpt-oss-e", "gptoss-e", (), 21, 3),
                                                ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("gpt-oss-q8", "gptoss-q8", (), 130, 1), ("Qwen3.6", "qwen35moe", (), 9, 3),
-                                               ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3),
+                                               ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3), ("Qwen3.6", "qwen35moe", (), 130, 1), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 130, 1),
                                                ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2),
                                                ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 41, 2),
                                                ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 41, 2),
-                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 41, 2)):
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 41, 2), ("Gemma-4", "gemma4", (), 130, 1)):
         if a.only and name != a.only:
             continue
         file = os.path.join(work, "model.gguf")

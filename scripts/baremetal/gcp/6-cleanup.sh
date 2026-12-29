@@ -69,5 +69,6 @@ elif exists bucket "$BUCKET"; then
 fi
 del run
 del token
+del https
 del model-name
 echo "local results stay in $OUT/"

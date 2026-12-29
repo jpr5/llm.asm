@@ -107,13 +107,13 @@ CURL = ["curl", "-q", "-sS", "-N", "-K", "-"]           # (-q: a ~/.curlrc could
 
 def request(url, token="", body=None, seconds=20, pin="", tunnel="", times=None):
     """(status, answer). A status that is no 2xx: urllib's HTTPError. No answer: OSError. times, a dict, gets
-    the seconds until the connection stood (None if it never did) and the local port."""
-    r = subprocess.run(CURL + ["-w", "\n%{http_code} %{time_connect} %{local_port}"], input=settings(url, token, body, seconds, pin, tunnel),
+    the seconds until the connection stood (None if it never did) and in all, and the local port."""
+    r = subprocess.run(CURL + ["-w", "\n%{http_code} %{time_connect} %{time_total} %{local_port}"], input=settings(url, token, body, seconds, pin, tunnel),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     data, _, tail = r.stdout.rpartition(b"\n")
-    code, connect, port = (tail.split() + [b"0"] * 3)[:3]
+    code, connect, total, port = (tail.split() + [b"0"] * 4)[:4]
     if times is not None:
-        times.update(connect=float(connect) or None, port=int(port))
+        times.update(connect=float(connect) or None, total=float(total), port=int(port))
     if r.returncode == 90:
         raise Refused("%s has another key than the console names" % url)
     if r.returncode:

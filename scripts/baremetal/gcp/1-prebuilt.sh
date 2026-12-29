@@ -21,6 +21,7 @@
 #   EXPECTED=file      the Linux binary's answer; without it 5-http-test.sh
 #                      only asks for an answer
 #   MODEL_NAME=id      the model id /v1/models should report (not checked if empty)
+RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 IMG=${1:-}
 if [ -n "$(get image)" ]; then
@@ -33,6 +34,7 @@ if [ -z "$RUN" ]; then
 	NAME="llm-asm-bm-$RUN"
 	LABELS="rig=llm-asm-baremetal,run=$RUN"
 fi
+put https "$HTTPS"
 rm -f "$OUT/expected.txt"
 
 if [ -n "$IMG" ]; then

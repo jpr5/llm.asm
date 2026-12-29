@@ -12,4 +12,4 @@
 . "$(dirname "$0")/config.sh"
 need vm 3-launch.sh
 exec python3 "$HERE/stoptest.py" --subscription "$SUBSCRIPTION" --group "$RG" --vm "$(get vm)" \
-     --url "http://$(get ip):$HTTP_PORT" --token "$(get token)" --out "$OUT"
+     --url "$SCHEME://$(get ip):$HTTP_PORT" --token-file "$TOKEN_FILE" --out "$OUT"

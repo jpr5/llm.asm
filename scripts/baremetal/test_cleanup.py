@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else, and take a model file's name as a name: the scripts
-here (EC2), in azure/, gcp/, ../quality and ../load against stand-ins for aws, az and gcloud that keep what exists in a file. No cloud.
-Run by scripts/dist/test.sh (make test-dist)."""
+"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else, take a model file's name as a name, and give the
+image's token to the image alone: the scripts here (EC2), in azure/, gcp/, ../quality and ../load against stand-ins for aws, az and gcloud
+that keep what exists in a file, and a server on this computer. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
 import csv
 import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +28,10 @@ def opt(*n): return next((a[i + 1] for i, x in enumerate(a) if x in n and i + 1 
 for text, rc, says in s["say"]:
     if text in all: end(says, rc)
 g = s["things"]
+if "get-serial-port-output" in a or "get-boot-log" in a: end(s.get("console", ""))
+if "start-iap-tunnel" in a:
+    save(); os.execv(sys.executable, [sys.executable, os.environ["SERVER"], opt("--local-host-port").split(":")[1]] + s.get("tls", []))
+if "get-instance-view" in a: end("" if "--query" in a else '{"instanceView": {"statuses": [{"code": "PowerState/running"}]}}')
 if sys.argv[0].endswith("aws"):
     n = opt("--instance-ids", "--volume-id", "--group-id", "--image-id", "--image-ids", "--snapshot-id")
     if a[1] == "describe-images": end("snap-1\\tsnap-2") if n in g else end("(InvalidAMIID.Unavailable)", 254)
@@ -56,6 +63,7 @@ n = kind + " " + a[3].replace("gs://", "") if len(a) > 3 else ""
 if a[2] == "create":
     if n in g: end("already exists", 1)
     g[n] = {}; end()
+if "natIP" in all: end(s.get("ip", ""))
 if n not in g: end("ERROR: The resource '%s' was not found" % n, 1)
 if a[2] == "delete":
     if kind == "bucket" and any(k.startswith("object gs://" + n[7:] + "/") for k in g): end("not empty", 1)
@@ -108,7 +116,8 @@ class Rig(unittest.TestCase):
     def run_(self, d, script, *a, ok=True, **env):
         e = dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], CLOUD=self.t + "/cloud", **self.env, **env)
         p = subprocess.run(["sh", d + "/" + script, *a], env=e, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+        if ok is not None:
+            self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
         return p.stdout + p.stderr
 
 
@@ -356,6 +365,187 @@ printf '#!/bin/sh\\ncat "$2"\\n' > build/a64/fast/asm-llm; chmod +x build/a64/fa
         for k in ("MODEL_KEY", "MODEL_NAME"):
             self.assertIn("control character", self.run_(d, "1-upload-source.sh", ok=False, BUCKET="b", LAUNCH="false", **{k: "in/x\ntoken=\ny"}))
         self.assertEqual(self.get()["calls"], [])
+
+
+SERVER = """import http.server, json, os, ssl, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        token = self.headers.get("Authorization", "")
+        with open(os.environ["HEARD"], "a") as f:
+            f.write(json.dumps([self.path, token, body]) + "\\n")
+        def say(code, text, *h):
+            self.send_response(code)
+            for k, v in h: self.send_header(k, v)
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text.encode())
+        to = os.environ.get("ELSEWHERE")
+        if to: say(302, "", ("Location", to))
+        elif self.path == "/healthz": say(200, "ok")
+        elif token != "Bearer s3cret": say(401, "{}")
+        elif self.path == "/v1/models": say(200, '{"data":[{"id":"m"}]}')
+        elif self.path == "/v1/chat/completions" and json.loads(body).get("stream"): say(200, "data: [DONE]\\n")
+        elif self.path == "/v1/chat/completions": say(200, json.dumps({"choices": [{"message": {"content": "Hi"}, "finish_reason": "stop"}], "usage": {}}))
+        else: say(200, '{"request": "stop", "action": "poweroff", "nic": 1}')
+    do_POST = do_GET
+    def log_message(self, *a): pass
+try: s = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+except OSError as e: time.sleep(2); sys.exit("port: %s" % e)       # (as slow to say so as gcloud)
+if sys.argv[2:]:
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(*sys.argv[2:4]); s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
+"""
+
+
+class Requests(Rig):
+    """the token goes to the image, over the connection that it should, and is on no command line"""
+
+    def setUp(self):
+        super().setUp()
+        with open(self.t + "/server.py", "w") as f:
+            f.write(SERVER)
+        for n in ("curl", "python3"):       # the programs themselves, with a list of their command lines
+            with open(self.t + "/bin/" + n, "w") as f:
+                f.write('#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\nexec %s "$@"\n' % (self.t, shlex.quote(shutil.which(n))))
+            os.chmod(self.t + "/bin/" + n, 0o755)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.heard = self.t + "/heard"
+        open(self.heard, "w").close()
+        self.env = dict(self.env, SERVER=self.t + "/server.py", HEARD=self.heard, PIN_WAIT="0", TUNNEL_WAIT="1", TUNNEL_PORT=str(self.port))
+
+    def tls(self):
+        """a key and its certificate -> (their files, the number that the console names)"""
+        k, c = self.t + "/key.pem", self.t + "/cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=x"],
+                       check=True, stderr=subprocess.DEVNULL)
+        p = subprocess.run("openssl x509 -in %s -noout -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256" % shlex.quote(c),
+                           shell=True, check=True, capture_output=True, text=True)
+        return [c, k], p.stdout.split()[-1]
+
+    def serve(self, *tls, port=None, **env):
+        p = subprocess.Popen([sys.executable, self.t + "/server.py", str(port or self.port), *tls], env=dict(os.environ, HEARD=self.heard, **env))
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port or self.port)) == 0:
+                    return p
+            time.sleep(0.05)
+        self.fail("no server")
+
+    def machine(self, cloud, **state):
+        self.cloud = cloud
+        d = self.rig("one")
+        for k, v in dict({"run": "r1", "token": "s3cret", "model-name": "m", "instance": "i-1", "vm": "v", "rg": "g", "rg-run": "1",
+                          "ip": "" if cloud == "gcp" else "127.0.0.1"}, **state).items():
+            with open(d + "/.state/" + k, "w") as f:
+                f.write(v + "\n")
+        return d
+
+    def requests(self):
+        with open(self.heard) as f:
+            return [json.loads(x) for x in f]
+
+    def tokens(self):
+        return [r for r in self.requests() if "s3cret" in r[1]]
+
+    def no_command_line(self):
+        with open(self.t + "/argv") as f:
+            self.assertNotIn("s3cret", f.read())
+        self.assertFalse([c for c in self.get()["calls"] if "s3cret" in c])
+
+    def test_google(self):
+        files, key = self.tls()
+        for tls, state in ((files, {"https": "1"}), ([], {})):
+            self.change(tls=tls, console="tls: the key's SHA-256: %s\nhttp: listening\n" % key, things={"instance i-1": {}})
+            d = self.machine("gcp", **state)
+            for script, *a in (["5-http-test.sh"], ["9-soak.sh", "8"], ["7-stop.sh"]):
+                before = len(self.tokens())
+                self.run_(d, script, *a, PROJECT="p", HTTPS=state.get("https", "0"))
+                self.assertGreater(len(self.tokens()), before, script)
+            self.no_command_line()
+            shutil.rmtree(self.t + "/one")
+
+    def test_azure(self):
+        files, key = self.tls()
+        for tls, state in ((files, {"https": "1"}), ([], {})):
+            self.change(console="tls: the key's SHA-256: %s\nhttp: listening\n" % key)
+            p = self.serve(*tls)
+            d = self.machine("azure", **state)
+            for script in ("5-http-test.sh", "7-stop-test.sh"):
+                before = len(self.tokens())
+                self.run_(d, script, SUBSCRIPTION="s", MODEL_NAME="m", HTTP_PORT=str(self.port), HTTPS=state.get("https", "0"))
+                self.assertGreater(len(self.tokens()), before, script)
+            self.no_command_line()
+            p.kill()
+            p.wait()
+            shutil.rmtree(self.t + "/one")
+
+    def test_amazon(self):
+        self.serve()
+        d = self.machine("")
+        with open(d + "/out/expected.txt", "w") as f:
+            f.write("Hi\n")
+        self.run_(d, "5-http-test.sh", BUCKET="b", LAUNCH="false", HTTP_PORT=str(self.port))
+        self.assertEqual(len(self.tokens()), 3)
+        self.no_command_line()
+
+    def test_another_key(self):
+        """whoever answers with another key than the console's hears no token, and nobody does while no key is known"""
+        files, _ = self.tls()
+        self.serve(*files)
+        for console in ("tls: the key's SHA-256: %064x\nhttp: listening\n" % 1, "http: listening\n"):
+            self.change(console=console, ip="127.0.0.1", things={"instance i-1": {}})
+            for cloud, scripts in (("gcp", ("5-http-test.sh", "9-soak.sh", "7-stop.sh")), ("azure", ("5-http-test.sh",))):
+                d = self.machine(cloud, https="1", ip="127.0.0.1")
+                for script in scripts:
+                    self.run_(d, script, ok=None, PROJECT="p", SUBSCRIPTION="s", HTTP_PORT=str(self.port), HTTPS="1")
+                shutil.rmtree(self.t + "/one")
+        self.assertEqual(self.tokens(), [])
+
+    def test_https_stays_https(self):
+        """a step that is run without HTTPS=1 goes by what the image was made with"""
+        files, key = self.tls()
+        self.change(tls=files, console="tls: the key's SHA-256: %s\nhttp: listening\n" % key)
+        d = self.machine("gcp", https="1")
+        self.run_(d, "5-http-test.sh", PROJECT="p")
+        self.assertIn("made with HTTPS=1", self.run_(d, "5-http-test.sh", ok=False, PROJECT="p", HTTPS="0"))
+
+    def test_somebody_elses_port(self):
+        """a program that sits on the tunnel's port gets no token and no prompt; one that comes when the tunnel has died neither"""
+        self.serve()
+        self.change(things={"instance i-1": {}})
+        d = self.machine("gcp")
+        for script in ("5-http-test.sh", "9-soak.sh"):
+            self.assertIn("no IAP tunnel", self.run_(d, script, ok=False, PROJECT="p"))
+        self.assertEqual(self.requests(), [])
+        tunnel = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (tunnel.kill(), tunnel.wait()))
+        rig = [sys.executable, os.path.join(HERE, "rig.py"), "ask", d + "/.state/token", self.t + "/o", "5", "/v1/models"]
+        p = subprocess.run(rig, env=dict(os.environ, RIG_URL="http://127.0.0.1:%d" % self.port, RIG_TUNNEL="%d %d" % (self.port, tunnel.pid)),
+                           capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout, self.requests()), (1, "000\n", []), p.stderr)
+
+    def test_a_number_that_is_another_programs_now(self):
+        p = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        d = self.machine("gcp", **{"tunnel-pid": str(p.pid)})
+        self.run_(d, "6-cleanup.sh", PROJECT="p")
+        self.assertIsNone(p.poll())
+
+    def test_a_redirect(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            other = s.getsockname()[1]
+        self.serve(ELSEWHERE="http://127.0.0.1:%d/v1/models" % other)
+        self.serve(port=other)
+        u = "http://127.0.0.1:%d/v1/models" % self.port
+        for m, call in (("rig", "rig.request(%r, 's3cret')"), ("coldstart", "coldstart.http(%r, 's3cret')")):
+            p = subprocess.run([sys.executable, "-c", "import %s; %s" % (m, call % u)], cwd=HERE, capture_output=True, text=True)
+            self.assertIn("HTTP Error 302", p.stderr)
+        self.assertEqual(len(self.tokens()), 2)
 
 
 if __name__ == "__main__":

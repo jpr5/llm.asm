@@ -62,6 +62,7 @@ t2a-*|c3-*|c3d-*) DISK=pd-balanced NIC_TYPE=GVNIC ;;
 esac
 need_tool gcloud "the Google Cloud CLI"
 need_tool openssl
+[ -n "$EXTERNAL_IP" ] || need_tool python3
 export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT" CLOUDSDK_CORE_DISABLE_PROMPTS=1
 N="$(safe "$PROJECT")-boot-$(date +%s)-$(openssl rand -hex 6)"      # (jobs on several runners start at one second)
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
@@ -121,16 +122,17 @@ if [ -n "$EXTERNAL_IP" ]; then
 else
 	# IAP does not know a new instance at once and refuses while nothing
 	# listens: the tunnel is opened again until the port answers
-	URL="$SCHEME://localhost:$TUNNEL_PORT"
+	URL="$SCHEME://127.0.0.1:$TUNNEL_PORT"
 	END=$(( $(date +%s) + ${WAIT:-600} ))
 	LOG=$(mktemp "${TMPDIR:-/tmp}/iap.XXXXXX")
 	while :; do
-		gcloud compute start-iap-tunnel "$N" "$PORT" --local-host-port "localhost:$TUNNEL_PORT" \
+		gcloud compute start-iap-tunnel "$N" "$PORT" --local-host-port "127.0.0.1:$TUNNEL_PORT" \
 			--zone "$ZONE" --project "$GCP_PROJECT" > "$LOG" 2>&1 &
 		TPID=$!
 		i=0
 		while [ $i -lt 20 ] && kill -0 "$TPID" 2>/dev/null; do
-			if curl -sk -m 5 -o /dev/null "$URL/healthz"; then break 2; fi
+			# (the tunnel itself has to hold the port, not another program of this computer)
+			if python3 "$REPO/scripts/baremetal/rig.py" owns "$TUNNEL_PORT" "$TPID" && curl -sk -m 5 -o /dev/null "$URL/healthz"; then break 2; fi
 			i=$((i + 1)); sleep 3
 		done
 		kill "$TPID" 2>/dev/null || true; wait "$TPID" 2>/dev/null || true; TPID=""

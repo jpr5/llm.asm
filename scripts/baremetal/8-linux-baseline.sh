@@ -48,10 +48,10 @@ aws ec2 terminate-instances --instance-ids "$BAKE" >/dev/null
 del linux-bake
 
 # ---- 2. the same timings (no token: the Go server has none) ----
-python3 "$HERE/coldstart.py" launch --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
-    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --token "" --tag "llm-asm-linux-$RUN"
-python3 "$HERE/coldstart.py" restart --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
-    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --token "" --tag "llm-asm-linux-$RUN"
+TOKEN="" python3 "$HERE/coldstart.py" launch --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
+    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --tag "llm-asm-linux-$RUN"
+TOKEN="" python3 "$HERE/coldstart.py" restart --label linux --type "$TYPE" --ami "$LAMI" --sg "$SG" --port 8080 \
+    --prompt "$PROMPT" --tokens "$MAX_TOKENS" -n "$N" --csv "$CSV" --tag "llm-asm-linux-$RUN"
 
 # ---- 3. throughput and memory on one more instance ----
 ID=$(aws ec2 run-instances --image-id "$LAMI" --instance-type "$TYPE" --security-group-ids "$SG" \
@@ -63,11 +63,11 @@ aws ec2 wait instance-running --instance-ids "$ID"
 IP=$(aws ec2 describe-instances --instance-ids "$ID" \
      --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
 URL="http://$IP:8080"
-python3 "$HERE/coldstart.py" url --label linux --type "$TYPE" --url "$URL" --csv "$OUT/coldstart-warmup.csv" \
-    --prompt "$PROMPT" --tokens 8 --token ""
+TOKEN="" python3 "$HERE/coldstart.py" url --label linux --type "$TYPE" --url "$URL" --csv "$OUT/coldstart-warmup.csv" \
+    --prompt "$PROMPT" --tokens 8
 T=$(curl -fsS -m 5 "http://$IP:8081/threads" || echo "?")
-python3 "$HERE/coldstart.py" bench --label linux --type "$TYPE" --url "$URL" --prompt "$PROMPT" \
-    --tokens 256 -n "$N" --csv "$CSV" --token "" --threads "$T"
+TOKEN="" python3 "$HERE/coldstart.py" bench --label linux --type "$TYPE" --url "$URL" --prompt "$PROMPT" \
+    --tokens 256 -n "$N" --csv "$CSV" --threads "$T"
 sleep 6
 curl -fsS -m 5 "http://$IP:8081/meminfo" > "$OUT/linux-meminfo-$TYPE.txt" || true
 aws ec2 terminate-instances --instance-ids "$ID" >/dev/null

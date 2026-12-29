@@ -12,15 +12,15 @@
 . "$(dirname "$0")/config.sh"
 need instance 3-launch.sh
 INST=$(get instance)
-AUTH="Authorization: Bearer $(get token)"
 F="$OUT/stop-console-$INST.txt"
 EV="$OUT/stop-event.json"
 rm -f "$EV"
 
 WAITER=""
-if tunnel_open; then
-	echo "source: $(curl -s -m 10 -H "$AUTH" "$URL/v1/internal/power" || echo '(no answer)')"
-	curl -s -m 600 -H "$AUTH" -o "$EV" "$URL/v1/internal/power/event" &
+if tunnel_open && console_pin; then
+	code=$(ask "$OUT/power.json" 10 /v1/internal/power)
+	echo "source: $(if [ "$code" = 200 ]; then cat "$OUT/power.json"; else echo "(no answer: $code)"; fi)"
+	ask_exec "$TOKEN_FILE" "$EV" 600 /v1/internal/power/event >/dev/null &
 	WAITER=$!
 	sleep 1
 else
@@ -53,11 +53,12 @@ gcloud compute instances start "$INST" --zone "$ZONE"
 IP=$(gcloud compute instances describe "$INST" --zone "$ZONE" \
      --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
 put ip "$IP"
+PIN=""          # (the image makes a new key when it starts; /healthz goes without the token)
 i=0
 ok=0
 if tunnel_open; then
 	while [ "$i" -lt 60 ]; do
-		if [ "$(curl -s -m 3 "$URL/healthz" || true)" = ok ]; then ok=1; break; fi
+		if [ "$(anon "$OUT/healthz.txt" 3 /healthz 2>/dev/null)" = 200 ] && [ "$(cat "$OUT/healthz.txt")" = ok ]; then ok=1; break; fi
 		i=$((i + 1))
 		sleep 2
 	done

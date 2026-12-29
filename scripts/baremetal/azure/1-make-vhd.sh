@@ -20,6 +20,7 @@
 # start with token= in it. LICENSES_DIR=dir puts dir's files (BUILD.JSON: the
 # measured build manifest) in \LICENSES; with BUILD=docker it must be inside
 # the repository.
+RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 if [ "$CVM" = 1 ]; then
 	[ -z "${TOKEN_FROM:-}" ] || [ "$TOKEN_FROM" = metadata ] || { echo "CVM=1 takes the token from the user data only" >&2; exit 1; }
@@ -29,6 +30,7 @@ IMG=${1:-}
 
 RUN=$(new_run)
 put run "$RUN"
+put https "$HTTPS"
 put token-from "${TOKEN_FROM:-}"
 
 if [ -n "$IMG" ]; then

@@ -39,3 +39,43 @@ model_link() {
 mount_of() { printf 'type=bind,"source=%s",target=%s,readonly' "$(printf '%s' "$1" | sed 's/"/""/g')" "$2"; }
 
 sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -c 1-64; }
+
+# ---- requests to the image. Only ask sends the token (rig.py has the rules) ----
+URL="" SCHEME=http PIN="" TUNNEL=""
+TOKEN_FILE="$STATE/token"
+
+# transport: SCHEME and HTTP_PORT. HTTPS=1 is an image with HTTPS of its own, as the released ones are from
+# v0.9.0 on. Whoever makes the image (RIG_FRESH) writes it down, and the later steps go by that
+transport() {
+	_h=""
+	[ -n "${RIG_FRESH:-}" ] || _h=$(get https)
+	: "${HTTPS:=${_h:-0}}"
+	[ -z "$_h" ] || [ "$_h" = "$HTTPS" ] || { echo "HTTPS=$HTTPS, but this run's image was made with HTTPS=$_h" >&2; exit 1; }
+	case $HTTPS in
+	0) SCHEME=http; : "${HTTP_PORT:=8080}" ;;
+	1) SCHEME=https; : "${HTTP_PORT:=8443}" ;;
+	*) echo "HTTPS is 0 or 1" >&2; exit 1 ;;
+	esac
+}
+
+# console_pin: PIN from the machine's console, where the image names the key of its HTTPS and only the cloud
+# account reads it. 1 if there is none: then no request can have the token
+console_pin() {
+	[ "$SCHEME" = https ] || return 0
+	for _ in 1 2 3 4 5 6 7 8; do
+		PIN=$("$HERE/4-console.sh" 1 | python3 "$RIGS/rig.py" console-key)
+		[ -z "$PIN" ] || return 0
+		sleep "${PIN_WAIT:-15}"
+	done
+	echo "FAIL the console names no key" >&2
+	return 1
+}
+
+# ask OUT SECONDS PATH [BODY]: a request with the token; prints the status (000: none), the answer is in OUT.
+# anon: the same without the token
+ask_exec() {
+	export RIG_URL="$URL" RIG_PIN="$PIN" RIG_TUNNEL="$TUNNEL" RIG_BODY="${5:-}"
+	exec python3 "$RIGS/rig.py" ask "$1" "$2" "$3" "$4"
+}
+ask() { ( ask_exec "$TOKEN_FILE" "$@" ) || :; }
+anon() { ( ask_exec "" "$@" ) || :; }

@@ -6,6 +6,7 @@
 # workstation. A second run keeps the run id and replaces the source, until
 # 2-make-image.sh has made the image from it.
 #   MODEL=/path/to/model.asmbin   needed until the model is in the bucket
+RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 
 if [ -n "$(get image)" ]; then
@@ -17,6 +18,7 @@ if [ -z "$RUN" ]; then
 	GS="gs://$BUCKET/$PREFIX/$RUN"
 fi
 [ -n "$(get token)" ] || put token "$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 24)"
+put https "$HTTPS"
 put token-from "${TOKEN_FROM:-}"
 
 ensure_bucket

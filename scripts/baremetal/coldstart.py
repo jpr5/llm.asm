@@ -52,13 +52,25 @@ def aws(*args):
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib takes the token along to wherever a redirect leads, over plain HTTP too.  An answer that is one is an error."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+urlopen = urllib.request.build_opener(NoRedirect).open
+
+
 def http(url, token=None, body=None, timeout=2.0):
+    if token and not url.startswith("http://"):
+        raise SystemExit("coldstart.py: %s: no key is known for it, the token stays here" % url)
     req = urllib.request.Request(url, data=body)
     if token:
         req.add_header("Authorization", "Bearer " + token)
     if body is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urlopen(req, timeout=timeout) as r:
         return r.status, r.read()
 
 
@@ -380,7 +392,6 @@ def main():
     ap.add_argument("--tag", default="llm-asm-coldstart")
     ap.add_argument("--url", help="bench / url: http://host:port")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--token", default=os.environ.get("TOKEN", ""))
     ap.add_argument("--prompt", default="Explain how a CPU cache works in 3 concise sentences.")
     ap.add_argument("--tokens", type=int, default=48)
     ap.add_argument("--threads", default="")
@@ -395,6 +406,7 @@ def main():
                     help="restart: seconds to wait for a reboot to happen and come back")
     ap.add_argument("--csv", required=True, help="appended to; header written when new")
     args = ap.parse_args()
+    args.token = os.environ.get("TOKEN", "")      # not an option: others can read a command line
     new = not os.path.exists(args.csv)
     if not new:                                 # a file with other columns is kept aside
         with open(args.csv, newline="") as f:

@@ -292,7 +292,7 @@ cb_send:
         cmp     x0, #RC_YIELDED
         b.eq    2f
         cmp     x0, #RC_TESTING
-        b.ne    9f
+        b.ne    8f
 2:      ldr     x9, =160000000
         cmp     x19, x9
         b.hi    9f
@@ -304,8 +304,28 @@ cb_send:
         b.lo    3b
         lsl     x19, x19, #1
         b       1b
+8:      ADRL    x9, tpm_bye                     // a TPM that answers is told before the machine
+        cmn     x0, #1                          // stops, one that doesn't isn't waited for then
+        csel    x9, xzr, x9, eq
+        ADRL    x10, g_power_bye
+        str     x9, [x10]
 9:      LEAVE
         .size cb_send, . - cb_send
+
+// tpm_bye(): TPM2_Shutdown(CLEAR), the last command before a power-off or a restart of ours. A TPM
+// that isn't told takes the next start for one after a power cut
+        .type tpm_bye, %function
+tpm_bye:
+        stp     x29, x30, [sp, #-16]!
+        mov     w0, #0x8001
+        mov     w1, #0x145                      // Shutdown
+        bl      cb_start
+        mov     w0, #0                          // TPM_SU_CLEAR
+        bl      cb_u16
+        bl      cb_send
+        ldp     x29, x30, [sp], #16
+        ret
+        .size tpm_bye, . - tpm_bye
 
 // rsp_u16(x0 = offset) -> w0: a big-endian field of the copied response; the caller
 // checks the bounds

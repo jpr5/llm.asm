@@ -67,7 +67,7 @@
 
         .text
         .global power_init, power_poll, power_request, power_expired, power_late, power_off
-        .global power_json, scan_table, g_power_at, g_power_cut
+        .global power_json, scan_table, g_power_at, g_power_cut, g_power_bye
 
 // memfind(x0 = start, x1 = end, x2 = pattern, x3 = length) -> x0 = match or 0
 // Clobbers x9-x13.
@@ -813,7 +813,10 @@ power_off:
         ldr     x9, =20000000
         cmp     x0, x9
         b.lo    3b
-        ldr     x0, =0x84000008                 // SYSTEM_OFF
+        LDG     x9, g_power_bye
+        cbz     x9, 6f
+        blr     x9                              // (tpm.s)
+6:      ldr     x0, =0x84000008                 // SYSTEM_OFF
         cbz     x20, 4f
         ldr     x0, =0x84000009                 // SYSTEM_RESET
 4:      bl      psci_call
@@ -867,6 +870,7 @@ g_sleep_pin:    .quad 0
 g_sleep_reset:  .quad 0                         // 1: the sleep button reboots
 g_power_why:    .quad 0                         // WHY_* of the request
 g_power_reset:  .quad 0                         // 1: reset instead of power off
+g_power_bye:    .quad 0                         // who wants to know before that, or 0: the TPM's driver, once it has one
 g_power_last:   .quad 0
 g_power_other:  .quad 0                         // event register reads without the power bit, counted
 g_power_grace:  .quad 0

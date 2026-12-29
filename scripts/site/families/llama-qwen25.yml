@@ -125,8 +125,8 @@ container:
       - "For another file, put its name and URL from [Build it yourself](#source) in place of the Llama ones."
       - "We ran a mounted Qwen2.5 file this way on an ARM64 host (Docker on an Apple silicon Mac). This exact command, and x86-64, have not been run."
   vm:
-    size: Standard_D4ps_v5
-    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
+    size: Standard_D4ps_v7
+    desc: Microsoft Cobalt 200 (Arm), 4 vCPU, 16 GiB
     speed: Speed not measured on Azure.
   ec2:
     size: c8g.4xlarge

@@ -69,9 +69,9 @@ container:
     memory: 8
     speed: We measured 20.8 s for one request here (the first after start). On a c7a.4xlarge (AMD EPYC, 16 vCPU) a request takes 4.7 s (median).
   vm:
-    size: Standard_D4ps_v5
-    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
-    speed: "This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and Kev is slow on it: we measured 5.6 s per request here (median of 3), where a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms. Use 16 vCPU for real use, and ask Azure to raise the vCPU limit first."
+    size: Standard_D4ps_v7
+    desc: Microsoft Cobalt 200 (Arm), 4 vCPU, 16 GiB
+    speed: "Kev not measured on this size. It is slow on 4 vCPU: on the older Standard_D4ps_v5 (Ampere Altra, 4 vCPU) we measured 5.6 s per request (median of 3), where a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms. Use 16 vCPU for real use, and ask Azure to raise the vCPU limit first."
   ec2:
     size: c8g.4xlarge
     desc: AWS Graviton4, 16 vCPU, 32 GiB

@@ -54,9 +54,9 @@ container:
   docker_gotchas:
     - "Give it at least 6 GB of memory: the model alone takes about 3.8 GB."
   vm:
-    size: Standard_D4ps_v5
-    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
-    speed: "Not measured on Azure. This is the smallest Arm VM a new Azure subscription can start (4 vCPU per region by default). A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 59.7 tok/s; use 16 vCPU if you can."
+    size: Standard_D4ps_v7
+    desc: Microsoft Cobalt 200 (Arm), 4 vCPU, 16 GiB
+    speed: "Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 59.7 tok/s; use 16 vCPU if you can."
   ec2:
     size: c8g.4xlarge
     desc: AWS Graviton4, 16 vCPU, 32 GiB

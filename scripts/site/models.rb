@@ -147,15 +147,15 @@ class Page
   end
 
   # An Azure VM size counts against two vCPU quotas in its region: the regional
-  # total (`cores`) and its size family; a new subscription gets 4 of each.
-  # Standard_E8ps_v5 -> 8 vCPU, standardEPSv5Family.
+  # total (`cores`) and its size family.
+  # Standard_E8ps_v7 -> 8 vCPU, StandardEpsv7Family.
   def azure_quota_note(size)
-    size =~ /\AStandard_([A-Z])(\d+)([a-z]+)_v5\z/ or abort "#{f['slug']}: no quota family known for #{size}"
-    vcpu, fam = $2.to_i, "standard#{$1}#{$3.upcase}v5Family"
+    size =~ /\AStandard_([A-Z])(\d+)([a-z]+)_v7\z/ or abort "#{f['slug']}: no quota family known for #{size}"
+    vcpu, fam = $2.to_i, "Standard#{$1}#{$3}v7Family"
     scope = '/subscriptions/$SUB/providers/Microsoft.Compute/locations/westus2'
-    base = "#{size} counts against two vCPU quotas in westus2: Total Regional vCPUs (`cores`) and its family, `#{fam}`. A new subscription gets 4 of each; `az vm list-usage --location westus2 -o table` shows them."
-    return "#{base} A bigger size, or a second VM, needs more: Portal, Quotas, Compute." if vcpu <= 4
-    "#{base} This size needs both raised to #{vcpu}: in the Portal under Quotas, Compute (region West US 2), or with " \
+    base = "#{size} counts against two vCPU quotas in westus2: Total Regional vCPUs (`cores`) and its family, `#{fam}`. Each must have #{vcpu} free; `az vm list-usage --location westus2 -o table` shows yours."
+    return "#{base} If one has less, raise it: Portal, Quotas, Compute." if vcpu <= 4
+    "#{base} If one has less, raise it to #{vcpu}: in the Portal under Quotas, Compute (region West US 2), or with " \
       "`az quota update --resource-name #{fam} --scope #{scope} --limit-object value=#{vcpu} --resource-type dedicated` " \
       "and the same with `--resource-name cores`, where `SUB=$(az account show --query id -o tsv)` (once per subscription first: `az provider register --namespace Microsoft.Quota`)."
   end
@@ -306,18 +306,16 @@ class Page
     if c['vm']
       out << {
         'id' => 'azure-vm', 'title' => 'Azure ARM VM running the container', 'status' => c['vm_status'] || 'untested',
-        'text' => "An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM. It answers with HTTPS on port 8443. That port and SSH are open to your address only.",
+        'text' => "An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM. It answers with HTTPS on port 8443, which is open to your address only.",
         'code' => (cloud_init + [
           'az group create --name tie-rg --location westus2',
           'az vm create --resource-group tie-rg --name tie \\',
-          "  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size #{c['vm']['size']} \\",
-          '  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys' + (c['disk_gb'] ? ' \\' : ''),
+          "  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size #{c['vm']['size']} --disk-controller-type NVMe \\",
+          '  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys --nsg-rule NONE' + (c['disk_gb'] ? ' \\' : ''),
           (c['disk_gb'] ? "  --os-disk-size-gb #{disk}" : nil),
-          'az vm open-port --resource-group tie-rg --name tie --port 8443',
-          '# 8443 and SSH from your address only; az vm create named the NSG tieNSG',
-          'az network nsg rule update -g tie-rg --nsg-name tieNSG -n open-port-8443 \\',
-          '  --source-address-prefixes $(curl -s https://checkip.amazonaws.com)/32',
-          'az network nsg rule update -g tie-rg --nsg-name tieNSG -n default-allow-ssh \\',
+          '# 8443 from your address only; az vm create named the NSG tieNSG',
+          'az network nsg rule create -g tie-rg --nsg-name tieNSG -n open-port-8443 --priority 900 \\',
+          '  --protocol Tcp --destination-port-ranges 8443 \\',
           '  --source-address-prefixes $(curl -s https://checkip.amazonaws.com)/32',
           'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)',
           'rm cloud-init.yaml tie.key',
@@ -329,8 +327,9 @@ class Page
           azure_quota_note(c['vm']['size']),
           "`SkuNotAvailable` means the size isn't offered in that region: `az vm list-skus --location westus2 --size #{c['vm']['size']} -o table` lists it where it is, and an empty Restrictions column means your subscription can use it.",
           "Custom data, with the token and the key in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.",
-          "Only your current address can reach 8443 and SSH. Add other clients by listing them all: `az network nsg rule update -g tie-rg --nsg-name tieNSG -n open-port-8443 --source-address-prefixes <cidr> <cidr>`; for anything public, put a load balancer that terminates TLS in front.",
-          "`--generate-ssh-keys` writes a key pair to `~/.ssh/id_rsa` if you have none. Nothing here uses SSH.",
+          "Only your current address can reach 8443, and nothing else is open. Add other clients by listing them all: `az network nsg rule update -g tie-rg --nsg-name tieNSG -n open-port-8443 --source-address-prefixes <cidr> <cidr>`; for anything public, put a load balancer that terminates TLS in front.",
+          "`az vm create` asks for an SSH key: `--generate-ssh-keys` takes yours, or writes a pair to `~/.ssh/id_rsa` if you have none. Nothing here uses SSH, and no rule lets it in.",
+          "The v7 sizes have NVMe disks only, hence `--disk-controller-type NVMe`.",
           pull
         ] + vm_notes,
         'teardown' => 'az group delete --name tie-rg --yes --no-wait'

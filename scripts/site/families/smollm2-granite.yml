@@ -89,9 +89,9 @@ container:
       - "For Granite 8B, put its name and URL from [Build it yourself](#source) in place of SmolLM2's, and give it 10 GB of memory."
       - "We ran a mounted Granite 2B file this way on Azure, AWS and Google Cloud VMs. This exact command has not been run."
   vm:
-    size: Standard_D4ps_v5
-    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
-    speed: "Not measured on Azure. This is the smallest Arm VM a new Azure subscription can start (4 vCPU per region by default); it suits SmolLM2 and Granite 2B, but use 16 vCPU for Granite 8B, whose writing speed is limited by memory bandwidth. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
+    size: Standard_D4ps_v7
+    desc: Microsoft Cobalt 200 (Arm), 4 vCPU, 16 GiB
+    speed: "Not measured on Azure. It suits SmolLM2 and Granite 2B, but use 16 vCPU for Granite 8B, whose writing speed is limited by memory bandwidth. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
   ec2:
     size: c8g.4xlarge
     desc: AWS Graviton4, 16 vCPU, 32 GiB

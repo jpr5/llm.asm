@@ -163,6 +163,15 @@ type Key struct {
 	Cert []byte `json:"cert,omitempty"`
 }
 
+// Platform.Type of the evidence that only x86-64 machines give: the two kinds of Azure
+// confidential VM, a TD quote with the measurements in it, and Google's virtual TPM.
+const (
+	PlatformAzureSNP   = "azure-sev-snp"
+	PlatformAzureTDX   = "azure-tdx"
+	PlatformTDX        = "tdx"
+	PlatformGoogleVTPM = "google-vtpm"
+)
+
 // Platform is the confidential-computing report that binds the attestation
 // key to the hardware.
 type Platform struct {

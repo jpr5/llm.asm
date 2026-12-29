@@ -1,3 +1,5 @@
+//go:build !nocvm
+
 package attest
 
 // Azure confidential VMs (AMD SEV-SNP and Intel TDX): the paravisor (HCL)
@@ -26,12 +28,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-)
-
-// Platform.Type of the two kinds of Azure confidential VM.
-const (
-	PlatformAzureSNP = "azure-sev-snp"
-	PlatformAzureTDX = "azure-tdx"
 )
 
 const (

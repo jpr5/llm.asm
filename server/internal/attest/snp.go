@@ -1,3 +1,5 @@
+//go:build !nocvm
+
 package attest
 
 // SEV-SNP guests that ask the AMD secure processor for their report

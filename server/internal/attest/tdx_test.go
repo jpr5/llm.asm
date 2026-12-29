@@ -1,3 +1,5 @@
+//go:build !nocvm
+
 package attest
 
 // Asking configfs-tsm for quotes, against go-configfs-tsm's fake of it; and the

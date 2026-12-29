@@ -1,3 +1,5 @@
+//go:build !gpu
+
 package main
 
 // Speculative decoding: a draft model proposes tokens, the target model
@@ -378,4 +380,30 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 			return done(&SpecD{Stop: stopCancelled, Pos: d.Pos, NGen: d.NGen}), nil
 		}
 	}
+}
+
+// draftBuilt: this server can run a draft model. A GPU container's can't (spec_off.go).
+const draftBuilt = true
+
+// startDraft runs the draft model's engine beside a worker's, and gives both as one worker.
+// sc is what the two engines' supervisors have in common.
+func startDraft(cfg Config, target *Supervisor, pl workerPlan, name string, sc SupervisorConfig, reaper *Reaper, stats *SpecStats, log *slog.Logger) (*Supervisor, poolWorker) {
+	cfg.Slots = 1
+	sc.Argv, sc.StartupTimeout = engineArgvModel(cfg, cfg.DraftModel, pl.Threads), startupTimeout(cfg, cfg.DraftModel)
+	sc.CPUs, sc.Slots, sc.Name = pl.CPUs, 1, "draft"
+	if name != "" {
+		sc.Name = name + "-draft"
+	}
+	d := NewSupervisor(sc, reaper, log)
+	go d.Run()
+	return d, NewSpeculator(target, d, cfg.DraftK, cfg.DraftPMin, cfg.DraftAdapt, stats, log)
+}
+
+// write adds what /metrics says about drafts.
+func (sp *SpecStats) write(counter func(name, help string, v uint64)) {
+	counter("asmllm_spec_requests_total", "Requests generated with the draft model (speculative decoding).", sp.Requests.Load())
+	counter("asmllm_spec_rounds_total", "Verify passes of the target model.", sp.Rounds.Load())
+	counter("asmllm_spec_drafted_total", "Tokens the draft model proposed.", sp.Drafted.Load())
+	counter("asmllm_spec_accepted_total", "Proposed tokens the target model kept (its own next tokens).", sp.Accepted.Load())
+	counter("asmllm_spec_emitted_total", "Tokens written by verify passes.", sp.Emitted.Load())
 }

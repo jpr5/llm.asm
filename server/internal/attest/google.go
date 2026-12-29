@@ -1,3 +1,5 @@
+//go:build !nocvm
+
 package attest
 
 // Google Cloud VMs with an NVIDIA GPU in confidential mode on a machine whose
@@ -33,17 +35,6 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
-)
-
-// PlatformGoogleVTPM is the Platform.Type of this evidence.
-const PlatformGoogleVTPM = "google-vtpm"
-
-// Where Google keeps the P-256 attestation key's certificate and the template
-// that makes the key again in the endorsement hierarchy ("Confidential VM vTPM
-// non-volatile storage contents" in Google's documentation).
-const (
-	GoogleAKCertIndex     = 0x01c10002
-	GoogleAKTemplateIndex = 0x01c10003
 )
 
 // GooglePCRs are quoted, with the measurement PCR: firmware, boot loader,

@@ -31,6 +31,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -298,10 +299,14 @@ def cmd_line(a):
 
 
 def cmd_bench(a):
-    env = dict(os.environ)
-    if a.run:
-        env["TIE_ENGINE_RUN"] = a.run
-    base = [os.path.abspath(a.tie), "chip", "--engine", a.engine]
+    env, engine = dict(os.environ), a.engine
+    if a.run:           # an engine of the other architecture: a script that starts it in its emulator
+        tmp = tempfile.TemporaryDirectory()
+        engine = os.path.join(tmp.name, "asm-llm")
+        with open(engine, "w") as f:
+            f.write('#!/bin/sh\nexec %s %s "$@"\n' % (a.run, shlex.quote(os.path.abspath(a.engine))))
+        os.chmod(engine, 0o755)
+    base = [os.path.abspath(a.tie), "chip", "--engine", engine]
     p = subprocess.run(base, capture_output=True, text=True, env=env, timeout=600)
     d = parse(p.stdout.rstrip("\n")) if p.stdout.count("\n") == 1 else None
     check(p.returncode == 0 and d is not None, "tie chip: the line (%r)" % (p.stdout + p.stderr)[-300:])

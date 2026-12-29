@@ -5,10 +5,17 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Unreleased
 
 **Before you upgrade**
+- **Three settings that did nothing useful before now stop a container at its start, with a line that says why:** `MODEL_URL` in an image that carries its model, and `KEV_HEAD` or `DRAFT_MODEL_PATH` in a GPU container.  With a draft model a GPU container started, and then refused most requests ([docs](server/README.md#what-an-images-server-leaves-out)).
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - **A `tie` that you installed needs `--server FILE` for `tie replay --engine`,** also when you run it in a checkout.  The one that `make` writes to `build/tie` finds its server by itself, as before.
 
 **Security**
+- **The server in a container has no code any more for what that container can never do.**  The build leaves it out by itself, and there is nothing to set ([docs](server/README.md#what-an-images-server-leaves-out)):
+  - Images that carry their model can't download one.  They had the code for it, but no certificates to do it with.
+  - GPU containers have none for Kev models and draft models, which only the CPU images run.
+  - ARM64 images built with `--attest` have only AWS's NitroTPM in them, the one proof there is on ARM.  The parts for AMD, Intel, Azure and Google are gone, and with them most of the modules that aren't ours.
+- A release checks each CPU image, as it already did each GPU container: a file, setting or Go module in it that isn't on the list stops the release.
+- `tie chip` no longer takes a command to run the engine with from `TIE_ENGINE_RUN`.  It was there for our tests.
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.
 - `tie verify --receipt` refuses an answer with anything beside its message that the receipt doesn't cover, and calls that could be read as others (releases up to v0.9.1).
 - **On Google Cloud's confidential GPU machine, `tie verify` takes the word that memory encryption is on from the firmware alone.**  Somebody with full rights on a machine could have written that word themselves, on a machine without encryption (releases up to v0.9.1).  The same goes for the line on Secure Boot.  Proofs of genuine machines pass as before.

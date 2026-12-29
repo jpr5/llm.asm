@@ -83,7 +83,6 @@ func parseCPULine(line string) *cpuLine {
 // chipEngine is the engine binary, run here (Linux) or in a container (any computer).
 type chipEngine struct {
 	path    string
-	wrap    []string           // TIE_ENGINE_RUN: e.g. qemu-aarch64 -cpu max (tests)
 	runner  *imagebuild.Runner // nil: here
 	release *imagebuild.Parts  // the release it came from, if tie fetched it
 }
@@ -91,7 +90,7 @@ type chipEngine struct {
 func (e *chipEngine) command(model string, args ...string) (int, []byte, string, error) {
 	var a []string
 	if e.runner == nil {
-		a = append(slices.Clone(e.wrap), e.path)
+		a = append(a, e.path)
 		if model != "" {
 			a = append(a, "-m", model)
 		}
@@ -162,7 +161,7 @@ func findEngine(given, partsFile, work string) (*chipEngine, error) {
 			if !strings.ContainsRune(p, filepath.Separator) {
 				p = "." + string(filepath.Separator) + p
 			}
-			return &chipEngine{path: p, wrap: strings.Fields(os.Getenv("TIE_ENGINE_RUN"))}, nil
+			return &chipEngine{path: p}, nil
 		}
 	}
 	if runtime.GOOS == "linux" {

@@ -25,7 +25,7 @@ var partsJSON []byte
 
 // Part is one program for one platform.
 type Part struct {
-	Name     string `json:"name"`           // engine, server, server-attest, boot, boot-attest, gpu-FAMILY, boot-gpu-FAMILY or firmware-nvidia
+	Name     string `json:"name"`           // engine, server, server-attest, server-gpu, boot, boot-attest, gpu-FAMILY, boot-gpu-FAMILY or firmware-nvidia
 	Platform string `json:"platform"`       // linux/amd64 or linux/arm64
 	Arch     string `json:"arch,omitempty"` // of an engine or a boot file: the build (qwen3, qwen35)
 	Repo     string `json:"repository"`
@@ -114,10 +114,21 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 	if name == firmwarePart {
 		return nil, fmt.Errorf("release %s has not published NVIDIA's firmware, which the disk needs.  Get it with sh scripts/gpu/firmware.sh fetch in a checkout, and build there", p.Version)
 	}
-	what := map[string]string{"engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
+	what := map[string]string{"engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation", "server-gpu": "server for a GPU container",
 		"boot": "boot file for " + arch, "boot-attest": "boot file with attestation for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
 	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it in a checkout, and give it with %s", p.Version, what, platform,
 		map[bool]string{true: "--server", false: "--engine"}[strings.HasPrefix(name, "server")])
+}
+
+// gpuServer is the server of a GPU container. An older release's list has one server for all.
+func (p *Parts) gpuServer(platform string) (*Part, error) {
+	x, err := p.find("server-gpu", platform, "")
+	if err != nil {
+		if old, e := p.find("server", platform, ""); e == nil {
+			return old, nil
+		}
+	}
+	return x, err
 }
 
 // CacheDir is where downloads are kept: TIE_CACHE, or ~/.cache/tie.

@@ -250,7 +250,8 @@ Container (`server/`):
   with an error ([DESIGN.md](../aarch64/DESIGN.md), "Worker mode").
 - The default server binary is standard library only: no module outside
   Go's standard library is linked (CI checks `go version -m` and the
-  symbol table). The attestation code (go-tpm, go-sev-guest,
+  symbol table). What an image can never use isn't in its server
+  ([server/README.md](../server/README.md#what-an-images-server-leaves-out)). The attestation code (go-tpm, go-sev-guest,
   `server/internal/attest`) is linked
   only into a server built with `-tags attest` (`tie build
   --attest`); the default build refuses `TIE_ATTEST` at start. The published images are default builds.

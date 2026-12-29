@@ -13,6 +13,7 @@ worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
 make server                     # build/server/server, build/server/server-linux-{arm64,amd64}
 make test-server                # go vet, unit tests, integration test with the A64 engine
 make test-server-x86            # the same with the x86 engine (x86-64 host)
+make test-server-images         # the unit tests, with the build tags of each kind of image
 export NO_API_KEY=1             # for a try on this machine; otherwise API_KEY, see Bearer token
 build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8
 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8   # x86-64
@@ -980,6 +981,23 @@ Every flag has an environment variable; the flag wins.
 | | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
 | | `MODEL_SIZE` | empty | its size in bytes, checked too |
 | | `PLE_URL`, `PLE_SHA256`, `PLE_SIZE` | empty | the same three for the file at `PLE_PATH`, fetched after the model |
+
+### What an image's server leaves out
+
+The server in an image has no code for what that image can never do. The image's build sets
+that by itself, with Go build tags; there is nothing to choose. `make server` and a plain
+`go build` leave nothing out.
+
+| tag | in | what isn't in it | what a setting for it does |
+|---|---|---|---|
+| `nofetch` | every image that carries its model | the download of a model file (`fetch.go`) | `MODEL_URL` or `PLE_URL` stops the server with a line that says so. These images have no certificates to check a download with |
+| `gpu` | the GPU containers | Kev models and draft models, which only the CPU engines run (`systemone.go`, `spec.go`) | `KEV_HEAD` or `DRAFT_MODEL_PATH` stops the server with a line that says so. `/v1/systemone` answers 404, as on every server without a Kev model |
+| `nocvm` | ARM64 images built with `--attest` | evidence of x86-64 machines: SEV-SNP, TDX, Azure's and Google's virtual TPM | any `ATTEST_PLATFORM` but `auto` and `nitrotpm` stops the server with a line that says so |
+
+`go version -m /server` shows the tags. `testdata/linked/` lists the packages of each kind of
+server, and `TestLinked` fails when one comes in that isn't listed. After a look at it,
+`UPDATE_LINKED=1 go test -run TestLinked .` writes the lists anew. `scripts/dist/check_image.py` (CPU)
+and `scripts/gpu/check_container.py` (GPU) hold a finished image to its list of files.
 
 ### Model file downloaded at start
 

@@ -125,7 +125,9 @@ make build/server/server-attest-linux-amd64                   # the server binar
 front end with `go build -tags attest` (still static, `CGO_ENABLED=0`). The
 server image's build manifest records it (`"attest": true` in
 `/licenses/BUILD.JSON`, measured into the PCR with the rest) and so does the
-label `io.github.jpr5.tie.build.attest`. Without the tag (`attest_off.go`)
+label `io.github.jpr5.tie.build.attest`. On ARM64 the Dockerfile adds the tag `nocvm`:
+NitroTPM is the only evidence there, so SEV-SNP, TDX, Azure's and Google's code
+isn't in that server. Without the tag (`attest_off.go`)
 the binary is standard library only: no go-tpm, no go-sev-guest, no
 `server/internal/attest`.
 

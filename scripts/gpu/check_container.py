@@ -10,6 +10,7 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
   the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names. In an image that
                downloads its model (a fetch row) there is none, and its settings are the pin file's: the address, the
                sha256 and the size, of a PLE table too, and a volume for them
+  the server   is the one built for a GPU container: its build tags, and no module (scripts/dist/check_image.py)
   the notices  NOTICE.TXT, filled in, and the licence texts it names as they are in licenses/
   amd-v710     the five firmware files and LICENSE.amdgpu byte for byte as pinned in gpu/firmware.pins, that licence in
                /licenses too, and the notice for it in NOTICE.TXT. The other family has none of it
@@ -26,6 +27,8 @@ import sys
 import tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "dist"))
+from check_image import server_faults  # noqa: E402
 NS = "io.github.jpr5.tie."
 OCI = "org.opencontainers.image."
 KINDS = {"nvidia-linux": "gpu", "amd-v710": "gpu-amd-v710"}         # of the tag KIND-ROW-vVERSION
@@ -126,6 +129,8 @@ def problems(image, row, family, version, revision=None):
     is_("tie-gpu", label(NS + "program-sha256"), "what its label says")
     for name, source in TEXTS.items():
         is_("licenses/" + name, sha256_of(os.path.join(ROOT, "licenses", source)), "licenses/" + source)
+    if "server" in files:
+        bad.extend(server_faults(files["server"].get("bytes", b""), "amd64", fetch, gpu=True))
     if amd:
         for name, sha in fw.items():
             is_("firmware/" + name, sha, "as pinned in gpu/firmware.pins")
@@ -205,9 +210,10 @@ def read(ref):
                     if not b:
                         break
                     h.update(b)
-                    if name.startswith("licenses/"):
+                    if name.startswith("licenses/") or name == "server":
                         text += b
-                f["sha256"], f["text"] = h.hexdigest(), text.decode("utf-8", "replace")
+                f["sha256"] = h.hexdigest()
+                f.update({"bytes": text} if name == "server" else {"text": text.decode("utf-8", "replace")})
     if p.wait():
         sys.exit("check_container.py: crane export failed")
     return image

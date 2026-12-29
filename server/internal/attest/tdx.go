@@ -1,3 +1,5 @@
+//go:build !nocvm
+
 package attest
 
 // Intel TDX guests that ask the TDX module for their quote themselves (Google
@@ -23,9 +25,6 @@ import (
 	"github.com/google/go-configfs-tsm/configfs/configfsi"
 	"github.com/google/go-configfs-tsm/report"
 )
-
-// PlatformTDX is Platform.Type of a TD quote with the measurements in it.
-const PlatformTDX = "tdx"
 
 // TDXGuest gets a TD quote for 64 bytes of report data.
 type TDXGuest func(reportData [64]byte) ([]byte, error)

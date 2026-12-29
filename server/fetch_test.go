@@ -1,3 +1,5 @@
+//go:build !nofetch
+
 package main
 
 import (
@@ -7,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -62,18 +63,6 @@ func fileServer(t *testing.T, body []byte, cutAt int, noRange bool) (*httptest.S
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &gets, &ranges
-}
-
-func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-
-func downloadOnce(t *testing.T, s fetchSpec, c *http.Client, p *fetchProgress) error {
-	t.Helper()
-	f, err := openPart(s, quietLog())
-	if f == nil {
-		t.Fatalf("the part: %v", err)
-	}
-	defer f.Close()
-	return download(context.Background(), s, f, c, quietLog(), p)
 }
 
 func TestFetchDownloadsAndChecks(t *testing.T) {
@@ -400,4 +389,14 @@ func TestFetchLeavesPlainHTTPAlone(t *testing.T) {
 	if err := downloadOnce(t, s, c, &fetchProgress{}); err == nil || !strings.Contains(err.Error(), "plain HTTP") || plain.Load() != 0 {
 		t.Fatalf("err %v, %d requests", err, plain.Load())
 	}
+}
+
+func downloadOnce(t *testing.T, s fetchSpec, c *http.Client, p *fetchProgress) error {
+	t.Helper()
+	f, err := openPart(s, quietLog())
+	if f == nil {
+		t.Fatalf("the part: %v", err)
+	}
+	defer f.Close()
+	return download(context.Background(), s, f, c, quietLog(), p)
 }

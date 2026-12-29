@@ -2313,6 +2313,8 @@ runs env PATH="$OWN_PATH" python3 "$SRC/scripts/baremetal/test_cleanup.py"      
 check "the cloud test rigs delete what they made and nothing else (test_cleanup.py)" rc_is 0
 runs python3 "$SRC/docker/test_export_weights.py"
 check "export_weights.sh: plain .safetensors names alone (test_export_weights.py)" rc_is 0
+runs python3 "$SRC/scripts/dist/check_image_test.py"
+check "CPU images: check_image.py passes good images and finds what nobody asked for" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes, and what it plans (release_test.py)" rc_is 0
 if command -v mkfs.fat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1 && command -v sgdisk >/dev/null 2>&1; then

@@ -1,4 +1,4 @@
-//go:build attest
+//go:build attest && !nocvm
 
 package main
 

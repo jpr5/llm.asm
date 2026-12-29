@@ -656,7 +656,7 @@ func (b *Build) Run() error {
 		}
 	}
 	if b.GPU {
-		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts.marked(m, "gpu-"+GPULinux, "server"), when)
+		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts.marked(m, "gpu-"+GPULinux, "server-gpu"), when)
 		if err != nil {
 			return err
 		}

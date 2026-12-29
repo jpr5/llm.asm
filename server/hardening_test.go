@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -332,29 +331,6 @@ func TestEvidenceTurns(t *testing.T) {
 	first()
 	if len(tn.wait) != 0 || len(tn.one) != 0 {
 		t.Error("places are lost")
-	}
-}
-
-// A signed URL's secret is in no log line and no error.
-func TestFetchURLNotLogged(t *testing.T) {
-	const secret = "X-Amz-Signature=SECRET"
-	ts := httptest.NewTLSServer(http.NotFoundHandler())
-	gone := ts.URL
-	var log strings.Builder
-	lg := slog.New(slog.NewTextHandler(&log, nil))
-	for _, u := range []string{ts.URL, gone} {
-		s := fetchSpec{URL: strings.Replace(u, "https://", "https://user:SECRET@", 1) + "/m?" + secret, SHA256: strings.Repeat("0", 64), Path: filepath.Join(t.TempDir(), "m")}
-		var p fetchProgress
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		err := ensureModel(ctx, s, ts.Client(), lg, &p)
-		cancel()
-		if err == nil || strings.Contains(err.Error()+log.String(), "SECRET") || !strings.Contains(log.String(), "/m") {
-			t.Errorf("%v\n%s", err, log.String())
-		}
-		ts.Close()
-	}
-	if err := (fetchSpec{URL: "http://h/?" + secret}).check(); err == nil || strings.Contains(err.Error(), "SECRET") {
-		t.Error(err)
 	}
 }
 

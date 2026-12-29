@@ -8,6 +8,7 @@ import sys
 import unittest
 
 import check_container as c
+from check_image_test import go  # noqa: E402  (check_container put scripts/dist on the path)
 
 ROW, VERSION, REV = "qwen3-4b-q4_k_m", "0.9.0", "a" * 40
 NOTICE = "tie: gpu-container image\nInference engine, exporter\nHTTP server (/server)\nModel weights: Qwen/Qwen3-4B\n"
@@ -22,6 +23,7 @@ def good(family):
         f.update({"firmware/" + n: s for n, s in fw.items()})
         f["licenses/AMD-FIRMWARE.TXT"] = fw["LICENSE.amdgpu"]
     files = {n: {"mode": 0o555, "sha256": s} for n, s in f.items()}
+    files["server"]["bytes"] = go("gpu,nofetch")
     files["licenses/NOTICE.TXT"] = {"mode": 0o644, "sha256": "4", "text": NOTICE + (c.amd_notice(commit) if amd else "")}
     files["licenses/BUILD.JSON"] = {"mode": 0o644, "sha256": "5", "text": json.dumps(
         {"engine": {"revision": REV}, "gpu": {"family": family, "program_sha256": "2"}})}
@@ -45,6 +47,7 @@ def fetching(row):
     for n in ["etc/ssl/certs/ca-certificates.crt", "licenses/MPL-2.0.TXT", "licenses/CA-CERTIFICATES.TXT"] + (["licenses/WEIGHTS-LICENSE.TXT"] if "nemotron" in row else []):
         i["files"][n] = {"mode": 0o444, "sha256": "6", "text": ""}
     i["files"]["licenses/NOTICE.TXT"]["text"] = NOTICE + "Model file: not in this image\nCA certificates: x\n"
+    i["files"]["server"]["bytes"] = go("gpu")
     del i["dirs"]["model"]
     i["dirs"]["models"] = 0o755
     s = c.fetch_settings(row)
@@ -72,6 +75,8 @@ class Check(unittest.TestCase):
                 (FETCH[0], "settings that no image has: NO_API_KEY", env("NO_API_KEY", "1")),
                 (FETCH[0], "settings that no image has: SSL_CERT_FILE", env("SSL_CERT_FILE", "/models/ca.pem")),
                 (FETCH[0], "not /server alone", lambda i: i["config"].update(Entrypoint=["/tie-gpu"])),
+                (FETCH[0], "built with the tags (none), not gpu", lambda i: i["files"]["server"].update(bytes=go())),
+                (FETCH[0], "modules that nobody asked for: example.com/x", lambda i: i["files"]["server"].update(bytes=go("gpu", ["example.com/x"]))),
                 (FETCH[0], "not /server alone", lambda i: i["config"].update(Cmd=["-no-api-key"])),
                 (FETCH[0], "is no volume", lambda i: i["config"].pop("Volumes")),
                 (FETCH[0], "no folder /models", lambda i: i["dirs"].pop("models")),

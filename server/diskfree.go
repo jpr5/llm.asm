@@ -1,3 +1,5 @@
+//go:build !nofetch
+
 package main
 
 import "syscall"

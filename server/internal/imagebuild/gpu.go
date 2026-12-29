@@ -284,7 +284,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	if err != nil {
 		return "", err
 	}
-	server, err := parts.find("server", platform, "")
+	server, err := parts.gpuServer(platform)
 	if err != nil {
 		return "", err
 	}
@@ -316,7 +316,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	m.Set("form", form).Set("gpu", (&Object{}).Set("family", GPULinux).Set("program_sha256", program.SHA256).
 		Set("firmware", (&Object{}).Set("provided_by", "NVIDIA's kernel driver on the host")).Set("model_engine", engine).
 		Set("platform", "TIE linux-nvidia (gpu/bm/linux/family.asm): NVIDIA's kernel driver on the host").
-		Set("front_end", "TIE's Go server (server/), the CPU images' own; the GPU program is its engine worker"))
+		Set("front_end", "TIE's Go server (server/), without what only the CPU engines have; the GPU program is its engine worker"))
 	text, err := b.writeManifest(m, out, form)
 	if err != nil {
 		return "", err

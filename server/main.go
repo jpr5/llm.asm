@@ -332,6 +332,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errNoReceipts
 	case c.Attest && !attestBuilt:
 		return c, false, errNoAttest
+	case c.KevHead != "" && !kevBuilt:
+		return c, false, errNoKev
+	case c.DraftModel != "" && !draftBuilt:
+		return c, false, errNoDraft
 	case c.AttestPlatform != "auto" && c.AttestPlatform != "azure" && c.AttestPlatform != "sev-snp" && c.AttestPlatform != "tdx" && c.AttestPlatform != "nitrotpm" && c.AttestPlatform != "google-vtpm":
 		return c, false, errors.New("attest-platform must be auto, azure, sev-snp, tdx, nitrotpm or google-vtpm")
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
@@ -482,17 +486,6 @@ func workerMemory(cgroupFiles []string) int64 {
 	return avail
 }
 
-// warnMemory: before a long download, a warning when the model cannot fit in
-// memory (avail bytes, 0 = unknown). The PLE table is not counted: it is
-// mapped from its file, and the kernel can drop its pages.
-func warnMemory(s fetchSpec, avail int64, log *slog.Logger) bool {
-	if s.Var == "PLE" || s.Size <= 0 || avail <= 0 || s.Size <= avail {
-		return false
-	}
-	log.Warn("this machine or container has less memory than the model needs", "model_bytes", s.Size, "memory_bytes", avail)
-	return true
-}
-
 // loadRate is the slowest disk startupTimeout allows for, in bytes a second.
 const loadRate = 50_000_000
 
@@ -545,6 +538,10 @@ func probe(c Config) int {
 		return 1
 	}
 	return 0
+}
+
+func listenOn(cfg Config) func() (net.Listener, error) {
+	return func() (net.Listener, error) { return net.Listen("tcp", cfg.Listen) }
 }
 
 // readTimeout: a whole request, headers and body, has arrived by then.
@@ -606,18 +603,9 @@ func main() {
 	}
 
 	// the model's files first: the prompt mode reads the model's header
-	listen := func() (net.Listener, error) { return net.Listen("tcp", cfg.Listen) }
-	if specs, err := fetchSpecsFromEnv(cfg); err != nil {
-		log.Error("model files", "err", err)
-		os.Exit(2)
-	} else if len(specs) > 0 {
-		if cfg.DefaultMode == "" { // (an engine that doesn't run on the CPU has the model in the GPU's memory)
-			warnMemory(specs[0], workerMemory(cgroupMemFiles), log)
-		}
-		// while they download and are checked, the listen address answers for itself
-		if listen = fetchModel(cfg, specs, tlsConf, log); listen == nil {
-			os.Exit(1)
-		}
+	listen, status := fetchFiles(cfg, tlsConf, log)
+	if listen == nil {
+		os.Exit(status)
 	}
 	if err := checkPLE(&cfg, log); err != nil {
 		log.Error("PLE table", "err", err)
@@ -706,20 +694,9 @@ func main() {
 		go sup.Run()
 		sups = append(sups, sup)
 		if cfg.DraftModel != "" {
-			dc := cfg
-			dc.Slots = 1
-			dname := "draft"
-			if name != "" {
-				dname = name + "-draft"
-			}
-			dsup := NewSupervisor(SupervisorConfig{
-				Argv: engineArgvModel(dc, cfg.DraftModel, pl.Threads), StartupTimeout: startupTimeout(cfg, cfg.DraftModel),
-				CancelTimeout: cfg.CancelTimeout, StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond,
-				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1, Unchanged: asMeasured, OnRefused: onRefused,
-			}, reaper, log)
-			go dsup.Run()
-			sups = append(sups, dsup)
-			workers = append(workers, NewSpeculator(sup, dsup, cfg.DraftK, cfg.DraftPMin, cfg.DraftAdapt, specStats, log))
+			dsup, w := startDraft(cfg, sup, pl, name, SupervisorConfig{CancelTimeout: cfg.CancelTimeout, StopTimeout: 5 * time.Second,
+				BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second, StableAfter: time.Minute, Unchanged: asMeasured, OnRefused: onRefused}, reaper, specStats, log)
+			sups, workers = append(sups, dsup), append(workers, w)
 			continue
 		}
 		if cfg.Slots > 1 {
@@ -745,16 +722,10 @@ func main() {
 		log.Info("speculative decoding", "draft", cfg.DraftModel, "k", cfg.DraftK, "p_min", cfg.DraftPMin, "adapt", cfg.DraftAdapt)
 	}
 	if cfg.KevHead != "" {
-		srv.kev, err = loadKevHead(cfg.KevHead, cfg.ModelPath) // all of it, once
-		if err == nil && headAsMeasured != nil {
-			err = headAsMeasured()
-		}
-		if err != nil {
+		if err = srv.loadKev(cfg, headAsMeasured); err != nil {
 			log.Error("kev head", "err", err)
 			os.Exit(1)
 		}
-		log.Info("kev head", "base", srv.kev.Base, "dim", srv.kev.Dim, "head_dim", srv.kev.HeadDim,
-			"temperature", srv.kev.Temperature)
 	}
 	if srv.build, err = loadBuildManifest(cfg.BuildManifest); err != nil {
 		log.Error("build manifest", "err", err)

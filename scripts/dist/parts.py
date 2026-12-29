@@ -104,9 +104,9 @@ def image(ref):
                     for f in t:
                         if f.name.lstrip("./") == "licenses/BUILD.JSON":
                             build = json.load(t.extractfile(f))
-        if family and set(found) == {"tie-gpu", "server"}:      # a GPU container: the same server, and the GPU's program
+        if family and set(found) == {"tie-gpu", "server"}:      # a GPU container: its own server, and the GPU's program
             parts.append(dict({"name": "gpu-" + family, "platform": platform}, **found["tie-gpu"]))
-            parts.append(dict({"name": "server", "platform": platform}, **found["server"]))
+            parts.append(dict({"name": "server-gpu", "platform": platform}, **found["server"]))
             continue
         if set(found) != {"asm-llm", "server"} or not build:
             raise Refused("%s, %s: no engine, server and BUILD.JSON, each in its own layer" % (ref, platform))
@@ -225,13 +225,15 @@ def rows(matrix, repo, version, gpu_rows=""):
     out = {}
     for x in json.loads(matrix):
         r = table[x["row"]]
-        if x["kind"] == "server" and r["platforms"].count(",") == 1:
+        # (tie build puts the model into its images: the server of one that downloads it has code for that)
+        if x["kind"] == "server" and r["platforms"].count(",") == 1 and r["kind"] != "fetch":
             out.setdefault((bool(x.get("attest")), r["arch"]), "%s:server-%s-v%s%s" % (repo, x["row"], version, x.get("attest", "")))
     if (False, "qwen3") not in out or (False, "qwen35") not in out:
         raise Refused("the release has no server image of each engine build")
-    # the server and the GPU program are the same whatever the model
+    # the server and the GPU program are the same whatever the model, if it is in the image
     attest = [out[k] for k in sorted(out) if k[0]][:1]
-    return [out[False, "qwen3"], out[False, "qwen35"]] + attest + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu_rows.split()[:1]]
+    gpu = sorted(gpu_rows.split(), key=lambda r: table.get(r, {}).get("kind") == "fetch")[:1]
+    return [out[False, "qwen3"], out[False, "qwen35"]] + attest + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu]
 
 
 def main():

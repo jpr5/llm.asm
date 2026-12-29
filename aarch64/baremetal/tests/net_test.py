@@ -293,6 +293,29 @@ def case_flood(args, t):
             net.send(p, 12345, 0x5EED5EED, ACK)
             s = net.recv(p, 1.0)
             t.check(s is not None and s.flags & RST, "a made-up cookie is refused with RST (%r)" % s)
+        # what a stranger has to guess: all of a cookie but its last four bits differs from one to the next
+        seqs = []
+        for i in range(24):
+            for c in half if i % 6 == 0 else ():
+                c.syn()                         # keep the table full
+            c = Conn(net, t.port())
+            c.syn()
+            s = c.synack(1.0)
+            seqs += [s.seq] if s else []
+        for h in half:
+            net.send(h.port, h.iss + 1, 0, RST)
+        time.sleep(0.2)
+        net.drain()
+        n1 = tcp_test.counters(net, t.port())
+        for h in half:
+            h.syn()
+        time.sleep(0.2)
+        net.drain()
+        differ = 0
+        for x in seqs:
+            differ |= x ^ seqs[0]
+        t.check(len(seqs) == 24 and n1 and n1["tcp_syn_cookies_sent"] - n["tcp_syn_cookies_sent"] >= 24 and differ >> 4 == 0xFFFFFFF,
+                "24 cookies: 28 bits of them are a hash (these differ: %08x)" % differ)
         # a real cookie, brought back on another port
         a = Conn(net, t.port())
         a.syn()

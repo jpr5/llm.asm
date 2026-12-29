@@ -1181,11 +1181,7 @@ kernel_main:
     jmp     .fatal
 .err_model:
     lea     rdi, [rel msg_err_model]
-%ifdef QWEN35
-    cmp     rax, -5
-    jne     .fatal
-    lea     rdi, [rel msg_err_layer_type]
-%elifdef REPORT_MODEL_ERROR
+%ifdef REPORT_MODEL_ERROR
     cmp     rax, -5                     ; unsupported or damaged model: model_check's own line
     jne     .fatal
     mov     rdi, [rel g_model_err]
@@ -3578,7 +3574,6 @@ msg_err_magic:  db "[FATAL] Invalid .asmbin magic (expected ASML)", 10, 0
 %ifdef QWEN35
 msg_err_oom:    db "[FATAL] Not enough free physical RAM (use -m 2G, or -m 4G for the 2B model)", 10, 0
 msg_err_model:  db "[FATAL] model_init failed (arena OOM, or bad header / not .asmbin v3)", 10, 0
-msg_err_layer_type: db "[FATAL] .asmbin has a layer type / DeltaNet shape this kernel cannot run", 10, 0
 %else
 msg_err_oom:    db "[FATAL] Not enough free physical RAM (use -m 2G)", 10, 0
 msg_err_model:  db "[FATAL] model_init failed (arena OOM or bad header)", 10, 0

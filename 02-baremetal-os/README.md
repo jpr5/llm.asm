@@ -386,7 +386,7 @@ The module is about 2 GB, so the guest needs `-m 4G`. The chat template is the s
 
 Checks:
 - `scripts/verify_qwen35.py` boots the kernel on a fixed prompt and compares the prompt token ids and the generated ids with the Hugging Face float32 reference stored in `scripts/qwen35/golden_2b.json`. `scripts/qwen35/ref_numpy.py` is a small numpy implementation of the same model used to cross-check the layer math. Prompt `Say hi in 5 words.` gives the 19 reference prompt ids and `Hello there!` (ids 9419, 1017, 0) at 1, 4, 8 and 16 vCPUs.
-- `scripts/test_model_check_v3.py` boots damaged copies of the v3 file (truncated, descriptor table or a tensor past the end, unknown flag bits, unknown layer type, ...) and expects each one to stop with its own error line.
+- `scripts/test_model_check_v3.py` boots a v3 file (a small generated one unless `--model` names one) and damaged copies of it (truncated, descriptor table or a tensor past the end, a shape out of range, unknown layer type, ...) and expects each copy to stop with its own error line. It uses KVM where there is one, else QEMU's own emulation.
 - Greedy tokens are identical across vCPU counts on the prompts tried.
 - Against the Hugging Face float32 reference, three longer prompts (Italian, code with indentation, a 150-token paragraph; 32 generated tokens each) follow the reference until one position each (tokens 21, 31 and 5), where the reference's two best candidates were 0.004, 0.076 and 0.033 logit apart; the text stays coherent. On the code prompt the logit difference to the reference is about 0.085 rms, the same size as for an independent numpy int8 emulation of this kernel (0.079), so the flips look like W8A8 rounding noise. This was analysed in depth on that one prompt only.
 

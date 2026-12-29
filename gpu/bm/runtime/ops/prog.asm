@@ -1046,10 +1046,11 @@ gguf_index:
     pop rbx
     ret
 
-; gguf_index_ple() -> rax 0 | -1: the tensors of a second GGUF (ops_ple_base,
-; ops_ple_size: tieops TIE_PLE, Qwen4's PLE table) after the model's, unless
-; the model has one of the name. Not uploaded: LAY_HOST, the VA the host
-; address of the tensor in the mapping (a pack row reads it on the host).
+; gguf_index_ple() -> rax 0 | -1: Qwen4's PLE table, out of a second GGUF
+; (ops_ple_base, ops_ple_size: tieops TIE_PLE), after the model's tensors, unless
+; the model has it. Not uploaded: LAY_HOST, the VA the host address of the
+; tensor in the mapping (a pack row reads it on the host). The file's other
+; tensors are not listed: a kernel would get an address that is not the GPU's.
 gguf_index_ple:
     push rbx
     push r12
@@ -1059,6 +1060,9 @@ gguf_index_ple:
     mov r12,[rel ops_ple_base]
     test r12,r12
     jz .ok
+    mov rax,'qwen4exp'
+    cmp [rel g_arch_buf],rax
+    jne .ok                             ; no other family reads one
     mov r15,[rel ops_ple_size]
     add r15,r12                         ; end
     cmp dword [r12],'GGUF'
@@ -1070,7 +1074,6 @@ gguf_index_ple:
     add rcx,rax
     cmp rcx,MAX_T
     ja .bad
-    mov [rel g_ple_nt],rax
     mov rbx,[r12+16]                    ; keys: skipped (general.alignment kept)
     mov qword [rel g_ple_align],32
     lea r13,[r12+24]
@@ -1107,11 +1110,12 @@ gguf_index_ple:
     dec rbx
     jmp .kv
 .kv_done:
-    xor ebx,ebx
-.t: cmp rbx,[rel g_ple_nt]
-    jae .t_done
-    mov rax,[rel g_nt]
-    add rax,rbx
+    mov qword [rel g_ple_nt],0          ; listed
+    mov rbx,[r12+8]                     ; to look at
+.t: test rbx,rbx
+    jz .t_done
+    mov rax,[rel g_nt]                  ; (the next place: a tensor that is not listed leaves it)
+    add rax,[rel g_ple_nt]
     imul r14,rax,TR_SIZE
     lea rax,[rel t_rec]
     add r14,rax
@@ -1158,9 +1162,19 @@ gguf_index_ple:
     call row_bytes
     mov [r14+TR_SRCSTR],eax
     mov [r14+TR_STRIDE],eax             ; placed (place leaves it; 0: a type no row reads)
-    ; hashed in unless the model has the name
+    ; hashed in when it is the table, unless the model has it
     mov rdi,[r14+TR_NAME]
     mov esi,[r14+TR_NLEN]
+    cmp esi,s_ple_len
+    jne .t_next
+    push rdi
+    push rsi
+    mov ecx,esi
+    lea rsi,[rel s_ple]
+    repe cmpsb
+    pop rsi
+    pop rdi
+    jne .t_next
     call t_find
     test rax,rax
     jnz .t_next
@@ -1171,10 +1185,12 @@ gguf_index_ple:
     mov edx,[rcx+rax*4]
     mov [r14+TR_NEXT],edx
     mov rdx,[rel g_nt]
-    lea edx,[rdx+rbx+1]
+    add rdx,[rel g_ple_nt]
+    inc edx
     mov [rcx+rax*4],edx
+    inc qword [rel g_ple_nt]
 .t_next:
-    inc rbx
+    dec rbx
     jmp .t
 .t_done:
     ; the data region: each new tensor's host address
@@ -7438,6 +7454,8 @@ s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0
 k_name:         db "general.name", 0
+s_ple:          db "per_layer_token_embd.weight"
+s_ple_len       equ $ - s_ple
 k_hswa:         db "@attention.key_length_swa", 0
 k_heads:        db "@attention.head_count", 0
 k_ystype:       db "@rope.scaling.type", 0

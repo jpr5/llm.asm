@@ -574,6 +574,8 @@ td ghcr.io/a/b:t 'HEAD https://ghcr.io/v2/a/b/manifests/t: unexpected status cod
 check "tag-digest: 404 for this very manifest: nothing, and no error" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
 td ghcr.io/a/b:t 'GET https://ghcr.io/token?scope=repository%3Aa%2Fb%3Apull&service=ghcr.io: unexpected status code 404 Not Found'
 check "tag-digest: 404 for the login: an error" rc_is 1
+td ghcr.io/a/b:t "$(printf 'GET https://ghcr.io/v2/a/b/manifests/t: unexpected status code 500\nHEAD https://ghcr.io/v2/a/b/manifests/t: unexpected status code 404 Not Found')"
+check "tag-digest: 404 first, and then another answer: an error" rc_is 1
 # the other two tools of mirror.sh
 printf '#!/bin/sh\necho "skopeo $*" >> "$STUB/calls"\n[ "$1" = inspect ] || { touch "$STUB/skopeo.there"; exit 0; }\n[ ! -s "$STUB/skopeo.says" ] || { cat "$STUB/skopeo.says" >&2; exit 1; }\n[ -f "$STUB/skopeo.there" ] || { echo "level=fatal msg=\\"Error parsing image name: reading manifest t in public.ecr.aws/alias/tie: manifest unknown\\"" >&2; exit 1; }\nprintf manifest\n' > "$T/bin/skopeo"; chmod +x "$T/bin/skopeo"
 MD=sha256:$(printf manifest | sha256sum | cut -d ' ' -f 1)

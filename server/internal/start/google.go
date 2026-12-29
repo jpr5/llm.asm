@@ -10,8 +10,8 @@ import (
 
 // google: a network of its own per server, with one firewall rule, and the machine in
 // it. The default network would do, but it often lets ssh in from everywhere. All four
-// resources have the server's name; the machine carries the label, and the network
-// and what is in it the same mark in their descriptions, since they take no labels.
+// resources have the server's name; the machine carries the labels, and the network
+// and what is in it the same marks in their descriptions, since they take no labels.
 type google struct{}
 
 func (google) ID() string    { return "google" }
@@ -82,7 +82,27 @@ func (google) Ends(s *Server) string {
 	return fmt.Sprintf("Google Cloud deletes it %s after its start, with its disk, whatever runs on it.  tie stop %s then removes its network, which costs nothing", s.Off(), s.Name)
 }
 
-func mark(s *Server) string { return Tag + "=" + s.Name }
+// marks is what goes into a description, or with a comma between them into labels.
+func marks(s *Server, between string) string {
+	m := Tag + "=" + s.Name
+	if s.Run != "" {
+		m += between + RunTag + "=" + s.Run
+	}
+	return m
+}
+
+// marked reads a description: the server's name and its run. Any other text has neither.
+func marked(description string) (name, run string) {
+	first, second, two := strings.Cut(description, " ")
+	name, ok := strings.CutPrefix(first, Tag+"=")
+	if ok && two {
+		run, ok = strings.CutPrefix(second, RunTag+"=")
+	}
+	if !ok {
+		return "", ""
+	}
+	return name, run
+}
 
 // with adds the project and the user to a command, so that neither is a silent default.
 func (google) with(s *Server, a ...string) []string {
@@ -235,7 +255,7 @@ func (g google) Create(s *Server, init string) ([][]string, error) {
 		disk = "hyperdisk-balanced" // a G4 takes no other
 	}
 	vm := []string{"compute", "instances", "create", s.Name, "--zone=" + s.Zone, "--machine-type=" + s.Size, "--maintenance-policy=TERMINATE",
-		"--boot-disk-type=" + disk, "--no-service-account", "--no-scopes", "--labels=" + mark(s), "--metadata-from-file=user-data=" + init}
+		"--boot-disk-type=" + disk, "--no-service-account", "--no-scopes", "--labels=" + marks(s, ","), "--metadata-from-file=user-data=" + init}
 	if s.OffAfter > 0 {
 		vm = append(vm, fmt.Sprintf("--max-run-duration=%dm", s.OffAfter))
 	}
@@ -261,10 +281,10 @@ func (g google) Create(s *Server, init string) ([][]string, error) {
 			"--metadata=block-project-ssh-keys=TRUE,enable-oslogin=FALSE")
 	}
 	return [][]string{
-		g.with(s, "compute", "networks", "create", s.Name, "--subnet-mode=custom", "--description="+mark(s)),
-		g.with(s, "compute", "networks", "subnets", "create", s.Name, "--network="+s.Name, "--region="+s.Region, "--range=10.77.0.0/28", "--description="+mark(s)),
+		g.with(s, "compute", "networks", "create", s.Name, "--subnet-mode=custom", "--description="+marks(s, " ")),
+		g.with(s, "compute", "networks", "subnets", "create", s.Name, "--network="+s.Name, "--region="+s.Region, "--range=10.77.0.0/28", "--description="+marks(s, " ")),
 		g.with(s, "compute", "firewall-rules", "create", s.Name, "--network="+s.Name, "--direction=INGRESS", "--action=ALLOW",
-			fmt.Sprintf("--rules=tcp:%d", s.Port()), "--source-ranges="+s.Allow, "--description="+mark(s)),
+			fmt.Sprintf("--rules=tcp:%d", s.Port()), "--source-ranges="+s.Allow, "--description="+marks(s, " ")),
 		g.with(s, vm...),
 	}, nil
 }
@@ -320,7 +340,7 @@ func (g google) Console(ctx context.Context, r *Runner, s *Server) string {
 // Left, in the order they have to be deleted.
 func (g google) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
 	var out []Item
-	network := false
+	o, machine, disks := owners{s: s}, false, []string{}
 	for _, k := range []struct {
 		kind string
 		list []string
@@ -332,44 +352,47 @@ func (g google) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) 
 			Name, Description, Zone, Region string
 			Labels                          map[string]string
 		}
-		if err := r.JSON(ctx, &found, g.with(s, append(append([]string{"compute"}, k.list...), "list", "--filter=name="+s.Name, "--format=json")...)...); err != nil {
+		if err := r.Must(ctx, &found, g.with(s, append(append([]string{"compute"}, k.list...), "list", "--filter=name="+s.Name, "--format=json")...)...); err != nil {
 			return nil, off(err, s)
 		}
 		for _, f := range found {
+			at := base(f.Zone + f.Region)
 			if f.Name != s.Name {
 				continue
 			}
-			if k.kind != "disk" && f.Labels[Tag] != s.Name && f.Description != mark(s) {
-				return nil, fmt.Errorf("the %s %s was not made by tie start (it has no mark %s), so this program leaves it alone", k.kind, s.Name, mark(s))
+			if k.kind == "disk" {
+				if s.Zone == "" || at == s.Zone { // one in another zone has nothing to do with this
+					disks = append(disks, at)
+				}
+				continue
 			}
-			network = network || k.kind == "network"
-			out = append(out, Item{Kind: k.kind, Name: f.Name, ID: base(f.Zone + f.Region)})
+			name, run := f.Labels[Tag], f.Labels[RunTag]
+			if k.kind != "machine" {
+				name, run = marked(f.Description)
+			}
+			if o.ours(k.kind, name, run) {
+				machine = machine || k.kind == "machine"
+				out = append(out, Item{Kind: k.kind, Name: f.Name, ID: at})
+			}
 		}
 	}
-	// the machine's disk takes its name and no label; the network, which goes last, vouches for it
-	if len(out) > 0 && !network {
-		for _, i := range out {
-			if i.Kind == "disk" {
-				return nil, fmt.Errorf("there is a disk %s in %s and no network of tie start beside it, so this program leaves it alone", i.Name, i.ID)
-			}
+	// The machine's disk takes its name and no label, and goes with the machine.  Without the machine nothing shows whose it is
+	if !machine && !slices.Contains(o.others, "machine") {
+		for _, zone := range disks {
+			o.foreign = append(o.foreign, fmt.Sprintf("there is a disk %s in %s and no machine of this start with it, so this program leaves it alone.  If you know that it's yours to delete: %s",
+				s.Name, zone, Line(g.with(s, "compute", "disks", "delete", s.Name, "--zone="+zone))))
 		}
 	}
-	return out, nil
+	return o.end(out)
 }
 
 func (g google) Delete(s *Server, left []Item) [][]string {
 	var out [][]string
-	machine := false
 	for _, i := range left {
 		switch i.Kind {
 		case "machine":
-			machine = true
 			// start makes no other disk: one that somebody has attached since is theirs
 			out = append(out, g.with(s, "compute", "instances", "delete", s.Name, "--zone="+i.ID, "--delete-disks=boot", "--quiet"))
-		case "disk":
-			if !machine {
-				out = append(out, g.with(s, "compute", "disks", "delete", s.Name, "--zone="+i.ID, "--quiet"))
-			}
 		case "firewall rule":
 			out = append(out, g.with(s, "compute", "firewall-rules", "delete", s.Name, "--quiet"))
 		case "subnet":
@@ -393,12 +416,13 @@ func (g google) List(ctx context.Context, r *Runner, s *Server) ([]Found, error)
 	}
 	var out []Found
 	for _, n := range nets {
-		if n.Description != Tag+"="+n.Name || CheckName(n.Name) != nil {
+		name, run := marked(n.Description)
+		if name != n.Name || CheckName(n.Name) != nil {
 			continue
 		}
 		f := Found{Name: n.Name, State: "no machine"}
 		for _, v := range vms {
-			if v.Name == n.Name && v.Labels[Tag] == n.Name {
+			if v.Name == n.Name && v.Labels[Tag] == n.Name && v.Labels[RunTag] == run {
 				f.State, f.Address, f.Zone = strings.ToLower(v.Status), v.address(), base(v.Zone)
 				f.Region = f.Zone[:max(0, strings.LastIndex(f.Zone, "-"))]
 			}

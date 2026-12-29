@@ -293,7 +293,7 @@ func (s *Server) Once() float64 {
 }
 
 func (w aws) Create(s *Server, init string) ([][]string, error) {
-	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=Name,Value=" + s.Name + "}]"
+	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=" + RunTag + ",Value=" + s.Run + "},{Key=Name,Value=" + s.Name + "}]"
 	group := []string{"ec2", "create-security-group", "--group-name", s.Name, "--description", "made by tie start", "--tag-specifications", "ResourceType=security-group," + tags}
 	in, there := []string{"--group-name", s.Name}, []string{"--security-groups", s.Name}
 	if s.VPC != "" { // outside the default network a group has to be named by its id
@@ -332,15 +332,26 @@ func (w aws) Create(s *Server, init string) ([][]string, error) {
 type ec2Instance struct {
 	InstanceID, PublicIPAddress string
 	State                       struct{ Name string }
-	Tags                        []struct{ Key, Value string }
+	Tags                        awsTags
 	SecurityGroups              []struct{ GroupID string }
+}
+
+type awsTags []struct{ Key, Value string }
+
+func (l awsTags) of(key string) string {
+	for _, t := range l {
+		if t.Key == key {
+			return t.Value
+		}
+	}
+	return ""
 }
 
 func (w aws) machines(ctx context.Context, r *Runner, s *Server, filter string) ([]ec2Instance, error) {
 	var d struct {
 		Reservations []struct{ Instances []ec2Instance }
 	}
-	if err := r.JSON(ctx, &d, w.with(s, "ec2", "describe-instances", "--filters", filter,
+	if err := r.Must(ctx, &d, w.with(s, "ec2", "describe-instances", "--filters", filter,
 		"Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped", "--output", "json")...); err != nil {
 		return nil, err
 	}
@@ -351,8 +362,19 @@ func (w aws) machines(ctx context.Context, r *Runner, s *Server, filter string) 
 	return out, nil
 }
 
-func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) {
+// mine are the machines of this very start.
+func (w aws) mine(ctx context.Context, r *Runner, s *Server) (out []ec2Instance, err error) {
 	m, err := w.machines(ctx, r, s, "Name=tag:"+Tag+",Values="+s.Name)
+	for _, i := range m {
+		if i.Tags.of(RunTag) == s.Run {
+			out = append(out, i)
+		}
+	}
+	return out, err
+}
+
+func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) {
+	m, err := w.mine(ctx, r, s)
 	if err != nil {
 		return "", err
 	}
@@ -374,7 +396,7 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 }
 
 func (w aws) Console(ctx context.Context, r *Runner, s *Server) string {
-	m, err := w.machines(ctx, r, s, "Name=tag:"+Tag+",Values="+s.Name)
+	m, err := w.mine(ctx, r, s)
 	if err != nil || len(m) == 0 {
 		return ""
 	}
@@ -384,40 +406,45 @@ func (w aws) Console(ctx context.Context, r *Runner, s *Server) string {
 
 func (w aws) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
 	var out []Item
+	o := owners{s: s}
 	m, err := w.machines(ctx, r, s, "Name=tag:"+Tag+",Values="+s.Name)
 	if err != nil {
 		return nil, err
 	}
 	for _, i := range m {
-		out = append(out, Item{Kind: "machine", Name: s.Name, ID: i.InstanceID})
+		if o.ours("machine", i.Tags.of(Tag), i.Tags.of(RunTag)) {
+			out = append(out, Item{Kind: "machine", Name: s.Name, ID: i.InstanceID})
+		}
 	}
-	var v struct{ Volumes []struct{ VolumeID string } }
-	if err := r.JSON(ctx, &v, w.with(s, "ec2", "describe-volumes", "--filters", "Name=tag:"+Tag+",Values="+s.Name, "--output", "json")...); err != nil {
+	var v struct {
+		Volumes []struct {
+			VolumeID string
+			Tags     awsTags
+		}
+	}
+	if err := r.Must(ctx, &v, w.with(s, "ec2", "describe-volumes", "--filters", "Name=tag:"+Tag+",Values="+s.Name, "--output", "json")...); err != nil {
 		return nil, err
 	}
 	for _, i := range v.Volumes {
-		out = append(out, Item{Kind: "disk", Name: s.Name, ID: i.VolumeID})
+		if o.ours("disk", i.Tags.of(Tag), i.Tags.of(RunTag)) {
+			out = append(out, Item{Kind: "disk", Name: s.Name, ID: i.VolumeID})
+		}
 	}
 	var g struct {
 		SecurityGroups []struct {
 			GroupID string
-			Tags    []struct{ Key, Value string }
+			Tags    awsTags
 		}
 	}
-	if err := r.JSON(ctx, &g, w.with(s, "ec2", "describe-security-groups", "--filters", "Name=group-name,Values="+s.Name, "--output", "json")...); err != nil {
+	if err := r.Must(ctx, &g, w.with(s, "ec2", "describe-security-groups", "--filters", "Name=group-name,Values="+s.Name, "--output", "json")...); err != nil {
 		return nil, err
 	}
 	for _, i := range g.SecurityGroups {
-		ours := false
-		for _, t := range i.Tags {
-			ours = ours || t.Key == Tag && t.Value == s.Name
+		if o.ours("security group", i.Tags.of(Tag), i.Tags.of(RunTag)) {
+			out = append(out, Item{Kind: "security group", Name: s.Name, ID: i.GroupID})
 		}
-		if !ours {
-			return nil, fmt.Errorf("the security group %s was not made by tie start (it has no tag %s=%s), so this program leaves it alone", s.Name, Tag, s.Name)
-		}
-		out = append(out, Item{Kind: "security group", Name: s.Name, ID: i.GroupID})
 	}
-	return out, nil
+	return o.end(out)
 }
 
 func (w aws) Delete(s *Server, left []Item) [][]string {
@@ -441,7 +468,12 @@ func (w aws) Delete(s *Server, left []Item) [][]string {
 
 // List goes by the security groups: one is there from the first step to the last.
 func (w aws) List(ctx context.Context, r *Runner, s *Server) ([]Found, error) {
-	var g struct{ SecurityGroups []struct{ GroupName string } }
+	var g struct {
+		SecurityGroups []struct {
+			GroupName string
+			Tags      awsTags
+		}
+	}
 	if err := r.JSON(ctx, &g, w.with(s, "ec2", "describe-security-groups", "--filters", "Name=tag-key,Values="+Tag, "--output", "json")...); err != nil {
 		return nil, err
 	}
@@ -456,10 +488,8 @@ func (w aws) List(ctx context.Context, r *Runner, s *Server) ([]Found, error) {
 		}
 		f := Found{Name: n.GroupName, State: "no machine", Region: s.Region}
 		for _, i := range m {
-			for _, t := range i.Tags {
-				if t.Key == Tag && t.Value == n.GroupName {
-					f.State, f.Address = strings.ToLower(i.State.Name), i.PublicIPAddress
-				}
+			if i.Tags.of(Tag) == n.GroupName && i.Tags.of(RunTag) == n.Tags.of(RunTag) {
+				f.State, f.Address = strings.ToLower(i.State.Name), i.PublicIPAddress
 			}
 		}
 		out = append(out, f)

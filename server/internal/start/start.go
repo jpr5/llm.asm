@@ -3,13 +3,15 @@
 //
 // It runs the cloud's own command-line tool (az, gcloud, aws) with an argument
 // list, never a shell. So it uses the sign-in that is already there and sees no
-// credential. Everything it makes for one server carries one name and one mark,
-// Tag, and only what carries the mark is ever deleted.
+// credential. Everything it makes for one server carries one name and two marks,
+// Tag and RunTag, and only what carries both is ever deleted.
 package start
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,10 @@ import (
 // Tag is the key of the mark. Its value is the server's name.
 const Tag = "tie-start"
 
+// RunTag is the key of the second mark. Its value is Server.Run, which no other start has:
+// two people can give one name at the same moment, and each cleans up after itself alone.
+const RunTag = "tie-run"
+
 // The kinds of server.
 const (
 	Container = ""              // Ubuntu, Docker and the attesting container
@@ -34,7 +40,11 @@ const (
 
 // Server is one that start made, or is about to. It is kept in server.json.
 type Server struct {
-	Name    string `json:"name"`
+	Name string `json:"name"`
+	// Run is this start's own number. Empty: made by a release that had none (v0.9.0 and before)
+	Run string `json:"run,omitempty"`
+	// AnyRun: Run isn't known, because the server was started on another computer
+	AnyRun  bool   `json:"-"`
 	Cloud   string `json:"cloud"`
 	Account string `json:"account"`         // Azure subscription id, Google project, AWS account id
 	Label   string `json:"label,omitempty"` // the account's name, for people
@@ -144,6 +154,57 @@ func (s *Server) UserData() (string, []byte, error) {
 	return "cloud-init.yaml", b, err
 }
 
+// NewRun gives a number for Server.Run.
+func NewRun() (string, error) {
+	b := make([]byte, 16)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+
+// Foreign is an error about resources that have the server's name and that this start didn't make, or can't be
+// shown to have made.  Nothing is done to them.
+type Foreign struct{ What []string }
+
+func (e *Foreign) Error() string { return strings.Join(e.What, ".  ") }
+
+// owners sorts what a cloud lists under a server's name.
+type owners struct {
+	s       *Server
+	runs    map[string]bool
+	others  []string // the kinds of what another start made
+	foreign []string
+}
+
+// ours: whether something with these two marks is the server's.
+func (o *owners) ours(kind, name, run string) bool {
+	switch {
+	case name != o.s.Name:
+		o.foreign = append(o.foreign, fmt.Sprintf("the %s %s was not made by tie start (it has no mark %s=%s), so this program leaves it alone", kind, o.s.Name, Tag, o.s.Name))
+		return false
+	case !o.s.AnyRun && run != o.s.Run:
+		o.others = append(o.others, kind)
+		return false
+	}
+	if o.runs == nil {
+		o.runs = map[string]bool{}
+	}
+	o.runs[run] = true
+	return true
+}
+
+func (o *owners) end(out []Item) ([]Item, error) {
+	if len(o.runs) > 1 {
+		return nil, fmt.Errorf("%d different starts made something with the name %s, and nothing here says which one is meant.  Stop each on the computer that started it", len(o.runs), o.s.Name)
+	}
+	if len(o.others) > 0 {
+		o.foreign = append(o.foreign, fmt.Sprintf("there is a %s %s already, which another tie start made, so this one leaves it alone", strings.Join(o.others, " and a "), o.s.Name))
+	}
+	if len(o.foreign) > 0 {
+		return out, &Foreign{o.foreign}
+	}
+	return out, nil
+}
+
 // Item is one resource in the cloud.
 type Item struct {
 	Kind, Name string
@@ -184,8 +245,8 @@ type Cloud interface {
 	Address(context.Context, *Runner, *Server) (string, error)
 	// Console is the end of the machine's console, for a server that does not come up.
 	Console(context.Context, *Runner, *Server) string
-	// Left lists what carries the server's mark and still exists. Something with its
-	// name and without the mark is somebody else's, and an error.
+	// Left lists what carries the server's marks and still exists. Something with its
+	// name and without them is somebody else's: then the error is a Foreign, beside the list.
 	Left(context.Context, *Runner, *Server) ([]Item, error)
 	Delete(*Server, []Item) [][]string
 	List(context.Context, *Runner, *Server) ([]Found, error)
@@ -272,6 +333,21 @@ func (r *Runner) JSON(ctx context.Context, v any, args ...string) error {
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("%s: its answer is no JSON: %v", strings.Join(args[:min(4, len(args))], " "), err)
+	}
+	return nil
+}
+
+// Must is JSON for what a deletion goes by: there no output is no answer.
+func (r *Runner) Must(ctx context.Context, v any, args ...string) error {
+	var b json.RawMessage
+	if err := r.JSON(ctx, &b, args...); err != nil {
+		return err
+	}
+	if s := string(bytes.TrimSpace(b)); s == "" || s == "null" {
+		return fmt.Errorf("%s: no answer", strings.Join(args[:min(4, len(args))], " "))
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %v", strings.Join(args[:min(4, len(args))], " "), err)
 	}
 	return nil
 }

@@ -26,7 +26,7 @@ class Rehearse(unittest.TestCase):
         return "127.0.0.1:%d" % s.server_port
 
     def parts(self, repo, out, *more):
-        subprocess.run([sys.executable, parts_test.PARTS, "--out", out] + list(more) + ["%s:%s" % (repo, t) for t in ("q3", "q35", "proof", "gpu")],
+        subprocess.run([sys.executable, parts_test.PARTS, "--out", out] + list(more) + ["%s:%s" % (repo, t) for t in ("q3", "q35", "gpu")],
                        check=True, stdout=subprocess.DEVNULL)
         with open(out) as f:
             return json.loads(f.read().replace(repo, "REPO"))
@@ -35,7 +35,7 @@ class Rehearse(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             repo = parts_test.Parts.repo
             dirs = []
-            for tag in ("q3", "q35", "proof", "gpu"):
+            for tag in ("q3", "q35", "gpu"):
                 dirs.append(os.path.join(t, tag))
                 rehearse.keep("%s:%s" % (repo, tag), dirs[-1])
             host = self.serve(*dirs)

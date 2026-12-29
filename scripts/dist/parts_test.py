@@ -103,15 +103,18 @@ class Parts(unittest.TestCase):
         return ["%s:%s" % (self.repo, t) for t in tags]
 
     def test_list(self):
-        p = self.run_parts(*self.refs("q3", "q35", "proof"))
+        p = self.run_parts(*self.refs("q3", "q35"))
         self.assertEqual((p["version"], p["revision"]), ("1.2.3", "ab" * 20))
         have = {(x["name"], x["platform"], x.get("arch")): x for x in p["parts"]}
         self.assertEqual(set(have), {(n, "linux/" + m, a) for m in ("amd64", "arm64") for n, a in
-                                     (("engine", "qwen3"), ("engine", "qwen35"), ("server", None), ("server-attest", None))})
+                                     (("engine", "qwen3"), ("engine", "qwen35"), ("server", None))})
         self.assertEqual(have["engine", "linux/arm64", "qwen3"]["layer"], have["engine", "linux/arm64", "qwen35"]["layer"])
         x = have["engine", "linux/amd64", "qwen35"]
         flat = gzip.decompress(self.blobs[x["layer"]])
         self.assertEqual((x["diff_id"], x["sha256"], x["repository"]), (sha(flat), hashlib.sha256(b"amd64qwen35").hexdigest(), self.repo))
+
+    def test_a_server_without_attestation(self):
+        self.assertIn("its server was built without attestation", self.run_parts(*self.refs("q3", "proof")))
 
     def test_gpu(self):
         p = self.run_parts(*self.refs("q3", "gpu"))

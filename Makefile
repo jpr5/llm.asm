@@ -2255,7 +2255,7 @@ test-attest:
 # Dockerfile's and scripts/gpu/container.sh's; server/README.md, "What an image's server leaves out")
 .PHONY: test-server-images
 test-server-images:
-	cd server && for t in nofetch gpu gpu,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO) test -count=1 -tags $$t . || exit 1; done
+	cd server && for t in attest,nofetch attest gpu,attest gpu,attest,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO) test -count=1 -tags $$t . || exit 1; done
 
 test-server: $(A64_TARGET) $(WORKER_DEP) test-server-images
 	cd server && $(GO_ENV) $(GO) vet ./...

@@ -823,6 +823,12 @@ model_load:
 .Lml_items_done:
         // ---- memory: the small block, the weights block ----
         ldr     x27, [x21, #LD_SMALL_BYTES]     // (the items' bytes so far)
+        ADDR    x9, ld_enough                   // Linux: is there so much? (mem_enough, threads.s)
+        ldr     x9, [x9]
+        cbz     x9, .Lml_enough
+        add     x0, x27, x25
+        blr     x9
+.Lml_enough:
         mov     x0, x27
         mov     x1, #0
         bl      ld_alloc
@@ -1566,6 +1572,9 @@ ld_linux_load:
         mov     x19, x1
         ADDR    x9, ld_linux_fd
         str     x0, [x9]
+        ADDR    x9, ld_enough
+        ADDR    x10, mem_enough
+        str     x10, [x9]
         mov     x0, #1
         bl      q8_load_policy
         ADDR    x0, ld_linux_ops
@@ -1670,6 +1679,8 @@ ld_linux_ops:
 g_ld:
         .skip   LD_END
 ld_linux_fd:
+        .skip   8
+ld_enough:                                      // what looks whether the memory holds the model, or 0
         .skip   8
         .balign 64
         .global ld_layer_tab

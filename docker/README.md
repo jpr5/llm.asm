@@ -226,6 +226,9 @@ measured short-prompt figures are in [docs/MODELS.md](../docs/MODELS.md)):
 | Qwen3-1.7B | 1.9 GB | 2.3 GB | 2.6 GB |
 | Qwen3-4B | 4.3 GB | 4.9 GB | 5.3 GB |
 
+With less than the weights take, the container ends at its start with a line that says how much
+they need and how much there is ([docs](../server/README.md#too-little-memory)).
+
 Give the container that much memory (for example `--memory 3g` / `6g`, and
 raise the ECS template's reservation). The ECS template in [deploy/aws](../deploy/aws/README.md)
 reserves 2048 MiB.

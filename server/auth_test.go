@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -374,6 +375,27 @@ func TestSwitchesAreClear(t *testing.T) {
 		os.Setenv("TIE_DRAFT", v)
 		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_DRAFT") == "1" {
 			t.Errorf("TIE_DRAFT=%s: %v, and the engine gets %q", v, err, os.Getenv("TIE_DRAFT"))
+		}
+	}
+}
+
+// A server that knows its clients by their address alone says so once at its start.
+func TestSameAddress(t *testing.T) {
+	lb := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, tc := range []struct {
+		c    Config
+		want string // in the line; empty: no line
+	}{
+		{Config{NoAPIKey: true, PromptCache: keepByToken}, "share kept prompts and turns"},
+		{Config{NoAPIKey: true, PromptCache: keepByKey}, "share turns"},
+		{Config{NoAPIKey: true, PromptCache: keepOff}, "share turns"},
+		{Config{NoAPIKey: true, PromptCache: keepByToken, TrustedProxies: lb}, ""},
+		{Config{APIKey: "k", PromptCache: keepByToken}, ""},
+		{Config{TLSClientCA: "ca.pem", PromptCache: keepByToken}, ""},
+	} {
+		got := sameAddress(tc.c)
+		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) || got != "" && !strings.Contains(got, "TRUSTED_PROXIES") {
+			t.Errorf("%+v: %q, want %q", tc.c, got, tc.want)
 		}
 	}
 }

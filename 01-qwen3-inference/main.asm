@@ -123,6 +123,7 @@ extern g_mem_share
 extern g_mem_low
 extern g_ctx_auto
 extern g_ctx_least
+extern g_mem_any
 extern write_u64
 extern write_f64_2dp
 
@@ -763,13 +764,22 @@ _start:
     lea     rsi, [rel flg_least]
     call    str_eq
     test    eax, eax
-    jz      .chk_cpus
+    jz      .chk_memany
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rdi, [r13 + rbx*8]
     call    parse_u64
     mov     [rel g_ctx_least], rax
+    jmp     .arg_next
+.chk_memany:
+    ; --no-mem-check: load the model whatever the memory (mem_enough)
+    mov     rdi, r14
+    lea     rsi, [rel flg_memany]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_cpus
+    mov     qword [rel g_mem_any], 1
     jmp     .arg_next
 
 .chk_cpus:
@@ -6082,6 +6092,7 @@ flg_worker:     db "--worker", 0
 flg_slots:      db "--slots", 0
 flg_memshare:   db "--mem-share", 0
 flg_least:      db "--ctx-least", 0
+flg_memany:     db "--no-mem-check", 0
 msg_memcap1:    db "[asm-llm] context: ", 0
 msg_memcap2:    db " tokens, what the memory available holds of the KV cache (asked for ", 0
 msg_memcap3:    db ")", 10, 0

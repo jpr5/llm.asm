@@ -537,6 +537,8 @@ def main():
     if bool(args.a64) == bool(args.x86):
         ap.error("give --a64, or --x86 and --x86-35")
     every = [Gguf(f) for f in args.files]; base = [g for g in every if g.arch]; tables = [g for g in every if not g.arch]; seed = args.seed if args.seed is not None else int(time.time())
+    if not tables and any(g.arch == "qwen4exp" for g in base):
+        ap.error("a qwen4exp file needs its table (a file without an architecture): without it the engines refuse every case")
     prefix = ([args.guard, "-s", args.slack] if args.guard else []) + shlex.split(args.run); lock = threading.Lock(); seen, stats = {}, {}
     if args.keep:
         os.makedirs(args.keep, exist_ok=True)

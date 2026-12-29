@@ -1176,7 +1176,26 @@ MR_READ MR_NUM
     jmp     gg_fail
 %endmacro
 
+; TABLE_RUNS slots, bytes of a slot, a free slot's u32: rdi = the first slot's u32; the file is
+; refused when a search in the table could be slow (ht_runs). Clobbers rax, rcx, rdx, rdi, r8-r10.
+%macro TABLE_RUNS 3
+    mov     ecx, %1
+    mov     edx, %2
+    mov     r8d, %3
+    call    ht_runs
+    test    eax, eax
+    jnz     .slow
+%endmacro
+; PROBED: one more slot looked at to place an entry (r11d counts them)
+%macro PROBED 0
+    inc     r11d
+    cmp     r11d, HT_MAX_RUN
+    ja      .slow
+%endmacro
+
 section .text
+
+%include "ht_runs.inc"
 
 ; ----------------------------------------------------------------------------
 ; gguf_load(rdi = read, alloc, free (LD_OPS_*), rsi = the file's size)
@@ -1852,6 +1871,9 @@ gg_parse:
 .found:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
+    lea     rax, [rel gg_kseen]         ; once in a file: another reader could take the other one
+    bts     [rax], rbp
+    jc      .kv_twice
 %ifndef QWEN35
     cmp     ebp, KEY_IK9                ; inkling2_loop.*: keys 1..9 under its prefix (bit 9),
     ja      .kv_ik                      ; then its own (gg_ik)
@@ -2828,6 +2850,8 @@ gg_parse:
     cmovne  rcx, rdx
     mov     [rcx], rax
     jmp     .kv
+.kv_twice:
+    FAIL    gg_e_twice
 .kv_type:
     mov     rax, [rel gg_kidx]
     jmp     gg_fail_key
@@ -7183,14 +7207,15 @@ gg_walk_q4:
     lea     rax, [rel g_q4k]
     cmp     [rax + Q4K_PLEL*8], rbp
     jne     .next
-    mov     ecx, [rax + Q4K_NG*8]       ; the PLE layer: its heads times their width is dim
-    dec     ecx
-    imul    ecx, [rax + Q4K_PER*8]
-    mov     edx, [rax + Q4K_PHD*8]
+    mov     rcx, [rax + Q4K_NG*8]       ; the PLE layer: its heads times their width is dim
+    dec     rcx
+    imul    rcx, [rax + Q4K_PER*8]      ; (1 .. Q4_MAX_PH: gg_q4_check)
+    mov     rdx, [rax + Q4K_PHD*8]      ; (32 bits: the product fits in 64)
     test    edx, 31                     ; (rows of the table in blocks of 32)
     jnz     .shape
-    imul    ecx, edx
-    cmp     ecx, r14d
+    imul    rcx, rdx
+    mov     edx, r14d
+    cmp     rcx, rdx
     jne     .shape
     MR_READ MR_P_q4_ple
     mov     byte [r13 + Q4L_PLE], 1
@@ -10021,11 +10046,13 @@ gg_e_tok:
     imul    rdx, rcx
     shr     rdx, HT_SHIFT
     mov     rdi, [rsp + 8]
+    xor     r11d, r11d
 .probe:
     mov     rcx, rdx
     shl     rcx, 4
     cmp     dword [rdi + rcx + HT_RANK], HT_EMPTY_RANK
     je      .slot
+    PROBED
     inc     edx
     and     edx, MODEL_HT_MASK
     jmp     .probe
@@ -10036,6 +10063,9 @@ gg_e_tok:
     inc     r14
     jmp     .mg
 .mg_done:
+    mov     rdi, [rsp + 8]
+    add     rdi, HT_RANK
+    TABLE_RUNS MODEL_HT_MASK + 1, 16, HT_EMPTY_RANK
     ; ---- the ids the engine has built in must be these tokens (Qwen3; the ids
     ; of a Qwen3.5 file are where gg_parse found the texts) ----
     cmp     qword [rel gg_arch], 1      ; (llama, qwen2: gg_tpl_compile)
@@ -10081,6 +10111,8 @@ gg_e_tok:
     FAIL    gg_e_nobyte
 .badbyte:
     FAIL    gg_e_bytetok
+.slow:
+    FAIL    gg_e_runs
 .merges:
     FAIL    gg_e_merges
 .mg_bad:
@@ -10480,6 +10512,7 @@ gg_whole:
     shr     rdx, 32
     xor     rax, rdx
     and     eax, (1 << TOK_WHOLE_BITS) - 1
+    xor     r11d, r11d
 .probe:
     mov     ecx, [r12 + rax*4]
     test    ecx, ecx
@@ -10501,6 +10534,7 @@ gg_whole:
     jb      .cmp
     jmp     .next                       ; yes: the first one keeps the slot
 .step:
+    PROBED
     inc     eax
     and     eax, (1 << TOK_WHOLE_BITS) - 1
     jmp     .probe
@@ -10511,6 +10545,8 @@ gg_whole:
     inc     ebx
     jmp     .tok
 .done:
+    mov     rdi, r12
+    TABLE_RUNS 1 << TOK_WHOLE_BITS, 4, 0
     pop     r15
     pop     r14
     pop     r13
@@ -10518,6 +10554,8 @@ gg_whole:
     pop     rbp
     pop     rbx
     ret
+.slow:
+    FAIL    gg_e_runs
 
 ; ----------------------------------------------------------------------------
 ; SentencePiece (tokenizer.ggml.model llama), as aarch64/gguf.s. Its tables
@@ -10673,6 +10711,7 @@ gg_spm_post:
     shr     rdx, 32
     xor     rax, rdx
     and     rax, [r12 + SPM_HMASK]
+    xor     r11d, r11d
 .hp:
     mov     ecx, [r15 + rax*4]
     test    ecx, ecx
@@ -10694,6 +10733,7 @@ gg_spm_post:
     jb      .hcmp
     jmp     .h_put                      ; yes: the later id takes the slot
 .h_step:
+    PROBED
     inc     eax
     and     rax, [r12 + SPM_HMASK]
     jmp     .hp
@@ -10704,6 +10744,10 @@ gg_spm_post:
     inc     ebx
     jmp     .h
 .h_done:
+    mov     rdi, r15
+    mov     rax, [r12 + SPM_HMASK]
+    inc     eax
+    TABLE_RUNS eax, 4, 0
     ; ---- byte table: "<0xNN>", else the byte itself ----
     mov     r15, [rel gg_img]
     add     r15, [rel gg_hdr + GH_OFF_TOK]
@@ -10782,6 +10826,8 @@ gg_spm_post:
     pop     rbp
     pop     rbx
     ret
+.slow:
+    FAIL    gg_e_runs
 .scores:
     FAIL    gg_e_scores
 .big:
@@ -10858,6 +10904,7 @@ gg_gm_ranks:
     mov     r8, rdx
     rol     r8, 32                      ; as stored: {u32 left, u32 right}
     mov     r9, [r12 + SPM_RANK]
+    xor     r11d, r11d
 .probe:
     mov     r10, rcx
     shl     r10, 4
@@ -10866,6 +10913,7 @@ gg_gm_ranks:
     je      .put
     cmp     [r10], r8
     je      .next                       ; the pair is there: the first merge keeps it
+    PROBED
     inc     ecx
     and     ecx, SPM_RSLOTS - 1
     jmp     .probe
@@ -10878,6 +10926,9 @@ gg_gm_ranks:
     inc     rbx
     jmp     .m
 .done:
+    mov     rdi, [r12 + SPM_RANK]
+    add     rdi, 8
+    TABLE_RUNS SPM_RSLOTS, 16, 0
     add     rsp, 16
     pop     r15
     pop     r14
@@ -10885,6 +10936,8 @@ gg_gm_ranks:
     pop     rbp
     pop     rbx
     ret
+.slow:
+    FAIL    gg_e_runs
 .bad:
     FAIL    gg_e_gmrank
 
@@ -11500,6 +11553,7 @@ gg_lookup:
     xor     rbx, rax
     and     ebx, (1 << GG_HASH_BITS) - 1
     lea     rbp, [r13 + r15]            ; length of the whole
+    xor     r11d, r11d
 .probe:
     mov     r8, [rel gg_hash]
     lea     r8, [r8 + rbx*4]
@@ -11535,9 +11589,12 @@ gg_lookup:
 .found:
     jmp     .ret
 .next:
+    PROBED
     inc     ebx
     and     ebx, (1 << GG_HASH_BITS) - 1
     jmp     .probe
+.slow:
+    FAIL    gg_e_runs
 .none:
     mov     rax, -1
 .ret:
@@ -11792,6 +11849,7 @@ gg_m_missing:   db " is missing", 0
 gg_m_shape:     db " does not have the shape the model's dimensions give", 0
 gg_m_type:      db " has type ", 0
 gg_m_type2:     db ", which is not supported", 10, 0
+gg_e_twice:     db "error: GGUF file with a metadata key that is there twice", 10, 0
 gg_e_meta:      db "error: GGUF metadata is malformed, or the file ends inside it", 10, 0
 gg_e_mem:       db "error: not enough memory for the model", 10, 0
 gg_e_read:      db "error: cannot read the model file", 10, 0
@@ -11813,6 +11871,7 @@ gg_e_mixed:     db "error: GGUF tensors that the engine runs as one matrix (attn
 gg_e_embq4:     db "error: GGUF tensor token_embd.weight has type Q4_K, which is not supported for the embedding", 10, 0
 gg_e_notbpe:    db "error: GGUF tokenizer: a token is not text of the byte-level BPE alphabet", 10, 0
 gg_e_nobyte:    db "error: GGUF tokenizer: a byte value has no token", 10, 0
+gg_e_runs:      db "error: GGUF tokenizer: too many of its texts or merges share one place in the engine's tables (a damaged file, or one made to be slow)", 10, 0
 gg_e_merges:    db "error: GGUF tokenizer: more merges than the merge table holds", 10, 0
 gg_e_merge:     db "error: GGUF tokenizer: a merge names a token that is not in the vocabulary", 10, 0
 gg_e_specials35: db "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary", 10, 0
@@ -11888,6 +11947,7 @@ gg_align:       resq 1
 gg_err:         resq 1
 gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
 gg_kidx:        resq 1
+gg_kseen:       resq 8                  ; bit i: key i of gg_keys was read, whatever family it belongs to
 gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen35.*, 2 llama.*, 3 qwen2.*, 4 granite.*, 5 phi3.*
 gg_fam:         resq 1                  ; its entry in gg_families
 gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3

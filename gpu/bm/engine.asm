@@ -570,13 +570,24 @@ engine_init:
     add rax,[rbx+BT_VOCAB]
     mov rax,[rax]
     mov [rel g_vocab],rax
-    ; a head whose output is not a number per token is an embedding model's
+    ; the head's output: a number per token, or an embedding model's vector. The file's
+    ; keys say which (embed_fits); a program that made something else of the file was
+    ; read another way than they were, and nothing here would know what its output is
     mov rcx,[rel g_fe]
     mov rcx,[rcx+FE_DATA]
     mov ecx,[rcx+FI_VOCAB]
-    cmp rax,rcx
+    mov edx,[rel g_pool_dim]
+    test edx,edx
     setne [rel g_embed]
-    je .head_fits
+    cmovne ecx,edx
+    lea rbx,[rel s_two]
+    cmp rax,rcx
+    jne .refuse
+    test edx,edx
+    jz .head_fits
+    mov rdx,[rel g_bt]                  ; (and it can be fetched)
+    cmp qword [rdx+BT_DUMP],0
+    je .refuse
     lea rbx,[rel s_wide]                ; its vectors: no longer than a result can be
     cmp rax,VEC_MAX
     ja .refuse

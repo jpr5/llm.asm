@@ -768,6 +768,8 @@ _start:
         LDQ     x12, opt_mem_share
         cmp     x12, #1
         csinc   x12, x12, xzr, hi
+        ADDR    x10, g_mem_share
+        str     x12, [x10]
         mul     x11, x11, x12
         ADDR    x10, g_mem_div
         str     x11, [x10]

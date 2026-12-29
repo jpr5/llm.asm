@@ -1343,9 +1343,8 @@ go_oom:
     lea     rsi, [rel go_e_mem]
     mov     edx, go_e_mem_len
     call    sys_write_all
-    mov     eax, 60
     mov     edi, 1
-    syscall
+    call    sys_exit_group              ; (every thread: the pool's too)
 
 %if PREFILL_BATCHED
 ; ----------------------------------------------------------------------------

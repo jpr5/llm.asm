@@ -224,5 +224,30 @@ func (g *GGUF) RawGiB(machine string) (int64, error) {
 			loop = append(loop, v)
 		}
 	}
-	return (rawMemory(arch, n[0], n[1], n[2], n[3], loop, g.Tensors, machine) + 384<<20 + 1<<30 - 1) >> 30, nil
+	state, err := g.rawState(arch)
+	if err != nil {
+		return 0, err
+	}
+	return (rawMemory(arch, n[0], n[1], n[2], n[3], loop, g.Tensors, machine) + state + 384<<20 + 1<<30 - 1) >> 30, nil
+}
+
+// rawState is what the recurrent layers (Mamba-2, DeltaNet) keep between two tokens, a
+// float32 for each of the inner size times the state size: the engines take it at the
+// start (gh_setup, ctx_alloc_arena). 64 MiB of it are in rawMemory's measured rest.
+func (g *GGUF) rawState(arch string) (int64, error) {
+	layers := 0.0
+	for _, t := range g.Tensors {
+		if m := layerTensor.FindStringSubmatch(t.Name + ".weight"); m != nil && m[2] == "ssm_a" {
+			layers++
+		}
+	}
+	inner, err := g.num(arch + ".ssm.inner_size")
+	if err != nil {
+		return 0, err
+	}
+	n, err := g.num(arch + ".ssm.state_size")
+	if err != nil {
+		return 0, err
+	}
+	return whole(max(0, float64(4*layers*float64(inner)*float64(n))-64<<20)), nil
 }

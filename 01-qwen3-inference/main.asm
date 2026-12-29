@@ -119,6 +119,7 @@ extern parse_u64
 extern parse_f32
 extern write_cstr
 extern g_mem_div
+extern g_mem_share
 extern g_mem_low
 extern write_u64
 extern write_f64_2dp
@@ -943,6 +944,7 @@ _start:
     mov     rdx, [rel opt_mem_share]
     cmp     rdx, 1
     cmovbe  rdx, rcx
+    mov     [rel g_mem_share], rdx
     imul    rax, rdx
     mov     [rel g_mem_div], rax
 

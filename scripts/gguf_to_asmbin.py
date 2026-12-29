@@ -45,6 +45,8 @@ version 3 layout of Qwen3.5 holds Q8_0 only; both engines run such a file
 from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
+import contextlib
+import math
 import os
 import re
 import struct
@@ -85,14 +87,22 @@ class GGUF:
         self.kv = {}
         for _ in range(n_kv):
             key = self.string().decode()
+            if key in self.kv:
+                raise SystemExit("the key %r is there twice" % key)
             self.kv[key] = self.value(self.u("<I"))
         self.tensors = {}
         for _ in range(n_tensors):
             name = self.string().decode()
+            if name in self.tensors:
+                raise SystemExit("the tensor %r is there twice" % name)
             dims = [self.u("<Q") for _ in range(self.u("<I"))]
             self.tensors[name] = (dims, self.u("<I"), self.u("<Q"))
         align = self.kv.get("general.alignment", 32)
         self.data = (self.p + align - 1) // align * align
+        for name, (dims, t, off) in self.tensors.items():                   # a slice past the end is a short one, not an error
+            size, n = BLOCK.get(t, (0, 1))
+            if self.data + off + math.prod(dims) // n * size > len(self.m):
+                raise SystemExit("%s: the tensor lies outside the file" % name)
 
     def u(self, fmt):
         n = struct.calcsize(fmt)
@@ -103,6 +113,8 @@ class GGUF:
     def string(self):
         n = self.u("<Q")
         s = bytes(self.m[self.p:self.p + n])
+        if len(s) != n:
+            raise SystemExit("the file ends inside its header")
         self.p += n
         return s
 
@@ -116,7 +128,10 @@ class GGUF:
 
     def raw(self, name, nbytes):
         off = self.data + self.tensors[name][2]
-        return np.asarray(self.m[off:off + nbytes])
+        b = np.asarray(self.m[off:off + nbytes])
+        if len(b) != nbytes:
+            raise SystemExit("%s: the tensor lies outside the file" % name)
+        return b
 
 
 def bytes_to_unicode():
@@ -443,6 +458,21 @@ def f32_vec(g, name, n):
     return g.raw(name, 4 * n).tobytes()
 
 
+@contextlib.contextmanager
+def output(path):
+    """The file under another name until it is whole: a conversion that ends early leaves nothing at path, and one whose
+    path is a second name of the model file doesn't write into what it reads"""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "xb") as f:
+            yield f
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 def convert(g, out_path, widen=False):
     """widen: the rule of the x86 engine's loader (shared/gguf.asm). A projection group (q|k|v, o, gate|up,
     down) that is not Q4_K in every layer becomes Q8_0 in every layer, its Q4_K tensors through float32 as
@@ -504,7 +534,7 @@ def convert(g, out_path, widen=False):
         for r in range(0, M, step):
             f.write(rows_for(g, name, M, K, r, min(M, r + step), q4k_to_q8)[0].tobytes())
 
-    with open(out_path, "wb") as f:
+    with output(out_path) as f:
         def pad64():
             f.write(b"\0" * (-f.tell() % 64))
             return f.tell()
@@ -614,7 +644,7 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
     qd, kvd = n_heads * head_dim, n_kv * head_dim
     ids = specials(g)
 
-    with open(out_path, "wb") as f:
+    with output(out_path) as f:
         def pad64():
             f.write(b"\0" * (-f.tell() % 64))
             return f.tell()

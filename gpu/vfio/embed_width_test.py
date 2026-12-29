@@ -7,6 +7,7 @@ scripts/gpu/null_linux.sh; the no-OS GPU images have the same check in the same 
   too long   a model whose vectors don't fit the worker's frame (65,536 bytes: 16,380 values) is refused, exit 78,
              before the GPU is touched, and the last line says how many values are the most.  And one that the file's
              keys alone don't show, once the model is loaded
+  two ways   a file that two readers take for different models (a key twice): refused, before anything is asked of it
   as long    the longest that the kernels' shapes allow under that starts, and a POINT gets its HIDDEN, whole
 
 The null family's memory is made larger in a copy of the program, for a file of 2.5 GB.  The files are Qwen3-Embedding's kind with weights of zero, as holes: they take no room on the disk.
@@ -29,12 +30,12 @@ REFUSED, READY, DONE, HIDDEN, POINT = 78, 0x81, 0x83, 0x87, 4
 FF, HEADS, KV_HEADS, HEAD = 512, 2, 1, 128
 
 
-def write(path, small, dim, pooling=(3,)):
-    """SMALL's keys and tensors with rows of DIM, Q8_0; a pooling_type key for each of POOLING"""
+def write(path, small, dim, pooling=(3,), more=()):
+    """SMALL's keys and tensors with rows of DIM, Q8_0; a pooling_type key for each of POOLING, and the keys MORE"""
     s = fuzz_gguf.Gguf(small)
     new = {"qwen3.embedding_length": dim, "qwen3.feed_forward_length": FF, "qwen3.attention.head_count": HEADS,
            "qwen3.attention.head_count_kv": KV_HEADS, "qwen3.attention.key_length": HEAD, "qwen3.attention.value_length": HEAD}
-    kv = [(k, struct.pack("<II", 4, new[k]) if k in new else v) for k, v in s.kv] + [("qwen3.pooling_type", struct.pack("<II", 4, x)) for x in pooling]
+    kv = [(k, struct.pack("<II", 4, new[k]) if k in new else v) for k, v in s.kv] + [("qwen3.pooling_type", struct.pack("<II", 4, x)) for x in pooling] + list(more)
     q, kvd = HEADS * HEAD, KV_HEADS * HEAD
     shapes = {"output_norm": [dim], "token_embd": [dim, len(s.tokens)], "attn_k": [dim, kvd], "attn_v": [dim, kvd], "attn_q": [dim, q], "attn_output": [q, dim],
               "attn_k_norm": [HEAD], "attn_q_norm": [HEAD], "attn_norm": [dim], "ffn_norm": [dim], "ffn_down": [FF, dim], "ffn_gate": [dim, FF], "ffn_up": [dim, FF]}
@@ -119,6 +120,20 @@ def main():
             rc, frames, err = ask([gpu, "-m", p, "-c", "512", "-t", "1", mode, "--worker"], point)
             last = err.split("\n")[-1]
             check("%s: a pooling_type of 3 and one of 0, vectors of 16384: refused" % mode[2:], rc == REFUSED and not frames, "%d: %s" % (rc, last))
+            # what the file is, said twice: a chat model to one reader and an embedding model to the other
+            write(p, small, 1024, (0, 3))
+            rc, frames, err = ask([gpu, "-m", p, "-c", "512", "-t", "1", mode, "--worker"], point)
+            check("%s: a pooling_type of 0 and one of 3: refused" % mode[2:], rc == REFUSED and not frames, "%d: %s" % (rc, err.split("\n")[-1]))
+            # and a second, shorter vocabulary in a file without a pooling_type
+            kv = dict(map(tuple, fuzz_gguf.Gguf(small).kv))
+            toks = kv["tokenizer.ggml.tokens"]
+            n = struct.unpack_from("<Q", toks, 8)[0] - 128
+            ends = fuzz_gguf.Gguf.strings(toks)
+            short = [("tokenizer.ggml.tokens", toks[:8] + struct.pack("<Q", n) + toks[16:ends[n][0]]),
+                     ("tokenizer.ggml.token_type", kv["tokenizer.ggml.token_type"][:8] + struct.pack("<Q", n) + kv["tokenizer.ggml.token_type"][16:16 + 4 * n])]
+            write(p, small, 1024, (), short)
+            rc, frames, err = ask([gpu, "-m", p, "-c", "512", "-t", "1", mode, "--worker"], point)
+            check("%s: two vocabularies: refused" % mode[2:], rc == REFUSED and not frames, "%d: %s %s" % (rc, [hex(t) for t, _ in frames], err.split("\n")[-1]))
     sys.exit(bool(bad))
 
 

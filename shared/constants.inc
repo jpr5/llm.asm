@@ -228,6 +228,8 @@
 %define HT_MERGED           8
 %define HT_RANK             12
 %define HT_EMPTY_RANK       0xFFFFFFFF
+%define HT_MAX_RUN          2048        ; the most slots in a row a hash table of a file may have in use: what a
+                                        ; search for something absent reads (gpt-oss, 85% full: 425)
 %define HT_SHIFT            45          ; 64 - 19 (524,288 slots)
 %define FIB_MULT_64         0x9E3779B97F4A7C15
 

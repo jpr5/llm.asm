@@ -95,6 +95,9 @@ gh_setup:
     add     rbx, rax
     mov     rdi, rbx
     mov     [rel gh_bytes], rbx
+    call    state_room
+    test    eax, eax
+    jnz     .oom
     call    sys_mmap_anon
     test    rax, rax
     js      .oom
@@ -164,14 +167,12 @@ gh_begin:
     pop     rdi
     ret
 .oom:
-    mov     eax, 1                      ; write(2, ...), exit(1)
     mov     edi, 2
     lea     rsi, [rel gh_e_mem]
     mov     edx, gh_e_mem_len
-    syscall
-    mov     eax, 60
+    call    sys_write_all
     mov     edi, 1
-    syscall
+    call    sys_exit_group              ; (every thread: the pool's too)
 
 ; ----------------------------------------------------------------------------
 ; gh_win(rdi = x, rsi = n, r12 = the layer's entry): gh_proj rows [z | xBC | dt] =

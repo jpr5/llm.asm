@@ -48,6 +48,7 @@ files | null | trace)
 nv)
 	$py tests/exact/gpu/gen_fam_gguf.py --out $d --only synth-q35-g4.gguf
 	$py scripts/gpu/test_hostile_files.py --nv --seconds "$s" --seed "$seed" --keep "$keep" \
-		build/gguf/synth-g4-mix.gguf build/gguf/synth-y1-yarn.gguf $d/synth-q35-g4.gguf ;;
+		build/gguf/synth-g4-mix.gguf build/gguf/synth-y1-yarn.gguf $d/synth-q35-g4.gguf
+	$py -B gpu/arm64/tests/table_test.py ;; # Qwen4's second file
 *) echo "hostile.sh files|null|trace|nv [SECONDS [SEED [KEEP]]]" >&2; exit 2 ;;
 esac

@@ -23,18 +23,24 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - The Google Cloud scripts neither use nor delete anything that their run didn't make, build only with the model file that you chose, and take only the hardware tables that they ask for from a machine's console.
   - The clean-up forgets nothing that the cloud doesn't say is gone, and the next step doesn't start before it is.
   - The quality comparison works only in a folder that nobody else can write to, and runs only the llama.cpp that it built from the pinned commit, or the one that you name.
-
-**New**
-- **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
-- The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
-
-**Security**
+- **Qwen4's second file, the one with its table, is checked more strictly on ARM machines with an NVIDIA GPU and on Macs.**  A damaged or hostile one could make the engine read other memory of its own process, or crash.  Only the table is taken from that file.  Qwen4 is experimental on a DGX Spark and starts there only when you ask for it.
+- **A Qwen4 file made for it could overwrite the x86 CPU engine's memory.**  Such a file is refused now.  Files from Unsloth aren't affected.
+- A GGUF file that has a key twice is refused.  Two parts of TIE could read it as two different models, and an engine on an NVIDIA or AMD GPU could crash at a request.
+- The CPU engines take the memory that a model needs beside its context (Mamba-2, Qwen3.5 and Qwen4 layers) before they say that they are ready, or they stop with a line.  Before, a server could say it was ready and then crash or hang at the first request.  `tie raw-memory` counts that memory.
+- A model file whose vocabulary is made to be slow to search is refused.  It could hold up a server for seconds with one request.
+- `scripts/gguf_to_asmbin.py` refuses a file whose tensors lie outside it, or that has a key or a tensor twice.  It wrote a model with other weights before.
 - **A private image without an operating system always has the token you gave it.**  With a model file whose name has a backslash in it, `scripts/gpu/image.sh` could make an image that asked for no token, or another than yours, and showed yours as the model's name (`BAKE_TOKEN=yes`, releases up to v0.9.1).  Such names are refused now, and so is a token file whose first line is empty.  If you made an image from a file with a name like that, make it again with a new token.  `tie build` makes no such images, and neither do our releases.
 - **`set-config.sh` takes a token out of the whole image.**  Before, an old token was gone from `LLM.CFG` but could still be read from the free space of the disk, and with a `LLM.CFG` whose lines end in a carriage return alone the token was shown on the screen and could stay (releases up to v0.9.1).  If you gave away an image after changing or removing its token this way, use a new token.  The scripts refuse to publish an image with anything in its free space.
 - `publish-azure.sh VISIBILITY=private` refuses a gallery that is shared, and doesn't take a missing answer for a private one.  It shares no private gallery that already has images in it.
 - The release goes by the ids of the AMIs that it made and tried, not by their names; takes a tag for free only when the registry says so of that very tag; and moves the tags that follow the newest release once that is out, one release at a time.
 - `tie build` and `tie verify --image` follow a registry to no address of your own computer or of its link, also when a name leads there (releases up to v0.9.1).  A registry that you run on your own computer works as before.
 - For those who build from the source: `make tls-sources` uses of a cache (`TLS_CACHE`) only the crates that `Cargo.lock` names, and a build stops if they would be built with other features than the recorded ones.
+- **On a Mac's GPU, a model file made for it could make the engine write or read past its buffers.**  What it read could be left from an earlier request.  Now such a file is refused, and a very long token is sent whole.  This concerns you only if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
+- **If you build the GPU engine with `make gpu`:** a Qwen4 model that is too narrow for its second file (`--ple-gguf`) is refused.  Its rows were copied past their place on the card.  None of our images runs Qwen4 with this engine.
+
+**New**
+- **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
+- The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
 
 **Faster**
 - **Qwen4-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and writes a little faster.  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
@@ -44,12 +50,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Exact mode writes faster on an NVIDIA RTX PRO 4500 Blackwell** with the same three and with Qwen4-35B-A3B (UD-IQ4_XS).  The answers are the same, byte for byte.  Gemma 4 26B-A4B writes faster in fast mode
   too ([docs](docs/GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
 
-**Security**
-- **On a Mac's GPU, a model file made for it could make the engine write or read past its buffers.**  What it read could be left from an earlier request.  Now such a file is refused, and a very long token is sent whole.  This concerns you only if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
-- **If you build the GPU engine with `make gpu`:** a Qwen4 model that is too narrow for its second file (`--ple-gguf`) is refused.  Its rows were copied past their place on the card.  None of our images runs Qwen4 with this engine.
-
 **Fixed**
 - `tie-metal --ids` refuses token ids that the model doesn't have, and more of them than the context has room for; `-n` no longer takes a number so large that the sum wraps.  The GPU read, and with such an `-n` wrote, past the model's own data.
+- The images without an operating system take a `seed` of 19 digits whole.  They cut off its last digit before, so an answer could differ from the container's.  A whole number that doesn't fit in 64 bits is refused, as the container does.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.1 (December 28, 2026)

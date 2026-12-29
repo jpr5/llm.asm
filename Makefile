@@ -2718,6 +2718,7 @@ test-gguf-quant:
 test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json test-gguf-quant
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --dir $(GGUF_DIR) --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/table_runs_test.py --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" --base $(GGUF_DIR)/synth-g1.gguf --llama $(GGUF_DIR)/synth-sm1.gguf
 
 # --- Mixture of experts (aarch64/moe.inc; GGUF qwen35moe, Qwen3.6-35B-A3B; qwen3next;
 # qwen3moe, Qwen3-30B-A3B) ---
@@ -3149,21 +3150,26 @@ hostile-asmbin:
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 
+# a qwen4exp file runs with its table only (fuzz_gguf.py's --ple)
+QWEN4_TABLES := $(FAULT_DIR)/qwen4/synth-ple-iq4nl.gguf $(FAULT_DIR)/qwen4/synth-ple-q8.gguf
 HOSTILE_TINY := $(BUILD)/hostile/synth-q0-tiny.gguf
 $(HOSTILE_TINY): $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py
 	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --tiny --out $(BUILD)/hostile
 test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
 	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(FAULT_DIR)/inkling --only none
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
+	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
 		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
+	$(PYTHON) $(A64_DIR)/tests/state_memory_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET))
+	$(PYTHON) scripts/test_gguf_to_asmbin.py
 
 fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
-		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL)
+		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL) $(QWEN4_TABLES)
 	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
 		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
 		$(BUILD)/asmbin/synth-*.asmbin
@@ -3181,6 +3187,7 @@ GGUF_X86_DEP = $(TARGET) $(Q35_TARGET) $(if $(GGUF_IMAGE),$(TARGET)-dbg $(Q35_TA
 test-gguf-x86: $(GGUF_X86_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_gguf.py --dir $(GGUF_DIR) --bin $(TARGET) --bin35 $(Q35_TARGET) \
 		$(if $(GGUF_IMAGE),--image) $(if $(GGUF_A64),--a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)")
+	$(PYTHON) $(A64_DIR)/tests/table_runs_test.py --bin $(TARGET) --base $(GGUF_DIR)/synth-g1.gguf --llama $(GGUF_DIR)/synth-sm1.gguf
 
 # Llama 3.x and Qwen2 / Qwen2.5 GGUF files on the x86 engine (default build): the checks of
 # test-arch-a64 (aarch64/tests/arch_test.py against scripts/arch_ref.py), native.

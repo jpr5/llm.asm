@@ -469,8 +469,26 @@ p_plerows:
         cbz     x11, 9f
         subs    w10, w10, #1
         b.ne    1b
-        STRG    w20, ple_heads
+        bl      files_at                        // every row that a head can name lies in the files' mapping
         ldr     x9, [x19, #OPA_W]
+        cmp     x9, x0
+        b.lo    9f
+        subs    x11, x1, x9
+        b.ls    9f
+        mov     x12, #TABLE_ROW
+        udiv    x11, x11, x12                   // so many rows
+        LADR    x10, ple_off
+        LADR    x12, ple_voc
+        mov     w13, w20
+2:      ldr     x14, [x10], #8
+        ldr     x15, [x12], #8
+        adds    x14, x14, x15
+        b.cs    9f
+        cmp     x14, x11
+        b.hi    9f
+        subs    w13, w13, #1
+        b.ne    2b
+        STRG    w20, ple_heads
         STRG    x9, ple_tab
         mov     w0, #1
         LEAVE

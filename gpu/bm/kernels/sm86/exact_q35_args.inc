@@ -579,6 +579,7 @@ p_x35_att_q:                            ; groups of 2 to 8, a cache of whole gro
 .no:
     xor eax,eax
     ret
+%endif
 
 a_x35_attn_q:                           ; 32 queries a CTA, a warp eight
     push rcx
@@ -609,7 +610,6 @@ a_x35_attn_q:                           ; 32 queries a CTA, a warp eight
     GRID ebx,ax,1
     pop rbx
     ret
-%endif
 
 p_x35_att_r:                            ; groups of 1 to 8, at most 65,536 positions
     cmp dword [rdi+ATA_KVSTRIDE],65536 * 1024
@@ -661,12 +661,10 @@ p_x35_att:                              ; heads of 256, a group of 4 at most
 p_x35_att_any:                          ; (x35_ctas', and k_x_attn35 with a warp a query head)
     mov r8d,8
 p_x35_att_n:
-%ifndef SASS_SM120
     call q4_lists                       ; (every cell: past Qwen4's dense positions p_x4_att's row alone)
     xor eax,1
     jnz p_x35_att_l
     ret
-%endif
 p_x35_att_l:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256

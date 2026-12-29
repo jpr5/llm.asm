@@ -4548,6 +4548,7 @@ test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4i.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot delta attnr conv gnorm
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xelem.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xrows.py gemm gemms
@@ -4787,6 +4788,7 @@ test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_x4i.py
 	sh scripts/gpu/test_exact_prompts.sh q4idx
 	sh scripts/gpu/test_exact_prompts.sh q4idx l40s 24:8+2
+	PACK=sm120 CASES=24:8+2 sh scripts/gpu/test_exact_prompts.sh q4idx
 # Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
 # CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
@@ -4902,6 +4904,7 @@ test-gpu-prompts-q35moe: $(Q35_TARGET)
 test-gpu-prompts-q4idx: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_xheads.py list256
 	sh scripts/gpu/test_fast_lists.sh q4idx
+	PACK=sm120 CASES="17+4 24:8+2" sh scripts/gpu/test_fast_lists.sh q4idx
 	sh scripts/gpu/test_fast_lists.sh ends
 # The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
 # without a switch for tests, only those that a card has run start

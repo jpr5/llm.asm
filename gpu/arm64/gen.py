@@ -35,7 +35,8 @@ NASM = os.environ.get("NASM", "nasm")
 FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Qwen3 and Qwen3.5 ones
 # family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
 # are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
-OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg"}
+OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg",
+          "a_x4_idx", "a_x4_att", "a_x4_att_c", "a_q4_att", "a_q4_att_p"}         # (Qwen4 past 2,048 positions)
 PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]
 CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96

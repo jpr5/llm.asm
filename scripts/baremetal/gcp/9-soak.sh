@@ -59,7 +59,10 @@ try:
     boot = json.loads(request("/v1/internal/boot", token, None)[1])
     json.dump(boot, open(os.environ["OUT"] + "/soak-boot.json", "w"), indent=1)
     print("the image's counters: %s" % json.dumps(boot.get("nic", "(none in this image)")))
-except Exception as e:
+except urllib.error.HTTPError as e:
     print("no /v1/internal/boot: %s" % e)
+except (OSError, ValueError, rig.Refused) as e:
+    lost.append((n, "boot", str(e), 0))
+    print("no answer from /v1/internal/boot: %s" % e)
 sys.exit(1 if lost else 0)
 PY

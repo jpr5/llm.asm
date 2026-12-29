@@ -18,6 +18,7 @@
 ; -DTRACE_GUARD (link.sh with TRACE_GUARD=1): 2 MiB that belong to nobody behind each allocation, and an A record's flags have
 ; in their upper half how many bytes it has more than were asked for: replay.py --bounds finds what reads or writes there.
 ; -DTRACE_FB_MB=N (link.sh with TRACE_FB_MB=N): the GPU has N MiB of memory, for tie-gpu, which asks how much is free.
+; -DTRACE_CC (link120.sh with TRACE_CC=1): the engine takes the GPU for one in confidential mode.
 ; gpu_sm_count reads 80 (the A10G's), or TRACE_SMS. Assembled with -DTRACE_DATA (link.sh
 ; with TRACE_DATA=1), a D record is followed by the bytes it copied and an
 ; H record by the allocation's bytes, each padded to 8: what scripts/gpu/
@@ -61,6 +62,11 @@ gpu_init:
     extern gpu_sm_count
     mov dword [rel gpu_sm_count],TRACE_SMS
 %endif
+%ifdef TRACE_CC                        ; (as if a server owned the GPU, gpu/bm/cc: confidential mode)
+    extern g_fam_send
+    lea rax,[rel cc_none]
+    mov [rel g_fam_send],rax
+%endif
 %ifdef TRACE_FB_MB                     ; (nvrm.asm GPU_FB_SIZE: the engine goes by three quarters of it)
     extern g_gpu
     mov rax,TRACE_FB_MB << 20
@@ -73,6 +79,11 @@ gpu_init:
     mov rax,-1
     pop rbx
     ret
+
+%ifdef TRACE_CC
+cc_none:
+    ret
+%endif
 
 ; gpu_alloc(rdi = size, esi = flags) -> rax = va, rdx = handle
 gpu_alloc:

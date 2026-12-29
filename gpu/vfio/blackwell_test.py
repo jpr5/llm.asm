@@ -16,12 +16,15 @@ has to go on to its SM120 driver code and kernels by itself.
             compute: exit 78 and the reason on the last line
   mixtures  Qwen3.5's experts in fast mode, and gpt-oss's, Qwen3.5's, Nemotron's and Gemma 4's under test, on such a card (80 SMs, not a DGX Spark's 48):
             every launch of a prompt and of a written token finds its kernel
+  opened    gpt-oss on an RTX PRO 4500 (82 SMs) starts by itself, with the launches that ran on the card under test; not on
+            another card nor in confidential mode, and experts in Q8_0 don't take the kernels that no card has run
 
 make test-gpu-blackwell builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
 """
 import difflib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -77,6 +80,53 @@ def doorbell(td):
         check("    upstream's lines changed: the build stops (%s)" % form, r.returncode != 0 and "changed" in r.stderr and read(p) == was, r.stderr.split("\n")[0])
 
 
+def opened(td, rng):
+    exe = {}
+    for name, sms, more in (("an RTX PRO 4500", "82", {}), ("another card", "188", {}), ("an RTX PRO 4500 in confidential mode", "82", {"TRACE_CC": "1"})):
+        exe[name] = os.path.join(td, "tieops-%s%s" % (sms, "cc" if more else ""))
+        subprocess.run(["sh", os.path.join(v.ROOT, "scripts", "gpu", "trace", "link120.sh"), "ops", exe[name]], check=True, env=dict(os.environ, TRACE_SMS=sms, **more),
+                       stdout=subprocess.DEVNULL)
+    with open(os.path.join(td, "long.ids"), "w") as f:
+        f.write(",".join(str(30 + i % 900) for i in range(2500)))
+    clean = {k: x for k, x in os.environ.items() if k not in ("TIE_FAST", "TIE_EXACT")}
+
+    def go(name, file, env, out):
+        r = subprocess.run([exe[name], file, "ids", "long.ids", "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
+                           env=dict(clean, TIE_MAX_SEQ="4096", **env))
+        if r.returncode == 0:
+            os.replace(os.path.join(td, "trace.bin"), os.path.join(td, out))
+        return r
+    for file, build in (("oss.gguf", None), ("oss8.gguf", True)):
+        if build:
+            with open(os.path.join(td, file), "wb") as f:
+                f.write(gen_fam_gguf.build_gptoss(rng(7), q8=True))
+        longer(os.path.join(td, file), 8192)
+    keep, v.OPS = v.OPS, exe["an RTX PRO 4500"]
+    for mode, env, test in (("fast", {}, {"TIE_FAST": "t"}), ("exact", {"TIE_EXACT": "1"}, {"TIE_EXACT": "t"})):
+        a, b = go("an RTX PRO 4500", "oss.gguf", env, "a.bin"), go("an RTX PRO 4500", "oss.gguf", test, "b.bin")
+        ok = a.returncode == 0 == b.returncode
+        check("gpt-oss, %s mode, an RTX PRO 4500: starts by itself" % mode, ok, "" if ok else (a.stderr + b.stderr)[-400:])
+        if ok:
+            same, said = compare2(exe["an RTX PRO 4500"], td)
+            check("    its launches are those under test", same, said)
+        for other in ("another card", "an RTX PRO 4500 in confidential mode"):
+            r = go(other, "oss.gguf", env, "c.bin")
+            # (no row for the router, whose rows ask p_go_ran; tieops doesn't say why, tie-gpu does: above)
+            check("gpt-oss, %s mode, %s: does not start" % (mode, other), r.returncode != 0 and "ops_err 0x00000E02" in r.stderr, r.stderr[-300:])
+    r = go("an RTX PRO 4500", "oss8.gguf", {}, "d.bin")
+    check("gpt-oss with experts in Q8_0, fast mode, an RTX PRO 4500: starts", r.returncode == 0, r.stderr[-300:] if r.returncode else "")
+    v.OPS = keep
+
+
+def compare2(exe, td):
+    r = subprocess.run([sys.executable, "-B", os.path.join(v.ROOT, "scripts", "gpu", "trace", "cmp.py"), exe, os.path.join(td, "a.bin"), exe, os.path.join(td, "b.bin")],
+                       capture_output=True, text=True, timeout=300)
+    n, d = (re.search(p, r.stdout, re.M) for p in (r"^launches: old (\d+), new (\d+)$", r"^launch differences: (\d+) "))
+    if not n or not d:
+        return False, (r.stdout + r.stderr)[-600:]
+    return n[1] == n[2] != "0" and d[1] == "0", "%s and %s launches, %s different%s" % (n[1], n[2], d[1], "" if d[1] == "0" else "\n" + r.stdout[-1500:])
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         doorbell(td)
@@ -123,6 +173,7 @@ def main():
                                    env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: val}))
                 check("%s, %s=%s, %d tokens at once: it reads and writes" % (name, how, val, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr and "ops_err" not in r.stderr,
                       r.stderr[-300:] if r.returncode or "ops_err" in r.stderr else "")
+        opened(td, rng)
         # (ctx: what the engine makes of the worker's -c 1024 for the file; exact mode's arguments hold it)
         for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "2048", (1, 9, 70, 513))):
             for mode, n in [(m, n) for m in ("fast", "exact") for n in lengths]:

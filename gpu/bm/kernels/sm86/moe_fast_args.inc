@@ -1,9 +1,9 @@
 ; ============================================================================
 ; kernels/sm86/moe_fast_args.inc - when fast mode takes moe_fast.inc's kernels
 ; ============================================================================
-; fx_on() -> ZF clear: a gpt-oss file in fast mode with the rows under test (TIE_FAST=t).  Not on a DGX
-; Spark's GPU: this engine's launches there are those of gpu/arm64, which has a switch of its own.
-; FX_OFF (PACK_DEFS=-DFX_OFF): never, to compare.  Keeps the registers
+; fx_on() -> ZF clear: a gpt-oss file in fast mode, on an RTX PRO 4500 (82 SMs), which has run them, or with the
+; rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
+; which has a switch of its own.  Nor in confidential mode, where no card has run them.  FX_OFF (PACK_DEFS=-DFX_OFF): never, to compare.  Keeps the registers
 fx_on:
 %ifdef FX_OFF
     cmp esp,esp
@@ -13,10 +13,15 @@ fx_on:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jnz .r
-    test dword [rel ops_mode],PM_FTEST
-    jz .r
+    cmp qword [rel g_fam_send],0
+    jne .r
     cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
     je .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .t
+    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
+    jne .r
+.t:
     cmp dword [rel g_arch_buf+4],'oss'
     sete al
 .r: test eax,eax
@@ -24,11 +29,16 @@ fx_on:
     ret
 
 ; fx_many(rbx = the call) -> the same, with FX_ROWS tokens or more: an RTX PRO 4500 read 100 tokens at once 5% slower
-; with them than with exact mode's kernels, and 512 38% faster
+; with them than with exact mode's kernels, and 512 38% faster.  Experts in Q8_0, which no card has run: under test
 %define FX_ROWS 128
 fx_many:
     cmp dword [rbx+OPA_ROWS],FX_ROWS
-    jae fx_on
+    jb .no
+    cmp dword [rbx+OPA_WT],WT_MXFP4
+    je fx_on
+    test dword [rel ops_mode],PM_FTEST
+    jnz fx_on
+.no:
     cmp esp,esp
     ret
 

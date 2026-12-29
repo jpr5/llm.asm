@@ -137,6 +137,7 @@ def main():
     rc, out, machines = ask_test.oss(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_h_attn_1bw" for l in m.list) for m in machines]
     t.check("gpt-oss, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_gs_mx" in out, (new, out))
+    t.check("gpt-oss: the experts that a token uses are in the rates", re.search(r"320 x 192 .*, 4 experts a token", out), out)
     rc, out, machines = ask_test.four(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_quant_q8_1_vec" for l in m.list) for m in machines]
     t.check("Qwen4, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_ple_gate" in out, (new, out))
@@ -151,7 +152,6 @@ def main():
         t.check("%s, --fast: measured" % which, rc == 0 and "MEASURED: every run" in out, out)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--ahead"], pace.NAMES, 1)
     t.check("Gemma, --ahead: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
-    t.check("gpt-oss: the experts that a token uses are in the rates", re.search(r"2880 x 2880 .*, 4 experts a token", out), out)
     rc, out, machines = ask_test.oss(d, program, image, pace, ["--next"], pace.NAMES, 6)
     new = [{names[l["at"]] for l in m.list} & {"k_x_gs_mx", "k_x_gs_q80", "k_fx_mx", "k_fx_q80"} for m in machines]
     t.check("gpt-oss, --next: fast mode with exact mode's products and with its own, in turn", rc == 0 and new == [{"k_x_gs_mx", "k_x_gs_q80"}, {"k_fx_mx", "k_fx_q80"}] * 3 and

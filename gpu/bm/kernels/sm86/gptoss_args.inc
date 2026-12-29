@@ -285,15 +285,27 @@ a_add_bias:
 p_go_ran:
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .y
+%ifdef SASS_SM120
+    extern g_fam_send                   ; (no Blackwell card has run it in confidential mode)
+    lea rax,[rel x_not_ran]
+    cmp qword [rel g_fam_send],0
+    jne .cc
+%endif
     call x_moe_ran
     test eax,eax
     jnz .y
+.why:
     test dword [rel ops_mode],PM_EXACT
     jnz .n
     lea rax,[rel go_not_ran]
     mov [rel ops_why],rax
 .n: xor eax,eax
     ret
+%ifdef SASS_SM120
+.cc:
+    mov [rel ops_why],rax
+    jmp .why
+%endif
 .y: mov eax,1
     ret
 

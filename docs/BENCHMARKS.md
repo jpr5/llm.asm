@@ -83,7 +83,7 @@ What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wr
 | | llama.cpp | 11,077 | 9,995 | 8,939 | 210 |
 | Qwen3.5-4B | TIE fast | 10,768 | 10,558 | 10,179 | 189 |
 | | llama.cpp | 9,463 | 9,770 | 9,523 | 191 |
-| gpt-oss-20b, MXFP4, not on by default there | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
+| gpt-oss-20b, MXFP4 | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
 | | llama.cpp | 10,728 | 12,094 | 11,661 | 213 |
 
 Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, and 7,403, 5,324 and 215 with gpt-oss-20b.

@@ -3,7 +3,7 @@
 ; rows and heads_rows.inc's for its heads of 64 and its Q8_0 rows of 128 k + 64
 ; values.  Every row is for this model alone (P_OSS), so no other file starts on
 ; such a card because of them, and the router's rows, which every gpt-oss file
-; needs, refuse a card that has not run it (p_go_ran): none has.
+; needs, refuse a card that has not run it (p_go_ran): all but an RTX PRO 4500.
 ; The kernels are the sm86 build's sources; k_x_gs_* and k_x_gr_* in every place
 ; where that build still has an older one beside them.
 ; ============================================================================

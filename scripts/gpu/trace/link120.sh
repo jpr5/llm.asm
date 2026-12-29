@@ -18,6 +18,7 @@
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 # TRACE_SMS=48: the GPU has that many SMs (a DGX Spark's, whose kernels the pack then takes)
+# TRACE_CC=1: the engine takes the GPU for one in confidential mode
 # TRACE_SHADOW=1, with TRACE_DATA=1: and each launch's descriptor as the GPU gets it (tests/exact/gpu/test_sm90.py)
 # NVRM_OBJ=FILE: that object in place of the tracing NVRM (scripts/gpu/hopper_card.py)
 set -eu
@@ -27,7 +28,7 @@ LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
-nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} ${TRACE_SHADOW:+-DTRACE_SHADOW} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} ${TRACE_SHADOW:+-DTRACE_SHADOW} ${TRACE_CC:+-DTRACE_CC} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 [ -z "${NVRM_OBJ:-}" ] || cp "$NVRM_OBJ" "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in

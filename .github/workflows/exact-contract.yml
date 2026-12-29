@@ -51,7 +51,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-exact
+      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-exact
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,6 +112,6 @@ jobs:
       - run: python3 scripts/ci/needed/needed.py merge needed got
       - uses: actions/upload-artifact@v7
         with:
-          name: needed-exact
+          name: needed-v2-exact
           path: needed/
           retention-days: 14

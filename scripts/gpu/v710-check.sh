@@ -75,6 +75,13 @@ trap 'exit 130' INT TERM
 # ---- before anything costs money
 if [ -f "$RUN" ]; then cp "$RUN" "$D/kit.tgz"; else
 	mkdir "$D/dl"
+	# the labels say what the image says of itself; the run is what GitHub says of it
+	case $RUN in ''|*[!0-9]*) die "RUN is the number of a run, or a kit file" ;; esac
+	OF=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '[.head_sha, (.path | split("@")[0]), (.head_repository.id == .repository.id)] | map(tostring) | join(" ")') || die "cannot read run $RUN"
+	case $OF in
+	"$COMMIT .github/workflows/gpu-container.yml true"|"$COMMIT .github/workflows/release.yml true") ;;
+	*) die "run $RUN is not one of gpu-container.yml or release.yml on $COMMIT in $GH_REPO: $OF" ;;
+	esac
 	gh run download "$RUN" -R "$GH_REPO" -n "image-kit-gpu-amd-v710-$ROW" -D "$D/dl" || die "run $RUN has no kit of the V710's image"
 	mv "$D/dl/kit.tgz" "$D/kit.tgz"
 fi

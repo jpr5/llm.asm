@@ -3,7 +3,8 @@
 
   needed.py check RECORDS JOB TARGET.. [NAME=VALUE ..]    this one job: status 0 if it has to run, 3 if not
   needed.py plan RECORDS [-v]                             every job there is a record of, and why it would run
-  needed.py fetch OUT NAME [N]                            the records of the newest N runs (default 8), any branch, from GitHub
+  needed.py fetch OUT NAME [N]                            the records of the newest N runs (default 8) of the workflow that
+                                                          keeps NAME, on main and on this very branch, from GitHub
   needed.py merge OUT IN..                                those, and what the jobs of this run left (files and folders)
 
 OUT is a folder: records.json, and memo/ with what runs on the emulator came to (scripts/gpu/xemu/memo.py).
@@ -27,6 +28,9 @@ import reads  # noqa: E402
 KEEP = 6                # records of a job, the newest
 DAYS = 14               # a memo that no run has used for so long goes
 MEMO = re.compile(r"[0-9a-f]{64}")
+# whose runs may say that a job was green: an artifact of this name from any other workflow is not looked at
+FROM = {"needed-v2-gpu": "gpu.yml", "needed-v2-baremetal": "baremetal.yml", "needed-v2-exact": "exact-contract.yml",
+        "needed-v2-models": "models.yml", "needed-v2-worker": "worker.yml"}
 
 
 def load(path):
@@ -116,6 +120,22 @@ class Out:
         print("needed.py: %d records of %d jobs, %d memos of the emulator" % (len(self.records), len({r["job"] for r in self.records}), len(when)))
 
 
+def trusted(run, repo, workflow, branch):
+    """None if this run may leave a job out of a run on that branch, else why not.  What main leaves out is up to main's own
+    runs alone; a branch believes main and itself.  A run that failed counts, since a record is of one job that was green in
+    it (reads.py); one that was stopped or isn't over doesn't."""
+    main = repo["default_branch"]
+    if (run.get("repository") or {}).get("id") != repo["id"] or (run.get("head_repository") or {}).get("id") != repo["id"]:
+        return "of another repository's branch"
+    if run.get("path", "").split("@")[0] != ".github/workflows/" + workflow:
+        return "of another workflow"
+    if run.get("status") != "completed" or run.get("conclusion") not in ("success", "failure"):
+        return "not finished"
+    if run.get("head_branch") == main:
+        return None if run.get("event") in ("push", "schedule", "workflow_dispatch") else "of a pull request"
+    return None if branch and run.get("head_branch") == branch else "of another branch"
+
+
 def fetch(out, name, n):
     out = Out(out)
     out.write()                 # (whatever happens below, there is a folder without records: everything runs)
@@ -124,16 +144,28 @@ def fetch(out, name, n):
     def api(path, raw=False):
         b = subprocess.run(["gh", "api", path], capture_output=True, check=True).stdout
         return b if raw else json.loads(b)
-    repo_id = api("repos/" + repo)["id"]
-    for a in api("repos/%s/actions/artifacts?name=%s&per_page=%d" % (repo, name, n))["artifacts"]:
+    if name not in FROM:
+        sys.exit("needed.py: no workflow keeps %s" % name)
+    this = api("repos/" + repo)
+    # (the branch of a pull request is GITHUB_HEAD_REF; a fork's has none here, whatever its name)
+    branch = os.environ.get("GITHUB_HEAD_REF") or (os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "branch" else None)
+    for a in api("repos/%s/actions/artifacts?name=%s&per_page=100" % (repo, name))["artifacts"]:
+        if n <= 0:
+            break
         # (a fork's run may write what it likes into its own: only this repository's branches count)
-        if a["expired"] or a["workflow_run"]["head_repository_id"] != repo_id:
+        w = a.get("workflow_run") or {}
+        if a["expired"] or a.get("name") != name or w.get("head_repository_id") != this["id"] or w.get("head_branch") not in (this["default_branch"], branch):
             continue
         try:
+            no = trusted(api("repos/%s/actions/runs/%d" % (repo, w["id"])), this, FROM[name], branch)
+            if no:
+                print("needed.py: run %d is %s: not looked at" % (w["id"], no))
+                continue
+            n -= 1
             z = zipfile.ZipFile(io.BytesIO(api("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]), True)))
             for f in z.namelist():
                 out.add(f, z.read(f))
-        except (subprocess.CalledProcessError, zipfile.BadZipFile, ValueError) as e:
+        except (subprocess.CalledProcessError, zipfile.BadZipFile, ValueError, KeyError) as e:
             print("needed.py: an artifact can't be read: %s" % e)
     out.write()
 

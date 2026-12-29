@@ -17,9 +17,9 @@
 #                  LABEL_NS.build.manifest.sha256 and in the model attestation.
 #                  tie build is the way in: it checks the model file,
 #                  records the reference answer and calls this script.
-#   ATTEST=1       a server image whose front end is built with -tags attest
-#                  (TPM attestation, docs/ATTESTATION.md); label
-#                  LABEL_NS.build.attest. Default 0: none in the image.
+#   ATTEST=0       a server image without the code for attestation
+#                  (docs/ATTESTATION.md), for a build of your own; label
+#                  LABEL_NS.build.attest. Default 1.
 #   MODEL_REVISION, EXTRA_REVISION   the commits of the upstream and of the
 #                  extra upstream the file was made from, where models.tsv
 #                  does not pin them (fetch-weights.sh sets both for a Kev row)
@@ -62,9 +62,9 @@ PUSH=
 [ $# -eq 2 ] || die "usage: build-push.sh [--dry-run] [--push] ROW KIND   (WEIGHTS=file)"
 row "$1"; KIND=$2
 case $KIND in server|eval) ;; *) die "KIND is server or eval" ;; esac
-: "${ATTEST:=0}"
+[ "$KIND" = server ] || ATTEST=0
+: "${ATTEST:=1}"
 case $ATTEST in 0|1) ;; *) die "ATTEST is 0 or 1" ;; esac
-[ "$ATTEST" = 0 ] || [ "$KIND" = server ] || die "ATTEST=1 is for a server image"
 has_form "$KIND" || die "row $ROW has no $KIND image (forms: $R_FORMS)"
 dist_names; dist_version; dist_revision; tags "$KIND"
 need_tool docker "with the buildx plugin"

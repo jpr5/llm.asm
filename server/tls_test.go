@@ -543,6 +543,19 @@ func TestTLSReloadPinnedKey(t *testing.T) {
 	}
 }
 
+// A server that attests by itself, because its machine can, takes another key, and says what that does to its proof.
+func TestTLSReloadMeasuredKey(t *testing.T) {
+	f := startTLS(t, newFake("x"), nil, nil)
+	f.reloader.measured(false)
+	c, k := f.ca.issue(t, "other key")
+	writeFile(t, f.cfg.TLSCert, c)
+	writeFile(t, f.cfg.TLSKey, k)
+	f.reloader.check()
+	if cn := f.reloader.cur.Load().Leaf.Subject.CommonName; cn != "other key" || !strings.Contains(f.logs.String(), "tie verify refuses this server's proof") {
+		t.Fatalf("serving %q\n%s", cn, f.logs.String())
+	}
+}
+
 func TestTLSConfigErrors(t *testing.T) {
 	for _, name := range []string{"TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "TLS_RELOAD"} {
 		t.Setenv(name, "")

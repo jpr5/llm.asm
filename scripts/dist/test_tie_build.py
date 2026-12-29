@@ -246,7 +246,7 @@ def main():
     loop = b"{%- for message in messages %}"     # a template that is another text and renders the same
     with_template(os.path.join(a.dir, "synth-g1.gguf"), fine, lambda t: t.replace(loop, b"{#- the same -#}\n" + loop, 1))
     models = (("plain", fine, "qwen3", ["--eval", "--notice", notice, "--llama-cpp", "b12855", "--raw", "arm64,amd64"], ("server", "eval")),
-              ("proof", os.path.join(a.dir, "synth-q1.gguf"), "qwen35", ["--attest"], ("server",)))
+              ("proof", os.path.join(a.dir, "synth-q1.gguf"), "qwen35", [], ("server",)))
     weights, first, theirs, ours = {}, {}, {}, {}
     for name, model, arch, _, _ in models:       # as published: what they say in BUILD.JSON is only which engine they have
         weights[name] = os.path.join(a.work, "in-" + name, name + ".gguf")
@@ -261,7 +261,7 @@ def main():
         with open(manifest, "w") as f:
             json.dump({"model": {"arch": arch}}, f)
         archive = os.path.join(a.work, "published-%s.oci.tar" % name)
-        script("scripts/dist/build-push.sh", [name, "server"], name, arch, weights[name], manifest, a.work, OCI_OUT=archive, ATTEST="1" if name == "proof" else "0")
+        script("scripts/dist/build-push.sh", [name, "server"], name, arch, weights[name], manifest, a.work, OCI_OUT=archive)
         first[name] = Archive(archive)
     subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "vfio.sh"), "nvidia-linux"], check=True)
     x86 = ["HOST_ARCH=x86_64"] + ["%s=x86_64-linux-gnu-%s" % (v, t) for v, t in (("LD", "ld"), ("X86_LD", "ld"), ("OBJCOPY", "objcopy"), ("X86_OBJCOPY", "objcopy"), ("BMX_OBJCOPY", "objcopy"))]
@@ -273,7 +273,7 @@ def main():
     repo, tags = registry(first.values(), layout)
     parts, bm = os.path.join(a.work, "parts.json"), os.path.join(REPO, "build")
     gpu_server = os.path.join(a.work, "server-gpu")         # as scripts/gpu/container.sh builds it: Go gives the same bytes
-    subprocess.run(["go", "build", "-trimpath", "-tags", "gpu,nofetch", "-ldflags=-s -w", "-buildvcs=false", "-o", gpu_server, "."], check=True,
+    subprocess.run(["go", "build", "-trimpath", "-tags", "gpu,attest,nofetch", "-ldflags=-s -w", "-buildvcs=false", "-o", gpu_server, "."], check=True,
                    cwd=os.path.join(REPO, "server"), env=dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0"))
     subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout, "--boot", "arm64=%s/a64/bm/tls-asmllm-dual/BOOTAA64.EFI" % bm,
                     "--boot", "amd64:qwen3=%s/x86/bm/nitro-tls-asmllm/BOOTX64.EFI" % bm,
@@ -286,7 +286,7 @@ def main():
             archive = os.path.join(a.work, "script-%s-%s.oci.tar" % (name, form))
             more = {"USER_NOTICE": notice} if name == "plain" else {}
             script("scripts/dist/build-push.sh", [name, form], name, arch, os.path.join(out, name + ".gguf"), os.path.join(out, "BUILD-%s.json" % form), a.work,
-                   OCI_OUT=archive, ATTEST="1" if name == "proof" else "0", **more)
+                   OCI_OUT=archive, **more)
             x, y = theirs.setdefault((name, form), Archive(archive)), ours.setdefault((name, form), Archive(os.path.join(out, "%s-%s.oci.tar" % (name, form))))
             ok(x.ref == y.ref and list(x.images) == list(y.images), "%s, %s: the tag and the platforms, %s %s" % (name, form, y.ref, list(y.images)))
             for p in x.images:

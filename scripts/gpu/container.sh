@@ -82,8 +82,8 @@ fi
 # the Go toolchain of the CPU images (Dockerfile), and what this server leaves out (server/README.md)
 goimage=$(sed -n 's/^ARG GO_IMAGE=//p' "$top/Dockerfile")
 [ -n "$goimage" ] || die "no GO_IMAGE in $top/Dockerfile"
-tags=gpu
-[ -n "$MODEL_URL" ] || tags=gpu,nofetch
+tags=gpu,attest
+[ -n "$MODEL_URL" ] || tags=gpu,attest,nofetch
 ctx=$top/build/gpu/container/$fam
 rm -rf "$ctx"
 mkdir -p "$ctx/model" "$ctx/licenses"
@@ -175,7 +175,7 @@ COPY --from=fetchdir --chown=65532:65532 /models /models"
 fi
 cat > "$ctx/Dockerfile" <<EOF
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# the front end: as the Dockerfile's frontend stages (ATTEST=0), the same source
+# the front end: as the Dockerfile's frontend stages, the same source
 FROM --platform=\$BUILDPLATFORM $goimage AS frontend
 ARG TARGETOS
 ARG TARGETARCH

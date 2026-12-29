@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"debug/buildinfo"
 	"debug/elf"
 	"debug/pe"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -148,9 +150,7 @@ func (b *Build) own(p *Parts) (*Object, error) {
 			return nil, refuse("--server %s is no Linux program for ARM64 or x86-64", path)
 		}
 		names := []string{"server"}
-		if b.Attest {
-			names[0] = "server-attest"
-		}
+		b.serverAttests = b.serverAttests && attests(data)
 		if b.GPU && machine == "amd64" {
 			names = append(names, "server-gpu")
 		}
@@ -168,6 +168,14 @@ func (b *Build) own(p *Parts) (*Object, error) {
 		}
 	}
 	return said, nil
+}
+
+// attests: a server that the user compiled has the code for attestation, by its own build settings.
+func attests(program []byte) bool {
+	info, err := buildinfo.Read(bytes.NewReader(program))
+	return err == nil && slices.ContainsFunc(info.Settings, func(s debug.BuildSetting) bool {
+		return s.Key == "-tags" && slices.Contains(strings.Split(s.Value, ","), "attest")
+	})
 }
 
 // firmwareReadme is what scripts/gpu/firmware.sh readme writes. The script isn't run for it: for a

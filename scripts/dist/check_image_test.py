@@ -23,14 +23,14 @@ def go(tags="", mods=()):
         b"build\t-compiler=gc\n" + (b"build\t-tags=%s\n" % tags.encode() if tags else b"") + b"build\tGOOS=linux\n" + b"\xf92C1"
 
 
-def good(row, kind="server", arch="amd64", attest=False):
+def good(row, kind="server", arch="amd64"):
     fetch, kev = c.row_of(row)["kind"] == "fetch", c.row_of(row)["kind"] == "kev"
     names = ["licenses/" + t for t in ("NOTICE.TXT", "MIT-LLMASM.TXT", "APACHE-2.0.TXT", "BUILD.JSON")]
     dirs, env = ["licenses"], ["PATH=/bin"]
     programs = {"asm-llm": elf(1)}
     if kind == "server":
         names.append("licenses/GO-LICENSE.TXT")
-        programs["server"] = go(",".join(c.server_tags(arch, fetch, attest)), c.MODULES[arch] if attest else ())
+        programs["server"] = go(",".join(c.server_tags(arch, fetch)), c.MODULES[arch])
         env += ["LISTEN=:8080", "ENGINE_PATH=/asm-llm", "MODEL_PATH=/m", "MODEL_NAME=x"]
     if "nemotron" in row:
         names.append("licenses/WEIGHTS-LICENSE.TXT")
@@ -59,8 +59,6 @@ class Check(unittest.TestCase):
             for arch in ("amd64", "arm64"):
                 self.assertEqual(c.problems(good(row, arch=arch), row, "server", arch), [])
         self.assertEqual(c.problems(good(BAKED, "eval"), BAKED, "eval", "amd64"), [])
-        for arch in ("amd64", "arm64"):
-            self.assertEqual(c.problems(good(BAKED, arch=arch, attest=True), BAKED, "server", arch, True), [])
 
     def test_faults(self):
         def add(name, mode=0o644, **more):
@@ -82,9 +80,9 @@ class Check(unittest.TestCase):
                 (BAKED, "/asm-llm is no static program", lambda i: i["files"]["asm-llm"].update(bytes=elf(1, 3))),
                 (BAKED, "/asm-llm is no static program", lambda i: i["files"]["asm-llm"].update(bytes=elf(1, 2))),
                 (BAKED, "folders that nobody asked for: tmp", lambda i: i["dirs"].update(tmp=0o1777)),
-                (BAKED, "built with the tags (none), not nofetch", server(go())),
-                (BAKED, "built with the tags attest,nofetch, not nofetch", server(go("nofetch,attest"))),
-                (BAKED, "modules that nobody asked for: example.com/x", server(go("nofetch", ["example.com/x"]))),
+                (BAKED, "built with the tags (none), not attest,nofetch", server(go())),
+                (BAKED, "built with the tags nofetch, not attest,nofetch", server(go("nofetch"))),
+                (BAKED, "modules that nobody asked for: example.com/x", server(go("nofetch,attest", ["example.com/x"]))),
                 (BAKED, "is no Go program", server(elf(1))),
                 (BAKED, "settings that nobody asked for: NO_API_KEY", lambda i: i["config"]["Env"].append("NO_API_KEY=1")),
                 (BAKED, "KEV_HEAD is", lambda i: i["config"]["Env"].append("KEV_HEAD=/x")),
@@ -92,16 +90,16 @@ class Check(unittest.TestCase):
                 (BAKED, "starts ['/bin/sh']", lambda i: i["config"].update(Entrypoint=["/bin/sh"])),
                 (BAKED, "starts ['/server'] ['-no-api-key']", lambda i: i["config"].update(Cmd=["-no-api-key"])),
                 (BAKED, "ports: ", lambda i: i["config"]["ExposedPorts"].update({"6060/tcp": {}})),
-                (FETCH, "built with the tags nofetch, not (none)", server(go("nofetch"))),
+                (FETCH, "built with the tags attest,nofetch, not attest", server(go("nofetch,attest"))),
                 (FETCH, "/models is not an empty folder", add("models/x")),
                 (KEV, "missing: model/model.asmbin.kev", lambda i: i["files"].pop("model/model.asmbin.kev"))):
             image = good(row)
             change(image)
             said_all = c.problems(image, row, "server", "amd64")
             self.assertTrue([x for x in said_all if said in x], "%s: %s" % (said, said_all))
-        image = good(BAKED, arch="arm64", attest=True)
+        image = good(BAKED, arch="arm64")
         image["files"]["server"]["bytes"] = go("nofetch,attest", c.MODULES["amd64"])
-        said = " ".join(c.problems(image, BAKED, "server", "arm64", True))
+        said = " ".join(c.problems(image, BAKED, "server", "arm64"))
         self.assertIn("not attest,nocvm,nofetch", said)
         self.assertIn("github.com/google/go-sev-guest", said)
 

@@ -91,7 +91,6 @@ def image(ref):
             raise Refused("%s: its platforms are of two releases" % ref)
         release = this
         family = labels.get("io.github.jpr5.tie.gpu-family")
-        attest = next((v for k, v in labels.items() if k.endswith(".build.attest")), "0") == "1"
         build, found = None, {}
         for layer in d["layers"]:
             if layer["size"] > si.LAYER_MAX:
@@ -111,10 +110,12 @@ def image(ref):
             continue
         if set(found) != {"asm-llm", "server"} or not build:
             raise Refused("%s, %s: no engine, server and BUILD.JSON, each in its own layer" % (ref, platform))
+        if next((v for k, v in labels.items() if k.endswith(".build.attest")), "0") != "1":
+            raise Refused("%s, %s: its server was built without attestation" % (ref, platform))
         # the ARM64 engine is one program for both builds
         for arch in ("qwen3", "qwen35") if platform == "linux/arm64" else (build["model"]["arch"],):
             parts.append(dict({"name": "engine", "platform": platform, "arch": arch}, **found["asm-llm"]))
-        parts.append(dict({"name": "server-attest" if attest else "server", "platform": platform}, **found["server"]))
+        parts.append(dict({"name": "server", "platform": platform}, **found["server"]))
     if not parts:
         raise Refused("%s has no image for Linux" % ref)
     return release, parts
@@ -219,7 +220,7 @@ def layout(out, release, parts, made):
 
 def rows(matrix, repo, version, gpu_rows=""):
     """The images to read, from the release workflow's matrix: the first server row of each
-    engine build that runs on both platforms, and the first of each with attestation."""
+    engine build that runs on both platforms."""
     with open(os.path.join(HERE, "models.tsv")) as f:
         head = f.readline().rstrip("\n").split("\t")
         table = {r["row"]: r for r in (dict(zip(head, l.rstrip("\n").split("\t"))) for l in f)}
@@ -228,13 +229,12 @@ def rows(matrix, repo, version, gpu_rows=""):
         r = table[x["row"]]
         # (tie build puts the model into its images: the server of one that downloads it has code for that)
         if x["kind"] == "server" and r["platforms"].count(",") == 1 and r["kind"] != "fetch":
-            out.setdefault((bool(x.get("attest")), r["arch"]), "%s:server-%s-v%s%s" % (repo, x["row"], version, x.get("attest", "")))
-    if (False, "qwen3") not in out or (False, "qwen35") not in out:
+            out.setdefault(r["arch"], "%s:server-%s-v%s" % (repo, x["row"], version))
+    if "qwen3" not in out or "qwen35" not in out:
         raise Refused("the release has no server image of each engine build")
     # the server and the GPU program are the same whatever the model, if it is in the image
-    attest = [out[k] for k in sorted(out) if k[0]][:1]
     gpu = sorted(gpu_rows.split(), key=lambda r: table.get(r, {}).get("kind") == "fetch")[:1]
-    return [out[False, "qwen3"], out[False, "qwen35"]] + attest + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu]
+    return [out["qwen3"], out["qwen35"]] + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu]
 
 
 def main():

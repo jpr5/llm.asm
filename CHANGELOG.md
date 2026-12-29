@@ -9,11 +9,19 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - **A `tie` that you installed needs `--server FILE` for `tie replay --engine`,** also when you run it in a checkout.  The one that `make` writes to `build/tie` finds its server by itself, as before.
 
+- **A server image proves by itself what it runs, where its machine can** (below).  If your container already has `--device /dev/tpmrm0` or `/dev/sev-guest`, it now measures its files at the start, which takes longer with a large model, and with a TPM it writes into PCR 15.  `TIE_ATTEST=0` switches it off.
+
 **Security**
+- **Attestation is on by default, in one image for each model.**  At its start the server finds out whether AMD, Intel, Azure, AWS or Google Cloud signs for its machine.  If so it gives the proof that `tie verify` checks.  If not it starts as before, and says in its log and at `/v1/attestation` why there is none, and what would give one.  On a laptop nothing changes ([docs](docs/ATTESTATION.md)):
+  - `TIE_ATTEST=1` still means a proof or no server.
+  - `tie verify` says `NOT verified` to a server without a proof, with the server's reason.
+  - The containers still serve plain HTTP by default.  A proof doesn't show then that your connection ends in the machine that it's about.  The proof says so, and so does `tie verify` ([what that leaves open](docs/ATTESTATION.md#without-https)).
+  - The images whose names end in `-attest` are the ordinary ones now, under the same names.
+  - A model that is hashed for the proof isn't read a second time for the model check.
 - **The server in a container has no code any more for what that container can never do.**  The build leaves it out by itself, and there is nothing to set ([docs](server/README.md#what-an-images-server-leaves-out)):
   - Images that carry their model can't download one.  They had the code for it, but no certificates to do it with.
   - GPU containers have none for Kev models and draft models, which only the CPU images run.
-  - ARM64 images built with `--attest` have only AWS's NitroTPM in them, the one proof there is on ARM.  The parts for AMD, Intel, Azure and Google are gone, and with them most of the modules that aren't ours.
+  - ARM64 images have only AWS's NitroTPM in them, the one proof there is on ARM, and nothing for AMD, Intel, Azure and Google.
 - A release checks each CPU image, as it already did each GPU container: a file, setting or Go module in it that isn't on the list stops the release.
 - `tie chip` no longer takes a command to run the engine with from `TIE_ENGINE_RUN`.  It was there for our tests.
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.

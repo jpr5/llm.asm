@@ -52,7 +52,8 @@ Environment variables; most have a flag too.
 | `API_KEY` `API_KEY_FILE` `NO_API_KEY` | 3 | empty or missing stops the start | `TestEmptyProtectionRefused` `TestAPIKeyConfig` |
 | `TLS_CERT` `TLS_KEY` `TLS_CLIENT_CA` `TLS_RELOAD` | 3 | empty, or one without the other, stops the start; a bad new file keeps the old certificate | `TestEmptyProtectionRefused` `TestTLSConfigErrors` `TestTLSReload` |
 | `ATTEST_MACHINE_SECRET_FILE` `ATTEST_OPEN` | 3 10 | only with `TIE_ATTEST=1` | `TestAttestMachineSecret` `TestAttestOpen` |
-| `TIE_ATTEST` `ATTEST_PLATFORM` `ATTEST_PCR` `ATTEST_TPM` `ATTEST_TSM` `ATTEST_EVENT_LOG` | 3 10 | asked for and not there stops the start | `TestAttestNotBuilt` `TestAttestConfig` |
+| `TIE_ATTEST` `ATTEST_PLATFORM` `ATTEST_PCR` `ATTEST_TPM` `ATTEST_TSM` `ATTEST_EVENT_LOG` | 3 10 | asked for and not there stops the start; not asked for, the server looks by itself, writes nothing before it knows that somebody signs for the machine, and starts in any case | `TestAttestNotBuilt` `TestAttestConfig` `TestProvable` `TestFindProof` `TestNoProofAnswer` |
+| `MODEL_SHA256` `PLE_SHA256` | 3 10 | what the file that is downloaded, or there already, has to have; a server that attests compares its own hash with it in place of the check file | `TestHashDoesForTheCheck` |
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
 | `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
 | `TIE_KEEP_MB` | 3 | what is no number stops the start; it only decides how much of the card's free memory exact mode uses, and an answer is the same either way | `TestKeepMB` |

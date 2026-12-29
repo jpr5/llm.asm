@@ -62,7 +62,7 @@ An engine takes no more than the model file's own `context_length`.  Up to v0.8.
 
 ## Signed receipts
 
-A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.  The no-OS image does it [another way](#receipts-of-the-no-os-image).
+A container that attests ([ATTESTATION.md](ATTESTATION.md): every server image, on a machine that can prove what runs on it) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.  The no-OS image does it [another way](#receipts-of-the-no-os-image).
 
 Save the evidence once for every start of the server, while it runs. After that the check is offline, and the server can be gone:
 

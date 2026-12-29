@@ -34,9 +34,12 @@ crypto/tls
 crypto/x509
 crypto/x509/pkix
 database/sql/driver
+debug/buildinfo
 debug/dwarf
 debug/elf
+debug/macho
 debug/pe
+debug/plan9obj
 embed
 encoding
 encoding/asn1

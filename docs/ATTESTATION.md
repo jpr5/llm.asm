@@ -1,6 +1,6 @@
 # Attestation: proof of which engine and model a server runs
 
-A TIE server started with `TIE_ATTEST=1` on a confidential VM can prove to a
+A TIE server on a confidential VM can prove to a
 client, with evidence rooted in the CPU vendor's signature chain, which
 engine binary, server binary, build manifest and model file it runs, and,
 when it serves HTTPS, that the client's TLS connection ends in that server.
@@ -9,13 +9,17 @@ a fresh quote or report over the client's nonce. `tie verify --attest URL`
 checks it. The server also signs the [replay receipts](RECEIPTS.md#signed-receipts)
 it gives with a key the evidence names, so a receipt can be tied to it later.
 
-Not in the default images: the server links the TPM and SEV-SNP code only
-when built with `-tags attest` ([Building](#building-an-image-that-attests)). The
-published images, and anything built without `--attest`, have none; there
-`TIE_ATTEST=1` stops the server at start ("this image
-was built without attestation; build with tie build --attest") and
-`GET /v1/attestation` answers 404. Off at run time too until asked for;
-exact mode, the API and every other behaviour are unchanged when it is off.
+**On by default, and nothing to notice where it can't work.**  Every server image has it.  At its start the server
+finds out whether anybody signs for the machine that it's on, and whether it may ask them.  If so it measures and gives evidence.  If not
+it starts as fast as ever, says why in one line of its log, and [answers a request for evidence with that reason](#when-there-is-no-proof).
+
+| `TIE_ATTEST` | |
+|---|---|
+| not set | attests where the machine can prove something, and starts in any case |
+| `1` | attests, or doesn't start. For a server that has to prove itself: `tie start` sets it |
+| `0` | doesn't attest |
+
+The API, exact mode and everything else are the same either way.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
 run and verified on Azure, AWS and Google Cloud (on the last two the SNP
 report itself carries the measurements; [Clouds](#clouds)), and on Intel TDX
@@ -27,7 +31,7 @@ accepts only when asked to ([below](#aws-graviton-nitrotpm)). The same goes for 
 Cloud's machines with an NVIDIA GPU in confidential mode, where Google signs for the VM
 and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu)).
 
-[What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
+[What it proves](#what-it-proves) · [No proof](#when-there-is-no-proof) · [Without HTTPS](#without-https) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
 [Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [Google with a GPU](#google-cloud-with-an-nvidia-gpu) · [NVIDIA GPUs](#nvidia-gpu-reports) · [Limits](#limits-and-unknowns) ·
@@ -112,29 +116,79 @@ evidence records the kernel or OS image. The bare-metal
 image, where nothing else runs, removes this layer
 ([below](#the-bare-metal-image)).
 
+## When there is no proof
+
+`GET /v1/attestation` answers 404 then, with an error whose code is `no_proof`:
+
+```json
+{"error": {"code": "no_proof", "message": "NO PROOF: this server can't prove what it runs.  Why: nobody signs for this machine: …", …}}
+```
+
+- **It's never something that could pass for a proof.**  `tie verify --attest` prints it as a failed check, says `NOT verified` and ends with status 1.  Every
+  program that wants evidence fails on it, because it has none of evidence's fields.
+- **The reason is only the server's word.**  Somebody who controls the machine can take the device away, or answer in the server's place.
+  What they get by that is no proof.  So whoever needs one goes by `tie verify`, and never by what the server says.
+- **It needs the token,** as evidence does.
+- **`TIE_ATTEST=1` makes a missing proof stop the server.**  Set it where you rely on the proof, so that you hear of it at the start.
+
+The reason names what is missing, where something is.  A container sees of the host only what you give it, so these are the usual ones:
+
+| the machine | what the container needs |
+|---|---|
+| Azure confidential VM | `--device /dev/tpmrm0 --group-add "$(getent group tss \| cut -d: -f3)"` |
+| AMD SEV-SNP on AWS or Google Cloud | `--device /dev/sev-guest`, and a group that may open it ([below](#running-it)) |
+| Intel TDX on Google Cloud | a report entry as a volume, and `ATTEST_TSM` ([below](#running-it-on-google-cloud)) |
+| AWS with NitroTPM | `--device /dev/tpmrm0`, and a group that may open it ([below](#aws-graviton-nitrotpm)) |
+| Google Cloud with an NVIDIA GPU in confidential mode | `ATTEST_PLATFORM=google-vtpm` and more ([below](#google-cloud-with-an-nvidia-gpu)).  It is never chosen by itself: that proof names your project to everybody who gets it |
+
+**What it looks at, and does:** what the kernel shows of the machine's maker and devices, and the devices themselves.  It writes nothing to a TPM before
+it's clear that somebody signs with it, so a laptop's TPM isn't touched.  Where there is a proof, two things happen that you may want to know:
+with a TPM the measurements go into its PCR 15, and on Google Cloud's SEV-SNP machines the server asks AMD's key service for the chip's certificate
+(it learns the chip's id; without an answer the start goes on after some seconds, and `tie verify --fetch-certs` gets it).  `TIE_ATTEST=0` leaves both out.
+
+**Never less than it seems.**  On a machine with AMD SEV-SNP or Intel TDX whose device is out of reach, the server gives no evidence at all, and not
+AWS's weaker one.  Each proof names its kind, and `tie verify` takes `nitrotpm` and `google-vtpm` only when you ask for them.
+
+**A certificate with a new key.**  With `TIE_ATTEST=1` the server refuses one until it is started again.  Without it, it takes the new key, so that a renewal never
+stops your service.  The proof still names the old key, `tie verify` fails from then on, and the log says so.  Start the server again, or have your
+renewals keep the key.
+
+## Without HTTPS
+
+The containers serve plain HTTP unless you give them a certificate.  A proof is worth less then:
+
+| | with HTTPS | without |
+|---|---|---|
+| a machine that runs this engine, server and model exists, and has just answered | yes | yes |
+| your connection ends in that machine | yes | **no.**  Somebody in between can pass its proof on, and answer in its place |
+| nobody reads what you send and get, the token too | yes | **no** |
+| one answer came from it | yes | with [a signed receipt](RECEIPTS.md#signed-receipts), which takes exact mode |
+
+- The evidence says so itself, in the field `note`.  Nobody signs that field, and nothing is decided by it.
+- `tie verify --attest http://…` can still say `verified`, because everything that it checks is right.  It warns about both things, in one line.
+- Over https to a proxy in front of the server, `tie verify` fails: the key of the connection isn't one that the server measured.
+- To have the proof cover the connection, give the server a certificate, a self-signed one will do: `TLS_CERT` and `TLS_KEY` ([The TLS key](#the-tls-key)).
+
 ## Building an image that attests
 
+Every image does.  `tie build` and the Dockerfile build the front end with `go build -tags attest` (static, `CGO_ENABLED=0`).
+
 ```bash
-tie build FILE.gguf --name NAME ... --attest                  # a model of your own
-tie build --row ROW --form server --attest                    # a row of models.tsv, into a file (--push: a registry)
-make image-server ATTEST=1 ...                                # the Dockerfile directly
+tie build FILE.gguf --name NAME ...                           # a model of your own
+make image-server ...                                         # the Dockerfile directly; ATTEST=0 leaves the code out
 make build/server/server-attest-linux-amd64                   # the server binary alone
 ```
 
-`--attest` sets the Dockerfile's build argument `ATTEST=1`, which builds the
-front end with `go build -tags attest` (still static, `CGO_ENABLED=0`). The
-server image's build manifest records it (`"attest": true` in
-`/licenses/BUILD.JSON`, measured into the PCR with the rest) and so does the
+The server image's build manifest records it (`"attest": true` in
+`/licenses/BUILD.JSON`, measured with the rest) and so does the
 label `io.github.jpr5.tie.build.attest`. On ARM64 the Dockerfile adds the tag `nocvm`:
 NitroTPM is the only evidence there, so SEV-SNP, TDX, Azure's and Google's code
-isn't in that server. Without the tag (`attest_off.go`)
-the binary is standard library only: no go-tpm, no go-sev-guest, no
-`server/internal/attest`.
+isn't in that server. A plain `go build`, and `make server`, have none of it (`attest_off.go`):
+that binary is standard library only, and `TIE_ATTEST=1` stops it at its start.
 
-We publish no attesting images: an attested deployment should pin the
-digests of an image its owner built (`--manifest`), and the default image
-stays free of code it does not use. `-attest` variants of the published
-server images are a possible later addition if there is demand.
+**The images whose names end in `-attest`** were built apart up to v0.9.1, when the ordinary ones had no attestation.  The names go on:
+each is now another name of the ordinary image, with the same digest.  To deploy an attested server, pin that digest, and give
+`tie verify` its build manifest (`--manifest`).
 
 ## Running it
 
@@ -147,7 +201,7 @@ docker run -d -p 8443:8443 --read-only -v /etc/tie:/etc/tie:ro \
   --device /dev/tpmrm0 --group-add "$(getent group tss | cut -d: -f3)" \
   -e TIE_ATTEST=1 -e TIE_EXACT=1 -e LISTEN=:8443 \
   -e TLS_CERT=/etc/tie/tls.crt -e TLS_KEY=/etc/tie/tls.key -e API_KEY_FILE=/etc/tie/token ... \
-  IMAGE       # built with --attest
+  IMAGE
 ```
 
 On AWS (SEV-SNP: m6a, c6a, r6a launched with `--cpu-options
@@ -163,9 +217,10 @@ docker run -d -p 8443:8443 --read-only -v /etc/tie:/etc/tie:ro \
   --device /dev/sev-guest --group-add "$(getent group sevguest | cut -d: -f3)" \
   -e TIE_ATTEST=1 -e TIE_EXACT=1 -e LISTEN=:8443 \
   -e TLS_CERT=/etc/tie/tls.crt -e TLS_KEY=/etc/tie/tls.key -e API_KEY_FILE=/etc/tie/token ... \
-  IMAGE       # built with --attest
+  IMAGE
 ```
 
+`TIE_ATTEST=1` in these commands means: a proof, or no server.
 The server picks the platform itself (`ATTEST_PLATFORM=auto`): `tdx` when
 configfs-tsm says the guest is an Intel TDX one, `sev-snp`
 when an SEV-SNP guest device answers (configfs-tsm or `/dev/sev-guest`),
@@ -187,20 +242,24 @@ which measurement is which, and the value that they start from
 ([below](#names-and-the-value-before-them)). On Azure it
 extends `ATTEST_PCR` (default 15) with each, reads the PCR back and checks
 it equals the replay; on `sev-snp` it keeps the replayed value for the
-reports and asks for one report to check the device works. Any
+reports and asks for one report to check the device works. With `TIE_ATTEST=1` any
 failure stops the server: a server asked to attest does not run
-unattested. Hashing costs about one second per GB of model at start.
+unattested.
+
+Hashing takes about 0.65 seconds for each GiB of the model, one core at work: 13 seconds for 20 GiB that are in memory
+already (measured on an AMD Zen 4 and a Google Axion), or as long as the disk takes to read them. The
+[model check](../server/README.md) isn't done on top of that where the hash is the one that the image's build manifest names.
 
 | setting | env | default | |
 |---|---|---|---|
-| `-attest` | `TIE_ATTEST` | off | measure, serve `GET /v1/attestation` and sign receipts |
-| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD and Intel), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `google-vtpm` ([Google and NVIDIA](#google-cloud-with-an-nvidia-gpu); its evidence names your project and VM), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
+| `-attest` | `TIE_ATTEST` | where it can | measure, serve `GET /v1/attestation` and sign receipts. `1`: or don't start. `0`: don't |
+| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD and Intel), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `google-vtpm` ([Google and NVIDIA](#google-cloud-with-an-nvidia-gpu); its evidence names your project and VM), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure`, and without `TIE_ATTEST=1` also `nitrotpm` |
 | `-attest-tsm` | `ATTEST_TSM` | none | `tdx`: the directory of a configfs-tsm report entry mounted into the container ([Intel TDX](#running-it-on-google-cloud)); without it the server makes entries itself |
 | `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure, `nitrotpm`, `google-vtpm`) |
 | `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure, `nitrotpm`, `google-vtpm`) |
 | `-attest-event-log` | `ATTEST_EVENT_LOG` | `/sys/kernel/security/tpm0/binary_bios_measurements` | `google-vtpm`: the firmware's boot log |
 
-| `-attest-open` | `ATTEST_OPEN` | off | `1`: `GET /v1/attestation` needs no token ([below](#evidence-without-a-token)) |
+| `-attest-open` | `ATTEST_OPEN` | off | `1`: `GET /v1/attestation` needs no token ([below](#evidence-without-a-token)). Needs `TIE_ATTEST=1` |
 | `-attest-machine-secret-file` | `ATTEST_MACHINE_SECRET_FILE` | none | a file with 64 hex digits that whoever starts the machine makes and keeps: the event `machine` ties them to the TLS key ([Whose machine it is](#whose-machine-it-is)). Needs `TLS_CERT` |
 
 `TIE_RECEIPTS=1`, a setting of old builds, stops the server at start: a
@@ -853,9 +912,10 @@ not use it.
 **Running it**: the [Azure command](#running-it), on the arm64 image. On ARM
 `ATTEST_PLATFORM=auto` means `nitrotpm`. On x86-64 it has to be asked for with
 `ATTEST_PLATFORM=nitrotpm`, so that an instance started without
-`AmdSevSnp=enabled` by mistake stops instead of quietly giving the weaker evidence. At start the
+`AmdSevSnp=enabled` by mistake stops instead of quietly giving the weaker evidence. (Without `TIE_ATTEST=1` it's found by itself,
+and `tie verify` refuses it until you ask for it.) At start the
 server measures, extends the PCR, asks for one document and checks that it holds the
-PCR; if any of that fails it does not start.
+PCR; if any of that fails there is no evidence, and with `TIE_ATTEST=1` no server.
 
 **How the document is asked for**: as AWS's own
 [nitro-tpm-attest](https://github.com/aws/NitroTPM-Tools) does it, without
@@ -1070,6 +1130,10 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   on Microsoft's side; using its token instead is not built.
 - **`console-enabled: true`** on Azure CVMs: the serial console reaches the
   guest OS, another path for whoever manages the VM.
+- **Two servers with one TPM**: the second one's start extends PCR 15 too, and the first one's
+  proof fails from then on. Give each its own PCR (`ATTEST_PCR`), or the device to one of them.
+- **A GPU container's proof doesn't cover the GPU**: it names the server, the GPU program and the model
+  that were loaded, and `tie verify` warns that nothing says anything about the card.
 - **PCR 15 is shared with systemd** on recent distributions (machine id at
   boot, file systems at mount): fine before the server starts, but anything
   that extends it later breaks verification until a restart.

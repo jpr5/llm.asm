@@ -10,7 +10,7 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
   the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names. In an image that
                downloads its model (a fetch row) there is none, and its settings are the pin file's: the address, the
                sha256 and the size, of a PLE table too, and a volume for them
-  the server   is the one built for a GPU container: its build tags, and no module (scripts/dist/check_image.py)
+  the server   is the one built for a GPU container: its build tags and modules (scripts/dist/check_image.py)
   the notices  NOTICE.TXT, filled in, and the licence texts it names as they are in licenses/
   amd-v710     the five firmware files and LICENSE.amdgpu byte for byte as pinned in gpu/firmware.pins, that licence in
                /licenses too, and the notice for it in NOTICE.TXT. The other family has none of it

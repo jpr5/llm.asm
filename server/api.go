@@ -45,7 +45,8 @@ type Server struct {
 	embedDim atomic.Int64  // values of the last embedding; 0: none yet
 	receipts *receiptFacts // what every receipt says about this server (receipt.go)
 	evidence turns         // whose turn it is for evidence (auth.go)
-	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
+	att      *attDevice    // measurements and keys (attest.go); nil: GET /v1/attestation answers 404
+	noProof  string        // why att is nil, for whoever asks for evidence
 }
 
 func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {

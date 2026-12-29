@@ -31,6 +31,7 @@ type certReloader struct {
 	mu                sync.Mutex
 	seen              [sha256.Size]byte // contents last tried, loaded or not
 	pin               []byte            // tlsKeyDigest the certificate must keep; nil: any
+	named             []byte            // the one that the evidence names; nil: none does
 }
 
 // tlsKeyDigest: SHA-256 of the certificate's SubjectPublicKeyInfo, the
@@ -41,11 +42,18 @@ func tlsKeyDigest(c *x509.Certificate) []byte {
 }
 
 // pinKey returns the current certificate and holds later reloads to its key.
-func (r *certReloader) pinKey() *x509.Certificate {
+func (r *certReloader) pinKey() *x509.Certificate { return r.measured(true) }
+
+// measured returns the current certificate, whose key the evidence names. pin: a server that has to
+// attest takes no other key later. One that does so by itself takes it, and says that its proof is over.
+func (r *certReloader) measured(pin bool) *x509.Certificate {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	leaf := r.cur.Load().Leaf
-	r.pin = tlsKeyDigest(leaf)
+	r.named = tlsKeyDigest(leaf)
+	if pin {
+		r.pin = r.named
+	}
 	return leaf
 }
 
@@ -114,6 +122,9 @@ func (r *certReloader) check() {
 	if r.pin != nil && !bytes.Equal(tlsKeyDigest(cert.Leaf), r.pin) {
 		r.log.Error("tls certificate reload refused: attestation measured the current key at start; restart to change the key")
 		return
+	}
+	if r.named != nil && !bytes.Equal(tlsKeyDigest(cert.Leaf), r.named) {
+		r.log.Warn("the new certificate has another key than the one measured at start: tie verify refuses this server's proof until it is started again")
 	}
 	r.cur.Store(cert)
 	r.log.Info("tls certificate reloaded", "subject", cert.Leaf.Subject.String(), "not_after", cert.Leaf.NotAfter.Format(time.RFC3339))

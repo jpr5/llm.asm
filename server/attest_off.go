@@ -2,9 +2,9 @@
 
 package main
 
-// The default build has no attestation and links no TPM code: TIE_ATTEST=1
+// A plain go build has no attestation and links no TPM code: TIE_ATTEST=1
 // stops the server at start, GET /v1/attestation answers 404. attest.go
-// (-tags attest; tie build --attest) is the real thing.
+// (-tags attest, as in every image) is the real thing.
 
 import (
 	"crypto/x509"
@@ -26,6 +26,6 @@ func startAttestation(Config, *slog.Logger, *x509.Certificate) (*attDevice, erro
 	return nil, errNoAttest
 }
 
-func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "attestation is not in this build (tie build --attest)")
-}
+func findProof(*Config) string { return "this server was built without attestation" }
+
+func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) { s.writeNoProof(w) }

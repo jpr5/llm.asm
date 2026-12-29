@@ -227,6 +227,10 @@ class Plan(unittest.TestCase):
         self.assertEqual(b["boot"], b["boot_clouds"])
         self.assertFalse([x for x in b["raw"] if "attest" in x])
 
+    def test_one_server_image_for_each_row(self):
+        a, b = self.plan(self.R), self.plan(self.R, attest="qwen3-4b-q4_k_m")
+        self.assertEqual((a["matrix"], b["attest"]), (b["matrix"], "qwen3-4b=qwen3-4b-q4_k_m"))
+
     def test_images_for_confidential_vms(self):
         a = self.plan(self.R, attest="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0")
         b = self.plan(self.R, attest="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0", cvm="yes")

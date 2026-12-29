@@ -30,7 +30,7 @@ func TestLicensesAsTheScript(t *testing.T) {
 		https, gpu       bool
 	}{{"server", "q4_k_m", "40c0698", false, true, false, false}, {"server", "q8_0", "", true, false, false, false}, {"eval", "bf16", "", false, false, false, false}, {"raw", "q8_0", "40c0698", false, false, false, false},
 		{"raw", "q8_0", "40c0698", false, true, true, false}, {"raw", "q4_k_m", "", false, false, true, true}, {"gpu-container", "q4_k_m", "", false, true, false, false}} {
-		b := &Build{Name: "my-model", Attest: c.attest, base: "Qwen/Qwen3-14B", baseRev: c.rev, license: []byte("The weights' licence\n"),
+		b := &Build{Name: "my-model", serverAttests: c.attest, base: "Qwen/Qwen3-14B", baseRev: c.rev, license: []byte("The weights' licence\n"),
 			report: &Report{Quant: c.quant}, names: names{project: "tie", source: engineSource}}
 		if c.notes {
 			b.notes = []byte("Ours, too")

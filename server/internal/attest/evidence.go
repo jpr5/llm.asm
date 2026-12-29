@@ -245,7 +245,13 @@ type Evidence struct {
 	// stood before ExitBootServices (bare metal); google-vtpm: as the
 	// kernel keeps it.
 	EventLog []byte `json:"event_log,omitempty"`
+	// Note: for whoever reads it. Nobody signs it, and nothing is decided by it.
+	Note string `json:"note,omitempty"`
 }
+
+// NoteWithoutTLS is in evidence with no key of HTTPS among its measurements.
+const NoteWithoutTLS = "This server measured no TLS key.  The evidence shows what the machine that made it runs.  It doesn't show that your connection ends " +
+	"in that machine: somebody in between could have passed it on.  What ties an answer to it is a receipt signed with the receipt key measured here (exact mode)."
 
 // Replay extends the events onto base and returns the PCR value they give.
 func Replay(base []byte, events []Event) ([]byte, error) {

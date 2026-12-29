@@ -89,6 +89,16 @@ func evidenceNonce(r *http.Request) ([]byte, *apiError) {
 	return nonce, nil
 }
 
+// writeNoProof answers a request for evidence where there is none. It is an error with a code of its own, so
+// that nothing takes it for evidence.
+func (s *Server) writeNoProof(w http.ResponseWriter) {
+	why := s.noProof
+	if why == "" {
+		why = "attestation is off"
+	}
+	writeError(w, http.StatusNotFound, "invalid_request_error", "no_proof", "", "NO PROOF: this server can't prove what it runs.  Why: "+why)
+}
+
 // evidenceWaiting: requests for evidence that may wait for the one being answered.
 const evidenceWaiting = 4
 

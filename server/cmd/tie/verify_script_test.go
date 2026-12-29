@@ -48,6 +48,19 @@ func TestVerifyFollowsNoRedirect(t *testing.T) {
 	}
 }
 
+// A server without a proof says so, and that is a no: not a proof, nor a check that couldn't run.
+func TestVerifyNoProof(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"error":{"code":"no_proof","message":"NO PROOF: a reason\u001b[2J"}}`)
+	}))
+	defer s.Close()
+	code, out := runTie(t, "verify", "--attest", s.URL)
+	if code != 1 || !strings.Contains(out, "FAIL the server gives a proof: NO PROOF") || !strings.Contains(out, `a reason\x1b[2J`) || !strings.HasSuffix(out, "NOT verified\n") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
 func TestVerify(t *testing.T) {
 	dir := t.TempDir()
 	image := filepath.Join(dir, "image")

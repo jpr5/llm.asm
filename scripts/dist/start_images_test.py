@@ -106,7 +106,7 @@ class Test(unittest.TestCase):
         self.push("nomodel", model=False)
         digest, _ = self.push("changed")
         Registry.blobs[digest] += b" "          # the registry hands out other bytes
-        for ref, want in (("plain", "not built with --attest"), ("arm", "no image for linux/amd64"), ("empty", "no /"), ("nomodel", "names no model"),
+        for ref, want in (("plain", "built without attestation"), ("arm", "no image for linux/amd64"), ("empty", "no /"), ("nomodel", "names no model"),
                           ("nothing", "404")):
             code, said = self.run_it("m=%s/o/tie:%s" % (self.host, ref))
             self.assertEqual((code, want in said, os.path.exists(self.out)), (1, True, False), said)

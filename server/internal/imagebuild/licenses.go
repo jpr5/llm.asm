@@ -51,7 +51,7 @@ func (b *Build) notice(form string, https, gpu bool) string {
 		"files beside this one.\n\n", b.names.project, form, b.Name, b.report.Quant, b.names.source) + text("engine")
 	if form == "server" || form == "gpu-container" {
 		s += "\n" + text("server")
-		if b.Attest && form == "server" {
+		if b.serverAttests {
 			s += text("server-attest") + "\n" + text("nvidia-open")
 		}
 	}

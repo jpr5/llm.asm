@@ -79,7 +79,7 @@ tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
 | `--out DIR` | another folder than `build/tie/NAME/` |
 | `--skip-reference` | no reference answer |
 | `--engine FILE`, `--server FILE` | programs that you compiled, in place of the release's ([below](#an-engine-that-you-changed)) |
-| `--attest` | the server image can attest on an AMD SEV-SNP or Intel TDX confidential VM, or on AWS Graviton, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
+| `--attest` | with `--form raw`: the disk for confidential VMs, as `--raw amd64-attest`.  A server image needs no option: each one proves what it runs where the machine can ([ATTESTATION.md](ATTESTATION.md)) |
 | `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. In a checkout with Docker also `amd-v710`, for AMD's Radeon PRO V710 ([docs](GPU-AMD.md)), and `nvidia-ga10x` and `nvidia-ad10x`, which run without NVIDIA's driver: no release publishes their programs, so they are compiled |
 | `--gpu FAMILY` | also the disk without an operating system for an NVIDIA GPU: `nvidia-ga10x` (A10G), `nvidia-ad10x` (L4, L40S), `nvidia-gb20x` (Blackwell), or several with commas.  With `--form gpu` the disks alone.  They carry NVIDIA's firmware for the GPU, unmodified, with NVIDIA's licence beside it: whoever you give a disk to has to get both |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
@@ -227,7 +227,7 @@ A resized embedding (more rows than the base model) loads if the GGUF's vocabula
 | `engine` | TIE version, commit, source |
 | `reference` | the exact-mode answers: `raw` (prompt, generated token ids, logits md5, stdout sha256) and `chat` (one user message, the text), the platform it was recorded on and the engine binary's sha256 |
 | `build` | the command, platforms, raw images, llama.cpp commit |
-| `attest` | server manifest only: whether the image's server was built with attestation (`--attest`; also the label `…build.attest`) |
+| `attest` | server manifest only: whether the image's server has the code for attestation (also the label `…build.attest`).  It does, unless it's one that you compiled without |
 
 Exact mode gives the same bytes on every chip and thread count ([VERIFICATION.md](VERIFICATION.md#what-exact-means)), so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. This is the groundwork for attested deployments ([ATTESTATION.md](ATTESTATION.md)).
 
@@ -274,4 +274,4 @@ The release workflow builds every published image with `tie build --row ROW --fo
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container or GPU disk on a GPU (their files are the ones that the release's scripts make); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: the attestation of a model of your own (that of one of our rows ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container or GPU disk on a GPU (their files are the ones that the release's scripts make); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

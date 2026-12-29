@@ -28,8 +28,8 @@
 #   GPU_CC=1                         FORM raw: the image has the session with a GPU in confidential mode
 #                                    (notices/gpu-cc-session.txt).  tie build says so
 #   GPU_FAMILY                       FORM raw: a no-OS GPU image (notices/gpu-disk.txt).  tie build says so
-#   ATTEST=1                         a server built with -tags attest (its notice, and
-#                                    NVIDIA's for the code that speaks to its driver)
+#   ATTEST=0                         a server built without -tags attest: not its notice, nor
+#                                    NVIDIA's for the code that speaks to its driver
 # A row of kind user (a model of the user's own, tie build) needs
 #   USER_LICENSE                     the licence text of its weights
 # and takes USER_NOTICE, a notice file of its owner.
@@ -92,7 +92,7 @@ notice() {
 	fill engine
 	if [ -n "$SERVER" ]; then
 		say ""; fill server
-		if [ "${ATTEST:-0}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
+		if [ "${ATTEST:-1}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
 	if [ "$FORM" = raw ] && [ "${NOOS_HTTPS:-0}" = 1 ]; then say ""; fill tls; fi
 	if [ "$FORM" = raw ] && [ -n "${GPU_FAMILY:-}" ]; then say ""; fill gpu-disk; fi

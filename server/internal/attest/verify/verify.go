@@ -585,6 +585,7 @@ type measuredManifest struct {
 		} `json:"ple"`
 	} `json:"model"`
 	GPU struct {
+		Program  string `json:"program_sha256"` // a GPU container's engine
 		Firmware struct {
 			SHA256 string `json:"sha256"`
 		} `json:"firmware"`
@@ -644,7 +645,12 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				r.add(false, "the build manifest is a GPU image's: it names GPU firmware, and this image measured none")
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
-				if arch, sure := r.arch(ev); m.Reference.EngineSHA256 == "" {
+				if arch, sure := r.arch(ev); m.GPU.Program != "" {
+					r.add(events["engine"].SHA256 == m.GPU.Program, "measured engine is the manifest's program for the GPU")
+					if ev.GPU == nil {
+						r.note("warn", "the model runs on a GPU, and nothing here says that it is a genuine one or what else is on it")
+					}
+				} else if m.Reference.EngineSHA256 == "" {
 					r.note("warn", "measured engine NOT compared: the manifest has no digest of one (--engine-sha256)")
 				} else if m.Reference.Platform == "linux/"+arch {
 					r.add(events["engine"].SHA256 == m.Reference.EngineSHA256, "measured engine is the one the manifest's reference was recorded with")

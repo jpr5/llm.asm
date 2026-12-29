@@ -35,7 +35,7 @@ func cmdBuild(args []string) (bool, error) {
 	platforms := fs.String("platforms", "linux/arm64,linux/amd64", "what the image runs on")
 	raw := fs.String("raw", "", "also the image without an operating system, a disk: arm64, amd64, or amd64-attest for confidential VMs; several with commas")
 	fs.BoolVar(&b.Eval, "eval", false, "also the image without the server, for the command line")
-	fs.BoolVar(&b.Attest, "attest", false, "the server can prove what it runs (docs/ATTESTATION.md); without this the image has no code for it")
+	fs.BoolVar(&b.Attest, "attest", false, "with --form raw: the image for confidential VMs, as --raw amd64-attest. The containers' server needs no option: every one can prove what it runs where the machine can (docs/ATTESTATION.md)")
 	oneVar(fs, &b.Push, "push", "push to REGISTRY/OWNER/NAME, with the login of docker or podman; without this the image is a file")
 	oneVar(fs, &b.Out, "out", "the output folder; default build/tie/NAME")
 	oneVar(fs, &b.LlamaCpp, "llama-cpp", "the llama.cpp commit the file was converted with (recorded)")

@@ -2199,8 +2199,8 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 	LLAMA_BENCH="$(LLAMA_BENCH)" GGUFS="$(GGUFS)" OVERSUB="$(OVERSUB)" MICRO="$(A64_RDIR)/q8_bench" \
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_q4.sh
 
-# HTTP front end (server/, Go standard library only). With -tags attest it
-# adds attestation (go-tpm, go-sev-guest; docs/ATTESTATION.md).
+# HTTP front end (server/, Go standard library only). With -tags attest, as in
+# the images, it adds attestation (go-tpm, go-sev-guest; docs/ATTESTATION.md).
 #   build/server/server              host build
 #   build/server/server-linux-arm64  static linux/arm64 build
 #   build/server/server-linux-amd64  static linux/amd64 build
@@ -2255,7 +2255,7 @@ test-attest:
 # Dockerfile's and scripts/gpu/container.sh's; server/README.md, "What an image's server leaves out")
 .PHONY: test-server-images
 test-server-images:
-	cd server && for t in nofetch gpu gpu,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO) test -count=1 -tags $$t . || exit 1; done
+	cd server && for t in attest,nofetch attest gpu,attest gpu,attest,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO) test -count=1 -tags $$t . || exit 1; done
 
 test-server: $(A64_TARGET) $(WORKER_DEP) test-server-images
 	cd server && $(GO_ENV) $(GO) vet ./...
@@ -2331,8 +2331,8 @@ test-structured-perf: $(TARGET)
 #                                      PUSH=1 pushes it, OCI_OUT=file.tar writes an OCI
 #                                      layout archive; without either nothing is built
 #   make image-test                    worker + server tests inside a PLATFORM build
-# ATTEST=1: the server image's front end built with -tags attest
-# (attestation, docs/ATTESTATION.md); default 0, none in the image.
+# ATTEST=0: a server image without the code for attestation (docs/ATTESTATION.md);
+# default 1, as in every image we publish.
 IMAGE        ?= asm-llm
 TAG          ?= latest
 WEIGHTS      ?= models/qwen3-0.6b-bf16
@@ -2344,7 +2344,7 @@ PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
 PUSH         ?=
-ATTEST       ?= 0
+ATTEST       ?= 1
 # server-fetch: the image without its model, which downloads it on first start
 SERVER_TARGET ?= server
 comma        := ,

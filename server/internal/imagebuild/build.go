@@ -24,7 +24,8 @@ type Build struct {
 	Model, Name, Base, License string // as given
 	SHA256, Notice, TemplateAs string
 	Platforms, Raw             []string // Raw: arm64, amd64, amd64-attest (for confidential VMs)
-	Eval, Attest               bool
+	Eval                       bool
+	Attest                     bool     // --form raw: the image for confidential VMs. Every server attests
 	GPU                        bool     // also the container for NVIDIA GPUs, on NVIDIA's driver
 	Compiled                   []string // also the containers for these families, whose programs no release publishes: in a checkout
 	Disks                      []string // also a disk without an operating system for each of these families of GPUs
@@ -42,6 +43,7 @@ type Build struct {
 	report         *Report
 	names          names
 	amazon         *amazon
+	serverAttests  bool // false: a server that the user compiled without that code
 }
 
 type names struct{ project, owner, registry, image, source, labels string }
@@ -307,6 +309,7 @@ func (b *Build) Run() error {
 	if err != nil {
 		return err
 	}
+	b.serverAttests = true
 	if parts.own, err = b.own(parts); err != nil {
 		return err
 	}
@@ -434,10 +437,7 @@ func (b *Build) Run() error {
 		b.Say("# not the release's, but yours: %s (sha256 %s)", k, parts.own.Get(k))
 	}
 	arch := archBuild[report.Arch]
-	server := "server"
-	if b.Attest {
-		server = "server-attest"
-	}
+	const server = "server"
 	programs := map[string]program{}
 	engineDir := func(platform string) (string, error) {
 		if p, ok := programs["engine "+platform]; ok {
@@ -535,7 +535,7 @@ func (b *Build) Run() error {
 		m.Set("form", form)
 		has := []string{"engine"}
 		if m.Drop("attest"); form == "server" {
-			m.Set("attest", b.Attest)
+			m.Set("attest", b.serverAttests)
 			has = append(has, server)
 		}
 		parts := parts.marked(m, has...)
@@ -590,9 +590,6 @@ func (b *Build) Run() error {
 			}
 			b.Say("%s@%s pushed as %s", repo, img.top.Digest, tag)
 			results = append(results, fmt.Sprintf("  %s image: pushed as %s:%s", form, repo, tag))
-		}
-		if b.Attest && form == "server" {
-			results[len(results)-1] += " (attestation: TIE_ATTEST=1)"
 		}
 	}
 	m.Drop("attest")
@@ -752,7 +749,7 @@ func (b *Build) config(form, tag, sha string, size int64, manifestDigest string,
 	c := map[string]any{"User": "65532:65532", "WorkingDir": "/", "Labels": labels, "Env": []string{path},
 		"Entrypoint": []string{"/asm-llm", "-m", "/model/model.asmbin"}, "Cmd": []string{"--chat"}, "ArgsEscaped": true}
 	if form == "server" {
-		labels[ns+"build.attest"] = map[bool]string{true: "1", false: "0"}[b.Attest]
+		labels[ns+"build.attest"] = map[bool]string{true: "1", false: "0"}[b.serverAttests]
 		c["Env"] = []string{path, "LISTEN=:8080", "ENGINE_PATH=/asm-llm", "MODEL_PATH=/model/model.asmbin", "MODEL_NAME=" + b.Name, "KEV_HEAD="}
 		c["ExposedPorts"] = map[string]any{"8080/tcp": struct{}{}}
 		c["Entrypoint"] = []string{"/server"}

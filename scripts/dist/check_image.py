@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_image.py REF --row ROW --kind server|eval [--attest] [--platform linux/ARCH ...]
+"""check_image.py REF --row ROW --kind server|eval [--platform linux/ARCH ...]
 
 A finished CPU image (scripts/dist/build-push.sh), read back from its registry with crane, before a release
 mirrors and signs it (release.yml). For each platform it checks
@@ -26,7 +26,7 @@ import tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PROGRAMS = ("server", "asm-llm", "tie-gpu")
-MODULES = {     # of a server with attestation
+MODULES = {     # what attestation takes
     "amd64": {"github.com/fxamacker/cbor/v2", "github.com/google/go-configfs-tsm", "github.com/google/go-sev-guest", "github.com/google/go-tpm",
               "github.com/google/logger", "github.com/google/uuid", "github.com/x448/float16", "go.uber.org/multierr", "golang.org/x/crypto",
               "golang.org/x/sys", "google.golang.org/protobuf"},
@@ -34,10 +34,10 @@ MODULES = {     # of a server with attestation
 }
 
 
-def server_tags(arch, fetch, attest, gpu=False):
+def server_tags(arch, fetch, gpu=False):
     """What the Dockerfile and scripts/gpu/container.sh build the server with"""
-    return (({"gpu"} if gpu else set()) | (set() if fetch else {"nofetch"}) | ({"attest"} if attest else set()) |
-            ({"nocvm"} if attest and arch == "arm64" else set()))
+    return (({"gpu"} if gpu else set()) | (set() if fetch else {"nofetch"}) | {"attest"} |
+            ({"nocvm"} if arch == "arm64" else set()))
 
 
 def go_build(b):
@@ -63,14 +63,14 @@ def static(b):
     return all(at + i * size + 4 <= len(b) and struct.unpack_from("<I", b, at + i * size)[0] not in (2, 3) for i in range(n))      # PT_DYNAMIC, PT_INTERP
 
 
-def server_faults(b, arch, fetch, attest=False, gpu=False):
+def server_faults(b, arch, fetch, gpu=False):
     bad, (tags, mods) = [], go_build(b)
-    want = server_tags(arch, fetch, attest, gpu)
+    want = server_tags(arch, fetch, gpu)
     if tags is None:
         return ["/server is no Go program"]
     if tags != want:
         bad.append("/server was built with the tags %s, not %s" % (",".join(sorted(tags)) or "(none)", ",".join(sorted(want)) or "(none)"))
-    more = mods - (MODULES[arch] if attest else set())
+    more = mods - MODULES[arch]
     if more:
         bad.append("/server has modules that nobody asked for: " + " ".join(sorted(more)))
     return bad
@@ -82,7 +82,7 @@ def row_of(name):
         return next(r for r in (dict(zip(head, l.rstrip("\n").split("\t"))) for l in f) if r["row"] == name)
 
 
-def problems(image, row, kind, arch, attest=False):
+def problems(image, row, kind, arch):
     """What is wrong with image: {"config": {...}, "files": {name: {"mode", "type", "bytes" (of a program)}}, "dirs": {name: mode}}"""
     bad, r = [], row_of(row)
     files, config, fetch, kev = image["files"], image["config"], r["kind"] == "fetch", r["kind"] == "kev"
@@ -121,7 +121,7 @@ def problems(image, row, kind, arch, attest=False):
         want(n in PROGRAMS or not f["mode"] & 0o111, "/%s can be run" % n)
         want(n not in PROGRAMS or static(f.get("bytes", b"")), "/%s is no static program" % n)
     if kind == "server" and "server" in files:
-        bad += server_faults(files["server"].get("bytes", b""), arch, fetch, attest)
+        bad += server_faults(files["server"].get("bytes", b""), arch, fetch)
     env = dict(e.split("=", 1) for e in config.get("Env") or [])
     want(not set(env) - settings, "settings that nobody asked for: " + " ".join(sorted(set(env) - settings)))
     want(bool(env.get("KEV_HEAD")) == kev, "KEV_HEAD is %r" % env.get("KEV_HEAD"))
@@ -156,7 +156,6 @@ def main():
     ap.add_argument("ref")
     ap.add_argument("--row", required=True)
     ap.add_argument("--kind", required=True, choices=("server", "eval"))
-    ap.add_argument("--attest", action="store_true")
     ap.add_argument("--platform", action="append")
     a = ap.parse_args()
     have = ["%(os)s/%(architecture)s" % m["platform"] for m in json.loads(crane("manifest", a.ref)).get("manifests") or [] if m["platform"]["os"] == "linux"]
@@ -171,7 +170,7 @@ def main():
         c.stdout.read()
         if c.wait():
             sys.exit("check_image.py: crane export failed")
-        bad = problems(image, a.row, a.kind, p.split("/")[1], a.attest)
+        bad = problems(image, a.row, a.kind, p.split("/")[1])
         failed += len(bad)
         for b in bad:
             print("check_image.py: %s: %s" % (p, b), file=sys.stderr)

@@ -316,7 +316,7 @@ The last part covers only what has the mark `tie-start`.  `Create` lets its hold
 ## An image of your own
 
 ```bash
-tie build --row qwen3-4b-q4_k_m --form server --attest       # or a model of your own
+tie build --row qwen3-4b-q4_k_m --form server       # or a model of your own
 tie start azure --image REGISTRY/NAME@sha256:… --manifest BUILD.JSON [--server-sha256 HEX]
 ```
 

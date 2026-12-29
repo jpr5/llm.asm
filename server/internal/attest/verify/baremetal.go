@@ -72,15 +72,19 @@ func ImageDigestFile(path string) (string, error) {
 	return d[0], nil
 }
 
-// ImageDigestsFile are the digests of an image file a check may need: its
-// Authenticode SHA-256 (PCR 4) and SHA-384 (RTMR1 on Intel TDX), hex.
+// ImageDigestsFile is ImageDigests of a file.
 func ImageDigestsFile(path string) ([]string, error) {
-	f, err := os.Open(path)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	p, err := authenticode.Parse(f)
+	return ImageDigests(b)
+}
+
+// ImageDigests are the digests of a boot file that a check may need: its
+// Authenticode SHA-256 (PCR 4) and SHA-384 (RTMR1 on Intel TDX), hex.
+func ImageDigests(program []byte) ([]string, error) {
+	p, err := authenticode.Parse(bytes.NewReader(program))
 	if err != nil {
 		return nil, err
 	}

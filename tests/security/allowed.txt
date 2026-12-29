@@ -1,0 +1,194 @@
+# RULE | FILE | text of the line, or 3 x TEXT for three of them, or 3 x * | why it is right as it is   (tests/security/source.py)
+# The number has to fit: one more place like it in the same file is a new one to look at.
+
+# ---- a secret goes to somebody nobody checked
+certificate | server/cmd/tie/start.go | InsecureSkipVerify: true | tie start only waits here for the server to answer: no token is sent, and the proof is checked before one is
+certificate | server/main.go | InsecureSkipVerify: true | the container's health check asks its own listener, sends nothing secret and reads the status alone
+certificate | scripts/dist/boot-azure.sh | curl -sk -m 20 | asks without the token, to see that a request without one is refused
+certificate | scripts/dist/boot-gcp.sh | 2 x curl -sk -m | the same, and the wait for the server; neither sends the token
+certificate | scripts/dist/config.sh | curl -fsk -m 10 -o /dev/null "$1/healthz" | the wait for a server: no token goes there, and prove() comes before the first one that does
+python-redirect | gpu/vfio/choice_test.py | urlopen(req, timeout=60) | a server that the test started, on 127.0.0.1
+python-redirect | gpu/vfio/front_test.py | 2 x urllib.request.urlopen( | the same
+python-redirect | scripts/gpu/test_cc_image.py | urllib.request.urlopen(r, context=c | the image runs in qemu on this machine, and the token is the test's
+python-redirect | tests/exact/answers.py | "/readyz" | a server that it started itself, asked without a token
+
+# ---- a secret lies where others can see it
+token-in-an-open-file | .github/workflows/gpu-amis.yml | 2 x $TOKEN | the runner is this job's alone; the token is one start's, masked in the log
+token-in-an-open-file | .github/workflows/release.yml | 2 x $TOKEN | the same
+token-in-an-open-file | scripts/baremetal/1-upload-source.sh | >>"$OUT/llm.cfg" | OUT is closed to others from its first moment on (config.sh)
+token-in-an-open-file | scripts/baremetal/azure/1-make-vhd.sh | >>"$OUT/llm.cfg" | the same
+token-in-the-log | scripts/baremetal/gcp/1-prebuilt.sh | echo "token=$TOKEN" | not in the log: the whole { } goes into $OUT/llm.cfg, and OUT is closed to others
+made-public | scripts/dist/public-amis.sh | 2 x run aws ec2 modify- | what this script is for: images that release.yml has booted and tested, with PUBLISH=yes (publish_gate)
+made-public | scripts/dist/publish-aws.sh | --launch-permission "Add=[{Group=all}]" | the release's image, only with VISIBILITY=public, and after cfg_gate has looked for a token in it
+made-public | scripts/dist/publish-gcp.sh | --member=allAuthenticatedUsers | the same on Google Cloud
+
+# ---- cleaning up by name
+cloud-delete | scripts/baremetal/7-coldstart.sh | "$(get instance)" | the id that 3-launch.sh wrote down
+cloud-delete | scripts/baremetal/coldstart.py | aws("terminate-instances" | the id that run_instance() has just got from AWS
+cloud-delete | scripts/gpu/v710-check.sh | "group", "delete" | the group whose name has 64 random bits, made a few lines above after Azure said that the name was free
+delete-by-name | scripts/baremetal/2-make-ami.sh | "$HELPER" | the id out of its own launch's output, or the one that the caller names (HELPER_ID), and written down
+delete-by-name | scripts/baremetal/8-linux-baseline.sh | "$BAKE" | the same (BAKE_ID)
+delete-by-name | scripts/baremetal/azure/6-cleanup.sh | 3 x -n "$n" | what is in the resource group, after rg_ours has compared the group's tags with this run
+delete-by-name | scripts/baremetal/azure/6-cleanup.sh | az group delete --name "$RG" | the same check
+delete-by-name | scripts/baremetal/config.sh | --snapshot-id "$_s" | out of linux-snapshots, which has the snapshots of this run's own AMI
+delete-by-name | scripts/baremetal/gcp/2-make-image.sh | "$HELPER" | ours() has compared its label with this run before it was used
+delete-by-name | scripts/baremetal/gcp/6-cleanup.sh | "$GS/" | the folder of this run's number in the bucket
+delete-by-name | scripts/baremetal/gcp/6-cleanup.sh | buckets delete "gs://$BUCKET" | only the bucket that is written down as made by the rig, and only if nothing is in it
+delete-by-name | scripts/baremetal/rig.sh | --instance-ids "$1" | ended ID: its callers are held to this rule
+delete-by-name | scripts/dist/prune-amis.sh | deregister-image | old releases, by a plan: owner, tags, row and version are compared, support and the newest are kept
+delete-by-name | scripts/dist/prune-amis.sh | delete-snapshot | the snapshots of those images, if they are this account's and no other image's
+delete-by-name | scripts/dist/prune-azure.sh | image-version delete | the same plan for Azure's gallery
+delete-by-name | scripts/dist/prune-gcp.sh | images delete | the same plan for Google Cloud
+delete-by-name | scripts/dist/publish-azure.sh | trap 'az storage account delete | the storage account that this run has made for the upload, under a random name
+delete-by-name | scripts/dist/publish-gcp.sh | "$OBJ#$GEN" | the object with the generation that this run's upload got: another one's has another
+delete-by-name | scripts/gpu/v710-card.sh | 4 x tie | on a machine that was made for this test and goes with it
+one-name-for-all | scripts/gpu/v710-card.sh | --name tie | the same machine
+one-name-for-all | scripts/baremetal/azure/2-upload.sh | --name vhds | a container in the storage account of this run
+program-deletes | scripts/baremetal/coldstart.py | aws("terminate-instances" | the id that run_instance() has just got from AWS
+program-deletes | scripts/dist/share-aws.py | "delete-snapshot" | the snapshot that this call has just made and that has failed
+program-deletes | server/internal/start/aws.go | "terminate-instances" | an Item of Find(), which takes only what has the tag of this start (ours)
+program-deletes | server/internal/start/aws.go | "delete-volume" | the same
+program-deletes | server/internal/start/aws.go | "delete-security-group" | the same
+program-deletes | server/internal/start/azure.go | "group", "delete" | the same
+program-deletes | server/internal/start/copy.go | "deregister-image" | a line that is shown to the user, who decides; nothing runs it
+program-deletes | server/internal/start/google.go | "disks", "delete" | the same: shown for a disk that may be somebody else's, and not run
+program-deletes | server/internal/start/google.go | "instances", "delete" | an Item of Find(), as on AWS
+program-deletes | server/internal/start/google.go | "firewall-rules", "delete" | the same
+program-deletes | server/internal/start/google.go | "subnets", "delete" | the same
+program-deletes | server/internal/start/google.go | "networks", "delete", s.Name | the same
+
+# ---- a name or a foreign file is run
+python-runs-text | gpu/hopper/card.py | z.extractall(WORK) | the program's own archive, the file that is running; zipfile takes no path that leads out
+python-runs-text | scripts/gpu/xemu/memo.py | pickle.loads | what the emulator itself kept of an earlier run: CI takes it only from its own workflow on main (needed.py)
+python-runs-text | scripts/gpu/xemu/replay.py | pickle.loads(b) | from its own child process, through a pipe
+python-runs-text | scripts/gpu/xemu/replay.py | pickle.load(open(madef | a file that the same test wrote before (--made)
+python-runs-text | scripts/gpu/xemu/sassdec.py | 2 x eval(self.exprs | expressions out of the decoder's own tables
+python-runs-text | scripts/gpu/xemu/xemu.py | def exec( | a function of that name
+shell-runs-text | .github/actions/test/action.yml | 2 x eval "set -- $MAKE_ARGS" | the arguments are written in the workflows of this repository
+shell-runs-text | .github/workflows/abbench.yml | $k | prefill or decode, set in the same function
+shell-runs-text | .github/workflows/release.yml | eval "$(sh scripts/dist/fetch-weights.sh | two lines of our own script, about files of our own pins, for a row of our own table
+shell-runs-text | docker/import/tie-import | $PROJECT | a list for a message; whoever runs the container chose the version
+shell-runs-text | docker/import/tie-import | eval "$C" | what the user's own aws program says of the user's own login
+shell-runs-text | scripts/baremetal/gcp/1-prebuilt.sh | s|$M| | M is the link in OUT or the name of our own build, never the model file's name (model_link)
+shell-runs-text | scripts/baremetal/gcp/1-prebuilt.sh | sh -c "$STEPS" | put together of our own words, that link and numbers (number, plain)
+shell-runs-text | scripts/dist/config.sh | 3 x eval " | need_var and cap: the name of a variable, which our own scripts write out; the value isn't run
+shell-runs-text | scripts/dist/licenses.sh | @COPYRIGHT_NOTICE@ | the owner's own notice, and names out of our own table
+shell-runs-text | scripts/dist/public-amis.sh | s/^$1=//p | a word that the script itself gives
+shell-runs-text | scripts/gpu/cc-image.sh | s/^Depends: | a word that the script itself gives
+shell-runs-text | scripts/gpu/container.sh | @AMD_COMMIT@ | out of our own firmware.pins
+shell-runs-text | scripts/gpu/exact_prompts.sh | side by side | the name of a test case of ours, for a line of the log
+shell-runs-text | scripts/gpu/v710-check.sh | "tie@$IP" "$@" | on COMMAND: its callers give words of the script
+shell-runs-text | scripts/metal/package.sh | @COPYRIGHT_NOTICE@ | the owner's own notice
+text-of-others-in-a-workflow | .github/actions/test/action.yml | 2 x inputs.record | the callers are our own workflows, which write a word there; no event has it
+text-of-others-in-a-workflow | .github/actions/test/action.yml | inputs.packages | the same
+text-of-others-in-a-workflow | .github/actions/test/action.yml | inputs.before | the same: a command of the workflow that calls
+text-of-others-in-a-workflow | .github/actions/test/action.yml | inputs.root | the same
+text-of-others-in-a-workflow | .github/actions/test/action.yml | inputs.job | the same
+go-runs-text | server/internal/start/cloudinit.go | mkdir -p /run/systemd/system | a number (%d) of minutes, and nothing else
+shared-folder | scripts/baremetal/gcp/helper-startup.sh | W=/var/tmp/bm | the helper machine is the run's own, with root as its only user
+shared-folder | scripts/baremetal/helper-userdata.sh | W=/var/tmp/bm | the same
+shared-folder | scripts/baremetal/linux-userdata.sh | W=/var/tmp/bm | the same
+shared-folder | scripts/load/userdata.sh | W=/var/tmp/load | the same
+shared-folder | scripts/quality/userdata.sh | W=/var/tmp/quality | the same
+shared-folder | scripts/load/bbatch.sh | /var/tmp/load | own_dir looks that it is this user's, and closed to others
+shared-folder | scripts/load/ctxbench.sh | /var/tmp/load | the same
+shared-folder | scripts/load/run.sh | /var/tmp/load | the same
+shared-folder | scripts/load/slots.sh | /var/tmp/load | the same
+shared-folder | scripts/load/workers.sh | /var/tmp/load | the same
+shared-folder | scripts/quality/run.sh | /var/tmp/quality | the same
+shared-folder | scripts/verify-train-np/verify_train_np.py | --dump-dir /tmp/ | an example in the help text
+
+# ---- what was checked isn't what is used
+download-unchecked | .github/workflows/abbench.yml | models/$m.gguf | speeds of two builds over one file: it goes into nothing that is released, and the job has no rights
+download-unchecked | docker/import/tie-import | "$F$x" | the signature of $F.gz is checked right after the loop, before it is unpacked
+download-unchecked | scripts/baremetal/8-linux-baseline.sh | meminfo | a text with numbers, for a table
+download-unchecked | scripts/gpu/v710-card.sh | head.bin | on a machine made for this test: a wrong file gives wrong answers, and the recorded ones are compared
+download-unchecked | scripts/gpu/v710-card.sh | model.part | the same
+download-unchecked | scripts/gpu/v710-card.sh | codeload.github.com | the test's own code by its commit, on that machine, which has nothing secret
+download-unchecked | scripts/quality/run.sh | wikitext | one named file is taken out, and that file's checksum is compared before it is read
+download-unchecked | shared/tls/get.sh | -o "$2" | down URL FILE: fetch compares the sha256 before the file gets its name
+unpinned-tool | .github/workflows/ci.yml | pip install numpy | a job that may only read the repository, on a runner of its own; numpy compares two tables there
+
+# ---- a check passes on something nobody signed
+anybodys-signature | scripts/dist/verify.sh | COSIGN_NO_LOG | only with a key, and only release.yml's rehearsal sets it, for a key that it has just made
+anybodys-signature | scripts/dist/verify.sh | 2 x $IDARGS | IDARGS is --key, or the identity and the issuer (cert_identity); the script ends when it has neither
+error-thrown-away | server/cmd/tie/main.go | Retry-After | no number is 0, and then it waits a second
+error-thrown-away | server/internal/attest/google.go | pem.Decode | the second value is the rest of the text, no error
+error-thrown-away | server/internal/attest/verify/google.go | pem.Decode(googleRootPEM) | the same, of a certificate in this program
+error-thrown-away | server/internal/attest/verify/baremetal.go | want, _ := | no hex is no value, and a replay never gives none
+error-thrown-away | server/internal/attest/verify/gpu.go | exp.Nonce, _ | verifyMachine has read the same nonce before, and ended with a failed check
+error-thrown-away | server/internal/attest/verify/snp.go | cert, _ := | the library has just checked the chain of this certificate; amdLine and what follows take nil for "not known"
+error-thrown-away | server/internal/attest/verify/verify.go | value, _ := | the values of the quoted registers have been read above; another register's isn't in the quote, and that fails
+error-thrown-away | server/internal/imagebuild/registry.go | resp.Body, 2000 | the text of a refusal, for the message
+error-thrown-away | server/internal/imagebuild/rules.go | templateFiles.ReadFile | a file in this program, whose name it has just listed
+go-unlimited-read | server/cmd/tie/replay.go | io.ReadAll(os.Stdin) | the user's own file, given to a program on the user's own machine
+go-unlimited-read | server/internal/imagebuild/oci.go | d, err := io.ReadAll(b.open()) | a manifest that this program has just made
+go-unlimited-read | server/internal/imagebuild/parts.go | io.ReadAll(t) | out of an unpacked layer that has a limit (partMax) and the digest that the release lists
+
+# ---- after an error the wrong thing goes on
+goes-on-after-an-error | scripts/baremetal/gcp/facts-startup.sh | #! | it shows on a console what a machine has: what one doesn't have is left out
+goes-on-after-an-error | scripts/bench/reproduce.sh | #! | a benchmark that counts its failures itself (die, || and a table of what was left out)
+goes-on-after-an-error | scripts/bench_compare.sh | #! | the same
+goes-on-after-an-error | scripts/bench_q4.sh | #! | the same
+goes-on-after-an-error | scripts/check_tree.sh | #! | it looks at every file and ends with rc
+goes-on-after-an-error | scripts/ci/fuzz.sh | #! | the same: every fuzzer runs, rc says whether one failed
+goes-on-after-an-error | scripts/ci/retry.sh | #! | the failure of the command that it is given is what it is about
+goes-on-after-an-error | scripts/ci_qemu_accel.sh | #! | it asks what the machine can do, and no is an answer
+goes-on-after-an-error | scripts/gpu/emu_sm70.sh | #! | a test of several lengths: each has its || rc=1, and it ends with rc
+goes-on-after-an-error | scripts/gpu/exact_prompts.sh | #! | the same with several prompts
+goes-on-after-an-error | scripts/load/bbatch.sh | #! | a measurement of an hour: a point that fails is missing in the table
+goes-on-after-an-error | scripts/load/ctxbench.sh | #! | the same
+goes-on-after-an-error | scripts/load/run.sh | #! | the same
+goes-on-after-an-error | scripts/load/slots.sh | #! | the same
+goes-on-after-an-error | scripts/load/speed.sh | #! | the same
+goes-on-after-an-error | scripts/load/workers.sh | #! | the same
+failure-ignored | .github/workflows/gpu-amis.yml | tail -60 | the console of a machine that has failed already
+failure-ignored | .github/workflows/release.yml | tail -40 | the same
+failure-ignored | .github/workflows/release.yml | docker rm -f smoke-server | the clean-up at the job's end, on a runner that goes away
+failure-ignored | .github/workflows/signing.yml | docker rm -f registry zot | the same
+failure-ignored | docker/import/tie-import | aws ec2 wait image-available | the image is registered; without the wait the user waits
+failure-ignored | scripts/dist/boot-azure.sh | boot-diagnostics enable | only for the text of a failure
+failure-ignored | scripts/dist/boot-azure.sh | tail -40 | the console of a machine that has failed already
+failure-ignored | scripts/dist/boot-gcp.sh | 2 x "$TPID" | its own tunnel, which may have ended by itself
+failure-ignored | scripts/dist/boot-gcp.sh | tail -40 | the console of a machine that has failed already
+failure-ignored | scripts/dist/verify.sh | imagetools inspect | a line for the reader; what counts was checked above
+pipe-hides-a-failure | .github/workflows/gpu-amis.yml | get-console-output | the console of a machine that has failed already
+pipe-hides-a-failure | .github/workflows/signing.yml | crane ls "$REPO" | without tags the next line (grep -c) ends the step
+pipe-hides-a-failure | .github/workflows/signing.yml | crane ls "$C" | without charts N stays 0, and that ends the step
+pipe-hides-a-failure | .github/workflows/signing.yml | cosign version | a number for the summary
+pipe-hides-a-failure | .github/workflows/signing.yml | gh api --paginate | three names are taken out of it, and fewer end the step
+pipe-hides-a-failure | scripts/dist/publish-gcp.sh | gcloud storage objects describe "$OBJ" | both callers compare what it says, and nothing at all is refused
+pipe-hides-a-failure | scripts/dist/quota-gcp.sh | project-info describe | no answer is said to be none (::warning::); the upload itself then finds out
+silence-is-no-answer | .github/workflows/release.yml | docker image inspect | is it on this machine? If not it is pulled
+silence-is-no-answer | .github/workflows/release.yml | docker rm -f | the clean-up at the job's end
+silence-is-no-answer | .github/workflows/signing.yml | docker rm -f | the same
+silence-is-no-answer | docker/import/tie-import | aws configure get region | without one the user has to name it
+silence-is-no-answer | docker/import/tie-import | aws ec2 create-tags | said to the user; the image works without tags
+silence-is-no-answer | scripts/baremetal/2-make-ami.sh | /status" - | asked again until it says something, for 30 minutes
+silence-is-no-answer | scripts/baremetal/8-linux-baseline.sh | linux-status | the same
+silence-is-no-answer | scripts/baremetal/8-linux-baseline.sh | authorize-security-group-ingress | the rule may be there from the run before; without it the measurement gets no answer
+silence-is-no-answer | scripts/baremetal/azure/0-check.sh | az provider show | "unknown" is not Registered, and that is said
+silence-is-no-answer | scripts/baremetal/azure/2-upload.sh | az storage account show | its name is random and this run's; if it's there after all, create leaves it as it is
+silence-is-no-answer | scripts/baremetal/azure/4-console.sh | 2 x az | the picture of a console, for the eye
+silence-is-no-answer | scripts/baremetal/gcp/0-check.sh | 3 x gcloud | each no answer is reported as missing
+silence-is-no-answer | scripts/baremetal/gcp/1-upload-source.sh | objects describe | no answer: the model is uploaded again, under the name that has its checksum
+silence-is-no-answer | scripts/baremetal/gcp/1-upload-source.sh | "$GS/status" | in this run's own folder; the helper writes it anew
+silence-is-no-answer | scripts/baremetal/gcp/2-make-image.sh | "$GS/status" | asked again until it says something
+silence-is-no-answer | scripts/baremetal/gcp/3-launch.sh | diskSizeGb | no answer: 10 GB, and Google refuses a disk that is too small
+silence-is-no-answer | scripts/baremetal/gcp/6-cleanup.sh | 2 x gcloud storage rm | the bucket isn't deleted while something is in it, and that is said
+silence-is-no-answer | scripts/dist/boot-gcp.sh | projects describe | the script says that whose machine it is isn't checked then; the image's own proof is
+silence-is-no-answer | scripts/dist/build-push.sh | 2 x cosign verify | no answer is no signature: the image is not taken up
+silence-is-no-answer | docker/import/tie-import | export-credentials | the user's variables are used as they are then, and AWS has the last word
+silence-is-no-answer | scripts/dist/build-push.sh | imagetools inspect | no answer: the image is not taken up, and that is said
+silence-is-no-answer | scripts/dist/prune-amis.sh | tie:base | no answer is taken for yes: the snapshot is kept
+silence-is-no-answer | scripts/dist/prune-amis.sh | --owner-ids self | no answer is taken for somebody else's: the snapshot is kept
+silence-is-no-answer | scripts/dist/public-amis.sh | get-service-quota | AWS's default, 5, is counted with then
+silence-is-no-answer | scripts/dist/publish-aws.sh | get-service-quota | the same, and it is said
+silence-is-no-answer | scripts/dist/publish-gcp.sh | images describe "$NAME" | Google makes no second image of a name: create fails if it's there after all
+silence-is-no-answer | scripts/dist/publish-aws.sh | aws iam get-role | a hint; the import says it, too
+silence-is-no-answer | scripts/dist/publish-gcp.sh | buckets describe | then it is created, which fails if it's there
+go-goes-on | server/cmd/tie/start.go | "console.txt" | a copy for the user of what is also shown
+go-goes-on | server/cmd/tie/start.go | "check.txt" | the same
+go-goes-on | server/fetch.go | d.Sync() | of the folder: if the name were lost in a power cut, the next start would fetch the file again
+go-goes-on | server/internal/imagebuild/reference.go | "rm", "-f", name | the end of a container whose run has failed already, and that is what is returned
+python-goes-on | scripts/ci_bench.py | except Exception: | the processor's name for the heading of a table

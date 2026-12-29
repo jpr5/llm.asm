@@ -137,6 +137,8 @@ jobs:
         run: sh scripts/check_tree.sh
       - name: Every place that takes something from outside is listed with its test (docs/ATTACK-SURFACE.md)
         run: python3 scripts/check_attack_surface.py
+      - name: No mistake of the kinds that were found before (tests/security/source.py; reasons in allowed.txt)
+        run: python3 tests/security/source.py
       - name: Release scripts against stand-ins (make test-dist)
         run: |
           sudo sh scripts/ci/apt-update.sh

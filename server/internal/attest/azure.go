@@ -153,7 +153,10 @@ func askHost(ctx context.Context, method, url string, body []byte, answer any) e
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{}).Do(req)
+	// (the host itself: no proxy, and it sends nobody elsewhere)
+	c := http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
 	if err != nil {
 		return err
 	}

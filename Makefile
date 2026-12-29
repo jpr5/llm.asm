@@ -2375,6 +2375,18 @@ image-eval-multi: image-multi-check
 image-server-multi: image-multi-check
 	$(DOCKER) buildx build $(MULTI_ARGS) --target $(SERVER_TARGET) -t $(IMAGE) .
 
+# The tests that hold security faults fixed: tests/security/cases.txt, run by tests/security/run.py.  PART=go,scripts,engine,noos,gpu
+# and JOBS=N choose; test-security-rest runs only those that no workflow runs, test-security-list looks whether all are there.
+SECURITY_RUN = $(PYTHON) tests/security/run.py
+SECURITY_ARGS = $(if $(PART),--part $(PART)) $(if $(JOBS),--jobs $(JOBS))
+.PHONY: test-security test-security-rest test-security-list
+test-security:
+	$(SECURITY_RUN) run $(SECURITY_ARGS)
+test-security-rest:
+	$(SECURITY_RUN) run --rest $(SECURITY_ARGS)
+test-security-list:
+	$(SECURITY_RUN) check
+
 # The release scripts (scripts/dist/) against stand-ins for cosign, docker,
 # make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up
 # its own version tag, publish-aws.sh's checks. No registry, no cloud.

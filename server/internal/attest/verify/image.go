@@ -29,7 +29,11 @@ type ImageExpect struct {
 
 // NewImageExpect makes it from the files themselves.
 func NewImageExpect(efi string, config, manifest []byte) (*ImageExpect, error) {
-	d, err := ImageDigestsFile(efi)
+	program, err := os.ReadFile(efi)
+	if err != nil {
+		return nil, err
+	}
+	d, err := ImageDigests(program)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", efi, err)
 	}
@@ -37,10 +41,6 @@ func NewImageExpect(efi string, config, manifest []byte) (*ImageExpect, error) {
 		if !utf8.Valid(b) {
 			return nil, fmt.Errorf("%s is not UTF-8: it can't be kept as text", name)
 		}
-	}
-	program, err := os.ReadFile(efi)
-	if err != nil {
-		return nil, err
 	}
 	e := &ImageExpect{ImageDigest: d[1], ImageDigest256: d[0], Config: string(config), Manifest: string(manifest),
 		HTTPS: HasHTTPS(program)}

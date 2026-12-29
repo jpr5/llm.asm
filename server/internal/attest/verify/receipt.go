@@ -159,6 +159,9 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 			r.add(f.Output.Calls == said.calls, "receipt: the answer's calls, their names and arguments, are the ones it was made for")
 		}
 	}
+	if top, err := members(raw); err == nil && top["receipt"] != nil {
+		r.note("info", "receipt: what else stands in the answer (its id, model name, role, time and token counts) is NOT covered: the receipt has its own")
+	}
 }
 
 // answer is what a whole answer says: its text, and the fingerprints of its reasoning and its calls as a receipt has them,

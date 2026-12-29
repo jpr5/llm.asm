@@ -12,6 +12,9 @@
 set -uo pipefail
 : "${WORK:=/var/tmp/load}" "${STEP:=60}" "${SOAK:=1200}"
 : "${MODEL:?}" "${SERVER_NEW:?}" "${LOADGEN:?}" "${ENGINE:?}"
+RIGS=$(cd "$(dirname "$0")/../baremetal" && pwd)
+. "$RIGS/rig.sh"
+own_dir "$WORK"
 OUT=$WORK/out; mkdir -p "$OUT"
 R=$OUT/results.md
 say() { echo "== $(date +%H:%M:%S) $*"; }
@@ -29,7 +32,7 @@ start_server() { # $1 binary, $2 cpus, $3 port, rest: env assignments
 	env "$@" NO_API_KEY=1 LISTEN=127.0.0.1:$port ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json \
 		taskset -c "$cpus" "$bin" > "$OUT/server-$port.log" 2>&1 &
 	SPID=$!
-	local t0=$(date +%s.%N)
+	local t0; t0=$(date +%s.%N)
 	for i in $(seq 1 600); do
 		curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:$port/readyz 2>/dev/null | grep -q 200 && break
 		kill -0 "$SPID" 2>/dev/null || { echo "server on port $port exited; log:" >&2; tail -5 "$OUT/server-$port.log" >&2; exit 1; }
@@ -45,10 +48,10 @@ stop_server() { # $1: pid (default SPID); waits until it is gone
 }
 lg() { taskset -c 4-7 "${LG[@]}" "$@"; }
 sample() { # $1 file, $2 seconds: RSS (KiB) and thread count of the server and its engine every 5 s
-	local end=$(( $(date +%s) + $2 ))
+	local end e; end=$(( $(date +%s) + $2 ))
 	echo "t,server_rss_kib,server_threads,engine_rss_kib" > "$1"
 	while [ "$(date +%s)" -lt "$end" ]; do
-		local e=$(pgrep -P "$SPID" | head -1)
+		e=$(pgrep -P "$SPID" | head -1)
 		echo "$(date +%s),$(ps -o rss= -p "$SPID" | tr -d ' '),$(ps -o nlwp= -p "$SPID" | tr -d ' '),$(ps -o rss= -p "${e:-0}" 2>/dev/null | tr -d ' ')" >> "$1"
 		sleep 5
 	done

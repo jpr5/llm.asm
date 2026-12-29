@@ -11,9 +11,9 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 
 ## Why
 
-- **Little enough to audit.**  The CPU bare-metal image is about 160,000 lines: about 110,000 of assembly, and 50,000 of Rust and C [for its HTTPS](shared/tls/README.md).  The Linux kernel alone has over 30 million.  Comments and blank lines don't count, and [a script counts the rest](scripts/count_image_lines.py) for you.  That's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
+- **Little enough to audit.**  The CPU bare-metal image is about 150,000 lines: about 100,000 of assembly, and 50,000 of Rust and C [for its HTTPS](shared/tls/README.md).  The Linux kernel alone has over 30 million.  Comments and blank lines don't count, and [a script counts the rest](scripts/count_image_lines.py) for you.  That's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
 - **The same answer on every chip.**  Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.
-- **Fast.**  Faster than llama.cpp on most CPUs and GPUs we measured.  On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings ([benchmarks](docs/BENCHMARKS.md)).
+- **Fast.**  Faster than llama.cpp on most CPUs and GPUs we measured.  If you find a case where it isn't, that's a bug, and we'll fix it.  On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings ([benchmarks](docs/BENCHMARKS.md)).
 - **Stays in your network.**  No outside API, so no third-party outage, rate limit, price change or data-retention terms.  Works air-gapped.
 - **Paid for out of compute you already have.**  An ordinary CPU instance is enough.  No per-token bill.
 

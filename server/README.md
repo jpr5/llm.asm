@@ -656,7 +656,7 @@ different tokens.  But there is one token for everybody, so:
   user's name, or one for a whole application.
 - **`PROMPT_CACHE=key`** keeps nothing for requests without a key, and `PROMPT_CACHE=off` nothing at all.  Take one of them
   when the people who have the token must not learn how each other's prompts begin.
-- Without a token and without client certificates (`NO_API_KEY=1`) only requests from the same address share, and a key
+- Without a token and without client certificates (`NO_API_KEY=1`) only requests from the same address share (the log says so at the start), and a key
   shorter than 32 characters doesn't take the address's place.  People behind one address, or one load balancer without `TRUSTED_PROXIES`, are one there.
 - Somebody else's prompt that isn't used again costs as much as the first one after a start, and that answer says `cached_tokens` 0.
 

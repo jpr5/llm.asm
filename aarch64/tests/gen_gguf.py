@@ -798,7 +798,7 @@ def main():
                          T + "blk.1.attn_q.weight does not have the shape the model's dimensions give"),
         "bad35-token": (dict(drop_token=b"<think>"),
                         "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary"),
-        "bad35-mtp": (dict(mtp=1, extra_key=("qwen35.block_count", U32, 1)),
+        "bad35-mtp": (dict(mtp=1, drop_key="qwen35.block_count", extra_key=("qwen35.block_count", U32, 1)),
                       K + "qwen35.nextn_predict_layers is missing or has an unexpected type"),
     }
     for name, (kw, line) in bad35.items():

@@ -91,7 +91,7 @@ def requests_set(n_long):
 def all_at_once(port, bodies, stagger=0.03, timeout=None):
     """All requests in flight together. Started 30 ms apart: QEMU's user network
     listens for the forwarded port with a backlog of one, and a Mac resets the
-    connections beyond it (Linux makes them repeat the SYN); every request still
+    connections beyond it (Linux makes most repeat the SYN, and resets some); every request still
     runs for far longer than that."""
     res = [None] * len(bodies)
 

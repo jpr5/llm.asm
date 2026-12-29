@@ -257,6 +257,10 @@ def clock_sources(text):
     return {w[i]: int(w[i + 1]) for i in range(0, len(w) - 1, 2)}
 
 
+# what the images for confidential VMs say when they have started and are to go to a prompt
+NO_PROMPT = "error: mode=console: this image has no prompt at the serial console"
+
+
 def boot_case(args, name, cfg, smp=4, mem="1G", payload=None, want=(), has=(), cpu="max", skip_if=None, end="[exit 0]"):
     b = Boot(args, cfg, smp=smp, mem=mem, payload=payload, cpu=cpu)
     try:
@@ -324,7 +328,7 @@ def main():
         finally:
             b.close()
         boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, end="[exit 2]",
-                  want=["error: mode=console: this image has no prompt at the serial console"],
+                  want=[NO_PROMPT],
                   has=["attest: no TCG2 protocol"])
     if "sev" in run:
         boot_case(args, "sev: which pages are encrypted", prompt, smp=4, want=answer, has=["sev_sim: ok, "])
@@ -355,9 +359,9 @@ def main():
                     b.close()
                 if model is not of:
                     check("measured: %s: refused, naming the part" % name, exited and "error: MODEL.BIN.3 is damaged" in text
-                          and answer[0] not in text, text[-2000:])
+                          and NO_PROMPT not in text, text[-2000:])
                     continue
-                check("measured: %s: starts" % name, exited and answer[0] in text and "(3 parts)" in text, text[-2000:])
+                check("measured: %s: starts" % name, exited and NO_PROMPT in text and "(3 parts)" in text, text[-2000:])
                 h = hashlib.sha256(model).hexdigest()
                 check("measured: %s: PCR 15's third event is the whole file's sha256" % name, len(ext) == 3 and ext[2] == h,
                       "%s, not %s" % (ext, h))

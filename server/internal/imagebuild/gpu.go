@@ -259,6 +259,8 @@ func (s *shape) blackwell() string {
 		return "fast mode, on an RTX PRO 4500 exact mode too"
 	case s.arch == "qwen35moe" && s.onlyTypes("F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
 		return "fast and exact mode, on an RTX PRO 4500 alone"
+	case s.arch == "qwen35" && slices.Contains(s.types, "Q4_K") && s.onlyTypes("F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
+		return "fast and exact mode" // Unsloth's Q4_K_M has the recurrent layers' matrices in Q5_K and Q8_0
 	case s.arch != "qwen3" && s.arch != "qwen35" || !s.onlyTypes("F32", "Q4_K", "Q6_K"):
 		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are, and the UD-Q4_K_M files of Gemma 4 26B-A4B and Qwen3.6-35B-A3B)"
 	}

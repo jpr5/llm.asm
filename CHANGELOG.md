@@ -102,7 +102,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - NVIDIA container with `SLOTS` above 1: where the context would be under 8,192 tokens for each request, there are fewer slots, and the engine says how many.  Until now it went down to 2,048 tokens.  A smaller `CTX_LEN` keeps the slots ([docs](docs/GPU-OPS.md#the-context-by-itself)).
 
 **Fixed**
-- **On AWS, a machine without an operating system that was stopped hard several times could no longer prove itself, because its TPM had locked itself.**  A power cut, a stop without a shutdown or a restart from AWS's console counted as a wrong
+- **On AWS, a machine without an operating system that was stopped hard several times could no longer prove itself until its TPM's lock ran out.**  A power cut, a stop without a shutdown or a restart from AWS's console counted as a wrong
   password, and after three the TPM refused.  They don't count any more, and a machine that is locked today proves itself again as soon as it starts the new image.  The model answered all along; only `tie verify` failed.
   The server in a container used the TPM in the same way, and doesn't any more.  Images without an operating system now also tell the TPM before they switch off or restart by themselves ([docs](docs/ATTESTATION.md#aws-graviton-nitrotpm)).
 - `tie build --form container --gpu nvidia-ga10x` and `nvidia-ad10x`, the containers without NVIDIA's driver, stopped with an error of the linker (v0.8.7 to v0.9.1).  They build again.  No card has run them since.

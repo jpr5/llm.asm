@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else: the scripts of azure/ and gcp/ against
-stand-ins for az and gcloud that keep what exists in a file. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
+"""test_cleanup.py -- the cloud test rigs delete what they made and nothing else: its scripts (EC2) and those of azure/ and gcp/ against
+stand-ins for aws, az and gcloud that keep what exists in a file. No cloud. Run by scripts/dist/test.sh (make test-dist)."""
 import json
 import os
 import shutil
@@ -22,6 +22,13 @@ def opt(*n): return next((a[i + 1] for i, x in enumerate(a) if x in n and i + 1 
 for text, rc, says in s["say"]:
     if text in all: end(says, rc)
 g = s["things"]
+if sys.argv[0].endswith("aws"):
+    n = opt("--instance-ids", "--volume-id", "--group-id", "--image-id", "--image-ids", "--snapshot-id")
+    if a[1] == "describe-images": end("snap-1\\tsnap-2") if n in g else end("(InvalidAMIID.Unavailable)", 254)
+    if a[1].split("-")[0] in ("terminate", "delete", "deregister"):
+        if n not in g: end("An error occurred (Invalid.NotFound)".replace("Invalid.", "InvalidThing.") + " when calling it", 254)
+        del g[n]
+    end()
 if sys.argv[0].endswith("az"):
     n = opt("--name", "-n")
     if a[:2] == ["group", "exists"]: end("true" if n in g else "false")
@@ -61,7 +68,7 @@ class Rig(unittest.TestCase):
         self.t = tempfile.mkdtemp(prefix="rig-test")
         self.addCleanup(shutil.rmtree, self.t)
         os.makedirs(self.t + "/bin")
-        for n in ("az", "gcloud"):
+        for n in ("aws", "az", "gcloud"):
             with open(self.t + "/bin/" + n, "w") as f:
                 f.write(FAKE)
             os.chmod(self.t + "/bin/" + n, 0o755)
@@ -70,7 +77,7 @@ class Rig(unittest.TestCase):
     def rig(self, name):
         """a copy of the rig, as on another person's computer"""
         d = "%s/%s/scripts/baremetal/%s" % (self.t, name, self.cloud)
-        shutil.copytree(os.path.join(HERE, self.cloud), d, ignore=shutil.ignore_patterns(".state", "out", "config.local.sh"))
+        shutil.copytree(os.path.join(HERE, self.cloud), d, ignore=shutil.ignore_patterns(".state*", "out*", "config.local.sh"))
         os.makedirs(d + "/out")
         os.makedirs(d + "/.state")
         return d
@@ -97,6 +104,42 @@ class Rig(unittest.TestCase):
         p = subprocess.run(["sh", d + "/" + script, *a], env=e, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
         return p.stdout + p.stderr
+
+
+class Amazon(Rig):
+    env = {"BUCKET": "b", "LAUNCH": "false", "SG_TRIES": "0"}
+    IDS = {"instance": "i-1", "volume": "vol-1", "sg": "sg-1", "linux-ami": "ami-2", "ami": "ami-1", "snapshot": "snap-9"}
+    MADE = {i: {} for i in list(IDS.values()) + ["snap-1", "snap-2"]}
+    OTHERS = {i: {} for i in ("i-7", "vol-7", "sg-7", "ami-7", "snap-7")}
+
+    def written(self, d):
+        return sorted(f for f in os.listdir(d + "/.state") if f != "run")
+
+    def up(self):
+        d = self.rig("one")
+        for k, v in self.IDS.items():
+            with open(d + "/.state/" + k, "w") as f:
+                f.write(v + "\n")
+        self.change(things={**self.MADE, **self.OTHERS})
+        return d
+
+    def test_what_is_written_down(self):
+        d = self.up()
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual((self.things(), self.written(d)), (sorted(self.OTHERS), []))
+        self.run_(d, "6-cleanup.sh")
+
+    def test_what_may_still_be_there_stays_written_down(self):
+        d = self.up()
+        self.change(say=[["ec2", 255, "Token has expired and refresh failed"]])
+        self.assertIn("AWS does not say so", self.run_(d, "6-cleanup.sh", ok=False))
+        self.assertEqual(self.written(d), sorted(self.IDS))
+        self.change(say=[["delete-snapshot --snapshot-id snap-2", 255, "no connection"]])
+        self.run_(d, "6-cleanup.sh", ok=False)
+        self.assertEqual(self.written(d), ["linux-snapshots"])
+        self.change(say=[])
+        self.run_(d, "6-cleanup.sh")
+        self.assertEqual((self.things(), self.written(d)), (sorted(self.OTHERS), []))
 
 
 class Azure(Rig):

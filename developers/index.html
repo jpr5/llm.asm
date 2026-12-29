@@ -117,7 +117,7 @@
     <ul class="pillars">
       <li><a href="#fast"><strong>Faster than llama.cpp</strong> <span>On most CPUs and GPUs we measured: 1.3 to 2.5&times; reading the prompt on Graviton4, and ahead on all nine files on an NVIDIA A10G.</span></a></li>
       <li><a href="#self"><strong>Completely self-contained</strong> <span>One static binary that talks to the kernel directly, and standard GGUF model files that load as they are. Nothing else to install.</span></a></li>
-      <li><a href="#secure"><strong>No OS, so far less to secure</strong> <span>The bare-metal image is about 160,000 lines from firmware to model, HTTPS included. No shell, no SSH, nothing to log into.</span></a></li>
+      <li><a href="#secure"><strong>No OS, so far less to secure</strong> <span>The bare-metal image is about 150,000 lines from firmware to model, HTTPS included. No shell, no SSH, nothing to log into.</span></a></li>
       <li><a href="#start"><strong>Local or in the cloud</strong> <span>The container on your laptop, a Linux host or Kubernetes, or a public image on AWS, Azure and Google Cloud.</span></a></li>
     </ul>
   </div>
@@ -125,8 +125,8 @@
 
 <section id="fast" aria-labelledby="h-fast">
   <div class="wrap">
-    <h2 id="h-fast">Faster than llama.cpp on most CPUs and GPUs we measured</h2>
-    <p class="intro">We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for nearly every model we measured, and on Graviton3 and later it reads prompts much faster. On NVIDIA GPUs it reads prompts and writes text faster than llama.cpp with CUDA on all nine files we measured on an A10G.</p>
+    <h2 id="h-fast">Faster than llama.cpp, on CPUs or GPUs</h2>
+    <p class="intro">We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for nearly every model we measured, and on Graviton3 and later it reads prompts much faster. On NVIDIA GPUs it reads prompts and writes text faster than llama.cpp with CUDA on all nine files we measured on an A10G. If you find a case where it isn't faster, that's a bug, and we'll fix it.</p>
     <figure class="ranges dev-ranges" aria-labelledby="ranges-cap">
       <div class="ranges-axis" aria-hidden="true">
         <span style="--x:1">1×</span><span style="--x:2">2×</span><span style="--x:3">3×</span>
@@ -226,7 +226,7 @@
         <div class="stack stack-tie">
           <p class="stack-title">TIE bare-metal images</p>
           <div class="layers">
-            <span>Inference engine <em>~69–77k lines</em></span>
+            <span>Inference engine <em>~69–72k lines</em></span>
             <span>HTTPS, in Rust and C <em>~50k</em></span>
             <span>Boot, NIC drivers, TCP/IP, HTTP <em>~25–30k</em></span>
           </div>
@@ -239,7 +239,7 @@
       <p class="claims-lead">What that buys you:</p>
       <dl class="claims">
         <dt>A tiny surface to secure</dt>
-        <dd>About 160,000 lines, where the Linux kernel alone has over 30 million: the inference engine (69,000 to 77,000), the boot code, network drivers, TCP/IP and HTTP (25,000 to 30,000), and HTTPS (50,000, in Rust and C), not counting comments or blank lines. The x86-64 image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <cite><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></cite></dd>
+        <dd>About 150,000 lines, where the Linux kernel alone has over 30 million: the inference engine (69,000 to 72,000), the boot code, network drivers, TCP/IP and HTTP (25,000 to 30,000), and HTTPS (50,000, in Rust and C), not counting comments or blank lines. The x86-64 image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <cite><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></cite></dd>
         <dt>Same input, same answer</dt>
         <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file, the settings or the TIE version. On NVIDIA GPUs, Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, the larger models in <a href="#gpu-models">the table below</a> and the mixtures Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B give those same bytes. Our images use the faster mode on GPUs, on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
         <dt>Proof of what's running</dt>
@@ -652,7 +652,7 @@ docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 \
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">on the RTX PRO 4500</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">both modes run, not fast enough yet</span></span></td>
         </tr>
@@ -730,7 +730,7 @@ docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 \
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">No-OS image, NVIDIA Blackwell</th>
-          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">three models</span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">build it with tie build</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>

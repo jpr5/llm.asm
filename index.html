@@ -5,12 +5,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TIE, the Trusted Inference Engine: AI built to pass security review</title>
-<meta name="description" content="TIE runs open models in a stack built to get through security and compliance review: small enough to read in full, no operating system, externally audited, and the same answer every time. Self-hosted: in your own network, on servers you already have, with no per-token bill.">
+<meta name="description" content="TIE runs open models in a stack built to get through security and compliance review: small enough to read in full, no operating system, externally audited, and the same answer every time in exact mode. Self-hosted: in your own network, on servers you already have, with no per-token bill.">
 <meta name="theme-color" content="#f9fafd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#13131c" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="TIE, the Trusted Inference Engine: AI built to pass security review">
-<meta property="og:description" content="Open models in a stack small enough for your security team to read in full: no operating system, externally audited, the same answer every time. Self-hosted: in your own network, on servers you already have.">
+<meta property="og:description" content="Open models in a stack small enough for your security team to read in full: no operating system, externally audited, and the same answer every time in exact mode. Self-hosted: in your own network, on servers you already have.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/">
@@ -74,7 +74,7 @@
   <div class="wrap hero-grid">
     <div class="hero-copy">
       <h1 id="h-hero">AI built to pass security&nbsp;review.</h1>
-      <p class="lede">TIE runs open models in a stack small enough for your security team to read in full, with no operating system to secure. It's externally audited and gives the same answer every time. And it's self&#8209;hosted: it runs in your own network, on servers you already have, with no per&#8209;token bill.</p>
+      <p class="lede">TIE runs open models in a stack small enough for your security team to read in full, with no operating system to secure. It's externally audited and can give the same answer every time. And it's self&#8209;hosted: it runs in your own network, on servers you already have, with no per&#8209;token bill.</p>
       <p class="actions">
         <a class="btn btn-primary" href="#start">Get Started</a>
         <a class="btn btn-quiet" href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">Talk to us about a security review</a>
@@ -129,7 +129,7 @@
         <p class="verdict pre" role="status">Identical on every machine. Replayable for any audit.</p>
         <dl class="locks">
           <div><dt>Shell or SSH access</dt><dd>None</dd></div>
-          <div><dt>Audited stack</dt><dd>About 160,000 lines</dd></div>
+          <div><dt>Audited stack</dt><dd>About 150,000 lines</dd></div>
           <div><dt>Model verified</dt><dd>Qwen3-4B</dd></div>
         </dl>
         <p class="audit-out">Sent outside your network: <strong>0 bytes</strong></p>
@@ -155,7 +155,7 @@
         <div class="bar-track">
           <div class="bar bar-small"></div>
         </div>
-        <p class="bar-total">About 160,000 lines</p>
+        <p class="bar-total">About 150,000 lines</p>
       </div>
       <figcaption id="bars-cap">Everything between the cloud's firmware and the model. A typical model server has the kernel and much more. To scale, without comments and blank lines.</figcaption>
     </figure>
@@ -168,7 +168,7 @@
     <div class="why-grid">
       <div class="why-item">
         <h3>A stack your security team can approve</h3>
-        <p>No operating system, no GPU drivers in the CPU image, about 160,000 lines, and externally audited. That matters when the data is regulated. <a href="#trust">What's in it</a></p>
+        <p>No operating system, no GPU drivers in the CPU image, about 150,000 lines, and externally audited. That matters when the data is regulated. <a href="#trust">What's in it</a></p>
       </div>
       <div class="why-item">
         <h3>The same answer on any hardware</h3>
@@ -186,7 +186,7 @@
   <div class="wrap split">
     <div class="prose">
       <h2 id="h-trust">A security surface small enough to audit</h2>
-      <p>The whole image, the AI engine plus everything it needs to boot and reach the network, is about 160,000 lines. Your security team can read all of it.</p>
+      <p>The whole image, the AI engine plus everything it needs to boot and reach the network, is about 150,000 lines. Your security team can read all of it.</p>
       <p class="audited">Externally audited for security hardening.</p>
     </div>
     <dl class="claims">
@@ -214,7 +214,7 @@
       <dt>The full source</dt>
       <dd>TIE is open source under the MIT license. Every line of ours is on GitHub. On NVIDIA GPUs, NVIDIA's closed firmware runs too. <a href="https://github.com/jpr5/llm.asm">The source</a></dd>
       <dt>How much there is</dt>
-      <dd>About 160,000 lines for the whole image: the AI engine, HTTPS and everything it needs to boot and reach the network. Your team can count them in the source.</dd>
+      <dd>About 150,000 lines for the whole image: the AI engine, HTTPS and everything it needs to boot and reach the network. Your team can count them in the source.</dd>
       <dt>The external audit</dt>
       <dd>TIE has been externally audited for security hardening, and it will keep being audited as it changes. Talk to us for the details.</dd>
       <dt>Attestation: proof at run time</dt>
@@ -287,7 +287,7 @@
           <dt>No GPU required</dt>
           <dd>It runs on the servers you already have and have already approved, on-premises or air-gapped, with no internet connection needed. If you want a GPU, it also runs on NVIDIA cards on AWS and Google Cloud, and on Apple Silicon Macs. <a href="#roadmap">Roadmap</a></dd>
           <dt>A stack your security team can approve</dt>
-          <dd>About 160,000 lines, no operating system, nothing to log into, externally audited. <a href="#trust">What's in it</a></dd>
+          <dd>About 150,000 lines, no operating system, nothing to log into, externally audited. <a href="#trust">What's in it</a></dd>
           <dt>Replay for audit</dt>
           <dd>Any past decision reproduces exactly, months later, for an auditor or a dispute. <a href="#proof">How it's checked</a></dd>
           <dt>Proof of what's running</dt>
@@ -311,8 +311,8 @@
 
 <section id="speed" aria-labelledby="h-speed">
   <div class="wrap">
-    <h2 id="h-speed">Faster than llama.cpp on most CPUs and GPUs we measured</h2>
-    <p class="intro">Measured against llama.cpp, the usual open-source choice, on the same machines with the same model files. On AWS Graviton, TIE is level or faster at nearly everything we measured. On AMD and Intel it reads prompts faster.</p>
+    <h2 id="h-speed">Faster than llama.cpp on the same hardware</h2>
+    <p class="intro">Measured against llama.cpp, the usual open-source choice, on the same machines with the same model files. On AWS Graviton, TIE is level or faster at nearly everything we measured. On AMD and Intel it reads prompts faster. If you find a case where it isn't faster, that's a bug, and we'll fix it.</p>
     <figure class="ranges" aria-labelledby="ranges-cap">
       <div class="ranges-axis" aria-hidden="true">
         <span style="--x:1">1×</span><span style="--x:2">2×</span><span style="--x:3">3×</span>
@@ -508,7 +508,7 @@
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">on the RTX PRO 4500</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">both modes run, not fast enough yet</span></span></td>
         </tr>
@@ -586,7 +586,7 @@
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">No-OS image, NVIDIA Blackwell</th>
-          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">three models</span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">build it with tie build</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>

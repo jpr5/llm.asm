@@ -486,8 +486,8 @@ select {
 }
 
 /* the scale band, right under the hero: the code a security team has to
-   review, as two bars on one shared start line, to scale: about 160,000 lines
-   against the Linux kernel's 31 million, 1/194 of it.  Never under 2 px. */
+   review, as two bars on one shared start line, to scale: about 150,000 lines
+   against the Linux kernel's 31 million, 1/205 of it.  Never under 2 px. */
 .scale { padding: clamp(1.4rem, 1rem + 1.5vw, 1.6rem) 0 clamp(2rem, 1.4rem + 2vw, 2.8rem); background: var(--band); --bg: var(--band); }
 .scale h2 { font-size: clamp(1.2rem, 1.05rem + 0.6vw, 1.5rem); max-width: none; letter-spacing: -0.015em; line-height: 1.2; }
 .bars { margin: 1.2rem 0 0; }
@@ -505,7 +505,7 @@ select {
 }
 .bar-big span:first-child { background: oklch(0.8 0.02 280); }
 .bar-big span:last-child { border-right: 0; border-radius: 0 4px 4px 0; }
-.bar-small { width: max(2px, calc(100% / 194)); background: var(--ember); }
+.bar-small { width: max(2px, calc(100% / 205)); background: var(--ember); }
 .bars figcaption { margin-top: 0.7rem; font-size: 0.88rem; color: var(--graphite); max-width: 80ch; }
 @media (min-width: 900px) {
   .bar-row { grid-template-columns: 16rem minmax(0, 1fr) 11rem; grid-template-areas: "name track total"; align-items: center; gap: 0 1.2rem; padding: 0; }

@@ -574,7 +574,9 @@ a quarter of it, or 64 MiB if that is more, and one client half.
   values, keeps 32 MiB, and a chat of 8,192 tokens with 20 alternatives each about 15 MiB.
 - With the budget used up by answers that clients haven't read yet, a new request gets
   503 `server_busy` with `Retry-After`, as a rule before the engine starts on it. Every answer
-  that starts has 64 KiB for itself, so an ordinary one is never cut off for that.
+  that starts has 64 KiB for itself. A stream that is read as it comes rarely needs more; an answer in
+  one piece reserves 16 bytes for each byte of text, so with the budget used up one of more than about
+  4,000 characters can still end with that 503.
 - Behind a load balancer set `TRUSTED_PROXIES`, or all clients share one client's half.
 - `/metrics`, `/v1/models`, `/v1/build` and `/v1/attestation` have no queue: at most 256 of their
   answers are written at once, 64 of them for one client. More get 503 `server_busy`. One HTTP/2

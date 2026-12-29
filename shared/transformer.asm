@@ -118,6 +118,7 @@ extern mem_avail
 extern mem_strict
 extern g_mem_active
 extern mem_enough
+extern g_gg_q4any                       ; (one_at_a_time: in every build)
 extern g_gg_fill
 extern g_gg_fill2m
 extern g_gg_work
@@ -246,7 +247,6 @@ extern q6_dequant_row
 extern g_q6w
 extern g_q6nq8
 extern g_gg_q6grp
-extern g_gg_q4any
 extern g_gg_q6r
 extern g_q8fast
 extern g_gg_q6

@@ -1,0 +1,90 @@
+# The tests that hold a security fault fixed (tests/security/run.py runs and checks them).
+# One line for one thing that has to stay true:   part | what stays true | where it runs already | the test
+#   part    go, scripts, engine, noos, gpu; with @x86 or @a64 it needs that machine
+#   where   a workflow and the word in it that runs the test, or - if only this list runs it
+#   test    go PACKAGE [tags=..] TESTS, or a command from the top of the tree ({arch} is x86 or a64), or
+#           inside FILE WORD: FILE, which another line runs, runs this test
+# A fix of a security fault adds its line here. A line goes only when the thing that it is about goes.
+
+# --- the server in the containers
+go | a slow reader of /metrics holds nobody up | ci race | go . TestMetricsSlowReaderHoldsNobody
+go | a late failure leaves the engine started after it alone | ci race | go . TestSupervisorLateFailureLeavesNewWorker TestSupervisorOneAnswerOneWorker TestSupervisorGivenUpEngineLeavesNothing
+go | the memory for answers has a limit | ci race | go . TestAnswerBudget TestChatAnswerHasALimit TestFrameRoom TestWriteAnswer
+go | embeddings that nobody reads keep to that limit | ci race | go . TestEmbeddingsKeepTheirMemory TestRerankAndDecideKeepTheirMemory TestSupervisorPointKeepsNoMore
+go | clients that don't read hold no connection for ever | ci race | go . TestHTTP2StalledConnectionEnds TestStalledOutputsMakeRoom TestAnswerHasToKeepGoing TestOutputPlaces
+go | an engine whose files changed after they were measured isn't used | ci race | go . TestFilesStay TestSupervisorFilesChanged
+go | loadgen follows no redirect | ci race | go ./cmd/loadgen TestNoRedirect
+
+# --- tie, and what checks a server
+go | a login goes to its registry alone | ci race | go ./internal/imagebuild TestLoginStaysWithItsRegistry TestLoginHosts TestRegistryLeadsNowhereElse
+go | a download tells nobody the address it came from | ci race | go ./internal/imagebuild TestDownloadTellsNobodyTheAddress
+go | an AMI is made of the disk that was uploaded | ci race | go ./internal/imagebuild TestMachineImage
+go | the token goes only to a server that has passed | ci race | go ./cmd/tie TestTokenAfterThePass
+go | a version tag isn't moved | ci race | go ./cmd/tie TestBuildPush
+go | tie build reads the model once, into its own copy | ci race | go ./cmd/tie TestBuildFromItsOwnCopy
+go | tie start cleans up only what is its own | ci race | go ./cmd/tie TestTwoStartsOfOneName TestStartOfANameAtWork TestDiskOfTheSameName TestNoAnswerIsNoAnswer
+go | tie replay talks only to the server that it started | ci race | go ./cmd/tie TestReplayStartsAServer
+go | names in a proof count only when they are measured | ci race | go ./internal/attest/verify TestNamesNobodySigned TestStartsFrom TestImageKeyNobodyCompared
+go | Google's boot log is read inside its bounds, and only the firmware's part counts | ci race | go ./internal/attest/verify TestGoogleLogLengths TestGoogleFirmwarePart
+go | a measured manifest has to be in the proof | ci race | go ./internal/attest/verify TestManifestLeftOut TestNoManifestMeasured
+go | words given to the sealed image's kernel are looked at | ci race | go ./internal/attest/verify TestGoogleBesideTheBootFile
+go | a receipt and a replay compare the whole answer | ci race | go ./internal/attest/verify TestReceiptAnswerReadOneWay
+go | tie replay sees every change of an answer | ci race | go ./cmd/tie TestReplayChangedAnswer
+go | tie runs nothing out of the folder that it is started in | ci race | go ./cmd/tie TestNothingRunsFromHere
+go | a build runs nothing out of that folder either | ci race | go ./internal/imagebuild TestFirmwareReadme
+go | the engine out of an image can fill no disk, and only the manifest's runs | ci race | go ./internal/imagebuild TestHostileEngine
+go | tie verify runs only the manifest's engine | ci race | go ./cmd/tie TestVerify
+go | a registry leads its client to no address of this machine | ci race | go ./internal/imagebuild TestRegistryNamesOfThisMachine
+go | the memory that a model needs counts its recurrent state | ci race | go ./internal/imagebuild TestRawMemoryOfState
+go@x86 | a GPU in confidential mode starts on no forged or old answer | gpu test-gpu-cc | go ./internal/gpucc/card TestForgedAnswer TestOldAnswer
+
+# --- scripts: the release, the build, the tools
+scripts | CI believes only its own workflow's records | gpu scripts/ci/needed/test_needed.sh | sh scripts/ci/needed/test_needed.sh
+scripts | the release takes, signs and publishes only its own | ci test-dist | sh scripts/dist/test.sh
+scripts | the cloud test rigs delete only what they made | ci test-dist | inside scripts/dist/test.sh scripts/baremetal/test_cleanup.py
+scripts | what the release publishes, and when | ci test-dist | inside scripts/dist/test.sh scripts/dist/release_test.py
+scripts | the USB installer writes to no disk that it can't check | ci scripts/test_buildusb.sh | bash scripts/test_buildusb.sh
+scripts | a download's index names files beside it alone | ci test-dist | inside scripts/dist/test.sh docker/test_export_weights.py
+scripts | start-images.py asks for a token over https alone | ci test-dist | inside scripts/dist/test.sh scripts/dist/start_images_test.py
+scripts | a layer that ends early ends the packer | ci test-dist | inside scripts/dist/test.sh scripts/gpu/test_image_kit.py
+scripts | a small checkpoint can't ask for all memory | suites test-kev-export | python3 scripts/kev/test_kev_export.py --work build/security/kev
+scripts | tie_fidelity.py works in a folder of its user's own | ci test-eval | cd scripts && python3 -B -m unittest test_tie_fidelity
+scripts | a golden pack is data | ci test-eval | cd scripts && python3 -B -m unittest test_golden_pack
+scripts | the token log's receiver follows no links | ci scripts/test_tokhost.py | python3 scripts/test_tokhost.py
+scripts | the tools that send a token follow no redirect with it | ci test-eval | cd scripts && python3 -B -m unittest test_token_redirect
+scripts | the tests' nasm cache gives nasm's own bytes | gpu scripts/ci/cache/test_nasm_cache.sh | sh scripts/ci/cache/test_nasm_cache.sh
+scripts | HTTPS's crates are those that Cargo.lock names | baremetal test-tls | sh shared/tls/tests/test_get.sh
+
+# --- the CPU engines and what loads a model
+engine@x86 | a trainer checkpoint's shape is bounded, its text shown as text | ci scripts/test_train_checkpoint.py | make train && python3 scripts/test_train_checkpoint.py
+engine@x86 | an .asmbin flag without a meaning is refused | ci scripts/test_model_check.py | make inference && python3 scripts/test_model_check.py build/asm-llm
+engine@x86 | the bare-metal Qwen3.5 kernel checks its model | - | make os-qwen35 && python3 scripts/test_model_check_v3.py --accel tcg --no-build
+engine | an answer whose grammar allows no token ends | ci test-jgram-x86 | make test-jgram-{arch}
+engine | model files made to do harm are refused | ci test-hostile-files | make test-hostile-files
+engine | the memory for a model's state is there before READY | ci test-hostile-files | inside Makefile state_memory_test.py
+engine | the converter writes no weights of a malformed file | ci test-hostile-files | inside Makefile scripts/test_gguf_to_asmbin.py
+engine@x86 | a vocabulary can't make every search a long one | suites test-gguf-x86 | make test-gguf-x86
+engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make test-gguf-a64
+
+# --- the images without an operating system
+noos | request bodies end where they end | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
+noos | a DHCP answer is read to its end, one address can't hold all connections | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}
+noos | a token's long text ends one request, not the image | baremetal test-baremetal-vocab-x86 | make test-baremetal-vocab-{arch}
+noos | the firmware's tables, consoles and watchdog are used only as far as they can be trusted | baremetal test-firmware-x86 | make test-firmware-{arch}
+noos@a64 | the ACPI bytecode and tables are read to their end, ARM64 | baremetal test-power-scan-a64 | make test-power-scan-a64 test-pci-a64
+noos@x86 | a halt shows no registers, private and shared memory never meet | baremetal test-baremetal-tdx-x86 | make test-baremetal-tdx-x86 test-baremetal-sev-x86
+noos@x86 | the watchdog's restart leaves no page writable and executable | baremetal test-baremetal-wd-x86 | make test-baremetal-wd-x86
+noos | whole numbers in a request are exact in 64 bits | baremetal test-baremetal-server-x86 | inside aarch64/baremetal/tests/bm_test.py seed of 19 digits
+noos@x86 | the network test image draws inside its screen | ci test-nettest-screen | make test-nettest-screen
+noos@x86 | a receipt's name stays in its buffer | baremetal test-query-attack-x86 | make test-query-attack-x86
+noos@x86 | the sealed GPU image starts no other system | baremetal test-gpu-cc-image | make test-gpu-cc-image
+
+# --- the GPU engines, without a GPU
+gpu@x86 | wide embeddings, empty grammars and damaged tables end with a line | gpu HOSTILE_PART=null | make test-gpu-hostile-files HOSTILE_PART=null
+gpu@x86 | the GPU engine's buffers fit every width that a file may have | gpu test-gpu-widths | make test-gpu-widths
+gpu | the router names experts that the model has | gpu test-gpu-iq4xs | python3 tests/exact/gpu/test_route_ids.py
+gpu@x86 | a token without text gives none | - | sh scripts/gpu/test_tok_unwind.sh
+gpu@a64 | the ARM64 GPU engine and Qwen4's second file | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv
+gpu | a GGUF file with a key twice is refused | gpu test-gpu-hostile-nv | inside scripts/gpu/hostile.sh scripts/gpu/test_hostile_files.py
+gpu | tie-metal takes no ids and no tokens past its buffers | worker scripts/metal/test_receipt.sh | inside scripts/metal/test_receipt.sh gpu/metal/tests/hostile_test.py
+gpu@x86 | upstream's own servers are in no engine of ours | - | sh scripts/gpu/null_linux.sh && python3 tests/security/unused.py build/gpu/bm/null/image.elf build/gpu/vfio/null-linux/tie-gpu

@@ -6,6 +6,10 @@ Needed: `python3` and `numpy`; Go for the front-end tests; on x86-64, `aarch64-l
 
 What has been run on which hardware: [VERIFICATION.md](VERIFICATION.md).
 
+## Security tests
+
+`make test-security` runs the tests that hold a security fault fixed. They are listed in [tests/security/cases.txt](../tests/security/cases.txt), with what each keeps true and the workflow that runs it. `PART=go` (`scripts`, `engine`, `noos`, `gpu`) runs one part, so that the parts can run on different machines; `make test-security-rest` runs only what no workflow runs; `make test-security-list` builds nothing and looks whether every test in the list is still there and still run. A fix of a security fault adds its line to the list.
+
 ## A64 targets
 
 Run as `make <target>`. On x86-64 they run the A64 binaries under `qemu-aarch64` and record the x86 references first.

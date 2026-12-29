@@ -141,6 +141,10 @@ def main():
     rc, out, machines = ask_test.four(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_quant_q8_1_vec" for l in m.list) for m in machines]
     t.check("Qwen4, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_ple_gate" in out, (new, out))
+    rc, out, machines = ask_test.four(d, program, image, pace, ["--next"], pace.NAMES, 6)
+    new = [sum(l["grid"][0] for l in m.list if names[l["at"]] == "k_x_cvg_iq4xs") for m in machines]
+    t.check("Qwen4, --next: both modes as they are and with the experts' converted rows kept, which are made once", rc == 0 and new[1] == new[3] > 0 and new[0] == new[2] and
+            new[0] > 2 * new[1] and out.count("kept beside the model") >= 2 and "MEASURED: every run" in out, (new, out))
     lightning = "nemotron-3.5-lightning-30b-a3b-q4_0"
     rc, out, machines = ask_test.fifth(d, program, image, lightning, pace, ["--ahead"], pace.NAMES, 6)
     new = [({any(l["const"][0x1d4:0x1e4]) for l in m.list if names[l["at"]] == "k_x_gd_q40"}, any(names[l["at"]] == "k_g_attn_128" for l in m.list)) for m in machines]
@@ -156,6 +160,7 @@ def main():
     new = [{names[l["at"]] for l in m.list} & {"k_x_gs_mx", "k_x_gs_q80", "k_fx_mx", "k_fx_q80"} for m in machines]
     t.check("gpt-oss, --next: fast mode with exact mode's products and with its own, in turn", rc == 0 and new == [{"k_x_gs_mx", "k_x_gs_q80"}, {"k_fx_mx", "k_fx_q80"}] * 3 and
             "fast mode alone" in out and "k_fx_mx" in out, (new, out))
+    t.check("gpt-oss: gate and up are two matrices, the experts' sum is none", re.search(r"k_fx_glu_mx .*\n +384 x 320 .*, 4 experts a token", out) and not re.search(r"k_fx_(sum|quant).* at ", out), out)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--next"], pace.NAMES, 1)
     t.check("Gemma, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
 

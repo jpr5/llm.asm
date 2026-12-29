@@ -17,7 +17,7 @@ no setting changed, a summary without private data, the log in
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers.  With `--fast`: how far fast mode's scores are from exact mode's |
-| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: exact mode as it was before December 28, 2026, against the engine as it is; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode as it was against the kernels and tiles that the x86-64 engine takes on Blackwell; with `--next`: fast mode as it was against its newer kernels, and with gpt-oss-20b fast mode as it is against its own programs for a prompt's experts, under test; with `--own`: both, and with none of their memory [the GPU's own](#memory); with `--ahead`, for Nemotron 3.5 Lightning alone: both, and with its experts' rows fetched ahead |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: exact mode as it was before December 28, 2026, against the engine as it is; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode as it was against the kernels and tiles that the x86-64 engine takes on Blackwell; with `--next`: fast mode as it was against its newer kernels, with gpt-oss-20b its own programs for a prompt's experts among them, and with Qwen's 35Bs both modes as they are and with the experts' converted rows kept, under test; with `--own`: both, and with none of their memory [the GPU's own](#memory); with `--ahead`, for Nemotron 3.5 Lightning alone: both, and with its experts' rows fetched ahead |
 | 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM (with Qwen3-4B) one after the other, as the owner has them installed |
 | 7 | `python3 gpu/spark/gemm.py` | a prompt's matrix products one by one, without a model file: the older programs beside those on 8-bit tensor cores, most of which the engine takes now.  A Spark ran it on December 28, 2026, every result right |
 
@@ -105,7 +105,9 @@ begins a new part of a mapping (`nvrm.s`, "Large buffers").  `python3 gpu/spark/
 tests it without a model: two buffers of 5 and 13 GiB, asked for as the engine asks for
 a model's weights, and the GPU reads all of both.  No Spark has run it yet.
 
-When no pages of 2 MiB are free, a buffer gets small ones, and the log says so.
+When there are no pages of 2 MiB for a whole piece, the client asks for smaller pieces, down to 64 MiB.  So a computer whose free memory is in small
+parts gives a buffer the large pages that it has, and only the rest gets small ones.  The log says so.  After 64 refusals the
+client asks for small pages alone.  No Spark has run this yet: it was tested on a model of the driver (`big_test.py`).
 
 The engine that reads a model on this client is [gpu/arm64](../arm64/README.md).
 

@@ -68,12 +68,12 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False, coherent=1):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False, coherent=1, huge=None):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
-        self.no_images, self.no_huge = no_images, no_huge
+        self.no_images, self.no_huge, self.huge = no_images, no_huge, huge      # huge: bytes that there are in pages of 2 MiB
         self.coherent = coherent        # do the CPU's accesses look into the GPU's L2 cache?
         self.how = {}                   # (pages of 2 MiB, in the GPU's L2) -> bytes given out so
         self.clock = 1000               # the GPU's, in ns: a microsecond a launch
@@ -279,8 +279,11 @@ class Model:
                                                _64=(U64, size), _72=(U64, page), _88=(U64, size - 1)))
             if size & page - 1 or not size:
                 raise Wrong("memory of %d bytes" % size)
-            if huge and self.no_huge:
+            if huge and (self.no_huge or self.huge is not None and size > self.huge):
+                self.refused = getattr(self, "refused", 0) + 1
                 return 0x51                             # NV_ERR_NO_MEMORY
+            if huge and self.huge is not None:
+                self.huge -= size
             if l2 and not self.coherent:
                 raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
             l2 = "own" if own else l2

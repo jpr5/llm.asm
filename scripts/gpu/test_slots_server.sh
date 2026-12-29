@@ -20,4 +20,5 @@ cp build/gpu/vfio/null-linux/tie-gpu "$m/tie-gpu"
 rm -rf build/gpu/bm/null build/gpu/vfio/null-linux
 rm -f build/gpu/ops/prog.o build/gpu/ops/tops.elf build/gpu/ops/tops.blob build/gpu/ops/tieops
 QUIET=1 python3 gpu/vfio/slots_test.py "$m/tie-gpu" "$gg/synth-g4-turns.gguf" --slots 4 --card
+QUIET=1 python3 gpu/vfio/slots_test.py "$m/tie-gpu" "$gg/synth-g4-turns.gguf" --slots 4 --card --sure --fast
 python3 gpu/vfio/slots_server_test.py --server build/server/server --gpu "$m/tie-gpu" --model "$gg/synth-q3-tools.gguf" "$@"

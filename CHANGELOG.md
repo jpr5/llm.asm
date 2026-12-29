@@ -20,6 +20,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   too ([docs](docs/GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
 
 **Fixed**
+- **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, which is the default, weren't affected.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.1 (December 28, 2026)

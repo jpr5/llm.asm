@@ -48,7 +48,8 @@
 %define ML_NEW          96              ; u32 1: its slot's cache has not been looked at yet
 %define ML_LPN          100             ; u32 bytes of ML_LP: the log-probabilities of ML_TOK, 0: none asked for
 %define ML_LP           104             ; as FE_LOGPROBS made them while its logits were on the host
-%define ML_SIZE         112
+%define ML_UNSENT       112             ; u32 1: ML_TOK has not gone out (a request that waits while a prompt is read alone keeps it)
+%define ML_SIZE         120
 %define ML_LP_MAX       8192            ; (20 of 16 + 255 bytes and 24)
 %define ML_FREE         0
 %define ML_READS        1
@@ -386,6 +387,7 @@ ml_choose:
     call call_es
 .has:
     mov [rbx+ML_TOK],r13d
+    mov dword [rbx+ML_UNSENT],1
     add rsp,8
     pop r13
     pop r12
@@ -417,6 +419,9 @@ many_step:
 .goes:
     cmp dword [rbx+ML_STATE],ML_WRITES
     jne .out_n
+    cmp dword [rbx+ML_UNSENT],0         ; (it waited: nothing new)
+    je .out_n
+    mov dword [rbx+ML_UNSENT],0
     call ml_send
 .out_n:
     inc ebp
@@ -536,6 +541,7 @@ many_step:
     mov rax,[rsp+16]
     add [rbx+ML_DECODE],rax
     mov dword [rbx+ML_TOK],TOK_FAILED
+    mov dword [rbx+ML_UNSENT],1
     test r12d,r12d
     jnz .tok_n
     mov edi,ebp
@@ -555,6 +561,7 @@ many_step:
     test r12d,r12d
     jz .read
     mov dword [rbx+ML_TOK],TOK_FAILED
+    mov dword [rbx+ML_UNSENT],1
     mov dword [rbx+ML_STATE],ML_WRITES
     jmp .done
 .read:

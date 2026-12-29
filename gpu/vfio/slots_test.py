@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""slots_test.py TIE_GPU MODEL.gguf [--slots N] [--card | --fails] [--exact|--fast]
+"""slots_test.py TIE_GPU MODEL.gguf [--slots N] [--card [--sure] | --fails] [--exact|--fast]
 
 Several requests at a time in the GPU container's worker (tie-gpu --slots N: gpu/vfio/worker.asm serve_many, gpu/bm/many.inc)
 over the worker protocol (aarch64/DESIGN.md, "Slots").  Without a GPU TIE_GPU is a test's build whose GPU is none
 (scripts/gpu/test_slots_worker.sh): its tokens mean nothing, and what is checked is each request's frames.  --card, on a GPU:
-the answers too, against each request alone; in exact mode they have to be the same tokens.
+the answers too, against each request alone; in exact mode they have to be the same tokens.  --sure: in fast mode too (a
+test's model, whose tokens hang on the ones before them alone: test_slots_server.sh).
 
   READY says N slots
   together   requests that come one after another, of all lengths: each gets its own TOKEN frames in its own slot, as many as it
@@ -153,7 +154,7 @@ def main():
         os.write(9, b"\0")
         os.set_inheritable(9, True)
     n = int(a[a.index("--slots") + 1]) if "--slots" in a else 4
-    card, mode = "--card" in a, "--fast" if "--fast" in a else "--exact"
+    card, sure, mode = "--card" in a, "--sure" in a, "--fast" if "--fast" in a else "--exact"
     prog, model = os.path.abspath(a[0]), os.path.abspath(a[1])
     w = Worker(prog, model, n, mode)
     vocab, ctx, eos = w.ready[1], w.ready[2], set(w.ready[5:7])
@@ -191,7 +192,7 @@ def main():
             w.send(gen(1, ids, m))
             w.take(g, g[1].over)
             same += g[1].ids == ends[k].ids and g[1].text == ends[k].text
-        check("together: the tokens each has alone", same == len(reqs) or mode == "--fast", "%d of %d" % (same, len(reqs)))
+        check("together: the tokens each has alone", same == len(reqs) or mode == "--fast" and not sure, "%d of %d" % (same, len(reqs)))
         ids, m = some(50), 24
         g = {s: Got() for s in range(n)}
         for s in range(n):

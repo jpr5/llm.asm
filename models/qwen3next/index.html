@@ -150,11 +150,11 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
   </div>
 
   <h2 id="call">Call it</h2>
-  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <p>These commands are for a server on this computer; <code>TOKEN</code> is the bearer token from above. For one in a cloud, put its recipe&#39;s last <code>curl</code> command, up to and with <code>:8443</code>, in place of <code>curl -s http://localhost:8080</code>.</p>
   <section class="endpoint">
     <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge warn">needs verification</span></h3>
     <p>OpenAI chat completions, as for every model.</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;model&quot;:&quot;qwen3-next-80b-a3b&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>

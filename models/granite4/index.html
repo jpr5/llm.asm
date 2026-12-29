@@ -181,14 +181,14 @@ build/a64/asm-llm -m models/granite-4.2-3b-Q4_K_M.gguf -p &quot;What is 2+2?&quo
     <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
     <h3 id="docker" class="notoc">Docker <span class="badge warn">needs verification</span></h3>
-    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
+    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> is the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-granite-4.0-h-micro-q8_0
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-granite-4.0-h-micro-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-granite-4.0-h-micro-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-granite-4.0-h-micro-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
       <li>Give it at least 6 GB of memory.</li>
       <li>For Granite 4.1 or 4.2, use <code>server-granite-4.1-3b-q4_k_m</code> or <code>server-granite-4.2-3b-q4_k_m</code> in its place (about 2.1 and 2.2 GB).</li>
       <li>Each of the three images, built from the release&#39;s sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, answered the chat request below. The published images and linux/amd64 have not been run yet.</li>
@@ -205,8 +205,7 @@ helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
   --set model=granite-4.0-h-micro-q8_0
 kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
 TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
-kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;
-HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li><code>--set cpu=N</code> gives each pod N cores, as both request and limit, and the engine runs N threads. Whole cores give the pod the Guaranteed QoS class.</li>
       <li>Plain HTTP inside the cluster. To reach it from outside, <code>--set ingress.enabled=true</code> with an ingress controller that terminates TLS.</li>
@@ -218,11 +217,11 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   </div>
 
   <h2 id="call">Call it</h2>
-  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <p>These commands are for a server on this computer; <code>TOKEN</code> is the bearer token from above. For one in a cloud, put its recipe&#39;s last <code>curl</code> command, up to and with <code>:8443</code>, in place of <code>curl -s http://localhost:8080</code>.</p>
   <section class="endpoint">
     <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
     <p>Granite 4.0-H&#39;s turns with its default system message; Granite 4.1&#39;s without one; Granite 4.2&#39;s ChatML with thinking off. One request at a time. Run through each of the three server images as linux/arm64 (Apple Mac).</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is the capital of France?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <p class="cmd-label">The answer from each of the three images:</p>

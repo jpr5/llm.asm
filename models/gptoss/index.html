@@ -130,12 +130,12 @@ build/server/server -engine build/a64/asm-llm -model models/gpt-oss-20b-MXFP4.gg
     <h3 id="docker" class="notoc">Docker <span class="badge warn">needs verification</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker and 16 GB of memory. The image holds no model: on first start it downloads the pinned 12.1 GB MXFP4 file into the <code>tie-models</code> volume, continues a cut transfer, checks the size and sha256, and only then serves. <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models ghcr.io/jpr5/tie:server-gpt-oss-20b-mxfp4
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models ghcr.io/jpr5/tie:server-gpt-oss-20b-mxfp4
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-gpt-oss-20b-mxfp4-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-gpt-oss-20b-mxfp4</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
       <li>The first start takes as long as the 12.1 GB download. Later starts, and later releases that pin the same file, reuse the volume.</li>
       <li>Built from the release&#39;s sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit: it downloaded and checked the file and answered the chat request below. The published image and linux/amd64 have not been run yet.</li>
     </ul>
@@ -146,15 +146,14 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p>gpt-oss-20b in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 12.1 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
-HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
       <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -168,8 +167,7 @@ helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
   --set model=gpt-oss-20b-mxfp4
 kubectl -n tie rollout status statefulset/tie --timeout 60m   # the download and the model load
 TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
-kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;
-HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li><code>--set cpu=N</code> gives each pod N cores, as both request and limit, and the engine runs N threads. Whole cores give the pod the Guaranteed QoS class.</li>
       <li>Each replica downloads the model file into its own 16 GiB ReadWriteOnce volume before it turns ready, and keeps it across restarts and upgrades. Set <code>persistence.storageClass</code> where the cluster has no default.</li>
@@ -196,11 +194,11 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   </div>
 
   <h2 id="call">Call it</h2>
-  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <p>These commands are for a server on this computer; <code>TOKEN</code> is the bearer token from above. For one in a cloud, put its recipe&#39;s last <code>curl</code> command, up to and with <code>:8443</code>, in place of <code>curl -s http://localhost:8080</code>.</p>
   <section class="endpoint">
     <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
     <p>System, developer, user and assistant messages rendered as the file&#39;s template does; earlier answers lose their reasoning. <code>reasoning_effort</code> sets the reasoning level, <code>think</code> shows the reasoning. Run through the server image with the real file as linux/arm64 (Apple Mac).</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is the capital of France?&quot;}],&quot;reasoning_effort&quot;:&quot;low&quot;,&quot;max_tokens&quot;:256}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>

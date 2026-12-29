@@ -145,10 +145,16 @@
 pip install torch transformers peft safetensors sentencepiece jinja2 numpy
 git clone --depth 1 --branch b12855 https://github.com/ggml-org/llama.cpp.git
 cmake -S llama.cpp -B llama.cpp/build &amp;&amp; cmake --build llama.cpp/build --target llama-quantize -j 8
-V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+# the newest release
+V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)
 git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git
 OS=$(uname -s | sed &#39;s/Darwin/macos/; s/Linux/linux/&#39;) CPU=$(uname -m | sed &#39;s/x86_64/amd64/; s/aarch64/arm64/&#39;)
-curl -fL -o .venv/bin/tie https://github.com/jpr5/llm.asm/releases/download/$V/tie-$OS-$CPU &amp;&amp; chmod +x .venv/bin/tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+curl -fL -o .venv/bin/tie.new https://github.com/jpr5/llm.asm/releases/download/$V/tie-$OS-$CPU
+curl -fL -o .venv/tie.sigstore.json https://github.com/jpr5/llm.asm/releases/download/$V/tie-$OS-$CPU.sigstore.json
+cosign verify-blob .venv/bin/tie.new --bundle .venv/tie.sigstore.json \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com &amp;&amp;
+  mv .venv/bin/tie.new .venv/bin/tie &amp;&amp; chmod +x .venv/bin/tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <ul class="gotchas">
     <li>llama.cpp <code>b12855</code> is the version our benchmarks pin. A newer one should work; record whichever you use with <code>--llama-cpp</code>.</li>
     <li>To load the images without a registry, Docker must use the containerd image store (the default in current Docker Desktop).</li>
@@ -222,7 +228,7 @@ tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \
   <p>Load the server image and start it with a bearer token. <code>TIE_EXACT=1</code> keeps it in exact mode, so its answers can be checked against the reference in the next step; without it the server picks faster modes on some CPUs, whose answers differ slightly.</p>
   <div class="cmd multi"><pre class="snippet"><code>IMAGE=$(docker load -i build/tie/my-model/my-model-server.oci.tar | sed -n &#39;s/^Loaded image: //p&#39;)
 TOKEN=$(openssl rand -hex 24)
-docker run -d --name my-model -p 8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
+docker run -d --name my-model -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first
 curl -s localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \

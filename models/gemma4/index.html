@@ -161,14 +161,14 @@ build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.
     <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
     <h3 id="docker" class="notoc">Docker <span class="badge ok">verified</span></h3>
-    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
+    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> is the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-gemma-4-12b-it-q4_k_m-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
       <li>Give it at least 10 GB of memory: the model takes about 7.6 GB once loaded (its 6-bit matrices become 8-bit), plus the context.</li>
       <li>The image is about 7.1 GB; the first pull takes a while.</li>
       <li>Run from release 0.6.2 as linux/arm64 (Docker on an Apple Mac, 12 GB limit): ready in 25 s, answered the chat request below. The linux/amd64 image has not been run.</li>
@@ -181,7 +181,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p>The 8-bit file, for answers closest to llama.cpp&#39;s: mount it into the small Qwen3 server image and point <code>MODEL_PATH</code> at it. Needs 16 GB of memory.</p>
     <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/gemma-4-12B-it-Q8_0.gguf https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/gemma-4-12B-it-Q8_0.gguf
 TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/gemma-4-12B-it-Q8_0.gguf -e MODEL_NAME=gemma-4-12b-it ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/gemma-4-12B-it-Q8_0.gguf -e MODEL_NAME=gemma-4-12b-it ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>This exact command has not been run.</li>
@@ -193,15 +193,14 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
     <p>Gemma 4 26B-A4B (4-bit) in a container, on a Linux host with an A10G, L4, L40S or RTX PRO 4500 Blackwell, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 16.9 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gemma-4-26b-a4b-it-ud-q4_k_m-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
-HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
       <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -210,15 +209,14 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
     <p>Gemma 4 31B (4-bit) in a container, on a Linux host with an L40S, the only card that runs it, NVIDIA&#39;s driver and its container toolkit. The first start downloads the model, 18.3 GB, into the volume <code>tie-models</code> and checks its sha256. <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gemma-4-31b-it-q4_k_m-$V
-until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first
-HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 5; done   # the download comes first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU engine&#39;s, byte for byte, and can come with <a href="/developers/#receipts">a receipt</a>.</li>
       <li>By itself it answers one request at a time; the rest wait in a queue. <code>response_format</code>, <code>logprobs</code>, <code>logit_bias</code> and <code>tools</code> work as on a CPU.</li>
       <li>Keep the volume: the next start, and the next release, find the model there.</li>
-      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>It answers on this machine only (<code>127.0.0.1</code>), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code> and publish the port with <code>-p 8443:8080</code>: without TLS the token can be read on the way.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie     # and docker volume rm tie-models, to free the disk</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -232,8 +230,7 @@ helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
   --set model=gemma-4-12b-it-q4_k_m
 kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
 TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
-kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;
-HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li><code>--set cpu=N</code> gives each pod N cores, as both request and limit, and the engine runs N threads. Whole cores give the pod the Guaranteed QoS class.</li>
       <li>Plain HTTP inside the cluster. To reach it from outside, <code>--set ingress.enabled=true</code> with an ingress controller that terminates TLS.</li>
@@ -259,11 +256,11 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   </div>
 
   <h2 id="call">Call it</h2>
-  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <p>These commands are for a server on this computer; <code>TOKEN</code> is the bearer token from above. For one in a cloud, put its recipe&#39;s last <code>curl</code> command, up to and with <code>:8443</code>, in place of <code>curl -s http://localhost:8080</code>.</p>
   <section class="endpoint">
     <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
     <p>System, user and assistant messages in Gemma 4&#39;s turns; earlier answers lose their thought channels, as the file&#39;s template does. The server stops at <code>&lt;turn|&gt;</code>. Run with the 8-bit file on an Apple M5 Max (ARM64).</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is the capital of France?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <p class="cmd-label">The answer, from the command line and the server alike:</p>
@@ -272,7 +269,7 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   <section class="endpoint">
     <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge warn">needs verification</span></h3>
     <p>Scored decisions, as on the <a href="/models/qwen3/#call">Qwen3 page</a>.</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; -H &#39;Content-Type: application/json&#39; \
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://localhost:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: &quot;The invoice is three weeks overdue.&quot;, &quot;questions&quot;: [{&quot;id&quot;: &quot;late&quot;, &quot;prompt&quot;: &quot;Is a payment late?&quot;, &quot;type&quot;: &quot;bool&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
 

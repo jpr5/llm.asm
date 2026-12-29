@@ -300,6 +300,7 @@ k_x_softcap:
     S_LDG_E             R15, R4, 0, CTRL_WR(3, 2)
     S_NOP               CTRL_WAIT(8, 2)                        ; z
     S_FMUL_R            R15, R15, R3, CTRL_ALU(6)              ; v
+    S_FSUB_R            R20, R15, R15, CTRL_ALU(1)             ; no bit of a finite v, else a NaN
     S_LOP3_I            R16, R15, 0x7fffffff, LOP3_AND, CTRL_ALU(6)
     S_FADD_R            R16, R16, R16, CTRL_ALU(6)
     S_LOP3_I            R16, R16, 0x80000000, LOP3_XOR, CTRL_ALU(6)
@@ -310,6 +311,7 @@ k_x_softcap:
     XDIV                R18, R18, R19, R24
     S_LOP3_I            R15, R15, 0x80000000, LOP3_AND, CTRL_ALU(6)
     S_LOP3_R            R18, R18, R15, LOP3_OR, CTRL_ALU(6)
+    S_LOP3_R            R18, R18, R20, LOP3_OR, CTRL_ALU(6)
     S_FMUL_R            R18, R18, R11, CTRL_ALU(6)
     S_STG_E             R6, 0, R18, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)

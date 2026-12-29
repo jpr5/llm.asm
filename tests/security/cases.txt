@@ -64,6 +64,7 @@ engine@x86 | an .asmbin flag without a meaning is refused | ci scripts/test_mode
 engine@x86 | the bare-metal Qwen3.5 kernel checks its model | - | make os-qwen35 && python3 scripts/test_model_check_v3.py --accel tcg --no-build
 engine | an answer whose grammar allows no token ends | ci test-jgram-x86 | make test-jgram-{arch}
 engine | model files made to do harm are refused | ci test-hostile-files | make test-hostile-files
+engine | every number of a model file ends in the answer that it had before or in a refusal, on both CPU engines and in tie check | ci test-readers-cpu | make test-readers-cpu
 engine | the memory for a model's state is there before READY | ci test-hostile-files | inside Makefile state_memory_test.py
 engine | the converter writes no weights of a malformed file | ci test-hostile-files | inside Makefile scripts/test_gguf_to_asmbin.py
 engine@x86 | a vocabulary can't make every search a long one | suites test-gguf-x86 | make test-gguf-x86
@@ -71,6 +72,8 @@ engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make t
 
 # --- the images without an operating system
 noos | request bodies end where they end | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
+noos | packets, requests, metadata answers and LLM.CFG that end anywhere are read to their end and no further | baremetal test-input-attack-x86 | make test-input-attack-{arch}
+scripts | every firmware table that an image asks for is tested cut off at every byte | ci tests/readers/tables.py | python3 tests/readers/tables.py
 noos | a DHCP answer is read to its end, one address can't hold all connections | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}
 noos | a token's long text ends one request, not the image | baremetal test-baremetal-vocab-x86 | make test-baremetal-vocab-{arch}
 noos | the firmware's tables, consoles and watchdog are used only as far as they can be trusted | baremetal test-firmware-x86 | make test-firmware-{arch}
@@ -86,6 +89,8 @@ noos@x86 | the sealed GPU image starts no other system | baremetal test-gpu-cc-i
 # --- the GPU engines, without a GPU
 gpu@x86 | wide embeddings, empty grammars and damaged tables end with a line | gpu HOSTILE_PART=null | make test-gpu-hostile-files HOSTILE_PART=null
 gpu@x86 | the GPU engine's buffers fit every width that a file may have | gpu test-gpu-widths | make test-gpu-widths
+gpu@x86 | the GPU engines take the model files that they took before, and go by the numbers that the CPU engines go by | gpu test-readers-gpu | make test-readers-gpu
+gpu@a64 | the ARM64 GPU engine takes the model files that it took before | gpu test-readers-nv | make test-readers-nv
 gpu | the router names experts that the model has | gpu test-gpu-iq4xs | python3 tests/exact/gpu/test_route_ids.py
 gpu@x86 | a token without text gives none | - | sh scripts/gpu/test_tok_unwind.sh
 gpu@a64 | the ARM64 GPU engine and Qwen4's second file | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv

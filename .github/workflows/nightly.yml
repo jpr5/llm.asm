@@ -177,6 +177,9 @@ jobs:
           - { what: the GPU runtime on the tracing driver, on: ubuntu-latest, make: test-gpu-hostile-files HOSTILE_PART=trace HOSTILE_SECONDS=120 }
           - { what: the ARM64 CPU engine, on: ubuntu-24.04-arm, make: -j4 fuzz-files FUZZ_FILES_SECONDS=1200 }
           - { what: the ARM64 engine for NVIDIA's driver, on: ubuntu-24.04-arm, make: test-gpu-hostile-nv HOSTILE_SECONDS=600 }
+          # (every number that a reader takes out of a model file, not one of each kind; the GPU's runtime beside the CPU engine)
+          - { what: every number on x86-64, on: ubuntu-latest, make: test-readers-cpu test-readers-gpu READERS=--every }
+          - { what: every number on ARM64, on: ubuntu-24.04-arm, make: test-readers-cpu test-readers-nv READERS=--every }
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain

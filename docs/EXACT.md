@@ -302,7 +302,7 @@ and at the end `logits = W_head N(x)`. Phi-4-mini's `attn_qkv` and `ffn_up` hold
 - A global layer's frequencies are divided by `rope_freqs.weight`; a sliding one's have a base and a head size of their own.
 - The last `shared_kv_layers` layers have a `q` only and read the cache of the last earlier layer of their kind with one.
 - `gelu(x) * up`: `t = fl(fl(fl(x * x) * k2) + k1)`, `u = fl(t * x)`, `e = exp(-|u|)`, `num = (sign bit of u) ? e : 1`, result `fl(fl(fl(num * x) / fl(e + 1)) * up)`; `k1 = 1.5957691216057308`, `k2 = 0.07135481627159595` in binary32.
-- `softcap` with the file's `c`: `v = fl(z * fl(1 / c))`, `e = exp(-fl(|v| + |v|))`, `z = fl(fl(fl(1 - e) / fl(1 + e)) * c)` with the sign of `v`.
+- `softcap` with the file's `c`: `v = fl(z * fl(1 / c))`, `e = exp(-fl(|v| + |v|))`, `z = fl(fl(fl(1 - e) / fl(1 + e)) * c)` with the sign of `v`. A logit that is not finite becomes a NaN, not the cap, so that ["results that are not finite"](#sampling-and-log-probabilities) sees it.
 
 *Per-layer inputs* (E2B, E4B; `n` values a layer). From the scaled embedding `x`, `p = W_pp x`, cut into one row a layer; `in_l = fl(rmsnorm(p_l) + fl(row_l * fl(fl(sqrt(n)) / fl(sqrt(2)))))` with `row` the token's row of `per_layer_token_embd`, the norm's weights each multiplied by `fl(1 / fl(sqrt(2)))` and its epsilon `fl(eps / fl(r * r))`, `r = fl(1 / fl(sqrt(d)))`. In each layer after the FFN's add: `x = x + N(W_pj (gelu(W_pg x) * in_l))`.
 

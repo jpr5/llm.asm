@@ -98,11 +98,10 @@ static u8 *table(const char *sig, u32 n) { /* a table of n bytes, the last one b
 #ifdef __x86_64__
 static __thread u64 cr3;
 static volatile u64 outs[64];
-static volatile u32 nouts;
+static volatile u32 nouts, clocks;
 #endif
 static void on_fault(int sig, siginfo_t *si, void *c) {
 	ucontext_t *u = c;
-	(void)si;
 #ifdef __x86_64__
 	greg_t *r = u->uc_mcontext.gregs;
 	const u8 *i = (const u8 *)r[REG_RIP];
@@ -111,8 +110,10 @@ static void on_fault(int sig, siginfo_t *si, void *c) {
 		if (i[0] == 0xEE || i[0] == 0xEF) n = 1;
 		else if (i[0] == 0x66 && i[1] == 0xEF) n = 2, outs[nouts++ % 64] = (u64)(r[REG_RDX] & 0xFFFF) << 16 | (r[REG_RAX] & 0xFFFF);
 		else if (i[0] == 0xEC) n = 1, r[REG_RAX] = (r[REG_RAX] & ~0xFFll) | 0x20;
-		else if (i[0] == 0xED) n = 1, r[REG_RAX] = 0;
+		else if (i[0] == 0xED) n = 1, r[REG_RAX] = (r[REG_RDX] & 0xFFFF) == 0x608 ? (greg_t)(clocks += 1 << 18) : 0; /* the ACPI timer, a fast one */
 		else if (i[0] == 0x66 && i[1] == 0xED) n = 2, r[REG_RAX] &= ~0xFFFFll;
+		else if (i[0] == 0xE4) n = 2, r[REG_RAX] = (r[REG_RAX] & ~0xFFll) | (i[1] == 0x42 ? (clocks += 85) & 0xFF : 0x20); /* the PIT, the same */
+		else if (i[0] == 0xE6) n = 2;
 		else if (i[0] == 0xFA) n = 1;
 		else if (i[0] == 0xF4) for (;;) pause(); /* this core has stopped */
 		else if (i[0] == 0x0F && i[1] == 0x20 && i[2] == 0xD8) n = 3, r[REG_RAX] = (greg_t)cr3;
@@ -122,8 +123,15 @@ static void on_fault(int sig, siginfo_t *si, void *c) {
 #else
 	if (sig == SIGILL) { u->uc_mcontext.pc += 4; return; }
 #endif
-	static const char a[] = "     a fault: memory outside of what it may touch\n";
-	if (write(1, a, sizeof a - 1) < 0) _exit(3);
+	char a[128]; /* (nm FILE | sort says whose code it is) */
+#ifdef __x86_64__
+	const u64 pc = (u64)r[REG_RIP];
+#else
+	const u64 pc = u->uc_mcontext.pc;
+#endif
+	int n = snprintf(a, sizeof a, "     %s (%llx, by the code at %llx)\n", sig == SIGALRM ? "it does not end" : "a fault: memory outside of what it may touch",
+		sig == SIGALRM ? 0 : (unsigned long long)si->si_addr, (unsigned long long)pc);
+	if (write(1, a, (u64)n) < 0) _exit(3);
 	_exit(1);
 }
 
@@ -330,6 +338,149 @@ static void smmu(void) {
 }
 #endif
 
+/* ---- every table that the images ask for, cut off at every byte, and with other bytes ----
+ * TABLES below has each signature that a source of platform/ gives acpi_find (tests/readers/tables.py
+ * holds the two against each other), with a table that has all that is read of it, and every function
+ * that reads one is in ask_all(). A table that ends early ends at a hole; its header says so. The
+ * addresses in it (from "at" on, 8 bytes) are real ones, or 0. */
+void smmu_bypass(u64 id);
+u64 pci_find(u32 vendor, const u16 *ids);
+int acpi_google(void);
+static u64 mapped;
+u64 plat_map_mmio(u64 at, u64 n) { (void)at; if (n > mapped) mapped = n; return 0; }
+#ifdef __x86_64__
+void clock_init(void);
+void crb_find(void);
+void tdx_log_copy(void);
+u64 log_len(const u8 *log, u64 n);
+u64 mailbox(void);
+u64 g_map_top = 1ull << 47;
+#else
+u64 g_el2;
+u64 gv_its(void);
+u64 hv_detect_fadt(void); /* vmbus.s's own hv_detect, under another name */
+#endif
+enum { WINDOW = 256 << 20, ECAM = 512 << 20, OTHERS = 4 << 20 };
+static u8 *device; /* registers: two ECAM windows of 256 buses, all 0, and behind them a UART, an SMMU and an HPET */
+static void of_facp(u8 *t) {
+	u8 *d = table("DSDT", 36 + 8);
+	static const u8 s5[8] = { '_', 'S', '5', '_', 0x12, 6, 4, 1 };
+	memcpy(d + 36, s5, 8);
+	memcpy(t + 10, "Google", 6), t[129] = 3, *(u32 *)(t + 64) = 0x604, *(u32 *)(t + 76) = 0x608, *(u64 *)(t + 140) = (u64)d;
+	*(u32 *)(t + 88) = 0, t[208] = 1, *(u32 *)(t + 212) = 0x608, memcpy(t + 268, "MsHyperV", 8);
+}
+static void of_apic(u8 *t) {
+	static const u8 kinds[] = { 0, 8, 9, 16, 11, 82, 15, 20, 16, 16, 0, 8 };
+	u8 *e = t + 44;
+	for (u32 k = 0; k < sizeof kinds; k += 2) e[0] = kinds[k], e[1] = kinds[k + 1], memset(e + 2, 1, e[1] - 2), e += e[1];
+}
+static void of_mcfg(u8 *t) {
+	for (u32 k = 0; k < 2; k++) *(u64 *)(t + 44 + 16 * k) = (u64)device + k * WINDOW, t[44 + 16 * k + 8] = (u8)k;
+}
+static void of_spcr(u8 *t) { *(u64 *)(t + 44) = (u64)device + ECAM; }
+#ifdef __x86_64__
+static void of_hpet(u8 *t) { *(u64 *)(t + 44) = (u64)device + ECAM + 2 * PAGE; }
+static void of_tpm2(u8 *t) { *(u32 *)(t + 48) = 7, *(u64 *)(t + 40) = (u64)device + 64; }
+static void of_ccel(u8 *t) { t[36] = 2, *(u64 *)(t + 40) = 4096, *(u64 *)(t + 48) = (u64)device; }
+#else
+static void of_iort(u8 *t) {
+	*(u32 *)(t + 36) = 2, *(u32 *)(t + 40) = 48;
+	u8 *r = t + 48, *s = r + 92;
+	r[0] = 2, *(u16 *)(r + 1) = 92, *(u32 *)(r + 8) = 1, *(u32 *)(r + 12) = 72;
+	*(u32 *)(r + 76) = 0xFFFF, *(u32 *)(r + 84) = 48 + 92;
+	s[0] = 4, *(u16 *)(s + 1) = 40, *(u64 *)(s + 16) = (u64)device + ECAM + PAGE;
+}
+#endif
+static const struct { const char *sig; u32 n; void (*fill)(u8 *); u16 at[4]; } TABLES[] = {
+	{ "FACP", 276, of_facp, { 40, 140, 212 } }, { "APIC", 44 + 150, of_apic, { 0 } }, { "MCFG", 44 + 32, of_mcfg, { 44, 60 } },
+	{ "SPCR", 80, of_spcr, { 44 } },
+#ifdef __x86_64__
+	{ "HPET", 56, of_hpet, { 44 } }, { "TPM2", 76, of_tpm2, { 40 } }, { "CCEL", 56, of_ccel, { 48 } },
+#else
+	{ "IORT", 48 + 92 + 40, of_iort, { 48 + 92 + 16 } },
+#endif
+};
+static void ask_all(void) {
+	static const u16 ids[] = { 1, 0 };
+	cpu_discover(), power_init(), acpi_google(), con_init(), kputc('A');
+	pci_find(0xFFFE, ids);
+#ifdef __x86_64__
+	acpi_s5(), crb_find(), mailbox(), tdx_log_copy(), clock_init();
+#else
+	gv_its(), hv_detect_fadt(), smmu_bypass(0x100);
+#endif
+	if (mapped > 256ull << 20) BAD("a window of %llu MiB of registers", (unsigned long long)mapped >> 20);
+	if (plat_ncpus() > 4096) BAD("%llu cores", (unsigned long long)plat_ncpus());
+}
+static u32 cut_table, cut_at, cut_to;
+static void one_table(void) {
+	device = mmap(0, ECAM + OTHERS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	map(11, device, ECAM + OTHERS), map(9, device, PAGE);
+	for (u32 i = 5; i < 4096; i += 8) device[ECAM + i] = 0x60;
+	u8 *regs = device + ECAM + PAGE;
+	*(u32 *)(regs + 0x20) = 1, *(u64 *)(regs + 0x80) = (u64)guarded(PAGE), *(u32 *)(regs + 0x88) = 1 << 16 | 8 << 6 | 13;
+	static u8 whole[512];
+	for (u32 k = 0; k < sizeof TABLES / sizeof *TABLES; k++) if (k != cut_table) TABLES[k].fill(table(TABLES[k].sig, TABLES[k].n));
+	if (cut_table == 1000) { ask_all(); return; }
+	const u32 n = cut_to == 256 ? cut_at : TABLES[cut_table].n;
+	TABLES[cut_table].fill(whole);
+	u8 *t = table(TABLES[cut_table].sig, n);
+	if (n > 8) memcpy(t + 8, whole + 8, n - 8);
+	if (cut_to < 256) t[cut_at] = (u8)cut_to;
+	ask_all();
+}
+static void every_table(void) {
+	u32 bad = 0, ran = 0;
+	if (!fork()) alarm(5), cut_table = 1000, one_table(), _exit(0); /* all of them whole */
+	int all;
+	wait(&all);
+	if (all) BAD("the tables as they are");
+	for (cut_table = 0; cut_table < sizeof TABLES / sizeof *TABLES; cut_table++) {
+		const u32 n = TABLES[cut_table].n;
+		for (cut_at = 8; cut_at < n && bad < 10; cut_at++)
+			for (u32 k = 0; k < 6; k++) {
+				static const u16 to[] = { 256, 0, 1, 0x7F, 0x80, 0xFF }; /* 256: the table ends here */
+				cut_to = to[k];
+				for (u32 a = 0; a < 4 && cut_to < 256; a++) if (TABLES[cut_table].at[a] && cut_at - TABLES[cut_table].at[a] < 8u) cut_to = 257;
+				if (cut_to == 257) continue;
+				fflush(stdout);
+				pid_t p = fork();
+				if (!p) alarm(5), one_table(), _exit(0);
+				int st;
+				waitpid(p, &st, 0), ran++;
+				if (st) bad++, printf("     %s, %s %u\n", TABLES[cut_table].sig, cut_to == 256 ? "cut off after" : "another byte at", cut_at);
+			}
+	}
+	if (bad || ran < 2000) BAD("%u of %u tables", bad, ran);
+}
+#ifdef __x86_64__
+static void event_log(void) { /* the firmware's log in a TDX guest: cut off at every byte, and with every length */
+	static u8 log[600];
+	u32 n = 32;
+	*(u32 *)(log + 4) = 3, *(u32 *)(log + 28) = 40, memcpy(log + 32, "Spec ID Event03", 15), n += 40;
+	static const struct { u16 alg, size; } algs[] = { { 4, 20 }, { 0xB, 32 }, { 0xC, 48 }, { 0xD, 64 } };
+	for (u32 k = 0; k < 4; k++) {
+		*(u32 *)(log + n) = 1, *(u32 *)(log + n + 4) = 8, *(u32 *)(log + n + 8) = 1, *(u16 *)(log + n + 12) = algs[k].alg;
+		n += 14 + algs[k].size, *(u32 *)(log + n) = 5, n += 9;
+	}
+	for (u32 cut = 1; cut <= n; cut++)
+		for (u32 k = 0; k < 5; k++) {
+			static const u32 to[] = { 0, 1, 0x7FFFFFFF, 0xFFFFFFFF, 0xFFFFFFF0 };
+			u8 *p = guarded(PAGE) + PAGE - cut;
+			memcpy(p, log, cut);
+			u64 got = log_len(p, cut);
+			if (got > cut) BAD("%llu bytes of %u", (unsigned long long)got, cut);
+			if (cut == n && got != n) BAD("the whole log is %llu bytes, not %u", (unsigned long long)got, n);
+			memcpy(p, log, cut);
+			u8 *q = guarded(PAGE) + PAGE - n; /* the whole log, one number changed */
+			memcpy(q, log, n);
+			if (cut + 4 <= n) *(u32 *)(q + cut) = to[k];
+			if (log_len(q, n) > n) BAD("a log of %u bytes is longer than itself", n);
+			munmap(p + cut - PAGE, 2 * PAGE), munmap(q + n - PAGE, 2 * PAGE);
+		}
+}
+#endif
+
 /* ---- the watchdog, and the firmware it calls ---- */
 extern volatile u64 g_wd_beat[8];
 void wd_efi(void);
@@ -502,7 +653,7 @@ static const char *check_in(void) { return 0; }
 static void handlers(void) {
 	stack_t ss = { .ss_sp = malloc(65536), .ss_size = 65536 };
 	struct sigaction sa = { .sa_sigaction = on_fault, .sa_flags = SA_ONSTACK | SA_SIGINFO };
-	sigaltstack(&ss, 0), sigaction(SIGSEGV, &sa, 0), sigaction(SIGBUS, &sa, 0), sigaction(SIGILL, &sa, 0);
+	sigaltstack(&ss, 0), sigaction(SIGSEGV, &sa, 0), sigaction(SIGBUS, &sa, 0), sigaction(SIGILL, &sa, 0), sigaction(SIGALRM, &sa, 0);
 }
 static const struct { const char *name; void (*f)(void); } cases[] = {
 	{ "uart=8250: in memory", uart_8250 },
@@ -518,6 +669,7 @@ static const struct { const char *name; void (*f)(void); } cases[] = {
 	{ "a MADT whose last entry is cut off", short_madt },
 	{ "a MADT with three cores", whole_madt },
 	{ "a FADT of every length", short_fadt },
+	{ "every table, cut off at every byte or with another one", every_table },
 	{ "watchdog: the firmware hangs", wd_hang },
 	{ "watchdog: the firmware is late", wd_late },
 	{ "watchdog: the firmware keeps the count", wd_good },
@@ -526,6 +678,7 @@ static const struct { const char *name; void (*f)(void); } cases[] = {
 	{ "watchdog: pages, the firmware refuses", wd_pages },
 	{ "watchdog: pages, the firmware hangs", wd_pages_hang },
 	{ "\\_S5 at the end of the DSDT", aml_s5 },
+	{ "a TDX guest's event log, cut off at every byte", event_log },
 	{ "Google Cloud: a long build manifest", google_manifest },
 #endif
 };
@@ -536,7 +689,7 @@ int main(int argc, char **argv) {
 		if (argc > 1 && strcmp(argv[1], cases[k].name)) continue;
 		fflush(stdout);
 		pid_t p = fork();
-		if (!p) { handlers(), alarm(120), cases[k].f(), _exit(0); }
+		if (!p) { handlers(), alarm(300), cases[k].f(), _exit(0); }
 		int st;
 		waitpid(p, &st, 0);
 		bad += st != 0;

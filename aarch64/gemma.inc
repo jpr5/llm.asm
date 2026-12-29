@@ -265,6 +265,10 @@ softcap_c:
         and     v4.16b, v21.16b, v4.16b
         orr     v2.16b, v2.16b, v5.16b
         orr     v3.16b, v3.16b, v4.16b
+        fsub    v5.4s, v20.4s, v20.4s           // no bit of a finite v; an infinity or a NaN stays
+        fsub    v4.4s, v21.4s, v21.4s           // one (NaN), for the check of the logits
+        orr     v2.16b, v2.16b, v5.16b
+        orr     v3.16b, v3.16b, v4.16b
         fmul    v2.4s, v2.4s, v18.4s            // * c
         fmul    v3.4s, v3.4s, v18.4s
         ldr     x0, [sp, #16]

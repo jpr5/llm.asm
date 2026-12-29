@@ -2399,6 +2399,9 @@ OPG_HCKEYS hc_cat
 %macro requires 1+
  OPG_STMT %1
  OPG_OUTSIDE
+ %if OPG_REQ >= 0
+  OPG_ERR 'a second requires'
+ %endif
  OPG_EXPR 1, OPG_TN + 1, 0
  %assign OPG_REQ OPG_EID
 %endmacro

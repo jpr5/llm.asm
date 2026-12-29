@@ -2232,10 +2232,8 @@ gg_parse:
     cmp     r14, r13
     jae     .kv
     call    gg_u32
-    cmp     eax, 255                    ; (0 or too many: the header checks refuse it)
-    jbe     .gm_kvh_ok
-    xor     eax, eax
-.gm_kvh_ok:
+    cmp     eax, 255                    ; (a byte each; 0 is the header checks' to judge)
+    ja      .kv_type
     lea     rcx, [rel gg_gm_kvh]
     mov     [rcx + r14], al
     test    r14, r14
@@ -4659,6 +4657,11 @@ gg_header:
     jmp     .ltype
 .ltype_done:
     mov     [rbx + GH_TYPE_MASK], r10
+    test    r8d, r8d                    ; (no layers: model_check says so)
+    jz      .sane
+    cmp     r8, rcx                     ; layer interval - 1 is the first that attends
+    jae     .sane
+    FAIL    gg_e_alllin
 
 .sane:
     ; dimensions model_check refuses before it looks at any table: the image is
@@ -5110,6 +5113,8 @@ gg_header_gm:
     jmp     .kv_scan
 .kv_one:
     mov     rax, [rel gg_val + 6*8]
+    cmp     rax, 255                    ; (a byte each)
+    ja      .shape
     lea     r10, [rel gg_gm_kvh]
     xor     r9d, r9d
 .kv_fill:
@@ -6107,6 +6112,10 @@ gg_walk_gm:
     call    gg_walk_lm
     PAD64
 .mu_tok:
+    cmp     qword [rel gg_pre], 9       ; inkling2: ignore_merges
+    jne     .mu_nowhole
+    call    gg_walk_whole
+.mu_nowhole:
     cmp     byte [rel gg_dry], 0
     jne     gg_walk_ret
     call    gg_tpl_compile
@@ -11906,6 +11915,7 @@ gg_e_specials35: db "error: GGUF tokenizer: a token the Qwen chat template needs
 gg_e_lingroup:  db "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)", 10, 0
 gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses", 10, 0
 gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
+gg_e_alllin:    db "error: a model whose layers are all Gated DeltaNet does not run on x86-64 (it needs one with full attention)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
 gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)", 10, 0
 gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)", 10, 0

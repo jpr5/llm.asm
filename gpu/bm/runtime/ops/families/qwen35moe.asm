@@ -79,7 +79,8 @@ ltensor wds       "blk.%d.ffn_down_shexp.weight"  types q8_0 q4_k q5_k q6_k  sha
 ltensor wsg       "blk.%d.ffn_gate_inp_shexp.weight"  types f32  shape k=dim
 
 ; what the kernels and the buffers below take
-check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 && qd <= 32768 && \
+check meta_or(@ssm.conv_kernel, 4) == 4 && meta_or(@ssm.state_size, 128) == 128 && meta_or(@ssm.inner_size, vd) == vd && \
+      nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 && qd <= 32768 && \
       ff > 0 && ff <= 65536 && rot > 0 && rot <= hd && rot % 2 == 0 && interval > 0 && hk > 0 && \
       hv % hk == 0 && hv > 0 && hv <= 64 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && \
       eff > 0 && eff <= 32768

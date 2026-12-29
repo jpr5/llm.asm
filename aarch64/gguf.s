@@ -2496,8 +2496,8 @@ gg_parse:
         cmp     x25, x24
         b.hs    .Lkv
         bl      gg_u32
-        cmp     x0, #255                        // (0 or too many: the header checks refuse it)
-        csel    x0, x0, xzr, ls
+        cmp     x0, #255                        // (a byte each; 0 is the header checks' to judge)
+        b.hi    .Lkv_type
         ADDR    x9, gg_gm_kvh
         strb    w0, [x9, x25]
         cbnz    x25, 2f
@@ -3667,6 +3667,8 @@ gg_header_gm:
         b       8f
 6:
         ldr     x14, [x20, #GG_HEADS_KV]
+        cmp     x14, #255                       // (a byte each)
+        b.hi    93f
         ADDR    x15, gg_gm_kvh
         mov     x10, #0
 7:

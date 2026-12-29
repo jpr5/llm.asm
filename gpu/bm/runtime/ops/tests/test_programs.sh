@@ -59,6 +59,8 @@ bad 'tensor u "u" shape k=1 2' ''
 bad 'tensor u "u" shape' ''
 bad 'check nosuch > 1' ''
 bad 'check 1' 'check 1'
+bad 'requires 1
+requires 1' ''
 bad 'u32 x = count(3)' ''
 bad 'u32 x = ends(@a)' ''
 bad 'state s 1 when' ''

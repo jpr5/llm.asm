@@ -25,10 +25,12 @@ tokenizer dense
 weights pack
 flags 0
 shortname "Nemotron"
-requires meta(@ssm.conv_kernel) == 4 && meta_or(@rope.scaling.finetuned, 0) == 0
 %ifdef NM_MOE
 ; (files name no gating function: it is the sigmoid)
-requires meta_or(@expert_gating_func, 2) == 2 && meta(@expert_count) <= 256
+requires meta(@ssm.conv_kernel) == 4 && meta_or(@rope.scaling.finetuned, 0) == 0 && \
+         meta_or(@expert_gating_func, 2) == 2 && meta(@expert_count) <= 256
+%else
+requires meta(@ssm.conv_kernel) == 4 && meta_or(@rope.scaling.finetuned, 0) == 0 && meta_or(@expert_count, 0) == 0
 %endif
 
 u32 dim    = meta(@embedding_length)
@@ -41,7 +43,7 @@ u32 ff     = meta(@expert_shared_feed_forward_length)
 u32 eff    = meta(@expert_feed_forward_length)
 u32 nexp   = meta(@expert_count)
 u32 nused  = meta(@expert_used_count)
-u32 ews    = meta_or(@expert_weights_norm, 0)
+u32 ews    = meta_or(@expert_weights_norm, 0) != 0
 f32 ewsc   = metaf_or(@expert_weights_scale, 1.0)
 ; a slot of the experts' scratch: up's rows, then down's
 u32 slot   = max(eff, dim)

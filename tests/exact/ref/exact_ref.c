@@ -815,7 +815,7 @@ void ref_softcap(float *z, size_t n, float c)
         float v = z[i] * ic, a = ref_f32(ref_bits32(v) & 0x7FFFFFFFu);
         float e = ref_expf(-(a + a));
         float t = (1.0f - e) / (1.0f + e);
-        z[i] = ref_f32(ref_bits32(t) | (ref_bits32(v) & 0x80000000u)) * c;
+        z[i] = ref_f32(ref_bits32(t) | (ref_bits32(v) & 0x80000000u) | ref_bits32(v - v)) * c; /* (v - v: 0, or a NaN) */
     }
 }
 

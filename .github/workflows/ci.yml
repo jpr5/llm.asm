@@ -248,6 +248,8 @@ jobs:
           python3 scripts/test_model_check.py build/avx1/asm-llm
       - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
         run: make test-hostile-files
+      - name: Every number of a model file, tried on what reads it (tests/readers, the part for every change)
+        run: make test-readers-cpu && python3 tests/readers/tables.py
       - name: Quality check and calibration tools (make test-eval)
         run: make test-eval
       - name: tie check and the template rewrite (make test-tie)

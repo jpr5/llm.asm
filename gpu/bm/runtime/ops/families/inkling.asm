@@ -121,7 +121,9 @@ ltensor sde      "blk.%d.ffn_down_exps.scale" optional  types f32  shape k=nexp
 
 ; what the kernels and the buffers below take: the loop between groups, one shape of
 ; heads for all layers, a bit of swa for each, the first layer a sliding one
-check dim > 0 && dim <= 8192 && dim % 256 == 0 && hd == 128 && nkv > 0 && nh % nkv == 0 && nh / nkv <= 8 && nh <= 64 && nh % 8 == 0 && nkv % 2 == 0 && nrel == 16 && \
+check meta_or(@attention.key_length_swa, hd) == hd && meta_or(@attention.value_length, hd) == hd && meta_or(@attention.value_length_swa, hd) == hd && \
+      meta_or(@shortconv.l_cache, 4) == 4 && meta_or(@loop.varying, 0) == 0 && \
+      dim > 0 && dim <= 8192 && dim % 256 == 0 && hd == 128 && nkv > 0 && nh % nkv == 0 && nh / nkv <= 8 && nh <= 64 && nh % 8 == 0 && nkv % 2 == 0 && nrel == 16 && \
       metasum(@attention.head_count) == nh * nlayer && metasum(@attention.head_count_kv) == nkv * nlayer && \
       nlayer <= 64 && count(@attention.sliding_window_pattern) == nlayer && swa % 2 == 1 && win > 0 && win <= 32768 && ext > 0 && \
       bs > 0 && np > 0 && np <= 16 && ls > 0 && ls < le && le <= nlayer && ls % bs == 0 && le % bs == 0 && nvis <= 128 && slots <= 32 && \

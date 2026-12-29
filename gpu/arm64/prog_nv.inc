@@ -1950,7 +1950,8 @@ nv_setup:
         LADR    x0, s_top
         bl      gguf_meta_at
         add     w0, w0, #3
-        and     w0, w0, #~31
+        ands    w0, w0, #~31
+        b.eq    91f                             // (not one tile)
         ldr     x9, [x20, #M_CTX]
         cmp     x9, x0
         csel    x9, x9, x0, ls

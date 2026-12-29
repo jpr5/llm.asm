@@ -117,7 +117,7 @@ class Model:
                 r = self.call(nr, a, bufs)
                 if isinstance(r, tuple):
                     r, off = r
-            except Wrong as e:
+            except (Wrong, struct.error) as e:      # (a number that fits no field is wrong too)
                 self.wrong = self.wrong or str(e)
                 r = -14
             os.write(wr, struct.pack("<qQ", r, off) + (b"" if nr == 56 else b"".join(bufs)))
@@ -274,6 +274,8 @@ class Model:
             if own and not (huge and self.coherent):
                 raise Wrong("memory of the GPU's own that is small, or on a chip that isn't coherent")
             page = 0x200000 if huge else 0x10000
+            if not size:
+                raise Wrong("memory of 0 bytes")
             self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, kind and 13), _8=(U32, 0xC101),
                                                _24=(U32, 0x3A000000 | 3 * huge << 23 | (2 * l2 or own) << 8), _28=(U32, 5 if l2 or own else 9), _32=(U32, 6),
                                                _64=(U64, size), _72=(U64, page), _88=(U64, size - 1)))
@@ -282,6 +284,8 @@ class Model:
             if huge and (self.no_huge or self.huge is not None and size > self.huge):
                 self.refused = getattr(self, "refused", 0) + 1
                 return 0x51                             # NV_ERR_NO_MEMORY
+            if size > len(self.mem.map) - self.mem.next:
+                return 0x51                             # (more than this model of a machine has)
             if huge and self.huge is not None:
                 self.huge -= size
             if l2 and not self.coherent:

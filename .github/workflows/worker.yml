@@ -94,6 +94,8 @@ jobs:
       - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy
       - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
         run: make test-hostile-files
+      - name: Every number of a model file, tried on what reads it (tests/readers, the part for every change)
+        run: make test-readers-cpu
       - name: The security tests that no other job runs (tests/security/cases.txt)
         run: make test-security-rest PART=engine
       - name: The CPU engine's answers and receipts, for the Mac

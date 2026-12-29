@@ -65,6 +65,8 @@ pci_ecam:
     add     rsi, 16
     jmp     .more
 .ranged:
+    cmp     edx, ecx                    ; a range that ends before it begins is none
+    jb      .none
     mov     rax, r8
     mov     [rel g_pci_bus0], rcx
     mov     [rel g_pci_busn], rdx

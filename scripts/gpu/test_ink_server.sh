@@ -17,6 +17,9 @@ python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only synth-ink-g3.gguf > 
 rc=0
 TIE_FAST=t python3 gpu/vfio/front_test.py --server build/server/server --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 \
 	--front build/gpu/vfio/nvidia-linux/front --gpu build/tie-gpu86 "$out/synth-ink-g3.gguf" || rc=1
+# (the same program: several requests at a time, no launch started twice: test_slots_again.sh)
+python3 aarch64/tests/gen_gguf.py --out "$out" > /dev/null
+QUIET=1 python3 scripts/gpu/test_slots_again.py build/tie-gpu86 "$out/synth-g4-turns.gguf" || rc=1
 sh scripts/gpu/ops.sh > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 python3 tests/exact/gpu/test_gemma_shapes.py --models inkling || rc=1
 exit $rc

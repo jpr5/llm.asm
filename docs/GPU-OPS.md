@@ -1569,7 +1569,7 @@ The worker looks for frames between two passes, so a request comes, or is cancel
 When a pass fails, each request in it ends with ERROR 16.
 Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in turns or in pieces.  In fast mode only whole chunks count, and a piece is none.
 Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
-`make test-gpu-slots-worker` checks the frames without a GPU.
+`make test-gpu-slots-worker` checks the frames without a GPU, `make test-gpu-slots-again` that no submit starts a launch twice, also when a prompt was read alone between two runs of the same graph.
 
 #### Fast mode beside others
 

@@ -4729,6 +4729,10 @@ fuzz-gpu-slots:
 .PHONY: test-gpu-slots-worker
 test-gpu-slots-worker:
 	sh scripts/gpu/test_slots_worker.sh
+# ... and what it submits: no launch is started twice (builds the container's program; test-gpu-ink-server runs it too)
+.PHONY: test-gpu-slots-again
+test-gpu-slots-again:
+	sh scripts/gpu/test_slots_again.sh
 # The next token out of the logits on the host: the GPU engine's code (gpu/bm/pickfast.inc) against the CPU engine's
 .PHONY: test-gpu-pick
 test-gpu-pick:

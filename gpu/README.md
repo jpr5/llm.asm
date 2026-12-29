@@ -50,7 +50,8 @@ diverged from upstream's (the GPU engine does not link against it).
 
 - `make gpu` (or `scripts/gpu/build.sh [TARGET]`, default `nvidia-ga10x`):
   the GPU engine's Linux binaries in `build/gpu/TARGET/`, built in a
-  staging tree that pairs `00-engine` with `upstream/`.
+  staging tree that pairs `00-engine` with `upstream/`. There its reader for
+  Qwen4's second file gets bounds (`scripts/gpu/ple_bounds.py`).
 - `scripts/gpu/refresh.sh COMMIT` after an upstream merge: `upstream/`
   from that commit.
 - `make test-gpu-separation`: nothing outside the GPU paths names them,

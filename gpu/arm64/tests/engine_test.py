@@ -48,6 +48,8 @@ sys.path.append(os.path.join(ROOT, "00-engine", "tools", "trace"))
 import synth_gguf   # noqa: E402
 sys.path.append(os.path.join(ROOT, "scripts", "gpu"))
 from longer import longer   # noqa: E402
+sys.path.append(os.path.join(ROOT, "scripts"))
+import fuzz_gguf    # noqa: E402
 
 NATIVE = os.uname().machine == "aarch64"
 TOOL = os.environ.get("TOOL", "" if NATIVE else "aarch64-linux-gnu-")
@@ -883,6 +885,18 @@ def whole(a, work):
             lnp = [int(x, 16) for x in re.search(r"# lnp (.*)", out).group(1).split()]
             want = [(struct.unpack_from("<Q", b)[0], struct.unpack_from("<I", b, 16)[0]) for b in cpu] if isinstance(cpu, list) else cpu
             check("%s: %d tokens written, each one and its log-probability the CPU engine's" % (name, steps), want == list(zip(lnp, got)), (want, lnp, got))
+    if not a.only or a.only == "not-finite":        # the LM head's first row has a scale that is no number: so has its score, and there is no token
+        file = os.path.join(work, "model.gguf")
+        tape.model("qwen3", file, ())
+        x = fuzz_gguf.Gguf(file)
+        head = {name: (kind, off) for name, _, kind, off in x.tn if name in ("output.weight", "token_embd.weight")}
+        kind, off = head.get("output.weight", head["token_embd.weight"])
+        assert kind == tape.g.T_Q6_K                # (a block's scale is its last two bytes)
+        with open(file, "r+b") as f:
+            f.seek(x.data + off + 208)
+            f.write(struct.pack("<H", 0x7E00))
+        rc, out, _ = engine(program, Gpu(image, emulator()), file, [13, 92, 171], 3, 4096, work, None)
+        check("scores that are no numbers: no token, and the program says so", rc == 1 and "there is no token" in out and "answer 1" not in out, (rc, out[-400:]))
 
 
 KEPT = {"k_x_cvf_q5kg", "k_x_cvf_q6kg", "k_x_cvg_iq4xs"}

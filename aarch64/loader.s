@@ -129,12 +129,7 @@ model_load:
         movz    w10, #0x4747
         movk    w10, #0x4655, lsl #16           // "GGUF"
         cmp     w9, w10
-        b.eq    21f
-        ldr     w9, [x23, #HDR_FLAGS]           // gg_parse's flag means nothing in an .asmbin
-        bic     w9, w9, #HDR_FLAG_GG_ARCH
-        str     w9, [x23, #HDR_FLAGS]
-        b       1f
-21:
+        b.ne    1f
         mov     x9, #1
         str     x9, [x21, #LD_GGUF]
         bl      gg_parse
@@ -170,6 +165,27 @@ model_load:
         cmp     w25, #ASMBIN_VERSION_V4
         b.hi    .Lml_err_bad_hdr
         ldr     w10, [x23, #HDR_FLAGS]
+        // An .asmbin sets no flag that has no meaning there (HDR_FLAG_GG_ARCH
+        // is gg_parse's own), and per-layer groups with Q4_K layers alone
+        ldr     x9, [x21, #LD_GGUF]
+        cbnz    x9, 25f
+        ADDR    x0, me_flags
+        mov     w11, #HDR_FLAG_ALL
+        bics    wzr, w10, w11
+        b.ne    .Lml_err_shape
+        tbz     w10, #7, 24f                    // HDR_FLAG_Q4_PL
+        mov     w11, #(HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4K)
+        bics    wzr, w11, w10
+        b.ne    .Lml_err_shape
+24:
+        cmp     w25, #ASMBIN_VERSION_V3         // the Qwen3.5 layout's second word (a Q4 flag has
+        b.ne    25f                             // a line of its own, below)
+        ldr     x9, [x23, #HDR_LAYER_STRIDE]
+        cbnz    x9, 25f
+        ldr     w9, [x23, #HDR_FLAGS2]
+        tst     w9, #~HDR_FLAG2_ALL
+        b.ne    .Lml_err_shape
+25:
         mov     w13, #HDR_Q4_MASK_V3            // where the projection mask is
         cmp     w25, #ASMBIN_VERSION_V3
         b.eq    3f
@@ -509,6 +525,9 @@ model_load:
         cbnz    x0, .Lml_err_io
         ADDR    x9, ld_pl_word
         ldr     w11, [x9]
+        ADDR    x0, me_tail                     // (a GGUF file has none)
+        tst     w11, #~Q4C_ALL
+        b.ne    .Lml_err_shape
         ldr     w12, [x19, #CTX_Q4_TYPE]
         tbz     w11, #0, 2f                     // Q4C_QKV
         strb    w12, [x25, #LT_WT_PROJ]

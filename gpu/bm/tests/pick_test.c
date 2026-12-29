@@ -1,11 +1,13 @@
 /* pick_test.c -- the next token out of the logits (gpu/bm/pickfast.inc) against the CPU engine's plain code (shared/pick.inc, a front
  * end built with -DPICK_PLAIN): the same requests over the same logits, token after token, each with its record.  The same are:
  * the token, the generator's state, the log-probabilities' bytes, the grammar's next step and, where the caller reads them again,
- * the logits.  scripts/gpu/test_pick.sh builds it.
+ * the logits.  And when the grammar allows none of the ids that can be chosen, neither has a token (-2).  scripts/gpu/test_pick.sh
+ * builds it.
  *
  *   pick_test MODEL.gguf [cases] [seed]     the comparison
  *   pick_test MODEL.gguf bench              microseconds a token of either one, one request, medians
  */
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -136,6 +138,47 @@ static void bench(side *s) {
 	}
 }
 
+/* the file's token types, i32s behind {u32 9, u32 5, u64 n} */
+static u32 *types(char *g, u64 size) {
+	static const char key[] = "tokenizer.ggml.token_type";
+	char *k = memmem(g, size, key, sizeof key - 1);
+	return k ? (u32 *)(k + sizeof key - 1 + 16) : 0;
+}
+
+/* a file whose ids from its first end token on are UNUSED: no one of them is ever chosen, so when the schema's text is whole the
+ * grammar allows nothing that can be */
+static int none_allowed(side *s, char *g, u64 size) {
+	u32 end = ((u32 *)s->fe[FE_DATA])[1], other = ((u32 *)s->fe[FE_DATA])[2], *t = types(g, size);
+	if (other < end) end = other;
+	if (!t) return printf("none allowed: no token types\n"), 1;
+	for (u32 i = end; i < vocab; i++) t[i] = 5;
+	for (int w = 0; w < 2; w++) {
+		two r = call(s[w].fe[FE_INIT], (u64)g, size, 0, 0, 0, 0);
+		if (r.rax) return printf("none allowed: %s\n", (char *)r.rax), 1;
+	}
+	limit = ((u32 *)s->fe[FE_DATA])[3];
+	if (limit > end) return printf("none allowed: %u ids can be chosen, the end is %u\n", limit, end), 1;
+	static const char sch[] = "{\"type\":\"object\",\"properties\":{\"b\":{\"enum\":[\"yes\",\"no\"]}},\"required\":[\"b\"],\"additionalProperties\":false}";
+	float *x = plat_alloc(vocab * 4);
+	for (int c = 0; c < 8; c++) {
+		u32 id[2] = {0};
+		int i = 0;
+		for (int w = 0; w < 2; w++) begin(&s[w], c & 2 ? 6 : 0, 0, 0, 2, sch, 7 + c, c & 1 ? .8 : 0, c & 4 ? .9 : 1);
+		for (; i < 200 && id[0] != ~1u; i++) {
+			fill(x, vocab, 0);
+			for (int w = 0; w < 2; w++) {
+				memcpy(s[w].x, x, vocab * 4);
+				id[w] = call(s[w].fe[FE_PICK], (u64)s[w].rec, 0, 0, 0, 0, 0).rax;
+			}
+			if (id[0] != id[1] || (id[0] >= limit && id[0] != ~1u))
+				return printf("none allowed, case %d token %d: %u, the plain code %u\n", c, i, id[0], id[1]), 1;
+		}
+		if (id[0] != ~1u || i < 2) return printf("none allowed, case %d: %d tokens, the last %u\n", c, i, id[0]), 1;
+	}
+	printf("pick_test: none of the %u ids that can be chosen allowed: no token, 8 requests: ok\n", limit);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	int fd = open(argv[1], O_RDONLY);
 	struct stat st;
@@ -182,7 +225,7 @@ int main(int argc, char **argv) {
 			snprintf(what, sizeof what, "case %d token %d (logits %d, temperature %g, top_p %g, top %d, %d bias, grammar %d)", c, i, kind, t, p, (int)top - 1, nb, gram);
 			if (id[0] != id[1]) { printf("%s: %u, the plain code %u\n", what, id[0], id[1]); bad = 1; break; }
 			if (memcmp(s[0].rec + 32, s[1].rec + 32, 8)) { printf("%s: the generator\n", what); bad = 1; break; }
-			if (id[0] == ~0u) { refused++; break; }
+			if (id[0] >= ~1u) { refused++; break; }
 			if (!top) continue;
 			for (int w = 0; w < 2; w++) l[w] = call(s[w].fe[FE_LOGPROBS], (u64)s[w].rec, id[w], 0, 0, 0, 0);
 			lps++;
@@ -192,5 +235,6 @@ int main(int argc, char **argv) {
 	}
 	printf("pick_test: %d ids, %d of them can be chosen; %d requests, %d tokens, %d with log-probabilities, %d requests with a grammar, %d refused: %s\n",
 		vocab, limit, cases, tokens, lps, grams, refused, bad ? "FAILED" : "ok");
+	if (!bad && ((u32 *)FE[FE_DATA])[3] < vocab) bad = none_allowed(s, g, st.st_size);	/* (a build that knows such ids) */
 	return bad;
 }

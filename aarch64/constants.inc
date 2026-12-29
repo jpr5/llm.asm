@@ -61,7 +61,8 @@
                                         // every layer, Q4_K rows from its start where the layer's tail u32
                                         // (Q4C_* groups, the first word of its last Q4_PL_TAIL bytes) says so
 .equ Q4_PL_TAIL,            64
-.equ HDR_FLAG_GG_ARCH,      64          // set by gg_parse only (the loader clears it in an .asmbin):
+.equ HDR_FLAG_ALL,          0xBF        // what an .asmbin file may set: the flags above
+.equ HDR_FLAG_GG_ARCH,      64          // set by gg_parse only (the loader refuses it in an .asmbin):
                                         // not a Qwen3 vocabulary, the template ids come from gg_tokenizer
 
 .equ HDR_MAGIC,             0
@@ -111,6 +112,7 @@
 .equ HDR_FLAG2_THINK_Q3,    16          // Qwen3's template: --think appends nothing (GGUF qwen3moe)
 .equ HDR_FLAG2_KEEP_THINK,  32          // earlier answers keep their think block (GGUF: Ornith 1.5, Qwen3.8)
 .equ HDR_FLAG2_EFFORT,      64          // and with thinking on the system turn names the effort (GGUF: Qwen3.8)
+.equ HDR_FLAG2_ALL,         127         // an .asmbin file sets no other bit
 // template token ids and sampling limit (0 = the Qwen3 id below / vocab_size)
 .equ HDR_TOK_ENDOFTEXT,     176
 .equ HDR_TOK_IM_START,      180

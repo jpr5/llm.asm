@@ -1,7 +1,7 @@
 #!/bin/sh
 # test_pick.sh [bench] -- the next token out of the logits on the host (gpu/bm/pickfast.inc) against the CPU engine's plain code
 # (shared/pick.inc): the same tokens, log-probabilities and grammar steps over random logits, temperatures, top_p, biases and
-# schemas, in both builds of the front end.  bench: how long each takes here.  Needs nasm, a C compiler and python3.
+# schemas, in both builds of the front end, and no token from either when the schema allows none that can be chosen.  bench: how long each takes here.  Needs nasm, a C compiler and python3.
 # PICK_MODELS: files to take the vocabularies from (else two are made); PICK_CASES, PICK_SEED.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)

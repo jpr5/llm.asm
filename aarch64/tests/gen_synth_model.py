@@ -575,6 +575,8 @@ SHAPE_ERRORS = {
     "layers_outside": [(80, "<Q", 1 << 62)],
     "short_header": "short",                            # the first 100 bytes
     "lm_head_offset": [(112, "<Q", 4096)],              # an untied output head
+    "flag_64": [(60, "<I", FLAG_TIED_EMB | FLAG_QK_NORM | FLAG_FP16_SCALES | 64)],      # flags without a meaning
+    "flag_128": [(60, "<I", FLAG_TIED_EMB | FLAG_QK_NORM | FLAG_FP16_SCALES | 128)],    # (it goes with Q4_K layers)
     **TOK_ERRORS,
 }
 
@@ -842,6 +844,8 @@ Q35_ERRORS = {
     "version_9": [(4, "<I", 9)],
     # layer table (the Qwen3.5 layout) with a Q4 flag of the other version 3 layout
     "q4_flags": [(60, "<I", FLAG_TIED_EMB | FLAG_QK_NORM | FLAG_FP16_SCALES | FLAG_Q4_LAYERS)],
+    "flag_128": [(60, "<I", FLAG_TIED_EMB | FLAG_QK_NORM | FLAG_FP16_SCALES | 128)],    # flags without a meaning
+    "flags2_128": [(168, "<I", FLAG2_NORMS_1PW_BAKED | 128)],
     # descriptor weight types (flags2 EXT_QUANT): Q4_0 without the flag, type 2, a Q4_0 norm slot,
     # and Q4_0 where a row length (q3: dim 32) is not a multiple of 64
     "qtype_no_ext": [("desc", 4, "<I", 0x10)],

@@ -255,7 +255,7 @@ The reference answer says the image runs your file. Whether your file is still y
 scripts/tie_fidelity.py --hf merged/ --gguf my-model-Q4_K_M.gguf --json fidelity.json
 ```
 
-It feeds the same token ids to the merged Hugging Face model (float32, CPU) and to the engine (exact mode) and compares next-token distributions on the texts in `scripts/eval_texts/` and a chat turn: how often the most likely token agrees (top-1), the mean KL divergence, and the perplexity under each. It also checks that the engine's tokenizer gives Hugging Face's ids. Bounds per type:
+The engine runs in a container that sees the model file, the engine and an empty folder that is deleted at the end. It feeds the same token ids to the merged Hugging Face model (float32, CPU) and to the engine (exact mode) and compares next-token distributions on the texts in `scripts/eval_texts/` and a chat turn: how often the most likely token agrees (top-1), the mean KL divergence, and the perplexity under each. It also checks that the engine's tokenizer gives Hugging Face's ids. Bounds per type:
 
 | Type | top-1 at least | mean KL at most |
 |---|---:|---:|

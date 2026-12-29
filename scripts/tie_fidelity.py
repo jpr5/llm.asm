@@ -75,15 +75,30 @@ def engine_binary(arch, model_arch, work):
     return os.path.join(dest, "asm-llm")
 
 
+def workspace():
+    """A folder that only this user can enter, gone at the end, and in it the one that the container writes to: that is open
+    to every user id, since rootless docker gives the container another one, but nobody else gets as far as to it."""
+    tmp = tempfile.TemporaryDirectory(prefix="tie-fidelity.")        # mode 700
+    out = os.path.join(tmp.name, "out")
+    os.mkdir(out)
+    os.chmod(out, 0o777)
+    return tmp, tmp.name, out
+
+
 def run_engine(arch, engine, model, args, outdir):
     """The engine in a plain Debian container: the Linux binary is static, the container only gives it a Linux
-    kernel on any host (macOS included)."""
-    model = os.path.abspath(model)
+    kernel on any host (macOS included). It gets the two files it reads and one folder to write to, nothing beside them."""
+    def bind(src, dst, more=",readonly"):
+        src = os.path.realpath(src)
+        if "," in src or '"' in src:
+            sys.exit("%s: docker takes no path with a comma or a quote in it" % src)
+        return ["--mount", "type=bind,src=%s,dst=%s%s" % (src, dst, more)]
+    inside = "/m/model" + os.path.splitext(model)[1]
     r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL",
                         "--security-opt", "no-new-privileges", "-u", "%d:%d" % (os.getuid(), os.getgid()),
-                        "-v", os.path.dirname(os.path.abspath(engine)) + ":/e:ro", "-v", os.path.dirname(model) + ":/m:ro",
-                        "-v", os.path.abspath(outdir) + ":/o", os.environ.get("TIE_RUN_IMAGE", "debian:bookworm-slim"),
-                        "/e/" + os.path.basename(engine), "-m", "/m/" + os.path.basename(model)] + args, capture_output=True, timeout=3600)
+                        *bind(engine, "/e/asm-llm"), *bind(model, inside), *bind(outdir, "/o", ""),
+                        os.environ.get("TIE_RUN_IMAGE", "debian:bookworm-slim"), "/e/asm-llm", "-m", inside] + args,
+                       capture_output=True, timeout=3600)
     return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace")
 
 
@@ -140,8 +155,7 @@ def main():
     quant = a.quant or report["quant"]
     kl_max, top_min = THRESHOLDS.get(quant, THRESHOLDS["q8_0"])
     arch = (a.platform or "linux/" + native_arch()).split("/")[1]
-    work = tempfile.mkdtemp(prefix="tie-fidelity.")
-    os.chmod(work, 0o777)
+    tmp, work, out = workspace()
     engine = a.engine or engine_binary(arch, report["architecture"], work)
 
     print("loading %s (float32)" % a.hf, flush=True)
@@ -154,10 +168,10 @@ def main():
             hf = model(torch.tensor([ids])).logits[0].float().numpy()
         rc, so, se = run_engine(arch, engine, a.gguf, ["--raw", "--tokens", ",".join(map(str, ids)), "-n", "1",
                                                            "-c", str(max(256, len(ids) + 8)), "--exact",
-                                                           "--dump-all-logits", "/o/all.logits"], work)
+                                                           "--dump-all-logits", "/o/all.logits"], out)
         if rc:
             sys.exit("engine failed on %s: %s" % (name, se[-600:]))
-        te = np.fromfile(os.path.join(work, "all.logits"), dtype=np.float32)
+        te = np.fromfile(os.path.join(out, "all.logits"), dtype=np.float32)
         te = te.reshape(-1, te.size // len(ids))[: len(ids)]
         kl, top, lp, lq = compare(hf, te)
         nxt = np.array(ids[1:])
@@ -165,7 +179,7 @@ def main():
         ppl_te = float(np.exp(-lq[np.arange(len(nxt)), nxt].mean())) if len(nxt) else float("nan")
         # does the engine's own tokenizer give the same ids?
         rc, _, se2 = run_engine(arch, engine, a.gguf, ["--raw", "-p", tok.decode(ids), "-n", "1", "--exact",
-                                                            "--print-tokens"], work)
+                                                            "--print-tokens"], out)
         m = re.search(r"PROMPT_TOKENS:([0-9,]*)", se2)        # --print-tokens writes to stderr
         eng_ids = [int(x) for x in m.group(1).split(",") if x] if m else None
         r = {"text": name, "tokens": len(ids), "top1": float(top.mean()), "kl_mean": float(kl.mean()),

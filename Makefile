@@ -3081,7 +3081,7 @@ test-tie: $(TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/tie
 # (scripts/make_imatrix.py) on tiny checkpoints: numpy only, no engine, a second.
 .PHONY: test-eval
 test-eval:
-	cd scripts && $(PYTHON) -B -m unittest test_eval_quant_checkpoint test_eval_quant_model_labels test_eval_short_texts \
+	cd scripts && $(PYTHON) -B -m unittest test_tie_fidelity test_eval_quant_checkpoint test_eval_quant_model_labels test_eval_short_texts \
 		test_eval_mixed test_eval_stream test_eval_thread_policy test_causal_attention test_reference_head_dim \
 		test_calibration_atomic test_calibration_text_only test_imatrix_activations
 

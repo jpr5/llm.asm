@@ -582,9 +582,9 @@ def case_cookie_data(args, t):
         t.check(not any(s.flags & RST for s in got),
                 "no record free: the cookie's ACK, header and body segments get no RST (%s)" % got[:3])
         # a data segment whose acknowledgement is no cookie of now is still refused
-        # (the real cookie with its time slot moved by 16)
+        # (the real cookie, but for an MSS that is in none)
         p = t.port()
-        net.send(p, 777, (sa.seq ^ 0x80) + 1, ACK | tcp_test.PSH, head)
+        net.send(p, 777, (sa.seq | 7) + 1, ACK | tcp_test.PSH, head)
         s = net.recv(p, 1.0)
         t.check(s is not None and s.flags & RST, "a data segment acknowledging no cookie is refused with RST (%r)" % s)
         # a record frees; the client sends again from its first unacknowledged byte

@@ -9,8 +9,8 @@
 // preconditions, and reports on the console what it found:
 //   - the IORT maps the function's requester id, on its PCI segment, to an SMMUv3 node
 //   - the SMMU is enabled (CR0.SMMUEN)
-//   - its stream table is two-level, and the stream id is the first of its
-//     level-2 span
+//   - its stream table is two-level and has an entry for the stream id, and
+//     the stream id is the first of its level-2 span
 //   - the level-1 descriptor for it is empty
 // Then: level-1 descriptor = address of one bypass entry | span 1.
 // Anything else is left untouched. Not exercised on hardware; QEMU's virt
@@ -78,6 +78,9 @@ smmu_bypass:
         ldrb    w9, [x22]
         cmp     w9, #2                          // PCI root complex
         b.ne    .Lnext
+        add     x9, x22, #32
+        cmp     x9, x28
+        b.hi    .Lnone
         ldr     w9, [x22, #28]                  // its PCI segment
         cmp     w9, w19, lsr #16
         b.ne    .Lnext
@@ -86,6 +89,9 @@ smmu_bypass:
         ldr     w9, [x22, #12]
         add     x24, x22, x9
 .Lmap:  cbz     w23, .Lnext
+        add     x9, x24, #20
+        cmp     x9, x28
+        b.hi    .Lnext
         ldp     w9, w10, [x24]                  // input base, count - 1
         subs    x11, x27, x9
         b.lo    2f
@@ -94,6 +100,9 @@ smmu_bypass:
         ldp     w12, w13, [x24, #8]             // output base, output node offset
         add     x25, x11, x12                   // stream id
         add     x26, x20, x13                   // output node
+        add     x9, x26, #24
+        cmp     x9, x28
+        b.hi    2f
         ldrb    w9, [x26]
         cmp     w9, #4                          // SMMUv3
         b.eq    .Lfound
@@ -122,7 +131,12 @@ smmu_bypass:
         b.eq    4f
         SAY     "enabled with a linear stream table, left alone; STRTAB_BASE_CFG", x21
         b       .Lret
-4:      ubfx    w22, w21, #6, #5                // split
+4:      and     x9, x21, #0x3F                  // the table is for ids below 2^LOG2SIZE
+        lsr     x9, x25, x9
+        cbz     x9, 41f
+        SAY     "stream id is past the end of the stream table, left alone; STRTAB_BASE_CFG", x21
+        b       .Lret
+41:     ubfx    w22, w21, #6, #5                // split
         lsr     x23, x25, x22                   // level-1 index
         lsl     x9, x23, x22
         cmp     x9, x25

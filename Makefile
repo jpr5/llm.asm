@@ -2451,6 +2451,14 @@ $(NT_BUILD)/%.o: $(SHARED_DIR)/net/drivers/%.asm $(NT_DEPS) | $(NT_BUILD)
 $(NT_BUILD)/%.o: $(SHARED_DIR)/usb/%.asm $(NT_DEPS) | $(NT_BUILD)
 	$(NT_AS)
 
+# its console on screens of any size, as a Linux program (screen_test.asm)
+.PHONY: test-nettest-screen
+$(NT_BUILD)/screen_test: $(NT_DIR)/screen_test.asm $(NT_DIR)/nettest.asm $(P2_DIR)/font8x8.inc | $(NT_BUILD)
+	$(NASM) -f elf64 -I$(P2_DIR)/ -I$(NT_DIR)/ $< -o $@.o
+	$(X86_LD) -static -z noexecstack --unresolved-symbols=ignore-all $@.o -o $@
+test-nettest-screen: $(NT_BUILD)/screen_test
+	$(BMX_MOCK_RUN) $< && echo ok
+
 # linked as ELF64, then rewritten as the ELF32 that Multiboot 1 loaders take
 $(BUILD)/nettest.elf: $(NT_BUILD)/video.o $(NT_MODS) $(NT_DIR)/linker.ld
 $(BUILD)/nettest-serial.elf: $(NT_BUILD)/serial.o $(NT_MODS) $(NT_DIR)/linker.ld
@@ -4204,6 +4212,20 @@ $(BMX_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(
 	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@
 $(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(BM_BUILD))
 	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@
+# What the images make of the firmware's tables and memory map, of addresses in LLM.CFG and
+# of a firmware call that hangs (x86/baremetal/tests/firmware_test.c, linked the same way)
+$(BMX_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
+		$(addprefix $(BMX_BUILD)/platform/,$(addsuffix .o,acpi console smp kernel mmu watchdog power sha256 util)) \
+		$(BMX_BUILD)/platform-gpu-cc/google.o $(BMX_BUILD)/platform-gpu-cc/evidence.o
+	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@ -lpthread
+$(BM_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
+		$(addprefix $(BM_BUILD)/platform/,$(addsuffix .o,acpi console smp smmu watchdog power util))
+	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@ -lpthread
+.PHONY: test-firmware-x86 test-firmware-a64
+test-firmware-x86: $(BMX_BUILD)/firmware_test
+	$(BMX_MOCK_RUN) $<
+test-firmware-a64: $(BM_BUILD)/firmware_test
+	$(A64_RUN) $<
 .PHONY: test-vec-attack-x86 test-vec-attack-a64
 test-vec-attack-x86: $(BMX_BUILD)/vec_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/vec_attack $(VEC_ATTACK_N) $(VEC_ATTACK_SEED)

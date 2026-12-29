@@ -106,13 +106,13 @@ default.  With anything else in one of these four, or in `queue`, `port` or `sto
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
 | `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults. On Google Cloud (OEM id in the FADT) a power-off after a failed start or a fault waits 60 s first: Compute Engine gives no serial output of a machine that has stopped |
-| `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)) |
+| `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)); not an address where the firmware has memory |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
 | `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)); `TIE_WATCHDOG` in the user data wins over it |
 | `attest_open` | off | `1`: an image that gives evidence gives it without the token ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)), unless `token=` is in this file; `TIE_ATTEST_OPEN` in the user data wins over it |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
-| `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
+| `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test). An address where the firmware has memory is not used, and the console says so |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
 | `metadata` | `auto` | where the token at boot comes from: `auto` (the cloud of the network card: ENA AWS, netvsc Azure, gVNIC Google Cloud; virtio-net none), `aws`, `azure`, `gcp`, or `off` (`token=` alone, as on QEMU) |
 | `metadata_addr` | `169.254.169.254:80` | `A.B.C.D[:PORT]` of the metadata service; for tests |
@@ -300,8 +300,7 @@ service's FIN or its `Content-Length`; chunked answers are joined. A
 lookup that gets no usable HTTP answer is tried 3 times, a second apart
 (11 s in all when the service accepts and never answers; about 2 s when
 the connection is refused); no ARP answer from the next hop in 3 s ends
-it. The answer buffer is cleared once the token
-is taken out of it.
+it. The answer buffer is cleared at the end of the lookup, whatever came of it.
 
 The test rigs take `TOKEN_FROM=metadata` when the image is built (no
 `token=` in `LLM.CFG`) and then pass `TIE_TOKEN=<the run's token>` as user
@@ -748,6 +747,13 @@ starts the count anew.  Where the firmware doesn't keep variables, and on Intel
 TDX, where the image doesn't call the firmware, the machine is only restarted if
 it had served for an hour.
 
+**Firmware that hangs.**  The core that restarts the machine calls the firmware
+once, to write the variable.  If that takes longer than 15 seconds, the console
+says so, and a machine that has served for less than an hour is left as it is;
+if the engine works again meanwhile, it isn't restarted.  Until that core is back
+no other core tries.  On x86-64 the firmware's code is executable in that core
+alone and only during the call.
+
 **Attestation.**  The restarted image is measured as at any start, with the same
 result: the variable isn't among those that firmware measures, and its content
 decides nothing but the count.  `TIE_WATCHDOG=` in the user data isn't measured
@@ -952,9 +958,11 @@ reset and no cookie, until one of them ends; the client sends it again. So
 one host cannot hold every record and leave everyone else to cookies. The
 last four free records go only to an address that holds none; for any other
 the table is full by then, and the rule above and the cookie apply. When none gives way (`tcp_table_full`), the SYN is answered
-with a SYN cookie and no record: the SYN-ACK's sequence number is 24 bits of
-SipHash-2-4 of the addresses, ports and the SYN's sequence number, a 69 s
-time slot and the peer's MSS (one of 536, 1220, 1360, 1440, 1460, 8960).
+with a SYN cookie and no record: the SYN-ACK's sequence number is 28 bits of
+SipHash-2-4 of the addresses, ports, the SYN's sequence number and a 69 s
+time slot, the slot's last bit, and the peer's MSS (one of 536, 1220, 1360,
+1440, 1460, 8960). When no cookie was sent in this slot or the last one, an
+ACK that brings one is refused.
 The ACK that ends the handshake brings it back within two slots; only then
 is a record taken, by the same rule as a SYN (a handshake whose SYN-ACK is
 still on its way is not taken: that client's ACK would find no record and

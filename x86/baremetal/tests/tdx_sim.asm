@@ -32,6 +32,7 @@
 %define SF_NO_SHARE     32              ; the host refuses to share memory
 %define SF_VE_IO        64              ; a #VE for an instruction the image has none of
 %define SF_VE_PRIVATE   128             ; the device register code meets a private page
+%define SF_HIGH         256             ; the memory map goes to where shared memory is mapped
 
 %define SHARED_BIT      (1 << 47)
 %define SHARED_VA       (1 << 45)
@@ -41,7 +42,7 @@
 %define QUOTE_MAX       0x10000
 
 extern g_tdx, g_efi_systab, g_rsdp, efi_slurp, efi_puts, identity_pde, kputs, plat_alloc_low
-extern g_tramp_page, g_pml4, tramp_start, g_ncpus, clock_delay_us, k_memcpy, pt_set
+extern g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_tramp_page, g_pml4, tramp_start, g_ncpus, clock_delay_us, k_memcpy, pt_set
 extern _image_base
 
 section .text
@@ -178,16 +179,27 @@ vmcall:
     je      .mmio
     mov     r10, 1 << 63                ; invalid operand
     ret
-.hlt:
+.hlt:                                   ; r12 = interrupts masked, and nothing else to see
+    cmp     r12, 1
+    jne     .left
+    or      r13, r14
+    or      r13, r15
+    jnz     .left
     xor     r10d, r10d
     ret
+.left:
+    DIE     "a register shown to the host that the request does not use"
 .mmio:                                  ; r12 = bytes, r13 = write, r14 = address, r15 = value
     btr     r14, 47
     jnc     .mmiobad
     inc     dword [rel s_mmio]
     xor     r10d, r10d
     test    r13, r13
-    jz      .rd
+    jnz     .wr
+    test    r15, r15
+    jnz     .left
+    jmp     .rd
+.wr:
     cmp     r12, 4
     jne     .mw2
     mov     [r14], r15d
@@ -209,7 +221,11 @@ vmcall:
     mov     eax, r15d
     xor     r10d, r10d
     test    r13, r13
-    jz      .in
+    jnz     .out
+    test    r15, r15
+    jnz     .left
+    jmp     .in
+.out:
     cmp     r12, 1
     jne     .o2
     cmp     r15, 0xFF
@@ -252,6 +268,9 @@ vmcall:
 ; MapGPA: r12 = address with the shared bit, r13 = bytes. Done in two parts,
 ; the second asked for twice.
 .map:
+    mov     rax, r14
+    or      rax, r15
+    jnz     .left
     test    dword [rel s_flags], SF_NO_SHARE
     jnz     .no
     mov     rax, r12
@@ -313,6 +332,9 @@ vmcall:
 
 ; GetQuote: r12 = address with the shared bit, r13 = bytes
 .quote:
+    mov     rax, r14
+    or      rax, r15
+    jnz     .left
     mov     rbx, r12
     btr     rbx, 47
     jnc     .qbad
@@ -587,6 +609,17 @@ tdx_sim_kernel:
     mov     rdi, [rel s_late_to]
     mov     rcx, [rel s_late_n]
     rep     movsb
+    test    dword [rel s_flags], SF_HIGH
+    jz      .low
+    lea     rdi, [rel g_mmap_buf]       ; one more line at its end
+    add     rdi, [rel g_mmap_size]
+    mov     rax, [rel g_mmap_desc_size]
+    add     [rel g_mmap_size], rax
+    mov     qword [rdi], 11             ; EfiMemoryMappedIO
+    mov     rax, SHARED_VA
+    mov     [rdi + 8], rax
+    mov     qword [rdi + 24], 0x800
+.low:
     ; #VE as the CPU raises it, but for the instruction being done already
     mov     dword [rel s_ve_reason], 10 ; CPUID
     mov     eax, 0x40000000
@@ -602,8 +635,23 @@ tdx_sim_kernel:
     jnz     .ve
     cmp     rbp, r12
     jne     .ve
-    mov     dword [rel s_ve_reason], 12 ; HLT
+    mov     dword [rel s_ve_reason], 12 ; HLT, with something in the registers a request shows
+    push    r13
+    push    r14
+    push    r15
+    mov     r13, r12
+    mov     r14, r12
+    mov     r15, r12
     int     20
+    cmp     r13, r12
+    jne     .ve
+    cmp     r14, r12
+    jne     .ve
+    cmp     r15, r12
+    jne     .ve
+    pop     r15
+    pop     r14
+    pop     r13
     cmp     rbp, r12
     jne     .ve
     KPUTS   `sim: #VE of CPUID and HLT ok\n`

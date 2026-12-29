@@ -251,10 +251,6 @@ md_token:
 %ifdef BM_TLS
     call    md_public
 %endif
-    mov     rdi, [rel g_md_buf]         ; nothing of the answer stays in memory
-    xor     esi, esi
-    mov     edx, BUF_SIZE
-    call    k_memset
     test    r14d, r14d
     jz      .none
     lea     rax, [rel g_md_token]
@@ -315,6 +311,13 @@ md_token:
     mov     rdi, rax
     call    kputu
     KPUTS   ` ms)\n`
+    mov     rdi, [rel g_md_buf]         ; nothing of the answers stays in memory, whatever
+    test    rdi, rdi                    ; came of them
+    jz      .nobuf
+    xor     esi, esi
+    mov     edx, BUF_SIZE
+    call    k_memset
+.nobuf:
     lea     rdi, [rel g_md_req]
     xor     esi, esi
     mov     edx, REQ_MAX

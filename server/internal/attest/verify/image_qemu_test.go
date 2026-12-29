@@ -45,6 +45,7 @@ const ( // tdx_sim.asm's SF_*
 	sfNoShare
 	sfVEIO
 	sfVEPrivate
+	sfHigh
 )
 
 // qemuGuest is QEMU with an image in it.
@@ -574,6 +575,14 @@ func TestTDXImage(t *testing.T) {
 		fetch(t, h, nonce, 500)
 		if !strings.Contains(h.text(), "tdx: the host did not share the memory asked for") {
 			t.Error("does not say why")
+		}
+	})
+	t.Run("a memory map past 32 TiB", func(t *testing.T) {
+		h := bootTDX(t, f, sfHigh, cfg, 1)
+		h.says("*** fatal: the firmware's memory map goes past 32 TiB")
+		h.says("[exit 71]")
+		if strings.Contains(h.text(), "http: listening") {
+			t.Error("went on")
 		}
 	})
 	for flag, reason := range map[uint32]string{sfVEMemory: "vector 20 error 0000000000000030", sfVEIO: "vector 20 error 000000000000001e",

@@ -177,6 +177,12 @@ putc:                                   ; al = char (preserves all but flags)
     jbe     .ok
 .q: mov     al, '?'
 .ok:
+    mov     edi, [cur_row]              ; a line below a small screen is not shown
+    cmp     edi, [rows]
+    jae     .done
+    mov     edi, [cur_col]
+    cmp     edi, [cols]
+    jae     .done
     movzx   ebx, al
     cmp     dword [fb_type], 2
     jne     .gfx
@@ -232,8 +238,11 @@ putc:                                   ; al = char (preserves all but flags)
     jb      .done
 .nl:
     mov     dword [cur_col], 0
-    inc     dword [cur_row]
     mov     eax, [cur_row]
+    cmp     eax, [rows]
+    jae     .done                       ; (and stays below)
+    inc     eax
+    mov     [cur_row], eax
     cmp     eax, [rows]
     jb      .done
     mov     dword [cur_row], 0

@@ -22,6 +22,12 @@
 // served less than an hour. After WD_MAX of them the machine is left as it is;
 // one that cannot keep the variable is only restarted after an hour. The host
 // can write the variable: it decides nothing but this count.
+//
+// The firmware may hang, answer late or refuse, and the engine may go on
+// meanwhile. So the core that restarts the machine keeps the one stack for that
+// until it is back from it (g_wd_owned): as long as it isn't, no other core
+// begins a restart, and only a machine that has served an hour is reset. A
+// core that has let the firmware's code run (mmu_fw_exec) is not used again.
 // ============================================================================
 
         .arch   armv8.2-a
@@ -352,11 +358,15 @@ wd_look:
         mul     x14, x14, x15
         cmp     x13, x14
         b.ls    8f
-3:      mov     x12, #WDS_FIRING
+3:      ADRL    x12, g_wd_owned
+        mov     w13, #1
+        swpal   w13, w14, [x12]
+        cbnz    w14, 6f                         // a core has not come back from the last time
+        mov     x12, #WDS_FIRING
         STG     x12, g_wd_state
         STG     x9, g_wd_fired
         stlr    wzr, [x17]
-        ADRL    x9, wd_stack + WD_STACK         // only one core gets here
+        ADRL    x9, wd_stack + WD_STACK         // only the core that owns the stack gets here
         mov     x10, sp
         stp     x10, x30, [x9, #-160]!
         mov     sp, x9
@@ -373,6 +383,8 @@ wd_look:
         ldr     x8, [sp, #80]
         ldp     x10, x30, [sp]
         mov     sp, x10
+        ADRL    x9, g_wd_owned
+        stlr    wzr, [x9]
         ret
 2:      STG     x13, g_wd_seen
         STG     xzr, g_wd_turn
@@ -385,6 +397,7 @@ wd_look:
         mul     x13, x13, x11
         cmp     x12, x13
         b.ls    8f
+6:      mrs     x11, cntfrq_el0
         LDG     x12, g_wd_since
         sub     x12, x9, x12
         udiv    x12, x12, x11
@@ -392,6 +405,11 @@ wd_look:
         b.hs    plat_reset
         mov     x12, #WDS_LEFT
         STG     x12, g_wd_state
+        stp     x0, x30, [sp, #-32]!
+        str     x17, [sp, #16]
+        KPUTS   "watchdog: the firmware has not come back from the last call: no restart in the first hour\n"
+        ldr     x17, [sp, #16]
+        ldp     x0, x30, [sp], #32
 8:      stlr    wzr, [x17]
 9:      ret
         .size wd_look, . - wd_look
@@ -444,6 +462,8 @@ wd_fire:
         mov     x3, #WV_SIZE
         mov     x4, x22
         blr     x9
+        LDG     x9, g_wd_state
+        cbz     x9, 41f                         // WDS_WATCH: the loop turns again
         cbz     x0, 5f
         mov     x23, x0
         KPUTS   "watchdog: the firmware did not keep the count of restarts: status "
@@ -457,6 +477,8 @@ wd_fire:
         STG     x9, g_wd_state
 4:      wfi                                     // this core has let the firmware's code run: it is
         b       4b                              // not used again
+41:     KPUTS   "watchdog: the engine works again: not restarted\n"
+        b       4b
 5:      mov     x9, #1
         STG     x9, g_wd_go
         KPUTS   "watchdog: restarting the machine, restart in a row: "
@@ -529,6 +551,7 @@ g_wd_turn:      .quad 0                         // ticks without a turn of the l
 g_wd_state:     .quad 0
 g_wd_fired:     .quad 0
 g_wd_go:        .quad 0                         // 1: the restart is counted, or may go without
+g_wd_owned:     .quad 0                         // 1: a core is on wd_stack
 g_wd_count:     .quad 0                         // restarts in a row before this start
 g_wd_nv:        .quad 0                         // 1: the firmware keeps variables
 g_wd_size:      .quad 0

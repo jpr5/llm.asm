@@ -26,7 +26,8 @@
 ;   - The host reads and writes only memory made shared (tdx_share): whole
 ;     2 MiB blocks, reached at SHARED_VA + address and through no other
 ;     mapping. What the host writes there is read once, into private memory,
-;     and checked there.
+;     and checked there. The identity map ends below SHARED_VA, or the image
+;     does not start (mmu_init): the memory map is partly the host's word.
 ;   - ACPI tables are the host's word. MCFG, HPET and SPCR, which name
 ;     addresses to read and write, are not used (acpi_find); the event log and
 ;     the wakeup mailbox must lie in memory the firmware has set aside.
@@ -57,7 +58,7 @@
 %define EXIT_HLT        12
 %define EXIT_EPT        48              ; a page not there: a device register the host plays
 
-%define SHARED_VA       (1 << 45)       ; shared memory: this + its address (PML4 slots 64..127)
+; shared memory: SHARED_VA (bm.inc) + its address (PML4 slots 64..127)
 %define MMIO_VA         (1 << 46)       ; device registers: this + their address (slots 128..191)
 %define VA_ROOM         (1 << 45)       ; addresses that fit either
 %define BLOCK           0x200000
@@ -127,7 +128,8 @@ tdx_detect:
     ret
 
 ; vmcall: r11 = request, r12..r15 = its arguments -> r10 = 0 or an error,
-; r11..r15 as the host answered. Clobbers rax, rcx.
+; r11..r15 as the host answered. Clobbers rax, rcx. The host sees all of them:
+; the caller sets those that the request has no use for to 0.
 vmcall:
     xor     r10d, r10d
     mov     ecx, VMC_REGS
@@ -313,7 +315,8 @@ mmio_wr:
 
 ; ----------------------------------------------------------------------------
 ; tdx_map_mmio(rdi = address, rsi = bytes) -> rax = 0 once device registers there
-; can be used, -1: no memory for a table, or an address past VA_ROOM
+; can be used, -1: no memory for a table, an address past VA_ROOM, or page tables
+; that are the firmware's, where something else may be mapped there
 ; ----------------------------------------------------------------------------
 tdx_map_mmio:
     push    rbx
@@ -324,6 +327,8 @@ tdx_map_mmio:
     mov     r12, rdi
     add     r12, rsi                    ; end
     jc      .fail
+    cmp     qword [rel g_mmu_fw], 0
+    jne     .fail
     mov     rax, VA_ROOM
     cmp     r12, rax
     ja      .fail
@@ -396,6 +401,9 @@ isr20:
     add     [rbx + FR_RIP], r10
     mov     r11d, VMC_HLT
     mov     r12d, 1                     ; interrupts are masked
+    xor     r13d, r13d                  ; the host sees these too, and here they are
+    xor     r14d, r14d                  ; still those of the code that halts
+    xor     r15d, r15d
     call    vmcall
     inc     ebp
     jmp     .out

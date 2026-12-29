@@ -9,7 +9,7 @@
 
         .text
         .global _start
-        .global kputs, kputx, kputu, acpi_find, plat_clock_ns, plat_probe32, psci_call
+        .global kputs, kputx, kputu, acpi_find, fw_device, plat_clock_ns, plat_probe32, psci_call
         .global ob_s, ob_u, g_cfg, g_rsdp, hv_detect, hv_ic_init, hv_ic_poll
 
 _start: ADRL    x19, table
@@ -52,6 +52,7 @@ kputs:  mov     x9, x0                          // console -> stderr
 kputx:
 kputu:
 acpi_find:
+fw_device:
 plat_clock_ns:
 plat_probe32:
 psci_call:

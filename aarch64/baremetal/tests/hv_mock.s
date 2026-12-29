@@ -46,7 +46,7 @@
 
         .text
         .global _start
-        .global hv_hvc, acpi_find, plat_alloc, plat_clock_ns, cfg_num
+        .global hv_hvc, acpi_find, fw_device, plat_alloc, plat_clock_ns, cfg_num
         .global kputs, kputx, kputu, kputc, g_el2, g_cfg, g_nic_trace
         .global g_rsdp, plat_probe32, psci_call, ob_s, ob_u
 
@@ -114,6 +114,7 @@ acpi_find:
         b.ne    1f
         ADRL    x0, m_fadt
 1:      ret
+fw_device:
 plat_probe32:                                   // no device memory here
         mov     x0, #0
         mov     x1, #1

@@ -16,7 +16,7 @@
 %define W_MAXSEG        4096
 %define W_MAXMARK       1024
 %define BODY_OFF        4096            ; where an embeddings body starts in J_OUT
-%define OUT_LIMIT       4194304 - 4096 - 1024
+%define OUT_LIMIT       4194304 - 4096 - 1024   ; body bytes it may take; behind them its end without the model's name
 
 ; the job (api.asm): its kind, then this file's state
 %define J_SLOTV         8
@@ -1425,9 +1425,14 @@ vec_result:
     cmp     r13, rax
     ja      .bad
 .room:
-    mov     rax, r13                    ; room for the worst case
-    shl     rax, 4
-    add     rax, 128
+    mov     rdi, [rel g_engine_info + EI_NAME] ; room for the worst case, and for the
+    call    k_strlen                    ; model's name behind the last vector
+    mov     rsi, rax
+    mov     rdi, [rel g_engine_info + EI_NAME]
+    call    json_room
+    mov     rcx, r13
+    shl     rcx, 4
+    lea     rax, [rax + rcx + 128]
     add     rax, [r15 + V_BODY]
     cmp     rax, OUT_LIMIT
     ja      .big

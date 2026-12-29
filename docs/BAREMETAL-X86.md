@@ -95,7 +95,7 @@ of this platform:
 |---|---|---|
 | `clock` | `auto` | where the TSC frequency comes from: `cpuid`, `hv`, `hpet`, `pmtimer`, `pit` or `stall` ([Clock](#clock-clockasm)) |
 | `x2apic` | | `1`: switch the local APIC to x2APIC mode before the other cores start (to test that path on a machine whose firmware leaves xAPIC on) |
-| `uart` | SPCR, else COM1 | `io:HEX` (I/O port), `8250:HEX` (MMIO byte registers), `8250w:HEX` (MMIO 32-bit registers) |
+| `uart` | SPCR, else COM1 | `io:HEX` (I/O port), `8250:HEX` (MMIO byte registers), `8250w:HEX` (MMIO 32-bit registers); not an address where the firmware has memory, and on a confidential VM only a port |
 
 `mode=server` (the default) brings the network card up (DHCP, or `ip=` /
 `gw=`), settles the bearer token (the cloud's metadata service, then
@@ -260,7 +260,8 @@ I/O or memory space), else COM1 at I/O port 0x3F8: what QEMU gives a guest,
 and, from memory (not run here), what EC2 x86, Azure and Google Cloud give
 as ttyS0. Set to 115200 8N1, FIFOs
 on, no interrupts. A port that never drains is given up after a bounded
-wait. Same `kputs` / `kwrite` / `kputu` / `kputx` / `con_readline` as ARM.
+wait. Registers in memory space are used only where the firmware's memory map
+has no memory. Same `kputs` / `kwrite` / `kputu` / `kputx` / `con_readline` as ARM.
 
 ### ACPI, MADT and the other cores (`smp.asm`)
 

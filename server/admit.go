@@ -31,6 +31,7 @@ func (s *Server) admit(next, busy http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		defer p.free()
+		connOf(r).working()
 		next(w, r.WithContext(context.WithValue(r.Context(), admitKey{}, p)))
 	}
 }

@@ -225,7 +225,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	dur(&c.ShutdownTimeout, "shutdown-timeout", "SHUTDOWN_TIMEOUT", 25*time.Second, "time to finish in-flight requests on SIGTERM")
 	dur(&c.StartupTimeout, "startup-timeout", "ENGINE_STARTUP_TIMEOUT", 2*time.Minute, "time for the engine to load the model; when not given, the default plus the time to read the model's files at 50 MB/s")
 	dur(&c.CancelTimeout, "cancel-timeout", "ENGINE_CANCEL_TIMEOUT", 10*time.Second, "time for the engine to stop after a cancel before it is killed")
-	dur(&c.WriteTimeout, "write-timeout", "WRITE_TIMEOUT", 30*time.Second, "time one write of an answer may wait for the client to read; after it the connection is dropped and its request cancelled")
+	dur(&c.WriteTimeout, "write-timeout", "WRITE_TIMEOUT", 30*time.Second, "time a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole answer may take beyond its time at 16 KiB a second; after it the connection is dropped and its request cancelled")
 	dur(&c.TLSReload, "tls-reload", "TLS_RELOAD", 30*time.Second, "how often the certificate and key files are checked for a change")
 	healthcheck := fs.Bool("healthcheck", false, "probe GET /readyz on the listen port and exit 0 (ready) or 1")
 
@@ -550,6 +550,10 @@ func probe(c Config) int {
 // readTimeout: a whole request, headers and body, has arrived by then.
 const readTimeout = 60 * time.Second
 
+// maxStreams: requests side by side on one HTTP/2 connection, the number that RFC 9113 asks
+// for at least. A client with more opens another connection.
+const maxStreams = 100
+
 func newHTTPServer(cfg Config, h http.Handler, tlsConf *tls.Config, baseCtx context.Context, log *slog.Logger) *http.Server {
 	hs := &http.Server{
 		Addr:              cfg.Listen,
@@ -561,6 +565,9 @@ func newHTTPServer(cfg Config, h http.Handler, tlsConf *tls.Config, baseCtx cont
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ConnContext:       connContext,
 		TLSConfig:         tlsConf,
+		// A client that takes nothing from an HTTP/2 connection is cut off as one on HTTP/1.1
+		// is: the deadlines of its streams don't end a write to the socket.
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: maxStreams, WriteByteTimeout: cfg.WriteTimeout},
 	}
 	if tlsConf != nil {
 		hs.ErrorLog = stdlog.New(tlsErrorLog{log}, "", 0)

@@ -195,7 +195,10 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "evidence_busy", "", "too many requests for evidence; retry later"})
 		return
 	}
+	use := connOf(r)
+	use.working()
 	ev, err := func() (*attest.Evidence, error) {
+		defer use.answering()
 		defer done() // (also when it panics, which logRequests answers: the turn would be gone for good)
 		return s.att.Evidence(nonce, s.build)
 	}()

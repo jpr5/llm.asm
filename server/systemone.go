@@ -781,6 +781,7 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	release = engineDone(r, release)
 	defer release()
 	if !s.eng.Ready() {
 		s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")

@@ -554,8 +554,12 @@ A client that stops reading its answer does not keep the engine. The engine
 is released as soon as it finishes generating: a streamed answer goes through
 a buffer that a separate writer drains, and a complete answer is written after
 the engine is free. That buffer holds at most 16 MiB per request; a client that
-falls further behind gets its connection dropped (`client_too_slow`). Every write to a client has `WRITE_TIMEOUT` to
-reach its socket, after which the connection is dropped. Requests are also limited on the way in: 10 s for the headers, 60 s
+falls further behind gets its connection dropped (`client_too_slow`). An answer goes out in pieces of up to
+64 KiB, and each has `WRITE_TIMEOUT` to reach the client's socket. The waits for the client add up:
+an answer may take `WRITE_TIMEOUT` and its time at 16 KiB a second, so that a slow line gets
+even a long answer whole, and a client that reads a little now and then doesn't
+hold it for ever. After that the connection is dropped (over HTTP/2 the stream, and the connection
+when nothing at all goes through it). The time that the model takes doesn't count. Requests are also limited on the way in: 10 s for the headers, 60 s
 for the whole request, 64 kB of headers, `MAX_BODY_BYTES` of body.
 
 **The memory of answers** has one budget, `ANSWER_MEMORY`: 256 MiB, or an
@@ -572,6 +576,9 @@ a quarter of it, or 64 MiB if that is more, and one client half.
   503 `server_busy` with `Retry-After`, as a rule before the engine starts on it. Every answer
   that starts has 64 KiB for itself, so an ordinary one is never cut off for that.
 - Behind a load balancer set `TRUSTED_PROXIES`, or all clients share one client's half.
+- `/metrics`, `/v1/models`, `/v1/build` and `/v1/attestation` have no queue: at most 256 of their
+  answers are written at once, 64 of them for one client. More get 503 `server_busy`. One HTTP/2
+  connection carries up to 100 requests at a time.
 
 A body is read and decoded only while the request holds one of
 `MAX_PENDING` places (by default workers × `SLOTS` + `QUEUE_SIZE`); the
@@ -942,12 +949,12 @@ Every flag has an environment variable; the flag wins.
 | | `TIE_KEEP_MB` | what's free | the NVIDIA GPU container in exact mode: how many MiB of converted weights it may keep on the card to read prompts faster ([docs](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16)). Set it, or `0` for none, when several containers share a card |
 | `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
-| `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long one write of an answer may wait for the client to read |
+| `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole one may take beyond its time at 16 KiB a second |
 | `-shutdown-timeout` | `SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
 | `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
-| `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work |
+| `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work, or else of one whose client has taken nothing of its answer for 2 seconds |
 | `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
 | `-answer-memory` | `ANSWER_MEMORY` | 0 | bytes that all answers together may keep until their clients have them, at least 1048576 (0: 256 MiB, or an eighth of the container's memory limit if that is less) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |

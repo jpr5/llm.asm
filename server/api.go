@@ -41,6 +41,7 @@ type Server struct {
 	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
 	pending  *places       // for requests being read and parsed (admit.go)
 	answers  *answerBudget // the memory answers take (budget.go)
+	outputs  outputs       // answers of the routes that need no engine (connlimit.go)
 	embedDim atomic.Int64  // values of the last embedding; 0: none yet
 	receipts *receiptFacts // what every receipt says about this server (receipt.go)
 	evidence turns         // whose turn it is for evidence (auth.go)
@@ -130,18 +131,18 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.whenReady(s.admit(s.handleRerank, s.busyAPI), s.loadingAPI)(w, r)
 	})
-	mux.HandleFunc("GET /v1/models", s.handleModels)
-	mux.HandleFunc("GET /v1/build", s.handleBuild)
-	mux.HandleFunc("GET /v1/attestation", s.handleAttestation)
+	mux.HandleFunc("GET /v1/models", s.output(s.handleModels))
+	mux.HandleFunc("GET /v1/build", s.output(s.handleBuild))
+	mux.HandleFunc("GET /v1/attestation", s.output(s.handleAttestation))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", s.handleReady)
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /metrics", s.output(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		s.metrics.Write(w)
-	})
+	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "unknown path "+r.URL.Path)
 	})
@@ -203,6 +204,7 @@ type logInfo struct {
 	stream                  bool
 	errCode                 string
 	questions               int
+	use                     *connUse // of the connection (connlimit.go)
 }
 
 type ctxKey struct{}
@@ -211,15 +213,36 @@ type statusWriter struct {
 	http.ResponseWriter
 	status  int
 	bytes   int64
-	timeout time.Duration // limit for one write to the client (WRITE_TIMEOUT)
+	timeout time.Duration // limit for one piece to the client (WRITE_TIMEOUT)
+	waited  time.Duration // for the client, in all writes so far
+	use     *connUse
 }
 
-// arm gives the next write and flush `timeout` to reach the client's socket.
-// Without it a client that stops reading holds its handler, and with it the
-// engine, for as long as it keeps the connection open.
+// An answer goes out in pieces of writePiece. Each has WRITE_TIMEOUT to reach the client's
+// socket, so that a long answer on a slow line isn't cut off, and all of them together have
+// that and the time they take at writeRate bytes a second, so that a client can't make one
+// last for ever by reading a little now and then. Only the time in which the server waits
+// for the client counts: a stream may take as long as the model does.
+const (
+	writePiece = 64 << 10
+	writeRate  = 16 << 10
+)
+
+// arm sets the time by which the next write and flush have to be done. Without it a client
+// that stops reading holds its handler for as long as it keeps the connection open.
 func (w *statusWriter) arm() {
+	if w.timeout <= 0 {
+		return
+	}
+	left := w.timeout + time.Duration(float64(w.bytes)/writeRate*float64(time.Second)) - w.waited
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(min(w.timeout, max(left, 0))))
+}
+
+// disarm: nothing is on its way. HTTP/2 ends a stream when its deadline passes, also one
+// that has nothing to write because the model is still reading the prompt.
+func (w *statusWriter) disarm() {
 	if w.timeout > 0 {
-		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(w.timeout))
+		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Time{})
 	}
 }
 
@@ -234,17 +257,37 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	w.arm()
-	n, err := w.ResponseWriter.Write(b)
-	w.bytes += int64(n)
-	return n, err
+	done := 0
+	for {
+		piece := b[done:min(len(b), done+writePiece)]
+		w.arm()
+		t0 := time.Now()
+		n, err := w.ResponseWriter.Write(piece)
+		w.waited += time.Since(t0)
+		w.bytes += int64(n)
+		if done += n; err != nil || done >= len(b) {
+			return done, err
+		}
+		w.use.wrote()
+	}
 }
 
-func (w *statusWriter) Flush() {
+func (w *statusWriter) Flush() { _ = w.FlushError() }
+
+// FlushError is what http.ResponseController calls: it says when the client didn't take it.
+func (w *statusWriter) FlushError() error {
 	w.arm()
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
+	t0 := time.Now()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	w.waited += time.Since(t0)
+	if errors.Is(err, http.ErrNotSupported) {
+		err = nil
 	}
+	if err == nil {
+		w.disarm()
+		w.use.wrote()
+	}
+	return err
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -254,11 +297,13 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t0 := time.Now()
-		sw := &statusWriter{ResponseWriter: w, timeout: s.cfg.WriteTimeout}
-		defer working(r)()
-		info := &logInfo{}
+		use := useConn(r)
+		defer use.end()
+		sw := &statusWriter{ResponseWriter: w, timeout: s.cfg.WriteTimeout, use: use}
+		info := &logInfo{use: use}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, info))
 		defer func() {
+			defer sw.arm() // for what the HTTP server still has in its buffers
 			if v := recover(); v != nil {
 				if v == http.ErrAbortHandler {
 					panic(v)
@@ -980,7 +1025,7 @@ func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Req
 		s.fail(w, r, apiAnswersFull)
 		return nil, nil
 	}
-	return release, ans
+	return engineDone(r, release), ans
 }
 
 // minLogprob stands in for minus infinity, which JSON cannot carry.

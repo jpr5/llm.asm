@@ -335,6 +335,7 @@ EOF
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >> "$STUB/calls"
+case " $* " in *" -K - "*) sed 's/^/its settings: /' >> "$STUB/calls" ;; esac
 out=""; prev=""; url=""
 for a in "$@"; do [ "$prev" = -o ] && out=$a; case $a in http*) url=$a ;; esac; prev=$a; done
 if [ -s "$STUB/curl.fail" ]; then
@@ -1129,6 +1130,11 @@ eu-west-1 tie-$ROW-v0.5.0-amd64 ami-eu-west-1" ]
 	zp() { : > "$STUB/calls"; rm -f "$RX.azure.txt"; runs env "$@" RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"; }
 	echo def > "$STUB/az.definition"; printf 'Succeeded\n%064d\n' 1 > "$STUB/az.version"; zp
 	check "publish-azure: that version of another raw image exists: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'image-version create' '$STUB/calls'"
+	rm "$STUB/az.version"
+	for _s in "image-version show" "image-definition show" "group show"; do
+		printf '%s\n' "$_s" > "$STUB/fail"; zp; rm -f "$STUB/fail"
+		check "publish-azure: no answer to $_s isn't 'there is none'" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls'"
+	done
 	printf 'Failed\n%s\n' "$(cut -d ' ' -f 1 < "$RX.sha256")" > "$STUB/az.version"; zp
 	check "publish-azure: that version is there and Failed: refused" rc_not0
 	printf 'Succeeded\n%s\n' "$(cut -d ' ' -f 1 < "$RX.sha256")" > "$STUB/az.version"; zp
@@ -1274,7 +1280,7 @@ EOF
 	check "boot-azure: the ordinary image: no confidential VM, nothing to prove" sh -c "[ $_rc -eq 0 ] && grep -q 'vm create --security-type Standard .*--size Standard_D2as_v7 ' '$STUB/calls' && ! grep -q '^tie ' '$STUB/calls'"
 	bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-azure ATTEST=1: a confidential VM as tie start makes it" calls_re "vm create --security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false .* -l westus --size Standard_DC2as_v5 "
-	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest https://192.0.2.1:8443 --insecure-tls --token  --expect $AF --attest-platform azure-sev-snp --fetch-certs --save .* --machine-id vm-id-1"
+	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest https://192.0.2.1:8443 --insecure-tls --expect $AF --attest-platform azure-sev-snp --fetch-certs --save .* --machine-id vm-id-1"
 	check "boot-azure ATTEST=1: then the token goes to the key that passed" calls_have "smoke https://192.0.2.1:8443 pin=$KPIN"
 	check "boot-azure ATTEST=1: passed, and the VM is deleted" sh -c "[ $_rc -eq 0 ] && grep -q 'az vm delete' '$STUB/calls'"
 	bo boot-azure.sh ATTEST=1 VM_SIZE=Standard_DC2es_v6 TIE="$T/btbin/tie" EXPECT="$AF"
@@ -1534,6 +1540,7 @@ reset; goodpins; : > "$T/ghenv"; fw
 check "fetch-weights kev: pinned" rc_is 0
 check "fetch-weights kev: base at its commit" calls_have "$HF/Qwen/Qwen3.5-4B-Base/resolve/$BASEC/model-00001-of-00002.safetensors"
 check "fetch-weights kev: Kev at its commit" calls_have "$HF/jaredpalmer/kev-4b/resolve/$KEVC/head.pt"
+check "fetch-weights kev: no token, none sent" calls_lack "Authorization"
 check "fetch-weights kev: exported with --kev" grep -qF -- "--kev $R/build/dist/kev-4b-q8_0/src/kev --out $KW" "$R/scripts/export_weights.py.args"
 check "fetch-weights kev: model" [ -s "$KW" ]
 check "fetch-weights kev: head" [ -s "$KW.kev" ]
@@ -1599,6 +1606,12 @@ check "fetch-weights gguf: the file at its commit" calls_have "$HF/$GREPO/resolv
 check "fetch-weights gguf: the file" [ -s "$GW" ]
 check "fetch-weights gguf: WEIGHTS for the next steps" grep -qx "WEIGHTS=$GW" "$T/ghenv-g"
 check "fetch-weights gguf: the conversion's revision for the notice and labels" grep -qx "EXTRA_REVISION=$GC" "$T/ghenv-g"
+reset; rm -f "$GW"; pin "$GREPO" "$GC" "$GFILE" > "$GP"
+runs env HF_TOKEN=hft0k sh "$D/fetch-weights.sh" "$GR"
+check "fetch-weights gguf: with a token" [ -s "$GW" ]
+check "fetch-weights gguf: the token is sent" calls_have 'its settings: header = "Authorization: Bearer hft0k"'
+check "fetch-weights gguf: the token is on no command line" sh -c "! grep '^curl' '$STUB/calls' | grep -q hft0k"
+rm -f "$GW"
 reset; printf '%s\t%s\t%s\t%s\n' "$GREPO" "$GC" "$GFILE" "$(printf x | sha256sum | cut -d ' ' -f 1)" > "$GP"
 runs sh "$D/fetch-weights.sh" "$GR"
 check "fetch-weights gguf: wrong sha256: refused" rc_not0
@@ -1906,7 +1919,8 @@ sm TOKEN=t0k sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
 check "smoke: waits while the server starts" rc_is 0
 check "smoke: tried three times" [ "$(count '/v1/chat/completions')" = 3 ]
 check "smoke: slept between" [ "$(sleeps)" = "10 10" ]
-check "smoke: the token" calls_have "Authorization: Bearer t0k"
+check "smoke: the token" calls_have 'its settings: header = "Authorization: Bearer t0k"'
+check "smoke: the token is on no command line" sh -c "! grep '^curl' '$STUB/calls' | grep -q t0k"
 reset; echo 99 > "$STUB/curl.fail"
 sm WAIT=25 sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
 check "smoke: gives up after WAIT" rc_not0

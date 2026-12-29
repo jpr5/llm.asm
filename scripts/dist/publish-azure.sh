@@ -87,8 +87,18 @@ NREG=$(printf '%s\n' $TARGET_REGIONS | wc -l | tr -d ' ')
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
 
 az_() { run az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
-# read-only lookups run under --dry-run too; empty when absent
-azq() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors 2>/dev/null || true; }
+# azq ARGS...: a lookup, which runs under --dry-run too; empty when Azure says that there is no such thing. No answer
+# (a login that has run out) ends the script, but for --dry-run: taken for "none", it would publish over what is there
+azq() {
+	_e=$(mktemp "${TMPDIR:-/tmp}/azure.XXXXXX") _rc=0
+	az "$@" --subscription "$SUBSCRIPTION" --only-show-errors 2> "$_e" || _rc=$?
+	if [ $_rc != 0 ] && [ $_rc != 3 ] && [ -z "$DRY_RUN" ] && ! grep -q 'NotFound)' "$_e"; then
+		cat "$_e" >&2; rm -f "$_e"
+		echo "publish-azure.sh: Azure did not say whether it exists: az $*" >&2
+		return 2
+	fi
+	rm -f "$_e"
+}
 
 # gallery QUERY: what Azure says of the gallery; returns 1 if there is none. No answer stops the
 # script (but for --dry-run): it doesn't mean that there is no gallery, or that it is private
@@ -126,7 +136,8 @@ HAVE_DEF="" HAVE_VER=""
 [ -z "$HAVE_GALLERY" ] || HAVE_DEF=$(azq sig image-definition show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --query name -o tsv)
 if [ -n "$HAVE_DEF" ]; then
 	HAVE_VER=$(azq sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" \
-	           --query '[provisioningState, tags.sha256]' -o tsv | tr '\t\n' '  ')
+	           --query '[provisioningState, tags.sha256]' -o tsv)
+	[ -z "$HAVE_VER" ] || HAVE_VER=$(printf '%s\n' "$HAVE_VER" | tr '\t\n' '  ')
 	case $HAVE_VER in
 	'') ;;
 	"Succeeded $ISHA ") say "# image version $DEF $VERSION exists in $GALLERY, of this raw image: taken up" ;;
@@ -166,7 +177,8 @@ if [ -z "$HAVE_VER" ]; then
 run python3 "$REPO/scripts/baremetal/azure/vhd.py" "$IMG" "$VHD"
 
 # 2. resource group, storage account, page blob (rig: azure/2-upload.sh)
-[ -n "$(azq group show --name "$RG" --query name -o tsv)" ] ||
+HAVE_RG=$(azq group show --name "$RG" --query name -o tsv)
+[ -n "$HAVE_RG" ] ||
 	az_ group create --name "$RG" --location "$LOCATION" --tags "purpose=$(safe "$PROJECT")-images" -o none
 [ -n "$DRY_RUN" ] || printf '%s\n' "$SA" > "$STATE/azure-storage"
 if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ACTIONS:-}" ]; then

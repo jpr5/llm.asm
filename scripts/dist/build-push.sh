@@ -159,20 +159,6 @@ if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
 	RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 fi
 
-# tag_there REF: HAVE, the digest behind the tag; returns 1 when the registry
-# says that there is none. Anything else is tried again and then stops the
-# script: a tag that could not be read is not free
-tag_there() {
-	_e=$(mktemp "${TMPDIR:-/tmp}/build-push.XXXXXX")
-	for _p in 5 10 20 0; do
-		if HAVE=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2> "$_e") && [ -n "$HAVE" ]; then rm -f "$_e"; return 0; fi
-		if grep -q ': not found' "$_e"; then rm -f "$_e"; return 1; fi
-		[ "$_p" = 0 ] || sleep "$_p"
-	done
-	cat "$_e" >&2; rm -f "$_e"
-	die "cannot tell whether $1 exists"
-}
-
 # take_up DIGEST: is the existing version tag this release's own image? (see the header)
 take_up() {
 	_cfg=$(docker buildx imagetools inspect "$IMAGE_REPO@$1" --format '{{json .Image}}' 2>/dev/null) || { say "# cannot read the image configuration of $IMAGE_REPO@$1"; return 1; }

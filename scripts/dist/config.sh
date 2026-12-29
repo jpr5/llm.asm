@@ -222,6 +222,21 @@ digest() {
 	for _m in $MIRRORS; do REFS="$REFS $_m@$DIGEST"; done
 }
 
+# tag_there REF: HAVE, the digest behind the tag (docker buildx); returns 1 when
+# the registry says that there is none, of this very reference. Anything else, a login
+# that isn't given among it, is tried again and then stops the script: a tag
+# that could not be read is not free
+tag_there() {
+	_e=$(mktemp "${TMPDIR:-/tmp}/tag-there.XXXXXX")
+	for _p in 5 10 20 0; do
+		if HAVE=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2> "$_e") && [ -n "$HAVE" ]; then rm -f "$_e"; return 0; fi
+		if grep -qxF -e "ERROR: $1: not found" -e "$1: not found" "$_e"; then rm -f "$_e"; return 1; fi
+		[ "$_p" = 0 ] || sleep "$_p"
+	done
+	cat "$_e" >&2; rm -f "$_e"
+	die "cannot tell whether $1 exists"
+}
+
 # signing identity. Keyless: the certificate names the workflow that signed.
 #   COSIGN_KEY     a key reference for cosign sign --key (file, KMS URI): signing with a key
 #   COSIGN_PUBKEY  the public key for verification with a key

@@ -137,7 +137,7 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/sh
 echo "docker $*" >> "$STUB/calls"
 [ "$1 $2 $3" = "buildx imagetools inspect" ] || exit 0
-[ ! -f "$STUB/docker.down" ] || { echo "ERROR: failed to do request: connection reset by peer" >&2; exit 1; }
+[ ! -f "$STUB/docker.down" ] || { if [ -s "$STUB/docker.down" ]; then cat "$STUB/docker.down"; else echo "ERROR: failed to do request: connection reset by peer"; fi >&2; exit 1; }
 [ -f "$STUB/docker.digest" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
 case "$*" in
 *".Manifest.Digest"*) cat "$STUB/docker.digest" ;;
@@ -250,10 +250,11 @@ cat > "$T/bin/crane" <<'EOF'
 echo "crane $*" >> "$STUB/calls"
 f="$STUB/crane.$(printf '%s' "$2" | tr '/:' '__')"
 case $1 in
-digest) l=$(cat "$f" 2>/dev/null || echo '!MANIFEST_UNKNOWN: manifest unknown')
+digest) p=${2#*/}; none="!GET https://${2%%/*}/v2/${p%:*}/manifests/${p##*:}: MANIFEST_UNKNOWN: manifest unknown"
+	l=$(cat "$f" 2>/dev/null || echo "$none")
 	# ($STUB/crane.late: so many questions after a copy the tag isn't known yet)
 	n=$(cat "$STUB/crane.late" 2>/dev/null || echo 0)
-	if [ -f "$f" ] && [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/crane.late"; l='!MANIFEST_UNKNOWN: manifest unknown'; fi
+	if [ -f "$f" ] && [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/crane.late"; l=$none; fi
 	case $l in '!'*) echo "Error: ${l#?}" >&2; exit 1 ;; esac; echo "$l" ;;
 copy) echo "${2#*@}" > "$STUB/crane.$(printf '%s' "$3" | tr '/:' '__')" ;;
 manifest|config) cat "$STUB/$1.${2#*@}" 2>/dev/null || { echo "Error: MANIFEST_UNKNOWN" >&2; exit 1; } ;;
@@ -557,6 +558,28 @@ echo sha256:bb > "$STUB/crane.$MT"; mi
 check "mirror: there with another digest: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
 echo '!read: connection reset by peer' > "$STUB/crane.$MT"; mi
 check "mirror: the registry does not say: refused, not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
+for _m in 'GET https://public.ecr.aws/token/?scope=repository%3Aalias%2Ftie%3Apull&service=x: unexpected status code 404 Not Found: 404 page not found' \
+	'GET https://public.ecr.aws/token/?scope=repository%3Aalias%2Ftie%3Apull&service=x: NAME_UNKNOWN: no' 'GET https://public.ecr.aws/v2/alias/tie/manifests/other: MANIFEST_UNKNOWN: manifest unknown'; do
+	reset; echo "!$_m" > "$STUB/crane.$MT"; mi
+	check "mirror: no login, or an answer about something else: not taken for free ($_m)" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+done
+td() { reset; [ -z "$2" ] || echo "!$2" > "$STUB/crane.$(printf '%s' "$1" | tr '/:' '__')"; runs sh "$R/scripts/ci/tag-digest.sh" "$1"; }
+td docker.io/a/b:t 'GET https://index.docker.io/v2/a/b/manifests/t: MANIFEST_UNKNOWN: manifest unknown; unknown tag=t'
+check "tag-digest: no such tag, from Docker Hub's other name: nothing, and no error" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+td ghcr.io/a/b:t 'HEAD https://ghcr.io/v2/a/b/manifests/t: unexpected status code 404 Not Found (HEAD responses have no body, use GET for details)'
+check "tag-digest: 404 for this very manifest: nothing, and no error" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+td ghcr.io/a/b:t 'GET https://ghcr.io/token?scope=repository%3Aa%2Fb%3Apull&service=ghcr.io: unexpected status code 404 Not Found'
+check "tag-digest: 404 for the login: an error" rc_is 1
+# the other two tools of mirror.sh
+printf '#!/bin/sh\necho "skopeo $*" >> "$STUB/calls"\n[ "$1" = inspect ] || { touch "$STUB/skopeo.there"; exit 0; }\n[ ! -s "$STUB/skopeo.says" ] || { cat "$STUB/skopeo.says" >&2; exit 1; }\n[ -f "$STUB/skopeo.there" ] || { echo "level=fatal msg=\\"Error parsing image name: reading manifest t in public.ecr.aws/alias/tie: manifest unknown\\"" >&2; exit 1; }\nprintf manifest\n' > "$T/bin/skopeo"; chmod +x "$T/bin/skopeo"
+MD=sha256:$(printf manifest | sha256sum | cut -d ' ' -f 1)
+ms() { : > "$STUB/calls"; runs env COPY_TOOL="$1" DIGEST="$MD" sh "$D/mirror.sh" qwen3-0.6b-q8_0 server; }
+reset; ms skopeo; check "mirror with skopeo: not there: copied" sh -c "[ $_rc -eq 0 ] && grep -q 'skopeo copy' '$STUB/calls'"
+reset; echo 'requesting bearer token: invalid status code from registry 404 (Not Found)' > "$STUB/skopeo.says"; ms skopeo
+check "mirror with skopeo: no login: not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'skopeo copy' '$STUB/calls'"
+reset; echo 'ERROR: failed to authorize: 404 Not Found' > "$STUB/docker.down"; ms imagetools
+check "mirror with imagetools: no login: not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'imagetools create' '$STUB/calls'"
+rm "$T/bin/skopeo"
 rm -rf "$R/build/dist/$_row"
 
 # --- raw-sizes.tsv: a size for every raw row that ships ----------------------
@@ -705,6 +728,11 @@ check "build-push: says which label differs" out_has "org.opencontainers.image.r
 reset; image_json "$REV" "$RUNURL"
 touch "$STUB/docker.down"; : > "$STUB/calls"; bp
 check "build-push: the registry does not say whether the tag exists: stops, no build" sh -c "[ $_rc -ne 0 ] && ! grep -q 'make -C' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+for _m in 'ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=x: 404 Not Found' \
+	'ERROR: failed to authorize: https://ghcr.io/token: not found' 'ERROR: ghcr.io/jpr5/other:tag: not found'; do
+	echo "$_m" > "$STUB/docker.down"; : > "$STUB/calls"; bp
+	check "build-push: no login, or an answer about something else: not taken for a free tag ($_m)" sh -c "[ $_rc -ne 0 ] && ! grep -q 'make -C' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+done
 rm "$STUB/docker.down"
 bp FORCE_TAG=1
 check "build-push: FORCE_TAG=1 builds over an existing tag" calls_have "make -C"

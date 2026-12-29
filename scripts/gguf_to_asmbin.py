@@ -45,6 +45,7 @@ version 3 layout of Qwen3.5 holds Q8_0 only; both engines run such a file
 from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
+import math
 import os
 import re
 import struct
@@ -85,14 +86,22 @@ class GGUF:
         self.kv = {}
         for _ in range(n_kv):
             key = self.string().decode()
+            if key in self.kv:
+                raise SystemExit("the key %r is there twice" % key)
             self.kv[key] = self.value(self.u("<I"))
         self.tensors = {}
         for _ in range(n_tensors):
             name = self.string().decode()
+            if name in self.tensors:
+                raise SystemExit("the tensor %r is there twice" % name)
             dims = [self.u("<Q") for _ in range(self.u("<I"))]
             self.tensors[name] = (dims, self.u("<I"), self.u("<Q"))
         align = self.kv.get("general.alignment", 32)
         self.data = (self.p + align - 1) // align * align
+        for name, (dims, t, off) in self.tensors.items():                   # a slice past the end is a short one, not an error
+            size, n = BLOCK.get(t, (0, 1))
+            if self.data + off + math.prod(dims) // n * size > len(self.m):
+                raise SystemExit("%s: the tensor lies outside the file" % name)
 
     def u(self, fmt):
         n = struct.calcsize(fmt)
@@ -103,6 +112,8 @@ class GGUF:
     def string(self):
         n = self.u("<Q")
         s = bytes(self.m[self.p:self.p + n])
+        if len(s) != n:
+            raise SystemExit("the file ends inside its header")
         self.p += n
         return s
 
@@ -116,7 +127,10 @@ class GGUF:
 
     def raw(self, name, nbytes):
         off = self.data + self.tensors[name][2]
-        return np.asarray(self.m[off:off + nbytes])
+        b = np.asarray(self.m[off:off + nbytes])
+        if len(b) != nbytes:
+            raise SystemExit("%s: the tensor lies outside the file" % name)
+        return b
 
 
 def bytes_to_unicode():

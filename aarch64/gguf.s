@@ -967,7 +967,8 @@ MR_FOUR    .req    x21
         .equ    GG_NIK,         28
         .equ    GG_IKHAVE,      GG_IK + 8 * GG_NIK // bit i: value i of GG_IK was read
         .equ    GG_IK_NV,       GG_IKHAVE + 8   // the layers that run, the loop's once per pass
-        .equ    GG_SIZE,        GG_IK_NV + 8
+        .equ    GG_KSEEN,       GG_IK_NV + 8    // bit i: key i of gg_keys was read, whatever family it belongs to
+        .equ    GG_SIZE,        GG_KSEEN + 64
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -1843,8 +1844,19 @@ gg_parse:
         cmp     x27, #KEY_Q35_NEXTN
         b.eq    .Lkv_nextn
         cmp     x27, #KEY_MUX                   // muse-glimmer's logit_scale
+.Lkv_twice:
+        FAIL    gg_e_twice
         b.eq    .Lkv_mux
         cmp     x27, #KEY_Q4X
+        ADDR    x9, g_gg + GG_KSEEN             // once in a file: another reader could take the other one
+        lsr     x10, x27, #6
+        ldr     x11, [x9, x10, lsl #3]
+        mov     x12, #1
+        lsl     x12, x12, x27
+        tst     x11, x12
+        b.ne    .Lkv_twice
+        orr     x11, x11, x12
+        str     x11, [x9, x10, lsl #3]
         b.hs    .Lkv_q4
         cmp     x27, #KEY_GHX
         b.hs    .Lkv_ghx
@@ -9454,6 +9466,7 @@ gg_suffixes:
 gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohcu, 19, TN_OHCU
                 .quad   gg_n_iken, 22, TN_IKEN, gg_n_ikoq, 23, TN_IKOQ, 0 // (and inkling2_loop's)
 // FNV-1a (64 bit) of the Qwen4 chat templates the built-in one (arch_tpls 18) stands for
+gg_e_twice:     .asciz  "error: GGUF file with a metadata key that is there twice\n"
 gg_templates_q4:
         MR_READ MR_TPL_qwen4
         .quad   0

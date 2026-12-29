@@ -3,7 +3,8 @@
 ; engine_init asks again once the op runtime says how long its head's output is.
 ;
 ; embed_fits(rdi = a GGUF that gguf_whole found whole) -> rax 0, or why not (a
-; line): pooling_type 3 (families/qwen3e.asm) and vectors of over VEC_MAX values
+; line): pooling_type 3 (families/qwen3e.asm) and vectors of over VEC_MAX values.
+; g_pool_dim: how long the file says its vectors are, 0: not an embedding model
 embed_fits:
     push rbx
     push rbp
@@ -67,8 +68,10 @@ embed_fits:
     jmp .texts
 .judge:
     xor eax,eax
+    mov [rel g_pool_dim],eax
     cmp r12d,3
     jne .r
+    mov [rel g_pool_dim],r14d
     cmp r14d,VEC_MAX
     jbe .r
     lea rax,[rel s_wide]
@@ -102,5 +105,8 @@ k_pooling:  db k_width - k_pooling - 1, "qwen3.pooling_type"
 k_width:    db k_width_end - k_width - 1, "qwen3.embedding_length"
 k_width_end:
 %defstr VEC_MAX_S %eval(VEC_MAX)
+s_two:      db "the model file can be read in two ways: its program doesn't give what its keys say (a number for every token, or an embedding model's vector)", 0
 s_wide:     db "the vectors of this embedding model are too long: the GPU engine sends ", VEC_MAX_S, " values at most", 0
+section .bss
+g_pool_dim: resd 1
 section .text

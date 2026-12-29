@@ -1,0 +1,1 @@
+{"file":"synth-q0-tiny.gguf","ops":[["dup","general.architecture"]],"options":["-t","2","-n","2","-c","64","-p","Hello"],"must":{"a64":"refuse","x86":"refuse"}}

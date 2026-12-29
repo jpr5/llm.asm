@@ -1871,6 +1871,9 @@ gg_parse:
     jae     .kv_q4
     cmp     ebp, KEY_MOE                ; qwen35moe.*: keys 1..9 and 16..22 under its
     jb      .not_moe                    ; prefix (bit 6), then its four expert keys
+    lea     rax, [rel gg_kseen]         ; once in a file: another reader could take the other one
+    bts     [rax], rbp
+    jc      .kv_twice
     mov     ecx, 64
     cmp     ebp, KEY_MOE_X
     jae     .kv_moe
@@ -2847,6 +2850,8 @@ gg_parse:
     mov     eax, KEY_Q35_NEXTN
     mov     ecx, KEY_Q4X_10
     cmp     qword [rel gg_moe], 0
+.kv_twice:
+    FAIL    gg_e_twice
     cmovne  eax, ecx
     jmp     gg_fail_key
 .next_ok:
@@ -11844,6 +11849,7 @@ gg_e_gh:        db "error: unsupported granitehybrid file (needs head_count_kv p
 gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (needs up to 512 experts, up to 16 per token, expert and shared expert widths a multiple of 32)", 10, 0
 %else
 gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (Nemotron-H with experts: not yet)", 10, 0
+gg_e_twice:     db "error: GGUF file with a metadata key that is there twice", 10, 0
 %endif
 gg_e_nm:        db "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)", 10, 0
 gg_e_ssm:       db "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads, 32-channel multiples)", 10, 0
@@ -11941,6 +11947,7 @@ gg_run_rows:    resd 1                  ; W_proj: rows so far
 alignb 8
 gg_moe:         resq 1                  ; 1: general.architecture qwen35moe (gg_arch 2)
 gg_next:        resq 1                  ; 1: general.architecture qwen3next (gg_moe 1, gg_arch 2)
+gg_kseen:       resq 8                  ; bit i: key i of gg_keys was read, whatever family it belongs to
 gg_q3m:         resq 1                  ; 1: general.architecture qwen3moe (gg_moe 1, gg_arch 2):
                                         ; Qwen3 attention in every layer, no shared expert
 gg_q4x:         resq 1                  ; 1: general.architecture qwen4exp (gg_moe 1, gg_arch 2)

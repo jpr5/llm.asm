@@ -139,6 +139,8 @@ jobs:
         run: python3 scripts/check_attack_surface.py
       - name: No mistake of the kinds that were found before (tests/security/source.py; reasons in allowed.txt)
         run: python3 tests/security/source.py
+      - name: Every test that holds a security fault fixed is there, and its workflow runs it (tests/security/cases.txt)
+        run: make test-security-list
       - name: Release scripts against stand-ins (make test-dist)
         run: |
           sudo sh scripts/ci/apt-update.sh
@@ -263,6 +265,19 @@ jobs:
         run: make fuzz-net
       - name: Short bounded fuzz of the network stack
         run: make fuzz-net-run FUZZ_SECONDS=30
+
+  # What of tests/security/cases.txt no other job runs.  Beside the build, which is near its limit already
+  security:
+    name: security tests that no other job runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy qemu-system-x86
+      - uses: ./.github/actions/nasm-cache
+      - run: make test-security-rest PART=scripts,engine,gpu
 
   # The bare-metal servers' USB sticks (buildusb-writeusb.sh --target x86 / arm64),
   # booted under OVMF / AAVMF with a synthetic model; the OS stick boots in the

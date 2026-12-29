@@ -105,6 +105,11 @@ def check(all_cases):
             wrong.append("%s: no %s" % (c.name, path))
         elif not named(path, what):
             wrong.append("%s: %s doesn't run %s any more" % (c.name, path, what))
+    for path, arch in ((".github/workflows/ci.yml", "x86"), (".github/workflows/worker.yml", "a64")):     # the rest runs there
+        run = re.search(r"^[^#\n]*make test-security-rest PART=(\S+)", read(path), re.M)
+        for c in all_cases:
+            if c.where == "-" and c.arch in ("", arch) and not (c.arch == "" and arch == "a64") and (not run or c.part not in run.group(1).split(",")):
+                wrong.append("%s: %s has no make test-security-rest PART=%s" % (c.name, path, c.part))
     return wrong
 
 

@@ -27,6 +27,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -48,6 +49,13 @@ def check(name, ok, detail=""):
     print(("ok   " if ok else "FAIL ") + name + (f": {detail}" if detail and not ok else ""), flush=True)
     if not ok:
         FAILS.append(name)
+
+
+MOST = 60                                       # seconds for one hostile head; each needs a fraction of one
+
+
+def too_long(*a):
+    raise TimeoutError(f"not refused after {MOST} s: a small file makes it build something very large")
 
 
 def run(cmd):
@@ -177,6 +185,8 @@ def main():
         write_head(bad, head, pkl, members)
         if mutate:
             mutate(bad)
+        signal.signal(signal.SIGALRM, too_long)
+        signal.alarm(MOST)
         try:
             kevfiles.read_head(bad)
             check(f"read_head refuses {name}", False, "accepted")
@@ -185,6 +195,8 @@ def main():
             return str(e)
         except Exception as e:  # anything else is a reader bug
             check(f"read_head refuses {name}", False, f"{type(e).__name__}: {e}")
+        finally:
+            signal.alarm(0)
 
     marker = os.path.join(w, "PWNED")
     cmd = f"touch {marker}"

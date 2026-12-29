@@ -2094,7 +2094,7 @@ Written tokens are [the next part](#exact-writing-of-experts-on-blackwell).
 
 All three wrote their recorded answers there.  After each of those questions, after pieces of a text of 1 to 8,000 tokens, and after each token written, the logits were the older kernels', byte for byte.  On the
 emulator every kernel gives the older one's values (`make test-exact-gpu-moe120`), and small files of both families the CPU engine's logits (`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh q35moe`, and
-`gemma` with `GEMMA=a4q`).  Neither the container nor an image without an operating system has run them on that card, and nothing has in confidential mode.  An RTX PRO 6000 and a DGX Spark haven't run them either.
+`gemma` with `GEMMA=a4q`).  The NVIDIA container has run them there in exact mode with all three, 5 of 5 recorded answers each.  An image without an operating system hasn't, and nothing has in confidential mode.  An RTX PRO 6000 and a DGX Spark haven't run them either.
 
 <a id="exact-writing-of-experts-on-blackwell"></a>
 **A written token of these mixtures in exact mode.**  Most of a token's time is the wait for the matrices to come from memory, and the rest goes to about 900 launches.  An RTX PRO 4500 takes these for Gemma 4 26B-A4B,
@@ -2109,6 +2109,22 @@ Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Qwen4-35B-A3B.  The bytes are the older ker
 
 Gemma's written tokens have the branches and `k_x_ge_*` in fast mode too.  `x_neww_ran` names the files and the card.  Another Blackwell card takes all this under test alone.  `XEV_OFF`, `XNQ_OFF` and `XGA_OFF` in `PACK_DEFS`
 build without one part each, `TIE_LANES=0` runs without the branches.
+
+Tokens written a second, 128 after a prompt of 511, on a g7.2xlarge (RTX PRO 4500, driver 595.112.13), December 29, 2026, with the engine by itself (`tieops`), all in one session, medians of three runs after a first one:
+
+| model | exact mode | exact mode with the older kernels | fast mode |
+|---|---|---|---|
+| Gemma 4 26B-A4B, UD-Q4_K_M | 147 | 138 | 161 |
+| Qwen3.6-35B-A3B, UD-Q4_K_M | 157 | 129 | 187 |
+| Qwen3.5-35B-A3B, Q4_K_M | 158 | 129 | 194 |
+| Qwen4-35B-A3B, UD-IQ4_XS | 116 | 103 | 150 |
+
+Gemma's fast mode wrote 151 with the older kernels.  Reading is as fast as before.
+
+Gemma and Qwen's two 35Bs wrote their recorded answers there.  After each of those questions, after pieces of a text of 1 to 8,000 tokens (Qwen4: 1 to 1,900), and after each token written, the logits were the older kernels',
+byte for byte.  With Gemma, Qwen3.6 and Qwen4 they also were after each of 200 tokens written in a row.  In fast mode Gemma's logits were the same with the branches as without them.  The NVIDIA container ran Qwen3.6-35B-A3B in exact mode with this engine: a chat, a stream, a function's call and 5 of 5 recorded answers.
+On the emulator every new kernel gives the older one's values, and small files of the three families the CPU engine's logits, whichever of two branches runs first (`EMU_LAST=1`).  No other Blackwell card
+has run any of this, and no card in confidential mode has.
 
 <a id="qwen4-on-blackwell"></a>
 **Qwen4-35B-A3B's fast mode.**  On an RTX PRO 4500 a prompt of Unsloth's UD-IQ4_XS file takes the same kernels as Qwen's two above, where its matrices have the same types, and:
@@ -2130,7 +2146,7 @@ Tokens a second on a g7.2xlarge (RTX PRO 4500, driver 595.112.13), December 28, 
 |---|---|---|---|---|---|
 | reading 512 | 6,447 | 4,450 | 2,637 | 5,115 | 5,447 |
 | reading 1,920 | 8,033 | 5,056 | 3,390 | 5,425 | 6,467 |
-| writing | 150 | 141 | 103 | 145 | 147 |
+| writing | 150 | 141 | 103 ([116 since](#exact-writing-of-experts-on-blackwell)) | 145 | 147 |
 
 With 130 tokens at once it read 3,081, with 256 4,868, and 2,379 and 3,476 with the older kernels.  The context is 2,048 tokens there: past them this build has no kernels for the indexer.
 

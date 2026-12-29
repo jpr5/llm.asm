@@ -71,12 +71,12 @@ r8_mode:
 .nemo:
     cmp esi,SMS_SPARK                   ; (its launches there are gpu/arm64's)
     je .r
-.moe:                                   ; an RTX PRO 4500, or with TIE_FAST=t
+.moe:                                   ; a card that takes them by itself (cards120.inc), or with TIE_FAST=t
 %ifndef FX_OFF                          ; (as moe_fast_args.inc's)
     test edx,edx
     jnz .r
-    cmp esi,SMS_4500
-    je .y
+    CARD CARD_ATT8
+    jnz .y
     test dword [rel ops_mode],PM_FTEST
     jz .r
 %else

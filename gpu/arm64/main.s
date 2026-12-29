@@ -20,7 +20,8 @@
 // 1024 more, under test, the Q6_K matrices of 1,024 rows in 16 bits (fast.s).  256 more: Nemotron's experts' rows fetched ahead
 // into the L2 cache, under test (moe.s).  gpt-oss's fast mode has its own programs for a prompt's experts and Q8_0
 // matrices (moe.s, "Fast mode's own"), but for 512 more and 8 more.  4096 more, both modes: the experts' converted rows kept beside the
-// model, under test (moe.s, "Converted rows, kept").
+// model, under test (moe.s, "Converted rows, kept").  16384 more, both modes: a mixture's prompt in chunks of up to 2,048 tokens and
+// not of 512, under test: the tokens of more of them go to one expert, so its tiles are fuller, and its rows are read once for all.
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -143,8 +144,6 @@ _start:
         stg     x9, g_int8
         ubfx    x9, x0, #8, #1                  // HOW_AHEAD
         stg     x9, g_ahead
-        ubfx    x9, x0, #12, #1                 // HOW_KEEP
-        stg     x9, g_keep
         ubfx    x9, x0, #10, #1                 // HOW_FEW6
         stg     x9, g_few6
         mov     w25, w0                         // w25: HOW
@@ -210,19 +209,9 @@ _start:
         stg     xzr, g_next
         stg     xzr, g_int8
 292:    mov     w26, w0
-        ldg     x9, g_oss                       // gpt-oss: in fast mode its own programs for a prompt (moe.s), unless HOW
-        cbz     x9, 295f                        // says otherwise
-        mov     w9, #(HOW_BEFORE | HOW_NEW)
-        tst     w25, w9
-        cset    x9, eq
-        stg     x9, g_fx
-295:    ldg     x9, g_gemma                     // Gemma's, Qwen3.5's and 3.6's: under test
-        cmp     w26, #3
-        ccmp    x9, #0, #0, ne
-        b.eq    296f
-        ubfx    x9, x25, #13, #1                // HOW_EXPERTS
-        stg     x9, g_fx
-296:
+        mov     w0, w25                         // what the card and HOW say about a mixture's prompt
+        mov     w1, w26
+        bl      card_ways
         cmp     w26, #1                         // the dense Qwens (chips.s's bits 0 and 1): unless HOW says otherwise,
         b.hi    294f                            // what a Spark ran faster
         tst     w25, #HOW_BEFORE
@@ -241,7 +230,8 @@ _start:
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
         b       25f
-24:     bl      proven
+24:     mov     w0, w26
+        bl      proven
 25:     mov     w0, w26
         bl      allowed
 

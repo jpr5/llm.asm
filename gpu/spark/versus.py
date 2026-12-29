@@ -7,7 +7,7 @@ stands beside them.  TIE's exact mode, whose answers are the same bytes on every
 machine, stands beside TIE's fast mode: that is what exactness costs.  (Job 6 had only
 exact mode to set beside the others; that was no fair comparison.)
 
-    python3 gpu/spark/versus.py FILE.gguf [--how N] [--next | --experts]
+    python3 gpu/spark/versus.py FILE.gguf [--how N] [--next | --long]
         [--llama-bench PATH]
         [--vllm-image IMAGE | --vllm 'COMMAND'] [--vllm-model FOLDER] [--vllm-memory 0.25]
 
@@ -22,9 +22,8 @@ TIE         a file of ask.py's, fast mode, then exact mode, where one of ask.py'
             both once more as they were before December 28, 2026, whose exact answers after
             both prompts have to be the same, and fast mode with Q6_K matrices of 1,024 rows in 16 bits.
             With gpt-oss-20b: fast mode once more as it was, without its own programs for a prompt's experts.
-            With Qwen's 35Bs: both once more with the experts' converted rows kept beside the model, under test.
-            --experts, with Gemma 4 26B-A4B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B: fast mode once more, with its own programs for a
-            prompt's experts, under test
+            --long, with a mixture: both modes once more, with all that is under test for its
+            prompts (ask.py, parts); exact mode has to write the same
 llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
             pieces of 512 and of 2,048 tokens, of which the faster counts
 vLLM        with Qwen3-4B only: a checkpoint of its own, because its GGUF support is experimental and
@@ -256,7 +255,7 @@ def vllm(a, folder, texts):
 def options(ap):
     ap.add_argument("--how", type=int, default=ask.EXACT, choices=[n for n in range(48) if not n & 16], help="how TIE asks for memory (pace.py)")
     ap.add_argument("--next", action="store_true", help="TIE once more as it was, and with small Q6_K matrices in 16 bits")
-    ap.add_argument("--experts", action="store_true", help="fast mode once more, with its own programs for a prompt's experts")
+    ap.add_argument("--long", action="store_true", help="both modes once more, with all that is under test for a mixture's prompts")
     ap.add_argument("--llama-bench", help="the owner's llama-bench")
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--vllm-image", help="a docker image with vLLM that is here already, best with its sha256")
@@ -301,12 +300,11 @@ def play(folder, path, a):
     large = ask.mixture(model)
     SIZES = (512, 1792) if "ple" in model else (512, 4096)
     oss = ask.oss(model)
-    keep = ask.converts(model)
-    if a.next and large and not (oss or keep):
-        say("--next", "that is for the two Qwen 4B files, gpt-oss-20b and Qwen's 35Bs")
+    if a.next and large and not oss:
+        say("--next", "that is for the two Qwen 4B files and gpt-oss-20b")
         return 8
-    if a.experts and not ask.blocks(model):
-        say("--experts", "that is for Gemma 4 26B-A4B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B")
+    if a.long and not ask.experts(model):
+        say("--long", "that is for a mixture of experts")
         return 8
     if (a.vllm or a.vllm_image) and not model["file"].startswith("Qwen3-4B"):
         say("vLLM", "its checkpoint is Qwen3-4B's, the file is another model's")
@@ -320,9 +318,8 @@ def play(folder, path, a):
     parts = [("TIE fast", "fast mode, the same file" if large else "fast mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long, True)),
              ("TIE exact", "exact mode, the same file", lambda: tie(engine, path, folder, texts, a.how, long)),
              *([("TIE fast, was", "fast mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long, True))] if a.next and oss else []),
-             *([("TIE fast, new", "fast mode with its own programs for a prompt's experts", lambda: tie(engine, path, folder, texts, a.how | 8192, long, True))] if a.experts else []),
-             *([("TIE fast, kept", "fast mode with the experts' converted rows kept", lambda: tie(engine, path, folder, texts, a.how | 4096, long, True)),
-                ("TIE exact, kept", "exact mode with them", lambda: tie(engine, path, folder, texts, a.how | 4096, long))] if a.next and keep else []),
+             *([("TIE fast, all", "fast mode with all that is under test for its prompts", lambda: tie(engine, path, folder, texts, ask.together(model, True), long, True)),
+                ("TIE exact, all", "exact mode with what it takes of that", lambda: tie(engine, path, folder, texts, ask.together(model, False), long))] if a.long else []),
              *([("TIE fast, was", "fast mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long, True)),
                 ("TIE fast, few", "fast mode with a prompt's Q6_K matrices of 1,024 rows in 16 bits", lambda: tie(engine, path, folder, texts, a.how | 1024, long, True)),
                 ("TIE exact, was", "exact mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long))] if a.next and not large else []),
@@ -345,7 +342,7 @@ def play(folder, path, a):
             if exact[0] != got[2]:
                 say("  OTHER TOKENS or probabilities than the engine as it is")
                 return 1
-            if a.next and len(exact) > 1:
+            if (a.next or a.long) and len(exact) > 1:
                 say("  after both prompts it wrote the same tokens with the same probabilities as the engine as it is")
         if got:
             say("  " + got[1])

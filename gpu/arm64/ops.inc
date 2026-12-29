@@ -365,6 +365,11 @@
         .equ    XATT_SLOT, 2304
         .equ    XATT_MOST, 116508
         .equ    MAX_CHUNK, 512
+        .equ    CARD_OSS, 1
+        .equ    CARD_EXPERTS, 2
+        .equ    CARD_ATT8, 4
+        .equ    CARD_TOKEN, 8
+        .equ    CARD_KEEP, 16
         .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0
         .equ    GK_BATCH, 1

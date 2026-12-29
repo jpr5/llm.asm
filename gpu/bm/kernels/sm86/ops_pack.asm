@@ -71,7 +71,14 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; ---------------------------------------------------------------------------
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
-extern pack_absent
+extern pack_absent, card120_has
+; CARD what: ZF clear: this card takes it by itself (runtime/ops/cards120.inc).  Keeps the registers
+%macro CARD 1
+    push rdx
+    mov edx,%1
+    call card120_has
+    pop rdx
+%endmacro
 %define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
 ; the cards that this build's choices know by their SM count, and the kind in the tables of cards that
 ; have run a file (x_ran120, gm_ran120). Hopper (-DSASS_SM90: scripts/gpu/ops_sm90.sh) is none of them

@@ -1806,7 +1806,7 @@ differs from sm86:
   PRO 4500.  Elsewhere they are under test (`x_tiled`, `exact_moe_args.inc`).  A DGX Spark's engine doesn't have them.
 - On an RTX PRO 4500 gpt-oss, Gemma 4, Nemotron, Qwen4 and the mixtures of Qwen3.5 and 3.6 read a prompt in chunks of up to 2,048 tokens
   (`big120`, `prog.asm`; Qwen3-4B and Qwen3.5-4B in fast mode too: `r8_big`), and the experts' rows of the next tiles are on their way into the card's L2 cache while one is computed (`ah_gpu`).  In
-  confidential mode and on a DGX Spark the chunks have 512.
+  confidential mode the chunks have 512, and on a DGX Spark but under test.  A card's chunk, and which of fast mode's own programs it takes by itself, is its row in `cards120.inc`.
 - `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
   the dense Qwen3 and Qwen3.5 rows here too (`new120_rows.inc`): on a DGX Spark and an RTX PRO 4500, whose GPUs
   have run them, and elsewhere only under test.  `k_x_attn_p`, the prompt attention that

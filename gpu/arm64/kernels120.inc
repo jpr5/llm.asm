@@ -419,6 +419,9 @@
         .equ    KR_k_gemm_q6_k_hmma_sm86, 128
         .equ    KS_k_gemm_q6_k_hmma_sm86, 0x4000
         .equ    KB_k_gemm_q6_k_hmma_sm86, 128
+        .equ    KR_k_gm_tiles, 56
+        .equ    KS_k_gm_tiles, 0x400
+        .equ    KB_k_gm_tiles, 32
         .equ    KR_k_h_attn_1bw, 126
         .equ    KS_k_h_attn_1bw, 0x8000
         .equ    KB_k_h_attn_1bw, 512

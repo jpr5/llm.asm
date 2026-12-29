@@ -18,8 +18,9 @@
         .equ    MOE_SLOTS, MAX_CHUNK * MOE_K
         .equ    XM_CODES, MOE_SLOTS * XM_MAXF
         .equ    XM_SCALES, MOE_SLOTS * (XM_MAXF / 32) * 4
-        .equ    XM_LISTS, MOE_E * MAX_CHUNK * 8 + (MAX_CHUNK * MOE_K / 64 + MOE_E) * 4  // (and k_x_tiles' words)
-        .equ    XM_LOGITS, MAX_CHUNK * MOE_E * 4
+        .equ    XM_LISTS, MOE_E * 8 + MOE_K / 16        // a token of the longest chunk (and k_x_tiles' words)
+        .equ    XM_WORDS, MOE_E * 4
+        .equ    XM_LOGITS, MOE_E * 4            // a token
         .equ    FEW, 16                         // a chunk from here on reads its experts by lists of tokens
         .equ    SPLIT_BYTES, 0x84200            // where the CTAs of one KV head join their sums: k_h_attn_1bw's, zero between
         .equ    SPLIT_CTAS, 16                  // launches; so many a KV head at most, for so many query heads, from a
@@ -27,7 +28,7 @@
         .equ    SPLIT_MIN, 256
         .equ    XM_CV, 64 << 20                 // Q8_0 rows of as many experts' Q5_K or Q6_K matrices at a time as fit
         .equ    XM_PLACES, 8192                 // the lists' tiles that k_x_gd_q40 takes (k_x_nm_tiles)
-        .equ    XM_BYTES, XM_CODES + 2 * XM_SCALES + MOE_E * 4 + XM_LISTS + XM_LOGITS + XM_PLACES
+        .equ    XM_BYTES, XM_CODES + 2 * XM_SCALES + MOE_E * 4 + XM_WORDS + XM_PLACES      // and the lists and scores
         .equ    XGS_ROWS, 2                     // groups of 64 rows that a CTA of it takes in turn
 
 .macro  GETSMS  reg                             // the GPU's SMs
@@ -46,6 +47,9 @@ moe_bytes:
         ldr     x10, =(XM_BYTES + SPLIT_BYTES)
         cmp     x9, #0
         csel    x0, x0, x10, eq
+        LDRG    x9, g_longest
+        mov     x10, #(XM_LISTS + XM_LOGITS)
+        madd    x0, x9, x10, x0
         ret
 moe_room:
         STRG    x0, xm_q8                       // h's codes, scales and sums; the lists' counts, the lists;
@@ -59,11 +63,13 @@ moe_room:
         STRG    x0, xm_cnt
         add     x0, x0, #(MOE_E * 4)
         STRG    x0, xm_list
-        ldr     x9, =XM_LISTS
-        add     x0, x0, x9
+        LDRG    x10, g_longest
+        mov     x9, #XM_LISTS
+        madd    x0, x10, x9, x0
+        add     x0, x0, #XM_WORDS
         STRG    x0, xm_logits                   // the router's scores
         mov     x9, #XM_LOGITS
-        add     x0, x0, x9
+        madd    x0, x10, x9, x0
         STRG    x0, xm_places
         add     x0, x0, #XM_PLACES
         STRG    x0, xm_split                    // gpt-oss's
@@ -382,14 +388,19 @@ x_ml_glu:
         CD      0x180, MOA_NEXP
         add     w9, w9, #3
         lsr     w9, w9, #2
-        mov     w10, #MAX_CHUNK
+        ldr     w10, [x20, #OC_MAX_CHUNK]
         str     w10, [x0, #0x184]
         mov     w10, #1
         GRID    w9, w10, w10
         bl      fx_many
         cbz     w10, 2f
-        QNEW    k_x_tiles                       // the lists' tiles, for fast mode's own
-        cbz     x0, 9f
+        ldr     w9, [x19, #OPA_ROWS]            // the lists' tiles, for fast mode's own
+        cmp     w9, #MAX_CHUNK
+        b.hi    21f
+        QNEW    k_x_tiles
+        b       22f
+21:     QNEW    k_gm_tiles                      // (more than eight an expert)
+22:     cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
         XM      x9, xm_places
@@ -946,16 +957,15 @@ gm_lists:
         str     wzr, [x0, #0x194]
         LDRG    w10, xm_first                   // their lists, from the first one's on
         XM      x9, xm_list
-        add     x9, x9, x10, lsl #12
+        ldr     w11, [x20, #OC_MAX_CHUNK]
+        str     w11, [x0, #0x1b8]
+        mul     w10, w10, w11
+        add     x9, x9, x10, lsl #3
         str     x9, [x0, #0x1a8]
+        LDRG    w10, xm_first
         XM      x9, xm_cnt
         add     x9, x9, x10, lsl #2
         str     x9, [x0, #0x1b0]
-        .if     MAX_CHUNK * 8 - 4096
-        .error  "a list is 4096 bytes"
-        .endif
-        mov     w9, #MAX_CHUNK
-        str     w9, [x0, #0x1b8]
         bl      fx_lists
         cbz     w10, 10f
         XM      x9, xm_places                   // a CTA a tile of k_x_tiles', 128 rows
@@ -1140,10 +1150,11 @@ s_kept_of: .asciz " MiB of the experts' rows\n"
         .globl  a_xgw, p_fx_mm_o, a_fx_quant, p_fx_q_o
         .equ    FX_ROWS, 128                    // for a chunk of so many tokens or more (moe_fast_args.inc)
 fx_many:                                        // (x19 = the call)
-        LDRG    x10, g_oss                      // (the others' gate and up: in Q4_K alone)
+        LDRG    x10, g_oss                      // (the others' gate and up: in Q4_K, Qwen4's in IQ4_XS)
         cbnz    x10, 1f
         ldr     w10, [x19, #OPA_WT]
         cmp     w10, #WT_Q4_K
+        ccmp    w10, #WT_IQ4_XS, #4, ne
         mov     w10, #0
         b.ne    2f
 1:      ldr     w10, [x19, #OPA_ROWS]
@@ -1169,7 +1180,11 @@ fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no ro
         b.eq    1f
         cmp     w9, #WT_Q4_K
         b.eq    3f
+        cmp     w9, #WT_IQ4_XS
+        b.eq    10f
         QNEW    k_fx_glu_q80, 17
+        b       2f
+10:     QNEW    k_fx_glu_iq4_si, 17
         b       2f
 3:      ldr     w9, [x19, #MOA_ACT]             // Gemma's and Qwen's: gelu(gate) up, silu(gate) up
         cmp     w9, #MOA_ACT_GELU
@@ -1194,6 +1209,7 @@ fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no ro
         OQ      0x180, OC_Q8E_XSUM              // (Q4_K's)
         ldr     w9, [x1, #OPA_WT]
         cmp     w9, #WT_Q4_K
+        ccmp    w9, #WT_IQ4_XS, #4, ne
         b.eq    6f
         str     x10, [x0, #0x1d0]
         CQ      0x1d8, MOA_BG
@@ -1225,7 +1241,7 @@ fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no ro
         str     x9, [x0, #0x1a8]
         XM      x9, xm_places
         str     x9, [x0, #0x1b0]
-        mov     w9, #MAX_CHUNK
+        ldr     w9, [x20, #OC_MAX_CHUNK]
         str     w9, [x0, #0x1b8]
         mov     w9, #1
         str     w9, [x0, #0x1bc]                // the input row is the token's
@@ -1235,6 +1251,7 @@ fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no ro
         mov     w11, #1
         ldr     w12, [x19, #OPA_WT]
         cmp     w12, #WT_Q4_K
+        ccmp    w12, #WT_IQ4_XS, #4, ne
         b.eq    8f
         GRID    w9, w10, w11
         b       9f

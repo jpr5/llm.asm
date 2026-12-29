@@ -45,8 +45,9 @@ experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both m
 gpt-oss-20b --how 563: fast mode without its own programs for a prompt's experts.
 Qwen's 35Bs --how 4131, and with --fast 4147: the experts' converted rows kept beside the
 model, under test (HOW_KEEP): up to 11 GiB more with Qwen3.6, where 16 GiB stay free.
-Gemma 4 26B-A4B, Qwen3.5 and 3.6 --how 8243 with --fast: fast mode with its own programs for a prompt's
-experts, under test (HOW_EXPERTS).
+Gemma 4 26B-A4B, Qwen3.5, 3.6 and Qwen4 --how 8243 with --fast: fast mode with its own programs for a prompt's
+experts, under test (HOW_EXPERTS).  A mixture of experts --how 16419: a prompt in chunks of 2,048 tokens, under test
+(HOW_LONG).  parts() has them all; together, with Qwen3.6, they are --how 20515, and with --fast 28787.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -82,6 +83,7 @@ QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
+LONG, KEEP, EXPERTS, NEXT = 16384, 4096, 8192, 64      # ... HOW_LONG, HOW_KEEP, HOW_EXPERTS, HOW_NEXT
 # Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
 # hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
 # apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
@@ -326,7 +328,7 @@ def judge(questions, lines, rounds=ROUNDS):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(16384), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(32768), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
@@ -341,6 +343,11 @@ def mixture(model):
     return model["file"].startswith(("gpt-oss", "gemma-4", "NVIDIA-Nemotron")) or "-A3B-" in model["file"]
 
 
+def experts(model):
+    """Is it a mixture of experts?"""
+    return mixture(model) and "Nano-4B" not in model["file"]
+
+
 def oss(model):
     """Is it gpt-oss-20b, whose fast mode has programs of its own for a prompt?"""
     return model["file"].startswith("gpt-oss")
@@ -352,8 +359,20 @@ def converts(model):
 
 
 def blocks(model):
-    """Is it one whose experts are in Q4_K and Q5_K, for which fast mode has programs of its own under test (HOW_EXPERTS)?"""
-    return model["file"].startswith("gemma-4-26B") or re.search(r"Qwen3\.[56]-35B-A3B-", model["file"]) is not None
+    """Is it one whose experts are in 4 and 5 bits, for which fast mode has programs of its own under test (HOW_EXPERTS)?"""
+    return model["file"].startswith("gemma-4-26B") or converts(model)
+
+
+def parts(model):
+    """What a mixture's prompt has under test: (HOW's bit, words, is it for exact mode too)"""
+    qwen35 = blocks(model) and converts(model) and "ple" not in model
+    return [p for p, ok in (((KEEP, "converted rows kept", True), converts(model)), ((LONG, "chunks of 2,048 tokens", True), True),
+                            ((EXPERTS, "own programs for the experts", False), blocks(model)), ((NEXT, "newer attention and delta rule", False), qwen35)) if ok]
+
+
+def together(model, fast):
+    """HOW with all of parts() that the mode has"""
+    return (FAST if fast else EXACT) | sum(bit for bit, _, both in parts(model) if fast or both)
 
 
 def play(folder, path, a):

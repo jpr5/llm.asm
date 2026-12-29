@@ -4039,21 +4039,31 @@ rows_max:
     mov [rel g_chunk_max],rax
 .r: ret
 
+%include "cards120.inc"
 %ifdef OPS_BIG
-; big120() -> ZF clear: a Blackwell card that has run chunks of more than MAX_CHUNK tokens, an RTX PRO 4500 (82
-; SMs), or rows under test were asked for. Never a DGX Spark's 48, whose launches are gpu/arm64's, with
-; chunks of 512, nor confidential mode, where the server copies the chunk's words (gpu/bm/cc). Keeps eax
+; big120() -> ZF clear: a Blackwell card that takes chunks of more than MAX_CHUNK tokens (cards120.inc),
+; or rows under test were asked for. Never confidential mode, where the server copies the chunk's words (gpu/bm/cc). Nor
+; a DGX Spark's 48, whose launches are gpu/arm64's, but with TIE_CHUNK and the rows under test: what engine_test.py
+; compares that engine's launches with (HOW_LONG). Keeps eax
 big120:
     cmp dword [rel gpu_sm_count],48
-    je .r
+    je .spark
     cmp qword [rel g_fam_send],0
     jne .no
     test dword [rel ops_mode],PM_FTEST | PM_XTEST
     jnz .r
-    cmp dword [rel gpu_sm_count],82
-    je .yes
+    push rdx
+    call card120
+    cmp dword [rdx+4],MAX_CHUNK
+    pop rdx
+    ja .yes
 .no:
     cmp eax,eax
+    ret
+.spark:
+    cmp qword [rel g_chunk_max],MAX_CHUNK
+    jbe .no
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
     ret
 .yes:
     test esp,esp                        ; (never 0)

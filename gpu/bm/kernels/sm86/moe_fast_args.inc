@@ -1,8 +1,8 @@
 ; ============================================================================
 ; kernels/sm86/moe_fast_args.inc - when fast mode takes moe_fast.inc's kernels
 ; ============================================================================
-; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, a Qwen4, or a mixture of Qwen3.5's or 3.6's in fast mode, on an RTX PRO 4500 (82 SMs),
-; which has run them, or with the rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
+; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, a Qwen4, or a mixture of Qwen3.5's or 3.6's in fast mode, on a card that takes them
+; by itself (cards120.inc), or with the rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
 ; which has a switch of its own.  Nor in confidential mode, where no card has run them.  FX_OFF (PACK_DEFS=-DFX_OFF): never, to compare.  Keeps the registers
 fx_on:
 %ifdef FX_OFF
@@ -18,7 +18,7 @@ fx_on:
     cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
     je .r
     cmp dword [rel g_arch_buf+4],'oss'
-    je .ran
+    je .oss
     cmp dword [rel g_arch_buf+4],'a4'   ; Gemma 4
     je .ran
     cmp dword [rel g_arch_buf+4],'4exp' ; Qwen4
@@ -29,8 +29,15 @@ fx_on:
     mov al,1
     test dword [rel ops_mode],PM_FTEST
     jnz .r
-    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
-    sete al
+    CARD CARD_EXPERTS
+    setnz al
+    jmp .r
+.oss:
+    mov al,1
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    CARD CARD_OSS
+    setnz al
 .r: test eax,eax
     pop rax
     ret

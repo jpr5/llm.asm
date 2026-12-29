@@ -2,7 +2,7 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --experts | --ahead]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --long | --ahead]
 
 The file is one of ask.py's nine (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
@@ -17,9 +17,8 @@ against the kernels and tiles that the x86-64 engine takes on Blackwell (HOW 59,
 turn, then a clock on both.  --next: fast mode as it was against
 its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits too, which is the
 engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it was
-against its own programs for a prompt's experts and Q8_0 matrices, which the engine takes; with Qwen's 35Bs both
-modes as they are and with the experts' converted rows kept beside the model, under test (HOW 4147, 4131).  --experts, for Gemma 4 26B-A4B, Qwen3.5-35B-A3B
-and Qwen3.6-35B-A3B: fast mode against its own programs for a prompt's experts, under test (HOW 8243), also with their rows fetched ahead into the L2 cache (8499).  --ahead, Nemotron 3.5 Lightning's alone: exact and
+against its own programs for a prompt's experts and Q8_0 matrices, which the engine takes.  --long, a mixture's: fast mode as it is, with each part that is under test for its prompts,
+and with all of them, exact mode as it is and with those that it takes (ask.py, parts); the second clock is on all of them.  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -63,10 +62,13 @@ NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer
         (1075, "but the Q6_K matrices of 1,024 rows in 16 bits"),
         (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
 EXPERTS = ((563, "fast mode as it was"), (51, "its own programs for a prompt's experts and Q8_0 matrices: the engine as it is"), (563, "fast mode as it was, again"), (51, "the engine as it is, again"))
-BLOCKS = ((51, "fast mode"), (8243, "its own programs for a prompt's experts"), (8499, "its own programs, which fetch rows ahead"),
-          (51, "fast mode, again"), (8243, "its own programs, again"), (8499, "its own programs, which fetch rows ahead, again"))
-KEEP = ((51, "fast mode"), (4147, "fast mode, its experts' converted rows kept"), (35, "exact mode"), (4131, "exact mode, its experts' converted rows kept"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
+def parts(model):
+    """Fast mode, with each part alone that a mixture's prompt has under test, with all of them; exact mode, and with those that it takes"""
+    return ((ask.FAST, "fast mode"), *((ask.FAST | bit, "fast mode, " + words) for bit, words, _ in ask.parts(model)),
+            (ask.together(model, True), "fast mode, all of these"), (ask.EXACT, "exact mode"), (ask.together(model, False), "exact mode, those that it takes"))
+
+
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
 LATE = []           # launches whose time was not there: the next one's holds both
@@ -177,7 +179,7 @@ def graphs(path):
     return out
 
 
-def table(title, gs):
+def table(title, gs, tokens=512):
     """What each kernel took, a graph"""
     t, n, w, shape = collections.Counter(), collections.Counter(), collections.Counter(), {}
     for g in gs:
@@ -195,16 +197,14 @@ def table(title, gs):
                                                       "  its weights at %.0f GB/s" % (w[k] / ns) if w[k] else ""))
         for (_, size), all_ in sorted((s for s in shape.items() if s[0][0] == k), key=lambda s: -sum(ns for ns, _ in s[1])):
             ns, b = statistics.median(ns for ns, _ in all_), all_[0][1]
-            how = "%.0f GB/s" % (b / max(ns, 1)) if not gs[0]["kind"] else "%.1f T products/s" % (size[0] * size[1] * size[2] * 512 / max(ns, 1) / 1000)
+            how = "%.0f GB/s" % (b / max(ns, 1)) if not gs[0]["kind"] else "%.1f T products/s" % (size[0] * size[1] * size[2] * tokens / max(ns, 1) / 1000)
             say("    %5d x %-5d %4.0f x  %8.1f us, %s%s" % (*size[:2], len(all_) / len(gs), ns / 1000, how, ", %d experts a token" % size[2] if size[2] > 1 else ""))
 
 
 def play(folder, path, a):
     global LIMIT, WHOLE
-    JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next or a.experts else "MEASURED: every run in exact mode wrote the right tokens"
+    JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next else "MEASURED: every run in exact mode wrote the right tokens"
     model, questions = ask.model_of(path)
-    if a.next and ask.converts(model):
-        JOB[4][0] = "MEASURED: every run in exact mode wrote the right tokens"
     questions = [q for name in NAMES for q in questions if q["name"] == name] * ask.ROUNDS
     need = ask.needed(model)
     free = ask.available()
@@ -214,12 +214,12 @@ def play(folder, path, a):
     if not ask.right_file(path, model):
         return 6
     if ask.mixture(model):
-        if a.kernels or a.tiles or a.next and not (ask.oss(model) or ask.converts(model)):
-            say("the kernels", "those under test are for the two Qwen 4B files, --next also for gpt-oss-20b and Qwen's 35Bs")
+        if a.kernels or a.tiles or a.next and not ask.oss(model):
+            say("the kernels", "those under test are for the two Qwen 4B files, --next also for gpt-oss-20b")
             return 8
         LIMIT, WHOLE = 150, 1200
-    if a.experts and not ask.blocks(model):
-        say("--experts", "that is for Gemma 4 26B-A4B, Qwen3.5-35B-A3B and Qwen3.6-35B-A3B")
+    if a.long and not ask.experts(model):
+        say("--long", "that is for a mixture of experts")
         return 8
     if a.ahead and "Lightning" not in model["file"]:
         say("--ahead", "that is for Nemotron 3.5 Lightning alone")
@@ -235,7 +235,8 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else BLOCKS if a.experts else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else KEEP if a.next and ask.converts(model) else NEXT if a.next else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, parts(model) if a.long else KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else NEXT if a.next else HOW,
+                    next(w for w in parts(model) if w[0] == ask.together(model, True)) if a.long else None)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -243,7 +244,8 @@ def play(folder, path, a):
                 os.remove(p)
 
 
-def runs(engine, path, prompts, profile, questions, clocks, ways):
+def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None):
+    """timed: which way gets the second clock, the fastest without it"""
     def go(how, *more):
         lines, t0 = [], time.time()
         status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *ask.rest(path, *more)], LIMIT, lines)
@@ -267,7 +269,8 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
             say("  " + kept)
         if how != ways[0][0] and (best is None or speed[0] * speed[1] > best[0]):
             best = speed[0] * speed[1], how, words
-    for how, words in (ways[0], best[1:]):        # the first way, and the fastest of the others
+    for how, words in (ways[0], timed or best[1:]):        # the first way, and the fastest of the others
+        longest = 2048 if how & ask.LONG else 512
         say("")
         say("with a clock on every launch: " + words)
         status, got, text, seen = go(how, profile)
@@ -280,7 +283,7 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
         floor = next((g for g in gs if g["n"] == 500), None)
         turns, at = [], next(i for i, g in enumerate(gs) if g is floor) + 1 if floor else 0
         for q in questions:                             # a prompt's chunks, then a graph for each token but the first
-            chunks = -(-len(q["ids"]) // 512)
+            chunks = -(-len(q["ids"]) // longest)
             turns.append((gs[at:at + chunks], gs[at + chunks:at + chunks + len(q["want"]) - 1]))
             at += chunks + len(q["want"]) - 1
         if not floor or at != len(gs) or len(LATE) > sum(g["n"] for g in gs) // 100 or not all(l[1] >= 0 for g in gs for l in g["launches"]):
@@ -290,10 +293,11 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
             return 4
         say("  a launch that does next to nothing: %.2f us" % statistics.median(l[1] / 1000 for l in floor["launches"][1:]))
         (_, short), (chunks, late) = turns[len(NAMES):]
-        table("  a prompt's chunk of 512 tokens", chunks[:3])
+        n = min(longest, len(questions[-1]["ids"]))
+        table("  a prompt's chunk of %d tokens" % n, chunks[:max(len(chunks) - 1, 1)][:3], n)
         table("  a token written", short)
         table("  a token written after the long prompt", late)
-        say("  the CPU, to record a chunk: %.0f us" % statistics.mean(g["cpu"] for g in chunks[1:3]))
+        say("  the CPU, to record a chunk: %.0f us" % statistics.mean(g["cpu"] for g in chunks[1:3] or chunks))
     return 0
 
 
@@ -303,7 +307,7 @@ def options(ap):
     one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
     one.add_argument("--tiles", action="store_true", help="fast mode as it was against the x86-64 engine's kernels and tiles")
     one.add_argument("--next", action="store_true", help="fast mode as it was against its newer kernels")
-    one.add_argument("--experts", action="store_true", help="fast mode against its own programs for a prompt's experts (Gemma 4 26B-A4B, Qwen3.5 and 3.6)")
+    one.add_argument("--long", action="store_true", help="what is under test for a mixture's prompts, each part alone and all of them")
     one.add_argument("--ahead", action="store_true", help="both modes, and with the experts' rows fetched ahead (Nemotron 3.5 Lightning)")
     one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 

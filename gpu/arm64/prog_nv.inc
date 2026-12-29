@@ -46,7 +46,6 @@
         .equ    STATE_BYTES, 16384
         .equ    S_IDS, 0x1000                   // the state block: the prompt's ids
         .equ    G_REC, 64                       // a graph's record (enc.s)
-        .equ    CHUNK, 512
 
 .macro  SETG    reg, sym                        // (x17 is lost)
         adrp    x17, \sym
@@ -55,6 +54,10 @@
 .macro  GETW    reg, sym
         adrp    x17, \sym
         ldr     \reg, [x17, :lo12:\sym]
+.endm
+.macro  CHUNKS  to, reg                         // reg, for each token of the longest chunk (x9 is lost)
+        GETW    w9, ops_ctx + OC_MAX_CHUNK
+        mul     \to, \reg, x9
 .endm
 .macro  FRAME   bytes=0                         // x19-x28, and BYTES at sp
         stp     x29, x30, [sp, #-96]!
@@ -1625,7 +1628,7 @@ buffers:
         ALLOC2  x24                             // (one of them is the scores, which nv_logits' caller reads)
         mov     x25, x0
         cbz     w23, 31f                        // kind 0: one buffer for both
-        lsl     x24, x24, #9                    // CHUNK rows
+        CHUNKS  x24, x24
         ALLOC   x24
 31:     LDRG    x9, g_big                       // the largest: derive's scratch
         cmp     x24, x9
@@ -1730,7 +1733,9 @@ buffers:
         fmov    s0, w23
         LADR    x0, g_xinv
         bl      init_rope_freqs
-        ALLOC2  #(CHUNK * 1024)                 // (set_state)
+        mov     x24, #1024                      // (set_state)
+        CHUNKS  x24, x24
+        ALLOC2  x24
         SETG    x0, g_angles
         SETG    x0, ops_ctx + OC_ROPE
         LADR    x9, g_rocs
@@ -1774,15 +1779,17 @@ buffers:
         cbnz    x9, 73f
         LDRG    x9, g_round
         cbz     x9, 73f
-        lsl     x21, x28, #9                    // fast mode's: int8 rows, their scales, a chunk's f16 rows
+        CHUNKS  x21, x28                        // fast mode's: int8 rows, their scales, a chunk's f16 rows
         ALLOC   x21
         str     x0, [x20, #OC_Q81]
         str     x0, [x20, #OC_Q8X]              // (Qwen3.5's names for the first two)
-        lsl     x21, x28, #6
+        CHUNKS  x21, x28
+        lsr     x21, x21, #3
         ALLOC   x21
         str     x0, [x20, #OC_Q81_DS]
         str     x0, [x20, #OC_Q8X_SC]
-        lsl     x21, x28, #10
+        CHUNKS  x21, x28
+        lsl     x21, x21, #1
         ALLOC   x21
         str     x0, [x20, #OC_F16P]
         LDRG    x9, g_next                      // Qwen3.5's delta rule 32 tokens at a time (fast.s, delta_wy)
@@ -1790,7 +1797,10 @@ buffers:
         GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    75f
-        ldr     x21, =WY_ROOM
+        GETW    w9, ops_ctx + OC_MAX_CHUNK
+        ldr     x21, =WY_ROOM                   // (for 512 tokens)
+        lsr     x9, x9, #9
+        mul     x21, x21, x9
         ALLOC   x21
         SETG    x0, g_wy
 75:     LDRG    x9, g_int8
@@ -1822,7 +1832,7 @@ buffers:
         LDRG    x10, g_nemo
         orr     x9, x9, x10
         cbz     x9, 72f
-73:     lsl     x21, x28, #9
+73:     CHUNKS  x21, x28
         SETG    x21, g_q8e_n
         ALLOC   x21
         str     x0, [x20, #OC_Q8E]
@@ -1855,7 +1865,9 @@ buffers:
         bl      moe_room
         LDRG    x9, g_q4                        // a chunk's rows of the n-gram table
         cbz     x9, 76f
-        ALLOC2  #(CHUNK * 32 * 128 * 4)
+        mov     x21, #(32 * 128 * 4)
+        CHUNKS  x21, x21
+        ALLOC2  x21
         bl      ple_room
 76:
         ALLOC2  #STATE_BYTES
@@ -1888,7 +1900,7 @@ nv_setup:
 11:     SETG    x9, ops_mode
         ldr     w9, [x19, #PH_FID]
         SETG    w9, ops_ctx + OC_FAM
-        mov     w9, #CHUNK
+        LDRG    x9, g_longest                   // (cards.s)
         SETG    w9, ops_ctx + OC_MAX_CHUNK
         mov     x22, #0                         // the file's architecture among the program's
 1:      ldr     w9, [x19, #PH_NARCH]
@@ -2176,7 +2188,7 @@ nv_prefill:
         mov     w20, w1
         mov     w25, w1
         LADR    x24, ops_ctx
-1:      mov     w21, #CHUNK
+1:      ldr     w21, [x24, #OC_MAX_CHUNK]
         cmp     w20, w21
         csel    w21, w20, w21, lo
         cmp     w21, #1                         // a last token alone: as the pack says

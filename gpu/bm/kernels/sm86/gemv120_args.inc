@@ -7,7 +7,7 @@
 
 %define FG_MOST     8                   ; rows of a warp at most
 
-; fg_on() -> ZF clear: fast mode on an RTX PRO 4500 (82 SMs), which has run these kernels and writes faster with them, or with the rows under
+; fg_on() -> ZF clear: fast mode on a card that takes these kernels by itself (cards120.inc), or with the rows under
 ; test (TIE_FAST=t).  Not on a DGX Spark's GPU, whose launches are gpu/arm64's, nor in confidential mode, where no card has run them
 fg_on:
     push rax
@@ -21,8 +21,8 @@ fg_on:
     mov al,1
     test dword [rel ops_mode],PM_FTEST
     jnz .r
-    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
-    sete al
+    CARD CARD_TOKEN
+    setnz al
 .r: test eax,eax
     pop rax
     ret

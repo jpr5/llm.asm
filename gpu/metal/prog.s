@@ -598,7 +598,10 @@ eval:
         LADR    x0, g_m
         ldr     x0, [x0, #M_CTX]
         cbz     x1, .Lpush
-        add     x1, x1, #(CHUNK - 2)            // w - 1 + the chunk, up to a power of two
+        LADR    x2, ops_ctx                     // w - 1 + the longest chunk, up to a power of two
+        ldr     w2, [x2, #OC_MAX_CHUNK]
+        add     x1, x1, x2
+        sub     x1, x1, #2
         clz     x2, x1
         neg     x2, x2                          // (64 less the zeros in front; no bit: 1)
         mov     x3, #1

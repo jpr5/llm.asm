@@ -543,6 +543,12 @@
 %define XATT_MOST       116508  ; slots at most: 256 MiB
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
+; what of fast mode's own programs a Blackwell card takes by itself (cards120.inc)
+%define CARD_OSS        1               ; gpt-oss's programs for a prompt's experts and Q8_0 matrices (moe_fast_args.inc)
+%define CARD_EXPERTS    2               ; those for experts in 4 and 5 bits: Gemma 4, Qwen3.5, 3.6 and Qwen4 (the same)
+%define CARD_ATT8       4               ; the mixtures' attention and delta rule on 8-bit products (read120_args.inc)
+%define CARD_TOKEN      8               ; one token's Q4_K products (gemv120_args.inc)
+%define CARD_KEEP       16              ; a DGX Spark's: the experts' converted rows kept beside the model (gpu/arm64/moe.s)
 %define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 %ifdef OPS_DRAFT
 %define OPS_BIG                    ; a build that has such chunks: sm86, and sm120 (ops_sm120.sh)

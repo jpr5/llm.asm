@@ -97,7 +97,17 @@ them.  It keeps as many matrices as fit into the memory that is free after the m
 in exact mode, because the rows are the same.  No Spark has run it.
 
 8,192 more, so 8243, is fast mode with programs of its own for the experts of a prompt in Q4_K and Q5_K, as gpt-oss's: Gemma 4 26B-A4B's (its dense
-Q8_0 matrices too), Qwen3.5-35B-A3B's and Qwen3.6-35B-A3B's ([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  No Spark has run them.
+Q8_0 matrices too), Qwen3.5-35B-A3B's and Qwen3.6-35B-A3B's, and Qwen4's in IQ4_XS ([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  No Spark has run them.
+
+16,384 more, so 16419 or 16435, is under test for every mixture, in both modes: a prompt in chunks of up to 2,048 tokens and not of 512.  Of 512 tokens an
+expert of Qwen3.6's 256 gets 16 on average, and its tiles have room for 64.  With four times as many they are fuller, and its rows are read and converted
+once for all of them.  The answers are the same in exact mode.  No Spark has run it.
+
+For Qwen3.5-35B-A3B and Qwen3.6-35B-A3B 64 more is the newer attention and delta rule of the dense files, under test too.  All of it at once is 20515 in
+exact mode, and in fast mode 28787 for those two, 28723 for Qwen4 and 24627 for Gemma.
+
+What a card takes without HOW is its row in [cards120.inc](../bm/runtime/ops/cards120.inc), one table for this engine and the x86-64 one (`cards.s`).
+The kernels are the same for all cards.
 
 256 more, under test: the rows of a prompt's experts are fetched ahead into the GPU's L2 cache (`moe.s`).  For Nemotron in both modes, and
 with 8,192 for the programs above, so 8499.  No Spark has run it.

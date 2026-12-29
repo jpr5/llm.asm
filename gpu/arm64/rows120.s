@@ -1530,4 +1530,12 @@ pack_layouts:
         .quad   cv_q4kb
 pack_layouts_end:
 pack_hold_ops:  .word 0x48002064
+// Blackwell's cards (cards120.inc): SMs, tokens of a mixture's prompt at once, CARD_*
+        .include "ops.inc"
+        .balign 4
+        .globl  cards120
+cards120:
+        .word   82, 2048, CARD_OSS | CARD_EXPERTS | CARD_ATT8 | CARD_TOKEN          // RTX PRO 4500
+        .word   48, 512, CARD_OSS          // DGX Spark
+        .word   0, 0, 0
         .section .note.GNU-stack, "", %progbits

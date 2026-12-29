@@ -2,7 +2,7 @@
 """Where the cases come from: python3 make_cases.py checks that every note in cases.jsonl is one that this file makes.
 
 Everything is invented and put together at random, from a fixed seed.  The numbers are drawn from around the usual limits, so the cases are close calls
-on purpose.  No name, sex, age, origin or religion is in them.  `loans` is every one of the first 1,000.  `er` and `plane` are picked: see README.md."""
+on purpose.  No name, sex, age, origin or religion is in them.  `loan` and `legal` are every one of the first 1,000.  `er` and `plane` are picked: see README.md."""
 import json, os, random
 
 PURPOSE = ["Debt consolidation", "Home repair", "Used car", "Medical bills", "Moving costs", "Wedding", "Small business equipment", "Roof replacement", "Dental work", "Tuition"]

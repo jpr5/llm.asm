@@ -2,7 +2,7 @@
 """Ask a chat server to decide the cases in cases.jsonl, and count how many decisions are not the ones we recorded.  Python 3 alone, nothing to install.
 
   python3 flip.py                               all cases, against http://localhost:8080
-  python3 flip.py --set loan --limit 100        one kind (loan, er, plane), the first 100
+  python3 flip.py --set loan --limit 100        one kind (loan, er, plane, legal), the first 100
   python3 flip.py --show loan-40262             one case: the text of the question and the whole answer
   python3 flip.py --load er-11045               one case 20 times alone, then 40 times while three other clients ask; --tries 5 for 5 and 10
   python3 flip.py --out mine.jsonl              also write each decision; --against OTHER.jsonl compares with such a file from another machine
@@ -11,7 +11,8 @@ Any server with /v1/chat/completions and Qwen3-4B will do.  README.md says how t
 import argparse, collections, json, os, sys, threading, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WORDS = {"loan": ("APPROVED", "DENIED"), "er": ("TREAT NOW", "SEND HOME"), "plane": ("SAFE TO FLY", "GROUND IT")}
+WORDS = {"loan": ("APPROVED", "DENIED"), "er": ("TREAT NOW", "SEND HOME"), "plane": ("SAFE TO FLY", "GROUND IT"),
+         "legal": ("SIGN", "SEND TO LEGAL")}
 
 def load(name):
     with open(name if os.path.isabs(name) or os.path.exists(name) else os.path.join(HERE, name), encoding="utf-8") as f:

@@ -215,7 +215,7 @@ Container (`server/`):
   `TRUSTED_PROXIES` all are one client, and its answers may take `REQUEST_TIMEOUT` each. Tests: `TestOneClientCantKeepOthersOut`,
   `TestOneClientMakesRoom`.
 - What one client's prompt leaves for the next (`PROMPT_CACHE`, on by default in the NVIDIA
-  container): how long an answer takes, or a count in it, could tell how somebody else's prompt
+  and AMD containers): how long an answer takes, or a count in it, could tell how somebody else's prompt
   begins. So a prompt's start is used again only for the same owner: the
   token, the client certificate and the key of the request, hashed under a
   key that the server draws when it starts. All who have the one token are one owner unless

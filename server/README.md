@@ -622,8 +622,8 @@ limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
 ### The next message of a chat
 
-A chat sends its whole history with every message.  The NVIDIA container reads
-only what is new, without anything in the request: it keeps what the last
+A chat sends its whole history with every message.  The NVIDIA and AMD containers read
+only what is new, without anything in the request: they keep what the last
 prompt left in the card's memory, and the next one goes on where the two part.
 
 - The answer is the same as from a prompt read whole, byte for byte, in fast and in exact
@@ -639,7 +639,7 @@ prompt left in the card's memory, and the next one goes on where the two part.
 - Qwen3.5, 3.6, 3.8, Qwen4 and Nemotron go on from a copy that the engine keeps
   on the card (A10G, L4, L40S), with one slot only.  With little memory left beside the context there are
   fewer copies or none, and the whole prompt is read.
-- The CPU engines, Macs, the AMD container and the no-OS images read every prompt whole.
+- The CPU engines, Macs and the no-OS images read every prompt whole.
 - `Cache-Control: no-cache` in the request's header has the whole prompt read;
   `tie replay` sends it.
 - Nothing is kept past the engine: after a restart every prompt is read whole.

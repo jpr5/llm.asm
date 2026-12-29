@@ -97,7 +97,7 @@
     <h2 id="h-start">Where it started</h2>
     <p>In November 2026, a developer who goes by <a href="https://github.com/alesha-pro">alesha-pro</a> published <a href="https://github.com/alesha-pro/llm.asm">llm.asm</a>: a working language model engine written in x86-64 assembly, with no C library, no Python and no framework underneath. It even came with an experimental image that booted straight into the model, with no operating system.</p>
     <p>It only ran on x86 chips. So the first thing I did was write an ARM engine, by hand, in ARM assembly, for the chips in AWS Graviton servers and Apple's Macs. I built it to give the same answers as the original, byte for byte, and it does.</p>
-    <p>When two very different chips agree on every byte, you can check an AI's work. And when the whole thing is small enough to read, a security team can review it, which nobody can do with the usual stack of Linux, Python, GPU drivers and a few hundred packages.</p>
+    <p>When two very different chips agree on every byte, you can check an AI's work. And the less there is, the less a security team has to review. The usual stack is Linux, Python, GPU drivers and a few hundred packages. This leaves nearly all of it out.</p>
     <p>llm.asm proved the engine could be that small. I wanted to find out if it could be something a bank or a hospital would approve.</p>
     <p>So the two projects went in different directions. <strong>llm.asm goes down into the machine:</strong> a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel. <strong>TIE goes out onto the network:</strong> a model that runs as a service, in your cloud or your containers, that other systems call and your security team signs off on. And it's faster than llama.cpp. If you find a case where it isn't, that's a bug, and we'll fix it.</p>
   </div>
@@ -141,7 +141,7 @@
       </div>
       <div>
         <dt>Cloud images with no operating system</dt>
-        <dd>Boot code, network drivers, TCP/IP and a web server for AWS, Azure and Google Cloud. With the engine, the CPU image is about 150,000 lines, HTTPS included.</dd>
+        <dd>Boot code, network drivers, TCP/IP and a web server for AWS, Azure and Google Cloud. With the engine and HTTPS, the CPU image is under 1 MB.</dd>
       </div>
       <div>
         <dt>A server your apps already know how to call</dt>

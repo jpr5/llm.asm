@@ -5,12 +5,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TIE, the Trusted Inference Engine: AI built to pass security review</title>
-<meta name="description" content="TIE runs open models in a stack built to get through security and compliance review: small enough to read in full, no operating system, externally audited, and the same answer every time in exact mode. Self-hosted: in your own network, on servers you already have, with no per-token bill.">
+<meta name="description" content="TIE runs open models in a stack built to get through security and compliance review: the smallest surface possible, no operating system, externally audited, and the same answer every time in exact mode. Self-hosted: in your own network, on servers you already have, with no per-token bill.">
 <meta name="theme-color" content="#f9fafd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#13131c" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="TIE, the Trusted Inference Engine: AI built to pass security review">
-<meta property="og:description" content="Open models in a stack small enough for your security team to read in full: no operating system, externally audited, and the same answer every time in exact mode. Self-hosted: in your own network, on servers you already have.">
+<meta property="og:description" content="Open models on the smallest surface possible: no operating system, externally audited, and the same answer every time in exact mode. Self-hosted: in your own network, on servers you already have.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/">
@@ -74,7 +74,7 @@
   <div class="wrap hero-grid">
     <div class="hero-copy">
       <h1 id="h-hero">AI built to pass security&nbsp;review.</h1>
-      <p class="lede">TIE runs open models in a stack small enough for your security team to read in full, with no operating system to secure. It's externally audited and can give the same answer every time. And it's self&#8209;hosted: it runs in your own network, on servers you already have, with no per&#8209;token bill.</p>
+      <p class="lede">TIE runs open models on the smallest surface possible, with no operating system to secure. There's less to review, less to patch and less to attack. It's externally audited and can give the same answer every time. And it's self&#8209;hosted: it runs in your own network, on servers you already have, with no per&#8209;token bill.</p>
       <p class="actions">
         <a class="btn btn-primary" href="#start">Get Started</a>
         <a class="btn btn-quiet" href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">Talk to us about a security review</a>
@@ -129,7 +129,7 @@
         <p class="verdict pre" role="status">Identical on every machine. Replayable for any audit.</p>
         <dl class="locks">
           <div><dt>Shell or SSH access</dt><dd>None</dd></div>
-          <div><dt>Audited stack</dt><dd>About 150,000 lines</dd></div>
+          <div><dt>Whole system</dt><dd>Under 1 MB</dd></div>
           <div><dt>Model verified</dt><dd>Qwen3-4B</dd></div>
         </dl>
         <p class="audit-out">Sent outside your network: <strong>0 bytes</strong></p>
@@ -168,7 +168,7 @@
     <div class="why-grid">
       <div class="why-item">
         <h3>A stack your security team can approve</h3>
-        <p>No operating system, no GPU drivers in the CPU image, about 150,000 lines, and externally audited. That matters when the data is regulated. <a href="#trust">What's in it</a></p>
+        <p>The smallest surface possible, no operating system, and externally audited. That matters when the data is regulated. <a href="#trust">What's in it</a></p>
       </div>
       <div class="why-item">
         <h3>The same answer on any hardware</h3>
@@ -185,13 +185,15 @@
 <section id="trust" aria-labelledby="h-trust">
   <div class="wrap split">
     <div class="prose">
-      <h2 id="h-trust">A security surface small enough to audit</h2>
-      <p>The whole image, the AI engine plus everything it needs to boot and reach the network, is about 150,000 lines. Your security team can read all of it.</p>
+      <h2 id="h-trust">The smallest surface possible</h2>
+      <p>Everything you run is something your team has to review, patch and defend. So TIE leaves out the operating system, the packages and the remote access. What remains is under 1 MB on a CPU server, where a typical model server installs 857 MB.</p>
       <p class="audited">Externally audited for security hardening.</p>
     </div>
     <dl class="claims">
       <dt>Nothing to log into</dt>
       <dd>No operating system, no shell, no remote login, no second program running. You update it by replacing the image.</dd>
+      <dt>Encryption the industry already trusts</dt>
+      <dd>We don't write our own. One component was audited by the security firm Cure53, and 1Password and the financial technology company FIS use it. The other is mathematically verified, and it's built into Firefox and the Linux kernel. <a href="/developers/#secure">The details</a></dd>
       <dt>Your data stays put</dt>
       <dd>No outside service is involved. Prompts and answers stay on your machines, and the server works with no internet connection at all.</dd>
       <dt>Proof of what's running</dt>
@@ -214,7 +216,7 @@
       <dt>The full source</dt>
       <dd>TIE is open source under the MIT license. Every line of ours is on GitHub. On NVIDIA GPUs, NVIDIA's closed firmware runs too. <a href="https://github.com/jpr5/llm.asm">The source</a></dd>
       <dt>How much there is</dt>
-      <dd>About 150,000 lines for the whole image: the AI engine, HTTPS and everything it needs to boot and reach the network. Your team can count them in the source.</dd>
+      <dd>Under 1 MB for a CPU server, 9 MB with an NVIDIA GPU. That's the whole system, model aside: the AI engine, encryption and everything it needs to start and reach the network. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SIZE.md">How we measured</a></dd>
       <dt>The external audit</dt>
       <dd>TIE has been externally audited for security hardening, and it will keep being audited as it changes. Talk to us for the details.</dd>
       <dt>Attestation: proof at run time</dt>
@@ -291,7 +293,7 @@
           <dt>No GPU required</dt>
           <dd>It runs on the servers you already have and have already approved, on-premises or air-gapped, with no internet connection needed. If you want a GPU, it also runs on NVIDIA cards on AWS and Google Cloud, and on Apple Silicon Macs. <a href="#roadmap">Roadmap</a></dd>
           <dt>A stack your security team can approve</dt>
-          <dd>About 150,000 lines, no operating system, nothing to log into, externally audited. <a href="#trust">What's in it</a></dd>
+          <dd>The smallest surface possible: no operating system, nothing to log into, externally audited. <a href="#trust">What's in it</a></dd>
           <dt>Replay for audit</dt>
           <dd>Any past decision reproduces exactly, months later, for an auditor or a dispute. <a href="#proof">How it's checked</a></dd>
           <dt>Proof of what's running</dt>

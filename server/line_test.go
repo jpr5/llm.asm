@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -167,5 +168,106 @@ func TestQueueMemoryBounded(t *testing.T) {
 			hold()
 			wg.Wait()
 		}
+	}
+}
+
+// A stream that waits gets its head and comments; one that can be refused by then gets a status, and so does everything that
+// isn't a stream. What happens afterwards is an event.
+func TestSignOfLife(t *testing.T) {
+	hold := make(chan struct{})
+	f := newFake("a", "b")
+	f.hold = hold
+	s, ts := newTestServer(t, f, func(c *Config) { c.QueueSize, c.RequestTimeout = 8, 20*time.Second })
+	s.queue.signAfter, s.queue.signEvery = 200*time.Millisecond, 100*time.Millisecond
+	const body = `{"messages":[{"role":"user","content":"hi"}]`
+	ask := func(more string) (*http.Response, *bufio.Reader) {
+		resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(body+more+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp, bufio.NewReader(resp.Body)
+	}
+	take := func() func() {
+		rel, err := s.queue.AcquireFor(context.Background(), "somebody else")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rel
+	}
+	close(hold)
+	// it waits, sees comments, and has its whole answer
+	rel := take()
+	t0 := time.Now()
+	resp, r := ask(`,"stream":true`)
+	if d := time.Since(t0); resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" || d < 150*time.Millisecond {
+		t.Fatalf("%d %v after %v", resp.StatusCode, resp.Header, d)
+	}
+	for range 3 {
+		if l, err := r.ReadString('\n'); l != ": waiting\n" || err != nil {
+			t.Fatalf("%q %v", l, err)
+		}
+		r.ReadString('\n')
+	}
+	rel()
+	b, _ := io.ReadAll(r)
+	if text := string(b); strings.Count(text, `"role":"assistant"`) != 1 || !strings.Contains(text, `"content":"a"`) || !strings.Contains(text, `"content":"b"`) ||
+		!strings.Contains(text, `"finish_reason":"stop"`) || !strings.HasSuffix(text, "data: [DONE]\n\n") {
+		t.Errorf("%s", text)
+	}
+	// no stream, a schema, a receipt: nothing before the engine has it
+	for _, more := range []string{"", `,"stream":true,"response_format":{"type":"json_object"}`} {
+		rel = take()
+		got := make(chan int, 1)
+		go func() { resp, _ := ask(more); got <- resp.StatusCode }()
+		select {
+		case c := <-got:
+			t.Errorf("%s: %d while it waits", more, c)
+		case <-time.After(500 * time.Millisecond):
+		}
+		rel()
+		if c := <-got; c != 200 {
+			t.Errorf("%s: %d", more, c)
+		}
+	}
+	// the engine has gone by then: a status
+	rel = take()
+	f.ready.Store(true)
+	time.AfterFunc(100*time.Millisecond, func() { f.ready.Store(false) })
+	if resp, _ = ask(`,"stream":true`); resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("without an engine: %d %v", resp.StatusCode, resp.Header)
+	}
+	f.ready.Store(true)
+	// the queue is full: at once, with its status
+	s.queue.mu.Lock()
+	s.queue.max = 0
+	s.queue.mu.Unlock()
+	if resp, _ = ask(`,"stream":true`); resp.StatusCode != 503 {
+		t.Errorf("a full queue: %d", resp.StatusCode)
+	}
+	s.queue.mu.Lock()
+	s.queue.max = 8
+	s.queue.mu.Unlock()
+	// its time is over after the head: an event, and the end
+	s.cfg.RequestTimeout = 400 * time.Millisecond
+	resp, r = ask(`,"stream":true`)
+	b, _ = io.ReadAll(r)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"code":"timeout"`) || !strings.HasSuffix(string(b), "data: [DONE]\n\n") {
+		t.Errorf("%d %s", resp.StatusCode, b)
+	}
+	// a client that goes leaves the line
+	s.cfg.RequestTimeout = 20 * time.Second
+	resp, r = ask(`,"stream":true`)
+	r.ReadString('\n')
+	resp.Body.Close()
+	for i := 0; s.queue.Depth() != 0; i++ {
+		if i == 500 {
+			t.Fatal("it still waits")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rel()
+	if s.queue.InFlight() != 0 {
+		t.Error("something runs")
 	}
 }

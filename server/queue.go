@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 var (
@@ -32,6 +33,8 @@ type Queue struct {
 	waiters  list.List // of *waiter, oldest first
 	clients  map[string]*share
 	turn     uint64 // of the request that ran last
+
+	signAfter, signEvery time.Duration // line.go's
 }
 
 // share is what one client has in the queue.
@@ -51,7 +54,7 @@ func NewQueue(max int) *Queue { return NewQueueSlots(max, 1) }
 
 // NewQueueSlots: a queue in front of slots workers.
 func NewQueueSlots(waiting, slots int) *Queue {
-	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}}
+	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}, signAfter: signAfter, signEvery: signEvery}
 }
 
 // limit is the number of requests that may run; q.mu held.
@@ -70,6 +73,12 @@ func (q *Queue) Acquire(ctx context.Context) (func(), error) { return q.AcquireF
 // waits) or ctx ends (ctx.Err()). On success the caller must call the returned release
 // exactly once.
 func (q *Queue) AcquireFor(ctx context.Context, who string) (func(), error) {
+	return q.AcquireSign(ctx, who, nil)
+}
+
+// AcquireSign is AcquireFor that calls sign while the request waits, after signAfter and then
+// every signEvery; its error ends the waiting.
+func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) (func(), error) {
 	q.mu.Lock()
 	if q.busy < q.limit() && q.waiters.Len() == 0 {
 		q.run(q.share(who))
@@ -88,26 +97,40 @@ func (q *Queue) AcquireFor(ctx context.Context, who string) (func(), error) {
 	e := q.waiters.PushBack(w)
 	q.share(who).waiting++
 	q.mu.Unlock()
-	select {
-	case <-w.ch:
-		if w.err != nil {
-			return nil, w.err
-		}
-		return q.releaseOnce(who), nil
-	case <-ctx.Done():
-		q.mu.Lock()
-		if w.out && w.err == nil { // handed over just as ctx ended: pass it on
-			q.mu.Unlock()
-			q.release(who)
-		} else {
-			if !w.out {
-				q.leave(e)
-				q.forget()
-			}
-			q.mu.Unlock()
-		}
-		return nil, ctx.Err()
+	var signs *time.Timer
+	var tick <-chan time.Time
+	if sign != nil {
+		signs = time.NewTimer(q.signAfter)
+		defer signs.Stop()
+		tick = signs.C
 	}
+	var gone error // sign's
+	for gone == nil {
+		select {
+		case <-w.ch:
+			if w.err != nil {
+				return nil, w.err
+			}
+			return q.releaseOnce(who), nil
+		case <-tick:
+			gone = sign()
+			signs.Reset(q.signEvery)
+		case <-ctx.Done():
+			gone = ctx.Err()
+		}
+	}
+	q.mu.Lock()
+	if w.out && w.err == nil { // handed over just as it left: pass it on
+		q.mu.Unlock()
+		q.release(who)
+	} else {
+		if !w.out {
+			q.leave(e)
+			q.forget()
+		}
+		q.mu.Unlock()
+	}
+	return nil, gone
 }
 
 // share is the client's, made when it has none; q.mu held.

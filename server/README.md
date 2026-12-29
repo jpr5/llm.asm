@@ -555,6 +555,14 @@ and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TI
 restarted, and so is an engine that does not take a request frame from its
 input within that time.
 
+**While a stream waits its client sees that somebody is there:** after 10 seconds in line it gets the
+stream's head (200) and a comment, `: waiting`, and the next comments every 15 seconds. Clients of
+server-sent events pass over comments; OpenAI's libraries for Python and Node do. So proxies don't take the
+connection for dead. What goes wrong after that comes as an error event in the stream, no longer as a status: a request that has
+to go because others wait (429 `rate_limited`), or whose time in line is over (504 `timeout`). What can be refused
+before is refused with its status. Requests with `response_format`, `tools` with schemas or a receipt get no head early, since the
+engine can still refuse them, and answers in one piece can't show anything.
+
 A client that stops reading its answer does not keep the engine. The engine
 is released as soon as it finishes generating: a streamed answer goes through
 a buffer that a separate writer drains, and a complete answer is written after

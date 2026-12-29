@@ -19,8 +19,8 @@ name: GPU AMIs
 #
 # Needs, in the release account: the role DIST_AMI_ROLE_ARN allowed to start
 # the instance types below (its statement BootRunInstance names them), and an
-# on-demand G and VT instance quota (vCPUs, ec2 L-DB2E81BA) of at least 8 in
-# us-west-2 (g7 and g7e have 8 vCPUs, the others 4; the boots run one at a time).
+# on-demand G and VT instance quota (vCPUs, ec2 L-DB2E81BA) of at least 40 in
+# us-west-2 (g7 and g7e have 8 vCPUs, the others 4; five boots run at once).
 on:
   workflow_dispatch:
     inputs:
@@ -143,7 +143,7 @@ jobs:
       id-token: write      # the role for the AMIs
     strategy:
       fail-fast: false
-      max-parallel: 1      # one GPU instance at a time (the account's G quota)
+      max-parallel: 5      # at most 40 vCPUs of the account's G quota
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.boot) }}
     env:

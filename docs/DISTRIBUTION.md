@@ -1291,7 +1291,7 @@ signed (with a key made for it) and verified both of its images there, each in a
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
 `nvidia-ad10x`, g7.2xlarge and g7e.2xlarge for `nvidia-gb20x`, of those only the ones that `scripts/dist/gpu-instances.tsv` names, if the row
-has a line there; one at a time, on-demand, terminated whatever happens) and
+has a line there; five at a time, on-demand, terminated whatever happens) and
 waits for the row's `smoke.sh` answer.  Then the instance has to prove with
 NitroTPM that it runs this release's image, model and settings (`tie verify`
 with the release's `IMAGE.img.expect.json`); one that can't counts as failed.

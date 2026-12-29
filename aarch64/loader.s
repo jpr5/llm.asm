@@ -854,7 +854,7 @@ model_load:
         ldr     x0, [x25, #IT_OFF]
         ldr     x1, [x25, #IT_SRC]
         cmp     x1, #LD_SCRATCH_BYTES
-        b.hi    .Lml_err_range
+        b.hi    .Lml_err_wide
         bl      ld_read
         cbnz    x0, .Lml_err_read
         ldp     x2, x9, [x25, #IT_POS]
@@ -1157,6 +1157,9 @@ model_load:
         b       .Lml_err_shape
 .Lml_err_read:
         ADDR    x0, ld_e_read
+        b       .Lml_err_shape
+.Lml_err_wide:
+        ADDR    x0, ld_e_wide
         b       .Lml_err_shape
 .Lml_err_range:
         ADDR    x0, me_range
@@ -1669,6 +1672,7 @@ ld_linux_map:
         .section .rodata
 ld_e_overlap:   .asciz "error: tensors in the model file overlap\n"
 ld_e_mem:       .asciz "error: not enough memory for the model\n"
+ld_e_wide:      .asciz "error: a table that is converted while it is read has more than 8 MiB, the most that the ARM64 engine takes\n"
 ld_e_read:      .asciz "error: cannot read the model file\n"
         .balign 8
 ld_linux_ops:

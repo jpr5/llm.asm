@@ -42,7 +42,8 @@ const (
 	notifyVA = 0x1050000000 // 1 MiB apart
 	bellVA   = 0x1060000000 // the doorbells, for the GPU
 
-	entries = 512
+	entries     = 512
+	pushbuffers = 16 // of a channel, one after the other
 
 	// shared memory
 	oSecQueue = 0x0
@@ -65,6 +66,7 @@ const (
 	stride = 0x20000
 
 	oSetup = 0x80000 // a semaphore
+	oTaken = 0x80100 // how much the message channel has done
 
 	// the launch page
 	pArgs   = 0x260 // the kernel's arguments: {u64 out, u32 add}
@@ -205,7 +207,7 @@ func (q *queue) end(put uint32) error {
 // add puts the pushbuffer, its queue entry and the queue's new end into what
 // the security engine will do next.
 func (q *queue) add(s *gpucc.Stream) error {
-	pb := q.base + oPush + 4096*uint64(q.put%16)
+	pb := q.base + oPush + 4096*uint64(q.put%pushbuffers)
 	if err := q.e.in(pb, s.B); err != nil {
 		return err
 	}
@@ -214,6 +216,14 @@ func (q *queue) add(s *gpucc.Stream) error {
 
 // entry is add for n bytes of pushbuffer that are in protected memory.
 func (q *queue) entry(pb uint64, n int) error {
+	if err := q.slot(pb, n); err != nil {
+		return err
+	}
+	return q.end(q.put)
+}
+
+// slot is entry without the queue's new end: the card does not look at it, whoever rings, before put is there.
+func (q *queue) slot(pb uint64, n int) error {
 	ent := gpucc.GPEntry(pb, n)
 	var two [16]byte // the engine writes 16 bytes at a time
 	if q.put&1 == 0 {
@@ -227,7 +237,7 @@ func (q *queue) entry(pb uint64, n int) error {
 		return err
 	}
 	q.put = (q.put + 1) % entries
-	return q.end(q.put)
+	return nil
 }
 
 func (q *queue) submit(s *gpucc.Stream) error {

@@ -29,12 +29,12 @@ A64, X86 = "aarch64/baremetal/platform", "x86/baremetal/platform"
 LAYERS = {
     "engine, for every model": {
         "aarch64": """main.s transformer.s loader.s gguf.s tokenizer.s pretok.s unicode.inc math.s matmul.s mmdual.s threads.s
-            syscalls.s constants.inc state.inc chat.inc q8il.inc q8sel.inc q4.inc q40.inc q4ck.inc q4cm.inc q4g.inc q4il.inc
+            syscalls.s constants.inc state.inc chat.inc jgfind.inc q8il.inc q8sel.inc q4.inc q40.inc q4ck.inc q4cm.inc q4g.inc q4il.inc
             q4kb.inc q4kp.inc q4kpm.inc q4kq8.inc q6k.inc mx.inc nv.inc""",
         "aarch64/baremetal/engine": "asmllm.s linux_abi.s",
         "01-qwen3-inference": "main.asm",
         "shared": """transformer.asm gguf.asm tokenizer.asm pretok.asm unicode.inc math.asm matmul.asm threads.asm syscalls.asm
-            constants.inc isa.inc state.inc wproto.inc pick.inc pickrec.inc chat.inc model_rules.inc iq3s_grid.inc ht_runs.inc matmul_fast.inc
+            constants.inc isa.inc state.inc wproto.inc pick.inc pickrec.inc chat.inc jgfind.inc model_rules.inc iq3s_grid.inc ht_runs.inc matmul_fast.inc
             matmul_mx.inc matmul_nv.inc matmul_q40.inc matmul_q4g.inc matmul_q4k1v.inc matmul_q4k8.inc matmul_q4ka.inc
             matmul_q4kf.inc matmul_q4kf2.inc matmul_q4kfa.inc matmul_q4kv.inc matmul_q4x.inc matmul_q6k.inc matmul_q8e.inc
             q4ksel.inc""",
@@ -47,10 +47,10 @@ LAYERS = {
     # with PCI, Hyper-V's bus, the model check, the watchdog and the prompt on the serial console
     "boot and hardware": {
         A64: """pe.s efi.s cfg.s util.s acpi.s console.s kernel.s mmu.s smp.s main.s boot.s power.s pci.s smmu.s hv_call.s vmbus.s
-            hv_ic.s verify.s parts.s watchdog.s bm.inc hv.inc""",
+            hv_ic.s verify.s parts.s watchdog.s bm.inc hv.inc date.inc""",
         X86: """efi.asm cfg.asm util.asm acpi.asm console.asm kernel.asm mmu.asm clock.asm clock_pick.asm clock_src.inc smp.asm
             boot.asm main.asm pci.asm pci_assign.asm hv_call.asm vmbus.asm hv_ic.asm power.asm verify.asm parts.asm watchdog.asm
-            bm.inc hv.inc"""},
+            bm.inc hv.inc date.inc"""},
     # the cards, TCP/IP, and the clouds' metadata
     "network": {
         A64: "nic.s virtio_net.s ena.s ena_mmio.s gvnic.s gvnic_mmio.s netvsc.s net.s tcp.s siphash.s metadata.s",

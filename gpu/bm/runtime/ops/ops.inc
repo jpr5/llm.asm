@@ -546,6 +546,7 @@
 %define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 %ifdef OPS_DRAFT
 %define OPS_BIG                    ; a build that has such chunks: sm86, and sm120 (ops_sm120.sh)
+%define OPS_KEEP                   ; ... and that keeps the experts' rows of exact mode (prog.asm keep_rows): the same two
 %endif
 
 ; graph kinds (ops_begin): carveout and prefetch defaults of their launches

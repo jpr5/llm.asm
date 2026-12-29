@@ -27,12 +27,20 @@ EROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot4, 0,
 EROW OP_MATMUL, WT_Q4_K, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot, 0, k_x_dot_q4kg, 48, 0x400, 32, 1, a_x35_dot, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q4_K, LQ4, ONE, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_mv_q4k, 72, 0x400, 128, 1, a_x35_glu1, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q4_K, LQ4, MANY, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub, 0, k_x_mm_q4k, 216, 0x400, 128, 1, a_x35_glub, 0, 0, 0
+%ifdef SASS_SM120
+EROW OP_CONV_L2, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_conv4_nb, 0, k_x_conv35_4, 72, 0x400, 128, 1, a_x35_conv4, 0, 0, 0
+EROW OP_GATED_NORM, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_gnorm4_nb, 0, k_x_gnorm35_4, 72, 0x400, 128, 1, a_x35_gnorm4, 0, 0, 0
+%endif
 EROW OP_CONV_L2, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_conv, 0, k_x_conv35, 72, 0x400, 32, 1, a_x35_conv, 0, 0, 0
 EROW OP_DELTA,  WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_delta, 0, k_x_gate35, 104, 0x400, 32, 1, a_x35_delta, 0, 0, 0
 EROW OP_GATED_NORM, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_gnorm, 0, k_x_gnorm35, 72, 0x400, 32, 1, a_x35_gnorm, 0, 0, 0
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_rope, 0, k_x_rope35, 88, 0x400, 32, 1, a_x35_rope, 0, 0, 0
 ; groups of 4, 6, 7 and 8: 4 tokens a CTA; one token, a CTA a chunk of 512 positions
-%ifndef SASS_SM120
+%ifdef SASS_SM120
+%ifndef XAC_OFF                         ; (to compare it on a card)
+EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_r_nb, 0, k_x_attn35_r, 254, 0x18000, 128, 1, a_x35_attn_r, 0, 26, 0
+%endif
+%else
 ; a warp eight queries, whatever the group: K and V once for 32 (exact_attnc.inc; on the GPUs that have run it: x_new), or once a warp (exact_attn35q.inc)
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_r_n, 0, k_x_attn35_r, 254, 0x18000, 128, 1, a_x35_attn_r, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_q, 0, k_x_attn35_q, 248, 0x16100, 128, 1, a_x35_attn_q, 0, 26, 0

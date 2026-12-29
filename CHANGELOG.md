@@ -2,6 +2,13 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+**Faster**
+- **Exact mode reads prompts faster on an NVIDIA RTX PRO 4500 Blackwell** with Gemma 4 26B-A4B (UD-Q4_K_M), Qwen3.5-35B-A3B (Q4_K_M) and Qwen3.6-35B-A3B (UD-Q4_K_M).  The answers are the same, byte for byte.  With
+  Qwen's two the engine uses free memory of the card, about 7 GiB, for converted weights.  If something else needs it, limit it with `TIE_KEEP_MB`; 0 leaves it all free
+  ([docs](docs/GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
+
 ## v0.9.1 (December 28, 2026)
 
 **Before you upgrade**

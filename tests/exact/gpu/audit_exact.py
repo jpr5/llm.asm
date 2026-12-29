@@ -7,7 +7,7 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
     cycles to a guard or select) against its first reader on every path from
     its producer (fall-through and branch targets), over the whole image
-  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_x4 and test_x4i's cases, plus k_x_copy, (--only: test_xgemma,
+  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_xelem, test_x4 and test_x4i's cases, plus k_x_copy, (--only: test_xgemma,
     test_gemma_fast and test_xmuse's too), run on
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
@@ -38,7 +38,7 @@ from sm86_macros import ctrl_fields  # noqa: E402
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_delta35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
-       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "q4_attn.inc"\n%include "heads_wide.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "exact_gemmn.inc"\n%include "gemma_tile.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "q4_attn.inc"\n%include "heads_wide.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "exact_elem.inc"\n%include "exact_gemmn.inc"\n%include "gemma_tile.inc"\n'
        '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_attnc.inc"\n%include "exact_dot4.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_scanp.inc"\n%include "exact_nmoe.inc"\n%include "exact_ink.inc"\n%include "ink_fast.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
@@ -47,7 +47,7 @@ MADE = []
 # test_xattn takes longer than all the others together: its heads of 64 (the groups named *_h64) are a share
 # of their own, and so are test_xheads's groups of the wide attention (attnq*). A module of the whole run that is
 # in none, or in two, stops every run
-PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35"],
+PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35", "test_xelem"],
          "experts": ["test_xmoe", "test_xgptoss", "test_xnmoe", "test_xink"],
          "heads": ["test_xheads", "test_xk64"], "wide": [],
          "rest": ["test_xrows", "test_xmath", "test_xmamba", "test_x4", "test_x4i"]}
@@ -464,6 +464,7 @@ def main():
     import test_xnmoe
     import test_xink
     import test_x35
+    import test_xelem
     import test_x4
     import test_x4i
     import test_xheads
@@ -471,7 +472,7 @@ def main():
     import test_gemma_fast
     import test_gemma_tile
     import test_xmuse
-    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_x4, test_x4i, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
+    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_xelem, test_x4, test_x4i, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
     own = (test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
     if sorted(sum(PARTS.values(), [])) != sorted(m.__name__ for m in mods if m not in own):
         sys.exit("audit_exact.py: PARTS are not the modules of the whole run, each once")

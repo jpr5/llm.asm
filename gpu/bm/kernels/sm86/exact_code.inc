@@ -57,6 +57,7 @@ pack_code_start:
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %include "exact_gemmw.inc"              ; ... in tiles of 128 rows
 %include "exact_delta35.inc"            ; (exact_q35_args.inc, exact_q4_args.inc)
+%define XGL_NO_AHEAD
 %include "exact_gemml.inc"              ; ... that load whole cache lines
 %include "exact_gemmn.inc"              ; ... of NVFP4 rows
 %include "exact_gemmf.inc"              ; ... for a few tokens
@@ -89,6 +90,10 @@ pack_code_start:
 %include "gemma_fast.inc"
 %include "muse_kernels.inc"
 %include "gemma_route.inc"              ; ... its router
+%include "exact_delta35.inc"            ; a prompt in exact mode (x_newb, exact_moe_args.inc): the delta rule
+%include "exact_gemml.inc"              ; ... tiles that load whole cache lines
+%include "exact_attnc.inc"              ; ... attention with heads of 256 and 512
+%include "exact_elem.inc"               ; ... the quantizer and the gates
 %include "moe_fast.inc"                 ; fast mode's own products for gpt-oss (moe_fast_rows.inc)
 align 256
 %include "../../../arm64/f16p.asm"     ; ... rows into packed f16

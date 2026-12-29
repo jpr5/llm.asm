@@ -312,6 +312,40 @@ a_x35_conv:
     mov [rdi+0x1a0],eax
     ret
 
+%ifdef SASS_SM120
+; ... four heads a CTA, for a chunk (exact_elem.inc)
+p_x35_conv4:
+    cmp dword [rdi+OPA_ROWS],16
+    jb .no
+    test dword [rdi+OPA_M],511
+    jz p_x35_conv
+.no:
+    xor eax,eax
+    ret
+P_NEWB p_x35_conv4
+a_x35_conv4:
+    push rcx
+    call a_x35_conv
+    pop rcx
+    shr dword [rcx+12*4],2
+    ret
+p_x35_gnorm4:
+    cmp dword [rdi+OPA_ROWS],16
+    jb .no
+    test dword [rdi+OPA_M],511
+    jz p_x35_gnorm
+.no:
+    xor eax,eax
+    ret
+P_NEWB p_x35_gnorm4
+a_x35_gnorm4:
+    push rcx
+    call a_x35_gnorm
+    pop rcx
+    shr dword [rcx+12*4],2
+    ret
+%endif
+
 ; ---- the delta rule: decay and beta in place of the alpha and beta rows,
 ; then a CTA a value head over the chunk's tokens in order
 p_x35_delta:
@@ -359,9 +393,12 @@ a_x35_delta:
 ; x35_delta_new(rbx = OPA) -> rax a launch or 0, r11d CTAs a value head: k_x_delta35, or for a prompt's chunk
 ; exact_delta35.inc's on the GPUs that have run it (x_new)
 x35_delta_new:
-%ifndef SASS_SM120
 %ifndef X5D_OFF                         ; (to compare them on a card)
+%ifdef SASS_SM120
+    call x_newb
+%else
     call x_new
+%endif
     jz .o
     cmp dword [rbx+OPA_ROWS],8
     jb .o
@@ -371,7 +408,6 @@ x35_delta_new:
     mov r11d,4
     ret
 .o:
-%endif
 %endif
     sub rsp,8
     QNEW k_x_delta35, 240, 1024, 128, 0, 0
@@ -575,13 +611,16 @@ a_x35_attn_q:                           ; 32 queries a CTA, a warp eight
     ret
 %endif
 
-%ifndef SASS_SM120
 p_x35_att_r:                            ; groups of 1 to 8, at most 65,536 positions
     cmp dword [rdi+ATA_KVSTRIDE],65536 * 1024
     jbe p_x35_att_any
     xor eax,eax
     ret
+%ifdef SASS_SM120
+P_NEWB p_x35_att_r
+%else
 P_NEW p_x35_att_r
+%endif
 
 a_x35_attn_r:                           ; no window, no ring; the gate rows after them
     push rcx
@@ -597,7 +636,6 @@ a_x35_attn_r:                           ; no window, no ring; the gate rows afte
     mov dword [rdi+0x1a8],-1
     mov r9d,128 * 256
     jmp x_attnc
-%endif
 
 p_x35_att_c:                            ; a cache of whole tiles of 32 positions, at
     mov eax,[rdi+ATA_KVSTRIDE]          ; most 128 chunks, whose outputs fit FMT_Q8E's
@@ -845,7 +883,15 @@ X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)
 x35_glu_mul:
+%ifdef SASS_SM120
+    call xe_on
+    jz .o
+    QNEW k_x_swiglu_l, 126, 0x400, 128, 0, 0
+    jmp .k
+.o:
+%endif
     QNEW k_x_swiglu, 56, 0x400, 256, 0, 0
+.k:
     test rax,rax
     jz .r
     mov rcx,rax
@@ -869,6 +915,18 @@ x35_glu_mul:
     lea edx,[rax+rax]
     mov [rdi+0x184],edx
     shr eax,5
+%ifdef SASS_SM120
+    call xe_on
+    jz .g
+    push rcx
+    mov ecx,eax
+    mov eax,[rbx+OPA_ROWS]
+    call xe_grid
+    pop rcx
+    QG rcx, eax, 1, 1
+    jmp .r
+.g:
+%endif
     add eax,7
     shr eax,3
     QG rcx, eax, r8d, 1

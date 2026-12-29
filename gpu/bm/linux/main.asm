@@ -459,6 +459,8 @@ _start:
     mov [rel ops_draft_miss],eax
     jmp .env
 .maxseq14:
+%endif
+%ifdef OPS_KEEP
     mov rax,'TIE_KEEP'                  ; TIE_KEEP_MB=N
     cmp [rsi],rax
     jne .keep_no

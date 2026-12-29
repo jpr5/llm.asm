@@ -17,7 +17,7 @@ from test_xgemma import KEPT
 
 K = None
 K1 = None                               # kern() with one chunk record in shared, the later ones in the output row
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_delta35 exact_dot4 exact_attnb exact_attn35b exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_rope gemma_kernels gemma_attn heads_fast gemma_fast muse_kernels exact_attn35q exact_attnc"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_delta35 exact_dot4 exact_attnb exact_attn35b exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_rope gemma_kernels gemma_attn heads_fast gemma_fast muse_kernels exact_attn35q exact_attnc exact_elem"
 F, P = np.float32, xtest.ptr
 
 
@@ -173,7 +173,7 @@ def q4k_values(g, M, K):
 def t_conv(rng):
     k, L, ok = kern(), ref(), True
     eps, qs = F(1e-6), F(1 / np.sqrt(np.float64(128)))
-    for hk, hv, B in ((2, 4, 1), (1, 2, 2), (2, 2, 5)):
+    for hk, hv, B, warps in ((2, 4, 1, 1), (1, 2, 2, 1), (2, 2, 5, 1), (1, 2, 5, 4), (2, 4, 3, 4)):
         C, kd, vd = (2 * hk + hv) * 128, hk * 128, hv * 128
         x, st, w = noise(rng, (B, C), -3, 4), noise(rng, (3, C), -3, 4), noise(rng, (C, 4), -3, 3)
         x[0, 0:128] = 0
@@ -183,7 +183,7 @@ def t_conv(rng):
         q, kk, v = mem.zeros(4 * B * kd), mem.zeros(4 * B * kd), mem.zeros(4 * B * vd)
         p = (xemu.Params().q(0x160, X).q(0x168, mem.put(w)).q(0x170, S).q(0x178, q).q(0x180, kk).q(0x188, v)
              .d(0x190, C).d(0x194, hk).d(0x198, vd).f(0x19c, float(eps)).d(0x1a0, B))
-        k.launch("k_x_conv35", (C // 128, B, 1), 32, p.bytes(), mem)
+        k.launch("k_x_conv35" + "_4" * (warps > 1), (C // 128 // warps, B, 1), 32 * warps, p.bytes(), mem)
         k.launch("k_x_cstate35", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
         s, wt, out = c(st), c(w.T), []
         for b in range(B):
@@ -196,7 +196,7 @@ def t_conv(rng):
                 y[u * 128:u * 128 + 128] = h
             out.append(y)
         out = np.array(out)
-        tag = "hk=%d hv=%d B=%d" % (hk, hv, B)
+        tag = "hk=%d hv=%d B=%d, %d warps" % (hk, hv, B, warps)
         ok &= xtest.report("conv q " + tag, mem.get(q, F, B * kd), out[:, :kd].reshape(-1))
         ok &= xtest.report("conv k " + tag, mem.get(kk, F, B * kd), out[:, kd:2 * kd].reshape(-1))
         ok &= xtest.report("conv v " + tag, mem.get(v, F, B * vd), out[:, 2 * kd:].reshape(-1))
@@ -276,7 +276,11 @@ def t_delta(rng):
 
 
 def t_gnorm(rng):
-    k, L, H, B, eps = kern(), ref(), 3, 2, 1e-6
+    return gnorm(rng, 3, 1) and gnorm(rng, 8, 4)
+
+
+def gnorm(rng, H, warps):
+    k, L, B, eps = kern(), ref(), 2, 1e-6
     M = H * 128
     x, z, w = noise(rng, (B, M)), noise(rng, (B, M), -3, 5), (rng.random(128) + 0.5).astype(F)
     x[0, :128] = 0
@@ -284,7 +288,7 @@ def t_gnorm(rng):
     mem = xemu.Memory()
     Y = mem.zeros(4 * B * M)
     p = xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(w)).q(0x170, mem.put(z)).q(0x178, Y).d(0x180, M).f(0x184, eps)
-    k.launch("k_x_gnorm35", (H, B, 1), 32, p.bytes(), mem)
+    k.launch("k_x_gnorm35" + "_4" * (warps > 1), (H // warps, B, 1), 32 * warps, p.bytes(), mem)
     want = []
     for b in range(B):
         o = np.zeros(M, F)

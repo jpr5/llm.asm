@@ -279,6 +279,83 @@ def by_token(K, mem, a, n, ldb, blocks):
     return o, pitch
 
 
+class Watched(xemu.Memory):
+    """a read outside the arrays stops the run; the 32 bytes that a read of four of them has come (the rows of a later tile)"""
+    bulk_read = False
+
+    def __init__(self):
+        super().__init__()
+        self.arrays, self.asked = [], set()
+
+    def alloc(self, nbytes, align=256):
+        va = super().alloc(nbytes, align)
+        self.arrays.append((va, va + nbytes))
+        return va
+
+    def read(self, va, n):
+        if not any(a <= va and va + n <= b for a, b in self.arrays):
+            raise MemoryError("a read of %d bytes at %#x, in no array" % (n, va))
+        if n == 4:
+            self.asked.add(va >> 5)
+        return super().read(va, n)
+
+
+def ahead(words, cnt, grid, d, M, rs, W):
+    """the lines that the tiles with 32 tokens or fewer have come: all rows of the tile d later in x, if it is its expert's first"""
+    lines = set()
+    for y in range(grid[1] if d else 0):
+        for x in range(grid[0]):
+            e, i = int(words[x]) & 511, int(words[x]) >> 9 & 511
+            if words[x] == 0xffffffff or cnt[e] - 64 * i > 32:
+                continue
+            x2, y2 = x + d, y
+            if x2 >= grid[0]:
+                x2, y2 = x2 - grid[0], y + 1
+            if x2 >= grid[0] or y2 >= grid[1] or words[x2] == 0xffffffff or int(words[x2]) >> 9 & 511:
+                continue
+            a = W + ((int(words[x2]) & 511) * M + 128 * y2) * rs
+            lines.update(range(a >> 5, (a + min(M - 128 * y2, 128) * rs + 31) >> 5))
+    return lines
+
+
+Q5S = r"""
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+static float f(uint32_t b) { float x; memcpy(&x, &b, 4); return x; }
+static uint32_t u(float x) { uint32_t b; memcpy(&b, &x, 4); return b; }
+int main(void) {
+    uint32_t bad = 0;
+    for (uint32_t e = 100; e < 160; e += 59)
+        for (uint32_t m = 0; m < 0x800000; m++) {       /* fl(m / 127) */
+            float a = f(e << 23 | m), r = f(0x3c010204), q = a * r;
+            q = fmaf(fmaf(-q, 127.0f, a), r, q);
+            bad += u(q) != u(a / 127.0f);
+        }
+    for (uint32_t h = 1; h < 0x7c00; h++) {             /* fl(1 / s), every fp16 */
+        float s = h < 0x400 ? ldexpf((float)h, -24) : ldexpf((float)(0x400 | (h & 0x3ff)), (int)(h >> 10) - 25), r = f(0x7ef311c7 - u(s));
+        for (int i = 0; i < 4; i++) r = fmaf(r, fmaf(-s, r, 1.0f), r);
+        bad += u(r) != u(1.0f / s);
+    }
+    printf("%u\n", bad);
+    return bad != 0;
+}
+"""
+
+
+def t_q5s(K, L, rng):
+    """the two divisions of XGL_CONV5, on the CPU: every mantissa, every fp16"""
+    import os
+    import subprocess
+    p = os.path.join(xtest.BUILD, "xmoe_q5s")
+    open(p + ".c", "w").write(Q5S)
+    subprocess.run(["cc", "-O2", "-ffp-contract=off", p + ".c", "-o", p, "-lm"], check=True)
+    n = subprocess.run([p], stdout=subprocess.PIPE).stdout.decode().strip()
+    print("%s q5s: %s of the quotients are another float" % ("PASS" if n == "0" else "FAIL", n))
+    return n == "0"
+
+
 def t_whole(K, L, rng):
     """the experts' tiles that load whole cache lines (exact_gemml.inc: k_x_gl_q4ke, k_x_gl_q80e) by lists, k_x_gl_q80h without,
     on rows of 64 k values; and k_x_xst"""
@@ -289,14 +366,20 @@ def t_whole(K, L, rng):
             ("q80", 64, 128, 5, 3, 1, 0, 0, 0), ("q80", 128, 192, 70, 2, 1, 1, 1, 0), ("q80", 192, 704, 150, 3, 2, 1, 0, 0),
             ("q80", 128, 512, 40, 4, 2, 0, 0, 0), ("q80", 64, 64, 33, 2, 1, 0, 0, 0), ("q80", 320, 320, 9, 2, 1, 1, 1, 0),
             ("q80", 192, 704, 70, 1, 1, 0, 0, 1), ("q80", 64, 192, 5, 1, 1, 0, 1, 1), ("q80", 128, 2112, 40, 1, 1, 0, 0, 1),
-            ("q80", 128, 256, 65, 1, 1, 0, 0, 1)]:
-        if typ == "q4":
+            ("q80", 128, 256, 65, 1, 1, 0, 0, 1),
+            ("q5", 64, 256, 5, 3, 1, 0, 0, 0), ("q5", 128, 512, 70, 2, 1, 0, 1, 0), ("q5", 192, 512, 150, 3, 2, 1, 0, 0), ("q5", 320, 768, 33, 2, 1, 0, 0, 0)]:
+        if typ in ("q4", "q5"):
             c = Case(L, rng, typ, M, Kd, B, E, used, xmode)
             w = c.g
+            if typ == "q5" and M == 64:         # a super-block of zeros, one of tiny scales, one without minimums
+                w = w.reshape(E * M, Kd // 256, 176)
+                w[0, 0, :4], w[1, 0, :4], w[2, 0, 2:4] = 0, (1, 0, 3, 0), 0
+                w = c.g = w.reshape(E * M, -1)
+                c.ref = q5_rows(w, Kd)
         else:
             c = Case80(L, rng, M, Kd, B, E, used, xmode)
             w = c.w8
-        mem = xemu.Memory()
+        mem = Watched()
         W, (Xq, Xs, Xu) = mem.put(np.ascontiguousarray(w)), c.put_x(mem)
         ldy, rs = M + 8, w.shape[1]
         y = np.full((B * used, ldy), 7.5, np.float32)
@@ -317,8 +400,25 @@ def t_whole(K, L, rng):
             p.q(0x178, xs)
             if typ == "q4":
                 p.q(0x180, by_token(K, mem, Xu, c.nrow, c.ldb, Kd // 32)[0])
+            a = {"q4": "k_x_gl_q4ka", "q80": "k_x_gl_q80a", "q5": "k_x_gl_q5a"}[typ]      # (Q5_K blocks: this one alone)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * rs).d(0x1d0, pitch)
-            K.launch("k_x_gl_q4ke" if typ == "q4" else "k_x_gl_q80e", (len(words), (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0x13000 if typ == "q4" else 0xd800)
+            K.launch({"q4": "k_x_gl_q4ke", "q80": "k_x_gl_q80e", "q5": a}[typ], (len(words), (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0x13000 if typ == "q4" else 0xd800)
+            # the same with the rows of a tile so much later on their way (k_x_gl_q4ka, _q80a): the same bytes, no load past
+            # the matrix (a page of its own), and those that it asks for are that tile's
+            grid = (len(words), (M + 127) // 128, 1)
+            first = mem.get(Y, np.float32, B * used * ldy).copy()
+            for d in (0, 1, len(words) + 1, len(words) * grid[1] - 1):
+                mem.write(Y, y.tobytes())
+                p.q(0x168, W).d(0x1d4, d).d(0x1d8, grid[0]).d(0x1dc, grid[1])
+                mem.asked.clear()
+                K.launch(a, grid, 256, p.bytes(), mem, shmem=0x13000 if typ == "q4" else 0xd800)
+                same = (mem.get(Y, np.float32, B * used * ldy).view(np.uint32) == first.view(np.uint32)).all()
+                want = ahead(words, cnt, grid, d, M, rs, W)
+                got = {x for x in mem.asked if W >> 5 <= x < (W + E * M * rs + 31) >> 5}
+                counted = isinstance(K, xemu.Kernels)           # (audit_exact.py's emulator shares a launch among processes: no count)
+                if not same or counted and got != want:
+                    print("FAIL whole: %s, the rows %d tiles later: %s" % (typ, d, "other bytes" if not same else "%d pieces of 32 bytes asked for, not those %d" % (len(got), len(want))))
+                    ok = False
         got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
         ok &= xtest.report("whole %s%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (typ, "h" if few else "e", M, Kd, B, E, used, xmode, add),
                            got[:, :M].ravel(), c.want(add).ravel())
@@ -486,7 +586,7 @@ def t_route(K, L, rng):
     return ok
 
 
-TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "tiles": t_tiles, "gemm": t_gemm, "whole": t_whole, "cv": t_cv, "sum": t_sum,
+TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "tiles": t_tiles, "gemm": t_gemm, "q5s": t_q5s, "whole": t_whole, "cv": t_cv, "sum": t_sum,
          "rdots": t_rdots, "gate": t_gate, "route": t_route}
 F64 = ("gate", "route")                                 # binary64 kernels
 

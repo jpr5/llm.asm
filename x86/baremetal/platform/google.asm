@@ -169,6 +169,8 @@ attest_efi_files:
     je      .noread
     test    rax, rax
     jz      .noman
+    cmp     rdx, BUILD_MAX              ; more has no room in the answer
+    ja      .noread
     mov     [rel g_att_build], rax
     mov     [rel g_att_build_len], rdx
 .noman:
@@ -253,7 +255,7 @@ attest_efi_files:
     pop     r12
     ret
 .noread:
-    EPUTS   `attest: cannot read the build manifest\n`
+    EPUTS   `attest: cannot use the build manifest\n`
     mov     qword [rel g_att_fail], 1
     jmp     .r
 

@@ -238,6 +238,15 @@ func openTPM(t transport.TPMCloser, opt Options, openKey func(*Device) error) (d
 // AzurePlatform is the Platform.Type on an Azure confidential VM, else "".
 func (d *Device) AzurePlatform() string { return d.azure }
 
+// HasAzureKey: the TPM has Azure's attestation key and report, so this is a confidential VM of Azure's. It only reads.
+func HasAzureKey(t transport.TPM) bool {
+	if _, err := (tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(AzureAKHandle)}).Execute(t); err != nil {
+		return false
+	}
+	_, err := (tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(AzureReportIndex)}).Execute(t)
+	return err == nil
+}
+
 func (d *Device) openAK() error {
 	r, err := tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(AzureAKHandle)}.Execute(d.t)
 	if err == nil {

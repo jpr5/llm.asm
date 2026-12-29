@@ -24,14 +24,13 @@ func TestLinked(t *testing.T) {
 		name, arch, tags, pkg string
 		without               []string // files of the server's that this program must not have
 	}{
-		{"server", "amd64", "nofetch", ".", []string{"fetch.go", "diskfree.go", "attest.go"}},
-		{"server", "arm64", "nofetch", ".", []string{"fetch.go", "diskfree.go", "attest.go"}},
-		{"server-fetch", "amd64", "", ".", []string{"attest.go"}},
-		{"server-fetch", "arm64", "", ".", []string{"attest.go"}},
-		{"server-gpu", "amd64", "gpu,nofetch", ".", []string{"fetch.go", "diskfree.go", "attest.go", "systemone.go", "spec.go"}},
-		{"server-gpu-fetch", "amd64", "gpu", ".", []string{"attest.go", "systemone.go", "spec.go"}},
-		{"server-attest-amd64", "amd64", "nofetch,attest", ".", []string{"fetch.go", "diskfree.go"}},
-		{"server-attest-arm64", "arm64", "nofetch,attest,nocvm", ".", []string{"fetch.go", "diskfree.go", "attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
+		{"server", "amd64", "nofetch,attest", ".", []string{"fetch.go", "diskfree.go"}},
+		{"server-arm64", "arm64", "nofetch,attest,nocvm", ".", []string{"fetch.go", "diskfree.go", "attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
+		{"server-fetch", "amd64", "attest", ".", nil},
+		{"server-fetch-arm64", "arm64", "attest,nocvm", ".", []string{"attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
+		{"server-gpu", "amd64", "gpu,attest,nofetch", ".", []string{"fetch.go", "diskfree.go", "systemone.go", "spec.go"}},
+		{"server-gpu-fetch", "amd64", "gpu,attest", ".", []string{"systemone.go", "spec.go"}},
+		{"server-plain", "amd64", "", ".", []string{"attest.go"}}, // (no image's: a go build without tags)
 		{"tie", "amd64", "", "./cmd/tie", nil},
 		{"tie", "arm64", "", "./cmd/tie", nil},
 	} {
@@ -97,9 +96,9 @@ func TestLinked(t *testing.T) {
 // The builds set the tags of the list above.
 func TestLinkedTags(t *testing.T) {
 	for file, want := range map[string][]string{
-		"../Dockerfile": {`-tags "nofetch$(cat /tags)"`, "1:arm64) tags=,attest,nocvm ;;", "1:*) tags=,attest ;;",
+		"../Dockerfile": {`-tags "nofetch$(cat /tags)"`, "\nARG ATTEST=1\n", "1:arm64) tags=,attest,nocvm ;;", "1:*) tags=,attest ;;",
 			"COPY --from=frontend /out/server /server", "COPY --from=frontend-fetch /out/server /server"},
-		"../scripts/gpu/container.sh": {"\ntags=gpu\n", `[ -n "$MODEL_URL" ] || tags=gpu,nofetch`, `-tags "$tags"`},
+		"../scripts/gpu/container.sh": {"\ntags=gpu,attest\n", `[ -n "$MODEL_URL" ] || tags=gpu,attest,nofetch`, `-tags "$tags"`},
 	} {
 		b, err := os.ReadFile(file)
 		if os.IsNotExist(err) {

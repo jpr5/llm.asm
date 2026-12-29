@@ -672,18 +672,17 @@ check "build-push --push: make pushes" calls_have "PUSH=1"
 check "build-push: digest of the build recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "sha256:$(printf '%064d' 7)" ]
 check "build-push: model.json written" [ -s "$WORK/server.model.json" ]
 check "build-push: the run's label set" grep -q "^label io.github.jpr5.tie.build.run=$RUNURL\$" "$STUB/labels"
-check "build-push: default: no attestation in the image" calls_have "ATTEST=0"
-check "build-push: default: label build.attest=0" grep -qx "label io.github.jpr5.tie.build.attest=0" "$STUB/labels"
-check "build-push: default: the notice names no other module" sh -c '! grep -q go-tpm "$1"' - "$WORK/licenses-server/NOTICE.TXT"
+check "build-push: attestation is in the image" calls_have "ATTEST=1"
+check "build-push: label build.attest=1" grep -qx "label io.github.jpr5.tie.build.attest=1" "$STUB/labels"
+check "build-push: the notice names go-tpm" grep -q "go-tpm" "$WORK/licenses-server/NOTICE.TXT"
+check "build-push: the notice has NVIDIA's terms" grep -q "from a description of NVIDIA.s open kernel" "$WORK/licenses-server/NOTICE.TXT"
 
 reset
-bp ATTEST=1
-check "build-push ATTEST=1: built" rc_is 0
-check "build-push ATTEST=1: passed to make" calls_have "ATTEST=1"
-check "build-push ATTEST=1: a tag of its own" grep -q "^label org.opencontainers.image.ref.name=server-.*-attest$" "$STUB/labels"
-check "build-push ATTEST=1: label build.attest=1" grep -qx "label io.github.jpr5.tie.build.attest=1" "$STUB/labels"
-check "build-push ATTEST=1: the notice names go-tpm" grep -q "go-tpm" "$WORK/licenses-server/NOTICE.TXT"
-check "build-push ATTEST=1: the notice has NVIDIA's terms" grep -q "from a description of NVIDIA.s open kernel" "$WORK/licenses-server/NOTICE.TXT"
+bp ATTEST=0
+check "build-push ATTEST=0: built" rc_is 0
+check "build-push ATTEST=0: passed to make" calls_have "ATTEST=0"
+check "build-push ATTEST=0: label build.attest=0" grep -qx "label io.github.jpr5.tie.build.attest=0" "$STUB/labels"
+check "build-push ATTEST=0: the notice names no other module" sh -c '! grep -q go-tpm "$1"' - "$WORK/licenses-server/NOTICE.TXT"
 
 reset
 bp ATTEST=yes
@@ -2260,6 +2259,11 @@ check "promote: a fix release of an older line moves no tag" sh -c "[ $_rc -eq 0
 rm "$STUB/gh.releases"; pro
 check "promote: GitHub does not say: stops, no tag moved" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane tag' '$STUB/calls'"
 pro NEWEST=yes; check "promote: NEWEST=yes by hand" calls_have "crane tag"
+check "promote: no other name" calls_lack "-attest"
+pro NEWEST=yes ALSO_ATTEST=1
+check "promote ALSO_ATTEST=1: the names of the images with attestation go on, on the mirror too" sh -c "[ $_rc -eq 0 ] && [ '$(count 'crane tag')' = 10 ] && [ '$(count ' server-qwen3-0.6b-q8_0-v1.4.4-attest')' = 2 ]"
+check "promote ALSO_ATTEST=1: all of them on the one digest" sh -c "! grep 'crane tag' '$STUB/calls' | grep -qv 'sha256:aa'"
+pro NEWEST=yes ALSO_ATTEST=yes; check "promote ALSO_ATTEST=yes: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane tag' '$STUB/calls'"
 # --- GPU containers -----------------------------------------------------------
 reset; runs sh "$D/licenses.sh" qwen3-4b-q4_k_m gpu-container "$T/lic-gpu"
 check "licenses GPU container: the server's notice and Go's licence" sh -c "[ $_rc -eq 0 ] && grep -q '^HTTP server (/server)' '$T/lic-gpu/NOTICE.TXT' && [ -s '$T/lic-gpu/GO-LICENSE.TXT' ]"

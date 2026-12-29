@@ -77,7 +77,8 @@ type Config struct {
 	PromptCache        string // PROMPT_CACHE: for whom the start of a prompt is kept (keep.go)
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
 	BuildManifest      string // build manifest of the image (tie build): served at GET /v1/build
-	Attest             bool   // TIE_ATTEST: measure at start, serve GET /v1/attestation (attest.go)
+	Attest             bool   // TIE_ATTEST=1: measure at start, serve GET /v1/attestation, or don't start (attest.go)
+	AttestTry          bool   // TIE_ATTEST not set: the same where the machine can prove something, and start in any case (attest_auto.go)
 	AttestTPM          string // TPM device
 	AttestPlatform     string // auto, azure (vTPM + HCL report), sev-snp (/dev/sev-guest), tdx (configfs-tsm), nitrotpm (AWS), google-vtpm (Google, NVIDIA)
 	AttestEventLog     string // google-vtpm: the firmware's boot log
@@ -86,6 +87,9 @@ type Config struct {
 	AttestOpen         bool   // GET /v1/attestation without the token
 	AttestMachineFile  string // the secret that the machine was started with (attest.MachineBinding)
 	AttestMachine      []byte // what is in it, read by startAttestation
+
+	attesting bool              // this start attests: findProof's answer
+	sums      map[string][]byte // the sha256 of the model's files, by path, where this start attests (modelcheck.go)
 }
 
 func env(name, def string) string {
@@ -96,7 +100,7 @@ func env(name, def string) string {
 }
 
 // errNoAttest: TIE_ATTEST on a server built without -tags attest.
-var errNoAttest = errors.New("this image was built without attestation; build with tie build --attest")
+var errNoAttest = errors.New("this server was built without attestation (go build -tags attest has it, and so do the images)")
 
 // errNoReceipts: TIE_RECEIPTS, a setting of old builds.
 var errNoReceipts = errors.New(`TIE_RECEIPTS is no longer a setting: a request asks for its receipt ("receipt": true), and a server with TIE_ATTEST=1 signs it (docs/RECEIPTS.md)`)
@@ -187,7 +191,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.APIKeyFile, "api-key-file", "API_KEY_FILE", "", "file with the bearer token (its first line); not together with -api-key")
 	str(&c.KevHead, "kev-head", "KEV_HEAD", "", "head file of a Kev decision model (written by export_weights.py --kev as MODEL.kev): enables POST /v1/systemone")
 	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by tie build, served at GET /v1/build; a missing file: 404")
-	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model at start, serve GET /v1/attestation and sign replay receipts (an SEV-SNP or Intel TDX confidential VM: Azure's vTPM, or SNP reports and TD quotes on AWS and Google Cloud; or an AWS instance's NitroTPM; or a Google Cloud VM with an NVIDIA GPU; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
+	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model at start, serve GET /v1/attestation and sign replay receipts, or don't start. Not given: do so if this machine can prove it, and start in any case. -attest=false or TIE_ATTEST=0: don't. It takes (an SEV-SNP or Intel TDX confidential VM: Azure's vTPM, or SNP reports and TD quotes on AWS and Google Cloud; or an AWS instance's NitroTPM; or a Google Cloud VM with an NVIDIA GPU; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
 	str(&c.AttestTPM, "attest-tpm", "ATTEST_TPM", "/dev/tpmrm0", "TPM device for -attest")
 	str(&c.AttestPlatform, "attest-platform", "ATTEST_PLATFORM", "auto", "-attest evidence: auto (on arm64 nitrotpm; on x86-64 tdx or sev-snp when the guest gives such reports, else azure), azure (the vTPM of an Azure confidential VM, AMD or Intel), sev-snp (SNP reports from /dev/sev-guest: AWS, Google Cloud), tdx (Intel TDX quotes from configfs-tsm: Google Cloud), nitrotpm (an AWS instance's NitroTPM: signed by AWS, not a confidential VM), google-vtpm (a Google Cloud VM with an NVIDIA GPU in confidential mode: Google says that this VM booted this, and NVIDIA says that this GPU is genuine; never chosen by auto. PRIVACY: Google's certificate names the project and the VM in clear text, to everyone who gets the evidence)")
 	str(&c.AttestEventLog, "attest-event-log", "ATTEST_EVENT_LOG", "/sys/kernel/security/tpm0/binary_bios_measurements", "google-vtpm: the firmware's boot log")
@@ -264,6 +268,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	c.startupSet = c.startupSet || given["startup-timeout"]
+	c.AttestTry = attestBuilt && !c.Attest && !given["attest"] && !envFalse("TIE_ATTEST")
 	if err := emptyProtection(c, given); err != nil {
 		return c, false, err
 	}
@@ -341,7 +346,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
 		return c, false, errors.New("attest-pcr must be 8..15")
 	case (c.AttestOpen || c.AttestMachineFile != "") && !c.Attest:
-		return c, false, errors.New("attest-open and attest-machine-secret-file need -attest")
+		return c, false, errors.New("attest-open and attest-machine-secret-file need -attest (TIE_ATTEST=1)")
 	case c.AttestMachineFile != "" && c.TLSCert == "":
 		return c, false, errors.New("attest-machine-secret-file needs tls-cert: it is measured with the TLS key")
 	}
@@ -612,6 +617,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// can this machine prove what runs on it? Then its files are measured before the engine reads the model,
+	// and the model's hash does for the model check too
+	var asMeasured, headAsMeasured func() error
+	noProof := findProof(&cfg)
+	if cfg.attesting {
+		asMeasured = filesStay(cfg.EnginePath, cfg.ModelPath, cfg.PLEPath, cfg.DraftModel)
+		headAsMeasured = filesStay(cfg.KevHead)
+		cfg.sums = sumModels(cfg, log)
+	}
+
 	// before the engine reads it: a damaged model file stops here
 	cfg.modelFiles = statModel(cfg)
 	if res, err := checkModels(cfg, log); err != nil {
@@ -632,19 +647,25 @@ func main() {
 
 	// measured before the engine reads the model
 	var att *attDevice
-	var asMeasured, headAsMeasured func() error
-	if cfg.Attest {
-		asMeasured = filesStay(cfg.EnginePath, cfg.ModelPath, cfg.PLEPath, cfg.DraftModel)
-		headAsMeasured = filesStay(cfg.KevHead)
+	if cfg.attesting {
 		var cert *x509.Certificate
 		if reloader != nil {
-			cert = reloader.pinKey()
+			cert = reloader.measured(cfg.Attest)
 		}
-		if att, err = startAttestation(cfg, log, cert); err != nil {
+		att, err = startAttestation(cfg, log, cert)
+		switch {
+		case err == nil:
+			defer att.Close()
+		case cfg.Attest:
 			log.Error("attestation", "err", err)
 			os.Exit(1)
+		default:
+			noProof = "this machine could prove it, but that failed: " + err.Error()
+			att, asMeasured, headAsMeasured = nil, nil, nil
 		}
-		defer att.Close()
+	}
+	if att == nil {
+		log.Info("no proof of what runs here", "why", noProof)
 	}
 
 	var specStats *SpecStats
@@ -716,7 +737,7 @@ func main() {
 	}
 
 	srv := NewServer(cfg, eng, log)
-	srv.att = att
+	srv.att, srv.noProof = att, noProof
 	srv.metrics.Spec = specStats
 	if cfg.DraftModel != "" {
 		log.Info("speculative decoding", "draft", cfg.DraftModel, "k", cfg.DraftK, "p_min", cfg.DraftPMin, "adapt", cfg.DraftAdapt)

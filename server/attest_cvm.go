@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/go-sev-guest/abi"
 	"github.com/google/go-sev-guest/client"
@@ -19,6 +20,48 @@ import (
 
 	"llm-asm/server/internal/attest"
 )
+
+const cvmBuilt = true
+
+// provableCVM is provable for these. Both "": this isn't one of theirs.
+func provableCVM(cfg Config, m machine) (platform, why string) {
+	_, noQuotes := tdxGuest(cfg.AttestTSM)
+	if noQuotes == nil {
+		return attest.PlatformTDX, ""
+	}
+	if _, err := client.GetQuoteProvider(); err == nil {
+		return "sev-snp", ""
+	}
+	vendor := m.dmi("sys_vendor")
+	if vendor == vendorAzure && m.dmi("product_name") == "Virtual Machine" {
+		if !m.has("sys/class/tpm/tpm0") {
+			return "", "this machine of Azure's or Hyper-V's has no TPM; a confidential VM has"
+		}
+		if why := reach(cfg.AttestTPM); why != "" {
+			return "", "this machine of Azure's or Hyper-V's has a TPM, which signs in a confidential VM, but " + why
+		}
+		ours, err := azureKey(cfg.AttestTPM)
+		if err != nil {
+			return "", "this machine's TPM: " + err.Error()
+		}
+		if !ours {
+			return "", "this machine of Azure's or Hyper-V's is no confidential VM, so no CPU maker signs for it"
+		}
+		return "azure", ""
+	}
+	if m.has("sys/class/misc/tdx_guest") {
+		return "", "this is an Intel TDX confidential VM, but its quotes aren't within reach (" + noQuotes.Error() + ").  " +
+			"In a container it takes a report entry of the host's as a volume, and ATTEST_TSM (docs/ATTESTATION.md, Intel TDX)"
+	}
+	if m.has("sys/class/misc/sev-guest") {
+		return "", "this is an AMD SEV-SNP confidential VM, but " + reach("/dev/sev-guest")
+	}
+	if vendor == vendorGoogle {
+		return "", "this Google Cloud machine is no confidential VM with AMD SEV-SNP or Intel TDX.  One with an NVIDIA GPU in confidential mode " +
+			"can prove something with ATTEST_PLATFORM=google-vtpm, which has to be asked for: that proof names your project"
+	}
+	return "", ""
+}
 
 // openCVM finds the platform's evidence, any but NitroTPM's, and says which it is.
 func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) (*attest.Device, string, error) {
@@ -59,7 +102,11 @@ func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) 
 		}
 	} else if platform == "sev-snp" {
 		var err error
-		d, err = attest.OpenSNP(qp.GetRawQuote, fetchSNPCerts, opt)
+		get := trust.DefaultHTTPSGetter()
+		if !cfg.Attest { // nobody asked for it: AMD's service, if it can't be reached, doesn't hold the start up for long
+			get = &trust.RetryHTTPSGetter{Timeout: 10 * time.Second, MaxRetryDelay: 5 * time.Second, Getter: &trust.SimpleHTTPSGetter{}}
+		}
+		d, err = attest.OpenSNP(qp.GetRawQuote, func(a *spb.Attestation) (*spb.CertificateChain, error) { return fetchSNPCerts(a, get) }, opt)
 		if err != nil {
 			return nil, "", err
 		}
@@ -79,13 +126,12 @@ func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) 
 // fetchSNPCerts: the VCEK and its ASK/ARK from AMD's KDS, for a host whose
 // certificate table has none (Google Cloud). A VLEK cannot be fetched.
 // The verifier checks them against AMD's roots; nothing here is trusted.
-func fetchSNPCerts(att *spb.Attestation) (*spb.CertificateChain, error) {
+func fetchSNPCerts(att *spb.Attestation, get trust.HTTPSGetter) (*spb.CertificateChain, error) {
 	rep := att.GetReport()
 	line := kds.ProductLineFromFms(rep.GetCpuid1EaxFms())
 	if rep.GetCpuid1EaxFms() == 0 {
 		line = kds.ProductLine(abi.SevProduct()) // a version 2 report: this CPU's
 	}
-	get := trust.DefaultHTTPSGetter()
 	vcek, err := get.Get(kds.VCEKCertURL(line, rep.GetChipId(), kds.TCBVersion(rep.GetReportedTcb())))
 	if err != nil {
 		return nil, fmt.Errorf("VCEK from AMD's KDS: %v", err)

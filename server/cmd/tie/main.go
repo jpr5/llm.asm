@@ -537,6 +537,12 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 	}
 	if resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("%s %s: %s: %s", method, url, resp.Status, strings.TrimSpace(string(b)))
+		var said struct {
+			Error struct{ Code, Message string }
+		}
+		if resp.StatusCode == http.StatusNotFound && json.Unmarshal(b, &said) == nil && said.Error.Code == "no_proof" {
+			return nil, &noProof{err, said.Error.Message}
+		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			err = fmt.Errorf("%w: %v", errUnauthorized, err)
 		}
@@ -550,6 +556,12 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 }
 
 var errUnauthorized = errors.New("the server wants its token (--token, or TIE_TOKEN)")
+
+// noProof: the server answers that it has no evidence, and why.
+type noProof struct {
+	error
+	why string
+}
 
 // heldBack: not now, but again in after. A server gives strangers only so much evidence,
 // and a no-OS image none while it works on a request.
@@ -663,6 +675,12 @@ func verifyWith(args []string, known []byte) (bool, error) {
 			}
 		}
 		raw, err = cl.request("GET", ask, *token, nil)
+	}
+	var none *noProof
+	if errors.As(err, &none) {
+		show("attestation "+base, &verify.Result{Checks: []verify.Check{{Status: "FAIL", What: "the server proves what it runs.  It says itself that it doesn't: " + none.why}}})
+		verdict(false)
+		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -797,7 +815,7 @@ func savedKey(file string) string {
 }
 
 // plainHTTP is the same for evidence and for a receipt, so that tie start says it once.
-const plainHTTP = "plain HTTP: what goes over this connection, the token too, can be read on the way, and only a receipt ties an answer to the attested server (use https where the server has it)"
+const plainHTTP = "plain HTTP: what goes over this connection, the token too, can be read on the way, and only a signed receipt ties an answer to the attested server: somebody in between could have passed this proof on and answer in its place (use https where the server has it)"
 
 // receiptFiles reads the receipt and the request, nil for one not given.
 func receiptFiles(receipt, request string) (rec, req []byte, err error) {

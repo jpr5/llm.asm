@@ -99,15 +99,15 @@ COPY --from=engine /out/asm-llm /asm-llm
 # What an image can never need stays out of its server, by build tags that are
 # set here and nowhere else (server/README.md, "What an image's server leaves out"):
 #   nofetch  an image that carries its model: no download code
-#   nocvm    ARM64 with attestation: no SEV-SNP, TDX, Azure or Google evidence,
+#   nocvm    ARM64: no SEV-SNP, TDX, Azure or Google evidence,
 #            which only x86-64 machines give
-# ATTEST=1 builds it with -tags attest: attestation (vTPM, SEV-SNP;
-# docs/ATTESTATION.md, tie build --attest). Default 0: standard
-# library only, no attestation code in the image.
+# ATTEST=1, the default, builds it with -tags attest: the server finds out at its start
+# whether the machine can prove what runs on it (docs/ATTESTATION.md). ATTEST=0 is for
+# an image of your own without that code: standard library only.
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS server-src
 ARG TARGETOS
 ARG TARGETARCH
-ARG ATTEST=0
+ARG ATTEST=1
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 WORKDIR /src/server
 COPY server/ /src/server/

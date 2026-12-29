@@ -2,8 +2,9 @@
 
 package main
 
-// Attestation (TIE_ATTEST=1, off by default; in the binary only when built
-// with -tags attest: tie build --attest, attest_off.go otherwise).
+// Attestation: on by itself where the machine can prove something (attest_auto.go), required
+// with TIE_ATTEST=1, off with TIE_ATTEST=0. In the binary when built with -tags attest, as every
+// image is; attest_off.go otherwise.
 // Once, at start, the server hashes the engine, itself, the build manifest
 // and the model, with TLS the key of its certificate, and a key made at that
 // moment that signs its replay receipts (receipt.go). On an Azure
@@ -27,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 
 	"llm-asm/server/internal/attest"
 )
@@ -57,6 +59,9 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 	}
 	if cfg.KevHead != "" {
 		files = append(files, attest.File{Name: "kev", Path: cfg.KevHead})
+	}
+	for i := range files {
+		files[i].Digest = cfg.sums[files[i].Path] // read already, or nil
 	}
 	if tlsCert != nil {
 		key := attest.TLSKeyDigest(tlsCert)
@@ -107,7 +112,7 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 
 func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 	if s.att == nil {
-		writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "attestation is off (TIE_ATTEST=1)")
+		s.writeNoProof(w)
 		return
 	}
 	nonce, bad := evidenceNonce(r)
@@ -131,6 +136,9 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("attestation", "err", err)
 		writeError(w, http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence")
 		return
+	}
+	if !slices.ContainsFunc(ev.Events, func(e attest.Event) bool { return e.Name == "tls" }) {
+		ev.Note = attest.NoteWithoutTLS
 	}
 	writeJSON(w, http.StatusOK, ev)
 }

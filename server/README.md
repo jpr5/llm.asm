@@ -992,7 +992,7 @@ that by itself, with Go build tags; there is nothing to choose. `make server` an
 |---|---|---|---|
 | `nofetch` | every image that carries its model | the download of a model file (`fetch.go`) | `MODEL_URL` or `PLE_URL` stops the server with a line that says so. These images have no certificates to check a download with |
 | `gpu` | the GPU containers | Kev models and draft models, which only the CPU engines run (`systemone.go`, `spec.go`) | `KEV_HEAD` or `DRAFT_MODEL_PATH` stops the server with a line that says so. `/v1/systemone` answers 404, as on every server without a Kev model |
-| `nocvm` | ARM64 images built with `--attest` | evidence of x86-64 machines: SEV-SNP, TDX, Azure's and Google's virtual TPM | any `ATTEST_PLATFORM` but `auto` and `nitrotpm` stops the server with a line that says so |
+| `nocvm` | every ARM64 image | evidence of x86-64 machines: SEV-SNP, TDX, Azure's and Google's virtual TPM | any `ATTEST_PLATFORM` but `auto` and `nitrotpm` stops the server with a line that says so |
 
 `go version -m /server` shows the tags. `testdata/linked/` lists the packages of each kind of
 server, and `TestLinked` fails when one comes in that isn't listed. After a look at it,

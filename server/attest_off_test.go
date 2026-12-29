@@ -24,13 +24,14 @@ func TestAttestNotBuilt(t *testing.T) {
 	if _, _, err := parseConfig([]string{"-attest"}, io.Discard); !errors.Is(err, errNoAttest) {
 		t.Fatalf("-attest: got %v", err)
 	}
-	if !strings.Contains(errNoAttest.Error(), "tie build --attest") {
+	if !strings.Contains(errNoAttest.Error(), "-tags attest") {
 		t.Fatalf("message: %v", errNoAttest)
 	}
 	s, _ := newTestServer(t, newFake("Hi"), nil)
+	s.noProof = findProof(&Config{})
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/attestation?nonce="+strings.Repeat("ab", 32), nil))
-	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not in this build") {
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "built without attestation") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -178,7 +178,7 @@ def image(model, ref):
         raise Refused("%s: no /%s in it" % (ref, ", /".join(missing)))
     build = json.loads(out["manifest"])
     if build.get("attest") is not True:
-        raise Refused("%s was not built with --attest: its server can't prove anything" % ref)
+        raise Refused("%s: its server was built without attestation, so it can't prove anything" % ref)
     if not build.get("model", {}).get("sha256"):
         raise Refused("%s: its manifest names no model" % ref)
     return out

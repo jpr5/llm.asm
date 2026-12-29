@@ -154,7 +154,6 @@ func (s *fakeRegistry) parts(t *testing.T, dir string, change func([]map[string]
 		}
 		add("server", p, "", s.addLayer("server", "server "+p))
 	}
-	add("server-attest", "linux/amd64", "", s.addLayer("server", "attesting server"))
 	if change != nil {
 		change(l)
 	}
@@ -336,7 +335,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 			t.Errorf("%s: a file is another", arch)
 		}
 		l := c["Labels"].(map[string]any)
-		if l["io.github.jpr5.tie.build.manifest.sha256"] != hexSum(manifest) || l["io.github.jpr5.tie.model.sha256"] != hexSum(raw) || l["io.github.jpr5.tie.build.attest"] != "0" {
+		if l["io.github.jpr5.tie.build.manifest.sha256"] != hexSum(manifest) || l["io.github.jpr5.tie.model.sha256"] != hexSum(raw) || l["io.github.jpr5.tie.build.attest"] != "1" {
 			t.Errorf("%s: labels %v", arch, l)
 		}
 		_, files, c = archive(t, filepath.Join(o, "my-model-eval.oci.tar"), arch)
@@ -437,17 +436,14 @@ func TestBuildWithoutDocker(t *testing.T) {
 		t.Errorf("--ami: exit %d\n%s", code, out)
 	}
 	b.env = env
-	// attestation: the other server, and only where there is one
+	// every server attests, and --attest from before changes nothing
 	b.parts = s.parts(t, b.dir, nil)
-	if code, out := b.run(model, "--skip-reference", "--attest"); code != 2 || !strings.Contains(out, "release 9.8.7 has no published server with attestation for linux/arm64") {
-		t.Errorf("--attest: exit %d\n%s", code, out)
-	}
-	if code, out := b.run(model, "--skip-reference", "--attest", "--platforms", "linux/amd64"); code != 0 || !strings.Contains(out, "(attestation: TIE_ATTEST=1)") {
+	if code, out := b.run(model, "--skip-reference", "--attest"); code != 0 {
 		t.Errorf("--attest: exit %d\n%s", code, out)
 	}
 	_, files, c := archive(t, filepath.Join(o, "my-model-server.oci.tar"), "amd64")
-	if files["server"] != "attesting server" || c["Labels"].(map[string]any)["io.github.jpr5.tie.build.attest"] != "1" || !strings.Contains(files["licenses/NOTICE.TXT"], "go-sev-guest") {
-		t.Error("--attest: not the attesting server, its label or its notice")
+	if c["Labels"].(map[string]any)["io.github.jpr5.tie.build.attest"] != "1" || !strings.Contains(files["licenses/BUILD.JSON"], `"attest": true`) || !strings.Contains(files["licenses/NOTICE.TXT"], "go-sev-guest") {
+		t.Error("not said that the server attests: the label, the manifest or the notice")
 	}
 }
 

@@ -52,7 +52,7 @@ class Parts(unittest.TestCase):
         cls.repo = "127.0.0.1:%d/o/tie" % cls.s.server_port
         cls.image("q3", "qwen3")
         cls.image("q35", "qwen35")
-        cls.image("proof", "qwen3", attest=True)
+        cls.image("proof", "qwen3", attest=False)
         cls.image("later", "qwen35", version="2.0.0")
         cls.image("other", "qwen35", server=b"another server")
         cls.image("joined", "qwen3", joined=True)
@@ -71,11 +71,11 @@ class Parts(unittest.TestCase):
         return {"digest": sha(b), "size": len(b)}
 
     @classmethod
-    def image(cls, tag, arch, version="1.2.3", attest=False, server=b"server", joined=False, gpu=False):
+    def image(cls, tag, arch, version="1.2.3", attest=True, server=b"server", joined=False, gpu=False):
         index = [{"digest": sha(b"x"), "size": 1, "platform": {"architecture": "unknown", "os": "unknown"}}]
         for machine in ("amd64",) if gpu else ("amd64", "arm64"):
             engine = machine.encode() + (arch.encode() if machine == "amd64" else b"")
-            layers = [layer(asm_llm=engine), layer(model__model=b"weights"), layer(server=server + machine.encode() + (b"+" if attest else b"")),
+            layers = [layer(asm_llm=engine), layer(model__model=b"weights"), layer(server=server + machine.encode()),
                       layer(licenses__BUILD=json.dumps({"model": {"arch": arch}}).encode())]
             if joined:
                 layers[0:3] = [layer(asm_llm=engine, server=server)]
@@ -208,10 +208,9 @@ class Parts(unittest.TestCase):
             r = subprocess.run([sys.executable, PARTS, "--rows", json.dumps(m), "r/n", "1.2.3"] + list(gpu), capture_output=True, text=True)
             return r.stdout.split() if r.returncode == 0 else r.stderr
         s = [{"row": r, "kind": "server"} for r in ("qwen3-0.6b-q4_k_m", "qwen3-4b-q4_k_m", "kev-4b-q8_0")]     # the first runs on ARM64 only
-        p = {"row": "qwen3-4b-q4_k_m", "kind": "server", "attest": "-attest"}
-        self.assertEqual(rows([{"row": "qwen3-0.6b-q8_0", "kind": "eval"}] + s + [p]),
-                         ["r/n:server-qwen3-4b-q4_k_m-v1.2.3", "r/n:server-kev-4b-q8_0-v1.2.3", "r/n:server-qwen3-4b-q4_k_m-v1.2.3-attest"])
-        self.assertEqual(rows(s + [p], "a b")[-1], "r/n:gpu-a-v1.2.3")
+        self.assertEqual(rows([{"row": "qwen3-0.6b-q8_0", "kind": "eval"}] + s),
+                         ["r/n:server-qwen3-4b-q4_k_m-v1.2.3", "r/n:server-kev-4b-q8_0-v1.2.3"])
+        self.assertEqual(rows(s, "a b")[-1], "r/n:gpu-a-v1.2.3")
         # the server of an image that downloads its model is another one
         self.assertEqual(rows([{"row": "gpt-oss-20b-mxfp4", "kind": "server"}] + s, "gpt-oss-20b-mxfp4 qwen3-4b-q4_k_m"),
                          ["r/n:server-qwen3-4b-q4_k_m-v1.2.3", "r/n:server-kev-4b-q8_0-v1.2.3", "r/n:gpu-qwen3-4b-q4_k_m-v1.2.3"])

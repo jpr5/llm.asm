@@ -249,15 +249,16 @@ func (r *Row) Run() error {
 		name += "-" + map[bool]string{true: "amd64-attest", false: env("RAW_ARCH", "arm64")}[r.Attest]
 	}
 	m.Set("form", r.Form)
-	if r.Form == "server" || r.Attest {
-		m.Set("attest", r.Attest)
+	attests := r.Form == "server" || r.Attest // (every server does)
+	if attests {
+		m.Set("attest", true)
 	}
 	path, sum, err := r.write(m, name)
 	if err != nil {
 		return err
 	}
 	r.Say("# build manifest %s (sha256 %s)", path, sum)
-	more := map[string]string{"BUILD_MANIFEST": path, "ATTEST": map[bool]string{true: "1", false: "0"}[r.Attest]}
+	more := map[string]string{"BUILD_MANIFEST": path, "ATTEST": map[bool]string{true: "1", false: "0"}[attests]}
 	if r.DryRun {
 		more["DRY_RUN"] = "1"
 	}

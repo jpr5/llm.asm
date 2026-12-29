@@ -33,6 +33,11 @@ The typical server also has 12.3 million lines of Python, which run as they are.
 - **Not counted on either side:** the model, the firmware of the machine, and the firmware that NVIDIA's cards run. The kernels that run on the card itself are in TIE's 9.4 MB, and not in the other side's number.
 - **TIE's containers** run on a server with an operating system, so there the operating system counts for you as well.
 
-## TIE's own lines
+## In lines
 
-The CPU image is about 150,000 lines without comments and blank lines: about 100,000 of our assembly, and 51,000 of Rust and C for HTTPS. `python3 scripts/count_image_lines.py` counts them, layer by layer.
+The CPU image is about 150,000 lines without comments and blank lines, on ARM64 and x86-64:
+
+- **About 100,000 are ours,** in assembly: the engine, the boot code, network drivers, TCP/IP and HTTP.
+- **About 50,000 are rustls and HACL\*,** for HTTPS. rustls was [audited by Cure53](https://cure53.de/pentest-report_rustls.pdf) in 2020. HACL\* is formally verified. We use [a small part of each](../shared/tls/README.md): only about 4,000 of these lines produce code in the image.
+
+`python3 scripts/count_image_lines.py` counts them, layer by layer.

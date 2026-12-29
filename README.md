@@ -1,9 +1,9 @@
 # TIE: Trusted Inference Engine
 
-**An LLM server your security team can sign off on.**  It's self-hosted: it serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have.  And it's small enough to read.  Two forms:
+**An LLM server your security team can sign off on.**  It's self-hosted: it serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have.  And it has the smallest surface possible, so there's the least to audit, patch and defend.  Two forms:
 
 - **A container:** the engine behind a small Go server, one image for ARM64 and x86-64.  Runs anywhere containers run, with TLS and a bearer token built in.
-- **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly, and HTTPS made of [rustls and HACL\*](shared/tls/README.md).  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).
+- **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly, and HTTPS from two components the industry already trusts, [rustls and HACL\*](shared/tls/README.md).  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).
 
 Site: [trustedinference.ai](https://trustedinference.ai)
 
@@ -11,13 +11,14 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 
 ## Why
 
-- **Little enough to audit.**  The CPU bare-metal image is about 150,000 lines: about 100,000 of assembly, and 50,000 of Rust and C [for its HTTPS](shared/tls/README.md).  Comments and blank lines don't count, and [a script counts the rest](scripts/count_image_lines.py) for you.  As machine code, the image for an NVIDIA card is 9 MB, where a typical model server for the same card has [5,700 MB installed](docs/SIZE.md).  That's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
+- **The smallest surface possible.**  Whatever you run, somebody has to audit, patch and defend.  So TIE leaves out the operating system, the C library, Python, the ML framework and the shell.  The whole system is under 1 MB of code on a CPU server and 9 MB with an NVIDIA GPU.  A typical model server installs 857 MB and 5,700 MB ([how we measured](docs/SIZE.md)).  You patch it by replacing it.
+- **Proven parts where it counts.**  None of the encryption in the bare-metal image is ours.  The TLS protocol is [rustls](https://github.com/rustls/rustls), [audited by Cure53](https://cure53.de/pentest-report_rustls.pdf) and [in use at 1Password, Fly.io and FIS](https://memorysafety.org/blog/rustls-adoption-grows).  The cryptography is [HACL\*](https://github.com/hacl-star/hacl-star), formally verified and [built into Firefox, the Linux kernel and WireGuard](https://cordis.europa.eu/project/id/683032/reporting).
 - **The same answer on every chip.**  Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.
 - **Fast.**  Faster than llama.cpp, on CPUs and GPUs.  If you find a case where it isn't, that's a bug, and we'll fix it.  On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings ([benchmarks](docs/BENCHMARKS.md)).
 - **Stays in your network.**  No outside API, so no third-party outage, rate limit, price change or data-retention terms.  Works air-gapped.
 - **Paid for out of compute you already have.**  An ordinary CPU instance is enough.  No per-token bill.
 
-**Status:** early.  TIE has been audited for security hardening by an independent firm, and it will keep being audited as it changes.  What is and isn't defended: [docs/SECURITY.md](docs/SECURITY.md).  The bare-metal image has [HTTPS of its own](docs/SECURITY.md#https-in-the-image) from v0.9.0 on.  Nobody outside TIE has reviewed that code yet, so keep the image on a private network.
+**Status:** early.  TIE has been audited for security hardening by an independent firm, and it will keep being audited as it changes.  What is and isn't defended: [docs/SECURITY.md](docs/SECURITY.md).  The bare-metal image has [HTTPS of its own](docs/SECURITY.md#https-in-the-image) from v0.9.0 on.  Its encryption comes from audited and formally verified libraries.  What connects them to the image is ours and hasn't had an outside review yet, so keep the image on a private network.
 
 ## TIE and llm.asm
 

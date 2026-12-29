@@ -61,12 +61,12 @@ func checkModels(cfg Config, log *slog.Logger) (modelcrc.Result, error) {
 func sumModels(cfg Config, log *slog.Logger) map[string][]byte {
 	sums, t0 := map[string][]byte{}, time.Now()
 	var mu sync.Mutex
-	var all sync.WaitGroup
+	var wg sync.WaitGroup
 	for _, path := range []string{cfg.ModelPath, cfg.PLEPath, cfg.DraftModel} {
 		if path == "" {
 			continue
 		}
-		all.Go(func() {
+		wg.Go(func() {
 			f, err := os.Open(path)
 			if err != nil {
 				return
@@ -81,7 +81,7 @@ func sumModels(cfg Config, log *slog.Logger) map[string][]byte {
 			sums[path] = h.Sum(nil)
 		})
 	}
-	all.Wait()
+	wg.Wait()
 	log.Info("model hashed for the proof", "ms", time.Since(t0).Milliseconds())
 	return sums
 }

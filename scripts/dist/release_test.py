@@ -257,6 +257,15 @@ class Plan(unittest.TestCase):
         self.assertIn("lists no GPU", self.plan(self.R, gpu="qwen3-0.6b-q8_0", fails=True))
         self.assertEqual(self.plan(self.R, gpu=small + " muse-glimmer-1.5-30b-q4_k gemma-4-31b-it-q4_k_m")["gpu"], both(small))
 
+    def test_none_means_no_gpu_disk_images_either(self):
+        """gpu_rows=none, with the variables of a repository that makes both"""
+        with open(WORKFLOW, encoding="utf-8") as f:
+            line = re.search(r'^ +(if \[ "\$IN_GPU_ROWS" = none \].*)$', f.read(), re.M).group(1)
+        for rows, left in (("none", "<> <>"), ("a b", "<a b> <a>")):
+            out = subprocess.run(["sh", "-c", line + '\necho "<$IN_GPU_ROWS> <$IN_GPU_DISK_ROWS>"'], env=dict(os.environ, IN_GPU_ROWS=rows, IN_GPU_DISK_ROWS="a"),
+                                 stdout=subprocess.PIPE, text=True, check=True).stdout
+            self.assertEqual(out.strip(), left)
+
     def test_the_image_for_a_gpu_in_confidential_mode_only_when_asked(self):
         small = "qwen3-4b-q4_k_m"
         one = [{"row": small, "family": "nvidia-gb20x-cc"}]

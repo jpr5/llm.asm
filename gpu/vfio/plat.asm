@@ -82,6 +82,9 @@ global plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit
 global plat_fatal, plat_ncpus, plat_stack_alloc, plat_stack_free, pt_set
 global plat_map_mmio, plat_clock_ns, plat_unix_time, clock_ms
 global g_tsc_hz, g_mem_used
+%ifndef NVRM
+global g_fw, g_fw_len                   ; gsp_dat.inc leaves the firmware there for the no-OS image's proof; nobody reads it here
+%endif
 global efi_open, efi_puts
 %ifdef NVRM
 global _start
@@ -1496,6 +1499,10 @@ g_arena_start:  resq 1
 g_arena_end:    resq 1
 g_hp_base:      resq 1
 g_mem_used:     resq 1
+%ifndef NVRM
+g_fw:           resq 1
+g_fw_len:       resq 1
+%endif
 g_vfio_dev:     resq 1
 g_vfio_group:   resq 1
 g_vfio_container: resq 1

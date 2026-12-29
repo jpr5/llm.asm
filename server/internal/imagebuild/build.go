@@ -574,14 +574,11 @@ func (b *Build) Run() error {
 			if err != nil {
 				return err
 			}
-			if there, err := r.has("manifests/" + tag); err != nil {
+			// (that the registry has this image too says nothing about the tag)
+			if there, err := r.behind(tag); err != nil {
 				return err
-			} else if there && os.Getenv("FORCE_TAG") == "" {
-				if same, err := r.has("manifests/" + img.top.Digest); err != nil {
-					return err
-				} else if !same {
-					return refuse("%s:%s exists: a version tag is not moved (another --name, or FORCE_TAG=1)", repo, tag)
-				}
+			} else if there != "" && there != img.top.Digest && os.Getenv("FORCE_TAG") == "" {
+				return refuse("%s:%s exists: a version tag is not moved (another --name, or FORCE_TAG=1)", repo, tag)
 			}
 			if err := img.push(r, tag, b.Say); err != nil {
 				return err

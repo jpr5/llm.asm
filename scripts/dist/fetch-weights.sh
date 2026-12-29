@@ -43,6 +43,13 @@
 # exported ROW.asmbin, so every byte that goes into the export is checked
 # through the export's checksum.
 . "$(dirname "$0")/config.sh"
+
+# hub_get FILE URL: a file from Hugging Face, with HF_TOKEN if there is one. The token goes to curl on its standard input:
+# a command line can be read by every user of the machine
+hub_get() {
+	{ [ -z "${HF_TOKEN:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN"; } |
+		curl -fsSL --retry 5 --retry-delay 5 -K - -o "$1" "$2"
+}
 [ $# -eq 1 ] || die "usage: fetch-weights.sh [--dry-run] ROW"
 row "$1"
 : "${HF_ENDPOINT:=https://huggingface.co}"
@@ -79,11 +86,7 @@ gguf:*)
 	if [ -z "$DRY_RUN" ]; then
 		mkdir -p "$WORK/weights"
 		if [ ! -f "$DEST" ] || [ "$(sha256_of "$DEST")" != "$GGUF_SHA256" ]; then
-			if [ -n "${HF_TOKEN:-}" ]; then
-				curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$DEST.part" "$URL"
-			else
-				curl -fsSL --retry 5 --retry-delay 5 -o "$DEST.part" "$URL"
-			fi
+			hub_get "$DEST.part" "$URL"
 			GOT=$(sha256_of "$DEST.part")
 			[ "$GOT" = "$GGUF_SHA256" ] || { rm -f "$DEST.part"; die "$URL: sha256 is $GOT, expected $GGUF_SHA256"; }
 			[ -z "$GGUF_SIZE" ] || [ "$(wc -c < "$DEST.part" | tr -d ' ')" = "$GGUF_SIZE" ] || die "$URL: not $GGUF_SIZE bytes"
@@ -183,11 +186,7 @@ kev:*)
 			continue
 		fi
 		if [ "$P_SHA" != - ] && [ -f "$D/$P_FILE" ] && [ "$(sha256_of "$D/$P_FILE")" = "$P_SHA" ]; then continue; fi
-		if [ -n "${HF_TOKEN:-}" ]; then
-			curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$D/$P_FILE.part" "$URL"
-		else
-			curl -fsSL --retry 5 --retry-delay 5 -o "$D/$P_FILE.part" "$URL"
-		fi
+		hub_get "$D/$P_FILE.part" "$URL"
 		GOT=$(sha256_of "$D/$P_FILE.part")
 		[ "$P_SHA" = - ] || [ "$GOT" = "$P_SHA" ] || die "$URL: sha256 is $GOT, expected $P_SHA"
 		mv "$D/$P_FILE.part" "$D/$P_FILE"
@@ -257,11 +256,7 @@ export:*)
 			else say "+ curl -fsSL --retry 5 -o $SRC/base/$P_FILE $URL   # then check sha256 $P_SHA"; fi
 			continue
 		fi
-		if [ -n "${HF_TOKEN:-}" ]; then
-			curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$SRC/base/$P_FILE.part" "$URL"
-		else
-			curl -fsSL --retry 5 --retry-delay 5 -o "$SRC/base/$P_FILE.part" "$URL"
-		fi
+		hub_get "$SRC/base/$P_FILE.part" "$URL"
 		GOT=$(sha256_of "$SRC/base/$P_FILE.part")
 		[ "$P_SHA" = - ] || [ "$GOT" = "$P_SHA" ] || die "$URL: sha256 is $GOT, expected $P_SHA"
 		mv "$SRC/base/$P_FILE.part" "$SRC/base/$P_FILE"

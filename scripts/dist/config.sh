@@ -433,8 +433,8 @@ prove() {
 	https:*) _t="" _k=--insecure-tls ;;     # (no CA signed the certificate: the evidence names its key)
 	*) _t=$TOKEN _k="" ;;
 	esac
-	set -- verify --attest "$3" $_k --token "$_t" --expect "$EXPECT" --attest-platform "$1" --fetch-certs --save "$_p" ${2:+--machine-id "$2"}
-	retry "$TIE" "$@" || { rm -rf "$_p"; die "the image does not prove what it runs"; }
+	set -- verify --attest "$3" $_k --expect "$EXPECT" --attest-platform "$1" --fetch-certs --save "$_p" ${2:+--machine-id "$2"}
+	( export TIE_TOKEN="$_t"; retry "$TIE" "$@" ) || { rm -rf "$_p"; die "the image does not prove what it runs"; }
 	[ -z "$_k" ] || PIN=$(hex_pin "$(cat "$_p/tls-key.hex")")
 	rm -rf "$_p"
 	say "ok: it proves what it runs"

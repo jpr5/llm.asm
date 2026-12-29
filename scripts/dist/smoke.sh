@@ -51,7 +51,9 @@ esac
 ask() {
 	set -- -fsS -m 120 -o "$OUT" -w '%{http_code}'
 	[ -z "$PIN" ] || set -- "$@" -k --pinnedpubkey "sha256//$PIN"
-	[ -z "${TOKEN:-}" ] || set -- "$@" -H "Authorization: Bearer $TOKEN"
+	{ [ -z "${TOKEN:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"; } | request "$@" -K -   # (on no command line)
+}
+request() {
 	case $WHAT in
 	models) curl "$@" "$URL/v1/models" ;;
 	embeddings) curl "$@" -H 'Content-Type: application/json' "$URL/v1/embeddings" \

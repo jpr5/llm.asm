@@ -51,14 +51,14 @@ mkdir -p "$DIR"
 fetch() {  # fetch <file> <sha256>
     local file="$1" sha="$2" dest="$DIR/$1"
     local url="https://huggingface.co/${REPO}/resolve/${REV}/${file}"
-    local auth=()
-    [[ -n "${HF_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer ${HF_TOKEN}")
     if [[ -f "$dest" ]] && echo "${sha}  ${dest}" | sha256sum -c --quiet - 2>/dev/null; then
         echo "[fetch] ${file}: already present, hash ok"
         return
     fi
     echo "[fetch] ${url}"
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 "${auth[@]}" -o "$dest" "$url"
+    # the token on curl's standard input: every user of the machine can read a command line
+    { [[ -z "${HF_TOKEN:-}" ]] || printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN"; } |
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -K - -o "$dest" "$url"
     echo "${sha}  ${dest}" | sha256sum -c -
 }
 

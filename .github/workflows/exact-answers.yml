@@ -100,7 +100,7 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h / /mnt; free -g
-          sudo fallocate -l "$(python3 -c "print(int($GB * 1.1 + 4))")G" /swap-answers
+          sudo fallocate -l "$(python3 -c 'import sys; print(int(float(sys.argv[1]) * 1.1 + 4))' "$GB")G" /swap-answers
           sudo chmod 600 /swap-answers; sudo mkswap /swap-answers; sudo swapon /swap-answers
           free -g
       - name: Ask
@@ -122,11 +122,12 @@ jobs:
               print("https://huggingface.co/%s/resolve/%s/%s models/%s %s" % (x["repo"], x["revision"], y["file"], os.path.basename(y["file"]), y["sha256"]))
           PY
               while read -r url to sum; do
-                curl -fsSL --retry 5 --retry-all-errors ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$to" "$url"
+                { [ -z "${HF_TOKEN:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN"; } |
+                  curl -fsSL --retry 5 --retry-all-errors -K - -o "$to" "$url"
                 echo "$sum  $to" | sha256sum -c -
               done < urls ;;
             esac
-            if python3 -c "import json,sys; sys.exit(json.load(open('$f'))['arithmetic'] != 'tie-exact/' + open('server/exact.version').read().strip())"; then c=run; else c=record; fi
+            if python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["arithmetic"] != "tie-exact/" + open("server/exact.version").read().strip())' "$f"; then c=run; else c=record; fi
             # shellcheck disable=SC2086
             python3 tests/exact/answers.py $c --server build/server/server --engine $ENGINE --models models --only "$name" \
               --add "$KIND" --where "GitHub Actions" --commit "$(git rev-parse --short=8 HEAD)" || rc=1

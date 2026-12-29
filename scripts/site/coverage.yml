@@ -42,7 +42,7 @@ grids:
       - name: Qwen3.5
         cells: {cpu: released, nvidia: released, v100: none, blackwell: released, v710: none, apple: released}
       - name: Qwen3 Embedding and Reranker
-        cells: {cpu: released, nvidia: released, v100: none, blackwell: released, v710: none, apple: none}
+        cells: {cpu: released, nvidia: released, v100: none, blackwell: progress, v710: none, apple: none}
       - name: Llama 3, Mistral
         cells: {cpu: released, nvidia: released, v100: fast, blackwell: none, v710: none, apple: none}
       - name: Qwen2.5, Phi-4-mini, Granite 3, 4.1 and 4.2, SmolLM2-1.7B

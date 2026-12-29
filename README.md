@@ -11,9 +11,9 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 
 ## Why
 
-- **Almost nothing to audit.**  The CPU bare-metal image is under 50,000 lines of assembly, not counting comments or blank lines.  With the [code for its HTTPS](shared/tls/README.md), which is Rust and C, that's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
+- **Little enough to audit.**  The CPU bare-metal image is about 160,000 lines: about 110,000 of assembly, and 50,000 of Rust and C [for its HTTPS](shared/tls/README.md).  The Linux kernel alone has over 30 million.  Comments and blank lines don't count, and [a script counts the rest](scripts/count_image_lines.py) for you.  That's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
 - **The same answer on every chip.**  Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.
-- **Fast.**  Faster than llama.cpp at writing text on Graviton2 to 4 for every model measured, and on an NVIDIA A10G for every file measured ([benchmarks](docs/BENCHMARKS.md)).
+- **Fast.**  Faster than llama.cpp on most CPUs and GPUs we measured.  On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings ([benchmarks](docs/BENCHMARKS.md)).
 - **Stays in your network.**  No outside API, so no third-party outage, rate limit, price change or data-retention terms.  Works air-gapped.
 - **Paid for out of compute you already have.**  An ordinary CPU instance is enough.  No per-token bill.
 
@@ -21,7 +21,7 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 
 ## TIE and llm.asm
 
-TIE started from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), a language model engine in pure x86-64 assembly, and the two went in different directions.  **llm.asm goes down into the machine:** a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel.  **TIE goes out onto the network:** a model that runs as a service, in your cloud or your containers, that other systems depend on.  And it's faster than the most common open source model runners.
+TIE started from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), a language model engine in pure x86-64 assembly, and the two went in different directions.  **llm.asm goes down into the machine:** a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel.  **TIE goes out onto the network:** a model that runs as a service, in your cloud or your containers, that other systems depend on.  And it's faster than llama.cpp on most CPUs and GPUs we measured.
 
 **The biggest change is the architecture.**  llm.asm ran on GPUs through a separate hand-written engine for each family of models on each kind of chip.  In TIE's GPU engine those parts come apart:
 
@@ -114,7 +114,7 @@ docker run --rm -p 8443:8080 -e API_KEY -v /etc/tie/tls:/tls:ro -e TLS_CERT=/tls
 
 More: [the token](server/README.md#bearer-token), [HTTPS](server/README.md#tls).
 
-For a bigger model, put `qwen3-1.7b` or `qwen3-4b` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
+For a bigger model, put `qwen3-1.7b` or `qwen3-4b-q4_k_m` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
 
 On a Linux host with an NVIDIA A10G, L4 or L40S, NVIDIA's driver and its container toolkit:
 
@@ -181,7 +181,7 @@ ARM needs ARMv8.2-A with dotprod and LSE (Graviton2 or newer); x86 needs AVX2, F
 
 TIE runs standard GGUF files as they are: Qwen, Llama, Mistral, Gemma, Muse Glimmer, gpt-oss, Granite, Nemotron, Phi, SmolLM2, and embedding, reranking and decision models.  The whole list, and what runs on which GPU: [docs/MODELS.md](docs/MODELS.md).
 
-On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Graviton2 to 4 with 8-bit weights.  With no operating system it answers 15.5 to 22.5 s after launch, against 50 s on Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Graviton2 to 4 with 8-bit weights.  With no operating system, Qwen3-0.6B on a c7g.xlarge answers 15.5 to 22.5 s after launch, against 50 s for the same engine on Amazon Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## What's next
 

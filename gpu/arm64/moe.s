@@ -909,7 +909,11 @@ gm_lists:
         cbnz    w10, 7f
         QNEW    k_x_gs_q80, 26
         b       2f
-7:      QNEW    k_fx_q80, 17
+7:      LDRG    x9, g_oss
+        cbnz    x9, 12f
+        QNEW    k_fx_q80a, 17
+        b       2f
+12:     QNEW    k_fx_q80, 17
         b       2f
 8:      QNEW    k_fx_mx, 17
         b       2f
@@ -960,7 +964,16 @@ gm_lists:
         add     w10, w26, #127
         lsr     w10, w10, #7
         mov     w11, #1
-        GRID    w9, w10, w11
+        cmp     w28, #WT_MXFP4
+        b.eq    12f
+        cmp     w28, #WT_Q8_0
+        LDRG    x12, g_oss
+        ccmp    x12, #0, #4, eq
+        b.ne    12f
+        mov     w11, #2
+        bl      fx_grid
+        b       9f
+12:     GRID    w9, w10, w11
         b       9f
 10:     cmp     w28, #WT_Q4_0                   // (a CTA a tile of k_x_nm_tiles', two groups of 64 rows)
         b.ne    5f
@@ -1173,16 +1186,21 @@ fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no ro
         mov     x2, x20
         bl      h_rows
         str     x9, [x0, #0x160]
-        str     x10, [x0, #0x1d0]
         str     x11, [x0, #0x1f0]
         str     w22, [x0, #0x1e8]
         CQ      0x168, OPA_W
         OQ      0x170, OC_Q8E
         OQ      0x178, OC_Q8E_XS
         OQ      0x180, OC_Q8E_XSUM              // (Q4_K's)
+        ldr     w9, [x1, #OPA_WT]
+        cmp     w9, #WT_Q4_K
+        b.eq    6f
+        str     x10, [x0, #0x1d0]
         CQ      0x1d8, MOA_BG
         CQ      0x1e0, MOA_BU
-        ldr     w9, [x1, #OPA_K]
+        b       7f
+6:      str     x10, [x0, #0x1f8]
+7:      ldr     w9, [x1, #OPA_K]
         str     w9, [x0, #0x18c]
         ldr     w10, [x1, #OPA_WT]
         bl      row_bytes
@@ -1215,8 +1233,30 @@ fx_glu: stp     x29, x30, [sp, #-16]!           // -> x0 = the bank, or 0: no ro
         ldr     w10, [x19, #OPA_M]
         lsr     w10, w10, #6
         mov     w11, #1
+        ldr     w12, [x19, #OPA_WT]
+        cmp     w12, #WT_Q4_K
+        b.eq    8f
         GRID    w9, w10, w11
+        b       9f
+8:      bl      fx_grid
 9:      ldp     x29, x30, [sp], #16
+        ret
+// fx_grid(x0 = a bank, w9 = the lists' tiles, w10 = the rows', w11 = groups of 64 rows a CTA): the rows first in the grid,
+// then the tiles.  Under test (HOW_AHEAD) a CTA has the rows of the one that comes as many later as the GPU runs at once
+// come into the L2 cache
+fx_grid:
+        LDRG    w12, g_ahead
+        cbz     w12, 1f
+        str     w11, [x0, #0x1e4]
+        LDRG    w12, g_sms
+        udiv    w11, w12, w10
+        str     w11, [x0, #0x1d8]
+        msub    w12, w11, w10, w12
+        str     w12, [x0, #0x1d4]
+        str     w9, [x0, #0x1dc]
+        str     w10, [x0, #0x1e0]
+1:      mov     w11, #1
+        GRID    w10, w9, w11
         ret
 a_xgw:                                          // one matrix, all tokens
         mov     x13, x30

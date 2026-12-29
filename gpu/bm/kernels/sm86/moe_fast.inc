@@ -14,7 +14,7 @@
 ; tokens 8 n + 2 t, + 1 (t = lane mod 4).
 ;
 ;   k_fx_mx    MXFP4 rows (cv_mxfp4: exact_gptoss.inc)
-;   k_fx_q80   Q8_0 rows: K int8, K / 32 fp16
+;   k_fx_q80   Q8_0 rows: K int8, K / 32 fp16.  k_fx_q80a: the same with FX_AH, regs 254, as the following have it
 ;   k_fx_q4g   the file's Q4_K blocks, K a multiple of 256: codes 0 .. 15, and what the blocks' minimums take off:
 ;              the sum over the blocks of -(minimum) x (the token's sum of the block, [0x180] [K / 32][ldb]), two steps at
 ;              a time on the tensor cores (TF32: 11 bits of each factor), as in kq128.inc.  regs 254
@@ -49,6 +49,9 @@
 ; sw, R235 sx; R236 .. R241 MXFP4's tables
 ; ============================================================================
 ; MXFP4's tables (exact_gptoss.inc, XGO_T0 .. T3, says how a nibble becomes a byte)
+%ifnmacro AH_PLACE
+%include "moe_ahead.inc"
+%endif
 %define FX_T0       0x03020100
 %define FX_T1       0x82818080
 %define FX_T2       0x0c080604
@@ -72,6 +75,42 @@
 ; R191 the sums of eight tiles, R192 .. R195 the minimums; with half of the tokens R88 .. and R116 ..  Q5_K: R240 .. R247 the block's
 ; fifth bits, R248, R249 those of its last step, two bits for each weight's byte of four registers
 %define FX_HEAD     (16 + 32 * (FX_FM == 3))    ; a block's bytes before its codes
+; FX_AH: the grid is (rows' tiles, the lists' tiles), and a CTA has the rows of a later one come into the L2 cache while it computes
+; (moe_ahead.inc: its words at [0x1d4] .. [0x1e4]; here a CTA has four warps, so 4,096 bytes at once).  R239 the bytes left, R250 where,
+; R248 up's (k_fx_glu_q4g_*, whose scales' place is [0x1f8])
+%macro FX_AHEAD 0
+    AH_PLACE            136, FX_SRR, FX_SRT, 0x1b0, 0
+    AH_START            136, R0, 0
+%if FX_ACT
+    S_MOV_C0            140, 0x168, CTRL_ALU(1)
+    S_MOV_C0            142, 0x1c8, CTRL_ALU(1)
+    S_MOV_C0            143, 0x1cc, CTRL_ALU(5)
+    S_ISUB_R            140, 138, 140, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   248, 140, 220, 142, CTRL_ALU(1)
+%endif
+    S_MOV_R             239, 136, CTRL_ALU(1)
+    S_MOV_R             250, 138, CTRL_ALU(1)
+    S_MOV_R             251, 139, CTRL_ALU(6)
+    FX_AHS
+    FX_AHS
+%endmacro
+%macro FX_AHS 0                         ; (scoreboard 5: nothing on the way)
+    S_ISETP_S32_I       CMP_GT, P0, 239, 0, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_GT, P1, 239, 4096, CTRL_ALU(1)
+    S_IADD3_I           239, 239, -8192, RZ, CTRL_YLD(12)
+    S_LDG_E             255, 250, 0, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P0
+    S_LDG_E             255, 250, 4096, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P1
+%if FX_ACT
+    S_LDG_E             255, 248, 0, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P0
+    S_LDG_E             255, 248, 4096, CTRL_WR_RD_WAIT(7, 5, 0, 1), PRED_P1
+%endif
+    S_NOP               CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   250, 220, 8192, 250, CTRL_WAIT(32, 1)
+%if FX_ACT
+    S_IMAD_WIDE_U32_I   248, 220, 8192, 248, CTRL_ALU(1)
+%endif
+    S_NOP               CTRL_ALU(5)
+%endmacro
 %define FX_UN       (2 + 2 * (FX_FM >= 2))
 %define FX_RS       (128 >> (FX_FM >= 2))       ; eight rows' scales
 %define FX_XH       (0x200 >> (FX_FM >= 2))     ; from a token's first sx to its second
@@ -545,6 +584,9 @@
     %rep FX_UN
     %assign _fq (_fv + 2) & 3
     %assign _pq (_fv + 1) & 3
+%if FX_AH
+    FX_AHS
+%endif
     S_IADD3_I           218, 218, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LE, P4, 218, 219, CTRL_ALU(1)       ; a step follows; and one more after it
     S_ISETP_U32_R       CMP_LT, P5, 218, 219, CTRL_YLD(13)
@@ -624,7 +666,7 @@
 %macro FX_GLU_END 0
     S_BAR_SYNC          CTRL_ALU(6)                             ; the others have read the last step's operands
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(1, 1)
+    S_S2R               R42, FX_SRR, CTRL_WR(1, 1)
     S_S2R               R3, SR_LANEID, CTRL_WR(2, 2)
     S_SHF_R_U32_I       R4, R0, 5, CTRL_WAIT(7, 1)
     S_SHF_R_U32_I       R5, R3, 2, CTRL_ALU(1)
@@ -655,8 +697,8 @@
     S_IMAD_I            R7, R42, 2, R5, CTRL_ALU(1)             ; its 32 of a row
     S_MOV_C0            200, 0x160, CTRL_ALU(1)
     S_MOV_C0            201, 0x164, CTRL_ALU(1)
-    S_MOV_C0            202, 0x1d0, CTRL_ALU(1)
-    S_MOV_C0            203, 0x1d4, CTRL_ALU(1)
+    S_MOV_C0            202, (0x1d0 + 0x28 * (FX_ACT != 0)), CTRL_ALU(1)
+    S_MOV_C0            203, (0x1d4 + 0x28 * (FX_ACT != 0)), CTRL_ALU(1)
 %if FX_ACT == 0
     S_MOV_C0            204, 0x1d8, CTRL_ALU(1)
     S_MOV_C0            205, 0x1dc, CTRL_ALU(1)
@@ -735,10 +777,17 @@
 %macro FX_GEMM 2
 align 256
 %1:
+%if FX_AH
+%define FX_SRT          SR_CTAID_Y      ; the lists' tiles, the rows'
+%define FX_SRR          SR_CTAID_X
+%else
+%define FX_SRT          SR_CTAID_X
+%define FX_SRR          SR_CTAID_Y
+%endif
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R59, SR_CTAID_X, CTRL_WR(1, 1)
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_S2R               R59, FX_SRT, CTRL_WR(1, 1)
+    S_S2R               R42, FX_SRR, CTRL_WR(2, 1)
     S_S2R               R3, SR_LANEID, CTRL_WR(3, 1)
     S_MOV_C0            R56, 0x19c, CTRL_ALU(1)                 ; B
     S_MOV_C0            R50, 0x1a8, CTRL_ALU(1)
@@ -924,6 +973,9 @@ align 256
     S_IADD3_I           R59, R21, (FX_STG + FX_SS), RZ, CTRL_ALU(1), PRED_P0
     S_IADD3_I           R63, R21, (FX_STG + FX_SS), RZ, CTRL_ALU(6), PRED_P0
 %endif
+%if FX_AH
+    FX_AHEAD
+%endif
     %assign _fv 0
     %assign _fq 0
     %assign _pq 0
@@ -951,7 +1003,7 @@ align 256
     ; ---- the lane's sums: rows g + 8 r of the warp's 32, tokens 2 t + 8 n, + 1.  In R4 .. R7 a row of Y, M, whether
     ; to add; the entries' slots in R136 .., where they lie in Y in R200 ..
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(1, 1)
+    S_S2R               R42, FX_SRR, CTRL_WR(1, 1)
     S_S2R               R3, SR_LANEID, CTRL_WR(2, 1)
     S_MOV_C0            R4, 0x198, CTRL_ALU(1)
     S_MOV_C0            R5, 0x188, CTRL_ALU(1)
@@ -1052,14 +1104,17 @@ align 256
 ; four predicates: P0, P1, P4, P5 (P2, P3 and P6 are kept)
 %define FX_P(k)         (P0 + (k) + 2 * ((k) >> 1))
 
-global k_fx_mx, k_fx_q80, k_fx_glu_mx, k_fx_glu_q80, k_fx_q4g, k_fx_q5g, k_fx_glu_q4g_ge, k_fx_glu_q4g_si
+global k_fx_mx, k_fx_q80, k_fx_q80a, k_fx_glu_mx, k_fx_glu_q80, k_fx_q4g, k_fx_q5g, k_fx_glu_q4g_ge, k_fx_glu_q4g_si
 %define FX_ACT 0                        ; 1: gelu, 2: silu
+%define FX_AH 0
 %define FX_FM 1
 FX_GEMM k_fx_mx, 0
 FX_GEMM k_fx_glu_mx, 1
 %define FX_FM 0
 FX_GEMM k_fx_q80, 0
 FX_GEMM k_fx_glu_q80, 1
+%define FX_AH 1
+FX_GEMM k_fx_q80a, 0
 %define FX_FM 2
 FX_GEMM k_fx_q4g, 0
 %define FX_ACT 1

@@ -19,7 +19,7 @@ its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits
 engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it was
 against its own programs for a prompt's experts and Q8_0 matrices, which the engine takes; with Qwen's 35Bs both
 modes as they are and with the experts' converted rows kept beside the model, under test (HOW 4147, 4131).  --experts, for Gemma 4 26B-A4B, Qwen3.5-35B-A3B
-and Qwen3.6-35B-A3B: fast mode against its own programs for a prompt's experts, under test (HOW 8243).  --ahead, Nemotron 3.5 Lightning's alone: exact and
+and Qwen3.6-35B-A3B: fast mode against its own programs for a prompt's experts, under test (HOW 8243), also with their rows fetched ahead into the L2 cache (8499).  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -63,7 +63,8 @@ NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer
         (1075, "but the Q6_K matrices of 1,024 rows in 16 bits"),
         (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
 EXPERTS = ((563, "fast mode as it was"), (51, "its own programs for a prompt's experts and Q8_0 matrices: the engine as it is"), (563, "fast mode as it was, again"), (51, "the engine as it is, again"))
-BLOCKS = ((51, "fast mode"), (8243, "its own programs for a prompt's experts"), (51, "fast mode, again"), (8243, "its own programs, again"))
+BLOCKS = ((51, "fast mode"), (8243, "its own programs for a prompt's experts"), (8499, "its own programs, which fetch rows ahead"),
+          (51, "fast mode, again"), (8243, "its own programs, again"), (8499, "its own programs, which fetch rows ahead, again"))
 KEEP = ((51, "fast mode"), (4147, "fast mode, its experts' converted rows kept"), (35, "exact mode"), (4131, "exact mode, its experts' converted rows kept"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")

@@ -15,6 +15,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Faster**
 - **Qwen3-4B and Qwen3.5-4B read prompts faster in fast mode on NVIDIA's RTX PRO 4500 and RTX PRO 6000** (AWS G7 and G7e).  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#prompts-in-8-bits-on-blackwell)).
 - **gpt-oss-20b starts on an RTX PRO 4500,** in fast mode and exact mode, and fast mode reads its prompts faster there.  The GPU engine ran it on that card by itself, not yet in the container.  Other Blackwell cards still refuse it ([docs](docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell)).
+- **Gemma 4 26B-A4B reads prompts faster in fast mode on an RTX PRO 4500.**  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).
+- **Qwen3.5-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and starts in exact mode there.  Fast mode's answers can differ from earlier ones.  **Qwen3.6-35B-A3B** (Unsloth's UD-Q4_K_M) starts on that card, in both modes.  The GPU engine ran both by itself, not yet in the container ([docs](docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).
 - The engine for a DGX Spark, which isn't released yet, reads prompts of the dense Qwen3 and Qwen3.5 models faster in fast mode, and long ones in exact mode, and gpt-oss-20b's faster in fast mode ([docs](gpu/arm64/README.md)).
 - The same engine gets more of a model into large pages when a DGX Spark's free memory is in small parts.  No Spark has run that yet ([docs](gpu/spark/README.md#memory)).
 

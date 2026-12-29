@@ -18,6 +18,7 @@ Upstream's k_embed_* arguments it does not write are skipped the same way.
   --reset I,J    forget the pointer map at these launches (graphs that
                  reuse buffers differently)
   --wshift       the weights may sit at a constant other offset
+  --names        the new stream's kernels too, each once
 """
 import struct, sys, subprocess, bisect, collections
 args = sys.argv
@@ -87,6 +88,7 @@ def load(binp, trp):
 A, aof, aal, aw = load(args[1], args[2]); B, bof, bal, bw = load(args[3], args[4])
 A = A[opt('--skip-old', 0):]; B = B[opt('--skip-new', 0):]
 print('launches: old %d, new %d' % (len(A), len(B)))
+if '--names' in args: print('kernels: ' + ' '.join(sorted({x[0] for x in B})))
 WSH = [0 if '--wshift' not in args else None]
 o2n = {}; n2o = {}; nd = 0; stale = collections.Counter(); invd = 0
 def ptr_ok(vo, vn):

@@ -1,8 +1,8 @@
 ; ============================================================================
 ; kernels/sm86/moe_fast_args.inc - when fast mode takes moe_fast.inc's kernels
 ; ============================================================================
-; fx_on() -> ZF clear: a gpt-oss file in fast mode, on an RTX PRO 4500 (82 SMs), which has run them, or with the
-; rows under test (TIE_FAST=t).  Gemma 4's and Qwen's experts: under test alone.  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
+; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, or a mixture of Qwen3.5's or 3.6's in fast mode, on an RTX PRO 4500 (82 SMs),
+; which has run them, or with the rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
 ; which has a switch of its own.  Nor in confidential mode, where no card has run them.  FX_OFF (PACK_DEFS=-DFX_OFF): never, to compare.  Keeps the registers
 fx_on:
 %ifdef FX_OFF
@@ -18,16 +18,12 @@ fx_on:
     cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
     je .r
     cmp dword [rel g_arch_buf+4],'oss'
-    je .oss
-    test dword [rel ops_mode],PM_FTEST  ; (no card has run the others)
-    jz .r
-    mov al,1
+    je .ran
     cmp dword [rel g_arch_buf+4],'a4'   ; Gemma 4
-    je .r
+    je .ran
     cmp dword [rel g_arch_buf+4],'35mo' ; Qwen3.5's and 3.6's mixtures
-    sete al
-    jmp .r
-.oss:
+    jne .r
+.ran:
     mov al,1
     test dword [rel ops_mode],PM_FTEST
     jnz .r
@@ -251,6 +247,8 @@ x_fx_glu:
     mov [rdi+0x1b8],eax
     mov dword [rdi+0x1bc],1             ; the input row is the token's
     mov rax,[rel xm_xs]
+    cmp dword [rbx+OPA_WT],WT_Q4_K
+    je .ahead
     mov [rdi+0x1d0],rax
     mov rax,[rbx+MOA_BG]
     mov [rdi+0x1d8],rax
@@ -263,3 +261,16 @@ x_fx_glu:
     mov rax,r15
     cmp eax,eax
 .r: ret
+.ahead:                                 ; the rows first in the grid, then the tiles (moe_ahead.inc)
+    mov [rdi+0x1f8],rax
+    mov [rdi+0x1e8],ebp
+    mov esi,ecx
+    shr esi,6
+    mov r8d,[rel xm_ntiles]
+    mov dword [rel xm_placed],2
+    mov ecx,1
+    call ml_ahead
+    QG r15, esi, r8d, 1
+    mov rax,r15
+    cmp eax,eax
+    ret

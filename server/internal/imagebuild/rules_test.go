@@ -338,7 +338,8 @@ func TestGPURules(t *testing.T) {
 	const both, fast = "fast and exact mode", "fast mode only"
 	for _, c := range []struct{ arch, types, volta, blackwell, only string }{
 		{"qwen3", "F32 Q4_K Q6_K", both, both, ""}, {"llama", "F32 Q4_K", fast, "not tried", ""}, {"qwen3", "F32 Q8_0", "does not start", "not tried", ""},
-		{"qwen35", "F32 Q4_K", "does not start", both, ""}, {"qwen35moe", "F32 Q4_K", "does not start", fast, ""},
+		{"qwen35", "F32 Q4_K", "does not start", both, ""}, {"qwen35moe", "F32 Q4_K", "does not start", "fast mode, on an RTX PRO 4500 exact mode too", ""},
+		{"qwen35moe", "F32 Q4_K Q5_K Q6_K Q8_0", "does not start", both + ", on an RTX PRO 4500 alone", ""}, {"qwen35moe", "F32 Q3_K", "does not start", "not tried", ""},
 		{"muse-glimmer", "F32 Q4_K", "does not start", "not tried", "the cards that have run it"},
 		{"gemma4", "F32 Q4_K Q5_1 Q8_0", "does not start", both + ", on an RTX PRO 4500 alone", ""}, {"gemma4", "F32 Q4_K Q6_K", "does not start", "not tried", ""},
 	} {

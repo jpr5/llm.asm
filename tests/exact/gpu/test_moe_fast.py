@@ -68,7 +68,7 @@ def gelu(g):
 SRC = XSRC + '%include "moe_fast.inc"\n'
 GLU = {"glu-mx": ("k_fx_glu_mx", (mx_plain, REF_MXFP4)), "glu-q80": ("k_fx_glu_q80", ()),
        "glu-q4g-ge": ("k_fx_glu_q4g_ge", (q4g_rows, XL.REF_Q4_K)), "glu-q4g-si": ("k_fx_glu_q4g_si", (q4g_rows, XL.REF_Q4_K))}
-KINDS = {"mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ()), "q4g": ("k_fx_q4g", (q4g_rows, XL.REF_Q4_K)), "q5g": ("k_fx_q5g", (q5g_rows, None))}
+KINDS = {"mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ()), "q80a": ("k_fx_q80a", ()), "q4g": ("k_fx_q4g", (q4g_rows, XL.REF_Q4_K)), "q5g": ("k_fx_q5g", (q5g_rows, None))}
 # M, K, B, experts, routes a token, an input row a slot, add: one step and several, odd and even; half a tile of rows; tiles with 1 to 64
 # tokens and more than one of them
 CASES = ((64, 64, 3, 1, 1, 0, 0), (128, 128, 33, 1, 1, 0, 1), (192, 192, 66, 1, 1, 0, 0), (128, 448, 32, 1, 1, 0, 0), (64, 320, 11, 3, 2, 1, 0),
@@ -79,8 +79,19 @@ CASES4 = ((128, 256, 3, 1, 1, 0, 0), (64, 512, 33, 1, 1, 0, 1), (192, 768, 66, 1
 NEAR = {"q4g": 1e-3, "q5g": 1e-3}
 
 
+AHEAD = "k_fx_q4g", "k_fx_q5g", "k_fx_q80a", "k_fx_glu_q4g"             # their grid has the rows first, and they fetch a later tile's rows
+
+
+def grid(p, name, tiles, rows, groups, later):
+    """the launch's grid; the CTA whose rows each has come into the L2 cache: so many later (moe_ahead.inc)"""
+    if not name.startswith(AHEAD):
+        return tiles, rows, 1
+    p.d(0x1d4, later % rows).d(0x1d8, later // rows).d(0x1dc, tiles if later else 0).d(0x1e0, rows).d(0x1e4, groups)
+    return rows, tiles, 1
+
+
 def regs(name):
-    return 254 if name.startswith(("k_fx_q4g", "k_fx_q5g", "k_fx_glu_q4g")) else 244
+    return 254 if name.startswith(AHEAD) else 244
 
 
 def run(K, c, name, tag, add):
@@ -95,7 +106,7 @@ def run(K, c, name, tag, add):
         words = tiles(cnt, 2)
         x = len(words)
         p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    K.launch(name, (x, (c.M + 127) // 128, 1), 128, p.bytes(), mem, shmem=0x8000, regs=regs(name))
+    K.launch(name, grid(p, name, x, (c.M + 127) // 128, 2, 3 if c.E > 1 else 0), 128, p.bytes(), mem, shmem=0x8000, regs=regs(name))
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(-1, ldy)
     want = c.y0 + c.want if add else c.want
     e = c.dev[:, c.Kd // 2:c.Kd // 2 + c.Kd // 32].reshape(c.E, c.M, -1).max((0, 2)) < 200 if name == "k_fx_mx" else np.full(c.M, True)
@@ -121,8 +132,12 @@ def glu(K, L, name, tag, i, M, Kd, B, E, used, rows):
     p = c.params(mem, Q, M, 0)
     U = mem.zeros(4 * ldb * M // 32 + 64, 0xA5)
     p.q(0x1f0, U).q(0x168, mem.put(np.ascontiguousarray(w[:, 0]))).q(0x1c8, mem.put(np.ascontiguousarray(w[:, 1]))).d(0x188, M).d(0x1c0, M * rs)
-    p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, B).d(0x1bc, 1).q(0x1d0, S).q(0x1d8, mem.put(bg)).q(0x1e0, mem.put(bu)).d(0x1e8, ldb)
-    K.launch(name, (len(words), M // 64, 1), 128, p.bytes(), mem, shmem=0x8000, regs=regs(name))
+    p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, B).d(0x1bc, 1).d(0x1e8, ldb)
+    if name.startswith(AHEAD):
+        p.q(0x1f8, S)
+    else:
+        p.q(0x1d0, S).q(0x1d8, mem.put(bg)).q(0x1e0, mem.put(bu))
+    K.launch(name, grid(p, name, len(words), M // 64, 1, i), 128, p.bytes(), mem, shmem=0x8000, regs=regs(name))
     q = mem.get(Q, np.int8, n * M + 64)
     s = mem.get(S, np.float32, ldb * M // 32).reshape(-1, ldb)[:, :n].T
     clean = (q[n * M:].view(np.uint8) == 0xA5).all()

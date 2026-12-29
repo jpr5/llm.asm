@@ -1011,7 +1011,7 @@ a_x_argmax35:                           ; (k_argmax_p2, the second slot, writes 
 ; x_moe_ran() -> eax 1: exact mode of this file's architecture has given the CPU
 ; engine's logits, generated tokens' included, on this GPU (x_ran), or the harness
 ; asks for rows under test (TIE_EXACT=t). Else 0, and why in ops_why
-extern g_arch_buf, ops_why, s_untested
+extern g_arch_buf, ops_why, s_untested, g_fam_send
 x_moe_ran:
     mov eax,1
     test dword [rel ops_mode],PM_XTEST
@@ -1047,6 +1047,13 @@ x_ran_here:
     mov ecx,[rel ops_ctx+OC_SMS]
     cmp ecx,[rbx+8]
     jne .n
+%ifdef SASS_SM120
+    cmp dword [rbx],'35mo'              ; (no Blackwell card has run it in confidential mode)
+    jne .y
+    cmp qword [rel g_fam_send],0
+    jne .n
+.y:
+%endif
     mov eax,1
     jmp .r
 .n: add rbx,12
@@ -1389,6 +1396,7 @@ x_newn_ran:
 x_ran120:                               ; Blackwell's cards, the same way (2): an RTX PRO 4500 (82)
     dd 'tron', 2, 82                    ; Nemotron 3.5 Lightning (not Nemotron 3 Nano 4B: mamba_args.inc p_nh)
     dd 'a4', 2, 82                      ; Gemma 4 26B-A4B (gm_ran120 has its width)
+    dd '35mo', 2, 82                    ; Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
     dd 'oss', 2, 82                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran, moe_fast_args.inc fx_on)
     dd 0
 %endif

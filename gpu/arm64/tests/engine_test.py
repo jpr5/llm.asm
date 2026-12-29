@@ -713,18 +713,6 @@ def alone(name, xemu):
     return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:t.index("FINISH\n") + 7], extra_inc=[d + "/"])[0]
 
 
-def wy(xemu):
-    """The delta rule's chunkwise kernels, for chunks of any length -> their sm_86 form, all three"""
-    d = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
-    with open(os.path.join(d, "kernels_sm120_prefill.asm")) as f:
-        t = f.read()
-    t = t[t.index("%define DWY_REC "):]
-    with open(os.path.join(d, "kernels.asm")) as f:
-        numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", f.read(), re.M))
-    end = t.index("FINISH\n", t.index("KERNEL k_delta_chunk_state"))
-    return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:end + 7], [("WY_MASK_TAIL", "1")], [d + "/"])
-
-
 def one_kernel(o, name):
     """A kernel's bytes from the x86-64 engine's program"""
     sec, v = next((n, v) for s, n, v in o.syms if s == name)
@@ -737,12 +725,6 @@ def f16p(xemu):
     """k_f16p's sm_86 form"""
     with open(os.path.join(ROOT, "gpu", "arm64", "f16p.asm")) as f:
         return xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0]
-
-
-def att(xemu, name):
-    """The sm_86 form of att.asm's k_att128, k_att128f or k_att256"""
-    with open(os.path.join(ROOT, "gpu", "arm64", "att.asm")) as f:
-        return xemu.assemble(f.read(), [("ATT_ONLY", "1280" if name.endswith("f") else name[-3:])], [xemu.Q35 + "/"])[0]
 
 
 def emulator():
@@ -784,7 +766,7 @@ def emulator():
         elif name.startswith(("q35_k_delta_chunk_", "q35_k_delta_gates_log")):
             a, s, e = 0, name, None
             if s not in images:
-                code, syms = wy(xemu)
+                code, syms = replay.delta_chunks()
                 images[s] = xemu.Kernels(code[syms[name[4:]]:], {})
         elif name.startswith("k_fx_"):              # fast mode's own for a mixture's experts: in no sm_86 build
             s, e = "k_fx", None
@@ -795,7 +777,7 @@ def emulator():
         elif name.startswith("k_att"):
             a, s, e = 0, name, None
             if s not in images:
-                images[s] = xemu.Kernels(att(xemu, name), {})
+                images[s] = xemu.Kernels(replay.attention(name), {})
         elif name.endswith("_hmma_t"):              # one of gen.py's TURNED
             a, s, e = 0, name, None
             if s not in images:
@@ -1039,7 +1021,7 @@ def turned(a, work):
 
 def deltas(xemu, o, rnd):
     """A prompt's delta rule 32 tokens at a time (fast.s, delta_wy) against a token at a time: outputs and states"""
-    code, syms = wy(xemu)
+    code, syms = replay.delta_chunks()
     keys, heads = 2, 4
     for tokens in (41, 160):
         unit = lambda: [x / sum(v * v for v in y) ** 0.5 for _ in range(tokens * keys) for y in [[rnd.gauss(0, 1) for _ in range(128)]] for x in y]

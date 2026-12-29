@@ -55,6 +55,7 @@ import bisect
 import hashlib
 import os
 import pickle
+import re
 import struct
 import subprocess
 import sys
@@ -87,6 +88,24 @@ def fast_experts():
     return xemu.Kernels(*xemu.assemble('%include "exact_kernels.inc"\n%include "moe_fast.inc"\n'))
 
 
+def delta_chunks():
+    """The delta rule's chunkwise kernels, which upstream has for Blackwell alone, for chunks of any length -> their sm_86 form, all three"""
+    d = os.path.join(HERE, "..", "..", "..", "00-engine", "kernels", "sm86", "qwen35-moe")
+    with open(os.path.join(d, "kernels_sm120_prefill.asm")) as f:
+        t = f.read()
+    t = t[t.index("%define DWY_REC "):]
+    with open(os.path.join(d, "kernels.asm")) as f:
+        numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", f.read(), re.M))
+    end = t.index("FINISH\n", t.index("KERNEL k_delta_chunk_state"))
+    return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:end + 7], [("WY_MASK_TAIL", "1")], [d + "/"])
+
+
+def attention(name):
+    """The sm_86 form of att.asm's k_att128, k_att128f or k_att256"""
+    with open(os.path.join(HERE, "..", "..", "..", "gpu", "arm64", "att.asm")) as f:
+        return xemu.assemble(f.read(), [("ATT_ONLY", "1280" if name.endswith("f") else name[-3:])], [xemu.Q35 + "/"])[0]
+
+
 def code_of(engine):
     """-> the code image that holds a kernel of an engine, and where in it: by name"""
     b = open(engine, "rb").read()
@@ -102,6 +121,17 @@ def code_of(engine):
                 k = fast_experts()
                 images["k_fx"] = k, dict(k.syms)                # (a launch puts its own there)
             return images["k_fx"][0], images["k_fx"][1][name]
+        if name.startswith(("q35_k_delta_chunk_", "q35_k_delta_gates_log")):    # nor these (read120_rows.inc)
+            if "delta" not in images:
+                images["delta"] = delta_chunks()
+            code, at_ = images["delta"]
+            if name not in images:
+                images[name] = xemu.Kernels(code[at_[name[4:]]:], {})
+            return images[name], 0
+        if name in ("k_att128", "k_att128f", "k_att256"):
+            if name not in images:
+                images[name] = xemu.Kernels(attention(name), {})
+            return images[name], 0
         if name == "k_f16p":                                    # nor it
             if name not in images:
                 with open(os.path.join(HERE, "..", "..", "..", "gpu", "arm64", "f16p.asm")) as f:

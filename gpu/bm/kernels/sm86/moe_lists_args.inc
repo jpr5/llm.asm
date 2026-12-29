@@ -752,12 +752,20 @@ x_ml_glu:
     je .fx5
     cmp r8d,WT_Q8_0
     jne .nfx
+    cmp dword [rel g_arch_buf+4],'oss'
+    jne .fx8
     QNEW k_fx_q80, 244, 0x8000, 128, FX_CFG, 0
     jmp .kindr
+.fx8:                                   ; (the others': the rows first in the grid, then the tiles)
+    mov dword [rel xm_placed],2
+    QNEW k_fx_q80a, 254, 0x8000, 128, FX_CFG, 0
+    jmp .kindr
 .fx5:
+    mov dword [rel xm_placed],2
     QNEW k_fx_q5g, 254, 0x8000, 128, FX_CFG, 0
     jmp .kindr
 .fx4:
+    mov dword [rel xm_placed],2
     QNEW k_fx_q4g, 254, 0x8000, 128, FX_CFG, 0
     jmp .kindr
 .fxm:
@@ -936,6 +944,9 @@ ml_places:
 ; whose rows each has come into the L2 cache is as many later as the GPU runs at once. An L40S and
 ; an L4 have run it (142 and 58 SMs), and no other GPU takes it; an A10G's cache of 6 MB doesn't
 ; hold them. Keeps rdi, rsi, r8
+%ifndef FX_WAVE
+%define FX_WAVE 4
+%endif
 %ifndef AH_WAVE
 %define AH_WAVE 4                       ; quarters of the SMs
 %endif
@@ -955,6 +966,13 @@ ml_ahead:
 .on:
     imul eax,eax,AH_WAVE
     shr eax,2
+%ifdef SASS_SM120
+    cmp dword [rel xm_placed],2         ; (moe_fast.inc's: as many CTAs later as FX_WAVE quarters of the SMs)
+    jne .w
+    imul eax,eax,FX_WAVE
+    shr eax,2
+.w: test eax,eax
+%endif
     jz .r
     xor edx,edx
     div esi

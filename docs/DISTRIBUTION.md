@@ -1226,7 +1226,7 @@ A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
 g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e; `gpu-nvidia-gb20x`: RTX PRO 4500 and 6000 Blackwell, AWS g7 and g7e), as `tie
 build` writes them for a model of your own. The releases have them for `qwen3-4b-q4_k_m` and
-`qwen3.5-4b-q4_k_m`, and from v0.8.9 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below).  For v0.9.0 that's
+`qwen3.5-4b-q4_k_m`, and from v0.8.9 on for those of the larger models that `DIST_GPU_DISK_ROWS` names (below).  For v0.9.1 that's
 `gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs muse-glimmer-1.5-30b-q4_k`. What the image is:
 [gpu/README.md](../gpu/README.md).
 

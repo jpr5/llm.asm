@@ -2,7 +2,7 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## Unreleased
+## v0.9.1 (December 28, 2026)
 
 **Before you upgrade**
 - **`tie verify` of this release refuses some proofs of older servers.**  A container of v0.9.0 or older on an Azure confidential VM fails, because nothing in its proof says what the TPM's register held before the server started; so does one on AWS Graviton or on Google's confidential GPU machine after a restart of the container.  Start the server from an image of this release, or give the value with `--pcr-base` if you know it from the machine itself.  Proofs from containers on AWS and Google Cloud with SEV-SNP or TDX, and from the images without an operating system, pass as before; a few need the key of the connection, a draft model's digest or the engine's ([which, and why](docs/ATTESTATION.md#names-and-the-value-before-them)).  An older `tie` refuses the proofs of new servers and says that it needs an update.
@@ -28,8 +28,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **GPU containers refuse an embedding model whose vectors have more than 16,380 values.**  Such a file could overwrite the engine's own memory.  No released Qwen3-Embedding model is that wide, so this concerns you only if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
 - **An `.asmbin` file with a flag that has no meaning is refused, on x86-64 and ARM64 alike.**  Some of them were read differently by the two, so exact mode's answers could differ for the same file.  No exporter of ours writes such files.
 - **If you build the GPU engine with `make gpu`:** a damaged second file of a Qwen4 model (`--ple-gguf`) is refused.  It could crash the engine.
-- The empty set of allowed tokens on the GPU engine: scripts/gpu/test_pick.sh has the case (fails on the old shared/pick.inc), and gpu/vfio/no_token_test.py runs the containers' whole engine without a GPU: ERROR 16, then the next request is served, alone and with slots. Greedy only in test_pick.sh.
-- The ARM64 engine for the Spark (in no release) crashed when the GPU's answer was -1 (a score that isn't finite). It ends with a line.
 - **`tie start` cleans up only after itself.**  Each start has a number that its machines, networks and groups carry.  Two starts of one name, on two computers or at the same moment, could delete each other's (v0.9.0), and on Google Cloud a disk that happened to have the server's name could be deleted with a start that failed.  Such a disk stays now, and `tie` says how to delete it.
 - **A release signs only what its own run built.**  A run that was started again took up an image that was already under the version tag when the image's own labels said that it was from this run; whoever can write to the registry could have written those (releases up to v0.9.0; we know of no misuse).  It goes by the digest that the run itself wrote down, or by a signature.  The images built into `tie` have to say, under their signature, that they are the ones of that model.
 - **AMIs and Google Cloud images are made only of the disk that was uploaded.**  The disk passes through a bucket; it has a name there that no other run has, and its checksum is compared before and after the import.  This is so for the release and for `tie build --ami` (v0.9.0).

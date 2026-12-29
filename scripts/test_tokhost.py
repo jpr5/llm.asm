@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,8 +20,18 @@ def packet(kind, off=0, total=0, data=b"", n=None, tid=TID):
     return tokhost.HDR.pack(tokhost.MAGIC, kind, tid, KEY, off, total, len(data) if n is None else n) + data
 
 
+MOST = 30                                       # seconds for one test; each needs a fraction of one
+
+
+def too_long(*a):
+    raise AssertionError(f"not done after {MOST} s: tokhost.py waits for a name in the store that is a pipe or a link")
+
+
 class Store(unittest.TestCase):
     def setUp(self):
+        signal.signal(signal.SIGALRM, too_long)
+        signal.alarm(MOST)
+        self.addCleanup(signal.alarm, 0)
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.root = Path(d.name)

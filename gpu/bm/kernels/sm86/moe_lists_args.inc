@@ -252,6 +252,13 @@ x_ml_glu:
     xor r14d,r14d
     call x_mg_lists
     call .slot
+%ifdef SASS_SM120
+    cmp dword [rbx+OPA_WT],WT_Q4_0      ; (moe_fast.inc's have tiles of their own: x_tiles)
+    jne .wt
+    call fx_many
+    jnz .up
+.wt:
+%endif
     cmp dword [rbx+OPA_WT],WT_Q4_0
     je .tiles
     cmp dword [rbx+OPA_WT2],WT_Q4_0
@@ -784,6 +791,8 @@ x_ml_glu:
 .fx:                                    ; moe_fast.inc's: the same tiles and bank
     cmp r8d,WT_MXFP4
     je .fxm
+    cmp r8d,WT_Q4_0
+    je .fx0
     cmp r8d,WT_Q4_K
     je .fx4
     cmp r8d,WT_Q5_K
@@ -808,6 +817,9 @@ x_ml_glu:
     jmp .kindr
 .fxm:
     QNEW k_fx_mx, 244, 0x8000, 128, FX_CFG, 0
+    jmp .kindr
+.fx0:
+    QNEW k_fx_q40, 244, 0x8000, 128, FX_CFG, 0
     jmp .kindr
 %endif
 .mxw:
@@ -855,6 +867,10 @@ x_ml_glu:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
+%ifdef SASS_SM120
+    call fx_many
+    jnz .words
+%endif
     mov dword [rel xm_placed],1         ; (a CTA a tile of k_x_nm_tiles')
     QNEW k_x_gd_q40, 254, 0x12000, 256, 26, 0
     jmp .kind

@@ -4544,6 +4544,7 @@ test-gpu-packregs:
 test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgptoss.py gemms gemv act sum rdots norm bias
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_moe_fast.py
+	$(PYTHON) tests/exact/gpu/test_gemv120.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xk64.py embed gemv
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py
@@ -4894,6 +4895,12 @@ test-exact-gpu-prompts-nmoe: $(TARGET)
 .PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
 test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
+# The same for a Blackwell build's launches, and Qwen3.5-4B's kind
+.PHONY: test-gpu-prompts-blackwell
+test-gpu-prompts-blackwell: $(TARGET) $(Q35_TARGET)
+	PACK=sm120 sh scripts/gpu/test_fast_prompts.sh q35
+	PACK=sm120 sh scripts/gpu/test_fast_prompts.sh mamba
+	PACK=sm120 sh scripts/gpu/test_fast_prompts.sh nmoe
 # Fast mode of Qwen3.5-35B-A3B's shapes: a prompt of 600 equal tokens in one chunk, so that a few experts get all
 # of them, more than one of their lists holds
 .PHONY: test-gpu-prompts-q35moe

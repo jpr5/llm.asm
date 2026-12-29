@@ -14,6 +14,7 @@
 ; tokens 8 n + 2 t, + 1 (t = lane mod 4).
 ;
 ;   k_fx_mx    MXFP4 rows (cv_mxfp4: exact_gptoss.inc)
+;   k_fx_q40   the pack's Q4_0 rows (Nemotron 3.5 Lightning's experts): K / 2 bytes of nibbles, K / 32 fp16
 ;   k_fx_q80   Q8_0 rows: K int8, K / 32 fp16.  k_fx_q80a: the same with FX_AH, regs 254, as the following have it
 ;   k_fx_q4g   the file's Q4_K blocks, K a multiple of 256: codes 0 .. 15, and what the blocks' minimums take off:
 ;              the sum over the blocks of -(minimum) x (the token's sum of the block, [0x180] [K / 32][ldb]), two steps at
@@ -64,7 +65,7 @@
 %define FX_SC       0x3000
 %define FX_SX       0x3800
 %define FX_K4       ((FX_FM == 2) + (FX_FM == 3))   ; the blocks have minimums
-%define FX_SET(u)   (136 + (20 + 8 * (FX_FM == 0) + 4 * FX_K4) * (u))   ; FX_FM 1: MXFP4, 0: Q8_0, 2: Q4_K, 3: Q5_K, 4: IQ4_XS
+%define FX_SET(u)   (136 + (20 + 8 * (FX_FM == 0) + 4 * FX_K4) * (u))   ; FX_FM 1: MXFP4, 0: Q8_0, -1: Q4_0, 2: Q4_K, 3: Q5_K, 4: IQ4_XS
 %define FX_AN       (8 + 8 * (FX_FM == 0))      ; A's registers of a set; then eight of B, the scales, two sx
 %define FX_SB(u)    (u)                         ; a set's scoreboard
 %define FX_XR       (FX_AN + 9 + (FX_FM == 4))  ; its sx
@@ -188,7 +189,7 @@
 %endif
 %elif FX_FM == 1
     S_LDG_E_U16         (_s + FX_AN + 8), 212, 0, CTRL_WR_RD_WAIT(FX_SB(%1), 5, 0, 1), %2      ; two scale bytes
-%elif FX_FM == 0
+%elif FX_FM <= 0
     S_LDG_E             (_s + FX_AN + 8), 212, 0, CTRL_WR_RD_WAIT(FX_SB(%1), 5, 0, 1), %2      ; two fp16
 %endif
     S_BRA               %%skip, %3, CTRL_ALU(5)
@@ -215,7 +216,7 @@
 %else
     S_IMAD_WIDE_U32_I   208, 220, (32 + 32 * (FX_FM == 0)), 208, CTRL_WAIT(32, 1)
     S_IMAD_WIDE_U32_I   210, 220, 64, 210, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   212, 220, (2 + 2 * (FX_FM == 0)), 212, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   212, 220, (2 + 2 * (FX_FM <= 0)), 212, CTRL_ALU(1)
 %endif
     S_IMAD_WIDE_U32_R   214, 221, 220, 214, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   216, 221, 220, 216, CTRL_ALU(3)
@@ -434,6 +435,39 @@
 %endif
 %endmacro
 
+; Q4_0's, the pack's rows (a 64-group's nibbles as Q4_K's, then K / 32 fp16): a code less 8, c + 120 without a carry between
+; bytes and its top bit turned
+%macro FX_PUT40 1
+%if %1 == 0
+    FX_E 8, S_LOP3_I    (184 + _fe), (_s + _fe), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_STS_128           226, _z, (_s + FX_AN), CTRL_RD(5, 1)
+    FX_E 8, S_SHF_R_U32_I (192 + _fe), (_s + _fe), 4, CTRL_ALU(1)
+%elif %1 == 2
+    S_STS_128           227, _z, (_s + FX_AN + 4), CTRL_RD(5, 1)
+    FX_E 8, S_LOP3_I    (192 + _fe), (192 + _fe), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 3
+    FX_E 8, S_IADD3_I   (184 + _fe), (184 + _fe), 0x78787878, RZ, CTRL_ALU(1)
+%elif %1 == 4
+    FX_E 8, S_LOP3_I    (184 + _fe), (184 + _fe), 0x80808080, LOP3_XOR, CTRL_ALU(1)
+%elif %1 == 5
+    FX_E 8, S_IADD3_I   (192 + _fe), (192 + _fe), 0x78787878, RZ, CTRL_ALU(1)
+    S_F16_TO_F32_H0     206, (_s + FX_AN + 8), CTRL_ALU(1)
+    S_F16_TO_F32_H1     207, (_s + FX_AN + 8), CTRL_ALU(1)
+%elif %1 == 6
+    FX_E 8, S_LOP3_I    (192 + _fe), (192 + _fe), 0x80808080, LOP3_XOR, CTRL_ALU(1)
+%elif %1 == 7
+    S_STS_64            228, _z, 206, CTRL_RD(5, 1)
+%endif
+%if %1 >= 6 && %1 <= 9
+    S_STS_128           (222 + %1 - 6), _z, (184 + 4 * (%1 - 6)), CTRL_RD(5, 1)
+%elif %1 == 10
+    S_STS               229, _z, (_s + FX_AN + 9), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 11
+    S_STS               229, (_z + 0x200), (_s + FX_AN + 10), CTRL_RD(5, 1), PRED_P3
+%endif
+%endmacro
+
 %macro FX_PUT 3                         ; %1 the piece, %2 the stage, %3 the set
     %assign _s FX_SET(%3)
     %assign _z (%2) * FX_STG
@@ -444,6 +478,8 @@
     FX_PUT4K            %1
 %elif FX_FM == 4
     FX_PUTI             %1
+%elif FX_FM == -1
+    FX_PUT40            %1
 %elif FX_FM
     ; the four sixteens start at pieces 0, 3, 6 and 9 and are stored at 5, 8, 11 and 14
     %assign _c 0
@@ -568,7 +604,7 @@
 %endif
 %endmacro
 
-%define FX_PUT8     ((FX_FM != 1) * 8 + 9)      ; the slot of FX_PUT's first piece
+%define FX_PUT8     ((FX_FM != 1) * 8 + 9 - 4 * (FX_FM == -1))      ; the slot of FX_PUT's first piece
 %define FX_PUT4     2
 ; one step from stage %1 with 64 tokens; the next one from set 1 - %1 into the other stage
 %macro FX_STEP8 1
@@ -1215,7 +1251,7 @@ align 256
 ; four predicates: P0, P1, P4, P5 (P2, P3 and P6 are kept)
 %define FX_P(k)         (P0 + (k) + 2 * ((k) >> 1))
 
-global k_fx_mx, k_fx_q80, k_fx_q80a, k_fx_glu_mx, k_fx_glu_q80, k_fx_q4g, k_fx_q5g, k_fx_glu_q4g_ge, k_fx_glu_q4g_si, k_fx_glu_iq4_si
+global k_fx_q40, k_fx_mx, k_fx_q80, k_fx_q80a, k_fx_glu_mx, k_fx_glu_q80, k_fx_q4g, k_fx_q5g, k_fx_glu_q4g_ge, k_fx_glu_q4g_si, k_fx_glu_iq4_si
 %define FX_ACT 0                        ; 1: gelu, 2: silu
 %define FX_AH 0
 %define FX_FM 1
@@ -1224,6 +1260,9 @@ FX_GEMM k_fx_glu_mx, 1
 %define FX_FM 0
 FX_GEMM k_fx_q80, 0
 FX_GEMM k_fx_glu_q80, 1
+%define FX_FM -1
+FX_GEMM k_fx_q40, 0
+%define FX_FM 0
 %define FX_AH 1
 FX_GEMM k_fx_q80a, 0
 %define FX_FM 2
@@ -1242,10 +1281,114 @@ FX_GEMM k_fx_q5g, 0
 ; k_fx_quant: a prompt's rows as FMT_Q8E's codes and scales, a thread for each 32 values: k_x_quant's bank and
 ; numbers, but not the sums, which no MXFP4 or Q8_0 product reads.
 ;   grid = (ceil(K / 4096), rows), block 128, regs 96
+; k_fx_norm: a prompt's RMS norm with FMT_Q8E's codes and scales of it, no f32 rows and no sums: heads_fast.inc's k_h_quant_q8
+; with the scales as FMT_Q8E has them, for K a multiple of 32.  k_x_quant's bank, [0x190] norm weights (0: no norm) [0x198] f32 eps [0x19c] f32 1 / K
+;   grid = (rows), block 256, shared 0x400, regs 48
 ; k_fx_sum: k_x_moe_sumb for four experts a token, a thread for four values, in the routes' order: its bank.
 ;   grid = (ceil(M / 1024), rows), block 256, regs 72
 ; ---------------------------------------------------------------------------
-global k_fx_quant, k_fx_sum
+global k_fx_quant, k_fx_sum, k_fx_norm
+align 256
+k_fx_norm:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(0, 1)
+    S_MOV_C0            R4, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x190, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x194, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x188, CTRL_ALU(1)                ; ldb
+    S_MOV_C0            R14, 0x180, CTRL_ALU(5)                ; K
+    S_MOV_I             R16, 0x3f800000, CTRL_ALU(1)           ; 1 / rms
+    S_NOP               CTRL_WAIT(1, 2)
+    S_LOP3_I            R2, R0, 31, LOP3_AND, CTRL_ALU(1)      ; lane
+    S_SHF_R_U32_I       R3, R0, 5, CTRL_ALU(1)                 ; warp
+    S_IMAD_WIDE_U32_R   R4, R1, R14, R4, CTRL_ALU(5)
+    S_IMAD_R            R18, R1, R14, RZ, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(4)
+    S_IMAD_WIDE_U32_I   R6, R1, 4, R6, CTRL_ALU(1)             ; its scales
+    S_IMAD_WIDE_U32_I   R8, R18, 4, R8, CTRL_ALU(1)
+    S_LOP3_R            R19, R10, R11, LOP3_OR, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(5)
+    S_ISETP_U32_I       CMP_NE, P4, R19, 0, CTRL_ALU(1)        ; P4: a norm
+    S_MOV_R             R20, R0, CTRL_YLD(13)                  ; the thread's value
+    S_BRA               .q, PRED_NP4, CTRL_ALU(5)
+    S_MOV_I             R21, 0, CTRL_ALU(1)
+.n_lp:
+    S_ISETP_U32_R       CMP_GE, P1, R20, R14, CTRL_YLD(13)
+    S_BRA               .n_sum, PRED_P1, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R22, R20, 4, R8, CTRL_ALU(6)
+    S_LDG_E             R24, R22, 0, CTRL_WR(0, 2)
+    S_IADD3_I           R20, R20, 256, RZ, CTRL_ALU(2)
+    S_FFMA_R            R21, R24, R24, R21, CTRL_WAIT(1, 5)
+    S_BRA               .n_lp, PRED_PT, CTRL_ALU(5)
+.n_sum:
+    %assign _d 16
+    %rep 5
+    S_SHFL_BFLY         R24, R21, _d, CTRL_WR(0, 2)
+    S_FADD_R            R21, R21, R24, CTRL_WAIT(1, 6)
+    %assign _d (_d >> 1)
+    %endrep
+    S_IMAD_I            R25, R3, 4, RZ, CTRL_ALU(6)
+    S_STS               R25, 0, R21, CTRL_RD(2, 2), PRED_P5
+    S_LOP3_I            R25, R2, 7, LOP3_AND, CTRL_WAIT(4, 6)
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_IMAD_I            R25, R25, 4, RZ, CTRL_ALU(6)
+    S_LDS               R21, R25, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 2)
+    %assign _d 4
+    %rep 3
+    S_SHFL_BFLY         R24, R21, _d, CTRL_WR(0, 2)
+    S_FADD_R            R21, R21, R24, CTRL_WAIT(1, 6)
+    %assign _d (_d >> 1)
+    %endrep
+    S_MOV_C0            R26, 0x198, CTRL_ALU(1)
+    S_MOV_C0            R27, 0x19c, CTRL_ALU(6)
+    S_FFMA_R            R21, R21, R27, R26, CTRL_ALU(5)
+    S_MUFU              MUFU_RSQ, R16, R21, CTRL_WR(0, 1)
+    S_MOV_R             R20, R0, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 5)
+.q:
+    S_ISETP_U32_R       CMP_GE, P1, R20, R14, CTRL_YLD(13)
+    S_EXIT              PRED_P1, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R22, R20, 4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R28, R20, 4, R10, CTRL_ALU(1)
+    S_SHF_R_U32_I       R30, R20, 5, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R32, R20, 1, R4, CTRL_ALU(5)
+    S_IMAD_R            R30, R30, R12, RZ, CTRL_ALU(6)         ; 32-block after 32-block, ldb apart
+    S_IMAD_WIDE_U32_I   R34, R30, 4, R6, CTRL_ALU(1)
+    S_MOV_I             R25, 0x3f800000, CTRL_ALU(4)
+    S_LDG_E             R24, R22, 0, CTRL_WR(0, 1)
+    S_LDG_E             R25, R28, 0, CTRL_WR(0, 2), PRED_P4
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_FMUL_R            R24, R24, R16, CTRL_ALU(5)
+    S_FMUL_R            R24, R24, R25, CTRL_ALU(5)
+    S_LOP3_I            R26, R24, 0x7fffffff, LOP3_AND, CTRL_ALU(6)
+    %assign _d 16
+    %rep 5
+    S_SHFL_BFLY         R27, R26, _d, CTRL_WR(0, 2)
+    S_FMAX_R            R26, R26, R27, CTRL_WAIT(1, 6)
+    %assign _d (_d >> 1)
+    %endrep
+    S_MUFU              MUFU_RCP, R27, R26, CTRL_WR(0, 1)
+    S_FMUL_I            R31, R26, 0x3c010204, CTRL_ALU(1)      ; max / 127
+    S_FSETP_R           CMP_GT, P2, R26, RZ, CTRL_YLD(13)
+    S_STG_E             R34, 0, R31, CTRL_RD(2, 1), PRED_P5
+    S_FSEL_R            R27, R27, RZ, P2, CTRL_WAIT(1, 6)
+    S_FMUL_I            R27, R27, 0x42fe0000, CTRL_ALU(6)
+    S_FMUL_R            R24, R24, R27, CTRL_ALU(6)
+    S_F2I_S32_RN        R24, R24, CTRL_WR(0, 2)
+    S_IMIN_S32_I        R24, R24, 127, CTRL_WAIT(1, 6)
+    S_IMAX_S32_I        R24, R24, -127, CTRL_ALU(6)
+    S_STG_E_U8          R32, 0, R24, CTRL_RD(2, 2)
+    S_IADD3_I           R20, R20, 256, RZ, CTRL_WAIT(4, 6)
+    S_BRA               .q, PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
 align 256
 k_fx_quant:
     X_ENTRY

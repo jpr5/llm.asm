@@ -4012,6 +4012,10 @@ rows_max:
     test edx,edx
     jnz .fit
 %endif
+%ifdef OPS_READ8                       ; (Blackwell)
+    call r8_chunks
+    jnz .fit
+%endif
     mov rdx,'inkling2'                  ; (its 128 experts: under test)
     cmp [rcx],rdx
     je .ink
@@ -4054,6 +4058,47 @@ big120:
 .yes:
     test esp,esp                        ; (never 0)
 .r: ret
+
+%ifdef OPS_READ8
+; r8_chunks(rcx = g_arch) -> ZF clear: a dense Qwen3 or Qwen3.5 in fast mode, whose prompts read120_rows.inc reads, on a card of r8_big with
+; its width, or with the rows under test: chunks of BIG_CHUNK tokens, if the buffers fit.  Keeps rax, rcx
+r8_chunks:
+    push rax
+    push rcx
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .no
+    cmp dword [rcx],'qwen'
+    jne .no
+    cmp word [rcx+4],'3'                ; ("qwen3" and its end)
+    je .a
+    cmp word [rcx+4],'35'
+    jne .no
+    cmp byte [rcx+6],0
+    jne .no
+.a: test dword [rel ops_mode],PM_FTEST
+    jnz .yes
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .no
+    lea rdx,[rel r8_big]
+.l: cmp dword [rdx],0
+    je .no
+    cmp eax,[rdx]
+    jne .n
+    mov ecx,[rel gpu_sm_count]
+    cmp ecx,[rdx+4]
+    je .yes
+.n: add rdx,8
+    jmp .l
+.yes:
+    test esp,esp                        ; (never 0)
+    jmp .r
+.no:
+    cmp eax,eax
+.r: pop rcx
+    pop rax
+    ret
+%endif
 
 ; xatt_fit(rbx = the context's positions, r12 = the program): k_x_attn_p's memory for a Qwen3 file in exact mode: OC_XATT_N,
 ; a slot for each 4 query heads, token and chunk of 512 positions, up to XATT_MOST (exact_attnp.inc), and
@@ -7431,6 +7476,11 @@ s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
+%ifdef OPS_READ8
+                align 4, db 0
+; the widths and SMs of the cards that read a dense Qwen3's and Qwen3.5's prompts faster in larger chunks (r8_chunks): the 4B files, an RTX PRO 4500
+r8_big:         dd 2560, 82,  0
+%endif
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0
 k_name:         db "general.name", 0

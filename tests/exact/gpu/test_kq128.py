@@ -52,7 +52,7 @@ def mufu_exact(self, w, a, g):
     x = self.F(w, a[3]).astype(np.float64)
     x = np.where((np.abs(x) < 2.0 ** -126) & (x != 0), np.copysign(0.0, x), x)
     with np.errstate(all="ignore"):
-        y = {4: lambda v: 1.0 / v, 2: np.exp2}[a[1]](x)
+        y = {4: lambda v: 1.0 / v, 5: lambda v: 1.0 / np.sqrt(v), 2: np.exp2}[a[1]](x)
     self.setr(w, a[2], y.astype(np.float32).view(np.uint32), g)
 
 
@@ -352,6 +352,37 @@ def q80(new, rng):
     return ok
 
 
+def half(new):
+    """k_kq4_imma_128h, k_kq6_imma_128h and their fixup (Blackwell's build): 128 k + 64 rows give what whole tiles give
+    with the last 64 rows there twice, and nothing past them is read or written"""
+    ok = True
+    for wt, name, sh in (("q4k", "k_kq4_imma_128h", 0xD000), ("q6k", "k_kq6_imma_128h", 0xD400)):
+        for M, K, B, n in ((64, 512, 100, 0), (192, 768, 200, 0), (192, 512, 300, 5), (64, 512, 128, 4), (320, 256, 40, 7)):
+            mem, M2, ys = xemu.Memory(), M + 64, []
+            W, stride, Xq, XS, st, T = setup(mem, wt, M, K, B, np.random.default_rng(21))
+            w = mem.get(W, np.uint8, M * stride).reshape(M, stride)
+            W2 = mem.put(np.concatenate([w, w[-64:]]))
+            want = gemm128(new, mem, wt, M2, K, B, W2, stride, Xq, XS, st, 0, "fwd").reshape(B, M2)[:, :M]
+            for how in ("fwd", "rev") if n else ("fwd",):
+                Y, FX = mem.zeros(B * M * 4 + 1024, 0xA5), mem.zeros(max(n, 1) * 128 * 128 * 4)
+                p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, 0).q(0x180, st).d(0x188, M).d(0x18c, K)
+                     .d(0x190, stride).d(0x194, 0).q(0x198, XS).d(0x1a0, n).d(0x1a4, M2 // 128).q(0x1a8, FX)
+                     .d(0x1b0, 128).d(0x1b4, 0).d(0x1c0, M))
+                grid = (n, 1, 1) if n else (T // 128, M2 // 128, 1)
+                new.launch(name, grid, 256, p.bytes(), mem, shmem=sh, ctas=order(grid, how))
+                if n:
+                    q = (xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64)
+                         .d(0x180, M2 // 128).d(0x184, n).d(0x188, M))
+                    new.launch("k_kq_fixup_128h", (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
+                ys.append(mem.get(Y, np.float32, B * M))
+                what = "%s M=%d K=%d B=%d, %s" % (name, M, K, B, "%d ranges" % n if n else "whole tiles")
+                ok &= report(what, ys[-1], want.ravel(), exact=not n)
+                ok &= report("%s ..: nothing past the rows" % name, mem.read(Y + B * M * 4, 1024), b"\xa5" * 1024)
+            if n:
+                ok &= report("%s ..: CTA order" % name, ys[1], ys[0])
+    return ok
+
+
 def q6r(new):
     """k_kq6r_imma_128: Q6_K rows with each 32's two scales made one, a weight at most half a quarter of the larger one off"""
     ok = True
@@ -411,14 +442,16 @@ def gelu_rows(name, mem, q8b, scb, xsb, T, B, ff, y):
 def main():
     ok = SM120 or static() & reuse()
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
-    new = kernels((xemu.sm120() if SM120 else "") + '%include "kq128.inc"\n')
+    new = kernels((xemu.sm120() + "%define KH_HALVES\n" if SM120 else "") + '%include "kq128.inc"\n')
     ok &= SM120 or tail(ref)
     try:
         if not SM120 and "q80" in os.environ.get("KQ128_TYPES", "q80"):
             ok &= q80(new, np.random.default_rng(8))
         if not SM120 and "q6r" in os.environ.get("KQ128_TYPES", "q6r"):
             ok &= q6r(new)
-        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q5kg q6k q6kg").replace("q80", "").replace("q6r", "").split():
+        if SM120 and "half" in os.environ.get("KQ128_TYPES", "half"):
+            ok &= half(new)
+        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q5kg q6k q6kg").replace("q80", "").replace("q6r", "").replace("half", "").split():
             if wt == "q5kg":
                 for M, K, B, n in ((256, 512, 100, 0), (128, 2560, 200, 0), (256, 512, 300, 5), (128, 512, 128, 3), (128, 512, 128, 8)):
                     ok &= report("q5kg M=%d K=%d B=%d, %s" % (M, K, B, "%d ranges" % n if n else "whole tiles"), *q5(new, M, K, B, n), exact=False)

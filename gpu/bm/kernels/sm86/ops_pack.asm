@@ -114,6 +114,10 @@ align 8
 pack_table:
 %ifdef SASS_SM120
 %include "read120_rows.inc"
+; Qwen3.5's Q4_K matrices for one token: a warp with whole rows, read in one piece (gemv120.inc)
+ROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8_1, FMT_F32, PC_ANY, p_fg_file, 0, k_fg_q4kp, 110, 0x400, 128, 1, a_fg_file, 0, 9, 4096
+ROW OP_NORM, WT_NONE, LAY_ANY, ONE, FAM_QWEN35, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, p_fg_norm, 0, k_fg_norm, 40, 0x400, 1024, 1, a_fg_norm, 0, 9, 4096
+ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_fg_glu, 0, k_fg_q4kp, 110, 0x400, 128, 1, a_fg_glu, 0, 9, 4096
 ; Qwen3.5's and 3.6's experts of a prompt with moe_fast.inc's kernels, all of moe_lists_args.inc's launches (down in Q4_K or Q5_K; the
 ; layers with Q6_K take moe120_rows.inc's): ahead of qwen35_rows.inc's
 ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
@@ -155,6 +159,8 @@ ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_m
 %ifdef SASS_SM120
 ; SM120: upstream's Blackwell build has neither vector GEMV above; its own,
 ; four warps a row, reads the first two planes of the same rows
+; ... a warp with whole rows, read in one piece (gemv120.inc)
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_fg, 0, k_fg_q4k, 110, 0x400, 128, 1, a_fg_pack, 0, 0, 0
 extern k_matvec_q4_k_q8_1_4w
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q4_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; nor the qwen35 engine's GEMVs on the Q8_1 vector (q35_k_mv_q4kg, q35_k_mv_q5kg):
@@ -1799,6 +1805,7 @@ pack_derive:
 %ifdef SASS_SM120
 %include "sm120_args.inc"
 %include "read120_args.inc"
+%include "gemv120_args.inc"
 %endif
 %include "exact_code.inc"
 %include "kq128_code.inc"               ; (kq_macros.inc: scripts/gpu/kq_macros.py)

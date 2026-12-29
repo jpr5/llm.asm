@@ -25,13 +25,15 @@ r8_ran120:                              ; "qwen3" or "qwen35" (bytes 4 to 7), th
 section .text
 
 ; r8_mode(rdi = the file's architecture, ecx = its width, esi = the GPU's SMs, edx = 1 in confidential mode): PM_R8 in
-; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t, and for Qwen3.5's mixtures
-; and Qwen4
+; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t, and for Qwen3.5's mixtures,
+; Qwen4 and Nemotron-H's files
 global r8_mode
 r8_mode:
     and dword [rel ops_mode],~PM_R8
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jnz .r
+    cmp dword [rdi],'nemo'              ; Nemotron-H's
+    je .nemo
     cmp dword [rdi],'qwen'
     jne .r
     mov eax,[rdi+4]
@@ -66,7 +68,10 @@ r8_mode:
     je .y
 .n: add r8,12
     jmp .l
-.moe:
+.nemo:
+    cmp esi,SMS_SPARK                   ; (its launches there are gpu/arm64's)
+    je .r
+.moe:                                   ; an RTX PRO 4500, or with TIE_FAST=t
 %ifndef FX_OFF                          ; (as moe_fast_args.inc's)
     test edx,edx
     jnz .r
@@ -85,6 +90,8 @@ global r8_alloc
 r8_alloc:
     test dword [rel ops_mode],PM_R8
     jz .none
+    cmp dword [rel g_arch_buf],'nemo'   ; (no gate and up in one: nothing goes from one buffer to the other)
+    je .none
     push rbx
     push r12
     push r13
@@ -251,6 +258,11 @@ r8_gemm:
     mov dword [rdi+QA(0x50)],128
     mov dword [rdi+QA(0x54)],0
     mov r8d,[rbx+OPA_M]
+    test r8d,127
+    jz .whole
+    mov [rdi+QA(0x60)],r8d              ; (k_kq?_imma_128h)
+    add r8d,64
+.whole:
     shr r8d,7                           ; tiles of rows
     mov [rdi+QA(0x44)],r8d
     mov [r13+12*4],r9d
@@ -294,7 +306,13 @@ r8_gemm:
     lea rsi,[rel k_kq_fixup_128]        ; what joins the tiles that two shares have parts of
     mov edx,56
     cmp dword [r12+OC_FAM],FAM_QWEN35
-    jne .f
+    je .f35
+    test dword [rbx+OPA_M],127
+    jz .f
+    lea rsi,[rel k_kq_fixup_128h]
+    mov edx,126
+    jmp .f
+.f35:
     lea rsi,[rel k_kq_fixup_128e]
     mov edx,126
     cmp dword [rbx+OPA_WT],WT_Q6_K
@@ -319,6 +337,11 @@ r8_gemm:
     shr eax,6
     mov [rdi+QA(0x1c)],eax
     mov eax,[rbx+OPA_M]
+    test eax,127
+    jz .fw
+    mov [rdi+QA(0x28)],eax
+    add eax,64
+.fw:
     shr eax,7
     mov [rdi+QA(0x20)],eax
     mov [rdi+QA(0x24)],r14d
@@ -395,6 +418,32 @@ r8_p_shape:
     jz .r
     test ecx,127
     jnz .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,ecx
+    jz .r
+    test ecx,255
+    jnz .r
+    cmp ecx,32768
+    ja .r
+    test dword [rdi+OPA_W],15
+    setz al
+.r: ret
+
+; a Nemotron's matrix of 128 k + 64 rows, for more than 32 tokens
+r8_p_half:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .r
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rel ops_many],0
+    jne .r
+    cmp dword [rdi+OPA_ROWS],32
+    jbe .r
+    mov ecx,[rdi+OPA_M]
+    and ecx,127
+    cmp ecx,64
+    jne .r
     mov ecx,[rdi+OPA_K]
     test ecx,ecx
     jz .r

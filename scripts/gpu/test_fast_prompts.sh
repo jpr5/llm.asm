@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_fast_prompts.sh [mamba | nmoe | ink | long | long35] -- fast mode's logits for gpt-oss's shapes, from the op
+# test_fast_prompts.sh [q35 | mamba | nmoe | ink | long | long35] -- fast mode's logits for gpt-oss's shapes, from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones.
 # Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them,
 # and its top token has to be the CPU's or one the CPU scores less than 0.1 below
@@ -15,6 +15,9 @@
 # mamba: synth-nm-g4.gguf and synth-gh-g4.gguf (Nemotron 3 Nano 4B's and Granite
 # 4.0-H's shapes); nmoe: synth-nl-g4.gguf and synth-nl-g5.gguf (Nemotron 3.5
 # Lightning's and Nemotron 3 Nano 30B-A3B's): 3 tokens and a generated one; 20; 40.
+# q35: synth-q35-g4.gguf (Qwen3.5-4B's types; build/asm-llm-qwen35).  With PACK=sm120 the three also have 150 tokens and a generated one,
+# for Blackwell's own programs (read120_rows.inc, moe_fast.inc, gemv120.inc): a chunk's last row goes to the head by itself there.  Granite 4.0-H and
+# Nemotron 3 Nano 30B-A3B have no rows in that build.
 # ink: synth-ink-gf.gguf (Inkling 2 Mini's shape; every token takes every expert, so that a rounding
 # picks no other one): the same 3 and 1; 20; 40.
 # long: the dense families' (heads of 128 and 64, with and without biases, groups of 1 to 4): 1,030 tokens and a
@@ -31,12 +34,13 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 fam=${1:-gptoss}
 case $fam in
 gptoss) models="synth-gptoss synth-gptoss-q8" ;;
-mamba) models="synth-nm-g4 synth-gh-g4"; [ -n "${PACK:-}" ] || models="$models synth-nm-f4" ;;
-nmoe) models="synth-nl-g4 synth-nl-g5" ;;
+mamba) models="synth-nm-g4"; [ "${PACK:-}" = sm120 ] || models="$models synth-gh-g4"; [ -n "${PACK:-}" ] || models="$models synth-nm-f4" ;;
+nmoe) models="synth-nl-g4"; [ "${PACK:-}" = sm120 ] || models="$models synth-nl-g5" ;;
 ink) models="synth-ink-gf" ;;
+q35) models="synth-q35-g4"; CPU_ENGINE=${CPU_ENGINE:-$top/build/asm-llm-qwen35} ;;
 long35) models="synth-q35-27b"; CPU_ENGINE=${CPU_ENGINE:-$top/build/asm-llm-qwen35} ;;
 long) models="synth-ll-g4 synth-q2-g4 synth-ll-h64 synth-q2-h64 synth-gr-h64 synth-gr-g4" ;;
-*) echo "usage: test_fast_prompts.sh [mamba | nmoe | ink | long | long35]" >&2; exit 2 ;;
+*) echo "usage: test_fast_prompts.sh [q35 | mamba | nmoe | ink | long | long35]" >&2; exit 2 ;;
 esac
 models=${MODELS:-$models}                # (MODELS="synth-..": those alone)
 out=$top/build/gpu/fprompts-$fam
@@ -108,6 +112,7 @@ for m in $models; do
 	one $m 3 1 || rc=1
 	[ $m = synth-gptoss-q8 ] || one $m 20 0 || rc=1
 	[ $m = synth-gptoss ] || one $m 40 0 || rc=1
+	case ${PACK:-}.$fam in sm120.q35 | sm120.mamba | sm120.nmoe) one $m 150 1 || rc=1 ;; esac
 	case $m in synth-gptoss) one $m 300 1 || rc=1 ;; synth-gptoss-q8) one $m 130 0 || rc=1 ;; esac
 done
 [ $rc = 0 ] && echo "test_fast_prompts: fast mode's logits close to the CPU's"

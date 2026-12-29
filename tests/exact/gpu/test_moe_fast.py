@@ -85,7 +85,15 @@ SRC = XSRC + '%include "moe_fast.inc"\n'
 GLU = {"glu-mx": ("k_fx_glu_mx", (mx_plain, REF_MXFP4)), "glu-q80": ("k_fx_glu_q80", ()),
        "glu-q4g-ge": ("k_fx_glu_q4g_ge", (q4g_rows, XL.REF_Q4_K)), "glu-q4g-si": ("k_fx_glu_q4g_si", (q4g_rows, XL.REF_Q4_K)),
        "glu-iq4-si": ("k_fx_glu_iq4_si", (iq4_rows, None))}
-KINDS = {"mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ()), "q80a": ("k_fx_q80a", ()), "q4g": ("k_fx_q4g", (q4g_rows, XL.REF_Q4_K)), "q5g": ("k_fx_q5g", (q5g_rows, None))}
+def q40_rows(rng, n, Kd):
+    """n of the pack's Q4_0 rows: their weights as floats, and the bytes"""
+    q, s = rng.integers(0, 16, (n, Kd // 64, 2, 32), dtype=np.uint8), (rng.uniform(0.5, 1.5, (n, Kd // 32)) / 1024).astype(np.float16)
+    w = (q.reshape(n, -1, 32).astype(np.float64) - 8) * s[:, :, None]
+    return w.reshape(n, Kd), np.ascontiguousarray(np.concatenate([(q[:, :, 0] | q[:, :, 1] << 4).reshape(n, -1), s.view(np.uint8).reshape(n, -1),
+                                                           np.zeros((n, -(Kd // 2 + Kd // 16) % 16), np.uint8)], 1))
+
+
+KINDS = {"q40": ("k_fx_q40", (q40_rows, None)), "mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ()), "q80a": ("k_fx_q80a", ()), "q4g": ("k_fx_q4g", (q4g_rows, XL.REF_Q4_K)), "q5g": ("k_fx_q5g", (q5g_rows, None))}
 # M, K, B, experts, routes a token, an input row a slot, add: one step and several, odd and even; half a tile of rows; tiles with 1 to 64
 # tokens and more than one of them
 CASES = ((64, 64, 3, 1, 1, 0, 0), (128, 128, 33, 1, 1, 0, 1), (192, 192, 66, 1, 1, 0, 0), (128, 448, 32, 1, 1, 0, 0), (64, 320, 11, 3, 2, 1, 0),
@@ -199,6 +207,29 @@ def quant(K, L):
     return ok
 
 
+def normed(K, L):
+    """a prompt's RMS norm as int8: binary64's norm, quantized"""
+    ok = True
+    for i, (B, Kd, w) in enumerate(((3, 3136, 1), (33, 192, 1), (5, 2688, 1), (4, 320, 0))):
+        rng = np.random.default_rng(i)
+        x = (rng.standard_normal((B, Kd)) * np.exp2(rng.integers(-4, 6, (B, 1)))).astype(np.float32)
+        nw = (rng.random(Kd) + 0.5).astype(np.float32)
+        ldb, mem, eps = (B + 31) // 32 * 32, xemu.Memory(), np.float32(1e-5)
+        Q, S = mem.zeros(B * Kd + 64, 0xA5), mem.zeros(4 * ldb * Kd // 32 + 64, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, Q).q(0x170, S).d(0x180, Kd).d(0x184, Kd).d(0x188, ldb).q(0x190, mem.put(nw) if w else 0)
+             .d(0x198, int(eps.view(np.uint32))).d(0x19c, int(np.float32(1 / Kd).view(np.uint32))))
+        K.launch("k_fx_norm", (B, 1, 1), 256, p.bytes(), mem, regs=48, shmem=0x400)
+        q, s = mem.get(Q, np.int8, B * Kd + 64), mem.get(S, np.float32, ldb * Kd // 32 + 16)
+        y = x * (nw / np.sqrt((x.astype(np.float64) ** 2).mean(1, keepdims=True) + eps)) if w else x
+        want, ws, _ = quant_rows(L, y.astype(np.float32))
+        off = np.abs(q[:B * Kd].reshape(B, Kd).astype(int) - want)
+        good = bool(off.max() <= 1 and (off > 0).mean() < 1e-3 and np.allclose(s[:-16].reshape(-1, ldb)[:, :B].T, ws, rtol=1e-5, atol=0)
+                    and (q[B * Kd:].view(np.uint8) == 0xA5).all() and (s[-16:].view(np.uint8) == 0xA5).all())
+        print("%s norm K=%d B=%d: %d codes of %d another" % ("PASS" if good else "FAIL", Kd, B, (off > 0).sum(), off.size))
+        ok &= good
+    return ok
+
+
 def summed(K):
     """four experts' rows with their biases and weights, onto a row or not"""
     ok = True
@@ -224,7 +255,7 @@ def main():
     K, L, ok = xtest.kernels(SRC), xtest.ref(), True
     for kind in sys.argv[1:] or [*KINDS, *GLU, "rest"]:
         if kind == "rest":
-            ok &= quant(K, L) & summed(K)
+            ok &= quant(K, L) & normed(K, L) & summed(K)
             continue
         if kind in GLU:
             for i, shape in enumerate(((64, 256, 3, 1, 1), (128, 512, 40, 3, 2), (64, 1024, 100, 2, 1), (192, 2816, 9, 5, 4)) if "q4" in kind else ((64, 128, 3, 1, 1), (128, 192, 40, 3, 2), (64, 512, 100, 2, 1), (192, 2880, 9, 5, 4))):
@@ -232,7 +263,7 @@ def main():
             continue
         name, rows = KINDS[kind]
         for i, (*shape, add) in enumerate(CASES4 if kind in NEAR else CASES[kind == "mx":]):          # (mx_rows wants four scales a row)
-            ok &= run(K, (Floats if kind == "q5g" else Case)(L, np.random.default_rng(i), *shape, *rows), name, kind, add)
+            ok &= run(K, (Floats if kind in ("q5g", "q40") else Case)(L, np.random.default_rng(i), *shape, *rows), name, kind, add)
     print("moe_fast: %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 

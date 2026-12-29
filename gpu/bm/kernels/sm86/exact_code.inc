@@ -101,6 +101,7 @@ pack_code_start:
 %include "exact_elem.inc"               ; ... the quantizer and the gates
 %include "gate120.inc"                  ; ... the shared expert's gate for one token
 %include "moe_fast.inc"                 ; fast mode's own products for gpt-oss (moe_fast_rows.inc)
+%include "gemv120.inc"                 ; ... and its GEMV on Q4_K rows
 align 256
 %include "../../../arm64/f16p.asm"     ; ... rows into packed f16
 %endif

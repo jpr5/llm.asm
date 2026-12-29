@@ -98,6 +98,8 @@ def opened(td, rng):
         f.write(",".join(str(30 + i) for i in range(20)))
 
     def go(name, file, env, out, ids="long.ids"):
+        if file == "q4.gguf":                               # (for it alone: Gemma 4 would take the table for its own)
+            env = dict(env, TIE_PLE=os.path.join(td, "q4.ple"))
         r = subprocess.run([exe[name], file, "ids", ids, "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
                            env=dict(clean, TIE_MAX_SEQ="4096", **env))
         if r.returncode == 0:
@@ -135,7 +137,6 @@ def opened(td, rng):
         with open(os.path.join(td, file), "wb") as f:
             f.write(b)
     longer(os.path.join(td, "q4.gguf"), 8192)
-    clean["TIE_PLE"] = os.path.join(td, "q4.ple")                              # (the other files have no use for it)
     for name, file, own in (("Gemma 4 26B-A4B", "gm26.gguf", "k_fx_glu_q4g_ge"), ("Qwen3.6-35B-A3B's kind", "q36.gguf", "k_fx_glu_q4g_si"),
                             ("Qwen4-35B-A3B's kind", "q4.gguf", "k_fx_glu_iq4_si")):
         for mode, env, test in (("fast", {}, {"TIE_FAST": "t"}), ("exact", {"TIE_EXACT": "1"}, {"TIE_EXACT": "t"})):

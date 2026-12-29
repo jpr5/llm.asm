@@ -26,6 +26,7 @@ go | tie start cleans up only what is its own | ci race | go ./cmd/tie TestTwoSt
 go | tie replay talks only to the server that it started | ci race | go ./cmd/tie TestReplayStartsAServer
 go | names in a proof count only when they are measured | ci race | go ./internal/attest/verify TestNamesNobodySigned TestStartsFrom TestImageKeyNobodyCompared
 go | Google's boot log is read inside its bounds, and only the firmware's part counts | ci race | go ./internal/attest/verify TestGoogleLogLengths TestGoogleFirmwarePart
+go | every part of a proof and of a receipt counts, or says that nobody signed it | ci race | go ./internal/attest/verify TestEveryFieldCounts
 go | a measured manifest has to be in the proof | ci race | go ./internal/attest/verify TestManifestLeftOut TestNoManifestMeasured
 go | words given to the sealed image's kernel are looked at | ci race | go ./internal/attest/verify TestGoogleBesideTheBootFile
 go | a receipt and a replay compare the whole answer | ci race | go ./internal/attest/verify TestReceiptAnswerReadOneWay
@@ -39,6 +40,7 @@ go | the memory that a model needs counts its recurrent state | ci race | go ./i
 go@x86 | a GPU in confidential mode starts on no forged or old answer | gpu test-gpu-cc | go ./internal/gpucc/card TestForgedAnswer TestOldAnswer
 
 # --- scripts: the release, the build, the tools
+scripts | no source file has a mistake of the kinds that were found before | ci tests/security/source.py | python3 tests/security/source.py
 scripts | CI believes only its own workflow's records | gpu scripts/ci/needed/test_needed.sh | sh scripts/ci/needed/test_needed.sh
 scripts | the release takes, signs and publishes only its own | ci test-dist | sh scripts/dist/test.sh
 scripts | the cloud test rigs delete only what they made | ci test-dist | inside scripts/dist/test.sh scripts/baremetal/test_cleanup.py

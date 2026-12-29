@@ -8,7 +8,7 @@ What has been run on which hardware: [VERIFICATION.md](VERIFICATION.md).
 
 ## Security tests
 
-`make test-security` runs the tests that hold a security fault fixed. They are listed in [tests/security/cases.txt](../tests/security/cases.txt), with what each keeps true and the workflow that runs it. `PART=go` (`scripts`, `engine`, `noos`, `gpu`) runs one part, so that the parts can run on different machines; `make test-security-rest` runs only what no workflow runs; `make test-security-list` builds nothing and looks whether every test in the list is still there and still run. A fix of a security fault adds its line to the list.
+`make test-security` runs the tests that hold a security fault fixed. They are listed in [tests/security/cases.txt](../tests/security/cases.txt), with what each keeps true and the workflow that runs it. `PART=go` (`scripts`, `engine`, `noos`, `gpu`) runs one part, so that the parts can run on different machines; `make test-security-rest` runs only what no workflow runs; `make test-security-list` builds nothing and looks whether every test in the list is still there and still run. A fix of a security fault adds its line to the list. [tests/security/source.py](../tests/security/source.py) is another kind of test: it reads every Go file, script and workflow of ours for mistakes that are easy to make again (a token on a command line, something deleted by its name, a download that nobody checks, a failure that goes unseen). A line that is right all the same has its reason in `allowed.txt` beside it. It plants such mistakes itself each time and stops if one gets through.
 
 ## A64 targets
 

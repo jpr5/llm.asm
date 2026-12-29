@@ -245,9 +245,10 @@ func TestGPUCCImage(t *testing.T) {
 					return c.Post(m.URL+"/v1/chat/completions", "application/json", strings.NewReader(fmt.Sprintf(long, i%2 == 1)))
 				}
 				r, err := send()
-				if i != 5 && errors.Is(err, syscall.ECONNRESET) {
+				for n := 1; n <= 5 && i != 5 && errors.Is(err, syscall.ECONNRESET); n++ {
 					// QEMU's: the image drops a SYN that it has no room for, and QEMU then resets the client's side. Once more
 					t.Logf("client %d: reset, and once more", i)
+					time.Sleep(time.Duration(n) * 200 * time.Millisecond)
 					r, err = send()
 				}
 				if err != nil {

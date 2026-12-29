@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -121,15 +122,16 @@ def boots(img, arch):
                "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "file:" + d + "/log",
                "-drive", "if=pflash,format=raw,readonly=on,file=" + code, "-drive", "if=pflash,format=raw,file=" + d + "/vars",
                "-drive", "if=none,file=%s,format=raw,id=d0,readonly=on" % img, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-               "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8080" % port, "-device", "virtio-net-pci,netdev=n0"]
+               "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8443" % port, "-device", "virtio-net-pci,netdev=n0"]
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
         try:
-            ask = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, headers={"Content-Type": "application/json"},
+            ask = urllib.request.Request("https://127.0.0.1:%d/v1/chat/completions" % port, headers={"Content-Type": "application/json"},
                                          data=b'{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"temperature":0}')
+            own = ssl._create_unverified_context()      # the disk makes its key at the start, and nobody signs it
             for _ in range(150):
                 time.sleep(2)
                 try:
-                    with urllib.request.urlopen(ask, timeout=120) as r:
+                    with urllib.request.urlopen(ask, timeout=120, context=own) as r:
                         return json.load(r)["choices"][0]
                 except (OSError, ValueError):
                     if p.poll() is not None:
@@ -263,14 +265,15 @@ def main():
         first[name] = Archive(archive)
     subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "vfio.sh"), "nvidia-linux"], check=True)
     x86 = ["HOST_ARCH=x86_64"] + ["%s=x86_64-linux-gnu-%s" % (v, t) for v, t in (("LD", "ld"), ("X86_LD", "ld"), ("OBJCOPY", "objcopy"), ("X86_OBJCOPY", "objcopy"), ("BMX_OBJCOPY", "objcopy"))]
-    subprocess.run(["make", "-C", REPO, "baremetal-a64", "BM_ENGINE=asmllm"], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(["make", "-C", REPO, "baremetal-x86", "BMX_ENGINE=asmllm"] + ([] if os.uname().machine == "x86_64" else x86), check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["make", "-C", REPO, "tls-sources", "TLS_ARCHS=aarch64 x86_64"], check=True, stdout=subprocess.DEVNULL)      # as a release: HTTPS
+    subprocess.run(["make", "-C", REPO, "baremetal-a64-tls", "BM_ENGINE=asmllm"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["make", "-C", REPO, "baremetal-x86-nitro-tls", "BMX_ENGINE=asmllm"] + ([] if os.uname().machine == "x86_64" else x86), check=True, stdout=subprocess.DEVNULL)
     layout = os.path.join(a.work, "parts")
     shutil.rmtree(layout, ignore_errors=True)
     repo, tags = registry(first.values(), layout)
     parts, bm = os.path.join(a.work, "parts.json"), os.path.join(REPO, "build")
-    subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout, "--boot", "arm64=%s/a64/bm/asmllm-dual/BOOTAA64.EFI" % bm,
-                    "--boot", "amd64:qwen3=%s/x86/bm/asmllm/BOOTX64.EFI" % bm,
+    subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout, "--boot", "arm64=%s/a64/bm/tls-asmllm-dual/BOOTAA64.EFI" % bm,
+                    "--boot", "amd64:qwen3=%s/x86/bm/nitro-tls-asmllm/BOOTX64.EFI" % bm,
                     "--boot", "gpu-nvidia-linux=%s/gpu/vfio/nvidia-linux/tie-gpu" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
 
     for name, model, arch, options, forms in models:

@@ -205,7 +205,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 	}
 	expect := func(d disk) Expect {
 		return Expect{Nonce: nonce, Platforms: []string{"nitrotpm"}, nitroRoots: signer.Roots(), Manifest: manifest("weights", "firmware"),
-			ImageDigests: must(ImageDigestsFile(path)), ConfigSHA256: hexSHA(d.cfg)}
+			ImageDigests: must(ImageDigestsFile(path)), ImageHTTPS: imageHTTPS(path), ConfigSHA256: hexSHA(d.cfg)}
 	}
 
 	t.Run("right", func(t *testing.T) {
@@ -570,7 +570,7 @@ func TestNitroEngine(t *testing.T) {
 		m, build := start(t, gguf)
 		m.says("payload 0 bytes")
 		wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), Expect{Nonce: nonce, Platforms: []string{"nitrotpm"},
-			nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ConfigSHA256: hexSHA(cfg)}))
+			nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ImageHTTPS: imageHTTPS(path), ConfigSHA256: hexSHA(cfg)}))
 	})
 	// the file and the engine's own copy don't both fit: it starts as without a TPM, and proves nothing
 	t.Run("no room", func(t *testing.T) {

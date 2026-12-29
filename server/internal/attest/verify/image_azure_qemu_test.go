@@ -137,7 +137,7 @@ func newAzureHost(t *testing.T, image string) *azureHost {
 	p, _, exp := azureTDX(t)
 	z := &azureHost{paravisor: p, exp: exp, image: image}
 	z.exp.TLSKey, z.exp.Platforms = "", []string{"azure-tdx"}
-	z.exp.ImageDigests = must(ImageDigestsFile(image))
+	z.exp.ImageDigests, z.exp.ImageHTTPS = must(ImageDigestsFile(image)), imageHTTPS(image)
 	z.does = z.quoted
 	z.service = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Metadata") != "true" {

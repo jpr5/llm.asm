@@ -7,6 +7,7 @@
 # q4idx: for a small file of Qwen4-35B-A3B's shapes whose indexer keeps 16 cells, past the 19 positions where it keeps
 # every one: a chunk that crosses them, generated tokens that do, chunks of 8, a longer one; and not the logits of the
 # same file with every cell kept.  CASES: others.  And in a context that isn't a multiple of four (prog.asm size_context).
+# PACK=sm120: the Blackwell build's launches (SMS=82).
 # q4: a small file of Qwen4-35B-A3B's shapes and types with every cell kept, as a Blackwell build's launches (PACK=sm120, on a
 # GPU of SMS=82 SMs): a prompt of 150 tokens takes moe_fast.inc's kernels and read120_rows.inc's, and so do its generated ones.
 # ends: for synth-q35-27b.gguf, chunks that neither begin nor end at a sixteen of positions: the prompt attention takes the
@@ -49,8 +50,15 @@ if [ "$fam" = q4 ]; then
 	c=; for k in ${CASES:-3+1 40 150+1}; do c="$c $out/ids$k"; done
 	TIE_MAX_SEQ=512 exec python3 "$top/tests/exact/gpu/fast_prompts.py" --jobs "${JOBS:-4}" --code "$top/build/gpu/ops/tieops" --tol 0.02 --kl 1e-3 "$out/tieops-trace" "$cpu" "$out/q4.gguf" $c
 fi
-CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
-check() { python3 "$top/tests/exact/gpu/fast_prompts.py" --jobs "${JOBS:-4}" "$out/tieops-trace" "$cpu" "$@"; }
+code=
+if [ "$fam/${PACK:-}" = q4idx/sm120 ]; then		# the Blackwell build's launches, its kernels in their sm_86 form
+	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops120.log" 2>&1 || { tail -20 "$out/ops120.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-82} sh "$top/scripts/gpu/trace/link120.sh" ops "$out/tieops-trace" > /dev/null
+	code="--code $top/build/gpu/ops/tieops"
+else
+	CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+fi
+check() { python3 "$top/tests/exact/gpu/fast_prompts.py" --jobs "${JOBS:-4}" $code "$out/tieops-trace" "$cpu" "$@"; }
 if [ "$fam" = q4idx ]; then
 	python3 -c "print(','.join(str((i * 7919 + 1013) % 150000 + 300) for i in range(18)))" > "$out/odd"
 	c=

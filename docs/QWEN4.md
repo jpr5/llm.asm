@@ -71,7 +71,7 @@ Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward
 
 ## On an NVIDIA GPU
 
-In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an A10G, an L4 or an L40S in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  On an RTX PRO 4500 Blackwell it runs in both modes, with a context of 2,048 tokens, and gave its recorded answers ([more](GPU-OPS.md#qwen4-on-blackwell)); other Blackwell cards refuse it.  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
+In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an A10G, an L4 or an L40S in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  On an RTX PRO 4500 Blackwell it runs in both modes and gave its recorded answers ([more](GPU-OPS.md#qwen4-on-blackwell)); other Blackwell cards refuse it.  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
 
 | File | Bytes | sha256 |
 |---|---|---|
@@ -97,7 +97,7 @@ Run on an A10G (AWS g5.2xlarge, 32 GB of memory, driver 610.43.02, December 23, 
 - 1,400 to 1,490 tokens/s on a 512-token prompt, 106 tokens/s writing.  The engine is ready in 5 s when the file is in the page cache, in 46 s when it is read from local disk.
 - The context was 2,048 tokens then: an answer ends when it is full.
 
-*Longer contexts:* on an L40S the engine takes 32,768 tokens by itself in both modes, the most it runs this model with.  On a card of 24 GB it takes what fits: on an A10G 28,672 in fast mode and 14,848 in exact mode, on an L4 27,648 and 14,336.  `CTX_LEN` can ask for up to 32,768 there, as far as the card's free memory holds them.  In the test program 32,768 took 21,423 MiB of such a card's memory in fast mode and 22,159 MiB in exact mode.  Speeds: [GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode).
+*Longer contexts:* on an L40S the engine takes 32,768 tokens by itself in both modes, the most it runs this model with.  On an RTX PRO 4500 Blackwell it does the same.  On a card of 24 GB it takes what fits: on an A10G 28,672 in fast mode and 14,848 in exact mode, on an L4 27,648 and 14,336.  `CTX_LEN` can ask for up to 32,768 there, as far as the card's free memory holds them.  In the test program 32,768 took 21,423 MiB of such a card's memory in fast mode and 22,159 MiB in exact mode.  Speeds: [GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode).
 
 How close fast mode is, over 4,096 tokens of wikitext-2 in sequences of 512 (scored: positions 256 to 510, 2,040 in all; TIE's prompt 256 tokens, then a token at a time).  KL and agreement are against a float32 run of the same file (upstream's NumPy reference, every weight dequantized, nothing else rounded):
 
@@ -236,4 +236,4 @@ Memory: with UD-Q4_K_M and an 8,192-token context (the container image's default
 
 On a Mac the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
-Not yet: on NVIDIA, exact mode on other cards than the A10G, the L4 and the L40S ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and contexts past 2,048 tokens on other cards than these three (sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; [drafting](#drafting) with the MTP block on other cards than the L4, and anywhere but on sm86; `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.
+Not yet: on NVIDIA, exact mode on other cards than the A10G, the L4, the L40S and the RTX PRO 4500 ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and contexts past 2,048 tokens on other cards than these four (sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; [drafting](#drafting) with the MTP block on other cards than the L4, and anywhere but on sm86; `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

@@ -533,11 +533,9 @@ p_qgate:
     setnz al
     ret
 p_gated:                                ; and whole groups of query heads (q_attn_common), and every
-%ifndef SASS_SM120                      ; cell: past Qwen4's dense positions its lists' row alone
-    call q4_lists
+    call q4_lists                       ; cell: past Qwen4's dense positions its lists' row alone
     xor eax,1
     jz .r
-%endif
     xor eax,eax
     test dword [rdi+ATA_FLAGS],ATF_GATE
     jz .r

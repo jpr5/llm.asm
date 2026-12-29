@@ -360,7 +360,7 @@ on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without t
   24 GB card has room for 12,800.
 - A mixture of experts' file may be larger than the machine's memory: a
   g5.xlarge (16 GB) serves both.
-- Qwen4 has a context of up to 32,768 tokens on the A10G, the L4 and the L40S, in either mode, as far as the card's
+- Qwen4 has a context of up to 32,768 tokens on the A10G, the L4, the L40S and the RTX PRO 4500, in either mode, as far as the card's
   free memory holds it ([more](../docs/GPU-OPS.md#contexts-that-ran)).
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
@@ -643,6 +643,7 @@ container.  On December 25 the engine and the
 Go server ran Qwen3-4B on the RTX PRO 4500 in exact mode, also without the container.
 On December 28 the container ran gpt-oss-20b, Qwen3.6-35B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B there, with `--gpus all`,
 in fast mode and with its recorded answers in exact mode ([more](../docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
+On December 29 it did so with Gemma 4 26B-A4B, and with Qwen4-35B-A3B in a context of 32,768 tokens ([more](../docs/GPU-OPS.md#qwen4-on-blackwell)).
 Not run: the container on an RTX PRO 6000, Qwen3.5-4B in the container.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 

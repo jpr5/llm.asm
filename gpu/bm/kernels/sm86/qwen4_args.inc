@@ -774,12 +774,10 @@ q4_regime:
     push rdi
     call q35_regime
     pop rdi
-%ifndef SASS_SM120
     cmp edi,[rel hl_from]               ; (Qwen3's mixtures: heads_args.inc)
     jb .q
     or eax,4
 .q:
-%endif
     mov ecx,[rel q4_qsa_end]
     test ecx,ecx
     jz .r

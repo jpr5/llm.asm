@@ -138,7 +138,7 @@ func SecureBoot(log []LogEvent) (on, found bool) {
 		// of the value, name, value
 		n, v := binary.LittleEndian.Uint64(e.Data[16:]), binary.LittleEndian.Uint64(e.Data[24:])
 		rest := e.Data[32:]
-		if n > 64 || uint64(len(rest)) != 2*n+v {
+		if n > 64 || uint64(len(rest)) < 2*n || uint64(len(rest))-2*n != v { // (2*n+v could wrap)
 			continue
 		}
 		u := make([]uint16, n)

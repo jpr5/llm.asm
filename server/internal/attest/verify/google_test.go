@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -423,6 +424,42 @@ func TestGoogle(t *testing.T) {
 			t.Error("accepted as the bare-metal image's")
 		}
 	})
+}
+
+// extended is a boot log with one more event at its end, as a program on the machine can add it.
+func extended(log []byte, pcr, kind uint32, data []byte) []byte {
+	le := binary.LittleEndian
+	h := sha256.Sum256(data)
+	b := le.AppendUint32(le.AppendUint32(bytes.Clone(log), pcr), kind)
+	b = append(le.AppendUint16(le.AppendUint32(b, 1), attest.AlgSHA256), h[:]...)
+	return append(le.AppendUint32(b, uint32(len(data))), data...)
+}
+
+// secureBoot is the entry on that variable, with the value's length and bytes given.
+func secureBoot(size uint64, value ...byte) []byte {
+	b := append([]byte("0123456789abcdef"), binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint64(nil, 10), size)...)
+	for _, c := range "SecureBoot" {
+		b = append(b, byte(c), 0)
+	}
+	return append(b, value...)
+}
+
+// An entry whose lengths don't fit what is there is passed over, also when their sum is too large for 64 bits.
+func TestGoogleLogLengths(t *testing.T) {
+	g := newFakeGoogle(t)
+	exp := g.expect()
+	name := append([]byte("0123456789abcdef"), binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint64(nil, 64), ^uint64(0)-117)...)
+	for _, data := range [][]byte{append(name, make([]byte, 10)...), secureBoot(^uint64(0) - 19)[:32], secureBoot(1), secureBoot(2, 1)} {
+		first := attest.LogEvent{PCR: 7, Type: attest.EvEFIVariable, Data: data, Digest: must(hex.DecodeString(hexSHA(string(data))))}
+		log := append([]attest.LogEvent{first}, must(attest.ParseEventLog(g.log))...)
+		if on, found := attest.SecureBoot(log); on || !found { // the firmware's own, which comes after it
+			t.Errorf("%x: on %v, found %v", data, on, found)
+		}
+		ev := g.evidence(t, exp.Nonce)
+		ev.EventLog = extended(g.log, 7, attest.EvEFIVariable, data)
+		g.seal(t, ev)
+		wantNone(t, Verify(ev, exp))
+	}
 }
 
 func wantNone(t *testing.T, r *Result) {

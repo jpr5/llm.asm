@@ -1030,11 +1030,13 @@ jobs:
   # models.tsv after the image jobs, committed only when it changed, never
   # force-pushed. One run at a time across all releases; a refused push is
   # tried again on the branch's new tip (scripts/dist/site-images.sh).
+  # DIST_SITE_HOLD=yes: a release leaves the site alone, and site-images.sh is
+  # run by hand once the site's owner has seen what changes.
   site:
     name: image list on the site
     needs: [plan, image, importer, gpu-container, gpu-container-amd]
     if: >-
-      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry != 'true' &&
+      !cancelled() && vars.DIST_SITE_HOLD != 'yes' && needs.plan.result == 'success' && needs.plan.outputs.dry != 'true' &&
       (needs.image.result == 'success' || needs.image.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10

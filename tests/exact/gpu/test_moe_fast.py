@@ -3,7 +3,7 @@
 moe_fast.inc) on the SASS emulator, with and without lists of tokens, and gpt-oss's gate and up with their
 activation: near the contract's reference, nothing written past a row.  Its first hazard ends it (XEMU_SCHED=sm120: a Blackwell build's schedule).
 
-  test_moe_fast.py [mx] [q80] [q4g] [q5g] [glu-mx] [glu-q80] [glu-q4g-ge] [glu-q4g-si] [rest]"""
+  test_moe_fast.py [mx] [q80] [q4g] [q5g] [glu-mx] [glu-q80] [glu-q4g-ge] [glu-q4g-si] [glu-iq4-si] [rest]"""
 import sys
 
 import numpy as np
@@ -46,6 +46,22 @@ def q5g_rows(rng, n, Kd):
     return w.reshape(n, Kd), np.ascontiguousarray(g.reshape(n, -1))
 
 
+KVALUES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], np.float64)
+
+
+def iq4_rows(rng, n, Kd):
+    """n rows of a file's IQ4_XS blocks: their weights as floats, and the bytes"""
+    b = rng.integers(0, 256, (n, Kd // 256, 136), dtype=np.uint8)
+    b[:, :, :2] = (rng.uniform(0.5, 1.5, (n, Kd // 256, 1)) / (32 * 127 * 16)).astype(np.float16).view(np.uint8)
+    d = b[:, :, :2].copy().view(np.float16).astype(np.float64)
+    hi, lo = b[:, :, 2:4].copy().view("<u2").astype(np.int64)[:, :, 0], b[:, :, 4:8].copy().view("<u4").astype(np.int64)[:, :, 0]
+    w = np.zeros((n, Kd // 256, 8, 32))
+    for j in range(8):
+        q = b[:, :, 8 + 16 * j:24 + 16 * j]
+        w[:, :, j] = d * ((lo >> 4 * j & 15 | (hi >> 2 * j & 3) << 4) - 32)[:, :, None] * KVALUES[np.concatenate([q & 15, q >> 4], 2)]
+    return w.reshape(n, Kd), np.ascontiguousarray(b.reshape(n, -1))
+
+
 class Floats(Case):
     """a Case whose reference rows are floats"""
 
@@ -67,7 +83,8 @@ def gelu(g):
 
 SRC = XSRC + '%include "moe_fast.inc"\n'
 GLU = {"glu-mx": ("k_fx_glu_mx", (mx_plain, REF_MXFP4)), "glu-q80": ("k_fx_glu_q80", ()),
-       "glu-q4g-ge": ("k_fx_glu_q4g_ge", (q4g_rows, XL.REF_Q4_K)), "glu-q4g-si": ("k_fx_glu_q4g_si", (q4g_rows, XL.REF_Q4_K))}
+       "glu-q4g-ge": ("k_fx_glu_q4g_ge", (q4g_rows, XL.REF_Q4_K)), "glu-q4g-si": ("k_fx_glu_q4g_si", (q4g_rows, XL.REF_Q4_K)),
+       "glu-iq4-si": ("k_fx_glu_iq4_si", (iq4_rows, None))}
 KINDS = {"mx": ("k_fx_mx", (mx_rows, REF_MXFP4)), "q80": ("k_fx_q80", ()), "q80a": ("k_fx_q80a", ()), "q4g": ("k_fx_q4g", (q4g_rows, XL.REF_Q4_K)), "q5g": ("k_fx_q5g", (q5g_rows, None))}
 # M, K, B, experts, routes a token, an input row a slot, add: one step and several, odd and even; half a tile of rows; tiles with 1 to 64
 # tokens and more than one of them
@@ -79,7 +96,7 @@ CASES4 = ((128, 256, 3, 1, 1, 0, 0), (64, 512, 33, 1, 1, 0, 1), (192, 768, 66, 1
 NEAR = {"q4g": 1e-3, "q5g": 1e-3}
 
 
-AHEAD = "k_fx_q4g", "k_fx_q5g", "k_fx_q80a", "k_fx_glu_q4g"             # their grid has the rows first, and they fetch a later tile's rows
+AHEAD = "k_fx_q4g", "k_fx_q5g", "k_fx_q80a", "k_fx_glu_q4g", "k_fx_glu_iq4"             # their grid has the rows first, and they fetch a later tile's rows
 
 
 def grid(p, name, tiles, rows, groups, later):
@@ -121,7 +138,7 @@ def run(K, c, name, tag, add):
 def glu(K, L, name, tag, i, M, Kd, B, E, used, rows):
     """gate and up in one launch with the activation: the reference's sums, its activation and its int8 rows"""
     rng = np.random.default_rng(i)
-    c = Case(L, rng, 2 * M, Kd, B, E, used, 0, *rows)                     # (the gate's rows, then up's)
+    c = (Floats if "iq4" in name else Case)(L, rng, 2 * M, Kd, B, E, used, 0, *rows)                     # (the gate's rows, then up's)
     mem, rs, n = xemu.Memory(), c.dev.shape[1], B * used
     w = c.dev.reshape(E, 2, M, rs)
     bg, bu = (rng.standard_normal((E, M)).astype(np.float32) for _ in range(2))
@@ -145,7 +162,7 @@ def glu(K, L, name, tag, i, M, Kd, B, E, used, rows):
     want = np.zeros((n, M), np.float32)
     for r in range(n):
         e, g = int(c.ids[r // used, r % used]), c.want[r, :M].copy()
-        if "q4g" in name:
+        if "q4" in name:
             g, up = g.astype(np.float64), c.want[r, M:]
             want[r] = (gelu(g) if name.endswith("_ge") else g / (1 + np.exp(-g))) * up
             continue
@@ -210,7 +227,7 @@ def main():
             ok &= quant(K, L) & summed(K)
             continue
         if kind in GLU:
-            for i, shape in enumerate(((64, 256, 3, 1, 1), (128, 512, 40, 3, 2), (64, 1024, 100, 2, 1), (192, 2816, 9, 5, 4)) if "q4g" in kind else ((64, 128, 3, 1, 1), (128, 192, 40, 3, 2), (64, 512, 100, 2, 1), (192, 2880, 9, 5, 4))):
+            for i, shape in enumerate(((64, 256, 3, 1, 1), (128, 512, 40, 3, 2), (64, 1024, 100, 2, 1), (192, 2816, 9, 5, 4)) if "q4" in kind else ((64, 128, 3, 1, 1), (128, 192, 40, 3, 2), (64, 512, 100, 2, 1), (192, 2880, 9, 5, 4))):
                 ok &= glu(K, L, GLU[kind][0], kind, i, *shape, GLU[kind][1])
             continue
         name, rows = KINDS[kind]

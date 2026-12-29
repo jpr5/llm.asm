@@ -1129,16 +1129,19 @@ pack_derive_alt:
     ret
 .fast:                                  ; fast mode: Qwen4's BF16 matrices as Q8_0 rows
 %ifndef X_NO_Q35
-%ifndef SASS_SM120
     cmp esi,FAM_QWEN35
     jne .r
+%ifdef SASS_SM120
+    call fx_w8                          ; (Blackwell: with moe_fast.inc's kernels, and the Q6_K ones too)
+    jz .r
+%else
     cmp dword [rbx+TR_TYPE],WT_BF16
     jne .r
+%endif
     call x35_derive
     test eax,eax
     jz .r
     mov eax,LAY_Q8PLANAR                ; (the same rows)
-%endif
 %endif
     jmp .r
 .q35:

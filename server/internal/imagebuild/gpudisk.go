@@ -32,7 +32,7 @@ const (
 
 // diskCheck is what a disk for these families takes, beyond what gpuCheck says of the engine.
 func (s *shape) diskCheck(families []string, bytes int64) error {
-	if b := s.blackwell(); slices.Contains(families, gpuBlackwell) && strings.HasPrefix(b, "not tried") {
+	if b := s.blackwell(); slices.Contains(families, gpuBlackwell) && (s.arch == "qwen4exp" || strings.HasPrefix(b, "not tried")) { // (Qwen4 ran there in the container alone)
 		return refuse("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5, and Gemma 4 26B-A4B's UD-Q4_K_M, only (gpu/README.md)")
 	}
 	if bytes > gpuDiskMax {

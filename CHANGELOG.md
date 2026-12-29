@@ -4,7 +4,15 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## Unreleased
 
+**Before you upgrade**
+- **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
+
+**New**
+- **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
+- The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
+
 **Faster**
+- **Qwen4-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and writes a little faster.  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - **Exact mode reads prompts faster on an NVIDIA RTX PRO 4500 Blackwell** with Gemma 4 26B-A4B (UD-Q4_K_M), Qwen3.5-35B-A3B (Q4_K_M) and Qwen3.6-35B-A3B (UD-Q4_K_M).  The answers are the same, byte for byte.  With
   Qwen's two the engine uses free memory of the card, about 7 GiB, for converted weights.  If something else needs it, limit it with `TIE_KEEP_MB`; 0 leaves it all free
   ([docs](docs/GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).

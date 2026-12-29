@@ -532,6 +532,11 @@ receipts.
 | a layer-2 neighbour answering first | image | open: layer-2 attacker only |
 | a model file damaged inside its tokenizer tables loaded, then crashed the engine or hung it at the first prompt | `shared/transformer.asm`, `aarch64/loader.s` | fixed |
 
+An independent audit of the whole project is in progress: the servers, the engines, `tie`, attestation, the way a release
+is made, and the tools in the source.  v0.9.1 fixes the faults that its interim report of December 28, 2026 showed in
+v0.9.0 and earlier, or this page names them as limits.  The [changelog](../CHANGELOG.md) says what each one was and whom
+it concerns.  The report covers a part of the source so far, and more may follow.
+
 Our own second review, begun on December 23, 2026, looks for the same kinds
 of holes in everything that came in after the audit, and in the places the audit
 didn't cover:

@@ -15,7 +15,7 @@ FORM OUTDIR` assembles them from this directory for one row of
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
 | `notices/tls.txt` | part of `NOTICE.TXT`, of an image without an operating system, for its HTTPS (all but those built with `NOOS_HTTPS=0`) | HACL*, rustls and the crates below it: `shared/tls/sources.pins` and `Cargo.lock` |
 | `notices/gpu-cc-session.txt` | part of `NOTICE.TXT`, of a no-OS image with a GPU in confidential mode (there is none yet) | ring, webpki and the crates below them: `gpu/cc/session/Cargo.lock` |
-| `notices/tie.txt` | the program `tie` of a release, as `tie-NOTICE.txt` | the modules in `tie`; no image carries it |
+| `notices/tie.txt` | the program `tie` of a release, as `tie-NOTICE.txt` | the modules in `tie`, and the chat templates and certificates of others in it; no released image carries it |
 
 What the fragments state, and where it was read:
 
@@ -103,7 +103,9 @@ recognise a file's template: `aarch64/tests/*_chat_template*.jinja`,
 `server/internal/imagebuild/known/templates/` (the same texts) and
 `tests/real-headers.json.xz` (metadata of the GGUF files that
 `scripts/dist/models.tsv` names). They are the model makers' work, under the
-licence of the model's repository, and unchanged:
+licence of the model's repository, and as in the files on Hugging Face, some of
+them with Unsloth's changes, under the same licence. The program `tie` has the
+ones of `known/templates` in it, and `notices/tie.txt` names each:
 
 | Templates | Licence | Its text and notice |
 |---|---|---|
@@ -119,6 +121,10 @@ the repository: the record has a text of ours in their place, with the special
 tokens that the engines look for. `scripts/record_real_headers.py` does that
 for every licence but Apache-2.0 and MIT, and `scripts/test_real_headers.py`
 checks it.
+
+A file of somebody else's that is put into a program (`go:embed`, `incbin`,
+`include_bytes!`) needs its name in the program's notice:
+`server/cmd/tie/notices_test.go` fails without it.
 
 The licence files were read through a summarising fetch, not compared byte
 for byte with the Apache text here. Open questions are listed in

@@ -84,6 +84,13 @@ gpu86)
 		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o $v90 $b/arch.o ;;
 gpu90)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
+	if [ -z "$v90" ]; then	# (it launches nothing: nothing to trace)
+		nasm -f elf64 -DNEWER -DHOPPER -DNO_SM90 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
+		$LD -static -nostdlib -z noexecstack -z muldefs -o "$2" $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+			$b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o
+		echo "trace: $2 (gpu90, without kernels for it)"
+		exit 0
+	fi
 	objcopy --prefix-symbols=v90_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER -DHOPPER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \

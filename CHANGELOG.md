@@ -53,10 +53,13 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - For those who build from the source: `make tls-sources` uses of a cache (`TLS_CACHE`) only the crates that `Cargo.lock` names, and a build stops if they would be built with other features than the recorded ones.
 - **On a Mac's GPU, a model file made for it could make the engine write or read past its buffers.**  What it read could be left from an earlier request.  Now such a file is refused, and a very long token is sent whole.  This concerns you only if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
 - **If you build the GPU engine with `make gpu`:** a Qwen4 model that is too narrow for its second file (`--ple-gguf`) is refused.  Its rows were copied past their place on the card.  None of our images runs Qwen4 with this engine.
+- **A made-up or damaged file of a Qwen3-MoE, Qwen3.5, Qwen3.6 or Qwen4 model can't make the NVIDIA engine read or write outside its buffers any more, and an answer can't contain what an earlier request left on the GPU.**  A file whose sizes contradict each other is refused, and of Qwen4's second file only the table is read.  No released model is such a file, and their answers stay the same.  It concerns you if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
+- A GPU in confidential mode, which is in no release yet, starts its work only when the data for it has arrived, by an order on the card itself ([docs](docs/GPU-CC.md#starting-work)).
 
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, and in both modes with a context of up to 32,768 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
+- If you build a no-OS image yourself, you can leave the network, the server and the proofs out of it and use it at the serial console: `make baremetal-min-a64` or `baremetal-min-x86`.  It has run under QEMU only ([docs](docs/BAREMETAL.md#without-a-network)).
 
 **Faster**
 - **Qwen4-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and writes a little faster.  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
@@ -69,6 +72,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Fixed**
 - `tie-metal --ids` refuses token ids that the model doesn't have, and more of them than the context has room for; `-n` no longer takes a number so large that the sum wraps.  The GPU read, and with such an `-n` wrote, past the model's own data.
 - The images without an operating system take a `seed` of 19 digits whole.  They cut off its last digit before, so an answer could differ from the container's.  A whole number that doesn't fit in 64 bits is refused, as the container does.
+- The NVIDIA and AMD engines leave out the soft cap on the logits for a Gemma 4 or Muse Glimmer file that has none.  Before, they applied one of 0.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.1 (December 28, 2026)

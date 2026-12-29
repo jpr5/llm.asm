@@ -92,6 +92,7 @@ cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
 bm=$src/00-engine/baremetal
 python3 "$top/scripts/gpu/code_room.py" "$src/00-engine"
 python3 "$top/scripts/gpu/ple_bounds.py" "$src/00-engine"
+python3 "$top/scripts/gpu/route_ids.py" "$src/00-engine"
 
 # 1. the model engine blobs, each linked at a fixed base with its relocations
 #    kept and packed by upstream's m3_blob.py:

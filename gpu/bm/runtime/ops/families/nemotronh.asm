@@ -49,6 +49,7 @@ u32 xres   = nused * slot + 2 * nused + dim
 %else
 u32 ff     = metamax(@feed_forward_length)
 u32 xres   = 0
+u32 eff    = 0
 %endif
 f32 eps    = metaf(@attention.layer_norm_rms_epsilon)
 f32 scale  = 1.0 / sqrt(hd)
@@ -65,7 +66,7 @@ u32 conv   = inner + 2 * sg * sn
 ; ssm_in's outputs: z, the conv's input [X | B | C], the steps, and the padding
 u32 pw     = (inner + conv + sh + 127) / 128 * 128
 u32 sbytes = sh * ((sp + 31) / 32) * sn * 128
-scratch max(max(dim, qd), max(ff, inner))
+scratch max(max(dim, qd), max(max(ff, eff), inner))
 
 ; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
 u32 kvb    = 2 + 2 * EXACT

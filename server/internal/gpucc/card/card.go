@@ -50,6 +50,7 @@ type Card struct {
 	used   int          // of it
 	copies int
 	busy   [2]uint32 // the message channel's answer after which a half is free
+	sure   uint32    // the message channel's last answer that the card has vouched for (proved)
 
 	armed        bool
 	turns        uint32        // since it was laid out
@@ -88,6 +89,7 @@ func (c *Card) open() error {
 	if err := c.p.first(); err != nil {
 		return err
 	}
+	c.sure = c.p.a.n
 	if err := c.p.r.gpuDoorbell(bellVA); err != nil {
 		ok("the doorbells cannot be mapped for the GPU (%v): the CPU rings them", err)
 	} else {
@@ -212,9 +214,21 @@ func (c *Card) Send(va uint64, b []byte) error {
 	return nil
 }
 
+// taken is a word in protected memory: the number of the message channel's last
+// answer. What the CPU sees of an answer (said, copied) is in shared memory,
+// where the host can write it too: enough to know when to go on, but whatever
+// must not happen before the copies are done waits, on the card, for this.
+const taken = queueVA + oTaken
+
 // started takes the copies to the message channel's queue; the security
 // engine has still to run.
 func (c *Card) started() error {
+	if c.p.a.n-c.sure >= pushbuffers-1 { // the place of one that may still have to run
+		if err := c.proved(); err != nil {
+			return err
+		}
+	}
+	c.s.CopySet(taken, c.p.a.n+1)
 	c.p.a.say(&c.s)
 	c.busy[c.at] = c.p.a.n
 	err := c.p.a.add(&c.s)
@@ -259,34 +273,33 @@ func (c *Card) Copy(dst, src, n uint64) error {
 }
 
 // Submit: the copies, and when they are done, the pushbuffer. The compute
-// channel's doorbell has to wait for them, and a semaphore in its queue would
-// not do: the card reads a pushbuffer ahead, as soon as it sees the queue's
-// entry, and this one is among what the copies bring.
+// channel has to wait for them, and a semaphore in its queue would not do: the
+// card reads a pushbuffer ahead, as soon as it sees the queue's entry, and this
+// one is among what the copies bring. So the message channel itself moves the
+// compute channel's queue on, after the copies, as in a turn. A doorbell before
+// that finds nothing to run, whatever the host makes of our answers and of when
+// anything arrives.
 func (c *Card) Submit(va uint64, dwords int) error {
 	if err := c.disarm(); err != nil {
 		return err
 	}
 	c.starts++
-	sent := len(c.s.B) > 0
-	if sent {
-		if err := c.started(); err != nil {
-			return err
-		}
+	if err := c.p.g.slot(va, 4*dwords); err != nil { // there before the message channel has anything to run
+		return err
 	}
-	if err := c.p.g.entry(va, 4*dwords); err != nil {
+	c.s.CopySet(c.p.g.next().Put, c.p.g.put)
+	if err := c.started(); err != nil {
 		return err
 	}
 	if err := c.p.e.run(); err != nil {
 		return err
 	}
-	if sent {
-		ring(c.p.r, c.p.a.token)
-		if err := c.copied(); err != nil {
-			return err
-		}
-		if err := c.other(); err != nil {
-			return err
-		}
+	ring(c.p.r, c.p.a.token)
+	if err := c.copied(); err != nil {
+		return err
+	}
+	if err := c.other(); err != nil {
+		return err
 	}
 	ring(c.p.r, c.p.g.token)
 	return nil
@@ -297,6 +310,22 @@ func (c *Card) copied() error {
 	if n := c.p.a.n; n != 0 && !until(word(c.p.m, oDone+4*int(n%64)), n, nil) {
 		return &refusal{c.p.a.channel, "the message channel did not answer"}
 	}
+	return nil
+}
+
+// proved is copied by the card's word: an answer that only it can have sealed,
+// and that it seals once all of it is done.
+func (c *Card) proved() error {
+	if err := c.copied(); err != nil || c.sure == c.p.a.n {
+		return err
+	}
+	n := c.p.a.n
+	var s gpucc.Stream
+	s.Wait(taken, uint64(n))
+	if err := c.out(&s, []worker.Back{{VA: taken, B: make([]byte, worker.Align)}}, patience); err != nil {
+		return err
+	}
+	c.sure = n
 	return nil
 }
 
@@ -362,7 +391,7 @@ func (c *Card) Fetch(b []byte, va uint64) error {
 	if err := c.flush(); err != nil {
 		return err
 	}
-	if err := c.copied(); err != nil {
+	if err := c.proved(); err != nil {
 		return err
 	}
 	for len(b) > 0 {
@@ -390,7 +419,7 @@ func (c *Card) Arm(pb []byte, state uint64, n int, done uint64) error {
 	if err := c.flush(); err != nil {
 		return err
 	}
-	if err := c.copied(); err != nil {
+	if err := c.proved(); err != nil { // the queue is written over
 		return err
 	}
 	p, bell := c.p, c.p.turn.Doorbell
@@ -463,7 +492,7 @@ func (c *Card) rotate() error {
 		return nil
 	}
 	if !c.armed {
-		if err := c.copied(); err != nil {
+		if err := c.proved(); err != nil {
 			return err
 		}
 	}

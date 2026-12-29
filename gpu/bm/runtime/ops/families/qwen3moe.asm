@@ -70,7 +70,7 @@ u32 vocab   = rows(emb)
 act x      dim rows
 act xn     dim rows
 act qkv    qkvd rows              ; q | k | v (q and k normed and turned in place)
-act og     qd rows                ; attention output; the head's norm
+act og     max(dim, qd) rows      ; attention output; the head's norm
 act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up
 act ed     nused * dim rows       ; a chunk's experts' outputs, by slot

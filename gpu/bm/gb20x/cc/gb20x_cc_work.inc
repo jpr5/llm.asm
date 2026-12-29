@@ -29,6 +29,7 @@
 %define W_BULK 0x40000000
 %endif
 %define W_MESSAGES 0x80000000
+%define W_UNSURE 8                      ; after so many pushbuffers the card vouches for them itself (they have 16 places)
 %define W_LAUNCH_MS 30000               ; how long a launch may take
 %define CE_PLAIN 0x4000186              ; both sides the card's
 %if ST_TAGS+64*W_PIECES > CC_HALF || M2_AVA+M2_MAX > EH_VRAM_VA
@@ -462,7 +463,7 @@ w_renew:
     test eax,eax
     jz w_die
 .even:
-    call w_flush
+    call w_sure
     test eax,eax
     jz .r
     call m_clear
@@ -488,21 +489,50 @@ w_renew:
     jmp w_die
 .r: ret
 
-; w_flush() -> eax = 1 when the copy channel has done all that is in the pushbuffer
+; w_flush() -> eax = 1 when the copy channel has done all that is in the pushbuffer.  It says so in shared
+; memory, where the host can write too, which is good enough to go on with: what must not start before the
+; copies waits for them on the card (w_submit).  But the pushbuffers have 16 places, and before one is
+; written again a sealed answer has to have come, which only the card can make, and makes when it gets there
 w_flush:
     cmp byte [w_dead],0
     jne w_die.r
     cmp dword [cc_cpn],0
     je .none
+    inc byte [w_unsure]
+    cmp byte [w_unsure],W_UNSURE
+    jae .sealed
     call cc_copy_run
     mov dword [w_used],0
     mov dword [w_count],0
     test eax,eax
     jz w_die
     ret
+.sealed:
+    mov rdi,[cc_zeros]
+    lea rsi,[w_word]
+    mov edx,32
+    call w_out
+    test eax,eax
+    jz w_die.r
+    call cc_copy_run
+    mov dword [w_used],0
+    mov dword [w_count],0
+    test eax,eax
+    jz w_die
+    mov byte [w_unsure],0
+    jmp w_got
 .none:
     mov eax,1
     ret
+; w_sure() -> eax = 1: the same, and the card has vouched for all of it
+w_sure:
+    cmp byte [w_dead],0
+    jne w_die.r
+    movzx eax,byte [w_unsure]
+    or eax,[cc_cpn]
+    jz w_flush.none
+    mov byte [w_unsure],W_UNSURE
+    jmp w_flush.sealed
 ; nothing works after an error: the counts on both sides differ then
 w_die:
     cmp byte [w_dead],0
@@ -877,7 +907,9 @@ w_room:
     mov eax,1
     ret
 
-; w_submit(rdi = a pushbuffer of ours, esi = words) -> eax = 1: it runs, after all that was named is there
+; w_submit(rdi = a pushbuffer of ours, esi = words) -> eax = 1: it runs, after all that was named is there.
+; The card reads a queue's entry ahead, so a semaphore before it would not do: the copy channel itself moves the
+; compute channel's end on, behind the copies, as in w_arm.  A doorbell before that finds nothing to run
 w_submit:
     push rbx
     push r12
@@ -899,17 +931,23 @@ w_submit:
     call w_whole
     test eax,eax
     jz .r
-    call w_flush                        ; and done: the card reads a queue's entry ahead
-    test eax,eax
-    jz .r
     mov rax,r12
     shl rax,42
     or rax,rbx
     mov edi,1
+    mov byte [cc_hold],1
     call cc_enter
+    mov byte [cc_hold],0
     test eax,eax
     jz .bad
-    call cc_go
+    mov eax,P_NEXT
+    call w_arm.on
+    call w_flush
+    test eax,eax
+    jz .r
+    mov edi,M2_DOORBELL
+    mov esi,[m2_tok_c]
+    call gpu_wr32
     test eax,eax
     jnz .r
 .bad:
@@ -1053,7 +1091,7 @@ w_arm:
     call w_put
     test eax,eax
     jz .r
-    call w_flush
+    call w_sure                         ; (the queue is written over)
     test eax,eax
     jz .r
     ; the copy channel's pushbuffer

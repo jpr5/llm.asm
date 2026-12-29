@@ -61,7 +61,7 @@ u32 ikd     = meta(@attention.indexer.key_length)
 u32 itop    = meta(@attention.indexer.top_k)
 u32 kpool   = 4                   ; attention.compress_ratios (an array): 4 in every QSA layer
 u32 dense   = itop + kpool - 1    ; as many positions are all attended: a context of no more needs no indexer
-scratch max(hdim, max(vd, qd))
+scratch max(max(hdim, lr), max(max(vd, qd), max(sff, eff)))   ; the widest row that a matrix reads
 
 ; KV in the full-attention layers (FP16, or f32 in exact mode: docs/EXACT.md
 ; "Attention"), beside the weights (and the PLE table) and the engine's
@@ -126,7 +126,7 @@ check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 
       rot > 0 && rot <= hd && rot % 2 == 0 && interval > 0 && hk > 0 && hv % hk == 0 && hv > 0 && \
       hv <= 64 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && eff > 0 && \
       eff <= 32768 && sff > 0 && sff <= 65536 && hc >= 2 && hc <= 8 && lr > 0 && lr <= 4096 && \
-      pn >= 2 && pn <= 8 && pper > 0 && (pn - 1) * pper <= 32 && pkern == 4 && nih > 0 && nih <= 16 && \
+      pn >= 2 && pn <= 8 && pper > 0 && (pn - 1) * pper <= 32 && ple_w == dim && pkern == 4 && nih > 0 && nih <= 16 && \
       ikd > 0 && ikd <= 256 && itop > 0 && itop <= 65536 && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)
 
 u32 vocab   = rows(emb)
@@ -136,7 +136,7 @@ act res    hdim rows              ; the hyper-connection streams (the first: the
 act hn     hdim rows              ; their norms (PLE: its normed gated value)
 act li     lr + hc rows           ; the low rank and the inject (PLE: its gates)
 act lh     lr rows
-act hg     hdim rows              ; the streams' gates
+act hg     max(hdim, 2 * hv) rows ; the streams' gates; the delta rule's
 act x      dim rows               ; the mixed input
 act qkvz   max(convd + vd, 2 * qd) rows ; q|k|v|z (DeltaNet), q|gate per head (attention)
 view z     = qkvz + convd
@@ -155,7 +155,7 @@ act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up
 act ed     nused * dim rows       ; a prompt's experts' outputs, grouped by expert
 act mp     2 * nused + 4 rows     ; a prompt's expert map
-act gu     2 * sff rows           ; the shared expert's gate | up
+act gu     2 * max(sff, hv) rows  ; the shared expert's gate | up
 act sw     sff rows
 act sg     dim rows               ; the shared expert's output
 act pe     ple_w rows             ; the PLE rows of a token

@@ -424,6 +424,147 @@ func TestLaunchWaits(t *testing.T) {
 	}
 }
 
+// TestForgedAnswer: the host says that copies are done which it still holds up, and rings for everybody.  No launch
+// starts before what was sent for it is there, and nothing comes out that is older than what went in.
+func TestForgedAnswer(t *testing.T) {
+	if raced {
+		t.Skip("the model writes memory as a card does, and the race detector takes that for a race")
+	}
+	d := fake(t, true)
+	was := takeCard
+	takeCard = func() (int, error) { return -1, nil }
+	defer func() { takeCard = was }()
+	c, err := Open(t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	va, err := c.Alloc(4 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pb = 8192
+	ran, want := 0, byte(0)
+	d.launch = func(uint64) {
+		ran++
+		if m, _ := d.at(va, 4096); m[17] != want {
+			t.Errorf("launch %d ran before its data was there", ran)
+		}
+	}
+	var work gpucc.Stream
+	work.Launch(va)
+	send := func() {
+		t.Helper()
+		want++
+		if err := c.Send(va, bytes.Repeat([]byte{want}, 4096)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Send(va+pb, work.B); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the pushbuffer of the first is what the card would find there if it read the second's too early
+	send()
+	if err := c.Submit(va+pb, len(work.B)/4); err != nil || ran != 1 {
+		t.Fatalf("%v, %d launches", err, ran)
+	}
+	rings, held := ring, 0
+	forge := func() {
+		for i := 0; i < 64; i++ {
+			copy(c.p.m[oDone+4*i:][:4], c.p.m[oNotes+4*i:])
+		}
+	}
+	ring = func(r *rm, token uint32) {
+		if token == c.p.a.token {
+			held++
+			forge()
+			return
+		}
+		rings(r, token)
+	}
+	send()
+	if err := c.Submit(va+pb, len(work.B)/4); err != nil {
+		t.Fatal(err)
+	}
+	if held != 1 || ran != 1 {
+		t.Errorf("%d messages held up, %d launches", held, ran)
+	}
+	rings(c.p.r, c.p.a.token) // now it lets them through
+	rings(c.p.r, c.p.g.token)
+	if ran != 2 {
+		t.Errorf("%d launches in the end", ran)
+	}
+
+	// copies within the card leave no message that a tag protects: more of them than there are pushbuffers
+	const n = 40
+	given := 0
+	for ; given < n; given++ {
+		if err := c.Copy(va+uint64(1<<20+4096*given), va, 4096); err != nil {
+			if !Refused(err) {
+				t.Fatal(err)
+			}
+			break // the card's own answer did not come
+		}
+	}
+	rings(c.p.r, c.p.a.token)
+	done := 0
+	for m, _ := d.at(va+1<<20, 4096*n); done < n && m[4096*done] == want; done++ {
+	}
+	if given == 0 || done != given {
+		t.Errorf("%d copies done of %d", done, given)
+	}
+	if d.card.Refused != "" {
+		t.Error(d.card.Refused)
+	}
+}
+
+// TestOldAnswer: what comes out is not older than what went in, though the host says so.
+func TestOldAnswer(t *testing.T) {
+	if raced {
+		t.Skip("as TestForgedAnswer")
+	}
+	fake(t, true)
+	was := takeCard
+	takeCard = func() (int, error) { return -1, nil }
+	defer func() { takeCard = was }()
+	c, err := Open(t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	va, err := c.Alloc(4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rings, late := ring, make(chan bool, 1)
+	ring = func(r *rm, token uint32) {
+		if token != c.p.a.token {
+			rings(r, token)
+			return
+		}
+		for i := 0; i < 64; i++ {
+			copy(c.p.m[oDone+4*i:][:4], c.p.m[oNotes+4*i:])
+		}
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			rings(r, token)
+			late <- true
+		}()
+	}
+	if err := c.Send(va, bytes.Repeat([]byte{0xab}, 4096)); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 4096)
+	err = c.Fetch(b, va)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b[17] != 0xab {
+		t.Error("bytes came out from before the copy")
+	}
+	<-late
+}
+
 // TestCopies: any address and any length in and out, and the keys and IVs
 // changed on the way whenever they are due.
 func TestCopies(t *testing.T) {

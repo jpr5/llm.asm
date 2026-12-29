@@ -7183,14 +7183,15 @@ gg_walk_q4:
     lea     rax, [rel g_q4k]
     cmp     [rax + Q4K_PLEL*8], rbp
     jne     .next
-    mov     ecx, [rax + Q4K_NG*8]       ; the PLE layer: its heads times their width is dim
-    dec     ecx
-    imul    ecx, [rax + Q4K_PER*8]
-    mov     edx, [rax + Q4K_PHD*8]
+    mov     rcx, [rax + Q4K_NG*8]       ; the PLE layer: its heads times their width is dim
+    dec     rcx
+    imul    rcx, [rax + Q4K_PER*8]      ; (1 .. Q4_MAX_PH: gg_q4_check)
+    mov     rdx, [rax + Q4K_PHD*8]      ; (32 bits: the product fits in 64)
     test    edx, 31                     ; (rows of the table in blocks of 32)
     jnz     .shape
-    imul    ecx, edx
-    cmp     ecx, r14d
+    imul    rcx, rdx
+    mov     edx, r14d
+    cmp     rcx, rdx
     jne     .shape
     MR_READ MR_P_q4_ple
     mov     byte [r13 + Q4L_PLE], 1

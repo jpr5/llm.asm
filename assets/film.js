@@ -57,6 +57,15 @@
       '<circle cx="' + (x + head) + '" cy="' + level(t * 150) + '" r="5" fill="#fff"/>';
   }
 
+  // a page of the contract; the clause that somebody changed is marked
+  function contract(x, y, w, t) {
+    var pulse = 0.5 + 0.5 * Math.sin(t * 4), h;
+    function lines(top, widths, color) { return widths.map(function (k, n) { return '<path d="M' + (x + 26) + " " + (top + n * 15) + "h" + (w - 52) * k + '" stroke="' + color + '" stroke-width="5"/>'; }).join(""); }
+    h = lines(y - 4, [1, 0.86], "#4a515e") + lines(y + 134, [0.97, 0.6], "#4a515e");
+    h += '<rect x="' + x + '" y="' + (y + 28) + '" width="' + w + '" height="86" fill="#2a2119" stroke="' + EMBER + '" stroke-width="' + (2 + pulse * 2) + '"/><rect x="' + x + '" y="' + (y + 28) + '" width="8" height="86" fill="' + EMBER + '"/>';
+    return h + text(x + 26, y + 62, "Payment terms", 25, { weight: 600 }) + text(x + 26, y + 95, "Not our template\u2019s wording", 23, { fill: "#ffb27c" });
+  }
+
   // right: which of the four gave the answer that TIE gives; code: how the SHA-256 of TIE's text starts
   var CASES = [
     { tab: "Aircraft", head: "Line maintenance", id: "Note 7124", yes: "Ground it", no: "Safe to fly", right: [0, 0, 1, 1], code: "73e8 2c3e 731a",
@@ -67,6 +76,10 @@
       rows: [["Complaint", "Palpitations"], ["How long", "4 days, unchanged"], ["Pain", "4 of 10"], ["Exam", "Mild tenderness"], ["History", "Acid reflux"]],
       draw: rhythm,
       lines: ["One patient. One AI. Four computers.", "Two say treat now. Two say send home.", "Which computer is on duty tonight?", "The review board asks why. Run it again."] },
+    { tab: "Legal", head: "Contract review", id: "Contract 30690", yes: "Send to legal", no: "Sign", right: [0, 0, 1, 1], code: "74c1 5c74 f8a2",
+      rows: [["Contract", "Delivery service"], ["Value", "$76,000 a year"], ["Renews itself", "Yes, for 3 years"], ["Liability", "Up to 5 years of fees"], ["Changed", "Payment terms"]],
+      draw: contract,
+      lines: ["One contract. One AI. Four computers.", "Two say sign. Two say send it to legal.", "Would you put your name on it?", "Your lawyer asks why. Run it again."] },
     { tab: "Loan", head: "Consumer lending", id: "Application 40892", yes: "Approve", no: "Deny", right: [1, 0, 0, 1], code: "480a 3fe1 4f17",
       rows: [["Purpose", "Medical bills"], ["Amount", "$12,500"], ["Income", "$6,500 a month"], ["Same job", "5 years"], ["Late payments", "2 in 2 years"]],
       draw: scale({ from: 300, to: 850, step: 50, value: 620, mark: 620, name: "620", label: "Credit score", first: "300", last: "850" }),
@@ -146,7 +159,7 @@
     var line = [0, ""];
     said.forEach(function (s) { if (t >= s[0]) line = s; });
     h += wrapped(L.line[0], L.line[1], line[1], L.line[2], L.line[3], part(t, line[0], 0.25));
-    if (t > 2.2) h += text(L.line[0], L.note, t < TIE ? "Real answers from llama.cpp, with randomness turned off." : "The same model file, in TIE\u2019s exact mode.", L === WIDE ? 24 : 22, { anchor: "middle", fill: MUTE, opacity: part(t, t < TIE ? 2.2 : TIE, 0.4) });
+    if (t > 2.2) h += text(L.line[0], L.note, t < TIE ? "Real llama.cpp answers, asked fresh, no randomness." : "The same model file, in TIE\u2019s exact mode.", L === WIDE ? 24 : 22, { anchor: "middle", fill: MUTE, opacity: part(t, t < TIE ? 2.2 : TIE, 0.4) });
     var fade = Math.max(1 - part(t, 0, 0.35), part(t, LEN - 0.4, 0.4));
     if (fade > 0) h += '<rect width="' + L.w + '" height="' + L.h + '" fill="#111318" opacity="' + fade + '"/>';
     svg.innerHTML = h;

@@ -484,12 +484,14 @@ toolkit, one GPU:
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
 export API_KEY=$(openssl rand -hex 32)                         # the bearer token; Docker passes nothing if it isn't set
-docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
 The same command runs on each NVIDIA card of the table, but for the seven larger models,
 which need a volume (below).  `API_KEY` is the bearer
-token, which every request needs.  For another model, build the image:
+token, which every request needs.  It answers on this machine only (`127.0.0.1`).  For others to reach
+it, give it a certificate ([server/README.md](../server/README.md#tls)) and use `-p 8443:8080`: over
+plain HTTP the token can be read on the way.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
@@ -510,7 +512,7 @@ Docker refuses `--gpus`; the nodes by name do the same:
 
 ```sh
 docker run -d --name tie --device /dev/nvidiactl --device /dev/nvidia-uvm \
-  --device /dev/nvidia0 -p 8080:8080 -e API_KEY IMAGE
+  --device /dev/nvidia0 -p 127.0.0.1:8080:8080 -e API_KEY IMAGE
 ```
 
 The image runs as user 65532 and needs no capability and no writable
@@ -556,7 +558,7 @@ engine and the server, a few MB, and downloads the model at the first start:
 | `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, from v0.8.9 on | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
 
 ```sh
-docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY -v tie-models:/models \
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-$V
 docker logs -f tie                                             # how far the download is
 ```
@@ -779,7 +781,7 @@ echo 0000:00:1e.0 > /sys/bus/pci/drivers_probe   # -> /dev/vfio/noiommu-0 (with 
 and then:
 
 ```sh
-docker run -d --name tie -p 8080:8080 -e API_KEY -e TIE_GPU_FULL_HOST_ACCESS=1 \
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY -e TIE_GPU_FULL_HOST_ACCESS=1 \
   --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
   --cap-add SYS_RAWIO --cap-add SYS_ADMIN \
   -v /path/to/build/gpu/firmware/610.43.02:/firmware:ro IMAGE

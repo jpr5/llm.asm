@@ -660,7 +660,7 @@ func main() {
 			log.Error("attestation", "err", err)
 			os.Exit(1)
 		default:
-			noProof = "this machine could prove it, but that failed: " + err.Error()
+			noProof = "it was tried, and failed: " + err.Error()
 			att, asMeasured, headAsMeasured = nil, nil, nil
 		}
 	}

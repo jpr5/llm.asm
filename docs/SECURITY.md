@@ -41,8 +41,7 @@ memory, hang, or let the file's text control a terminal. What the model then
 answers is up to whoever made the file: nothing here tells a good model from a
 bad one.
 
-Attestation (container, optional: an image built with `tie build
---attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM,
+Attestation (container, by itself where the machine can prove something: an AMD SEV-SNP confidential VM,
 verified on Azure, AWS and Google Cloud, or an Intel TDX one, verified on
 Azure and Google Cloud) takes the
 host out of one question: which engine and model are
@@ -248,14 +247,13 @@ Container (`server/`):
 - The engine validates every request frame again (lengths, counts, token
   ids below the vocabulary size, sampling ranges) and answers a bad one
   with an error ([DESIGN.md](../aarch64/DESIGN.md), "Worker mode").
-- The default server binary is standard library only: no module outside
-  Go's standard library is linked (CI checks `go version -m` and the
-  symbol table). What an image can never use isn't in its server
-  ([server/README.md](../server/README.md#what-an-images-server-leaves-out)). The attestation code (go-tpm, go-sev-guest,
-  `server/internal/attest`) is linked
-  only into a server built with `-tags attest` (`tie build
-  --attest`); the default build refuses `TIE_ATTEST` at start. The published images are default builds.
-- Attestation (images built with `--attest`; `TIE_ATTEST=1`, off by default): the engine, the server,
+- A plain `go build` of the server is standard library only (CI checks `go version -m` and the
+  symbol table). The images' server links the attestation code too, and the modules that it needs,
+  each on a list that a release holds the image to. What an image can never use isn't in its server
+  ([server/README.md](../server/README.md#what-an-images-server-leaves-out)).
+  That code runs at the start, and later only for `GET /v1/attestation`, behind the token: nobody without it reaches
+  more of the server than before. Where the machine can prove nothing, that route only gives the reason.
+- Attestation (by itself where the machine can prove something; `TIE_ATTEST=1` requires it, `0` switches it off): the engine, the server,
   the build manifest, the model and, with TLS, the certificate's public key
   are hashed once, before the engine starts (on Azure, extended into a
   vTPM PCR); `GET /v1/attestation` (behind the token) gives, on Azure, a
@@ -365,8 +363,8 @@ of its own with a limit on time and, on Linux, memory, never in an image
   `/licenses/BUILD.JSON` record the sha256 and an exact-mode reference
   answer (`tie verify`). A file without a check file is served
   and reported as unverified, and `TIE_VERIFY=0` (container) or
-  `verify=0` (`LLM.CFG`) turns the check off. A container built with
-  `--attest` and run with `TIE_ATTEST=1` hashes the file at start and
+  `verify=0` (`LLM.CFG`) turns the check off. A container
+  that attests hashes the file at start and
   proves the digest to clients ([ATTESTATION.md](ATTESTATION.md)).
 - **A receipt is signed only by a server that attests.** Anyone can write
   an unsigned one: it shows that an answer follows from its input, not who

@@ -678,7 +678,7 @@ func verifyWith(args []string, known []byte) (bool, error) {
 	}
 	var none *noProof
 	if errors.As(err, &none) {
-		show("attestation "+base, &verify.Result{Checks: []verify.Check{{Status: "FAIL", What: "the server proves what it runs.  It says itself that it doesn't: " + none.why}}})
+		show("attestation "+base, &verify.Result{Checks: []verify.Check{{Status: "FAIL", What: "the server gives a proof: " + none.why}}})
 		verdict(false)
 		return false, nil
 	}

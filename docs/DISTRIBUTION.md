@@ -301,7 +301,7 @@ kind, the row and the engine version:
 | Tag | Example | Moves? |
 |---|---|---|
 | `KIND-ROW-vVERSION` | `server-qwen3-0.6b-q8_0-v0.1.0` | never. `build-push.sh` and `mirror.sh` refuse to write over one (`build-push.sh` takes up one that is this release's own, for a job run again: [below](#running-a-failed-release-job-again)) |
-| `server-ROW-vVERSION-attest`, `server-ROW-attest` | `server-qwen3-4b-q4_k_m-v1.2.3-attest` | as the two others: the server image [with attestation](#images-with-attestation-and-the-program-tie), for the rows of `DIST_ATTEST_ROWS` |
+| `server-ROW-vVERSION-attest`, `server-ROW-attest` | `server-qwen3-4b-q4_k_m-v1.2.3-attest` | as the two others.  Another name of the same image, for the rows of `DIST_ATTEST_ROWS`: up to v0.9.1 it was an image of its own, [with attestation](#images-with-attestation-and-the-program-tie) |
 | `KIND-ROW` | `server-qwen3-0.6b-q8_0` | follows the newest release of that row |
 | `KIND-MODEL` | `server-qwen3-0.6b` | follows the newest release of the model's Q8_0 row. These are today's tags (`server-qwen3-0.6b`, `eval-qwen3-1.7b`), so existing commands keep working |
 
@@ -1545,7 +1545,7 @@ runtime.
 
 With it, a tag does two more things:
 
-1. The `image` job builds each row's server image a second time, with `tie build --attest`, as `server-ROW-vVERSION-attest`.  It is mirrored, signed and promoted like the ordinary one, which still has no attestation code.
+1. The `promote` job gives each row's server image the names `server-ROW-vVERSION-attest` and `server-ROW-attest` too (`promote.sh` with `ALSO_ATTEST=1`).  Every server image has attestation in it, so nothing is built twice.  People pull by those names since v0.8.7.
 2. The `tie` job builds [the program `tie`](START.md) for five systems, signs the files and attaches them:
 
 ```
@@ -1553,7 +1553,7 @@ tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-
 *.sigstore.json  tie-SHA256SUMS  tie-NOTICE.txt
 ```
 
-`start-images.py` reads the attesting images back from the registry, without a login, and writes what each has to prove into `server/internal/start/images.json`.  `tie-program.sh` builds that into the program.  So whoever trusts the signed program needs no other file.  The same source, Go version and images give the same bytes.
+`start-images.py` reads those rows' images back from the registry, without a login, and writes what each has to prove into `server/internal/start/images.json`.  `tie-program.sh` builds that into the program.  So whoever trusts the signed program needs no other file.  The same source, Go version and images give the same bytes.
 
 What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py` reads the engine and the server for each platform out of the release's server images, and the GPU program out of its NVIDIA container, each a layer of its own, and writes their digests into `server/internal/imagebuild/parts.json`.  The models are not downloaded.  Those layers have to stay in the registry as long as that `tie` is in use.
 
@@ -1617,7 +1617,7 @@ line, none of which is fixed yet.
 | llm.asm upstream (x86 engine, format, exporter) | MIT | "Copyright (c) 2026 Alexey Fateev (alesha-pro)" | `LICENSE` of this repository |
 | ARM64 engine, bare-metal platform, server | MIT | `COPYRIGHT_NOTICE`, to be decided | - |
 | Go runtime and standard library in `/server` | BSD-3-Clause | "Copyright 2009 The Go Authors." | `LICENSE` of the Go distribution |
-| go-tpm, go-sev-guest, go-configfs-tsm, google/logger (Apache-2.0); google/uuid, golang.org/x/sys, x/crypto, google.golang.org/protobuf (BSD-3-Clause); go.uber.org/multierr (MIT) in `/server`, images built with `--attest` only | Apache-2.0; BSD-3-Clause; MIT | "Copyright (c) 2018, Google LLC"; "Copyright 2022 Google LLC"; "Copyright 2023 Google LLC"; "Copyright 2016 Google Inc."; "Copyright (c) 2009,2014 Google Inc."; "Copyright 2009 The Go Authors."; "Copyright (c) 2017-2021 Uber Technologies, Inc." | `LICENSE` of each module |
+| go-tpm, go-sev-guest, go-configfs-tsm, google/logger (Apache-2.0); google/uuid, golang.org/x/sys, x/crypto, google.golang.org/protobuf (BSD-3-Clause); go.uber.org/multierr (MIT) in `/server` | Apache-2.0; BSD-3-Clause; MIT | "Copyright (c) 2018, Google LLC"; "Copyright 2022 Google LLC"; "Copyright 2023 Google LLC"; "Copyright 2016 Google Inc."; "Copyright (c) 2009,2014 Google Inc."; "Copyright 2009 The Go Authors."; "Copyright (c) 2017-2021 Uber Technologies, Inc." | `LICENSE` of each module |
 | goxmldsig, clockwork (Apache-2.0); etree (BSD-2-Clause) and the other modules in `tie`, a program of its own and in no image | Apache-2.0; BSD-2-Clause; others | [`licenses/notices/tie.txt`](../licenses/notices/tie.txt) | `LICENSE` of each module |
 | Qwen3-0.6B, 1.7B, 4B | Apache-2.0 | "Copyright 2024 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |

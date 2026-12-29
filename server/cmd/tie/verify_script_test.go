@@ -56,7 +56,7 @@ func TestVerifyNoProof(t *testing.T) {
 	}))
 	defer s.Close()
 	code, out := runTie(t, "verify", "--attest", s.URL)
-	if code != 1 || !strings.Contains(out, "FAIL the server proves what it runs") || !strings.Contains(out, `a reason\x1b[2J`) || !strings.HasSuffix(out, "NOT verified\n") {
+	if code != 1 || !strings.Contains(out, "FAIL the server gives a proof: NO PROOF") || !strings.Contains(out, `a reason\x1b[2J`) || !strings.HasSuffix(out, "NOT verified\n") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 }

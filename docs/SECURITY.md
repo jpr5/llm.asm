@@ -311,9 +311,12 @@ of its own with a limit on time and, on Linux, memory, never in an image
   but two or more addresses that complete the handshake and open again
   every 30 s keep other clients out for as long as they do. Up to two connections may wait on
   `/v1/internal/power/event` indefinitely.
-- **No per-client limit.** Both servers run at most `slots=` / `SLOTS`
-  requests at once and queue a few more, oldest first, then answer 503;
-  nothing stops one client from taking all of them. Where the engine has no
+- **No quota for a client.** Both servers run at most `slots=` / `SLOTS`
+  requests at once and queue a few more, then answer 503. The image takes them
+  oldest first, and nothing stops one client from taking all of them. In the container
+  clients take turns, but nothing counts what one uses over an hour or a day, everybody has the
+  same token, and somebody with many addresses is many clients. What a shared server needs for
+  that is [in front of it](#a-server-that-many-share). Where the engine has no
   slots (Qwen3.5, 4-bit weights, ARM without i8mm, the x86 AVX1 build, and
   every GPU image) the image runs one request at a time and a long one delays those behind it
   (not the health routes).
@@ -451,6 +454,31 @@ The images without an operating system have HTTPS of their own, from v0.9.0 on: 
    `nic` object of `/v1/internal/boot` and the `http: 503` lines on the
    console (image), and `asmllm_requests_total{code="503"}` (container):
    they rise when something is filling the connection table or the queue.
+
+### A server that many share
+
+Neither server knows accounts, quotas or prices: there is one token, and whoever has it
+may ask for as much as the machine can do. When people or programs that don't trust each other, or
+don't know of each other, share a server, put a gateway in front of it that does this, and let
+nothing else reach the port:
+
+- **It knows who asks.** Each user has a credential of their own there, which can be
+  taken away. Only the gateway has the server's token.
+- **It limits each user:** requests at once, requests and tokens (`usage` in the answer) in a time, and the
+  largest `max_tokens`. Keep all users together below what the server takes at once (`SLOTS` and
+  `QUEUE_SIZE`, or `slots=` and `queue=`), so that they wait at the gateway, where you can say who
+  goes first.
+- **It reads whole requests and keeps answers for slow clients,** with time limits of its own, and it
+  limits connections by address. The image needs this most: it has 32 connections.
+- **It passes on only the routes that users need,** as a rule `/v1/chat/completions`, `/v1/embeddings` and
+  `/v1/models`. `/metrics` adds up everybody's requests, and `/v1/internal/` is the image's own.
+- **It gives the container the client's address** in `X-Forwarded-For`, with the gateway in
+  `TRUSTED_PROXIES`, and each user's own `prompt_cache_key`, or none.
+
+Then measure with your own model and load what the server holds, before users do. A gateway doesn't
+separate the users inside the server: all prompts go through one process, in the image through one address space, so
+a memory-safety bug there would show one user's text to another. Where that can't be accepted,
+give each group its own server.
 
 ## Reporting a problem
 

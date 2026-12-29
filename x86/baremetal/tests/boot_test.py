@@ -257,7 +257,7 @@ def clock_sources(text):
     return {w[i]: int(w[i + 1]) for i in range(0, len(w) - 1, 2)}
 
 
-def boot_case(args, name, cfg, smp=4, mem="1G", payload=None, want=(), has=(), cpu="max", skip_if=None):
+def boot_case(args, name, cfg, smp=4, mem="1G", payload=None, want=(), has=(), cpu="max", skip_if=None, end="[exit 0]"):
     b = Boot(args, cfg, smp=smp, mem=mem, payload=payload, cpu=cpu)
     try:
         exited = b.wait_exit(args.timeout)
@@ -271,8 +271,8 @@ def boot_case(args, name, cfg, smp=4, mem="1G", payload=None, want=(), has=(), c
         base += ["platform: x86-64, %d cpus" % smp,
                  "echo: pool check passed, %d of %d cores took part" % (smp, smp),
                  "engine: echo, context 262144, threads %d" % smp]
-        miss = in_order(text, base + list(want) + ["[exit 0]"])
-        allm = base + list(want) + ["[exit 0]"]
+        miss = in_order(text, base + list(want) + [end])
+        allm = base + list(want) + [end]
         check(name + ": serial console", miss < 0,
               "missing %r\n--- serial ---\n%s" % (allm[miss] if miss >= 0 else "", text[-3000:]))
         for h in has:
@@ -313,7 +313,8 @@ def main():
         # the confidential VM image (make baremetal-image-x86-cvm; --efi its
         # BOOTX64.EFI), only when asked for: LLM.CFG is measured, so token=
         # in it stops the boot before boot services end; without it the
-        # image boots as the default one does (no TPM here: nothing measured)
+        # image boots as the default one does (no TPM here: nothing measured),
+        # up to the prompt at the serial console, which it doesn't have
         b = Boot(args, prompt + "token=not-in-measured-data\n", smp=2)
         try:
             ok = b.wait_for("error: token= in LLM.CFG", args.timeout)
@@ -322,7 +323,8 @@ def main():
                   and "TIE_TOKEN in the user data" in text, text[-2000:])
         finally:
             b.close()
-        boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, want=answer,
+        boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, end="[exit 2]",
+                  want=["error: mode=console: this image has no prompt at the serial console"],
                   has=["attest: no TCG2 protocol"])
     if "sev" in run:
         boot_case(args, "sev: which pages are encrypted", prompt, smp=4, want=answer, has=["sev_sim: ok, "])

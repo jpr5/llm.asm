@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -741,7 +742,11 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	}{{"", "", 0}, {"", "-workers 2", 8192}, {"", "-draft-model /d", 8192}, {"", "-workers 2 -ctx auto", 0}, {"auto", "-workers 2", 0},
 		{"4096", "-workers 2", 4096}, {"4096", "", 4096}, {"4096", "-ctx 100", 100}} {
 		t.Setenv("CTX_LEN", s.env)
-		if c, _, err := parseConfig(strings.Fields(s.args), io.Discard); err != nil || c.CtxLen != s.want {
+		c, _, err := parseConfig(strings.Fields(s.args), io.Discard)
+		if errors.Is(err, errNoDraft) {
+			continue // a GPU container's server (gpu_off_test.go)
+		}
+		if err != nil || c.CtxLen != s.want {
 			t.Errorf("CTX_LEN=%q %s: %d, %v; want %d", s.env, s.args, c.CtxLen, err, s.want)
 		}
 	}

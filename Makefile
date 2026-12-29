@@ -4103,7 +4103,7 @@ test-baremetal-tdx-x86: $(BMX_BUILD)/tdxsim/BOOTX64.EFI
 BMX_SEVSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-sevsim/$(o).o) $(BMX_BUILD)/platform-sevsim/sev_sim.o
 $(BMX_BUILD)/platform-sevsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_CVM -DBM_SEVSIM -DBM_SIM $< -o $@
+	$(BMX_NASM) -DBM_CVM -DBM_SEVSIM -DBM_SIM -DBM_PROMPT $< -o $@
 $(BMX_BUILD)/platform-sevsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@

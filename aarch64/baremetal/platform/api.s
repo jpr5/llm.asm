@@ -329,7 +329,9 @@ api_chat:
         b.ne    1f
         add     x26, x26, #2
         b       .Lnext
-1:      mov     x9, #1
+1:      cmp     x26, x27
+        b.hs    .Lbad_json
+        mov     x9, #1
         STG     x9, c_rf_on
         ldrb    w9, [x26]
         cmp     w9, #'{'

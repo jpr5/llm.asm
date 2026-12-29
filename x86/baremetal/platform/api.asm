@@ -281,6 +281,8 @@ api_chat:
     add     r12, 2
     jmp     .next
 .rf_obj:
+    cmp     r12, r13
+    jae     .bad_json
     mov     qword [rel c_rf_on], 1
     cmp     byte [r12], '{'
     je      .rf_open

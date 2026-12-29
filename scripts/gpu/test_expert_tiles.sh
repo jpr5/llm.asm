@@ -21,7 +21,7 @@ for f in $files; do
 	esac
 done > "$out/gguf.log"
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-seq -s , 30 2 1052 > "$out/ids"                # (512 of them, inside the smallest vocabulary)
+seq -s , 30 541 > "$out/ids"                  # (512 of them, inside the smallest vocabulary: 1,018 tokens)
 seq -s , 30 2 108 > "$out/ids40"
 rc=0 ran= cards=${*:-a10g l4 l40s}
 for c in $cards; do

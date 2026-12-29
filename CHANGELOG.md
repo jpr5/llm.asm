@@ -7,6 +7,14 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Before you upgrade**
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 
+**Security**
+- **Qwen4's second file, the one with its table, is checked more strictly on ARM machines with an NVIDIA GPU and on Macs.**  A damaged or hostile one could make the engine read other memory of its own process, or crash.  Only the table is taken from that file.  Qwen4 is experimental on a DGX Spark and starts there only when you ask for it.
+- **A Qwen4 file made for it could overwrite the x86 CPU engine's memory.**  Such a file is refused now.  Files from Unsloth aren't affected.
+- A GGUF file that has a key twice is refused.  Two parts of TIE could read it as two different models, and an engine on an NVIDIA or AMD GPU could crash at a request.
+- The CPU engines take the memory that a model needs beside its context (Mamba-2, Qwen3.5 and Qwen4 layers) before they say that they are ready, or they stop with a line.  Before, a server could say it was ready and then crash or hang at the first request.  `tie raw-memory` counts that memory.
+- A model file whose vocabulary is made to be slow to search is refused.  It could hold up a server for seconds with one request.
+- `scripts/gguf_to_asmbin.py` refuses a file whose tensors lie outside it, or that has a key or a tensor twice.  It wrote a model with other weights before.
+
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
@@ -20,6 +28,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   too ([docs](docs/GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
 
 **Fixed**
+- The images without an operating system take a `seed` of 19 digits whole.  They cut off its last digit before, so an answer could differ from the container's.  A whole number that doesn't fit in 64 bits is refused, as the container does.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.1 (December 28, 2026)

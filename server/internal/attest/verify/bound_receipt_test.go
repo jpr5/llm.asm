@@ -107,7 +107,7 @@ func TestBoundReceipt(t *testing.T) {
 		wantNone(t, check(strings.Replace(said, `"id":"1"`, `"id":"7"`, 1)+with+"}", ev, live))
 		for _, c := range [][3]string{
 			{`"name":"f"`, `"name":"h"`, "the answer's calls"}, {`\"a\": 1`, `\"a\":1`, "the answer's calls"}, {`"I need it."`, `"I need it"`, "the answer's reasoning"},
-			{`{"id":"2","type":"function","function":{"name":"g","arguments":"{}"}}`, `{"id":"2","type":"function","function":{"name":"g","arguments":"{}\u0000"}}`, "the answer's calls"},
+			{`{"id":"2","type":"function","function":{"name":"g","arguments":"{}"}}`, `{"id":"2","type":"function","function":{"name":"g","arguments":"{}\u0000"}}`, "a call has a zero byte"},
 			{`"id":"2",`, `"id":"2","custom":{},`, `a call has "custom"`}, {`"name":"g",`, `"name":"g","x":1,`, "a call is not a function's name and arguments"},
 			{`"name":"g",`, `"name":"g","name":"h",`, `"name" is there twice`}, {`"id":"2","type":"function"`, `"id":"2","type":"custom"`, "a call is not a function's"},
 			{`"content":null`, `"content":"x"`, "the answer's text"},

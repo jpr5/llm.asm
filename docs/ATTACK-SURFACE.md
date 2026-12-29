@@ -159,7 +159,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | `BUILD.JSON` | 5 10 | the server, which serves it as it is; `tie` | `TestBuildManifest` |
 | `expect.json` | 3 10 | `tie verify`, `tie start` | `TestExpectFile` |
 | `saved evidence` | 4 6 10 | `tie verify`, `tie offline` | `TestAzureForgeries` `TestManifestLeftOut` `TestNamesNobodySigned` `TestStartsFrom` `TestSimBareMetalForged` `FuzzEventLog` `FuzzParseGPUReport` |
-| `receipt and answer` | 5 10 | `tie replay`, `tie verify --receipt` | `TestReplayComparesTheAnswer` `TestTieVerifyReceipt` |
+| `receipt and answer` | 5 10 | `tie replay`, `tie verify --receipt` | `TestReplayComparesTheAnswer` `TestReplayChangedAnswer` `TestReceiptAnswerReadOneWay` `TestTieVerifyReceipt` |
 | `AMD revocation list` | 6 10 | `tie verify` | `TestAMDRevocation` `TestAMDRevocationKept` |
 | `Intel collateral` | 6 10 | `tie verify` | `TestTDXCollateral` |
 | `NVIDIA reference values` | 6 10 | `tie verify` | `TestRefused` `TestFetch` |

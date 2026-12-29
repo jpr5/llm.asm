@@ -179,7 +179,10 @@ func readAnswer(raw []byte) (a answer, held bool, err error) {
 		}
 	}
 	var choices []json.RawMessage
-	if json.Unmarshal(top["choices"], &choices) != nil || len(choices) == 0 {
+	if v := top["choices"]; v != nil && json.Unmarshal(v, &choices) != nil {
+		return a, false, errors.New("its choices are no list")
+	}
+	if len(choices) == 0 {
 		return a, false, nil
 	}
 	if len(choices) > 1 {
@@ -192,6 +195,11 @@ func readAnswer(raw []byte) (a answer, held bool, err error) {
 	message, err := members(choice["message"])
 	if err != nil {
 		return a, false, err
+	}
+	for k := range choice {
+		if k != "index" && k != "message" && k != "finish_reason" && k != "logprobs" {
+			return a, false, fmt.Errorf("the answer has %q beside the message, which the receipt does not cover", k)
+		}
 	}
 	for k := range message {
 		if k != "role" && k != "content" && k != "reasoning_content" && k != "tool_calls" {
@@ -244,6 +252,9 @@ func callsFingerprint(raw []byte) (string, error) {
 		if json.Unmarshal(call["type"], &kind) != nil || kind != "function" || len(f) != 2 ||
 			json.Unmarshal(f["name"], &name) != nil || json.Unmarshal(f["arguments"], &args) != nil {
 			return "", errors.New("a call is not a function's name and arguments")
+		}
+		if strings.Contains(name+args, "\x00") { // it ends each of the two in the fingerprint, and is in no JSON
+			return "", errors.New("a call has a zero byte in its name or arguments, which no server's has")
 		}
 		io.WriteString(h, name+"\x00"+args+"\x00")
 	}

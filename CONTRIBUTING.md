@@ -46,10 +46,4 @@ Before opening a PR, please confirm all of the following:
 # Phases 1–3 build, ELF inspection, and assembly math kernel tests
 make all && make check-all
 python3 scripts/test_math.py build/test_math
-
-# Phase 4 verifier selftest (when touching 04-ring1-kernel-surgeon/)
-python3 04-ring1-kernel-surgeon/verifier/kvm_verifier.py --selftest
-
-# Phase 5 KVM verification (when touching 05-ebpf-jev/)
-python3 05-ebpf-jev/testbed/verify_demo.py
 ```

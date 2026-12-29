@@ -657,7 +657,6 @@ model_init:
     jne     .err_bad_hdr
     cmp     dword [r15 + HDR_VERSION], ASMBIN_VERSION_V3
     jne     .err_bad_hdr
-%ifndef BARE_METAL
     ; version 3 is also the Q4 layout (128-byte header, layer_stride != 0,
     ; Q4 flags): that one needs the default build
     lea     rax, [rel me_v3_q4]
@@ -672,7 +671,6 @@ model_init:
     call    model_check
     test    rax, rax
     jnz     .err_shape
-%endif
 %endif
 %ifndef QWEN35
     ; Verify header magic and version:
@@ -1506,10 +1504,8 @@ model_init:
     jmp     .ret
 %ifdef QWEN35
 .err_layer_type:
-%ifndef BARE_METAL
     lea     rax, [rel me_lin]
     mov     [rel g_model_err], rax
-%endif
     mov     rdi, r15
     mov     rsi, r14
     call    sys_munmap
@@ -2178,7 +2174,6 @@ model_check:
 
 %endif
 %ifdef QWEN35
-%ifndef BARE_METAL
 ; ----------------------------------------------------------------------------
 ; const char *model_check(const void *base, uint64 size)        (.asmbin v3)
 ; rdi = mapped .asmbin (magic and version already checked), rsi = file size.
@@ -2719,7 +2714,6 @@ model_check:
     cmp     rsi, rcx
     ja      .mc_out
     ret
-%endif
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -10671,7 +10665,6 @@ me_tokids: db "error: a token id in the tokenizer tables is outside the vocabula
 %endif
 %ifdef QWEN35
 me_short:  db "error: model file is shorter than the 128-byte .asmbin header", 10, 0
-%ifndef BARE_METAL
 ; model_check messages
 me_v3_q4:  db "error: this is a Q4 model file (.asmbin v3 with a uniform layer stride); use the default build (make inference)", 10, 0
 me_v3_q35q4: db "error: Qwen3.5 model file with Q4 flags, which is not supported", 10, 0
@@ -10701,7 +10694,6 @@ me_tokids: db "error: a token id in the tokenizer tables is outside the vocabula
 align 4
 mc_tok_default: dd TOK_ENDOFTEXT, TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK_THINK_END
                 dd TOK_USER, TOK_ASSISTANT, TOK_NL, TOK_NL2
-%endif
 %endif
 
 %ifndef BARE_METAL

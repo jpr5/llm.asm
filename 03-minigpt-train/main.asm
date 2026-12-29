@@ -1569,9 +1569,10 @@ parse_positive_step:
     stc
     ret
 
-; int check_state_config(const TrainingContext *ctx)
-check_state_config:
-    ; Keep arena products in range before gpt_init_layout uses them.
+; int check_shape_extents(const TrainingContext *ctx): 0, or -1 when the sizes
+; gpt_init_layout computes from this shape could leave 64 bits. Every
+; checkpoint header passes it before anything is allocated.
+check_shape_extents:
     %macro CHECK_EXTENT 1
         mov     rax, [rdi + %1]
         dec     rax
@@ -1590,7 +1591,17 @@ check_state_config:
     imul    rax, [rdi + TRN_SEQ]
     cmp     rax, 0x7FFFFFFF
     ja      .bad
+    xor     eax, eax
+    ret
+.bad:
+    mov     eax, -1
+    ret
 
+; int check_state_config(const TrainingContext *ctx)
+check_state_config:
+    call    check_shape_extents
+    test    eax, eax
+    js      .bad
     mov     rax, [rdi + TRN_STEPS]
     test    rax, rax
     jle     .bad
@@ -2020,6 +2031,10 @@ load_checkpoint:
     jz      .err_unmap
     test    al, 15
     jnz     .err_unmap
+    mov     rdi, rbx
+    call    check_shape_extents
+    test    eax, eax
+    js      .err_unmap
 
     test    r15, r15
     jnz     .check_state_config

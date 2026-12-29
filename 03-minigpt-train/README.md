@@ -185,6 +185,10 @@ Integer operands use unsigned decimal digits without signs or suffixes.
 | `--sample-only` | off | Skip training and generate from `--load` checkpoint |
 | `--dump-debug <dir>` | none | Dump initial weights, batch, step-0 grads, losses, LRs, and final weights for verification |
 
+`--load` and `--resume` refuse a checkpoint whose batch, context, `dim` or `hidden` is over 65,535, or
+whose `(layers + 1) * batch * seq` is over 2^31 - 1. Generated text goes to the terminal with control
+codes written out (`\x1b`); newlines, tabs and UTF-8 text are written as they are.
+
 Use debug artifacts only after a successful exit. If any artifact cannot be
 written, training stops and reports the path. The directory may contain an
 incomplete dump after an error.

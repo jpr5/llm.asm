@@ -28,7 +28,9 @@
 ; read/write. CR0.WP makes read-only hold for the kernel too
 ; (cpu_regs_init). Two exceptions, both brief: the other cores' start page
 ; is read/execute while they start (smp.asm), and the firmware's runtime
-; code is made executable just before plat_exit calls its ResetSystem.
+; code is made executable just before plat_exit calls its ResetSystem. (The
+; watchdog's one firmware call, after which the machine may have to go on, has
+; page tables of its own, for the core that makes it: mmu_fw_enter.)
 ;
 ; Stacks come from an arena mapped in 4 KiB pages (plat_stack_alloc): each
 ; stack has a page below it that is not present, and the arena's unused
@@ -64,10 +66,10 @@ s_st_nopt:      db "no_page_tables", 0
 
 section .text
 global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top, g_nx, g_mmu_live
-global plat_stack_alloc, plat_stack_free, plat_in_stack_arena, pt_set, mmu_fw_exec
+global plat_stack_alloc, plat_stack_free, plat_in_stack_arena, pt_set, mmu_fw_exec, mmu_fw_enter, mmu_fw_leave
 global g_arena, g_arena_end
 %ifdef BM_CVM
-extern g_tdx, tdx_map_mmio, g_private
+extern g_tdx, g_sev, tdx_map_mmio, g_private, plat_fatal
 global g_pml5
 %endif
 
@@ -869,6 +871,118 @@ mmu_fw_exec:
     pop     rbx
     ret
 
+; ----------------------------------------------------------------------------
+; mmu_fw_enter() -> rax = 0: the firmware's runtime code is executable, in this
+; core alone, until mmu_fw_leave(). Its pages can be written too, so the image's
+; own tables, which every core has, stay as they are: this core gets copies of
+; those on the way to that code. -1: there are not enough pages for them. One
+; core at a time (watchdog.asm). On the firmware's page tables both do nothing.
+; ----------------------------------------------------------------------------
+mmu_fw_enter:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    cmp     qword [rel g_mmu_live], 0
+    je      .ok
+    lea     r15, [rel fw_tables]
+    lea     rbp, [r15 + 4096]           ; the next free page
+    mov     rsi, [rel g_pml4]
+    mov     rdi, r15
+    mov     ecx, 512
+    rep     movsq
+    lea     rbx, [rel g_mmap_buf]
+    mov     r12, [rel g_mmap_size]
+    add     r12, rbx
+    mov     r13, [rel g_mmap_desc_size]
+    test    r13, r13
+    jz      .load
+.d: lea     rax, [rbx + r13]
+    cmp     rax, r12
+    ja      .load
+    cmp     dword [rbx], 5              ; EfiRuntimeServicesCode
+    jne     .dn
+    mov     r14, [rbx + 8]              ; address
+    mov     r11, [rbx + 24]
+    shl     r11, 12
+    add     r11, r14                    ; end
+.p: cmp     r14, r11
+    jae     .dn
+    mov     r8, r15                     ; the table of this level: a copy
+    mov     ecx, 39
+.l: mov     rax, r14
+    shr     rax, cl
+    and     eax, 511
+    lea     r9, [r8 + rax * 8]          ; its entry
+    mov     rax, [r9]
+    test    eax, PTE_P
+    jz      .pn
+    cmp     ecx, 12
+    je      .leaf
+    test    eax, PTE_PS
+    jnz     .leaf
+    mov     rsi, PTE_ADDR
+    and     rsi, rax                    ; the next table
+    cmp     rsi, r15
+    jb      .copy
+    cmp     rsi, rbp
+    jb      .have                       ; one of the copies
+.copy:
+    lea     rdx, [rel fw_tables_end]
+    cmp     rbp, rdx
+    jae     .full
+    xor     rax, rsi                    ; the entry's other bits
+    or      rax, rbp
+    mov     [r9], rax
+    mov     rdi, rbp
+    mov     r10d, ecx
+    mov     ecx, 512
+    rep     movsq
+    mov     ecx, r10d
+    mov     rsi, rbp
+    add     rbp, 4096
+.have:
+    mov     r8, rsi
+    sub     ecx, 9
+    jmp     .l
+.leaf:
+    btr     qword [r9], 63
+.pn:                                    ; past what that entry maps
+    mov     eax, 1
+    shl     rax, cl
+    add     r14, rax
+    neg     rax
+    and     r14, rax
+    jmp     .p
+.dn:
+    add     rbx, r13
+    jmp     .d
+.load:
+    mov     rax, r15
+    mov     cr3, rax
+.ok:
+    xor     eax, eax
+.r: pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.full:
+    mov     rax, -1
+    jmp     .r
+
+; mmu_fw_leave(): back to the tables that every core has. Clobbers rax.
+mmu_fw_leave:
+    cmp     qword [rel g_mmu_live], 0
+    je      .r
+    mov     rax, [rel g_pml4]
+    mov     cr3, rax
+.r: ret
+
 ; pt_leaf(rdi = address) -> rax = the entry that maps it (PDE of a 2 MiB
 ; page, or PTE), or 0; rdx = that page's size, rcx = ~(size - 1).
 pt_leaf:
@@ -928,3 +1042,6 @@ g_arena_end:    resq 1
 g_arena_cur:    resq 1
 g_arena_lock:   resq 1
 g_arena_free:   resq FREE_SLOTS * 2     ; freed stacks: address, bytes
+alignb 4096
+fw_tables:      resb 16 * 4096          ; mmu_fw_enter's copies: the first is the PML4
+fw_tables_end:

@@ -22,6 +22,13 @@
 ; served less than an hour. After WD_MAX of them the machine is left as it is;
 ; one that cannot keep the variable is only restarted after an hour. The
 ; host can write the variable: it decides nothing but this count.
+;
+; The firmware may hang, answer late or refuse, and the engine may go on
+; meanwhile. So the core that restarts the machine keeps the one stack for that
+; until it is back from it (g_wd_owned): as long as it isn't, no other core
+; begins a restart, and only a machine that has served an hour is reset. The
+; firmware's code is executable in that core alone, and only during the call
+; (mmu_fw_enter).
 ; ============================================================================
 
 %include "bm.inc"
@@ -51,7 +58,7 @@
 %define WDS_LEFT        2               ; stands still, and stays so
 
 extern g_cfg, g_tsc_hz, g_efi_systab, g_cpus_up, kputs, kputu, kputx, kwrite, k_strlen
-extern plat_unix_time, plat_date, plat_reset, plat_reset_raw, mmu_fw_exec, clock_delay_us, engine_beats
+extern plat_unix_time, plat_date, plat_reset, plat_reset_raw, mmu_fw_enter, mmu_fw_leave, clock_delay_us, engine_beats
 extern efi_puts, ob_s, ob_u, g_md_wd, g_md_wd_set
 %ifdef BM_CVM
 extern g_tdx
@@ -360,10 +367,14 @@ wd_look:
     cmp     [rel g_wd_turn], rax
     jbe     .out
 .fire:
+    mov     ecx, 1
+    xchg    [rel g_wd_owned], ecx
+    test    ecx, ecx
+    jnz     .hung                       ; a core has not come back from the last time
     mov     qword [rel g_wd_state], WDS_FIRING
     mov     [rel g_wd_fired], r8
     mov     dword [rel g_wd_lock], 0
-    mov     [rel g_wd_rsp], rsp         ; only one core gets here
+    mov     [rel g_wd_rsp], rsp         ; only the core that owns the stack gets here
     lea     rsp, [rel wd_stack + WD_STACK]
     push    rdi
     push    rsi
@@ -371,6 +382,7 @@ wd_look:
     pop     rsi
     pop     rdi
     mov     rsp, [rel g_wd_rsp]
+    mov     dword [rel g_wd_owned], 0
     ret
 .firing:                                ; the core that restarts it hangs in the firmware
     mov     rcx, r8
@@ -380,10 +392,16 @@ wd_look:
     mul     r10
     cmp     rcx, rax
     jbe     .out
+.hung:
     call    wd_served
     cmp     rax, WD_HOUR
     jae     plat_reset_raw
     mov     qword [rel g_wd_state], WDS_LEFT
+    push    rdi
+    push    rsi
+    KPUTS   `watchdog: the firmware has not come back from the last call: no restart in the first hour\n`
+    pop     rsi
+    pop     rdi
 .out:
     mov     dword [rel g_wd_lock], 0
 .r: ret
@@ -405,6 +423,7 @@ wd_fire:
     push    r12
     push    r13
     sub     rsp, 48
+    cld
     KPUTS   `\nwatchdog: the engine has made no step for `
     mov     rax, [rel g_wd_turn]
     xor     edx, edx
@@ -444,7 +463,10 @@ wd_fire:
     mov     [rel g_wd_var + WV_TIME], rax
     mov     rax, [rel g_efi_systab]
     mov     r13, [rax + ST_RUNTIME]
-    call    mmu_fw_exec                 ; the firmware's code may run now
+    call    mmu_fw_enter                ; the firmware's code may run now, in this core
+    test    rax, rax
+    jnz     .kept
+    fxsave64 [rel g_wd_fx]              ; (it may use the vector registers, which wd_look keeps)
     lea     rcx, [rel wd_name]
     lea     rdx, [rel wd_guid]
     mov     r8d, WD_ATTR
@@ -452,8 +474,16 @@ wd_fire:
     lea     rax, [rel g_wd_var]
     mov     [rsp + 32], rax
     call    [r13 + RT_SETVAR]
+    cld
+    fxrstor64 [rel g_wd_fx]
+    mov     r13, rax
+    call    mmu_fw_leave
+    cmp     qword [rel g_wd_state], WDS_WATCH
+    je      .goes_on
+    mov     rax, r13
     test    rax, rax
     jz      .go
+.kept:
     KPUTS   "watchdog: the firmware did not keep the count of restarts: status "
     mov     rdi, rax
     call    kputx
@@ -461,11 +491,10 @@ wd_fire:
     cmp     r12, WD_HOUR
     jae     .go
     KPUTS   `watchdog: no restart without it in the first hour\n`
-    mov     qword [rel g_wd_state], WDS_LEFT
-.halt:                                  ; this core has let the firmware's code run: it is
-    cli                                 ; not used again
-    hlt
-    jmp     .halt
+    jmp     .left
+.goes_on:                               ; the firmware took its time, and the loop turns again
+    KPUTS   `watchdog: the engine works again: not restarted\n`
+    jmp     .r
 .go:
     mov     qword [rel g_wd_go], 1
     KPUTS   "watchdog: restarting the machine, restart in a row: "
@@ -485,7 +514,7 @@ wd_fire:
     KPUTS   `watchdog: not restarted: this machine cannot count its restarts, and it has served for less than an hour\n`
 .left:
     mov     qword [rel g_wd_state], WDS_LEFT
-    add     rsp, 48
+.r: add     rsp, 48
     pop     r13
     pop     r12
     pop     rbx
@@ -533,10 +562,12 @@ g_wd_state:     resq 1
 g_wd_fired:     resq 1
 g_wd_go:        resq 1                  ; 1: the restart is counted, or may go without
 g_wd_rsp:       resq 1
+g_wd_owned:     resq 1                  ; 1: a core is on wd_stack
 g_wd_count:     resq 1                  ; restarts in a row before this start
 g_wd_nv:        resq 1                  ; 1: the firmware keeps variables
 g_wd_size:      resq 1
 g_wd_var:       resb WV_SIZE
 g_wd_lock:      resd 1
 alignb 16
+g_wd_fx:        resb 512                ; the vector registers of the core that calls the firmware
 wd_stack:       resb WD_STACK

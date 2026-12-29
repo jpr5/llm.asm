@@ -1,15 +1,18 @@
 // ============================================================================
 // acpi.s -- find ACPI tables through the RSDP that UEFI handed over.
 // ACPI tables live in ACPI-reclaim memory, which stays mapped and untouched
-// after ExitBootServices.
+// after ExitBootServices. Here too: whether an address is a device's, by the
+// firmware's memory map (fw_device).
 // ============================================================================
 
         .include "bm.inc"
 
         .text
-        .global acpi_find, acpi_google
+        .global acpi_find, acpi_google, fw_device
 
-// acpi_find(w0 = signature, 4 ASCII bytes little-endian) -> x0 = table or 0
+// acpi_find(w0 = signature, 4 ASCII bytes little-endian) -> x0 = table or 0.
+// A table without all the fields that every caller reads (acpi_least) is none;
+// whoever reads further looks at its length.
 // Clobbers x9-x13.
         .type acpi_find, %function
 acpi_find:
@@ -51,4 +54,41 @@ acpi_google:
         cset    x0, eq
 1:      ret     x14
         .size acpi_google, . - acpi_google
+
+// fw_device(x0 = address, x1 = bytes) -> x0 = 1 if registers may be there: the
+// firmware's memory map says nothing of these addresses, or that they are
+// devices or reserved. 0 for memory of any kind (free, the firmware's, this
+// image's): an address that LLM.CFG or a table names as a device's is not
+// touched there. Clobbers x1, x9-x11, x14-x16.
+        .type fw_device, %function
+fw_device:
+        adds    x1, x0, x1                      // end
+        b.cs    4f
+        ADRL    x9, g_mmap_buf
+        LDG     x10, g_mmap_size
+        add     x10, x9, x10
+        LDG     x11, g_mmap_desc_size
+        cbz     x11, 4f
+1:      add     x14, x9, x11
+        cmp     x14, x10
+        b.hi    3f
+        ldr     w15, [x9]
+        cbz     w15, 2f                         // EfiReservedMemoryType
+        sub     w15, w15, #11                   // EfiMemoryMappedIO, EfiMemoryMappedIOPortSpace
+        cmp     w15, #1
+        b.ls    2f
+        ldr     x15, [x9, #8]                   // start
+        ldr     x16, [x9, #24]
+        add     x16, x15, x16, lsl #12          // end
+        cmp     x0, x16
+        b.hs    2f
+        cmp     x1, x15
+        b.hi    4f
+2:      mov     x9, x14
+        b       1b
+3:      mov     x0, #1
+        ret
+4:      mov     x0, #0
+        ret
+        .size fw_device, . - fw_device
         .ltorg

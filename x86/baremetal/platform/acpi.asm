@@ -2,18 +2,22 @@
 ; acpi.asm -- find ACPI tables through the RSDP that UEFI handed over
 ; (efi.asm stores it in g_rsdp). The XSDT is used when the RSDP has one
 ; (revision 2 and up), otherwise the RSDT. ACPI tables live in ACPI reclaim
-; or NVS memory, which the allocator never hands out.
+; or NVS memory, which the allocator never hands out. Here too: whether an
+; address is a device's, by the firmware's memory map (fw_device).
 ; ============================================================================
 
 %include "bm.inc"
 
 section .text
-global acpi_find, acpi_google, g_rsdp
+global acpi_find, acpi_google, fw_device, g_rsdp
+extern g_mmap_buf, g_mmap_size, g_mmap_desc_size
 %ifdef BM_CVM
 extern g_tdx, g_sev, g_cvm_iso
 %endif
 
-; acpi_find(edi = signature, 4 ASCII bytes little-endian) -> rax = table or 0
+; acpi_find(edi = signature, 4 ASCII bytes little-endian) -> rax = table or 0.
+; A table without all the fields that every caller reads (acpi_least) is none;
+; whoever reads further looks at its length.
 ; Clobbers rcx, rdx, rsi, r8.
 acpi_find:
 %ifdef BM_CVM
@@ -84,6 +88,46 @@ acpi_google:
     jne     .no
     mov     eax, 1
 .r: ret
+.no:
+    xor     eax, eax
+    ret
+
+; fw_device(rdi = address, rsi = bytes) -> rax = 1 if registers may be there: the
+; firmware's memory map says nothing of these addresses, or that they are
+; devices or reserved. 0 for memory of any kind (free, the firmware's, this
+; image's): an address that LLM.CFG or a table names as a device's is not
+; touched there. Clobbers rdx, rsi, r8-r11.
+fw_device:
+    add     rsi, rdi                    ; end
+    jc      .no
+    lea     rdx, [rel g_mmap_buf]
+    mov     r8, [rel g_mmap_size]
+    add     r8, rdx
+    mov     r9, [rel g_mmap_desc_size]
+    test    r9, r9
+    jz      .no
+.d: lea     r10, [rdx + r9]
+    cmp     r10, r8
+    ja      .yes
+    mov     eax, [rdx]
+    test    eax, eax                    ; EfiReservedMemoryType
+    jz      .n
+    sub     eax, 11                     ; EfiMemoryMappedIO, EfiMemoryMappedIOPortSpace
+    cmp     eax, 1
+    jbe     .n
+    mov     r11, [rdx + 8]              ; start
+    mov     rax, [rdx + 24]
+    shl     rax, 12
+    add     rax, r11                    ; end
+    cmp     rdi, rax
+    jae     .n
+    cmp     rsi, r11
+    ja      .no
+.n: mov     rdx, r10
+    jmp     .d
+.yes:
+    mov     eax, 1
+    ret
 .no:
     xor     eax, eax
     ret

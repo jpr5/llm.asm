@@ -8,6 +8,9 @@
 ;   system I/O or memory space)
 ;   COM1, I/O port 0x3F8: what EC2, Azure, Google Cloud and QEMU give a
 ;   guest (ttyS0 on Linux)
+; Registers in memory space have to lie where the firmware has no memory
+; (fw_device), or what the image says would be written over the model or the
+; image itself, after both were measured. A confidential VM has none.
 ; The port is set to 115200 8N1 with the FIFOs on and interrupts off. If no
 ; UART answers, output is dropped (an absent port reads 0xFF: "ready").
 ; ============================================================================
@@ -18,11 +21,14 @@
 %define UART_MMIO8      2
 %define UART_MMIO32     3
 
-extern g_cfg, acpi_find, k_strlen, k_atox, power_poll, power_off
+extern g_cfg, acpi_find, fw_device, k_strlen, k_atox, power_poll, power_off
 
 section .text
 global con_init, kputc, kwrite, kputs, kputu, kputx, con_getc, con_readline
 global g_uart_base, g_uart_type
+%ifdef BM_CVM
+extern g_tdx, g_sev, g_cvm_iso
+%endif
 
 ; con_init()
 con_init:
@@ -61,9 +67,11 @@ con_init:
     pop     rcx
     test    rax, rax
     jz      .spcr
-    mov     [rel g_uart_type], rcx
-    mov     [rel g_uart_base], rax
-    jmp     .program
+    mov     rdi, rax
+    call    uart_set
+    test    eax, eax
+    jnz     .program
+    or      rbx, -1                     ; said below, once there is a console
 .spcr:
     mov     edi, 'SPCR'
     call    acpi_find
@@ -81,12 +89,15 @@ con_init:
     test    ecx, ecx
     jnz     .program
     movzx   ecx, byte [rax + 43]        ; access size: 3 = dword
-    mov     r8d, UART_MMIO8
-    mov     r9d, UART_MMIO32
     cmp     ecx, 3
-    cmove   r8d, r9d
-    mov     [rel g_uart_type], r8
-    mov     [rel g_uart_base], rdx
+    mov     ecx, UART_MMIO8
+    mov     eax, UART_MMIO32
+    cmove   ecx, eax
+    mov     rdi, rdx
+    call    uart_set
+    test    eax, eax
+    jnz     .program
+    or      rbx, -1
     jmp     .program
 .spcr_io:
     mov     [rel g_uart_base], rdx
@@ -113,8 +124,41 @@ con_init:
     mov     esi, 4
     mov     eax, 3
     call    uart_wr                     ; MCR: DTR, RTS
-    pop     rbx
+    cmp     rbx, -1
+    jne     .r
+    KPUTS   `console: the UART's address in LLM.CFG (uart=) or the SPCR table is not a device's: not used\n`
+.r: pop     rbx
     ret
+
+; uart_set(rdi = address, ecx = kind) -> eax = 1 once it is the console, 0: there
+; is memory. Clobbers rdx, rsi, r8-r11.
+uart_set:
+    cmp     ecx, UART_IO
+    je      .set
+%ifdef BM_CVM
+    mov     rax, [rel g_tdx]
+    or      rax, [rel g_sev]
+    or      rax, [rel g_cvm_iso]
+    jnz     .no
+%endif
+    mov     esi, 8                      ; eight registers, a byte or 32 bits each
+    cmp     ecx, UART_MMIO8
+    je      .look
+    mov     esi, 32
+.look:
+    call    fw_device
+    test    eax, eax
+    jz      .r
+.set:
+    mov     [rel g_uart_type], rcx
+    mov     [rel g_uart_base], rdi
+    mov     eax, 1
+    ret
+%ifdef BM_CVM
+.no:
+    xor     eax, eax
+%endif
+.r: ret
 
 ; uart_wr(esi = register, al = value). Clobbers rdx, rcx.
 uart_wr:

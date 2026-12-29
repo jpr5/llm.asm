@@ -485,7 +485,16 @@ power_init:
         b       .Lpi_ret
 
 .Lpi_have:
+        mov     x0, x22                         // registers, not memory: the read's
+        mov     x1, #0x1000                     // value is shown, and a PL061 is written to
+        mov     x9, #4
         cmp     x20, #KIND_GED
+        csel    x1, x9, x1, eq
+        bl      fw_device
+        cbnz    x0, 80f
+        KPUTS   "power: there is memory, not a device, at 0x"
+        b       91f
+80:     cmp     x20, #KIND_GED
         b.ne    8f
         mov     x0, x22                         // the read clears: keep a stop
         bl      plat_probe32                    // that is already pending

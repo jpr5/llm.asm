@@ -6,7 +6,9 @@
 // when the SPCR's access size says so, as Linux's SPCR code decides). A
 // Hyper-V guest without an SPCR gets Hyper-V's first PL011. It is used
 // as the firmware left it (baud rate and line settings untouched), polled,
-// with no interrupts.
+// with no interrupts. It has to lie where the firmware has no memory
+// (fw_device), or what the image says would be written over the model or the
+// image itself, after both were measured.
 // ============================================================================
 
         .include "bm.inc"
@@ -20,6 +22,7 @@ con_init:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
+        mov     x20, #0
         // uart=KIND:HEXADDR overrides the SPCR
         ADRL    x9, g_cfg
         ldr     x19, [x9, #CFG_UART]
@@ -58,6 +61,10 @@ con_init:
         ldr     w9, [x0, #0x10]
         and     x9, x9, #0xFFFC
         add     x12, x20, x9
+        mov     x0, x12
+        mov     x1, #8
+        bl      fw_device
+        cbz     x0, .Lrefuse
         strb    wzr, [x12, #1]                  // no interrupts
         mov     w9, #0x03
         strb    w9, [x12, #3]                   // 8 data bits, 1 stop bit
@@ -71,7 +78,7 @@ con_init:
         cbz     x0, 9f                          // first PL011 is at a fixed address
         ldr     x12, =0xEFFEC000
         mov     w13, #UART_PL011
-        b       .Lset
+        b       .Lhave
 0:
         ldrb    w9, [x0, #36]                   // interface type
         ldrb    w10, [x0, #40]                  // address space: 0 = memory
@@ -91,11 +98,29 @@ con_init:
         b.ne    1f
         mov     w13, #UART_8250_32
 .Lset:
-1:      STG     x12, g_uart_base
+1:      mov     x0, x12
+        mov     x1, #0x48                       // a PL011's registers
+        mov     x9, #8                          // a 16550's eight: bytes,
+        cmp     w13, #UART_8250_8
+        csel    x1, x9, x1, eq
+        mov     x9, #32                         // or 32 bits each
+        cmp     w13, #UART_8250_32
+        csel    x1, x9, x1, eq
+        bl      fw_device
+        cbz     x0, .Lrefuse
+.Lhave: STG     x12, g_uart_base
         STG     w13, g_uart_type
-9:      ldp     x19, x20, [sp, #16]
+9:      cmn     x20, #1
+        b.ne    10f
+        KPUTS   "console: the UART's address in LLM.CFG (uart=) or the SPCR table is not a device's: not used\n"
+10:     ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
+.Lrefuse:
+        mov     x20, #-1                        // said above, if there is a console
+        cbz     x19, 9b
+        mov     x19, #0                         // uart=: then the SPCR's
+        b       .Lspcr
         .size con_init, . - con_init
 
         .section .rodata

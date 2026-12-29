@@ -516,7 +516,7 @@ base64, digests hex:
 |---|---|---|
 | the model, a PLE table, a draft model, a Kev head | yes: all their bytes, at every start, whatever the notes beside them say | |
 | the check file (`.crc`) and the note of a finished download (`.sha256`) | no | they only find damage and save time. Somebody who writes the volume can write them too, and the evidence then shows the other model's digest |
-| a file changed after it was measured | no | each time an engine has loaded its files, the server looks whether the engine, the model, the PLE table and the draft model are still the ones measured (inode, size, times of change). If not, it doesn't use that engine and answers 503 until it is started again |
+| a file changed after it was measured | no | each time an engine has loaded its files, the server looks whether the engine, the model, the PLE table and the draft model are still the ones measured (inode, size, times of change). If not, it doesn't use that engine and answers 503 until it is started again. The Kev head is read once, at the start, and looked at then: if it changed, the server stops |
 | what an engine reads later from a file that it has mapped, a PLE table above all | no | mount the volume read-only once the files are there |
 
 ## The TLS key

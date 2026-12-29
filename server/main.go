@@ -633,9 +633,10 @@ func main() {
 
 	// measured before the engine reads the model
 	var att *attDevice
-	var asMeasured func() error
+	var asMeasured, headAsMeasured func() error
 	if cfg.Attest {
 		asMeasured = filesStay(cfg.EnginePath, cfg.ModelPath, cfg.PLEPath, cfg.DraftModel)
+		headAsMeasured = filesStay(cfg.KevHead)
 		var cert *x509.Certificate
 		if reloader != nil {
 			cert = reloader.pinKey()
@@ -733,7 +734,11 @@ func main() {
 		log.Info("speculative decoding", "draft", cfg.DraftModel, "k", cfg.DraftK, "p_min", cfg.DraftPMin, "adapt", cfg.DraftAdapt)
 	}
 	if cfg.KevHead != "" {
-		if srv.kev, err = loadKevHead(cfg.KevHead, cfg.ModelPath); err != nil {
+		srv.kev, err = loadKevHead(cfg.KevHead, cfg.ModelPath) // all of it, once
+		if err == nil && headAsMeasured != nil {
+			err = headAsMeasured()
+		}
+		if err != nil {
 			log.Error("kev head", "err", err)
 			os.Exit(1)
 		}

@@ -19,6 +19,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Exact mode writes faster on an NVIDIA RTX PRO 4500 Blackwell** with the same three and with Qwen4-35B-A3B (UD-IQ4_XS).  The answers are the same, byte for byte.  Gemma 4 26B-A4B writes faster in fast mode
   too ([docs](docs/GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
 - **NVIDIA container with `SLOTS` above 1: a new prompt is read in large parts while others write,** and they write in between.  Until now it was read 64 tokens at a time beside them.  Exact mode's answers stay the same ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
+- NVIDIA container with `SLOTS` above 1: where the context would be under 8,192 tokens for each request, there are fewer slots, and the engine says how many.  Until now it went down to 2,048 tokens.  A smaller `CTX_LEN` keeps the slots ([docs](docs/GPU-OPS.md#the-context-by-itself)).
 
 **Fixed**
 - **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, which is the default, weren't affected.

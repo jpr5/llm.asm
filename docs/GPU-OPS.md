@@ -1632,8 +1632,8 @@ asked for, the console says why: they are the model file's own (`gpu engine: ctx
 context that there is.  `sh scripts/gpu/test_receipt.sh ctx` holds the image to the container under QEMU, without a GPU.
 
 With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
-recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
-says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
+recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 8,192, or for as many as
+the model has or `CTX_LEN` asks for, there are fewer slots, and the engine says how many (`sl_floor`, `sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
 
 #### Contexts that ran
 

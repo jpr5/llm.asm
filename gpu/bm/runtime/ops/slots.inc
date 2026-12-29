@@ -28,6 +28,7 @@
 %define SL_HEAD         96              ; last), which gets the token
 %define SL_FAST_MIN     33              ; fast mode: the kernels that give attention's rows as float32 take so many
 %define SL_FLD          8               ; state fields of a call at most
+%define SL_LEAST        8192            ; positions that each of several requests has at least; where they don't fit, there are fewer
 %define SL_TURN         512             ; ids of a prompt that are read alone while others wait to write, and so many more
 %define SL_TURN_REST    128             ; when the prompt ends with them
 %define SL_Q            2               ; calls recorded together, row by row (RoPE and its attention: one kernel in fast mode)
@@ -54,7 +55,8 @@ section .rodata
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
 s_sl_few:       db "ops: requests at a time: ", 0
-s_sl_few2:      db ", as many as fit with 2048 tokens each", 10, 0
+s_sl_few2:      db ", as many as fit with ", 0
+s_sl_few3:      db " tokens each", 10, 0
 s_sl_shared:    db "@attention.shared_kv_layers", 0
 s_sl_fit:       db "ops: a pass that doesn't fit: too many requests or rows, one twice, or one past its context", 10, 0
 
@@ -106,6 +108,7 @@ sl_fin:         resd SL_MAX
 sl_sig:         resd 1 + SL_MAX * 2     ; the graph that stays: requests, each one's name and regime
 sl_sig2:        resd 1 + SL_MAX * 2     ; the one asked for
 sl_sig_dyn:     resd 1                  ; ops_dyn_n as it was recorded (0: none stays)
+sl_least:       resd 1                  ; what sl_floor said for several
 sl_kept:        resd 1                  ; passes that ran a graph again
 
 section .text
@@ -178,6 +181,18 @@ sl_times:
     pop rax
 .r: ret
 
+; sl_floor() -> rcx: a context that a request has at least where there are several: SL_LEAST positions, or as many as the
+; model has or were asked for (g_ctx_lim).  2048 for one alone.  Keeps the rest
+sl_floor:
+    mov ecx,2048
+    cmp dword [rel sl_n],2
+    jb .r
+    mov ecx,SL_LEAST
+    cmp rcx,[rel g_ctx_lim]
+    cmova rcx,[rel g_ctx_lim]
+    mov [rel sl_least],ecx
+.r: ret
+
 ; sl_fewer() -> CF clear: one request at a time fewer, or CF set: it's one already
 sl_fewer:
     cmp dword [rel sl_n],2
@@ -201,6 +216,10 @@ sl_said:
     adc edi,0                           ; (0: one)
     call say_dec
     lea rdi,[rel s_sl_few2]
+    call say
+    mov edi,[rel sl_least]
+    call say_dec
+    lea rdi,[rel s_sl_few3]
     call say
     add rsp,8
 .r: ret

@@ -268,7 +268,6 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	c.startupSet = c.startupSet || given["startup-timeout"]
-	c.AttestTry = attestBuilt && !c.Attest && !given["attest"] && !envFalse("TIE_ATTEST")
 	if err := emptyProtection(c, given); err != nil {
 		return c, false, err
 	}
@@ -278,6 +277,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if err := clearSwitches(); err != nil {
 		return c, false, err
 	}
+	c.AttestTry = attestBuilt && !c.Attest && !given["attest"] && !envFalse("TIE_ATTEST")
 	var err error
 	if c.TrustedProxies, err = parseProxies(proxies); err != nil {
 		return c, false, fmt.Errorf("trusted-proxies (TRUSTED_PROXIES): %v", err)

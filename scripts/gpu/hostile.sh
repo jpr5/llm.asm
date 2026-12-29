@@ -2,7 +2,7 @@
 # hostile.sh files|null|trace|nv [SECONDS [SEED [KEEP]]] -- scripts/gpu/test_hostile_files.py on generated files of every GPU
 # family (make test-gpu-hostile-files, test-gpu-hostile-nv).  Without a GPU:
 #   null    the GPU containers' engine with the null family, under scripts/guard_run.c; x86-64 Linux with nasm, gcc, make, numpy;
-#           before it upstream's reader of Qwen4's second file (test_ple_bounds.sh)
+#           before it how long an embedding may be (gpu/vfio/embed_width_test.py), and upstream's reader (test_ple_bounds.sh)
 #   trace   for experts, gpt-oss, Gemma 4, Muse Glimmer, Inkling 2, Mamba-2 layers and Qwen4 the same runtime on the tracing driver
 #           (tieops), under the same guard
 #   files   both
@@ -19,6 +19,7 @@ hostile() { # OPTION ENGINE TABLE [OPTION]: the files on standard input, the lar
 }
 null() {
 	sh scripts/gpu/null_linux.sh
+	$py gpu/vfio/embed_width_test.py build/gpu/vfio/null-linux/tie-gpu --guard build/guard_run
 	sh scripts/gpu/test_ple_bounds.sh
 	$py aarch64/tests/gen_qwen4_gguf.py --out $d/qwen4
 	printf '%s\n' $d/synth-*.gguf $d/qwen4/synth-q3-udq4km.gguf build/gguf/synth-g4-mix.gguf build/gguf/synth-y1-yarn.gguf |

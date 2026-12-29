@@ -52,3 +52,8 @@
 %define FI_DAY          24              ; u32 the date in FE_CHAT's prompt, days since 1970; 0: none
 %define FI_CTX          28              ; u32 the model file's own context, as the CPU engine takes it
 %define FI_SIZE         32
+
+; A result's bytes at most (GR_RESULT's payload: a frame of the worker protocol, shared/wproto.inc W_MAX_PAYLOAD), and
+; so the values of an embedding: a HIDDEN has 16 bytes before them
+%define RESULT_MAX      65536
+%define VEC_MAX         ((RESULT_MAX - 16) / 4)

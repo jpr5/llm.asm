@@ -323,6 +323,11 @@ engine_init:
     test rax,rax
     jnz .refuse
 .files_ok:
+    mov rdi,[rel g_gguf]
+    call embed_fits
+    mov rbx,rax
+    test rax,rax
+    jnz .refuse
 %ifdef FAMILY_CHECK
     mov rdi,[rel g_gguf]
     movzx esi,byte [rel g_exact]
@@ -571,6 +576,11 @@ engine_init:
     mov ecx,[rcx+FI_VOCAB]
     cmp rax,rcx
     setne [rel g_embed]
+    je .head_fits
+    lea rbx,[rel s_wide]                ; its vectors: no longer than a result can be
+    cmp rax,VEC_MAX
+    ja .refuse
+.head_fits:
     lea rdi,[rax*4+4096]
     call plat_alloc
     test rax,rax
@@ -766,6 +776,7 @@ put_line:
     ret
 
 %include "gguf_whole.inc"
+%include "embed_fits.inc"
 
 ; engine_front() -> rax: the front end's table (the worker's READY)
 engine_front:

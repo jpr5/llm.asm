@@ -257,10 +257,15 @@ offset table and the token ids inside its byte and merge tables are checked
 against the file and the vocabulary before anything is read through them,
 in `.asmbin` and GGUF files alike; a file that fails is refused with one
 line and exit status 2 (`scripts/test_model_check.py`,
-`make test-gguf-a64`). The GPU engines, tie-metal and the ARM64 engine for
+`make test-gguf-a64`). A flag that has no meaning in an `.asmbin` file is refused
+too, in the header and at a layer's end, so that both CPU engines read the same
+model out of the same bytes. The GPU engines, tie-metal and the ARM64 engine for
 NVIDIA's driver work out every tensor's size from the file's keys, and refuse a
 file whose tensors have another one, or whose keys are past what the kernels and
-tables have room for ([GPU-OPS.md](GPU-OPS.md#graph-programs)). The tests
+tables have room for ([GPU-OPS.md](GPU-OPS.md#graph-programs)). An embedding
+model's vectors have to fit a result of the engine: 16,380 values at most.
+A CPU engine refuses the request, a GPU engine the start, before it touches the
+GPU. The tests
 change small files of every family in several places at once and run them with
 an unmapped page behind every block of memory: `make test-hostile-files` and
 `make test-gpu-hostile-files` on every change, `make fuzz-files` every night

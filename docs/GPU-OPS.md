@@ -4790,7 +4790,7 @@ CPU engines' `gg_*` / `arch_*` handling of each architecture
 | `llama.asm` | Llama 3.x, Mistral v0.3 | no q/k norm; RoPE on adjacent pairs; `rope_freqs.weight` divides the inverse frequencies (Llama 3.1+) |
 | `granite.asm` | Granite (dense) | llama's, on the residual stream y = x / residual_scale: the embedding times embedding_scale / residual_scale, eps / residual_scale^2 (`fdiv64`, rounded once), the file's attention.scale, the logits times 1 / logit_scale (`scale` op) |
 | `phi3.asm` | Phi-4-mini | fused attn_qkv and ffn_up (gate &#124; up); RoPE on the first rope.dimension_count (96) dims; the short LongRoPE factors divide the frequencies; cos / sin times rope.scaling.attn_factor; the context capped at original_context_length; attn_qkv is Q5_K |
-| `qwen3e.asm` | Qwen3-Embedding | qwen3's forward; the head is the last row's final norm, the embedding before its L2 norm (`requires`: a qwen3 file with pooling_type 3) |
+| `qwen3e.asm` | Qwen3-Embedding | qwen3's forward; the head is the last row's final norm, the embedding before its L2 norm (`requires`: a qwen3 file with pooling_type 3). Vectors of 16,380 values at most, what a result of the worker protocol holds: the containers and the no-OS images refuse a wider model before they touch the GPU |
 
 Qwen3-Reranker (ggml-org's Q8_0 GGUF: a qwen3 file, pooling_type 4) runs
 `qwen3.asm`; its score is the host's, from the prompt's yes / no logits.

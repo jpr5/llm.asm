@@ -114,7 +114,7 @@
 %define READY_SCORE     1               ; READY's feature word: SCORE and POINT beside the others
 %define READY_KEEPS     2               ; a prompt's start is kept for its owner (WF_OWNER)
 %define RX_MAX          (1 << 20)
-%define TX_MAX          65536
+%define TX_MAX          RESULT_MAX
 %define MAX_GEN         8192
 ; DONE stop reasons
 %define WS_EOS          1
@@ -1529,7 +1529,8 @@ vectors:
 ; also from the model engine between prompt chunks)
 ; w_emit(rdi = ctx, rsi = bytes, rdx = n, ecx = id) -> 0: one TOKEN frame
 ; w_result(rdi = ctx, esi = type, rdx = payload, ecx = bytes): a SCORED, HIDDEN,
-; PROMPT, LOGPROBS, CALL or NOTES frame
+; PROMPT, LOGPROBS, CALL or NOTES frame. One of more than TX_MAX bytes, which
+; the engine doesn't make (engine_init, embed_fits.inc), is the engine's end
 ; ---------------------------------------------------------------------------
 w_emit:
     mov [rel g_tag],di                  ; (GR_CTX: its slot)
@@ -1566,6 +1567,8 @@ w_emit:
 
 w_result:
     mov [rel g_tag],di
+    cmp ecx,TX_MAX
+    ja .long
     push rbx
     mov ebx,esi
     cmp ebx,FT_PROMPT
@@ -1578,7 +1581,7 @@ w_result:
     je .copy
     inc qword [rel g_ngen]
 .copy:
-    mov esi,ecx                         ; (a HIDDEN's bytes: at most TX_MAX, frames.inc)
+    mov esi,ecx                         ; (its bytes: at most TX_MAX)
     lea rdi,[rel g_tx+8]
     push rsi
     mov rax,rsi
@@ -1591,6 +1594,13 @@ w_result:
     xor eax,eax
     pop rbx
     ret
+.long:
+    and rsp,-16
+    mov edi,WE_FAILED
+    lea rsi,[rel s_long]
+    call send_error
+    mov edi,5
+    call plat_exit
 
 ; w_poll(rdi = ctx) -> rax 1 when the request is to stop: a CANCEL, EOF on
 ; stdin, or a frame that has no place here (fatal once the request is done)
@@ -1740,6 +1750,7 @@ w_e10:          db "unexpected frame during generation", 0
 w_e11:          db "truncated frame", 0
 w_e12:          db "out of memory", 0
 w_e13:          db "slot busy", 0
+s_long:         db "a result of the engine is longer than a frame", 0
 w_e14:          db "invalid schema", 0
 align 4
 f_temp_max:     dd 100.0

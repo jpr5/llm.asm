@@ -235,7 +235,11 @@ into the image labels, the model attestation and the notice.
 The exports pinned are the files that were validated: for Kev-4B the export
 run on Graviton (accuracy 0.840 on `transfer-v4`, [MODELS.md](MODELS.md#kev-decision-models)),
 for Kev-0.8B the one MODELS.md names. A release job whose export differs
-fails before anything is pushed. Kev-4B is pinned to the Hugging Face
+fails before anything is pushed. The merge of the adapter rounds as the machine's
+BLAS does: the pinned Kev-4B comes out on GitHub's `ubuntu-latest` of December 2026
+(Ubuntu 26.04 with packages for x86-64-v3) and not on Ubuntu 24.04 (December 29, 2026).
+If the job for a Kev row stops with another sha256, look first whether the runner's
+image has changed. Kev-4B is pinned to the Hugging Face
 `main` of `jaredpalmer/kev-4b` (`6cfce5c2`); Kev's card names Kev 1.0 as
 `139fdd94`, and the adapter and head are the bytes that were validated (the
 `.kev` header holds their checksums).
@@ -1898,7 +1902,7 @@ checks the others.
    | `DIST_ROWS` | no images | 21 rows |
    | `DIST_GPU_ROWS` | no GPU images and no GPU containers | 9 rows: Qwen3-4B, Qwen3.5-4B and the seven larger ones that gpu/README.md names, [the list](#gpu-containers) |
    | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system, which ATTESTED-GPU.md promises.  No script checks that | gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Muse Glimmer: [the list](#gpu-images) |
-   | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | `qwen3-4b-q4_k_m` |
+   | `DIST_ATTEST_ROWS` | no program `tie`, and no container under a name that ends in `-attest` | `qwen3-4b-q4_k_m` |
    | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | `yes` |
    | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |
    | `DIST_GPU_CC_ROWS` | no [image for a GPU in confidential mode](#the-image-for-a-gpu-in-confidential-mode), and its guide says so | not set |

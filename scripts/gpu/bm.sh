@@ -81,6 +81,8 @@ esac
 case $https$dir in
 -httpslinux | -httpscc | -httpsamd) echo "bm.sh: NOOS_HTTPS=1 is for an image: $fam is none" >&2; exit 2 ;;
 esac
+case ${HOPPER:-0} in 0 | 1) ;; *) echo "bm.sh: HOPPER is 1 or 0" >&2; exit 2 ;; esac
+[ "${HOPPER:-0}" = 0 ] || [ "$dir" = linux ] || { echo "bm.sh: HOPPER=1 is for nvidia-linux" >&2; exit 2; }
 out=$top/build/gpu/bm/$fam$https
 src=$top/build/gpu/bm-src
 rm -rf "$src" "$out"
@@ -175,8 +177,6 @@ fi
 # runtime with the sm70 and sm120 packs, two more blobs, which the engine takes when
 # the family says so. HOPPER=1: the sm90 pack as well, for a test on an H100 or H200
 # (docs/GPU-OPS.md, "The SM90 build"); what we ship has none, since no card has run it
-case ${HOPPER:-0} in 0 | 1) ;; *) echo "bm.sh: HOPPER is 1 or 0" >&2; exit 2 ;; esac
-[ "${HOPPER:-0}" = 0 ] || [ "$dir" = linux ] || { echo "bm.sh: HOPPER=1 is for nvidia-linux" >&2; exit 2; }
 if [ "$dir" = linux ]; then
 	sh "$top/scripts/gpu/ops_sm70.sh" > "$out/ops_sm70.log"
 	cp "$top/build/gpu/ops_sm70/tops.blob" "$out/tops70.blob"

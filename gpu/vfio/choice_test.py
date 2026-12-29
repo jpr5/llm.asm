@@ -378,7 +378,8 @@ def gist(answer):
 
 
 def plain(text):
-    return re.sub(r'"id":"(chatcmpl-|call_)[0-9a-f]+"|"created":\d+', "", text)
+    # (a GPU's server also says how much of the prompt it had kept)
+    return re.sub(r'"id":"(chatcmpl-|call_)[0-9a-f]+"|"created":\d+|,"prompt_tokens_details":\{"cached_tokens":\d+\}', "", text)
 
 
 def follows(text, schema):

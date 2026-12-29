@@ -68,10 +68,11 @@ class Server(st.Server):
 
 def certs(d):
     run = lambda *w: subprocess.run(("openssl",) + w, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", d + "/ca.key", "-out", d + "/ca.pem", "-subj", "/CN=test", "-days", "2")
+    run("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", d + "/ca.key", "-out", d + "/ca.pem", "-subj", "/CN=test", "-days", "2",
+        "-addext", "keyUsage=critical,keyCertSign")                        # (Python 3.13 and later want this and the key identifier)
     for n in ("server", "one", "two"):
         run("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "%s/%s.key" % (d, n), "-out", "%s/%s.csr" % (d, n), "-subj", "/CN=" + n)
-        open(d + "/ext", "w").write("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n")
+        open(d + "/ext", "w").write("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\nauthorityKeyIdentifier=keyid\n")
         run("x509", "-req", "-in", "%s/%s.csr" % (d, n), "-CA", d + "/ca.pem", "-CAkey", d + "/ca.key", "-CAcreateserial", "-out", "%s/%s.pem" % (d, n), "-days", "2", "-extfile", d + "/ext")
     return d
 

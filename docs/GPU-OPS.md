@@ -284,7 +284,7 @@ route) pairs, and the GEMM reads an expert's rows once for 32 of them. Every
 kernel takes the contract's float steps block by block for each output, so
 its bytes do not depend on B, the chunking or the tile.
 
-An L40S has room for more than the model.  There the experts' Q8_0 rows are made once, at load, and kept beside it: those
+An L40S and an RTX PRO 4500 Blackwell have room for more than the model.  There the experts' Q8_0 rows are made once, at load, and kept beside it: those
 of the Q5_K and Q6_K down matrices, and of Qwen4's IQ4_XS gate and up ones (`keep_rows` in `prog.asm`, `x_keep_on` in
 `exact_moe_args.inc`).  The context, the rows of the larger chunks and the program's reserve come first, and 1 GiB stays
 free.  The matrices that fit into the rest are taken in the file's order; the others' rows are made for each chunk, as
@@ -1796,7 +1796,8 @@ differs from sm86:
   `ops_err` 14).  `make test-gpu-packregs` checks every launch of the packs as they are built against that, and against
   the registers that its kernel names, and so the launches that are written out in the source, in the ARM64 engine and
   `gpu/spark/gemm.py` too.
-- The experts' prompts go in the tiles that have work (`k_x_tiles`, then `k_x_gw_*`, 128 rows by 64 tokens) on an RTX
+- The experts' prompts go in the tiles that have work (`k_x_tiles`, then `k_x_gw_*`, 128 rows by 64 tokens; for Gemma 4 and Qwen's two 35Bs
+  [`k_x_gl_*`](#exact-prompts-of-experts-on-blackwell)) on an RTX
   PRO 4500.  Elsewhere they are under test (`x_tiled`, `exact_moe_args.inc`).  A DGX Spark's engine doesn't have them.
 - On an RTX PRO 4500 gpt-oss, Gemma 4, Nemotron, Qwen4 and the mixtures of Qwen3.5 and 3.6 read a prompt in chunks of up to 2,048 tokens
   (`big120`, `prog.asm`), and the experts' rows of the next tiles are on their way into the card's L2 cache while one is computed (`ah_gpu`).  In
@@ -2046,12 +2047,50 @@ Qwen's two on the same machine, told that the card has 31,000 MiB (`TIE_FREE_MB=
 | | 4,096 | 10,304 | 6,922 | 4,037 | 6,553 | 8,640 |
 | | 8,000 | 9,823 | 6,009 | | 6,297 | 8,381 |
 
-With 130 tokens at once they read 3,490 and 3,832, and 3,101 and 3,466 with the older kernels.  Without `TIE_FAST=t` they read 512 and 4,096 tokens at 7,672 and 9,830, and at 8,232 and 10,171.  They wrote 187 to 189 and 194 to 196 tokens a second, llama.cpp 182 and 181.  Exact mode wrote the recorded
+Exact mode's numbers in this table and the one before are older than its kernels of [the next part](#exact-prompts-of-experts-on-blackwell).  With 130 tokens at once they read 3,490 and 3,832, and 3,101 and 3,466 with the older kernels.  Without `TIE_FAST=t` they read 512 and 4,096 tokens at 7,672 and 9,830, and at 8,232 and 10,171.  They wrote 187 to 189 and 194 to 196 tokens a second, llama.cpp 182 and 181.  Exact mode wrote the recorded
 tokens of all their questions.  Fast mode wrote the same ones.  Its KL divergence from exact mode there was at most 2.4e-02 with Qwen3.6, and 1.2e-02 with three of Qwen3.5's four questions.  With the fourth, the long one, it was
 8.2e-03 after the prompt and up to 0.93 at one of the 24 tokens written; with the older kernels it was 1.0e-02 and up to 1.4.  Use exact mode where that matters.
 
 The speeds are the engine's by itself.  The [container](#the-container-on-an-rtx-pro-4500) has run Qwen's two with these kernels there too.  No RTX PRO 6000 and no DGX Spark has run them.  The Spark's engine has them behind a switch
 ([gpu/arm64](../gpu/arm64/README.md)).  `make test-exact-gpu-moe120` has these kernels on the emulator, and `make test-gpu-blackwell` checks which cards start with them.
+
+<a id="exact-prompts-of-experts-on-blackwell"></a>
+**The same three models in exact mode.**  On an RTX PRO 4500 exact mode reads their prompts with these kernels.  They give the bytes of the older ones, step by step as
+[EXACT.md](EXACT.md) has it:
+
+- The kernels that the A10G, the L4 and the L40S had first: matrices in tiles of 128 rows by 64 tokens that load whole cache lines (`k_x_gl_*`), the attention that reads each key and value once for
+  32 queries (`k_x_attn35_r`, `k_x_attn_gc*`), and the delta rule in one pass (`k_x_delta35p`).  [More about them](#exact-attention-for-long-prompts).
+- `k_x_gl_q4ka`, `k_x_gl_q80a` (`exact_gemml.inc`): the experts' tiles, with the rows of a later tile on their way into the L2 cache while one is computed.
+- `k_x_gl_q5a`: a down matrix in Q5_K as it is in the file.  Its blocks become Q8_0 rows while they are read, with the same steps as before.
+- `k_x_quant_l`, `k_x_swiglu_l`, `k_x_geglu_l` (`exact_elem.inc`): the quantizer and the gates with 32 values a lane.  With one value a lane, the wait for each step was most of their time.
+- `k_x_conv35_4`, `k_x_gnorm35_4`: four heads a group of threads.  `k_x_rdots_c` (`gemma_route.inc`) takes the router, and the F32 matrices of the delta rule's gates.
+
+The card also has room for the down matrices of Qwen's two as Q8_0 rows ([above](#mixture-of-experts-ops-14-16)): 7,072 MiB for Qwen3.5-35B-A3B's Q4_K_M file, 6,800 MiB for Qwen3.6's.  They are worth 2 to 3% of
+the reading speed.  `TIE_KEEP_MB=0` leaves that memory free.
+
+`x_newb_ran` (`exact_moe_args.inc`) names the files and the card.  Another Blackwell card takes them under test alone (`TIE_EXACT=t`), and a DGX Spark's engine doesn't have the new ones.  `XGL_OFF`, `X5D_OFF`, `XAC_OFF`,
+`XE_OFF`, `XRC_OFF`, `XQ5_OFF` and `AH120_OFF` in `PACK_DEFS` build without one part each, to compare.
+
+Tokens read a second on a g7.2xlarge (RTX PRO 4500, driver 595.112.13), December 28, 2026, with the engine by itself (`tieops`, `TIE_EXACT=1`, `TIE_FREE_MB=31000`), medians of three to five runs after a
+first one, fast mode in the same session:
+
+| model | tokens | exact mode | fast mode |
+|---|---|---|---|
+| Gemma 4 26B-A4B, UD-Q4_K_M | 512 | 7,614 | 8,467 |
+| | 4,096 | 6,879 | 8,798 |
+| | 8,000 | 5,865 | 7,672 |
+| Qwen3.6-35B-A3B, UD-Q4_K_M | 512 | 6,314 | 7,633 |
+| | 4,096 | 7,327 | 9,759 |
+| | 8,000 | 6,062 | 9,347 |
+| Qwen3.5-35B-A3B, Q4_K_M | 512 | 6,408 | 8,281 |
+| | 4,096 | 7,153 | 10,355 |
+| | 8,000 | 5,935 | 9,891 |
+
+Writing is as it was: 128 tokens at 138 a second with Gemma, and at 129 with Qwen's two.  Fast mode wrote them at 151, 187 (Qwen3.6) and 194.
+
+All three wrote their recorded answers there.  After each of those questions, after pieces of a text of 1 to 8,000 tokens, and after each token written, the logits were the older kernels', byte for byte.  On the
+emulator every kernel gives the older one's values (`make test-exact-gpu-moe120`), and small files of both families the CPU engine's logits (`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh q35moe`, and
+`gemma` with `GEMMA=a4q`).  Neither the container nor an image without an operating system has run them on that card, and nothing has in confidential mode.  An RTX PRO 6000 and a DGX Spark haven't run them either.
 
 <a id="qwen4-on-blackwell"></a>
 **Qwen4-35B-A3B's fast mode.**  On an RTX PRO 4500 a prompt of Unsloth's UD-IQ4_XS file takes the same kernels as Qwen's two above, where its matrices have the same types, and:
@@ -4076,7 +4115,7 @@ which thread holds what:
   another through the tokens' heads, so a group of 6 has no head twice, and each query
   ends at its own position.  K and V rows come straight from the cache, four at a time
   with the next four on their way.  Caches of up to 32,768 positions.
-- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`; the A10G, the L4 and the L40S have run them): the
+- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`; the A10G, the L4, the L40S and the RTX PRO 4500 have run them): the
   same bytes as `k_x_attn35_q`, and for Gemma 4 as `k_x_attn_gb256` and `_gb512`, with fewer loads.  On the emulator's
   count those wait for the unit that loads: `k_x_attn35_q` loads K and V once a warp, and `k_x_attn_gb*` read K 32
   bytes of a cache line at a time.  Here a CTA has 32 queries of a KV head, eight a warp, and loads every row of K and V once, in
@@ -4151,7 +4190,7 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
 - `k_x_delta35p` (`exact_delta35.inc`): the gated delta rule of a prompt's chunk with the state in registers, in one pass
   where `k_x_delta35` takes two, by four CTAs a value head.
 
-The A10G, the L4 and the L40S take `k_x_gl_q4k`, `k_x_gl_q80` and `k_x_delta35p` by default (`x_new`). `XGL_OFF` and `X5D_OFF` build without them, to compare. On those three
+The A10G, the L4 and the L40S take `k_x_gl_q4k`, `k_x_gl_q80` and `k_x_delta35p` by default (`x_new`), an RTX PRO 4500 for [three mixtures](#exact-prompts-of-experts-on-blackwell). `XGL_OFF` and `X5D_OFF` build without them, to compare. On those three
 cards (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 25, 2026) the logits after 40, 600 and 1,900 tokens were the
 bytes of the kernels before, and the same on every card that ran the file. Milliseconds for a prompt in exact mode / in our fast mode, in the same session:
 

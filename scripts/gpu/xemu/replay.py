@@ -83,6 +83,15 @@ def image_in(size, images):
     return own[0] if own else min((m for m in images if 0 <= size - m[1] < 0x100000), key=lambda m: size - m[1], default=None)
 
 
+EXACT120 = "k_x_quant_l", "k_x_swiglu_l", "k_x_geglu_l", "k_x_gl_q4ka", "k_x_gl_q80a", "k_x_gl_q5a", "k_x_conv35_4", "k_x_gnorm35_4"
+
+
+def exact_prompt():
+    """the sm_86 form of exact mode's kernels that a Blackwell build alone has (exact_elem.inc, exact_gemml.inc)"""
+    parts = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemml exact_elem"
+    return xemu.Kernels(*xemu.assemble("".join('%%include "%s.inc"\n' % p for p in parts.split())))
+
+
 def fast_experts():
     """the sm_86 form of moe_fast.inc's kernels"""
     return xemu.Kernels(*xemu.assemble('%include "exact_kernels.inc"\n%include "moe_fast.inc"\n'))
@@ -121,6 +130,11 @@ def code_of(engine):
                 k = fast_experts()
                 images["k_fx"] = k, dict(k.syms)                # (a launch puts its own there)
             return images["k_fx"][0], images["k_fx"][1][name]
+        if name in EXACT120:
+            if "x120" not in images:
+                k = exact_prompt()
+                images["x120"] = k, dict(k.syms)
+            return images["x120"][0], images["x120"][1][name]
         if name.startswith(("q35_k_delta_chunk_", "q35_k_delta_gates_log")):    # nor these (read120_rows.inc)
             if "delta" not in images:
                 images["delta"] = delta_chunks()

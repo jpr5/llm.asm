@@ -190,7 +190,7 @@ def t_rdots(rng):
     """the router's logits: dot_f32 of every token and expert"""
     k, L, ok = kern(), xtest.ref(), True
     for name, E, Kd, B, grid, block, regs in [
-            ("k_x_rdots_c", 128, 2816, 9, (8, 1, 1), 128, 240), ("k_x_rdots_c", 16, 256, 40, (1, 2, 1), 128, 240), ("k_x_rdots_c", 32, 512, 17, (2, 1, 1), 128, 240),
+            ("k_x_rdots_c", 128, 2816, 9, (8, 1, 1), 128, 240), ("k_x_rdots_c", 16, 256, 40, (1, 2, 1), 128, 240), ("k_x_rdots_c", 32, 512, 17, (2, 1, 1), 128, 240), ("k_x_rdots_c", 256, 2048, 3, (16, 1, 1), 128, 240),
             ("k_x_rdots_1", 128, 2816, 1, (32, 1, 1), 64, 136), ("k_x_rdots_1", 16, 256, 3, (4, 3, 1), 64, 136)]:
         x, w = rng.standard_normal((B, Kd)).astype(F), rng.standard_normal((E, Kd)).astype(F)
         want = np.array([[L.ref_dot_f32(xtest.ptr(w[e]), xtest.ptr(x[b]), Kd) for e in range(E)] for b in range(B)], F)

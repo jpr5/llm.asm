@@ -742,12 +742,19 @@ x_ml_glu:
     cmp r8d,WT_MXFP4
     je .mxw
 %ifdef XM_XT
+%ifdef SASS_SM120
+    call x_gl_on
+    jz .gw0
+%endif
     xor edi,edi
     call x_gl_new                       ; (x_gl_done: when the bank is written)
-%else
-    QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
-%endif
     jmp .kindr
+%endif
+%ifdef SASS_SM120
+.gw0:
+    QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+%endif
 %ifdef SASS_SM120
 .fx:                                    ; moe_fast.inc's: the same tiles and bank
     cmp r8d,WT_MXFP4
@@ -783,12 +790,19 @@ x_ml_glu:
     jmp .kindr
 .q4w:
 %ifdef XM_XT
+%ifdef SASS_SM120
+    call x_gl_on
+    jz .gw1
+%endif
     mov edi,1
     call x_gl_new
-%else
-    QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
-%endif
     jmp .kindr
+%endif
+%ifdef SASS_SM120
+.gw1:
+    QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+%endif
 %ifndef SASS_SM120
 .fast:
     cmp r8d,WT_NVFP4

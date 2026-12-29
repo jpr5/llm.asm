@@ -393,6 +393,14 @@ k_x_dot_q4kg:
 ;   [0x194] u32 key heads  [0x198] u32 V row (floats)  [0x19c] f32 eps
 ; ----------------------------------------------------------------------------
 ; XCONV35 1 (exact_q4.inc): X's rows c0[0x1a4] floats apart, not C
+; XQ_WARPS lg (XCONV35, XGNORM35): with XQ_LG a CTA has 2^XQ_LG warps, as many heads side by side (exact_elem.inc)
+%macro XQ_WARPS 0
+    %ifdef XQ_LG
+    S_SHF_R_U32_I       R3, R0, 5, CTRL_ALU(1)
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(5)
+    S_IMAD_I            R1, R1, (1 << XQ_LG), R3, CTRL_ALU(6)
+    %endif
+%endmacro
 %macro XCONV35 1
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -410,6 +418,7 @@ k_x_dot_q4kg:
     %endif
     S_MOV_C0            R11, 0x194, CTRL_ALU(6)                ; hk
     S_NOP               CTRL_WAIT(7, 6)
+    XQ_WARPS
     S_IMAD_I            R14, R1, 128, R0, CTRL_ALU(6)          ; channel
     S_IMAD_WIDE_U32_I   R16, R14, 16, R6, CTRL_ALU(6)          ; its taps
     S_LDG_E_128         R20, R16, 0, CTRL_WR(0, 1)
@@ -994,6 +1003,7 @@ k_x_delta35:
     S_MOV_C0            R12, 0x180, CTRL_ALU(1)
     S_MOV_C0            R13, 0x184, CTRL_ALU(6)
     S_NOP               CTRL_WAIT(7, 6)
+    XQ_WARPS
     %if %1
     S_MOV_C0            R3, 0x188, CTRL_ALU(6)
     S_IMAD_R            R15, R2, R3, R0, CTRL_ALU(6)

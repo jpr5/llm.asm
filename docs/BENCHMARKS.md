@@ -96,7 +96,7 @@ What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wr
 | Qwen4-35B-A3B, UD-IQ4_XS | TIE fast | 6,447 | 8,033 (1,920) | | 150 |
 | | llama.cpp | 5,447 | 6,467 (1,920) | | 147 |
 
-Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, 7,403, 5,324 and 215 with gpt-oss-20b, 5,828, 4,019 and 138 with Gemma, 3,702, 4,015 and 129 with Qwen3.6-35B-A3B, 3,734, 4,037 and 129 with Qwen3.5-35B-A3B, and 2,637, 3,390 of 1,920 and 103 with Qwen4-35B-A3B.
+Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, 7,403, 5,324 and 215 with gpt-oss-20b, 7,614, 6,879 and 138 with Gemma, 6,314, 7,327 and 129 with Qwen3.6-35B-A3B, 6,408, 7,153 and 129 with Qwen3.5-35B-A3B, and 2,637, 3,390 of 1,920 and 103 with Qwen4-35B-A3B.  Of 8,000 tokens Gemma, Qwen3.6 and Qwen3.5 read 5,865, 6,062 and 5,935 a second in exact mode ([more](GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
 gpt-oss-20b's lines are from another machine of the same kind later that day: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
 readings of 512 tokens spread by 3%, so the two are level there.  Gemma's lines and those of Qwen's two 35Bs are from a third machine, that evening: means of two medians (one with 8,000 tokens)
 ([more](GPU-OPS.md#experts-in-4-bits-on-blackwell)).  Qwen4's are from a fourth, later that evening.  Its context is 2,048 tokens on this card ([more](GPU-OPS.md#qwen4-on-blackwell)).

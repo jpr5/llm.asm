@@ -4548,7 +4548,9 @@ test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4.py
-	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot delta attnr conv gnorm
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xelem.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xrows.py gemm gemms
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xheads.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmamba.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xnmoe.py

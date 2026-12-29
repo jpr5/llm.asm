@@ -15,7 +15,19 @@ EROW OP_MATMUL, WT_Q6_K, LAY_PACK, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0
 EROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_x35_glu1r, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1_n, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_x35_glu1q8r, 0, 0, 0
 ; ---- a prompt's chunk
+; the quantizer (exact_elem.inc), and the router, ssm_alpha and ssm_beta in tiles (gemma_route.inc), for the files and cards of x_newb
+EROW OP_QUANT, WT_NONE, LA, MANY, 0, FMT_F32, FMT_Q8E, PC_ANY, p_xe_quant_nb, 0, k_x_quant_l, 126, 0x400, 128, 1, a_xe_quant, 0, 0, 0
+%ifndef XRC_OFF
+EROW OP_MOE_ROUTE, WT_F32, LAY_GGUF, MANY, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_xmr_c_nb, 0, k_x_rdots_c, 240, 0x400, 128, 1, a_gm_route_c, 0, 0, 0
+EROW OP_MATMUL, WT_F32, LAY_GGUF, MANY, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_x35_dotc_nb, 0, k_x_rdots_c, 240, 0x400, 128, 1, a_x35_dotc, 0, 0, 0
+%endif
 FROW_ OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_p, 0, k_x_attn_p, 248, 0x18000, 256, 1, a_x_attn_p, 0, 26, 0, (PM_XTEST | PM_XATT)
+%ifndef XGL_OFF                         ; ... in tiles of 128 rows (exact_gemml.inc), for the files and cards of x_newb
+EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_l_nb, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgw, 0, 26, 0
+EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_l_nb, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
+EROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l_nb, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_x35_glubl, 0, 26, 0
+EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l_nb, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_x35_glubq8l, 0, 26, 0
+%endif
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

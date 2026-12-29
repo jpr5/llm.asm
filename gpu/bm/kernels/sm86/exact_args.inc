@@ -513,7 +513,6 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     GRID eax,r8w,1
     ret
 
-%ifndef SASS_SM120
 ; x_attnc(rdi = the bank, rcx = QMD, rsi = OPA): what exact_attnc.inc's kernels take beside it: a warp eight queries of a KV head,
 ; a CTA 32, its chunks' outputs kept, r9d bytes a chunk (keeps rcx, rdx)
 x_attnc:
@@ -540,7 +539,6 @@ x_attnc:
     GRID ebx,ax,1
     pop rbx
     jmp x_keep_n
-%endif
 
 %ifndef X_NO_Q35                        ; (sm70 has no such row)
 ; k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)

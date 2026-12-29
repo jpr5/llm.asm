@@ -76,7 +76,7 @@ python3 "$top/scripts/gpu/load_barriers.py" --but k_x_,k_h_,k_g_,k_gm_t "$out/op
 rm "$out/ops_pack.i"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
-nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_KEEP -DOPS_SLOTS $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/tok.o $out/programs.o \
 	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"
 

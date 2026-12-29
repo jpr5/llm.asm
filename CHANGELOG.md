@@ -13,6 +13,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Faster**
 - **Qwen4-35B-A3B reads prompts faster in fast mode on an RTX PRO 4500,** and writes a little faster.  Fast mode's answers can differ from earlier ones there.  Exact mode's stay the same ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
+- **Exact mode reads prompts faster on an NVIDIA RTX PRO 4500 Blackwell** with Gemma 4 26B-A4B (UD-Q4_K_M), Qwen3.5-35B-A3B (Q4_K_M) and Qwen3.6-35B-A3B (UD-Q4_K_M).  The answers are the same, byte for byte.  With
+  Qwen's two the engine uses free memory of the card, about 7 GiB, for converted weights.  If something else needs it, limit it with `TIE_KEEP_MB`; 0 leaves it all free
+  ([docs](docs/GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
 
 **Fixed**
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).

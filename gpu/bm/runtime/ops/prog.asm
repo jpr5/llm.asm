@@ -158,7 +158,7 @@ extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
 extern ops_mode, pack_derive_alt
-%ifdef OPS_DRAFT
+%ifdef OPS_KEEP
 extern pack_keep_of, pack_keep_add
 %endif
 extern prog_table, prog_table_end
@@ -282,7 +282,7 @@ ops_entry:
     call derive_weights
     test rax,rax
     jnz .bad_graph
-%ifdef OPS_DRAFT
+%ifdef OPS_KEEP
     call keep_rows
     test rax,rax
     jnz .bad_graph
@@ -4475,7 +4475,7 @@ stream:
     sfence
     ret
 
-%ifdef OPS_DRAFT
+%ifdef OPS_KEEP
 ; keep_rows() -> rax 0 | -1: the experts' matrices whose Q8_0 rows exact mode would make anew for every
 ; chunk (pack_keep_of), made once and kept beside the model: as many, in the file's order, as fit into what
 ; the context, the chunks' rows and the reserve leave of the card, a GiB aside.  Without the room for one:
@@ -7397,7 +7397,7 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
-%ifdef OPS_DRAFT
+%ifdef OPS_KEEP
 s_kept:         db "ops: ", 0
 s_kept_of:      db " MiB of the experts' rows for exact mode are kept beside the model", 10, 0
 %endif
@@ -7463,7 +7463,7 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
-%ifdef OPS_DRAFT
+%ifdef OPS_KEEP
 global ops_keep_mb
 ops_keep_mb:    dd 0                    ; the MiB that keep_rows may take, + 1 (0: what is free)
 %endif
@@ -7498,7 +7498,7 @@ g_dec:          resb 64
 g_fwd:          resb 64
 g_pf:           resb 64
 g_prep:         resb 64
-%ifdef OPS_DRAFT
+%ifdef OPS_KEEP
 alignb 8
 keep_off:       resq MAX_T              ; (keep_rows)
 %endif

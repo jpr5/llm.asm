@@ -277,9 +277,10 @@ echo "az $*" >> "$STUB/calls"
 [ ! -s "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 1
 case "$1 $2" in
 "storage account") case "$3" in keys) echo key ;; esac ;;
+"sig create") case "$*" in *"--permissions community"*) echo Community ;; *) echo ;; esac > "$STUB/az.gallery" ;;
 "sig show")
 	[ -f "$STUB/az.gallery" ] || exit 3
-	case "$*" in *sharingProfile.permissions*) cat "$STUB/az.gallery" ;; *publicNames*) echo pub-name ;; *) echo gallery ;; esac ;;
+	case "$*" in *sharingProfile.permissions*) if [ -f "$STUB/az.shared-later" ] && grep -q 'blob upload' "$STUB/calls"; then cat "$STUB/az.shared-later"; else cat "$STUB/az.gallery"; fi ;; *publicNames*) echo pub-name ;; *) echo gallery ;; esac ;;
 "sig image-definition") case "$3" in list) cat "$STUB/az.defs" 2>/dev/null ;; show) cat "$STUB/az.definition" 2>/dev/null || exit 3 ;; esac ;;
 "sig image-version") case "$3" in
 	list) d=$(printf '%s\n' "$*" | sed -n 's/.*--gallery-image-definition \([^ ]*\).*/\1/p'); cat "$STUB/az.versions.$d" 2>/dev/null ;;
@@ -1089,10 +1090,31 @@ eu-west-1 tie-$ROW-v0.5.0-amd64 ami-eu-west-1" ]
 	check "publish-azure amd64: the sha256 as a tag" calls_re "image-version create .*--tags sha256=[0-9a-f]\{64\} release=v0.5.0"
 	check "publish-azure amd64: the upload is deleted" calls_have "storage account delete"
 	check "publish-azure amd64: the id for the release" grep -q "/versions/v" "$RX.azure.txt"
-	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
+	rm "$STUB/az.gallery"; : > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: no gallery and no CREATE_GALLERY: refused" rc_not0
 	check "publish-azure: no gallery: nothing created" calls_lack " create "
-	touch "$STUB/az.gallery"
+	zv() { : > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private "$@" sh "$D/publish-azure.sh" "$ROW"; }
+	for _s in Community Groups Something; do
+		echo $_s > "$STUB/az.gallery"; zv
+		check "publish-azure private: into a gallery that is shared ($_s): refused, nothing uploaded" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls' && grep -q 'is shared' '$T/out'"
+	done
+	for _s in '' Private; do
+		echo $_s > "$STUB/az.gallery"; zv
+		check "publish-azure private: into a private gallery ('$_s')" sh -c "[ $_rc -eq 0 ] && grep -q 'image-version create' '$STUB/calls' && ! grep -q 'enable-community' '$STUB/calls'"
+	done
+	echo Private > "$STUB/az.gallery"; echo sharingProfile.permissions > "$STUB/fail"; zv
+	check "publish-azure private: Azure doesn't say whom it is shared with: refused, nothing uploaded" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls'"
+	echo 'sig show' > "$STUB/fail"; zv CREATE_GALLERY=yes
+	check "publish-azure private: no answer about the gallery isn't no gallery" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload ' '$STUB/calls'"
+	rm "$STUB/fail"; echo Community > "$STUB/az.shared-later"; zv
+	check "publish-azure private: shared while it was uploaded: no image goes in" sh -c "[ $_rc -ne 0 ] && grep -q 'blob upload' '$STUB/calls' && ! grep -q 'image-version create' '$STUB/calls'"
+	rm "$STUB/az.shared-later"; echo tie-private-one > "$STUB/az.defs"
+	zv VISIBILITY=public CREATE_GALLERY=yes PUBLISHER_EMAIL=a@example.invalid EULA_URL=https://example.invalid
+	check "publish-azure: a private gallery with images in it isn't shared" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create \| upload \|enable-community' '$STUB/calls'"
+	rm "$STUB/az.defs"
+	zv VISIBILITY=public CREATE_GALLERY=yes PUBLISHER_EMAIL=a@example.invalid EULA_URL=https://example.invalid
+	check "publish-azure: an empty one is" calls_have "enable-community"
+	rm -f "$RX.azure.txt"; echo > "$STUB/az.gallery"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: public into a gallery that is not shared: refused" rc_not0
 	echo Community > "$STUB/az.gallery"

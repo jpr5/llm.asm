@@ -9,13 +9,16 @@
 #                     ATTEST=1 westus too, where tie start makes its machines)
 #   RG                resource group (default <project>-images)
 #   GALLERY           gallery name: letters, digits, . and _ (default <project>_images)
-#   VISIBILITY        public (default: community gallery) or private
+#   VISIBILITY        public (default: community gallery) or private: a gallery that is
+#                     shared with nobody. One that is shared, or whose sharing can't be read,
+#                     is refused, before anything is uploaded
 #   community galleries show these to everyone; PUBLISHER_EMAIL and EULA_URL
 #   have no default:
 #     PUBLIC_PREFIX (default $PROJECT), PUBLISHER_URI (default $SOURCE_URL),
 #     PUBLISHER_EMAIL, EULA_URL
 #   CREATE_GALLERY=yes  create the gallery if it does not exist (and, with
-#                     VISIBILITY=public, share it with the community). Without
+#                     VISIBILITY=public, share it with the community; not one that has
+#                     images already, which may be private ones). Without
 #                     it a missing gallery stops the script: the public prefix,
 #                     support address and legal URL of a community gallery are
 #                     chosen once, by hand, not by a release.
@@ -87,10 +90,32 @@ az_() { run az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
 # read-only lookups run under --dry-run too; empty when absent
 azq() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors 2>/dev/null || true; }
 
-HAVE_GALLERY=$(azq sig show -g "$RG" --gallery-name "$GALLERY" --query name -o tsv)
+# gallery QUERY: what Azure says of the gallery; returns 1 if there is none. No answer stops the
+# script (but for --dry-run): it doesn't mean that there is no gallery, or that it is private
+gallery() {
+	_e=$(mktemp "${TMPDIR:-/tmp}/azure.XXXXXX") _rc=0
+	az sig show -g "$RG" --gallery-name "$GALLERY" --query "$1" -o tsv --subscription "$SUBSCRIPTION" --only-show-errors 2> "$_e" || _rc=$?
+	if [ $_rc != 0 ] && [ $_rc != 3 ] && [ -z "$DRY_RUN" ] && ! grep -q '(Resource\(Group\)\{0,1\}NotFound)' "$_e"; then
+		cat "$_e" >&2; rm -f "$_e"
+		echo "publish-azure.sh: cannot read the gallery $GALLERY" >&2
+		return 2
+	fi
+	rm -f "$_e"
+	[ $_rc = 0 ]
+}
+# private_gallery: SHARED is of a gallery that nobody else sees
+private_gallery() { case $SHARED in ''|None|Private) return 0 ;; esac; return 1; }
+
+_rc=0; HAVE_GALLERY=$(gallery name) || _rc=$?
+[ $_rc != 2 ] || exit 1
 SHARED=""
 if [ -n "$HAVE_GALLERY" ]; then
-	SHARED=$(azq sig show -g "$RG" --gallery-name "$GALLERY" --query 'sharingProfile.permissions' -o tsv)
+	SHARED=$(gallery sharingProfile.permissions) || die "cannot read whom gallery $GALLERY is shared with"
+	[ "$VISIBILITY" = public ] || private_gallery || die "gallery $GALLERY is shared ($SHARED): an image in it is not private. Give a gallery of its own (GALLERY=name CREATE_GALLERY=yes)"
+	if [ "$VISIBILITY" = public ] && private_gallery && [ -n "$CREATE_GALLERY" ]; then
+		_defs=$(az sig image-definition list -g "$RG" --gallery-name "$GALLERY" --query '[].name' -o tsv --subscription "$SUBSCRIPTION" --only-show-errors) || die "cannot read what gallery $GALLERY has in it"
+		[ -z "$_defs" ] || die "gallery $GALLERY is private and has images in it: sharing it would share them, too, with any token that is in them. Give another one (GALLERY=name)"
+	fi
 elif [ -z "$CREATE_GALLERY" ] && [ -z "$DRY_RUN" ]; then
 	die "no gallery $GALLERY in $RG ($SUBSCRIPTION): create it once with CREATE_GALLERY=yes"
 fi
@@ -171,6 +196,9 @@ if [ -z "$HAVE_DEF" ]; then
 		--description "$PROJECT, $R_MODEL $R_QUANT, no operating system" -o none
 	[ -n "$IMAGE_FEATURES" ] && set -- "$@" --features "$IMAGE_FEATURES"
 	az_ "$@"
+fi
+if [ "$VISIBILITY" = private ] && [ -z "$DRY_RUN" ]; then      # (the upload took a while)
+	SHARED=$(gallery sharingProfile.permissions) && private_gallery || die "gallery $GALLERY is shared by now ($SHARED), or can't be read: no image was put into it"
 fi
 # shellcheck disable=SC2086
 az_ sig image-version create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" \

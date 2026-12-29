@@ -38,7 +38,7 @@ AWS vouches that this machine started this image, with nothing else in it, and t
 
 ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the image: `tie` knows its release's images, and what each has to prove.
 
-**The two Blackwell cards** have images from the release after v0.9.0 on: `qwen3-4b` for both, `qwen3.5-4b` for the G7e, and `gemma-4-26b-a4b-it` for the G7.  Each is for the card on which the model gave its recorded answers, and `tie` refuses the other one.
+**The two Blackwell cards** have images from v0.9.1 on: `qwen3-4b` for both, `qwen3.5-4b` for the G7e, and `gemma-4-26b-a4b-it` for the G7.  Each is for the card on which the model gave its recorded answers, and `tie` refuses the other one.
 
 From v0.8.9 on there are images of larger models too: gpt-oss-20b and Gemma 4 26B-A4B for the A10G, L4 and L40S, and Qwen3.8-27B for the L40S.  From v0.9.0 on also Qwen4-35B-A3B and Muse Glimmer 1.5 30B, for the same three.  Give `--model` as `gpt-oss-20b`, `gemma-4-26b-a4b-it`, `qwen3.8-27b`, `qwen4-35b-a3b` or `muse-glimmer-1.5-30b`.  Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies to Muse Glimmer.
 
@@ -62,7 +62,7 @@ The check prints three warnings about this.  [All the details](ATTESTATION.md#on
 **You don't have to take `tie`'s word for what the image has to prove.**  The release has that as a signed file of its own.  Here it's for an L4 or L40S; for an A10G write `ga10x`, for a Blackwell card `gb20x`:
 
 ```bash
-V=v0.9.0                                              # as "tie version" says it
+V=v0.9.1                                              # as "tie version" says it
 N=tie-qwen3-4b-q4_k_m-$V-amd64-nvidia-ad10x.img.expect.json
 curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$N{,.sigstore.json}
 cosign verify-blob --bundle $N.sigstore.json $N \

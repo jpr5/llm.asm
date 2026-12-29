@@ -209,7 +209,7 @@ jobs:
           # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder,
           # Qwen4's IQ4_XS experts on the emulator against NumPy; and every context size
           # has kernels for its graphs
-          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts test-gpu-slots-memory }
+          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts test-gpu-slots-memory test-gpu-widths }
           # Fast mode's gated attention, for 1 to 8 query heads a KV head, and its own kernels
           - { what: Qwen3.5's fast kernels, make: test-gpu-gated test-gpu-fast35 }
     steps:

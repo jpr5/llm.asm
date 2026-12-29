@@ -16,7 +16,8 @@
 # loads and stores still have to read (load_barriers.py), the
 # Qwen3.5 attention's KV head, for any group of query heads (kv_group.py), the
 # loads ahead of the experts' prompt GEMMs (moe_ahead.py), a second form of their one-token
-# kernels that loads its rows whole (row_ahead.py), and
+# kernels that loads its rows whole (row_ahead.py), the router's experts for logits that
+# are not finite (route_ids.py), and
 # the Q4_K prompt GEMM's minimum term in a range of one step (kq_tail.py).
 # kq_macros.inc: the macros of their K-quant prompt GEMM (kq_macros.py).
 # Needs nasm, GNU ld / objcopy, python3, make.
@@ -36,6 +37,7 @@ sh_=$src/shared
 python3 "$top/scripts/gpu/kq_tail.py" "$dense"
 make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
+python3 "$top/scripts/gpu/route_ids.py" "$src/00-engine"
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
 python3 "$top/scripts/gpu/moe_ahead.py" "$q35"
 python3 "$top/scripts/gpu/row_ahead.py" "$q35"

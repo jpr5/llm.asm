@@ -89,8 +89,8 @@ act v      max(vd, kvd) rows
 ; 8 floats a head and row, for up to 4 rows (not v: a decode step's is one row)
 act asc    nh * 4 * 32 * (hd + 8)
 act o      vd rows
-act og     max(vd, qd) rows       ; gated norm, attention output; the head's norm
-act gu     2 * ff rows            ; gate | up
+act og     max(dim, max(vd, qd)) rows ; gated norm, attention output; the head's norm
+act gu     2 * max(ff, hv) rows   ; gate | up; alpha | beta
 act sw     ff rows                ; silu(gate) * up
 act logits vocab
 

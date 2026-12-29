@@ -1564,7 +1564,8 @@ cc_queue:
     or rax,rdx
     mov dword [cc_cpn],0
     jmp cc_enter.in
-; cc_enter(edi = 0 or 1, as above, rax = an entry): only the queue's part, for a pushbuffer that is there
+; cc_enter(edi = 0 or 1, as above, rax = an entry): only the queue's part, for a pushbuffer that is there.
+; With cc_hold 1 without the queue's new end: the card sees nothing of it, whoever rings, until that is written
 cc_enter:
     call w_long
     push rbx
@@ -1599,6 +1600,8 @@ cc_enter:
     and ebx,M2_RING-1
     lea rax,[cc_tails]
     mov [rax+r14*4],ebx
+    cmp byte [cc_hold],0
+    jne .held
     mov qword [cc_two],0                ; the 16 bytes around GET and PUT
     mov [cc_two+8],ebx
     mov [cc_two+12],ebx
@@ -1611,6 +1614,9 @@ cc_enter:
     pop r12
     pop rbx
     ret
+.held:
+    mov eax,1
+    jmp .r
 
 ; cc_copy_run() -> eax = 1 when the copy channel has done cc_cpb. The pushbuffer, its entry and the
 ; queue's new end go in by the security engine first; only then the doorbell, as the card reads ahead

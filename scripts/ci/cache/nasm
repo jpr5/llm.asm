@@ -216,26 +216,39 @@ def fold(text):
     return b"\n".join(out)
 
 
+def folds(src):
+    return src.endswith(".i") and os.path.getsize(src) > int(os.environ.get("NASM_CACHE_LONG", 20 << 20))
+
+
+def alone(args):
+    """Before anything of a source is read: whoever folds a long one has it alone from here to the end, and the others
+    wait, as the short text stands in its place meanwhile. Short sources are shared. The lock ends with this process, nasm's
+    run in its place (plain) among it"""
+    for src in sorted({os.path.realpath(a) for a in args if a.endswith(".i")}):
+        name = "nasm-cache-%d-%s" % (os.getuid(), hashlib.sha256(os.fsencode(src)).hexdigest()[:32])
+        k = os.open(os.path.join(tempfile.gettempdir(), name), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        os.set_inheritable(k, True)
+        fcntl.flock(k, fcntl.LOCK_SH)
+        if os.path.exists(src) and folds(src):
+            fcntl.flock(k, fcntl.LOCK_EX)
+
+
 def assemble(nasm, args, src, out):
     """nasm's run; of a long source through fold().  Whatever doesn't go through there without a word is nasm's own run"""
-    if os.path.getsize(src) > int(os.environ.get("NASM_CACHE_LONG", 20 << 20)) and src.endswith(".i") and "-felf64" in "".join(args) and "-g" not in args:
-        # (an object holds its source's name, so the short text stands in its place meanwhile: one at a time)
-        long, r = src + ".long", None
-        lock = os.path.join(tempfile.gettempdir(), "nasm-cache-%d-%s" % (os.getuid(), hashlib.sha256(os.fsencode(os.path.realpath(src))).hexdigest()[:32]))
-        with open(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "wb") as k:
-            fcntl.flock(k, fcntl.LOCK_EX)
-            with open(src, "rb") as f:
-                text = f.read()
-            if not LATER.search(text):
-                os.rename(src, long)
-                try:
-                    with open(src, "wb") as g:
-                        g.write(fold(text))
-                    r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                finally:
-                    os.replace(long, src)
-        if not r:
+    if folds(src) and "-felf64" in "".join(args) and "-g" not in args:
+        # (an object holds its source's name, so the short text stands in its place meanwhile: alone() keeps the others away)
+        long = src + ".long"
+        with open(src, "rb") as f:
+            text = f.read()
+        if LATER.search(text):
             return subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        os.rename(src, long)
+        try:
+            with open(src, "wb") as g:
+                g.write(fold(text))
+            r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        finally:
+            os.replace(long, src)
         if not r.returncode and not r.stdout:
             log("folded", src)
             return r
@@ -263,6 +276,7 @@ def main():
     cache = os.environ.get("NASM_CACHE")
     if not cache:
         plain(nasm, args, "no NASM_CACHE")
+    alone(args)
     if os.environ.get("NASMENV"):
         plain(nasm, args, "NASMENV")
     got = parse(args)

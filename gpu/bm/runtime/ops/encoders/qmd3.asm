@@ -83,12 +83,12 @@ default rel
 %define SLOT_SHIFT      10
 %endif
 %define SLOT_BYTES      (1 << SLOT_SHIFT) ; 256 B QMD + 768 B constant bank 0 (+ v05)
-%ifdef SASS_SM120
-%define MAX_SLOTS       6144
-%define DYN_SLOT0       3072            ; dynamic graphs start here
-%else
 ; two graphs of a decode step stay recorded below DYN_SLOT0 (Qwen4-35B-A3B in exact
 ; mode: 1,705 launches each, and 2,543 for a chunk of 512)
+%ifdef SASS_SM120
+%define MAX_SLOTS       8192
+%define DYN_SLOT0       4096            ; dynamic graphs start here
+%else
 %define MAX_SLOTS       16384
 %define DYN_SLOT0       8192
 %endif

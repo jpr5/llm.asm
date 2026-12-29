@@ -54,6 +54,7 @@ type Config struct {
 	TrustedProxies     []netip.Prefix // load balancers whose X-Forwarded-For names the client (client.go)
 	MaxPending         int            // requests that may be read and parsed at once; 0: Workers*Slots+pendingBodies
 	RequestTimeout     time.Duration
+	QueueTimeout       time.Duration // 0: RequestTimeout counts the wait too (clock.go)
 	ShutdownTimeout    time.Duration
 	StartupTimeout     time.Duration
 	startupSet         bool // StartupTimeout was given (startupTimeout)
@@ -226,7 +227,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	flt(&c.DraftPMin, "draft-p-min", "DRAFT_P_MIN", 0.6, "the draft stops proposing at a token it gives a probability below this (0..1; 0 = always DRAFT_K tokens)")
 	flt(&c.DefaultTemperature, "default-temperature", "DEFAULT_TEMPERATURE", 0, "temperature when the request has none (0 = greedy, as the CLI)")
 	flt(&c.DefaultTopP, "default-top-p", "DEFAULT_TOP_P", 0.95, "top_p when the request has none (as the CLI)")
-	dur(&c.RequestTimeout, "request-timeout", "REQUEST_TIMEOUT", 5*time.Minute, "per-request limit including queueing")
+	dur(&c.RequestTimeout, "request-timeout", "REQUEST_TIMEOUT", workMost, "how long a request may work from the moment it has the engine; when given without queue-timeout, the wait in the queue counts too")
+	dur(&c.QueueTimeout, "queue-timeout", "QUEUE_TIMEOUT", waitMost, "how long a request may wait in the queue")
 	dur(&c.ShutdownTimeout, "shutdown-timeout", "SHUTDOWN_TIMEOUT", 25*time.Second, "time to finish in-flight requests on SIGTERM")
 	dur(&c.StartupTimeout, "startup-timeout", "ENGINE_STARTUP_TIMEOUT", 2*time.Minute, "time for the engine to load the model; when not given, the default plus the time to read the model's files at 50 MB/s")
 	dur(&c.CancelTimeout, "cancel-timeout", "ENGINE_CANCEL_TIMEOUT", 10*time.Second, "time for the engine to stop after a cancel before it is killed")
@@ -248,6 +250,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 			*p = n
 		}
 	}
+	requestSet, queueSet := false, false
 	for name, p := range durs {
 		if v, ok := os.LookupEnv(name); ok {
 			d, err := time.ParseDuration(v)
@@ -256,6 +259,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 			}
 			*p = d
 			c.startupSet = c.startupSet || p == &c.StartupTimeout
+			requestSet, queueSet = requestSet || p == &c.RequestTimeout, queueSet || p == &c.QueueTimeout
 		}
 	}
 	for name, p := range flts {
@@ -273,6 +277,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	c.startupSet = c.startupSet || given["startup-timeout"]
+	if (requestSet || given["request-timeout"]) && !queueSet && !given["queue-timeout"] && c.QueueTimeout > 0 {
+		c.QueueTimeout = 0 // the operator's one limit for both
+	}
 	if c.ctxSet = c.ctxSet || given["ctx"]; !c.ctxSet && (c.Workers > 1 || c.DraftModel != "") {
 		c.CtxLen = severalCtx
 	}
@@ -325,7 +332,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("default-temperature must be 0..2")
 	case !(c.DefaultTopP > 0 && c.DefaultTopP <= 1):
 		return c, false, errors.New("default-top-p must be in (0, 1]")
-	case c.RequestTimeout <= 0 || c.ShutdownTimeout <= 0 || c.StartupTimeout <= 0 || c.CancelTimeout <= 0 || c.WriteTimeout <= 0:
+	case c.QueueTimeout < 0 || (queueSet || given["queue-timeout"]) && c.QueueTimeout == 0 || c.RequestTimeout <= 0 || c.ShutdownTimeout <= 0 || c.StartupTimeout <= 0 || c.CancelTimeout <= 0 || c.WriteTimeout <= 0:
 		return c, false, errors.New("timeouts must be positive")
 	case c.DefaultMode != "" && userMode("--"+c.DefaultMode) != c.DefaultMode:
 		return c, false, errors.New("default-mode must be exact, fast, fast-prompt or fast-native")

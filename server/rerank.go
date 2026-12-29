@@ -177,7 +177,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	}
 	info.questions = len(docs)
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
 	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {

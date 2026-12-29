@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -34,7 +35,17 @@ type Queue struct {
 	clients  map[string]*share
 	turn     uint64 // of the request that ran last
 
-	signAfter, signEvery time.Duration // line.go's
+	runs []*running
+
+	signAfter, signEvery, yieldAfter time.Duration // line.go's
+}
+
+// running is a request that has the engine.
+type running struct {
+	who     string
+	since   time.Time
+	stop    func() // ends it as when its time is over; nil: it can't be ended
+	stopped bool
 }
 
 // share is what one client has in the queue.
@@ -54,7 +65,7 @@ func NewQueue(max int) *Queue { return NewQueueSlots(max, 1) }
 
 // NewQueueSlots: a queue in front of slots workers.
 func NewQueueSlots(waiting, slots int) *Queue {
-	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}, signAfter: signAfter, signEvery: signEvery}
+	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}, signAfter: signAfter, signEvery: signEvery, yieldAfter: yieldAfter}
 }
 
 // limit is the number of requests that may run; q.mu held.
@@ -83,7 +94,7 @@ func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) 
 	if q.busy < q.limit() && q.waiters.Len() == 0 {
 		q.run(q.share(who))
 		q.mu.Unlock()
-		return q.releaseOnce(who), nil
+		return q.start(ctx, who), nil
 	}
 	if q.waiters.Len() >= q.max && !q.makeRoom(who) {
 		err := errQueueFull
@@ -104,6 +115,8 @@ func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) 
 		defer signs.Stop()
 		tick = signs.C
 	}
+	turn := time.NewTimer(q.yieldNext())
+	defer turn.Stop()
 	var gone error // sign's
 	for gone == nil {
 		select {
@@ -111,10 +124,13 @@ func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) 
 			if w.err != nil {
 				return nil, w.err
 			}
-			return q.releaseOnce(who), nil
+			return q.start(ctx, who), nil
 		case <-tick:
 			gone = sign()
 			signs.Reset(q.signEvery)
+		case <-turn.C:
+			q.yield(who)
+			turn.Reset(q.yieldNext())
 		case <-ctx.Done():
 			gone = ctx.Err()
 		}
@@ -217,9 +233,67 @@ func (q *Queue) most(who string) bool {
 	return others
 }
 
-func (q *Queue) releaseOnce(who string) func() {
+// start notes that the caller's request, which has been counted (run), begins to work, and is what it
+// hands the engine back with.
+func (q *Queue) start(ctx context.Context, who string) func() {
+	r := &running{who: who, since: time.Now()}
+	if c, ok := ctx.(*clock); ok {
+		c.working()
+		r.stop = c.over
+	}
+	q.mu.Lock()
+	q.runs = append(q.runs, r)
+	q.mu.Unlock()
 	var once sync.Once
-	return func() { once.Do(func() { q.release(who) }) }
+	return func() {
+		once.Do(func() {
+			q.mu.Lock()
+			q.runs = slices.Delete(q.runs, slices.Index(q.runs, r), slices.Index(q.runs, r)+1)
+			q.mu.Unlock()
+			q.release(who)
+		})
+	}
+}
+
+// yieldNext is when to look again whether somebody has to make room.
+func (q *Queue) yieldNext() time.Duration {
+	if q.yieldAfter <= 0 {
+		return 24 * time.Hour
+	}
+	return max(q.yieldAfter/60, time.Millisecond)
+}
+
+// yield: who waits. When everything that runs is one other client's, the longest of it has had yieldAfter,
+// and nobody has been stopped for this client yet, it ends as when its time is over: an answer that
+// names no length keeps what it has. So one client with long answers can't keep the others out for
+// longer than they'd wait. Clients that run one request each are never stopped for a third.
+func (q *Queue) yield(who string) {
+	q.mu.Lock()
+	var old *running
+	stopped, waiting := 0, map[string]bool{}
+	ok := q.yieldAfter > 0 && q.busy >= q.limit()
+	for _, r := range q.runs {
+		if r.who == who || r.who != q.runs[0].who {
+			ok = false
+		}
+		if r.stopped {
+			stopped++
+		} else if r.stop != nil && (old == nil || r.since.Before(old.since)) {
+			old = r
+		}
+	}
+	for e := q.waiters.Front(); e != nil; e = e.Next() {
+		if c := e.Value.(*waiter).who; q.clients[c].running == 0 {
+			waiting[c] = true
+		}
+	}
+	if !ok || old == nil || stopped >= len(waiting) || time.Since(old.since) < q.yieldAfter {
+		q.mu.Unlock()
+		return
+	}
+	old.stopped = true
+	q.mu.Unlock()
+	old.stop()
 }
 
 func (q *Queue) release(who string) {

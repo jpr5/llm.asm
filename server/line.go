@@ -19,6 +19,13 @@ const (
 	signEvery = 15 * time.Second
 	// signWrite: a client that doesn't take a comment within this time has gone.
 	signWrite = 2 * time.Second
+	// waitMost is how long a request waits in line, and workMost how long it may take from then on,
+	// where the operator hasn't set REQUEST_TIMEOUT, which counts both together.
+	waitMost = 5 * time.Minute
+	workMost = 30 * time.Minute
+	// yieldAfter: while one client's requests are all that run, a request of another one that waits
+	// gets the slot of the one that has worked longest, once that has had this long.
+	yieldAfter = 5 * time.Minute
 )
 
 // defaultQueue is the line's length when none is asked for; files: the cgroup's memory limit.

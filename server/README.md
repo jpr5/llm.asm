@@ -547,8 +547,10 @@ time whatever `SLOTS` says:** on a CPU every file with 4-bit weights (Q4_K_M, Q4
 ([Slots](#slots)), and an NVIDIA container that comes with `SLOTS=1`. `asmllm_workers_up` in `/metrics` is the number that there is.
 [Workers](#workers) runs several engines. Further requests wait in a line of `QUEUE_SIZE`, 32 by default (8 in a
 container with less than 2 GiB of memory); when it is full the server answers 503 with `Retry-After`.
-`REQUEST_TIMEOUT` covers queueing and generation (504, or an error event in
-a stream; an answer that names no length ends with what it has). When the client disconnects or the timeout fires, the server sends
+A request waits at most `QUEUE_TIMEOUT` (5 minutes) in line, and from the moment that it has a slot it may
+work for `REQUEST_TIMEOUT` (30 minutes): then it's a 504, or an error event in
+a stream; an answer that names no length ends with what it has. Set `REQUEST_TIMEOUT` alone and it covers both
+together, waiting and working, as in releases up to v0.9.1. When the client disconnects or the timeout fires, the server sends
 the worker a CANCEL frame for the request's slot; the worker checks for it
 before every piece of the prompt and after every generated token, stops,
 and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
@@ -667,7 +669,11 @@ run and those that wait.
   request of the one that has the most in work, if that one has at least two
   more.  The request that has to go is answered 429 `rate_limited` with
   `Retry-After`, before any of its answer was sent.  So is a new one of the
-  client that has the most.  A request that runs is never stopped.
+  client that has the most.
+- **One client can't keep the others out with long answers.**  When everything that runs is one client's and somebody else
+  waits, the request that has worked the longest makes room once it has had 5 minutes: it ends as when its time is over, so an
+  answer that names no length keeps its text.  For each other client that waits one request goes.  Clients who run one request each
+  aren't stopped for a third: that one waits.  With a `REQUEST_TIMEOUT` of your own nothing is stopped before it.
 - One client alone sees a plain queue: first come, first served, and 503 when
   it is full.  There is nothing to set, and no fixed number of requests for each
   client: whoever is alone can use all of it.
@@ -717,10 +723,9 @@ between a quick 503 and a long wait.
   the client or balancer tries another instance, and nothing piles up
   behind a busy one. Scale on queue depth ([deploy/aws/README.md](../deploy/aws/README.md#scaling)).
 - **One instance, nothing in front of it: leave it long** (the default,
-  32). Clients wait instead of failing and retrying. Set `REQUEST_TIMEOUT`
-  (which covers the wait in the queue) and the clients' own timeouts above
-  the longest wait you expect: about the queue length times one request's
-  time. A request still waiting when `REQUEST_TIMEOUT` ends gets 504.
+  32). Clients wait instead of failing and retrying. A request that has waited `QUEUE_TIMEOUT` gets a 504. The
+  clients' own timeouts should be above the longest wait you expect: about the queue length times one request's
+  time, divided by the slots.
 
 A waiting request keeps its prompt in memory, at most about three times
 `MAX_BODY_BYTES` (1 MiB): 32 of the largest take less than 100 MiB, ordinary chats next to nothing.
@@ -971,7 +976,8 @@ Every flag has an environment variable; the flag wins.
 | | `TIE_DRAFT` | off | Qwen4 in the NVIDIA GPU container: tokens drafted with the model's own layer, the same answers sooner ([docs](../docs/QWEN4.md#drafting)); `1` to turn on |
 | | `TIE_KEEP_MB` | what's free | the NVIDIA GPU container in exact mode: how many MiB of converted weights it may keep on the card to read prompts faster ([docs](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16)). Set it, or `0` for none, when several containers share a card |
 | `-queue` | `QUEUE_SIZE` | 32 | waiting requests; 8 in a container with less than 2 GiB of memory |
-| `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
+| `-queue-timeout` | `QUEUE_TIMEOUT` | 5m | how long a request may wait in line |
+| `-request-timeout` | `REQUEST_TIMEOUT` | 30m | how long a request may work, from the moment that it has a slot; set without `QUEUE_TIMEOUT`, it counts the wait too |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole one may take beyond its time at 16 KiB a second |
 | `-shutdown-timeout` | `SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
 | `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |

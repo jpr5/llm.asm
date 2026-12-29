@@ -181,7 +181,7 @@ Container (`server/`):
 - Limits: 10 s for request headers, 60 s for the request, and a body that
   must keep coming (10 s, then 64 kB a second); 64 kB of
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
-  waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
+  waiting requests (503 beyond), `QUEUE_TIMEOUT` in line and `REQUEST_TIMEOUT` at work per request,
   `WRITE_TIMEOUT` for each piece of an answer, and for a whole answer that and
   its time at 16 kB a second, over HTTP/1.1 and HTTP/2. No lock is held while
   a client reads. Tests: `TestAnswerHasToKeepGoing`,
@@ -210,8 +210,10 @@ Container (`server/`):
   one's, which is answered 429. A client is a client certificate or an address, and
   behind a load balancer what `TRUSTED_PROXIES` makes of its `X-Forwarded-For`
   ([server/README.md](../server/README.md#clients-take-turns)). It doesn't hold
-  against somebody with many addresses, and a request that runs isn't stopped:
-  the others wait until one of them ends. Test: `TestOneClientCantKeepOthersOut`.
+  against somebody with many addresses. While all that runs is one client's, its
+  longest request makes room for another client after 5 minutes. Behind a load balancer without
+  `TRUSTED_PROXIES` all are one client, and its answers may take `REQUEST_TIMEOUT` each. Tests: `TestOneClientCantKeepOthersOut`,
+  `TestOneClientMakesRoom`.
 - What one client's prompt leaves for the next (`PROMPT_CACHE`, on by default in the NVIDIA
   container): how long an answer takes, or a count in it, could tell how somebody else's prompt
   begins. So a prompt's start is used again only for the same owner: the

@@ -271,3 +271,156 @@ func TestSignOfLife(t *testing.T) {
 		t.Error("something runs")
 	}
 }
+
+// The wait has a limit and the work has one; with REQUEST_TIMEOUT alone they are one.
+func TestWaitAndWork(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		queue, request        time.Duration
+		hold                  time.Duration // how long somebody else has the engine
+		tokens                int           // of 20 ms each
+		status, atLeast, most int           // milliseconds
+	}{
+		{"a wait and an answer that are too long together", 400 * time.Millisecond, 500 * time.Millisecond, 250 * time.Millisecond, 18, 200, 550, 1500},
+		{"too long a wait", 200 * time.Millisecond, 5 * time.Second, 2 * time.Second, 1, 504, 180, 1000},
+		{"too long an answer", 2 * time.Second, 200 * time.Millisecond, 0, 50, 504, 180, 900},
+		{"one limit for both", 0, 400 * time.Millisecond, 250 * time.Millisecond, 18, 504, 380, 1000},
+	} {
+		f := newFake(strings.Split(strings.Repeat("y", c.tokens), "")...)
+		f.delay = 20 * time.Millisecond
+		s, ts := newTestServer(t, f, func(cfg *Config) { cfg.QueueTimeout, cfg.RequestTimeout = c.queue, c.request })
+		if c.hold > 0 {
+			rel, err := s.queue.AcquireFor(context.Background(), "somebody else")
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.AfterFunc(c.hold, rel)
+		}
+		t0 := time.Now()
+		resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if ms := int(time.Since(t0).Milliseconds()); resp.StatusCode != c.status || ms < c.atLeast || ms > c.most {
+			t.Errorf("%s: %d after %d ms, want %d", c.name, resp.StatusCode, ms, c.status)
+		}
+	}
+	for _, c := range []struct {
+		args           string
+		queue, request time.Duration
+	}{{"", 5 * time.Minute, 30 * time.Minute}, {"-request-timeout 2m", 0, 2 * time.Minute}, {"-queue-timeout 1m", time.Minute, 30 * time.Minute},
+		{"-queue-timeout 1m -request-timeout 2m", time.Minute, 2 * time.Minute}} {
+		got, _, err := parseConfig(strings.Fields(c.args), io.Discard)
+		if err != nil || got.QueueTimeout != c.queue || got.RequestTimeout != c.request {
+			t.Errorf("%s: %v %v %v", c.args, got.QueueTimeout, got.RequestTimeout, err)
+		}
+	}
+	if _, _, err := parseConfig([]string{"-queue-timeout", "0"}, io.Discard); err == nil {
+		t.Error("-queue-timeout 0 taken")
+	}
+	t.Setenv("REQUEST_TIMEOUT", "7m")
+	if got, _, err := parseConfig(nil, io.Discard); err != nil || got.QueueTimeout != 0 || got.RequestTimeout != 7*time.Minute {
+		t.Errorf("REQUEST_TIMEOUT=7m: %v %v %v", got.QueueTimeout, got.RequestTimeout, err)
+	}
+}
+
+// One client has every slot with long answers: another one gets the longest one's after yieldAfter, a third the next one's,
+// and only that many go. Clients with one request each keep theirs, and a client alone keeps all.
+func TestOneClientMakesRoom(t *testing.T) {
+	const after = 300 * time.Millisecond
+	s := &Server{cfg: Config{QueueTimeout: 10 * time.Second, RequestTimeout: time.Minute}}
+	begin := func(q *Queue, who string) (*clock, func(), chan error) {
+		c, stop := s.requestTime(context.Background())
+		got, rel := make(chan error, 1), make(chan func(), 1)
+		go func() {
+			r, err := q.AcquireFor(c, who)
+			if err == nil {
+				rel <- r
+			}
+			got <- err
+		}()
+		return c, func() {
+			stop()
+			select {
+			case r := <-rel:
+				r()
+			default:
+			}
+		}, got
+	}
+	fill := func(slots int, who ...string) (*Queue, []*clock, []func()) {
+		q := NewQueueSlots(8, slots)
+		q.yieldAfter = after
+		var cs []*clock
+		var ends []func()
+		for i := range slots {
+			c, end, got := begin(q, who[i%len(who)])
+			if err := <-got; err != nil {
+				t.Fatal(err)
+			}
+			cs, ends = append(cs, c), append(ends, end)
+			time.Sleep(5 * time.Millisecond)
+		}
+		return q, cs, ends
+	}
+	over := func(cs []*clock) (n string) {
+		for _, c := range cs {
+			n += map[bool]string{true: "x", false: "."}[c.Err() != nil]
+		}
+		return n
+	}
+	q, cs, ends := fill(4, "hog")
+	t0 := time.Now()
+	_, _, b := begin(q, "b")
+	for q.Depth() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	_, _, b2 := begin(q, "b")
+	time.Sleep(after / 2)
+	if o := over(cs); o != "...." {
+		t.Fatalf("stopped too early: %s", o)
+	}
+	<-cs[0].Done() // the one that has worked the longest
+	if cs[0].Err() != context.DeadlineExceeded || time.Since(t0) < after/2 {
+		t.Fatalf("%v after %v", cs[0].Err(), time.Since(t0))
+	}
+	time.Sleep(after / 3)
+	if o := over(cs); o != "x..." {
+		t.Fatalf("more than one stopped for one client: %s", o)
+	}
+	ends[0]() // it hands the slot back
+	if err := <-b; err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * after)
+	if o := over(cs); o != "x..." {
+		t.Fatalf("stopped for a client that has a slot: %s", o)
+	}
+	select {
+	case err := <-b2:
+		t.Fatalf("b's second one: %v", err)
+	default:
+	}
+	// clients with one slot each, and one alone
+	q, cs, _ = fill(2, "a", "b")
+	begin(q, "c")
+	time.Sleep(2 * after)
+	if o := over(cs); o != ".." {
+		t.Errorf("clients with one request each: %s", o)
+	}
+	q, cs, _ = fill(1, "a")
+	begin(q, "a")
+	time.Sleep(2 * after)
+	if o := over(cs); o != "." {
+		t.Errorf("a client alone: %s", o)
+	}
+	// one slot
+	q, cs, ends = fill(1, "a")
+	_, _, c := begin(q, "c")
+	<-cs[0].Done()
+	ends[0]()
+	if err := <-c; err != nil {
+		t.Error(err)
+	}
+}

@@ -60,6 +60,9 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		cfg.AnswerMemory = answerMemory(cgroupMemFiles)
 	}
 	s.answers = newAnswerBudget(cfg.AnswerMemory)
+	if cfg.QueueTimeout <= 0 {
+		s.queue.yieldAfter = 0 // REQUEST_TIMEOUT is the operator's: nothing ends before it
+	}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -1189,7 +1192,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		p.gen.Owner, e = s.ownerOf(r, req.PromptCacheKey)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
 	if e == nil && req.Receipt != nil && *req.Receipt {
 		if e = s.receiptMode(); e == nil {

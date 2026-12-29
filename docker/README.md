@@ -235,7 +235,7 @@ reserves 2048 MiB.
 The server listens on port 8080 (`LISTEN`, default `:8080`). Every setting
 is a flag or an environment variable; the ones most often changed are
 `THREADS` (0 = automatic), `CTX_LEN` (as long as the memory allows), `QUEUE_SIZE` (32),
-`REQUEST_TIMEOUT` (5m), `DEFAULT_MAX_TOKENS` (4096), `MODEL_NAME`
+`QUEUE_TIMEOUT` (5m, waiting), `REQUEST_TIMEOUT` (30m, working), `DEFAULT_MAX_TOKENS` (4096), `MODEL_NAME`
 (`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. The engine's mode flags change only how prompt chunks read Q4_K weights; with the Q8_0 weights of the released images every mode gives exact output ([server/README.md](../server/README.md#engine-mode)). `TIE_EXACT=1` keeps exact mode for Q4_K weights. Make `QUEUE_SIZE` short
 behind a load balancer and leave it long for a single instance:
 [server/README.md](../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The image sets

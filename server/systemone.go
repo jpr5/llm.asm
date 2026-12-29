@@ -770,7 +770,7 @@ func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 	}
 	info.questions = len(p.questions)
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
 	admitted(r)
 	tq := time.Now()

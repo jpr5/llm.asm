@@ -131,7 +131,24 @@ net_start:
     KPUTS   `\n`
     call    nic_retry                   ; a card with another way to run: once more
     test    rax, rax
-    jnz     .fail
+    jz      .again
+%ifdef BM_PROMPT
+    jmp     .fail                       ; somebody sits there: the prompt
+%else
+    ; The address may only be late (a switch port that starts, a DHCP server that
+    ; restarts with the machine), and nobody is there to start this machine again
+    call    plat_clock_ns
+    cmp     qword [rel g_dhcp_end], 0
+    jne     .waits
+    mov     rcx, (NET_WAIT_S - 20) * SEC_NS
+    add     rcx, rax
+    mov     [rel g_dhcp_end], rcx
+.waits:
+    cmp     rax, [rel g_dhcp_end]
+    jae     .fail
+    KPUTS   `net: asking on\n`
+%endif
+.again:
     mov     qword [rel g_dhcp_sent], 0
     jmp     .dhcp
 .up:
@@ -843,6 +860,7 @@ g_dhcp_offer:   resq 1
 g_dhcp_server:  resq 1
 g_dhcp_at:      resq 1
 g_dhcp_wait:    resq 1                  ; interval before the next DISCOVER
+g_dhcp_end:     resq 1                  ; when an image without a prompt stops asking, or 0
 g_dhcp_sent:    resq 1                  ; DISCOVERs sent
 alignb 16
 g_net_rx:       resb NIC_MTU_BUF

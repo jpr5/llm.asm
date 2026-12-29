@@ -24,7 +24,10 @@
 extern g_cfg, acpi_find, fw_device, k_strlen, k_atox, power_poll, power_off
 
 section .text
-global con_init, kputc, kwrite, kputs, kputu, kputx, con_getc, con_readline
+global con_init, kputc, kwrite, kputs, kputu, kputx, con_getc
+%ifdef BM_PROMPT
+global con_readline
+%endif
 global g_uart_base, g_uart_type
 %ifdef BM_CVM
 extern g_tdx, g_sev, g_cvm_iso
@@ -299,6 +302,7 @@ con_getc:
     mov     rax, -1
     ret
 
+%ifdef BM_PROMPT
 ; con_readline(rdi = buffer, rsi = size) -> rax = length (no line end), or -1
 ; on Ctrl-D at the start of a line. Echoes; backspace / DEL erase.
 con_readline:
@@ -362,6 +366,7 @@ con_readline:
     pop     r12
     pop     rbx
     ret
+%endif
 
 section .bss
 alignb 8

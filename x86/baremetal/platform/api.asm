@@ -25,7 +25,7 @@
 
 %define MAX_MESSAGES    256
 %define CONTENT_SIZE    524288
-%define DEF_MAX_TOKENS  512
+%define DEF_MAX_TOKENS  4096
 
 extern k_memset, k_memeq, k_memcpy, k_strlen, k_atou, cfg_num, plat_unix_time, boot_mark
 extern boot_print, plat_alloc, plat_clock_ns, plat_fatal, kputs, kputu
@@ -919,7 +919,7 @@ api_chat:
     mov     [rbp + GR_SCHEMA], rax
 .max:
     lea     rbp, [rel g_gen]
-    ; max_tokens: 1 .. the engine's limit; default from LLM.CFG or 512
+    ; max_tokens: 1 .. the engine's limit; default from LLM.CFG or 4096
     mov     r14, [rel g_engine_info + EI_MAX_TOKENS]
     lea     rcx, [rel s_max_ctokens]
     mov     rax, [rel c_max_ctokens]

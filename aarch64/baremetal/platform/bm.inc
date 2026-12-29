@@ -117,6 +117,9 @@
 .equ    CFG_NAME,       48
 .equ    CFG_PROMPT,     56              // console mode: run this prompt once, then exit
 .equ    CFG_ENGINE,     64              // free-form option string handed to engine_init
+.ifndef NET_WAIT_S
+.equ    NET_WAIT_S,     300             // how long an image without a prompt asks for an address
+.endif
 .equ    CFG_ONEXIT,     72
 .equ    CFG_IP,         80
 .equ    CFG_GW,         88

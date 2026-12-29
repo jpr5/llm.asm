@@ -89,8 +89,8 @@ cores (MADT, PSCI) and the network card, starts the engine, on a cloud reads
 the bearer token from the instance's user data
 ([Token from the instance metadata](#token-from-the-instance-metadata)), then
 serves HTTP.
-With no usable network card, or one that does not start, it says why and runs
-a prompt loop on the serial console instead.
+With no usable network card, or one that does not start, it says why on the
+console and ends as `onexit` says ([Without a network](#without-a-network)).
 When the engine starts, the console shows its
 [cpu line](USAGE.md#the-cpu-line): the chip, its features and the kernels the
 model was laid out for, with why (chosen before the load, the same way as on
@@ -99,6 +99,27 @@ Linux).
 Before leaving boot services it prints, through the firmware's console, what
 the ACPI tables say (SPCR UART type and address, MCFG, IORT), so that output
 exists even if the platform's own console does not come up.
+
+## Without a network
+
+The released images only answer over the network. Without one the console says why, then `[exit 4]`, and
+the machine ends as [`onexit`](#llmcfg) says: by itself it powers off.
+
+- **No card that the image can drive,** or one that doesn't start: at once. Waiting doesn't change that.
+- **A card that nobody gives an address:** the image goes on asking for five minutes (`NET_WAIT_S`), since the address may only
+  be late: a switch port that is still starting, or a DHCP server that starts together with the machine.
+  Then it ends. A cloud machine that is switched off shows as stopped, with the reason in its log, a group
+  replaces it, and it costs less than one that runs and answers nobody.
+- `onexit=reboot` tries again from the start, card included, for as long as it takes. That's for a machine that nobody
+  else starts again.
+
+### The prompt at the serial console
+
+An image that you build for yourself can also answer at the serial console: `make baremetal-a64`,
+`make baremetal-x86`, both without a network too (`BM_NET=no`), `scripts/gpu/bm.sh` and the USB sticks of `buildusb-writeusb.sh` have a prompt there,
+for `mode=console` and `prompt=` in `LLM.CFG`, and when there is no network. The images with HTTPS, as releases
+have them (`make baremetal-a64-tls` and the like), and those for confidential VMs don't have that code
+(`BM_PROMPT` in the Makefile), and refuse `mode=console`: `[exit 2]`.
 
 ## LLM.CFG
 
@@ -111,20 +132,20 @@ default.  With anything else in one of these four, or in `queue`, `port` or `sto
 
 | key | default | |
 |---|---|---|
-| `mode` | `server` | `server` or `console` |
+| `mode` | `server` | `server`, or `console` in an image that has [the prompt](#the-prompt-at-the-serial-console) |
 | `model` | `MODEL.BIN` | payload file in the volume root |
 | `threads` | engine's choice | the engine uses every core, at most 64 |
-| `ctx` | engine's choice | context length in tokens; `0` or `auto`: the engine's choice.  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
+| `ctx` | as the memory allows | context length in tokens; `0`, `auto` or no line: as long as the memory allows for each of the `slots`, up to the model's own, and 2,048 at least ([Requests at once](#requests-at-once)).  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
 | `port` | 8080 | the port it listens on.  The images with HTTPS come with `port=8443` |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |
-| `max_tokens` | 512 (console: 128) | completion length when the request has none |
+| `max_tokens` | 4096 (console: 128) | completion length when the request has none; the end of the context cuts it too |
 | `slots` | 4 | chat requests the engine runs at once, 1 to 16 ([Requests at once](#requests-at-once)); a model without batched decode runs one |
 | `queue` | 16 | chat requests that may wait for a slot; one more is answered 503 (half of the 32 connections, so health checks still get in) |
 | `prompt` | | console mode: answer this prompt once, then exit |
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
-| `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults. On Google Cloud (OEM id in the FADT) a power-off after a failed start or a fault waits 60 s first: Compute Engine gives no serial output of a machine that has stopped |
+| `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults, or [without a network](#without-a-network). On Google Cloud (OEM id in the FADT) a power-off after a failed start or a fault waits 60 s first: Compute Engine gives no serial output of a machine that has stopped |
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)); not an address where the firmware has memory |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
@@ -251,6 +272,11 @@ never a client.
 - A stop request: waiting requests are reset, running ones go on for
   `stop_ms` and are then cut short with what they have, as before
   ([Stop and reboot requests](#stop-and-reboot-requests)).
+
+Without `ctx=` the context is what the largest free piece of memory holds once every slot has a cache
+of its own: three quarters of it less 256 MiB, by [the rule](USAGE.md#context-length) that the containers go by.
+Where that is less than 2,048 tokens it's 2,048, with fewer slots if they don't fit. The memory is taken at the start.
+Only the KV cache isn't cleared then, so a long context doesn't make the start longer: a place in it is written before it is read.
 
 Memory: per slot the engine holds a KV cache of the whole context (context
 x layers x KV width x 8 bytes in exact mode: 448 MiB for Qwen3-0.6B at
@@ -1189,7 +1215,7 @@ What the console shows, in order, and what a stop at each point means:
 | `engine: ..., threads N` | cores started (PSCI) and the model loaded |
 | `pci: ...` lines | what the bus holds; the ENA function is `1d0f:ec20` or `ec21` |
 | `smmu: ...` | whether an SMMU is in front of the card and what was done |
-| `ena: admin command refused, status N`, then two hex lines | the command and the device's completion, 64 bytes each; the image then says `no network: serial console` |
+| `ena: admin command refused, status N`, then two hex lines | the command and the device's completion, 64 bytes each; the image then says `no network` |
 | `ena: up ...`, `dhcp: ...`, `net: address ...` | the card sends and receives |
 | `http: listening on A.B.C.D:8080`, `boot ms since entry: ...` | ready |
 
@@ -1390,7 +1416,7 @@ What the serial log shows, in order, and what a stop at each point means:
 | `vmbus: version 5.3, 12 channels` | the bus is connected (with `trace=1`: one line per message and per channel, with its type GUID) |
 | `power: Hyper-V shutdown channel` | GPADL and channel open work (the shutdown channel is the first one opened); `power: no Hyper-V shutdown channel`: they do not, or the host offers none |
 | `engine: ..., threads N` | cores started (PSCI) and the model loaded |
-| `netvsc: the channel did not open`, `... page list`, `... NVSP ...`, `... refused the receive or send buffer`, `RNDIS initialization failed` | the step of `netvsc.s` that failed; the image then says `no network: serial console` |
+| `netvsc: the channel did not open`, `... page list`, `... NVSP ...`, `... refused the receive or send buffer`, `RNDIS initialization failed` | the step of `netvsc.s` that failed; the image then says `no network` |
 | `netvsc: up, nvsp 6.1, receive 1170 x 1792, send 85 x 6144, media connected` | NVSP and RNDIS are up, the MAC address is read (the media state is new since the Azure run) |
 | `net: netvsc, mac ...`, then no `net: address` | frames do not get out or in: the ring or send-buffer path, or the packet filter |
 | `net: address 10.0.0.4 ... (the DHCP server answered DISCOVER number N)` | the address is configured; N above 1 means earlier DISCOVERs went unanswered |
@@ -1710,7 +1736,7 @@ Files of eight families, booted once on each architecture (m7i and m7g, one disk
 with both boot files, exact mode, a first launch from a new snapshot): eleven requests (system messages,
 several turns, thinking, streaming, sampling, `json_object`) answered as the Go server answers
 them with the Linux binary on the same file, refusals included (Mistral's template takes no
-system message). The memory is what the model and the engine use at `ctx=2048`.
+system message). The memory is what the model and the engine use at `ctx=2048`, which was the default then.
 
 | | size | file, MiB | m7i: listening, memory | m7g: listening, memory |
 |---|---|---|---|---|
@@ -1881,7 +1907,8 @@ measures speed.
 | TCP segment size from the card's MTU, virtio-net with the MTU set to 1460 by hand (one run, packet capture) | MSS 1420 offered, no IP packet over 1460 bytes in a 54 kB answer |
 | `pci_bar_size` on QEMU's NVMe and virtio-net functions (one run by hand) | 16 KiB, 4 KiB and 16 KiB as QEMU defines them; command register and BARs unchanged afterwards |
 | IORT lookup of the SMMU in front of a PCI function (`-M virt,iommu=smmuv3`) | finds it; SMMU disabled there, so no bypass is written |
-| Console fallback without a network card, prompt loop with typed input | works |
+| An image with the prompt: console fallback without a network card, prompt loop with typed input | works |
+| An image without it (`make test-baremetal-defaults-a64`, `-x86`): no card; `onexit=reboot`; a card that gets no address; an address that comes late; `mode=console` | the reason and `[exit 4]`, off or started again; asks on first; serves; refused, `[exit 2]` |
 | Stop request (`make test-baremetal-power-a64`): `system_powerdown` over QMP with the server idle, on the event register (`virt`: GICv2 / GICv3, EL1 / EL2) and on the PL061 pin (`virt-4.1`: GICv2 / GICv3, EL2); at the console prompt; `power=off`, `power=ged:`, `power=pl061:`, wrong addresses | powers off within 0.1 s of the request; ignored with `power=off`; a wrong address is reported and the image runs on |
 | Stop in the middle of an answer, real engine, plain and streamed, EL1 and EL2: `stop_ms` 60000, 300, 0 | the answer runs to its end, or is cut `stop_ms` after the request with fewer tokens, `finish_reason` `"length"` and a complete body; power-off follows at once; a new connection in between is refused |
 | Stop while the client of a 1.7 MB event stream has stopped reading (`stop_ms` 500) | off after 0.6 s |

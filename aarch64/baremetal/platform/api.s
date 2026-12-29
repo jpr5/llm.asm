@@ -29,7 +29,7 @@
 
         .equ    MAX_MESSAGES,   256
         .equ    CONTENT_SIZE,   524288
-        .equ    DEF_MAX_TOKENS, 512
+        .equ    DEF_MAX_TOKENS, 4096
 
         .text
         .global api_chat
@@ -787,7 +787,7 @@ api_chat:
         str     w9, [x22, #GR_SCHEMA_LEN]
         LDG     x9, c_rf_schema
         str     x9, [x22, #GR_SCHEMA]
-        // max_tokens: 1 .. the engine's limit; default from LLM.CFG or 512
+        // max_tokens: 1 .. the engine's limit; default from LLM.CFG or 4096
         ldr     x23, [x28, #EI_MAX_TOKENS]
         ADRL    x9, s_max_ctokens
         LDG     x10, c_max_ctokens

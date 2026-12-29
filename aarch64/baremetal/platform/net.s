@@ -115,8 +115,23 @@ net_start:
         bl      kputu
         KPUTS   "\n"
         bl      nic_retry                       // a card with another way to run: once more
-        cbnz    x0, .Lfail
-        STG     xzr, g_dhcp_sent
+        cbz     x0, 53f
+.ifdef BM_PROMPT
+        b       .Lfail                          // somebody sits there: the prompt
+.else
+        // The address may only be late (a switch port that starts, a DHCP server that
+        // restarts with the machine), and nobody is there to start this machine again
+        bl      plat_clock_ns
+        LDG     x9, g_dhcp_end
+        cbnz    x9, 52f
+        ldr     x9, =((NET_WAIT_S - 20) * 1000000000)
+        add     x9, x9, x0
+        STG     x9, g_dhcp_end
+52:     cmp     x0, x9
+        b.hs    .Lfail
+        KPUTS   "net: asking on\n"
+.endif
+53:     STG     xzr, g_dhcp_sent
         b       .Ldhcp
 .Lup:   mov     w0, #BOOT_DHCP
         bl      boot_mark
@@ -815,6 +830,7 @@ g_dhcp_offer:   .quad 0
 g_dhcp_server:  .quad 0
 g_dhcp_at:      .quad 0
 g_dhcp_wait:    .quad 0                         // interval before the next DISCOVER
+g_dhcp_end:     .quad 0                         // when an image without a prompt stops asking, or 0
 g_dhcp_sent:    .quad 0                         // DISCOVERs sent
 g_net_rx:       .skip NIC_MTU_BUF
 g_net_tx:       .skip NIC_MTU_BUF

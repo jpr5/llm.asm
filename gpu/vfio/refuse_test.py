@@ -89,6 +89,11 @@ def main():
             f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True, True))
         cases += [("Qwen3.8-27B's shape%s, %s" % (w, m[2:]), p, m, "has not run on this GPU yet")
                   for w, p in (("", new), (" in Q3_K", q3k), (" and a UD file's types", ud)) for m in ("--fast", "--exact")]
+        import gen_moe_gguf                             # Qwen3-Next: the front end reads it, no graph program does
+        nxt, G = os.path.join(td, "next.gguf"), gen_moe_gguf.G
+        with open(nxt, "wb") as f:
+            f.write(gen_moe_gguf.build(np.random.default_rng(7), open(os.path.join(G.HERE, "qwen3next_chat_template.jinja"), "rb").read(), nxt=True, shg=G.T_F16, vocab=G.vocabulary(np.random.default_rng(7), q35=False)))
+        cases += [("Qwen3-Next, " + m[2:], nxt, m, "no graph program for this model's architecture") for m in ("--fast", "--exact")]
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))
         for name, path, mode, why in cases:

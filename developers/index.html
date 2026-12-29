@@ -140,7 +140,7 @@
         <li style="--lo:1.03;--hi:1.21"><p class="r-label">Generating text on an NVIDIA GPU <span>The same A10G and files</span></p><div class="r-track" role="img" aria-label="3 to 21 percent faster"><i></i></div><p class="r-val">3–21% faster</p></li>
         <li style="--lo:1.2;--hi:1.9"><p class="r-label">Reading the prompt on AMD <span>c7a.4xlarge (AMD EPYC Genoa, 16 vCPU), eight of the nine files</span></p><div class="r-track" role="img" aria-label="1.2 to 1.9 times llama.cpp"><i></i></div><p class="r-val">1.2–1.9×</p></li>
       </ul>
-      <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp. On Graviton2, TIE reads prompts level with llama.cpp on 8-bit files and 1.2 to 1.4 times as fast on the 4-bit Qwen3, Qwen3.5 and Mistral files. On an NVIDIA L4, TIE is faster on the 3B files, and reads 7B and 8B prompts at 0.95 to 0.99 of llama.cpp's speed with flash attention, which we're closing now.</figcaption>
+      <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp. On Graviton2, TIE reads prompts level with llama.cpp on 8-bit files and 1.2 to 1.4 times as fast on the 4-bit Qwen3, Qwen3.5 and Mistral files. On an NVIDIA L4, TIE reads prompts up to 1.15 times as fast.</figcaption>
     </figure>
     <ul class="ruled side-facts dev-facts">
       <li><strong>15.5–22.5 s</strong> <span>from a fresh instance to the first answer on the bare-metal image, against 50 s for the same engine on Linux.</span></li>

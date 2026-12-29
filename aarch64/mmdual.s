@@ -1,9 +1,8 @@
 // ============================================================================
-// mmdual.s -- one engine with both matmul builds: matmul.s assembled with
-// A64_EXACT=1 (renamed mx_*) and with A64_EXACT=0 (mf_*). Both run the exact
-// arithmetic (A5 / Q4-A5, docs/VERIFICATION.md "What exact means"), so every
-// mode runs on the fast object (run-time kernel selection, interleaved
-// copies, NUMA copy):
+// mmdual.s -- one engine with every mode: matmul.s assembled with A64_EXACT=0
+// and its globals renamed mf_*. Its kernels compute the exact arithmetic (A5 /
+// Q4-A5, docs/VERIFICATION.md "What exact means"), so every mode runs on them
+// (run-time kernel selection, interleaved copies, NUMA copy):
 //
 //   --exact        (the default) no q4kb: the bytes of the x86 recordings
 //   --fast         q4kb for Q4_K prompt chunks (activations per 256 values)
@@ -12,8 +11,8 @@
 // Every symbol the rest of the engine takes from matmul.o goes through a stub
 // here. The stubs clobber x16 only (AAPCS64 lets a call clobber x16 / x17).
 //
-// The data the engine reads from matmul.o directly lives here once, and both
-// objects are assembled with A64_DUAL so that they leave it undefined.
+// The data the engine reads from matmul.o directly lives here: with A64_DUAL
+// matmul.s leaves it undefined.
 // ============================================================================
 
         .arch   armv8.2-a+dotprod
@@ -40,11 +39,9 @@ q8_prefer_mmla: .skip   8
 q4kb_off:       .skip   8
 q8_exact:       .skip   8                       // 1: exact output asked for (main.s; q8sel.inc)
 mm_mode:        .skip   8                       // 0 --exact, 1 --fast, 2 --fast-prompt
-mm_sel:         .skip   8                       // object of the current phase: 0 mx, 1 mf
         .text
 
-// The object of the current phase.
-        .macro  PHASE name
+        .macro  STUB name
         .global \name
         .type   \name, %function
 \name:
@@ -52,88 +49,43 @@ mm_sel:         .skip   8                       // object of the current phase: 
         .size   \name, . - \name
         .endm
 
-// The fast object in --fast and --fast-prompt (prompt-side questions and the
-// kernel names), the exact one in --exact.
-        .macro  FASTANY name
-        .global \name
-        .type   \name, %function
-\name:
-        b       mf_\name
-        .size   \name, . - \name
-        .endm
-
-// The fast object in --fast only (layout, copies, NUMA, batched decode).
-        .macro  FASTONLY name
-        .global \name
-        .type   \name, %function
-\name:
-        b       mf_\name
-        .size   \name, . - \name
-        .endm
-
-// --exact: mx, --fast: mf, --fast-prompt: both (x0..x7 kept for the second
-// call; returns what the fast object returns).
-        .macro  BOTH name
-        .global \name
-        .type   \name, %function
-\name:
-        b       mf_\name
-        .size   \name, . - \name
-        .endm
-
-        PHASE   matmul_q8_0_range
-        PHASE   quantize_x_q8_0
-        PHASE   q8b_quant
-        PHASE   dequant_row_q8_0
-        PHASE   dequant_row_q4_0
-        PHASE   dot_f32_avx2
-        PHASE   saxpy_f32_avx2
-        PHASE   dot_f32h_avx2
-        PHASE   saxpy_f32h_avx2
-        PHASE   q8_emb_row
-        PHASE   q6_emb_row
-        PHASE   q8_quant_to
-        PHASE   q8_xfn
-        PHASE   nvf4_rows
-        PHASE   q4kb_hold
-
-        FASTANY q8b_pf_supported
-        FASTANY q8b_pf_q4
-        FASTANY q8b_pf_batched
-        FASTANY q8_kernel_name
-        FASTANY q4_kernel_name
-
-// --kernel / --q4-kernel names are the fast kernels' in every mode (an exact
-// run takes the flag and has no kernel to choose: q8_rt_init goes to mx).
-        .macro  FASTALL name
-        .global \name
-        .type   \name, %function
-\name:
-        b       mf_\name
-        .size   \name, . - \name
-        .endm
-        FASTALL q8_kernel_lookup
-        FASTALL q8_kernel_name_of
-        FASTALL q4_kernel_lookup
-        FASTALL q4_kernel_name_of
-        FASTALL q8_sel_why
-        FASTALL q8_sel_hold
-
-        FASTONLY q8b_supported
-        FASTONLY q8_layout
-        FASTONLY q8_layout_id
-        FASTONLY q8_tab_add
-        FASTONLY q8_load_policy
-        FASTONLY q8_numa_init
-
-        BOTH    matmul_set_fp16
-        BOTH    matmul_set_wq4
+        STUB    matmul_q8_0_range
+        STUB    quantize_x_q8_0
+        STUB    q8b_quant
+        STUB    dequant_row_q8_0
+        STUB    dequant_row_q4_0
+        STUB    dot_f32_avx2
+        STUB    saxpy_f32_avx2
+        STUB    dot_f32h_avx2
+        STUB    saxpy_f32h_avx2
+        STUB    q8_emb_row
+        STUB    q6_emb_row
+        STUB    q8_quant_to
+        STUB    q8_xfn
+        STUB    nvf4_rows
+        STUB    q4kb_hold
+        STUB    q8b_pf_supported
+        STUB    q8b_pf_q4
+        STUB    q8b_pf_batched
+        STUB    q8_kernel_name
+        STUB    q4_kernel_name
+        STUB    q8_kernel_lookup
+        STUB    q8_kernel_name_of
+        STUB    q4_kernel_lookup
+        STUB    q4_kernel_name_of
+        STUB    q8_sel_why
+        STUB    q8_sel_hold
+        STUB    q8b_supported
+        STUB    q8_layout
+        STUB    q8_layout_id
+        STUB    q8_tab_add
+        STUB    q8_load_policy
+        STUB    q8_numa_init
+        STUB    matmul_set_fp16
+        STUB    matmul_set_wq4
 
 // int64 q8_rt_init(x0 hwcap2, x1 threads, x2 forced Q8 kernel or -1, x3 MIDR
-// override or 0, x4 forced Q4 kernel or -1, x5 flags): --exact: the exact object's (a
-// stub); --fast: the fast object's; --fast-prompt: both, the fast object held
-// to the file layout (an interleaved or automatic Q8 kernel -> r2pf512, any
-// Q4 kernel -> q4r1).
+// override or 0, x4 forced Q4 kernel or -1, x5 flags): the same in every mode.
         .global q8_rt_init
         .type   q8_rt_init, %function
 q8_rt_init:
@@ -152,8 +104,6 @@ mm_mode_set:
         adrp    x9, mm_mode
         str     x0, [x9, :lo12:mm_mode]
         mov     x10, #1
-        adrp    x9, mm_sel
-        str     x10, [x9, :lo12:mm_sel]
         cbnz    x0, 1f
         adrp    x9, q4kb_off                    // --exact: no q4kb (per-256 activations)
         str     x10, [x9, :lo12:q4kb_off]
@@ -162,10 +112,8 @@ mm_mode_set:
         ret
         .size   mm_mode_set, . - mm_mode_set
 
-// uint64 mm_prompt(x0 on): with --fast-prompt, on = 1 puts the matmuls on the
-// fast object (a prompt is being read), 0 back on the exact one. Returns the
-// previous state; does nothing (returns 0) in the other modes. The main
-// thread calls it between pool jobs. Clobbers x9, x10.
+// uint64 mm_prompt(x0 on) -> x0 = 0: x86 changes kernels between a prompt and the
+// answer here (q8_prompt); this engine has nothing to change.
         .type   mm_prompt, %function
 mm_prompt:
         mov     x0, #0

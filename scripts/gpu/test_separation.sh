@@ -19,7 +19,7 @@ allowed='^(00-engine/|gpu/|scripts/gpu/|tests/gpu/|tests/exact/gpu/|\.github/wor
 refs=$(git grep -nE '00-engine|gpu/upstream' -- . | grep -vE "$allowed" |
 	grep -vE '^[^:]+:[0-9]+:[[:space:]]*(;|#|//|\*)' | cut -d: -f1 | sort -u || true)
 if [ -n "$refs" ]; then echo "test_separation: outside the GPU paths, these name them:"; echo "$refs"; rc=1; fi
-bad=$(grep -nE '00-engine|scripts/gpu|gpu/upstream' Makefile | grep -vE '^[0-9]+:(# |	sh scripts/gpu/)' || true)
+bad=$(grep -nE '00-engine|scripts/gpu|gpu/upstream' Makefile | grep -vE '^[0-9]+:(# |	([A-Z0-9_]+=("[^"]*"|[^ "]*) )*sh scripts/gpu/)' || true)
 if [ -n "$bad" ]; then echo "test_separation: Makefile names the GPU paths outside its gpu targets:"; echo "$bad"; rc=1; fi
 
 # 2. container context

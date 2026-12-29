@@ -45,6 +45,7 @@ if [ "$isa" = sm90 ]; then
 fi
 make -s -C "$dense" SASS_DEFINES="$def" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
+python3 "$top/scripts/gpu/route_ids.py" "$src/00-engine"
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
 python3 "$top/scripts/gpu/moe_ahead.py" "$q35"
 make -s -C "$q35" SASS_DEFINES="$q35def -DWY_MASK_TAIL" build/kernels.o	# (WY_MASK_TAIL: the delta rule for chunks of any length)

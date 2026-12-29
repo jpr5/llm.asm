@@ -22,4 +22,5 @@ cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
 rm -rf "$src/00-engine/bin"
 python3 "$top/scripts/gpu/code_room.py" "$src/00-engine"
 python3 "$top/scripts/gpu/ple_bounds.py" "$src/00-engine"
+python3 "$top/scripts/gpu/route_ids.py" "$src/00-engine"
 make -C "$src/00-engine" TARGET="$target" BIN="$out" linux

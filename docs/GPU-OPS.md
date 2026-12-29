@@ -1091,8 +1091,9 @@ pack's code image) where an op reads part of a wider row:
 | `delta`, a chunk, A6 given | `k_q4_delta_gates` (upstream's gate pass on Qwen4's [beta \| alpha] rows) into the scratch A6, then `k_delta128_prefill` |
 
 The runtime's part: `TIE_PLE=FILE` (tieops; llama.cpp's `--ple`) maps a
-second GGUF, whose tensors `gguf_index` lists after the model's with layout
-`LAY_HOST` (not uploaded; the VA is the host address of the mapping);
+second GGUF, whose table `gguf_index` lists after the model's tensors with layout
+`LAY_HOST` (not uploaded; the VA is the host address of the mapping; anything else
+in that file is left alone, so a weight that is only there is a missing one);
 `ops.inc`'s out slots for ops 20-26; the keys `ldx=` (`conv_l2`, `hc_act`,
 `hc_add`) and `ldz=` (`gated_norm`) and `delta`'s A6. Metal reads each
 activation's row stride itself and ignores them. The GPU container maps the

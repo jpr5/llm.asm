@@ -71,6 +71,9 @@ w_tstate: resq 1                        ; where it is
 w_armed: resb 1
 cc_ahead: resb 1                        ; the copy channel's queue ends one entry past what has run
 w_dead: resb 1
+cc_hold: resb 1                         ; cc_enter leaves the queue's end as it is
+w_unsure: resb 1                        ; pushbuffers of the copy channel that only shared memory says are done (w_flush)
+w_word: resb 32
 %ifdef BMB_SIM
 %if SIM_H != SC_H || SIM_CHID != SC_CHID || SIM_GPFIFO != SC_GPFIFO || SIM_ENTRIES != SC_ENTRIES || SIM_GET != SC_GET || SIM_USERD != SC_USERD
 %error the simulated card's channel record changed

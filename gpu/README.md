@@ -548,8 +548,8 @@ with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100 or T4
 is not supported: the engine says so and does not start.  An H100 or H200 is
-refused too, because no card has run its kernels yet; `TIE_HOPPER=t` starts it
-for a test ([docs](../docs/GPU-OPS.md#the-sm90-build-hopper)).
+refused too: no card has run TIE's kernels for it yet, so the container has none.
+You can build one that has them, for a test ([docs](../docs/GPU-OPS.md#the-sm90-build-hopper)).
 
 ### Images that download their model
 

@@ -2,7 +2,7 @@
 """hopper_test.py
 
 The GPU container's engine on a Hopper GPU (H100, H200), without one: build/tie-gpu90, which is tie-gpu of
-scripts/gpu/vfio.sh nvidia-linux linked against the tracing NVRM (scripts/gpu/trace/link.sh gpu90). The driver
+HOPPER=1 scripts/gpu/vfio.sh nvidia-linux linked against the tracing NVRM (scripts/gpu/trace/link.sh gpu90). The driver
 code for Ampere, Ada and Blackwell answers as on such a GPU, none of its compute classes, and the driver calls
 it a GH100.
 
@@ -11,6 +11,9 @@ it a GH100.
   launches      a prompt's launches are tieops' (scripts/gpu/trace/link120.sh ops90, build/tieops90), one by
                 one, with their arguments, in fast and exact mode
   refused       a mixture of experts, in either mode: no card of this kind has run one
+
+hopper_test.py --shipped PROGRAM: only that one, linked from the tie-gpu that we ship (without HOPPER=1). It has no
+kernels for such a GPU, says so with TIE_HOPPER=t as without it, and doesn't start.
 
 make test-gpu-hopper builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
@@ -36,6 +39,18 @@ def check(what, ok, info=""):
     global bad
     bad += not ok
     print("%s  %s%s" % ("ok  " if ok else "FAIL", what, "  " + info if info else ""), flush=True)
+
+
+def shipped(gpu):
+    model = os.path.join(v.B, "gguf", "synth-g4-mix.gguf")
+    os.environ.pop("TIE_HOPPER", None)
+    for env in ({}, {"TIE_HOPPER": "t"}):
+        r = subprocess.run([gpu, "-m", model, "-c", "auto", "-t", "1", "--exact", "--worker"], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, errors="replace", timeout=120, env=dict(os.environ, **env))
+        check("the program that we ship, %s: does not start, and says why" % (env or "without the switch"),
+              r.returncode != 0 and "TIE's kernels for it are not in this program" in r.stderr and "kernel pack" not in r.stderr, "%d" % r.returncode)
+    print("hopper_test: %s" % ("%d FAILED" % bad if bad else "ok"))
+    return 1 if bad else 0
 
 
 def main():
@@ -85,4 +100,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(shipped(os.path.abspath(sys.argv[2])) if sys.argv[1:2] == ["--shipped"] else main())

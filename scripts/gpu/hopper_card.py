@@ -10,7 +10,7 @@ same instructions (tests/exact/gpu/test_sm90.py says it of the whole images; her
 --rehearse: build/gpu/hopper-rehearsal.pyz, whose programs are linked with gpu/hopper/tests/fake_gpu.c and run under
 gpu/hopper/tests/emu.py; it needs this checkout, build/asm-llm (make inference) and numpy.
 
-Needs scripts/gpu/vfio.sh nvidia-linux first (what it built is packed), gcc, nasm, GNU ld, Go; x86-64 Linux."""
+Needs HOPPER=1 scripts/gpu/vfio.sh nvidia-linux first (what it built is packed), gcc, nasm, GNU ld, Go; x86-64 Linux."""
 import argparse
 import hashlib
 import json
@@ -87,6 +87,8 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     import elfimg
+    if not os.path.exists(os.path.join(G, "bm", "nvidia-linux", "nvrm_v90.o")):
+        sys.exit("hopper_card.py: the engine has no kernels for Hopper: HOPPER=1 sh scripts/gpu/vfio.sh nvidia-linux first")
     out = a.out or os.path.join(G, "hopper-rehearsal.pyz" if a.rehearse else "hopper-card.pyz")
     with tempfile.TemporaryDirectory() as d:
         w = os.path.join(d, "w")

@@ -345,7 +345,7 @@ jobs:
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           order = list(rows)
-          runner = {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}
+          runner = {"amd64": "ubuntu-26.04", "arm64": "ubuntu-26.04-arm"}
           # the instance type of each raw row: scripts/dist/raw-sizes.tsv (by what it holds in memory)
           sizes = {l.split("\t")[0]: l.rstrip("\n").split("\t") for l in open("scripts/dist/raw-sizes.tsv")
                    if l.strip() and not l.startswith("#")}
@@ -487,7 +487,8 @@ jobs:
     name: ${{ matrix.kind }} ${{ matrix.row }}
     needs: plan
     if: needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix != ''
-    runs-on: ubuntu-latest
+    # (not ubuntu-latest: an exported model's bytes depend on the numpy and BLAS of the runner's Ubuntu, and Kev's are pinned: docs/DISTRIBUTION.md, "Kev rows")
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
       contents: read
@@ -884,8 +885,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
-          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 }
+          - { platform: linux/amd64, runner: ubuntu-26.04, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-26.04-arm, arch: arm64 }
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -1130,7 +1131,7 @@ jobs:
       !cancelled() && needs.plan.result == 'success' &&
       needs.plan.outputs.raw != '[]' && needs.plan.outputs.raw != '' &&
       (needs.draft.result == 'success' || needs.draft.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     permissions:
       contents: write      # upload to the release
@@ -1357,7 +1358,7 @@ jobs:
       !cancelled() && needs.plan.result == 'success' &&
       needs.plan.outputs.gpu != '[]' && needs.plan.outputs.gpu != '' &&
       (needs.draft.result == 'success' || needs.draft.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     permissions:
       contents: write      # upload to the release
@@ -2527,7 +2528,7 @@ jobs:
        ((needs.azure.result == 'success' || needs.azure.result == 'skipped') &&
         (needs.gcp.result == 'success' || needs.gcp.result == 'skipped'))) &&
       ((github.ref_type == 'tag' && needs.draft.result == 'success') || needs.plan.outputs.dry == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: write      # upload to the release
@@ -2657,7 +2658,7 @@ jobs:
       !cancelled() && ((vars.DIST_PARTS == 'yes' && github.ref_type == 'tag') || (inputs.tag_jobs && needs.plan.outputs.dry == 'true')) &&
       needs.plan.result == 'success' && needs.image.result == 'success' && needs.plan.outputs.attest != '' &&
       (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu_rows == '') || needs.plan.outputs.dry == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45     # (three GPU boot files, minutes each)
     permissions:
       contents: read

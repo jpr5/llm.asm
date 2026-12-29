@@ -159,6 +159,12 @@ global g_gg_mixr
 global g_gg_ctab
 global g_gg_cdelta
 global g_gg_fill
+global g_gg_fill2m
+global g_gg_work
+global g_gg_kvn
+global g_gg_hd
+global g_gg_kv1
+global g_gg_row
 global g_gg_coff
 %ifdef QWEN35
 extern q35_lt
@@ -356,6 +362,11 @@ mr_f_%1_e:
 %macro PAD64 0
     add     qword [rel gg_wpos], 63
     and     qword [rel gg_wpos], -64
+%endmacro
+; the rax bytes that gg_wpos has just passed are written by pass 2: pass 1 counts
+; the memory they take (gg_fills). Keeps every register
+%macro FILLS 0
+    call    gg_fills
 %endmacro
 ; Outside gg_walk's own layer (mr_lay LAY_STD) a layer's tensors have their places in a
 ; table: MR_AT and MRF_layout_tensor say where, MRB_layout_group which byte has the type.
@@ -1282,6 +1293,11 @@ gguf_load:
 %endif
     call    gg_count_tok
 
+    xor     eax, eax
+    mov     [rel g_gg_fill], rax
+    mov     [rel gg_fill_to], rax
+    mov     [rel g_gg_fill2m], rax
+    mov     [rel gg_fill2m_to], rax
     mov     byte [rel gg_dry], 1        ; pass 1: check every tensor, lay the image out
     call    gg_walk
     mov     rdi, [rel gg_wpos]
@@ -1291,6 +1307,14 @@ gguf_load:
     mov     rax, rdi
     sub     rax, [rel gg_hdr + GH_OFF_LAYERS]
     mov     [rel g_gg_cdelta], rax
+%ifndef GG_TOK_ONLY
+    push    rdi
+    sub     rsp, 8
+    call    gg_copy_fills
+    call    gg_beside
+    add     rsp, 8
+    pop     rdi
+%endif
     add     rdi, [rel gg_csize]
     mov     [rel gg_imgsz], rdi
     mov     esi, LD_ALLOC_HUGE | LD_ALLOC_ZERO
@@ -1371,6 +1395,77 @@ gguf_load:
     pop     rbp
     pop     rbx
     ret
+
+%ifndef GG_TOK_ONLY
+; gg_beside: what a start takes beside the image, for the check before it is
+; allocated: g_gg_work = the loader's working memory (given back after pass 2);
+; then the KV cache comes: g_gg_kvn = its values a position (K and V of every
+; layer that has one), g_gg_kv1 = 1: one cache whatever the slots, as the model
+; runs one request at a time (transformer.asm one_at_a_time); g_gg_row = bytes
+; that a prompt chunk's buffers have for each of its tokens (model_init, CTX_BB_X)
+gg_beside:
+    mov     eax, [rel gg_hdr + GH_VOCAB]
+    lea     rax, [rax*8 + (4 << GG_HASH_BITS)]
+    cmp     qword [rel ld_view], 0
+    jne     .work
+    add     rax, GG_WIN
+.work:
+    mov     [rel g_gg_work], rax
+    mov     eax, [rel gg_hdr + GH_LAYERS]
+    mov     edx, [rel gg_hdr + GH_KV_HEADS]
+    mov     ecx, [rel g_gg_q4any]
+    or      ecx, [rel gg_q4]
+%ifdef QWEN35
+    cmp     qword [rel gg_arch], 2
+    jne     .one
+    or      ecx, 1
+    lea     r8, [rel gg_tab]            ; its full attention layers
+    mov     r9d, eax
+    xor     eax, eax
+.q35:
+    cmp     dword [r8], 0
+    jne     .lin
+    inc     eax
+.lin:
+    add     r8, GG_DESC
+    dec     r9d
+    jnz     .q35
+.one:
+%endif
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_GEMMA4
+    jne     .no_gm
+    or      ecx, 1
+    mov     rax, [rel gg_gm_s]
+    mov     rdx, [rel gg_gm_kva]
+.no_gm:
+    cmp     qword [rel gg_arch], GA_GPTOSS
+    jne     .no_go
+    or      ecx, 1
+.no_go:
+%endif
+    imul    rax, rdx
+    mov     edx, [rel gg_hdr + GH_HEAD_DIM]
+    mov     [rel g_gg_hd], rdx
+    imul    rax, rdx
+    add     rax, rax
+    mov     [rel g_gg_kvn], rax
+    xor     eax, eax
+    test    ecx, ecx
+    setnz   al
+    mov     [rel g_gg_kv1], rax
+    mov     eax, [rel gg_hdr + GH_HEADS]
+    add     eax, [rel gg_hdr + GH_KV_HEADS]
+    imul    rax, rdx                    ; q_dim + kv_dim
+    mov     ecx, [rel gg_hdr + GH_DIM]
+    add     rax, rcx
+    mov     ecx, [rel gg_hdr + GH_HIDDEN]
+    add     rax, rcx
+    lea     rax, [rax*2 + rdx]
+    shl     rax, 2
+    mov     [rel g_gg_row], rax
+    ret
+%endif
 
 ; gg_fail(rax = message): from any depth back to gguf_load's frame, memory given back
 gg_fail:
@@ -4904,6 +4999,7 @@ gg_gh_conv:
     lea     eax, [rbp*4]
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 8
     pop     rbp
     pop     rbx
@@ -5731,21 +5827,56 @@ gg_count_tok:
     mov     byte [rel gg_nm_in], 0
 %endif
 %endmacro
-; rax = bytes of a tensor's rows: pass 1 counts those that pass 2 writes, for g_gg_fill
-%macro FILLS 0
-    cmp     byte [rel gg_dry], 0
-    je      %%no
-%if GH_ON
-    cmp     byte [rel gg_nm_in], 0      ; (a place that stays empty)
-    jne     %%no
-%endif
-    add     [rel g_gg_fill], rax
-%%no:
-%endmacro
 ; layer record + kind -> edi
 %macro REC 1
     lea     edi, [r12 + %1]
 %endmacro
+
+; gg_fills (FILLS), and gg_fill_at(rdx = end in the image, rax = bytes before it):
+; the pages that these bytes touch, those that are counted already left out, into
+; g_gg_fill (4 KiB each) and g_gg_fill2m (2 MiB each: Linux fills a huge page
+; whole, with the places in it that nothing is written to). Called with
+; ascending places. Keeps every register.
+%macro FILL_PG 3                        ; count, end of what is counted, page
+    lea     rcx, [rdx + %3 - 1]
+    and     rcx, -(%3)                  ; its last page's end
+    mov     r8, rdx
+    sub     r8, rax
+    and     r8, -(%3)                   ; its first page
+    cmp     r8, [rel %2]
+    cmovb   r8, [rel %2]
+    cmp     rcx, r8
+    jbe     %%no
+    mov     [rel %2], rcx
+    sub     rcx, r8
+    add     [rel %1], rcx
+%%no:
+%endmacro
+gg_fills:
+    cmp     byte [rel gg_dry], 0
+    je      gg_fill_at.ret
+%if GH_ON
+    cmp     byte [rel gg_nm_in], 0      ; (a place that stays empty)
+    jne     gg_fill_at.ret
+%endif
+    cmp     byte [rel gg_sizing], 0     ; (gg_walk_gm: laid out once to see the size)
+    jne     gg_fill_at.ret
+    push    rdx
+    mov     rdx, [rel gg_wpos]
+    call    gg_fill_at
+    pop     rdx
+    ret
+gg_fill_at:
+    test    rax, rax
+    jz      .ret
+    push    rcx
+    push    r8
+    FILL_PG g_gg_fill, gg_fill_to, 0x1000
+    FILL_PG g_gg_fill2m, gg_fill2m_to, 0x200000
+    pop     r8
+    pop     rcx
+.ret:
+    ret
 
 ; gg_e_q6m(edi = record, esi = rows, edx = K, r8d as gg_e_mat): a Q6_K
 ; matrix as the file has it (fast mode), in the place of its Q8_0 rows: the
@@ -5884,7 +6015,9 @@ gg_walk:
     add     rax, [rel gg_wpos]
     mov     [rax], edx
 .tail_adv:
-    add     qword [rel gg_wpos], Q4_PL_TAIL
+    mov     eax, Q4_PL_TAIL
+    add     [rel gg_wpos], rax
+    FILLS
 .no_tail:
     mov     rax, [rel gg_wpos]
     sub     rax, r13
@@ -6061,7 +6194,9 @@ gg_walk_gm:
     push    rax
     sub     rsp, 8
     mov     byte [rel gg_dry], 1        ; (lays out, writes nothing)
+    mov     byte [rel gg_sizing], 1
     call    gg_gm_layer
+    mov     byte [rel gg_sizing], 0
     add     rsp, 8
     pop     rax
     mov     [rel gg_dry], al
@@ -6158,6 +6293,7 @@ gg_walk_gm:
     xor     eax, eax
     call    gg_spm_addrs                ; -> rax = their size
     add     [rel gg_wpos], rax
+    FILLS
     cmp     byte [rel gg_dry], 0
     jne     gg_walk_ret
     call    gg_spm_post
@@ -6706,6 +6842,7 @@ gg_e_trn:
     imul    rax, r12
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
     pop     r14
     pop     r13
     pop     r12
@@ -6767,6 +6904,7 @@ gg_e_tab:
     imul    rax, r12
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
     pop     r14
     pop     r13
     pop     r12
@@ -6833,6 +6971,7 @@ gg_e_fb:
     imul    rax, r12
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
 .ret:
     pop     r14
     pop     r13
@@ -7290,6 +7429,7 @@ gg_e_pconv:
 .adv:
     lea     rax, [rbp*8]
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 8
     pop     rbp
     pop     rbx
@@ -7610,16 +7750,6 @@ gg_copy_layout:
     call    gg_layer_q6
     mov     eax, edx
     and     eax, [rel g_gg_q6grp]
-    lea     rcx, [rel g_gg_q6r]         ; (what of the part is written: g_gg_fill)
-%assign cl_i 0
-%rep 4
-    bt      eax, cl_i
-    jnc     .f %+ cl_i
-    mov     rdi, [rcx + 8*cl_i]
-    add     [rel g_gg_fill], rdi
-.f %+ cl_i:
-%assign cl_i cl_i + 1
-%endrep
     mov     edi, ebp
     call    gg_layer_mix
     or      eax, edx
@@ -7635,6 +7765,51 @@ gg_copy_layout:
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; gg_copy_fills (after pass 1, gg_cbase set): what gg_e_q6reg and gg_e_qkvmix
+; write in the copy region, for g_gg_fill: each layer's groups that are Q6_K
+; and its mixed q|k|v, in the order of the parts
+gg_copy_fills:
+    push    rbp
+    push    r12
+    push    r13
+    xor     ebp, ebp
+.layer:
+    cmp     ebp, [rel gg_hdr + GH_LAYERS]
+    jae     .done
+    lea     rax, [rel g_gg_ctab]
+    mov     r13, [rax + rbp*8]
+    add     r13, [rel gg_cbase]         ; the layer's part
+    mov     edi, ebp
+    call    gg_layer_mix
+    shl     edx, 4
+    mov     r12d, edx
+    mov     edi, ebp
+    call    gg_layer_q6
+    and     edx, [rel g_gg_q6grp]
+    or      r12d, edx                   ; GQ_* groups | mixed q|k|v << 4
+%macro CF_PART 3                        ; its bit, its g_gg_coff slot, its bytes
+    test    r12d, %1
+    jz      %%no
+    mov     rax, [rel %3]
+    mov     rdx, [rel g_gg_coff + 8*%2]
+    add     rdx, r13
+    add     rdx, rax
+    call    gg_fill_at
+%%no:
+%endmacro
+    CF_PART GQ_QKV, 0, g_gg_q6r
+    CF_PART GQ_QKV << 4, 1, g_gg_mixr
+    CF_PART GQ_O, 2, g_gg_q6r + 8
+    CF_PART GQ_GU, 3, g_gg_q6r + 16
+    CF_PART GQ_DOWN, 4, g_gg_q6r + 24
+    inc     ebp
+    jmp     .layer
+.done:
+    pop     r13
+    pop     r12
+    pop     rbp
     ret
 
 ; gg_e_vec(edi = record, esi = floats): an F32 vector, as it is
@@ -7659,6 +7834,7 @@ gg_e_vec:
 .adv:
     lea     rax, [rbp*4]
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 8
     pop     rbp
     pop     rbx
@@ -7693,6 +7869,7 @@ gg_e_f32m:
     imul    rax, r12
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
     pop     r12
     pop     rbp
     pop     rbx
@@ -7966,6 +8143,7 @@ gg_e_conv:
 .adv:
     imul    eax, ebp, LIN_CONV_V * 4
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 8
     pop     rbp
     pop     rbx
@@ -8020,6 +8198,7 @@ gg_e_fmat:
     imul    eax, r12d
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
     pop     r14
     pop     r13
     pop     r12
@@ -8104,6 +8283,7 @@ gg_e_baf:
     imul    eax, r13d
     shl     rax, 2
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 24
     pop     r15
     pop     r14
@@ -8152,6 +8332,7 @@ gg_e_fvec:
 .adv:
     lea     rax, [rbp*4]
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 8
     pop     rbp
     pop     rbx
@@ -8236,6 +8417,7 @@ gg_e_ssmin:
     add     eax, ecx
     imul    eax, [rsp + 24]
     add     [rel gg_wpos], rax
+    FILLS
     inc     dword [rsp + 8]
     jmp     .grp
 .next_part:
@@ -10136,6 +10318,7 @@ gg_e_tok:
     add     rax, TOK_HT_BYTES
 .adv:
     add     [rel gg_wpos], rax
+    FILLS
     add     rsp, 56
     pop     r15
     pop     r14
@@ -10412,6 +10595,7 @@ gg_walk_ext:
     xor     eax, eax
     call    gg_spm_addrs                ; -> rax = their size
     add     [rel gg_wpos], rax
+    FILLS
 .tpl:
     cmp     byte [rel gg_dry], 0
     jne     .ret
@@ -10494,7 +10678,9 @@ gg_walk_whole:
     call    gg_whole
     add     rsp, 8
 .adv:
-    add     qword [rel gg_wpos], 4 << TOK_WHOLE_BITS
+    mov     eax, 4 << TOK_WHOLE_BITS
+    add     [rel gg_wpos], rax
+    FILLS
 .ret:
     ret
 
@@ -12121,7 +12307,16 @@ gg_win:         resq 1                  ; the window (gg_src), what it holds: of
 gg_wat:         resq 1                  ; file, bytes
 gg_wlen:        resq 1
 gg_tens:        resb TN_COUNT * TN_SIZE
-g_gg_fill:      resq 1                  ; bytes of the image that pass 2 writes, matrices alone (FILLS)
+g_gg_fill:      resq 1                  ; bytes of the image's pages that pass 2 writes to (gg_fills),
+g_gg_fill2m:    resq 1                  ; and in pages of 2 MiB; where what is counted ends
+gg_fill_to:     resq 1
+gg_fill2m_to:   resq 1
+gg_sizing:      resq 1                  ; gg_walk_gm: 1 while it lays a layer out to see its size
+g_gg_work:      resq 1                  ; what comes beside the image (gg_beside)
+g_gg_kvn:       resq 1
+g_gg_hd:        resq 1                  ; the head width
+g_gg_kv1:       resq 1
+g_gg_row:       resq 1
 gg_zero_end:
 
 section .bss

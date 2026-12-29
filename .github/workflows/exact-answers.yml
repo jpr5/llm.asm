@@ -74,7 +74,8 @@ jobs:
       matrix:
         kind: ${{ fromJSON(needs.plan.outputs.kinds) }}
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
-    runs-on: ${{ matrix.kind == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    # (not ubuntu-latest: an exported model's bytes depend on the numpy and BLAS of the runner's Ubuntu, and Kev's are pinned: docs/DISTRIBUTION.md, "Kev rows")
+    runs-on: ${{ matrix.kind == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 300
     env:
       KIND: ${{ matrix.kind }}

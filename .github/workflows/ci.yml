@@ -351,7 +351,8 @@ jobs:
   # Default: Qwen3-0.6B. Qwen3-1.7B is added only for a manual workflow_dispatch run.
   smoke:
     name: QEMU smoke (Qwen3-${{ matrix.size }} ${{ matrix.quant }})
-    runs-on: ubuntu-latest
+    # (not ubuntu-latest: an exported model's bytes depend on the numpy and BLAS of the runner's Ubuntu, and Kev's are pinned: docs/DISTRIBUTION.md, "Kev rows")
+    runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.size == '1.7b' && 60 || 30 }}
     strategy:
       fail-fast: false
@@ -527,7 +528,7 @@ jobs:
     name: QEMU/KVM bench (Qwen3-${{ matrix.size }} Q8_0 vs Q4_0 vs Q4_K)
     needs: smoke
     if: ${{ !cancelled() }}   # still bench when a smoke check failed
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.size == '1.7b' && 90 || 40 }}
     strategy:
       fail-fast: false
@@ -610,7 +611,7 @@ jobs:
   # arm64 wrote the same bytes (exact mode).
   structured:
     name: structured output (${{ matrix.arch }}, Qwen3-${{ matrix.size }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false

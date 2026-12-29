@@ -96,6 +96,7 @@ global mem_avail
 global g_mem_active
 global mem_strict
 global mem_enough
+global thp_on
 global g_mem_any
 global tp_set_proc_cgroup
 global tp_set_sysfs_cpu                 ; test hooks of the thread placement
@@ -3112,6 +3113,43 @@ mem_enough:
     pop     rbx
     ret
 
+; thp_on() -> eax = 0: the kernel gives no huge pages ("[never]"), else 1
+thp_on:
+    push    rbx
+    sub     rsp, 48
+    lea     rdi, [rel s_thp]
+    call    sys_openat_ro
+    test    rax, rax
+    js      .yes
+    mov     rbx, rax
+    xor     eax, eax
+    mov     [rsp + 32], rax
+    mov     rdi, rbx
+    mov     rsi, rsp
+    mov     edx, 32                     ; "always madvise [never]"
+    mov     eax, SYS_read
+    syscall
+    mov     rdi, rbx
+    call    sys_close
+    mov     rcx, rsp
+.lp:
+    mov     al, [rcx]
+    inc     rcx
+    test    al, al
+    jz      .yes
+    cmp     al, '['
+    jne     .lp
+    xor     eax, eax
+    cmp     byte [rcx], 'n'
+    setne   al
+    jmp     .ret
+.yes:
+    mov     eax, 1
+.ret:
+    add     rsp, 48
+    pop     rbx
+    ret
+
 ; mem_strict() -> eax = 1: the kernel counts a mapping as memory at once
 ; (vm.overcommit_memory is 2). Clobbers what mem_avail does.
 mem_strict:
@@ -3340,6 +3378,7 @@ s_pl_comma: db ",", 0
 s_pl_nl:    db 10, 0
 s_cg_root:  db CGROUP_ROOT, 0
 s_meminfo:      db "/proc/meminfo", 0
+s_thp:          db "/sys/kernel/mm/transparent_hugepage/enabled", 0
 s_overcommit:   db "/proc/sys/vm/overcommit_memory", 0
 s_memavail:     db "MemAvailable:", 0
 s_cg_mmax:      db "/memory.max", 0

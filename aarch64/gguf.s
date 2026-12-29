@@ -42,7 +42,7 @@
         .include "constants.inc"
 
         .text
-        .global gg_parse, gg_plan, gg_tokenizer, gg_q8_rows, gg_item
+        .global gg_parse, gg_plan, gg_tokenizer, gg_tok_bytes, gg_q8_rows, gg_item
         .global g_gg_q6, g_gg_embq6, g_gg_lmq6, g_gg_q6any, gg_c_q6k
 
 .macro  ADDR reg, sym
@@ -8012,6 +8012,54 @@ gg_q4k_rows:
         ret
         .size gg_q4k_rows, . - gg_q4k_rows
 
+// gg_tok_layout(x20 = g_gg, x22 = vocab): the block of gg_tokenizer's tables,
+// 1024 | (vocab + 1) * 4 | token bytes | merge table -> x0 = its bytes, x9 =
+// offset of the token bytes, x10 of the merge table. Clobbers x11-x14.
+// uint64 gg_tok_bytes(void) -> x0 = its bytes, once the metadata has been read
+        .type gg_tok_layout, %function
+gg_tok_layout:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        add     x9, x22, #1
+        lsl     x9, x9, #2
+        add     x9, x9, #1024 + 63
+        and     x9, x9, #~63                    // token bytes at
+        ldr     x10, [x20, #GG_TOK_STRB]
+        add     x10, x9, x10
+        add     x10, x10, #63
+        and     x10, x10, #~63                  // merge table at
+        ldr     x11, [x20, #GG_SPM]             // SentencePiece: its own tables there
+        cbz     x11, 40f                        // in place of the merge table
+        bl      gg_spm_layout
+        b       1f
+40:
+        mov     x11, #((MODEL_HT_MASK + 1) * 16)
+        add     x0, x10, x11
+        ldr     x11, [x20, #GG_PRE]             // llama-bpe, tekken: | whole-token hash (ignore_merges)
+        cmp     x11, #1
+        ccmp    x11, #8, #4, ne                 // (inkling2 too)
+        ccmp    x11, #9, #4, ne
+        b.ne    1f
+        mov     x11, #(4 << TOK_WHOLE_BITS)
+        add     x0, x0, x11
+1:
+        ldp     x29, x30, [sp], #16
+        ret
+        .size gg_tok_layout, . - gg_tok_layout
+        .type gg_tok_bytes, %function
+gg_tok_bytes:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x22, [sp, #16]
+        ADDR    x20, g_gg
+        ADDR    x22, g_ctx
+        ldr     x22, [x22, #CTX_VOCAB_SIZE]
+        bl      gg_tok_layout
+        ldp     x20, x22, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size gg_tok_bytes, . - gg_tok_bytes
+
 // ----------------------------------------------------------------------------
 // int64 gg_tokenizer(void) -> 0, or the error line. The four tables of an
 // .asmbin tokenizer section, in one block of their own:
@@ -8038,30 +8086,7 @@ gg_tokenizer:
         b.eq    1f
         FAIL    gg_e_toktypes
 1:
-        // the tables' block: 1024 | (vocab + 1) * 4 | token bytes | merge table
-        add     x9, x22, #1
-        lsl     x9, x9, #2
-        add     x9, x9, #1024 + 63
-        and     x9, x9, #~63                    // token bytes at
-        ldr     x10, [x20, #GG_TOK_STRB]
-        add     x10, x9, x10
-        add     x10, x10, #63
-        and     x10, x10, #~63                  // merge table at
-        ldr     x11, [x20, #GG_SPM]             // SentencePiece: its own tables there
-        cbz     x11, 40f                        // in place of the merge table
-        bl      gg_spm_layout
-        b       1f
-40:
-        mov     x11, #((MODEL_HT_MASK + 1) * 16)
-        add     x0, x10, x11
-        ldr     x11, [x20, #GG_PRE]             // llama-bpe, tekken: | whole-token hash (ignore_merges)
-        cmp     x11, #1
-        ccmp    x11, #8, #4, ne                 // (inkling2 too)
-        ccmp    x11, #9, #4, ne
-        b.ne    1f
-        mov     x11, #(4 << TOK_WHOLE_BITS)
-        add     x0, x0, x11
-1:
+        bl      gg_tok_layout
         stp     x9, x10, [sp, #-32]!
         str     x0, [sp, #16]
         mov     x1, #0

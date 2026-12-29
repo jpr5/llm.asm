@@ -9,13 +9,15 @@ whose own context is a million tokens, far beyond the memory; the memory is a cg
   - Gemma 4's cache is sized like the others';
   - --ctx-least; a short prompt has the same bytes in every context, exact and fast;
   - a model that the memory can't hold: a line with both numbers and status 78 before the weights are read, the server ends with that line,
-    --no-mem-check starts all the same, and where there is room for it nothing is refused.
+    --no-mem-check starts all the same, and where there is room for it nothing is refused;
+  - the number in that line is what the engine then takes: never less, or the kernel would stop it again and again, and little more.
 With root and systemd-run (sudo without a password), and --server: a real limit, and four requests at once that fill their contexts:
 the machine's kernel stops nothing, and all four are answered."""
 import argparse, concurrent.futures as cf, json, os, re, shlex, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.join(HERE, "..", "aarch64", "tests"))
 import fuzz_gguf  # noqa: E402
 
 fails = 0
@@ -94,6 +96,33 @@ def too_small(a, exe, run, model, tmp):
             check("the server with ENGINE_ARGS=--no-mem-check: ready", up, last)
         else:
             check("the server ends, and its last line has both numbers", p.returncode == want and "the model needs %d MiB, and 40 MiB" % need in last, (p.returncode, last))
+
+
+def needs(a, tmp):
+    """the number of too_small's line against the most memory that the engine has while it loads the model and fills the shortest context"""
+    import gemma_test as gm
+    import gen_gguf as gg
+    import numpy as np
+    q4, q6 = gg.T_Q4_K, gg.T_Q6_K
+    proj = {p + ".weight": q4 for p in ("attn_q", "attn_k", "attn_output", "ffn_gate", "ffn_up", "ffn_down")}
+    # Q4_K_M's types, much of it attention: the loader keeps q, k and v of such a layer a second time, and leaves places empty
+    mixed, _ = gg.build(np.random.default_rng(1), open(os.path.join(HERE, "..", "aarch64", "tests", "qwen3_chat_template.jinja"), "rb").read(),
+                        shape=(512, 512, 24, 8, 8, 256), mtypes=dict(proj, **{"attn_v.weight": q6, "token_embd.weight": q6}))
+    gemma = gm.build(np.random.default_rng(1), dim=512, hidden=2048, pattern=(1, 1, 0) * 10)
+    for name, data in (("Q4_K_M's mix of types", mixed), ("Gemma 4", gemma)):
+        f = os.path.join(tmp, "needs.gguf")
+        open(f, "wb").write(data[0] if isinstance(data, tuple) else data)
+        for mode in ("--exact", "--fast-native", "--fast"):
+            cmd = [a.bin, "-m", f, "-t", "2", "--raw", "-p", "the cat " * 100, "-n", "16", "-c", "256", mode]
+            r = subprocess.run(cmd + ["--cgroup-root", cgroup(os.path.join(tmp, "small"), 40)], capture_output=True, timeout=600)
+            m = re.search(rb"the model needs (\d+) MiB", r.stderr)
+            p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            need, took = int(m.group(1)) if m else 0, 0
+            while p.poll() is None:
+                took = max([took] + [int(l.split()[1]) >> 10 for l in open("/proc/%d/status" % p.pid) if l.startswith("RssAnon")])
+                time.sleep(0.002)
+            check("%s, %s: said to need %d MiB, takes %d" % (name, mode, need, took), p.returncode == 0 and took <= need <= took + 40, (p.returncode, r.stderr[-300:]))
+    os.unlink(f)
 
 
 def real_limit(a, model, mib):
@@ -228,6 +257,8 @@ def main():
                 check("%s, %s: the same text and logits with -c 512, 8192 and auto" % (name, mode), outs[0] == outs[1] == outs[2] and outs[0][0] == 0, [o[0] for o in outs])
         if not a.only_limit:        # (synth-q10-9b is a Qwen3.5 model of about 100 MB)
             too_small(a, a.bin35 or a.bin, run, os.path.abspath(os.path.join(a.gguf_dir, "synth-q10-9b.gguf")), tmp)
+            if not run:
+                needs(a, tmp)
         if a.server:
             for mib in map(int, a.limit.split(",")):
                 real_limit(a, os.path.abspath(a.model) if a.model else first, mib)

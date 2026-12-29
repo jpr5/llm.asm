@@ -50,7 +50,11 @@ diverged from upstream's (the GPU engine does not link against it).
 
 - `make gpu` (or `scripts/gpu/build.sh [TARGET]`, default `nvidia-ga10x`):
   the GPU engine's Linux binaries in `build/gpu/TARGET/`, built in a
-  staging tree that pairs `00-engine` with `upstream/`.
+  staging tree that pairs `00-engine` with `upstream/`. They are for
+  development; no TIE image or package holds them. The HTTP server among them,
+  `asm-llm-server`, has no login, and all its clients share one prompt cache:
+  `cached_tokens` in a reply tells one client what another has asked. Keep it
+  on 127.0.0.1, for one user. TIE's server is in [`../server`](../server).
 - `scripts/gpu/refresh.sh COMMIT` after an upstream merge: `upstream/`
   from that commit.
 - `make test-gpu-separation`: nothing outside the GPU paths names them,

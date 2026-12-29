@@ -1200,7 +1200,7 @@ leaves the rest private (the release workflow's `public` job runs
 `scripts/dist/public-amis.sh` once, after the `ami` jobs made every AMI with
 `publish-aws.sh DEFER_PUBLIC=yes`; rows go public in `models.tsv` order, a
 row is public in all its regions or none, and a full quota is a warning,
-not a failure; `boot` then boots the AMI by name, public or not).
+not a failure; `boot` then boots the AMI that the `ami` job made, public or not).
 
 One switch covers what a user reads about it: `public_amis:` in
 `scripts/site/families/release.yml`, `open` now (the ten newest releases
@@ -1299,7 +1299,12 @@ With `make_public` it then makes the
 GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
 and attaches their AMI lists, once every row and family answered on at
 least one instance type; a type without capacity counts as not booted (the
-first of a family is asked again for 15 minutes).
+first of a family is asked again for 15 minutes).  Which AMIs they are is looked up
+once, at the start (`ami-ids.sh`).  From then on the workflow goes by their ids, so
+what goes public is what answered, also if an AMI's name has passed to another one meanwhile.
+To publish AMIs that an earlier run showed, without booting them again:
+`-f instances=none -f make_public=true -f shown_by=RUN`, with that run's number.  It has
+to be a run of this workflow at the same tag, at most 30 days old, and the ids have to be the same.
 It needs, in the release account, the GPU instance types in the role's
 `BootRunInstance` statement and an on-demand G and VT instance quota
 (`L-DB2E81BA`) of at least 8 vCPUs in us-west-2: g7 and g7e have 8, the others 4.

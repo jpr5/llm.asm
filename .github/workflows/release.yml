@@ -1335,6 +1335,14 @@ jobs:
           IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
           AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
             IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
+      # (the public and boot jobs take these very AMIs, whatever has their names by then)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: amis-${{ matrix.row }}-${{ matrix.arch }}
+          path: build/dist/${{ matrix.row }}/raw/*.img.amis.txt
+          if-no-files-found: error
+          overwrite: true      # an earlier attempt's
+          retention-days: 30
 
   # The no-OS GPU disk image of each row of DIST_GPU_ROWS and each GPU family
   # it lists (a form gpu-FAMILY in models.tsv): TIE's x86 bare-metal platform
@@ -1652,13 +1660,20 @@ jobs:
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
           aws-region: us-west-2
+      - name: The AMIs that this run made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: amis-*
+          path: made
+          merge-multiple: true
       - name: Public, as the quota allows
         env:
           PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
           SHARE_SNAPSHOTS: ${{ vars.DIST_AMI_SHARE_SNAPSHOTS }}
         run: |
+          cat made/* > amis.txt
           # shellcheck disable=SC2086
-          PUBLISH=yes sh scripts/dist/public-amis.sh $PUBLIC
+          PUBLISH=yes AMI_IDS=amis.txt sh scripts/dist/public-amis.sh $PUBLIC
       - name: AMI lists to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1721,12 +1736,16 @@ jobs:
       - name: The program that checks it
         run: make tie
 
-      # by name in this account, public or not (a row the quota left
+      # the one that this run made, public or not (a row the quota left
       # private is still booted)
+      - name: Which AMI this run made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: amis-${{ matrix.row }}-${{ matrix.arch }}
+          path: made
       - name: AMI of the row
         run: |
-          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$PROJECT-$ROW-v$VERSION-$ARCH" \
-                --query 'Images[0].ImageId' --output text)
+          AMI=$(awk -v r="$AWS_REGION" -v n="$PROJECT-$ROW-v$VERSION-$ARCH" '$1 == r && $2 == n { print $3 }' made/*)
           case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI named $PROJECT-$ROW-v$VERSION-$ARCH"; exit 1 ;; esac
           echo "AMI=$AMI" >> "$GITHUB_ENV"
 

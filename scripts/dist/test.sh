@@ -215,6 +215,8 @@ case "$1 $2" in
 	*"[Name,ImageId,State"*) cat "$STUB/amis.$region" 2>/dev/null ;;
 	*"block-device-mapping.snapshot-id"*) s=$(printf '%s\n' "$*" | sed -n 's/.*snapshot-id,Values=\([^ ]*\).*/\1/p'); cat "$STUB/used.$s" 2>/dev/null ;;
 	*"[ImageId,Description]"*) cat "$STUB/have.$region" 2>/dev/null || echo None ;;
+	*"[ImageId,SourceImageId]"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/ids.$region.$n" 2>/dev/null ;;
+	*--image-ids*"[ImageId,Public"*) i=$(printf '%s\n' "$*" | sed -n 's/.*--image-ids \([^ ]*\).*/\1/p') n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" "$STUB/old.$region.$n" 2>/dev/null | grep "^$i	" || echo None ;;
 	*"[ImageId,Public"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" 2>/dev/null || echo None ;;
 	*Ebs.SnapshotId*) cat "$STUB/ami-snapshot" 2>/dev/null || echo None ;;
 	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
@@ -1069,6 +1071,8 @@ CFG
 	check "publish-aws: run again, the AMI of this raw image is there: taken up" rc_is 0
 	check "publish-aws: taken up: no upload, no second AMI" sh -c "! grep -q 's3 cp\|import-snapshot\|register-image' '$STUB/calls'"
 	check "publish-aws: taken up: the copy that is missing is made" calls_have "copy-image --region eu-west-1 --source-region us-west-2 --source-image-id ami-there"
+	check "publish-aws DEFER_PUBLIC: which AMIs they are, for public-amis.sh" [ "$(cat "$RX.amis.txt")" = "us-west-2 tie-$ROW-v0.5.0-amd64 ami-there
+eu-west-1 tie-$ROW-v0.5.0-amd64 ami-eu-west-1" ]
 	cp "$STUB/have.us-west-2" "$STUB/have.eu-west-1"; ap
 	check "publish-aws: both there: nothing made" sh -c "[ $_rc -eq 0 ] && ! grep -q 'copy-image' '$STUB/calls'"
 	printf 'ami-there\ttie 0.5.0, raw image sha256 %064d\n' 1 > "$STUB/have.us-west-2"; ap
@@ -1667,6 +1671,38 @@ runs env PUBLISH=yes SHARE_SNAPSHOTS=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:
 check "public-amis SHARE_SNAPSHOTS: no snapshot: refused, and not public" sh -c "[ $_rc -ne 0 ] && ! grep -q 'launch-permission' '$STUB/calls'"
 runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
 check "public-amis GPU: list beside the GPU image" grep -q "^us-west-2 ami-g5\$" "$R/build/dist/qwen3-4b-q4_k_m/gpu/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x.img.aws.txt"
+# by the ids that were looked at, whatever has the name by now
+GN=tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x; GX=qwen3-4b-q4_k_m:amd64:nvidia-ga10x
+byid() { reset; mkdir -p "$T/got"; rm -f "$T/got"/*; echo snap-shown > "$STUB/ami-snapshot"
+	printf 'ami-other\tFalse\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' 8 > "$STUB/img.us-west-2.$GN"; }
+pi() { runs env PUBLISH=yes SHARE_SNAPSHOTS=yes AMI_IDS="$T/ids" sh "$D/public-amis.sh" $GX; }
+echo "us-west-2 $GN ami-shown" > "$T/ids"
+byid; printf 'ami-shown\tFalse\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' 9 > "$STUB/old.us-west-2.$GN"; pi
+check "public-amis AMI_IDS: the one that was shown, and no other of that name" sh -c "[ $_rc -eq 0 ] && grep -q -- '--image-id ami-shown --launch-permission' '$STUB/calls' && ! grep -q ami-other '$STUB/calls'"
+check "public-amis AMI_IDS: its own snapshot" calls_have "describe-images --region us-west-2 --image-ids ami-shown --query Images[0].BlockDeviceMappings[0].Ebs.SnapshotId"
+check "public-amis AMI_IDS: it is the one in the release's list" grep -q "^us-west-2 ami-shown\$" "$R/build/dist/qwen3-4b-q4_k_m/gpu/$GN.img.aws.txt"
+byid; pi
+check "public-amis AMI_IDS: it is gone, and another has its name: refused, nothing shared" sh -c "[ $_rc -ne 0 ] && ! grep -q 'modify-' '$STUB/calls'"
+byid; echo "us-east-1 $GN ami-shown" > "$T/ids"; pi
+check "public-amis AMI_IDS: none for the region: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'modify-' '$STUB/calls'"
+byid; : > "$T/ids"; pi
+check "public-amis AMI_IDS: an empty file: refused" rc_not0
+# ami-ids.sh
+ai() { runs env PUBLISH_REGIONS="us-west-2 eu-west-1" sh "$D/ami-ids.sh" list $GX; }
+reset; printf 'ami-shown\tNone\n' > "$STUB/ids.us-west-2.$GN"; printf 'ami-copy\tami-shown\n' > "$STUB/ids.eu-west-1.$GN"; ai
+check "ami-ids list: the AMI and its copy" [ "$(cat "$T/out")" = "us-west-2 $GN ami-shown
+eu-west-1 $GN ami-copy" ]
+printf 'ami-copy\tami-else\n' > "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: a copy of another: refused" rc_not0
+printf 'ami-copy\tNone\n' > "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: one that is no copy: refused" rc_not0
+rm "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: none in a region: refused" rc_not0
+echo "us-west-2 $GN ami-shown" > "$T/ids"; rm -rf "$T/got"; mkdir "$T/got"
+pr() { runs sh "$D/ami-ids.sh" proved "$T/ids" "$T/got" $GX; }
+echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered ami-shown" > "$T/got/a"; pr; check "ami-ids proved: this very AMI answered" rc_is 0
+echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered ami-other" > "$T/got/a"; pr; check "ami-ids proved: another of that name did: no" rc_not0
+echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered" > "$T/got/a"; pr; check "ami-ids proved: without an id: no" rc_not0
+printf 'qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge failed ami-shown\nqwen3-4b-q4_k_m nvidia-ad10x g6.xlarge answered ami-shown\n' > "$T/got/a"; pr; check "ami-ids proved: it failed: no" rc_not0
+check "gpu-amis.yml: looks an AMI's name up nowhere but in ami-ids.sh" sh -c "! grep -q 'describe-images' '$SRC/.github/workflows/gpu-amis.yml'"
+check "release.yml: makes public and boots what its own jobs made" sh -c "! sed -n '/^  public:/,/^  prune:/p' '$SRC/.github/workflows/release.yml' | grep -q 'describe-images' && grep -q 'AMI_IDS=amis.txt sh scripts/dist/public-amis.sh' '$SRC/.github/workflows/release.yml'"
 reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:amd64:nvidia-ga10x
 check "public-amis GPU: a row without that GPU form: refused" rc_not0
 

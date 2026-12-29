@@ -28,7 +28,8 @@
 #                     except the quota, then the AMI and its copies, but no
 #                     launch permission and no IMG.aws.txt yet. public-amis.sh
 #                     makes the release's AMIs public afterwards, as many as
-#                     fit the quota (the release workflow's `public` job).
+#                     fit the quota (the release workflow's `public` job): these very
+#                     ones, whose ids are in IMG.amis.txt (REGION NAME AMI)
 #   DEPRECATE_AFTER_DAYS  days until each AMI's deprecation time (default
 #                     365; 0: leave AWS's own). A deprecated AMI still
 #                     launches by id; it only drops out of default listings.
@@ -362,6 +363,11 @@ for R in $PUBLISH_REGIONS; do
 	LIST="$LIST$R $RAMI
 "
 done
+
+# (which ones public-amis.sh, and the job that boots one, are to take)
+if [ -n "$DEFER_PUBLIC" ] && [ -z "$DRY_RUN" ]; then
+	printf '%s' "$LIST" | while read -r R RAMI; do printf '%s %s %s\n' "$R" "$AMI_NAME" "$RAMI"; done > "$IMG.amis.txt"
+fi
 
 # 5. the list for the release (public AMIs only; public-amis.sh writes it
 # for deferred ones)

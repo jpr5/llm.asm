@@ -4618,6 +4618,7 @@ test-gpu-iq4:
 test-gpu-iq4xs:
 	$(PYTHON) tests/exact/gpu/test_iq4xs.py
 	$(PYTHON) tests/exact/gpu/test_moe_ahead.py
+	$(PYTHON) tests/exact/gpu/test_route_ids.py
 # One token's products on an L4 with the experts' rows loaded whole: upstream's kernels with those loads against
 # themselves without, then a few tokens written as on that card
 .PHONY: test-gpu-row-ahead

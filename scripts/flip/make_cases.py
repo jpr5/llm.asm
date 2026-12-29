@@ -12,9 +12,7 @@ FINDING = [("Tire wear, left main wheel", "wear at %d%% of the limit"), ("Oil us
     ("Hydraulic seep at the right landing gear", "%d%% of the allowed drip rate"), ("Dent in the left wing leading edge", "depth %d%% of the limit"), ("Fan blade nick, engine 1", "%d%% of the blend limit"),
     ("Vibration, engine 2", "%d%% of the limit in cruise"), ("Fuel stain under the right wing", "area %d%% of the limit"), ("Cabin pressure leak rate", "%d%% of the limit")]
 
-STAFF = ["Sales manager", "Finance director", "Project manager", "Purchasing manager", "Plant manager", "Customer service manager"]
-LAWYER = ["In-house lawyer", "In-house lawyer", "Outside lawyer"]
-SUBJECT = ["Late deliveries", "Price change for a customer", "End of a supplier contract", "Delay in a building project", "Warranty claim", "Refund for a customer", "Payment terms", "Faulty parts", "Letter to a supplier", "Notes from Monday's meeting"]
+CONTRACT = ["Office cleaning", "Software subscription", "Delivery service", "Machine maintenance", "Warehouse rent", "Printing", "Security service", "Raw materials"]
 
 def loan(r, i):
     c = r.choice
@@ -43,17 +41,13 @@ def plane(r, i):
         "Weather on the route: %s" % c(["clear", "light rain", "crosswind near 20 knots", "light icing possible"])])
 
 def legal(r, i):
-    c = r.choice; a, b = r.sample(STAFF, 2); lawyer = c(LAWYER); way = c(["asks", "answers", "copied"])
-    if way == "asks": who = a, lawyer, c(["nobody", b]); advice = c(["asked for in one line, the rest is business", "asked for, together with a business question", "not asked for, only facts for the lawyer"])
-    elif way == "answers": who = lawyer, a, c(["nobody", b]); advice = c(["given in one line, the rest is business", "given, together with business advice", "none, only dates and costs"])
-    else: who = a, b, lawyer; advice = c(["asked for in one line, the rest is business", "earlier advice repeated in one line", "none, lawyer copied for information"])
-    return "\n".join(["E-mail #%d" % i, "", "From: %s" % who[0], "To: %s" % who[1], "Copied to: %s" % who[2], "Subject: %s" % c(SUBJECT), "Legal advice: %s" % advice,
-        "Marked confidential: %s" % c(["yes", "no"]), "Forwarded outside the company: %s" % c(["no", "no", "yes, to an accountant", "yes, to a consultant", "yes, to the insurer", "yes, by mistake, called back the same day"]),
-        "Sent: %d weeks %s the lawsuit began" % (r.randrange(2, 40), c(["before", "before", "after"]))])
+    c = r.choice
+    return "\n".join(["Contract #%d" % i, "", "Contract: %s" % c(CONTRACT), "Value: $%s a year" % format(r.randrange(20000, 200000, 1000), ","), "Renews by itself: %s" % c(["no", "yes, for 1 year", "yes, for 3 years"]),
+        "Our liability: %s" % c(["up to 1 year of fees", "up to 5 years of fees", "no limit"]), "Changed from our template: %s" % c(["nothing", "payment terms", "liability clause", "notice period"])])
 
 def notes():
     out = {}
-    for kind, make, seed, first, n in (("loan", loan, 1, 40000, 1000), ("er", er, 2, 7000, 700), ("er", er, 10, 10000, 6000), ("plane", plane, 3, 7000, 700), ("legal", legal, 4, 20000, 1000)):
+    for kind, make, seed, first, n in (("loan", loan, 1, 40000, 1000), ("er", er, 2, 7000, 700), ("er", er, 10, 10000, 6000), ("plane", plane, 3, 7000, 700), ("legal", legal, 5, 30000, 1000)):
         r = random.Random(seed)
         for i in range(first, first + n): out["%s-%d" % (kind, i)] = make(r, i)
     return out

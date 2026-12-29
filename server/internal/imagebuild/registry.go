@@ -18,6 +18,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -44,6 +47,8 @@ type registry struct {
 	login      bool // use the login that docker or podman keeps for the host
 	auth       string
 	http       *http.Client
+	here       atomic.Bool // the registry's own name led to this machine, last time
+	proxies    sync.Map    // the addresses of the proxies that the user has set
 }
 
 // newRegistry for HOST/REPO. This machine's own registry speaks plain HTTP.
@@ -54,8 +59,7 @@ func newRegistry(name string, login bool) (*registry, error) {
 	}
 	r := &registry{host: host, repo: repo, login: login}
 	r.http = &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second,
-		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext},
+		Proxy: r.proxy, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second, DialContext: r.dial},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			req.Header.Del("Referer") // an upload's address can have a signature in it
 			if req.URL.Host != via[0].URL.Host {
@@ -65,11 +69,54 @@ func newRegistry(name string, login bool) (*registry, error) {
 				return errors.New("it redirects without end")
 			}
 			if !r.mayAsk(req.URL) {
-				return fmt.Errorf("%s redirects to plain HTTP, or to this machine", r.host)
+				return fmt.Errorf("%s redirects to plain HTTP, or to this machine or its own link", r.host)
 			}
 			return nil
 		}}
 	return r, nil
+}
+
+// proxy is the one that the user has set, on this machine or elsewhere.
+func (r *registry) proxy(req *http.Request) (*url.URL, error) {
+	u, err := http.ProxyFromEnvironment(req)
+	if u != nil {
+		r.proxies.Store(address(u), true)
+	}
+	return u, err
+}
+
+// address is HOST:PORT of u, as net/http connects to it.
+func address(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[u.Scheme]
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+// dial holds what mayAsk says of a name to the address behind it: another host than the
+// registry itself isn't one of this machine, unless the registry is on it. With a
+// proxy it is the proxy that looks the names up.
+func (r *registry) dial(ctx context.Context, network, to string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 30 * time.Second}
+	_, proxy := r.proxies.Load(to)
+	if proxy || localHost(r.host) {
+		return d.DialContext(ctx, network, to)
+	}
+	if to == address(&url.URL{Scheme: "https", Host: r.at()}) {
+		c, err := d.DialContext(ctx, network, to)
+		if err == nil {
+			r.here.Store(localHost(c.RemoteAddr().String()))
+		}
+		return c, err
+	}
+	d.Control = func(_, at string, _ syscall.RawConn) error {
+		if linkLocal(at) || localHost(at) && !r.here.Load() {
+			return final{fmt.Errorf("%s sends its client on to %s, which is an address of this machine or of its own link (%s)", r.host, to, at)}
+		}
+		return nil
+	}
+	return d.DialContext(ctx, network, to)
 }
 
 // mayAsk: where a registry may send its client on to, with a login or a layer: over
@@ -78,16 +125,28 @@ func (r *registry) mayAsk(u *url.URL) bool {
 	if localHost(r.host) {
 		return u.Scheme == "https" || u.Scheme == "http" && localHost(u.Host)
 	}
-	return u.Scheme == "https" && !localHost(u.Host)
+	return u.Scheme == "https" && !localHost(u.Host) && !linkLocal(u.Host)
 }
 
-func localHost(host string) bool {
+// hostIP is the host without its port, and the address if it is one.
+func hostIP(host string) (string, net.IP) {
 	h, _, err := net.SplitHostPort(host)
 	if err != nil {
 		h = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // no port
 	}
 	h = strings.TrimSuffix(strings.ToLower(h), ".")
-	ip := net.ParseIP(h)
+	bare, _, _ := strings.Cut(h, "%") // the zone of an IPv6 address
+	return h, net.ParseIP(bare)
+}
+
+// linkLocal: a cloud's metadata service has such an address, and no registry.
+func linkLocal(host string) bool {
+	_, ip := hostIP(host)
+	return ip != nil && ip.IsLinkLocalUnicast()
+}
+
+func localHost(host string) bool {
+	h, ip := hostIP(host)
 	return h == "localhost" || strings.HasSuffix(h, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 

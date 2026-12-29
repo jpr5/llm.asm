@@ -1798,14 +1798,14 @@ eval:
     jne .f4
     divss xmm0,xmm1
     jmp .fpush
-.f4: xor eax,eax
-    comiss xmm0,xmm1
-    cmp r14d,0x37
+.f4: cmp r14d,0x37
     jne .f5
-    setb al
-    PUSHV rax
-    jmp .l
-.f5: seta al
+    movaps xmm2,xmm0                    ; a < b is b > a
+    movaps xmm0,xmm1
+    movaps xmm1,xmm2
+.f5: xor eax,eax                         ; (a NaN is neither)
+    comiss xmm0,xmm1
+    seta al
     PUSHV rax
     jmp .l
 .fpush:

@@ -2386,9 +2386,10 @@ js_bool:
 2:      ret
         .ltorg
 
-// js_num -> x1 = 0 not a number, 1 integer (x0), 2 other; d0 = value
+// js_num -> x1 = 0 not a number, 1 integer (x0), 2 other, an integer beyond 64
+// bits (int64) too; d0 = value
 // Decimal mantissa (first 18 digits) scaled by powers of ten: exact for the
-// short literals an API client sends.
+// short literals an API client sends. An integer is exact, however long.
 js_num:
         mov     x12, #0                         // mantissa
         mov     x13, #0                         // decimal exponent
@@ -2470,7 +2471,9 @@ js_num:
         cmp     x10, #0
         cneg    x2, x2, ne
         add     x13, x13, x2
-6:      ucvtf   d0, x12
+6:      tst     x15, #2                         // digits past the 18th of an integer
+        csel    x11, x13, xzr, eq
+        ucvtf   d0, x12
         ADRL    x9, d_1e22
         ldr     d1, [x9]
         ADRL    x9, pow10
@@ -2494,7 +2497,25 @@ js_num:
         add     x13, x13, #22
         b       7b
 8:      mov     x0, x12
-        tbz     x15, #0, 81f
+        cbz     x11, 83f
+        add     x11, x11, x14                   // all of its digits, the last one before x26
+        mov     x0, #0
+        mov     x10, #10
+82:     umulh   x9, x0, x10
+        cbnz    x9, 84f
+        mul     x0, x0, x10
+        neg     x9, x11
+        ldrb    w9, [x26, x9]
+        sub     w9, w9, #'0'
+        adds    x0, x0, x9
+        b.cs    84f
+        subs    x11, x11, #1
+        b.ne    82b
+        and     x9, x15, #1                     // up to 2^63 - 1, negative 2^63
+        sub     x9, x0, x9
+        tbz     x9, #63, 83f
+84:     orr     x15, x15, #2
+83:     tbz     x15, #0, 81f
         neg     x0, x0
         fneg    d0, d0
 81:     mov     x1, #1

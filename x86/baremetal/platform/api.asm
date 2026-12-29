@@ -2621,9 +2621,10 @@ js_bool:
     mov     edx, 1
 .r: ret
 
-; js_num -> rdx = 0 not a number, 1 integer (rax), 2 other; xmm0 = value
+; js_num -> rdx = 0 not a number, 1 integer (rax), 2 other, an integer beyond 64
+; bits (int64) too; xmm0 = value
 ; Decimal mantissa (first 18 digits) scaled by powers of ten: exact for the
-; short literals an API client sends.
+; short literals an API client sends. An integer is exact, however long.
 ; r8 = mantissa, r9 = decimal exponent, r10 = digits taken, r11 = bit 0
 ; negative, bit 1 not an integer, bit 2 in the fraction; rsi = digits in
 ; this part
@@ -2723,6 +2724,9 @@ js_num:
 .eadd:
     add     r9, rdi
 .value:
+    xor     edi, edi                    ; digits past the 18th of an integer
+    test    r11d, 2
+    cmovz   rdi, r9
     cvtsi2sd xmm0, r8
     lea     rcx, [rel pow10]
 .scale:
@@ -2750,6 +2754,30 @@ js_num:
     jmp     .scale
 .sign:
     mov     rax, r8
+    test    rdi, rdi
+    jz      .whole
+    lea     rsi, [r10 + rdi]            ; all of its digits, the last one before r12
+    neg     rsi
+    xor     eax, eax
+    mov     r9d, 10
+.wd:
+    mul     r9
+    jc      .big
+    movzx   ecx, byte [r12 + rsi]
+    sub     ecx, '0'
+    add     rax, rcx
+    jc      .big
+    inc     rsi
+    jnz     .wd
+    mov     ecx, r11d                   ; up to 2^63 - 1, negative 2^63
+    and     ecx, 1
+    mov     rsi, rax
+    sub     rsi, rcx
+    js      .big
+    jmp     .whole
+.big:
+    or      r11d, 2
+.whole:
     test    r11d, 1
     jz      .kind
     neg     rax

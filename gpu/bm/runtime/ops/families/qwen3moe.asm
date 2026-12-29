@@ -24,7 +24,7 @@ flags 3
 shortname "Qwen3 MoE"
 
 u32 dim     = meta(@embedding_length)
-u32 nlayer  = meta(@block_count)
+u32 nlayer  = meta(@block_count) - meta_or(@nextn_predict_layers, 0) ; (as the CPU engines read it)
 u32 nh      = meta(@attention.head_count)
 u32 nkv     = meta_or(@attention.head_count_kv, nh)
 u32 hd      = meta_or(@attention.key_length, dim / nh)

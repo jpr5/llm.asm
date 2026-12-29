@@ -32,7 +32,7 @@ u32 swa    = meta(@attention.sliding_window_pattern)
 u32 ff     = meta(@feed_forward_length)
 f32 eps    = metaf(@attention.layer_norm_rms_epsilon)
 f32 epsp   = 0.00000001
-f32 theta  = metaf(@rope.freq_base)
+f32 theta  = metaf_or(@rope.freq_base_swa, metaf(@rope.freq_base))      ; (only the layers with a window turn)
 f32 lscale = metaf(@logit_scale)
 f32 scap   = metaf_or(@final_logit_softcapping, 0.0)
 u32 qd     = nh * hd
@@ -65,7 +65,10 @@ tensor  out_norm "output_norm.weight"  types f32  shape k=dim
 tensor  head     "output.weight"  types q4_k test q6_k q8_0  shape k=dim m=rows(emb)
 
 ; what the kernels and the buffers below take; a bit of swa for each layer
-check nh > 0 && nkv > 0 && nkv <= nh && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && hd <= 512 && qd <= 32768 && dim > 0 && dim <= 32768 && \
+check meta_or(@attention.value_length, hd) == hd && meta_or(@rope.dimension_count, hd) == hd && meta_or(@attention.key_length_swa, hd) == hd && \
+      meta_or(@attention.value_length_swa, hd) == hd && meta_or(@rope.dimension_count_swa, hd) == hd && \
+      meta_or(@attention.shared_kv_layers, 0) == 0 && meta_or(@embedding_length_per_layer_input, 0) == 0 && meta_or(@expert_count, 0) == 0 && \
+      nh > 0 && nkv > 0 && nkv <= nh && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && hd <= 512 && qd <= 32768 && dim > 0 && dim <= 32768 && \
       ff > 0 && ff <= 65536 && nlayer <= 64 && count(@attention.sliding_window_pattern) == nlayer
 
 u32 vocab  = rows(emb)

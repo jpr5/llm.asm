@@ -65,7 +65,8 @@ tensor  out_norm "output_norm.weight"  types f32  shape k=dim
 tensor  head     "output.weight" optional  types q8_0  shape k=dim m=rows(emb)
 
 ; what the kernels and the buffers below take
-check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
+check meta_or(@attention.value_length, hd) == hd && \
+      nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
       qd <= 32768 && win > 0 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && eff > 0 && \
       eff <= 32768
 

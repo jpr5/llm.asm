@@ -111,7 +111,9 @@ ltensor p2_norm  "blk.%d.post_ffw_norm_2.weight" optional  types f32  shape k=di
 tensor  out_norm "output_norm.weight"  types f32  shape k=dim
 
 ; what the kernels and the buffers below take
-check nh > 0 && hds > 0 && hds % 2 == 0 && hds <= 512 && hdg > 0 && hdg % 2 == 0 && hdg <= 512 && qmax <= 32768 && \
+check meta_or(@attention.value_length, hdg) == hdg && meta_or(@attention.value_length_swa, hds) == hds && \
+      meta_or(@rope.dimension_count, hdg) == hdg && meta_or(@rope.dimension_count_swa, hds) == hds && \
+      nh > 0 && hds > 0 && hds % 2 == 0 && hds <= 512 && hdg > 0 && hdg % 2 == 0 && hdg <= 512 && qmax <= 32768 && \
       dim <= 32768 && ff > 0 && ff <= 65536 && (nexp == 0 || nused > 0 && nused <= 16 && nused <= nexp && nexp <= 256 && \
       eff > 0 && eff <= 32768) && (ple == 0 || ple == 256 && nexp == 0 && nlayer <= 128) && \
       nown >= 1 && nown <= nlayer && (nown == nlayer || nown >= 2 && ple > 0)

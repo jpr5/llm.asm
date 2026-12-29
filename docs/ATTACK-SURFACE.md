@@ -61,7 +61,7 @@ Environment variables; most have a flag too.
 | `TRUSTED_PROXIES` | 1 3 6 | without it `X-Forwarded-For` isn't looked at; what is no address or range stops the start | `TestClientOf` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestAnswerHasToKeepGoing` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
-| `MODEL_PATH` `PLE_PATH` `DRAFT_MODEL_PATH` `KEV_HEAD` `BUILD_MANIFEST` `MODEL_NAME` | 9 | the files are the operator's; what's in them is under [File formats](#file-formats) | `TestCheckModels` `TestCheckPLE` `TestKevHeadFile` `TestBuildManifest` |
+| `MODEL_PATH` `PLE_PATH` `DRAFT_MODEL_PATH` `KEV_HEAD` `BUILD_MANIFEST` `MODEL_NAME` | 9 | the files are the operator's; what's in them is under [File formats](#file-formats) | `TestCheckModels` `TestCheckPLE` `TestKevHeadFile` `TestBuildManifest` `TestGPUServerRefuses` |
 | `ENGINE_PATH` `ENGINE_RUN` `ENGINE_ARGS` | 5 | no shell: a list of arguments | `TestEngineArgvThreads` |
 | `LISTEN` `LOG_FORMAT` `THREADS` `WORKERS` `SLOTS` `CTX_LEN` `DRAFT_K` `DRAFT_ADAPT` `DRAFT_P_MIN` `DEFAULT_MAX_TOKENS` `DEFAULT_TEMPERATURE` `DEFAULT_TOP_P` | 3 | out of range stops the start | `TestConfigEnvAndFlags` |
 
@@ -173,6 +173,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 |---|---|---|---|
 | `server/main.go` `server/tls.go` `server/connlimit.go` | 1 3 | the server's port, and its own health check | `TestConnectionFlood` `TestConnectionLimitKeepsWork` `TestStalledOutputsMakeRoom` `TestHTTP2StalledConnectionEnds` `TestProbeTLS` |
 | `server/engine.go` | 4 5 | runs the engine and reads its frames | `FuzzEngineFrames` `TestSupervisorRestartsCrashedWorker` `TestSupervisorLateFailureLeavesNewWorker` `TestFrameRoom` |
+| `server/fetch_off.go` | 3 | in the server of an image that carries its model: listens, and stops when it is told to download | `TestNoFetch` |
 | `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchRefusesWrongSizeAnd404` `TestFetchLeavesPlainHTTPAlone` `TestFetchURLNotLogged` `TestFetchTwoStartsOnOneVolume` `TestFetchChecksTheDisk` `TestFetchWritesThroughNoLink` `TestFetchNoFiles` `TestFetchTellsTheHostNothing` |
 | `server/internal/attest/azure.go` | 6 10 | asks the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` |
 | `server/internal/attest/google_ca.go` | 5 6 10 | asks Google for the certificates between a VM's key and Google's root, at an address out of a certificate that isn't checked yet: only Google's hosts, no redirects; the root is TIE's own copy | `TestFetchGoogleCARefuses` `TestGoogleImage` |

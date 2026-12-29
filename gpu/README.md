@@ -667,7 +667,8 @@ is not wanted.
 Every Linux form puts TIE's Go server (`server/`) in front: TLS through
 Go's `crypto/tls`, the bearer token, limits, the queue and streaming are
 the CPU images' own, and the GPU container is the CPU server image with
-another engine behind it. The assembly HTTP API (`http.asm`, `api.asm`)
+another engine behind it, without what only the CPU engines have
+([server/README.md](../server/README.md#what-an-images-server-leaves-out)). The assembly HTTP API (`http.asm`, `api.asm`)
 stays in the no-OS images, which have no OS for Go to run on.
 
 The engine is `build/gpu/vfio/FAMILY/tie-gpu` (`scripts/gpu/vfio.sh
@@ -688,8 +689,8 @@ image.
 `tie build --row ROW --form container --gpu FAMILY` (or a model of
 your own: `tie build MODEL.gguf ... --gpu FAMILY --form container`)
 makes the image with `scripts/gpu/container.sh`: FROM scratch, `/server`
-(built from `server/` with the CPU images' Go version and flags: the same
-bytes as their `/server`), `/tie-gpu`, `/model/model.gguf` with its check
+(built from `server/` with the CPU images' Go version, and the build tag
+`gpu`), `/tie-gpu`, `/model/model.gguf` with its check
 file `model.gguf.crc` (`server/cmd/tie-crc`; the server checks the model at
 every start), `/licenses` (with `BUILD.JSON`, whose `gpu` object names the
 family, the program's sha256, the firmware pin and the front end). Nothing

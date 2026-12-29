@@ -707,7 +707,7 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	form := "gpu-container-" + family
 	m.Set("form", form).Set("gpu", (&Object{}).Set("family", family).Set("program_sha256", sum).Set("firmware", firmware).
 		Set("model_engine", says).Set("platform", platform).
-		Set("front_end", "TIE's Go server (server/), the CPU images' own; the GPU program is its engine worker"))
+		Set("front_end", "TIE's Go server (server/), without what only the CPU engines have; the GPU program is its engine worker"))
 	path, manifestSum, err := r.write(m, form)
 	if err != nil {
 		return err

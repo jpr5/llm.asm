@@ -1,3 +1,5 @@
+//go:build !nofetch
+
 package main
 
 // A model file fetched at first start, for an image that does not carry its
@@ -60,6 +62,25 @@ import (
 
 	"llm-asm/server/internal/modelcrc"
 )
+
+// fetchFiles gets the files that the settings name, if any: MODEL_PATH and PLE_PATH hold
+// them when it returns a listener's maker, which the server then listens with. nil: they
+// aren't there, the reason logged, and the exit status.
+func fetchFiles(cfg Config, tlsConf *tls.Config, log *slog.Logger) (func() (net.Listener, error), int) {
+	specs, err := fetchSpecsFromEnv(cfg)
+	if err != nil {
+		log.Error("model files", "err", err)
+		return nil, 2
+	}
+	if len(specs) == 0 {
+		return listenOn(cfg), 0
+	}
+	if cfg.DefaultMode == "" { // (an engine that doesn't run on the CPU has the model in the GPU's memory)
+		warnMemory(specs[0], workerMemory(cgroupMemFiles), log)
+	}
+	// while they download and are checked, the listen address answers for itself
+	return fetchModel(cfg, specs, tlsConf, log), 1
+}
 
 type fetchSpec struct {
 	Var    string // the settings' prefix: MODEL (also when empty) or PLE
@@ -681,4 +702,15 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 	p.what.Store("model files")
 	p.checking.Store(true)
 	return takeOver
+}
+
+// warnMemory: before a long download, a warning when the model cannot fit in
+// memory (avail bytes, 0 = unknown). The PLE table is not counted: it is
+// mapped from its file, and the kernel can drop its pages.
+func warnMemory(s fetchSpec, avail int64, log *slog.Logger) bool {
+	if s.Var == "PLE" || s.Size <= 0 || avail <= 0 || s.Size <= avail {
+		return false
+	}
+	log.Warn("this machine or container has less memory than the model needs", "model_bytes", s.Size, "memory_bytes", avail)
+	return true
 }

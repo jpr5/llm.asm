@@ -598,6 +598,13 @@ jobs:
           overwrite: true
           retention-days: 30
 
+      # before it is mirrored and signed. The GPU containers have scripts/gpu/check_container.py
+      - name: Nothing is in the image that nobody asked for
+        run: |
+          D=$(cat "build/dist/$ROW/$KIND.digest")
+          if [ "$ATTEST" = 1 ]; then set -- --attest; else set --; fi
+          python3 scripts/dist/check_image.py "$REGISTRY/$OWNER/$IMAGE_NAME@$D" --row "$ROW" --kind "$KIND" "$@"
+
       - name: The image as it was built before (dry run, compare_ref)
         if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
         run: |

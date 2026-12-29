@@ -183,14 +183,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		}},
 	}
 	if h := s.kev; h != nil { // the list in the shape of Kev's server: both names answer /v1/systemone
-		var cards []map[string]any
-		for _, name := range []string{"kev-latest", "jev-latest"} {
-			cards = append(cards, map[string]any{"name": name,
-				"description":  fmt.Sprintf("Kev pointer head on %s, Q8_0 on llm.asm, temperature %.2f", h.Base, h.Temperature),
-				"release_date": "", "base": h.Base, "base_revision": h.BaseRevision, "backend": "llm.asm",
-				"dtype": "q8_0", "temperature": h.Temperature, "adapter_sha256": h.AdapterSHA, "head_sha256": h.HeadSHA})
-		}
-		out["models"] = cards
+		out["models"] = h.cards()
 	}
 	writeJSON(w, http.StatusOK, out)
 }

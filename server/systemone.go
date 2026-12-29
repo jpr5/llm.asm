@@ -1,3 +1,5 @@
+//go:build !gpu
+
 package main
 
 // POST /v1/systemone: typed questions about a state, answered by a Kev
@@ -25,7 +27,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +51,9 @@ const (
 	kevHeadMagic    = "KEVHEAD1"
 	kevHeadHdrBytes = 256
 )
+
+// kevBuilt: this server can answer /v1/systemone (kev.go).
+const kevBuilt = true
 
 // KevHead is the pointer head of a Kev checkpoint.
 type KevHead struct {
@@ -135,6 +139,33 @@ func loadKevHead(path, modelPath string) (*KevHead, error) {
 		}
 	}
 	return h, nil
+}
+
+// loadKev reads the settings' head file, all of it, once. unchanged: nil, or whether it is still
+// the file that was measured (attest.go).
+func (s *Server) loadKev(cfg Config, unchanged func() error) error {
+	h, err := loadKevHead(cfg.KevHead, cfg.ModelPath)
+	if err == nil && unchanged != nil {
+		err = unchanged()
+	}
+	if err != nil {
+		return err
+	}
+	s.kev = h
+	s.log.Info("kev head", "base", h.Base, "dim", h.Dim, "head_dim", h.HeadDim, "temperature", h.Temperature)
+	return nil
+}
+
+// cards is the list of models in the shape of Kev's own server.
+func (h *KevHead) cards() []map[string]any {
+	var cards []map[string]any
+	for _, name := range []string{"kev-latest", "jev-latest"} {
+		cards = append(cards, map[string]any{"name": name,
+			"description":  fmt.Sprintf("Kev pointer head on %s, Q8_0 on llm.asm, temperature %.2f", h.Base, h.Temperature),
+			"release_date": "", "base": h.Base, "base_revision": h.BaseRevision, "backend": "llm.asm",
+			"dtype": "q8_0", "temperature": h.Temperature, "adapter_sha256": h.AdapterSHA, "head_sha256": h.HeadSHA})
+	}
+	return cards
 }
 
 func cstr(b []byte) string {
@@ -687,32 +718,10 @@ func (w *jw) answer(q kevQuestion, p []float64) {
 	w.WriteByte('}')
 }
 
-func (s *Server) kevFail(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
-	if info, ok := r.Context().Value(ctxKey{}).(*logInfo); ok {
-		info.errCode = code
-	}
-	s.metrics.Request(status)
-	if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
-		w.Header().Set("Retry-After", strconv.Itoa(s.cfg.RetryAfter))
-	}
-	writeJSON(w, status, map[string]any{"detail": detail})
-}
-
-func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
+func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 	info, _ := r.Context().Value(ctxKey{}).(*logInfo)
 	if info == nil {
 		info = &logInfo{}
-	}
-	rid := r.Header.Get("x-typesafe-request-id")
-	if rid == "" || len(rid) > 128 || strings.ContainsAny(rid, "\r\n") {
-		var b [16]byte
-		_, _ = rand.Read(b[:])
-		rid = hex.EncodeToString(b[:])
-	}
-	w.Header().Set("x-typesafe-request-id", rid)
-	if s.kev == nil {
-		s.kevFail(w, r, http.StatusNotFound, "no_kev_head", "this server has no Kev head loaded (start it with -kev-head)")
-		return
 	}
 	if s.draining.Load() {
 		s.kevFail(w, r, http.StatusServiceUnavailable, "shutting_down", "server is shutting down")

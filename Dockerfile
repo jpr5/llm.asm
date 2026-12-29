@@ -96,18 +96,30 @@ FROM scratch AS engine-bin
 COPY --from=engine /out/asm-llm /asm-llm
 
 # ---- (c) front end: static Go binary, cross-compiled on the build platform ----
+# What an image can never need stays out of its server, by build tags that are
+# set here and nowhere else (server/README.md, "What an image's server leaves out"):
+#   nofetch  an image that carries its model: no download code
+#   nocvm    ARM64 with attestation: no SEV-SNP, TDX, Azure or Google evidence,
+#            which only x86-64 machines give
 # ATTEST=1 builds it with -tags attest: attestation (vTPM, SEV-SNP;
 # docs/ATTESTATION.md, tie build --attest). Default 0: standard
 # library only, no attestation code in the image.
-FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS frontend
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS server-src
 ARG TARGETOS
 ARG TARGETARCH
 ARG ATTEST=0
-ENV GOTOOLCHAIN=local CGO_ENABLED=0
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 WORKDIR /src/server
 COPY server/ /src/server/
-RUN case "$ATTEST" in 0) tags= ;; 1) tags=attest ;; *) echo "ATTEST is 0 or 1" >&2; exit 1 ;; esac \
- && GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -tags "$tags" -ldflags="-s -w" -o /out/server .
+RUN case "$ATTEST:$TARGETARCH" in 0:*) tags= ;; 1:arm64) tags=,attest,nocvm ;; 1:*) tags=,attest ;; *) echo "ATTEST is 0 or 1" >&2; exit 1 ;; esac \
+ && echo "$tags" > /tags
+
+FROM server-src AS frontend
+RUN go build -trimpath -tags "nofetch$(cat /tags)" -ldflags="-s -w" -o /out/server .
+
+# for the target server-fetch, whose server downloads the model
+FROM server-src AS frontend-fetch
+RUN go build -trimpath -tags "$(sed 's/^,//' /tags)" -ldflags="-s -w" -o /out/server .
 
 # ---- (c2) the model's check file, model.asmbin.crc: one CRC32C per 64 KiB of
 # the model (server/cmd/tie-crc, on the build platform). The server compares
@@ -200,7 +212,7 @@ ARG CTX_LEN=8192
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
-COPY --from=frontend /out/server /server
+COPY --from=frontend-fetch /out/server /server
 COPY --from=tools /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=fetchdir /fetch-licenses/ /licenses/
 COPY --from=licenses / /licenses/

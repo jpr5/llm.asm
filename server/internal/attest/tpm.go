@@ -32,6 +32,14 @@ const (
 	AzureUserDataIndex = 0x01400002
 )
 
+// Where Google keeps the P-256 attestation key's certificate and the template
+// that makes the key again in the endorsement hierarchy ("Confidential VM vTPM
+// non-volatile storage contents" in Google's documentation).
+const (
+	GoogleAKCertIndex     = 0x01c10002
+	GoogleAKTemplateIndex = 0x01c10003
+)
+
 // QuotedPCRs besides the measurement PCR: the boot chain (firmware, boot
 // loader, secure boot state), reported so a verifier can pin the guest OS.
 var QuotedPCRs = []int{0, 1, 2, 3, 4, 5, 6, 7}

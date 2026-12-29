@@ -147,11 +147,14 @@ func (b *Build) own(p *Parts) (*Object, error) {
 		if err != nil || kind == "boot" {
 			return nil, refuse("--server %s is no Linux program for ARM64 or x86-64", path)
 		}
-		name := "server"
+		names := []string{"server"}
 		if b.Attest {
-			name = "server-attest"
+			names[0] = "server-attest"
 		}
-		if err := add(path, data, machine, name); err != nil {
+		if b.GPU && machine == "amd64" {
+			names = append(names, "server-gpu")
+		}
+		if err := add(path, data, machine, names...); err != nil {
 			return nil, err
 		}
 	}

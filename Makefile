@@ -2248,8 +2248,16 @@ test-attest:
 	cd server && $(GO_ENV) $(GO) vet -tags tpmsim,attest ./...
 	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim ./internal/... ./cmd/...
 	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest -run 'Attest|TLS' .
+	cd server && $(GO_ENV) $(GO) vet -tags attest,nofetch,nocvm . ./internal/attest
+	cd server && $(GO_ENV) $(GO) test -count=1 -tags attest,nofetch,nocvm .
 
-test-server: $(A64_TARGET) $(WORKER_DEP)
+# test-server-images: the unit tests of the server as each kind of image has it (the tags are the
+# Dockerfile's and scripts/gpu/container.sh's; server/README.md, "What an image's server leaves out")
+.PHONY: test-server-images
+test-server-images:
+	cd server && for t in nofetch gpu gpu,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO) test -count=1 -tags $$t . || exit 1; done
+
+test-server: $(A64_TARGET) $(WORKER_DEP) test-server-images
 	cd server && $(GO_ENV) $(GO) vet ./...
 	cd server && ASMLLM_ENGINE=$(abspath $(A64_TARGET)) ASMLLM_MODEL=$(abspath $(WORKER_MODELS))/synth-s1-v2.asmbin \
 		ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
@@ -2287,7 +2295,7 @@ test-real-models:
 	$(MAKE) test-arch-tok-$(REAL_ARCH)
 	$(MAKE) test-server-arch-$(REAL_ARCH)
 
-test-server-x86: $(TARGET) $(WORKER_DEP)
+test-server-x86: $(TARGET) $(WORKER_DEP) test-server-images
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	cd server && $(GO_ENV) $(GO) vet ./...
 	cd server && ASMLLM_ENGINE=$(abspath $(TARGET)) ASMLLM_MODEL=$(abspath $(WORKER_MODELS))/synth-s1-v2.asmbin \

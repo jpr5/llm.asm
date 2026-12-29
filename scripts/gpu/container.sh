@@ -3,10 +3,12 @@
 # --form container --gpu FAMILY): an image FROM scratch that drives the GPU
 # itself, through VFIO, with no NVIDIA kernel driver on the host or in it,
 # behind the same front end as the CPU images:
-#   /server               TIE's Go server (server/), built as the CPU server
-#                         image builds it (the same bytes): HTTP, TLS
-#                         (TLS_CERT, TLS_KEY), the bearer token (API_KEY),
-#                         limits, queue, streaming, the model check
+#   /server               TIE's Go server (server/), from the CPU images' source
+#                         and Go version: HTTP, TLS (TLS_CERT, TLS_KEY), the
+#                         bearer token (API_KEY), limits, queue, streaming, the
+#                         model check. Without what only the CPU engines have
+#                         (-tags gpu: Kev and draft models), and in an image
+#                         with its model without the download (nofetch)
 #   /tie-gpu              its engine worker (ENGINE_PATH): TIE's GPU engine
 #                         as a Linux program (scripts/gpu/vfio.sh)
 #   /model/model.gguf     the model, and model.gguf.crc, its check file
@@ -77,9 +79,11 @@ if [ -z "$prog" ]; then
 	prog=$top/build/gpu/vfio/$fam/tie-gpu
 fi
 [ -x "$prog" ] || die "no program $prog (scripts/gpu/vfio.sh $fam)"
-# the Go toolchain of the CPU images (Dockerfile), so /server is their binary
+# the Go toolchain of the CPU images (Dockerfile), and what this server leaves out (server/README.md)
 goimage=$(sed -n 's/^ARG GO_IMAGE=//p' "$top/Dockerfile")
 [ -n "$goimage" ] || die "no GO_IMAGE in $top/Dockerfile"
+tags=gpu
+[ -n "$MODEL_URL" ] || tags=gpu,nofetch
 ctx=$top/build/gpu/container/$fam
 rm -rf "$ctx"
 mkdir -p "$ctx/model" "$ctx/licenses"
@@ -171,14 +175,14 @@ COPY --from=fetchdir --chown=65532:65532 /models /models"
 fi
 cat > "$ctx/Dockerfile" <<EOF
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# the front end: the Dockerfile's frontend stage (ATTEST=0), the same source
+# the front end: as the Dockerfile's frontend stages (ATTEST=0), the same source
 FROM --platform=\$BUILDPLATFORM $goimage AS frontend
 ARG TARGETOS
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src/server
 COPY server/ /src/server/
-RUN GOOS="\$TARGETOS" GOARCH="\$TARGETARCH" go build -trimpath -tags "" -ldflags="-s -w" -o /out/server .
+RUN GOOS="\$TARGETOS" GOARCH="\$TARGETARCH" go build -trimpath -tags "$tags" -ldflags="-s -w" -o /out/server .
 
 $stages
 

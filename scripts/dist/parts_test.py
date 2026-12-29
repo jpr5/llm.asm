@@ -56,7 +56,7 @@ class Parts(unittest.TestCase):
         cls.image("later", "qwen35", version="2.0.0")
         cls.image("other", "qwen35", server=b"another server")
         cls.image("joined", "qwen3", joined=True)
-        cls.image("gpu", "qwen3", gpu=True)
+        cls.image("gpu", "qwen3", gpu=True, server=b"gpu server")
 
     @classmethod
     def tearDownClass(cls):
@@ -115,6 +115,8 @@ class Parts(unittest.TestCase):
 
     def test_gpu(self):
         p = self.run_parts(*self.refs("q3", "gpu"))
+        servers = {x["name"]: x["sha256"] for x in p["parts"] if x["name"].startswith("server") and x["platform"] == "linux/amd64"}
+        self.assertEqual(servers, {n: hashlib.sha256(b + b"amd64").hexdigest() for n, b in (("server", b"server"), ("server-gpu", b"gpu server"))})
         x = [x for x in p["parts"] if x["name"].startswith("gpu")]
         self.assertEqual([(i["name"], i["platform"], i["sha256"]) for i in x], [("gpu-nvidia-linux", "linux/amd64", hashlib.sha256(b"\x7fELF gpu").hexdigest())])
 
@@ -147,8 +149,10 @@ class Parts(unittest.TestCase):
                 f.write(b"\x7fELF gpu")
             self.assertIn("no boot file", self.run_parts("--layout", "DIR/l", "--boot", "arm64=%s/no" % t, *self.refs("q3")))
             p = self.run_parts("--layout", "DIR/l", "--boot", "arm64=%s/a" % t, "--boot", "amd64:qwen3=%s/b" % t, "--boot", "amd64:qwen35:attest=%s/a" % t,
-                               "--boot", "gpu-nvidia-linux=%s/gpu" % t, "--boot", "gpu-nvidia-ad10x:disk=%s/b" % t,
+                               "--boot", "gpu-nvidia-linux=%s/gpu" % t, "--boot", "gpu-nvidia-ad10x:disk=%s/b" % t, "--boot", "server-gpu=%s/gpu" % t,
                                *self.refs("q3", "q35"))
+        gpu = [x for x in p["parts"] if x["name"] == "server-gpu"]
+        self.assertEqual([(x["platform"], x["sha256"]) for x in gpu], [("linux/amd64", hashlib.sha256(b"\x7fELF gpu").hexdigest())])
         boots = {(x["name"], x["platform"], x.get("arch")): x for x in p["parts"] if x["name"].startswith("boot")}
         self.assertEqual(set(boots), {("boot", "linux/arm64", "qwen3"), ("boot", "linux/arm64", "qwen35"), ("boot", "linux/amd64", "qwen3"),
                                       ("boot-attest", "linux/amd64", "qwen35"), ("boot-gpu-nvidia-ad10x", "linux/amd64", None)})
@@ -210,6 +214,9 @@ class Parts(unittest.TestCase):
         self.assertEqual(rows([{"row": "qwen3-0.6b-q8_0", "kind": "eval"}] + s + [p]),
                          ["r/n:server-qwen3-4b-q4_k_m-v1.2.3", "r/n:server-kev-4b-q8_0-v1.2.3", "r/n:server-qwen3-4b-q4_k_m-v1.2.3-attest"])
         self.assertEqual(rows(s + [p], "a b")[-1], "r/n:gpu-a-v1.2.3")
+        # the server of an image that downloads its model is another one
+        self.assertEqual(rows([{"row": "gpt-oss-20b-mxfp4", "kind": "server"}] + s, "gpt-oss-20b-mxfp4 qwen3-4b-q4_k_m"),
+                         ["r/n:server-qwen3-4b-q4_k_m-v1.2.3", "r/n:server-kev-4b-q8_0-v1.2.3", "r/n:gpu-qwen3-4b-q4_k_m-v1.2.3"])
         self.assertIn("no server image of each engine build", rows(s[:2]))
 
 

@@ -24,6 +24,7 @@ model's image is deleted. Only there are the boot files of the images without an
   --boot amd64:qwen3=build/x86/bm/nitro-tls-asmllm/BOOTX64.EFI
   --boot amd64:qwen35=build/x86/bm/nitro-tls-asmllm-qwen35/BOOTX64.EFI
   --boot gpu-nvidia-linux=build/gpu/vfio/nvidia-linux/tie-gpu     no boot file: the GPU container's program
+  --boot server-gpu=FILE     no boot file either: that container's server, where there is no published container to take it from
   --boot amd64:qwen3:attest=build/x86/bm/tls-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
   --boot gpu-nvidia-ga10x:disk=build/gpu/bm/nvidia-ga10x-https/BOOTX64.EFI     a GPU's (and nvidia-ad10x, nvidia-gb20x)
   --boot firmware-nvidia=build/gpu/firmware/VERSION     what those load into the GPU: NVIDIA's file, unmodified,
@@ -104,9 +105,9 @@ def image(ref):
                     for f in t:
                         if f.name.lstrip("./") == "licenses/BUILD.JSON":
                             build = json.load(t.extractfile(f))
-        if family and set(found) == {"tie-gpu", "server"}:      # a GPU container: the same server, and the GPU's program
+        if family and set(found) == {"tie-gpu", "server"}:      # a GPU container: its own server, and the GPU's program
             parts.append(dict({"name": "gpu-" + family, "platform": platform}, **found["tie-gpu"]))
-            parts.append(dict({"name": "server", "platform": platform}, **found["server"]))
+            parts.append(dict({"name": "server-gpu", "platform": platform}, **found["server"]))
             continue
         if set(found) != {"asm-llm", "server"} or not build:
             raise Refused("%s, %s: no engine, server and BUILD.JSON, each in its own layer" % (ref, platform))
@@ -158,10 +159,10 @@ def firmware(folder, repository):
 
 def boot(spec, repository):
     """The parts and the layer of a boot file: [part, ...], the layer's bytes."""
-    gpu = re.fullmatch(r"(gpu-nvidia-linux)=(.+)", spec)
+    gpu = re.fullmatch(r"(gpu-nvidia-linux|server-gpu)=(.+)", spec)
     if gpu:
         with open(gpu[2], "rb") as f:
-            part, b = made_here("tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
+            part, b = made_here("server" if gpu[1] == "server-gpu" else "tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
         return [dict(part, name=gpu[1], platform="linux/amd64")], b
     disk = re.fullmatch(r"gpu-(nvidia-(?:ga10x|ad10x|gb20x)):disk=(.+)", spec)
     if disk:
@@ -174,7 +175,7 @@ def boot(spec, repository):
     m = re.fullmatch(r"(arm64|amd64:(qwen3|qwen35)(:attest)?)=(.+)", spec)
     if not m:
         raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE, amd64:BUILD:attest=FILE, "
-                      "gpu-nvidia-linux=FILE, gpu-FAMILY:disk=FILE or firmware-nvidia=FOLDER" % spec)
+                      "gpu-nvidia-linux=FILE, server-gpu=FILE, gpu-FAMILY:disk=FILE or firmware-nvidia=FOLDER" % spec)
     machine = m[1].split(":")[0]
     with open(m[4], "rb") as f:
         part, b = made_here({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine], f.read(), b"MZ", 0o644, repository, m[4])
@@ -225,13 +226,15 @@ def rows(matrix, repo, version, gpu_rows=""):
     out = {}
     for x in json.loads(matrix):
         r = table[x["row"]]
-        if x["kind"] == "server" and r["platforms"].count(",") == 1:
+        # (tie build puts the model into its images: the server of one that downloads it has code for that)
+        if x["kind"] == "server" and r["platforms"].count(",") == 1 and r["kind"] != "fetch":
             out.setdefault((bool(x.get("attest")), r["arch"]), "%s:server-%s-v%s%s" % (repo, x["row"], version, x.get("attest", "")))
     if (False, "qwen3") not in out or (False, "qwen35") not in out:
         raise Refused("the release has no server image of each engine build")
-    # the server and the GPU program are the same whatever the model
+    # the server and the GPU program are the same whatever the model, if it is in the image
     attest = [out[k] for k in sorted(out) if k[0]][:1]
-    return [out[False, "qwen3"], out[False, "qwen35"]] + attest + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu_rows.split()[:1]]
+    gpu = sorted(gpu_rows.split(), key=lambda r: table.get(r, {}).get("kind") == "fetch")[:1]
+    return [out[False, "qwen3"], out[False, "qwen35"]] + attest + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu]
 
 
 def main():

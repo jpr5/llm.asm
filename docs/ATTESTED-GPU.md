@@ -62,7 +62,7 @@ The check prints three warnings about this.  [All the details](ATTESTATION.md#on
 **You don't have to take `tie`'s word for what the image has to prove.**  The release has that as a signed file of its own.  Here it's for an L4 or L40S; for an A10G write `ga10x`, for a Blackwell card `gb20x`:
 
 ```bash
-V=v0.9.1                                              # as "tie version" says it
+V=v0.9.2                                              # as "tie version" says it
 N=tie-qwen3-4b-q4_k_m-$V-amd64-nvidia-ad10x.img.expect.json
 curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$N{,.sigstore.json}
 cosign verify-blob --bundle $N.sigstore.json $N \

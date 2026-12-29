@@ -541,8 +541,13 @@ receipts.
 
 An independent audit of the whole project is in progress: the servers, the engines, `tie`, attestation, the way a release
 is made, and the tools in the source.  v0.9.1 fixes the faults that its interim report of December 28, 2026 showed in
-v0.9.0 and earlier, or this page names them as limits.  The [changelog](../CHANGELOG.md) says what each one was and whom
+v0.9.0 and earlier, or this page names them as limits.  v0.9.2 does the same for what was found after that, in v0.9.1
+and earlier.  The [changelog](../CHANGELOG.md) says what each one was and whom
 it concerns.  The report covers a part of the source so far, and more may follow.
+
+One limit that is known and still open: a damaged model file with a weight that isn't a finite number can give an ordinary
+answer instead of an error, and not the same one on x86-64 and ARM64, if that weight goes into a gate (Muse Glimmer and
+Qwen4).  It reads and writes no memory that it shouldn't.  A file that has its publisher's SHA-256 isn't damaged.
 
 Our own second review, begun on December 23, 2026, looks for the same kinds
 of holes in everything that came in after the audit, and in the places the audit

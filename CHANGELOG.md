@@ -2,7 +2,7 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## v0.9.2
+## v0.9.2 (December 29, 2026)
 
 **Before you upgrade**
 - **Answers can be longer.**  A request without `max_tokens` gets up to 4,096 tokens; it was 512.  `DEFAULT_MAX_TOKENS=512`, or `max_tokens=512` in `LLM.CFG`, brings the old length back.

@@ -261,6 +261,8 @@ jobs:
           - { what: the containers' engine, make: test-gpu-hostile-files HOSTILE_PART=null }
           - { what: the tracing driver, make: test-gpu-hostile-files HOSTILE_PART=trace }
           - { what: the ARM64 engine, make: test-gpu-hostile-nv }
+          - { what: every number in turn, make: test-readers-gpu }
+          - { what: every number in turn on the ARM64 engine, make: test-readers-nv }
     # (no changes at random here: they are the nightly run's)
     steps:
       - uses: actions/checkout@v7

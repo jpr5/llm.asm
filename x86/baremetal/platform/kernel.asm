@@ -44,7 +44,7 @@ extern attest_late
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
 global plat_reset, plat_reset_raw
-global cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
+global acpi_s5, cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
 
 ; ----------------------------------------------------------------------------
 ; kernel_main: entered from efi_entry right after ExitBootServices, still on
@@ -700,10 +700,10 @@ acpi_s5:
     mov     r12d, [rbx + 64]            ; PM1a_CNT_BLK
     test    r12d, r12d
     jz      .r
-    mov     rsi, [rbx + 140]            ; X_DSDT
-    cmp     dword [rbx + 4], 148
-    jae     .xd
     xor     esi, esi
+    cmp     dword [rbx + 4], 148
+    jb      .xd
+    mov     rsi, [rbx + 140]            ; X_DSDT
 .xd:
     test    rsi, rsi
     jnz     .dsdt
@@ -734,7 +734,8 @@ acpi_s5:
 .dsdt1:
 %endif
     mov     ecx, [rsi + 4]
-    lea     rdx, [rsi + rcx - 8]        ; end of the scan
+    lea     r8, [rsi + rcx]             ; end of the table
+    lea     rdx, [r8 - 7]               ; and of the scan
     add     rsi, 36
 .scan:
     cmp     rsi, rdx
@@ -750,10 +751,15 @@ acpi_s5:
     movzx   eax, byte [rsi + 5]         ; PkgLength: 1 byte, or more (bits 7..6)
     shr     eax, 6
     lea     rsi, [rsi + rax + 7]        ; past PkgLength and NumElements
+    cmp     rsi, r8
+    jae     .r
     movzx   eax, byte [rsi]
     cmp     eax, 0x0A                   ; BytePrefix
     jne     .typ
-    movzx   eax, byte [rsi + 1]
+    inc     rsi
+    cmp     rsi, r8
+    jae     .r
+    movzx   eax, byte [rsi]
 .typ:
     and     eax, 7
     shl     eax, 10

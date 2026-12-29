@@ -31,11 +31,37 @@ acpi_find:
         ldr     w13, [x12]
         cmp     w13, w0
         b.ne    1b
+        ADRL    x9, acpi_least
+2:      ldp     w10, w11, [x9], #8
+        cmp     w10, w0
+        ccmp    w10, #0, #4, ne
+        b.ne    2b
+        ldr     w13, [x12, #4]
+        cmp     w13, w11
+        b.lo    3f
         mov     x0, x12
         ret
 3:      mov     x0, #0
         ret
         .size acpi_find, . - acpi_find
+
+        .section .rodata
+        .balign 4
+acpi_least:                                     // signature, bytes
+        .ascii  "FACP"
+        .word   116                             // (the first version's)
+        .ascii  "APIC"
+        .word   44
+        .ascii  "MCFG"
+        .word   60
+        .ascii  "SPCR"
+        .word   52
+        .ascii  "IORT"
+        .word   48
+        .ascii  "TPM2"
+        .word   52
+        .word   0, 36
+        .text
 
 // acpi_google() -> x0 = 1 on a Google Cloud machine (OEM id "Google" in the
 // FADT), else 0. Clobbers x9-x14.

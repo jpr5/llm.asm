@@ -70,10 +70,35 @@ acpi_find:
     jz      .next
     cmp     [rax], edi
     jne     .next
+    lea     rcx, [rel acpi_least]
+.least:
+    mov     edx, [rcx + 4]
+    cmp     [rcx], edi
+    je      .long
+    cmp     dword [rcx], 0
+    je      .long
+    add     rcx, 8
+    jmp     .least
+.long:
+    cmp     [rax + 4], edx
+    jb      .none
     ret
 .none:
     xor     eax, eax
     ret
+
+section .rodata
+align 4
+acpi_least:                             ; signature, bytes
+    dd      'FACP', 116                 ; (the first version's)
+    dd      'APIC', 44
+    dd      'MCFG', 60
+    dd      'HPET', 56
+    dd      'SPCR', 52
+    dd      'TPM2', 52
+    dd      'CCEL', 56
+    dd      0, 36
+section .text
 
 ; acpi_google() -> rax = 1 on a Google Cloud machine (OEM id "Google" in the
 ; FADT), else 0. Clobbers as acpi_find, and edi.

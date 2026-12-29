@@ -137,12 +137,12 @@ static u32 sig4(const char *s) { u32 v; memcpy(&v, s, 4); return v; }
 /* an RSDP, its XSDT and one table of each kind */
 static void tables(void) {
 	static const char *names[] = {"MCFG", "HPET", "SPCR", "APIC", "FACP"};
-	static _Alignas(8) u8 rsdp[40], xsdt[36 + 5 * 8], t[5][64];
-	u32 len = sizeof xsdt;
+	static _Alignas(8) u8 rsdp[40], xsdt[36 + 5 * 8], t[5][276];
+	u32 len = sizeof xsdt, whole = sizeof *t;
 	u64 at = (u64)xsdt;
 	rsdp[15] = 2, memcpy(rsdp + 24, &at, 8), memcpy(xsdt + 4, &len, 4);
 	for (int i = 0; i < 5; i++)
-		memcpy(t[i], names[i], 4), at = (u64)t[i], memcpy(xsdt + 36 + 8 * i, &at, 8);
+		memcpy(t[i], names[i], 4), memcpy(t[i] + 4, &whole, 4), at = (u64)t[i], memcpy(xsdt + 36 + 8 * i, &at, 8);
 	g_rsdp = rsdp;
 	for (int vm = 0; vm < 4; vm++) {
 		g_tdx = vm == 1, g_cvm_iso = vm == 2, g_sev = vm == 3;

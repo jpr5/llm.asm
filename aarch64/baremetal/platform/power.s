@@ -184,6 +184,7 @@ pin_class:
         add     x25, x24, #40
         cmp     x25, x20
         csel    x25, x25, x20, lo
+        sub     x25, x25, #1                    // and the byte behind the pattern
         mov     x0, x24
         mov     x1, x25
         ADRL    x2, s_pnp
@@ -272,7 +273,7 @@ scan_table:
         add     x22, x21, #2048
         cmp     x22, x20
         csel    x22, x22, x20, lo
-        sub     x22, x22, #24                   // room for a GpioInt up to its pin
+        sub     x22, x22, #25                   // room for a GpioInt up to its pin
         mov     x24, x21
 1:      cmp     x24, x22                        // Memory32Fixed: 86 09 00 rw base length
         b.hi    .Lst_none

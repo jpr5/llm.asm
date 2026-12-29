@@ -103,10 +103,15 @@ cpu_discover:
     ja      .end
     movzx   eax, byte [r15]             ; type
     movzx   ecx, byte [r15 + 1]         ; length
-    test    ecx, ecx
-    jz      .end
+    cmp     ecx, 2
+    jb      .end
+    lea     rdx, [r15 + rcx]
+    cmp     rdx, r14                    ; all of it in the table
+    ja      .end
     cmp     eax, 0                      ; processor local APIC
     jne     .x2
+    cmp     ecx, 8
+    jb      .next
     test    byte [r15 + 4], 1           ; enabled
     jz      .next
     movzx   edx, byte [r15 + 3]
@@ -114,6 +119,8 @@ cpu_discover:
 .x2:
     cmp     eax, 9                      ; processor local x2APIC
     jne     .next
+    cmp     ecx, 16
+    jb      .next
     test    byte [r15 + 8], 1
     jz      .next
     mov     edx, [r15 + 4]

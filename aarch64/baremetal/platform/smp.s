@@ -58,6 +58,9 @@ cpu_discover:
         movk    w0, #0x5043, lsl #16            // "FACP"
         bl      acpi_find
         cbz     x0, 9f
+        ldr     w9, [x0, #4]
+        cmp     w9, #131
+        b.lo    9f
         ldrh    w9, [x0, #129]                  // ARM boot architecture flags
         tbz     w9, #0, 9f                      // no PSCI: single core
         ubfx    w9, w9, #1, #1                  // 1 = HVC
@@ -78,9 +81,15 @@ cpu_discover:
         b.hi    8f
         ldrb    w12, [x10]                      // type
         ldrb    w13, [x10, #1]                  // length
-        cbz     w13, 8f
+        cmp     w13, #2
+        b.lo    8f
+        add     x14, x10, x13
+        cmp     x14, x9                         // all of it in the table
+        b.hi    8f
         cmp     w12, #0x0B                      // GICC
         b.ne    2f
+        cmp     w13, #76                        // up to its MPIDR
+        b.lo    2f
         ldr     w14, [x10, #12]                 // flags
         tbz     w14, #0, 2f                     // not enabled
         ldr     x14, [x10, #68]                 // MPIDR

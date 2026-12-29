@@ -1524,7 +1524,7 @@ rows are adjacent in device memory.
 
 `runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Two
 programs use it, for the architectures in `s_sl_archs`: `tieops MODEL slots START P FILE [START P FILE ..]`, and the container's worker when it's started with `--slots N` (`gpu/bm/many.inc`, below).
-The container asks for one slot, so it still runs one request at a time.
+The container asks for four slots (`SLOTS`) with the models that a card has run so: Qwen3's dense ones, gpt-oss-20b, Gemma 4 12B and 26B-A4B (`gpuSlots`).  With the others it asks for one.  A card without such passes has one.
 
 - The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
 - An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request: on its rows, on its part of the caches (`g_st_bytes` apart), and with a
@@ -1564,11 +1564,13 @@ choice of rows made by their number, and has to find that; and it asks for passe
 `make fuzz-gpu-slots` does it at random, for every family: requests that come, write and end at any pass, and take each other's places (`TIE_SLOTS`), with what the last one left there or without (`X:FILE`, whose prompt it is).
 
 `gpu/bm/many.inc` keeps a record for each slot: its prompt, how much of it is read, who chooses its tokens, its counts.  `many_step` sends what each request chose, ends those that are done and runs one pass.
+A prompt that still has more than 64 tokens while others write is read in turns: the prompt alone, 512 tokens (in fast mode a whole chunk, up to 2,048), then one pass for those who write.  They wait for that long, and
+nobody waits behind a prompt that is read 64 tokens at a time.  A shorter rest is a piece beside them.
 The worker looks for frames between two passes, so a request comes, or is cancelled, within one pass.  A SCORE or a POINT runs alone, when no slot has a request; else it gets ERROR 13, as a GENERATE for a busy slot does.
 When a pass fails, each request in it ends with ERROR 16.
-Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in pieces.  In fast mode only whole chunks count, and a piece is none.
+Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in turns or in pieces.  In fast mode only whole chunks count, and a piece is none.
 Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
-`make test-gpu-slots-worker` checks the frames without a GPU.
+`make test-gpu-slots-worker` checks the frames without a GPU, `make test-gpu-slots-again` that no submit starts a launch twice, also when a prompt was read alone between two runs of the same graph.
 
 #### Fast mode beside others
 
@@ -1631,8 +1633,8 @@ asked for, the console says why: they are the model file's own (`gpu engine: ctx
 context that there is.  `sh scripts/gpu/test_receipt.sh ctx` holds the image to the container under QEMU, without a GPU.
 
 With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
-recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
-says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
+recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 8,192, or for as many as
+the model has or `CTX_LEN` asks for, there are fewer slots, and the engine says how many (`sl_floor`, `sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
 
 #### Contexts that ran
 

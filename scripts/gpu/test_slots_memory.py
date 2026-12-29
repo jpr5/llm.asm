@@ -5,7 +5,7 @@ Every request has caches and a recurrent layer's states of its own, so with N sl
 (prog.asm size_context) has to be the largest of which N fit.  For files with the layers and widths of real models, few
 expert or feed-forward weights and zeros for all of them: tieops with no GPU behind it, on a card said to have so much free
 memory (TIE_FREE_MB), runs a pass of 1, 4, 8 and 16 requests.  What it allocates, start to end, has to fit, also what the first
-pass adds; and little of the card may stay unused while the context is shorter than it could be.  When not all of them fit with 2,048
+pass adds; and little of the card may stay unused while the context is shorter than it could be.  When not all of them fit with 8,192
 tokens each, the engine has fewer slots and says how many.
 
 A context that was asked for (TIE_CTX_LEN, as the container passes CTX_LEN on) is made if it fits, with shorter prompt chunks if it has
@@ -158,7 +158,7 @@ def main():
                         ctx = int((re.findall(r"^ops: context (\d+)", t, re.M) or ["0"])[0])
                         # (a file whose own context, or exact mode's kernels, end before the memory does may leave some)
                         least = free * 3 // 4 if ctx < 32768 else 0
-                        ok = rc == 0 and "ops: ready" in t and least <= took <= free and ctx >= 2048 and (not few or refused)
+                        ok = rc == 0 and "ops: ready" in t and least <= took <= free and ctx >= (8192 if (few or k) > 1 else 2048) and (not few or refused)
                         bad += not ok
                         print("%s  %-10s %s %5d MiB free, %2d requests%s: context %6d, %5d MiB%s" % (
                             "ok  " if ok else "FAIL", name, "exact" if exact == "t" else "fast ", free, k, ", but %d fit" % few if few else "", ctx, took,

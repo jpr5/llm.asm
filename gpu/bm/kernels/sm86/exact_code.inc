@@ -94,6 +94,10 @@ pack_code_start:
 %include "exact_delta35.inc"            ; a prompt in exact mode (x_newb, exact_moe_args.inc): the delta rule
 %include "exact_gemml.inc"              ; ... tiles that load whole cache lines
 %include "exact_attnc.inc"              ; ... attention with heads of 256 and 512
+%include "exact_q4i.inc"                ; Qwen4's indexer
+%include "heads_long.inc"               ; ... and fast mode's attention over the cells that it chose
+%include "heads_long256.inc"
+%include "q4_attn.inc"
 %include "exact_elem.inc"               ; ... the quantizer and the gates
 %include "gate120.inc"                  ; ... the shared expert's gate for one token
 %include "moe_fast.inc"                 ; fast mode's own products for gpt-oss (moe_fast_rows.inc)

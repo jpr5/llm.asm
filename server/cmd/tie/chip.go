@@ -206,8 +206,10 @@ func chipModel(path string) (string, error) {
 		return "", err
 	}
 	dest := filepath.Join(cache, filepath.Base(chipModelURL))
-	if st, err := os.Stat(dest); err == nil && st.Size() == chipModelSize {
-		return dest, nil
+	if st, err := os.Stat(dest); err == nil && st.Mode().IsRegular() && st.Size() == chipModelSize {
+		if sum, err := fileSHA256(dest); err == nil && sum == chipModelSHA {
+			return dest, nil
+		}
 	}
 	chipLog("no -m given: downloading Qwen3-1.7B Q4_K_M (%.1f GB) from\n  %s\n  to %s", chipModelSize/1e9, chipModelURL, dest)
 	if err := imagebuild.Download(chipModelURL, chipModelSHA, dest); err != nil {

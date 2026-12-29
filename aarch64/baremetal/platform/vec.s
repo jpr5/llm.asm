@@ -39,7 +39,7 @@
         .equ    W_MAXSEG,       4096
         .equ    W_MAXMARK,      1024
         .equ    BODY_OFF,       4096            // where an embeddings body starts in J_OUT
-        .equ    OUT_LIMIT,      4194304 - 4096 - 1024   // body bytes it may take
+        .equ    OUT_LIMIT,      4194304 - 4096 - 1024   // body bytes it may take; behind them its end without the model's name
 
         // the job (api.s): its kind, then this file's state where a chat job
         // keeps its messages
@@ -1391,7 +1391,14 @@ vec_result:
         ldr     x26, [x22, #V_DIM]
         cmp     x26, x25
         b.hi    .Lvr_bad
-2:      lsl     x9, x26, #4                     // room for the worst case
+2:      ADRL    x9, g_engine_info               // room for the worst case, and for the
+        ldr     x24, [x9, #EI_NAME]             // model's name behind the last vector
+        mov     x0, x24
+        bl      k_strlen
+        mov     x1, x0
+        mov     x0, x24
+        bl      json_room                       // -> x9
+        add     x9, x9, x26, lsl #4
         add     x9, x9, #128
         ldr     x10, [x22, #V_BODY]
         add     x9, x9, x10

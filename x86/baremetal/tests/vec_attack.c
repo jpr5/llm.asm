@@ -8,7 +8,8 @@
  *   - it is refused, or it becomes a job of at most 2048 inputs (1024 documents)
  *     whose list touches no other connection's
  *   - its engine frames fit the 1 MiB the engine reads
- *   - its answer fits the 4 MiB of the answer buffer, or is refused with 413
+ *   - its answer fits the 4 MiB of the answer buffer, or is refused with 413, however
+ *     long the model's name is
  * Of a chat request only the reading: it ends at the queue, which has no place here.
  * Every body that stops early, at any byte, is refused without a look past its end.
  *
@@ -35,7 +36,7 @@ enum { EI_NAME = 0, EI_MAX_TOKENS = 16, EI_VOCAB = 40, EI_EOS = 48, EI_THINK = 8
 #else
        J_VKIND = 312, J_V = 320,
 #endif
-       GR_BUILD = 152, GR_RESULT = 160, WT_SCORED = 0, RX = 1114112, FRAME = 1048576, OUT = 4194304, TEXT = 524288, PAGE = 65536 };
+       GR_BUILD = 152, GR_RESULT = 160, WT_HIDDEN = 0x87, RX = 1114112, FRAME = 1048576, OUT = 4194304, TEXT = 524288, PAGE = 65536 };
 
 _Alignas(64) u8 g_engine_info[256], g_tcbs[MAX_CONN * T_SIZE];
 extern u8 *g_resp, *g_ob;
@@ -142,6 +143,26 @@ static void want(const char *name, int kind, int code) {
 	at = 0;
 }
 
+/* 2048 vectors of n values from the engine, with a model whose name is JSON's longest */
+static void vectors(u32 n, const char *fmt) {
+	static char title[64], name[4096];
+	static u32 payload[4 + 4096];
+	snprintf(title, sizeof title, "%u values a vector, %s, a long name", n, fmt), now = title;
+	memset(name, '<', 4000);
+	const char *was = *(const char **)(g_engine_info + EI_NAME);
+	put("{\"encoding_format\":\""), put(fmt), put("\",\"input\":["), rep("[1],", 2047), put("[1]]}");
+	ask(1, big, at, VIN_MAX), at = 0;
+	*(const char **)(g_engine_info + EI_NAME) = name;
+	u64 (*result)(void *, u32, void *, u32) = (u64 (*)(void *, u32, void *, u32))*(u64 *)((u8 *)job + J_GR + GR_RESULT);
+	V(V_NEXT) = 0, V(V_END) = VIN_MAX;
+	payload[2] = n;
+	for (u32 k = 0; k < n; k++) payload[4 + k] = 0xB8D1B717 + k; /* -1e-4: many digits */
+	for (u32 k = 0; k < VIN_MAX; k++) payload[0] = k, result(job, WT_HIDDEN, payload, 16 + n * 4);
+	vec_finalize((u8 *)job);
+	*(const char **)(g_engine_info + EI_NAME) = was;
+	if (status == 200 ? answer + 4096 > OUT : status != 413) BAD("answer: %d, %llu bytes", status, (unsigned long long)answer);
+}
+
 static u64 seed;
 static u32 rnd(u32 n) {
 	seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
@@ -195,6 +216,12 @@ int main(int argc, char **argv) {
 		want(grow[i].name, 2, 0);
 		if (status != (grow[i].code ? grow[i].code : 200)) BAD("answer %d", status);
 	}
+	int hit = 0, room = 0;
+	for (u32 n = 340; n < 400; n++) vectors(n, "base64"), hit += status == 413, room += status == 200;
+	for (u32 n = 100; n < 260; n += 2) vectors(n, "float"), hit += status == 413, room += status == 200;
+	now = "vectors that just fit, and that just don't";
+	if (!hit || !room) BAD("%d refused, %d answered", hit, room);
+	else printf("ok   %s: %d refused, %d answered\n", now, hit, room);
 	/* what must go on working */
 	put("{\"query\":\"q\",\"documents\":[ {\"text\" : \"one\" , \"id\":[1,{\"a\":2}] }, \"two\" ,{\"k\":null,\"text\":\"3\\u00e9\"} ] ,\"top_n\":2}");
 	want("documents of every form", 2, 0);

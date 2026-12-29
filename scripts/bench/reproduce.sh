@@ -65,11 +65,14 @@ pin() { awk -F'\t' -v n="$1" '$1 == n { print; exit }' "$PINS"; }
 need() {
     miss=
     for t in "$@"; do command -v "$t" >/dev/null 2>&1 || miss="$miss $t"; done
-    [ -z "$miss" ] || die "missing tools:$miss (Debian/Ubuntu: apt-get install build-essential cmake git curl$( [ "$(uname -m)" = x86_64 ] && echo ' nasm'))"
+    [ -z "$miss" ] || die "missing tools:$miss (Debian/Ubuntu: sudo apt-get update && sudo apt-get install build-essential cmake git curl$( [ "$(uname -m)" = x86_64 ] && echo ' nasm'))"
 }
 case $ROUNDS in ''|*[!0-9]*|0) die "ROUNDS must be a positive integer";; esac
 case $NGEN in ''|*[!0-9]*|0) die "NGEN must be a positive integer";; esac
 [ "$(uname -s)" = Linux ] || die "runs on Linux (the engine is a Linux binary); on a Mac use a Linux VM or container"
+
+BUILD_TOOLS="make cmake cc c++ git"
+[ "$(uname -m)" != x86_64 ] || BUILD_TOOLS="$BUILD_TOOLS nasm"
 
 fetch() {
     need git curl
@@ -99,8 +102,7 @@ fetch() {
 }
 
 build() {
-    need make cmake cc c++ git
-    [ "$(uname -m)" = x86_64 ] && need nasm
+    need $BUILD_TOOLS
     say "TIE: make inference"
     (cd "$REPO" && make -j"$JOBS" inference > "$WORK/build-tie.log" 2>&1) || die "TIE build failed, see $WORK/build-tie.log"
     [ -d "$LLAMA/.git" ] || die "llama.cpp not fetched (run: $0 fetch)"
@@ -211,7 +213,7 @@ run() {
                         rc=$5; [ "$prc" = 0 ] || rc=$prc
                         echo "$e,$name,$t,$r,$p,$2,$ptok,$4,$ck,$rc" >> "$RUNS"
                     fi
-                    tail -n 1 "$RUNS" | awk -F, '{ printf "  round %s  t=%-3s %-10s prompt %8s  decode %8s tok/s\n", $4, $3, $1, $5, $6 }'
+                    tail -n 1 "$RUNS" | awk -F, '{ printf "  round %s  t=%-3s %-10s prompt %8s  decode %8s tok/s\n", $4, $3, $1, ($5 == "NA" ? $5 : sprintf("%.2f", $5)), ($6 == "NA" ? $6 : sprintf("%.2f", $6)) }'
                 done
             done
             r=$((r + 1))
@@ -290,6 +292,7 @@ case $STEP in
     fetch) fetch ;;
     build) build ;;
     run) run ;;
-    all) fetch && build && run ;;
+    all) need curl $BUILD_TOOLS   # before the downloads, not after them
+         fetch && build && run ;;
     *) die "usage: $0 [all|fetch|build|run]" ;;
 esac

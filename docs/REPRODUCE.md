@@ -5,11 +5,12 @@ Two scripts let anyone check what we publish on their own machine: `scripts/benc
 ## TIE against llama.cpp
 
 ```bash
+sudo apt-get update && sudo apt-get install build-essential cmake git curl    # Debian or Ubuntu; on x86-64 also nasm
 git clone https://github.com/jpr5/llm.asm && cd llm.asm
 scripts/bench/reproduce.sh
 ```
 
-Needs Linux on ARM64 (ARMv8.2-A with dotprod: Graviton2 or newer, Apple silicon in a Linux VM or container) or x86-64 with AVX2, FMA and F16C; `make`, a C and C++ compiler, `cmake`, `git` and `curl` (Debian/Ubuntu: `apt-get install build-essential cmake git curl`, plus `nasm` on x86-64); about 3 GB of disk. The machine should be otherwise idle.
+Needs Linux on ARM64 (ARMv8.2-A with dotprod: Graviton2 or newer, Apple silicon in a Linux VM or container) or x86-64 with AVX2, FMA and F16C; `make`, a C and C++ compiler, `cmake`, `git` and `curl`, on x86-64 also `nasm`; about 3 GB of disk. The machine should be otherwise idle.
 
 What it does:
 

@@ -29,7 +29,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="/assets/theme.js?v=2"></script>
-<link rel="stylesheet" href="/assets/site.css?v=7">
+<link rel="stylesheet" href="/assets/site.css?v=8">
 <link rel="stylesheet" href="/assets/theme.css?v=3">
 <link rel="stylesheet" href="/assets/header.css?v=1">
 <link rel="stylesheet" href="/assets/field.css?v=2">
@@ -99,7 +99,7 @@
     <p>It only ran on x86 chips. So the first thing I did was write an ARM engine, by hand, in ARM assembly, for the chips in AWS Graviton servers and Apple's Macs. I built it to give the same answers as the original, byte for byte, and it does.</p>
     <p>When two very different chips agree on every byte, you can check an AI's work. And when the whole thing is small enough to read, a security team can review it, which nobody can do with the usual stack of Linux, Python, GPU drivers and a few hundred packages.</p>
     <p>llm.asm proved the engine could be that small. I wanted to find out if it could be something a bank or a hospital would approve.</p>
-    <p>So the two projects went in different directions. <strong>llm.asm goes down into the machine:</strong> a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel. <strong>TIE goes out onto the network:</strong> a model that runs as a service, in your cloud or your containers, that other systems call and your security team signs off on. And it's faster than the most common open source model runners.</p>
+    <p>So the two projects went in different directions. <strong>llm.asm goes down into the machine:</strong> a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel. <strong>TIE goes out onto the network:</strong> a model that runs as a service, in your cloud or your containers, that other systems call and your security team signs off on. And it's faster than llama.cpp on most CPUs and GPUs I measured.</p>
   </div>
 </section>
 
@@ -141,7 +141,7 @@
       </div>
       <div>
         <dt>Cloud images with no operating system</dt>
-        <dd>Boot code, network drivers, TCP/IP and a web server for AWS, Azure and Google Cloud. With the engine, the CPU image is under 50,000 lines.</dd>
+        <dd>Boot code, network drivers, TCP/IP and a web server for AWS, Azure and Google Cloud. With the engine, the CPU image is about 160,000 lines, HTTPS included.</dd>
       </div>
       <div>
         <dt>A server your apps already know how to call</dt>

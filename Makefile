@@ -4611,6 +4611,13 @@ test-gpu-load-barriers:
 test-gpu-iq4:
 	$(PYTHON) tests/exact/gpu/test_recode.py
 	$(PYTHON) tests/exact/gpu/test_iq4.py
+# Files whose widths, offsets and tensors stand to each other as no released model's do: each launch of theirs reads
+# and writes inside its buffers, or the file is refused
+.PHONY: test-gpu-widths
+test-gpu-widths:
+	sh scripts/gpu/ops.sh > /dev/null
+	TRACE_DATA=1 TRACE_GUARD=1 CARD=l4 sh scripts/gpu/trace/link.sh ops build/gpu/tieops-guard
+	$(PYTHON) tests/exact/gpu/test_widths.py build/gpu/tieops-guard
 # The IQ4_XS expert gates and ups of the sm86 pack (Qwen4's UD-IQ4_XS files):
 # upstream's few-row and grouped kernels on the SASS emulator, launched as the
 # pack launches them, against NumPy (needs nasm, make, python3 with numpy)

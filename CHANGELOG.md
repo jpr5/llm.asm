@@ -7,6 +7,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Before you upgrade**
 - **NVIDIA's Blackwell cards other than the RTX PRO 4500 refuse Qwen4-35B-A3B now,** because it hasn't run on one.  Fast mode started there before.  `TIE_FAST=t` starts it for a test ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 
+**Security**
+- **A made-up or damaged file of a Qwen3-MoE, Qwen3.5, Qwen3.6 or Qwen4 model can't make the NVIDIA engine read or write outside its buffers any more, and an answer can't contain what an earlier request left on the GPU.**  A file whose sizes contradict each other is refused, and of Qwen4's second file only the table is read.  No released model is such a file, and their answers stay the same.  It concerns you if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
+- A GPU in confidential mode, which is in no release yet, starts its work only when the data for it has arrived, by an order on the card itself ([docs](docs/GPU-CC.md#starting-work)).
+
 **New**
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, with a context of 2,048 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
@@ -20,6 +24,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   too ([docs](docs/GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
 
 **Fixed**
+- The NVIDIA and AMD engines leave out the soft cap on the logits for a Gemma 4 or Muse Glimmer file that has none.  Before, they applied one of 0.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 
 ## v0.9.1 (December 28, 2026)

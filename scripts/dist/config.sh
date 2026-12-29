@@ -270,7 +270,8 @@ safe() { printf '%s' "$1" | tr 'A-Z._' 'a-z--' | tr -cd 'a-z0-9-'; }
 # in the image), metadata=off without a token (the API would be open to
 # whoever reaches the port), metadata_addr= (a test setting). An image whose
 # LLM.CFG cannot be read is refused too. CR counts as a line end, as in
-# platform/cfg.s.
+# platform/cfg.s. And so is one with anything but zeros where no file is: an
+# earlier LLM.CFG with a token could be there (fat-rest.py).
 cfg_gate() {
 	: "${VISIBILITY:=public}"
 	_raw=$(MTOOLS_SKIP_CHECK=1 mtype -i "$1@@1048576" ::/LLM.CFG 2>/dev/null) || die "$1: cannot read LLM.CFG (mtools)"
@@ -283,6 +284,9 @@ cfg_gate() {
 	fi
 	if printf '%s\n' "$_cfg" | grep -q '^metadata_addr='; then
 		[ "$VISIBILITY" = private ] || die "$1 has metadata_addr= in LLM.CFG (a test setting): not made public"
+	fi
+	if [ "$VISIBILITY" = public ]; then
+		python3 "$DIST/fat-rest.py" check "$1" || die "$1 has more on its disk than its files, an earlier LLM.CFG perhaps: not made public. Build it again, or clear it (fat-rest.py clear)"
 	fi
 	if printf '%s\n' "$_cfg" | grep -q '^trace=1'; then say "# note: LLM.CFG has trace=1 (verbose console)"; fi
 	return 0

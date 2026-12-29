@@ -1360,6 +1360,7 @@ EOF
 	check "publish-aws GPU: left private" calls_lack "Group=all"
 	# a changed licence on the image: refused before anything
 	printf 'changed\n' > "$T/lic"; mcopy -o -i "$GI@@1M" "$T/lic" ::/NVIDIA/LICENSE.txt
+	python3 "$D/fat-rest.py" clear "$GI"
 	(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
 	: > "$STUB/calls"; runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: changed NVIDIA licence: refused" rc_not0
@@ -1429,6 +1430,48 @@ EOF
 	check "raw-image, private: an empty first line in the token's file: refused" rc_not0
 	reset; ri STEPS=build BAKE_TOKEN=yes TOKEN_FILE="$T/token" EXTRA_CFG="$(printf 'ctx=1\rtoken=')"
 	check "raw-image, private: a second token by EXTRA_CFG: refused" rc_not0
+
+	# --- set-config.sh, fat-rest.py: a token that is taken out is gone from the disk --------------------------------
+	SC="$T/sc.img"
+	sc() { runs sh "$D/set-config.sh" "$SC" "$@"; }
+	sc_cfg() { MTOOLS_SKIP_CHECK=1 mtype -i "$SC@@1048576" ::/LLM.CFG; }
+	mkimg sc.img token=old-s3cret-one
+	check "fat-rest: an image as it is made has nothing beside its files" python3 "$D/fat-rest.py" check "$SC"
+	sc --no-token
+	check "set-config --no-token: no token= in LLM.CFG" sh -c "[ $_rc -eq 0 ] && ! MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -q token"
+	check "set-config --no-token: nor anywhere else in the image" sh -c "! grep -aq old-s3cret-one '$SC'"
+	check "set-config --no-token: LLM.CFG has the rest" [ "$(sc_cfg | tr '\n' ' ')" = "mode=server model=MODEL.BIN port=8080 name=qwen3-0.6b " ]
+	echo new-s3cret-two > "$T/token.new"
+	mkimg sc.img token=old-s3cret-one; sc --token-file "$T/token.new" threads=8
+	check "set-config --token-file: the new one, and the old one nowhere" sh -c "[ $_rc -eq 0 ] && grep -aq new-s3cret-two '$SC' && ! grep -aq old-s3cret-one '$SC'"
+	check "set-config --token-file: neither is shown" sh -c "! grep -q 's3cret' '$T/out'"
+	check "fat-rest: nothing left after set-config" python3 "$D/fat-rest.py" check "$SC"
+	# edited by hand, with mtools alone: the gate sees what is left, and says nothing of what it is
+	mkimg by-hand.img token=old-s3cret-one; sed '/^token=/d' "$T/llm.cfg" > "$T/llm.new"
+	MTOOLS_SKIP_CHECK=1 mdel -i "$T/by-hand.img@@1048576" ::/LLM.CFG; head -c 300000 /dev/zero > "$T/zeros"
+	MTOOLS_SKIP_CHECK=1 mcopy -i "$T/by-hand.img@@1048576" "$T/llm.new" ::/LLM.CFG
+	if grep -aq old-s3cret-one "$T/by-hand.img"; then :; else      # (mtools took the same place: then in another)
+		mkimg by-hand.img; printf old-s3cret-one | dd of="$T/by-hand.img" bs=1 seek=$((30 << 20)) conv=notrunc 2>/dev/null
+	fi
+	(cd "$T" && sha256sum by-hand.img > by-hand.img.sha256)
+	reset; runs env IMG="$T/by-hand.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
+	check "publish: something left in the free space: refused, no aws call, not shown" sh -c "[ $_rc -ne 0 ] && [ ! -s '$STUB/calls' ] && grep -q 'more on its disk than its files' '$T/out' && ! grep -q s3cret '$T/out'"
+	python3 "$D/fat-rest.py" clear "$T/by-hand.img"
+	check "fat-rest clear: gone, and the files are as they were" sh -c "! grep -aq old-s3cret-one '$T/by-hand.img' && MTOOLS_SKIP_CHECK=1 mtype -i '$T/by-hand.img@@1048576' ::/LLM.CFG | grep -q '^mode=server'"
+	# LLM.CFG with CR alone between its lines, as the image reads it, too
+	mkimg sc.img "$(printf 'trace=0\rtoken=old-s3cret-one\rctx=4096')"; sc --dry-run threads=8
+	sc threads=8
+	check "set-config, CR: the token is not shown" sh -c "[ $_rc -eq 0 ] && ! grep -q s3cret '$T/out'"
+	check "set-config, CR: it stays, a line of its own" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -qx token=old-s3cret-one"
+	sc --no-token
+	check "set-config, CR, --no-token: gone, and only that" sh -c "[ $_rc -eq 0 ] && ! grep -aq s3cret '$SC' && MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -qx ctx=4096"
+	mkimg sc.img "$(printf 'trace=0\r')" "$(printf 'token=old-s3cret-one\r')"; sc --token-file "$T/token.new"
+	check "set-config, CR LF: replaced, no empty lines" sh -c "[ $_rc -eq 0 ] && ! grep -aq old-s3cret '$SC' && [ \$(MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -c .) = 6 ] && ! MTOOLS_SKIP_CHECK=1 mtype -i '$SC@@1048576' ::/LLM.CFG | grep -q '^\$'"
+	mkimg sc.img "# token=old-s3cret-one"; sc threads=8
+	check "set-config: one that is commented out isn't shown either" sh -c "[ $_rc -eq 0 ] && ! grep -q s3cret '$T/out'"
+	sc --no-token; check "set-config --no-token: and goes, too" sh -c "! grep -aq s3cret '$SC'"
+	mkimg sc.img; cp "$SC" "$T/sc.was"; sc --token-file "$T/token.empty"
+	check "set-config: an empty first line in the token's file: refused, nothing changed" sh -c "[ $_rc -ne 0 ] && cmp -s '$SC' '$T/sc.was'"
 
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"

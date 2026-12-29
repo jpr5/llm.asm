@@ -1735,7 +1735,11 @@ Raw image:
   of the image (`cfg_gate`) and refuse a `token=` line, `metadata=off`
   without a token and `metadata_addr=`. A carriage return counts as a line
   end, as in the image's own parser, and an image whose `LLM.CFG` cannot be
-  read is refused.
+  read is refused. So is one that has anything but zeros where no file is
+  (`fat-rest.py`): that could be an earlier `LLM.CFG`, with its token.
+- A model's name with a control character, a quote or a backslash, and a token
+  file whose first line is empty, make no image: what is asked for with a
+  token has it on a line of its own, or isn't made.
 - The test rigs bake a random token and `trace=1` (with
   `TOKEN_FROM=metadata`: `trace=1` only, the token goes into the user data
   at launch), keep the token in `.state/token` (ignored by git) and, on
@@ -1770,7 +1774,7 @@ with neither it refuses every `/v1/` request
 |---|---|
 | Public image, token in the user data | one released image for everyone: `TIE_TOKEN=...` in a user-data file at launch (`aws ec2 run-instances --user-data file://ud.txt`, `az vm create --user-data ud.txt`, `gcloud compute instances create --metadata-from-file user-data=ud.txt`). A new token is a new instance (or a restart after the user data is changed), not a new image. User data is not a secret store: anyone allowed to read the instance's attributes can read it ([SECURITY.md](SECURITY.md)) |
 | Public image, no user data | `/v1/` refused; only `/healthz` and `/readyz` answer |
-| Private copy with a token | download the released file, verify it, `set-config.sh my.img --token-file FILE`, import it into your own account (`VISIBILITY=private PUBLISH=yes publish-*.sh`, or the cloud's own import). Used when the user data has no `TIE_TOKEN`. The token is in the image: whoever can read the image or its snapshot has it |
+| Private copy with a token | download the released file, verify it, `set-config.sh my.img --token-file FILE`, import it into your own account (`VISIBILITY=private PUBLISH=yes publish-*.sh`, or the cloud's own import). Used when the user data has no `TIE_TOKEN`. The token is in the image: whoever can read the image or its snapshot has it. `set-config.sh` also overwrites what the change leaves on the disk, so an old token is gone from the image. On Azure a private image goes only into a gallery that is shared with nobody |
 | Build your own image | `BAKE_TOKEN=yes TOKEN_FILE=file raw-image.sh ROW`; the same properties |
 | Open on purpose | a private copy with `metadata=off` and no `token=` (`set-config.sh my.img --no-token metadata=off`): anyone inside the allowed network can use it |
 
@@ -1806,6 +1810,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `tie-program.sh MODEL=REF ...` | [the program `tie`](#images-with-attestation-and-the-program-tie): `STEPS="build sign upload"` |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
+| `fat-rest.py check\|clear IMG` | whether a raw image has anything on its disk beside its files, and overwrites it |
+| `ami-ids.sh list\|proved ...` | the ids of a release's AMIs, and whether those very ones answered (`gpu-amis.yml`) |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image, named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made.  With `ATTEST=1` on a confidential VM, and the image has to prove what it runs |

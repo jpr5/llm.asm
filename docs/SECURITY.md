@@ -383,6 +383,11 @@ of its own with a limit on time and, on Linux, memory, never in an image
   timings, memory sizes and a device address. Without a token they are
   open to the network.
 
+**The parts of `00-engine` that TIE doesn't use.**  That folder is llm.asm's GPU engine, unchanged.  TIE takes its GPU
+kernels and drivers.  Its HTTP server (`runtime/http-server`), its own bare-metal network code (`baremetal/net`) and the
+scripts that make its boot media are in no image, container or package of TIE's, and they aren't hardened: don't put them
+on a network.
+
 ## GPU images
 
 The GPU images put another engine behind the same front ends: the
@@ -593,6 +598,9 @@ didn't cover:
 | a Qwen3.5 mixture with so few layers that none keeps a cache, and too large for the larger prompt chunks, ended the GPU containers' engine at the start with a division by zero (not in a release).  Found by the same run.  Test: `make test-gpu-hostile-files` | `gpu/bm/runtime/ops/prog.asm` | fixed |
 | a model file whose sampling limit leaves out the end of text and every token that a grammar allows had both CPU engines, and the GPU engine, which has the same code, go on with a token the grammar refuses; the CPU engines then kept its text in a buffer made for 255 bytes, whatever its length, and wrote past it (`response_format` and `tools`, releases up to v0.9.0; the model file has to be made for it, and we know of none). Test: `worker_test.py --group vocab` with a Qwen3.5 file, `make test-jgram-x86`, `test-jgram-a64` | `shared/pick.inc`, `shared/jgram.asm`, `aarch64/main.s`, `aarch64/jgram.s` | fixed (the request ends with an error, and the grammar refuses a longer token where it keeps the text) |
 | a token whose text is longer than what the no-OS images' CPU engines hand on at once left the request, and every later one, without an answer, while the health routes went on answering (releases up to v0.9.0; the model file has to be made for it, and we know of none). Containers aren't affected. Test: `make test-baremetal-vocab-x86`, `test-baremetal-vocab-a64` | `x86/baremetal/engine/asmllm.asm`, `aarch64/baremetal/engine/asmllm.s` | fixed (more than 64 KiB for one token ends the request with a 500, and the image serves on) |
+| the release took up an image under its version tag by labels that the image has of itself, and signed it (releases up to v0.9.0; we know of no misuse).  Test: `make test-dist` | `scripts/dist/build-push.sh`, `.github/workflows/release.yml`, `gpu-container.yml` | fixed |
+| a disk on its way into an AMI or a Google Cloud image had a name in the bucket that could be guessed, and was not looked at again (releases up to v0.9.0).  Test: `make test-dist`, `TestMachineImage` | `scripts/dist/publish-aws.sh`, `publish-gcp.sh`, `server/internal/imagebuild/ami.go` | fixed |
+| `tie start` and `tie stop` went by the server's name alone (v0.9.0).  Test: `go test ./cmd/tie` | `server/internal/start` | fixed (a number for each start) |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines
 for every family but Gemma 4 above, Inkling 2's and Qwen4's among them, with its tokenizers, merges and list of templates

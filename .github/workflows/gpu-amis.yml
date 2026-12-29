@@ -139,9 +139,10 @@ jobs:
           PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
         run: |
           mkdir -p expect
+          [ -n "$PUBLIC" ] || exit 0
           # shellcheck disable=SC2086
-          [ -z "$PUBLIC" ] || sh scripts/dist/ami-ids.sh list $PUBLIC | tee expect/amis.txt
-          [ -z "$PUBLIC" ] || [ -s expect/amis.txt ]
+          sh scripts/dist/ami-ids.sh list $PUBLIC > expect/amis.txt    # (no pipe: one name that it can't find stops the job here)
+          cat expect/amis.txt
       - name: What the images have to prove
         env:
           GH_TOKEN: ${{ github.token }}

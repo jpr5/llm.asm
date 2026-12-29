@@ -253,6 +253,10 @@ func (t *TPM) run(port string, cc tpm2.TPMCC, r *reader) ([]byte, tpm2.TPMRC) {
 		if t.NV[uint32(pub.NVIndex)] != nil {
 			return nil, tpm2.TPMRCNVDefined
 		}
+		// (after a few power cuts a TPM lets nobody use an index without it for a while)
+		if !pub.Attributes.NoDA {
+			return nil, tpm2.TPMRCAttributes
+		}
 		// a TPM drops zeros at the end of an authorization value
 		t.NV[uint32(pub.NVIndex)] = &Index{pub: *pub, auth: bytes.TrimRight(auth, "\x00"), data: make([]byte, pub.DataSize)}
 		return nil, 0

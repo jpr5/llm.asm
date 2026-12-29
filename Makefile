@@ -2668,7 +2668,7 @@ $(foreach t,echo asmllm-dual,$(eval $(call BM_SIM_RULES,$(t))))
 test-baremetal-nitro-a64: $(BM_BUILD)/tpmsim-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsim-asmllm-dual/BOOTAA64.EFI $(GGUF_DIR)/gguf.json
 	cd server && TIE_ARCH=arm64 TIE_NITRO_CPU_IMAGE=$(abspath $<) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BM_BUILD)/tpmsim-asmllm-dual/BOOTAA64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BM_GGUF_MODELS))) TIE_FW=$(BM_FW) TIE_QEMU="$(BM_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
-		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 60m -tags tpmsim -run '^TestNitro(Image|Engine|PowerCuts)$$' ./internal/attest/verify
 
 # The images with HTTPS, as a release has them: BM_TLS (tls.s) and rustls and HACL* as one object
 # (shared/tls; make tls-sources first, which needs a network).
@@ -4108,7 +4108,7 @@ test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/echo/
 	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/echo/BOOTX64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
 		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
-		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 60m -tags tpmsim -run '^TestNitro(Image|Engine|PowerCuts)$$' ./internal/attest/verify
 # and of the images with HTTPS, over HTTPS; then tie start, verify and stop with one of them
 test-baremetal-tls-nitro-x86: tls-sources $(foreach t,nitro-echo-tls nitro-tls-echo nitro-tls-asmllm,$(BMX_BUILD)/$(t)/BOOTX64.EFI) $(GGUF_DIR)/gguf.json
 	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-echo/BOOTX64.EFI) \

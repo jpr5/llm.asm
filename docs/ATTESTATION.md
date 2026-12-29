@@ -923,6 +923,10 @@ that tool in the image. The server defines a temporary NV index of 5 KB in the T
 with a random password, writes the request into it, sends vendor command
 `0x20000001`, reads the answer and removes the index. A server killed in
 between leaves the index behind (`tpm2_nvundefine` removes it).
+The index has the attribute `no_da`, so a machine that loses its power doesn't count as somebody
+guessing its password. Without it (up to v0.9.1) the TPM locked itself after a few hard stops,
+and there was no evidence until the lock ran out, after about a quarter of an hour on a c7i.large. Nothing is lost by it: the password is
+random, or empty in the images without an operating system, where nobody else reaches the TPM, and the index is gone after one request.
 
 **Verifying**: as for the others, with the platform named:
 

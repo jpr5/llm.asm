@@ -4,8 +4,8 @@
 #   tie-macos-arm64 tie-macos-amd64 tie-linux-amd64 tie-linux-arm64 tie-windows-amd64.exe
 # with tie-SHA256SUMS (sha256sum format) and tie-NOTICE.txt (the licences).
 #   STEPS="build" (default), or any of: build sign upload
-#   MODEL=REF ...  the attesting images `tie start` may run, by their version tag, e.g.
-#                  qwen3-4b=ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v1.2.3-attest.
+#   MODEL=REF ...  the server images that `tie start` may run, by their version tag, e.g.
+#                  qwen3-4b=ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v1.2.3.
 #                  start-images.py reads what each has to prove and it is built
 #                  into the program. With none (and no MACHINES or CONTAINERS) the build is
 #                  refused, unless NO_IMAGES=1

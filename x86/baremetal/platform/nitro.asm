@@ -25,7 +25,9 @@
 
 %define NV_DOC          0x01000000
 %define DOC_MAX         5 * 1024 + 32   ; AWS: 5 KiB, and what the request brings
-%define NV_ATTRS        0x00040004      ; AUTHWRITE AUTHREAD, ordinary
+; AUTHWRITE AUTHREAD NO_DA, ordinary. Without NO_DA the TPM takes each power cut after a request for a wrong
+; password, and after a few of them it lets nobody write there for a while. The password is empty: there is nothing to guess
+%define NV_ATTRS        0x02040004
 %define ALG_SHA512      0x000D
 %define CC_NSM_REQUEST  0x20000001      ; TPM2_VENDOR_AWS_NSM_REQUEST
 %ifdef BM_NITRO_CPU

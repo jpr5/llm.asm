@@ -1,7 +1,7 @@
 // Command server is the HTTP front end for the asm-llm engine: it runs
 // `asm-llm --worker` as a supervised child and serves an OpenAI-compatible
 // chat completions API. Standard library only; built with -tags attest it adds go-tpm
-// and go-sev-guest for attestation (attest.go, off unless TIE_ATTEST=1).
+// and go-sev-guest for attestation (attest.go, on where the machine can prove something).
 package main
 
 import (

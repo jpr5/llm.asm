@@ -75,6 +75,7 @@ type settings struct {
 	token                         string
 	modelURL, modelSHA, modelSize string
 	modelName, ctx                string
+	open                          bool // the evidence without the token, so that a client can check first
 	ignored                       []string
 }
 
@@ -113,6 +114,8 @@ func parseSettings(data string) (settings, error) {
 				return s, errors.New("TIE_MODEL_NAME: 1 to 128 printable characters, no space")
 			}
 			s.modelName = v
+		case "TIE_ATTEST_OPEN":
+			s.open = v == "1"
 		case "TIE_CTX":
 			if n, err := strconv.Atoi(v); v != "auto" && (err != nil || n < 1) {
 				return s, errors.New("TIE_CTX: a number of tokens, or auto")
@@ -175,6 +178,9 @@ func serverEnv(b boot, s settings, fixed []string, model string) ([]string, erro
 		add("TIE_ATTEST", "1")
 		add("ATTEST_PLATFORM", "google-vtpm")
 		add("ATTEST_EVENT_LOG", "/run/tie/boot-log")
+		if s.open {
+			add("ATTEST_OPEN", "1")
+		}
 	}
 	return env, nil
 }

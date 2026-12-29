@@ -61,6 +61,16 @@ func TestServerEnv(t *testing.T) {
 		}
 	}
 	// the model in the image is the one that is used
+	if slices.Contains(env, "ATTEST_OPEN=1") {
+		t.Error("the evidence is open, and nobody asked for that")
+	}
+	for v, want := range map[string]bool{"1": true, "0": false, "yes": false} {
+		o, err := parseSettings("TIE_TOKEN=x\nTIE_ATTEST_OPEN=" + v + "\n")
+		e, _ := serverEnv(boot{gpu: true}, o, nil, "/model/m.gguf")
+		if err != nil || slices.Contains(e, "ATTEST_OPEN=1") != want {
+			t.Errorf("TIE_ATTEST_OPEN=%s: %v %v", v, e, err)
+		}
+	}
 	env, _ = serverEnv(boot{}, s, nil, "/model/m.gguf")
 	if j := strings.Join(env, " "); strings.Contains(j, "MODEL_URL") || strings.Contains(j, "TIE_ATTEST") || !strings.Contains(j, "MODEL_PATH=/model/m.gguf") {
 		t.Error(j)

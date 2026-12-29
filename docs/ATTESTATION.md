@@ -249,10 +249,11 @@ a fresh 32-byte nonce, `GET /v1/attestation`, then every check below, one
 line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;
 `--insecure-tls` accepts a certificate no CA signed (self-signed, in a
-VPC), whose key the attestation then vouches for. The evidence is asked for without the token
-first. Only a server that refuses that, or holds it back for 30 seconds, gets the token before the check, and over https a warning says so
-([`ATTEST_OPEN=1`](#evidence-without-a-token) avoids it). With a certificate that a CA signed for the
-host, the token goes with the first request. `--save DIR` keeps the evidence, the nonce and the
+VPC), whose key the attestation then vouches for. The token doesn't go to such a server
+before its evidence has passed, for [the machine that you named](#whose-machine-it-is). So a server that gives no evidence without the token
+([`ATTEST_OPEN=1`](#evidence-without-a-token) opens it) can only be checked with `--tls-key HEX`, its key (SHA-256 of the
+SubjectPublicKeyInfo) as you know it from the machine itself: a server with another key gets nothing. With a certificate that a CA signed for the
+host, the token goes with the first request. Over plain HTTP it goes to a server that asks for it, and anybody on the way can read it. `--save DIR` keeps the evidence, the nonce and the
 connection's TLS key, which `tie offline --evidence FILE --nonce HEX
 [--tls-key HEX]` checks again later, offline. The same directory is what
 `tie verify --receipt FILE --evidence DIR` checks a signed receipt

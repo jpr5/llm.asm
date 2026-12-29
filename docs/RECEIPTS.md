@@ -87,11 +87,11 @@ tie verify --receipt answer.json --evidence evidence/ --request request.json --m
 
 ### Receipts of the no-OS image
 
-The confidential VM image, and on AWS the ordinary image ([CPU](ATTESTATION.md#on-awss-cpu-instances), [GPU](ATTESTATION.md#on-awss-gpu-instances)), have no key to sign with.  Their receipts are unsigned, but [the hardware can vouch for one](ATTESTATION.md#evidence-for-a-receipt).  On AWS NitroTPM does, and `tie verify` needs `--attest-platform nitrotpm`.  Ask while the image runs.  `PIN` is [the key of its HTTPS](build-your-own.md#https-in-a-disk-without-an-operating-system):
+The confidential VM image, and on AWS the ordinary image ([CPU](ATTESTATION.md#on-awss-cpu-instances), [GPU](ATTESTATION.md#on-awss-gpu-instances)), have no key to sign with.  Their receipts are unsigned, but [the hardware can vouch for one](ATTESTATION.md#evidence-for-a-receipt).  On AWS NitroTPM does, and `tie verify` needs `--attest-platform nitrotpm`.  Ask while the image runs.  `PIN` is [the key of its HTTPS](build-your-own.md#https-in-a-disk-without-an-operating-system), and `KEY` the same in hex, as the image's console shows it.  With `TIE_ATTEST_OPEN=1` in the user data `--machine-id` does in place of `--tls-key`:
 
 ```bash
 curl -sk --pinnedpubkey "sha256//$PIN" https://HOST:8443/v1/chat/completions -H "Authorization: Bearer $TOKEN" --data-binary @request.json > answer.json
-tie verify --attest https://HOST:8443 --insecure-tls --token "$TOKEN" --receipt answer.json --request request.json \
+tie verify --attest https://HOST:8443 --insecure-tls --token "$TOKEN" --tls-key "$KEY" --receipt answer.json --request request.json \
     --manifest BUILD.JSON --efi BOOTX64.EFI --config LLM.CFG --fetch-certs --save evidence/
 tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON --efi BOOTX64.EFI --config LLM.CFG
 ```

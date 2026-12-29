@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -208,7 +210,42 @@ func TestVerifyWithAKnownKey(t *testing.T) {
 		t.Errorf("another key: %v, it got %q", err, got)
 	}
 	got = nil
-	if _, err := verifyWith(args, nil); err == nil || len(got) != 2 || got[0] != "" {
-		t.Errorf("a key that nobody knows is asked without the token first: %v, it got %q", err, got)
+	known := append(slices.Clone(args), "--tls-key", hex.EncodeToString(cl.peer))
+	if _, err := verifyWith(known, nil); err == nil || !strings.Contains(err.Error(), "evidence:") || len(got) != 1 || got[0] != "Bearer secret" {
+		t.Errorf("the key given: %v, it got %q", err, got)
+	}
+	// a key that nobody knows never gets the token
+	for _, more := range [][]string{nil, {"--machine-id", "i-1"}} {
+		got = nil
+		_, err := verifyWith(append(slices.Clone(args), more...), nil)
+		if err == nil || !strings.Contains(err.Error(), "The token was not sent") || slices.ContainsFunc(got, func(a string) bool { return a != "" }) {
+			t.Errorf("%q: %v, it got %q", more, err, got)
+		}
+	}
+}
+
+// A receipt without a signature takes evidence that only the token opens. A server whose own evidence has
+// passed gets it, and one whose evidence doesn't pass, or that isn't the machine that was named, doesn't.
+func TestTokenAfterThePass(t *testing.T) {
+	raw, err := os.ReadFile(testdata + "nitrotpm-evidence.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a := r.Header.Get("Authorization")
+		sent = append(sent, a)
+		if a == "" && r.URL.Query().Has("receipt") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write(raw) // genuine, and somebody else's: made for another nonce, with another key
+	}))
+	defer s.Close()
+	rec := filepath.Join(t.TempDir(), "receipt.json")
+	os.WriteFile(rec, []byte(receiptFor("{}")), 0o644)
+	_, err = verifyWith([]string{"--attest", s.URL, "--insecure-tls", "--token", "secret", "--receipt", rec, "--attest-platform", "nitrotpm", "--machine-id", "i-1"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "its evidence doesn't pass") || len(sent) != 2 || sent[0]+sent[1] != "" {
+		t.Errorf("%v, it got %q", err, sent)
 	}
 }

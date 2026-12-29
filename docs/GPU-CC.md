@@ -428,7 +428,7 @@ server.
 | a read-only system disk | squashfs under dm-verity. One wrong block stops the machine. What changes is in memory |
 | NVIDIA's modules, signed | from Ubuntu's package, signed by Canonical, which Ubuntu's kernel trusts. `cc-image.lock` pins eleven packages by SHA-256, and the kernel and module versions belong together |
 | module loading closed | `kernel.modules_disabled=1` once the network, NVIDIA's two modules and the signature code that they need are in |
-| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME` and `TIE_CTX` from the instance's user data. Any other line is left alone. Without a token nothing starts |
+| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME`, `TIE_CTX` and `TIE_ATTEST_OPEN` from the instance's user data. Any other line is left alone. Without a token nothing starts |
 | the driver's start | NVIDIA's daemon, then a report of the card for a fresh number, checked up to NVIDIA's root, and only then the ready state |
 | a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
 | the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |
@@ -543,8 +543,8 @@ tie verify --attest https://HOST:8443 --insecure-tls --attest-platform google-vt
   --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --fetch-certs --save DIR
 ```
 
-The token comes from `TIE_TOKEN`. **It is sent before the TLS key is checked**, so use one made for the check, or change it when the
-check fails. The command ends with 0 only if no line says `FAIL`. Read the `warn` lines too: they are what the check leaves open.
+The token comes from `TIE_TOKEN`. **This image gives no evidence without it, and `tie` doesn't send it to a server that hasn't been checked.** So give the server's key
+as well, `--tls-key HEX` (it is on the serial console), or put `TIE_ATTEST_OPEN=1` into the user data and name the machine (`--machine-id`). The command ends with 0 only if no line says `FAIL`. Read the `warn` lines too: they are what the check leaves open.
 
 | step | what it proves | what it does not |
 |---|---|---|

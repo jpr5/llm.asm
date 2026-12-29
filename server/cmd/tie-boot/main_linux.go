@@ -14,6 +14,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -405,6 +406,11 @@ func tlsKey() error {
 	if err != nil {
 		return err
 	}
+	pub, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return err
+	}
+	say("tls: the key's SHA-256: %x", sha256.Sum256(pub))
 	priv, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return err

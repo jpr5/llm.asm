@@ -148,18 +148,21 @@ type frameRoom struct {
 
 func frameCostOf(f frame) int { return len(f.payload) + 64 }
 
-// take waits until f fits; false: nobody reads the engine's frames any more.
+// take waits until f fits; false: it doesn't, and nobody reads the engine's frames any more.
 func (r *frameRoom) take(f frame) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.free == nil {
 		r.free = sync.NewCond(&r.mu)
 	}
-	for r.held > 0 && r.held+frameCostOf(f) > maxFramesHeld && !r.gone {
+	for r.held > 0 && r.held+frameCostOf(f) > maxFramesHeld {
+		if r.gone {
+			return false
+		}
 		r.free.Wait()
 	}
 	r.held += frameCostOf(f)
-	return !r.gone
+	return true
 }
 
 func (r *frameRoom) give(f frame) {
@@ -191,10 +194,26 @@ func (p *workerProc) kill() {
 	}
 }
 
-// leave: the worker is out of service, and what it still sends is for nobody.
+// leave: the worker has ended or is out of service. What there is room for can still be read,
+// and nothing waits for room any more.
 func (p *workerProc) leave() {
 	p.left.Do(func() { close(p.gone) })
 	p.room.close()
+}
+
+// pass hands f on; false: there is no room, and nobody makes any.
+func (p *workerProc) pass(to chan<- frame, f frame) bool {
+	select {
+	case to <- f:
+		return true
+	default:
+	}
+	select {
+	case to <- f:
+		return true
+	case <-p.gone:
+		return false
+	}
 }
 
 func (p *workerProc) readLoop() {
@@ -209,12 +228,7 @@ func (p *workerProc) readLoop() {
 			}
 			return
 		}
-		if !p.room.take(f) {
-			return
-		}
-		select {
-		case p.frames <- f:
-		case <-p.gone:
+		if !p.room.take(f) || !p.pass(p.frames, f) {
 			return
 		}
 	}
@@ -232,13 +246,10 @@ func (p *workerProc) dispatch() {
 		if int(f.slot) >= len(p.slotCh) {
 			p.log.Error("engine frame for a slot out of range", "slot", f.slot, "slots", len(p.slotCh))
 			p.kill()
-			for range p.frames {
-			}
+			p.leave()
 			return
 		}
-		select {
-		case p.slotCh[f.slot] <- f:
-		case <-p.gone:
+		if !p.pass(p.slotCh[f.slot], f) {
 			return
 		}
 	}
@@ -580,6 +591,7 @@ func (s *Supervisor) start() (*workerProc, error) {
 		close(p.exited)
 		inW.Close()
 		outR.Close()
+		p.leave()
 		_ = p.proc.Release()
 	}()
 	var lastLine string // valid once errDone is closed

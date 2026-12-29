@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +68,12 @@ func fakeWorker(mode string) {
 	le.PutUint32(ready[16:], 8192)
 	le.PutUint32(ready[32:], 1)
 	send(frameReady, ready)
+	if mode == "flood" { // sends what nobody asked for, and ends
+		for range 200 {
+			send(frameToken, make([]byte, 8))
+		}
+		os.Exit(3)
+	}
 	if mode == "noread" { // hung: never reads its input
 		time.Sleep(time.Hour)
 	}
@@ -584,5 +591,62 @@ func TestSupervisorGivenUpEngineLeavesNothing(t *testing.T) {
 		}
 		r.Close()
 		w.Close()
+	}
+}
+
+// The same for engines that end by themselves, again and again.
+func TestSupervisorEndedEngineLeavesNothing(t *testing.T) {
+	s := newTestSupervisor(t, "flood", time.Second)
+	waitFor(t, "two restarts", func() bool { return s.Restarts() >= 2 })
+	s.Stop()
+	waitFor(t, "the readers to end", func() bool {
+		buf := make([]byte, 1<<20)
+		return !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*workerProc).readLoop")
+	})
+}
+
+// A frame for a slot that doesn't exist ends the engine, and the requests in the other slots
+// hear of it at once, also when the room for frames is used up.
+func TestSupervisorFrameForNoSlot(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	p := &workerProc{stdout: r, frames: make(chan frame, 1), gone: make(chan struct{}), exited: make(chan struct{}),
+		slotCh: []chan frame{make(chan frame, 1)}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	close(p.exited)
+	p.room.held = maxFramesHeld - 100 // one more frame fits
+	for range 2 {
+		w.Write(setSlot(frameBytes(frameToken, make([]byte, 8)), 9))
+	}
+	go p.readLoop()
+	go p.dispatch()
+	select {
+	case _, ok := <-p.slotCh[0]:
+		if ok {
+			t.Fatal("a frame for another slot")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the other slot's request still waits")
+	}
+}
+
+// What an engine wrote before it ended is still there for its request.
+func TestSupervisorLastFramesArrive(t *testing.T) {
+	for range 200 {
+		p := &workerProc{gone: make(chan struct{})}
+		p.leave()
+		to := make(chan frame, 2)
+		f := frame{typ: frameDone, payload: make([]byte, 40)}
+		for range 2 {
+			if !p.room.take(f) || !p.pass(to, f) {
+				t.Fatal("a frame is lost though there is room")
+			}
+		}
+		if p.pass(to, f) {
+			t.Fatal("no room, and it was passed on")
+		}
 	}
 }

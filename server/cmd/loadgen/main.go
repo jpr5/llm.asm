@@ -133,14 +133,24 @@ func newClient(o opts) *client {
 		DialContext:     (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: o.insecure},
 	}
-	return &client{o: o, http: &http.Client{Transport: tr, Timeout: o.timeout}}
+	return &client{o: o, http: &http.Client{Transport: tr, Timeout: o.timeout, CheckRedirect: noRedirect}}
 }
+
+var errRedirect = errors.New("give -url the server itself")
+
+// noRedirect: a redirect could take the token and the prompts to another server, or from
+// https to plain http, and the numbers would be of two servers.
+func noRedirect(r *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("the server redirects to %s: %w", r.URL.Redacted(), errRedirect)
+}
+
+var redirectSaid sync.Once
 
 // ---------------------------------------------------------------- requests
 
 type result struct {
 	start      time.Time
-	outcome    string // ok, queue_full, unavailable, http_4xx, http_5xx, neterr, timeout, aborted, bad_body
+	outcome    string // ok, queue_full, unavailable, http_4xx, http_5xx, redirect, neterr, timeout, aborted, bad_body
 	status     int
 	latency    time.Duration
 	ttfr       time.Duration // stream: time to the first content chunk
@@ -236,6 +246,10 @@ func (c *client) newReq(ctx context.Context, kind string, sh shape) *http.Reques
 }
 
 func classifyErr(err error) string {
+	if errors.Is(err, errRedirect) {
+		redirectSaid.Do(func() { fmt.Fprintf(os.Stderr, "loadgen: %v\n", err) })
+		return "redirect"
+	}
 	var ne net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
 		return "timeout"

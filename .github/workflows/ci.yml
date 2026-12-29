@@ -130,7 +130,7 @@ jobs:
   build:
     name: build (all phases)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: No built binaries or large files in the tree

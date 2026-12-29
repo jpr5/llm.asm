@@ -127,7 +127,8 @@ tdx_detect:
     ret
 
 ; vmcall: r11 = request, r12..r15 = its arguments -> r10 = 0 or an error,
-; r11..r15 as the host answered. Clobbers rax, rcx.
+; r11..r15 as the host answered. Clobbers rax, rcx. The host sees all of them:
+; the caller sets those that the request has no use for to 0.
 vmcall:
     xor     r10d, r10d
     mov     ecx, VMC_REGS
@@ -396,6 +397,9 @@ isr20:
     add     [rbx + FR_RIP], r10
     mov     r11d, VMC_HLT
     mov     r12d, 1                     ; interrupts are masked
+    xor     r13d, r13d                  ; the host sees these too, and here they are
+    xor     r14d, r14d                  ; still those of the code that halts
+    xor     r15d, r15d
     call    vmcall
     inc     ebp
     jmp     .out

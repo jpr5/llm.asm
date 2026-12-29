@@ -178,16 +178,27 @@ vmcall:
     je      .mmio
     mov     r10, 1 << 63                ; invalid operand
     ret
-.hlt:
+.hlt:                                   ; r12 = interrupts masked, and nothing else to see
+    cmp     r12, 1
+    jne     .left
+    or      r13, r14
+    or      r13, r15
+    jnz     .left
     xor     r10d, r10d
     ret
+.left:
+    DIE     "a register shown to the host that the request does not use"
 .mmio:                                  ; r12 = bytes, r13 = write, r14 = address, r15 = value
     btr     r14, 47
     jnc     .mmiobad
     inc     dword [rel s_mmio]
     xor     r10d, r10d
     test    r13, r13
-    jz      .rd
+    jnz     .wr
+    test    r15, r15
+    jnz     .left
+    jmp     .rd
+.wr:
     cmp     r12, 4
     jne     .mw2
     mov     [r14], r15d
@@ -209,7 +220,11 @@ vmcall:
     mov     eax, r15d
     xor     r10d, r10d
     test    r13, r13
-    jz      .in
+    jnz     .out
+    test    r15, r15
+    jnz     .left
+    jmp     .in
+.out:
     cmp     r12, 1
     jne     .o2
     cmp     r15, 0xFF
@@ -252,6 +267,9 @@ vmcall:
 ; MapGPA: r12 = address with the shared bit, r13 = bytes. Done in two parts,
 ; the second asked for twice.
 .map:
+    mov     rax, r14
+    or      rax, r15
+    jnz     .left
     test    dword [rel s_flags], SF_NO_SHARE
     jnz     .no
     mov     rax, r12
@@ -313,6 +331,9 @@ vmcall:
 
 ; GetQuote: r12 = address with the shared bit, r13 = bytes
 .quote:
+    mov     rax, r14
+    or      rax, r15
+    jnz     .left
     mov     rbx, r12
     btr     rbx, 47
     jnc     .qbad
@@ -602,8 +623,23 @@ tdx_sim_kernel:
     jnz     .ve
     cmp     rbp, r12
     jne     .ve
-    mov     dword [rel s_ve_reason], 12 ; HLT
+    mov     dword [rel s_ve_reason], 12 ; HLT, with something in the registers a request shows
+    push    r13
+    push    r14
+    push    r15
+    mov     r13, r12
+    mov     r14, r12
+    mov     r15, r12
     int     20
+    cmp     r13, r12
+    jne     .ve
+    cmp     r14, r12
+    jne     .ve
+    cmp     r15, r12
+    jne     .ve
+    pop     r15
+    pop     r14
+    pop     r13
     cmp     rbp, r12
     jne     .ve
     KPUTS   `sim: #VE of CPUID and HLT ok\n`

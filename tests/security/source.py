@@ -398,6 +398,14 @@ def shared_folder(path, text):
     yield from lines(text, r"(?<![\w}$./-])/(var/)?tmp/[A-Za-z]")
 
 
+@rule("name-as-code", "a script that works in a folder which all users could have made asks own_dir whose it is", r"\.sh$")
+def folder_of_anybody(path, text):
+    for n, line in lines(text, r"/(var/)?tmp/[A-Za-z]"):
+        for name in re.findall(r"\b(\w+)(?::?=|=\"?)/(?:var/)?tmp/[A-Za-z]", re.sub(r"\$\{", "", line)):
+            if not re.search(r"^\s*own_dir\b[^#\n]*\$\{?%s\b" % name, text, re.M):
+                yield n, line
+
+
 # ---- what was checked isn't what is used
 
 LOOKS = r"(?i)sha(256|384|512)|\bsha\b|checksum|cosign\S* verify|\bcmp\b|\bmatches\b"
@@ -656,6 +664,7 @@ PLANTED = {     # rule: (a file's name, what has to be found, each by itself; wh
                                      "      - run: echo ${{ matrix.arch }} ${{ github.sha }}\n        env:\n          T: ${{ inputs.t }}\n"),
     "go-runs-text": ("server/x.go", ['exec.Command("sh", "-c", "docker run "+name)\n', 'x := []string{"bash", "-ec", script}\n'], 'exec.Command("sh", "-c", `exec "$0" "$@"`, p)\n'),
     "shared-folder": ("scripts/x.sh", ["W=/tmp/work\n", "echo x > /var/tmp/tie.log\n"], 'W=$(mktemp -d)\nX="$W/tmp/a"\n'),
+    "folder-of-anybody": ("scripts/x.sh", [': "${WORK:=/var/tmp/load}"\nmkdir -p "$WORK"\n', 'W=/var/tmp/x\nown_dir "$OTHER"\n'], ': "${WORK:=/var/tmp/load}"\nown_dir "$WORK"\n'),
     "download-unchecked": ("scripts/x.sh", ['curl -fsSLo tool "$URL"\n', 'curl -fsSL "$URL" | sh\n', 'curl -o t.tgz "$U"\ntar xzf t.tgz\necho "$S  t.tgz" | sha256sum -c\n',
                                             'curl -o a "$U"\ncurl -o b "$V"\necho "$S  a" | sha256sum -c\n'],
                            'curl -fsSLo tool "$URL"\necho "$SUM  tool" | sha256sum -c\nchmod +x tool\ncurl -s http://127.0.0.1:8080/x -o y\n'),
@@ -697,6 +706,7 @@ IN_THE_TREE = [
     ("error-thrown-away", "server/internal/attest/verify/receipt.go", "\nfunc ", "\nfunc x(b []byte) {\n\tk, _ := x509.ParsePKIXPublicKey(b)\n}\n\nfunc "),
     ("failure-ignored", "scripts/dist/promote.sh", '. "$(dirname "$0")/config.sh"\n', 'sh "$DIST/verify.sh" "$IMAGE" || true\n'),
     ("silence-is-no-answer", "scripts/dist/mirror.sh", '. "$(dirname "$0")/config.sh"\n', 'docker manifest inspect "$T" > /dev/null 2>&1 || NEW=1\n'),
+    ("folder-of-anybody", "scripts/load/run.sh", 'own_dir "$WORK"\n', 'S=/var/tmp/scratch; mkdir -p "$S"\n'),
     ("goes-on-after-an-error", "scripts/ci/cosign.sh", None, "#!/bin/sh\ncurl -o a b\n"),
 ]
 TREE = {}

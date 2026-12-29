@@ -24,9 +24,9 @@
 extern g_cfg, acpi_find, fw_device, k_strlen, k_atox, power_poll, power_off
 
 section .text
-global con_init, kputc, kwrite, kputs, kputu, kputx, con_getc
-%ifdef BM_PROMPT
-global con_readline
+global con_init, kputc, kwrite, kputs, kputu, kputx
+%ifdef BM_PROMPT                        ; without the prompt nothing reads the console
+global con_getc, con_readline
 %endif
 global g_uart_base, g_uart_type
 %ifdef BM_CVM
@@ -286,6 +286,7 @@ kputx:
     pop     rbx
     ret
 
+%ifdef BM_PROMPT
 ; con_getc() -> rax = received byte, or -1 if none is waiting
 con_getc:
     mov     esi, 5
@@ -302,7 +303,6 @@ con_getc:
     mov     rax, -1
     ret
 
-%ifdef BM_PROMPT
 ; con_readline(rdi = buffer, rsi = size) -> rax = length (no line end), or -1
 ; on Ctrl-D at the start of a line. Echoes; backspace / DEL erase.
 con_readline:

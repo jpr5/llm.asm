@@ -58,6 +58,19 @@ func parseClient(s string) netip.Addr {
 	return a.Unmap().WithZone("")
 }
 
+// sameAddress is what the log says at the start of a server that knows its clients by their address
+// alone, and has no load balancer named: whoever comes from one address is one client.
+func sameAddress(c Config) string {
+	if c.APIKey != "" || c.TLSClientCA != "" || len(c.TrustedProxies) > 0 {
+		return ""
+	}
+	shared := "kept prompts and turns in the queue"
+	if c.PromptCache != keepByToken {
+		shared = "turns in the queue"
+	}
+	return "no token is set: requests from one address are one client and share " + shared + "; behind a load balancer that is everybody, unless TRUSTED_PROXIES names it"
+}
+
 func trusted(a netip.Addr, proxies []netip.Prefix) bool {
 	for _, p := range proxies {
 		if p.Contains(a) {

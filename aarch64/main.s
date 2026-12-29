@@ -482,6 +482,11 @@ _start:
         str     x0, [x9]
         b       .Larg_next
 .Lchk_least:
+        FLAG    flg_memany, .Lchk_memany        // --no-mem-check: load the model whatever the memory (mem_enough)
+        mov     x10, #1
+        STQ     x10, g_mem_any
+        b       .Larg_next
+.Lchk_memany:
         FLAG    flg_nobatch, .Lchk_nopfb        // --no-batch: x86's name
         b       .Lnopfb
 .Lchk_nopfb:
@@ -6619,6 +6624,7 @@ flg_pfcount:    .asciz "--print-prompt-chunks"
 flg_slots:      .asciz "--slots"
 flg_memshare:   .asciz "--mem-share"
 flg_least:      .asciz "--ctx-least"
+flg_memany:     .asciz "--no-mem-check"
 msg_memcap1:    .asciz "[asm-llm] context: "
 msg_memcap2:    .asciz " tokens, what the memory available holds of the KV cache (asked for "
 msg_memcap3:    .asciz ")\n"

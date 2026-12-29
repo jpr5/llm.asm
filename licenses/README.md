@@ -96,6 +96,30 @@ What the fragments state, and where it was read:
   own licence and are not used).
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
+## Chat templates in the repository
+
+Some models' chat templates are in the source word for word, for tests and to
+recognise a file's template: `aarch64/tests/*_chat_template*.jinja`,
+`server/internal/imagebuild/known/templates/` (the same texts) and
+`tests/real-headers.json.xz` (metadata of the GGUF files that
+`scripts/dist/models.tsv` names). They are the model makers' work, under the
+licence of the model's repository, and unchanged:
+
+| Templates | Licence | Its text and notice |
+|---|---|---|
+| Qwen2.5, Qwen3, Qwen3-Next | Apache-2.0, "Copyright 2024 Alibaba Cloud" | `Apache-2.0.txt` |
+| Qwen3.5, Qwen3.6, Qwen3.8, Qwen4 | Apache-2.0, "Copyright 2026 Alibaba Cloud" | `Apache-2.0.txt` |
+| Gemma 4 (Google), gpt-oss (OpenAI), Granite 3.1, 4.0, 4.1 and 4.2 (IBM), Inkling 2 (Thinking Machines), Mistral 7B v0.3 (Mistral AI), Muse Glimmer (Meta), SmolLM2 (Hugging Face) | Apache-2.0; their repositories name no copyright line and have no `NOTICE` | `Apache-2.0.txt` |
+| Phi-4-mini | MIT, "Copyright (c) Microsoft Corporation." | `weights-phi-4-mini-instruct.txt` |
+| Ornith 1.5 | MIT by its model card; the `LICENSE` that the card links to isn't there, so there is no copyright line to repeat | none |
+| Nemotron 3.5 Lightning | OpenMDW-1.1, "Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES" | `weights-nemotron-3.5-lightning-30b-a3b.txt` |
+
+Nemotron 3 Nano's templates (NVIDIA Nemotron Open Model License) are not in
+the repository: the record has a text of ours in their place, with the special
+tokens that the engines look for. `scripts/record_real_headers.py` does that
+for every licence but Apache-2.0 and MIT, and `scripts/test_real_headers.py`
+checks it.
+
 The licence files were read through a summarising fetch, not compared byte
 for byte with the Apache text here. Open questions are listed in
 [docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md#licences-of-what-is-shipped).

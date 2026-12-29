@@ -471,7 +471,8 @@ no_row_why:
 ; ---------------------------------------------------------------------------
 ; ops_probe(rdi = bm_env) -> rax 0: a program serves the GGUF (its
 ; architecture, every tensor it reads present, of a type it serves and the
-; pack has a layout for); 1: none does; -1: not a GGUF this reads. Touches
+; pack has a layout for); 1: none does; 2: none is for its architecture
+; (Qwen3-Next); -1: not a GGUF this reads. Touches
 ; no GPU memory and says nothing: a host asks before it commits to the op
 ; runtime (main.asm: asm-llm-ops runs the file's engine when none does).
 ; Reads only bm_env's GGUF base and size.
@@ -484,7 +485,7 @@ ops_probe:
     jnz .bad
     call pick_program
     test rax,rax
-    jz .no
+    jz .no_arch
     mov [rel g_prog],rax
     mov qword [rel g_miss],0
     call eval_scalars                   ; a file whose keys and shapes contradict each other is for no
@@ -506,6 +507,9 @@ ops_probe:
     jmp .r
 .no:
     mov eax,1
+    jmp .r
+.no_arch:                               ; none is for this architecture (Qwen3-Next)
+    mov eax,2
     jmp .r
 .bad:
     mov rax,-1

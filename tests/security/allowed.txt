@@ -97,6 +97,11 @@ shared-folder | scripts/load/slots.sh | /var/tmp/load | the same
 shared-folder | scripts/load/workers.sh | /var/tmp/load | the same
 shared-folder | scripts/quality/run.sh | /var/tmp/quality | the same
 shared-folder | scripts/verify-train-np/verify_train_np.py | --dump-dir /tmp/ | an example in the help text
+folder-of-anybody | scripts/baremetal/gcp/helper-startup.sh | W=/var/tmp/bm | the helper machine is the run's own, with root as its only user
+folder-of-anybody | scripts/baremetal/helper-userdata.sh | W=/var/tmp/bm | the same
+folder-of-anybody | scripts/baremetal/linux-userdata.sh | W=/var/tmp/bm | the same
+folder-of-anybody | scripts/load/userdata.sh | W=/var/tmp/load | the same
+folder-of-anybody | scripts/quality/userdata.sh | W=/var/tmp/quality | the same
 
 # ---- what was checked isn't what is used
 download-unchecked | .github/workflows/abbench.yml | models/$m.gguf | speeds of two builds over one file: it goes into nothing that is released, and the job has no rights

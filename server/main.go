@@ -779,6 +779,9 @@ func main() {
 	if apiKeyInClear(cfg) {
 		log.Warn("the bearer token crosses the network in clear text: API_KEY is set, TLS is off and the listen address is not loopback")
 	}
+	if note := sameAddress(cfg); note != "" {
+		log.Info(note)
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- serve(hs, limitConns(ln, cfg.MaxConns)) }()
 

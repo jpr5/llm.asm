@@ -455,6 +455,8 @@ engine_init:
     test rax,rax
     jz .loaded
     js .not_read                        ; -1: not a file this reads: for no engine
+    cmp eax,2                           ; an architecture without a program: upstream's engine has it neither
+    je .no_arch
     cmp byte [rel g_exact],0            ; upstream's engine has no exact mode
     jne .no_exact
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
@@ -675,6 +677,9 @@ engine_init:
 %endif
 .not_read:
     lea rbx,[rel s_not_read]
+    jmp .refuse
+.no_arch:
+    lea rbx,[rel s_no_arch]
     jmp .refuse
 .no_program:
     lea rbx,[rel s_no_program]
@@ -1642,6 +1647,7 @@ s_no_front:     db "gpu engine: not starting: the model file could not be read: 
 s_no_front2:    db " (as a Qwen3.5 file: ", 0
 s_no_front3:    db ")", 10, 0
 s_not_read:     db "the GPU engine does not read this GGUF file: its header is damaged", 10, 0
+s_no_arch:      db "the GPU engine has no graph program for this model's architecture; the CPU engines may run it", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 %ifdef BLOB90_FILE
 s_no_hopper:    db "no graph program serves this model on a Hopper GPU (H100, H200): a kernel it needs is missing there; the kernels are those of a Blackwell GPU", 10, 0

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -15,15 +16,23 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // replayed runs tie replay, and gives the exit status and what it printed.
 func replayed(t *testing.T, stdin string, args ...string) (int, string) {
 	t.Helper()
-	c := exec.Command(os.Args[0], append([]string{"replay"}, args...)...)
+	const most = time.Minute // of a second or two: whoever waits longer waits for something that never comes
+	ctx, cancel := context.WithTimeout(context.Background(), most)
+	defer cancel()
+	c := exec.CommandContext(ctx, os.Args[0], append([]string{"replay"}, args...)...)
+	c.WaitDelay = time.Second // a server that it left behind has the pipe, too
 	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_TOKEN=")
 	c.Stdin = strings.NewReader(stdin)
 	out, _ := c.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("tie replay %q did not end within %s: it waits for a server that isn't the one it started.  It said:\n%s", args, most, out)
+	}
 	return c.ProcessState.ExitCode(), string(out)
 }
 
@@ -294,6 +303,7 @@ def stop(*a):
     note("stopped")
     os._exit(0)
 signal.signal(signal.SIGTERM, stop)
+signal.alarm(120) # if nobody stops it
 start = time.time()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass

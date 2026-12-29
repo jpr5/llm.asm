@@ -67,6 +67,7 @@ extern sys_close
 extern parse_u64
 extern write_cstr
 extern write_u64
+extern sys_exit_group
 extern matmul_q8_0_range_any
 extern matmul_q8_0_range_any_lone
 extern q8b_n
@@ -94,6 +95,8 @@ global tp_set_cgroup_root
 global mem_avail
 global g_mem_active
 global mem_strict
+global mem_enough
+global g_mem_any
 global tp_set_proc_cgroup
 global tp_set_sysfs_cpu                 ; test hooks of the thread placement
 global tp_place_report
@@ -3002,6 +3005,11 @@ mem_avail:
     call    parse_u64
     shl     rax, 10                     ; kB -> bytes
     mov     r12, rax
+    cmp     qword [rel ma_most], 0      ; mem_enough: the kernel's number is a careful guess
+    je      .exact
+    shr     rax, 4
+    add     r12, rax
+.exact:
     lea     rdi, [rel s_cg_mmax]
     lea     rsi, [rel s_cg_mcur]
     lea     rdx, [rel s_cg_mstat]
@@ -3017,6 +3025,88 @@ mem_avail:
 .out:
     mov     rax, r12
     add     rsp, 272
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; mem_enough(rdi = bytes): before the weights are read into so much memory: if
+; this machine or its container can't have them and MEM_LEAST for what every
+; start needs beside them, a line that says how much there is, and the end
+; with status 78 (the server then ends too: server/engine.go engineRefused).
+; The kernel would kill the engine part way through. It counts what could be
+; free at most: mem_avail with every file page of the container, 1/16 more
+; where only MemAvailable says it, and swap. Returns if there is enough, if
+; nothing says how much there is, for less than MEM_SMALL, and with g_mem_any
+; (--no-mem-check).
+; ----------------------------------------------------------------------------
+%define MEM_LEAST       0x800000        ; 8 MiB: less than any start has been seen to take
+%ifndef MEM_SMALL
+%define MEM_SMALL       0x4000000       ; 64 MiB
+%endif
+mem_enough:
+    push    rbx
+    push    r12
+    push    r13
+    cmp     qword [rel g_mem_any], 0
+    jne     .ret
+    cmp     rdi, MEM_SMALL
+    jb      .ret
+    lea     rbx, [rdi + MEM_LEAST]
+    mov     r13, [rel g_mem_active]
+    mov     qword [rel g_mem_active], 1
+    mov     qword [rel ma_most], 1
+    call    mem_avail
+    mov     [rel g_mem_active], r13
+    mov     qword [rel ma_most], 0
+    test    rax, rax
+    jz      .ret
+    mov     r12, rax
+    lea     rdi, [rel s_meminfo]        ; swap: what is free, at most the container's
+    lea     rsi, [rel s_swapfree]
+    call    ma_file
+    shl     rax, 10
+    mov     r13, rax
+    lea     rdi, [rel s_cg_smax]
+    xor     esi, esi
+    xor     edx, edx
+    lea     rcx, [rel s_mempty]
+    call    cg_read
+    test    rax, rax
+    jle     .swap
+    movzx   eax, byte [rel tp_cg_buf]
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .swap                       ; "max"
+    lea     rdi, [rel tp_cg_buf]
+    call    parse_u64
+    cmp     rax, r13
+    cmovb   r13, rax
+.swap:
+    add     r12, r13
+    cmp     rbx, r12
+    jbe     .ret
+    mov     edi, 2
+    lea     rsi, [rel s_me_needs]
+    call    write_cstr
+    mov     edi, 2
+    lea     rsi, [rbx + 0xFFFFF]
+    shr     rsi, 20
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel s_me_has]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r12
+    shr     rsi, 20
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel s_me_end]
+    call    write_cstr
+    mov     edi, 78
+    call    sys_exit_group
+.ret:
     pop     r13
     pop     r12
     pop     rbx
@@ -3147,6 +3237,16 @@ ma_cg:
     pop     rbx
     ret
 
+; ma_file(rdi = path, rsi = key) -> rax = the number after the key and blanks in
+; that file, as ma_stat
+ma_file:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r13, rsi
+    xor     r12d, r12d
+    jmp     ma_stat.open
+
 ; ma_stat(rdi = file, rsi = key "\n" name " ") -> rax = the number after the
 ; key in <root><file> (up to 4095 bytes read), 0 if none.
 ma_stat:
@@ -3171,6 +3271,7 @@ ma_stat:
     jae     .out
     mov     byte [r10 + r9], 0
     mov     rdi, r10
+.open:
     call    sys_openat_ro
     test    rax, rax
     js      .out
@@ -3192,6 +3293,12 @@ ma_stat:
     call    ma_find
     test    rax, rax
     jz      .out
+.blank:
+    cmp     byte [rax], ' '
+    jne     .num
+    inc     rax
+    jmp     .blank
+.num:
     mov     rdi, rax
     call    parse_u64
     mov     r12, rax
@@ -3236,6 +3343,11 @@ s_meminfo:      db "/proc/meminfo", 0
 s_overcommit:   db "/proc/sys/vm/overcommit_memory", 0
 s_memavail:     db "MemAvailable:", 0
 s_cg_mmax:      db "/memory.max", 0
+s_cg_smax:      db "/memory.swap.max", 0
+s_swapfree:     db 10, "SwapFree:", 0
+s_me_needs:     db "error: not enough memory: the model needs ", 0
+s_me_has:       db " MiB, and ", 0
+s_me_end:       db " MiB are available here (--no-mem-check starts in any case)", 10, 0
 s_cg_mcur:      db "/memory.current", 0
 s_cg_mstat:     db "/memory.stat", 0
 s_cg_inact:     db 10, "inactive_file ", 0
@@ -3355,6 +3467,8 @@ pl_path:      resb 96
 pl_digits:    resb 16
 pl_buf:       resb 32
 tp_cg_root:   resq 1                    ; tp_set_cgroup_root value (0 = default)
+g_mem_any:      resq 1                  ; --no-mem-check: mem_enough lets everything through
+ma_most:        resq 1                  ; mem_avail: 1/16 more than MemAvailable
 g_mem_active:   resq 1                  ; mem_avail: active file pages are free too
 tp_proc_cg:   resq 1                    ; tp_set_proc_cgroup value (0 = default)
 tp_cg_path:   resb CG_PATH_BYTES

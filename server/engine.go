@@ -347,8 +347,8 @@ type SupervisorConfig struct {
 // engineRefused is the exit status of an engine that would refuse every start:
 // this machine or this mode cannot run the model, or two settings conflict (EX_CONFIG;
 // gpu/vfio/worker.asm EXIT_REFUSED). Its last line on stderr says why. The CPU
-// engines have no such status: they exit 2 when a model does not load for any
-// reason, too little memory included, and are started again.
+// engines say so when the model needs more memory than there is (mem_enough);
+// when it does not load for another reason they exit 2, and are started again.
 const engineRefused = 78
 
 // refusedError: the engine ended before READY with engineRefused.

@@ -158,6 +158,7 @@ global g_gg_mixa
 global g_gg_mixr
 global g_gg_ctab
 global g_gg_cdelta
+global g_gg_fill
 global g_gg_coff
 %ifdef QWEN35
 extern q35_lt
@@ -5714,6 +5715,7 @@ gg_count_tok:
     jne     %%n
 %endif
     mov     byte [rel gg_dry], 1
+    mov     byte [rel gg_nm_in], 1
 %%n:
 %endif
 %endmacro
@@ -5721,7 +5723,19 @@ gg_count_tok:
 %if GH_ON
     mov     al, [rel gg_nm_dry]
     mov     [rel gg_dry], al
+    mov     byte [rel gg_nm_in], 0
 %endif
+%endmacro
+; rax = bytes of a tensor's rows: pass 1 counts those that pass 2 writes, for g_gg_fill
+%macro FILLS 0
+    cmp     byte [rel gg_dry], 0
+    je      %%no
+%if GH_ON
+    cmp     byte [rel gg_nm_in], 0      ; (a place that stays empty)
+    jne     %%no
+%endif
+    add     [rel g_gg_fill], rax
+%%no:
 %endmacro
 ; layer record + kind -> edi
 %macro REC 1
@@ -6627,6 +6641,7 @@ gg_e_nvm:
     add     eax, ecx                    ; K / 2 + K / 16
     imul    rax, rbp
     add     [rel gg_wpos], rax
+    FILLS
     pop     r14
     pop     r13
     pop     r12
@@ -6923,6 +6938,7 @@ gg_e_mx:
     add     eax, ecx                    ; K / 2 + K / 32
     imul    rax, rbp
     add     [rel gg_wpos], rax
+    FILLS
     pop     r14
     pop     r13
     pop     r12
@@ -7585,6 +7601,16 @@ gg_copy_layout:
     call    gg_layer_q6
     mov     eax, edx
     and     eax, [rel g_gg_q6grp]
+    lea     rcx, [rel g_gg_q6r]         ; (what of the part is written: g_gg_fill)
+%assign cl_i 0
+%rep 4
+    bt      eax, cl_i
+    jnc     .f %+ cl_i
+    mov     rdi, [rcx + 8*cl_i]
+    add     [rel g_gg_fill], rdi
+.f %+ cl_i:
+%assign cl_i cl_i + 1
+%endrep
     mov     edi, ebp
     call    gg_layer_mix
     or      eax, edx
@@ -7776,6 +7802,7 @@ gg_e_mat:
     call    gg_rowb
     imul    rax, rbp
     add     [rel gg_wpos], rax
+    FILLS
     pop     r14
     pop     r13
     pop     r12
@@ -7871,6 +7898,7 @@ gg_e_qhalf:
     add     eax, ecx
     imul    eax, ebp
     add     [rel gg_wpos], rax
+    FILLS
     inc     r12d
     jmp     .lp
 .done:
@@ -12039,6 +12067,7 @@ gg_gm_cur:      resq 1                  ; gg_gm_layer: the layer's gg_gm_lt entr
 gg_gm_hd:       resq 1
 gg_gm_kvd:      resq 1
 gg_nm_dry:      resq 1                  ; NM_DRY: the caller's gg_dry
+gg_nm_in:       resq 1                  ; and 1 while it keeps a place empty
 gg_nemo:        resq 1                  ; 1: nemotron_h, 2: nemotron_h_moe (gg_arch GA_GRANITEH)
 gg_nmlayers:    resq 1                  ; nemotron: the engine's layers (a mixer, its FFN block)
 gg_nm_dummy:    resb 6 * TN_SIZE        ; gg_nm_remap: the first FFN block's attn_norm, up, down; a copy
@@ -12082,6 +12111,7 @@ gg_win:         resq 1                  ; the window (gg_src), what it holds: of
 gg_wat:         resq 1                  ; file, bytes
 gg_wlen:        resq 1
 gg_tens:        resb TN_COUNT * TN_SIZE
+g_gg_fill:      resq 1                  ; bytes of the image that pass 2 writes, matrices alone (FILLS)
 gg_zero_end:
 
 section .bss

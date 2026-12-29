@@ -76,7 +76,7 @@ jobs:
     name: worker suites (arm64)
     needs: records
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       # (the Qwen3.5 fixtures without the x86 recordings: the worker test reads only the models)
@@ -94,6 +94,8 @@ jobs:
       - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy
       - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
         run: make test-hostile-files
+      - name: The security tests that no other job runs (tests/security/cases.txt)
+        run: make test-security-rest PART=engine
       - name: The CPU engine's answers and receipts, for the Mac
         env:
           MODELS: synth-qwen3 synth-q35-g4

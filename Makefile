@@ -1999,6 +1999,15 @@ test-slots-a64: $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(WORKER_DEP)
 		$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_DUAL_TARGET) --kernel "" --engine-args=$$m \
 			--group equal,cancel,unsupported,exclusive,decide --models $(WORKER_MODELS) --run "$(A64_RUN)" || exit 1; done
 
+# Prompts of exactly the context and of more, on every way into the engine (frames of all kinds, one slot and four, --batch)
+.PHONY: test-length-a64 test-length-x86
+test-length-a64: $(A64_DUAL_TARGET) $(WORKER_DEP)
+	for m in --exact --fast; do \
+		$(PYTHON) $(A64_DIR)/tests/length_test.py --bin $(A64_DUAL_TARGET) --engine-args=$$m --batch --models $(WORKER_MODELS) --run "$(A64_RUN)" || exit 1; done
+test-length-x86: $(TARGET) $(WORKER_DEP)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/length_test.py --bin $(TARGET) --models $(WORKER_MODELS) --run "$(X86_RUN)"
+
 # Worker slots on the x86 engine (default build; x86_64 host); the Qwen3.5
 # build is checked to keep one slot when the Qwen3.5 fixtures exist, and
 # REAL_MODEL=<Qwen3 Q8_0 .asmbin> adds a real model.

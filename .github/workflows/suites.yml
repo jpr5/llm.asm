@@ -110,7 +110,7 @@ jobs:
           set +e
           mkdir -p build/ci-logs
           for t in test-q8b test-q4kv test-q4kf test-cli-x86 pretok-check test-threads-x86 test-long-prompt-x86 \
-              test-spec-x86 test-kev-export test-nemotron-x86 test-server-x86 test-slots-x86 test-gguf-x86 \
+              test-spec-x86 test-kev-export test-nemotron-x86 test-server-x86 test-slots-x86 test-length-x86 test-gguf-x86 \
               test-v3-cross test-point-cross test-score-cross test-q35-server-x86 test-bigfile test-nemotron-cross; do
             start=$(date +%s)
             make -j"$(nproc)" "$t" > "build/ci-logs/$t.log" 2>&1

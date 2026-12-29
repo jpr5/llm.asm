@@ -1808,6 +1808,9 @@ run_spec:
         LDQ     x10, spec_on
         cbz     x10, .Lsp_err
         LDQ     x21, g_chat_pos                 // pos (< max_seq)
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        cmp     x21, x10
+        b.hs    .Lsp_err
         LDQ     x22, spec_pend                  // g
         mov     x25, x20                        // k = min(n, 15, max_seq - 1 - pos)
         cmp     x25, #(W_SPEC_MAX - 1)
@@ -2299,7 +2302,8 @@ spec_restore:
 // decode steps of all B together (transformer_forward_batch), greedy. Writes
 // each sequence's generated ids to stderr (GEN_TOKENS lines, as
 // --print-tokens), then the decode time and total tokens per second. No stop
-// at EOS: every sequence runs -n steps. Exits through .Lshutdown.
+// at EOS: every sequence runs -n steps, so a prompt that leaves no room for
+// them in the context is refused. Exits through .Lshutdown.
 // ----------------------------------------------------------------------------
         .equ    BB_TOK, 0                       // u32[16] next tokens
         .equ    BB_POS, 64                      // u64[16] positions
@@ -2315,9 +2319,19 @@ batch_bench:
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
-        tbnz    x0, #63, .Lerr_prompt_long      // TOK_TOO_LONG
         mov     x19, x0                         // n_prompt
         cbz     x19, .Lerr_prompt
+        // the prompt and all generated tokens but the last are fed: they have
+        // to fit in the context (TOK_TOO_LONG, as unsigned, never does)
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        subs    x10, x10, x19
+        b.lo    .Lerr_prompt_long
+        LDQ     x9, opt_max_tok
+        cmp     x9, #1
+        csinc   x9, x9, xzr, hi
+        sub     x9, x9, #1
+        cmp     x9, x10
+        b.hi    .Lerr_prompt_long
         LDQ     x24, opt_batch
         ldr     x21, [x23, #CTX_BUF_PROMPT]     // slot 0's buffer holds the prompt
         // prefill, sequence by sequence (each in its own buffers)

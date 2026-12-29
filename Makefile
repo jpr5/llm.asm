@@ -4983,6 +4983,14 @@ test-metal-ngram-kernels:
 .PHONY: test-metal-gptoss
 test-metal-gptoss: metal
 	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
+# tie-metal with files made to break it, and ids that a model doesn't have; -null: without a GPU
+.PHONY: test-metal-hostile test-metal-hostile-null
+test-metal-hostile test-metal-hostile-null:
+	sh scripts/metal/build.sh null
+	mkdir -p build/metal/hostile
+	$(PYTHON) gpu/metal/tests/gen_models.py build/metal/hostile synth-qwen3
+	$(PYTHON) gpu/metal/tests/hostile_test.py --metal build/metal/null/tie-metal build/metal/hostile/synth-qwen3.gguf
+	$(if $(findstring null,$@),,sh scripts/metal/build.sh && $(PYTHON) gpu/metal/tests/hostile_test.py --gpu --metal build/metal/tie-metal build/metal/hostile/synth-qwen3.gguf)
 # Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
 # on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
 # back there. -null: without a GPU, as CI does it

@@ -389,6 +389,13 @@ run_gen:
         bl      parse_u64
         cmp     x1, x19
         b.eq    2f
+        LADR    x2, g_m                         // no more than the context has room for, and each
+        ldr     x3, [x2, #M_CTX]                // one a row of the embedding
+        cmp     x23, x3
+        b.hs    35f
+        ldr     x3, [x2, #M_VOCAB]
+        cmp     x0, x3
+        b.hs    36f
         str     w0, [x22, x23, lsl #2]
         add     x23, x23, #1
         ldrb    w2, [x1]
@@ -402,7 +409,9 @@ run_gen:
         add     x1, x23, x24
         cmp     x1, x0
         b.ls    4f
-        LADR    x0, s_ctx
+35:     LADR    x0, s_ctx
+        bl      die
+36:     LADR    x0, s_badid
         bl      die
 4:      cmp     x24, #0
         b.ne    5f
@@ -618,12 +627,16 @@ run_bench:
         mov     x0, #0                          // a fixed spread over ordinary text ids
         mov     x2, #7919
         mov     x3, #50000
+        LADR    x5, g_m
+        ldr     x5, [x5, #M_VOCAB]              // (a small vocabulary: what is left over)
 4:      cmp     x0, x19
         b.hs    5f
         mul     x1, x0, x2
         udiv    x4, x1, x3
         msub    x1, x4, x3, x1
         add     x1, x1, #1000
+        udiv    x4, x1, x5
+        msub    x1, x4, x5, x1
         str     w1, [x23, x0, lsl #2]
         add     x0, x0, #1
         b       4b
@@ -685,6 +698,10 @@ run_bench:
         fadd    d8, d8, d0
 12:     cbz     x20, 20f                        // tg
         mov     w0, #1000
+        LADR    x1, g_m
+        ldr     x1, [x1, #M_VOCAB]
+        udiv    x2, x0, x1
+        msub    x0, x2, x1, x0
         str     w0, [x22]
         adrp    x0, g_gpu_ns@PAGE
         str     xzr, [x0, g_gpu_ns@PAGEOFF]
@@ -810,6 +827,7 @@ s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--
 s_notfin:   .asciz "the model's output is not finite"
 s_nokv:   .asciz "--kv: only f32, and only in exact mode"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
+s_badid:  .asciz "a prompt id past the model's vocabulary (--ids)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "
 s_m2:     .asciz " dim "

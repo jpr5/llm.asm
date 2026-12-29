@@ -318,6 +318,8 @@ Qwen3.5's mixture of experts and Qwen4: byte for byte the ARM64 engine's receipt
 
 `scripts/metal/build.sh null` builds the engine without a GPU: its own worker, loader and tokenizer, with made-up
 tokens (`gpu/metal/tests/null.s`). GitHub's Macs can test the protocol with it.
+`make test-metal-hostile` gives the engine files that contradict themselves, very long tokens and ids that the model
+doesn't have (`-null`: without a GPU).
 
 ## Correctness
 

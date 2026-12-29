@@ -4,7 +4,8 @@
 # each writes down what it answers, and the other compares and replays that:
 #   cpu    on Linux: small models with random weights into DIR, the CPU engine's
 #          answers to gpu/vfio/receipt_test.py's requests into DIR/cpu
-#   mac    on a Mac, with that DIR: the PROMPT frames (gpu/metal/tests/frames_test.py);
+#   mac    on a Mac, with that DIR: the PROMPT frames (gpu/metal/tests/frames_test.py),
+#          files made to break the engine (hostile_test.py);
 #          the same receipts byte for byte, replays, refusals; its own answers into DIR/mac
 #   back   on Linux again, with that DIR: the Mac's receipts replayed on the CPU engine
 # null: tie-metal without a GPU (scripts/metal/build.sh null), for Macs whose GPU can't
@@ -49,6 +50,7 @@ mac)
 	rc=0
 	sh scripts/metal/build.sh null
 	"$py" gpu/metal/tests/frames_test.py --metal build/metal/null/tie-metal "$dir/synth-qwen3.gguf" --mutate 2000 || rc=1
+	"$py" gpu/metal/tests/hostile_test.py --metal build/metal/null/tie-metal "$dir/synth-qwen3.gguf" || rc=1
 	if [ -n "$null" ]; then
 		receipts --gpu build/metal/null/tie-metal --recorded "$dir/cpu" || rc=1
 	else

@@ -42,6 +42,7 @@ import re
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1762,6 +1763,50 @@ POWER_MACHINES = [      # GED event register (virt) and PL061 event pin (virt-4.
 NET = "ip=10.0.2.15/24\ngw=10.0.2.2\n"
 
 
+def cmd_vocab(args):
+    """A model file whose vocabulary has no usable token: the text of the one id it can generate is longer than a frame
+    between the engine and the platform, and no answer in JSON can start with it. The requests end with an error, in one
+    slot and beside another, and the machine goes on."""
+    with open(args.model[0], "rb") as f:
+        b = bytearray(f.read())
+    vocab, tok = struct.unpack_from("<I", b, 32)[0], struct.unpack_from("<Q", b, 64)[0]
+    offs = tok + struct.unpack_from("<Q", b, tok + 8)[0]
+    o = list(struct.unpack_from("<%dI" % (vocab + 1), b, offs))
+    end = next(x for x in o if x > 200000)
+    struct.pack_into("<%dI" % (vocab + 1), b, offs, 0, *[max(x, end) for x in o[1:]])
+    struct.pack_into("<I", b, 212, 1)               # the sampling limit: id 0
+    fails = 0
+    with tempfile.NamedTemporaryFile(suffix=".asmbin") as f:
+        f.write(b)
+        f.flush()
+        for slots in (1, 2):
+            port = free_port()
+            m = Machine(args, "mode=server\nport=8080\nslots=%d\n" % slots, args.smp[-1], f.name, net_port=port)
+            try:
+                m.wait_for(b"http: listening")
+                body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 3, "temperature": 0}
+                for name, more in (("a token longer than a frame", {}), ("again", {}),
+                                   ("the same, streamed", {"stream": True}),
+                                   ("no token for JSON", {"response_format": {"type": "json_object"}}),
+                                   ("the first again", {})):
+                    try:
+                        st, _, data = post(port, "/v1/chat/completions", dict(body, **more), timeout=60)
+                    except OSError as e:
+                        st, data = 0, repr(e).encode()
+                    ok = b"engine_error" in data and st == (200 if "stream" in more else 500)
+                    print("  %s  slots=%d, %s: %d %r" % ("ok  " if ok else "FAIL", slots, name, st, data[:120]), flush=True)
+                    fails += not ok
+                    if not st:                      # it hangs: so will the rest
+                        break
+                st = post(port, "/healthz", b"", method="GET", timeout=20)[0]
+                ok = st == 200 and b"*** " not in m.serial()
+                print("  %s  slots=%d, the machine goes on" % ("ok  " if ok else "FAIL", slots))
+                fails += not ok
+            finally:
+                m.close()
+    return fails
+
+
 def power_check(name, m, limit, want=b"power: off"):
     t = m.off_within(limit)
     s = m.serial()
@@ -2236,7 +2281,7 @@ def power_cut(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["console", "chat", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt"])
+    ap.add_argument("cmd", choices=["console", "chat", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt", "vocab"])
     ap.add_argument("--efi", required=True, help="BOOTAA64.EFI")
     ap.add_argument("--model-efi", help="power: image with the real engine for the mid-answer cases")
     ap.add_argument("--linux", help="Linux asm-llm binary of the same build mode")
@@ -2269,7 +2314,8 @@ def main():
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
     fails = {"console": cmd_console, "chat": cmd_chat, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
-             "load": cmd_load, "verify": cmd_verify, "parts": cmd_parts, "bigfile": cmd_bigfile, "receipt": cmd_receipt}[args.cmd](args)
+             "load": cmd_load, "verify": cmd_verify, "parts": cmd_parts, "bigfile": cmd_bigfile, "receipt": cmd_receipt,
+             "vocab": cmd_vocab}[args.cmd](args)
     print("%s: %s" % (args.cmd, "all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)
 

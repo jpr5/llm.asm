@@ -152,7 +152,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | `GGUF, its architecture` | 4 5 9 | the server, for the model's default name | `FuzzGGUFArch` |
 | `GGUF, before a build` | 2 4 5 9 | `tie check` and `tie build` | `make test-tie` `FuzzModelFile` |
 | `chat template` | 2 9 | the same two have one rendered that no engine knows, in a process with limits; the engines and the server never do | `scripts/test_tie.py: loops without end` `TestHostileTemplates` |
-| `.asmbin` | 4 9 | both CPU engines, versions 1 to 4 | `make fuzz-files` `scripts/test_model_check.py` |
+| `.asmbin` | 4 9 | both CPU engines, versions 1 to 4 | `make fuzz-files` `scripts/test_model_check.py` `make test-baremetal-vocab-x86` `make test-baremetal-vocab-a64` |
 | `MODEL.CRC` | 4 9 | the server and the images | `TestParseRefusesDamage` `make test-baremetal-verify-a64` |
 | `Kev head` | 4 9 | the server | `FuzzKevHeadFile` |
 | `BUILD.JSON` | 5 10 | the server, which serves it as it is; `tie` | `TestBuildManifest` |

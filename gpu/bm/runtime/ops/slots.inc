@@ -54,13 +54,13 @@ ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end,
                 dq sl_select, sl_step, sl_show, sl_piece, sl_turn
 section .rodata
 align 4
-; the models that have written for four requests at a time on a card, with the bytes in exact mode that each has alone, through the
-; container, prompts read in turns: the architecture's four letters (sl_card), the width, SMs (L4 58, A10G 80, L40S 142)
+; the models that have written for four requests at a time on a card through the container, prompts read in turns, with the answers
+; in exact mode that each has alone (26B-A4B side by side in exact mode on the L40S alone: with 24 GB there is room for one): the architecture's four letters (sl_card), the width, SMs (L4 58, A10G 80, L40S 142)
 sl_ran:         dd '3', 2560, 58,  '3', 2560, 80,  '3', 2560, 142       ; Qwen3-4B
-                dd '3', 4096, 80,  '3', 4096, 142                       ; Qwen3-8B
+                dd '3', 4096, 58,  '3', 4096, 80,  '3', 4096, 142       ; Qwen3-8B
                 dd 'gpt-', 2880, 58,  'gpt-', 2880, 80,  'gpt-', 2880, 142  ; gpt-oss-20b
-                dd 'gemm', 2816, 80,  'gemm', 2816, 142                 ; Gemma 4 26B-A4B
-                dd 'gemm', 3840, 80,  'gemm', 3840, 142,  0             ; and 12B
+                dd 'gemm', 2816, 58,  'gemm', 2816, 80,  'gemm', 2816, 142  ; Gemma 4 26B-A4B
+                dd 'gemm', 3840, 58,  'gemm', 3840, 80,  'gemm', 3840, 142,  0  ; and 12B
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_tried:     db "ops: up to 4 requests at a time: tested with this model on this GPU; SLOTS sets another number", 10, 0
 s_sl_untried:   db "ops: one request at a time: more aren't tested with this model on this GPU; SLOTS=2 to 16 asks for them", 10, 0

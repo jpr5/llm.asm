@@ -84,8 +84,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **A no-OS image whose address comes late goes on asking for five minutes** before it gives up.
 - **A CPU container with too little memory for its model says so and ends,** with what the model needs and what there is.  Until now the kernel killed the engine while it was loading, again and again.  `ENGINE_ARGS=--no-mem-check` starts it in any case ([docs](server/README.md#too-little-memory)).
 - A server without a token says at its start that requests from one address count as one client: they share kept prompts and turns.  Behind a load balancer set `TRUSTED_PROXIES`.
-- **The NVIDIA container answers up to four requests at a time,** without a setting, on an A10G, L4 or L40S: Qwen3, gpt-oss-20b, Gemma 4 12B and 26B-A4B.  The memory for contexts is shared out, so each request can be
-  shorter than before; `SLOTS=1` gives all of it to one again, and `SLOTS=8` takes more requests.  Exact mode's answers are the same alone and beside others.  In fast mode an answer can differ when others are computed with it
+- **The NVIDIA container answers up to four requests at a time,** without a setting, on an A10G, L4 or L40S: Qwen3-4B and 8B, gpt-oss-20b, Gemma 4 12B and 26B-A4B.  The other models take one at a time, and so do Blackwell cards and the V100 with every
+  model.  The log says at the start how many it is, and why.  The memory for contexts is shared out, so each request can be shorter than before; `SLOTS=1` gives all of it to one again, and `SLOTS=8` takes more requests.  Exact mode's answers are the same alone and beside others.  In fast mode an answer can differ when others are computed with it
   ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
 - **Qwen4-35B-A3B in exact mode on an RTX PRO 4500** (AWS G7), from Unsloth's UD-IQ4_XS file, and in both modes with a context of up to 32,768 tokens ([docs](docs/GPU-OPS.md#qwen4-on-blackwell)).
 - The NVIDIA container has run gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B on an RTX PRO 4500, with tools and in exact mode.  Until now only the engine by itself had ([docs](docs/GPU-OPS.md#the-container-on-an-rtx-pro-4500)).
@@ -110,7 +110,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The NVIDIA container and image say that they can't run Qwen3-Next, and stop.  Before, they gave another engine's error, and the container's server tried again and again.
 - **NVIDIA container with `SLOTS` above 1, fast mode: the engine could stop** ("no answer from the GPU in 30 s", Xid 13 in the host's log), and everybody's answers ended with an error.  It took a prompt that had one token left to read, while others
   were being answered.  Exact mode wasn't seen to, and one slot, which is the default in the releases so far, can't.
-- **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, which is the default, weren't affected.
+- **NVIDIA container with `SLOTS` above 1, fast mode: an answer could repeat a word.**  It happened when a request with a prompt of 32 tokens or fewer came while others were being answered: each of the others got its last token twice.  Exact mode and a container with one slot, the default until now, weren't affected.
 - `scripts/bench/reproduce.sh` looks for the tools it needs before it downloads the models, not after ([docs](docs/REPRODUCE.md)).
 - The `tie` program's notices name the chat templates in it, and Google's and NVIDIA's certificates.
 

@@ -1524,7 +1524,7 @@ rows are adjacent in device memory.
 
 `runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Two
 programs use it, for the architectures in `s_sl_archs`: `tieops MODEL slots START P FILE [START P FILE ..]`, and the container's worker when it's started with `--slots N` (`gpu/bm/many.inc`, below).
-The container leaves it to the engine (`SLOTS=auto`, `--slots auto`): four with a model on a card that have run so, by `sl_ran`, else one, and the engine's log says which and why.  A number in `SLOTS` wins.  The engines for
+The container leaves it to the engine (`SLOTS=auto`, `--slots auto`): four with a model on a card that have run so, by `sl_ran` (Qwen3-4B and 8B, gpt-oss-20b, Gemma 4 12B and 26B-A4B on an A10G, an L4 and an L40S), else one, and the engine's log says which and why.  A number in `SLOTS` wins.  The engines for
 Blackwell and Volta cards have no such passes and take one request at a time, whatever `SLOTS` says.
 
 - The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
@@ -1572,6 +1572,22 @@ When a pass fails, each request in it ends with ERROR 16.
 Each slot keeps the start of its last prompt for that prompt's owner ([above](#a-prompt-that-begins-like-the-last-one)), also when it was read in turns or in pieces.  In fast mode only whole chunks count, and a piece is none.
 Models with a running state start afresh in every slot: `copies.inc` has room for one request's.
 `make test-gpu-slots-worker` checks the frames without a GPU, `make test-gpu-slots-again` that no submit starts a launch twice, also when a prompt was read alone between two runs of the same graph.
+
+#### The container as it comes
+
+December 29, 2026, on the three cards, the image that `scripts/gpu/container.sh` builds, with nothing set: 1, 2, 4 and 8 users who ask one question after the other, prompts of 512 tokens, answers of 128, greedy, fast mode, one run each.
+Tokens a second for all of them together:
+
+| | L4: 1, 2, 4, 8 users | A10G | L40S |
+|---|---|---|---|
+| Qwen3-4B Q4_K_M | 83, 126, 218, 219 | 148, 204, 351, 351 | 221, 301, 535, 534 |
+| Qwen3-8B Q4_K_M | 4 users: 128 | 90, 126, 218, 218 | 134, 191, 342, 342 |
+| gpt-oss-20b MXFP4 | 79, 106, 137, 137 | 144, 181, 230, 221 | 217, 302, 383, 392 |
+| Gemma 4 12B Q4_K_M | 30, 45, 78, 78 | 55, 82, 141, 141 | 81, 126, 223, 222 |
+| Gemma 4 26B-A4B UD-Q4_K_M | 58, 80, 111, 114 | 101, 137, 181, 183 | 150, 213, 291, 293 |
+
+The L4's lines for Qwen3-4B and gpt-oss-20b are medians of three runs in the image of v0.9.1 with this engine.  In exact mode every answer had the text that it has alone: 62 of 62 with each model on each card, 16 of 16 with Qwen3-8B on the L4.  Memory
+decides how many run: in exact mode Gemma 4 12B has three at a time on an L4 and an A10G, and 26B-A4B one, so there its answers came one after the other.
 
 #### Fast mode beside others
 

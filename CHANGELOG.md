@@ -21,6 +21,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Security**
 - **On a Mac's GPU, a model file made for it could make the engine write or read past its buffers.**  What it read could be left from an earlier request.  Now such a file is refused, and a very long token is sent whole.  This concerns you only if you serve model files from people you don't trust ([docs](docs/SECURITY.md)).
+- **If you build the GPU engine with `make gpu`:** a Qwen4 model that is too narrow for its second file (`--ple-gguf`) is refused.  Its rows were copied past their place on the card.  None of our images runs Qwen4 with this engine.
 
 **Fixed**
 - `tie-metal --ids` refuses token ids that the model doesn't have, and more of them than the context has room for.  The GPU read past the embedding for them.

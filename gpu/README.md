@@ -52,7 +52,11 @@ diverged from upstream's (the GPU engine does not link against it).
   the GPU engine's Linux binaries in `build/gpu/TARGET/`, built in a
   staging tree that pairs `00-engine` with `upstream/`. There its reader for
   Qwen4's second file gets bounds (`scripts/gpu/ple_bounds.py`). The binaries are for
-  development; no TIE image or package holds them. The HTTP server among them,
+  development; no TIE image or package holds them. Give them your own model files only:
+  `asm-llm-gpu` and `multi-arch` believe what the header of an `.asmbin` file says, and
+  they can miss the most likely token when all scores are below about -10^30, which no
+  real model's are. TIE's engines take GGUF files alone on a GPU, and check them; they
+  have an argmax of their own. The HTTP server among them,
   `asm-llm-server`, has no login, and all its clients share one prompt cache:
   `cached_tokens` in a reply tells one client what another has asked. Keep it
   on 127.0.0.1, for one user. TIE's server is in [`../server`](../server).

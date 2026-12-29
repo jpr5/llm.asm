@@ -7,8 +7,8 @@ Upstream's Qwen3.5 engine reads the model with every access checked against the
 end of the mapped file (gguf_qwen35.asm, gg_open), but the table of a Qwen4
 model (--ple-gguf) without: gg_parse_ple_mem here is TIE's, which checks each
 read, the alignment, the table's row length and that all its rows are in the
-file.  And the rows that the model's keys ask for have to be rows of the table
-(host_qwen4.asm).  Exit status 1 if a file isn't the one this was written for."""
+file.  And the rows that the model's keys ask for have to be rows of the table,
+and the model wide enough for them (host_qwen4.asm).  Exit status 1 if a file isn't the one this was written for."""
 import hashlib
 import os
 import sys
@@ -210,6 +210,11 @@ CHECK = """\
     inc ecx
     cmp ecx,16
     jb .ple_head
+    cmp qword [ple_table_base],0    ; and a token's rows, 16 of 128 values, fit in a row of the model's width:
+    je .ple_narrow                  ; that's what the place they are copied to has (qwen4_alloc, s_ple_emb)
+    cmp qword [dim],16*128
+    jb bad_shape
+.ple_narrow:
 """
 
 

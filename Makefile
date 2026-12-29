@@ -4329,6 +4329,12 @@ gpu:
 	sh scripts/gpu/build.sh $(GPU_TARGET)
 test-gpu-separation:
 	sh scripts/gpu/test_separation.sh
+# Upstream's Qwen3.5 code as TIE stages it, on files that contradict themselves: Qwen4's second file and the engine for it,
+# and the tokenizer that the op runtime has from there (x86-64 Linux, no GPU; numpy)
+.PHONY: test-gpu-qwen35-bounds
+test-gpu-qwen35-bounds:
+	sh scripts/gpu/test_ple_bounds.sh
+	sh scripts/gpu/test_tok_unwind.sh
 # The op layer's graph programs (NASM source through
 # gpu/bm/runtime/ops/opg.inc): each assembles with nasm alone and reads back
 # whole; sources with errors are refused (needs nasm, python3)

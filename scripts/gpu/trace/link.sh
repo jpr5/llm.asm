@@ -53,7 +53,7 @@ ops70)
 		$v/kernels_sm70.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o \
 		$d/tokenizer.o $v/nvrm.o $d/syscalls.o ;;
 qwen35)
-	q=$top/build/gpu/src/00-engine/kernels/sm86/qwen35-moe/build
+	q=${QWEN35_OBJ:-$top/build/gpu/src/00-engine/kernels/sm86/qwen35-moe/build}
 	$L $q/main.o $q/kernels.o $q/math.o $q/syscalls.o $q/tokenizer.o $q/pretok.o $q/nvrm.o ;;
 dense)
 	d=$top/build/gpu/src/00-engine/kernels/sm86/dense/build

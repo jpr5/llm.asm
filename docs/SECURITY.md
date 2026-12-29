@@ -386,7 +386,8 @@ of its own with a limit on time and, on Linux, memory, never in an image
 **The parts of `00-engine` that TIE doesn't use.**  That folder is llm.asm's GPU engine, unchanged.  TIE takes its GPU
 kernels and drivers.  Its HTTP server (`runtime/http-server`), its own bare-metal network code (`baremetal/net`) and the
 scripts that make its boot media are in no image, container or package of TIE's, and they aren't hardened: don't put them
-on a network.
+on a network.  The same goes for its desktop with apps in Tiny-C (`baremetal/os`), whose apps aren't confined, and for its
+command-line engines, for NVIDIA (`make gpu`) and for AMD (`make amdvf-engine`): they trust the model file.
 
 ## GPU images
 

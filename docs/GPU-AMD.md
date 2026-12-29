@@ -33,7 +33,7 @@ from) and the recovery check after TIE's driver lets the VF go.
     make amdvf-verify-isa    # TIE's kernels against llvm-mc (a checker only)
     make gpu-firmware-amd    # linux-firmware files, sha256-pinned, with LICENSE.amdgpu
     sudo make test-amdvf     # on a V710 VM: probe, run (hold and released), test_hello, amdgpu rebind
-    make amdvf-engine        # upstream's gfx1100 engines (/dev/kfd) from 00-engine
+    make amdvf-engine        # upstream's gfx1100 engines (/dev/kfd) from 00-engine; in no image, and for your own model files only
     make amdvf-engine-vf     # upstream's dense engine on TIE's driver: build/gpu/amdvf/engine-vf/asm-llm-rdna3-vf
 
 On NV24 the recovery check needs `TIE_AMDVF_AMDGPU_ARGS=ip_block_mask=0xfffffe7f`

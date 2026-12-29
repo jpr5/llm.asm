@@ -29,6 +29,14 @@ extern prog_gguf_meta, tok_encode_bpe, sys_write_all, vocab
 global tok_init, tok_encode, tok_piece, tok_special, g_ctx
 global ops_encode_prompt, ops_is_eos, ops_bench_ids, vocab_check
 
+; the Qwen3.5 tokenizer below leaves through `fatal` from any depth: with the stack as it is
+; here, at %1.  Every way into it says so anew: the frame of a call before is gone
+%macro ON_FATAL 1
+    mov [rel saved_rsp],rsp
+    lea rax,[rel %1]
+    mov [rel saved_at],rax
+%endmacro
+
 section .text
 ; tok_init(edi = kind) -> rax 0 | -1
 tok_init:
@@ -59,15 +67,13 @@ tok_init:
     push r13
     push r14
     push r15
-    mov [rel saved_rsp],rsp
+    ON_FATAL .no
     call tokenizer_init
     xor eax,eax
-    jmp tok_unwind_ret
-; fatal (host_tokenizer's error exit): back out of tok_init with -1
-fatal:
-    mov rsp,[rel saved_rsp]
+    jmp .ret
+.no:
     mov rax,-1
-tok_unwind_ret:
+.ret:
     pop r15
     pop r14
     pop r13
@@ -75,6 +81,11 @@ tok_unwind_ret:
     pop rbp
     pop rbx
     ret
+
+; fatal (host_tokenizer's error exit): ON_FATAL's place, with its stack
+fatal:
+    mov rsp,[rel saved_rsp]
+    jmp [rel saved_at]
 
 ; tok_vocab_init() -> rax 0 | -1: a dense program's file that the dense
 ; tokenizer does not read (a SentencePiece vocabulary, an architecture
@@ -201,16 +212,18 @@ tok_encode:
     jbe .c2
     mov rsi,rax
 .c2:
-    mov [rel saved_rsp],rsp
-    mov rbp,r12                         ; the ids' start (encode_text keeps
-    mov rax,rdi                         ; rbp, as bm_llm_encode relies on)
-    mov rdi,r12
+    mov rbp,r12                         ; the ids' start (encode_text keeps rbp, as bm_llm_encode relies on)
     mov rdx,rsi
-    mov rsi,rax
+    mov rsi,rdi
+    mov rdi,r12
+    ON_FATAL .none
     call encode_text
     mov rax,rdi
     sub rax,rbp
     shr rax,2
+    jmp .r
+.none:                                  ; (no text that its vocabulary has)
+    xor eax,eax
 .r: add rsp,8
     pop r15
     pop r14
@@ -265,7 +278,7 @@ ops_bench_ids:
     jmp .l
 .r: ret
 
-; tok_piece(edi = id) -> rax = bytes, rdx = length
+; tok_piece(edi = id) -> rax = bytes, rdx = length (0: no such token, or a text that can't be one's)
 tok_piece:
     cmp dword [rel kind],KIND_VOCAB
     je tok_vocab_piece
@@ -290,8 +303,17 @@ tok_piece:
     push r14
     push r15
     sub rsp,8
+    ON_FATAL .none                      ; a text that isn't in the byte alphabet, or too long
+    mov edi,edi
+    cmp rdi,[rel vsize]
+    jae .none
     call decode_token_piece
     mov rax,rsi
+    jmp .out
+.none:
+    lea rax,[rel empty]
+    xor edx,edx
+.out:
     add rsp,8
     pop r15
     pop r14
@@ -359,7 +381,8 @@ k_eos:          db "tokenizer.ggml.eos_token_id", 0
 
 section .bss
 alignb 8
-saved_rsp:      resq 1
+saved_rsp:      resq 1                  ; ON_FATAL
+saved_at:       resq 1
 kind:           resd 1
 alignb 8
 v_count:        resq 1                  ; kind 3: the vocabulary's tokens

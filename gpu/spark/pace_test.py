@@ -148,12 +148,6 @@ def main():
     t.check("Qwen4, --long: fast mode by itself with long chunks, newer kernels and the experts' own programs, for a short prompt too; exact mode without and with the converted rows kept", rc == 0 and
             [bool(s["k_att256"] and s["k_kq5g_imma_128"] and s["k_fx_q80"] and s["k_fx_glu_iq4_si"]) for s in seen] == [True, False, False, True] and
             made[0] == made[3] == 0 < made[2] < made[1] and len(set(chunks)) == 1 and "MEASURED: every run" in out, (made, chunks, out))
-    rc, out, machines = ask_test.four(d, program, image, pace, ["--write"], pace.NAMES, 10)
-    seen = [collections.Counter(names[l["at"]] for l in m.list) for m in machines]
-    t.check("Qwen4, --write: both modes as they are, with a written token's newer programs, and with two branches side by side; no branches under a clock", rc == 0 and
-            [bool(s["k_x_ge_q80"] and s["k_x_rdots_1"]) for s in seen] == [False, True, True] * 2 + [False, True, False, True] and
-            [bool(s["k_fx_ge_iq4xs"]) for s in seen] == [False, True, True, False, False, False, False, True, False, True] and
-            [bool(m.forks) for m in machines] == [False, False, True] * 2 + [False, True, False, False] and "MEASURED: every run" in out, (seen, [m.forks for m in machines], out))
     lightning = "nemotron-3.5-lightning-30b-a3b-q4_0"
     rc, out, machines = ask_test.fifth(d, program, image, lightning, pace, ["--ahead"], pace.NAMES, 6)
     new = [({any(l["const"][0x1d4:0x1e4]) for l in m.list if names[l["at"]] == "k_x_gd_q40"}, any(names[l["at"]] == "k_g_attn_128" for l in m.list)) for m in machines]

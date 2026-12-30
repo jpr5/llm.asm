@@ -8,7 +8,7 @@ section .data
 align 4
 cards120:                               ; SMs, tokens of a mixture's prompt at once, CARD_*
     dd 82, 2048, CARD_OSS | CARD_EXPERTS | CARD_ATT8 | CARD_TOKEN | CARD_LONG_ALL   ; RTX PRO 4500
-    dd 48, 2048, CARD_OSS | CARD_EXPERTS | CARD_LONG | CARD_NEXT | CARD_FEW4    ; DGX Spark
+    dd 48, 2048, CARD_OSS | CARD_EXPERTS | CARD_LONG | CARD_NEXT | CARD_FEW4 | CARD_ONE | CARD_LANES    ; DGX Spark
     dd 0, 0, 0
 section .text
 ; card120() -> rdx = this card's row, or one of zeros.  Keeps the others

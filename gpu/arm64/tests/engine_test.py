@@ -448,17 +448,15 @@ def shape(a, work):
 
 
 def tokens(name, program, image, file, work):
-    """A written token with HOW_ONE and HOW_LANES at the real sizes: which programs it takes, how many launches, how often two branches"""
-    layers = collections.Counter()
+    """A written token at the real sizes, as a Spark takes it and as before (HOW_BEFORE, HOW_NEW): which programs, how many launches, how often two branches"""
     for mode, how in (("fast", 51), ("exact", 35)):
-        for more in (0, ONE, ONE | LANES):
+        for more in (0, BEFORE):
             gpu = Gpu(image)
             rc, out, _ = engine(program, gpu, file, [(i * 79 + 13) % 1000 for i in range(40)], 3, 4096, work, more=("-", str(how + more)))
             n = collections.Counter(kernel_names()[l["at"]] for l in gpu.list)
-            want = {"k_x_ge_q80", "k_x_rdots_1", "k_x_gate_fma1" if "Qwen4" in name else "k_x_gate_add1"} if more else set()
-            layers[mode, more] = len(gpu.list)
+            want = {"k_x_ge_q80", "k_x_rdots_1", "k_x_gate_fma1" if "Qwen4" in name else "k_x_gate_add1"} if not more else set()
             check("%s, %s mode, HOW %d: %d launches, %d times two branches" % (name, mode, how + more, len(gpu.list), gpu.forks), rc == 0 and not gpu.wrong and want <= set(n) and
-                  bool(more) == ("k_x_ge_q80" in n) and bool(gpu.forks) == bool(more & LANES), (rc, gpu.wrong, sorted(want - set(n)), out[-300:]))
+                  ("k_x_ge_q80" in n) == bool(gpu.forks) == (not more), (rc, gpu.wrong, sorted(want - set(n)), out[-300:]))
             print("     ", ", ".join("%s %d" % x for x in sorted(n.items())))
 
 
@@ -913,10 +911,8 @@ def whole(a, work):
         gpu.last_first = a.last_first
         t0 = time.time()
         rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ("-", a.how) if a.prompt else ("-", str(35 + a.more)) if a.more else ())
-        if a.more & ONE and steps > 1:
-            newer(name, gpu, False)
         if steps > 1:
-            branches(gpu, a)
+            newer(name, gpu, False)
         print(out)
         if family == "nemotronmoe" and prompt >= 16:
             ahead = [any(l["const"][0x1d4:0x1e4]) for l in gpu.list if l.get("name") == "k_x_gd_q40"]
@@ -955,21 +951,17 @@ def whole(a, work):
         check("scores that are no numbers: no token, and the program says so", rc == 1 and "there is no token" in out and "answer 1" not in out, (rc, out[-400:]))
 
 
-ONE = 65536                             # HOW_ONE: a written token's newer programs
-LANES = 131072                          # HOW_LANES: its branches side by side
+BEFORE = 512 | 8                        # HOW_BEFORE, HOW_NEW: none of what a card takes by itself
 
 
 def newer(name, gpu, fast):
-    """HOW_ONE: the programs that a written token's matrices and router run on (the gate's is for rows of 2,048 values: shape)"""
+    """The programs that a written token's matrices and router run on with Qwen's mixtures (the gate's is for rows of 2,048 values: shape), and two
+    branches a layer side by side (with --last-first the second goes first)"""
+    if not name.startswith(("Qwen3.6", "Qwen4")):
+        return
     n = {l.get("name") for l in gpu.list}
-    want = {"k_x_ge_q80", "k_x_rdots_1"} | ({"k_fx_ge_iq4xs" if fast else "k_x_ge_iq4xs"} if name == "Qwen4" else {"k_x_ge_q4kg"})
-    check("%s: a written token on its newer programs" % name, want <= n, (sorted(want - n), sorted(n)))
-
-
-def branches(gpu, a):
-    """HOW_LANES: two branches a layer at least, and with --last-first the second goes first"""
-    if a.more & LANES:
-        check("    %d times two branches side by side" % gpu.forks, gpu.forks)
+    want = {"k_x_rdots_1"} | ({"k_fx_ge_iq4xs" if fast else "k_x_ge_iq4xs"} if name == "Qwen4" else {"k_x_ge_q4kg"}) | ({"k_x_ge_q80"} if name != "Qwen3.6-Q4_K_M" else set())    # (its other matrices aren't in Q8_0)
+    check("%s: a written token on its newer programs, %d times two branches side by side" % (name, gpu.forks), want <= n and gpu.forks, (sorted(want - n), sorted(n)))
 
 
 KEPT = {"k_x_cvf_q5kg", "k_x_cvf_q6kg", "k_x_cvg_iq4xs"}
@@ -1032,10 +1024,8 @@ def fast(a, work):
         gpu = Gpu(image, emulator())
         gpu.last_first = a.last_first
         rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(int(a.how) + a.more)))
-        if a.more & ONE and steps > 1:
+        if steps > 1 and not int(a.how) & BEFORE:
             newer(name, gpu, True)
-        if steps > 1:
-            branches(gpu, a)
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))
@@ -1168,7 +1158,7 @@ def main():
     ap.add_argument("--only", help="this file alone")
     ap.add_argument("--prompt", type=int, help="whole and fast: each file once, with so many tokens to read and one to write; whole with --how, too")
     ap.add_argument("--how", default="51", help="fast: tie-nv's HOW (59: the x86-64 engine's launches)")
-    ap.add_argument("--more", type=int, default=0, help="whole and fast: bits of HOW besides (65536: a written token's newer programs)")
+    ap.add_argument("--more", type=int, default=0, help="whole and fast: bits of HOW besides")
     ap.add_argument("--last-first", action="store_true", help="of two branches side by side, the one that was started last goes on first")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:

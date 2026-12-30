@@ -74,8 +74,8 @@
         .equ    HOW_EXPERTS, 8192               // (gpu/arm64: under test in fast mode, own programs for a prompt's experts in Q4_K and Q5_K, of Gemma 4 and Qwen3.5 and 3.6, moe.s)
         .equ    HOW_LONG, 16384                 // (gpu/arm64: under test, a mixture's prompt in chunks of up to 2,048 tokens, main.s)
         .equ    HOW_FEW, 32768                  // (gpu/arm64: under test in fast mode, a mixture's own programs for prompts of 16 to 127 tokens too, cards.s)
-        .equ    HOW_ONE, 65536                  // (gpu/arm64: under test, a written token of Qwen's mixtures: matrices in even shares of the rows, gate and up in one launch, cards.s)
-        .equ    HOW_LANES, 131072               // (gpu/arm64: under test, two branches of a layer side by side for a written token of Qwen's mixtures, rec.s)
+        .equ    HOW_ONE, 65536                  // (gpu/arm64: a written token of Qwen's mixtures, by itself on a DGX Spark: matrices in even shares of the rows, gate and up in one launch, cards.s)
+        .equ    HOW_LANES, 131072               // (gpu/arm64: two branches of a layer side by side for a written token of Qwen's mixtures, by itself on a DGX Spark, rec.s)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

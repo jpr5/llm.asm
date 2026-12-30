@@ -102,6 +102,22 @@ took 90 ms with them and 274 without.  Gemma 4 and gpt-oss read such prompts slo
 A Spark ran all of this on December 29, 2026 (J25, J26), with every recorded token and probability in exact mode.  Fast mode's tokens were exact mode's, but for gpt-oss's
 long answer from its 9th token on.
 
+**One written token of Qwen's mixtures** (`moe.s`, ONE_TOKEN), in both modes: every Q8_0 matrix and the experts' Q4_K rows in even shares, so that each group of
+threads that the GPU holds at once has as many rows; the shared expert's gate and up in one launch; a router and a gate that load everything first; and two branches of a
+layer side by side ([below](#lanes)).  In fast mode the experts' Q5_K and IQ4_XS rows are read as the file has them, where exact mode has to make Q8_0 rows of them first
+(`k_fx_ge_q5kg`, `k_fx_ge_iq4xs`), and Q6_K matrices of one or two blocks a row, as Qwen4's of 8,192 x 256, go to exact mode's kernel.
+A Spark ran it on December 30, 2026 (J27), with every recorded token and probability in exact mode.  After 512 tokens and after a long prompt, in ms a token:
+
+| | before | the newer kernels | and two branches | llama.cpp |
+|---|---|---|---|---|
+| Qwen3.6, fast mode | 14.9 / 15.0 | 14.7 / 14.7 | 14.2 / 14.2 | 13.8 / 14.2 |
+| Qwen3.6, exact mode | 15.9 / 16.9 | | 14.8 / 15.7 | |
+| Qwen4, fast mode | 17.8 / 17.4 | 16.8 / 16.4 | 16.3 / 15.9 | 15.6 / 15.8 |
+| Qwen4, exact mode | 18.6 / 18.8 | | 17.9 / 18.1 | |
+
+Qwen4's gain is mostly in its Q6_K matrices, 11.8 us each and 19.5 before.  The experts' rows as the file has them were no faster than Q8_0 rows made first.  In fast mode one of Qwen4's four answers
+had another token than exact mode's, from the 7th on (KL divergence 0.25 at most).
+
 What is under test, one number each to add to HOW:
 
 | HOW | What | For |
@@ -109,22 +125,21 @@ What is under test, one number each to add to HOW:
 | 4,096 | the Q8_0 rows of the experts' Q5_K, Q6_K (down) and IQ4_XS (gate, up) matrices stay beside the model (`moe.s`, "Converted rows, kept"): the first prompt that reads a matrix converts all its experts, and later chunks only read them.  As many as fit into the memory that is free after the model, 16 GiB aside, and it says how much that is: 10,880 MiB with Qwen3.6 and 21,760 with Qwen4.  Fast mode reads Q5_K and IQ4_XS as they are and keeps the Q6_K ones alone, 816 MiB with Qwen3.6 | Qwen's mixtures |
 | 16,384 | chunks of 2,048 tokens | Lightning |
 | 32,768 | fast mode's own programs for the experts for prompts of 16 to 127 tokens, too | gpt-oss, Gemma 4, Qwen3.5 and 3.6 |
-| 65,536 | one written token (`moe.s`, ONE_TOKEN).  Both modes: every Q8_0 matrix and the experts' Q4_K rows in even shares, so that each group of threads that the GPU holds at once has as many rows; the shared expert's gate and up in one launch; a router and a gate that load everything first.  Fast mode: the experts' Q5_K and IQ4_XS rows as the file has them, where exact mode has to make Q8_0 rows of them first (`k_fx_ge_q5kg`, `k_fx_ge_iq4xs`), and Q6_K matrices of one or two blocks a row, as Qwen4's of 8,192 x 256, on exact mode's kernel | Qwen's mixtures |
-| 131,072 | two branches of a layer side by side for a written token ([below](#lanes)) | Qwen's mixtures |
 
 The answers are the same in exact mode with all of them.
 
 What a card takes without HOW is its row in [cards120.inc](../bm/runtime/ops/cards120.inc), one table for this engine and the x86-64 one (`cards.s`).
 The kernels are the same for all cards.
 
-What a Spark has run of its row: Gemma 4, Qwen3.6, Qwen4 and gpt-oss exactly so, each part by HOW and not yet by itself, in fast and in exact mode.  Qwen3.5-35B-A3B
+What a Spark has run of its row: Gemma 4, Qwen3.6, Qwen4 and gpt-oss exactly so, in fast and in exact mode, the last parts by HOW and not yet by themselves.  Qwen3.5-35B-A3B
 takes the same path as Qwen3.6 and hasn't run on one.
 
 <a id="lanes"></a>**Two branches side by side.**  A launch that does next to nothing takes a Spark 1.1 us, and one token of Qwen3.6 has 945, so a millisecond of its 14 goes by while
 memory rests.  The graph programs say where two parts of a layer need nothing of each other: q, k and v against alpha, beta and z, and the routed experts against the shared one
-([lanes](../../docs/GPU-OPS.md#branches-side-by-side)).  The x86-64 engine starts them side by side on an RTX PRO 4500.  This one does so with 131,072 (`rec.s`, "Lanes"; `enc.s`, `fk_links`):
+([lanes](../../docs/GPU-OPS.md#branches-side-by-side)).  The x86-64 engine starts them side by side on an RTX PRO 4500.  So does this one (`rec.s`, "Lanes"; `enc.s`, `fk_links`):
 a descriptor starts two others, and the one behind both has a count of two.  Lane 2 has the second half of the int8 rows' scratch.  The other scratch forms are there once, and a graph in which both lanes
-would use one of them doesn't start.  With PROFILE nothing runs side by side, because each launch's time is counted from the end of the one before it.  No Spark has run it.
+would use one of them doesn't start.  With PROFILE nothing runs side by side, because each launch's time is counted from the end of the one before it.
+On a Spark it saves 0.5 ms a token.
 
 256 more, under test: the rows of a prompt's experts are fetched ahead into the GPU's L2 cache (`moe.s`).  For Nemotron in both modes, and
 for the programs above.  No Spark has run it.

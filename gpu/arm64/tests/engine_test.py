@@ -817,7 +817,7 @@ def emulator():
             if s not in images:
                 code, syms = replay.delta_chunks()
                 images[s] = xemu.Kernels(code[syms[name[4:]]:], {})
-        elif name.startswith("k_fx_") or a is None and name.startswith(("k_x_ge_", "k_x_gate_")):     # a mixture's own: in no sm_86 build
+        elif name.startswith("k_fx_") or a is None and name.startswith(("k_x_ge_", "k_x_gate_", "k_x_quant_l")):     # a mixture's own: in no sm_86 build
             s, e = "k_fx", None
             if s not in images:
                 images[s] = replay.fast_experts()
@@ -913,6 +913,8 @@ def whole(a, work):
         rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ("-", a.how) if a.prompt else ("-", str(35 + a.more)) if a.more else ())
         if steps > 1:
             newer(name, gpu, False)
+        if a.more & TILES and prompt >= 16:
+            tiled(name, gpu)
         print(out)
         if family == "nemotronmoe" and prompt >= 16:
             ahead = [any(l["const"][0x1d4:0x1e4]) for l in gpu.list if l.get("name") == "k_x_gd_q40"]
@@ -952,6 +954,7 @@ def whole(a, work):
 
 
 BEFORE = 512 | 8                        # HOW_BEFORE, HOW_NEW: none of what a card takes by itself
+TILES = 262144                          # HOW_TILES: a prompt's router, alpha, beta and 8-bit rows
 
 
 def newer(name, gpu, fast):
@@ -962,6 +965,13 @@ def newer(name, gpu, fast):
     n = {l.get("name") for l in gpu.list}
     want = {"k_x_rdots_1"} | ({"k_fx_ge_iq4xs" if fast else "k_x_ge_iq4xs"} if name == "Qwen4" else {"k_x_ge_q4kg"}) | ({"k_x_ge_q80"} if name != "Qwen3.6-Q4_K_M" else set())    # (its other matrices aren't in Q8_0)
     check("%s: a written token on its newer programs, %d times two branches side by side" % (name, gpu.forks), want <= n and gpu.forks, (sorted(want - n), sorted(n)))
+
+
+def tiled(name, gpu):
+    """HOW_TILES: a chunk's router, its F32 alpha and beta and its 8-bit rows on the kernels that read a row once, and none on the older ones"""
+    n = {l.get("name") for l in gpu.list}
+    want, old = {"k_x_rdots_c", "k_x_quant_l"}, {"k_x_rdots", "k_x_quant", "k_x_dot_f32f", "k_x_dot_f32g"}
+    check("%s: a prompt's router, alpha, beta and 8-bit rows on the newer programs" % name, want <= n, (sorted(want - n), sorted(n & old)))
 
 
 KEPT = {"k_x_cvf_q5kg", "k_x_cvf_q6kg", "k_x_cvg_iq4xs"}
@@ -1026,6 +1036,8 @@ def fast(a, work):
         rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(int(a.how) + a.more)))
         if steps > 1 and not int(a.how) & BEFORE:
             newer(name, gpu, True)
+        if a.more & TILES and prompt >= 16:
+            tiled(name, gpu)
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))

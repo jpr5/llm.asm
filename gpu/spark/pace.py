@@ -53,6 +53,7 @@ from look import note, say
 LIMIT = 45          # seconds for a run (it ends itself after 40)
 WHOLE = 420         # and for all of them
 NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,670 and 24
+PIECE = 512                                 # --long: the long one's first tokens as a prompt of their own, which nobody has recorded an answer to
 HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (3, "pages of 2 MiB, in the GPU's L2 cache"),
        (35, "the same, most of them the GPU's own: the engine's way"), (39, "the same, and light barriers between launches"), (0, "as in job 4, again"))
 KERNELS = ((547, "exact mode as it was"), (35, "the engine as it is"), (547, "exact mode as it was, again"), (35, "the engine as it is, again"))
@@ -127,11 +128,11 @@ def right(questions, lines, how=0):
     wrote = re.findall(r"^answer \d+: (\d+) steps in (\d+) us, tokens((?: \d+)+)\n# lnp((?: [0-9a-f]+)+)", text, re.M)
     if len(reads) != len(questions) or len(wrote) != len(questions):
         return None
-    other = sum([int(x) for x in w[2].split()] != q["want"] for q, w in zip(questions, wrote))
+    other = sum([int(x) for x in w[2].split()] != q["want"] for q, w in zip(questions, wrote) if not q.get("free"))
     if how & 16:
-        say("  " + ("its answers are exact mode's" if not other else "%d of %d answers differ from exact mode's" % (other, len(wrote))))
+        say("  " + ("its answers are exact mode's" if not other else "%d of %d answers differ from exact mode's" % (other, sum(not q.get("free") for q in questions))))
     for q, (_, _, tokens, lnp) in zip(questions, wrote) if not how & 16 else ():
-        if [int(x) for x in tokens.split()] != q["want"] or ask.sums(lnp, q["n"]) != q["lnp"]:
+        if not q.get("free") and ([int(x) for x in tokens.split()] != q["want"] or ask.sums(lnp, q["n"]) != q["lnp"]):
             return None
     return [(int(a), int(b), int(c), int(d)) for (a, b), (c, d, _, _) in zip(reads, wrote)]
 
@@ -229,6 +230,9 @@ def play(folder, path, a):
         return 8
     if not ask.read_questions(path, questions):
         return 8
+    if a.long:
+        one = questions[:len(NAMES)]
+        questions = [*one, dict(one[-1], name="piece", ids=one[-1]["ids"][:PIECE], want=[0], n=1, free=True)] * ask.ROUNDS
     engine = ask.build(folder)
     if not engine:
         return 1
@@ -263,11 +267,11 @@ def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None, mo
         status, got, text, seen = go(how)
         if status:
             return status
-        a, b = got[len(NAMES):]                         # the second time round
+        a, b, *c = got[len(got) // ask.ROUNDS:]         # the second time round
         speed = b[0] * 1e6 / b[1], a[2] * 1e6 / a[3], b[2] * 1e6 / b[3]
         m = re.search(r"^memory: (\d+) MiB, in pages of 2 MiB: (\d+)", text, re.M)
         say("  a prompt of %d tokens at %.0f tokens/s; answers at %.1f tokens/s, after the long prompt at %.1f" % (b[0], *speed))
-        say("  the one of %d tokens in %.0f ms" % (a[0], a[1] / 1000))
+        say("  the one of %d tokens in %.0f ms" % (a[0], a[1] / 1000) + "".join("; the first %d of the long one at %.0f tokens/s" % (x[0], x[0] * 1e6 / x[1]) for x in c))
         say("  %s of %s MiB in pages of 2 MiB; %s" % (m.group(2), m.group(1), seen))
         for kept in re.findall(r"^kept beside the model: .*", text, re.M):
             say("  " + kept)
@@ -296,9 +300,11 @@ def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None, mo
                 len(gs), steps, len(LATE), len(back), back[:3]))
             return 4
         say("  a launch that does next to nothing: %.2f us" % statistics.median(l[1] / 1000 for l in floor["launches"][1:]))
-        (_, short), (chunks, late) = turns[len(NAMES):]
-        n = min(longest, len(questions[-1]["ids"]))
+        (_, short), (chunks, late), *piece = turns[len(turns) // ask.ROUNDS:]
+        n = min(longest, len(questions[len(NAMES) - 1]["ids"]))
         table("  a prompt's chunk of %d tokens" % n, chunks[:max(len(chunks) - 1, 1)][:3], n)
+        for x, _ in piece:
+            table("  a prompt of %d tokens" % PIECE, x, PIECE)
         table("  a token written", short)
         table("  a token written after the long prompt", late)
         say("  the CPU, to record a chunk: %.0f us" % statistics.mean(g["cpu"] for g in chunks[1:3] or chunks))

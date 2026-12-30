@@ -25,6 +25,12 @@ import engine_test as e     # noqa: E402
 VOCAB = 151936
 
 
+def longer(which, runs):
+    """What the model writes in so many runs of --long: the two recorded answers and a token after the piece"""
+    want = {q["name"]: q["want"] for q in ask.recorded(which)[1]}
+    return ([x for n in pace.NAMES for x in want[n]] + [0]) * ask.ROUNDS * runs
+
+
 def main():
     model, questions = ask.recorded()
     d = tempfile.mkdtemp()
@@ -142,12 +148,16 @@ def main():
     rc, out, machines = ask_test.four(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_quant_q8_1_vec" for l in m.list) for m in machines]
     t.check("Qwen4, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_ple_gate" in out, (new, out))
-    rc, out, machines = ask_test.four(d, program, image, pace, ["--long"], pace.NAMES, 4)
+    ask_test.TOKENS = longer("qwen4-35b-a3b-ud-iq4_xs", 6)
+    rc, out, machines = ask_test.four(d, program, image, pace, ["--long"], pace.NAMES, 6)
     seen = [collections.Counter(names[l["at"]] for l in m.list) for m in machines]
     made, chunks = ([sum(l["grid"][0] for l in m.list if names[l["at"]] == "k_x_cvg_iq4xs") for m in machines], [s["k_x_embed_q80"] + s["q35_k_embed_q5k"] for s in seen])
-    t.check("Qwen4, --long: fast mode by itself with long chunks, newer kernels and the experts' own programs, for a short prompt too; exact mode without and with the converted rows kept", rc == 0 and
-            [bool(s["k_att256"] and s["k_kq5g_imma_128"] and s["k_fx_q80"] and s["k_fx_glu_iq4_si"]) for s in seen] == [True, False, False, True] and
-            made[0] == made[3] == 0 < made[2] < made[1] and len(set(chunks)) == 1 and "MEASURED: every run" in out, (made, chunks, out))
+    t.check("Qwen4, --long: fast mode by itself with long chunks, newer kernels and the experts' own programs, for a short prompt too, then with the newer router, gates and 8-bit rows; exact mode without these and the converted rows kept, and with both", rc == 0 and
+            [bool(s["k_att256"] and s["k_kq5g_imma_128"] and s["k_fx_q80"] and s["k_fx_glu_iq4_si"]) for s in seen] == [True, True, False, False, True, True] and
+            [bool(s["k_x_rdots_c"] and s["k_x_quant_l"]) for s in seen] == [False, True] * 3 and
+            made[0] == made[1] == made[4] == made[5] == 0 < made[3] < made[2] and len(set(chunks)) == 1 and "MEASURED: every run" in out and
+            "a prompt of 512 tokens: " in out and "the first 512 of the long one at" in out, (made, chunks, seen, out))
+    ask_test.TOKENS = None
     lightning = "nemotron-3.5-lightning-30b-a3b-q4_0"
     rc, out, machines = ask_test.fifth(d, program, image, lightning, pace, ["--ahead"], pace.NAMES, 6)
     new = [({any(l["const"][0x1d4:0x1e4]) for l in m.list if names[l["at"]] == "k_x_gd_q40"}, any(names[l["at"]] == "k_g_attn_128" for l in m.list)) for m in machines]
@@ -166,7 +176,9 @@ def main():
     t.check("gpt-oss: gate and up are two matrices, the experts' sum is none", re.search(r"k_fx_glu_mx .*\n +384 x 320 .*, 4 experts a token", out) and not re.search(r"k_fx_(sum|quant).* at ", out), out)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--next"], pace.NAMES, 1)
     t.check("Gemma, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
+    ask_test.TOKENS = longer("gemma-4-26b-a4b-it-ud-q4_k_m", 5)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--long"], pace.NAMES, 5)
+    ask_test.TOKENS = None
     t.check("Gemma, --long: its part, and gate and up are two matrices", rc == 0 and "MEASURED: every run" in out and re.search(r"k_fx_glu_q4g_ge .*\n +1408 x 2816 .*, 8 experts a token", out), out)
 
     smi = os.path.join(d, "nvidia-smi")

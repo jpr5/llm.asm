@@ -46,7 +46,8 @@ gpt-oss-20b --how 563: fast mode without its own programs for a prompt's experts
 A mixture of experts has more under test: --how 4131, the experts' converted rows kept beside the model (HOW_KEEP), for Qwen's 35Bs in
 exact mode, up to 22 GiB more, where 16 GiB stay free; with --fast --how 32819 fast mode's
 own programs for prompts of 16 tokens on, not of 128 (HOW_FEW; Qwen4 has them by itself), and 16435 chunks of 2,048 tokens (HOW_LONG) for
-Lightning, which reads 512 at once by itself.  parts() has them all and together() their sum.
+Lightning, which reads 512 at once by itself; for Qwen's 35Bs 262179, with --fast 262195: a prompt's router, gates and 8-bit rows by kernels that read a row once
+(HOW_TILES).  parts() has them all and together() their sum.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -83,7 +84,7 @@ QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
-LONG, KEEP, FEW = 16384, 4096, 32768                  # ... HOW_LONG, HOW_KEEP, HOW_FEW
+LONG, KEEP, FEW, NEWER = 16384, 4096, 32768, 262144   # ... HOW_LONG, HOW_KEEP, HOW_FEW, HOW_TILES
 BEFORE = 512 | 8                        # ... HOW_BEFORE, HOW_NEW: none of what a card takes by itself
 # Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
 # hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
@@ -378,6 +379,7 @@ def parts(model):
     """What a mixture's prompt has under test: (HOW's bit, words, the modes it is for)"""
     qwen4 = "ple" in model
     return [p for p, ok in (((KEEP, "converted rows kept", "exact" if qwen4 else "exact, fast"), converts(model)),
+                            ((NEWER, "a prompt's router, gates and 8-bit rows by newer programs", "exact, fast"), converts(model)),
                             ((LONG, "chunks of 2,048 tokens", "exact, fast"), model["file"].startswith("NVIDIA")),
                             ((FEW, "own programs for short prompts too", "fast"), not qwen4 and (blocks(model) or oss(model)))) if ok]
 

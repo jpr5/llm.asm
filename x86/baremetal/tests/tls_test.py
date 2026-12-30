@@ -585,8 +585,9 @@ def memory(args):
               "(%d ended, %d answered)" % (ended, good))
         lines = told()
         check("no more than 16 lines of it on the console", len(lines) == 16 and
-              all(re.fullmatch("the TLS code gave up (in|after) the handshake: no memory", l[2]) for l in lines[8:]),
-              lines[8:] if len(lines) == 16 else lines)    # (in: the request came together with the handshake's last word)
+              all(re.fullmatch("the TLS code gave up (in|after) the handshake: no memory", l[2]) or l[1:] == ("none", "unknown connection") and
+                  any(k[0] == l[0] and "no memory" in k[2] for k in lines) for l in lines[8:]),
+              lines[8:] if len(lines) == 16 else lines)    # (in: the request came together with the handshake's last word; unknown: its rest came after the reset)
         n = gave_up()
         _, fine = hellos(20)
         check("nor any after 20 more, which are counted", len(told()) == 16 and gave_up() == n + 20 and fine == 20,

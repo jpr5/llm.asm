@@ -321,7 +321,7 @@ def main():
         # up to the prompt at the serial console, which it doesn't have
         b = Boot(args, prompt + "token=not-in-measured-data\n", smp=2)
         try:
-            ok = b.wait_for("error: token= in LLM.CFG", args.timeout)
+            ok = b.wait_for("as TIE_TOKEN in the user data", args.timeout) and "error: token= in LLM.CFG" in b.text()
             text = b.text()
             check("cvm: token= in LLM.CFG refused", ok and "leaving boot services" not in text
                   and "TIE_TOKEN in the user data" in text, text[-2000:])

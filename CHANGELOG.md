@@ -36,6 +36,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - GPU containers have none for Kev models and draft models, which only the CPU images run.
   - ARM64 images have only AWS's NitroTPM in them, the one proof there is on ARM, and nothing for AMD, Intel, Azure and Google.
 - **The NVIDIA containers don't have the kernels for the H100 and H200 any more.**  No card has run them yet.  The container refuses such a GPU, as before, and `TIE_HOPPER=t` doesn't start it now.  If you have such a card and want to try it, build the test yourself ([docs](docs/GPU-OPS.md#trying-it-on-a-card)).
+- **A request's functions and the arguments of its calls may have 32,768 JSON values together.**  Without that limit, somebody with the token could make the server in a container take several hundred MiB with a few requests, and a container with little memory to spare could be stopped for it (v0.9.0 and v0.9.1).  More is a 400 now ([docs](docs/TOOLS.md#limits)).
 - A release checks each CPU image, as it already did each GPU container: a file, setting or Go module in it that isn't on the list stops the release.
 - `tie chip` no longer takes a command to run the engine with from `TIE_ENGINE_RUN`.  It was there for our tests.
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.

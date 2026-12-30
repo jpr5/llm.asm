@@ -467,6 +467,37 @@ func TestToolsManyNames(t *testing.T) {
 	}
 }
 
+// The functions and the calls' arguments may have maxToolValues JSON values together, and no more, in every model's form.
+func TestToolsManyValues(t *testing.T) {
+	numbers := func(n int) string { return "[" + strings.Repeat("0,", n-1) + "0]" }
+	ask := func(schema, args string) string {
+		return `{"messages":[{"role":"user","content":"Q"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":` + args +
+			`}"}}]},{"role":"tool","tool_call_id":"c","content":"x"}],"tools":[{"type":"function","function":{"name":"f","parameters":` + schema + `}}]}`
+	}
+	// beside the numbers: the list, the tool, its type, the function, its name and the array; the arguments, and 1 or an array
+	const beside = 6
+	for _, model := range []string{"qwen3", "qwen35", "qwen4", "gptoss", "muse", "gemma4", "lightning"} {
+		for _, c := range []struct {
+			what, body, param string
+		}{
+			{"as many as may be", ask(numbers(maxToolValues-beside-2), "1"), ""},
+			{"half in each", ask(numbers(maxToolValues/2-beside), numbers(maxToolValues/2-2)), ""},
+			{"one more in the arguments", ask(numbers(maxToolValues/2-beside), numbers(maxToolValues/2-1)), "messages[1].tool_calls[0].function.arguments"},
+			{"too many in the schema", ask(numbers(maxToolValues), "1"), "tools"},
+			{"too many in the arguments", ask("{}", numbers(maxToolValues)), "messages[1].tool_calls[0].function.arguments"},
+		} {
+			f := (&answerCase{Model: model}).engine(t)
+			f.tokens, f.events = [][]byte{[]byte("x")}, [][]CallEvent{callFrame(callText, 1)}
+			_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 20 })
+			resp, m := post(t, ts, c.body)
+			e, _ := m["error"].(map[string]any)
+			if c.param == "" && resp.StatusCode != 200 || c.param != "" && (resp.StatusCode != 400 || e["param"] != c.param || !strings.Contains(fmt.Sprint(e["message"]), "JSON values")) {
+				t.Errorf("%s, %s: %d, %.300v", model, c.what, resp.StatusCode, m)
+			}
+		}
+	}
+}
+
 // Muse Glimmer's messages go to "self", "commentary" and "user": no function can have such a name there.
 func TestToolsMuseNames(t *testing.T) {
 	for name, want := range map[string]int{"self": 400, "commentary": 400, "user": 400, "use": 200, "users": 200, "selfie": 200} {

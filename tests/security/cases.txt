@@ -14,6 +14,7 @@ go | embeddings that nobody reads keep to that limit | ci race | go . TestEmbedd
 go | clients that don't read hold no connection for ever | ci race | go . TestHTTP2StalledConnectionEnds TestStalledOutputsMakeRoom TestAnswerHasToKeepGoing TestOutputPlaces
 go | on no route does a client that doesn't read, or doesn't send, hold up another | ci race | go . TestNoRouteHoldsTheOthers
 go | an engine whose files changed after they were measured isn't used | ci race | go . TestFilesStay TestSupervisorFilesChanged
+go | what a request says of tools can't take the server's memory | ci race | go . TestPreAdmissionMemoryBounded TestToolsManyValues
 go | loadgen follows no redirect | ci race | go ./cmd/loadgen TestNoRedirect
 
 # --- tie, and what checks a server

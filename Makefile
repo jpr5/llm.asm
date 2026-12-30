@@ -4944,6 +4944,14 @@ test-gpu-memo:
 .PHONY: test-gpu-slots
 test-gpu-slots:
 	sh scripts/gpu/test_slots.sh
+# ... its parts, for the workflow: what a request may touch, requests that come and end, the other families
+.PHONY: test-gpu-slots-touch test-gpu-slots-passes test-gpu-slots-families
+test-gpu-slots-touch:
+	SLOTS_PART=touch sh scripts/gpu/test_slots.sh
+test-gpu-slots-passes:
+	SLOTS_PART=passes sh scripts/gpu/test_slots.sh
+test-gpu-slots-families:
+	SLOTS_PART=families sh scripts/gpu/test_slots.sh
 # ... and the context that fits for so many
 .PHONY: test-gpu-slots-memory
 test-gpu-slots-memory:

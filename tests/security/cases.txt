@@ -71,11 +71,13 @@ engine | the memory for a model's state is there before READY | ci test-hostile-
 engine | the converter writes no weights of a malformed file | ci test-hostile-files | inside Makefile scripts/test_gguf_to_asmbin.py
 engine | requests at the same time share no running state | suites test-slots-x86 | make test-slots-{arch}
 engine | nothing of one request gets into another, on every small model | nightly test-together | make test-together
+engine | nothing of one request gets into another's answer or refusal, from the HTTP API down | nightly test-together-server | make test-together-server
 engine@x86 | a vocabulary can't make every search a long one | suites test-gguf-x86 | make test-gguf-x86
 engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make test-gguf-a64
 
 # --- the images without an operating system
 noos | request bodies end where they end | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
+noos | why one request was refused is told to its own client alone | baremetal test-answer-x86 | make test-answer-{arch}
 noos | packets, requests, metadata answers and LLM.CFG that end anywhere are read to their end and no further | baremetal test-input-attack-x86 | make test-input-attack-{arch}
 scripts | every firmware table that an image asks for is tested cut off at every byte | ci tests/readers/tables.py | python3 tests/readers/tables.py
 noos | a DHCP answer is read to its end, one address can't hold all connections | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}
@@ -98,7 +100,7 @@ gpu@a64 | the ARM64 GPU engine takes the model files that it took before | gpu t
 engine | a gate's weight that is not finite ends the answer | exact-contract test-exact-finite | make test-exact-finite
 gpu@x86 | a gate's weight that is not finite ends the answer on NVIDIA | gpu test-gpu-gate-weights | make test-gpu-gate-weights
 gpu | the router names experts that the model has | gpu test-gpu-iq4xs | python3 tests/exact/gpu/test_route_ids.py
-gpu@x86 | a model with a running state answers one request at a time, and no request touches another's memory | - | make test-gpu-slots
+gpu@x86 | a model with a running state answers one request at a time, and no request touches another's memory | gpu test-gpu-slots-touch | make test-gpu-slots-touch
 gpu@x86 | a token without text gives none | - | sh scripts/gpu/test_tok_unwind.sh
 gpu@a64 | the ARM64 GPU engine and Qwen4's second file | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv
 gpu | a GGUF file with a key twice is refused | gpu test-gpu-hostile-nv | inside scripts/gpu/hostile.sh scripts/gpu/test_hostile_files.py

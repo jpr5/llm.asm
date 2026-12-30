@@ -110,20 +110,27 @@ cfg_check "$cfg" $baked
 [ "${BAKE_TOKEN:-}" = yes ] && echo "# LLM.CFG has token=: this image is PRIVATE and must not be published"
 
 crc=$tmp/MODEL.CRC
-if command -v go >/dev/null 2>&1; then
-	make -s -C "$top" tie-crc
-	"$top/build/tie-crc" write --part "$split" -o "$crc" "$WEIGHTS"
-else
-	echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
-	python3 "$top/scripts/tiecrc.py" write --part "$split" -o "$crc" "$WEIGHTS"
-fi
-wsha=$(sha "$WEIGHTS")
+# check FILE CRC: its check file, and its sha256 in $summed.  Both read all of it, at the same time: a large file comes from the disk once
+check() {
+	sha "$1" > "$tmp/sum" & reads=$!
+	if command -v go >/dev/null 2>&1; then
+		"$top/build/tie-crc" write --part "$split" -o "$2" "$1"
+	else
+		python3 "$top/scripts/tiecrc.py" write --part "$split" -o "$2" "$1"
+	fi || { wait "$reads" || :; die "no check file of $1"; }
+	wait "$reads" || die "cannot read $1"
+	summed=$(cat "$tmp/sum")
+	[ ${#summed} -eq 64 ] || die "no sha256 of $1"
+}
+if command -v go >/dev/null 2>&1; then make -s -C "$top" tie-crc; else echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"; fi
+check "$WEIGHTS" "$crc"
+wsha=$summed
 sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" >> "$cfg"
 plejson=
 if [ -n "${PLE:-}" ]; then
 	command -v go >/dev/null 2>&1 || die "PLE= needs go (tie-crc)"
-	"$top/build/tie-crc" write --part "$split" -o "$tmp/PLE.CRC" "$PLE"
-	plesha=$(sha "$PLE")
+	check "$PLE" "$tmp/PLE.CRC"
+	plesha=$summed
 	KEY=ple sh "$top/scripts/dist/receipt-cfg.sh" "$tmp/PLE.CRC" "$plesha" "" "" >> "$cfg"
 	plejson=",\"ple_file\":\"PLE.GGUF\",\"ple_bytes\":$(size "$PLE"),\"ple_sha256\":\"$plesha\""
 fi

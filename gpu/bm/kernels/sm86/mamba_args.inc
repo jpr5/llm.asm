@@ -18,11 +18,7 @@ p_nh:
     cmp word [rel g_arch_buf+8],'_h'
     jne .why
     cmp byte [rel g_arch_buf+10],0
-%ifdef SASS_SM120
-    je .why                             ; (nemotron_h ran right on an RTX PRO 4500 and reads faster than llama.cpp there, but
-%else                                   ; writes 2 to 3% more slowly: under test)
     je .ran
-%endif
     push rdi                            ; nemotron_h_moe: Q4_0 experts (3.5 Lightning's file)
     call x_experts
     pop rdi
@@ -32,7 +28,10 @@ p_nh:
     jne .why
     mov eax,1
 .ran:
-%ifdef SASS_SM120                      ; (fast mode too asks for the card there)
+%ifdef SASS_SM120                      ; (fast mode too asks for the card there, and no Blackwell card has run them in confidential mode)
+    extern g_fam_send
+    cmp qword [rel g_fam_send],0
+    jne .why
     call x_ran_here
     test eax,eax
     jz .why

@@ -3,8 +3,8 @@
 ; ============================================================================
 %macro GR_NOTE 0+
 %endmacro
-%macro GR_NUM 2
-%1 equ %2
+%macro GR_NUM 2                         ; (no equ: %if asks for them, and the splitter runs the preprocessor alone)
+%xdefine %1 %2
 %endmacro
 %include "guess_rules.inc"
 %define GS_IDS      0                   ; its token ids, room for GS_CAP

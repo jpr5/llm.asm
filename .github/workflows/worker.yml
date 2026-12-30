@@ -75,7 +75,7 @@ jobs:
       - uses: ./.github/actions/test
         with:
           job: arm64
-          make: test-worker-a64 test-qwen4-ready-a64 test-security-rest PART=engine
+          make: test-worker-a64
           packages: gcc libc6-dev python3-numpy
           go: true
       # What the next steps need too, whether those tests ran or not
@@ -108,6 +108,7 @@ jobs:
         include:
           - { arch: x86, runner: ubuntu-latest, make: test-q35-worker-x86 test-receipt-x86, packages: nasm python3-numpy binutils-aarch64-linux-gnu qemu-user }
           - { arch: arm64, runner: ubuntu-24.04-arm, make: golden-q35-models test-q35-worker-a64 test-receipt-a64 GOLDEN_Q35_DEP=, packages: python3-numpy }
+          - { arch: "arm64, the rest", runner: ubuntu-24.04-arm, make: test-qwen4-ready-a64 test-security-rest PART=engine, packages: python3-numpy }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test

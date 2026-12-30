@@ -182,6 +182,9 @@ ROW OP_MATMUL, WT_Q5_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_k
 ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
 %endif
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, 0, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%ifndef SASS_SM120
+ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_w6, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%endif
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; q/k norm + RoPE + KV store and the attention of one token: one kernel
 %ifdef SASS_SM120

@@ -13,7 +13,6 @@ FLAGS2 | synth-q2-v3.asmbin | a64 x86 | 0; 1; 12; 16; 2; 24; 32; 35; 4; 48; 6; 6
 HIDDEN_DIM | synth-s1-v2.asmbin | a64 x86 | 64
 LAYER_TYPE_MASK | synth-q2-v3.asmbin | a64 x86 | all but: 
 MAX_SEQ_LEN | synth-q1-mixk.asmbin synth-q2-v3.asmbin synth-s1-v2.asmbin | a64 x86 | all but: 0
-N_KV_HEADS | synth-q2-v3.asmbin | x86 | 3
 N_LAYERS | synth-q1-mixk.asmbin | a64 x86 | 1; 2; 3; 4; 5
 N_LAYERS | synth-q2-v3.asmbin | a64 | 1; 2; 3; 4; 6; 7
 N_LAYERS | synth-q2-v3.asmbin | x86 | 4; 6; 7
@@ -176,14 +175,14 @@ gemma4.expert_feed_forward_length | synth-gm-a4b.gguf | trace | 1024 fitted; 128
 gemma4.expert_feed_forward_length | synth-gm-e2b.gguf synth-gm-g16.gguf | a64 x86 | all but: 256 of type 10; 256 of type 11; 256 of type 12; 256 of type 2; 256 of type 3; 256 of type 5; 256 of type 6; 2^32 + 256 of type 10; an array of one
 gemma4.expert_feed_forward_length | synth-gm-e2b.gguf synth-gm-g16.gguf | go | all but: 
 gemma4.expert_feed_forward_length | synth-gm-e2b.gguf synth-gm-g16.gguf | trace | all but: 1073742080; 134217984; 16777472; 2147483647; 256 of type 12; 256 of type 6; 268435712; 33554688; 4294967264; 4294967288; 4294967295; 536871168; 67109120
-gemma4.expert_feed_forward_length | synth-gm-g16.gguf | nv | all but: 1073742080; 134217984; 2147483647; 2147483648; 2147483904; 256 of type 12; 256 of type 6; 268435712; 4294967264; 4294967288; 4294967295; 536871168; 67109120
+gemma4.expert_feed_forward_length | synth-gm-g16.gguf | nv | all but: 1073742080; 134217984; 16777472; 2147483647; 2147483648; 2147483904; 256 of type 12; 256 of type 6; 268435712; 33554688; 4294967264; 4294967288; 4294967295; 536871168; 67109120
 gemma4.expert_used_count | synth-gm-a4b.gguf | a64 x86 | 1; 1 fitted; 12 fitted; 16; 16 fitted; 2 fitted; 3 fitted; 4 fitted; 6 fitted; 7; 9
 gemma4.expert_used_count | synth-gm-a4b.gguf | go | all but: twice
 gemma4.expert_used_count | synth-gm-a4b.gguf | trace | 1; 1 fitted; 12 fitted; 16; 16 fitted; 2 fitted; 3 fitted; 4 fitted; 6 fitted; 7; 8 of type 0; 8 of type 1; 8 of type 10; 8 of type 11; 8 of type 2; 8 of type 3; 8 of type 5; 9; twice
 gemma4.expert_used_count | synth-gm-e2b.gguf synth-gm-g16.gguf | a64 x86 | all but: 0 of type 0; 0 of type 1; 0 of type 10; 0 of type 11; 0 of type 12; 0 of type 2; 0 of type 3; 0 of type 5; 0 of type 6; 2^32 + 0 of type 10; an array of one
 gemma4.expert_used_count | synth-gm-e2b.gguf synth-gm-g16.gguf | go | all but: 
 gemma4.expert_used_count | synth-gm-e2b.gguf synth-gm-g16.gguf | trace | 0 of type 0; 0 of type 1; 0 of type 10; 0 of type 11; 0 of type 12; 0 of type 2; 0 of type 3; 0 of type 5; 0 of type 6; 1; 2^32 + 0 of type 10; 32; an array of one; as other files have it; none
-gemma4.expert_used_count | synth-gm-g16.gguf | nv | 0 of type 0; 0 of type 1; 0 of type 10; 0 of type 11; 0 of type 12; 0 of type 2; 0 of type 3; 0 of type 5; 0 of type 6; 1; 2^32 + 0 of type 10; 32; 65536; an array of one; as other files have it; none
+gemma4.expert_used_count | synth-gm-g16.gguf | nv | 0 of type 0; 0 of type 1; 0 of type 10; 0 of type 11; 0 of type 12; 0 of type 2; 0 of type 3; 0 of type 5; 0 of type 6; 1; 2^32 + 0 of type 10; 32; an array of one; as other files have it; none
 gemma4.expert_used_count and gemma4.expert_count | synth-gm-a4b.gguf | a64 x86 | 1 fitted; 12 fitted; 16 fitted; 2 fitted; 3 fitted; 4 fitted; 6 fitted; 8 fitted
 gemma4.expert_used_count and gemma4.expert_count | synth-gm-a4b.gguf | go | all but: 
 gemma4.expert_used_count and gemma4.expert_count | synth-gm-a4b.gguf | trace | 16 fitted; 8 fitted

@@ -340,7 +340,7 @@ on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without t
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
-  the A10G, the L4 and the L40S alone, Lightning on an RTX PRO 4500 too.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
+  the A10G, the L4, the L40S and an RTX PRO 4500 alone.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
   Granite 4.0-H are switched off until a card has run them.  `tie build --gpu` takes
   no file of yours of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
@@ -394,7 +394,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`,
-Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning, and the 35B-A3Bs of Qwen3.5, 3.6 and Qwen4.  Asked for exact mode where it has none, the engine does not
+Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B, gpt-oss, both Nemotrons, and the 35B-A3Bs of Qwen3.5, 3.6 and Qwen4.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

@@ -1284,10 +1284,15 @@ FX_GEMM k_fx_q5g, 0
 ; k_fx_norm: a prompt's RMS norm with FMT_Q8E's codes and scales of it, no f32 rows and no sums: heads_fast.inc's k_h_quant_q8
 ; with the scales as FMT_Q8E has them, for K a multiple of 32.  k_x_quant's bank, [0x190] norm weights (0: no norm) [0x198] f32 eps [0x19c] f32 1 / K
 ;   grid = (rows), block 256, shared 0x400, regs 48
+; k_fx_norm1: one token's, with the f32 row and the codes' sums too: k_x_norm_qf's rows, but the sum of squares in any order.  A thread has four
+; values and loads them at once, a block of 32 is eight lanes'.  K a multiple of 32, at most 4,096.  k_fx_norm's bank, [0x1a0] the f32 row
+;   grid = (1), block 1024, shared 0x400, regs 48
+; k_fx_norm1g: the mixer's, a CTA a group of K values, at most 1,024: silu(z) v first, as k_x_norm_gqf.  [0x160] v, [0x1a8] z
+;   grid = (groups), block 256, shared 0x400, regs 50
 ; k_fx_sum: k_x_moe_sumb for four experts a token, a thread for four values, in the routes' order: its bank.
 ;   grid = (ceil(M / 1024), rows), block 256, regs 72
 ; ---------------------------------------------------------------------------
-global k_fx_quant, k_fx_sum, k_fx_norm
+global k_fx_quant, k_fx_sum, k_fx_norm, k_fx_norm1, k_fx_norm1g
 align 256
 k_fx_norm:
     X_ENTRY
@@ -1389,6 +1394,158 @@ k_fx_norm:
     S_IADD3_I           R20, R20, 256, RZ, CTRL_WAIT(4, 6)
     S_BRA               .q, PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+; FX_NORM1 name, 1: groups
+%macro FX_NORM1 2
+align 256
+%1:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    %if %2
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(0, 1)
+    S_MOV_C0            R46, 0x1a8, CTRL_ALU(1)
+    S_MOV_C0            R47, 0x1ac, CTRL_ALU(1)
+    FX_E 4, S_MOV_I     (40 + _fe), 0, CTRL_ALU(1)
+    %endif
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x190, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x194, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R14, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R15, 0x1a4, CTRL_ALU(1)
+    S_MOV_C0            R16, 0x180, CTRL_ALU(1)                ; K
+    S_MOV_C0            R17, 0x188, CTRL_ALU(1)                ; ldb
+    FX_E 8, S_MOV_I     (24 + _fe), 0, CTRL_ALU(1)             ; past the row's end: zeros
+    S_NOP               CTRL_WAIT(1, 2)
+    S_SHL_I             R18, R0, 2, CTRL_ALU(1)                ; the thread's first value
+    S_LOP3_I            R2, R0, 31, LOP3_AND, CTRL_ALU(6)      ; lane
+    S_SHF_R_U32_I       R3, R0, 5, CTRL_ALU(1)                 ; warp
+    S_LOP3_I            R19, R0, 7, LOP3_AND, CTRL_ALU(1)
+    %if %2
+    S_IMAD_R            R23, R1, R16, RZ, CTRL_ALU(6)
+    S_IADD3_R           R23, R23, R18, RZ, CTRL_ALU(6)
+    %else
+    S_MOV_R             R23, R18, CTRL_ALU(6)
+    %endif
+    S_SHF_R_U32_I       R22, R23, 5, CTRL_ALU(6)               ; block
+    S_ISETP_U32_R       CMP_LT, P3, R18, R16, CTRL_ALU(1)      ; P3: the row has them
+    S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_YLD(13)
+    %if %2
+    S_LOP3_I            R2, R2, 7, LOP3_AND, CTRL_ALU(6)       ; (eight warps' sums)
+    %endif
+    S_MOV_I             R19, 1, CTRL_ALU(1), PRED_NP3
+    S_IMAD_R            R22, R22, R17, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R4, R23, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R23, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R23, 1, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R14, R23, 4, R14, CTRL_ALU(2)
+    S_ISETP_U32_I       CMP_EQ, P4, R19, 0, CTRL_ALU(1)        ; P4: a block's first lane
+    S_IMAD_WIDE_U32_I   R10, R22, 4, R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R22, 4, R12, CTRL_YLD(13)
+    %if %2
+    S_IMAD_WIDE_U32_I   R46, R23, 4, R46, CTRL_ALU(6)
+    S_LDG_E_128         R40, R46, 0, CTRL_WR(0, 1), PRED_P3
+    %endif
+    S_LDG_E_128         R24, R4, 0, CTRL_WR(0, 1), PRED_P3
+    S_LDG_E_128         R28, R6, 0, CTRL_WR(1, 2), PRED_P3
+    S_MOV_C0            R20, 0x198, CTRL_ALU(1)                ; eps
+    S_MOV_C0            R21, 0x19c, CTRL_ALU(1)                ; 1 / K
+    S_IMAD_I            R3, R3, 4, RZ, CTRL_ALU(1)
+    S_IMAD_I            R2, R2, 4, RZ, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 1)
+    %if %2                                                      ; silu(z) v = v z / (1 + exp(-z))
+    FX_E 4, S_FMUL_R    (24 + _fe), (24 + _fe), (40 + _fe), CTRL_ALU(1)
+    FX_E 4, S_FMUL_I    (40 + _fe), (40 + _fe), 0xbfb8aa3b, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(4)
+    FX_E 4, S_MUFU      MUFU_EX2, (40 + _fe), (40 + _fe), CTRL_WR(0, 1)
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 1)
+    FX_E 4, S_FADD_I    (40 + _fe), (40 + _fe), 0x3f800000, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(4)
+    FX_E 4, S_MUFU      MUFU_RCP, (40 + _fe), (40 + _fe), CTRL_WR(0, 1)
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 1)
+    FX_E 4, S_FMUL_R    (24 + _fe), (24 + _fe), (40 + _fe), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(4)
+    %endif
+    S_FMUL_R            R32, R24, R24, CTRL_ALU(1)
+    S_FMUL_R            R33, R25, R25, CTRL_ALU(5)
+    S_FFMA_R            R32, R26, R26, R32, CTRL_ALU(1)
+    S_FFMA_R            R33, R27, R27, R33, CTRL_ALU(6)
+    S_FADD_R            R32, R32, R33, CTRL_ALU(6)
+    %assign _d 16
+    %rep 5
+    S_SHFL_BFLY         R33, R32, _d, CTRL_WR(0, 2)
+    S_FADD_R            R32, R32, R33, CTRL_WAIT(1, 6)
+    %assign _d (_d >> 1)
+    %endrep
+    S_STS               R3, 0, R32, CTRL_RD(2, 2), PRED_P5
+    S_NOP               CTRL_WAIT(4, 6)
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_LDS               R32, R2, 0, CTRL_WR(0, 2)              ; a lane a warp's sum
+    S_NOP               CTRL_WAIT(1, 2)
+    %assign _d (16 >> (2 * (%2)))
+    %rep (5 - 2 * (%2))
+    S_SHFL_BFLY         R33, R32, _d, CTRL_WR(0, 2)
+    S_FADD_R            R32, R32, R33, CTRL_WAIT(1, 6)
+    %assign _d (_d >> 1)
+    %endrep
+    S_FFMA_R            R32, R32, R21, R20, CTRL_ALU(5)
+    S_MUFU              MUFU_RSQ, R33, R32, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(3, 5)
+    FX_E 4, S_FMUL_R    (24 + _fe), (24 + _fe), R33, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(3)
+    FX_E 4, S_FMUL_R    (24 + _fe), (24 + _fe), (28 + _fe), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(3)
+    S_STG_E_128         R14, 0, R24, CTRL_RD(3, 2), PRED_P3
+    FX_E 4, S_FMAX_ABS_R (32 + _fe), RZ, (24 + _fe), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(4)
+    FX_E 2, S_FMAX_R    (32 + _fe), (32 + _fe), (34 + _fe), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(6)
+    S_FMAX_R            R32, R32, R33, CTRL_ALU(7)
+    %assign _d 4
+    %rep 3
+    S_SHFL_BFLY         R33, R32, _d, CTRL_WR(0, 2)
+    S_FMAX_R            R32, R32, R33, CTRL_WAIT(1, 7)
+    %assign _d (_d >> 1)
+    %endrep
+    S_MUFU              MUFU_RCP, R33, R32, CTRL_WR(0, 2)
+    S_FMUL_I            R34, R32, 0x3c010204, CTRL_ALU(2)      ; max / 127
+    S_FSETP_R           CMP_GT, P2, R32, RZ, CTRL_YLD(13)
+    S_FSEL_R            R33, R33, RZ, P2, CTRL_WAIT(1, 7)
+    S_FMUL_I            R33, R33, 0x42fe0000, CTRL_WAIT(8, 7)  ; (the f32 row is stored)
+    FX_E 4, S_FMUL_R    (24 + _fe), (24 + _fe), R33, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(3)
+    FX_E 4, S_FADD_I    (24 + _fe), (24 + _fe), 0x4b400000, CTRL_ALU(1)     ; to the nearest: the low byte is the code
+    S_NOP               CTRL_ALU(4)
+    FX_E 2, S_PRMT_I    (36 + _fe), (24 + 2 * _fe), 0x0040, (25 + 2 * _fe), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(5)
+    S_PRMT_I            R38, R36, 0x5410, R37, CTRL_ALU(7)
+    S_STG_E             R8, 0, R38, CTRL_RD(3, 1), PRED_P3
+    FX_E 4, S_FADD_I    (24 + _fe), (24 + _fe), 0xcb400000, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(4)
+    FX_E 2, S_FADD_R    (24 + _fe), (24 + _fe), (26 + _fe), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(6)
+    S_FADD_R            R24, R24, R25, CTRL_ALU(7)
+    %assign _d 4
+    %rep 3
+    S_SHFL_BFLY         R25, R24, _d, CTRL_WR(0, 2)
+    S_FADD_R            R24, R24, R25, CTRL_WAIT(1, 7)
+    %assign _d (_d >> 1)
+    %endrep
+    S_FMUL_R            R24, R24, R34, CTRL_ALU(7)
+    S_STG_E             R10, 0, R34, CTRL_RD(3, 1), PRED_P4
+    S_STG_E             R12, 0, R24, CTRL_RD(3, 2), PRED_P4
+    S_EXIT              PRED_PT, CTRL_WAIT(8, 5)
+    S_END_KERNEL
+%endmacro
+FX_NORM1 k_fx_norm1, 0
+FX_NORM1 k_fx_norm1g, 1
 align 256
 k_fx_quant:
     X_ENTRY

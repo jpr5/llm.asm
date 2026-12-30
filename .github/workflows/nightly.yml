@@ -58,6 +58,8 @@ jobs:
           # requests at the same time on every small model, each engine on its own kind of machine
           - { targets: test-together }
           - { targets: test-together, on: ubuntu-24.04-arm }
+          - { targets: test-together-server }
+          - { targets: test-together-server, on: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -66,7 +68,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2 \
             ${{ !matrix.on && 'nasm binutils-aarch64-linux-gnu qemu-user' || '' }}
       - uses: actions/setup-go@v6
-        if: matrix.targets == 'test-decimal'
+        if: matrix.targets == 'test-decimal' || matrix.targets == 'test-together-server'
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum

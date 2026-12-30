@@ -174,6 +174,69 @@ p_fx_norm_n:                            ; Nemotron's norm of a prompt, where p_f
     cmp dword [rdi+OPA_ROWS],FX_ROWS
     jae p_nh
     jmp p_fx_mm_n.no
+; its norm of one token (k_fx_norm1), not a chunk's last row
+p_fx_norm1_n:
+    test dword [rel ops_mode],PM_R8
+    jz p_fx_mm_n.no
+    cmp dword [rel g_arch_buf],'nemo'
+    jne p_fx_mm_n.no
+    cmp dword [rdi+OPA_ROWS],1
+    jne p_fx_mm_n.no
+    test dword [rdi+NRA_FLAGS],NRF_LAST
+    jnz p_fx_mm_n.no
+    cmp qword [rdi+NRA_W],0
+    je p_fx_mm_n.no
+    test dword [rdi+OPA_K],31
+    jnz p_fx_mm_n.no
+    cmp dword [rdi+OPA_K],4096
+    ja p_fx_mm_n.no
+    jmp p_nh
+; ... and the mixer's, silu(z) v by groups (k_fx_norm1g)
+p_fx_norm1g:
+    test dword [rel ops_mode],PM_R8
+    jz p_fx_mm_n.no
+    cmp dword [rdi+OPA_ROWS],1
+    jne p_fx_mm_n.no
+    cmp dword [rdi+SNA_HDIM],1024
+    ja p_fx_mm_n.no
+    jmp p_ssm_normq
+a_fx_norm1g:
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x170],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x178],rax
+    mov r8d,[rsi+SNA_HDIM]
+    mov [rdi+0x180],r8d
+    mov eax,[rsi+OPA_ROWS]
+    XLDB
+    mov [rdi+0x188],eax
+    mov rax,[rsi+SNA_W]
+    mov [rdi+0x190],rax
+    mov eax,[rsi+SNA_EPS]
+    mov [rdi+0x198],eax
+    mov eax,1
+    cvtsi2ss xmm0,eax
+    cvtsi2ss xmm1,r8d
+    divss xmm0,xmm1
+    movss [rdi+0x19c],xmm0
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x1a0],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x1a8],rax
+    mov eax,[rsi+OPA_M]
+    xor edx,edx
+    div r8d
+    QG rcx, eax, 1, 1
+    ret
+a_fx_norm1:
+    call a_fx_norm
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x1a0],rax
+    ret
 a_fx_norm:
     call ctx_norm
     call a_x_quant

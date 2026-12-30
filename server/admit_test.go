@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"runtime"
@@ -39,6 +40,25 @@ func TestCheckShape(t *testing.T) {
 			t.Errorf("%s: err %v, want ok %v", c.body, err, c.ok)
 		}
 	}
+	lim.built, lim.members = 2, 3 // here an element counts as an object does, and an object has a limit too
+	for _, c := range []struct {
+		body string
+		ok   bool
+	}{
+		{`[1,2,3,4]`, true},                       // 1 array and 4 elements
+		{`[1,2,3,4,5]`, false},                    // 6 together
+		{`["a","b",null]`, true},                  // 4
+		{`[["a","b"],["c"]]`, false},              // 6
+		{`[[[1,2,3,4,5]]]`, true},                 // deeper: 3 arrays
+		{`{"a":1,"b":2,"c":3}`, true},             // 3 members
+		{`{"a":1,"b":2,"c":3,"d":4}`, false},      // 4
+		{`[[{"a":1,"b":2,"c":3,"d":4}]]`, true},   // deeper
+		{`{"a":[{"b":"c"}],"d":{"e":"f"}}`, true}, // containers count once
+	} {
+		if err := checkShape([]byte(c.body), lim); (err == nil) != c.ok {
+			t.Errorf("built: %s: err %v, want ok %v", c.body, err, c.ok)
+		}
+	}
 	for _, c := range []struct {
 		body string
 		n    int
@@ -49,20 +69,23 @@ func TestCheckShape(t *testing.T) {
 	}
 }
 
-// heapPeak samples the live heap until stop is closed and reports the peak.
+// heapPeak collects and then looks at what is left, again and again until stop is closed, and reports the most: what the
+// server holds.  Without the collections it would be what the collector has not taken yet, too, and that goes by how
+// busy the machine is.
 func heapPeak(stop <-chan struct{}) <-chan uint64 {
 	out := make(chan uint64, 1)
 	go func() {
-		s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 		var peak uint64
 		for {
+			runtime.GC()
 			metrics.Read(s)
 			peak = max(peak, s[0].Value.Uint64())
 			select {
 			case <-stop:
 				out <- peak
 				return
-			case <-time.After(time.Millisecond):
+			default:
 			}
 		}
 	}()
@@ -77,6 +100,15 @@ func repeatBody(pre, el, post string, size int) []byte {
 	}
 	b.WriteString(post)
 	return b.Bytes()
+}
+
+// manyBias is a request of size bytes whose logit_bias has as many entries as fit
+func manyBias(size int) []byte {
+	b := []byte(`{"messages":[{"role":"user","content":"Q"}],"logit_bias":{"0":1`)
+	for i := 1; len(b) < size-20; i++ {
+		b = fmt.Appendf(b, `,"%d":1`, i)
+	}
+	return append(b, "}}"...)
 }
 
 // Many connections, each sending a body made to cost far more memory decoded
@@ -110,6 +142,15 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 		{"a long text", "/v1/chat/completions", []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 1040000) + `"}]}`)},
 		{"text parts beside a function", "/v1/chat/completions", []byte(`{"tools":[{"type":"function","function":{"name":"f"}}],"messages":[` + strings.Repeat(`{"role":"user","content":[{"type":"text","text":""}`+
 			strings.Repeat(`,{"type":"text","text":""}`, 3999)+`]},`, 4) + `{"role":"user","content":"Q"}]}`)},
+		// lists of what costs next to nothing to write, where the decoder makes a message, a part, a call or a question of each
+		{"numbers for messages", "/v1/chat/completions", repeatBody(`{"messages":[0`, `,0`, `]}`, 2*261000)},
+		{"numbers for a message's parts", "/v1/chat/completions", repeatBody(`{"messages":[{"role":"user","content":[0`, `,0`, `]}]}`, 2*261000)},
+		{"empty texts for calls", "/v1/chat/completions", []byte(`{"messages":[` + strings.Repeat(`{"role":"assistant","content":"a","tool_calls":[""`+strings.Repeat(`,""`, 4095)+`]},`, 62) + `{"role":"user","content":"Q"}]}`)},
+		{"numbers for stop texts", "/v1/chat/completions", repeatBody(`{"messages":[{"role":"user","content":"Q"}],"stop":[0`, `,0`, `]}`, 2*261000)},
+		{"numbers for questions", "/v1/decide", repeatBody(`{"input":"a","questions":[0`, `,0`, `]}`, 2*261000)},
+		{"empty texts for options", "/v1/decide", []byte(`{"input":"a","questions":[{"options":[]}` + strings.Repeat(`,{"options":[""`+strings.Repeat(`,""`, 4095)+`]}`, 62) + `]}`)},
+		{"many entries of logit_bias", "/v1/chat/completions", manyBias(1 << 20)},
+		{"many entries of logit_bias under the limits", "/v1/chat/completions", manyBias(320000)},
 		{"decide options under the limits", "/v1/decide", repeatBody(`{"questions":[{"question":"q","options":[""`, `,""`, `]}]}`, 3*262000)},
 	}
 	for _, c := range cases {
@@ -119,7 +160,7 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 				c.MaxBodyBytes, c.MaxMessages = 1<<20, 256
 			})
 			runtime.GC()
-			s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+			s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 			metrics.Read(s)
 			base := s[0].Value.Uint64()
 			stop := make(chan struct{})

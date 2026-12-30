@@ -230,6 +230,35 @@ def normed(K, L):
     return ok
 
 
+def normed1(K, L):
+    """one token's norm, by groups too, where silu(z) x is what it norms: the f32 row, its codes, scales and sums"""
+    ok = True
+    for i, (n, G) in enumerate(((3136, 0), (2688, 0), (4096, 0), (64, 0), (32, 0), (960, 8), (512, 8), (1024, 2), (32, 1))):
+        rng, Kd = np.random.default_rng(i), n * max(G, 1)
+        x, nw, eps = rng.standard_normal(Kd).astype(np.float32) * 3, rng.random(Kd).astype(np.float32) + 0.5, np.float32(1e-5)
+        z = rng.standard_normal(Kd).astype(np.float32) * 4
+        x[-32:] = 0 if i == 1 else x[-32:]
+        z[:3] = 200, -200, 0
+        mem = xemu.Memory()
+        F, Q, S, X = mem.zeros(4 * Kd + 64, 0xA5), mem.zeros(Kd + 64, 0xA5), mem.zeros(4 * Kd, 0xA5), mem.zeros(4 * Kd, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, n).d(0x184, n).d(0x188, 32).q(0x190, mem.put(nw))
+             .d(0x198, int(eps.view(np.uint32))).d(0x19c, int(np.float32(1 / n).view(np.uint32))).q(0x1a0, F).q(0x1a8, mem.put(z)))
+        K.launch("k_fx_norm1g" if G else "k_fx_norm1", (max(G, 1), 1, 1), 256 if G else 1024, p.bytes(), mem, regs=48, shmem=0x400)
+        f, q, s, t = mem.get(F, np.float32, Kd + 16), mem.get(Q, np.int8, Kd + 64), mem.get(S, np.float32, Kd), mem.get(X, np.float32, Kd)
+        v = (x.astype(np.float64) * z / (1 + np.exp(-z.astype(np.float64))) if G else x.astype(np.float64)).reshape(-1, n)
+        y = (v / np.sqrt((v ** 2).mean(1, keepdims=True) + eps)).ravel() * nw
+        want, ws, _ = quant_rows(L, y.astype(np.float32)[None])
+        off = np.abs(q[:Kd].astype(int) - want[0])
+        sums = q[:Kd].reshape(-1, 32).astype(int).sum(1) * s[::32].astype(np.float64)
+        rest = np.delete(np.stack([s, t]).reshape(2, -1, 32), 0, 2).copy().view(np.uint32)
+        good = bool(np.allclose(f[:Kd], y, rtol=5e-6, atol=1e-12) and off.max() <= 1 and (off > 0).mean() < 2e-3 and np.allclose(s[::32], ws[0], rtol=1e-5, atol=0)
+                    and np.allclose(t[::32], sums, rtol=1e-5, atol=1e-7) and (f[Kd:].view(np.uint32) == 0xA5A5A5A5).all() and (q[Kd:].view(np.uint8) == 0xA5).all()
+                    and (rest == 0xA5A5A5A5).all())
+        print("%s norm of one token K=%d%s: %d codes of %d another" % ("PASS" if good else "FAIL", n, " by %d groups" % G if G else "", (off > 0).sum(), off.size))
+        ok &= good
+    return ok
+
+
 def summed(K):
     """four experts' rows with their biases and weights, onto a row or not"""
     ok = True
@@ -255,7 +284,7 @@ def main():
     K, L, ok = xtest.kernels(SRC), xtest.ref(), True
     for kind in sys.argv[1:] or [*KINDS, *GLU, "rest"]:
         if kind == "rest":
-            ok &= quant(K, L) & normed(K, L) & summed(K)
+            ok &= quant(K, L) & normed(K, L) & normed1(K, L) & summed(K)
             continue
         if kind in GLU:
             for i, shape in enumerate(((64, 256, 3, 1, 1), (128, 512, 40, 3, 2), (64, 1024, 100, 2, 1), (192, 2816, 9, 5, 4)) if "q4" in kind else ((64, 128, 3, 1, 1), (128, 192, 40, 3, 2), (64, 512, 100, 2, 1), (192, 2880, 9, 5, 4))):

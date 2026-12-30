@@ -91,8 +91,10 @@ The last three are from December 29, 2026, with all that was under test that day
 | | llama.cpp | 10,958 | 9,943 | 8,857 | 209 |
 | Qwen3.5-4B | TIE fast | 11,401 | 11,444 | 11,067 | 202 |
 | | llama.cpp | 9,802 | 10,031 | 9,751 | 197 |
-| Nemotron 3.5 Lightning, Q4_0 | TIE fast | 6,929 | 10,236 (2,048) | 9,821 | 200 |
-| | llama.cpp | 6,601 | 8,780 (2,048) | 8,596 | 200 |
+| Nemotron 3.5 Lightning, Q4_0 | TIE fast | 6,977 | 10,236 (2,048) | 9,956 | 206 |
+| | llama.cpp | 6,637 | 8,780 (2,048) | 8,651 | 202 |
+| Nemotron 3 Nano 4B, Q4_K_M | TIE fast | 10,540 | 10,199 (2,048) | 9,865 | 229 |
+| | llama.cpp | 9,974 | 9,974 (2,048) | 9,627 | 227 |
 | gpt-oss-20b, MXFP4 | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
 | | llama.cpp | 10,728 | 12,094 | 11,661 | 213 |
 | Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 8,453 | 8,710 | 7,579 | 161 |

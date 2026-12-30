@@ -13,6 +13,6 @@ OPS_TEST="-DNULL_MODEL${PLANT:+ -DPFX_PLANT=$PLANT}" BM_FAMFLAGS=-DNULL_SMS=80 s
 cp build/gpu/bm/null/BOOTX64.EFI "$m/BOOTX64.EFI"
 # (nothing of the test left in the objects)
 rm -rf build/gpu/bm/null
-rm -f build/gpu/ops/prog.o build/gpu/ops/tops.elf build/gpu/ops/tops.blob build/gpu/ops/tieops
+rm -f build/gpu/ops/stamp build/gpu/ops/prog.o build/gpu/ops/tops.elf build/gpu/ops/tops.blob build/gpu/ops/tieops
 python3 aarch64/baremetal/tests/multi_test.py --arch x86 --efi "$m/BOOTX64.EFI" --model-efi "$m/BOOTX64.EFI" --smp 1 --mem 4G --timeout 400 \
 	--kept "$m/synth-q3-tools.gguf" --kept-cfg 'engine=--exact\n' kept

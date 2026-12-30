@@ -1435,10 +1435,11 @@ jobs:
         with:
           persist-credentials: false   # only the upload step gets a token
 
+      # (two minutes' work, and the space is not needed before the image is written: beside the download)
       - name: Free disk space for the weights
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
+          sudo -b nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc > /dev/null 2>&1
 
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh

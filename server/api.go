@@ -486,7 +486,14 @@ func contentText(raw json.RawMessage, i int) (string, *apiError) {
 	if err := json.Unmarshal(raw, &parts); err != nil {
 		return "", badRequest(param, "invalid_value", "%s must be a string or an array of text parts", param)
 	}
+	n := 0
+	for _, p := range parts {
+		if p.Text != nil {
+			n += len(*p.Text)
+		}
+	}
 	var b strings.Builder
+	b.Grow(n) // (once, and not by copying all of it again and again)
 	for j, p := range parts {
 		if p.Type != "text" || p.Text == nil {
 			return "", badRequest(fmt.Sprintf("%s[%d]", param, j), "invalid_value", "only text content parts are supported")

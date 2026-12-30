@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""slots_server_test.py --server SERVER --gpu TIE_GPU --model MODEL.gguf [--seconds N] [--seed N] [--slots N] [--only PART]
+"""slots_server_test.py --server SERVER --gpu TIE_GPU --model MODEL.gguf [--seconds N] [--seed N] [--slots N] [--slow N] [--only PART]
 
-The HTTP server and the container's worker with several slots (server/, gpu/vfio/worker.asm, gpu/bm/many.inc), at random and
-without a GPU: TIE_GPU's graphs are written by a test's model (runtime/ops/null_model.inc, scripts/gpu/test_slots_server.sh), whose
-answer hangs on every token before it in its slot.  In exact mode.
+The HTTP server and an engine with several slots, at random: the CPU engine (--gpu build/asm-llm, make test-together-server), or the
+container's worker (server/, gpu/vfio/worker.asm, gpu/bm/many.inc) without a GPU: TIE_GPU's graphs are written by a test's model (runtime/ops/null_model.inc, scripts/gpu/test_slots_server.sh), whose
+answer hangs on every token before it in its slot.  In exact mode.  --slow N, for an engine that takes longer: N times the time everywhere, and the longest answers are shorter.
 
   crowd    clients at random for N seconds: answers whole and streamed, greedy and sampled, with log-probabilities, a schema, a
            receipt or the turn's end as a stop; calls of tools, that have to come or that the model starts itself; chats whose prompt's start is kept, and is taken by others; decisions, which run alone;
-           refusals (a stop word, a prompt over the context, no JSON); clients that go away while they wait, while
+           vectors and documents by their rank; refusals (a stop word, a prompt over the context, no JSON, and those that repeat a word of
+           the request); clients that go away while they wait, while
            their prompt is read, in the middle of an answer, or that stop reading; more requests than the queue holds
            - every answer is the one that a server with one slot and no cache gives, and what a client that left had of
-             it is how that answer begins; a receipt's hashes are that server's
+             it is how that answer begins; a receipt's hashes are that server's; a refusal is that server's, byte for byte
            - every request ends, within WAIT seconds
            - afterwards nothing runs or waits, every slot takes a request at once, and the engine is the same process
   chats    fewer clients than slots, so that a chat finds what its last message left, while others come and take it, too
@@ -38,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from choice_test import TOOLS, calls_fit                                # noqa: E402
 
 WAIT, CTX, CALL = 20, 1536, 151657              # (the id of <tool_call> in synth-q3-tools.gguf)
+MOST, SLOW = 400, 1                             # the longest answer; times slower (--slow)
 END = "<|im_end|>"
 bad = []
 
@@ -60,7 +62,7 @@ class Server:
         keep = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR", "GORACE")}
         e = dict(keep, ENGINE_PATH=os.path.abspath(a.gpu), MODEL_PATH=os.path.abspath(a.model), MODEL_NAME="m", LISTEN="127.0.0.1:%d" % self.port, TIE_EXACT="1", NO_API_KEY="1",
                  SLOTS=str(slots), CTX_LEN=str(CTX), THREADS="1", TRUSTED_PROXIES="127.0.0.1/32", MAX_PENDING="64", ENGINE_CANCEL_TIMEOUT="5s",
-                 WRITE_TIMEOUT="3s", SHUTDOWN_TIMEOUT="8s", REQUEST_TIMEOUT="15s")
+                 WRITE_TIMEOUT="3s", SHUTDOWN_TIMEOUT="8s", REQUEST_TIMEOUT="%ds" % (15 * SLOW))
         e.update(env)
         self.f = open(self.log, "wb")
         self.p = subprocess.Popen([os.path.abspath(a.server)], env=e, stdout=self.f, stderr=self.f)
@@ -135,7 +137,7 @@ class Crowd:
     def __init__(self, srv, seed, chats=4):
         self.chats = chats                      # every so manyth client has chats and little else
         self.srv, self.lock, self.stop = srv, threading.Lock(), False
-        self.count, self.wrong, self.answers, self.parts, self.decided, self.slow = collections.Counter(), [], [], [], [], 0
+        self.count, self.wrong, self.answers, self.parts, self.decided, self.told, self.slow = collections.Counter(), [], [], [], [], [], 0
         self.seed, self.beaten = seed, False    # beaten: the engine is killed, or the server stopped: errors are right
         self.fine = {"queue_full", "rate_limited", "receipt_not_ready"}     # (the last: the model file isn't hashed yet)
 
@@ -151,7 +153,7 @@ class Crowd:
         return " ".join("".join(r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(r.randrange(1, 7))) for _ in range(n))
 
     def body(self, r):
-        b = {"messages": [{"role": "user", "content": self.words(r, r.choice([1, 3, 8, 20, 40]))}], "max_tokens": r.choice([1, 2, 10, 30, 60, 120, 400])}
+        b = {"messages": [{"role": "user", "content": self.words(r, r.choice([1, 3, 8, 20, 40]))}], "max_tokens": min(MOST, r.choice([1, 2, 10, 30, 60, 120, 400]))}
         if r.random() < .3:
             b["messages"].insert(0, {"role": "system", "content": self.words(r, r.choice([2, 10]))})
         x = r.random()
@@ -174,7 +176,7 @@ class Crowd:
 
     def tools(self, r, b):
         """b asks for calls: they have to come, or this model starts one by itself (a bias on <tool_call>)"""
-        b.update(tools=r.sample(TOOLS, r.randrange(1, 4)), max_tokens=r.choice([10, 60, 120, 400]))
+        b.update(tools=r.sample(TOOLS, r.randrange(1, 4)), max_tokens=min(MOST, r.choice([10, 60, 120, 400])))
         b["messages"][-1]["content"] = b["messages"][-1]["content"][:60]
         x = r.random()
         if x < .5:
@@ -300,7 +302,7 @@ class Crowd:
 
     def leaves(self, r, body, who):
         """a client that goes away: before anything has come, after some of the answer, or that stops reading first"""
-        body = dict(body, max_tokens=r.choice([60, 200, 400]))
+        body = dict(body, max_tokens=min(MOST, r.choice([60, 200, 400])))
         body.pop("receipt", None)
         body.pop("response_format", None)
         try:
@@ -310,9 +312,9 @@ class Crowd:
                 time.sleep(r.random() * r.choice([.002, .02, .1]))
             elif how < .9:
                 body.update(stream=True)
-                t = time.time() + r.random() * .3
+                t = time.time() + r.random() * .3 * SLOW
                 s.settimeout(.05)
-                while time.time() < t:
+                while time.time() < t or SLOW > 1 and raw.count(b"data: ") < 3 and time.time() < t + WAIT / 4:      # (a slow engine: some of the answer)
                     try:
                         x = s.recv(r.choice([100, 5000]))
                     except socket.timeout:
@@ -345,6 +347,32 @@ class Crowd:
             self.fault("a refusal: %d, not %d" % (st, want), raw[:200], b)
         self.note("refused")
 
+    def told_why(self, r, who):
+        """a refusal that repeats what is wrong, from the server or, of a schema, from the engine: a word of this request, and of no other's"""
+        w = "".join(r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(12))
+        user, f = {"role": "user", "content": self.words(r, 5)}, {"type": "function", "function": {"name": w}}
+        b = r.choice([{"messages": [{"role": w, "content": "x"}]}, {"messages": [user], "model": w}, {"messages": [user], "tools": [f, f]},
+                      {"messages": [user], "tools": [f], "tool_choice": {"type": "function", "function": {"name": w + "x"}}},
+                      {"messages": [user], "tools": [{"type": "function", "function": {"name": w, "strict": True, "parameters": {"type": "object", w: 1}}}]},
+                      {"messages": [user], "response_format": {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": {"type": "object", w: 1}}}},
+                      {"messages": [user], "response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": w}}}, "stream": True}])
+        self.other(r, who, "/v1/chat/completions", b, "told why")
+
+    def vectors(self, r, who):
+        n = r.randrange(1, 4)
+        if r.random() < .5:
+            self.other(r, who, "/v1/embeddings", {"input": [self.words(r, r.choice([1, 9])) for _ in range(n)]}, "vectors")
+        else:
+            self.other(r, who, "/v1/rerank", {"query": self.words(r, 2), "documents": [self.words(r, r.choice([1, 9])) for _ in range(n)], "return_documents": True}, "ranks")
+
+    def other(self, r, who, path, b, what):
+        b = json.dumps(b)
+        st, raw = self.srv.ask("POST", path, b, who)
+        if st not in (503, 429, 504 if "timeout" in self.fine else 503) and not self.beaten:
+            with self.lock:
+                self.told.append((path, b, st, raw))
+            self.note(what)
+
     def decide(self, r, who):
         b = {"input": self.words(r, r.choice([3, 30])), "questions": [{"prompt": self.words(r, 4), "options": ["yes", "no", "maybe"][:r.randrange(2, 4)]} for _ in range(r.randrange(1, 4))]}
         st, raw = self.srv.ask("POST", "/v1/decide", json.dumps(b), who)
@@ -365,6 +393,8 @@ class Crowd:
             b = {"messages": list(msgs), "max_tokens": r.choice([5, 20]), "prompt_cache_key": key, "stream": r.random() < .3}
             if b["stream"]:
                 b["stream_options"] = {"include_usage": True}
+            else:                                   # (a small model's words can be the same behind another prompt, its numbers aren't)
+                b.update(logprobs=True, top_logprobs=1)
             if tools:                               # (the results of its calls are in the next message's prompt)
                 b.update(tools=tools, max_tokens=r.choice([20, 100]))
                 b.update({"tool_choice": "required"} if r.random() < .5 else {"logit_bias": {str(CALL): 100}} if r.random() < .5 else {})
@@ -387,7 +417,7 @@ class Crowd:
                 self.note("results of calls", len(calls))
             else:
                 msgs.append({"role": "assistant", "content": said["content"] or "-"})
-            if r.random() < .1:
+            if r.random() < .3:
                 msgs[1]["content"] = "x"            # (an edited one: they part early)
             if self.stop:
                 return
@@ -403,8 +433,12 @@ class Crowd:
                     self.leaves(r, self.body(r), who)
                 elif x < .88:
                     self.chat(r, who)
-                elif x < .94:
+                elif x < .92:
                     self.decide(r, who)
+                elif x < .94:
+                    self.vectors(r, who)
+                elif x < .97:
+                    self.told_why(r, who)
                 else:
                     self.refused(r, who)
                 if r.random() < .3:
@@ -452,6 +486,11 @@ def compare(c, one, most=10 ** 9):
         st, raw = one.ask("POST", "/v1/decide", b)
         if st != 200 or strip(json.loads(raw)) != strip(d):
             off.append(("a decision", strip(d), raw[:300], b))
+    for path, b, st, raw in c.told[:most]:
+        s, w = one.ask("POST", path, b)
+        same = raw == w or s == st == 200 and strip(json.loads(raw)) == strip(json.loads(w))
+        if s != st or not same:
+            off.append((path, st, raw[:300], "alone", s, w[:300], b))
     return off
 
 
@@ -471,9 +510,9 @@ def strip(d):
     return [strip(x) for x in d] if isinstance(d, list) else d
 
 
-def all_slots(srv, slots, tokens=400, heat=.5):
+def all_slots(srv, slots, tokens=None, heat=.5):
     """as many requests at once as there are slots: all of them run at the same time"""
-    b = json.dumps({"messages": [{"role": "user", "content": "x"}], "max_tokens": tokens, "logit_bias": {str(151645): -100}, "temperature": heat, "seed": 3})
+    b = json.dumps({"messages": [{"role": "user", "content": "x"}], "max_tokens": tokens or MOST, "logit_bias": {str(151645): -100}, "temperature": heat, "seed": 3})
     got, most = [], 0
     th = [threading.Thread(target=lambda: got.append(srv.ask("POST", "/v1/chat/completions", b)[0]), daemon=True) for _ in range(slots)]
     for t in th:
@@ -493,9 +532,12 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--slots", type=int, default=4)
     ap.add_argument("--clients", type=int, default=12)
+    ap.add_argument("--slow", type=int, default=1)
     ap.add_argument("--only", choices=("crowd", "chats", "late", "killed", "stopped"))
     ap.add_argument("--log", action="store_true", help="the servers' logs at the end")
     a = ap.parse_args()
+    global WAIT, MOST, SLOW
+    WAIT, MOST, SLOW = WAIT * a.slow, MOST // a.slow, a.slow
     with tempfile.TemporaryDirectory() as tmp:
         one = Server(a, tmp, "one", 1, PROMPT_CACHE="off", QUEUE_SIZE="8")
         srv = []
@@ -508,7 +550,7 @@ def main():
                 s, c = start("crowd"), None
                 pid = s.engine()
                 c = Crowd(s, a.seed)
-                left = c.run(a.clients, a.seconds)
+                left = c.run(a.clients, a.seconds * a.slow)
                 print("  " + ", ".join("%s %d" % x for x in sorted(c.count.items())) + "; the longest %.1f s" % c.slow)
                 check("crowd: every request ended", not left and not c.wrong, "%d clients still wait; %s" % (left, c.wrong[:2]) if left or c.wrong else "")
                 q = s.quiet()
@@ -519,21 +561,21 @@ def main():
                 check("crowd: the same engine, and requests ran beside each other", s.engine() == pid and m["engine_restarts_total"] == 0 and m["slot_joins_total"] > 10,
                       "restarts %d, joined %d, cancelled %d" % (m["engine_restarts_total"], m["slot_joins_total"], m["cancelled_total"]))
                 off = compare(c, one)
-                check("crowd: %d answers, %d parts of one, %d decisions: those of one slot" % (len(c.answers), len(c.parts), len(c.decided)), not off and len(c.answers) > 20,
+                check("crowd: %d answers, %d parts of one, %d decisions: those of one slot" % (len(c.answers), len(c.parts), len(c.decided)), not off and len(c.answers) > 20 // SLOW,
                       str(off[:1])[:1500] if off else "")
             if a.only in (None, "chats"):
                 s = start("chats")
                 c = Crowd(s, a.seed + 4, 1)
-                left = c.run(a.slots - 1, 5)
+                left = c.run(a.slots - 1, 5 * a.slow)
                 check("chats: every request ended", not left and not c.wrong, "%d clients still wait; %s" % (left, c.wrong[:2]) if left or c.wrong else str(dict(c.count)))
                 off = compare(c, one)
                 check("chats: %d answers, %d of them behind a kept start: those of one slot" % (len(c.answers), c.count["starts kept"]), not off and s.quiet() is not None and
-                      c.count["starts kept"] > 20, str(off[:1])[:1500] if off else "")
+                      c.count["starts kept"] > 20 // SLOW, str(off[:1])[:1500] if off else "")
             if a.only in (None, "late"):
-                s = start("late", REQUEST_TIMEOUT="150ms")
+                s = start("late", REQUEST_TIMEOUT="%dms" % (150 * a.slow))
                 c = Crowd(s, a.seed + 3)
-                c.fine.add("timeout")
-                left = c.run(a.clients, 4)
+                c.fine |= {"timeout", "wait_too_long"}
+                left = c.run(a.clients, 4 * a.slow)
                 check("late: every request ended", not left and not c.wrong and c.count["timeout"] > 0,
                       "%d clients still wait; %s" % (left, c.wrong[:2]) if left or c.wrong else str(dict(c.count)))
                 q = s.quiet()
@@ -541,7 +583,7 @@ def main():
                 check("late: nothing runs or waits, every slot takes a request", q is not None and most == a.slots and len(got) == a.slots and set(got) <= {200, 504} and s.metrics()["engine_restarts_total"] == 0,
                       "%d at once, %s" % (most, got))
                 off = compare(c, one, 200)
-                check("late: the answers in time", not off and len(c.answers) > 10, str(off[:1])[:1500] if off else "%d" % len(c.answers))
+                check("late: the answers in time", not off and len(c.answers) > 10 // SLOW, str(off[:1])[:1500] if off else "%d" % len(c.answers))
             if a.only in (None, "killed"):
                 s = start("killed")
                 c = Crowd(s, a.seed + 1)
@@ -550,14 +592,14 @@ def main():
                     c.beaten = True
                     os.kill(s.engine(), signal.SIGKILL)
                     time.sleep(1.5)
-                left = c.run(a.clients, 2, kill)
+                left = c.run(a.clients, 2 * a.slow, kill)
                 check("killed: every request ended", not left and not c.wrong, "%d clients still wait; %s" % (left, c.wrong[:2]) if left or c.wrong else str(dict(c.count)))
                 q = s.quiet()
                 most, got = all_slots(s, a.slots)
                 check("killed: nothing runs or waits, every slot takes a request", q is not None and most == a.slots and got == [200] * a.slots and s.metrics()["engine_restarts_total"] == 1,
                       "%d at once, %s, restarts %d" % (most, got, s.metrics()["engine_restarts_total"]))
                 off = compare(c, one, 150)
-                check("killed: the answers before and after", not off and len(c.answers) > 10, str(off[:1])[:1500] if off else "%d" % len(c.answers))
+                check("killed: the answers before and after", not off and len(c.answers) > 10 // SLOW, str(off[:1])[:1500] if off else "%d" % len(c.answers))
             if a.only in (None, "stopped"):
                 s = start("stopped")
                 c = Crowd(s, a.seed + 2)
@@ -572,7 +614,7 @@ def main():
                         gone.append(time.time() - t)
                     except subprocess.TimeoutExpired:
                         pass
-                left = c.run(a.clients, 1.5, term)
+                left = c.run(a.clients, 1.5 * a.slow, term)
                 check("stopped: every request ended, and the server in time", not left and not c.wrong and gone and s.p.returncode == 0,
                       "%d wait, %s, %s s, exit %s" % (left, c.wrong[:1], gone, s.p.returncode))
                 off = compare(c, one, 100)

@@ -111,7 +111,16 @@ fi
 [ -z "${AWS_PROFILE:-}" ] || export AWS_PROFILE
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 [ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
+# where a GPU image has its model, for share-aws.py below: read while raw_image reads the image too, so a large one comes from the disk once
+REGIONS_OF="" READS=""
+if [ -z "$DRY_RUN$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ] && awk -F '\t' -v r="$ROW" -v g="$AWS_REGION" '$1 == r && $2 == g { f = 1 } END { exit !f }' "${BASES:-$DIST/bases.tsv}"; then
+	gpu_family; raw_arch
+	mkdir -p "$WORK/publish"
+	REGIONS_OF="$WORK/publish/regions"; rm -f "$REGIONS_OF"
+	python3 "$DIST/share-aws.py" regions "${IMG:-$RAW_DIR/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img}" > "$REGIONS_OF" & READS=$!
+fi
 raw_image
+[ -z "$READS" ] || wait "$READS" || REGIONS_OF=""       # (then share-aws.py reads it itself, and says what is wrong)
 need_tool aws "the AWS CLI"
 AMI_NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX"
 # (a name of this run's own: two runs, or two images of one name, never share an object)
@@ -261,7 +270,7 @@ if [ -z "$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ]; then
 	if [ -n "$DRY_RUN" ]; then
 		say "+ $(q python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME")   # if bases.tsv has one; else:"
 	elif SNAPSHOT_ID=$(python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME" \
-	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA"); then
+	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA" ${REGIONS_OF:+--regions "$REGIONS_OF"}); then
 		say "# $SNAPSHOT_ID: the image, on top of its model's base"
 	else
 		SNAPSHOT_ID=""

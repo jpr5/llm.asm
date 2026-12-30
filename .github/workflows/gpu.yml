@@ -196,6 +196,10 @@ jobs:
           - { what: "schemas, logprobs and logit_bias", make: test-gpu-choice }
           - { what: a token out of the logits, make: test-gpu-pick }
           - { what: several requests at a time, make: test-gpu-slots-worker }
+          # (the parts of scripts/gpu/test_slots.sh, on the emulator)
+          - { what: what several requests may touch, make: test-gpu-slots-touch }
+          - { what: several requests that come and end, make: test-gpu-slots-passes }
+          - { what: several requests of Gemma 4 and gpt-oss, make: test-gpu-slots-families }
           - { what: several requests from the HTTP API on, make: test-gpu-slots-server }
     steps:
       - uses: actions/checkout@v7

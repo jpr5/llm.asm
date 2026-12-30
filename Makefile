@@ -4187,7 +4187,7 @@ test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/echo/
 test-baremetal-tls-nitro-x86: tls-sources $(foreach t,nitro-echo-tls nitro-tls-echo nitro-tls-asmllm,$(BMX_BUILD)/$(t)/BOOTX64.EFI) $(GGUF_DIR)/gguf.json
 	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-echo/BOOTX64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
-		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 288M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" \
 		TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 25m -tags tpmsim -run '^TestStartImage$$' ./cmd/tie
@@ -5041,6 +5041,14 @@ test-gpu-memo:
 .PHONY: test-gpu-slots
 test-gpu-slots:
 	sh scripts/gpu/test_slots.sh
+# ... its parts, for the workflow: what a request may touch, requests that come and end, the other families
+.PHONY: test-gpu-slots-touch test-gpu-slots-passes test-gpu-slots-families
+test-gpu-slots-touch:
+	SLOTS_PART=touch sh scripts/gpu/test_slots.sh
+test-gpu-slots-passes:
+	SLOTS_PART=passes sh scripts/gpu/test_slots.sh
+test-gpu-slots-families:
+	SLOTS_PART=families sh scripts/gpu/test_slots.sh
 # ... and the context that fits for so many
 .PHONY: test-gpu-slots-memory
 test-gpu-slots-memory:

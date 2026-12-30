@@ -369,8 +369,10 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 		if ref, err = r.reference(); err != nil {
 			return nil, "", nil, err
 		}
-		sum, err := fileSHA256(r.weights)
-		if err != nil {
+		sum := ""
+		if r.kind == "fetch" {
+			sum = r.pin.sha256 // (it was read above, and has this one: holds)
+		} else if sum, err = fileSHA256(r.weights); err != nil {
 			return nil, "", nil, err
 		}
 		model.Set("file", filepath.Base(r.weights)).Set("bytes", st.Size()).Set("sha256", sum).

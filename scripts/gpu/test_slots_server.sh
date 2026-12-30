@@ -18,7 +18,7 @@ OPS_TEST=-DNULL_MODEL BM_FAMFLAGS="-DNULL_SMS=80 -DNULL_WAIT_US=1000" sh scripts
 cp build/gpu/vfio/null-linux/tie-gpu "$m/tie-gpu"
 # (nothing of the test left in the objects)
 rm -rf build/gpu/bm/null build/gpu/vfio/null-linux
-rm -f build/gpu/ops/prog.o build/gpu/ops/tops.elf build/gpu/ops/tops.blob build/gpu/ops/tieops
+rm -f build/gpu/ops/stamp build/gpu/ops/prog.o build/gpu/ops/tops.elf build/gpu/ops/tops.blob build/gpu/ops/tieops
 CTX=1536 QUIET=1 python3 gpu/vfio/slots_test.py "$m/tie-gpu" "$gg/synth-q3-tools.gguf" --slots 4 --card
 QUIET=1 python3 gpu/vfio/slots_test.py "$m/tie-gpu" "$gg/synth-g4-turns.gguf" --slots 4 --card --sure --fast
 python3 gpu/vfio/slots_server_test.py --server build/server/server --gpu "$m/tie-gpu" --model "$gg/synth-q3-tools.gguf" "$@"

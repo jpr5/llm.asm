@@ -18,7 +18,8 @@ has to go on to its SM120 driver code and kernels by itself.
             every launch of a prompt and of a written token finds its kernel
   opened    gpt-oss on an RTX PRO 4500 (82 SMs) starts by itself, with the launches that ran on the card under test; not on
             another card nor in confidential mode, and experts in Q8_0 don't take the kernels that no card has run; Gemma 4 26B-A4B
-            and Qwen3.6-35B-A3B on that card, in fast mode with their own programs for a prompt's experts, as under test; Qwen4-35B-A3B too
+            and Qwen3.6-35B-A3B on that card, in fast mode with their own programs for a prompt's experts, as under test; Qwen4-35B-A3B too, and
+            both Nemotrons, in fast mode with their own for a token's norms
 
 make test-gpu-blackwell builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
@@ -137,8 +138,13 @@ def opened(td, rng):
         with open(os.path.join(td, file), "wb") as f:
             f.write(b)
     longer(os.path.join(td, "q4.gguf"), 8192)
+    for file, name in (("nano.gguf", "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf"), ("light.gguf", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf")):
+        with open(os.path.join(v.ROOT, "tests", "exact", "gpu", "real_files.json")) as f:
+            head = json.load(f)[name]
+        test_real_files.write(os.path.join(td, file), head["keys"], head["tensors"])
     for name, file, own in (("Gemma 4 26B-A4B", "gm26.gguf", "k_fx_glu_q4g_ge"), ("Qwen3.6-35B-A3B's kind", "q36.gguf", "k_fx_glu_q4g_si"),
-                            ("Qwen4-35B-A3B's kind", "q4.gguf", "k_fx_glu_iq4_si")):
+                            ("Qwen4-35B-A3B's kind", "q4.gguf", "k_fx_glu_iq4_si"), ("Nemotron 3 Nano 4B", "nano.gguf", "k_fx_norm1g"),
+                            ("Nemotron 3.5 Lightning", "light.gguf", "k_fx_norm1g")):
         for mode, env, test in (("fast", {}, {"TIE_FAST": "t"}), ("exact", {"TIE_EXACT": "1"}, {"TIE_EXACT": "t"})):
             r = go("an RTX PRO 4500", file, env, "c.bin", "short.ids")
             check("%s, %s mode, an RTX PRO 4500: starts by itself with 20 tokens" % (name, mode), r.returncode == 0, r.stderr[-300:] if r.returncode else "")
@@ -147,10 +153,11 @@ def opened(td, rng):
             check("%s, %s mode, an RTX PRO 4500: starts by itself" % (name, mode), ok, "" if ok else (a.stderr + b.stderr)[-400:])
             if not ok:
                 continue
-            same, said = compare2(exe["an RTX PRO 4500"], td)
-            check("    its launches are those under test", same, said)
+            if mode == "fast" or file not in ("nano.gguf", "light.gguf"):     # (the Nemotrons' exact mode has newer kernels under test)
+                same, said = compare2(exe["an RTX PRO 4500"], td)
+                check("    its launches are those under test", same, said)
             names = kernels(exe["an RTX PRO 4500"], os.path.join(td, "a.bin"))
-            check("    with its own programs for a prompt's experts, in fast mode alone", names and (own in names) == (mode == "fast"), " ".join(names))
+            check("    with its own programs, in fast mode alone", names and (own in names) == (mode == "fast"), " ".join(names))
         for other in ("another card", *(("an RTX PRO 4500 in confidential mode",) if file != "gm26.gguf" else ())):
             r = go(other, file, {}, "c.bin")
             check("%s, fast mode, %s: does not start" % (name, other), r.returncode != 0, r.stderr[-300:])

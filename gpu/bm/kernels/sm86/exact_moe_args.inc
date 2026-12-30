@@ -873,7 +873,8 @@ pack_keep_add:
 ; x_keep_on() -> ZF clear: exact mode on a GPU that has read this kind of file so, or rows under test.  Keeps the registers
 x_keep_on:
 %ifdef SASS_SM120
-    jmp x_newb
+    cmp dword [rel g_arch_buf+4],'4exp' ; (Qwen4 reads no faster with them: 6,256 MiB for nothing on an RTX PRO 4500)
+    jne x_newb
 %else
     test dword [rel ops_mode],PM_XTEST
     jnz .r
@@ -1210,16 +1211,11 @@ x_newn:
 %ifdef SASS_SM120
 ; x_newb() -> ZF clear: exact mode reads a prompt with the kernels that the A10G, the L4 and the L40S had first (exact_gemml.inc,
 ; exact_delta35.inc, exact_attnc.inc) and keeps the experts' rows (x_keep_on): a card that has run them with this kind of
-; file (x_newb_ran), or rows under test. Never a DGX Spark's 48 SMs (as x_tiled), and never gpt-oss or Qwen4, which
-; keep the kernels that they ran with there. Keeps the registers
+; file (x_newb_ran), or rows under test. Never a DGX Spark's 48 SMs (as x_tiled). Keeps the registers
 x_newb:
     push rax
     xor eax,eax
     cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
-    je .t
-    cmp dword [rel g_arch_buf+4],'oss'
-    je .t
-    cmp dword [rel g_arch_buf+4],'4exp'
     je .t
     inc eax
     test dword [rel ops_mode],PM_XTEST
@@ -1604,7 +1600,7 @@ x_newn_ran:
     dd 0
 %ifdef SASS_SM120
 x_ran120:                               ; Blackwell's cards, the same way (2): an RTX PRO 4500 (82)
-    dd 'tron', 2, 82                    ; Nemotron 3.5 Lightning (not Nemotron 3 Nano 4B: mamba_args.inc p_nh)
+    dd 'tron', 2, 82                    ; Nemotron 3.5 Lightning and Nemotron 3 Nano 4B
     dd 'a4', 2, 82                      ; Gemma 4 26B-A4B (gm_ran120 has its width)
     dd '35mo', 2, 82                    ; Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
     dd '4exp', 2, 82                    ; Qwen4-35B-A3B
@@ -1615,6 +1611,8 @@ x_ran120:                               ; Blackwell's cards, the same way (2): a
 x_newb_ran:                             ; architecture, SMs
     dd '35mo', 82                       ; Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
     dd 'a4', 82                         ; Gemma 4 26B-A4B
+    dd '4exp', 82                       ; Qwen4-35B-A3B
+    dd 'oss', 82                        ; gpt-oss-20b
     dd 0
 x_neww_ran:
     dd '35mo', 82

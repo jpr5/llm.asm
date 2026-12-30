@@ -666,24 +666,26 @@ Fast mode on an L4 (AWS g6.xlarge, driver 595.112.13, December 29, 2026), tokens
 | Q4_K_M | prompt of 512 | of 2,048 | of 8,000 (27B: 4,096) | writing |
 |---|---|---|---|---|
 | Granite 4.1 8B | 2,826 / 2,758 / 2,756 | 3,019 / 2,670 / 2,698 | 2,692 / 2,380 / 2,399 | 48.2 / 45.6 |
-| Qwen2.5-7B | 3,412 / 3,435 / 3,434 | 3,627 / 3,323 / 3,341 | 3,336 / 3,022 / 3,054 | 54.2 / 54.1 |
+| Qwen2.5-7B | 3,386 / 3,267 / 3,339 | 3,509 / 3,161 / 3,225 | 3,182 / 2,845 / 2,941 | 56.7 / 53.5 |
+| Qwen2.5-3B | 8,202 / 7,203 / 7,241 | 8,389 / 6,952 / 6,976 | 7,203 / 6,094 / 6,238 | 115.9 / 114.6 |
 | Mistral-7B v0.3 | 3,161 / 3,127 / 3,145 | 3,398 / 2,991 / 3,113 | 3,055 / 2,689 / 2,789 | 57.5 / 54.8 |
 | Llama 3.1 8B | 3,228 / 3,139 / 3,134 | 3,421 / 3,031 / 3,119 | 3,099 / 2,727 / 2,808 | 53.7 / 51.3 |
 | Qwen3-8B | 3,126 / 3,108 / 3,063 | 3,414 / 2,994 / 3,000 | 3,038 / 2,661 / 2,670 | 52.8 / 50.0 |
-| Qwen3-4B | 5,952 / 5,546 / 5,521 | 6,211 / 5,247 / 5,186 | 4,986 / 4,318 / 4,341 | 91.4 / 86.1 |
+| Qwen3-4B | 5,952 / 5,546 / 5,521 | 6,211 / 5,247 / 5,186 | 4,986 / 4,318 / 4,341 | 94.1 / 86.7 |
 | Qwen3.5-4B | 5,157 / 4,929 / 4,932 | 5,234 / 4,902 / 4,625 | 4,907 / 4,675 / 4,522 | 80.6 / 78.5 |
 | Qwen3.5-27B | 867 / 822 / 807 | 902 / 863 / 845 | 883 / 846 / 834 | 15.0 / 14.8 |
 | Qwen3.6-27B | 893 / 828 / 815 | 917 / 863 / 854 | 905 / 847 / 844 | 15.1 / 14.9 |
 | Qwen3.8-27B | 913 / 816 / 809 | 932 / 857 / 851 | 926 / 841 / 845 | 15.2 / 14.9 |
 | Qwen3-14B | 1,744 / 1,697 / 1,692 | 1,810 / 1,647 / 1,626 | 1,605 / 1,441 / 1,442 | 29.6 / 27.8 |
-| Phi-4-mini (3,500 for 8,000) | 7,165 / 6,282 / 6,308 | 6,989 / 6,021 / 5,577 | 6,512 / 5,714 / 5,355 | 93.2 / 92.0 |
+| Phi-4-mini (3,500 for 8,000) | 7,165 / 6,282 / 6,308 | 6,989 / 6,021 / 5,577 | 6,512 / 5,714 / 5,355 | 96.0 / 91.6 |
 | Llama 3.2 1B | 25,337 / 19,188 / 19,792 | 23,988 / 19,121 / 17,826 | 19,977 / 16,191 / 16,296 | 279.9 / 270.8 |
 | SmolLM2 1.7B | 14,543 / 11,606 / 11,548 | 13,357 / 10,910 / 10,130 | 9,825 / 7,755 / 8,006 | 204.7 / 198.3 |
 | Qwen2.5-0.5B (Q8_0) | 50,693 / 32,437 / 33,067 | 42,146 / 29,877 / 35,315 | 32,710 / 24,848 / 31,015 | 356.6 / 351.8 |
-| Gemma 4 12B | 2,040 / 1,955 / 1,920 | 2,153 / 1,909 / 1,926 | 2,023 / 1,808 / 1,813 | 32.4 / 32.3 |
+| Gemma 4 12B | 2,040 / 1,955 / 1,920 | 2,153 / 1,909 / 1,926 | 2,023 / 1,808 / 1,813 | 34.2 / 32.4 |
 | Gemma 4 26B-A4B (UD-Q4_K_M) | 3,539 / 3,134 / 2,641 | 4,302 / 3,106 / 3,514 | 4,049 / 2,963 / 3,420 | 64.2 / 61.7 |
 
-These are medians of the runs after the first, all on one machine, in turns but for the 27B files, whose TIE numbers are from later in the session.  The card holds its 72 W and slows down
+These are medians of the runs after the first, each model's on one machine, in turns but for the 27B files, whose TIE numbers are from later in the session.
+Both Qwen2.5 rows, and the writing of Qwen3-4B, Phi-4-mini and Gemma 4 12B, are from two later sessions of that day, with [the kernels for short rows](#l4-c4).  An earlier one had Qwen2.5-7B at 3,412 against 3,435 with 512 tokens, one after it at 3,475 against 3,407.  The card holds its 72 W and slows down
 as it warms, so a few percent between two numbers can be its temperature.
 
 *Gemma 4's attention for a chunk* (`gemma_wide.inc`, on the same three cards).  `k_g_attn_256` and `_512` split a head's output between four or eight warps, and each of them computes all of the
@@ -700,6 +702,7 @@ Fast mode on an A10G (AWS g5.xlarge) in the same way, the same day:
 | Granite 4.1 8B | 4,186 / 3,738 / 3,740 | 4,183 / 3,602 / 3,764 | 3,625 / 3,151 / 3,392 | 91.3 / 84.1 |
 | Phi-4-mini | 9,314 / 7,799 / 7,801 | 9,436 / 7,466 / 7,944 | 8,588 / 7,045 / 7,354 | 173.2 / 163.6 |
 | Qwen2.5-7B | 5,389 / 4,743 / 4,748 | 5,294 / 4,614 / 4,837 | 4,665 / 4,096 / 4,408 | 108.5 / 101.3 |
+| Qwen2.5-3B | 10,998 / 9,019 / 9,020 | 11,171 / 8,679 / 9,376 | 9,317 / 7,506 / 8,423 | 201.1 / 195.9 |
 | Qwen3-4B | 8,646 / 7,266 / 7,273 | 8,534 / 6,882 / 7,358 | 6,600 / 5,540 / 6,178 | 164.7 / 151.1 |
 | Qwen3-8B | 4,699 / 4,243 / 4,246 | 4,760 / 4,098 / 4,339 | 4,123 / 3,575 / 3,909 | 100.6 / 93.4 |
 | Qwen3-14B | 2,685 / 2,502 / 2,501 | 2,592 / 2,405 / 2,487 | 2,213 / 2,062 / 2,145 | 56.9 / 52.6 |
@@ -720,6 +723,7 @@ And on an L40S (AWS g6e.xlarge):
 | Granite 4.1 8B | 11,130 / 9,529 / 9,345 | 11,052 / 9,039 / 9,480 | 9,483 / 8,057 / 8,445 | 131.9 / 121.1 |
 | Phi-4-mini | 23,708 / 19,507 / 19,142 | 25,178 / 18,732 / 18,574 | 22,652 / 17,684 / 18,094 | 252.5 / 237.2 |
 | Qwen2.5-7B | 13,820 / 11,863 / 11,863 | 14,562 / 11,600 / 12,158 | 12,731 / 10,507 / 11,220 | 156.5 / 147.7 |
+| Qwen2.5-3B | 29,254 / 21,976 / 21,972 | 32,005 / 21,762 / 23,259 | 26,631 / 19,307 / 21,921 | 307.3 / 285.1 |
 | Qwen3-4B | 21,110 / 16,653 / 16,608 | 22,809 / 15,827 / 17,819 | 17,960 / 13,319 / 15,252 | 250.9 / 225.4 |
 | Qwen3-8B | 12,805 / 10,983 / 10,848 | 13,183 / 10,508 / 11,023 | 11,184 / 9,326 / 9,914 | 144.8 / 135.1 |
 | Qwen3-14B | 6,629 / 5,980 / 5,950 | 6,717 / 5,710 / 5,853 | 5,810 / 4,962 / 5,105 | 81.9 / 76.7 |
@@ -735,9 +739,14 @@ And on an L40S (AWS g6e.xlarge):
 
 A longer chunk's buffers take memory, so the context that the engine takes by itself can be a few percent shorter: 123,392 tokens instead of 126,464 with Llama 3.1 8B on an A10G.
 
-*A token's Q4_K rows on these cards.*  `k_mv_q4k_c4` reads 144 bytes for 256 weights, as the file has them, and `k_mv_q4k_v4` 160, with the scales unpacked.  A card waits for its memory while it writes, so the
-first takes shorter rows too, not of 4,096 columns or more alone: of 2,560 or more on an L4, 3,072 on an A10G and 2,048 on an L40S (`p_c4` in `kq128_args.inc`).  The sums are the same, bit for bit (`make test-gpu-kq128`).  An L4 writes 34.2 tokens/s
-with Gemma 4 12B then (llama.cpp 32.4), 57.0 with Qwen2.5-7B (54.2), 96.0 with Phi-4-mini (91.6) and 94.1 with Qwen3-4B (86.7).  The A10G's and the L40S's numbers above are with it.
+<a id="l4-c4"></a>
+*A token's rows on these cards.*  `k_mv_q4k_c4` reads 144 bytes for 256 weights of Q4_K, as the file has them, and `k_mv_q4k_v4` 160, with the scales unpacked.  A card waits for its memory while it writes, so the
+first takes shorter rows too, not of 4,096 columns or more alone: of 2,560 or more on an L4, 3,072 on an A10G and 2,048 on an L40S (`p_c4` in `kq128_args.inc`).  An L4 takes it from 2,048 columns if the matrix has 20 Mi weights or more:
+with all rows of 2,048 Llama 3.2 1B and SmolLM2 1.7B wrote up to 1% more slowly.  The sums are the same, bit for bit (`make test-gpu-kq128`).
+
+`k_mv_q6k_w4` takes Q6_K rows of 8,192 columns and more with an odd number of super-blocks as well (`p_w6`), not `k_matvec_q6_k_q8_1_4w`: rows are padded to 32 bytes here, so they start where the kernel needs them.  Qwen2.5-3B's
+`ffn_down` has 43.  That adds the same numbers in another order, so fast mode's logits move in their last bits with such a file; shorter rows stay as they were, since Gemma 4 12B's (15 super-blocks) gained nothing on an A10G.  An L4 writes 115.9 tokens/s with both changes,
+113.9 before, and llama.cpp 114.6.
 
 The logits after 600 to 7,000 tokens of made-up ids and of text had a KL of at most 3e-3 from exact mode's right after the prompt, as with the engine before.
 <a id="l4-gemma-kl"></a>
@@ -2130,37 +2139,48 @@ So Lightning and Gemma 4 26B-A4B start by themselves on this card, in both modes
 write level with it.  With `-ub 2048` llama.cpp reads 8,000 tokens faster than TIE with both.
 This table is older than fast mode's own kernels for [gpt-oss's prompts](#gpt-oss-prompts-on-blackwell) and for [the experts of Gemma and of Qwen's two 35Bs](#experts-in-4-bits-on-blackwell).  With them
 those four read faster, and as fast as llama.cpp or faster, so gpt-oss-20b, Qwen3.6-35B-A3B and Qwen3.5-35B-A3B start by themselves there in both modes too.
-So does Qwen4-35B-A3B with [its own](#qwen4-on-blackwell).  Nemotron 3 Nano 4B [reads faster than llama.cpp now](#nemotron-prompts-on-blackwell), but writes more slowly, and takes `TIE_FAST=t` or `TIE_EXACT=t`.  llama.cpp's readings of 512 tokens
+So does Qwen4-35B-A3B with [its own](#qwen4-on-blackwell), and Nemotron 3 Nano 4B, which [reads and writes faster than llama.cpp now](#nemotron-prompts-on-blackwell).  llama.cpp's readings of 512 tokens
 of gpt-oss and Qwen3.6 spread by 7 to 8%.
 
 An RTX PRO 6000 read gpt-oss-20b with exact mode's kernels for the experts on December 28, 2026, driver 595.112.13: 16,310 tokens/s at 512, 21,332 at 4,096 and 20,351 at 8,000, and
 wrote 378, llama.cpp 20,149, 21,716, 21,040 and 367, with `-ub 2048` 20,171, 26,269 and 26,725.
 
 <a id="nemotron-prompts-on-blackwell"></a>
-**Nemotron's prompts in fast mode.**  On an RTX PRO 4500 Nemotron 3.5 Lightning (Q4_0) reads a prompt with the attention that Qwen's 4B files have ([above](#prompts-in-8-bits-on-blackwell)), and its
+**Nemotron's prompts and tokens in fast mode.**  On an RTX PRO 4500 Nemotron 3.5 Lightning (Q4_0) reads a prompt with the attention that Qwen's 4B files have ([above](#prompts-in-8-bits-on-blackwell)), and its
 experts, in chunks of 1,536 tokens or more, with a kernel that keeps one sum for each result (`k_fx_q40`, `moe_fast.inc`).  Smaller chunks leave most of its tiles half empty, and keep exact mode's kernels.
 Nemotron 3 Nano 4B has the 8-bit products too, and for its matrices of 128 k + 64 rows a tile of half the height (`KH_HALVES`, `kq128.inc`); a prompt's norm and its int8 rows are
-one launch (`k_fx_norm`).  It takes all that with `TIE_FAST=t`.
+one launch (`k_fx_norm`).
+
+A written token's norms are short launches between the matrices, 64 of them with Nano and 76 with Lightning.  `k_fx_norm1` and `k_fx_norm1g` (`moe_fast.inc`) give a thread four values and load the whole row at
+once, where exact mode's kernels add the squares in the contract's order.  A norm with its int8 row takes 2.4 us and not 4.0, and the mixer's norm by groups 1.9 and not 4.7.  Both models start by themselves on this card.
 
 Tokens read a second on g7.2xlarge machines (driver 595.112.13), December 29, 2026, each row on one machine in turns, medians after a first run.  llama.cpp v1.2.0 is the faster of its default and `-ub 2048`:
 
 | model | tokens | before | now | llama.cpp |
 |---|---|---|---|---|
-| Lightning | 512 | 6,816 | 6,929 | 6,601 |
+| Lightning | 512 | 6,816 | 6,977 | 6,637 |
 | | 2,048 | | 10,236 | 8,780 |
-| | 8,000 | 8,233 | 9,821 | 8,596 |
-| Nemotron 3 Nano 4B, `TIE_FAST=t` | 512 | 9,242 | 10,671 | 10,179 |
-| | 2,048 | 9,605 | 10,109 | 10,021 |
-| | 8,000 | 8,890 | 9,791 | 9,660 |
+| | 8,000 | 8,233 | 9,956 | 8,651 |
+| Nemotron 3 Nano 4B | 512 | 9,242 | 10,540 | 9,974 |
+| | 2,048 | 9,605 | 10,199 | 9,974 |
+| | 8,000 | 8,890 | 9,865 | 9,627 |
 
-llama.cpp is the faster of `-ub 512`, 1,024 and 2,048 with Nano.  Lightning writes 200 tokens a second as before, and llama.cpp 200.  Nano wrote 218.0 before, 221.5 now and llama.cpp 223.1, on another machine 220.6 against 227.1.  85% of a
-token goes into its matrices, over 90 small launches with the card's memory near its limit (about 700 of 760 GB/s).  As it writes more slowly, it doesn't start by itself.
+And tokens written a second, 128 after a prompt of 512, all in one session:
+
+| model | without the new norms | now | llama.cpp |
+|---|---|---|---|
+| Lightning | 200.2 | 205.7 | 201.5 |
+| Nemotron 3 Nano 4B | 222.7 | 229.3 | 227.1 |
+
+llama.cpp is the faster of `-ub 512`, 1,024 and 2,048 with Nano's prompts.  87% of a token of Nano's goes into its matrices, over 90 small launches with the card's memory near its limit (about 700 of 760 GB/s).
+
+One thing didn't help: a launch that brings the next matrix's rows into the L2 cache while the mixer runs.  With all 16 MiB of them Nano wrote 216.3 and not 222.6, with half 223.7, and then it read the next prompt 2% more slowly.
+In exact mode it wrote 194 and not 208.
 
 The card's limit of 165 W counts too.  Right after 128 written tokens Nano read 512 tokens at 9,654 a second when its Q5_0 matrices were on `k_x_gr_q50` in between (llama.cpp 9,961), and at 10,541 as the first thing.  With `k_fg_q50`
-(`gemv120_q5.inc`) the clock stays near 2,380 MHz while it writes, not 2,190, and the next prompt is as fast as the first.  Nano's lines above are with it, and with an earlier form of `k_fg_q4k`; the two as they are now have run on the
-card one by one, not together.
+(`gemv120_q5.inc`) the clock stays near 2,380 MHz while it writes, not 2,190, and the next prompt is as fast as the first.
 
-The KL divergence from exact mode's scores was 1.5e-02 at most with Lightning, and 1.2e-02 with Nano, over the recorded answers and the nine prompts [above](#one-token-on-blackwell).  Exact mode of the same engines gave the recorded answers.
+The KL divergence from exact mode's scores was 1.8e-02 at most with Lightning, and 4.6e-03 with Nano, over the recorded answers and the nine prompts [above](#one-token-on-blackwell).  Exact mode of the same engines gave the recorded answers.
 
 <a id="gpt-oss-prompts-on-blackwell"></a>
 **gpt-oss-20b's prompts in fast mode.**  Two thirds of a prompt's time went into the experts' products, on kernels that fast mode shared with exact mode.  Exact
@@ -2290,6 +2310,19 @@ first one, fast mode in the same session:
 | | 8,000 | 5,935 | 9,891 |
 
 Written tokens are [the next part](#exact-writing-of-experts-on-blackwell).
+
+**Qwen4-35B-A3B and gpt-oss-20b** take these kernels too, since December 29, 2026.  After the recorded questions, after pieces of a text of 1 to 8,000 tokens and after each written token their scores were the
+older kernels', byte for byte, and the answers the recorded ones.  Tokens read a second, medians, before and after in turns:
+
+| model | tokens | exact mode before | now |
+|---|---|---|---|
+| Qwen4-35B-A3B, UD-IQ4_XS | 512 | 2,628 | 3,266 |
+| | 1,920 | 3,378 | 4,802 |
+| | 8,000 | 3,054 | 4,084 |
+| gpt-oss-20b, MXFP4 | 512 | 7,453 | 7,589 |
+| | 4,096 | 5,329 | 5,401 |
+
+Qwen4 keeps no converted rows here: they would take 6,256 MiB, and it read no faster with them.  Neither has run so in the container, in an image without an operating system or in confidential mode.
 
 All three wrote their recorded answers there.  After each of those questions, after pieces of a text of 1 to 8,000 tokens, and after each token written, the logits were the older kernels', byte for byte.  On the
 emulator every kernel gives the older one's values (`make test-exact-gpu-moe120`), and small files of both families the CPU engine's logits (`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh q35moe`, and
@@ -4939,9 +4972,9 @@ The 12B:
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L4 | fast | 2,040 | 2,153 | 32.4 |
+| L4 | fast | 2,040 | 2,153 | 34.2 |
 | | exact | 1,630 | 1,510 | 29.8 |
-| | llama.cpp v1.2.0 | 1,955 | 1,909 | 32.3 |
+| | llama.cpp v1.2.0 | 1,955 | 1,909 | 32.4 |
 | A10G | fast | 3,096 | 3,097 | 64.0 |
 | | exact | 2,450 | 2,215 | 54.3 |
 | | llama.cpp v1.2.0 | 2,786 | 2,684 | 59.3 |
@@ -5306,7 +5339,7 @@ flash attention off and on, prompt / decode tok/s:
 | granite-4.1-8b | `f0c4a119` / `318ad6ca` | 3,919 / 90.5 | 3,682 / 83.4 | 2,638 / 48.2 | 2,849 / 45.8 |
 
 The L4 figures of the two 3B files and granite in this table are from before
-the L4's present prompt kernels (`kq128.inc`); granite's now are [above](#l4-chunks), and so are those of the files in the next table.
+the L4's present prompt kernels (`kq128.inc`); Qwen2.5-3B's and granite's now are [above](#l4-chunks), and so are those of the files in the next table.
 
 <a id="l4-prompts"></a>
 The 7B and 8B files on an L4 (g6.xlarge, Wed Dec 23, 2026, session 3 of

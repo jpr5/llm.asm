@@ -258,13 +258,15 @@ print(json.dumps(out))`)
 
 // known/gpu.json has the tensors that the graph programs declare (gpu/bm/runtime/ops/families): the
 // name, with %d for the layer, and the types. Types after the word "test" are left out: no card has run them.
+// So are those in metal_too(...): a Mac alone takes them.
 func TestGPUPrograms(t *testing.T) {
 	line := regexp.MustCompile(`^l?tensor\s+\w+\s+"([^"]+)"(?:\s+optional)?\s+types((?: (?:f32|f16|bf16|mxfp4|q\d\w*|iq\d\w*))+)`)
+	macs := regexp.MustCompile(` metal_too\([^)]*\)`)
 	for arch, e := range gpuEngines() {
 		var declared [][2]string
 		for _, f := range strings.Split(e.Programs, ", ") {
 			for _, l := range strings.Split(source(t, "gpu/bm/runtime/ops/families/"+f), "\n") {
-				m := line.FindStringSubmatch(l)
+				m := line.FindStringSubmatch(macs.ReplaceAllString(l, ""))
 				if m == nil {
 					if strings.HasPrefix(l, "tensor ") || strings.HasPrefix(l, "ltensor ") {
 						t.Errorf("%s: not read: %s", f, l)

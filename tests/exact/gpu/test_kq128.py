@@ -268,7 +268,8 @@ def report(name, got, want, exact=True):
 
 
 def vec(rng):
-    """one token times rows of 512 to 3,840 columns: the compact headers' sums are the long groups', and OUT's added"""
+    """one token: Q4_K rows of 512 to 3,840 columns, where the compact headers' sums are the long groups', and OUT's added; Q6_K rows
+    with an even and an odd number of super-blocks (p_w6) against binary64, with the padding of the rows set"""
     f = os.path.join(D, "q4k", "kernels_q4k_vec_sm86.inc")
     code, syms = xemu.assemble('%%macro S_Q4K_PAD_256 0\nalign 256\n%%endmacro\n%%include "%s"\n' % f, [("F32_ZERO", "0")] + [("F32_%sMAGIC_B%d" % (n, i), hex(v)) for n, h in (("", 0), ("NEG_", 1 << 31)) for i, v in ((0, 0x4b000000 | h), (1, 0x47000000 | h))])
     k, ok = xemu.Kernels(code, syms, xemu.MACRO_FILES + [f]), True
@@ -284,6 +285,20 @@ def vec(rng):
             k.launch("k_mv_q4k_" + n, (M, 1, 1), 128, p.bytes(), mem, shmem=0x400, audit=False)      # (upstream's kernels)
             out[n] = mem.get(y, np.float32, M).copy()
         ok &= report("one token, K=%d" % K, out["c4"], out["v4"])
+    for K in (256, 768, 1024, 1280, 2048, 11008):
+        mem, M, nb = xemu.Memory(), 3, K // 256
+        W, stride = rows_q6k(M, K, rng)
+        x, ds, add = rng.integers(-127, 128, K).astype(np.int8), (rng.standard_normal(K // 16) * 0.01).astype(np.float32), rng.standard_normal(M).astype(np.float32)
+        b = W[:, :192 * nb].reshape(M, nb, 192).astype(np.int64)
+        l, h = b[:, :, :128].reshape(M, nb, 2, 2, 32), b[:, :, 128:].reshape(M, nb, 2, 32)
+        q = np.stack([(l[:, :, :, i & 1] >> 4 * (i >> 1) & 15) + ((h >> 2 * i & 3) << 4) - 32 for i in range(4)], 3).reshape(M, K // 16, 16)
+        sc = W[:, 192 * nb:208 * nb].view(np.int8).astype(np.float64) * np.repeat(W[:, 208 * nb:210 * nb].copy().view(np.float16).astype(np.float64), 16, 1)
+        want = np.einsum("mk,mk,k->m", (q * x.reshape(-1, 16)).sum(2), sc, np.repeat(ds.reshape(-1, 2)[:, 0].astype(np.float64), 2)) + add
+        y, dev = mem.put(add), x.reshape(-1, 2, 8, 4).transpose(0, 2, 1, 3).copy()       # (the words of 32 values and of the next 32 in turns)
+        W[:, 210 * nb:] = 0xff
+        p = xemu.Params().q(0x160, y).q(0x168, mem.put(W)).q(0x170, mem.put(dev)).d(0x178, M).d(0x17c, K).d(0x180, stride).d(0x184, 1).q(0x188, mem.put(ds))
+        k.launch("k_mv_q6k_w4", (M, 1, 1), 128, p.bytes(), mem, shmem=0x400, audit=False)
+        ok &= report("one token, Q6_K, K=%d" % K, mem.get(y, np.float32, M).astype(np.float64), want, exact=False)
     return ok
 
 

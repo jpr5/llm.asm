@@ -930,9 +930,11 @@ kg_split:
 
 %ifndef SASS_SM120
 ; p_c4(rdi = OPA): one token times Q4_K rows of fewer than 4,096 columns with k_mv_q4k_c4 too (ops_pack.asm). It reads 144 bytes of a
-; super-block, k_mv_q4k_v4 160, and computes a little more: right where the memory is what a token waits for. By c4_ran: SMs and the
-; fewest columns; other GPUs under test.  Keeps rdi, rsi, rdx
-c4_ran:         dd 58, 2560,  80, 3072,  142, 2048,  0
+; super-block, k_mv_q4k_v4 160, and computes a little more: right where the memory is what a token waits for. By c4_ran: SMs, the fewest
+; columns, and the fewest of a matrix with C4_BIG weights (an L4: Qwen2.5-3B's gate and up, 11,008 x 2,048, gain; 8,192 x 2,048 don't);
+; other GPUs under test.  Keeps rdi, rsi, rdx
+%define C4_BIG          (20 << 20)
+c4_ran:         dd 58, 2560, 2048,  80, 3072, 3072,  142, 2048, 2048,  0
 p_c4:
     test dword [rel ops_mode],PM_FTEST
     jnz .yes
@@ -941,16 +943,42 @@ p_c4:
     test eax,eax
     jz .r
     cmp eax,[rel ops_ctx+OC_SMS]
-    lea r8,[r8+8]
+    lea r8,[r8+12]
     jne .l
     mov eax,[rdi+OPA_K]
-    cmp eax,[r8-4]
+    cmp eax,[r8-8]
     jae .yes
+    cmp eax,[r8-4]
+    jb .no
+    imul eax,[rdi+OPA_M]
+    cmp eax,C4_BIG
+    jae .yes
+.no:
     xor eax,eax
 .r: ret
 .yes:
     mov eax,1
     ret
+
+; p_w6(rdi = OPA): one token times long Q6_K rows with an odd number of super-blocks with k_mv_q6k_w4 too, on c4_ran's GPUs. The kernel
+; wants rows that start on 4 bytes: here every row is padded to 32 (pack_q6k_row). Qwen2.5-3B's ffn_down has 43; a turn of its four
+; warps is 16, and Gemma 4 12B's rows of 15 gained nothing on an A10G, so short ones keep their sums.  Keeps rdi, rsi, rdx
+p_w6:
+    test dword [rel ops_mode],PM_FTEST
+    jnz .yes
+    xor eax,eax
+    cmp dword [rdi+OPA_K],8192
+    jb .r
+    lea r8,[rel c4_ran]
+.l: mov eax,[r8]
+    add r8,12
+    test eax,eax
+    jz .r
+    cmp eax,[rel ops_ctx+OC_SMS]
+    jne .l
+.yes:
+    mov eax,1
+.r: ret
 %endif
 
 ; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another

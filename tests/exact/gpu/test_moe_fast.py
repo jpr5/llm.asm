@@ -3,7 +3,7 @@
 moe_fast.inc) on the SASS emulator, with and without lists of tokens, and gpt-oss's gate and up with their
 activation: near the contract's reference, nothing written past a row.  Its first hazard ends it (XEMU_SCHED=sm120: a Blackwell build's schedule).
 
-  test_moe_fast.py [mx] [q80] [q4g] [q5g] [glu-mx] [glu-q80] [glu-q4g-ge] [glu-q4g-si] [glu-iq4-si] [rest]"""
+  test_moe_fast.py [mx] [q80] [q4g] [q5g] [glu-mx] [glu-q80] [glu-q4g-ge] [glu-q4g-si] [glu-iq4-si] [gemv] [rest]"""
 import sys
 
 import numpy as np
@@ -188,6 +188,30 @@ def glu(K, L, name, tag, i, M, Kd, B, E, used, rows):
     return ok
 
 
+def gemv(K, L, name, rows):
+    """a few tokens' experts, a warp's rows given: near the floats' sums, nothing written past a row"""
+    ok = True
+    for i, (M, Kd, B, E, used, xmode, add, per) in enumerate(((17, 256, 1, 1, 1, 0, 1, 1), (9, 512, 1, 3, 2, 1, 0, 2), (20, 2048, 2, 5, 3, 0, 0, 3), (6, 2816, 1, 4, 4, 1, 1, 5), (10, 1024, 3, 2, 2, 0, 0, 1))):
+        c = Floats(L, np.random.default_rng(i), M, Kd, B, E, used, xmode, rows, None)
+        mem, ldy, rs = xemu.Memory(), M + 8, c.dev.shape[1]
+        y = np.full((B * used, ldy), 7.5, np.float32)
+        y[:, :M] = c.y0
+        Y = mem.put(y)
+        p = c.params(mem, Y, ldy, add).d(0x198, c.ldb).d(0x19c, ldy).q(0x1a0, mem.put(np.concatenate([c.ids, np.zeros_like(c.ids)], 1)))
+        p.d(0x1a8, used).d(0x1ac, M * rs).d(0x1b0, xmode).d(0x1b4, int(E > 1)).d(0x1bc, per).d(0x1c8, 0)
+        if i == 2:                                                              # each expert's rows cut in a gate and an up
+            w = c.dev.reshape(E, M, rs)
+            p.q(0x168, mem.put(np.ascontiguousarray(w[:, :M // 2]))).q(0x1c0, mem.put(np.ascontiguousarray(w[:, M // 2:]))).d(0x1b8, M // 2).d(0x1ac, M // 2 * rs)
+        K.launch(name, ((M + 4 * per - 1) // (4 * per), used, B), 128, p.bytes(), mem, shmem=0x400, regs=100 if "q5" in name else 108)
+        got = mem.get(Y, np.float32, B * used * ldy).reshape(-1, ldy)
+        want = c.y0 + c.want if add else c.want
+        off = (np.abs(got[:, :M] - want).max(1) / np.abs(want).max(1)).max()
+        good = bool(off < 2e-6) and bool((got[:, M:] == 7.5).all())
+        print("%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d, %d a warp: off by %.1e of the largest" % ("PASS" if good else "FAIL", name, M, Kd, B, E, used, xmode, add, per, off))
+        ok &= good
+    return ok
+
+
 def quant(K, L):
     """a prompt's rows as int8, and a row of zeros"""
     ok = True
@@ -253,7 +277,10 @@ def summed(K):
 
 def main():
     K, L, ok = xtest.kernels(SRC), xtest.ref(), True
-    for kind in sys.argv[1:] or [*KINDS, *GLU, "rest"]:
+    for kind in sys.argv[1:] or [*KINDS, *GLU, "gemv", "rest"]:
+        if kind == "gemv":
+            ok &= gemv(K, L, "k_fx_ge_q5kg", q5g_rows) & gemv(K, L, "k_fx_ge_iq4xs", iq4_rows)
+            continue
         if kind == "rest":
             ok &= quant(K, L) & normed(K, L) & summed(K)
             continue

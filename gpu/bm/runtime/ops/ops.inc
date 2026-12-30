@@ -549,7 +549,12 @@
 %define CARD_ATT8       4               ; the mixtures' attention and delta rule on 8-bit products (read120_args.inc); on a DGX Spark cards.s's g_next
 %define CARD_TOKEN      8               ; one token's Q4_K products (gemv120_args.inc)
 %define CARD_KEEP       16              ; a DGX Spark's: the experts' converted rows kept beside the model (gpu/arm64/moe.s)
+%define CARD_LONG       32              ; the longer chunks for gpt-oss and Qwen4's fast mode too: all but Lightning, which no DGX Spark has read so (cards.s)
 %define CARD_LONG_ALL   64              ; the longer chunks for every mixture.  Without it not for gpt-oss, Lightning and Qwen4's fast mode (gpu/arm64/cards.s)
+%define CARD_NEXT       256             ; a DGX Spark's CARD_ATT8: the newer attention of Qwen's mixtures, k_fx_q80 for their Q8_0 matrices, Qwen4's others in 8 bits
+%define CARD_FEW4       2048            ; CARD_FEW for Qwen4 alone
+%define CARD_ONE        512             ; a DGX Spark's: one written token of Qwen's mixtures in even shares of the rows (gpu/arm64/moe.s, ONE_TOKEN)
+%define CARD_LANES      1024            ; a DGX Spark's: ... with branches of a layer side by side (gpu/arm64/rec.s, "Lanes")
 %define CARD_FEW        128             ; fast mode's own programs for a prompt of 16 tokens on, not of 128 (gpu/arm64/moe.s)
 %define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 %ifdef OPS_DRAFT

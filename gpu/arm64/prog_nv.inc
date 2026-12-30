@@ -313,11 +313,14 @@ do_op:
         ldr     w0, [x20, #OPA_M]
         SETG    x0, g_nlogits
 23:     mov     w0, #0
-        ldr     w9, [x20, #OPA_OP]              // (lanes order the launches of a card's engine; here they are in one line)
+        ldr     w9, [x20, #OPA_OP]
         cmp     w9, #OP_LANE
-        b.eq    25f
+        b.eq    24f
         mov     x0, x20
         bl      ops_record
+        b       25f
+24:     ldr     w0, [x20, #OPA_M]
+        bl      ops_lane
 25:     cbz     w0, 26f
         mov     x0, #1
         SETG    x0, g_bad                       // the graph can't run

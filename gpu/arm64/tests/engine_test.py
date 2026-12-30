@@ -27,6 +27,7 @@ build/asm-llm-qwen35).  Qwen3.5's 248,320 embedding rows are converted on the
 emulator, too: about three hours of one core.  TOOL names a cross toolchain, RUN what runs its programs (qemu-aarch64).
 """
 import argparse
+import collections
 import importlib.util
 import json
 import math
@@ -104,9 +105,14 @@ class Gpu(model.Model):
         super().__init__([], mem=40 << 30, free_kib=100 << 20, **kw)
         self.lose = lose                            # launches whose time the program never sees
         self.image, self.work, self.list, self.base = image, work, [], None
+        self.last_first, self.forks = False, 0      # of two branches, the one that was started last goes on first; how often there were two
 
     def launch(self, va):
-        while True:
+        ready, waits, told = [va], {}, False        # started launches; how many a launch still waits for
+        while ready:
+            if told:
+                raise Wrong("launch %d comes after the last word" % len(self.list))
+            va = ready.pop(-1 if self.last_first else 0)
             q = int.from_bytes(self.rd(va, 384), "little")
             f = lambda bit, width: q >> bit & (1 << width) - 1
             if (f(468, 4), f(464, 4), f(151, 3)) != (5, 0, 2):
@@ -132,7 +138,6 @@ class Gpu(model.Model):
             if self.work:
                 self.work(self, l)
             self.clock += 1000
-            told = False
             for on, size, bar, wide, at, low in ((288, 289, 291, 300, 480, 544), (304, 305, 307, 316, 768, 832)):
                 if not f(on, 1):
                     continue
@@ -146,11 +151,23 @@ class Gpu(model.Model):
                     told = True
                 else:
                     raise Wrong("a release of another kind")
-            if not f(336, 1):
-                if not told:
-                    raise Wrong("a chain that ends without a word")
-                return
-            va = f(384, 32) << 8
+            for i in range(2):
+                how, to = f(336 + 8 * i, 4), f(384 + 32 * i, 32) << 8
+                if how == 3:                                        # on, start it
+                    ready.append(to)
+                    self.forks += i
+                elif how == 9:                                      # on, take one off its count
+                    w = self.rd(to, 32)
+                    n = struct.unpack_from("<H", w, 16)[0]
+                    if n != 2 or struct.unpack_from("<H", w, 24)[0] != n:
+                        raise Wrong("launch %d counts for one with a count of %d" % (len(self.list), n))
+                    waits[to] = waits.get(to, n) - 1
+                    if not waits[to]:
+                        ready.append(to)
+                elif how:
+                    raise Wrong("launch %d: a dependent of another kind, %d" % (len(self.list), how))
+            if not (ready or told):
+                raise Wrong("a chain that ends without a word")
 
 
 def build(folder):
@@ -424,8 +441,25 @@ def shape(a, work):
             one(name, program, image, trace, file, n, steps, context, work, Shapes, NEW)
         if name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Gemma")):
             one(name, program, image, trace, file, 2040, 1, 4096, work, Shapes, LONG)
+        if name.startswith(("Qwen3.6", "Qwen4")):
+            tokens(name, program, image, file, work)
         for n, steps, context in runs if not name.startswith(("Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")) else ():
             one(name, program, image, trace, file, n, steps, context, work, Shapes, FAST)
+
+
+def tokens(name, program, image, file, work):
+    """A written token with HOW_ONE and HOW_LANES at the real sizes: which programs it takes, how many launches, how often two branches"""
+    layers = collections.Counter()
+    for mode, how in (("fast", 51), ("exact", 35)):
+        for more in (0, ONE, ONE | LANES):
+            gpu = Gpu(image)
+            rc, out, _ = engine(program, gpu, file, [(i * 79 + 13) % 1000 for i in range(40)], 3, 4096, work, more=("-", str(how + more)))
+            n = collections.Counter(kernel_names()[l["at"]] for l in gpu.list)
+            want = {"k_x_ge_q80", "k_x_rdots_1", "k_x_gate_fma1" if "Qwen4" in name else "k_x_gate_add1"} if more else set()
+            layers[mode, more] = len(gpu.list)
+            check("%s, %s mode, HOW %d: %d launches, %d times two branches" % (name, mode, how + more, len(gpu.list), gpu.forks), rc == 0 and not gpu.wrong and want <= set(n) and
+                  bool(more) == ("k_x_ge_q80" in n) and bool(gpu.forks) == bool(more & LANES), (rc, gpu.wrong, sorted(want - set(n)), out[-300:]))
+            print("     ", ", ".join("%s %d" % x for x in sorted(n.items())))
 
 
 def qwen4_35b(file):
@@ -785,7 +819,7 @@ def emulator():
             if s not in images:
                 code, syms = replay.delta_chunks()
                 images[s] = xemu.Kernels(code[syms[name[4:]]:], {})
-        elif name.startswith("k_fx_"):              # fast mode's own for a mixture's experts: in no sm_86 build
+        elif name.startswith("k_fx_") or a is None and name.startswith(("k_x_ge_", "k_x_gate_")):     # a mixture's own: in no sm_86 build
             s, e = "k_fx", None
             if s not in images:
                 images[s] = replay.fast_experts()
@@ -809,9 +843,9 @@ def emulator():
             p = next(p for p in seg if p[0] == 1 and p[3] <= s < p[3] + p[5])
             images[s] = xemu.Kernels(elf[p[2] + s - p[3]:p[2] + e - p[3]], {})
         k, grid, t0 = images[s], l["grid"], time.time()
-        k.syms = {"e": a - s if e else fx.get(name, 0)}
+        k.syms = {"e": a - s if e else fx.get(name, 0) if s == "k_fx" else 0}
         ctas = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_gs_", "k_fx_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
+        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_ge_", "k_x_gs_", "k_fx_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
 
         def some(c):
             k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), Mem(m), shmem=max(l["shared"], 0x400), ctas=c, audit=False)
@@ -876,8 +910,13 @@ def whole(a, work):
         cpu_engine = a.cpu and a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")     # (ARM64's one engine has both)
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
+        gpu.last_first = a.last_first
         t0 = time.time()
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ("-", a.how) if a.prompt else ())
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ("-", a.how) if a.prompt else ("-", str(35 + a.more)) if a.more else ())
+        if a.more & ONE and steps > 1:
+            newer(name, gpu, False)
+        if steps > 1:
+            branches(gpu, a)
         print(out)
         if family == "nemotronmoe" and prompt >= 16:
             ahead = [any(l["const"][0x1d4:0x1e4]) for l in gpu.list if l.get("name") == "k_x_gd_q40"]
@@ -914,6 +953,23 @@ def whole(a, work):
             f.write(struct.pack("<H", 0x7E00))
         rc, out, _ = engine(program, Gpu(image, emulator()), file, [13, 92, 171], 3, 4096, work, None)
         check("scores that are no numbers: no token, and the program says so", rc == 1 and "there is no token" in out and "answer 1" not in out, (rc, out[-400:]))
+
+
+ONE = 65536                             # HOW_ONE: a written token's newer programs
+LANES = 131072                          # HOW_LANES: its branches side by side
+
+
+def newer(name, gpu, fast):
+    """HOW_ONE: the programs that a written token's matrices and router run on (the gate's is for rows of 2,048 values: shape)"""
+    n = {l.get("name") for l in gpu.list}
+    want = {"k_x_ge_q80", "k_x_rdots_1"} | ({"k_fx_ge_iq4xs" if fast else "k_x_ge_iq4xs"} if name == "Qwen4" else {"k_x_ge_q4kg"})
+    check("%s: a written token on its newer programs" % name, want <= n, (sorted(want - n), sorted(n)))
+
+
+def branches(gpu, a):
+    """HOW_LANES: two branches a layer at least, and with --last-first the second goes first"""
+    if a.more & LANES:
+        check("    %d times two branches side by side" % gpu.forks, gpu.forks)
 
 
 KEPT = {"k_x_cvf_q5kg", "k_x_cvf_q6kg", "k_x_cvg_iq4xs"}
@@ -974,7 +1030,12 @@ def fast(a, work):
         cpu_engine = a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", a.how))
+        gpu.last_first = a.last_first
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(int(a.how) + a.more)))
+        if a.more & ONE and steps > 1:
+            newer(name, gpu, True)
+        if steps > 1:
+            branches(gpu, a)
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))
@@ -1107,6 +1168,8 @@ def main():
     ap.add_argument("--only", help="this file alone")
     ap.add_argument("--prompt", type=int, help="whole and fast: each file once, with so many tokens to read and one to write; whole with --how, too")
     ap.add_argument("--how", default="51", help="fast: tie-nv's HOW (59: the x86-64 engine's launches)")
+    ap.add_argument("--more", type=int, default=0, help="whole and fast: bits of HOW besides (65536: a written token's newer programs)")
+    ap.add_argument("--last-first", action="store_true", help="of two branches side by side, the one that was started last goes on first")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:
         globals()[a.what](a, work)

@@ -99,6 +99,8 @@ enc_begin:
         str     w1, [x0, #GRA_KIND]
         str     wzr, [x0, #GRA_N]
         str     w2, [x0, #GRA_DYN]
+        STRG    wzr, enc_lane
+        STRG    wzr, enc_forks
         mov     w9, #DYN_SLOT0
         cbnz    w2, 1f
         LDRG    w9, g_next
@@ -131,8 +133,11 @@ enc_slot:
         cbz     x12, 2f
         ldr     x12, [x12]
 2:      LADR    x13, g_slot_layer
+        LADR    x0, g_slot_lane                 // (x15 is the writers': some keep their way back in it)
+        LDRG    w9, enc_lane
         mov     w14, w10
 3:      strh    w12, [x13, w14, uxtw #1]
+        strb    w9, [x0, w14, uxtw]
         add     w14, w14, #1
         cmp     w14, w11
         b.lo    3b
@@ -270,12 +275,134 @@ slot_zero:
         b.ne    1b
         ret
 
-        .globl  enc_end
+// Branches side by side (the x86-64 one: encoders/qmd3_dag.inc).  Each run of launches with one lane is a chain, and a
+// chain of lane 2 behind one of lane 1 is its neighbour.  The launch before the two starts both (a descriptor has two
+// dependents), and what comes after them has a count of two, of which the last launch of each takes one off: the GPU starts
+// it at zero.  fk_links(x19 = the graph) -> w0 = 0, or 1: it begins or ends with two branches.  g_links has each launch's
+        .equ    LK_TO, 0                        // slots of its dependents, 2 x u32
+        .equ    LK_DEP, 8                       // what it does to each, 2 x u8 (bits 336, 344 of a descriptor)
+        .equ    LK_COUNT, 10                    // u16: how many it waits for beyond the first (0: the one before it)
+        .equ    LK_START, 0x13                  // enable, action << 1, prefetch << 4 (QMD_DEP0_LINK)
+        .equ    LK_COUNT_DOWN, 9
+fk_links:
+        ENTER   32                              // sp: the last launches over there, 2 x u32; +8, +16 the chains of this place: first, last
+        ldr     w20, [x19, #GRA_SLOT0]
+        ldr     w21, [x19, #GRA_N]
+        add     w21, w21, w20                   // the end
+        LADR    x22, g_links
+        LADR    x23, g_slot_lane
+        add     x9, x22, w20, uxtw #4
+        add     x10, x22, w21, uxtw #4
+1:      stp     xzr, xzr, [x9], #16
+        cmp     x9, x10
+        b.lo    1b
+        mov     w24, #0                         // w24: how many are over there
+2:      add     x0, sp, #8                      // a place
+        bl      fk_chain
+        mov     w25, #1                         // w25: its chains
+        cmp     w0, #1
+        b.ne    3f
+        cmp     w20, w21
+        b.hs    3f
+        ldrb    w9, [x23, w20, uxtw]
+        cmp     w9, #2
+        b.ne    3f
+        add     x0, sp, #16
+        bl      fk_chain
+        mov     w25, #2
+3:      cbnz    w24, 4f
+        cmp     w25, #1                         // the graph's first
+        b.ne    8f
+        b       7f
+4:      mov     w9, #0                          // each of there starts, or counts for, each of this place
+5:      add     x10, sp, #8
+        add     x10, x10, w9, uxtw #3
+        ldr     w10, [x10]                      // the chain's first
+        add     x11, x22, w10, uxtw #4
+        mov     w12, #LK_START
+        cmp     w24, #2
+        b.ne    51f
+        mov     w12, #2
+        strh    w12, [x11, #LK_COUNT]
+        mov     w12, #LK_COUNT_DOWN
+51:     mov     w13, #0
+6:      ldr     w14, [sp, w13, uxtw #2]
+        add     x14, x22, w14, uxtw #4
+        str     w10, [x14, w9, uxtw #2]
+        add     x15, x14, #LK_DEP
+        strb    w12, [x15, w9, uxtw]
+        add     w13, w13, #1
+        cmp     w13, w24
+        b.lo    6b
+        add     w9, w9, #1
+        cmp     w9, w25
+        b.lo    5b
+7:      ldr     w9, [sp, #12]
+        ldr     w10, [sp, #20]
+        stp     w9, w10, [sp]
+        mov     w24, w25
+        cmp     w20, w21
+        b.lo    2b
+        cmp     w24, #1
+        b.ne    8f
+        mov     w0, #0
+        LEAVE
+8:      mov     w0, #1
+        LEAVE
+// fk_chain(x0 = where its first and last slot go): the launches from w20 on with one lane, each started by the one before it
+// -> w0 = the lane, w20 behind them
+fk_chain:
+        ldrb    w9, [x23, w20, uxtw]
+        str     w20, [x0]
+1:      str     w20, [x0, #4]
+        add     x11, x22, w20, uxtw #4
+        add     w20, w20, #1
+        cmp     w20, w21
+        b.hs    2f
+        ldrb    w10, [x23, w20, uxtw]
+        cmp     w10, w9
+        b.ne    2f
+        str     w20, [x11, #LK_TO]
+        mov     w10, #LK_START
+        strb    w10, [x11, #LK_DEP]
+        b       1b
+2:      mov     w0, w9
+        ret
+// fk_patch(x0 = a descriptor of version 5, w1 = its slot): its dependents and its count
+fk_patch:
+        LADR    x9, g_links
+        add     x9, x9, w1, uxtw #4
+        ldrh    w10, [x9, #LK_DEP]
+        strh    w10, [x0, #42]
+        mov     x11, #0
+        LDRG    x12, g_pool
+        mov     x13, #DEV_SLOT
+1:      ldr     w14, [x9, x11, lsl #2]
+        madd    x14, x14, x13, x12
+        add     x14, x14, #DEV_QMD
+        lsr     x14, x14, #8
+        add     x17, x0, #48
+        str     w14, [x17, x11, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, #2
+        b.lo    1b
+        ldrh    w10, [x9, #LK_COUNT]
+        strh    w10, [x0, #16]                  // DEPENDENCE_COUNTER, and HW_ONLY_DEPENDENCE_COUNTER: without it a card stops at the first
+        strh    w10, [x0, #24]                  // count (SKEDCHECK36_DEPENDENCE_COUNTER_UNDERFLOW)
+        ret
+
+        .globl  enc_end                         // -> w0 = 0, or 1
 enc_end:
         ENTER   QMD5_BYTES
         LDRG    x19, g_cur
         ldr     w20, [x19, #GRA_N]
         cbz     w20, 9f
+        ldr     w23, [x19, #GRA_SLOT0]
+        LDRG    w9, enc_forks
+        cbz     w9, 10f
+        bl      fk_links
+        cbnz    w0, 90f
+10:
         ldr     w9, [x19, #GRA_DYN]
         cbnz    w9, 1f
         LDRG    w9, g_cur_next
@@ -321,6 +448,12 @@ enc_end:
 4:      mov     x0, x21
         mov     x1, sp
         bl      qmd_v5
+        LDRG    w9, enc_forks
+        cbz     w9, 5f
+        mov     x0, sp
+        mov     w1, w23
+        bl      fk_patch
+5:      add     w23, w23, #1
         mov     x0, x22
         add     x1, x21, #CBUF
         mov     x2, #CBUF_BYTES
@@ -334,7 +467,11 @@ enc_end:
         cbnz    w20, 2b
         mov     w9, #1
         str     w9, [x19, #GRA_INVALL]
-9:      LEAVE
+9:      mov     w0, #0
+        LEAVE
+90:     mov     w0, #16
+        STRG    w0, ops_err
+        LEAVE
 
         .globl  enc_run
 enc_run:
@@ -603,6 +740,12 @@ g_cur_next:     .skip   4
         .balign 8
 enc_layer:      .skip   8                       // where the layer's number is, or 0
 g_slot_layer:   .skip   MAX_SLOTS * 2
+g_links:        .skip   MAX_SLOTS * 16          // fk_links
+g_slot_lane:    .skip   MAX_SLOTS               // each launch's lane
+        .balign 4
+        .globl  enc_lane, enc_forks, g_stamps
+enc_lane:       .skip   4                       // the lane of the launches from here on
+enc_forks:      .skip   4                       // 1: the graph has branches side by side
 enc_many:       .skip   4                       // 1: a launch asked for more registers than a core has
 enc_row_cfg:    .skip   4                       // the row's split of a core's memory and prefetch
 enc_row_pf:     .skip   4                       // (0: the graph's)

@@ -92,23 +92,39 @@ gpt-oss's fast mode has programs of its own for a prompt's experts and Q8_0 matr
 **A mixture's prompt** goes through in chunks of up to 2,048 tokens and not of 512.  Of 512 tokens an expert of Qwen3.6's 256 gets 16 on average, and its
 tiles have room for 64.  With four times as many they are fuller, and its rows are read and converted once for all of them.  In fast mode the experts in Q4_K, Q5_K and
 IQ4_XS have programs of their own, as gpt-oss's have: Gemma 4 26B-A4B's (its dense Q8_0 matrices too), Qwen3.5-35B-A3B's, Qwen3.6-35B-A3B's and Qwen4's
-([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  A Spark ran both on December 29, 2026 (J25): Qwen3.6, Qwen4 and Gemma 4 with every
-recorded token and probability in exact mode, and fast mode's tokens were exact mode's.  gpt-oss, Lightning and Qwen4's fast mode stay at 512 tokens until a Spark has read them faster in longer
-ones: with 1,682 at once Qwen4's Q5_K matrix (12,288 x 2,048) went from 16.2 to 3.3 T products a second.
+([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  Lightning stays at 512 tokens, because no Spark has read it in longer ones.
+
+Qwen's mixtures take newer kernels in fast mode, too: the attention of the dense files (`k_att256`), `k_fx_q80` for their Q8_0 matrices, and Qwen4's Q5_K and
+Q6_K matrices in 8 bits.  Qwen4 needs them for its long chunks: with the older ones 1,682 tokens at once were slower than 512 at a time.  The delta rule stays a token at a
+time: 32 at a time took 70 ms of a chunk of 1,671 tokens on a Spark, and one at a time 50.  Qwen4 also takes the experts' own programs for prompts of 16 to 127 tokens: 40 tokens
+took 90 ms with them and 274 without.  Gemma 4 and gpt-oss read such prompts slower with them (62 ms against 82, and 58 against 85), and Qwen3.6 as fast.
+
+A Spark ran all of this on December 29, 2026 (J25, J26), with every recorded token and probability in exact mode.  Fast mode's tokens were exact mode's, but for gpt-oss's
+long answer from its 9th token on.
 
 What is under test, one number each to add to HOW:
 
 | HOW | What | For |
 |---|---|---|
-| 64 | the newer attention of the dense files (`k_att256`), `k_fx_q80` for the Q8_0 matrices; Qwen4's Q5_K and Q6_K matrices in 8 bits.  The delta rule stays a token at a time: 32 at a time took 70 ms of a chunk of 1,671 tokens on a Spark, and one at a time 15 ms of 512 | Qwen's mixtures, fast mode |
 | 4,096 | the Q8_0 rows of the experts' Q5_K, Q6_K (down) and IQ4_XS (gate, up) matrices stay beside the model (`moe.s`, "Converted rows, kept"): the first prompt that reads a matrix converts all its experts, and later chunks only read them.  As many as fit into the memory that is free after the model, 16 GiB aside, and it says how much that is: 10,880 MiB with Qwen3.6 and 21,760 with Qwen4.  Fast mode reads Q5_K and IQ4_XS as they are and keeps the Q6_K ones alone, 816 MiB with Qwen3.6 | Qwen's mixtures |
-| 16,384 | chunks of 2,048 tokens for those that don't take them by themselves | gpt-oss, Lightning, Qwen4's fast mode |
-| 32,768 | fast mode's own programs for the experts for prompts of 16 to 127 tokens, too | every mixture that has them |
+| 16,384 | chunks of 2,048 tokens | Lightning |
+| 32,768 | fast mode's own programs for the experts for prompts of 16 to 127 tokens, too | gpt-oss, Gemma 4, Qwen3.5 and 3.6 |
+| 65,536 | one written token (`moe.s`, ONE_TOKEN).  Both modes: every Q8_0 matrix and the experts' Q4_K rows in even shares, so that each group of threads that the GPU holds at once has as many rows; the shared expert's gate and up in one launch; a router and a gate that load everything first.  Fast mode: the experts' Q5_K and IQ4_XS rows as the file has them, where exact mode has to make Q8_0 rows of them first (`k_fx_ge_q5kg`, `k_fx_ge_iq4xs`), and Q6_K matrices of one or two blocks a row, as Qwen4's of 8,192 x 256, on exact mode's kernel | Qwen's mixtures |
+| 131,072 | two branches of a layer side by side for a written token ([below](#lanes)) | Qwen's mixtures |
 
 The answers are the same in exact mode with all of them.
 
 What a card takes without HOW is its row in [cards120.inc](../bm/runtime/ops/cards120.inc), one table for this engine and the x86-64 one (`cards.s`).
 The kernels are the same for all cards.
+
+What a Spark has run of its row: Gemma 4, Qwen3.6, Qwen4 and gpt-oss exactly so, each part by HOW and not yet by itself, in fast and in exact mode.  Qwen3.5-35B-A3B
+takes the same path as Qwen3.6 and hasn't run on one.
+
+<a id="lanes"></a>**Two branches side by side.**  A launch that does next to nothing takes a Spark 1.1 us, and one token of Qwen3.6 has 945, so a millisecond of its 14 goes by while
+memory rests.  The graph programs say where two parts of a layer need nothing of each other: q, k and v against alpha, beta and z, and the routed experts against the shared one
+([lanes](../../docs/GPU-OPS.md#branches-side-by-side)).  The x86-64 engine starts them side by side on an RTX PRO 4500.  This one does so with 131,072 (`rec.s`, "Lanes"; `enc.s`, `fk_links`):
+a descriptor starts two others, and the one behind both has a count of two.  Lane 2 has the second half of the int8 rows' scratch.  The other scratch forms are there once, and a graph in which both lanes
+would use one of them doesn't start.  With PROFILE nothing runs side by side, because each launch's time is counted from the end of the one before it.  No Spark has run it.
 
 256 more, under test: the rows of a prompt's experts are fetched ahead into the GPU's L2 cache (`moe.s`).  For Nemotron in both modes, and
 for the programs above.  No Spark has run it.

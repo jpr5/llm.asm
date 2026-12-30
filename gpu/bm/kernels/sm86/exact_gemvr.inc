@@ -16,6 +16,9 @@
 ;     multiple of 32: a scale for 16 weights and eight chains, block b's halves into F and G b mod 4 (G in
 ;     R78, R79 its temp; M_b, xsum_b its second half's total and scale)
 ;   9 Q5_1, gemma_tile.inc's, fast mode's alone: no chains, a lane adds up its own blocks
+; With XGR_FAST 1 (moe_fast.inc) 3 is the file's Q5_K and 5 its IQ4_XS as they are, not as the Q8_0 rows
+; that exact mode makes of them: fast mode's alone.  Q5_K: 176 bytes {header, 32 of fifth bits, nibbles},
+; R96 the lane's fifth bits in a super-block, R97 what shifts its two blocks' to bits 6 and 7, sets R88, R92
 ;
 ; Lane l has 32-block b = l of each chunk of 32: its total T_b (but for Q8_0 and Q5_0: half
 ; of its block and half of its group's other, and lane l ^ 1 the other halves) and
@@ -42,6 +45,7 @@
 ; temps R16 .. R23, R28 .. R33; the sets: XGR_REGS. P0 lane 28, P1 a chain t (Q4_K:
 ; the super-block's second four blocks, Q6_K: p), P3 an odd lane
 ; ============================================================================
+%assign XGR_FAST 0
 %macro XGR_REGS 2                       ; fm, set: weights, codes, scale and xs, Q4_K's header
     %if %1 == 1 || %1 == 8
     %assign _gw (48 + 12 * (%2) + 12 * ((%2) / 2))
@@ -209,6 +213,12 @@
     %if %1 == 2
     S_IMAD_I            R20, R30, 16, R10, CTRL_ALU(1)
     S_IMAD_I            R16, R6, 16, RZ, CTRL_ALU(5)
+    %elif XGR_FAST
+    S_IMAD_I            R20, R30, 176, RZ, CTRL_ALU(1)
+    S_IMAD_I            R16, R30, 48, RZ, CTRL_ALU(6)
+    S_IMAD_I            R16, R6, 16, R16, CTRL_ALU(1)          ; 176 sb + 16 (b & 7)
+    S_IADD3_R           R32, R20, R96, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R32, R32, R4, R8, CTRL_ALU(1)
     %else
     S_IMAD_I            R20, R30, 144, RZ, CTRL_ALU(1)
     S_IMAD_I            R16, R30, 16, RZ, CTRL_ALU(6)
@@ -216,8 +226,11 @@
     %endif
     S_IMAD_WIDE_U32_R   R20, R20, R4, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R16, R16, R4, R8, CTRL_ALU(6)
-    S_LDG_E_128         _gw, R16, (16 * (%1 - 2)), _lc
+    S_LDG_E_128         _gw, R16, (16 * (%1 - 2) + 32 * XGR_FAST), _lc
     S_LDG_E_128         _gh, R20, 0, _lc
+    %if XGR_FAST
+    S_LDG_E_128         (88 + 4 * (%2)), R32, 0, _lc
+    %endif
     S_LDG_E             _gs, R28, 0, _lc
     %endif
     %if %1 < 4 || %1 >= 6
@@ -306,6 +319,14 @@
     S_IADD3_I           (96 + 2 * (%1)), R88, (-(XF_MAGIC * 0x1010101) & 0xffffffff), RZ, CTRL_ALU(1)
     S_IADD3_I           (97 + 2 * (%1)), R92, (-(XF_MAGIC * 0x1010101) & 0xffffffff), RZ, CTRL_ALU(1)
 %endmacro
+%macro XIQ_QS 0                         ; the q's
+    %assign _k 0
+    %rep 4
+    S_LOP3_I            XIQ_A(2 * _k + 1), (_gw + _k), 0x88888888, LOP3_XOR, CTRL_ALU(1)
+    S_MOV_R             XIQ_A(2 * _k), (_gw + _k), CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+%endmacro
 %macro XIQ_BLOCK 0
     ; dl
     S_SHF_L_U32_R       R16, (_gh + 1), R2, RZ, CTRL_ALU(1)
@@ -319,13 +340,8 @@
     S_FMUL_R            R32, R32, R16, CTRL_ALU(5)
     S_ISETP_S32_I       CMP_LT, P1, R32, 0, CTRL_ALU(1)        ; its sign
     S_LOP3_I            R32, R32, 0x7fffffff, LOP3_AND, CTRL_ALU(1)
-    ; the q's
-    %assign _k 0
-    %rep 4
-    S_LOP3_I            XIQ_A(2 * _k + 1), (_gw + _k), 0x88888888, LOP3_XOR, CTRL_ALU(1)
-    S_MOV_R             XIQ_A(2 * _k), (_gw + _k), CTRL_ALU(1)
-    %assign _k (_k + 1)
-    %endrep
+    XIQ_QS
+    %if XGR_FAST == 0
     ; the largest |k|
     %assign _k 0
     %rep 4
@@ -398,21 +414,28 @@
     XIQ_CODES            0, 0x42fe0000, 0x42d00000, 0x42a60000, 0x42820000, 0x42440000, 0x420c0000, 0x41b00000, 0x41200000
     XIQ_CODES            1, 0x3f800000, 0x41500000, 0x41c80000, 0x42180000, 0x42540000, 0x428a0000, 0x42b20000, 0x42e20000
     S_NOP               CTRL_ALU(5)
+    %endif
 %endmacro
 %macro XGR_IQ4 0
     XIQ_BLOCK
+    %if XGR_FAST
+    S_FMUL_R            R41, R32, _gs, CTRL_ALU(1)
+    %assign _qt 84
+    %else
     S_FMUL_R            R41, R19, _gs, CTRL_ALU(1)
+    %assign _qt 96
+    %endif
     ; the products: four weights of word _k and the four 16 on
     %assign _k 0
     %rep 4
-    S_PRMT_R            R88, R96, XIQ_A(2 * _k), R97, CTRL_ALU(1)
-    S_PRMT_R            R89, R98, XIQ_A(2 * _k + 1), R99, CTRL_ALU(1)
+    S_PRMT_R            R88, (_qt + 0), XIQ_A(2 * _k), (_qt + 1), CTRL_ALU(1)
+    S_PRMT_R            R89, (_qt + 2), XIQ_A(2 * _k + 1), (_qt + 3), CTRL_ALU(1)
     S_PRMT_I            R92, (_gx + _k), 0x5140, (_gx + 4 + _k), CTRL_ALU(1)
     S_PRMT_I            R93, (_gx + _k), 0x7362, (_gx + 4 + _k), CTRL_ALU(1)
     S_SHF_R_U32_I       R90, XIQ_A(2 * _k), 16, CTRL_ALU(1)
     S_SHF_R_U32_I       R91, XIQ_A(2 * _k + 1), 16, CTRL_ALU(6)
-    S_PRMT_R            R90, R96, R90, R97, CTRL_ALU(1)
-    S_PRMT_R            R91, R98, R91, R99, CTRL_ALU(1)
+    S_PRMT_R            R90, (_qt + 0), R90, (_qt + 1), CTRL_ALU(1)
+    S_PRMT_R            R91, (_qt + 2), R91, (_qt + 3), CTRL_ALU(1)
     %if _k == 0
     S_IDP4A_S8          R16, R88, R92, RZ, CTRL_ALU(1)
     S_IDP4A_S8          R17, R89, R92, RZ, CTRL_ALU(4)
@@ -581,6 +604,33 @@
     %if %1 == 9
     GMQ_BITS            16, _gh, 28
     %endif
+    %if %1 == 3 && XGR_FAST
+    %assign _k 0
+    %rep 4
+    S_SHF_L_U32_R       (28 + _k), (88 + 4 * (%2) + _k), R97, RZ, CTRL_ALU((1 + 2 * (_k / 3)))
+    %assign _k (_k + 1)
+    %endrep
+    %assign _k 0
+    %rep 4
+    S_SHF_R_U32_I       (28 + _k), (28 + _k), 2, CTRL_ALU((1 + 2 * (_k / 3)))
+    %assign _k (_k + 1)
+    %endrep
+    %assign _k 0
+    %rep 4
+    S_LOP3_3I           (16 + _k), (28 + _k), 0x10101010, (16 + _k), 0xea, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    %assign _k 0
+    %rep 4
+    S_SHF_R_U32_I       (28 + _k), (28 + _k), 1, CTRL_ALU((1 + 2 * (_k / 3)))
+    %assign _k (_k + 1)
+    %endrep
+    %assign _k 0
+    %rep 4
+    S_LOP3_3I           (20 + _k), (28 + _k), 0x10101010, (20 + _k), 0xea, CTRL_ALU((1 + 2 * (_k / 3)))
+    %assign _k (_k + 1)
+    %endrep
+    %endif
     %if %1 == 4
     %assign _k 0
     %rep 4
@@ -738,7 +788,7 @@
     S_LDS               R44, R31, 0, CTRL_WR(3, 2)
     S_NOP               CTRL_WAIT(8, 1)
 %%fold:
-    %elif %1 >= 4
+    %elif %1 >= 4 || XGR_FAST
     S_MOV_I             R44, 0, CTRL_WAIT(16, 1)
     %endif
     %if %1 == 8
@@ -851,6 +901,13 @@ align 256
     S_IMAD_WIDE_U32_I   R14, R37, 4, R14, CTRL_ALU(1)
     S_IMAD_I            R81, R47, 32, RZ, CTRL_ALU(1)
     %if %2 == 2 || %2 == 3
+    %if %2 == 3 && XGR_FAST
+    S_IMAD_I            R96, R30, 16, RZ, CTRL_ALU(1)
+    S_LOP3_I            R97, R3, 6, LOP3_AND, CTRL_ALU(6)
+    S_IADD3_I           R96, R96, 16, RZ, CTRL_ALU(1)          ; the fifth bits: 16 + 16 (l & 1)
+    S_IMAD_I            R97, R97, -1, RZ, CTRL_ALU(6)
+    S_IADD3_I           R97, R97, 6, RZ, CTRL_ALU(1)           ; bit 2 c of a byte to bit 6, 2 c = l & 6
+    %endif
     S_IMAD_I            R10, R10, 5, RZ, CTRL_ALU(1)           ; the headers: 160 K / 256
     S_MOV_C0            R86, 0x180, CTRL_ALU(1)
     S_MOV_C0            R87, 0x184, CTRL_ALU(6)

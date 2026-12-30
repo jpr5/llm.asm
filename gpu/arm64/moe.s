@@ -86,7 +86,13 @@ a_h_embed:                                      // a CTA more for the values pas
         str     w9, [x3, #GRID_X]
         ret     x15
 
-        .globl  a_go_norm_qf
+        .globl  a_go_norm_qf, a_x_norm_qf, a_x_norm_qfl
+a_x_norm_qfl:                                   // the last row's
+        ENTER
+        bl      a_go_norm_qf
+        bl      a_x_norm_lq
+        LEAVE
+a_x_norm_qf:
 a_go_norm_qf:
         mov     x14, x30
         bl      a_x_norm_q
@@ -334,9 +340,15 @@ row_bytes:
         mul     w22, w22, w9
         LDB     w22
 .endm
-        .globl  x_ml_few, x_ml_glu, x_mgr, x_mg_grp
+        .globl  x_ml_few, x_ml_glu, x_mgr, x_mgre, x_mg_grp
+x_mgre:                                         // in even shares of the rows (k_x_ge_*, k_fx_ge_*)
+        mov     w9, #XGE_WARPS
+        b       1f
 x_mgr:
 x_ml_few:
+        mov     w9, #0
+1:      STRG    w9, xm_even
+        STRG    w9, xm_share
         GLU_ENTER
         mov     w23, #1
         bl      gv_bank                         // gate and up in one launch
@@ -617,7 +629,9 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         add     w9, w9, w10
         STRG    w9, xm_first
         b       46b
-5:      ldr     w9, [x19, #OPA_WT2]             // or a product a route
+5:      STRG    wzr, xm_share                   // or a product a route
+        LDRG    w11, xm_even
+        ldr     w9, [x19, #OPA_WT2]
         cmp     w9, #WT_MXFP4
         b.eq    51f
         cmp     w9, #WT_Q4_K
@@ -632,9 +646,20 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         b       52f
 51:     QNEW    k_x_gr_mx
         b       52f
-53:     QNEW    k_x_gr_q4kg
+53:     cbz     w11, 531f
+        STRG    w11, xm_share
+        QNEW    k_x_ge_q4kg
         b       52f
-54:     QNEW    k_x_gv_q5kg
+531:    QNEW    k_x_gr_q4kg
+        b       52f
+54:     LDRG    x10, g_round                    // (exact mode reads the blocks as other rows)
+        cmp     x10, #0
+        csel    w11, w11, wzr, ne
+        cbz     w11, 541f
+        STRG    w11, xm_share
+        QNEW    k_fx_ge_q5kg
+        b       52f
+541:    QNEW    k_x_gv_q5kg
         b       52f
 55:     QNEW    k_x_gv_q6kg
         b       52f
@@ -739,16 +764,19 @@ gv_bank:
 // gv_grid(w9 = rows, x3 = the launch): sixteen a CTA, a route in y, a token in z; k_x_ge_q40's warps take as
 // many as a_xwv_even gives them, over all routes
 gv_grid:
+        LDRG    w12, xm_share                   // (x_mgre's: so many warps a core)
+        cbnz    w12, 4f
         ldr     w10, [x19, #OPA_WT2]
         cmp     w10, #WT_Q4_0
         b.ne    3f
-        mov     x15, x30
+        mov     w12, #20
+4:      mov     x15, x30
         mov     w14, w9
         ldr     w13, [x19, #MOA_USED]
         ldr     w10, [x19, #OPA_ROWS]
         mul     w13, w13, w10
         mul     w10, w14, w13
-        bl      xge_rows
+        bl      xge_warps
 1:      str     w9, [x3, #(CBUF + 0x1bc)]       // each route's rows are rounded up to whole CTAs: when that makes
         lsl     w11, w9, #2                     // more than there is room for, a row more a warp
         add     w12, w14, w11
@@ -1716,6 +1744,72 @@ p_xmg_grp:                                      // a chunk; Q5_K and Q6_K from a
         cmp     x9, x10
         b.hi    no
         b       p_xmg
+// a written token's newer programs, where the card takes them or they are under test (g_one, cards.s)
+.macro  ONE_TOKEN p
+        .globl  \p\()_nw
+\p\()_nw:
+        LDRG    x9, g_one
+        cbnz    x9, \p
+        b       no
+.endm
+        ONE_TOKEN p_x35_mv
+        ONE_TOKEN p_x35_glu1
+        ONE_TOKEN p_x_norm_qfl
+        ONE_TOKEN p_x_norm_f
+        ONE_TOKEN p_xmr_1
+        ONE_TOKEN p_x35_ga1
+        ONE_TOKEN p_x4_ga1
+        ONE_TOKEN p_xmg_few
+        ONE_TOKEN p_x4_mg_gr
+        ONE_TOKEN p_q6_short
+        .globl  p_lanes
+p_lanes:                                        // a written token's graph, and no clock on its launches
+        LDRG    x9, g_lanes
+        cbz     x9, no
+        LDRG    x9, g_stamps
+        cbnz    x9, no
+        LDRG    w9, ops_many
+        cbnz    w9, no
+        LDRG    w9, ops_ctx + OC_B
+        cmp     w9, #1
+        cset    w0, eq
+        ret
+p_x_norm_qfl:                                   // 96 blocks of 32 at most
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #3072
+        b.hi    no
+        b       p_x_norm_l
+p_x_norm_f:
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #3072
+        b.hi    no
+        b       p_x_norm
+p_xmr_1:                                        // k_x_rdots_1: a few tokens
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #8
+        b.hi    no
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #3072
+        b.hi    no
+        b       p_xmr
+p_x35_ga1:                                      // k_x_gate_add1, k_x_gate_fma1: rows of 2,048 values
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #2048
+        b.ne    no
+        b       p_x35_ga
+p_x4_ga1:
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #2048
+        b.ne    no
+        b       p_x4_ga
+p_q6_short:                                     // k_x_ge_q6k in fast mode: many rows of one or two super-blocks
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #512
+        b.hi    no
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #1024
+        b.lo    no
+        b       p_x_mv
         .globl  p_x4_mg_grp, p_x4_mg_gr
 p_x4_mg_grp:                                    // IQ4_XS gates: from as many routes on as there are experts
         ldr     w9, [x0, #OPA_ROWS]
@@ -1823,5 +1917,7 @@ x_nkept:        .skip   4
                 .skip   4
 xm_first:       .skip   4                       // the experts whose lists a launch takes: from which on, how many
 xm_count:       .skip   4
+xm_even:        .skip   4                       // x_mgre: warps a core, else 0; ... of the launch at hand
+xm_share:       .skip   4
 xm_pass:        .skip   4                       // how many at most
         .section .note.GNU-stack, "", %progbits

@@ -733,6 +733,7 @@ glu_second:
         ldr     x9, [x19, #OPA_W1]
         ldr     w10, [x19, #OPA_M]
         bl      glu_one
+glu_mul:
         QNEW    k_x_swiglu
         cbz     x0, 9f
         mov     x3, x0
@@ -759,6 +760,34 @@ glu_second:
         mov     w10, #1
         GRID    w9, w11, w10
 9:      LEAVE
+// one token's gate and up in one launch, in even shares of the rows (k_x_ge_q80)
+        .globl  a_x35_glu1e
+a_x35_glu1e:
+        ENTER
+        mov     x19, x1
+        mov     x20, x2
+        mov     w21, #0
+        ldr     x9, [x19, #OPA_W]
+        mov     x10, #0
+        bl      glu_one
+        mov     w9, #1
+        str     w9, [x0, #0x1a8]
+        ldr     x9, [x19, #OPA_W1]              // up: the rows from M on
+        str     x9, [x0, #0x1c0]
+        ldr     w10, [x19, #OPA_M]
+        str     w10, [x0, #0x1b8]
+        lsl     w10, w10, #1
+        str     w10, [x0, #0x188]
+        mov     w22, w10
+        bl      xge_rows
+        str     w9, [x0, #0x1bc]
+        lsl     w9, w9, #2
+        add     w10, w22, w9
+        sub     w10, w10, #1
+        udiv    w10, w10, w9
+        mov     w9, #1
+        GRID    w10, w9, w9
+        b       glu_mul
 // one product: x0 its bank, x3 its slot, x9 the matrix, x10 its column in A3,
 // x19 the call, x20 the context, w21: a chunk's tokens a tile (0: one token)
 glu_one:

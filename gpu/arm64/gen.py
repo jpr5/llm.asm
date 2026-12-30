@@ -129,6 +129,17 @@ INT8 = ((9, ANY, 1, 0x18, "k_quant_q8_xs_batch", 48, 0x400, 256, "i_quant", 0, A
         *((3, wt, 0x10, 1, "k_kq%s_imma_128" % n, regs, shared, 256, "i_gemm", "pi_gemm", layout, 2, 0, fam) for wt, n, regs, shared, layout, fam in (
             (12, "4", 232, 0xD000, 0, 1), (14, "6", 248, 0xD400, 0, 1), (12, "4", 232, 0xD000, 5, 2), (14, "6", 248, 0xD400, 5, 2), (13, "5g", 248, 0xD000, 1, 2))),
         (5, ANY, 1, 1, "k_att128f", 154, 0x4400, 256, "i_att", "p_head_128", ANY, 2, 0, 1))
+# One written token of Qwen's mixtures in fast mode (g_one, moe.s: ONE_TOKEN), ahead of the others; exact mode's of these are the
+# x86-64 pack's (p_*_nw).  MINE's columns
+ONE = ((15, 23, 0x40, 1, "k_fx_ge_iq4xs", 108, 0x400, 128, "x_mgre", "p_x4_mg_gr_nw", 1, 3),
+       (15, 12, 0x40, 1, "k_x_ge_q4kg", 96, 0x400, 128, "x_mgre", "p_xmg_few_nw", 1, 3),
+       (14, 0, 1, 1, "k_x_rdots_1", 136, 0x400, 64, "a_gm_route_1", "p_xmr_1_nw", 1, 1),
+       (16, 0, 1, 1, "k_x_gate_add1", 192, 0x400, 256, "a_x35_ga", "p_x35_ga1_nw", 1, 1),
+       (3, 8, 0x40, 1, "k_x_ge_q80", 88, 0x400, 128, "a_xwv_ev", "p_x35_mv_nw", 3, 1),
+       (13, 8, 0x40, 0x40, "k_x_ge_q80", 88, 0x400, 128, "a_x35_glu1e", "p_x35_glu1_nw", 3, 1),
+       (3, 14, 0x40, 1, "k_x_ge_q6k", 96, 0x400, 128, "a_xwv_ev6", "p_q6_short_nw", 5, 1))
+# What says that a program's branches run side by side (serves(lane); no launch is made with it), for both modes
+LANE = (40, ANY, 1, 1, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_lanes", ANY, 3, 0, 2, 3)
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
 FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
 UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
@@ -293,8 +304,8 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if (pred or "").endswith(("_nb", "_nb_g", "_nw")):     # for cards that have run them (x_newb, x_neww), and a Spark's GPU never takes them
-            continue
+        if (pred or "").endswith(("_nb", "_nb_g", "_g_nw", "p_gm_gr_nw", "p_lanes_nw")):     # for cards that have run them (x_newb), and a Spark's GPU never takes them
+            continue                        # (p_*_nw: g_one)
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]
         if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
@@ -318,11 +329,12 @@ def pack():
                         *f[:4], mode, f[5], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
-    ahead = []
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
+    ahead, one = [], {r[8:10] for r in (*ONE, LANE)}
+    numbers["k_fx_ge_q5kg"] = 100, 0x400, 128                   # (x_mgre's own launch)
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + (LANE,) + tuple((*r, 0, 2, 1) for r in ONE) + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
         fuse, fam, mode = (*more, FTEST)[:3] if more else (0, 2, 1)
         split = 17 if kernel.startswith("k_fx_") else 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_", "k_g_attn1_512", "k_x_norm_mix")) else 0
-        (rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+        (ahead if (args, pred) in one else rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
                     "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, 0" % (
                         op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam, split))
     hsec, h = x.index("pack_hold_ops")

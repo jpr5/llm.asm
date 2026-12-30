@@ -26,6 +26,8 @@
 ;   k_fx_glu_iq4_si   as k_fx_glu_q4g_si, on the file's IQ4_XS blocks (Qwen4): 136 bytes, {fp16 scale, 16 bits: two high ones of
 ;              each 32's scale, 32 bits: four low ones}, then nibbles, the 32 weights 32 j .. of which are the low halves of the 16
 ;              bytes 16 j .. and then their high ones, each a place in a table of 16.  No minimums.  regs 254
+;   k_fx_ge_q5kg, k_fx_ge_iq4xs   a few tokens' rows on the file's Q5_K and IQ4_XS blocks, as k_x_ge_q4kg is (exact_gemvr.inc:
+;              its bank, grid and block), without the Q8_0 rows that exact mode makes of them.  regs 100, 108
 ;   k_fx_glu_mx, k_fx_glu_q80   gpt-oss's gate and up in one launch with what follows them: a tile is 64 rows of
 ;              the gate and the same 64 of up, and what comes out is k_x_go_act's: h's rows for the down matrix, int8
 ;              with a scale for each 32.  Grid y = M / 64.  Besides: [0x160] the codes [slots][M], [0x198] M, [0x1c8] up,
@@ -1582,3 +1584,9 @@ k_fx_q4_act:
     S_STG_E             R6, 0, R16, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+; a few tokens' experts on the file's blocks as they are (exact_gemvr.inc)
+%assign XGR_FAST 1
+XGVR k_fx_ge_q5kg, 3, 2, 1
+XGVR k_fx_ge_iq4xs, 5, 2, 1
+%assign XGR_FAST 0

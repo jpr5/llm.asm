@@ -4,7 +4,8 @@
 //
 //   card_ways(w0 = HOW, w1 = the family's bit in chips.s): g_longest, the tokens of a chunk at most; g_fx, fast mode's own
 //   programs for the experts, for prompts of a few tokens too with g_fx_few; g_keep, their converted rows kept; g_next, the newer attention of
-//   Qwen's mixtures and fast mode's own program for their Q8_0 matrices, and Qwen4's others in 8 bits (g_int8)
+//   Qwen's mixtures and fast mode's own program for their Q8_0 matrices, and Qwen4's others in 8 bits (g_int8); g_one, a
+//   written token's newer programs in both modes, Qwen's mixtures' (moe.s, ONE_TOKEN)
 // ============================================================================
         .include "spark.inc"
         .include "ops.inc"
@@ -17,9 +18,11 @@
 
         .bss
         .balign 8
-        .globl  g_longest, g_fx_few
+        .globl  g_longest, g_fx_few, g_one, g_lanes
 g_longest:      .skip   8
 g_fx_few:       .skip   8                       // (moe.s, FX_LEAST)
+g_one:          .skip   8
+g_lanes:        .skip   8                       // 1: its branches side by side (rec.s)
 
         .text
 // UNDER_TEST bit, flag: HOW's bit asks for what the card's flag says
@@ -50,7 +53,9 @@ card_ways:
         UNDER_TEST HOW_FEW, CARD_FEW
         UNDER_TEST HOW_EXPERTS, CARD_EXPERTS
         UNDER_TEST HOW_KEEP, CARD_KEEP
-        UNDER_TEST HOW_NEXT, CARD_ATT8
+        UNDER_TEST HOW_NEXT, CARD_NEXT
+        UNDER_TEST HOW_ONE, CARD_ONE
+        UNDER_TEST HOW_LANES, CARD_LANES
 
         cmp     w1, #OSS                        // which file takes what
         b.eq    3f
@@ -64,12 +69,22 @@ card_ways:
 3:      and     x9, x13, #CARD_OSS
 4:      stg     x9, g_fx
         ubfx    x9, x13, #7, #1                 // CARD_FEW
+        ubfx    x10, x13, #11, #1               // CARD_FEW4
+        cmp     w1, #QWEN4
+        csel    x10, x10, xzr, eq
+        orr     x9, x9, x10
         stg     x9, g_fx_few
         cmp     w1, #QWEN35
         ccmp    w1, #QWEN4, #4, ne
         ubfx    x9, x13, #4, #1                 // CARD_KEEP
         csel    x9, x9, xzr, eq
         stg     x9, g_keep
+        ubfx    x9, x13, #9, #1                 // CARD_ONE
+        csel    x9, x9, xzr, eq
+        stg     x9, g_one
+        ubfx    x9, x13, #10, #1                // CARD_LANES
+        csel    x9, x9, xzr, eq
+        stg     x9, g_lanes
         mov     w9, #MAX_CHUNK
         cmp     w1, #OSS                        // (the dense ones, below it, read 512 tokens at once)
         ccmp    w1, #NANO, #4, hs
@@ -78,19 +93,22 @@ card_ways:
         csel    w12, w9, w12, lo
         tst     w13, #CARD_LONG_ALL             // gpt-oss, Lightning and Qwen4's fast mode, where the card has read them so
         b.ne    6f
+        cmp     w1, #LIGHTNING                  // (all but Lightning: CARD_LONG)
+        b.eq    7f
+        tst     w13, #CARD_LONG
+        b.ne    6f
         ldg     x10, g_round
         cmp     w1, #QWEN4
         ccmp    x10, #0, #4, eq
         b.ne    7f
         cmp     w1, #OSS
-        ccmp    w1, #LIGHTNING, #4, ne
         b.ne    6f
 7:      mov     w12, w9
 6:
         cmp     w12, w9
         csel    w12, w9, w12, lo
         stg     x12, g_longest
-        ubfx    x9, x13, #2, #1                 // CARD_ATT8
+        ubfx    x9, x13, #8, #1                 // CARD_NEXT
         cmp     w1, #QWEN35
         b.eq    8f
         cmp     w1, #QWEN4

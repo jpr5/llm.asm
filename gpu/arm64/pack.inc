@@ -3,6 +3,7 @@
         .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
 
         .equ    Q35_STATE, 64
+        .equ    XGE_WARPS, 16                   // warps a core holds of a kernel with 90 to 118 registers (xge_warps)
 // a launch that asks for more registers than a core has: the card would stop with Xid 13 (enc.s, ops_qmd)
 .macro  FITS    regs, threads
   .if ((\regs + 9) & ~7) * (\threads) > 65536

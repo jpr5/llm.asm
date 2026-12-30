@@ -2,7 +2,7 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --long | --ahead]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --long | --write | --ahead]
 
 The file is one of ask.py's nine (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
@@ -18,7 +18,9 @@ turn, then a clock on both.  --next: fast mode as it was against
 its newer kernels, in the same way: a prompt's attention, its matrices in 8 bits too, which is the
 engine's way, and that without the Q6_K matrices of 1,024 rows.  With gpt-oss-20b --next is fast mode as it was
 against its own programs for a prompt's experts and Q8_0 matrices, which the engine takes.  --long, a mixture's: fast mode as it is, with each part that is under test for its prompts,
-and with all of them, exact mode as it is and with those that it takes (ask.py, parts); the second clock is on all of them.  --ahead, Nemotron 3.5 Lightning's alone: exact and
+and with all of them, exact mode as it is and with those that it takes (ask.py, parts); the second clock is on all of them.  --write, for Qwen's mixtures:
+each mode as it is, with a written token's newer programs, and with two branches of a layer side by side too; the clocks are on fast mode
+without and with the programs (a clock wants one launch after the other, so not on the branches).  --ahead, Nemotron 3.5 Lightning's alone: exact and
 fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
@@ -63,6 +65,11 @@ NEXT = ((563, "fast mode as it was"), (115, "a prompt's attention with the newer
         (563, "fast mode as it was, again"), (115, "the attention, again"), (51, "the engine as it is, again"), (1075, "but the Q6_K matrices of 1,024 rows, again"))
 EXPERTS = ((563, "fast mode as it was"), (51, "its own programs for a prompt's experts and Q8_0 matrices: the engine as it is"), (563, "fast mode as it was, again"), (51, "the engine as it is, again"))
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
+WRITING = ((51, "fast mode"), (51 | ask.ONE, "fast mode, a written token's newer programs"), (51 | ask.ONE | ask.LANES, "fast mode, these and two branches side by side"),
+           (35, "exact mode"), (35 | ask.ONE, "exact mode, a written token's newer programs"), (35 | ask.ONE | ask.LANES, "exact mode, these and two branches side by side"),
+           (51, "fast mode, again"), (51 | ask.ONE | ask.LANES, "fast mode, both, again"))
+
+
 def parts(model):
     """Fast mode, with each part alone that a mixture's prompt has under test, with all of them; exact mode, and with those that it takes"""
     exact, fast = ask.together(model, False), [(ask.FAST | bit, "fast mode, " + words) for bit, words, modes in ask.parts(model) if "fast" in modes]
@@ -221,6 +228,9 @@ def play(folder, path, a):
     if a.long and not ask.experts(model):
         say("--long", "that is for a mixture of experts")
         return 8
+    if a.write and not ask.converts(model):
+        say("--write", "that is for Qwen's mixtures")
+        return 8
     if a.ahead and "Lightning" not in model["file"]:
         say("--ahead", "that is for Nemotron 3.5 Lightning alone")
         return 8
@@ -235,8 +245,8 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, parts(model) if a.long else KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else NEXT if a.next else HOW,
-                    next(w for w in parts(model) if w[0] == ask.together(model, True)) if a.long else None, model)
+        return runs(engine, path, prompts, profile, questions, clocks, parts(model) if a.long else WRITING if a.write else KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else NEXT if a.next else HOW,
+                    next(w for w in parts(model) if w[0] == ask.together(model, True)) if a.long else WRITING[1] if a.write else None, model)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -270,7 +280,7 @@ def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None, mo
             say("  " + kept)
         if how != ways[0][0] and (best is None or speed[0] * speed[1] > best[0]):
             best = speed[0] * speed[1], how, words
-    for how, words in (ways[0], timed or best[1:]):        # the first way, and the fastest of the others
+    for how, words in dict.fromkeys((ways[0], timed or best[1:])):         # the first way, and the fastest of the others
         longest = ask.chunk(model, how)
         say("")
         say("with a clock on every launch: " + words)
@@ -309,6 +319,7 @@ def options(ap):
     one.add_argument("--tiles", action="store_true", help="fast mode as it was against the x86-64 engine's kernels and tiles")
     one.add_argument("--next", action="store_true", help="fast mode as it was against its newer kernels")
     one.add_argument("--long", action="store_true", help="what is under test for a mixture's prompts, each part alone and all of them")
+    one.add_argument("--write", action="store_true", help="what is under test for a written token of Qwen's mixtures")
     one.add_argument("--ahead", action="store_true", help="both modes, and with the experts' rows fetched ahead (Nemotron 3.5 Lightning)")
     one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 

@@ -94,8 +94,9 @@ def exact_prompt():
 
 
 def fast_experts():
-    """the sm_86 form of moe_fast.inc's kernels"""
-    return xemu.Kernels(*xemu.assemble('%include "exact_kernels.inc"\n%include "moe_fast.inc"\n'))
+    """the sm_86 form of moe_fast.inc's kernels, and of a token's that Blackwell's pack alone has (exact_gemvr.inc, gate120.inc)"""
+    return xemu.Kernels(*xemu.assemble("".join('%%include "%s.inc"\n' % n for n in (
+        "exact_kernels", "exact_gemm", "exact_attn", "exact_cv", "exact_cv5", "exact_moe", "exact_gemmg", "exact_gemvg", "exact_q35", "exact_gemvr", "gate120", "moe_fast"))))
 
 
 def one_token():

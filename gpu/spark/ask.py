@@ -44,9 +44,12 @@ in ~/tie-spark/build until the end.  With --how 115 none of a prompt's matrices 
 experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.  With
 gpt-oss-20b --how 563: fast mode without its own programs for a prompt's experts.
 A mixture of experts has more under test: --how 4131, the experts' converted rows kept beside the model (HOW_KEEP), for Qwen's 35Bs in
-exact mode, up to 22 GiB more, where 16 GiB stay free; with --fast --how 115 Qwen's newer kernels for a prompt (HOW_NEXT), 32819 fast mode's
-own programs for prompts of 16 tokens on, not of 128 (HOW_FEW), and 16435 chunks of 2,048 tokens (HOW_LONG) for gpt-oss,
-Lightning and Qwen4, which read 512 at once by themselves.  parts() has them all and together() their sum.
+exact mode, up to 22 GiB more, where 16 GiB stay free; with --fast --how 32819 fast mode's
+own programs for prompts of 16 tokens on, not of 128 (HOW_FEW; Qwen4 has them by itself), and 16435 chunks of 2,048 tokens (HOW_LONG) for
+Lightning, which reads 512 at once by itself.  parts() has them all and together() their sum.
+For a written token of Qwen's mixtures: --how 65571 (HOW_ONE), its matrices in even shares of the rows, gate and up in one launch, and
+in fast mode (--fast --how 65587) products of its own for the experts' Q5_K and IQ4_XS rows; 196643 and 196659 the same with two branches
+of each layer side by side (HOW_LANES).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -82,7 +85,8 @@ QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
-LONG, KEEP, FEW, NEXT = 16384, 4096, 32768, 64          # ... HOW_LONG, HOW_KEEP, HOW_FEW, HOW_NEXT
+LONG, KEEP, FEW = 16384, 4096, 32768                  # ... HOW_LONG, HOW_KEEP, HOW_FEW
+ONE, LANES = 65536, 131072              # ... HOW_ONE, HOW_LANES
 BEFORE = 512 | 8                        # ... HOW_BEFORE, HOW_NEW: none of what a card takes by itself
 # Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
 # hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
@@ -365,11 +369,10 @@ def blocks(model):
 
 def parts(model):
     """What a mixture's prompt has under test: (HOW's bit, words, the modes it is for)"""
-    qwen4, short = "ple" in model, oss(model) or model["file"].startswith("NVIDIA")
+    qwen4 = "ple" in model
     return [p for p, ok in (((KEEP, "converted rows kept", "exact" if qwen4 else "exact, fast"), converts(model)),
-                            ((LONG, "chunks of 2,048 tokens", "fast" if qwen4 else "exact, fast"), short or qwen4),
-                            ((NEXT, "newer kernels for its attention and matrices", "fast"), converts(model)),
-                            ((FEW, "own programs for short prompts too", "fast"), blocks(model) or oss(model))) if ok]
+                            ((LONG, "chunks of 2,048 tokens", "exact, fast"), model["file"].startswith("NVIDIA")),
+                            ((FEW, "own programs for short prompts too", "fast"), not qwen4 and (blocks(model) or oss(model)))) if ok]
 
 
 def together(model, fast):

@@ -14,6 +14,12 @@
 //   ops_begin(x0 = graph, w1 = GK_*, w2 = 1: recorded for each run)
 //   ops_record(x0 = call) -> w0 = 0, or not (ops_err says why)
 //   ops_settle() -> w0; ops_end() -> w0
+//   ops_lane(w0 = 1, 2 (or 3, 4: the same) or 0) -> w0: the calls after it are in that lane
+//
+// Lanes (graph.asm, "Lanes"): the calls between two ops_lane() are in one lane, 0 the graph's own, 1 and 2 two
+// branches that need nothing of each other and run side by side (enc.s, fk_links).  A call keeps the lane it was called in
+// when its launch goes out later.  Lane 2 has the second half of FMT_Q8E's scratch: a token's rows are a small part of
+// it.  The other scratch forms are there once, so both lanes with one of them end the graph (ops_err 15).
 // ============================================================================
         .include "engine.inc"
 
@@ -98,6 +104,9 @@ own_none:
 ops_begin:
         stp     x29, x30, [sp, #-16]!
         STRG    wzr, g_pending
+        STRG    wzr, g_lane
+        STRG    wzr, g_call_lane
+        STRG    xzr, g_lane_used
         bl      own_none
         LDRG    w9, g_nacts
         LADR    x10, g_acts
@@ -117,11 +126,16 @@ ops_record:
         mov     x19, x0
         ldr     w9, [x19, #OPA_ROWS]
         STRG    w9, ops_ctx + OC_B
+        LDRG    w9, g_lane
+        str     w9, [x19, #OPA_LANE]
+        STRG    w9, g_call_lane
         bl      flush_readers                   // a held producer that reads what this writes goes first
         cbnz    w0, 9f
         LDRG    w9, g_pending                   // a call held for fusion: a row for the pair, or alone
         cbz     w9, 2f
         STRG    wzr, g_pending
+        LDRG    w9, g_fopa + OPA_LANE
+        STRG    w9, g_call_lane
         LDRG    w9, g_fopa + OPA_ROWS
         STRG    w9, ops_ctx + OC_B
         LADR    x0, g_fopa
@@ -143,6 +157,8 @@ ops_record:
 1:      LADR    x0, g_fopa
         bl      record_one
         cbnz    w0, 9f
+        ldr     w9, [x19, #OPA_LANE]
+        STRG    w9, g_call_lane
         ldr     w9, [x19, #OPA_ROWS]
         STRG    w9, ops_ctx + OC_B
 2:      mov     x0, x19
@@ -158,6 +174,119 @@ ops_record:
 3:      mov     x0, x19
         bl      record_one
 9:      LEAVE
+
+        .globl  ops_lane
+ops_lane:
+        ENTER
+        mov     w19, w0
+        bl      p_lanes
+        cbz     w0, 9f
+        sub     w9, w19, #2
+        cmp     w19, #3
+        csel    w19, w9, w19, hs
+        STRG    w19, g_lane
+        cmp     w19, #2
+        b.ne    8f
+        LDRG    w9, enc_lane                    // its half of the scratch: nothing of it is anyone's
+        cmp     w9, #2
+        b.eq    1f
+        LDRG    w9, g_q8e_n
+        lsr     w9, w9, #1
+        LADR    x10, ops_ctx
+        LADR    x11, g_q8e2
+        ldr     x12, [x10, #OC_Q8E]
+        add     x12, x12, x9
+        str     x12, [x11]
+        lsr     w9, w9, #3                      // (a scale and a sum, 4 bytes each, for 32 of its bytes)
+        ldr     x12, [x10, #OC_Q8E_XS]
+        add     x12, x12, x9
+        str     x12, [x11, #8]
+        ldr     x12, [x10, #OC_Q8E_XSUM]
+        add     x12, x12, x9
+        str     x12, [x11, #16]
+        mov     w9, #-1
+        str     w9, [x11, #24]
+        b       8f
+1:      mov     w9, #-1
+        STRG    w9, g_own + 20
+8:      mov     w0, #0
+9:      LEAVE
+
+// lane_go(w0 = the lane of the launches from here on): its scratch with it.  Uses x9 .. x13
+lane_go:
+        LDRG    w9, enc_lane
+        cmp     w0, w9
+        b.eq    9f
+        STRG    w0, enc_lane
+        cbz     w0, 1f
+        mov     w10, #1
+        STRG    w10, enc_forks
+1:      cmp     w0, #2                          // to lane 1 from another one, or to the graph's own: another pair
+        b.eq    2f
+        STRG    xzr, g_lane_used
+        cmp     w9, #2
+        b.ne    9f
+2:      LADR    x10, ops_ctx
+        LADR    x11, g_q8e2
+  .irp  n, 0, 8, 16
+        .if     \n == 0
+        .equ    LG_AT, OC_Q8E
+        .elseif \n == 8
+        .equ    LG_AT, OC_Q8E_XS
+        .else
+        .equ    LG_AT, OC_Q8E_XSUM
+        .endif
+        ldr     x12, [x10, #LG_AT]
+        ldr     x13, [x11, #\n]
+        str     x13, [x10, #LG_AT]
+        str     x12, [x11, #\n]
+  .endr
+        LADR    x10, g_own
+        ldr     w12, [x10, #20]
+        ldr     w13, [x11, #24]
+        str     w13, [x10, #20]
+        str     w12, [x11, #24]
+9:      ret
+
+// lane_forms(x0 = row) -> w0 = 1: the row's launch and the other lane's use one scratch form, and one of them writes it
+lane_forms:
+        LDRG    w9, enc_lane
+        cbz     w9, 8f
+        ldr     w10, [x0, #PE_IN_FMT]
+        ldr     w11, [x0, #PE_OUT_FMT]
+        orr     w11, w11, w11, lsr #8
+        mov     w12, #(FMT_Q8_1 | FMT_Q8 | FMT_Q8S | FMT_Q8XS)
+        tst     w10, w12                        // (these may share their storage)
+        orr     w13, w10, w12
+        csel    w10, w13, w10, ne
+        tst     w11, w12
+        orr     w13, w11, w12
+        csel    w11, w13, w11, ne
+        mov     w12, #(FMT_Q8_1 | FMT_Q8 | FMT_Q8S | FMT_Q8XS | FMT_F16P)
+        and     w10, w10, w12
+        and     w11, w11, w12
+        orr     w10, w10, w11                   // w10: what it uses, w11: writes
+        LADR    x12, g_lane_used                // a lane's: u16 used, u16 written
+        cmp     w9, #1
+        add     x13, x12, #4
+        csel    x14, x12, x13, eq
+        csel    x13, x13, x12, eq
+        ldrh    w15, [x14]
+        orr     w15, w15, w10
+        strh    w15, [x14]
+        ldrh    w17, [x14, #2]
+        orr     w17, w17, w11
+        strh    w17, [x14, #2]
+        ldrh    w10, [x13]
+        ldrh    w11, [x13, #2]
+        and     w10, w10, w17
+        and     w11, w11, w15
+        orr     w10, w10, w11
+        cmp     w10, #0
+        cset    w0, ne
+        ret
+8:      mov     w0, #0
+        ret
 
 // opa_copy(x0 = to, x1 = from)
 opa_copy:
@@ -339,7 +468,22 @@ flush_readers:
 
 // ready_inputs(x0 = call, x1 = row) -> w0: IN in the form the row reads, every
 // other input f32
-ready_inputs:
+ready_inputs:                                   // (who owns the scratch depends on the lane: the call's, from here on.
+        ENTER                                   // A held producer goes out in its own, and then the input is looked at once more)
+        mov     x19, x0
+        mov     x20, x1
+1:      LDRG    w0, g_call_lane
+        bl      lane_go
+        mov     x0, x19
+        mov     x1, x20
+        bl      form_inputs
+        cbnz    w0, 9f
+        LDRG    w9, g_call_lane
+        LDRG    w10, enc_lane
+        cmp     w9, w10
+        b.ne    1b
+9:      LEAVE
+form_inputs:
         ENTER
         mov     x19, x0
         mov     x20, x1
@@ -471,6 +615,8 @@ ensure_fmt:
         str     w21, [x1, #OPA_K]
         LDRG    w9, ops_ctx + OC_B
         str     w9, [x1, #OPA_ROWS]
+        LDRG    w9, g_call_lane
+        str     w9, [x1, #OPA_LANE]
         mov     x0, x23
         mov     x2, #0
         bl      emit
@@ -750,6 +896,11 @@ emit:
         LADR    x20, e_opa                      // a copy, with its activations' addresses
         mov     x0, x20
         bl      opa_copy
+        ldr     w0, [x20, #OPA_LANE]
+        bl      lane_go
+        mov     x0, x19
+        bl      lane_forms
+        cbnz    w0, 11f
         mov     x0, x20
         bl      resolve_vas
         ldr     w9, [x19, #PE_OUT_FMT]
@@ -822,6 +973,8 @@ emit:
 7:      mov     w0, #5
         b       9f
 10:     mov     w0, #14
+        b       9f
+11:     mov     w0, #15
         b       9f
 8:      mov     w0, #6
 9:      STRG    w0, ops_err
@@ -966,7 +1119,6 @@ ops_end:
         bl      ops_settle
         cbnz    w0, 9f
         bl      enc_end
-        mov     w0, #0
 9:      ldp     x29, x30, [sp], #16
         ret
 
@@ -995,6 +1147,11 @@ e_opa2:         .skip   OPA_SIZE
 g_fopa:         .skip   OPA_SIZE
         .balign 8
 g_own:          .skip   24
+g_q8e2:         .skip   28                      // the other half of FMT_Q8E's scratch: codes, scales, sums; its owner
+        .balign 8
+g_lane_used:    .skip   8                       // lane_forms
+g_lane:         .skip   4                       // the lane of the calls from here on
+g_call_lane:    .skip   4                       // ... of the call whose launches go out
 ops_mode:       .skip   8                       // PM_*
 ops_many:       .skip   4                       // 1: a chunk of one row
 ops_share_q81:  .skip   4                       // 1: Q8_1 is kept in Q8's storage

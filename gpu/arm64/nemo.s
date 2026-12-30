@@ -22,13 +22,20 @@
         .text
 // ------------------------------------------------------------------ writers --
 // a_xwv_even: a_xwv, each warp as many rows as fill the GPU's cores evenly
-        .globl  a_xwv_even, xge_rows
+        .globl  a_xwv_even, a_xwv_ev, a_xwv_ev6, xge_rows, xge_warps
+a_xwv_ev6:                                      // (a kernel with 96 registers)
+        ENTER
+        mov     w20, #XGE_WARPS
+        b       1f
+a_xwv_ev:
 a_xwv_even:
         ENTER
-        bl      a_xwv
+        mov     w20, #20
+1:      bl      a_xwv
         ldr     w10, [x1, #OPA_M]
         mov     w19, w10
-        bl      xge_rows
+        mov     w12, w20
+        bl      xge_warps
         str     w9, [x0, #0x1bc]
         lsl     w9, w9, #2
         add     w10, w19, w9
@@ -39,9 +46,11 @@ a_xwv_even:
         GRID    w10, w9, w11
         LEAVE
 // xge_rows(w10 = a launch's rows) -> w9 = those of a warp, w10 = the CTAs of all the waves.  Uses w11, w12
+// xge_warps: the same for w12 warps a core
 xge_rows:
+        mov     w12, #20                        // (of 72 to 88 registers)
+xge_warps:
         LDRG    w11, g_sms
-        mov     w12, #20                        // warps a core
         mul     w11, w11, w12
         lsl     w12, w11, #3                    // rows of a full wave
         sub     w10, w10, #1

@@ -1794,6 +1794,8 @@ buffers:
         str     x0, [x20, #OC_F16P]
         LDRG    x9, g_next                      // Qwen3.5's delta rule 32 tokens at a time (fast.s, delta_wy)
         cbz     x9, 75f
+        LDRG    x9, g_moe                       // (not its mixtures': on a DGX Spark a token at a time is faster there)
+        cbnz    x9, 75f
         GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    75f
@@ -1806,13 +1808,15 @@ buffers:
 75:     LDRG    x9, g_int8
         cbz     x9, 77f
         mov     x22, #0                         // twice: int8 rows, a scale and what a GEMM reads beside them
-74:     lsl     x21, x28, #9
+74:     CHUNKS  x21, x28
         ALLOC   x21
         mov     x23, x0
-        lsl     x21, x28, #6
+        CHUNKS  x21, x28
+        lsr     x21, x21, #3
         ALLOC   x21
         mov     x24, x0
-        lsl     x21, x28, #7
+        CHUNKS  x21, x28
+        lsr     x21, x21, #2
         ALLOC   x21
         add     x9, x20, #OC_Q8B
         LADR    x10, g_q8c

@@ -1806,7 +1806,7 @@ differs from sm86:
   PRO 4500.  Elsewhere they are under test (`x_tiled`, `exact_moe_args.inc`).  A DGX Spark's engine doesn't have them.
 - On an RTX PRO 4500 gpt-oss, Gemma 4, Nemotron, Qwen4 and the mixtures of Qwen3.5 and 3.6 read a prompt in chunks of up to 2,048 tokens
   (`big120`, `prog.asm`; Qwen3-4B and Qwen3.5-4B in fast mode too: `r8_big`), and the experts' rows of the next tiles are on their way into the card's L2 cache while one is computed (`ah_gpu`).  In
-  confidential mode the chunks have 512, and on a DGX Spark but under test.  A card's chunk, and which of fast mode's own programs it takes by itself, is its row in `cards120.inc`.
+  confidential mode the chunks have 512.  A DGX Spark's engine reads Gemma 4, Qwen3.5's and 3.6's mixtures and, in exact mode, Qwen4 in chunks of 2,048 tokens too.  A card's chunk, and which of fast mode's own programs it takes by itself, is its row in `cards120.inc`.
 - `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
   the dense Qwen3 and Qwen3.5 rows here too (`new120_rows.inc`): on a DGX Spark and an RTX PRO 4500, whose GPUs
   have run them, and elsewhere only under test.  `k_x_attn_p`, the prompt attention that
@@ -2109,8 +2109,8 @@ Exact mode's numbers in this table and the one before are older than its kernels
 tokens of all their questions.  Fast mode wrote the same ones.  Its KL divergence from exact mode there was at most 2.4e-02 with Qwen3.6, and 1.2e-02 with three of Qwen3.5's four questions.  With the fourth, the long one, it was
 8.2e-03 after the prompt and up to 0.93 at one of the 24 tokens written; with the older kernels it was 1.0e-02 and up to 1.4.  Use exact mode where that matters.
 
-The speeds are the engine's by itself.  The [container](#the-container-on-an-rtx-pro-4500) has run Qwen's two with these kernels there too.  No RTX PRO 6000 and no DGX Spark has run them.  The Spark's engine has them behind a switch
-([gpu/arm64](../gpu/arm64/README.md)).  `make test-exact-gpu-moe120` has these kernels on the emulator, and `make test-gpu-blackwell` checks which cards start with them.
+The speeds are the engine's by itself.  The [container](#the-container-on-an-rtx-pro-4500) has run Qwen's two with these kernels there too.  No RTX PRO 6000 has run them.  A DGX Spark ran
+them on December 29, 2026, with every token exact mode's, and its engine takes them by itself ([speeds](BENCHMARKS.md#nvidia-blackwell-gpus-december-28-2026)).  `make test-exact-gpu-moe120` has these kernels on the emulator, and `make test-gpu-blackwell` checks which cards start with them.
 
 <a id="exact-prompts-of-experts-on-blackwell"></a>
 **The same three models in exact mode.**  On an RTX PRO 4500 exact mode reads their prompts with these kernels.  They give the bytes of the older ones, step by step as
@@ -2210,7 +2210,7 @@ choice was another one after 4, with the older kernels 7.1e-05, 0.12 and 2.  One
 more than other models'.  Use exact mode where that matters.
 
 The NVIDIA container has run the model there as well, that day, with this engine and v0.9.1's server: a chat, a stream and a function's call in fast mode and in exact mode, and the CPU engine's recorded answers in exact mode, 5 of 5.  It found the two files in its volume and checked them.  `make test-exact-gpu-moe120` has the new kernels on the emulator, `sh scripts/gpu/test_fast_lists.sh q4` whole prompts of a small file, and `make test-gpu-blackwell` checks which cards start with them.
-No DGX Spark has them: its engine reads Qwen4 as before.
+A DGX Spark has `k_fx_glu_iq4_si` and `k_fx_q4g`, too, and read 1,682 tokens at 1,741 a second with them and at 881 without.
 
 *Past 2,048 tokens* the RTX PRO 4500 takes the kernels of the A10G, the L4 and the L40S for the indexer and the attention over the cells that it chooses ([above](#qwen4-on-sm86-ops-20-26-fast-mode)), with one written token's attention
 in exact mode shared out among several CTAs, as on the L40S.  By itself the engine takes 32,768 tokens in both modes.  It had 21,939 MiB of the card in use in fast mode and 24,199 in exact mode.  Of ten numbers along a text of 32,618 tokens it had all ten right in both modes.

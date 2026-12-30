@@ -3,20 +3,23 @@
 // gpu/bm/runtime/ops/cards120.inc), and by HOW, for what is under test (gpu/spark/spark.inc).
 //
 //   card_ways(w0 = HOW, w1 = the family's bit in chips.s): g_longest, the tokens of a chunk at most; g_fx, fast mode's own
-//   programs for the experts; g_keep, their converted rows kept; g_next, Qwen3.5's and 3.6's newer attention and delta rule
+//   programs for the experts, for prompts of a few tokens too with g_fx_few; g_keep, their converted rows kept; g_next, the newer attention of
+//   Qwen's mixtures and fast mode's own program for their Q8_0 matrices, and Qwen4's others in 8 bits (g_int8)
 // ============================================================================
         .include "spark.inc"
         .include "ops.inc"
         .equ    OSS, 2                          // chips.s's bits
         .equ    QWEN35, 3
         .equ    QWEN4, 4
+        .equ    LIGHTNING, 5
         .equ    NANO, 6                         // (no experts)
         .equ    GEMMA, 7
 
         .bss
         .balign 8
-        .globl  g_longest
+        .globl  g_longest, g_fx_few
 g_longest:      .skip   8
+g_fx_few:       .skip   8                       // (moe.s, FX_LEAST)
 
         .text
 // UNDER_TEST bit, flag: HOW's bit asks for what the card's flag says
@@ -43,6 +46,8 @@ card_ways:
         tst     w0, #HOW_LONG
         mov     w9, #BIG_CHUNK
         csel    w12, w9, w12, ne
+        UNDER_TEST HOW_LONG, CARD_LONG_ALL
+        UNDER_TEST HOW_FEW, CARD_FEW
         UNDER_TEST HOW_EXPERTS, CARD_EXPERTS
         UNDER_TEST HOW_KEEP, CARD_KEEP
         UNDER_TEST HOW_NEXT, CARD_ATT8
@@ -58,6 +63,8 @@ card_ways:
         b       4f
 3:      and     x9, x13, #CARD_OSS
 4:      stg     x9, g_fx
+        ubfx    x9, x13, #7, #1                 // CARD_FEW
+        stg     x9, g_fx_few
         cmp     w1, #QWEN35
         ccmp    w1, #QWEN4, #4, ne
         ubfx    x9, x13, #4, #1                 // CARD_KEEP
@@ -69,12 +76,28 @@ card_ways:
         csel    w12, w9, w12, eq
         cmp     w1, #OSS
         csel    w12, w9, w12, lo
+        tst     w13, #CARD_LONG_ALL             // gpt-oss, Lightning and Qwen4's fast mode, where the card has read them so
+        b.ne    6f
+        ldg     x10, g_round
+        cmp     w1, #QWEN4
+        ccmp    x10, #0, #4, eq
+        b.ne    7f
+        cmp     w1, #OSS
+        ccmp    w1, #LIGHTNING, #4, ne
+        b.ne    6f
+7:      mov     w12, w9
+6:
         cmp     w12, w9
         csel    w12, w9, w12, lo
         stg     x12, g_longest
-        cmp     w1, #QWEN35
-        b.ne    5f
         ubfx    x9, x13, #2, #1                 // CARD_ATT8
-        stg     x9, g_next
+        cmp     w1, #QWEN35
+        b.eq    8f
+        cmp     w1, #QWEN4
+        b.ne    5f
+        ldg     x10, g_round
+        and     x10, x10, x9
+        stg     x10, g_int8
+8:      stg     x9, g_next
 5:      ret
         .section .note.GNU-stack, "", %progbits

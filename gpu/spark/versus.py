@@ -319,7 +319,8 @@ def play(folder, path, a):
              ("TIE exact", "exact mode, the same file", lambda: tie(engine, path, folder, texts, a.how, long)),
              *([("TIE fast, was", "fast mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long, True))] if a.next and oss else []),
              *([("TIE fast, all", "fast mode with all that is under test for its prompts", lambda: tie(engine, path, folder, texts, ask.together(model, True), long, True)),
-                ("TIE exact, all", "exact mode with what it takes of that", lambda: tie(engine, path, folder, texts, ask.together(model, False), long))] if a.long else []),
+                *([("TIE exact, all", "exact mode with what it takes of that", lambda: tie(engine, path, folder, texts, ask.together(model, False), long))]
+                  if ask.together(model, False) != ask.EXACT else [])] if a.long else []),
              *([("TIE fast, was", "fast mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long, True)),
                 ("TIE fast, few", "fast mode with a prompt's Q6_K matrices of 1,024 rows in 16 bits", lambda: tie(engine, path, folder, texts, a.how | 1024, long, True)),
                 ("TIE exact, was", "exact mode as it was", lambda: tie(engine, path, folder, texts, a.how | 512, long))] if a.next and not large else []),

@@ -1061,10 +1061,15 @@ keep_want:
         cmp     w6, #WT_IQ4_XS
         b.ne    9f
         b       2f
-1:      cmp     w6, #WT_Q5_K
-        ccmp    w6, #WT_Q6_K, #4, ne
+1:      cmp     w6, #WT_Q6_K
+        b.eq    3f
+        cmp     w6, #WT_Q5_K
         b.ne    9f
-2:      ldr     x9, [x0, #TR_NE0]
+2:      LDRG    x9, g_fx                        // (fast mode's own programs read Q5_K and IQ4_XS as they are)
+        LDRG    x10, g_round
+        tst     x9, x10
+        b.ne    9f
+3:      ldr     x9, [x0, #TR_NE0]
         mov     w10, #WT_Q8_0
         bl      row_bytes
         ldr     x10, [x0, #TR_NE1]
@@ -1149,6 +1154,14 @@ s_kept_of: .asciz " MiB of the experts' rows\n"
 // (gpu/bm/kernels/sm86/moe_fast.inc): tiles of 128 rows by 64 tokens, two on a core; the constants are exact mode's
         .globl  a_xgw, p_fx_mm_o, a_fx_quant, p_fx_q_o
         .equ    FX_ROWS, 128                    // for a chunk of so many tokens or more (moe_fast_args.inc)
+.macro  FX_LEAST reg                            // ... or of FEW, under test (HOW_FEW)
+        LDRG    x\reg, g_fx_few
+        cmp     x\reg, #0
+        mov     w\reg, #FX_ROWS
+        b.eq    .Lfx\@
+        mov     w\reg, #FEW
+.Lfx\@:
+.endm
 fx_many:                                        // (x19 = the call)
         LDRG    x10, g_oss                      // (the others' gate and up: in Q4_K, Qwen4's in IQ4_XS)
         cbnz    x10, 1f
@@ -1158,7 +1171,8 @@ fx_many:                                        // (x19 = the call)
         mov     w10, #0
         b.ne    2f
 1:      ldr     w10, [x19, #OPA_ROWS]
-        cmp     w10, #FX_ROWS
+        FX_LEAST 9
+        cmp     w10, w9
         mov     w10, #0
         b.hs    fx_on
 2:      ret
@@ -1305,7 +1319,8 @@ p_fx_q_o:
         mov     x30, x15
         cbz     w10, no
         ldr     w9, [x0, #OPA_ROWS]
-        cmp     w9, #FX_ROWS
+        FX_LEAST 10
+        cmp     w9, w10
         cset    w0, hs
         ret
 p_fx_mm_o:
@@ -1314,17 +1329,31 @@ p_fx_mm_o:
         mov     x30, x15
         cbz     w10, no
         ldr     w9, [x0, #OPA_ROWS]
-        cmp     w9, #FX_ROWS
+        FX_LEAST 10
+        cmp     w9, w10
         b.lo    no
         b       p_h_gs_o
-        .globl  p_fx_mm_g
+        .globl  p_fx_mm_g, p_fx_mm_q
+p_fx_mm_q:                                      // Qwen's mixtures', under test (g_next)
+        LDRG    x9, g_next
+        cbz     x9, no
+        mov     x15, x30
+        bl      fx_on
+        mov     x30, x15
+        cbz     w10, no
+        ldr     w9, [x0, #OPA_ROWS]
+        FX_LEAST 10
+        cmp     w9, w10
+        b.lo    no
+        b       p_x35_mm
 p_fx_mm_g:                                      // ... Gemma's
         mov     x15, x30
         bl      fx_on
         mov     x30, x15
         cbz     w10, no
         ldr     w9, [x0, #OPA_ROWS]
-        cmp     w9, #FX_ROWS
+        FX_LEAST 10
+        cmp     w9, w10
         b.lo    no
         b       p_h_gs_g
 

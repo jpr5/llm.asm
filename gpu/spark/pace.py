@@ -65,8 +65,8 @@ EXPERTS = ((563, "fast mode as it was"), (51, "its own programs for a prompt's e
 AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 def parts(model):
     """Fast mode, with each part alone that a mixture's prompt has under test, with all of them; exact mode, and with those that it takes"""
-    return ((ask.FAST, "fast mode"), *((ask.FAST | bit, "fast mode, " + words) for bit, words, _ in ask.parts(model)),
-            (ask.together(model, True), "fast mode, all of these"), (ask.EXACT, "exact mode"), (ask.together(model, False), "exact mode, those that it takes"))
+    exact, fast = ask.together(model, False), [(ask.FAST | bit, "fast mode, " + words) for bit, words, modes in ask.parts(model) if "fast" in modes]
+    return ((ask.FAST, "fast mode"), *fast, *([(ask.together(model, True), "fast mode, all of these")] if len(fast) > 1 else []), (ask.EXACT, "exact mode"), *([(exact, "exact mode, those that it takes")] if exact != ask.EXACT else []))
 
 
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
@@ -236,7 +236,7 @@ def play(folder, path, a):
     clocks = Clocks()
     try:
         return runs(engine, path, prompts, profile, questions, clocks, parts(model) if a.long else KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else EXPERTS if a.next and ask.oss(model) else NEXT if a.next else HOW,
-                    next(w for w in parts(model) if w[0] == ask.together(model, True)) if a.long else None)
+                    next(w for w in parts(model) if w[0] == ask.together(model, True)) if a.long else None, model)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -244,7 +244,7 @@ def play(folder, path, a):
                 os.remove(p)
 
 
-def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None):
+def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None, model=None):
     """timed: which way gets the second clock, the fastest without it"""
     def go(how, *more):
         lines, t0 = [], time.time()
@@ -264,13 +264,14 @@ def runs(engine, path, prompts, profile, questions, clocks, ways, timed=None):
         speed = b[0] * 1e6 / b[1], a[2] * 1e6 / a[3], b[2] * 1e6 / b[3]
         m = re.search(r"^memory: (\d+) MiB, in pages of 2 MiB: (\d+)", text, re.M)
         say("  a prompt of %d tokens at %.0f tokens/s; answers at %.1f tokens/s, after the long prompt at %.1f" % (b[0], *speed))
+        say("  the one of %d tokens in %.0f ms" % (a[0], a[1] / 1000))
         say("  %s of %s MiB in pages of 2 MiB; %s" % (m.group(2), m.group(1), seen))
         for kept in re.findall(r"^kept beside the model: .*", text, re.M):
             say("  " + kept)
         if how != ways[0][0] and (best is None or speed[0] * speed[1] > best[0]):
             best = speed[0] * speed[1], how, words
     for how, words in (ways[0], timed or best[1:]):        # the first way, and the fastest of the others
-        longest = 2048 if how & ask.LONG else 512
+        longest = ask.chunk(model, how)
         say("")
         say("with a clock on every launch: " + words)
         status, got, text, seen = go(how, profile)

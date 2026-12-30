@@ -64,7 +64,8 @@
         .equ    HOW_ROUND, 16                   // (gpu/arm64: fast mode, which may round as it likes, in place of exact mode)
         .equ    HOW_OWN, 32                     // with both: what mem_new gives in pages of 2 MiB is the GPU's own (nvrm.s, "The GPU's own memory")
         .equ    HOW_ENGINE, HOW_FAST + HOW_OWN  // the engine's way
-        .equ    HOW_NEXT, 64                    // (gpu/arm64: in fast mode, a prompt's attention with att.asm's kernels, its delta rule 32 tokens at a time, without HOW_INT8)
+        .equ    HOW_NEXT, 64                    // (gpu/arm64: in fast mode, a prompt's attention with att.asm's kernels, its delta rule 32 tokens at a time, without HOW_INT8;
+                                                // Qwen's mixtures, under test: that attention, k_fx_q80, and Qwen4's other matrices in 8 bits, cards.s)
         .equ    HOW_INT8, 128                   // (gpu/arm64: in fast mode, a prompt's matrices in 8 bits, fast.s)
         .equ    HOW_BEFORE, 512                 // (gpu/arm64: the dense Qwens as before December 28, 2026: without HOW_NEXT, HOW_INT8 and k_x_attn_p, which they take by themselves; gpt-oss's fast mode without its own programs, moe.s)
         .equ    HOW_FEW6, 1024                  // (gpu/arm64: under test in fast mode, a prompt's Q6_K matrices of 1,024 rows or fewer in 16 bits, fast.s)
@@ -72,6 +73,7 @@
         .equ    HOW_KEEP, 4096                  // (gpu/arm64: under test, the Q8_0 rows of a mixture's Q5_K, Q6_K and IQ4_XS experts kept beside the model, moe.s)
         .equ    HOW_EXPERTS, 8192               // (gpu/arm64: under test in fast mode, own programs for a prompt's experts in Q4_K and Q5_K, of Gemma 4 and Qwen3.5 and 3.6, moe.s)
         .equ    HOW_LONG, 16384                 // (gpu/arm64: under test, a mixture's prompt in chunks of up to 2,048 tokens, main.s)
+        .equ    HOW_FEW, 32768                  // (gpu/arm64: under test in fast mode, a mixture's own programs for prompts of 16 to 127 tokens too, cards.s)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

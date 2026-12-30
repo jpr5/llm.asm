@@ -74,8 +74,14 @@ Tokens a second, one request, Q4_K_M files.  TIE is in fast mode, and llama.cpp 
 | | llama.cpp | 5,277 | 5,264 | 70.1 | 67.6 |
 | gpt-oss-20b, MXFP4 | TIE fast | 4,931 | 5,394 | 83.7 | 81.0 |
 | | llama.cpp | 5,063 | 5,291 | 84.2 | 81.2 |
+| Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 3,061 | 4,255 | 56.1 | 53.0 |
+| | llama.cpp | 2,989 | 3,269 | 55.4 | 53.1 |
+| Qwen3.6-35B-A3B, UD-Q4_K_M | TIE fast | 2,464 | 3,499 | 67.0 | 66.7 |
+| | llama.cpp | 2,979 | 3,689 | 72.4 | 70.7 |
+| Qwen4-35B-A3B, UD-IQ4_XS | TIE fast | 1,868 | 1,533 (1,792) | 56.3 | 57.6 (1,792) |
+| | llama.cpp | 2,482 | 2,742 (1,792) | 64.4 | 63.3 (1,792) |
 
-What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
+The last three are from December 29, 2026, with all that was under test that day ([what a Spark takes by itself](../gpu/arm64/README.md)).  Qwen3.6 and Qwen4 are behind llama.cpp there.  What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
 
 **RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.13; TIE's engine without the container, medians, llama.cpp's the mean of 5 and the faster of its default and `-ub 2048`):
 

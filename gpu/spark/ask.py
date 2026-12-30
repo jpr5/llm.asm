@@ -43,11 +43,10 @@ in ~/tie-spark/build until the end.  With --how 115 none of a prompt's matrices 
 1075 all but the Q6_K ones of 1,024 rows (gpu/spark/spark.inc, HOW_NEXT and HOW_FEW6).  With Nemotron 3.5 Lightning --how 291: its
 experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.  With
 gpt-oss-20b --how 563: fast mode without its own programs for a prompt's experts.
-Qwen's 35Bs --how 4131, and with --fast 4147: the experts' converted rows kept beside the
-model, under test (HOW_KEEP): up to 11 GiB more with Qwen3.6, where 16 GiB stay free.
-Gemma 4 26B-A4B, Qwen3.5, 3.6 and Qwen4 --how 8243 with --fast: fast mode with its own programs for a prompt's
-experts, under test (HOW_EXPERTS).  A mixture of experts --how 16419: a prompt in chunks of 2,048 tokens, under test
-(HOW_LONG).  parts() has them all; together, with Qwen3.6, they are --how 20515, and with --fast 28787.
+A mixture of experts has more under test: --how 4131, the experts' converted rows kept beside the model (HOW_KEEP), for Qwen's 35Bs in
+exact mode, up to 22 GiB more, where 16 GiB stay free; with --fast --how 115 Qwen's newer kernels for a prompt (HOW_NEXT), 32819 fast mode's
+own programs for prompts of 16 tokens on, not of 128 (HOW_FEW), and 16435 chunks of 2,048 tokens (HOW_LONG) for gpt-oss,
+Lightning and Qwen4, which read 512 at once by themselves.  parts() has them all and together() their sum.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -83,7 +82,8 @@ QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
-LONG, KEEP, EXPERTS, NEXT = 16384, 4096, 8192, 64      # ... HOW_LONG, HOW_KEEP, HOW_EXPERTS, HOW_NEXT
+LONG, KEEP, FEW, NEXT = 16384, 4096, 32768, 64          # ... HOW_LONG, HOW_KEEP, HOW_FEW, HOW_NEXT
+BEFORE = 512 | 8                        # ... HOW_BEFORE, HOW_NEW: none of what a card takes by itself
 # Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
 # hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
 # apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
@@ -328,7 +328,7 @@ def judge(questions, lines, rounds=ROUNDS):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(32768), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(65536), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
@@ -364,15 +364,24 @@ def blocks(model):
 
 
 def parts(model):
-    """What a mixture's prompt has under test: (HOW's bit, words, is it for exact mode too)"""
-    qwen35 = blocks(model) and converts(model) and "ple" not in model
-    return [p for p, ok in (((KEEP, "converted rows kept", True), converts(model)), ((LONG, "chunks of 2,048 tokens", True), True),
-                            ((EXPERTS, "own programs for the experts", False), blocks(model)), ((NEXT, "newer attention and delta rule", False), qwen35)) if ok]
+    """What a mixture's prompt has under test: (HOW's bit, words, the modes it is for)"""
+    qwen4, short = "ple" in model, oss(model) or model["file"].startswith("NVIDIA")
+    return [p for p, ok in (((KEEP, "converted rows kept", "exact" if qwen4 else "exact, fast"), converts(model)),
+                            ((LONG, "chunks of 2,048 tokens", "fast" if qwen4 else "exact, fast"), short or qwen4),
+                            ((NEXT, "newer kernels for its attention and matrices", "fast"), converts(model)),
+                            ((FEW, "own programs for short prompts too", "fast"), blocks(model) or oss(model))) if ok]
 
 
 def together(model, fast):
     """HOW with all of parts() that the mode has"""
-    return (FAST if fast else EXACT) | sum(bit for bit, _, both in parts(model) if fast or both)
+    return (FAST if fast else EXACT) | sum(bit for bit, _, modes in parts(model) if ("fast" if fast else "exact") in modes)
+
+
+def chunk(model, how):
+    """The tokens of a prompt that the engine reads at once (gpu/arm64/cards.s)"""
+    if not experts(model) or how & BEFORE and not how & LONG:
+        return 512
+    return 2048 if how & LONG or not any(bit == LONG and ("fast" if how & 16 else "exact") in modes for bit, _, modes in parts(model)) else 512
 
 
 def play(folder, path, a):

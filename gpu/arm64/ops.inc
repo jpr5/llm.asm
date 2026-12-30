@@ -370,6 +370,8 @@
         .equ    CARD_ATT8, 4
         .equ    CARD_TOKEN, 8
         .equ    CARD_KEEP, 16
+        .equ    CARD_LONG_ALL, 64
+        .equ    CARD_FEW, 128
         .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0
         .equ    GK_BATCH, 1

@@ -2006,6 +2006,13 @@ test-slots-a64: $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(WORKER_DEP)
 		$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_DUAL_TARGET) --kernel "" --engine-args=$$m \
 			--group equal,cancel,unsupported,exclusive,decide --models $(WORKER_MODELS) --run "$(A64_RUN)" || exit 1; done
 
+# Nothing of one request gets into another, on every small model there is: requests at the same time, one after the other
+# and cancelled ones, each against itself alone (tests/exact/together_test.py). This machine's engine; TOGETHER_OPTS="--only 'granite*'"
+.PHONY: test-together
+TOGETHER_OPTS ?=
+test-together: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+	$(PYTHON) tests/exact/together_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET)) $(TOGETHER_OPTS)
+
 # Prompts of exactly the context and of more, on every way into the engine (frames of all kinds, one slot and four, --batch)
 .PHONY: test-length-a64 test-length-x86
 test-length-a64: $(A64_DUAL_TARGET) $(WORKER_DEP)

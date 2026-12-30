@@ -69,6 +69,7 @@ engine | every number of a model file ends in the answer that it had before or i
 engine | the memory for a model's state is there before READY | ci test-hostile-files | inside Makefile state_memory_test.py
 engine | the converter writes no weights of a malformed file | ci test-hostile-files | inside Makefile scripts/test_gguf_to_asmbin.py
 engine | requests at the same time share no running state | suites test-slots-x86 | make test-slots-{arch}
+engine | nothing of one request gets into another, on every small model | nightly test-together | make test-together
 engine@x86 | a vocabulary can't make every search a long one | suites test-gguf-x86 | make test-gguf-x86
 engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make test-gguf-a64
 

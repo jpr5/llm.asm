@@ -758,7 +758,7 @@ joins at the next step and leaves when it ends, so short and long answers
 mix. Its answer is byte for byte what it would be alone. It needs batched
 decode, Qwen3 with Q8_0 weights: the ARM engine on a CPU with i8mm
 (Graviton3 and later), or the x86 engine's default build (AVX2). Elsewhere
-(Qwen3.5, 4-bit weights, Graviton2, the x86 AVX1 build) the engine says it
+(Qwen3.5, Granite 4.0-H, Nemotron 3, 4-bit weights, Graviton2, the x86 AVX1 build) the engine says it
 has one slot and the server runs one request at a time, admitting no more
 than the slots the engine reports.
 

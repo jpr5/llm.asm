@@ -27,8 +27,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Security**
 - **On ARM machines, a Granite 4.0-H container mixed up requests that ran at the same time.**  They shared one part of the model's memory of a conversation, so what one user asked about could show up in another user's answer, and most of these answers were wrong.  It needed nothing special: by default up to four requests run at a time.
   - Affected: `server-granite-4.0-h-micro-q8_0` on ARM64, v0.7.1 to v0.9.1, in fast mode and in exact mode.
-  - Also the ARM64 CPU engine with a Granite 4.0-H or Nemotron 3 Nano file of your own in 8 or 16 bits (v0.7.0 to v0.9.1), in a container, a no-OS image or started by hand.
-  - Not affected: x86-64, 4-bit files such as our Nemotron 3 Nano container's, all other models, and servers with `SLOTS=1`.
+  - Also the ARM64 CPU engine with a Granite 4.0-H or Nemotron 3 file of your own in any format but Q4_K_M and Q4_K_S (v0.7.0 to v0.9.1), in a container, a no-OS image or started by hand.
+  - Not affected: x86-64, our Nemotron 3 Nano container (its file is Q4_K_M), all other models, and servers with `SLOTS=1`.
   - Now such a model answers one request at a time, as it always did on x86-64, and the others wait in line.  Until you upgrade, set `SLOTS=1`.
 - **Attestation is on by default, in one image for each model.**  At its start the server finds out whether AMD, Intel, Azure, AWS or Google Cloud signs for its machine.  If so it gives the proof that `tie verify` checks.  If not it starts as before, and says in its log and at `/v1/attestation` why there is none, and what would give one.  On a laptop nothing changes ([docs](docs/ATTESTATION.md)):
   - `TIE_ATTEST=1` still means a proof or no server.

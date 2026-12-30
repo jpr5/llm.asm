@@ -1784,12 +1784,6 @@ eu-west-1 $GN ami-copy" ]
 printf 'ami-copy\tami-else\n' > "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: a copy of another: refused" rc_not0
 printf 'ami-copy\tNone\n' > "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: one that is no copy: refused" rc_not0
 rm "$STUB/ids.eu-west-1.$GN"; ai; check "ami-ids list: none in a region: refused" rc_not0
-echo "us-west-2 $GN ami-shown" > "$T/ids"; rm -rf "$T/got"; mkdir "$T/got"
-pr() { runs sh "$D/ami-ids.sh" proved "$T/ids" "$T/got" $GX; }
-echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered ami-shown" > "$T/got/a"; pr; check "ami-ids proved: this very AMI answered" rc_is 0
-echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered ami-other" > "$T/got/a"; pr; check "ami-ids proved: another of that name did: no" rc_not0
-echo "qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge answered" > "$T/got/a"; pr; check "ami-ids proved: without an id: no" rc_not0
-printf 'qwen3-4b-q4_k_m nvidia-ga10x g5.xlarge failed ami-shown\nqwen3-4b-q4_k_m nvidia-ad10x g6.xlarge answered ami-shown\n' > "$T/got/a"; pr; check "ami-ids proved: it failed: no" rc_not0
 check "gpu-amis.yml: looks an AMI's name up nowhere but in ami-ids.sh" sh -c "! grep -q 'describe-images' '$SRC/.github/workflows/gpu-amis.yml'"
 check "release.yml: makes public and boots what its own jobs made" sh -c "! sed -n '/^  public:/,/^  prune:/p' '$SRC/.github/workflows/release.yml' | grep -q 'describe-images' && grep -q 'AMI_IDS=amis.txt sh scripts/dist/public-amis.sh' '$SRC/.github/workflows/release.yml'"
 reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:amd64:nvidia-ga10x

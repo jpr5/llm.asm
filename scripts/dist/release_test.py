@@ -19,6 +19,14 @@ import unittest
 WORKFLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.github/workflows/release.yml")
 
 
+def lines_of(path):
+    """a file's lines, none if there is no such file"""
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return f.read().splitlines()
+
+
 def publish_job(path=WORKFLOW, name="publish"):
     """(the jobs it needs, its condition) of the publish job, or of another"""
     with open(path, encoding="utf-8") as f:
@@ -94,8 +102,8 @@ class Publish(unittest.TestCase):
     def setUp(self):
         self.needs, self.cond = publish_job()
 
-    def publishes(self, tag="v0.9.0", gpu_rows=True, disks=True, v710_rows=True, attest_rows=True, **results):
-        n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag,
+    def publishes(self, tag="v0.9.0", gpu_rows=True, disks=True, v710_rows=True, attest_rows=True, others='[{"row":"r"}]', **results):
+        n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag, "needs.plan.outputs.azure": others,
              "vars.DIST_AMI_ROLE_ARN": "x", "vars.DIST_AZURE_CLIENT_ID": "x", "vars.DIST_GCP_WIF_PROVIDER": "x",
              "vars.DIST_PUBLISH_WITHOUT_GPU": results.pop("without_gpu", ""),
              "needs.plan.outputs.gpu_cc": "[]", "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows and disks else "[]",
@@ -149,16 +157,42 @@ class Publish(unittest.TestCase):
 
     def test_tie_waits_for_the_clouds_only_for_confidential_vms(self):
         needs, cond = publish_job(name="tie")
+        self.assertFalse({"azure", "boot-azure", "gcp", "boot-gcp", "gcp-gpu"} & set(needs))      # they would hold up every release
+        n = {"cancelled": False, "github.ref_type": "tag", "needs.plan.outputs.attest": "m=r", "needs.plan.outputs.dry": "false"}
+        n.update({"needs.%s.result" % j: "success" for j in needs})
+        self.assertTrue(evaluate(cond, n))
+        with open(WORKFLOW, encoding="utf-8") as f:
+            text = f.read()
+        step = re.search(r"\n      - name: The clouds have those for confidential VMs.*?\n        run: \|\n(.*?)\n      - ", text, re.S).group(1)
+        names = {m[1] for m in re.finditer(r"\n    name: ((?:azure|gcp) .*)", text)}
+        self.assertEqual(names, {"azure ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}", "azure ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}, and its boot test",
+                                 "gcp ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}", "gcp ${{ matrix.row }} ${{ matrix.family }}"})
 
-        def runs(cvm, **results):
-            n = {"cancelled": False, "github.ref_type": "tag", "needs.plan.outputs.attest": "m=r", "needs.plan.outputs.cvm": cvm, "needs.plan.outputs.dry": "false"}
-            n.update({"needs.%s.result" % j: results.get(j, "success") for j in needs})
-            return evaluate(cond, n)
-        self.assertTrue(runs("r"))
-        self.assertTrue(runs("r", azure="skipped", gcp="skipped"))
-        self.assertFalse(runs("r", azure="failure"))
-        self.assertFalse(runs("r", gcp="cancelled"))
-        self.assertTrue(runs("", azure="failure", gcp="failure"))
+        def waits(cvm="", cc="[]", azure="true", gcp="true", without="", red=""):
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(d + "/scripts/ci")
+                with open(d + "/scripts/ci/wait-job.sh", "w") as f:
+                    f.write('echo "$1" >> waited; [ "$1" != "$RED" ]\n')
+                p = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", textwrap.dedent(step)], cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=dict(
+                    os.environ, CVM=cvm, GPU_CC=cc, AZURE=azure, GCP=gcp, WITHOUT_GPU=without, GITHUB_REF_NAME="v1.0.0", GITHUB_OUTPUT=d + "/out", RED=red,
+                    BOOTS='[{"row":"a","arch":"amd64"},{"row":"b","arch":"amd64","attest":"-attest"}]'))
+                read = lambda x: lines_of(d + x)
+                return p.returncode, read("/waited"), "named=yes" in read("/out")
+        a, b, cc = ["azure a amd64-attest", "gcp a amd64-attest"], ["azure b amd64-attest, and its boot test", "gcp b amd64-attest"], '[{"row":"c","family":"nvidia-gb20x-cc"}]'
+        self.assertEqual(waits("a b"), (0, a + b, True))
+        self.assertEqual(waits("a", gcp="false"), (0, a[:1], True))
+        self.assertEqual(waits("a", azure="false", gcp="false"), (0, [], False))
+        self.assertEqual(waits("a", red=a[0])[0], 1)
+        self.assertEqual(waits(cc=cc), (0, ["gcp c nvidia-gb20x-cc"], True))
+        self.assertEqual(waits(cc=cc, red="gcp c nvidia-gb20x-cc")[0], 1)
+        self.assertEqual(waits(cc=cc, red="gcp c nvidia-gb20x-cc", without="v1.0.0"), (0, ["gcp c nvidia-gb20x-cc"], False))
+        self.assertEqual(waits(cc=cc, gcp="false"), (0, [], False))
+
+    def test_azure_can_have_no_images_but_those_with_a_boot_test(self):
+        self.assertFalse(self.publishes(azure="skipped"))
+        self.assertTrue(self.publishes(azure="skipped", others="[]"))
+        self.assertFalse(self.publishes(azure="failure", others="[]"))
+        self.assertFalse(self.publishes(azure="skipped", others="[]", boot_azure="skipped"))
 
     def test_a_release_makes_the_parts_only_with_every_gpu_container(self):
         # their tag is never moved: a short list would stop the run that completes it (v0.8.9)
@@ -193,16 +227,125 @@ class Publish(unittest.TestCase):
             self.assertRegex(jobs[j], r"\n    concurrency:.*\n      group: %s\n      cancel-in-progress: false\n" % group)
 
 
-def check_green():
-    spec = importlib.util.spec_from_file_location("check_green", os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-green.py"))
+def script(name):
+    """a script of this folder as a module"""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_")[:-3], os.path.join(os.path.dirname(os.path.abspath(__file__)), name))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
 
 
+class GPUImages(unittest.TestCase):
+    """gpu-amis.yml: which image goes public (gpu-outcomes.py), and how long a card is waited for"""
+    A, B = "m1:amd64:nvidia-ga10x", "m2:amd64:nvidia-gb20x"
+    BOOTS = [{"row": "m1", "family": "nvidia-ga10x", "instance": "g5.xlarge"}, {"row": "m2", "family": "nvidia-gb20x", "instance": "g7.2xlarge"},
+             {"row": "m2", "family": "nvidia-gb20x", "instance": "g7e.2xlarge"}]
+
+    def judge(self, *lines, boots=None, images=None):
+        amis = ["us-west-2 tie-m1-v1-amd64-nvidia-ga10x ami-1", "eu-west-1 tie-m1-v1-amd64-nvidia-ga10x ami-9", "us-west-2 tie-m2-v1-amd64-nvidia-gb20x ami-2"]
+        return script("gpu-outcomes.py").judge(amis, lines, self.BOOTS if boots is None else boots, images or [self.A, self.B], lambda r, f: "tie-%s-v1-amd64-%s" % (r, f))
+
+    ONE, TWO, TWO_E = "m1 nvidia-ga10x g5.xlarge %s ami-1", "m2 nvidia-gb20x g7.2xlarge %s ami-2", "m2 nvidia-gb20x g7e.2xlarge %s ami-2"
+
+    def test_each_image_stands_for_itself(self):
+        a, m, left, _ = self.judge(self.ONE % "answered", self.TWO % "no-capacity", self.TWO_E % "no-capacity")       # v0.9.3: nothing went public
+        self.assertEqual((a, left), ([self.A], [self.B]))
+        self.assertEqual(m, self.BOOTS[1:])
+
+    def test_one_card_is_enough_and_the_other_is_tried_again(self):
+        a, m, left, table = self.judge(self.ONE % "answered", self.TWO % "answered", self.TWO_E % "no-capacity")
+        self.assertEqual((a, m, left), ([self.A, self.B], self.BOOTS[2:], []))
+        self.assertIn("no capacity: g7e.2xlarge", table[-1])
+
+    def test_one_that_fails_anywhere_stays_private(self):
+        for x in (self.TWO_E % "failed", ):
+            a, m, left, table = self.judge(self.ONE % "answered", self.TWO % "answered", x)
+            self.assertEqual((a, m, left), ([self.A], [], [self.B]))
+            self.assertIn("FAILED on g7e.2xlarge", table[-1])
+        a, m, left, _ = self.judge(self.ONE % "answered", self.TWO % "no-capacity", self.TWO_E % "failed")
+        self.assertEqual((a, m, left), ([self.A], [], [self.B]))
+
+    def test_only_this_very_image_counts(self):
+        for x in ("m1 nvidia-ga10x g5.xlarge answered ami-other", "m1 nvidia-ga10x g5.xlarge answered ami-9", "m1 nvidia-ga10x g5.xlarge answered",
+                  "m1 nvidia-ad10x g5.xlarge answered ami-1", "m2 nvidia-ga10x g5.xlarge answered ami-1", self.ONE % "none", ""):
+            self.assertEqual(self.judge(x, images=[self.A])[0], [], x)
+        with self.assertRaises(SystemExit):
+            self.judge(images=["m3:amd64:nvidia-ga10x"])
+
+    def test_without_boots_an_earlier_run_counts_and_nothing_is_started(self):
+        self.assertEqual(self.judge(self.ONE % "answered", self.TWO % "answered", self.TWO_E % "no-capacity", boots=[])[:3], ([self.A, self.B], [], []))
+
+    def launch(self, *answers, wait="0"):
+        """the workflow's step Launch, with a stand-in for aws whose run-instances gives these answers, the last one for ever"""
+        with open(os.path.join(os.path.dirname(WORKFLOW), "gpu-amis.yml"), encoding="utf-8") as f:
+            step = textwrap.dedent(re.search(r"\n      - &launch\n.*?\n        run: \|\n(.*?)\n      - ", f.read(), re.S).group(1))
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("curl", "echo 192.0.2.1"), ("openssl", "echo token"), ("aws", """
+case "$2" in
+describe-vpcs) echo vpc-1 ;; create-security-group) echo sg-1 ;; describe-subnets) echo "sn-a sn-b" ;; describe-instances) echo 192.0.2.2 ;;
+run-instances) echo "$*" >> "$D/runs"; n=$(wc -l < "$D/runs"); m=$(wc -l < "$D/answers"); [ "$n" -lt "$m" ] || n=$m
+  a=$(sed -n "$((n))p" "$D/answers"); case $a in i-*) echo "$a" ;; *) echo "An error occurred ($a)" >&2; exit 254 ;; esac ;;
+esac""")):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("#!/bin/sh\n" + text + "\n")
+                os.chmod(os.path.join(d, name), 0o755)
+            with open(d + "/answers", "w") as f:
+                f.write("\n".join(answers) + "\n")
+            os.mkdir(d + "/outcome")
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step], cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=dict(
+                os.environ, PATH=d + ":" + os.environ["PATH"], D=d, GITHUB_ENV=d + "/env", AMI="ami-1", INSTANCE_TYPE="g5.xlarge", ROW="m1", FAMILY="nvidia-ga10x", VERSION="1",
+                GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", CAPACITY_WAIT=wait, PAUSE="0.01"))
+            read = lambda x: lines_of(os.path.join(d, x))
+            self.assertFalse(os.path.exists(d + "/userdata.txt"), "the token is left on the disk")
+            return p.returncode, len(read("runs")), [x[3:] for x in read("env") if x.startswith("ID=")], read("outcome/m1-nvidia-ga10x-g5.xlarge")
+
+    def test_every_zone_is_asked(self):
+        self.assertEqual(self.launch("InsufficientInstanceCapacity", "i-1"), (0, 2, ["i-1"], []))
+        self.assertEqual(self.launch("InsufficientInstanceCapacity"), (0, 2, [], ["m1 nvidia-ga10x g5.xlarge no-capacity ami-1"]))
+        self.assertEqual(self.launch("InsufficientInstanceCapacity", "Unsupported", "Unsupported", "InsufficientInstanceCapacity", "i-1", wait="60"), (0, 5, ["i-1"], []))
+
+    def test_a_used_up_quota_is_waited_for(self):
+        self.assertEqual(self.launch(*["VcpuLimitExceeded"] * 4, "InsufficientInstanceCapacity", "i-1", wait="2")[:3], (0, 6, ["i-1"]))
+
+    def test_another_error_is_no_missing_capacity(self):
+        self.assertEqual(self.launch("UnauthorizedOperation", "i-1", wait="60"), (1, 1, [], []))
+
+
+class WaitJob(unittest.TestCase):
+    """scripts/ci/wait-job.sh against a stand-in for gh, whose answers are the lines of a file, one for each look"""
+
+    def wait(self, *answers, seconds="60"):
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/gh", "w") as f:
+                f.write("#!/bin/sh\n[ \"$JOB\" = 'raw a arm64' ] || exit 9\nn=$(cat $D/n 2>/dev/null || echo 0); n=$((n + 1)); echo $n > $D/n\n"
+                        "l=$(sed -n ${n}p $D/answers); [ \"$l\" != error ] || exit 1; printf '%s' \"$l\" | tr ';' '\\n'\n")
+            os.chmod(d + "/gh", 0o755)
+            with open(d + "/answers", "w") as f:
+                f.write("\n".join(answers) + "\n")
+            p = subprocess.run(["sh", os.path.join(os.path.dirname(WORKFLOW), "../../scripts/ci/wait-job.sh"), "raw a arm64", seconds], capture_output=True, text=True, timeout=30,
+                               env=dict(os.environ, PATH=d + ":" + os.environ["PATH"], D=d, GH_REPO="a/b", GITHUB_RUN_ID="1", WAIT_PAUSE="0.01"))
+            with open(d + "/n") as f:
+                return p.returncode, int(f.read())
+
+    def test_until_it_is_green(self):
+        self.assertEqual(self.wait("", "1 queued -", "error", "1 in_progress -", "1 completed success"), (0, 5))
+
+    def test_a_red_job_stops_it_at_once(self):
+        for r in ("failure", "cancelled", "skipped", "timed_out"):
+            self.assertEqual(self.wait("1 in_progress -", "1 completed " + r, "1 completed success"), (1, 2), r)
+
+    def test_the_newest_attempt_counts(self):
+        self.assertEqual(self.wait("1 completed failure;2 in_progress -", "2 completed success;1 completed failure"), (0, 2))
+        self.assertEqual(self.wait("1 completed success;2 completed failure"), (1, 1))
+        self.assertEqual(self.wait("9 completed failure;10 completed success"), (0, 1))
+
+    def test_it_does_not_wait_for_ever(self):
+        self.assertEqual(self.wait("1 queued -", seconds="0"), (1, 1))
+
+
 class Gate(unittest.TestCase):
     """check-green.py: a tag whose commit isn't tested stops, and a missing run of all jobs is only told"""
-    G = check_green()
+    G = script("check-green.py")
 
     def run_(self, w, conclusion="success", status="completed", title="a commit", at=1, event="push"):
         return {"path": ".github/workflows/" + w, "status": status, "conclusion": conclusion, "display_title": title, "created_at": "2026-12-01T00:00:%02dZ" % at,
@@ -309,7 +452,7 @@ class Runners(unittest.TestCase):
 class Plan(unittest.TestCase):
     def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", cc="", fails=False, forms=None):
         with open(WORKFLOW, encoding="utf-8") as f:
-            prog = re.search(r"<<'PY'\n(          import csv, json, sys\n.*?)\n          PY\n", f.read(), re.S).group(1)
+            prog = re.search(r"<<'PY'\n(          import csv, json, os, sys\n.*?)\n          PY\n", f.read(), re.S).group(1)
         with tempfile.TemporaryDirectory() as d:
             dist = os.path.dirname(os.path.abspath(__file__))
             os.makedirs(os.path.join(d, "scripts", "dist"))
@@ -354,13 +497,19 @@ class Plan(unittest.TestCase):
         self.assertEqual((b["boot"], b["public"], b["ami"]), (a["boot"], a["public"], a["raw"]))      # AWS has none of them
         self.assertEqual(b["boot_clouds"], a["boot"] + new[:2])                   # one of each boot file, the largest
 
-    def test_azure_begins_with_what_its_boot_tests_start(self):
+    def test_azure_makes_each_image_once(self):
         for more in ({}, {"attest": "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m", "cvm": "yes"}):
             a = self.plan(self.R, **more)
-            key = lambda x: (x["row"], x["arch"], x.get("attest"))
-            self.assertEqual(sorted(map(str, a["azure"])), sorted(map(str, a["raw"])))
-            n = len(a["boot_clouds"])
-            self.assertEqual({key(x) for x in a["azure"][:n]}, {key(x) for x in a["boot_clouds"]})
+            self.assertEqual(sorted(map(str, a["azure"] + a["boot_clouds"])), sorted(str(dict(x, instance=y["instance"]) if (y := next((b for b in a["boot"] if (b["row"], b["arch"]) == (x["row"], x["arch"])), None)) and "attest" not in x else x) for x in a["raw"]))
+
+    def test_the_largest_images_begin_first(self):
+        a = [x["row"] for x in self.plan(self.R)["matrix"]]
+        self.assertEqual(sorted(set(a), key=a.index), ["qwen3-0.6b-q8_0", "qwen3.5-4b-q4_k_m", "qwen3-4b-q4_k_m"])       # (the first has no pin file with its size)
+
+    def test_the_largest_gpu_images_begin_first(self):
+        rows = "qwen3-4b-q4_k_m gpt-oss-20b-mxfp4 qwen4-35b-a3b-ud-iq4_xs"
+        a = [x["row"] for x in self.plan(self.R, gpu=rows, disks="gpt-oss-20b-mxfp4 qwen4-35b-a3b-ud-iq4_xs")["gpu"]]
+        self.assertEqual(sorted(set(a), key=a.index), rows.split()[::-1])
 
     def test_gpu_rows(self):
         small, large = "qwen3-4b-q4_k_m", "gpt-oss-20b-mxfp4"
@@ -368,7 +517,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan(self.R, gpu=small)["gpu"], both(small))
         self.assertEqual(self.plan(self.R, gpu=small + " " + large + " qwen3.8-27b-q4_k_m")["gpu"], both(small))       # its container downloads the model
         self.assertEqual(self.plan(self.R, gpu=large)["gpu"], [])
-        self.assertEqual(self.plan(self.R, gpu=small + " " + large, disks=large)["gpu"], both(small, large))
+        self.assertEqual(self.plan(self.R, gpu=small + " " + large, disks=large)["gpu"], both(large, small))
         two = "qwen4-35b-a3b-ud-iq4_xs muse-glimmer-1.5-30b-q4_k"
         self.assertEqual(self.plan(self.R, gpu=two)["gpu"], [])
         self.assertEqual(self.plan(self.R, gpu=two, disks=two)["gpu"], both(*two.split()))
@@ -404,7 +553,7 @@ class Plan(unittest.TestCase):
 
         def runs(result, cc="[1]", wif="w", without=""):
             n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": "v1", "needs.plan.outputs.gpu_cc": cc, "needs.plan.outputs.gpu": "[1]", "needs.plan.outputs.gpu_rows": "r",
-                 "needs.plan.outputs.v710_rows": "r", "needs.plan.outputs.attest": "m=r", "vars.DIST_GCP_WIF_PROVIDER": wif, "vars.DIST_AMI_ROLE_ARN": "a", "vars.DIST_AZURE_CLIENT_ID": "a",
+                 "needs.plan.outputs.v710_rows": "r", "needs.plan.outputs.attest": "m=r", "vars.DIST_GCP_WIF_PROVIDER": wif, "needs.plan.outputs.azure": "[1]", "vars.DIST_AMI_ROLE_ARN": "a", "vars.DIST_AZURE_CLIENT_ID": "a",
                  "vars.DIST_PUBLISH_WITHOUT_GPU": without}
             n.update({"needs.%s.result" % j: "success" for j in needs})
             n["needs.gcp-gpu.result"] = result

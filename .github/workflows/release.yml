@@ -360,7 +360,7 @@ jobs:
           python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?", sys.argv[1]))' "$VERSION" ||
             { echo "::error::the version is not MAJOR.MINOR.PATCH"; exit 1; }
           python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" "$IN_CVM" "$IN_GPU_DISK_ROWS" "$IN_GPU_CC_ROWS" <<'PY'
-          import csv, json, sys
+          import csv, json, os, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           order = list(rows)
           runner = {"amd64": "ubuntu-26.04", "arm64": "ubuntu-26.04-arm"}
@@ -444,6 +444,8 @@ jobs:
                   sys.exit("::error::row %s has no form confidential-nvidia-gb20x in models.tsv, is on hold or downloads its model: no image of it for a GPU in confidential mode" % name)
               gpu_cc.append({"row": name, "family": "nvidia-gb20x-cc"})
           gpu += gpu_cc
+          # the largest models first: the release waits for the last of these, and GitHub runs 40 jobs at once
+          gpu.sort(key=lambda x: -pin_bytes(x["row"]))
           # the server images that `tie start` runs: MODEL=ROW for the `tie` job. A fetch
           # row's image has no model in it that its manifest could name
           attest = []
@@ -476,9 +478,12 @@ jobs:
               if mine:
                   clouds.append({"row": max(mine, key=lambda r: int(sizes[r][2])), "arch": "amd64", "attest": "-attest"})
           open("cvm.txt", "w").write(" ".join(cvm))
-          # Azure takes ten minutes for an image, and its boot tests wait for theirs: those first
+          # Azure takes ten minutes for an image: those with a boot test are made and started by boot-azure, the others by azure
           starts = [(x["row"], x["arch"], x.get("attest")) for x in clouds]
-          azure = sorted(raw, key=lambda x: (x["row"], x["arch"], x.get("attest")) not in starts)
+          azure = [x for x in raw if (x["row"], x["arch"], x.get("attest")) not in starts]
+          # the largest models first: the release waits for the last image, and 14 are made at a time
+          # (one whose size no pin file says goes ahead: Kev's is among them)
+          images.sort(key=lambda x: -pin_bytes(x["row"]) if os.path.exists("scripts/dist/pins/%s.tsv" % x["row"]) else -(1 << 62))
           for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("azure", azure), ("ami", [x for x in raw if "attest" not in x]), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu), ("gpu_cc", gpu_cc)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
@@ -518,6 +523,7 @@ jobs:
       id-token: write      # keyless signing; the role for ECR Public
     strategy:
       fail-fast: false
+      max-parallel: 14         # (room among GitHub's 40 jobs at once for the GPU images of the large models, which take longest)
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
@@ -1923,7 +1929,7 @@ jobs:
     needs: [plan, raw]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
-      needs.raw.result == 'success'
+      needs.raw.result == 'success' && needs.plan.outputs.azure != '[]'
     environment: tie-release   # the federated credential's subject; tags v* only
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -1945,35 +1951,43 @@ jobs:
       GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
       LOCATION: ${{ vars.DIST_AZURE_LOCATION || 'westus2' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &az-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: cosign (pinned by its sha256)
+      - &az-cosign
+        name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
-      - name: Tools (mtools reads LLM.CFG)
+      - &az-tools
+        name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
-      - name: Which image this run built
+      - &az-which
+        name: Which image this run built
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: made-${{ matrix.row }}-${{ matrix.arch }}${{ matrix.attest }}
           path: made
-      - name: The raw image from the draft release
+      - &az-raw
+        name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           MADE: made/${{ vars.DIST_PROJECT }}-${{ matrix.row }}-v${{ needs.plan.outputs.version }}-${{ matrix.arch }}${{ matrix.attest }}.img.sha256
         run: sh scripts/dist/fetch-raw.sh "$ROW"
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - &az-login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.DIST_AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.DIST_AZURE_TENANT_ID }}
           subscription-id: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
-      - name: Image version in the community gallery
+      - &az-publish
+        name: Image version in the community gallery
         run: |
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
           VISIBILITY=public PUBLISH=yes sh scripts/dist/publish-azure.sh "$ROW"
-      - name: Image list to the release
+      - &az-list
+        name: Image list to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1981,7 +1995,8 @@ jobs:
           f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$SUFFIX.img.azure.txt"
           sh scripts/ci/retry.sh gh release upload "v$VERSION" --clobber "$f"
           { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep its name (for the tie job)
+      - &az-name
+        name: Keep its name (for the tie job)
         if: matrix.attest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2144,22 +2159,26 @@ jobs:
   # An image for confidential VMs (DIST_CVM) also has to prove what it runs,
   # as `tie start` asks it, on the machine and in the region that `tie start` takes.
   # Everything the boot made is deleted whatever happens.
+  #
+  # boot-azure also makes the images that it boots, one for each boot file, as azure makes the others: it waits for the raw image
+  # of its own row alone, and the boot test begins when the image is there.  Up to three VMs of 2 vCPUs run in westus2 (the
+  # subscription has 10 cores there), and two for confidential VMs in westus (4).
   boot-azure:
-    name: boot on azure ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}
-    needs: [plan, azure]
+    name: azure ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}, and its boot test
+    needs: [plan, draft]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
-      needs.azure.result == 'success'
+      needs.plan.result == 'success' && needs.draft.result == 'success' &&
+      needs.plan.outputs.boot_clouds != '[]' && needs.plan.outputs.boot_clouds != ''
     environment: tie-release   # the federated credential's subject; tags v* only
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     permissions:
-      contents: read
+      contents: write      # read the draft release's assets, upload the image list
       id-token: write      # Azure workload identity federation
+      actions: read        # is the raw image done?
     strategy:
       fail-fast: false
-      # three VMs of 2 vCPUs at a time: the subscription has 10 cores in westus2, and 4 for confidential VMs in westus
-      max-parallel: 3
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.boot_clouds) }}
     env:
@@ -2167,13 +2186,27 @@ jobs:
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
       ATTEST: ${{ matrix.attest && '1' || '0' }}
+      SUFFIX: ${{ matrix.attest }}
       SUBSCRIPTION: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
-      LOCATION: ${{ matrix.attest && 'westus' || vars.DIST_AZURE_LOCATION || 'westus2' }}
-      RG: ${{ vars.DIST_AZURE_BOOT_RG || 'tie-boot' }}
+      RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
+      GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
+      LOCATION: ${{ vars.DIST_AZURE_LOCATION || 'westus2' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
+      - *az-checkout
+      - name: Its raw image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # (run again, it goes on even if the wait fails: the raw job is over by then, and the next steps hold the image to what this run built)
+        run: sh scripts/ci/wait-job.sh "raw $ROW $RAW_ARCH$SUFFIX" || [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]
+      - *az-cosign
+      - *az-tools
+      - *az-which
+      - *az-raw
+      - *az-login
+      - *az-publish
+      - *az-list
+      - *az-name
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: matrix.attest
         with:
@@ -2191,15 +2224,12 @@ jobs:
           CGO_ENABLED=0 go build -C server -trimpath -o "$RUNNER_TEMP/tie" ./cmd/tie
           echo "TIE=$RUNNER_TEMP/tie" >> "$GITHUB_ENV"
           echo "EXPECT=$PWD/expect/$PROJECT-$ROW-v$VERSION-$RAW_ARCH-attest.img.expect.json" >> "$GITHUB_ENV"
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.DIST_AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.DIST_AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      - *az-login        # (the first login may be too old by now)
       - name: Boot by the public name
         env:
+          RG: ${{ vars.DIST_AZURE_BOOT_RG || 'tie-boot' }}
           GALLERY_RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
-          GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
+          LOCATION: ${{ matrix.attest && 'westus' || vars.DIST_AZURE_LOCATION || 'westus2' }}
         run: |
           PUB=$(az sig show -g "$GALLERY_RG" --gallery-name "$GALLERY" \
                 --query 'sharingProfile.communityGalleryInfo.publicNames[0]' -o tsv --subscription "$SUBSCRIPTION")
@@ -2270,7 +2300,8 @@ jobs:
     needs: [plan, azure, boot-azure]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
-      needs.azure.result == 'success' && needs.boot-azure.result == 'success'
+      (needs.azure.result == 'success' || (needs.azure.result == 'skipped' && needs.plan.outputs.azure == '[]')) &&
+      needs.boot-azure.result == 'success'
     environment: tie-release   # the federated credential's subject; tags v* only
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -2375,7 +2406,7 @@ jobs:
       (needs.ami.result == 'success' || (needs.ami.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
-      (needs.azure.result == 'success' || (needs.azure.result == 'skipped' && vars.DIST_AZURE_CLIENT_ID == '')) &&
+      (needs.azure.result == 'success' || (needs.azure.result == 'skipped' && (needs.plan.outputs.azure == '[]' || vars.DIST_AZURE_CLIENT_ID == ''))) &&
       (needs.boot-azure.result == 'success' || (needs.boot-azure.result == 'skipped' && vars.DIST_AZURE_CLIENT_ID == '')) &&
       (needs.gcp.result == 'success' || (needs.gcp.result == 'skipped' && vars.DIST_GCP_WIF_PROVIDER == '')) &&
       (needs.boot-gcp.result == 'success' || (needs.boot-gcp.result == 'skipped' && vars.DIST_GCP_WIF_PROVIDER == ''))
@@ -2587,19 +2618,17 @@ jobs:
   # attaches them. A dry run reads what the image jobs kept (scripts/dist/rehearse.py).
   tie:
     name: the program tie
-    needs: [plan, draft, image, gpu, gpu-container, parts, azure, gcp, gcp-gpu]
+    needs: [plan, draft, image, gpu, gpu-container, parts]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attest != '' &&
       needs.image.result == 'success' && (needs.parts.result == 'success' || needs.parts.result == 'skipped') &&
-      (needs.plan.outputs.cvm == '' ||
-       ((needs.azure.result == 'success' || needs.azure.result == 'skipped') &&
-        (needs.gcp.result == 'success' || needs.gcp.result == 'skipped'))) &&
       ((github.ref_type == 'tag' && needs.draft.result == 'success') || needs.plan.outputs.dry == 'true')
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 90      # (with DIST_CVM it waits for the clouds)
     permissions:
       contents: write      # upload to the release
       id-token: write      # keyless signing
+      actions: read        # are the clouds done?
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ATTEST_ROWS: ${{ needs.plan.outputs.attest }}
@@ -2645,8 +2674,34 @@ jobs:
         with:
           pattern: expect-*
           path: expect
-      - name: What the clouds call those for confidential VMs (DIST_CVM, DIST_GPU_CC_ROWS)
-        if: github.ref_type == 'tag' && (needs.plan.outputs.cvm != '' || needs.gcp-gpu.result == 'success')
+      # Not in `needs`: a release without such images would wait for all of the clouds' jobs, too
+      - name: The clouds have those for confidential VMs (DIST_CVM, DIST_GPU_CC_ROWS)
+        id: clouds
+        if: github.ref_type == 'tag' && (needs.plan.outputs.cvm != '' || needs.plan.outputs.gpu_cc != '[]')
+        env:
+          CVM: ${{ needs.plan.outputs.cvm }}
+          GPU_CC: ${{ needs.plan.outputs.gpu_cc }}
+          BOOTS: ${{ needs.plan.outputs.boot_clouds }}
+          AZURE: ${{ vars.DIST_AZURE_CLIENT_ID != '' }}
+          GCP: ${{ vars.DIST_GCP_WIF_PROVIDER != '' }}
+          WITHOUT_GPU: ${{ vars.DIST_PUBLISH_WITHOUT_GPU }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for R in $CVM; do
+            BOOT=$(printf '%s' "$BOOTS" | jq -r --arg r "$R" 'if any(.[]; .row == $r and .attest != null) then ", and its boot test" else "" end')
+            [ "$AZURE" != true ] || sh scripts/ci/wait-job.sh "azure $R amd64-attest$BOOT"
+            [ "$GCP" != true ] || sh scripts/ci/wait-job.sh "gcp $R amd64-attest"
+            [ "$AZURE$GCP" = falsefalse ] || echo "named=yes" >> "$GITHUB_OUTPUT"
+          done
+          [ "$GCP" = true ] || exit 0
+          printf '%s' "$GPU_CC" | jq -r '.[] | .row + " " + .family' > cc.txt
+          while read -r R F; do
+            if sh scripts/ci/wait-job.sh "gcp $R $F" < /dev/null; then echo "named=yes" >> "$GITHUB_OUTPUT"
+            else [ "$WITHOUT_GPU" = "$GITHUB_REF_NAME" ] || exit 1; fi
+          done < cc.txt
+      - name: What the clouds call them
+        if: steps.clouds.outputs.named == 'yes'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: named-*

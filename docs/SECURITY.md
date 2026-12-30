@@ -541,7 +541,7 @@ receipts.
 
 An independent audit of the whole project is in progress: the servers, the engines, `tie`, attestation, the way a release
 is made, and the tools in the source.  v0.9.1 fixes the faults that its interim report of December 28, 2026 showed in
-v0.9.0 and earlier, or this page names them as limits.  v0.9.2 does the same for what was found after that, in v0.9.1
+v0.9.0 and earlier, or this page names them as limits.  v0.9.3 does the same for what was found after that, in v0.9.1
 and earlier.  The [changelog](../CHANGELOG.md) says what each one was and whom
 it concerns.  The report covers a part of the source so far, and more may follow.
 

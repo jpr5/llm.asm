@@ -89,8 +89,16 @@ def piped(resp, tool):
     walk(p.stdout); p.wait()
 
 
+class NoAuth(urllib.request.HTTPRedirectHandler):      # another address gets the file's request without the token
+    def redirect_request(self, *a):
+        q = super().redirect_request(*a); q.headers.pop("Authorization", None); q.unredirected_hdrs.pop("Authorization", None); return q
+
+
+OPEN = urllib.request.build_opener(NoAuth).open
+
+
 def get(url, head=None):
-    return urllib.request.urlopen(urllib.request.Request(url, headers=head or {}), timeout=120)
+    return OPEN(urllib.request.Request(url, headers=head or {}), timeout=120)
 
 
 def image(ref):
@@ -106,12 +114,8 @@ def image(ref):
         d = [x for x in m["manifests"] if x["platform"].get("architecture") == "amd64" and x["platform"].get("os") == "linux"][0]["digest"]; m = json.load(get(base + "/manifests/" + d, H))
     total = sum(l["size"] for l in m["layers"]); print("digest", dig, "layers", len(m["layers"]), "download MB", total // 10**6, flush=True)
 
-    class NoAuth(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *a):
-            q = super().redirect_request(*a); q.headers.pop("Authorization", None); q.unredirected_hdrs.pop("Authorization", None); return q
-    op = urllib.request.build_opener(NoAuth)
     for l in m["layers"]:
-        r = op.open(urllib.request.Request(base + "/blobs/" + l["digest"], headers={"Authorization": "Bearer " + tok}), timeout=300)
+        r = OPEN(urllib.request.Request(base + "/blobs/" + l["digest"], headers={"Authorization": "Bearer " + tok}), timeout=300)
         piped(r, ["zstd", "-dc"] if "zstd" in l["mediaType"] else ["gzip", "-dc"])
         print("layer", l["size"] // 10**6, "MB; so far", code // 10**6, "MB of code,", py, "lines of Python", flush=True)
         if reg == "docker.io":

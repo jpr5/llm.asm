@@ -2,7 +2,7 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## v0.9.2 (December 29, 2026)
+## v0.9.3 (December 29, 2026)
 
 **Before you upgrade**
 - **Answers can be longer.**  A request without `max_tokens` gets up to 4,096 tokens; it was 512.  `DEFAULT_MAX_TOKENS=512`, or `max_tokens=512` in `LLM.CFG`, brings the old length back.
@@ -87,6 +87,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - A GPU in confidential mode, which is in no release yet, starts its work only when the data for it has arrived, by an order on the card itself ([docs](docs/GPU-CC.md#starting-work)).
 
 **New**
+- **See for yourself that the same question can get another decision on another computer.**  [scripts/flip](scripts/flip/README.md) has 2,101 invented close calls, what llama.cpp and TIE in exact mode decided on an Intel, an AMD, an ARM and an NVIDIA machine, and a script that asks your own server and counts the differences.
 - **The no-OS images say on the console when the server resets a connection, and why:** a timeout, a full table, an unknown connection, or HTTPS code without memory.  The line has the client's port and no address, and there are at most 16 after a start.  `/v1/internal/boot` counts the connections that the HTTPS code had to end ([docs](docs/BAREMETAL.md#adding-a-network-card-or-cloud)).
 - **The context is as long as the memory allows, without a setting,** in the CPU containers and the no-OS CPU images, as on GPUs.  All requests that run at once can fill theirs at the same time ([docs](server/README.md#slots)).  Gemma 4's memory is counted too, and models that run one request at a time get the memory of the unused slots.
 - **An answer whose request names no length ends with what it has when `REQUEST_TIMEOUT` is over,** with `finish_reason` `length`.  Before, it was thrown away with a 504.  A request that names a length still gets the 504.
@@ -132,6 +133,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The `tie` program's notices name the chat templates in it, and Google's and NVIDIA's certificates.
 - The server's notices name the makers of the words that it uses to tell a model about tools.
 
+||||||| 910ee65d5
 ## v0.9.1 (December 28, 2026)
 
 **Before you upgrade**

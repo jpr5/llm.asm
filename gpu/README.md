@@ -563,7 +563,7 @@ engine and the server, a few MB, and downloads the model at the first start:
 | `gpu-gpt-oss-20b-mxfp4-vVERSION` | ggml-org's MXFP4 | 12.1 GB | A10G, L4, L40S; RTX PRO 4500 from v0.9.1 on |
 | `gpu-gemma-4-26b-a4b-it-ud-q4_k_m-vVERSION` | Unsloth's UD-Q4_K_M | 16.9 GB | A10G, L4, L40S |
 | `gpu-qwen3.8-27b-q4_k_m-vVERSION` | LM Studio's Q4_K_M | 16.8 GB | L40S |
-| `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S; RTX PRO 4500 from v0.9.2 on |
+| `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S; RTX PRO 4500 from v0.9.3 on |
 | `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` | ggml-org's Q4_0 | 18.9 GB | A10G, L4, L40S |
 | `gpu-muse-glimmer-1.5-30b-q4_k-vVERSION`, from v0.8.9 on | Meta's Q4_K | 15.7 GB | A10G, L4, L40S |
 | `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, from v0.8.9 on | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |

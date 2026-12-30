@@ -41,7 +41,7 @@ s_fw:           db "GSP.DAT", 0
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
+global engine_keeps, engine_slots, engine_start, engine_cancel, engine_step, engine_beats, engine_open
 
 ; engine_load(rdi = plat_env) -> LOAD_WHOLE: no model here; a payload file,
 ; if there is one, arrives whole in ENV_PAYLOAD as before.
@@ -157,6 +157,11 @@ engine_slots:
     mov     rax, [rel g_nslots]
     ret
 
+; engine_keeps() -> eax 1: the platform's part of it (keep.asm) is tested here; there is nothing to keep
+engine_keeps:
+    mov     eax, 1
+    ret
+
 ; engine_start(rdi = gen_req, rsi = slot) -> 0, GEN_BAD_REQUEST,
 ; GEN_TOO_LONG. The last message is upper-cased into the slot's buffer now;
 ; engine_step emits it a piece at a time.
@@ -256,6 +261,11 @@ beat:
 ; engine_beats() -> rax: moves while a step is under way
 engine_beats:
     mov     rax, [rel g_beats]
+    ret
+
+; engine_open(..) -> rax = 0: no chat template here (EI_VOCAB 0: nobody asks)
+engine_open:
+    xor     eax, eax
     ret
 
 ; engine_cancel(rdi = slot)

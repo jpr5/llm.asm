@@ -762,6 +762,17 @@ say:                                    ; (rdi = NUL-terminated)
     jmp .l
 .d: pop rbx
     ret
+%ifdef CUT
+; tie_absent: something called a function that this image was built without (scripts/gpu/cut.py, DORMANT).  It says so
+; and stops: the no-OS image's handler for an invalid instruction restarts the machine, a program ends
+tie_absent:
+    lea rdi,[rel s_absent]
+    call say
+    ud2
+section .rodata
+s_absent:       db 10, "ops: this image has no code for that: it was built for one model", 10, 0
+section .text
+%endif
 say_hex:                                ; (eax)
     push rbx
     sub rsp,24
@@ -3981,7 +3992,7 @@ rows_fit:
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
 ; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
-; TIE_CHUNK's, fit or not. And for the dense files of dn_ran in fast mode, up to as many as it says (sm86). On Blackwell for the
+; TIE_CHUNK's, fit or not. And for dense files in fast mode, up to as many as dense.inc's rule says (sm86). On Blackwell for the
 ; same mixtures, Nemotron's files and gpt-oss (big120)
 rows_max:
 %ifdef OPS_DRAFT
@@ -4040,6 +4051,10 @@ rows_max:
     test edx,edx
     jnz .fit
 %endif
+%ifdef OPS_READ8                       ; (Blackwell)
+    call r8_chunks
+    jnz .fit
+%endif
     mov rdx,'inkling2'                  ; (its 128 experts: under test)
     cmp [rcx],rdx
     je .ink
@@ -4063,25 +4078,76 @@ rows_max:
     mov [rel g_chunk_max],rax
 .r: ret
 
+%include "cards120.inc"
 %ifdef OPS_BIG
-; big120() -> ZF clear: a Blackwell card that has run chunks of more than MAX_CHUNK tokens, an RTX PRO 4500 (82
-; SMs), or rows under test were asked for. Never a DGX Spark's 48, whose launches are gpu/arm64's, with
-; chunks of 512, nor confidential mode, where the server copies the chunk's words (gpu/bm/cc). Keeps eax
+; big120() -> ZF clear: a Blackwell card that takes chunks of more than MAX_CHUNK tokens (cards120.inc),
+; or rows under test were asked for. Never confidential mode, where the server copies the chunk's words (gpu/bm/cc). Nor
+; a DGX Spark's 48, whose launches are gpu/arm64's, but with TIE_CHUNK and the rows under test: what engine_test.py
+; compares that engine's launches with (HOW_LONG). Keeps eax
 big120:
     cmp dword [rel gpu_sm_count],48
-    je .r
+    je .spark
     cmp qword [rel g_fam_send],0
     jne .no
     test dword [rel ops_mode],PM_FTEST | PM_XTEST
     jnz .r
-    cmp dword [rel gpu_sm_count],82
-    je .yes
+    push rdx
+    call card120
+    cmp dword [rdx+4],MAX_CHUNK
+    pop rdx
+    ja .yes
 .no:
     cmp eax,eax
+    ret
+.spark:
+    cmp qword [rel g_chunk_max],MAX_CHUNK
+    jbe .no
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
     ret
 .yes:
     test esp,esp                        ; (never 0)
 .r: ret
+
+%ifdef OPS_READ8
+; r8_chunks(rcx = g_arch) -> ZF clear: a dense Qwen3 or Qwen3.5 in fast mode, whose prompts read120_rows.inc reads, on a card of r8_big with
+; its width, or with the rows under test: chunks of BIG_CHUNK tokens, if the buffers fit.  Keeps rax, rcx
+r8_chunks:
+    push rax
+    push rcx
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .no
+    cmp dword [rcx],'qwen'
+    jne .no
+    cmp word [rcx+4],'3'                ; ("qwen3" and its end)
+    je .a
+    cmp word [rcx+4],'35'
+    jne .no
+    cmp byte [rcx+6],0
+    jne .no
+.a: test dword [rel ops_mode],PM_FTEST
+    jnz .yes
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .no
+    lea rdx,[rel r8_big]
+.l: cmp dword [rdx],0
+    je .no
+    cmp eax,[rdx]
+    jne .n
+    mov ecx,[rel gpu_sm_count]
+    cmp ecx,[rdx+4]
+    je .yes
+.n: add rdx,8
+    jmp .l
+.yes:
+    test esp,esp                        ; (never 0)
+    jmp .r
+.no:
+    cmp eax,eax
+.r: pop rcx
+    pop rax
+    ret
+%endif
 
 ; xatt_fit(rbx = the context's positions, r12 = the program): k_x_attn_p's memory for a Qwen3 file in exact mode: OC_XATT_N,
 ; a slot for each 4 query heads, token and chunk of 512 positions, up to XATT_MOST (exact_attnp.inc), and
@@ -4154,56 +4220,7 @@ xatt_fit:
 %endif
 
 %ifdef OPS_DRAFT
-; dn_chunks(rcx = g_arch) -> edx: the tokens that a chunk of a dense file has at most in fast mode, if the buffers fit, or 0:
-; MAX_CHUNK.  By dn_ran, on other cards and for other widths with the rows under test.  g_dn_big: the same.  Keeps rax, rcx
-dn_chunks:
-    push rax
-    push rcx
-    push rbx
-    xor edx,edx
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .r
-    mov ebx,BIG_CHUNK
-    mov r8d,'llam'
-    cmp [rcx],r8d
-    je .k
-    cmp dword [rcx],'qwen'
-    jne .r
-    mov r8d,'3'                         ; ("qwen3" and its end)
-    cmp word [rcx+4],r8w
-    je .k
-    mov r8d,'35'
-    cmp [rcx+4],r8w
-    jne .r
-    cmp byte [rcx+6],0
-    jne .r
-.k: push r8
-    lea rdi,[rel s_k_dim]
-    call meta_value
-    pop r8
-    mov edx,0                           ; (the flags stay)
-    jc .r
-    mov edi,[rel gpu_sm_count]
-    lea rcx,[rel dn_ran]
-.l: cmp dword [rcx],0
-    je .t
-    cmp r8d,[rcx]
-    jne .n
-    cmp eax,[rcx+4]
-    jne .n
-    cmp edi,[rcx+8]
-    jne .n
-    mov edx,[rcx+12]
-    jmp .r
-.n: add rcx,16
-    jmp .l
-.t: test dword [rel ops_mode],PM_FTEST
-    cmovnz edx,ebx
-.r: mov [rel g_dn_big],edx
-    pop rbx
-    pop rcx
-    pop rax
-    ret
+%include "dense.inc"
 %endif
 
 ; alloc_runtime() -> rax 0 | -1: staging, the op runtime and its code
@@ -7450,15 +7467,16 @@ align 4
 ; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
 gm_sms:         dd 2816, 58, PM_GMF | PM_GMQ,  2816, 80, PM_GMF | PM_GMQ,  2816, 142, PM_GMF | PM_GMQ,  5376, 142, PM_GMF
                 dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
-; dense files that a card read faster in larger chunks, and with an uneven last wave of tiles split between its SMs, in fast mode
-; (dn_chunks; kq128_args.inc kh_sk, p_kg): the architecture ("llama": its first four letters, else
-; what follows "qwen"), the width, SMs, tokens at most: Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B on the L4
-dn_ran:         dd 'llam', 4096, 58, 2048,  '3', 4096, 58, 2048,  '35', 2560, 58, 2048,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
+%ifdef OPS_READ8
+                align 4, db 0
+; the widths and SMs of the cards that read a dense Qwen3's and Qwen3.5's prompts faster in larger chunks (r8_chunks): the 4B files, an RTX PRO 4500
+r8_big:         dd 2560, 82,  0
+%endif
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0
 k_name:         db "general.name", 0
@@ -7498,8 +7516,10 @@ global ops_keep_mb
 ops_keep_mb:    dd 0                    ; the MiB that keep_rows may take, + 1 (0: what is free)
 %endif
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
-global g_dn_big
-g_dn_big:       dd 0                    ; a dense file's chunks have so many tokens at most, 0: MAX_CHUNK (dn_chunks)
+global g_dn_big, g_dn_split, g_dn_wide
+g_dn_big:       dd 0                    ; a dense file's chunks have so many tokens at most, 0: MAX_CHUNK (dense.inc)
+g_dn_split:     dd 0                    ; 1: the last wave of a matrix's tiles is split between the SMs (dense.inc)
+g_dn_wide:      dd 0                    ; 1: gemma_wide.inc's attention (dense.inc)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_angles_va
 global g_xstop

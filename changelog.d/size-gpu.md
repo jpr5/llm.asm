@@ -1,0 +1,3 @@
+## Security
+- **The NVIDIA container of a model has the code for that model, and no other model's.**  It still runs on every card that it ran on.  The build works it out, and there is nothing to set.  Answers are the same.  A container that you build from your own model with a released `tie` has the code for every model, as before ([docs](docs/GPU-OPS.md#an-image-for-one-model)).
+- **A no-OS image for an NVIDIA GPU has the code for its own model and card, and no other model's.**  The build works that out from the model file, and there is nothing to set.  Kernels, graph programs, tokenizers and a second engine that the model can't use aren't in the image any more, so nobody can get at them.  Answers are the same ([docs](docs/GPU-OPS.md#an-image-for-one-model)).

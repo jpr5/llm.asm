@@ -393,10 +393,10 @@ static inline device const uchar *mv_rows(device const uchar *W, constant MvArgs
 //    0..7 and + 32; lanes of p < 2 decode the plain 6-bit scales, p >= 2 the
 //    split ones (a select).
 template <int NR, int FL>
-static inline void mv_q4k_8(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+static inline void mv_q4k_8(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
                             device const float *x, device const float *x2, device const float *nw, float rs,
                             ushort lane) {
-    const int nb = a.K >> 8;
+    const int nb = K >> 8;
     const int ix = lane >> 3, iq = (lane >> 2) & 1, ir = lane & 3;
     for (int b = ix; b < nb; b += 4) {
         const uint xi = 256 * b + 64 * iq + 8 * ir;
@@ -409,7 +409,7 @@ static inline void mv_q4k_8(thread float *acc, device const uchar *w0, constant 
         const float sc_ = dot(c0 + c1, one), sd = dot(d0 + d1, one);
         for (int r = 0; r < NR; r++) {
             if (r >= nr) break;
-            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 144;
+            device const uchar *blk = w0 + r * ldw + b * 144;
             const half2 dm = *(device const half2 *)blk;
             device const ushort *sc = (device const ushort *)(blk + 4) + iq;
             const ushort s0 = sc[0], s2 = sc[2], s4 = sc[4];
@@ -431,10 +431,10 @@ static inline void mv_q4k_8(thread float *acc, device const uchar *w0, constant 
 }
 
 template <int NR, int FL>
-static inline void mv_q4k_16(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+static inline void mv_q4k_16(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
                              device const float *x, device const float *x2, device const float *nw, float rs,
                              ushort lane) {
-    const int nb = a.K >> 8;
+    const int nb = K >> 8;
     const int ix = lane >> 4, t = lane & 15, p = t >> 2, ir = t & 3, iq = p & 1;
     const bool hi = p >= 2;
     for (int b = ix; b < nb; b += 2) {
@@ -445,7 +445,7 @@ static inline void mv_q4k_16(thread float *acc, device const uchar *w0, constant
         const float sa = dot(a0 + a1, one), sb = dot(b0 + b1, one);
         for (int r = 0; r < NR; r++) {
             if (r >= nr) break;
-            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 144;
+            device const uchar *blk = w0 + r * ldw + b * 144;
             const half2 dm = *(device const half2 *)blk;
             device const ushort *sc = (device const ushort *)(blk + 4) + iq;
             const ushort s0 = sc[0], s2 = sc[2], s4 = sc[4];
@@ -469,8 +469,8 @@ kernel void k_mv_q4k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     MV_PROLOGUE
     float acc[NR];
     for (int r = 0; r < NR; r++) acc[r] = 0.0f;
-    if (((a.K >> 8) & 3) == 0) mv_q4k_8<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
-    else                       mv_q4k_16<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
+    if (((a.K >> 8) & 3) == 0) mv_q4k_8<NR, FL>(acc, w0, a.K, a.ldw, nr, x, x2, nw, rs, lane);
+    else                       mv_q4k_16<NR, FL>(acc, w0, a.K, a.ldw, nr, x, x2, nw, rs, lane);
     MV_EPILOGUE
 }
 
@@ -492,10 +492,10 @@ static inline uint ld4u(device const uchar *p) {     // 4 bytes at a 2-byte boun
 }
 
 template <int NR, int FL>
-static inline void mv_q6k_8(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+static inline void mv_q6k_8(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
                             device const float *x, device const float *x2, device const float *nw, float rs,
                             ushort lane) {
-    const int nb = a.K >> 8;
+    const int nb = K >> 8;
     const int bi = lane >> 3, t = lane & 7, n = t >> 2, l0 = 8 * (t & 3);
     for (int b = bi; b < nb; b += 4) {
         const uint xi = 256 * b + 128 * n + l0;
@@ -508,7 +508,7 @@ static inline void mv_q6k_8(thread float *acc, device const uchar *w0, constant 
         const float s3 = dot(x3a + x3b, one), s4 = dot(x4a + x4b, one);
         for (int r = 0; r < NR; r++) {
             if (r >= nr) break;
-            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 210;
+            device const uchar *blk = w0 + r * ldw + b * 210;
             const float d = float(*(device const half *)(blk + 208));
             device const char *scp = (device const char *)(blk + 192 + 8 * n + (l0 >> 4));
             const uint m = 0x0F0F0F0Fu, m3 = 0x03030303u;
@@ -530,10 +530,10 @@ static inline void mv_q6k_8(thread float *acc, device const uchar *w0, constant 
 }
 
 template <int NR, int FL>
-static inline void mv_q6k_16(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+static inline void mv_q6k_16(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
                              device const float *x, device const float *x2, device const float *nw, float rs,
                              ushort lane) {
-    const int nb = a.K >> 8;
+    const int nb = K >> 8;
     const int ix = lane & 1, tid = lane >> 1, ip = tid >> 3, l0 = 4 * (tid & 7);
     const int is = 8 * ip + (l0 >> 4);
     for (int b = ix; b < nb; b += 2) {
@@ -544,7 +544,7 @@ static inline void mv_q6k_16(thread float *acc, device const uchar *w0, constant
         const float s1 = dot(x1, one), s2 = dot(x2v, one), s3 = dot(x3, one), s4 = dot(x4, one);
         for (int r = 0; r < NR; r++) {
             if (r >= nr) break;
-            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 210;
+            device const uchar *blk = w0 + r * ldw + b * 210;
             const float d = float(*(device const half *)(blk + 208));
             device const char *scp = (device const char *)(blk + 192 + is);
             const uint m = 0x0F0F0F0Fu, m3 = 0x03030303u;
@@ -568,8 +568,8 @@ kernel void k_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     MV_PROLOGUE
     float acc[NR];
     for (int r = 0; r < NR; r++) acc[r] = 0.0f;
-    if (((a.K >> 8) & 3) == 0) mv_q6k_8<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
-    else                       mv_q6k_16<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
+    if (((a.K >> 8) & 3) == 0) mv_q6k_8<NR, FL>(acc, w0, a.K, a.ldw, nr, x, x2, nw, rs, lane);
+    else                       mv_q6k_16<NR, FL>(acc, w0, a.K, a.ldw, nr, x, x2, nw, rs, lane);
     MV_EPILOGUE
 }
 
@@ -577,14 +577,10 @@ kernel void k_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 // GEMV, Q5_K: Q4_K's 8-lane layout (any block count), with the fifth bits:
 // lane (iq, ir) reads qh[8 ir .. 8 ir + 7] once for its four sub-blocks.
 template <int NR, int FL>
-kernel void k_mv_q5k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
-                     constant MvArgs &a [[buffer(2)]],
-                     uint tg [[threadgroup_position_in_grid]],
-                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    MV_PROLOGUE
-    float acc[NR];
-    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
-    const int nb = a.K >> 8;
+static inline void mv_q5k_8(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
+                             device const float *x, device const float *x2, device const float *nw, float rs,
+                             ushort lane) {
+    const int nb = K >> 8;
     const int ix = lane >> 3, iq = (lane >> 2) & 1, ir = lane & 3;
     const uint m4 = 0x0F0F0F0Fu, m1 = 0x01010101u;
     const uint s0 = 2 * iq, s1 = 2 * iq + 1, s2 = 2 * iq + 4, s3 = 2 * iq + 5;
@@ -599,7 +595,7 @@ kernel void k_mv_q5k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
         const float sc_ = dot(c0 + c1, one), sd = dot(d0 + d1, one);
         for (int r = 0; r < NR; r++) {
             if (r >= nr) break;
-            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 176;
+            device const uchar *blk = w0 + r * ldw + b * 176;
             const half2 dm = *(device const half2 *)blk;
             device const ushort *sc = (device const ushort *)(blk + 4) + iq;
             const ushort t0 = sc[0], t2 = sc[2], t4 = sc[4];
@@ -620,6 +616,16 @@ kernel void k_mv_q5k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
                     - float(dm.y) * (float(mnl.x) * sa + float(mnl.y) * sb + float(mnh.x) * sc_ + float(mnh.y) * sd);
         }
     }
+}
+template <int NR, int FL>
+kernel void k_mv_q5k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant MvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    MV_PROLOGUE
+    float acc[NR];
+    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
+    mv_q5k_8<NR, FL>(acc, w0, a.K, a.ldw, nr, x, x2, nw, rs, lane);
     MV_EPILOGUE
 }
 
@@ -627,27 +633,48 @@ kernel void k_mv_q5k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 // GEMV, Q8_0: 4 lanes per 32-weight block, 8 blocks in flight.
 // ----------------------------------------------------------------------------
 template <int NR, int FL>
-kernel void k_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
-                     constant MvArgs &a [[buffer(2)]],
-                     uint tg [[threadgroup_position_in_grid]],
-                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    MV_PROLOGUE
-    const int nb = a.K >> 5;
+static inline void mv_q80_4(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
+                             device const float *x, device const float *x2, device const float *nw, float rs,
+                             ushort lane) {
+    const int nb = K >> 5;
     const int bi = lane >> 2, t = lane & 3;
-    float acc[NR];
-    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
     for (int b = bi; b < nb; b += 8) {
         const uint xi = 32 * b + 8 * t;
         const float4 xa = mv_in<FL>(x, x2, nw, rs, xi), xb = mv_in<FL>(x, x2, nw, rs, xi + 4);
         for (int r = 0; r < NR; r++) {
             if (r >= nr) break;
-            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 34;
+            device const uchar *blk = w0 + r * ldw + b * 34;
             const float d = float(*(device const half *)blk);
             const ushort4 q = ushort4(*(device const packed_ushort4 *)(blk + 2 + 8 * t));
             acc[r] += d * (dot(float4(as_type<char4>(q.xy)), xa) + dot(float4(as_type<char4>(q.zw)), xb));
         }
     }
+}
+template <int NR, int FL>
+kernel void k_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant MvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    MV_PROLOGUE
+    float acc[NR];
+    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
+    mv_q80_4<NR, FL>(acc, w0, a.K, a.ldw, nr, x, x2, nw, rs, lane);
     MV_EPILOGUE
+}
+
+// any of them, by type
+template <int WT, int NR, int FL>
+static inline void mv_any(thread float *acc, device const uchar *w0, uint K, ulong ldw, int nr,
+                          device const float *x, device const float *x2, device const float *nw, float rs, ushort lane) {
+    if (WT == WT_Q8_0) mv_q80_4<NR, FL>(acc, w0, K, ldw, nr, x, x2, nw, rs, lane);
+    else if (WT == WT_Q5_K) mv_q5k_8<NR, FL>(acc, w0, K, ldw, nr, x, x2, nw, rs, lane);
+    else if (WT == WT_Q6_K) {
+        if (((K >> 8) & 3) == 0) mv_q6k_8<NR, FL>(acc, w0, K, ldw, nr, x, x2, nw, rs, lane);
+        else mv_q6k_16<NR, FL>(acc, w0, K, ldw, nr, x, x2, nw, rs, lane);
+    } else {
+        if (((K >> 8) & 3) == 0) mv_q4k_8<NR, FL>(acc, w0, K, ldw, nr, x, x2, nw, rs, lane);
+        else mv_q4k_16<NR, FL>(acc, w0, K, ldw, nr, x, x2, nw, rs, lane);
+    }
 }
 
 #ifndef MV_NR
@@ -658,6 +685,9 @@ kernel void k_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 MV_INST("k_mv_q4k",   k_mv_q4k, MV_NR, IN_X)
 MV_INST("k_mv_q4k_s", k_mv_q4k, MV_NR, IN_SWI)
 MV_INST("k_mv_q4k_n", k_mv_q4k, MV_NR, IN_NORM)
+MV_INST("k_mv_q4k_h", k_mv_q4k, MV_NR, IN_HALF)
+MV_INST("k_mv_q5k_h", k_mv_q5k, MV_NR, IN_HALF)
+MV_INST("k_mv_q6k_h", k_mv_q6k, MV_NR, IN_HALF)
 MV_INST("k_mv_q6k",   k_mv_q6k, MV_NR, IN_X)
 MV_INST("k_mv_q6k_s", k_mv_q6k, MV_NR, IN_SWI)
 MV_INST("k_mv_q6k_n", k_mv_q6k, MV_NR, IN_NORM)
@@ -1188,6 +1218,22 @@ static inline void deq16w(device const uchar *row, uint type, uint k, thread hal
     else                      deq16_q80(row + (k >> 5) * 34, k & 31, v);
 }
 
+// a product with a few F32 rows (Qwen3.5's alpha and beta in some files): a threadgroup per input row, a simdgroup per output
+struct Mf32Args { ulong w, y; uint M, ldy; MoeIn in; };
+kernel void k_mf32(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                   constant Mf32Args &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                   ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+                   ushort nsg [[simdgroups_per_threadgroup]]) {
+    const float rs = moe_rs(A, a.in, lane);
+    for (uint m = sg; m < a.M; m += nsg) {
+        device const float *w = (device const float *)(W + a.w) + (ulong)m * a.in.K;
+        float acc = 0.0f;
+        for (uint i = lane; i < a.in.K; i += 32) acc += w[i] * moe_x(W, A, a.in, b, i, rs);
+        acc = simd_sum(acc);
+        if (lane == 0) ((device float *)(A + a.y))[(ulong)b * a.ldy + m] = acc;
+    }
+}
+
 struct MoeRArgs {               // routing: rt[b] = k expert ids (u32 bits) | k weights
     ulong wr, rt;
     uint  B, E, used, flags;    // flags 1: the top k's weights renormalized (softmax over them)
@@ -1413,6 +1459,7 @@ struct GateArgs {               // y[b] += sigmoid(w . in[b]) * x[b] + r[b] (r: 
     uint  B, K, ldx, ldy;
     uint  ldr, pad0;
     MoeIn in;
+    ulong ssq;                  // one row: y's sums of squares, a simdgroup's each (0: not wanted)
 };
 kernel void k_gate_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                        constant GateArgs &a [[buffer(2)]],
@@ -1432,7 +1479,12 @@ kernel void k_gate_add(device const uchar *W [[buffer(0)]], device uchar *A [[bu
     device const float *x = (device const float *)(A + a.x) + (ulong)b * a.ldx;
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
     device const float *r = (device const float *)(A + a.r) + (ulong)b * a.ldr;
-    for (uint i = tid; i < a.K; i += 256) y[i] += g * x[i] + (a.r ? r[i] : 0.0f);
+    float q = 0.0f;
+    for (uint i = tid; i < a.K; i += 256) { const float v = y[i] + (g * x[i] + (a.r ? r[i] : 0.0f)); y[i] = v; q += v * v; }
+    if (a.ssq) {
+        q = simd_sum(q);
+        if (lane == 0) ((device float *)(A + a.ssq))[sg] = q;
+    }
 }
 
 // ============================================================================
@@ -1530,13 +1582,9 @@ kernel void k_moe_gath(device const uchar *W [[buffer(0)]], device uchar *A [[bu
 }
 
 // gate | up of one tile: 64 rows of the expert x its (up to MX_NT) entries
-template <int WT>
-kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
-                      constant MoeXArgs &a [[buffer(2)]],
-                      uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
-    threadgroup half sg[64 * 64], su[64 * 64];
+template <int WT, int NT>
+static inline void moe_mgu(device const uchar *W, device uchar *A, constant MoeXArgs &a, uint2 tg, ushort tid, threadgroup half *sg, threadgroup half *su) {
     device const uint *mp = (device const uint *)(A + a.mp);
-    if (tg.x >= mp[0]) return;
     const uint e = mp[1 + 3 * tg.x], first = mp[2 + 3 * tg.x];
     const int n = mp[3 + 3 * tg.x];
     const int r0 = tg.y * 64, M = a.M, K = a.in.K;
@@ -1547,11 +1595,11 @@ kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     auto tU = tensor(su, dextents<int32_t, 2>(64, 64));
     auto tX0 = tensor(xs, dextents<int32_t, 2>(64, n), array<int, 2>({1, K}));
     mpp::tensor_ops::matmul2d<
-        mpp::tensor_ops::matmul2d_descriptor(MX_NT, 64, 64, false, true, true,
+        mpp::tensor_ops::matmul2d_descriptor(NT, 64, 64, false, true, true,
             mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
         execution_simdgroups<4>> mm;
-    auto cG = mm.get_destination_cooperative_tensor<decltype(tX0), decltype(tG), float>();
-    auto cU = mm.get_destination_cooperative_tensor<decltype(tX0), decltype(tU), float>();
+    auto cG = mm.template get_destination_cooperative_tensor<decltype(tX0), decltype(tG), float>();
+    auto cU = mm.template get_destination_cooperative_tensor<decltype(tX0), decltype(tU), float>();
     for (int k0 = 0; k0 < K; k0 += 64) {
         for (int it = tid; it < 256; it += 128) {
             const int row = it >> 2, k = k0 + (it & 3) * 16;
@@ -1580,15 +1628,22 @@ kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
         h[(ulong)(first + t) * M + r0 + r] = half(moe_act(a.act, g, u));
     }
 }
+template <int WT>
+kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant MoeXArgs &a [[buffer(2)]],
+                      uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup half sg[64 * 64], su[64 * 64];
+    const uint n = ((device const uint *)(A + a.mp))[tg.x < ((device const uint *)(A + a.mp))[0] ? 3 + 3 * tg.x : 0];
+    if (tg.x >= ((device const uint *)(A + a.mp))[0]) return;
+    if (n <= 16) moe_mgu<WT, 16>(W, A, a, tg, tid, sg, su);           // (most of Qwen's 256 experts get a dozen of 512 rows)
+    else if (n <= 32) moe_mgu<WT, 32>(W, A, a, tg, tid, sg, su);
+    else moe_mgu<WT, MX_NT>(W, A, a, tg, tid, sg, su);
+}
 
 // down of one tile: 64 output rows x its entries, h's sorted rows read in place
-template <int WT>
-kernel void k_moe_mdown(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
-                        constant MoeXArgs &a [[buffer(2)]],
-                        uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
-    threadgroup half sw[64 * 64];
+template <int WT, int NT>
+static inline void moe_mdown(device const uchar *W, device uchar *A, constant MoeXArgs &a, uint2 tg, ushort tid, threadgroup half *sw) {
     device const uint *mp = (device const uint *)(A + a.mp);
-    if (tg.x >= mp[0]) return;
     const uint e = mp[1 + 3 * tg.x], first = mp[2 + 3 * tg.x];
     const int n = mp[3 + 3 * tg.x];
     const int r0 = tg.y * 64, M = a.M, K = a.in.K;
@@ -1597,10 +1652,10 @@ kernel void k_moe_mdown(device const uchar *W [[buffer(0)]], device uchar *A [[b
     auto tW = tensor(sw, dextents<int32_t, 2>(64, 64));
     auto tH0 = tensor(hs, dextents<int32_t, 2>(64, n), array<int, 2>({1, M}));
     mpp::tensor_ops::matmul2d<
-        mpp::tensor_ops::matmul2d_descriptor(MX_NT, 64, 64, false, true, true,
+        mpp::tensor_ops::matmul2d_descriptor(NT, 64, 64, false, true, true,
             mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
         execution_simdgroups<4>> mm;
-    auto cT = mm.get_destination_cooperative_tensor<decltype(tH0), decltype(tW), float>();
+    auto cT = mm.template get_destination_cooperative_tensor<decltype(tH0), decltype(tW), float>();
     for (int k0 = 0; k0 < M; k0 += 64) {
         for (int it = tid; it < 256; it += 128) {
             const int row = it >> 2, k = k0 + (it & 3) * 16;
@@ -1617,6 +1672,17 @@ kernel void k_moe_mdown(device const uchar *W [[buffer(0)]], device uchar *A [[b
     device float *yd = (device float *)(A + a.ed) + (ulong)first * K + r0;
     auto tD = tensor(yd, dextents<int32_t, 2>(min(64, K - r0), n), array<int, 2>({1, K}));
     cT.store(tD);
+}
+template <int WT>
+kernel void k_moe_mdown(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                        constant MoeXArgs &a [[buffer(2)]],
+                        uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup half sw[64 * 64];
+    const uint n = ((device const uint *)(A + a.mp))[tg.x < ((device const uint *)(A + a.mp))[0] ? 3 + 3 * tg.x : 0];
+    if (tg.x >= ((device const uint *)(A + a.mp))[0]) return;
+    if (n <= 16) moe_mdown<WT, 16>(W, A, a, tg, tid, sw);           // (most of Qwen's 256 experts get a dozen of 512 rows)
+    else if (n <= 32) moe_mdown<WT, 32>(W, A, a, tg, tid, sw);
+    else moe_mdown<WT, MX_NT>(W, A, a, tg, tid, sw);
 }
 
 // y[b] (+)= sum_j w_j ed[place(b, j)], slots in order (k_moe_down's order)
@@ -2304,3 +2370,7 @@ kernel void ko_bias(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     q = simd_sum(q);
     if (lane == 0) ((device float *)(A + a.ssq))[tg * 8 + sg] = q;
 }
+
+#include "fam.h"
+#include "delta.h"
+#include "moe.h"

@@ -16,4 +16,4 @@ for f in phi3-g4 q35-g4 gr-g4 ll-g4 nm-g4; do
 	python3 tests/exact/gpu/gen_fam_gguf.py --out "$m" --only synth-$f.gguf
 	set -- "$@" "$m/synth-$f.gguf"
 done
-python3 gpu/vfio/fail_test.py --server build/server/server --gpu build/gpu/vfio/null-linux/tie-gpu --elf build/gpu/ops/tops.elf "$@"
+python3 gpu/vfio/fail_test.py --server build/server/server --gpu build/gpu/vfio/null-linux/tie-gpu --elf build/gpu/bm/null/cut/tops.elf "$@"

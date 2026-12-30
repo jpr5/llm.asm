@@ -263,7 +263,7 @@ numbers:
   - what: Speed vs llama.cpp
     value: "faster reading and writing on every model and thread count measured, but micro Q4_K_M writing at 1 thread on Zen 4 (7.5 against 11.2 tok/s)"
     where: AWS m8g, m7i, m7a, 16 vCPU
-how: [terms, threads, tiers]
+how: [terms, threads, tools, tiers]
 licence:
   - Granite 4.0-H, 4.1 and 4.2 are Apache-2.0 (IBM). The GGUF files are IBM's own.
   - TIE itself is MIT. The server images carry IBM's GGUF files, unmodified, with the Apache-2.0 text and a notice in `/licenses`.

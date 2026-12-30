@@ -21,11 +21,14 @@ import jgram_ref as R                                                   # noqa: 
 NAMES = ["get_weather", "get", "getw", "search-web", "Add2", "x" * 64]
 TEXTS = ["Let me look.", "One\n\ntwo  ", "caf\u00e9 \u6771\u4eac \U0001f642", "  code:\n\tx = 1", "a", "{\"name\": 1}", "ends in a line\n"]
 VALUES = ["", "Paris", "caf\u00e9 \U0001f642", "a \"quoted\" word", "</tool_call>", "two\nlines", "back\\slash"]
-XML = {"qwen35": "qwen35", "qwen4": "qwen4", "lightning": "nemotron"}        # and what form_xml calls them
-WRITTEN = {"qwen35": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "lightning": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "qwen4": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"),
+XML = {"qwen35": "qwen35", "qwen4": "qwen4", "lightning": "nemotron", "granite42": "nemotron"}        # and what form_xml calls them
+WRITTEN = {"qwen35": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), **dict.fromkeys(("lightning", "granite42"), ("<parameter=%s>\n%s\n</parameter>\n", "</function>")), "qwen4": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"),
            "muse": ('<atem:parameter name="%s">%s</atem:parameter>\n', "</atem:invoke>")}      # arguments one by one
 QWEN = ["<tool_call>", "</tool_call>", "<think>", "</think>"]
-CONTROLS = {"qwen3": QWEN, "qwen35": QWEN, "qwen4": QWEN, "lightning": QWEN,
+LISTS = {"granite31": R.form_list, "mistral": R.form_mistral, "phi4": R.form_phi, "smollm2": R.form_own, "r1": R.form_r1}   # calls as one list
+PLAIN = ("qwen25", "qwen3next", "granite40")            # Qwen3's calls, and no thoughts
+CONTROLS = {**dict.fromkeys(("qwen3", "qwen35", "qwen4", "lightning", "granite42"), QWEN), **dict.fromkeys(PLAIN, QWEN[:2]), "granite31": ["<|tool_call|>"], "mistral": ["[TOOL_CALLS]"], "phi4": ["<|tool_call|>", "<|/tool_call|>"], "smollm2": [], "r1": QWEN[2:],
+            "llama31": ["<|python_tag|>"], "inkling": ["<|message_model|>", "<|content_text|>", "<|content_thinking|>", "<|end_message|>", "<|content_invoke_tool_json|>"],
             "gptoss": ["<|channel|>", "<|message|>", "<|end|>", "<|start|>", "<|constrain|>"],
             "muse": ["<|message|>", "<|start|>", "<|eom|>"],
             "gemma4": ["<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|tool_call>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>"]}
@@ -68,7 +71,7 @@ def answer(r, model, names, choice, parallel, think):
     """-> tokens, content texts, reasoning texts, calls"""
     some = [i for i in range(len(names)) if choice in ("auto", "required", i)]
     forced = choice in ("required",) or type(choice) is int
-    n = 0 if choice == "none" or choice == "auto" and r.random() < 0.3 else 1 if not parallel or type(choice) is int or model == "gptoss" else r.randint(1, 3)
+    n = 0 if choice == "none" or choice == "auto" and r.random() < 0.3 else 1 if not parallel or type(choice) is int or model in ("gptoss", "llama31") else r.randint(1, 3)
     calls = [(names[r.choice(some)], arguments(r, model)) for _ in range(n)]
     why, text = r.choice(["", "I need the tool.", "Two\n\nthoughts"]), r.choice(TEXTS)
     out, form, content, thoughts = [], [], [], []
@@ -91,7 +94,7 @@ def answer(r, model, names, choice, parallel, think):
         if not forced and (not calls or r.random() < 0.6):
             form.append(text + (r.choice(["", "\n\n"]) if calls else ""))
             content.append(text)
-        if calls and model == "lightning":  # (a newline before the first call, and after each)
+        if calls and XML[model] == "nemotron":  # (a newline before the first call, and after each)
             form.append("\n")
         for i, (name, args) in enumerate(calls):
             if i and model == "qwen35":
@@ -99,12 +102,12 @@ def answer(r, model, names, choice, parallel, think):
             ctl("<tool_call>")
             form.append("\n<function=%s>\n%s\n" % (name, args[0]))
             ctl("</tool_call>")
-            if model == "lightning" and (i < len(calls) - 1 or r.random() < 0.7):
+            if XML[model] == "nemotron" and (i < len(calls) - 1 or r.random() < 0.7):
                 form.append("\n")
         flush()
         calls = [(name, args[1]) for name, args in calls]
-    elif model == "qwen3":
-        if think and (forced or r.random() < 0.7):
+    elif model == "qwen3" or model in PLAIN:
+        if model == "qwen3" and think and (forced or r.random() < 0.7):
             ctl("<think>")
             form.append("\n" + why + "\n")
             ctl("</think>")
@@ -120,6 +123,60 @@ def answer(r, model, names, choice, parallel, think):
             form.append('\n{"name": "%s", "arguments": %s}\n' % (name, args))
             ctl("</tool_call>")
         flush()
+    elif model in LISTS:
+        if model == "r1" and (think or r.random() < 0.6 and not forced):
+            if not think:
+                ctl("<think>")
+            form.append("\n" + why + "\n")
+            ctl("</think>")
+            thoughts.append(why)
+        token = {"granite31": "<|tool_call|>", "mistral": "[TOOL_CALLS]", "phi4": "<|tool_call|>"}.get(model)
+        tag = {"granite31": ["<tool_call>"], "smollm2": ["<tool_call>"], "r1": ["<tool_call>", "\n<tool_call>", "\n\n<tool_call>"]}.get(model, [])
+        if not forced and (not calls or token and r.random() < 0.6):
+            text = r.choice([text, "<tool_call", "<tool_cal>[", "<", "<tool", "\n\n<tools>"]) if not calls else text
+            form.append(text)
+            content.append(text)
+            tag = tag if not calls else []
+        if calls:
+            if token and (not tag or r.random() < 0.5):
+                ctl(token)
+            else:
+                form.append(r.choice(tag))
+            form.append((" " if model == "mistral" else "") + "[" + ", ".join('{"name": "%s", "arguments": %s}' % c for c in calls) + "]")
+            if model in ("smollm2", "r1"):
+                form.append("</tool_call>")
+            if model == "phi4":
+                ctl("<|/tool_call|>")
+        flush()
+    elif model == "llama31":
+        if calls:
+            if r.random() < 0.3:
+                ctl("<|python_tag|>")
+            form.append('{"name": "%s", "parameters": %s}' % calls[0])
+        else:
+            text = r.choice([text, '{"name": "', '{"name": "Bob", "age": 3}', "{", '{"name": "get_w', '{"names": 1}'])
+            form.append(text)
+            content.append(text)
+        flush()
+    elif model == "inkling":
+        for w in ([why] if why else []) + (["Again."] if r.random() < 0.2 else []):
+            ctl("<|message_model|>")
+            ctl("<|content_thinking|>")
+            form.append(w)
+            ctl("<|end_message|>")
+            thoughts.append(w)
+        if not forced and (not calls or r.random() < 0.5):
+            ctl("<|message_model|>")
+            ctl("<|content_text|>")
+            form.append(text)
+            ctl("<|end_message|>")
+            content.append(text)
+        for name, args in calls:
+            ctl("<|message_model|>")
+            form.append(name)
+            ctl("<|content_invoke_tool_json|>")
+            form.append('{"name":"%s","args":%s}' % (name, args))
+            ctl("<|end_message|>")
     elif model == "gemma4":
         if r.random() < 0.4:
             ctl("<|channel>")
@@ -223,12 +280,13 @@ def main():
     o = a.parse_args()
     r = random.Random(o.seed)
     for _ in range(o.cases):
-        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=f)) for m, f in XML.items()), ("muse", R.form_muse), ("gemma4", R.form_gemma)):
+        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=f)) for m, f in XML.items()), ("muse", R.form_muse), ("gemma4", R.form_gemma),
+                            *((m, R.form_json) for m in PLAIN), *LISTS.items(), ("llama31", R.form_llama), ("inkling", R.form_inkling)):
             names = r.sample(NAMES, r.randint(1, 4))
             tools = [(x, r.choice(['{"type":"object"}', '{"type":"object","additionalProperties":true}']), r.random() < 0.4) for x in names]
             choice = r.choice(["auto", "auto", "auto", "none", "required", r.randrange(len(names))])
             parallel, think = r.random() < 0.6, r.random() < 0.5
-            think = think and model != "gemma4"                  # (it can't be turned on there)
+            think = think and model in ("qwen3", "gptoss", "muse", *XML) or model == "r1"      # (it can't be turned on elsewhere; R1 always does)
             prog = form([(x.encode(), s.encode(), int(k)) for x, s, k in tools], choice, parallel, think)
             toks, content, thoughts, calls = answer(r, model, names, choice, parallel, think)
             vocab = [c.encode() for c in CONTROLS[model]]
@@ -243,7 +301,7 @@ def main():
             if not R.ends(m, voc):
                 sys.exit("%s: no end after %r" % (model, toks))
             print(json.dumps({"model": model, "tools": tools, "choice": choice, "parallel": parallel, "think": think, "program": hashlib.sha256(prog).hexdigest(),
-                              "answer": got, "content": shown(content, not calls), "reasoning": shown(thoughts, False), "calls": calls}, ensure_ascii=False))
+                              "answer": got, "content": shown(content, not calls and model != "inkling"), "reasoning": shown(thoughts, False), "calls": calls}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -166,10 +166,18 @@ nic_json:
 section .data
 align 8
 nic_drivers:
+%if WITH_AWS
     dq      ena_probe, ena_tx, ena_rx, ena_mac, s_ena, 0, 0
+%endif
+%if WITH_GCP || BM_VIRTIO
     dq      virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac, s_virtio, 0, 0
+%endif
+%if WITH_AZURE
     dq      netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac, s_netvsc, 0, 0
+%endif
+%if WITH_GCP
     dq      gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, s_gvnic, gvnic_retry, gvnic_json
+%endif
     dq      0
 ; largest IP packet the network carries (a driver may lower it in probe)
 g_nic_mtu:      dq 1500

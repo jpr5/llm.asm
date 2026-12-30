@@ -266,10 +266,15 @@ jobs:
     needs: room
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read        # which checks ran on this commit
+      statuses: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       smoke: ${{ steps.matrix.outputs.smoke }}
       raw: ${{ steps.matrix.outputs.raw }}
+      azure: ${{ steps.matrix.outputs.azure }}
       ami: ${{ steps.matrix.outputs.ami }}
       public: ${{ steps.matrix.outputs.public }}
       boot: ${{ steps.matrix.outputs.boot }}
@@ -309,6 +314,19 @@ jobs:
           else
             sh scripts/dist/check-release.sh || echo "::warning::a release would stop here: see this step's log"
           fi
+      # On a tag it stops the release; without a run of all jobs it only says so
+      - name: GitHub's checks are green on exactly this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/dist/check-green.py "$GITHUB_SHA" > green.txt && OK=yes || OK=no
+          cat green.txt
+          { echo "### Tests of this commit"; sed 's/^/- /' green.txt; } >> "$GITHUB_STEP_SUMMARY"
+          sed -n 's/^note: /::warning::/p' green.txt
+          [ "$OK" = no ] || exit 0
+          [ "$GITHUB_REF_TYPE" != tag ] || { echo "::error::this commit's checks are not green: $(sed -n 's/^STOP: //p' green.txt | head -n 3 | tr '\n' ';') (docs/DISTRIBUTION.md, \"Before the tag\")"; exit 1; }
+          echo "::warning::a release would stop here: see this step's log"
       - name: Every image that docs/ATTESTED-GPU.md has its reader use
         env:
           ROWS: ${{ inputs.rows || vars.DIST_ROWS }}
@@ -458,7 +476,10 @@ jobs:
               if mine:
                   clouds.append({"row": max(mine, key=lambda r: int(sizes[r][2])), "arch": "amd64", "attest": "-attest"})
           open("cvm.txt", "w").write(" ".join(cvm))
-          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("ami", [x for x in raw if "attest" not in x]), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu), ("gpu_cc", gpu_cc)):
+          # Azure takes ten minutes for an image, and its boot tests wait for theirs: those first
+          starts = [(x["row"], x["arch"], x.get("attest")) for x in clouds]
+          azure = sorted(raw, key=lambda x: (x["row"], x["arch"], x.get("attest")) not in starts)
+          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("azure", azure), ("ami", [x for x in raw if "attest" not in x]), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu), ("gpu_cc", gpu_cc)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
           # those of them with a container for AMD's V710
@@ -468,6 +489,7 @@ jobs:
             echo "matrix=$(cat matrix.json)"
             echo "smoke=$(cat smoke.json)"
             echo "raw=$(cat raw.json)"
+            echo "azure=$(cat azure.json)"
             echo "ami=$(cat ami.json)"
             echo "public=$(cat public.txt)"
             echo "boot=$(cat boot.json)"
@@ -1117,6 +1139,39 @@ jobs:
               --notes "Draft made by the release workflow; published when the release jobs pass."
           fi
 
+  # The GPU engines' runtimes with the kernels of each generation: ten minutes for nasm, and the same bytes for every model. The
+  # jobs that need them start without waiting, take them from here when they are done (scripts/gpu/runtimes.sh), and hold them
+  # against the files of their own checkout; what doesn't come or doesn't fit they assemble themselves, as before. Nothing of another run
+  runtime:
+    name: kernels ${{ matrix.runtime }}
+    needs: plan
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.gpu != '[]' && needs.plan.outputs.gpu != '') || needs.plan.outputs.gpu_rows != '' || needs.plan.outputs.attest != '')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [ops_sm120, ops, ops_sm70]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends make nasm binutils python3-numpy
+      - run: sh scripts/gpu/runtimes.sh pack ${{ matrix.runtime }} "$RUNNER_TEMP/${{ matrix.runtime }}.tgz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-${{ matrix.runtime }}
+          path: ${{ runner.temp }}/${{ matrix.runtime }}.tgz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
   # The raw bare-metal image of each row with a raw form, for each of its
   # platforms (arm64: BOOTAA64.EFI; amd64: BOOTX64.EFI): built, gzipped,
   # checksummed; on a tag also signed (keyless, like the containers), checked
@@ -1147,6 +1202,7 @@ jobs:
       ATTEST: ${{ matrix.attest && '1' || '0' }}   # the names of all the scripts below follow it
       SUFFIX: ${{ matrix.attest }}
       RAW_TOOLS: host      # a tool that is missing stops the job: no container stands in for it
+      ROW_PARTS: "yes"     # the boot file has what the row's model needs (scripts/image_parts.py; with ATTEST=1: all)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1258,7 +1314,7 @@ jobs:
           {
             echo "### raw $ROW $RAW_ARCH$SUFFIX v$VERSION"
             if [ -s "$IMG.gz.sha256" ]; then
-              echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
+              echo "\`$(cat "$IMG.gz.sha256")\` ($(stat -c %s "$IMG.gz") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
             else
               echo "no image: the build did not finish"
@@ -1363,6 +1419,7 @@ jobs:
     permissions:
       contents: write      # upload to the release
       id-token: write      # keyless signing; the role for the AMIs
+      actions: read        # this run's kernels
     strategy:
       fail-fast: false
       matrix:
@@ -1408,6 +1465,13 @@ jobs:
       - name: NVIDIA's GSP firmware and licence (pinned download)
         run: sh scripts/gpu/firmware.sh fetch
 
+      - name: The kernels, assembled once in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case $GPU_FAMILY in nvidia-gb20x*) R=ops_sm120 ;; *) R=ops ;; esac
+          sh scripts/gpu/runtimes.sh wait "$R"
       - name: Build the GPU image (tie build --row)
         run: |
           make tie
@@ -1502,7 +1566,7 @@ jobs:
             echo "### gpu $ROW $GPU_FAMILY v$VERSION"
             F=$IMG.gz; [ -s "$F.sha256" ] || F=$IMG       # (a fetch row's image is not packed)
             if [ -s "$F.sha256" ]; then
-              echo "\`$(cat "$F.sha256")\` ($(wc -c < "$F") bytes)"
+              echo "\`$(cat "$F.sha256")\` ($(stat -c %s "$F") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached, no AMI"
             else
               echo "no image: the build did not finish"
@@ -1587,10 +1651,11 @@ jobs:
   # already, signed by it at this release's tag, is taken up.
   gpu-container:
     name: gpu container
-    needs: plan
-    if: needs.plan.outputs.gpu_rows != ''
+    needs: [plan, runtime]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.gpu_rows != '' }}
     permissions:
       contents: read
+      actions: read        # this run's kernels
       packages: write      # push to ghcr.io
       id-token: write      # keyless signing; the role for ECR Public
     uses: ./.github/workflows/gpu-container.yml
@@ -1599,6 +1664,7 @@ jobs:
       push: ${{ github.ref_type == 'tag' }}
       version: ${{ needs.plan.outputs.version }}
       keep: ${{ inputs.tag_jobs == true }}
+      runtimes: true
     secrets:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1612,6 +1678,7 @@ jobs:
     if: needs.plan.outputs.v710_rows != ''
     permissions:
       contents: read
+      actions: read
       packages: write      # push to ghcr.io
       id-token: write      # keyless signing; the role for ECR Public
     uses: ./.github/workflows/gpu-container.yml
@@ -1865,7 +1932,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.raw) }}
+        include: ${{ fromJSON(needs.plan.outputs.azure) }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
@@ -2090,9 +2157,8 @@ jobs:
       id-token: write      # Azure workload identity federation
     strategy:
       fail-fast: false
-      # two VMs of 2 vCPUs at a time: the subscription has 4 cores per region,
-      # and a release with Qwen3.5 rows boots three images
-      max-parallel: 2
+      # three VMs of 2 vCPUs at a time: the subscription has 10 cores in westus2, and 4 for confidential VMs in westus
+      max-parallel: 3
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.boot_clouds) }}
     env:
@@ -2646,6 +2712,56 @@ jobs:
           export CERT_IDENTITY_REGEXP
           STEPS="sign upload" sh scripts/dist/tie-program.sh
 
+  boot-files:
+    name: boot files for tie build
+    needs: plan
+    if: >-
+      !cancelled() && ((vars.DIST_PARTS == 'yes' && github.ref_type == 'tag') || (inputs.tag_jobs && needs.plan.outputs.dry == 'true')) &&
+      needs.plan.result == 'success' && needs.plan.outputs.attest != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read        # this run's kernels
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    env:
+      GPU_DISKS: nvidia-ga10x nvidia-ad10x nvidia-gb20x      # the no-OS GPU images that tie build makes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: As raw-image.sh builds them
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends make nasm binutils binutils-aarch64-linux-gnu
+          make tls-sources              # HTTPS (shared/tls)
+          make baremetal-a64-tls BM_ENGINE=asmllm
+          for e in asmllm asmllm-qwen35; do make baremetal-x86-nitro-tls "BMX_ENGINE=$e"; make baremetal-x86-tls "BMX_ENGINE=$e"; done
+      - name: And the GPUs', as scripts/gpu/image.sh does
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for r in ops ops_sm120; do sh scripts/gpu/runtimes.sh wait "$r"; done
+          for f in $GPU_DISKS; do NOOS_HTTPS=1 sh scripts/gpu/bm.sh "$f"; done
+      - name: Their sums, for the job that puts them together
+        id: sums
+        run: |
+          mkdir boot
+          for f in a64/bm/tls-asmllm-dual/BOOTAA64.EFI x86/bm/nitro-tls-asmllm/BOOTX64.EFI x86/bm/nitro-tls-asmllm-qwen35/BOOTX64.EFI \
+            x86/bm/tls-asmllm/BOOTX64.EFI x86/bm/tls-asmllm-qwen35/BOOTX64.EFI $(for g in $GPU_DISKS; do echo "gpu/bm/$g-https/BOOTX64.EFI"; done); do
+            mkdir -p "boot/$(dirname "$f")"; cp "build/$f" "boot/$f"
+          done
+          { echo "sums<<END"; (cd boot && find . -type f | LC_ALL=C sort | xargs sha256sum); echo END; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boot-files
+          path: boot
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   # The engine, the server and the boot files of the release as an image of their own,
   # parts-vVERSION, for `tie build`: only with the variable DIST_PARTS (above). A dry run
   # with tag_jobs makes it from the images that the image jobs kept (scripts/dist/rehearse.py).
@@ -2653,13 +2769,13 @@ jobs:
   # its tag, which is never moved, stops the run that makes them up (v0.8.9).
   parts:
     name: the parts for tie build
-    needs: [plan, image, gpu-container]
+    needs: [plan, image, gpu-container, boot-files]
     if: >-
       !cancelled() && ((vars.DIST_PARTS == 'yes' && github.ref_type == 'tag') || (inputs.tag_jobs && needs.plan.outputs.dry == 'true')) &&
-      needs.plan.result == 'success' && needs.image.result == 'success' && needs.plan.outputs.attest != '' &&
+      needs.plan.result == 'success' && needs.image.result == 'success' && needs.boot-files.result == 'success' && needs.plan.outputs.attest != '' &&
       (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu_rows == '') || needs.plan.outputs.dry == 'true')
     runs-on: ubuntu-26.04
-    timeout-minutes: 45     # (three GPU boot files, minutes each)
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write      # push to ghcr.io
@@ -2691,14 +2807,17 @@ jobs:
           sudo -b nohup python3 scripts/dist/rehearse.py serve 80 kept/* > /dev/null 2>&1
           docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1/v2/
-      - name: Boot files, as raw-image.sh builds them, and the GPUs', as scripts/gpu/image.sh does
+      - name: The boot files that this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boot-files
+          path: build
+      - name: Exactly those
+        env:
+          SUMS: ${{ needs.boot-files.outputs.sums }}
         run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends make nasm binutils binutils-aarch64-linux-gnu
-          make tls-sources              # HTTPS (shared/tls)
-          make baremetal-a64-tls BM_ENGINE=asmllm
-          for e in asmllm asmllm-qwen35; do make baremetal-x86-nitro-tls "BMX_ENGINE=$e"; make baremetal-x86-tls "BMX_ENGINE=$e"; done
-          for f in $GPU_DISKS; do NOOS_HTTPS=1 sh scripts/gpu/bm.sh "$f"; done
+          [ "$(printf '%s\n' "$SUMS" | grep -c .)" = 8 ]
+          (cd build && printf '%s\n' "$SUMS" | sha256sum -c -)
       # downloads NVIDIA's driver package from NVIDIA, and checks it and the two files it keeps against gpu/firmware.pins.
       # parts.py checks those again, and puts the licence beside the firmware
       - name: NVIDIA's GSP firmware and licence (pinned download)

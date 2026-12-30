@@ -25,6 +25,8 @@
 ; server/README.md) and finds only what the same owner left. Without an owner, or
 ; with another one, ops_keep is lo_reset: the same passes, the same launches, 0
 ; back; and what a request without an owner reads is not written down.
+; Whose a prompt is, and how much of it is the same, is one piece of code with the CPU engine's (shared/keep_same.inc), and
+; the step one number with all engines' (shared/keep_rules.inc).
 ; Several requests at once (slots): a record for each, pfx_slot says whose is at
 ; hand.
 ; PFX_PLANT, for the test (scripts/gpu/test_prefix.py), leaves a rule out: 1 a
@@ -32,6 +34,13 @@
 ; answer of a damaged file (finite.inc), 5 the owner, 6 the copy of a state put back; 7 (fuzz_slots.py)
 ; whose record it is among several slots.
 ; ============================================================================
+; What is kept of a prompt: the numbers that all engines have (keep_rules.inc)
+%macro KP_NOTE 0-1+
+%endmacro
+%macro KP_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "../../../../shared/keep_rules.inc"
 %define PFX_IDS         65536           ; (the longest context a program has)
 %ifndef PFX_SLOTS
 %define PFX_SLOTS       1
@@ -61,10 +70,12 @@ pfx_ids:        resd PFX_IDS * PFX_SLOTS ; the ids they read
 section .data
 align 4
 global ops_keep_step
-ops_keep_step:  dd 128                  ; a power of two; a test's small prompts have a smaller one
+ops_keep_step:  dd KP_STEP              ; a power of two; a test's small prompts have a smaller one
 
 section .text
 global ops_keep
+
+%include "../../../../shared/keep_same.inc"
 
 %ifdef OPS_DRAFT
 %include "copies.inc"
@@ -193,22 +204,8 @@ ops_keep:
 .h: mov dword [rel pfx_tail],0
     test r15,r15                        ; whose: before anything else is looked at
     jz .fresh
-%if PFX_PLANT != 5
     cmp dword [r14+PR_OWNED],0
     je .fresh
-    mov rax,[r15]                       ; all of it, wherever it differs
-    xor rax,[r14+PR_OWNER]
-    mov rcx,[r15+8]
-    xor rcx,[r14+PR_OWNER+8]
-    or rax,rcx
-    mov rcx,[r15+16]
-    xor rcx,[r14+PR_OWNER+16]
-    or rax,rcx
-    mov rcx,[r15+24]
-    xor rcx,[r14+PR_OWNER+24]
-    or rax,rcx
-    jnz .fresh
-%endif
     cmp dword [rel ops_failed],0
     jne .fresh
 %if PFX_PLANT != 4
@@ -217,25 +214,26 @@ ops_keep:
 %endif
     test r13,r13
     jz .fresh
-    lea rcx,[r13-1]
+    lea rdx,[r13-1]
     mov eax,[r14+PR_N]
-    cmp rcx,rax
-    cmova rcx,rax
+    cmp rdx,rax
+    cmova rdx,rax
     mov eax,[rel pfx_cur]
     imul rax,rax,PFX_IDS * 4
-    lea rdx,[rel pfx_ids]
-    add rdx,rax
-    xor ebx,ebx
-.l: cmp rbx,rcx
-    jae .same
-    mov eax,[rdx+rbx*4]
-    cmp eax,[r12+rbx*4]
-    jne .same
-    inc rbx
-    jmp .l
-.same:
+    lea r8,[rel pfx_ids]
+    add r8,rax
+    mov r9,r12
+    lea rdi,[r14+PR_OWNER]
+    mov rsi,r15
+%if PFX_PLANT == 5
+    mov rsi,rdi
+%endif
+    call kp_same
+    test rax,rax                        ; another owner's
+    js .fresh
+    mov rbx,rax
 %if PFX_PLANT == 2
-    cmp rbx,rcx
+    cmp rbx,rdx
     adc rbx,0
 %endif
     ; how far before the last prompt's end they part

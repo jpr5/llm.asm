@@ -1055,6 +1055,8 @@ silu_mul_avx2:
 ; void sigmoid_mul_avx2(float *dst_inout, const float *gate, uint64 n)
 ; rdi = dst, rsi = gate, rdx = n (multiple of 8): dst[i] = dst[i] * sigmoid(gate[i])
 ; Same branchless form as silu_mul: e = exp(-|g|); num = (g < 0) ? e : 1; out = dst*num/(1+e)
+; With a gate that is not finite (a damaged file) all of dst is NaN: the check of the logits sees that, where one
+; NaN among other numbers could be lost when the row is quantized (docs/EXACT.md)
 ; ----------------------------------------------------------------------------
 sigmoid_mul_avx2:
     push    rbx
@@ -1067,6 +1069,7 @@ sigmoid_mul_avx2:
     vpbroadcastd ymm8, [rel i_abs_mask]
     vpbroadcastd ymm9, [rel i_sign_mask]
     vbroadcastss ymm10, [rel f_one]
+    vxorps  ymm11, ymm11, ymm11
     xor     ecx, ecx
 .lp:
     cmp     rcx, rbx
@@ -1080,10 +1083,23 @@ sigmoid_mul_avx2:
     vaddps  ymm0, ymm0, ymm10           ; 1 + e
     vmulps  ymm1, ymm1, ymm7            ; dst * num
     vdivps  ymm1, ymm1, ymm0
+    vsubps  ymm6, ymm6, ymm6            ; 0, or a NaN where g is not finite
+    vorps   ymm11, ymm11, ymm6
     vmovups [r12 + rcx], ymm1
     add     rcx, 32
     jmp     .lp
 .done:
+    vcmpps  ymm11, ymm11, ymm11, 3      ; all ones where there was one
+    vmovmskps eax, ymm11
+    test    eax, eax
+    jz      .ret
+    vpcmpeqd ymm0, ymm0, ymm0
+.nan:
+    sub     rbx, 32
+    jb      .ret
+    vmovups [r12 + rbx], ymm0
+    jmp     .nan
+.ret:
     pop     r13
     pop     r12
     pop     rbx

@@ -24,6 +24,7 @@ It fails when
   - a CPU engine gives an answer for a file whose norms have a NaN for an epsilon: something hid it from the check of the logits
   - one engine takes what another one refuses, unless accepted.txt says that this is so (the engines' limits differ).
 --json OUT, and later --with OUT: what a reader on another machine said. --only TEXT: cases with TEXT in their name.
+--part K/N: the Kth of N shares of the files, which together have each of them once (CI runs them side by side).
 """
 import argparse
 import array
@@ -54,6 +55,8 @@ FAM, SMALL = "build/hostile-gpu/", "build/readers/"
 FILES = [FAM + "synth-%s.gguf" % x for x in ("gr-g4", "phi3-g4", "gptoss", "nm-g4", "nl-g4", "gh-g4", "gm-g16", "gm-e2b", "gm-a4b", "mu-g16", "ink-gz")]
 FILES += ["build/gguf/synth-y1-yarn.gguf"] + [SMALL + x + ".gguf" for x in ("llama", "qwen2", "qwen3moe", "qwen35", "qwen35moe", "qwen3next", "qwen4exp")]
 FILES += ["build/asmbin/synth-s1-v2.asmbin", "build/asmbin/synth-q1-mixk.asmbin", "build/asmbin35/synth-q2-v3.asmbin"]
+# how long a file takes beside the others (30), for even shares
+LONG = {"qwen4exp.gguf": 180, "synth-y1-yarn.gguf": 90, "qwen35moe.gguf": 70, "qwen3moe.gguf": 65, "qwen35.gguf": 50, "synth-ink-gz.gguf": 50}
 NOT = {"nv": ("synth-gm-e2b.gguf", "synth-gm-a4b.gguf"), "metal": ("qwen4exp.gguf",)}         # of a family that a reader serves, the kinds that it has no kernels for
 TABLE = FAM + "golden/qwen4-ud.gguf.ple"
 MOST = 1 << 31                          # bytes of a file: what a case makes larger is no case
@@ -450,13 +453,24 @@ def judge(all_, known, names):
     return wrong
 
 
+def share(files, part):
+    """the Kth of N shares, by the files' names alone: every job finds the same ones"""
+    k, n = map(int, part.split("/"))
+    if not 1 <= k <= n:
+        sys.exit("run.py: --part %s: K/N, K from 1 to N" % part)
+    shares = [[0, []] for _ in range(n)]
+    for f in sorted(files, key=lambda f: (-LONG.get(os.path.basename(f), 30), f)):
+        least = min(shares, key=lambda s: s[0]); least[0] += LONG.get(os.path.basename(f), 30); least[1].append(f)
+    return [f for f in files if f in shares[k - 1][1]]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for x in ("x86", "x86-35", "a64", "gpu", "trace", "metal", "go", "guard"):
         ap.add_argument("--" + x, type=os.path.abspath)
     ap.add_argument("--nv", action="store_true"); ap.add_argument("--python", action="store_true"); ap.add_argument("--every", action="store_true"); ap.add_argument("--a64-run", default="")
     ap.add_argument("--record", action="store_true"); ap.add_argument("--first", action="store_true", help="no further than the first file with something wrong"); ap.add_argument("--only", default=""); ap.add_argument("--json"); ap.add_argument("--with", dest="other", action="append", default=[])
-    ap.add_argument("--jobs", type=int, default=os.cpu_count()); ap.add_argument("--tmp"); ap.add_argument("--most", type=int, default=40, help="lines of each kind that are shown")
+    ap.add_argument("--part", default="1/1"); ap.add_argument("--jobs", type=int, default=os.cpu_count()); ap.add_argument("--tmp"); ap.add_argument("--most", type=int, default=40, help="lines of each kind that are shown")
     ap.add_argument("files", nargs="*", help="other files than FILES")
     args = ap.parse_args(); os.chdir(ROOT)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -465,6 +479,9 @@ def main():
     missing = set(keys.families()) - {load_file(f).arch for f in every}
     if not args.files and (gone or missing):
         sys.exit("run.py: no file %s, no family %s" % (", ".join(gone) or "is missing", ", ".join(sorted(missing)) or "is missing"))
+    if args.part != "1/1" and args.record:
+        sys.exit("run.py: --record needs all files")
+    every = share(every, args.part)
     table = fuzz.Gguf(TABLE) if os.path.exists(TABLE) else None
     engines = []
     with tempfile.TemporaryDirectory(prefix="nv-") as folder:

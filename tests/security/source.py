@@ -96,7 +96,7 @@ def read_python(text):
         return ast.parse("")
 
 
-SHELL = r"(\.sh|^\.github/.*\.yml|Dockerfile|(^|/)Makefile|/tie-import)$"
+SHELL = r"(\.sh|^\.github/.*\.yml|Dockerfile|(^|/)Makefile|^mk/.*\.mk|/tie-import)$"
 RELEASE = r"^(scripts/dist/.*\.sh|\.github/workflows/(release|gpu-amis|signing)\.yml|docker/import/tie-import)$"
 HERE_ONLY = r"(https?://)?(localhost|127\.0\.0\.\d+|\[::1\]|0\.0\.0\.0|169\.254\.169\.254|metadata\.google\.internal)\b"      # this machine, and its cloud's word to it
 SECRET = re.compile(r"(?i)^(.*_)?(token|secret|passwo?rd|passwd|api_?key|private_key|access_key|sas|credentials?|bearer)$")
@@ -176,7 +176,7 @@ def token_to_anybody(path, text):
             yield c.line, c.text()
 
 
-@rule("secret-destination", "a certificate that isn't checked has its reason written down", r"^(server/.*\.go|.*\.(py|sh|yml|rb)|Makefile)$")
+@rule("secret-destination", "a certificate that isn't checked has its reason written down", r"^(server/.*\.go|.*\.(py|sh|yml|rb)|Makefile|mk/.*\.mk)$")
 def certificate(path, text):
     go = path.endswith(".go")
     yield from lines(text, r"InsecureSkipVerify: *true" if go else
@@ -237,7 +237,7 @@ def token_in_an_open_file(path, text):
                 yield c.line, c.text()
 
 
-@rule("secret-exposed", "whatever makes a thing public, or opens it to everybody, is written down", r"(\.(sh|yml|py|go)|(^|/)Makefile|/tie-import)$")
+@rule("secret-exposed", "whatever makes a thing public, or opens it to everybody, is written down", r"(\.(sh|yml|py|go)|(^|/)Makefile|^mk/.*\.mk|/tie-import)$")
 def made_public(path, text):
     public = r"""Group=all\b|--group-names[ =]all\b|allUsers|allAuthenticatedUsers|--visibility[ =]public|--permissions[ =]Community|0\.0\.0\.0/0|"\*/0"|::/0|chmod (-R )?([ao]?\+\w*w|0?77[67]|0?666)|--allow-blob-public-access[ =]true|--source-address-prefixes[ =]"?\*"""
     if re.search(SHELL, path):

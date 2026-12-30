@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(GFX11, "tests"))
 import isarec  # noqa: E402
 
 NASM = os.environ.get("NASM", "nasm")
+isarec.written(GFX10)
 
 # gfx11's mnemonics that gfx10 spells otherwise
 REN = {"s_load_b32": "s_load_dword", "s_load_b64": "s_load_dwordx2", "s_load_b128": "s_load_dwordx4",

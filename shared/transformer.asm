@@ -135,6 +135,7 @@ global g_kv_raw
 global g_ctx_auto
 global g_ctx_least
 global g_mem_share
+global g_mem_copies
 ; q8_scores_zq's record (--kv q8 prompt scores on AVX-512 VNNI)
 %define Q8Z_NQ      0
 %define Q8Z_T0      8
@@ -7086,6 +7087,9 @@ dn_head:
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm1, xmm1, xmm1
     CUT     xmm1, xmm0
+    vmovss  xmm0, [rsp + 8]
+    vsubss  xmm0, xmm0, xmm0            ; 0, or a NaN when b is not finite
+    vaddss  xmm1, xmm1, xmm0
     vmovss  [rsp + 4], xmm1             ; beta = sigmoid(b)
 
     mov     rdi, r13
@@ -9298,287 +9302,104 @@ gbz_vstage:
 ;                        uint64 n, const float *scale): rdi, rsi, rdx, rcx,
 ; r10, head_dim 64 / 128. sc[t] = dot(q, K row t) * scale for t < n, the K
 ; rows staged by gbz_kstage.
+%macro GBZ_SC 1                          ; pairs of registers of a head: 2 (gbz_sc2), 4 (gbz_sc4)
+%assign gz_k 0
+%rep %1
+%assign gz_a 24 + 2 * gz_k
+%assign gz_b gz_a + 1
+    vmovups zmm16, [rdi + gz_k * 128]
+    vmovups zmm17, [rdi + gz_k * 128 + 64]
+    vshuff64x2 zmm%[gz_a], zmm16, zmm17, 0x44
+    vshuff64x2 zmm%[gz_b], zmm16, zmm17, 0xEE
+%assign gz_k gz_k + 1
+%endrep
+    xor     eax, eax
+.g8:
+%assign gz_k 0
+%rep 16
+    vpxord  zmm%[gz_k], zmm%[gz_k], zmm%[gz_k]
+%assign gz_k gz_k + 1
+%endrep
+%assign gz_p 0                          ; 8 positions, two accumulators each
+%rep 8
+%assign gz_k 0
+%rep %1
+%assign gz_a 2 * gz_p
+%assign gz_b gz_a + 1
+%assign gz_c 24 + 2 * gz_k
+%assign gz_d gz_c + 1
+    vfmadd231ps zmm%[gz_a], zmm%[gz_c], [rdx + (gz_p * %1 + gz_k) * 128]
+    vfmadd231ps zmm%[gz_b], zmm%[gz_d], [rdx + (gz_p * %1 + gz_k) * 128 + 64]
+%assign gz_k gz_k + 1
+%endrep
+%assign gz_p gz_p + 1
+%endrep
+    ; [acc0 + acc1 | acc2 + acc3] per position
+    vaddps  zmm0, zmm0, zmm1
+    vaddps  zmm2, zmm2, zmm3
+    vaddps  zmm4, zmm4, zmm5
+    vaddps  zmm6, zmm6, zmm7
+    vaddps  zmm8, zmm8, zmm9
+    vaddps  zmm10, zmm10, zmm11
+    vaddps  zmm12, zmm12, zmm13
+    vaddps  zmm14, zmm14, zmm15
+    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
+    vshuff64x2 zmm16, zmm0, zmm2, 0x44
+    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
+    vaddps  zmm18, zmm16, zmm17
+    vshuff64x2 zmm16, zmm4, zmm6, 0x44
+    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
+    vaddps  zmm19, zmm16, zmm17
+    vshuff64x2 zmm16, zmm8, zmm10, 0x44
+    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
+    vaddps  zmm20, zmm16, zmm17
+    vshuff64x2 zmm16, zmm12, zmm14, 0x44
+    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
+    vaddps  zmm21, zmm16, zmm17
+    ; u = low half + high half of s, four positions per register
+    vshuff64x2 zmm16, zmm18, zmm19, 0x88
+    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
+    vaddps  zmm22, zmm16, zmm17
+    vshuff64x2 zmm16, zmm20, zmm21, 0x88
+    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
+    vaddps  zmm23, zmm16, zmm17
+    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
+    vshufps zmm16, zmm22, zmm23, 0x88
+    vshufps zmm17, zmm22, zmm23, 0xDD
+    vaddps  zmm16, zmm16, zmm17
+    vshufps zmm17, zmm16, zmm16, 0x88
+    vshufps zmm18, zmm16, zmm16, 0xDD
+    vaddps  zmm17, zmm17, zmm18
+    vmovdqu32 zmm18, [rel gbz_perm]
+    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
+    vmulps  ymm17, ymm17, [r10]{1to8}
+    mov     r8, rcx
+    sub     r8, rax
+    cmp     r8, 8
+    jb      .part
+    vmovups [rsi + rax * 4], ymm17
+    add     rax, 8
+    add     rdx, 1024 * %1
+    cmp     rax, rcx
+    jb      .g8
+    vzeroupper
+    ret
+.part:
+    mov     r9, rcx
+    mov     ecx, r8d
+    mov     r8d, 1
+    shl     r8d, cl
+    dec     r8d
+    kmovw   k1, r8d
+    vmovups [rsi + rax * 4]{k1}, ymm17
+    mov     rcx, r9
+    vzeroupper
+    ret
+%endmacro
 gbz_sc2:
-    vmovups zmm16, [rdi + 0]
-    vmovups zmm17, [rdi + 64]
-    vshuff64x2 zmm24, zmm16, zmm17, 0x44
-    vshuff64x2 zmm25, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 128]
-    vmovups zmm17, [rdi + 192]
-    vshuff64x2 zmm26, zmm16, zmm17, 0x44
-    vshuff64x2 zmm27, zmm16, zmm17, 0xEE
-    xor     eax, eax
-.g8:
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm4, zmm4, zmm4
-    vpxord  zmm5, zmm5, zmm5
-    vpxord  zmm6, zmm6, zmm6
-    vpxord  zmm7, zmm7, zmm7
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm11, zmm11, zmm11
-    vpxord  zmm12, zmm12, zmm12
-    vpxord  zmm13, zmm13, zmm13
-    vpxord  zmm14, zmm14, zmm14
-    vpxord  zmm15, zmm15, zmm15
-    vfmadd231ps zmm0, zmm24, [rdx + 0]
-    vfmadd231ps zmm1, zmm25, [rdx + 64]
-    vfmadd231ps zmm0, zmm26, [rdx + 128]
-    vfmadd231ps zmm1, zmm27, [rdx + 192]
-    vfmadd231ps zmm2, zmm24, [rdx + 256]
-    vfmadd231ps zmm3, zmm25, [rdx + 320]
-    vfmadd231ps zmm2, zmm26, [rdx + 384]
-    vfmadd231ps zmm3, zmm27, [rdx + 448]
-    vfmadd231ps zmm4, zmm24, [rdx + 512]
-    vfmadd231ps zmm5, zmm25, [rdx + 576]
-    vfmadd231ps zmm4, zmm26, [rdx + 640]
-    vfmadd231ps zmm5, zmm27, [rdx + 704]
-    vfmadd231ps zmm6, zmm24, [rdx + 768]
-    vfmadd231ps zmm7, zmm25, [rdx + 832]
-    vfmadd231ps zmm6, zmm26, [rdx + 896]
-    vfmadd231ps zmm7, zmm27, [rdx + 960]
-    vfmadd231ps zmm8, zmm24, [rdx + 1024]
-    vfmadd231ps zmm9, zmm25, [rdx + 1088]
-    vfmadd231ps zmm8, zmm26, [rdx + 1152]
-    vfmadd231ps zmm9, zmm27, [rdx + 1216]
-    vfmadd231ps zmm10, zmm24, [rdx + 1280]
-    vfmadd231ps zmm11, zmm25, [rdx + 1344]
-    vfmadd231ps zmm10, zmm26, [rdx + 1408]
-    vfmadd231ps zmm11, zmm27, [rdx + 1472]
-    vfmadd231ps zmm12, zmm24, [rdx + 1536]
-    vfmadd231ps zmm13, zmm25, [rdx + 1600]
-    vfmadd231ps zmm12, zmm26, [rdx + 1664]
-    vfmadd231ps zmm13, zmm27, [rdx + 1728]
-    vfmadd231ps zmm14, zmm24, [rdx + 1792]
-    vfmadd231ps zmm15, zmm25, [rdx + 1856]
-    vfmadd231ps zmm14, zmm26, [rdx + 1920]
-    vfmadd231ps zmm15, zmm27, [rdx + 1984]
-    ; [acc0 + acc1 | acc2 + acc3] per position
-    vaddps  zmm0, zmm0, zmm1
-    vaddps  zmm2, zmm2, zmm3
-    vaddps  zmm4, zmm4, zmm5
-    vaddps  zmm6, zmm6, zmm7
-    vaddps  zmm8, zmm8, zmm9
-    vaddps  zmm10, zmm10, zmm11
-    vaddps  zmm12, zmm12, zmm13
-    vaddps  zmm14, zmm14, zmm15
-    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
-    vshuff64x2 zmm16, zmm0, zmm2, 0x44
-    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
-    vaddps  zmm18, zmm16, zmm17
-    vshuff64x2 zmm16, zmm4, zmm6, 0x44
-    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
-    vaddps  zmm19, zmm16, zmm17
-    vshuff64x2 zmm16, zmm8, zmm10, 0x44
-    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
-    vaddps  zmm20, zmm16, zmm17
-    vshuff64x2 zmm16, zmm12, zmm14, 0x44
-    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
-    vaddps  zmm21, zmm16, zmm17
-    ; u = low half + high half of s, four positions per register
-    vshuff64x2 zmm16, zmm18, zmm19, 0x88
-    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
-    vaddps  zmm22, zmm16, zmm17
-    vshuff64x2 zmm16, zmm20, zmm21, 0x88
-    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
-    vaddps  zmm23, zmm16, zmm17
-    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
-    vshufps zmm16, zmm22, zmm23, 0x88
-    vshufps zmm17, zmm22, zmm23, 0xDD
-    vaddps  zmm16, zmm16, zmm17
-    vshufps zmm17, zmm16, zmm16, 0x88
-    vshufps zmm18, zmm16, zmm16, 0xDD
-    vaddps  zmm17, zmm17, zmm18
-    vmovdqu32 zmm18, [rel gbz_perm]
-    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
-    vmulps  ymm17, ymm17, [r10]{1to8}
-    mov     r8, rcx
-    sub     r8, rax
-    cmp     r8, 8
-    jb      .part
-    vmovups [rsi + rax * 4], ymm17
-    add     rax, 8
-    add     rdx, 2048
-    cmp     rax, rcx
-    jb      .g8
-    vzeroupper
-    ret
-.part:
-    mov     r9, rcx
-    mov     ecx, r8d
-    mov     r8d, 1
-    shl     r8d, cl
-    dec     r8d
-    kmovw   k1, r8d
-    vmovups [rsi + rax * 4]{k1}, ymm17
-    mov     rcx, r9
-    vzeroupper
-    ret
-
+    GBZ_SC  2
 gbz_sc4:
-    vmovups zmm16, [rdi + 0]
-    vmovups zmm17, [rdi + 64]
-    vshuff64x2 zmm24, zmm16, zmm17, 0x44
-    vshuff64x2 zmm25, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 128]
-    vmovups zmm17, [rdi + 192]
-    vshuff64x2 zmm26, zmm16, zmm17, 0x44
-    vshuff64x2 zmm27, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 256]
-    vmovups zmm17, [rdi + 320]
-    vshuff64x2 zmm28, zmm16, zmm17, 0x44
-    vshuff64x2 zmm29, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 384]
-    vmovups zmm17, [rdi + 448]
-    vshuff64x2 zmm30, zmm16, zmm17, 0x44
-    vshuff64x2 zmm31, zmm16, zmm17, 0xEE
-    xor     eax, eax
-.g8:
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm4, zmm4, zmm4
-    vpxord  zmm5, zmm5, zmm5
-    vpxord  zmm6, zmm6, zmm6
-    vpxord  zmm7, zmm7, zmm7
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm11, zmm11, zmm11
-    vpxord  zmm12, zmm12, zmm12
-    vpxord  zmm13, zmm13, zmm13
-    vpxord  zmm14, zmm14, zmm14
-    vpxord  zmm15, zmm15, zmm15
-    vfmadd231ps zmm0, zmm24, [rdx + 0]
-    vfmadd231ps zmm1, zmm25, [rdx + 64]
-    vfmadd231ps zmm0, zmm26, [rdx + 128]
-    vfmadd231ps zmm1, zmm27, [rdx + 192]
-    vfmadd231ps zmm0, zmm28, [rdx + 256]
-    vfmadd231ps zmm1, zmm29, [rdx + 320]
-    vfmadd231ps zmm0, zmm30, [rdx + 384]
-    vfmadd231ps zmm1, zmm31, [rdx + 448]
-    vfmadd231ps zmm2, zmm24, [rdx + 512]
-    vfmadd231ps zmm3, zmm25, [rdx + 576]
-    vfmadd231ps zmm2, zmm26, [rdx + 640]
-    vfmadd231ps zmm3, zmm27, [rdx + 704]
-    vfmadd231ps zmm2, zmm28, [rdx + 768]
-    vfmadd231ps zmm3, zmm29, [rdx + 832]
-    vfmadd231ps zmm2, zmm30, [rdx + 896]
-    vfmadd231ps zmm3, zmm31, [rdx + 960]
-    vfmadd231ps zmm4, zmm24, [rdx + 1024]
-    vfmadd231ps zmm5, zmm25, [rdx + 1088]
-    vfmadd231ps zmm4, zmm26, [rdx + 1152]
-    vfmadd231ps zmm5, zmm27, [rdx + 1216]
-    vfmadd231ps zmm4, zmm28, [rdx + 1280]
-    vfmadd231ps zmm5, zmm29, [rdx + 1344]
-    vfmadd231ps zmm4, zmm30, [rdx + 1408]
-    vfmadd231ps zmm5, zmm31, [rdx + 1472]
-    vfmadd231ps zmm6, zmm24, [rdx + 1536]
-    vfmadd231ps zmm7, zmm25, [rdx + 1600]
-    vfmadd231ps zmm6, zmm26, [rdx + 1664]
-    vfmadd231ps zmm7, zmm27, [rdx + 1728]
-    vfmadd231ps zmm6, zmm28, [rdx + 1792]
-    vfmadd231ps zmm7, zmm29, [rdx + 1856]
-    vfmadd231ps zmm6, zmm30, [rdx + 1920]
-    vfmadd231ps zmm7, zmm31, [rdx + 1984]
-    vfmadd231ps zmm8, zmm24, [rdx + 2048]
-    vfmadd231ps zmm9, zmm25, [rdx + 2112]
-    vfmadd231ps zmm8, zmm26, [rdx + 2176]
-    vfmadd231ps zmm9, zmm27, [rdx + 2240]
-    vfmadd231ps zmm8, zmm28, [rdx + 2304]
-    vfmadd231ps zmm9, zmm29, [rdx + 2368]
-    vfmadd231ps zmm8, zmm30, [rdx + 2432]
-    vfmadd231ps zmm9, zmm31, [rdx + 2496]
-    vfmadd231ps zmm10, zmm24, [rdx + 2560]
-    vfmadd231ps zmm11, zmm25, [rdx + 2624]
-    vfmadd231ps zmm10, zmm26, [rdx + 2688]
-    vfmadd231ps zmm11, zmm27, [rdx + 2752]
-    vfmadd231ps zmm10, zmm28, [rdx + 2816]
-    vfmadd231ps zmm11, zmm29, [rdx + 2880]
-    vfmadd231ps zmm10, zmm30, [rdx + 2944]
-    vfmadd231ps zmm11, zmm31, [rdx + 3008]
-    vfmadd231ps zmm12, zmm24, [rdx + 3072]
-    vfmadd231ps zmm13, zmm25, [rdx + 3136]
-    vfmadd231ps zmm12, zmm26, [rdx + 3200]
-    vfmadd231ps zmm13, zmm27, [rdx + 3264]
-    vfmadd231ps zmm12, zmm28, [rdx + 3328]
-    vfmadd231ps zmm13, zmm29, [rdx + 3392]
-    vfmadd231ps zmm12, zmm30, [rdx + 3456]
-    vfmadd231ps zmm13, zmm31, [rdx + 3520]
-    vfmadd231ps zmm14, zmm24, [rdx + 3584]
-    vfmadd231ps zmm15, zmm25, [rdx + 3648]
-    vfmadd231ps zmm14, zmm26, [rdx + 3712]
-    vfmadd231ps zmm15, zmm27, [rdx + 3776]
-    vfmadd231ps zmm14, zmm28, [rdx + 3840]
-    vfmadd231ps zmm15, zmm29, [rdx + 3904]
-    vfmadd231ps zmm14, zmm30, [rdx + 3968]
-    vfmadd231ps zmm15, zmm31, [rdx + 4032]
-    ; [acc0 + acc1 | acc2 + acc3] per position
-    vaddps  zmm0, zmm0, zmm1
-    vaddps  zmm2, zmm2, zmm3
-    vaddps  zmm4, zmm4, zmm5
-    vaddps  zmm6, zmm6, zmm7
-    vaddps  zmm8, zmm8, zmm9
-    vaddps  zmm10, zmm10, zmm11
-    vaddps  zmm12, zmm12, zmm13
-    vaddps  zmm14, zmm14, zmm15
-    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
-    vshuff64x2 zmm16, zmm0, zmm2, 0x44
-    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
-    vaddps  zmm18, zmm16, zmm17
-    vshuff64x2 zmm16, zmm4, zmm6, 0x44
-    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
-    vaddps  zmm19, zmm16, zmm17
-    vshuff64x2 zmm16, zmm8, zmm10, 0x44
-    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
-    vaddps  zmm20, zmm16, zmm17
-    vshuff64x2 zmm16, zmm12, zmm14, 0x44
-    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
-    vaddps  zmm21, zmm16, zmm17
-    ; u = low half + high half of s, four positions per register
-    vshuff64x2 zmm16, zmm18, zmm19, 0x88
-    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
-    vaddps  zmm22, zmm16, zmm17
-    vshuff64x2 zmm16, zmm20, zmm21, 0x88
-    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
-    vaddps  zmm23, zmm16, zmm17
-    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
-    vshufps zmm16, zmm22, zmm23, 0x88
-    vshufps zmm17, zmm22, zmm23, 0xDD
-    vaddps  zmm16, zmm16, zmm17
-    vshufps zmm17, zmm16, zmm16, 0x88
-    vshufps zmm18, zmm16, zmm16, 0xDD
-    vaddps  zmm17, zmm17, zmm18
-    vmovdqu32 zmm18, [rel gbz_perm]
-    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
-    vmulps  ymm17, ymm17, [r10]{1to8}
-    mov     r8, rcx
-    sub     r8, rax
-    cmp     r8, 8
-    jb      .part
-    vmovups [rsi + rax * 4], ymm17
-    add     rax, 8
-    add     rdx, 4096
-    cmp     rax, rcx
-    jb      .g8
-    vzeroupper
-    ret
-.part:
-    mov     r9, rcx
-    mov     ecx, r8d
-    mov     r8d, 1
-    shl     r8d, cl
-    dec     r8d
-    kmovw   k1, r8d
-    vmovups [rsi + rax * 4]{k1}, ymm17
-    mov     rcx, r9
-    vzeroupper
-    ret
+    GBZ_SC  4
 
 ; void gbz_v2 / gbz_v4(float *out_a, float *out_b, const float *p_a,
 ;                      const float *p_b, const float *v, uint64 n,
@@ -9587,219 +9408,89 @@ gbz_sc4:
 ; out_b (rsi != 0) the same for t < n + extra, fused multiply-adds over t
 ; ascending from the outputs (first = 0) or from 0 (first = 1); V rows
 ; float32, head_dim apart.
+%macro GBZ_EACH 2+                       ; the macro %2 for each register gz_i of a head's %1
+%assign gz_i 0
+%rep %1
+    %2
+%assign gz_i gz_i + 1
+%endrep
+%endmacro
+%macro GBZ_LD 2                          ; from zmm%1 on (0: out_a, 8: out_b), pointer
+%assign gz_r %1 + gz_i
+    vmovups zmm%[gz_r], [%2 + gz_i * 64]
+%endmacro
+%macro GBZ_ST 2
+%assign gz_r %1 + gz_i
+    vmovups [%2 + gz_i * 64], zmm%[gz_r]
+%endmacro
+%macro GBZ_FMA 2
+%assign gz_r %1 + gz_i
+    vfmadd231ps zmm%[gz_r], %2, [rdx + gz_i * 64]
+%endmacro
+%macro GBZ_BOTH 0
+%assign gz_r 8 + gz_i
+    vmovups zmm18, [rdx + gz_i * 64]
+    vfmadd231ps zmm%[gz_i], zmm16, zmm18
+    vfmadd231ps zmm%[gz_r], zmm17, zmm18
+%endmacro
+%macro GBZ_ZERO 0
+%assign gz_r 8 + gz_i
+    vpxord  zmm%[gz_i], zmm%[gz_i], zmm%[gz_i]
+    vpxord  zmm%[gz_r], zmm%[gz_r], zmm%[gz_r]
+%endmacro
+%macro GBZ_V 1                           ; registers of a head: 4 (gbz_v2), 8 (gbz_v4)
+    test    r11, r11
+    jz      .load
+    GBZ_EACH %1, GBZ_ZERO
+    jmp     .go
+.load:
+    GBZ_EACH %1, GBZ_LD 0, rdi
+    test    rsi, rsi
+    jz      .go
+    GBZ_EACH %1, GBZ_LD 8, rsi
+.go:
+    xor     eax, eax
+    test    rsi, rsi
+    jz      .one
+.two:
+    cmp     rax, rcx
+    jae     .two_done
+    vbroadcastss zmm16, [r8 + rax * 4]
+    vbroadcastss zmm17, [r9 + rax * 4]
+    GBZ_EACH %1, GBZ_BOTH
+    add     rdx, %1 * 64
+    inc     rax
+    jmp     .two
+.two_done:
+    add     rcx, r10
+.btail:
+    cmp     rax, rcx
+    jae     .store2
+    vbroadcastss zmm17, [r9 + rax * 4]
+    GBZ_EACH %1, GBZ_FMA 8, zmm17
+    add     rdx, %1 * 64
+    inc     rax
+    jmp     .btail
+.store2:
+    GBZ_EACH %1, GBZ_ST 8, rsi
+    jmp     .store1
+.one:
+    cmp     rax, rcx
+    jae     .store1
+    vbroadcastss zmm16, [r8 + rax * 4]
+    GBZ_EACH %1, GBZ_FMA 0, zmm16
+    add     rdx, %1 * 64
+    inc     rax
+    jmp     .one
+.store1:
+    GBZ_EACH %1, GBZ_ST 0, rdi
+    vzeroupper
+    ret
+%endmacro
 gbz_v2:
-    test    r11, r11
-    jz      .load
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm11, zmm11, zmm11
-    jmp     .go
-.load:
-    vmovups zmm0, [rdi + 0]
-    vmovups zmm1, [rdi + 64]
-    vmovups zmm2, [rdi + 128]
-    vmovups zmm3, [rdi + 192]
-    test    rsi, rsi
-    jz      .go
-    vmovups zmm8, [rsi + 0]
-    vmovups zmm9, [rsi + 64]
-    vmovups zmm10, [rsi + 128]
-    vmovups zmm11, [rsi + 192]
-.go:
-    xor     eax, eax
-    test    rsi, rsi
-    jz      .one
-.two:
-    cmp     rax, rcx
-    jae     .two_done
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vmovups zmm18, [rdx + 0]
-    vfmadd231ps zmm0, zmm16, zmm18
-    vfmadd231ps zmm8, zmm17, zmm18
-    vmovups zmm18, [rdx + 64]
-    vfmadd231ps zmm1, zmm16, zmm18
-    vfmadd231ps zmm9, zmm17, zmm18
-    vmovups zmm18, [rdx + 128]
-    vfmadd231ps zmm2, zmm16, zmm18
-    vfmadd231ps zmm10, zmm17, zmm18
-    vmovups zmm18, [rdx + 192]
-    vfmadd231ps zmm3, zmm16, zmm18
-    vfmadd231ps zmm11, zmm17, zmm18
-    add     rdx, 256
-    inc     rax
-    jmp     .two
-.two_done:
-    add     rcx, r10
-.btail:
-    cmp     rax, rcx
-    jae     .store2
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vfmadd231ps zmm8, zmm17, [rdx + 0]
-    vfmadd231ps zmm9, zmm17, [rdx + 64]
-    vfmadd231ps zmm10, zmm17, [rdx + 128]
-    vfmadd231ps zmm11, zmm17, [rdx + 192]
-    add     rdx, 256
-    inc     rax
-    jmp     .btail
-.store2:
-    vmovups [rsi + 0], zmm8
-    vmovups [rsi + 64], zmm9
-    vmovups [rsi + 128], zmm10
-    vmovups [rsi + 192], zmm11
-    jmp     .store1
-.one:
-    cmp     rax, rcx
-    jae     .store1
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vfmadd231ps zmm0, zmm16, [rdx + 0]
-    vfmadd231ps zmm1, zmm16, [rdx + 64]
-    vfmadd231ps zmm2, zmm16, [rdx + 128]
-    vfmadd231ps zmm3, zmm16, [rdx + 192]
-    add     rdx, 256
-    inc     rax
-    jmp     .one
-.store1:
-    vmovups [rdi + 0], zmm0
-    vmovups [rdi + 64], zmm1
-    vmovups [rdi + 128], zmm2
-    vmovups [rdi + 192], zmm3
-    vzeroupper
-    ret
-
+    GBZ_V   4
 gbz_v4:
-    test    r11, r11
-    jz      .load
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm11, zmm11, zmm11
-    vpxord  zmm4, zmm4, zmm4
-    vpxord  zmm12, zmm12, zmm12
-    vpxord  zmm5, zmm5, zmm5
-    vpxord  zmm13, zmm13, zmm13
-    vpxord  zmm6, zmm6, zmm6
-    vpxord  zmm14, zmm14, zmm14
-    vpxord  zmm7, zmm7, zmm7
-    vpxord  zmm15, zmm15, zmm15
-    jmp     .go
-.load:
-    vmovups zmm0, [rdi + 0]
-    vmovups zmm1, [rdi + 64]
-    vmovups zmm2, [rdi + 128]
-    vmovups zmm3, [rdi + 192]
-    vmovups zmm4, [rdi + 256]
-    vmovups zmm5, [rdi + 320]
-    vmovups zmm6, [rdi + 384]
-    vmovups zmm7, [rdi + 448]
-    test    rsi, rsi
-    jz      .go
-    vmovups zmm8, [rsi + 0]
-    vmovups zmm9, [rsi + 64]
-    vmovups zmm10, [rsi + 128]
-    vmovups zmm11, [rsi + 192]
-    vmovups zmm12, [rsi + 256]
-    vmovups zmm13, [rsi + 320]
-    vmovups zmm14, [rsi + 384]
-    vmovups zmm15, [rsi + 448]
-.go:
-    xor     eax, eax
-    test    rsi, rsi
-    jz      .one
-.two:
-    cmp     rax, rcx
-    jae     .two_done
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vmovups zmm18, [rdx + 0]
-    vfmadd231ps zmm0, zmm16, zmm18
-    vfmadd231ps zmm8, zmm17, zmm18
-    vmovups zmm18, [rdx + 64]
-    vfmadd231ps zmm1, zmm16, zmm18
-    vfmadd231ps zmm9, zmm17, zmm18
-    vmovups zmm18, [rdx + 128]
-    vfmadd231ps zmm2, zmm16, zmm18
-    vfmadd231ps zmm10, zmm17, zmm18
-    vmovups zmm18, [rdx + 192]
-    vfmadd231ps zmm3, zmm16, zmm18
-    vfmadd231ps zmm11, zmm17, zmm18
-    vmovups zmm18, [rdx + 256]
-    vfmadd231ps zmm4, zmm16, zmm18
-    vfmadd231ps zmm12, zmm17, zmm18
-    vmovups zmm18, [rdx + 320]
-    vfmadd231ps zmm5, zmm16, zmm18
-    vfmadd231ps zmm13, zmm17, zmm18
-    vmovups zmm18, [rdx + 384]
-    vfmadd231ps zmm6, zmm16, zmm18
-    vfmadd231ps zmm14, zmm17, zmm18
-    vmovups zmm18, [rdx + 448]
-    vfmadd231ps zmm7, zmm16, zmm18
-    vfmadd231ps zmm15, zmm17, zmm18
-    add     rdx, 512
-    inc     rax
-    jmp     .two
-.two_done:
-    add     rcx, r10
-.btail:
-    cmp     rax, rcx
-    jae     .store2
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vfmadd231ps zmm8, zmm17, [rdx + 0]
-    vfmadd231ps zmm9, zmm17, [rdx + 64]
-    vfmadd231ps zmm10, zmm17, [rdx + 128]
-    vfmadd231ps zmm11, zmm17, [rdx + 192]
-    vfmadd231ps zmm12, zmm17, [rdx + 256]
-    vfmadd231ps zmm13, zmm17, [rdx + 320]
-    vfmadd231ps zmm14, zmm17, [rdx + 384]
-    vfmadd231ps zmm15, zmm17, [rdx + 448]
-    add     rdx, 512
-    inc     rax
-    jmp     .btail
-.store2:
-    vmovups [rsi + 0], zmm8
-    vmovups [rsi + 64], zmm9
-    vmovups [rsi + 128], zmm10
-    vmovups [rsi + 192], zmm11
-    vmovups [rsi + 256], zmm12
-    vmovups [rsi + 320], zmm13
-    vmovups [rsi + 384], zmm14
-    vmovups [rsi + 448], zmm15
-    jmp     .store1
-.one:
-    cmp     rax, rcx
-    jae     .store1
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vfmadd231ps zmm0, zmm16, [rdx + 0]
-    vfmadd231ps zmm1, zmm16, [rdx + 64]
-    vfmadd231ps zmm2, zmm16, [rdx + 128]
-    vfmadd231ps zmm3, zmm16, [rdx + 192]
-    vfmadd231ps zmm4, zmm16, [rdx + 256]
-    vfmadd231ps zmm5, zmm16, [rdx + 320]
-    vfmadd231ps zmm6, zmm16, [rdx + 384]
-    vfmadd231ps zmm7, zmm16, [rdx + 448]
-    add     rdx, 512
-    inc     rax
-    jmp     .one
-.store1:
-    vmovups [rdi + 0], zmm0
-    vmovups [rdi + 64], zmm1
-    vmovups [rdi + 128], zmm2
-    vmovups [rdi + 192], zmm3
-    vmovups [rdi + 256], zmm4
-    vmovups [rdi + 320], zmm5
-    vmovups [rdi + 384], zmm6
-    vmovups [rdi + 448], zmm7
-    vzeroupper
-    ret
+    GBZ_V   8
 
 
 ; uint32 gbz_detect(): 1 where the CPU and the OS give AVX-512 F and VL
@@ -9872,10 +9563,11 @@ gbz_on:
 ;   Gemma 4 (g_gm_on 1) isn't sized then.
 ; - The longest (-c auto, g_ctx_auto): what fits in 3/4 of mem_avail less
 ;   CTX_SPARE, with a cache for each request that this model runs at once and
-;   the attention scratch of a prompt chunk counted too. The rest is for what
-;   the engine still allocates, the server's answers and the others on the
-;   machine. A model file that is mapped, not read, comes off first. Never less
-;   than CTX_PLAIN as far as -c CTX_PLAIN would have given it, nor than
+;   the attention scratch of a prompt chunk and the copies of a running state
+;   (g_mem_copies) counted too. The rest is for what the engine still
+;   allocates, the server's answers and the others on the machine. A model
+;   file that is mapped, not read, comes off first. Never less than CTX_PLAIN
+;   as far as -c CTX_PLAIN would have given it, nor than
 ;   --ctx-least, whatever the memory. No more than that where a mapping counts
 ;   as memory at once (vm.overcommit_memory 2) or the memory isn't known.
 ; -> rax = 0, or the error line: the recurrent state alone is more than there
@@ -10046,7 +9738,7 @@ one_at_a_time:
 ; kv_fits(rbx = context, r12 = bytes, r13 = caches, r15 = 1: the attention scratch of a prompt chunk
 ; counts too) -> rax = the positions whose KV cache (K and V of every layer with one) fits, -1 for a
 ; model without one; CF = 1: the recurrent state (one an engine, g_mem_share engines) alone is more.
-; That and what Qwen4's indexer keeps come off first. Clobbers rcx, rdx, rdi, r12.
+; That, with r15 = 1 its g_mem_copies copies, and what Qwen4's indexer keeps come off first. Clobbers rcx, rdx, rdi, r12.
 kv_fits:
     xor     eax, eax                    ; the recurrent state and its conv history
 %ifdef QWEN35
@@ -10071,6 +9763,12 @@ kv_fits:
 %endif
     cmp     r12, rax
     jb      .r                          ; (CF)
+    test    r15d, r15d
+    jz      .one_st                     ; (-c auto: with the copies of it)
+    mov     rcx, [rel g_mem_copies]
+    inc     rcx
+    imul    rax, rcx
+.one_st:
     imul    rax, [rel g_mem_share]
     sub     r12, rax
     jae     .st_ok
@@ -11216,6 +10914,7 @@ g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_T
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
 g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_share: resq 1                     ; ctx_mem_cap: engines that share the memory (--mem-share)
+g_mem_copies: resq 1                    ; and the copies of its running state that each of them may keep
 g_kv_raw: resq 1                        ; 1: the next mapping needs no zeros (the no-OS image's linux_abi.asm)
 g_ctx_auto: resq 1                      ; ctx_mem_cap: the longest context that the memory allows (-c auto)
 g_ctx_least: resq 1                     ; and at least so many tokens, whatever the memory (--ctx-least), or 0

@@ -1833,6 +1833,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `image-diff.py A B`, `image-diff.py --raw A.img B.img` | two builds of an image compared file by file (sha256), with their labels and config; `--expect-same` files must be identical (the dry run's comparison) |
 | `check-guide.py` | whether the release publishes every image that [ATTESTED-GPU.md](ATTESTED-GPU.md) names: from its settings, and with `--images` in the list built into `tie` |
 | `check-release.sh [vVERSION]`, `repository.json` | the description and topics GitHub should show, against the live ones, and the version's entry in `CHANGELOG.md` ([Before the tag](#before-the-tag)) |
+| `check-green.py COMMIT` | whether GitHub's checks are green on exactly this commit, and whether all jobs ran on it ([Before the tag](#before-the-tag)) |
 | `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
 
 One row by hand, in order:
@@ -1886,8 +1887,19 @@ The release workflow checks 1, 2 and 3, and
 and stops the release, before anything is built, if one is missing.  Nothing
 checks the others.
 
+It also stops a tag whose commit isn't tested (`scripts/dist/check-green.py`): CI,
+Bare metal, Models, Worker, Exact contract and Known holes have run on exactly
+this commit, and the newest run of each workflow on it is green and over.  The
+reasons are in the plan job's log and summary.  Two things it only says there,
+and goes on: that the GPU or Suites workflow didn't run on this commit, with the
+result of its last run on main, and that no run of all jobs is known
+([TESTING.md](TESTING.md)).  A security fix doesn't have to wait for that one.  Ask
+it before the tag: `GH_REPO=OWNER/NAME python3 scripts/dist/check-green.py COMMIT`.
+
 1. **Changelog.**  `CHANGELOG.md` has the version's entry,
-   `## vVERSION (Month D, YYYY)`, with text under it.
+   `## vVERSION (Month D, YYYY)`, with text under it, and `changelog.d/` has
+   none left.  `python3 scripts/changelog.py fold vVERSION "Month D, YYYY"`
+   makes the one from the other.
 2. **Description and topics on GitHub.**  `scripts/dist/repository.json` still
    describes TIE, and GitHub shows the same.  `GH_REPO=OWNER/NAME sh
    scripts/dist/check-release.sh vVERSION` runs both checks and prints the

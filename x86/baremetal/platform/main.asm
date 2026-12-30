@@ -17,7 +17,7 @@ extern con_readline, g_power_console
 %define LINE_MAX        4096
 %define NO_NET_EXIT     4               ; [exit 4]: no network
 
-extern tcp_cap_note
+extern tcp_cap_note, keep_note
 extern net_start, http_serve, md_token, power_poll, power_expired
 extern kputs, kputu, kputx, kwrite, kputc, plat_exit, plat_ncpus, plat_mem_total
 extern g_mem_used, g_mem_want
@@ -280,6 +280,7 @@ plat_main:
 %endif
     call    prot_gate
     call    tcp_cap_note                ; the TCP per-peer cap (tcp.asm)
+    call    keep_note                   ; for whom prompts are kept (keep.asm)
 %ifdef BM_PROMPT
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
 %endif

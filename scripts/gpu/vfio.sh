@@ -11,6 +11,9 @@
 # sm70 and the sm120 kernels and takes the card's), an ordinary static
 # executable that needs only /dev/nvidiactl, /dev/nvidia-uvm and /dev/nvidiaN.
 # HOPPER=1: with the sm90 kernels too, for a test on an H100 or H200 (bm.sh).
+# MODEL=FILE.gguf or MODEL=row:NAME (nvidia-linux): with what that model, or that row
+# of scripts/dist/models.tsv, can reach and no other model's code (scripts/gpu/cut.py).
+# Without it the program runs every model.
 # Or nvidia-cc: the engine for a Blackwell in confidential mode, which drives
 # no GPU itself: it runs under the Go program that owns the card
 # (server/cmd/tie-gpu-cc, which carries it; docs/GPU-CC.md).
@@ -53,8 +56,10 @@ sha() {
 }
 # the engine's front end alone (gpu/vfio/front_test.py's program: prompts as
 # token ids, no GPU)
-nasm -Werror -f elf64 -I"$top/gpu/bm/" "$top/gpu/bm/linux/front.asm" -o "$out/front.o"
-ld -static -z noexecstack -o "$out/front" "$out/front.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o"
+if [ -f "$bmo/front_base.o" ] && [ -f "$bmo/front_q35.o" ]; then	# (a program for one model has one of them)
+	nasm -Werror -f elf64 -I"$top/gpu/bm/" "$top/gpu/bm/linux/front.asm" -o "$out/front.o"
+	ld -static -z noexecstack -o "$out/front" "$out/front.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o"
+fi
 if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 	for m in plat worker; do
 		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
@@ -66,8 +71,15 @@ if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 		drivers="$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $bmo/nvrm_v70.o $bmo/nvrm_v120.o $bmo/arch.o"
 		[ "${HOPPER:-0}" = 0 ] || drivers="$drivers $bmo/nvrm_v90.o"
 	fi
-	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/jgram.o" "$bmo/family.o" \
+	ld -static -nostdlib -s --gc-sections -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo"/front_*.o "$bmo/math.o" "$bmo/jgram.o" "$bmo/family.o" \
 		$drivers
+	if [ "$dir" = linux ]; then	# the finished file has nothing of what the cut took out; the other cards' runtimes are their own
+		other=$bmo/cut120/tops.elf
+		[ ! -f "$bmo/tops70.blob" ] || other="$other $top/build/gpu/ops_sm70/tops.elf"
+		[ "${HOPPER:-0}" = 0 ] || other="$other $bmo/cut90/tops.elf"
+		[ ! -f "$bmo/q35.elf" ] || other="$other $bmo/q35.elf"
+		python3 "$top/scripts/gpu/cut.py" check "$top/build/gpu/ops" "$bmo/cut" "$out/tie-gpu" "$bmo"/front_*.o "$bmo/math.o" "$bmo/jgram.o" $other
+	fi
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
 fi

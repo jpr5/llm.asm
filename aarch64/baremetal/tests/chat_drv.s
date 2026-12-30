@@ -56,6 +56,11 @@ _start:
         b       4b
 5:      CT_ADDR x1, head
         ldr     x9, [x19, #CR_SEGS]
+        ldr     w10, [x19, #CR_FLAGS]
+        tbz     w10, #4, 51f                    // CRF_SPLIT
+        ldr     x10, [x19, #CR_SPLITN]
+        orr     x9, x9, x10, lsl #32
+51:
         stp     x0, x9, [x1]
         str     x23, [x1, #16]
         mov     x2, #24

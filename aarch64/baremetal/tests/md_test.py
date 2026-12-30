@@ -17,7 +17,7 @@ and attest_open=, the same way, whether the evidence needs the token.
     md_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
     md_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
 """
-import argparse, base64, http.client, http.server, os, socket, sys, threading, time
+import argparse, base64, http.client, http.server, json, os, socket, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bm_test
@@ -248,6 +248,18 @@ TCP_CASES = [
      ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
     ("open_cfg", "metadata=gcp\nattest_open=1\n", b"TIE_TOKEN=tok-1\n",
      ["http: GET /v1/attestation needs no token"], "16", b"ready\n", None),
+    ("keep_userdata_key", "metadata=aws\n", b"TIE_TOKEN=tok-1\nTIE_PROMPT_CACHE=key \r\n",
+     ["kept prompts: key (TIE_PROMPT_CACHE in the user data)"], "16", b"ready\n", "kept key"),
+    ("keep_userdata_off", "metadata=gcp\nprompt_cache=key\n", b"TIE_TOKEN=tok-1\nTIE_PROMPT_CACHE=off\n",
+     ["kept prompts: off (TIE_PROMPT_CACHE in the user data)"], "16", b"ready\n", "kept off"),
+    ("keep_userdata_looser", "metadata=aws\nprompt_cache=key\n", b"TIE_TOKEN=tok-1\nTIE_PROMPT_CACHE=token\n",
+     ["kept prompts: TIE_PROMPT_CACHE in the user data is less strict than LLM.CFG: ignored",
+      "kept prompts: key (prompt_cache= in LLM.CFG)"], "16", b"ready\n", "kept key"),
+    ("keep_userdata_unclear", "metadata=gcp\n", b"TIE_TOKEN=tok-1\nTIE_PROMPT_CACHE=Key\n",
+     ["kept prompts: TIE_PROMPT_CACHE in the user data is not token, key or off: taken as off",
+      "kept prompts: off (TIE_PROMPT_CACHE in the user data)"], "16", b"ready\n", "kept off"),
+    ("keep_no_line", "metadata=aws\n", b"TIE_TOKEN=tok-1\n",
+     ["kept prompts: token (the default)"], "16", b"ready\n", "kept token"),
     ("tcp_cfg_invalid", "tcp_peer_conns=0\n", None,
      ["tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept",
       "tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
@@ -300,6 +312,12 @@ def run_tcp(args, mport, case):
         if behave == "closed":
             check(b"needs no token" not in m.serial() and get(port, "/v1/attestation") == 401,
                   "the evidence needs the token")
+        elif str(behave).startswith("kept "):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            c.request("GET", "/v1/models", headers={"Authorization": "Bearer tok-1"})
+            got = json.loads(c.getresponse().read())["data"][0].get("prompt_cache")
+            c.close()
+            check("kept %s" % got == behave, "/v1/models: prompt_cache %r" % got)
         elif behave is not None:
             n = 12 if behave == "off" else behave
             for _ in range(n):                  # connections that send nothing (the

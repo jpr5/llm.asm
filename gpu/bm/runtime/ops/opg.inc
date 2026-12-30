@@ -90,7 +90,7 @@
 ; value for all layers that value, for both),
 ; serves(OP) (1 when the pack has a row for OP in this run's mode on this GPU, whatever the
 ; shapes, else 0: a graph can take one op for several where a kernel for them all has run),
-; has(T), rows(T), cols(T), f32(E), u32(E),
+; has(T), rows(T), cols(T), typeof(T) (the file's GGML type; Metal alone), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
 ; rounded once), ring(W) (the rows a cache needs that is read through a sliding
 ; window of W positions: W - 1 and a prompt chunk's, up to a power of two;
@@ -155,6 +155,10 @@
 %define OPG_KK__add     1
 %define OPG_KO__ldy     44
 %define OPG_KK__ldy     1
+; exact mode's rows of a product on Metal, which reads the file in place: 1 (the call says it), + 2 the Q6_K matrices as their
+; Q8_0 rows, + 4 the Q4_K ones; none: Qwen3's rule (gpu/metal/prog.s xcv_flag)
+%define OPG_KO_matmul_xcv 160
+%define OPG_KK_matmul_xcv 1
 ; the call's rows, when they are not the graph's (after the weights)
 %define OPG_KO__rows    300
 %define OPG_KK__rows    1
@@ -1046,6 +1050,8 @@ OPG_HCKEYS hc_cat
   OPG_XTENS 7
  %elifidn OPG_W, cols
   OPG_XTENS 8
+ %elifidn OPG_W, typeof
+  OPG_XTENS 0x2A
  %elifidn OPG_W, f32
   OPG_XFUN 3
  %elifidn OPG_W, u32
@@ -1095,6 +1101,13 @@ OPG_HCKEYS hc_cat
  %assign OPG_X OPG_X + 5
  OPG_VPUSH 0
 %endmacro
+
+; types that Metal's pack has kernels for beside those of sm86's: 'types q4_k metal_too(q5_k)'
+%ifdef METAL
+ %define metal_too(x) x
+%else
+ %define metal_too(x)
+%endif
 
 %define OPG_ID_norm_mix 39              ; (the ops that serves(op) can ask for)
 %define OPG_ID_lane 40                  ; (... a row that no call takes: this file's branches ran side by side on such a card)

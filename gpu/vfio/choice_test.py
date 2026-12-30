@@ -17,7 +17,7 @@ and mode (exact, fast; Gemma 4: fast):
   receipts  tie replay (make tie) on the GPU server and on the CPU server, of either one's receipt: MATCH
   plain     a greedy request without any of the three never copies logits to the host
             (and when they do not come, the answer is an error)
-  tools     (Qwen3, Qwen3.5, gpt-oss) the same for requests with tools; every finished call names a function of the request, and its
+  tools     (files with a form for calls, or TIE's own) the same for requests with tools; every finished call names a function of the request, and its
             arguments parse and have what the function asks for
   refused   the CPU engine's status and words: schemas out of the subset, too deep, too large, that only refer to
             themselves, that nothing satisfies; a bias or a count out of range.  The next request is answered
@@ -378,7 +378,7 @@ def gist(answer):
 
 
 def plain(text):
-    # (a GPU's server also says how much of the prompt it had kept)
+    """an answer without its ids and time, and without how much of the prompt was kept"""
     return re.sub(r'"id":"(chatcmpl-|call_)[0-9a-f]+"|"created":\d+|,"prompt_tokens_details":\{"cached_tokens":\d+\}', "", text)
 
 
@@ -524,7 +524,8 @@ def token_id(path, text):
 
 def tool_frames(forms):
     form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>"), "muse": (J.form_muse, b"<|eom|>"), "gemma": (J.form_gemma, b"<|tool_call>"),
-                 "lightning": (functools.partial(J.form_xml, family="nemotron"), b"<tool_call>")}[forms]
+                 "lightning": (functools.partial(J.form_xml, family="nemotron"), b"<tool_call>"), "granite3": (J.form_list, b"<|tool_call|>"),
+                 "own": (functools.partial(J.form_list, call=None, tail=b"</tool_call>"), b"<|im_end|>")}[forms]
     fs = [(b"f", b'{"type":"object","properties":{"a":{"type":"integer","maximum":9}},"required":["a"]}', 0), (b"g", b'{"type":"object","x":1}', 0)]
     p = form(fs, "required", 1, 0)
     out = [("a token by its name", named(tok, extra=grammar(1), flags=G)), ("two", named(tok, tok, extra=grammar(1), flags=G)), ("a token that isn't there", named(b"<nothing>")),
@@ -636,7 +637,8 @@ def main():
             with open(m, "rb") as f:                                        # (a token of its own, not a text in the template)
                 head24 = f.read(1 << 24)
             calls, gemma = (struct.pack("<Q", len(t)) + t in head24 for t in (b"<tool_call>", b"<|tool_call>"))
-            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else "gemma" if gemma and b"gemma4" in head else "lightning" if calls and b"nemotron_h_moe" in head else None
+            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else "gemma" if gemma and b"gemma4" in head else "lightning" if calls and b"nemotron_h_moe" in head else \
+                "granite3" if struct.pack("<Q", 13) + b"<|tool_call|>" in head24 and b"granite" in head else "own" if b"named SmolLM" in head24 else None
             tooled = forms is not None
             # random weights never end a message of Muse Glimmer's by themselves, and so never get to a call
             ends = {str(token_id(m, b"<|eom|>")): 100} if forms == "muse" and not a.card else {}
@@ -708,7 +710,7 @@ def main():
                         q = dict({"seed": 3, "messages": [U("Give me " + what)]}, **q)
                         if mode == "--exact":
                             q["receipt"] = True
-                        if forms == "gemma" and q.pop("think", None):       # (it can't be turned on there)
+                        if forms in ("gemma", "granite3", "own") and q.pop("think", None):       # (it can't be turned on there)
                             continue
                         if forms == "lightning":                            # (it's on there; random weights never end their thoughts)
                             q.setdefault("think", False)
@@ -743,7 +745,7 @@ def main():
                         s, t = gpu.post(json.dumps({"messages": [U("Hi")], "max_tokens": 5, "response_format": JSON}).encode())    # (the file has no row for it)
                         check("%s: logits that do not come out of the card's memory: an error" % name, s >= 500 and "choices" not in t, "%d %s" % (s, t.strip()[:110]))
                     after = {"messages": [U("and now")], "max_tokens": 12, "temperature": 0.6, "seed": 2, "response_format": rf(TREE)}
-                    for what, q in REFUSED + (TOOLS_REFUSED if tooled else [("tools for a model without them", {"tools": [NOW]})]):
+                    for what, q in REFUSED + (TOOLS_REFUSED if tooled else [("tools for a file without a token for them", {"tools": [NOW]})]):
                         msg = {"messages": [U("a")], "max_tokens": 4, "seed": 1}
                         body = (json.dumps(msg)[:-1] + "," + q + "}").encode() if isinstance(q, str) else dict(q, **msg)
                         t0 = time.time()
@@ -783,7 +785,7 @@ def main():
                         off.append((what, c[-1], g[-1]))
                 check("%s: %d frames, whole and damaged%s: the CPU engine's answers" % (os.path.basename(m), len(frames), how), not off, "" if not off else repr(off[:3])[:900])
                 if forms:
-                    pairs = quoted_pairs({"qwen3": b"<tool_call>", "xml": b"<tool_call>", "harmony": b"<|call|>", "muse": b"<|eom|>", "gemma": b'<|"|>', "lightning": b"<tool_call>"}[forms])
+                    pairs = quoted_pairs({"qwen3": b"<tool_call>", "xml": b"<tool_call>", "harmony": b"<|call|>", "muse": b"<|eom|>", "gemma": b'<|"|>', "lightning": b"<tool_call>", "granite3": b"<|tool_call|>", "own": b"<|im_end|>"}[forms])
                     good = 0
                     for x, y in pairs:                                      # (greedy, and so in the null GPU's own way: each with itself; the ids are the same on both)
                         ids = []

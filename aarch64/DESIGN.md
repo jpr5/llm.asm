@@ -48,7 +48,7 @@ and low 64 bits of v8-v15):
     aarch64/transformer.s   <- shared/transformer.asm
     aarch64/main.s          <- 01-qwen3-inference/main.asm
     aarch64/pretok.s        <- shared/pretok.asm (pre-tokenizer)
-    aarch64/unicode.inc     <- shared/unicode.inc (generated class tables, pretok.s)
+    shared/unicode.inc      generated class tables, for both architectures (pretok.s)
     aarch64/test_math.s     <- 01-qwen3-inference/test_math.asm
     aarch64/loader.s        streaming model loader (.asmbin, GGUF through gguf.s)
     aarch64/gguf.s          GGUF container for the loader
@@ -3539,7 +3539,7 @@ a front end's optional feature word after it) never coincide.
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT, bit 7 OWNER (NVIDIA container only); other bits must be 0 |
+| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT, bit 7 OWNER (an engine whose READY has feature bit 1); other bits must be 0 |
 | 4 | u32 | max_tokens, 0..8192 |
 | 8 | f32 | temperature, 0..100 (0 = greedy) |
 | 12 | f32 | top_p, (0, 1] |
@@ -3632,6 +3632,34 @@ other bytes, the slot starts empty, as after RESET alone, and nothing says that
 something was there. The server makes the 32 bytes (`server/keep.go`); the engine only
 compares them. The answer's bytes are the same with and without
 ([docs/GPU-OPS.md](../docs/GPU-OPS.md#a-prompt-that-begins-like-the-last-one)).
+
+The CPU engines (`kp_*` in `aarch64/main.s` and `01-qwen3-inference/main.asm`) know it when they are started
+with `--slots`, one slot included. A model whose tokens leave more behind than rows of the KV cache
+(`state_bytes` isn't 0: Qwen3.5, Qwen4, the Mamba-2 hybrids and Inkling 2) goes on from copies of its state, below.
+
+- A record a slot: the owner, the prompt's token ids, and how many of them are in the slot's cache. The rows stay
+  when the request ends (without an owner they go, as before). The next request compares owner and ids,
+  and its reading starts at the last multiple of 128 tokens before the first one that differs.
+- Kept are tokens that were read as a prompt, not generated ones: exact mode generates with the Q6_K rows of a
+  Q4_K_M file and reads prompts with the Q8_0 rows made of them, so the rows in the cache would be others, and in fast mode a token read alone gives other bits than in a chunk. Nor the prompt's
+  last token: the next request needs its logits.
+- Why a multiple of 128: in fast mode a Q4_K chunk doesn't give the bytes of one pass a token, so its chunks have to be those of
+  a prompt read whole. Exact mode could go on from any token, but then whoever has the server's token could find out
+  somebody else's prompt one token after the other; so they have to guess 128 at once.
+- With another owner, with none, and before a SCORE, POINT or SPEC, which write over the cache, the pages are given back (`madvise`).
+- A request cancelled in its prompt leaves what was read of it. One whose logits weren't finite leaves nothing.
+- With one slot nothing is fed after an answer with an owner (without one the turn's end is, for a chat that goes on without RESET).
+- Tests: `aarch64/tests/keep_test.py` (`make test-keep-a64`, `test-keep-x86`).
+
+A recurrent state is one block for all positions, not a row for each, so there is nothing to cut. `keep_state.inc` (here and in `shared/`; Macs
+use this one) keeps copies of it, which `state_copy` makes while a prompt with an owner is read, and a request goes on from the last
+one before the place where the two prompts part. The KV rows of the full-attention layers are used as they are.
+
+- Four at most (`KC_MAX`), at multiples of 128 tokens alone: the last two before the prompt's end, the last one before the place where
+  it parted from the prompt before, and the last one in its first message (up to the first `eos1`). One that isn't wanted any more
+  makes room, the one nearest to the start first.
+- The copies behind the place where two prompts part are dropped; with another owner all are, and their memory is unmapped.
+- These models run one sequence, so there is one set. `-c auto` counts it (`g_mem_copies`); without memory for it nothing is copied and prompts are read whole.
 
 **NOTES** (type `0x8B`; for a grammar of kind 3, before the first token, and
 only if there is something to say): text, a line each, `tool N: schema/<path>:
@@ -3811,10 +3839,9 @@ case it says how many it has. Without the flag nothing changes.
 
 - READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
   slots. An engine without slots (the x86 AVX1 and Qwen3.5 builds, a Q4
-  model) reports 1. With more than one slot the ARM
-  engine adds a feature word (44 or 84 bytes): bit 0 set, SCORE and POINT
-  run in a slot beside the others (below); other bits 0. The x86 engine
-  sends no feature word. The NVIDIA container's engine sends both u32, also without
+  model) reports 1. A feature word follows where it isn't 0 (44, 72 or 84 bytes):
+  bit 0, with more than one slot, SCORE and POINT
+  run in a slot beside the others (below); bit 1, the engine knows OWNER. The NVIDIA container's engine sends both u32, also without
   `--slots`, with bit 1: it knows OWNER.
 - The header's reserved field carries the slot, 0..N-1, both ways: a
   GENERATE, CANCEL, SCORE or POINT names its slot, and every frame the
@@ -4127,6 +4154,20 @@ vocabulary (none kept) and a p_min; on ARM also the Qwen3.5 fixtures
 (state ring). `server/spec_test.go`: the server with a draft writes the
 target's text and usage, greedy, for k = 1, 4, 15 and a p_min, and sends
 sampling requests to the target.
+
+## Guess-ahead (`aarch64/guess.s`, `shared/guess.asm`)
+
+[docs/USAGE.md](../docs/USAGE.md#guess-ahead) says what it does.  It has three parts:
+
+- **The guesser and the count** (`guess.s`, `guess.asm`; the numbers for both in `shared/guess_rules.inc`): token ids and times go in, guesses come out.  It knows no model and no engine.  `tests/guess/ref.py` is its reference, and both are held against it call by call.
+  - The place to copy from: a table by the last two tokens, with a chain to the places before.  Of the newest 8 places the one with the longest match is taken; without any, the newest place of the last token alone.  Past the end of the text the guess goes round, so a loop is guessed as far as wanted.
+  - The count: for each length of match (six classes) the request's own share of right guesses.  From the share come the tokens to expect of k guesses, from the times of passes by their rows what they take.  The k with the most tokens for the time wins, if it is better than none by 1/8.
+  - Whether they run: only while guesses pay in this text.  Guesses that aren't run are still compared with the tokens that come, and what their pass would have won or lost is added up as if it had run.  The sum (`GS_WORTH`) starts at 0 and fades, so a text has to show that it repeats before the first guess runs, and has to go on showing it.
+  - What a pass takes depends on the length of the texts: each row reads its own keys and values, while the matrices are read once for all rows.  So a pass's time is kept with what a plain one took then, and the difference to a plain one now is added for each row.
+  - A plain pass is measured again every 64 passes and when a request starts.  The account of a request (time used, against plain passes for the same tokens) may fall to a 128th of its time and one pass.  Below that no pass that it is in has guesses.
+- **The rows** (`guess_rows.inc`): `run_tokens` and `ws_step` get the guesses as rows of their pass, behind the requests' own, at most 16 in all.  Each row has the bytes of `transformer_forward` for its token (the batched decode's and the verify pass's property), so a row's scores are used as they are when its token is the one
+  that was taken.  Each row's scores are picked from once, in order, so the sampler's draws, the grammar and LOGPROBS are those of plain decoding.
+- **What stays behind a wrong guess**: keys and values at positions that are written again before they are read.  A model with any other state (`state_bytes`) gets no guesses.
 
 ## Streaming loader (`aarch64/loader.s`)
 
@@ -5037,7 +5078,7 @@ case turns upper ("helloWorld": "hello", "World") and an all-capital run
 keeps the lower-case letters after it ("HELLOworld").
 
 Classes: ASCII by comparison, the rest by binary search in
-`aarch64/unicode.inc` (677 ranges of `\p{L}`, 144 of `\p{N}`, 10 of
+`shared/unicode.inc` (677 ranges of `\p{L}`, 144 of `\p{N}`, 10 of
 `\s`, 321 of `\p{M}`; for gpt-4o 654 of `[\p{Lu}\p{Lt}]` and 662 of
 `\p{Ll}`), generated by `scripts/gen_unicode_tables.py` from the reference
 library's own regex engine (its Unicode tables are newer than Python's

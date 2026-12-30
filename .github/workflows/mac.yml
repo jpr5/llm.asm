@@ -1,0 +1,27 @@
+name: Mac
+
+# The ARMv8.0 port on an Apple computer against the recorded x86-64 results, and the USB writer's guards for macOS.  Nothing
+# there can follow a job's files (scripts/ci/needed), so these are its folders
+on:
+  push:
+    branches: [main]
+    paths: ["01-qwen3-inference/**", "shared/arm64/**", "buildusb*", "scripts/test_buildusb.sh", "scripts/ci/jobs/mac.sh", "mk/ci.mk", ".github/workflows/mac.yml"]
+  pull_request:
+    paths: ["01-qwen3-inference/**", "shared/arm64/**", "buildusb*", "scripts/test_buildusb.sh", "scripts/ci/jobs/mac.sh", "mk/ci.mk", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  port:
+    name: Phase 1 native Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/ci/jobs/mac.sh

@@ -430,7 +430,7 @@ def scripts(path, text):
         parts = of_workflow(text)
     elif path.endswith("Dockerfile"):
         parts = of_dockerfile(text)
-    elif path.endswith("Makefile"):
+    elif path.endswith(("Makefile", ".mk")):
         parts = of_makefile(text)
     else:
         parts = [(1, text)]

@@ -266,7 +266,6 @@ limits:
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub's x86-64 and ARM64 runners."
   - "E2B and E4B: 8-bit files only. The 26B-A4B has run from ggml-org's 8-bit file and Unsloth's UD-Q4_K_M."
   - "One request at a time on a CPU. The NVIDIA container takes several side by side with the 26B-A4B, with `-e SLOTS=8`."
-  - "Tools: with the 26B-A4B and the 31B. The others refuse `tools`."
   - "Thinking mode is off; the file's thinking switch isn't offered."
 docs:
   - label: Gemma 4 in MODELS.md

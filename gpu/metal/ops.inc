@@ -126,6 +126,7 @@
 .equ ATA_BIAS,      128     // u64 x 3: q, k, v biases (ATF_BIAS)
 .equ ATA_MAXSEQ,    152     // u32
 .equ ATA_KPOOL,     156     // u32 ATTENTION with A4 (Qwen4's QSA selection): its block size
+.equ ATA_KVOF,      164     // u32 ROPE_KV, ATTENTION, before their caches: layer this - 1's caches (0: its own)
 .equ ATA_WINDOW,    160     // u32 ATTENTION: the positions a row sees, its own among them (0: all)
 .equ ATA_SINK,      168     // u64 ATTENTION: a sink a head, a score without a value (0: none)
 .equ ATF_QKNORM,    1
@@ -133,6 +134,10 @@
 .equ ATF_F16KV,     2
 .equ ATF_QGATE,     8       // q and its gate interleaved per head (Qwen3.5)
 .equ ATF_GATE,      16      // ATTENTION: out *= sigmoid(gate)
+.equ ATF_PAIRS,     32      // RoPE on adjacent pairs, the file's order (Metal: in both modes)
+.equ ATF_VNORM,     64      // ROPE_KV: v through an RMSNorm per head without weights
+.equ ATF_VISK,      128     // no v rows: v is k before its norm and RoPE
+.equ ATF_QALONE,    256     // the rows are q alone, K and V are in the caches already
 // AUX of CONV_L2, DELTA, GATED_NORM (gpu/bm/runtime/ops/ops.inc)
 .equ CVA_STATE,     48      // u64 this layer's conv state (arena)
 .equ CVA_NQK,       56      // u32 q / k heads
@@ -221,6 +226,7 @@
 .equ PF_NEEDSSQ,    16      // only when A0 has partial sums of squares
 .equ PF_Q35,        32      // ROPE_KV / ATTENTION: only with ATF_QGATE (Qwen3.5's gated attention)
 .equ PF_SSQN,       128     // the writer says in OC_NSSN how many partial sums of squares of OUT's row it leaves (0: none)
+.equ PF_FAM,        256     // only in a program of fam.h's families (prog_fam)
 .equ PF_OSS,        64      // ROPE_KV only with biases, ATTENTION only with sinks (gpt-oss)
 
 // ---- launch descriptors: a row's argument writer fills one or two ----------

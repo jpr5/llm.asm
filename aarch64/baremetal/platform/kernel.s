@@ -243,6 +243,12 @@ plat_fatal:
         mov     x0, #71
         b       plat_exit
 
+// where a call ends to a part that this image was built without (scripts/asm_split.py --cut)
+        .global tie_absent
+tie_absent:
+        ADRL    x0, s_absent
+        b       plat_fatal
+
 // plat_set_trap_hook(x0 = fn(frame))
 plat_set_trap_hook:
         STG     x0, g_trap_hook
@@ -620,6 +626,7 @@ plat_reset:
         .ltorg
 
         .section .rodata
+s_absent:       .asciz "a part that this image was built without was called"
 s_no_mem:       .asciz "no memory for the platform stack"
 
         .bss

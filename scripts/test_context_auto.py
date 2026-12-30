@@ -127,8 +127,8 @@ def needs(a, tmp):
 
 def real_limit(a, model, mib):
     """four requests that fill their contexts, in a cgroup with a real limit"""
-    if subprocess.run(["sudo", "-n", "systemd-run", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        print("skip  a real memory limit: no root or no systemd-run here")
+    if not os.path.isdir("/run/systemd/system") or subprocess.run(["sudo", "-n", "systemd-run", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        print("skip  a real memory limit: no root, or systemd doesn't run here")
         return
     port, unit = 18000 + os.getpid() % 20000, "tie-context-%d" % os.getpid()
     env = ["LISTEN=127.0.0.1:%d" % port, "NO_API_KEY=1", "MODEL_PATH=" + model, "ENGINE_PATH=" + a.bin, "ENGINE_RUN=" + a.run, "MAX_BODY_BYTES=8388608", "REQUEST_TIMEOUT=30m", "THREADS=%d" % a.threads]

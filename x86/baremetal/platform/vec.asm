@@ -6,6 +6,7 @@
 ; r12 = JSON cursor and r13 = end of the body while a request is read.
 ; ============================================================================
 
+%define REQ_MACROS
 %include "bm.inc"
 
 %define VIN_MAX         2048            ; inputs of one request (embeddings), as server/
@@ -24,8 +25,8 @@
 %define J_OUTV          40
 %define J_TEXTV         64
 %define J_GRV           136
-%define J_VKIND         352
-%define J_V             360
+%define J_VKIND         368
+%define J_V             376
 %if J_GRV + GR_SIZE > J_VKIND
 %error "J_GRV"
 %endif
@@ -97,78 +98,9 @@ extern g_tcbs, g_engine_info, g_ob, g_resp, s_ct_json, s_t_invalid
 
 section .text
 global api_vec, vec_done, vec_finalize, vec_path
-
-; if the key (r14, length r15) is %1, go to %2
-%macro  KEY 2
-    [section .rodata]
-%%k:    db      %1
-%%e:
-    __SECT__
-    cmp     r15, %%e - %%k
-    jne     %%no
-    mov     rdi, r14
-    lea     rsi, [rel %%k]
-    mov     rdx, r15
-    call    k_memeq
-    test    eax, eax
-    jnz     %2
-%%no:
-%endmacro
-
-; answer 400 (or %4) with code / param / message and leave api_vec
-%macro  FAIL 3-4 400
-    [section .rodata]
-%%c:    db      %1, 0
-%%p:    db      %2, 0
-%%m:    db      %3, 0
-    __SECT__
-    mov     edi, %4
-    lea     rdx, [rel %%c]
-    lea     rcx, [rel %%p]
-    lea     r8, [rel %%m]
-    jmp     .fail
-%endmacro
-
-; append the literal %1 to the message being built
-%macro  MS 1
-    [section .rodata]
-%%t:    db      %1, 0
-    __SECT__
-    lea     rdi, [rel %%t]
-    call    m_s
-%endmacro
-
-%macro  WS 0
-    call    js_ws
-%endmacro
-
-%macro  EXPECT 1
-    cmp     r12, r13
-    jae     .bad_json
-    movzx   eax, byte [r12]
-    inc     r12
-    cmp     eax, %1
-    jne     .bad_json
-%endmacro
-
-; push / pop of every callee-saved register (6 pushes: rsp stays aligned
-; as at the call)
-%macro  SAVE 0
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-%endmacro
-%macro  RESTORE 0
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-%endmacro
+global conn_in, m_reset, m_s, m_n, m_end, vec_fail, vec_fail_job, json_room, model_json ; for decide.asm
+global seg_mark, seg_text_open, put_bytes, g_vtcb
+extern decide_finalize
 
 ; vec_path(rdi = job) -> rax = its path, for the console line (api.asm job_enter)
 vec_path:
@@ -176,7 +108,21 @@ vec_path:
     cmp     qword [rdi + J_VKIND], 1
     je      .r
     lea     rax, [rel s_path_rr]
+    cmp     qword [rdi + J_VKIND], VK_DECIDE
+    jne     .r
+    lea     rax, [rel s_path_decide]
 .r: ret
+
+; conn_in(rdi = tcb) -> rax = its VIN_CONN bytes of what a request lists (decide.asm: its store)
+conn_in:
+    mov     rax, rdi
+    lea     rcx, [rel g_tcbs]
+    sub     rax, rcx
+    shr     rax, 7                      ; T_SIZE 128
+    imul    rax, rax, VIN_CONN
+    lea     rcx, [rel g_vin]
+    add     rax, rcx
+    ret
 
 ; ---- the error message builder ---------------------------------------------
 ; m_reset; m_s(rdi = string); m_n(rdi = signed number); m_end -> rax.
@@ -284,13 +230,8 @@ api_vec:
     xor     esi, esi
     mov     edx, VRAW_SIZE
     call    k_memset
-    mov     rax, rbx                    ; this connection's input list
-    lea     rcx, [rel g_tcbs]
-    sub     rax, rcx
-    shr     rax, 7                      ; T_SIZE 128
-    imul    rax, rax, VIN_CONN
-    lea     rcx, [rel g_vin]
-    add     rax, rcx
+    mov     rdi, rbx                    ; this connection's input list
+    call    conn_in
     mov     [rel g_vreq + V_IN], rax
     mov     rax, [rel g_engine_info + EI_VOCAB]
     test    rax, rax                    ; an engine without a vocabulary (echo, the GPU engine): refused
@@ -1616,6 +1557,9 @@ vec_result:
 ; vec_done(rdi = job) -> rax = 1: the job runs on; 0: it is over (vec.s)
 ; ----------------------------------------------------------------------------
 vec_done:
+    xor     eax, eax
+    cmp     qword [rdi + J_VKIND], VK_DECIDE ; one frame: over
+    je      .one
     push    rbx
     push    r15
     sub     rsp, 8
@@ -1674,6 +1618,7 @@ vec_done:
 .r: add     rsp, 8
     pop     r15
     pop     rbx
+.one:
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1681,6 +1626,8 @@ vec_done:
 ; rbx = job, r15 = state
 ; ----------------------------------------------------------------------------
 vec_finalize:
+    cmp     qword [rdi + J_VKIND], VK_DECIDE
+    je      decide_finalize
     SAVE
     sub     rsp, 24
     mov     rbx, rdi
@@ -1977,6 +1924,7 @@ usage_json:
 section .rodata
 s_path_emb:     db "/v1/embeddings", 0
 s_path_rr:      db "/v1/rerank", 0
+s_path_decide:  db "/v1/decide", 0
 s_input:        db "input", 0
 s_documents:    db "documents", 0
 s_dimensions:   db "dimensions", 0

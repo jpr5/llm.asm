@@ -6,6 +6,7 @@ floats, the norm added to the residual stream with the layer's scale, the
 GELU gate, the soft cap, RoPE with the norm of v, and attention over a
 sliding window at heads of 256 and 512.  test_xgemma.py [GROUP ...]"""
 import ctypes
+import functools
 import os
 import sys
 
@@ -439,7 +440,7 @@ def t_attnb(rng):
 KEPT = (("", 0, 0), (", kept", 64, 0), (", kept in the free places", 5, 0), (", no room", 64, 16))
 
 
-def t_attnc(rng):
+def t_attnc(rng, part=0, parts=1):
     """the same by k_x_attn_gc*: groups that do not divide a CTA's 32 queries, a last CTA and a last warp of a few queries,
     queries of one chunk beside others of two, three chunks; the chunks' outputs in memory
     with places for all, with some taken, without memory and with too little (two passes)"""
@@ -449,7 +450,7 @@ def t_attnc(rng):
             (256, 1, 2, 17, 1550, 1600, 1024, 0), (512, 1, 16, 2, 40, 64, 0, 0), (512, 2, 8, 3, 510, 544, 0, 0),
             (512, 1, 4, 9, 77, 96, 33, 0), (256, 1, 2, 8, 300, 128, 64, 1), (512, 2, 4, 8, 1020, 1056, 0, 0),
             (256, 1, 1, 16, 250, 288, 200, 0), (256, 1, 6, 7, 508, 544, 0, 0), (512, 1, 3, 11, 1019, 1056, 512, 0),
-            (512, 1, 32, 1, 3, 32, 0, 0), (256, 1, 2, 20, 500, 544, 12, 0)]:
+            (512, 1, 32, 1, 3, 32, 0, 0), (256, 1, 2, 20, 500, 544, 12, 0)][part::parts]:
         nh = nkv * g
         qd = (nh + 2 * nkv) * hd
         x = rng.standard_normal((B, qd)).astype(F)
@@ -514,7 +515,7 @@ def t_attn1(rng):
     return ok
 
 
-GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "mix": t_mix, "rdots": t_rdots, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attnc": t_attnc, "attn1": t_attn1}
+GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "mix": t_mix, "rdots": t_rdots, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, **{"attnc%d" % i: functools.partial(t_attnc, part=i, parts=4) for i in range(4)}, "attn1": t_attn1}
 
 
 def main():

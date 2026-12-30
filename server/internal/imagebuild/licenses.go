@@ -55,6 +55,9 @@ func (b *Build) notice(form string, https, gpu bool) string {
 			s += text("server-attest") + "\n" + text("nvidia-open")
 		}
 	}
+	if form != "eval" {
+		s += "\n" + text("tools")
+	}
 	if https {
 		s += "\n" + text("tls")
 	}

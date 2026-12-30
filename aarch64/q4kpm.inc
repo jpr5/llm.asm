@@ -110,18 +110,7 @@ q4kpm_range:
         lsl     x12, x3, #1                     // pair code stride
         lsr     x13, x3, #4                     // pair scale stride
         lsr     x14, x3, #1                     // pair sum stride
-        adrp    x16, q4kb_px
-        add     x16, x16, :lo12:q4kb_px
-        madd    x17, x24, x12, x16
-        madd    x16, x11, x12, x16
-        adrp    x19, q4kb_ps
-        add     x19, x19, :lo12:q4kb_ps
-        madd    x20, x24, x13, x19
-        madd    x19, x11, x13, x19
-        adrp    x21, q4kb_pb
-        add     x21, x21, :lo12:q4kb_pb
-        madd    x22, x24, x14, x21
-        madd    x21, x11, x14, x21
+        Q4KBPAIRS
         // the group's rows (clamped to r1 - 1)
         sub     x14, x5, #1
         lsl     x12, x7, #2
@@ -169,25 +158,11 @@ q4kpm_range:
         uzp2    v2.8h, v0.8h, v0.8h             // dmin r0..3
         mov     v1.d[1], v2.d[0]
         str     q1, [sp, #Q4KM_DD]
-        movi    v20.4s, #0                      // sum m_j * S_j
-        movi    v21.4s, #0
-        movi    v22.4s, #0
-        movi    v23.4s, #0
-        movi    v24.4s, #0                      // sum sc_j * T_j
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
+        Q4KBZERO
         mov     x12, sp                         // table: sub-block pair 0
         mov     x1, #4
 4:
-        movi    v8.4s, #0
-        movi    v9.4s, #0
-        movi    v10.4s, #0
-        movi    v11.4s, #0
-        movi    v12.4s, #0
-        movi    v13.4s, #0
-        movi    v14.4s, #0
-        movi    v15.4s, #0
+        Q4KBZEROT
         Q4KMCHUNK 0
         Q4KMCHUNK 1
         Q4KMCHUNK 2
@@ -240,66 +215,7 @@ q4kpm_range:
         zip2    v4.4s, v1.4s, v1.4s             // d: r2 r2 r3 r3
         zip1    v5.4s, v2.4s, v2.4s             // dmin
         zip2    v6.4s, v2.4s, v2.4s
-        ldr     q7, [x19], #16                  // xs of pair A: t0 t1 t0 t1
-        ldr     q16, [x20], #16                 // pair B
-        fmul    v8.4s, v3.4s, v7.4s
-        fmul    v9.4s, v4.4s, v7.4s
-        fmul    v10.4s, v3.4s, v16.4s
-        fmul    v11.4s, v4.4s, v16.4s
-        scvtf   v24.4s, v24.4s
-        scvtf   v25.4s, v25.4s
-        scvtf   v26.4s, v26.4s
-        scvtf   v27.4s, v27.4s
-        fmla    v18.4s, v24.4s, v8.4s
-        fmla    v19.4s, v25.4s, v9.4s
-        fmla    v28.4s, v26.4s, v10.4s
-        fmla    v29.4s, v27.4s, v11.4s
-        fmul    v8.4s, v5.4s, v7.4s
-        fmul    v9.4s, v6.4s, v7.4s
-        fmul    v10.4s, v5.4s, v16.4s
-        fmul    v11.4s, v6.4s, v16.4s
-        scvtf   v20.4s, v20.4s
-        scvtf   v21.4s, v21.4s
-        scvtf   v22.4s, v22.4s
-        scvtf   v23.4s, v23.4s
-        fmls    v18.4s, v20.4s, v8.4s
-        fmls    v19.4s, v21.4s, v9.4s
-        fmls    v28.4s, v22.4s, v10.4s
-        fmls    v29.4s, v23.4s, v11.4s
-        subs    x23, x23, #1
-        b.ne    3b
-
-        uzp1    v0.4s, v18.4s, v19.4s           // A t0, rows 0..3
-        uzp2    v1.4s, v18.4s, v19.4s           // A t1
-        uzp1    v2.4s, v28.4s, v29.4s           // B t0
-        uzp2    v3.4s, v28.4s, v29.4s           // B t1
-        movz    w1, #0x7FC0, lsl #16
-        dup     v6.4s, w1
-        movz    w1, #0xFFC0, lsl #16
-        dup     v7.4s, w1
-        Q4KBNAN 0
-        Q4KBNAN 1
-        Q4KBNAN 2
-        Q4KBNAN 3
-        lsl     x1, x11, #1
-        Q4KBST  0
-        lsl     x1, x11, #1
-        add     x1, x1, #1
-        Q4KBST  1
-        cmp     x24, x11
-        b.eq    5f
-        lsl     x1, x24, #1
-        Q4KBST  2
-        lsl     x1, x24, #1
-        add     x1, x1, #1
-        Q4KBST  3
-5:
-        add     x11, x11, #2
-        cmp     x11, x10
-        b.lo    2b
-        add     x7, x7, #1
-        cmp     x7, x8
-        b.lo    1b
+        Q4KBEND
         add     sp, sp, #Q4KM_FRAME
         ldp     d14, d15, [sp, #128]
         ldp     d12, d13, [sp, #112]

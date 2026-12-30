@@ -55,6 +55,10 @@
 .equ PH_CAP,     120
 .equ PH_TMASK,   144
 .equ PH_EXT,     148                    // the extensions' offset: a count (7), then
+.ifndef NVOPS
+.equ EXT_RX,     4                      // u32 x 3 a RoPE table: rot, freqs, factor (-1: none)
+.equ EXT_REQ,    12                     // what a file has to fulfil (-1: nothing)
+.endif
 .equ EXT_CHK,    24                     // the check's expression (-1: none)
 .equ EXT_SHP,    28                     // u32 x 2 per tensor: weights per row, rows (-1: 1)
 
@@ -405,10 +409,10 @@ eval:
         b.eq    .Lmetaarr
         cmp     w0, #0x28
         b.eq    .Lserves
-.ifdef NVOPS
+        cmp     w0, #0x2a
+        b.eq    .Ltypeof
         cmp     w0, #0x23
         b.eq    .Lring
-.endif
         cmp     w0, #0x26
         b.eq    .Lends
         cmp     w0, #0x27
@@ -597,14 +601,20 @@ eval:
         mov     x0, #0                          // (none of the ops that a program asks for: opg.inc OPG_XSERVES)
         b       .Lpush
 .endif
-.ifdef NVOPS
 .Lring:                                         // ring(w): the rows of a cache read through a window of w positions (0: all);
         sub     x21, x21, #1                    // a chunk's rows are all written before its first is read
         ldr     x1, [x20, x21, lsl #3]
         LADR    x0, g_m
         ldr     x0, [x0, #M_CTX]
         cbz     x1, .Lpush
-        add     x1, x1, #(CHUNK - 2)            // w - 1 + the chunk, up to a power of two
+.ifdef NVOPS
+        LADR    x2, ops_ctx                     // w - 1 + the longest chunk, up to a power of two
+        ldr     w2, [x2, #OC_MAX_CHUNK]
+        add     x1, x1, x2
+        sub     x1, x1, #2
+.else
+        add     x1, x1, #(MAXB - 2)             // w - 1 + the chunk, up to a power of two
+.endif
         clz     x2, x1
         neg     x2, x2                          // (64 less the zeros in front; no bit: 1)
         mov     x3, #1
@@ -614,7 +624,6 @@ eval:
         cmp     x3, x0
         csel    x0, x3, x0, lo
         b       .Lpush
-.endif
 .Lmetaarr:                                      // metamax(key), metasum(key): of an array of u32 or i32
         str     w0, [sp, #308]
         ldr     w0, [x19], #4
@@ -675,6 +684,12 @@ eval:
         bl      tref_rec
         cbz     x0, .Labsent
         ldr     x0, [x0, #TR_NE0]
+        b       .Lpush
+.Ltypeof:
+        ldr     w0, [x19], #4
+        bl      tref_rec
+        cbz     x0, .Lpush
+        ldr     x0, [x0, #TR_TYPE]
         b       .Lpush
 .Lthas:
         ldr     w0, [x19], #4
@@ -978,7 +993,15 @@ do_op:
         str     w0, [x20, x23]
         b       .Lfn
 .Lfstate:
+        ldr     w1, [x20, #OPA_OP]              // ROPE_KV, ATTENTION with kvof: layer kvof - 1's caches
+        cmp     w1, #OP_ROPE_KV
+        ccmp    w1, #OP_ATTENTION, #4, ne
+        ldr     w1, [x20, #ATA_KVOF]
+        csel    w1, w1, wzr, eq
         LDRG    x0, g_L
+        cmp     w1, #0
+        sub     x1, x1, #1
+        csel    x0, x1, x0, ne
         LADR    x1, g_stslot
         lsl     x2, x25, #7
         add     x2, x2, x0
@@ -1043,7 +1066,15 @@ do_op:
 2:      ldr     w0, [x20, #OPA_OP]
         cmp     w0, #OP_MATMUL
         b.ne    3f
-        bl      xcv_flag                        // exact prompts: a layer's Q6_K rows as Q8_0
+        ldr     w0, [x20, #OPA_XCV]             // the program's own word on it (xcv=)
+        LDRG    x1, ops_mode
+        tst     x1, #PM_EXACT
+        csel    w0, w0, wzr, ne
+        cbz     w0, 22f
+        ldr     w1, [x20, #OPA_WT]
+        bl      xcv_own
+        b       23f
+22:     bl      xcv_flag                        // exact prompts: a layer's Q6_K rows as Q8_0
         ldr     w1, [x20, #OPA_WT]              // (integer route); a Qwen3.5 file's head of Q4_K too
         mov     w2, #2                          // (float route: its loader leaves no head in Q4_K,
         cmp     w1, #WT_Q6_K                    // a layer's Q4_K matrix stays as it is)
@@ -1055,7 +1086,7 @@ do_op:
         cbz     x1, 21f
         mov     w2, #4
 21:     and     w0, w0, w2
-        str     w0, [x20, #OPA_XCV]
+23:     str     w0, [x20, #OPA_XCV]
 3:      mov     x0, x20
         bl      ops_rec
 9:      ldp     x19, x20, [sp, #16]
@@ -1132,7 +1163,10 @@ plan_op:
         ret
 1:      cmp     w0, #OP_ATTENTION
         b.ne    9f
-        ldr     w1, [x9, #ATA_NH]
+        ldr     w1, [x9, #ATA_NH]               // (heads x (their size + 4) values a chunk)
+        ldr     w3, [x9, #ATA_HDIM]
+        add     w3, w3, #4
+        mul     w1, w1, w3
         LDRG    x2, g_nhmax
         cmp     x1, x2
         csel    x1, x1, x2, hi
@@ -1204,6 +1238,7 @@ record_stacked:
         str     wzr, [x0, #OPA_WT2]
         str     wzr, [x0, #OPA_M1]
         str     wzr, [x0, #OPA_M0]
+        str     wzr, [x0, #OPA_XCV]
         sub     x2, x25, x23
         cmp     x2, #2
         b.lo    6f
@@ -1232,6 +1267,12 @@ record_stacked:
         cmp     x10, #WT_Q4_K
         ccmp    x10, #WT_Q6_K, #4, ne
         b.ne    7f                              // (the others' rows are Q8_0's in every graph)
+        ldr     w0, [x19, #OPA_XCV]             // (the program's own word)
+        mov     w1, w10
+        cbz     w0, 60f
+        bl      xcv_own
+        b       71f
+60:
         ldr     x11, [x20]
         ldr     x11, [x11, #TR_TYPE]
         ldr     x13, [x20, #8]
@@ -1314,6 +1355,19 @@ xcv_flag:
 1:      mov     w0, #0
         ret
 
+.endif
+
+.ifndef NVOPS
+// xcv_own(w0 = xcv= of the call, w1 = a matrix's type) -> w0 its conversion; leaf
+xcv_own:
+        cmp     w1, #WT_Q6_K
+        mov     w2, #2
+        csel    w2, w2, wzr, eq
+        cmp     w1, #WT_Q4_K
+        mov     w3, #4
+        csel    w2, w3, w2, eq
+        and     w0, w0, w2
+        ret
 .endif
 
 // fmt_name(x0 = name with %d, w1 = layer) -> x0 the name (a buffer), x1 its
@@ -1411,100 +1465,24 @@ prog_setup:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
         stp     x27, x28, [sp, #80]
-        LADR    x2, g_m                         // a Qwen3.5 file (qwen35*) or Qwen4's
-        ldr     x3, [x2, #(M_ARCH + 8)]         // (qwen4exp, read as qwen35moe): g_x35
-        cmp     x3, #8
-        b.ne    76f
-        ldr     x3, [x2, #M_ARCH]
-        ldr     x4, [x3]
-        movz    x6, #0x7771                     // "qwen4exp"
-        movk    x6, #0x6e65, lsl #16
-        movk    x6, #0x6534, lsl #32
-        movk    x6, #0x7078, lsl #48
-        cmp     x4, x6
-        b.eq    75f
-        ldr     x3, [x2, #(M_ARCH + 8)]
-76:     cmp     x3, #6
-        b.lo    77f
-        ldr     x3, [x2, #M_ARCH]
-        ldr     w4, [x3]
-        ldrh    w5, [x3, #4]
-        movz    w6, #0x7771                     // "qwen"
-        movk    w6, #0x6e65, lsl #16
-        cmp     w4, w6
-        b.ne    77f
-        mov     w6, #0x3533                     // "35"
-        cmp     w5, w6
-        b.ne    77f
-75:     mov     x3, #1
-        adrp    x4, g_x35@PAGE
-        str     x3, [x4, g_x35@PAGEOFF]
-77:     LADR    x2, g_m                         // a gpt-oss file: g_oss
-        ldr     x3, [x2, #(M_ARCH + 8)]
-        cmp     x3, #7
-        b.ne    78f
-        ldr     x3, [x2, #M_ARCH]
-        ldr     w4, [x3]
-        ldur    w5, [x3, #3]
-        movz    w6, #0x7067                     // "gpt-"
-        movk    w6, #0x2d74, lsl #16
-        cmp     w4, w6
-        movz    w6, #0x6f2d                     // "-oss"
-        movk    w6, #0x7373, lsl #16
-        ccmp    w5, w6, #0, eq
-        b.ne    78f
-        mov     x3, #1
-        adrp    x4, g_oss@PAGE
-        str     x3, [x4, g_oss@PAGEOFF]
-78:     LADR    x1, prog_qwen3                  // built in: by general.architecture
+        str     x0, [sp, #-16]!
+        LADR    x2, g_m                         // built in: the one that names the file's architecture
+        ldp     x0, x1, [x2, #M_ARCH]
+        bl      prog_find                       // (fam.s)
+        and     x3, x1, #3                      // (what else it says of a family: PRG_*)
+        adrp    x2, prog_fam@PAGE
+        str     x3, [x2, prog_fam@PAGEOFF]
+        ubfx    x3, x1, #2, #1
+        adrp    x2, g_x35@PAGE
+        str     x3, [x2, g_x35@PAGEOFF]
+        ubfx    x3, x1, #3, #1
+        adrp    x2, g_oss@PAGE
+        str     x3, [x2, g_oss@PAGEOFF]
+        mov     x1, x0
+        ldr     x0, [sp], #16
         cbnz    x0, 0f
-        LDRG    x3, g_oss
-        cbz     x3, 79f
-        LADR    x1, prog_gptoss
-        b       1f
-79:     LADR    x2, g_m
-        ldr     x3, [x2, #(M_ARCH + 8)]
-        cmp     x3, #8                          // "qwen4exp"
-        b.ne    6f
-        ldr     x3, [x2, #M_ARCH]
-        ldr     x4, [x3]
-        movz    x6, #0x7771                     // "qwen4exp"
-        movk    x6, #0x6e65, lsl #16
-        movk    x6, #0x6534, lsl #32
-        movk    x6, #0x7078, lsl #48
-        cmp     x4, x6
-        b.ne    1f
-        LADR    x1, prog_qwen4
-        b       1f
-6:      cmp     x3, #9                          // "qwen35moe"
-        b.ne    5f
-        ldr     x3, [x2, #M_ARCH]
-        ldr     x4, [x3]
-        ldrb    w5, [x3, #8]
-        movz    x6, #0x7771                     // "qwen35mo"
-        movk    x6, #0x6e65, lsl #16
-        movk    x6, #0x3533, lsl #32
-        movk    x6, #0x6f6d, lsl #48
-        cmp     x4, x6
-        b.ne    1f
-        cmp     w5, #0x65                       // "e"
-        b.ne    1f
-        LADR    x1, prog_qwen35moe
-        b       1f
-5:      cmp     x3, #6
-        b.ne    1f
-        ldr     x3, [x2, #M_ARCH]
-        ldr     w4, [x3]
-        ldrh    w5, [x3, #4]
-        movz    w6, #0x7771                     // "qwen"
-        movk    w6, #0x6e65, lsl #16
-        cmp     w4, w6
-        b.ne    1f
-        mov     w6, #0x3533                     // "35"
-        cmp     w5, w6
-        b.ne    1f
-        LADR    x1, prog_qwen35
-        b       1f
+        cbnz    x1, 1f
+        b       91f
 0:      bl      map_file
         mov     x1, x0
 1:      adrp    x2, g_prog@PAGE
@@ -1541,7 +1519,18 @@ prog_setup:
         cbnz    x0, 4f
 3:      add     x22, x22, #1
         b       2b
-4:      ldr     x0, [x20, #M_NL]
+4:      ldr     w9, [x19, #PH_EXT]              // what the program asks of a file of its architecture
+        cbz     w9, 41f
+        add     x9, x19, x9
+        ldr     w10, [x9]
+        cmp     w10, #3
+        b.lo    41f
+        ldr     w0, [x9, #EXT_REQ]
+        cmn     w0, #1
+        b.eq    41f
+        bl      eval
+        cbz     x0, 91f
+41:     ldr     x0, [x20, #M_NL]
         cbz     x0, 92f
         cmp     x0, #PMAXL
         b.hi    92f
@@ -1734,7 +1723,27 @@ prog_setup:
         orr     x0, x23, x0, lsl #32
         LADR    x1, g_rope
         str     x0, [x1, x21, lsl #3]
-        cbnz    x21, 52f                        // exact mode, and gpt-oss: rope 0's cos | sin tables
+        LDRG    x2, prog_fam                    // fam.h's: the table's place instead, in both modes
+        cbz     x2, 54f
+        adrp    x1, g_ro@PAGE
+        str     x21, [x1, g_ro@PAGEOFF]
+        lsr     x24, x0, #32
+        bl      rope_turns                      // the values that turn (ropes.inc; 1: all of a head)
+        cmp     w0, #1
+        csel    w0, w24, w0, eq
+        LADR    x1, g_ropedef
+        orr     x2, x23, x0, lsl #32
+        str     x2, [x1, x21, lsl #3]
+        cbz     x0, 53f                         // none: no table
+        ldr     x1, [x20, #M_CTX]
+        mul     x0, x0, x1
+        lsl     x0, x0, #2
+        mov     w1, #1
+        bl      ops_alloc
+53:     LADR    x1, g_rope
+        str     x0, [x1, x21, lsl #3]
+        b       52f
+54:     cbnz    x21, 52f                        // exact mode, and gpt-oss: rope 0's cos | sin tables
         LDRG    x1, ops_mode
         ubfx    x1, x1, #1, #1
         LDRG    x2, g_oss
@@ -1783,8 +1792,7 @@ prog_setup:
         cmp     x1, #0
         csinc   x1, x1, xzr, ne
         mul     x0, x0, x1
-        mov     x1, #(132 * 4)
-        mul     x0, x0, x1
+        lsl     x0, x0, #2
         ldr     x1, [x20, #M_VOCAB]             // k_argmax1's pairs lie there as well: 8 bytes for
         add     x1, x1, #(AM_SPAN - 1)          // every AM_SPAN logits
         lsr     x1, x1, #11
@@ -1837,7 +1845,27 @@ prog_setup:
         ldr     x0, [x20, #M_FILE]
         ldr     x1, [x20, #M_FSIZE]
         bl      bk_realize
-        LDRG    x0, ops_mode
+        LDRG    x0, prog_fam
+        cbz     x0, 68f
+        mov     x21, #0
+67:     ldr     w0, [x19, #PH_NRO]
+        cmp     x21, x0
+        b.hs    70f
+        LADR    x1, g_rope
+        ldr     x0, [x1, x21, lsl #3]
+        cbz     x0, 66f
+        adrp    x1, prog_xcs@PAGE
+        str     x0, [x1, prog_xcs@PAGEOFF]
+        LADR    x1, g_ropedef
+        ldr     x0, [x1, x21, lsl #3]
+        adrp    x1, g_xrope@PAGE
+        str     x0, [x1, g_xrope@PAGEOFF]
+        adrp    x1, g_ro@PAGE
+        str     x21, [x1, g_ro@PAGEOFF]
+        bl      xrope_tables
+66:     add     x21, x21, #1
+        b       67b
+68:     LDRG    x0, ops_mode
         ubfx    x0, x0, #1, #1
         LDRG    x1, g_oss
         orr     x0, x0, x1
@@ -2061,12 +2089,14 @@ xrope_tables:
         mov     x1, x20
         fmov    s0, w9                          // theta
         bl      init_rope_freqs
-.ifdef NVOPS
         LADR    x0, g_xinv
         mov     x1, x20
-        bl      rope_divs                       // (a table's own divisors: gpu/arm64/prog_nv.inc)
-.endif
+        bl      rope_divs                       // (a table's own divisors: ropes.inc)
         str     wzr, [sp, #64]
+.ifndef NVOPS
+        bl      rope_factor
+        str     w0, [sp, #64]
+.endif
         bl      yarn_keys
         cbz     w0, 3f
         mov     w3, w0
@@ -2115,6 +2145,8 @@ xrope_tables:
         ldp     x23, x24, [sp, #48]
         ldp     x29, x30, [sp], #80
         ret
+
+        .include "ropes.inc"
 
 .ifndef NVOPS
 // map_file(x0 = path) -> x0 its bytes (read-only mapping)
@@ -2261,25 +2293,25 @@ prog_state:
         LDRG    x0, g_state
         b       ops_map
 
-// prog_snap(w0 = slot, w1 = 1: put back) -> x0 = 0, or -1: no memory. The states
-// that a sequence's first token finds zeroed (a DeltaNet's, conv histories, a
-// Qwen4 file's last tokens: a program's "zero" ones) copied to one of two slots
-// or back; the others are read by position. Between steps only.
-        .globl prog_snap
-prog_snap:
+// prog_states(x0 = memory or 0, w1 = 1: from it, else to it) -> x0 = bytes: the
+// states that a sequence's first token finds zeroed (a DeltaNet's, conv histories,
+// a Qwen4 file's last tokens: a program's "zero" ones), copied one behind the
+// other; the others are read by position. Between steps only.
+        .globl prog_states
+prog_states:
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
         str     x25, [sp, #64]
-        mov     w19, w0
+        mov     x19, x0
         mov     w20, w1
         LDRG    x21, g_prog
         ldr     w9, [x21, #PH_ST]
         add     x22, x21, x9                    // {E bytes, when, zero} each
         ldr     w21, [x21, #PH_NST]
-1:      mov     x23, #0                         // state
+        mov     x23, #0                         // state
         mov     x24, #0                         // bytes before it
 2:      cmp     x23, x21
         b.hs    4f
@@ -2289,18 +2321,12 @@ prog_snap:
         cbz     w9, 3f
         LADR    x9, g_stbytes
         ldr     x25, [x9, x23, lsl #3]
-        LDRG    x9, g_snap
-        cbz     x9, 25f                         // the first time: only their size
+        cbz     x19, 25f
         cbz     x25, 3f
-        LDRG    x10, g_snapb
-        mul     x10, x10, x19
-        add     x9, x9, x10
-        add     x9, x9, x24
-        str     x9, [sp, #72]
         LADR    x9, g_stva
         ldr     x0, [x9, x23, lsl #3]
         bl      ops_map
-        ldr     x1, [sp, #72]
+        add     x1, x19, x24
         cmp     w20, #0
         csel    x3, x1, x0, eq                  // to
         csel    x1, x0, x1, eq                  // from
@@ -2310,26 +2336,43 @@ prog_snap:
 25:     add     x24, x24, x25
 3:      add     x23, x23, #1
         b       2b
-4:      cbz     x24, 8f                         // none
+4:      mov     x0, x24
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldr     x25, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+
+// prog_snap(w0 = slot, w1 = 1: put back) -> x0 = 0, or -1: no memory. The states
+// (prog_states) copied to one of two slots or back
+        .globl prog_snap
+prog_snap:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     w0, w1, [sp, #16]
         LDRG    x9, g_snap
-        cbnz    x9, 8f
+        cbnz    x9, 1f
+        mov     x0, #0                          // the first time: their size
+        bl      prog_states
+        cbz     x0, 2f                          // none
         adrp    x9, g_snapb@PAGE
-        str     x24, [x9, g_snapb@PAGEOFF]
-        lsl     x0, x24, #1
+        str     x0, [x9, g_snapb@PAGEOFF]
+        lsl     x0, x0, #1
         mov     x1, #0
         bl      ld_alloc                        // (cpuglue.s)
         cbz     x0, 9f
         adrp    x9, g_snap@PAGE
         str     x0, [x9, g_snap@PAGEOFF]
-        b       1b
-8:      mov     x0, #0
+1:      ldp     w0, w1, [sp, #16]
+        LDRG    x9, g_snap
+        LDRG    x10, g_snapb
+        madd    x0, x0, x10, x9
+        bl      prog_states
+2:      mov     x0, #0
         b       10f
 9:      mov     x0, #-1
-10:     ldp     x19, x20, [sp, #16]
-        ldp     x21, x22, [sp, #32]
-        ldp     x23, x24, [sp, #48]
-        ldr     x25, [sp, #64]
-        ldp     x29, x30, [sp], #80
+10:     ldp     x29, x30, [sp], #32
         ret
 
 // prog_clear(): every state zeros again, the KV caches too: a NaN left past the
@@ -2381,6 +2424,9 @@ prog_arena:
         .p2align 3
 y_numbers:                                      // oss_yarn's: 0.001, 0.1, 2 pi
         .double 0.001, 0.1, 6.283185307179586
+.ifndef NVOPS
+        .globl prog_qwen3, prog_qwen3moe, prog_qwen35, prog_qwen35moe, prog_qwen4, prog_gptoss, prog_llama, prog_qwen2, prog_phi3
+.endif
 prog_qwen3:                                     // the shared Qwen3 program
         .incbin "qwen3.opb"
 .ifndef NVOPS
@@ -2396,6 +2442,18 @@ prog_qwen4:                                     // the shared Qwen4 program (qwe
         .p2align 3
 prog_gptoss:                                    // the shared gpt-oss program
         .incbin "gptoss.opb"
+        .p2align 3
+prog_qwen3moe:
+        .incbin "qwen3moe.opb"
+        .p2align 3
+prog_phi3:
+        .incbin "phi3.opb"
+        .p2align 3
+prog_qwen2:
+        .incbin "qwen2.opb"
+        .p2align 3
+prog_llama:
+        .incbin "llama.opb"
 .endif
 
         .section __TEXT,__cstring
@@ -2432,6 +2490,10 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_tw,8,3
         .zerofill __DATA,__bss,g_nhmax,8,3
         .zerofill __DATA,__bss,g_nstk,8,3
+.ifndef NVOPS
+        .zerofill __DATA,__bss,g_ro,8,3         // the RoPE table being made
+        .zerofill __DATA,__bss,g_ropedef,(8 * MAX_RO),3     // theta | turning values << 32 a table
+.endif
         .zerofill __DATA,__bss,g_x35,8,3        // a Qwen3.5 file: exact mode's rows (xcv_flag)
         .zerofill __DATA,__bss,g_kmax,8,3       // the widest product input (plan_op)
         .globl  g_xq

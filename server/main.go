@@ -211,7 +211,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	proxies := os.Getenv("TRUSTED_PROXIES")
 	fs.StringVar(&proxies, "trusted-proxies", proxies, "load balancers in front, as addresses or ranges with commas between them (10.0.0.0/8,192.0.2.7): their X-Forwarded-For says which client a request is from, for the turns that clients take when the queue is full. Without it all that comes from one address is one client (env TRUSTED_PROXIES)")
 	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
-	str(&c.PromptCache, "prompt-cache", "PROMPT_CACHE", keepByToken, "for whom a GPU keeps the start of a prompt, so that the next message of a chat is answered sooner: token (all requests with the same token and client certificate, or without either from the same address: they can find out, by the time an answer takes, how each other's prompts begin, unless they send a prompt_cache_key of their own), key (only requests with a prompt_cache_key) or off")
+	str(&c.PromptCache, "prompt-cache", "PROMPT_CACHE", keepByToken, "for whom the engine keeps the start of a prompt, so that the next message of a chat is answered sooner: token (all requests with the same token and client certificate, or without either from the same address: they can find out, by the time an answer takes, how each other's prompts begin, unless they send a prompt_cache_key of their own), key (only requests with a prompt_cache_key) or off")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
@@ -410,9 +410,10 @@ func engineArgvModel(c Config, model string, threads int) []string {
 	if c.PLEPath != "" && model == c.ModelPath {
 		argv = append(argv, "--ple", c.PLEPath)
 	}
-	if c.Slots > 1 {
-		n := strconv.Itoa(c.Slots)
-		if c.SlotsAuto && strings.HasPrefix(filepath.Base(c.EnginePath), "tie-gpu") {
+	gpu := strings.HasPrefix(filepath.Base(c.EnginePath), "tie-gpu")
+	if keeps := c.PromptCache == keepByToken || c.PromptCache == keepByKey; c.Slots > 1 || keeps && !gpu { // (a CPU engine says only with --slots whether it keeps prompts)
+		n := strconv.Itoa(max(c.Slots, 1))
+		if c.SlotsAuto && gpu {
 			n = "auto" // the GPU engine goes by what its card has shown with the model
 		}
 		argv = append(argv, "--slots", n)
@@ -729,7 +730,7 @@ func main() {
 			log.Info("worker", "worker", name, "cpus", fmt.Sprint(pl.CPUs), "threads", pl.Threads)
 		}
 		sup := NewSupervisor(SupervisorConfig{
-			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: startupTimeout(cfg, cfg.ModelPath, cfg.PLEPath), CancelTimeout: cfg.CancelTimeout,
+			Argv: engineArgvThreads(cfg, pl.Threads), Model: cfg.ModelPath, StartupTimeout: startupTimeout(cfg, cfg.ModelPath, cfg.PLEPath), CancelTimeout: cfg.CancelTimeout,
 			StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
 			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots, Unchanged: asMeasured, OnRefused: onRefused,
 		}, reaper, log)

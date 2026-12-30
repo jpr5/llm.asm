@@ -32,8 +32,12 @@
         .equ    WF_RESET,       1
         .equ    WF_THINK,       2
         .equ    WF_SEED,        4
+        .equ    WF_LOGPROBS,    8
+        .equ    WF_BIAS,        16
         .equ    WF_GRAMMAR,     32
         .equ    WF_PROMPT,      64
+        .equ    WF_OWNER,       128             // the last 32 bytes say whose prompt it is
+        .equ    FEAT_KEEPS,     1               // bit of READY's feature word: it is kept for them
         .equ    WE_SCHEMA,      14
         .equ    SEG_TOKENS,     1
         .equ    SEG_TEXT,       2
@@ -49,7 +53,7 @@
 
         .text
         .global engine_load, engine_init, engine_info, engine_generate
-        .global guest_stdin, guest_stdout, guest_poll
+        .global guest_stdin, guest_stdout, guest_poll, engine_open
 
 // ----------------------------------------------------------------------------
 // build_argv(x0 = plat_env): the engine's command line, once:
@@ -58,6 +62,8 @@
         .type build_argv, %function
 build_argv:
         ENTER
+        ADRL    x9, rule_template               // (before the file is read: a text of the model's maker that the rules for tools need)
+        STG     x9, g_tpl_seen
         mov     x19, x0
         LDG     x9, g_argc
         cbnz    x9, 6f
@@ -106,16 +112,14 @@ build_argv:
         cmp     x0, #0
         mov     x9, #DEF_SLOTS
         csel    x0, x9, x0, eq
-        STG     x0, g_want_slots
-        cmp     x0, #2
-        b.lo    21f
+        STG     x0, g_want_slots                // (1 too: READY says then whether prompts are kept)
         ADRL    x1, g_num_s
         bl      fmt_u
         ADRL    x9, s_slots
         ARG     x9
         ADRL    x9, g_num_s
         ARG     x9
-21:     // engine= words are appended as further arguments (split in place)
+        // engine= words are appended as further arguments (split in place)
         ldr     x22, [x19, #ENV_OPTIONS]
         cbz     x22, 5f
 3:      ldrb    w9, [x22]
@@ -348,6 +352,10 @@ engine_init:
         ldur    q1, [x20, #52]
         stp     q0, q1, [x9]
         ldr     w10, [x20, #72]
+        STG     w10, g_class
+        mov     w11, #2                         // 5, Qwen3-Coder-Next: Qwen3-Next's
+        cmp     w10, #5
+        csel    w10, w11, w10, eq
         mov     x11, #CRF_OPENS
         mov     x12, #CRF_NOBLOCK
         cmp     w10, #1
@@ -477,6 +485,15 @@ engine_slots:
         ret
         .size engine_slots, . - engine_slots
 
+// engine_keeps() -> x0 = 1: a prompt's start is kept for its owner (GR_OWNER)
+        .global engine_keeps
+        .type engine_keeps, %function
+engine_keeps:
+        LDG     x0, g_features
+        ubfx    x0, x0, #FEAT_KEEPS, #1
+        ret
+        .size engine_keeps, . - engine_keeps
+
 // engine_beats() -> x0 = a number that moves while a step is under way: the
 // layers run (another core asks, watchdog.s; x0 and x16 only)
         .global engine_beats
@@ -485,6 +502,48 @@ engine_beats:
         LDG     x0, g_layers_run
         ret
         .size engine_beats, . - engine_beats
+
+// ----------------------------------------------------------------------------
+// engine_open(x0 = messages, x1 = how many, x2 = dst, x3 = end, w4 = the day that a template with a date
+// names) -> x0 = the end of their segments, in the
+// model's chat template with thinking off and the last message, a user's, left open; x1 = where what closes it
+// and starts the reply begins, x2 = the segments before, x3 = and of that part. x0 = 0: they do not fit;
+// -1: the template refuses them, x1 says why. For decide.s.
+// ----------------------------------------------------------------------------
+        .type engine_open, %function
+engine_open:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADRL    x19, g_chat
+        stp     x0, x1, [x19, #CR_MSGS]         // and CR_NMSG
+        stp     x2, x3, [x19, #CR_OUT]          // and CR_END
+        mov     w0, w4
+        ADRL    x1, g_date
+        bl      plat_date
+        LDG     x9, g_kind
+        LDG     x10, g_ids
+        stp     x9, x10, [x19, #CR_KIND]        // and CR_IDS
+        sub     x9, x9, #21                     // Muse Glimmer, Inkling 2: the answer's message is open
+        cmp     x9, #2                          // (server/archtmpl.go OpenPrompt)
+        mov     x9, #CRF_SPLIT
+        mov     x10, #CRF_SPLIT | CRF_ANSWER
+        csel    x9, x10, x9, lo
+        LDG     x10, g_crf
+        orr     x9, x9, x10
+        ADRL    x10, g_date
+        stp     x9, x10, [x19, #CR_FLAGS]       // and CR_DATE
+        mov     x0, x19
+        bl      chat_render
+        ldr     x1, [x19, #CR_WHY]
+        tbnz    x0, #63, 1f
+        ldp     x1, x2, [x19, #CR_SPLIT]        // and CR_SPLITN
+        ldr     x3, [x19, #CR_SEGS]
+        sub     x3, x3, x2
+1:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size engine_open, . - engine_open
 
 // ----------------------------------------------------------------------------
 // build_generate(x0 = gen_req, x1 = slot) -> x0 = 0 and the GENERATE frame in g_tx
@@ -522,7 +581,9 @@ build_generate:
         stp     w9, w10, [x11]                  // CF_KIND, CF_THINK
         str     xzr, [x11, #CF_STATE]
         ldr     w9, [x19, #GR_GKIND]            // structured output, where a reply is messages: the
-        cbz     w9, 1f                          // answer's is open
+        sub     w9, w9, #1                      // answer's is open
+        cmp     w9, #1
+        b.hi    1f
         orr     x10, x10, #CRF_ANSWER
         mov     w9, #0x102                      // (and CF_CHAN)
         strh    w9, [x11, #CF_STATE]
@@ -534,30 +595,68 @@ build_generate:
         stp     x10, x9, [x0, #CR_MSGS]         // and CR_NMSG
         add     x9, x24, #8 + 32
         stp     x9, x21, [x0, #CR_OUT]          // and CR_END
-        bl      chat_render
-        cbz     x0, .Ltoo_long
+        ldr     w9, [x19, #GR_GKIND]            // with tools: the rules' prompt, or the messages for this one's
+        cmp     w9, #3
+        b.ne    2f
+        ldr     x1, [x19, #GR_SCHEMA]
+        LDG     w2, g_class
+        bl      tools_render
+        cmp     x0, #1
+        b.ne    3f
+        ADRL    x0, g_chat
+2:      bl      chat_render
+3:      cbz     x0, .Ltoo_long
         tbnz    x0, #63, .Lgen_refused
         mov     x20, x0
         ADRL    x9, g_chat
         ldr     x23, [x9, #CR_SEGS]
-        ldr     w9, [x19, #GR_GKIND]            // structured output: the grammar block
+        ldr     w9, [x19, #GR_NBIAS]            // the bias block
+        cbz     w9, 63f
+        add     x10, x20, x9, lsl #3
+        add     x10, x10, #4
+        cmp     x10, x21
+        b.hi    .Ltoo_long
+        str     w9, [x20], #4
+        mov     x0, x20
+        mov     x20, x10
+        ldr     x1, [x19, #GR_BIAS]
+        lsl     x2, x9, #3
+        bl      k_memcpy
+63:     ldr     w9, [x19, #GR_GKIND]            // the grammar block: structured output, tools
         cbz     w9, 61f
         mov     w10, #0
+        ldr     x1, [x19, #GR_SCHEMA]
         cmp     w9, #2
-        b.ne    62f
+        b.lo    62f
         ldr     w10, [x19, #GR_SCHEMA_LEN]
+        b.eq    62f
+        bl      rule_program                    // (of the prompt just written)
+        cbz     x1, .Ltoo_long
+        mov     w10, w1
+        mov     x1, x0
+        mov     w9, #3
 62:     add     x11, x20, #8
         add     x11, x11, x10
         cmp     x11, x21
         b.hi    .Ltoo_long
         stp     w9, w10, [x20], #8
         mov     x0, x20
-        ldr     x1, [x19, #GR_SCHEMA]
         mov     x2, x10
         add     x20, x20, x10
         cbz     x2, 61f
         bl      k_memcpy
-61:     // frame header and the fixed part of the request
+61:     mov     w26, #0                         // whose prompt it is, where the engine keeps one
+        ldr     x9, [x19, #GR_OWNER]
+        LDG     x10, g_features
+        cbz     x9, 64f
+        tbz     x10, #FEAT_KEEPS, 64f
+        add     x10, x20, #32
+        cmp     x10, x21                        // (no room: it is read whole)
+        b.hi    64f
+        ldp     q0, q1, [x9]
+        stp     q0, q1, [x20], #32
+        mov     w26, #WF_OWNER
+64:     // frame header and the fixed part of the request
         sub     x9, x20, x24
         sub     x9, x9, #8
         str     w9, [x24]                       // payload length
@@ -565,6 +664,7 @@ build_generate:
         orr     w9, w9, w22, lsl #16
         str     w9, [x24, #4]
         mov     w9, #(WF_RESET | WF_SEED)
+        orr     w9, w9, w26
         ldr     x10, [x19, #GR_FLAGS]
         tbz     x10, #0, 7f
         orr     w9, w9, #WF_THINK
@@ -574,7 +674,15 @@ build_generate:
 71:     ldr     x10, [x19, #GR_FLAGS]
         tbz     x10, #1, 72f                    // GRF_PROMPT
         orr     w9, w9, #WF_PROMPT
-72:     str     w9, [x24, #8]
+72:     ldr     w10, [x19, #GR_NBIAS]
+        cbz     w10, 73f
+        orr     w9, w9, #WF_BIAS
+73:     ldr     w10, [x19, #GR_LP]
+        cbz     w10, 74f
+        orr     w9, w9, #WF_LOGPROBS
+        sub     w10, w10, #1
+74:     str     w10, [x24, #36]                 // top_n
+        str     w9, [x24, #8]
         ldr     x9, [x19, #GR_MAX_TOKENS]
         str     w9, [x24, #12]
         ldr     x9, [x19, #GR_TEMP]             // temperature, top_p
@@ -582,7 +690,6 @@ build_generate:
         ldr     x9, [x19, #GR_SEED]
         str     x9, [x24, #24]
         str     w23, [x24, #32]
-        str     wzr, [x24, #36]
         sub     x9, x20, x24
         STG     x9, g_tx_len
         STG     xzr, g_tx_pos
@@ -932,8 +1039,11 @@ rx_part:
         b.eq    .Lresult
         cmp     w9, #WT_HIDDEN
         b.eq    .Lresult
-        cmp     w9, #WT_PROMPT
+        cmp     w9, #WT_LOGPROBS
         b.eq    .Lresult
+        sub     w10, w9, #WT_PROMPT
+        cmp     w10, #WT_NOTES - WT_PROMPT      // PROMPT, CALL, NOTES
+        b.ls    .Lresult
         cmp     w9, #WT_DONE
         b.eq    .Ldone
         cmp     w9, #WT_ERROR
@@ -949,10 +1059,7 @@ rx_part:
         bl      k_memcpy
         mov     w9, #1
         STG     w9, g_have_ready
-        LDG     x9, g_want_slots                // with --slots, the u32 after the
-        cmp     x9, #2                          // 36, 64 or 76 bytes: the slots
-        b.lo    1b
-        mov     x10, #36
+        mov     x10, #36                        // the u32 after the 36, 64 or 76 bytes: the slots
         cmp     x24, #68
         b.lo    11f
         mov     x10, #64
@@ -985,13 +1092,16 @@ rx_part:
         ldr     w3, [x25]                       // the token id
         LDG     x4, g_ids
         bl      chat_reply
+        ldr     w3, [x25]
+        add     x4, x25, #8                     // and as the model wrote it
+        ldr     w5, [x25, #4]
         ldr     x0, [x26, #GR_CTX]
         blr     x28
         cbz     x0, 1b
         mov     x0, x27                         // the receiver wants no more
         bl      engine_cancel
         b       1b
-.Lresult:                                       // SCORED, HIDDEN, PROMPT: to the request's receiver
+.Lresult:                                       // all that isn't a token or the end: to the request's receiver
         cbz     x26, 1b
         ldr     x10, [x26, #GR_RESULT]
         cbz     x10, 1b
@@ -1023,7 +1133,11 @@ rx_part:
         str     x9, [x26, #GR_PREFILL_NS]
         ldr     x9, [x25, #24]
         str     x9, [x26, #GR_DECODE_NS]
-        mov     w9, #GEN_OK
+        cmp     x24, #44                        // for a prompt with an owner: tokens that were kept
+        b.lo    21f
+        ldr     w9, [x25, #40]
+        str     x9, [x26, #GR_CACHED]
+21:     mov     w9, #GEN_OK
         b       .Lended
 .Lerror:                                        // a refused request: its message, kept
         cbz     x26, 1b                         // per slot (a refused schema's after
@@ -1034,6 +1148,9 @@ rx_part:
         ldr     w10, [x25, #0]
         cmp     w10, #WE_SCHEMA
         b.ne    12f
+        ldr     w10, [x26, #GR_GKIND]
+        cmp     w10, #3                         // (a function's names the function)
+        b.eq    12f
         ADRL    x1, s_rf_prefix
         mov     x2, #17
         mov     x28, #17
@@ -1136,6 +1253,7 @@ g_ready_len:    .quad 0
 g_tmpl:         .skip 40                        // a v3 model's ids
 g_ids:          .quad 0                         // -> the ids of the chat template
 g_kind:         .quad 0                         // READY's kind, 0: Qwen3's layout
+g_class:        .quad 0                         // READY's word 18: which template of Qwen3.5's and after it (rulevm.s TL_CLASS)
 g_crf:          .quad 0                         // CRF_OPENS, CRF_NOBLOCK
 g_chat:         .skip CR_SIZE
 g_date:         .skip 16                        // the prompt's date
@@ -1143,7 +1261,7 @@ g_sl_reply:     .skip MAX_SLOTS * CF_SIZE
 g_have_ready:   .quad 0
 g_num_s:        .skip 24
         .global g_want_slots                    // transformer.s (BM_KV): KV caches for these
-g_want_slots:   .quad 0                         // slots asked for (--slots when 2 or more)
+g_want_slots:   .quad 0                         // slots asked for (--slots)
 g_nslots:       .quad 0                         // slots the engine has (READY)
 g_features:     .quad 0                         // READY's feature word (bit 0: SCORE / POINT in a slot)
 g_gstate:       .quad 0                         // the guest: 0 waits for input, 2 between two steps

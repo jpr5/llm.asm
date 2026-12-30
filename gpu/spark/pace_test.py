@@ -5,6 +5,7 @@ ask_test.py: a file of Qwen3-4B's shape, the model of the driver and the GPU, no
 kernel runs."""
 import hashlib
 import math
+import collections
 import os
 import re
 import struct
@@ -141,10 +142,14 @@ def main():
     rc, out, machines = ask_test.four(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_quant_q8_1_vec" for l in m.list) for m in machines]
     t.check("Qwen4, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_ple_gate" in out, (new, out))
-    rc, out, machines = ask_test.four(d, program, image, pace, ["--next"], pace.NAMES, 6)
-    new = [sum(l["grid"][0] for l in m.list if names[l["at"]] == "k_x_cvg_iq4xs") for m in machines]
-    t.check("Qwen4, --next: both modes as they are and with the experts' converted rows kept, which are made once", rc == 0 and new[1] == new[3] > 0 and new[0] == new[2] and
-            new[0] > 2 * new[1] and out.count("kept beside the model") >= 2 and "MEASURED: every run" in out, (new, out))
+    rc, out, machines = ask_test.four(d, program, image, pace, ["--long"], pace.NAMES, 9)
+    seen = [collections.Counter(names[l["at"]] for l in m.list) for m in machines]
+    made, longer, own = ([sum(l["grid"][0] for l in m.list if names[l["at"]] == "k_x_cvg_iq4xs") for m in machines], [s["k_x_embed_q80"] + s["q35_k_embed_q5k"] for s in seen],
+                         [bool(s["k_fx_glu_iq4_si"]) for s in seen])
+    t.check("Qwen4, --long: longer chunks, newer kernels, the experts' own programs for a short prompt, each alone and all together, then exact mode without and with the converted rows kept", rc == 0 and
+            own[:7] == [True] * 5 + [False] * 2 and made[0] == made[1] == made[2] > made[3] == made[4] and made[5] > made[6] > 0 and
+            [bool(s["k_att256"] and s["k_kq5g_imma_128"] and s["k_fx_q80"]) for s in seen[:7]] == [False, False, True, False, True, False, False] and
+            longer[0] == longer[2] == longer[3] > longer[1] == longer[4] == longer[5] == longer[6] and "MEASURED: every run" in out, (own, made, longer, out))
     lightning = "nemotron-3.5-lightning-30b-a3b-q4_0"
     rc, out, machines = ask_test.fifth(d, program, image, lightning, pace, ["--ahead"], pace.NAMES, 6)
     new = [({any(l["const"][0x1d4:0x1e4]) for l in m.list if names[l["at"]] == "k_x_gd_q40"}, any(names[l["at"]] == "k_g_attn_128" for l in m.list)) for m in machines]
@@ -163,11 +168,8 @@ def main():
     t.check("gpt-oss: gate and up are two matrices, the experts' sum is none", re.search(r"k_fx_glu_mx .*\n +384 x 320 .*, 4 experts a token", out) and not re.search(r"k_fx_(sum|quant).* at ", out), out)
     rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--next"], pace.NAMES, 1)
     t.check("Gemma, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
-    rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--experts"], pace.NAMES, 8)
-    new = [{names[l["at"]] for l in m.list} & {"k_x_gs_q4kg", "k_x_gs_q80", "k_fx_glu_q4g_ge", "k_fx_q80a"} for m in machines]
-    t.check("Gemma, --experts: fast mode with exact mode's products and with its own, in turn", rc == 0 and [s & {"k_x_gs_q4kg", "k_fx_glu_q4g_ge", "k_fx_q80a"} for s in new[:6]] ==
-            [{"k_x_gs_q4kg"}, *[{"k_x_gs_q4kg", "k_fx_glu_q4g_ge", "k_fx_q80a"}] * 2] * 2 and "fast mode alone" in out, (new, out))
-    t.check("... gate and up are two matrices", re.search(r"k_fx_glu_q4g_ge .*\n +1408 x 2816 .*, 8 experts a token", out), out)
+    rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--long"], pace.NAMES, 5)
+    t.check("Gemma, --long: its part, and gate and up are two matrices", rc == 0 and "MEASURED: every run" in out and re.search(r"k_fx_glu_q4g_ge .*\n +1408 x 2816 .*, 8 experts a token", out), out)
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

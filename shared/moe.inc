@@ -656,9 +656,11 @@ moe_route:
     ret
 
 ; moe_sig(xmm0 = shg . x) -> xmm0 = (float)(1 / (1 + exp_f64(-d))), the
-; shared expert's gate
+; shared expert's gate; NaN when d is not finite
 moe_sig:
     sub     rsp, 8
+    vsubss  xmm1, xmm0, xmm0
+    vmovss  [rsp], xmm1
     vcvtss2sd xmm0, xmm0, xmm0
     vxorpd  xmm0, xmm0, [rel moe_dsign]
     call    exp_f64
@@ -667,6 +669,7 @@ moe_sig:
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm0, xmm1, xmm1
     CUT     xmm0, xmm1
+    vaddss  xmm0, xmm0, [rsp]
     add     rsp, 8
     ret
 

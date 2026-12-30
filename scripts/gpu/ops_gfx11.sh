@@ -36,6 +36,7 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 # 2. TIE's objects
 ops=$top/gpu/bm/runtime/ops
 g11=$top/gpu/bm/kernels/gfx11
+python3 "$g11/tools/gen_isa.py" > /dev/null
 q35=$src/00-engine/kernels/sm86/qwen35-moe
 inc="-I$ops/ -I$g11/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"

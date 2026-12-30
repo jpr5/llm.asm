@@ -111,9 +111,14 @@
 %define WF_LOGPROBS     8
 %define MAX_TOP         20              ; its top_n at most
 %define WF_PROMPT       64
-%define WF_OWNER        128             ; whose prompt it is: the payload's last 32 bytes
+; What is kept of a prompt: the numbers that all engines have (keep_rules.inc)
+%macro KP_NOTE 0-1+
+%endmacro
+%macro KP_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "../../shared/keep_rules.inc"
 %define READY_SCORE     1               ; READY's feature word: SCORE and POINT beside the others
-%define READY_KEEPS     2               ; a prompt's start is kept for its owner (WF_OWNER)
 %define RX_MAX          (1 << 20)
 %define TX_MAX          RESULT_MAX
 %define MAX_GEN         8192
@@ -853,7 +858,7 @@ send_ready:
     add esi,4
     test eax,eax
     jz .s
-    mov dword [rbx+rsi],READY_KEEPS
+    mov dword [rbx+rsi],W_FEAT_KEEPS
     add esi,4
 .s: mov eax,FT_READY
     call send_tx

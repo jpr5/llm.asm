@@ -57,6 +57,10 @@ on:
         description: "Without push: keep each image without its model for the release's parts and tie jobs"
         type: boolean
         default: false
+      runtimes:
+        description: "The run that calls this has assembled the kernels (release.yml, runtime)"
+        type: boolean
+        default: false
     secrets:
       HF_TOKEN:
         required: false
@@ -150,6 +154,7 @@ jobs:
       contents: read
       packages: write      # used by the push step alone
       id-token: write      # keyless signing and the role for ECR Public, after a push alone
+      actions: read        # the calling run's kernels
     strategy:
       fail-fast: false
       matrix:
@@ -243,6 +248,12 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
+      - name: The kernels, assembled once in this run
+        if: steps.have.outputs.digest == '' && inputs.runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: for r in ops ops_sm70 ops_sm120; do sh scripts/gpu/runtimes.sh wait "$r" 60; done
       # into the runner's registry, as 127.0.0.1/OWNER/IMAGE_NAME:KIND-ROW-vVERSION;
       # the digest in build/dist/ROW/KIND.digest
       - name: Build (tie build --row)

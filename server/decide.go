@@ -71,6 +71,9 @@ func questionText(q decideQuestion) string {
 	return b.String()
 }
 
+// cleanText: UTF-8 without U+FFFD, which is what a JSON reader makes of bytes that are none.
+func cleanText(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, utf8.RuneError) }
+
 type decideQuestion struct {
 	ID      string   `json:"id"`
 	Prompt  string   `json:"prompt"`
@@ -83,11 +86,15 @@ type decideRequest struct {
 	Messages  []chatMessage    `json:"messages"`
 	Input     *string          `json:"input"`
 	Questions []decideQuestion `json:"questions"`
+
+	Receipt    *bool   `json:"receipt"`
+	PromptDate *string `json:"prompt_date"` // as for chat
 }
 
 type parsedDecide struct {
 	score     ScoreRequest
 	questions []decideQuestion // ids and options filled in
+	date      string           // the day that the prompt carries, or ""
 }
 
 func (s *Server) parseDecide(req *decideRequest) (*parsedDecide, *apiError) {
@@ -126,8 +133,11 @@ func (s *Server) parseDecide(req *decideRequest) (*parsedDecide, *apiError) {
 		if q.ID == "" {
 			q.ID = fmt.Sprintf("q%d", i+1)
 		}
+		if !cleanText(q.ID) {
+			return nil, badRequest(param+".id", "invalid_value", "a question's id is text without U+FFFD")
+		}
 		if seen[q.ID] {
-			return nil, badRequest(param+".id", "invalid_value", "question id %q is used twice", q.ID)
+			return nil, badRequest(param+".id", "invalid_value", "another question has this id")
 		}
 		seen[q.ID] = true
 		switch q.Type {
@@ -141,16 +151,16 @@ func (s *Server) parseDecide(req *decideRequest) (*parsedDecide, *apiError) {
 				return nil, badRequest(param+".options", "invalid_value", "options must hold 2 to %d strings", maxDecideOptions)
 			}
 		default:
-			return nil, badRequest(param+".type", "invalid_value", "type %q is not supported (bool, choice)", q.Type)
+			return nil, badRequest(param+".type", "invalid_value", "type must be bool or choice")
 		}
 		opts := map[string]bool{}
 		for j, o := range q.Options {
-			if o == "" || len(o) > maxOptionBytes || !utf8.ValidString(o) || strings.ContainsRune(o, 0) {
+			if o == "" || len(o) > maxOptionBytes || !cleanText(o) || strings.ContainsRune(o, 0) {
 				return nil, badRequest(fmt.Sprintf("%s.options[%d]", param, j), "invalid_value",
-					"an option is 1 to %d bytes of text", maxOptionBytes)
+					"an option is 1 to %d bytes of text, without NUL and U+FFFD", maxOptionBytes)
 			}
 			if opts[o] {
-				return nil, badRequest(fmt.Sprintf("%s.options[%d]", param, j), "invalid_value", "option %q is listed twice", o)
+				return nil, badRequest(fmt.Sprintf("%s.options[%d]", param, j), "invalid_value", "this option is listed twice")
 			}
 			opts[o] = true
 		}
@@ -161,12 +171,18 @@ func (s *Server) parseDecide(req *decideRequest) (*parsedDecide, *apiError) {
 		return nil, badRequest("questions", "invalid_value", "questions and options together must not exceed %d", maxMarks)
 	}
 
+	info := s.eng.Info()
+	date, e := promptDate(&info, req.PromptDate)
+	if e != nil {
+		return nil, e
+	}
+
 	// the input opens a quotation that every question closes
 	msgs = append([]Message(nil), msgs...)
 	msgs[len(msgs)-1].Content = `"` + msgs[len(msgs)-1].Content
-	prefix, reply := openPrompt(s.eng.Info(), msgs)
-	lead := replyLead(s.eng.Info())
-	p := &parsedDecide{questions: qs, score: ScoreRequest{Prefix: prefix}}
+	prefix, reply := openPrompt(info, msgs)
+	lead := replyLead(info)
+	p := &parsedDecide{questions: qs, date: date, score: ScoreRequest{Prefix: prefix}}
 	for _, q := range qs {
 		own := append([]Segment{{Kind: segText, Text: []byte(questionText(q))}}, reply...)
 		g := ScoreGroup{Own: own}
@@ -220,9 +236,10 @@ func decision(q decideQuestion, sc []Scored, ms float64) map[string]any {
 		toks[q.Options[i]] = c.NTokens
 	}
 	mass := exactExp(m) * sum
-	if math.IsNaN(mass) || mass > 1 {
-		mass = math.Min(1, math.Max(0, mass))
+	if math.IsNaN(mass) { // no option has a probability at all
+		mass = 0
 	}
+	mass = math.Min(1, mass)
 	return map[string]any{"id": q.ID, "choice": q.Options[best], "index": best, "probabilities": probs,
 		"logprobs": lps, "tokens": toks, "option_mass": decimal.Number(mass), "ms": ms}
 }
@@ -237,7 +254,8 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req decideRequest
-	if !s.decodeBody(w, r, &req) {
+	raw, ok := s.decodeRaw(w, r, &req)
+	if !ok {
 		return
 	}
 	p, e := s.parseDecide(&req)
@@ -250,6 +268,14 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 	t0 := time.Now()
 	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
+	var receipt *decideReceipt
+	if req.Receipt != nil && *req.Receipt {
+		if receipt, e = s.startDecideReceipt(ctx, func() { admitted(r) }, raw, p.date); e != nil {
+			s.fail(w, r, e)
+			return
+		}
+	}
+	raw, req = nil, decideRequest{} // a request that waits keeps its prompt alone
 	release, ans := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return
@@ -325,9 +351,9 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 		prev = at
 		decisions = append(decisions, decision(q, sc, math.Max(0, ms)))
 	}
-	s.metrics.Request(http.StatusOK)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": newDecideID(), "object": "decision", "created": time.Now().Unix(), "model": s.cfg.ModelName,
+	created := time.Now().Unix()
+	answer := map[string]any{
+		"id": newDecideID(), "object": "decision", "created": created, "model": s.cfg.ModelName,
 		"decisions": decisions,
 		"usage":     map[string]any{"prompt_tokens": done.NPrompt, "forward_passes": done.NPrompt},
 		"timing": map[string]any{
@@ -336,5 +362,10 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 			"score_ms":   float64(done.DecodeNS) / 1e6,
 			"total_ms":   float64(time.Since(t0)) / 1e6,
 		},
-	})
+	}
+	if receipt != nil {
+		answer["receipt"] = receipt.finish(s.att, created, uint64(done.NPrompt), decisions)
+	}
+	s.metrics.Request(http.StatusOK)
+	writeJSON(w, http.StatusOK, answer)
 }

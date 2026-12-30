@@ -105,7 +105,9 @@ func (g *fakeGoogle) fetch(url string) ([]byte, error) {
 // akTemplate is an attestation key's public area as Google's: P-256, signing,
 // restricted.
 func akTemplate() tpm2.TPMTPublic {
-	return tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, NameAlg: tpm2.TPMAlgSHA256, ObjectAttributes: attest.AKTemplate.ObjectAttributes,
+	attributes := attest.AKTemplate.ObjectAttributes
+	attributes.NoDA = false // as Google's, 0x00050072 on a VM on December 29, 2026: a TPM that has locked itself doesn't sign with it
+	return tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, NameAlg: tpm2.TPMAlgSHA256, ObjectAttributes: attributes,
 		Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{CurveID: tpm2.TPMECCNistP256,
 			Scheme: tpm2.TPMTECCScheme{Scheme: tpm2.TPMAlgECDSA, Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgECDSA, &tpm2.TPMSSigSchemeECDSA{HashAlg: tpm2.TPMAlgSHA256})}}),
 		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgECC, &tpm2.TPMSECCPoint{X: tpm2.TPM2BECCParameter{Buffer: make([]byte, 32)}, Y: tpm2.TPM2BECCParameter{Buffer: make([]byte, 32)}})}

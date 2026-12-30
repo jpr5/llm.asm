@@ -45,12 +45,14 @@ _start:
     lea rbx,[rel fe_base]
     mov rdi,r12
     mov rsi,r13
+    xor edx,edx
     call [rbx+FE_INIT]
     test rax,rax
     jz .ready
     lea rbx,[rel fe_q35]
     mov rdi,r12
     mov rsi,r13
+    xor edx,edx
     call [rbx+FE_INIT]
     test rax,rax
     jz .ready

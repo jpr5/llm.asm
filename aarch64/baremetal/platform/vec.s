@@ -29,6 +29,7 @@
 // ============================================================================
 
         .arch   armv8.2-a
+        .set    REQ_MACROS, 1
         .include "bm.inc"
 
         .equ    VIN_MAX,        2048            // inputs of one request (embeddings), as server/
@@ -46,8 +47,8 @@
         .equ    J_OUTV,         40              // J_OUT
         .equ    J_TEXTV,        64              // J_TEXT
         .equ    J_GRV,          136             // J_GR
-        .equ    J_VKIND,        312
-        .equ    J_V,            320
+        .equ    J_VKIND,        344
+        .equ    J_V,            352
         .equ    V_N,            0               // inputs / documents
         .equ    V_NEXT,         8               // first of the frame running
         .equ    V_END,          16              // its end (exclusive)
@@ -115,57 +116,8 @@
 
         .text
         .global api_vec, vec_done, vec_finalize, vec_path
-
-// if the key (x20, length x21) is \name, go to \label
-.macro  KEY name, label
-        .pushsection .rodata
-.Lkey\@: .ascii "\name"
-.Lkeyend\@:
-        .popsection
-        cmp     x21, #(.Lkeyend\@ - .Lkey\@)
-        b.ne    .Lnokey\@
-        mov     x0, x20
-        ADRL    x1, .Lkey\@
-        mov     x2, x21
-        bl      k_memeq
-        cbnz    x0, \label
-.Lnokey\@:
-.endm
-
-// answer 400 (or \status) with code / param / message and leave api_vec
-.macro  FAIL code, param, msg, status=400
-        .pushsection .rodata
-.Lfc\@: .asciz "\code"
-.Lfp\@: .asciz "\param"
-.Lfm\@: .asciz "\msg"
-        .popsection
-        mov     w0, #\status
-        ADRL    x2, .Lfc\@
-        ADRL    x3, .Lfp\@
-        ADRL    x4, .Lfm\@
-        b       .Lfail
-.endm
-
-// append the literal \text to the message being built (g_vmsg)
-.macro  MS text
-        .pushsection .rodata
-.Lms\@: .asciz "\text"
-        .popsection
-        ADRL    x0, .Lms\@
-        bl      m_s
-.endm
-
-.macro  WS
-        bl      js_ws
-.endm
-
-.macro  EXPECT ch
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #\ch
-        b.ne    .Lbad_json
-.endm
+        .global conn_in, m_reset, m_s, m_n, m_end, vec_fail, json_room, model_json // for decide.s
+        .global seg_mark, seg_text_open, put_bytes, g_vtcb
 
 // vec_path(x0 = job) -> x0 = its path, for the console line (api.s job_enter)
 vec_path:
@@ -174,7 +126,20 @@ vec_path:
         cmp     x9, #1
         b.eq    1f
         ADRL    x0, s_path_rr
+        cmp     x9, #VK_DECIDE
+        b.ne    1f
+        ADRL    x0, s_path_decide
 1:      ret
+
+// conn_in(x0 = tcb) -> x0 = its VIN_CONN bytes of what a request lists (decide.s: its store). Leaf
+conn_in:
+        ADRL    x9, g_tcbs
+        sub     x9, x0, x9
+        lsr     x9, x9, #7                      // T_SIZE 128
+        ADRL    x10, g_vin
+        mov     x11, #VIN_CONN
+        madd    x0, x9, x11, x10
+        ret
 
 // ---- the error message builder ---------------------------------------------
 // m_reset; m_s(x0 = string); m_n(x0 = signed number); m_end -> x0 = message.
@@ -286,13 +251,9 @@ api_vec:
         mov     w1, #0
         mov     x2, #VRAW_SIZE
         bl      k_memset
-        ADRL    x9, g_tcbs                      // this connection's input list
-        sub     x9, x19, x9
-        lsr     x9, x9, #7                      // T_SIZE 128
-        ADRL    x10, g_vin
-        mov     x11, #VIN_CONN
-        madd    x10, x9, x11, x10
-        str     x10, [x22, #V_IN]
+        mov     x0, x19                         // this connection's input list
+        bl      conn_in
+        str     x0, [x22, #V_IN]
         ADRL    x9, g_engine_info               // an engine without a vocabulary (echo):
         ldr     x10, [x9, #EI_VOCAB]            // none (echo, a GPU engine): refused
         cbz     x10, .Lnot_found
@@ -1592,6 +1553,12 @@ vec_result:
 // ----------------------------------------------------------------------------
         .type vec_done, %function
 vec_done:
+        ldr     x9, [x0, #J_VKIND]
+        cmp     x9, #VK_DECIDE                  // one frame: over
+        b.ne    1f
+        mov     x0, #0
+        ret
+1:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x22, [sp, #16]
@@ -1664,6 +1631,9 @@ vec_done:
 // ----------------------------------------------------------------------------
         .type vec_finalize, %function
 vec_finalize:
+        ldr     x9, [x0, #J_VKIND]
+        cmp     x9, #VK_DECIDE
+        b.eq    decide_finalize
         stp     x29, x30, [sp, #-112]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -1921,6 +1891,7 @@ usage_json:
         .section .rodata
 s_path_emb:     .asciz "/v1/embeddings"
 s_path_rr:      .asciz "/v1/rerank"
+s_path_decide:  .asciz "/v1/decide"
 s_input:        .asciz "input"
 s_documents:    .asciz "documents"
 s_dimensions:   .asciz "dimensions"

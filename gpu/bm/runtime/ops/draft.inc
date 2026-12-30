@@ -342,10 +342,10 @@ dr_note_state:
 ; copies back, the draft block. A call without a kernel ends drafting, not the run
 dr_record:
     cmp dword [rel dr_on],0
-    jne .go
+    jne dr_record_go
     xor eax,eax
     ret
-.go:
+dr_record_go:                           ; (a function of its own: scripts/gpu/cut.py, DORMANT)
     push rbx
     push r12
     push r13
@@ -764,9 +764,9 @@ dr_one:
 ; in the chunk buffer), DR_FEED positions at a time; the last row's wait for their token
 dr_chunk:
     cmp dword [rel dr_on],0
-    jne .go
+    jne dr_chunk_go
     ret
-.go:
+dr_chunk_go:
     push rbx
     push rbp
     push r12

@@ -67,7 +67,7 @@ fast)
 	e2)	fp e2q "$out/ids3+1" "$out/ids18:8+1"; fp e2b "$out/ids3+1" "$out/ids40+1" ;;
 	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1"
 		fp g8q "$out/ids3+1"; ada g8a "$out/ids40+1"; ada g8b "$out/ids40+1" ;;
-	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
+	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1"; ada "${GEMMA:-g16}" "$out/ids40+1" ;;
 	esac
 	exit $rc ;;
 *)

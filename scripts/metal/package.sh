@@ -63,6 +63,8 @@ cp licenses/BSD-3-Clause-Go.txt "$OUT/licenses/GO-LICENSE.TXT"
     echo
     cat licenses/notices/engine.txt licenses/notices/server.txt
     echo
+    cat licenses/notices/tools.txt
+    echo
     echo "The models tie-serve downloads by name are not part of this package. Each has"
     echo "its own licence, on the Hugging Face page of its URL in models.tsv."
 } | sed "s|@COPYRIGHT_NOTICE@|${COPYRIGHT_NOTICE:-see MIT-LLMASM.TXT}|" > "$OUT/licenses/NOTICE.TXT"

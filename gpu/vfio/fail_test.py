@@ -41,7 +41,7 @@ class Fault:
 
     def __init__(self, elf, prog):
         self.sym = {}
-        for line in subprocess.run(["nm", elf], capture_output=True, text=True, check=True).stdout.splitlines():
+        for line in subprocess.run(["nm", "--defined-only", elf], capture_output=True, text=True, check=True).stdout.splitlines():
             va, _, name = line.split()
             self.sym.setdefault(name, int(va, 16))
         with open(prog, "rb") as f:

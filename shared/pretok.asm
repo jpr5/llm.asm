@@ -846,4 +846,15 @@ pt_nomarks:     dq 0                    ; 1 = marks are no letters (a qwen3next 
 
 section .rodata
 
+%macro UC_NOTE 0-*
+%endmacro
+%macro UC_ALIGN 0
+    align 4
+%endmacro
+%macro UC_RANGES 1-*
+%rep %0
+    dd      %1
+%rotate 1
+%endrep
+%endmacro
 %include "unicode.inc"

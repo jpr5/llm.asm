@@ -1,0 +1,27 @@
+# What a no-OS CPU image can do without, by part: scripts/image_parts.py reads this and a row's model file.
+# A name: a function of aarch64/ that everything else of the part is reached through, or FILE:.Llabel for a piece of
+# a larger one.  A call to it ends in tie_absent; the linker then drops what only it needed (scripts/asm_split.py).
+# The engine asks the model file's header before it goes to any of them, and the header is the one the row was built from.
+#
+# part	when a row needs it	names
+moe	expert_count above 0	tfb_moe moe_ffn moe_range moe_gfn moe_outs moe_xb moe_bmm moe_qxb moe_q40_range moe_bdn_range q4g_rows q4g_put q8g_put gg_q40g_rows gg_mxg_rows gg_alias_q3m
+gemma	gemma4 muse-glimmer	gemma_forward gemma_chunk gm_range gm_prep gm_phase gm_moe_rt gm_xq gm_act_mul gm_gate gm_scale gm_ple_fin gm_gelu_mul gm_j_gu gm_j_dn gm_emb gm_softcap gg_header_gm gg_gm_ranks gg_alias_mu gguf.s:.Lgp_gm gguf.s:.Lgp_gm_fam chat.inc:.Lcf_muse
+gptoss	gpt-oss	gptoss_forward gptoss_chunk go_range go_moe_chunk_g go_emb gg_header_go gguf.s:.Lgp_go_fam gguf.s:.Lgp_go_start gguf.s:.Lgp_go gguf.s:.Lgp_go_q8 gguf.s:.Lkv_go chat.inc:.Lcf_harmony
+inkling	inkling2_loop	inkling_forward inkling_chunk ik_need ik_unit ik_relbias gg_header_ik gguf.s:.Lkv_ik gguf.s:.Lgp_ik_start gguf.s:.Lgp_ik
+qwen4	qwen4exp	q4_setup qwen4_forward q4_tb q4_phase q4_mix_one q4_rows gg_q4_check gg_plan_q4 gg_plan_q4g gg_alias_q4
+qwen35	qwen35 qwen35moe qwen3next qwen4exp	deltanet_heads_range deltanet_layer
+mamba	granitehybrid nemotron_h nemotron_h_moe	mamba_heads_range mamba2_layer ssm_conv_one gguf.s:.Lgp_gh gguf.s:.Lgp_gh_ssm gguf.s:.Lkv_gh gguf.s:.Lkv_ghx gg_alias_nm
+others	any but qwen3	arch_qk gguf.s:.Lgp_phi3_rope
+spm	tokenizer.ggml.model llama gemma4	gg_spm_post gg_spm_layout gg_spm_rebase tok_spm
+gguf	a model that is a GGUF file	gg_parse gg_plan gg_tokenizer gg_item
+asmbin	a model that is no GGUF file	model_layer_table
+v3	qwen35 qwen35moe qwen3next qwen3moe qwen4exp	model_check_v3 gguf.s:.Lgp35 gg_add_proj
+kv_nextn	qwen35 qwen35moe qwen3next qwen3moe qwen4exp	gguf.s:.Lkv_q4
+kv_layers	gemma4 muse-glimmer granitehybrid nemotron_h nemotron_h_moe inkling2_loop qwen4exp	gguf.s:.Lkv_gm_arr gguf.s:.Lkv_gm_ff
+mxfp4	tensor type MXFP4	mxf4_range mxf4_range_x mxf4_dispatch mxf4_batch gg_mx_rows
+nvfp4	tensor type NVFP4	nvf4_rows nvf4_tiles gg_nv_rows
+q4_0	tensor types Q4_0 Q5_0 Q5_1 IQ4_NL IQ4_XS IQ3_S	matmul_q4_0_range_x matmul_q4_0_range dequant_row_q4_0 gg_q40_rows gg_q5_rows gg_d_q4_0 gg_d_q5_0 gg_d_q5_1 gg_d_iq4nl gg_d_iq4xs gg_d_iq3s
+q2_q3	tensor types Q2_K Q3_K	gg_v_q3k gg_d_q2k
+f16	tensor types F16 BF16	gg_d_f16 gg_d_bf16
+cli	never: the engine's command line, for Linux	batch_bench tok_build_chat_prompt go_emit read_stdin_line write_tok_csv_stderr write_f64_2dp main.s:.Lenter_chat main.s:.Lparse_csv
+draft	never: the server's drafting frames, which the images don't send	run_spec main.s:.Lw_seg_chat

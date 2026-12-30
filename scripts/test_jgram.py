@@ -461,7 +461,8 @@ TOOL_TOKENS = ["<tool_call>", "</tool_call>", "<|channel|>", "<|message|>", "<|s
                "\n\n", "}\n\n", "<function=", "\n<function=", "\n<function=get", ">\n", "<parameter=", "</parameter>", "\n</parameter>\n", "\n</", "parameter", "</function>",
                "</function>\n", "</", "null\n", "\n</parameter>\n<parameter=", "\n</parameter>\n</function>\n",
                "<|eom|>", " to=get", " to=self", " to=user", "to=commentary", "<atem:", "atem", ":function_calls", ">\n<", "invoke", " name=\"", "\">", "\">\n", "</atem:parameter>", "</atem:parameter>\n",
-               "</atem:", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>",
+               "</atem:", "<|tool_call|>", "<|/tool_call|>", "[TOOL_CALLS]", "<think>", "</think>", "<|message_model|>", "<|content_text|>", "<|content_thinking|>", "<|end_message|>",
+               "<|content_invoke_tool_json|>", "{\"name\":\"get", "\",\"args\":", "\",\"args\":{", " [{\"", "<|python_tag|>", "[{\"", "}, {", "<tool", "_call>[", "_call>\n[{", "{\"name\": \"get\"", ", \"parameters\": ", ", \"param", "tool_call", "\n</tool", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>",
                "call:", "call", ":get", "{a", "thought\n", "thought", "None", "v:", ",n:", ":{", "}}", "}]", "\n</atem:function_calls>", "</atem:parameter>\n</atem:invoke>\n", "a</atem"]
 
 
@@ -473,7 +474,7 @@ def tools_vocab(voc):
     return R.Vocab(toks, n, n - 1, n - 2, [n - 1] * 4), [n - 1] * 4
 
 
-FORMS = [R.form_qwen3, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse, R.form_gemma]
+FORMS = [R.form_qwen3, R.form_json, R.form_list, R.form_mistral, R.form_phi, R.form_own, R.form_r1, R.form_llama, R.form_inkling, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse, R.form_gemma]
 # values that arguments written as XML have to tell apart (R.form_xml)
 XML_VALUES = [{}, {"type": "string"}, {"type": ["string", "null"]}, {"type": ["string", "null"], "maxLength": 3}, {"type": ["null", "string"], "minLength": 6, "maxLength": 9},
               {"type": ["string", "null"], "pattern": "^nu[^l]*l?$"}, {"type": ["string", "null"], "pattern": "^x{2,3}$", "maxLength": 2}, {"type": ["string", "object", "array"], "maxLength": 4},

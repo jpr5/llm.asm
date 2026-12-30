@@ -1,0 +1,21 @@
+# What a no-OS CPU image for x86-64 can do without, by part, as image_parts.tsv says for ARM64: scripts/image_parts.py reads
+# this and a row's model file. A name: a function that everything else of the part is reached through. A call to it ends
+# in tie_absent; the linker then drops what only it needed (scripts/nasm_split.py).
+# Kernels that the CPU decides about (AVX2, AVX-512, AMX) are in no part: every image runs on every machine.
+#
+# part	when a row needs it	names
+moe	expert_count above 0	moe_ffn moe_chunk
+nemoe	nemotron_h_moe	nme_save nme_tail nme_chunk
+gemma	gemma4 muse-glimmer	gemma_forward gemma_chunk gg_header_gm gg_walk_gm gg_gm_ranks gg_alias_mu
+gptoss	gpt-oss	gptoss_forward gptoss_chunk gg_header_go gg_walk_go
+inkling	inkling2_loop	inkling_forward inkling_chunk ik_relbias gg_header_ik gg_walk_ik
+qwen4	qwen4exp	q4_setup q4_need qwen4_forward q4_pj_rows gg_q4_check gg_alias_q4 gg_walk_q4
+qwen35	qwen35 qwen35moe qwen3next qwen4exp	deltanet_layer deltanet_heads_range dn_chunk_range
+mamba	granitehybrid nemotron_h nemotron_h_moe	gh_setup gh_begin gh_mamba gh_chunk gg_header_gh gg_gh_layer gg_alias_nm gg_nm_remap
+others	any but qwen3	arch_qk gg_walk_ext
+spm	tokenizer.ggml.model llama gemma4	gg_spm_post tok_spm
+mxfp4	tensor type MXFP4	mxf4_range mxf4_batch_range mxf4_range_xp
+nvfp4	tensor type NVFP4	nvf4_rows
+q4_0	tensor types Q4_0 Q5_0 Q5_1 IQ4_NL IQ4_XS IQ3_S	matmul_q4_0_range matmul_q4_0_range_b dequant_row_q4_0 gg_q5_row gg_q40_row gg_q40g_row gg_q5p_row
+cli	never: the engine's command line, for Linux	go_emit read_stdin_line write_tok_csv_stderr write_f64_2dp
+draft	never: the server's drafting frames, which the images don't send	run_spec

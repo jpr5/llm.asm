@@ -36,8 +36,9 @@ ops_run:
 1:      LADR    x0, s_behind
         bl      die
 
-        .globl prog_arena, prog_snap, ops_end
+        .globl prog_arena, prog_states, prog_snap, ops_end
 prog_arena:
+prog_states:                                    // (none: a token hangs on the one before it alone)
 prog_snap:
 ops_end:
         mov     x0, #0
@@ -103,7 +104,11 @@ null_next:
         str     w3, [x4, w0, uxtw #2]
         LADR    x4, g_state
         str     w3, [x4]
-        ret
+        LADR    x1, g_m                         // new logits: a bias or a grammar has changed the last ones
+        ldr     x1, [x1, #M_VOCAB]
+        lsl     x1, x1, #2
+        LDRG    x0, g_logits
+        b       _bzero
 
         .section __TEXT,__cstring
 s_nomem:    .asciz "no memory for the logits"

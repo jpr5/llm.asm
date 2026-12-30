@@ -122,9 +122,11 @@ _main:
         bl      streq
         cbnz    x0, 511f
         mov     x0, x27
-        LADR    x1, o_slots                     // --slots N: the same (READY says one)
+        LADR    x1, o_slots                     // --slots N: the same, but READY then says more (cpukeep.s)
         bl      streq
         cbz     x0, 52f
+        adrp    x1, g_slots_ask@PAGE
+        str     x0, [x1, g_slots_ask@PAGEOFF]
 511:    bl      next_arg
         b       1b
 52:     mov     x0, x27

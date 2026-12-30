@@ -10,6 +10,7 @@ free card memory (the null family's, changed in copies of both programs):
   said      the console says so when there are fewer than asked for, and nothing about it otherwise
   receipts  settings.context is the context that there is, and in exact mode the receipts are the same bytes
   unclear   ctx=8k is no number: the console names the line, and nothing is served, as the server stops with CTX_LEN=8k
+  chosen    log-probabilities, logit_bias, a schema and functions, streamed and not, and /v1/decide: the same answers
   full      a prompt that doesn't fit is refused by both, an answer ends when the context is full
 
 The models are small ones with random weights, written here, one of them for upstream's Qwen3.5 engine, which sizes its
@@ -174,6 +175,24 @@ def main():
                     check("%s: %s" % (name, what), good, "%s, %s" % (x[1] or "%d tokens" % x[4], "receipt: context %s" % x[3] if x[2] else "no receipt"))
                     if not good:
                         print("  image  %r\n  server %r" % (x, y))
+                # what the host's own code chooses from the logits: the same answers, numbers and all
+                asks = [("logprobs", dict(body, logprobs=True, top_logprobs=5)), ("logit_bias", dict(body, logit_bias={"40": 100, "41": 99.5}, logprobs=True)),
+                        ("a schema and both", dict(body, logprobs=True, top_logprobs=2, logit_bias={"40": 5}, response_format={"type": "json_object"}))]
+                asks += [(n, dict(q, seed=3)) for n, q in bm_test.CHAT_REQUESTS if n.startswith("tools") and "think" not in q]
+                for what, q in asks if asked == "3001" else ():
+                    for stream in (False, True):
+                        q["stream"] = stream
+                        x, y = (bm_test.digest(*bm_test.post(port, "/v1/chat/completions", q), stream) for port in (bport, gport))
+                        for z in y:                 # the container keeps prompts, and says how much of one it had
+                            if isinstance(z, dict):
+                                z.pop("prompt_tokens_details", None)
+                        check("%s: %s%s" % (name, what, ", stream" if stream else ""), x == y and x[0] == (400 if "twice" in what else 200), "" if x == y else "\n  image  %r\n  server %r" % (x, y))
+                for what, qs in (("one question", [{"type": "bool", "prompt": "Good?"}]), ("three questions", [{"type": "bool"}, {"options": ["a", "b c", "<d>"]}, {"id": "x", "options": ["1", "2"]}]),
+                                 ("an option twice", [{"options": ["a", "a"]}])) if asked == "3001" else ():
+                    q = {"messages": [{"role": "system", "content": "Be brief."}, U("hello world")], "questions": qs, "receipt": exact}
+                    x, y = (bm_test.post(port, "/v1/decide", q) for port in (bport, gport))
+                    good = x[0] == y[0] == (400 if "twice" in what else 200) and bm_test.DECIDE_OWN.sub(b"", x[2]) == bm_test.DECIDE_OWN.sub(b"", y[2])
+                    check("%s: /v1/decide, %s" % (name, what), good, "" if good else "\n  image  %r\n  server %r" % (x[2], y[2]))
             except (RuntimeError, OSError) as e:
                 check(name, False, e)
             finally:

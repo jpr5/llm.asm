@@ -306,6 +306,9 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 	if d.Stop != 0 {
 		return done(d), nil
 	}
+	if cbErr { // the answer is over, or nobody wants it any more
+		return done(&SpecD{Stop: stopCancelled, Pos: d.Pos, NGen: d.NGen}), nil
+	}
 	// a prompt step's Accepted: the drafts the target can check in one pass
 	if d.Accepted == 0 { // none (recurrent layers on this engine, Gemma 4): generate alone from here on
 		sp.off.Store(true)
@@ -376,7 +379,7 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 		if d.Stop != 0 {
 			return done(d), nil
 		}
-		if ctx.Err() != nil {
+		if cbErr || ctx.Err() != nil {
 			return done(&SpecD{Stop: stopCancelled, Pos: d.Pos, NGen: d.NGen}), nil
 		}
 	}

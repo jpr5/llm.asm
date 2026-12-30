@@ -31,6 +31,13 @@ out=$top/build/gpu/ops_$isa
 src=$top/build/gpu/ops_$isa-src
 rm -rf "$src" "$out"
 mkdir -p "$src" "$out"
+parts=	# OPS_PARTS=1: as in ops.sh
+[ -z "${OPS_PARTS:-}" ] || { parts=$out/parts; mkdir "$parts"; }
+obj() { # NAME nasm's options and source: $out/NAME.o, and a line for cut.py, which assembles it again in parts
+	_n=$1; shift
+	nasm "$@" -o "$out/$_n.o"
+	[ -z "$parts" ] || echo "$_n $*" >> "$parts/sources"
+}
 cp -R "$top/00-engine" "$src/00-engine"
 cp -R "$top/gpu/upstream/shared" "$src/shared"
 dense=$src/00-engine/kernels/sm86/dense
@@ -58,25 +65,25 @@ d=$dense/build
 objcopy --prefix-symbols=q35_ "$q35/build/kernels.o" "$out/q35_kernels.o"
 objcopy --prefix-symbols=ma_ "$ma/build/kernels_sm86.o" "$out/ma_kernels.o"
 objcopy --prefix-symbols=ma_ "$ma/build/kernels_moe.o" "$out/ma_moe.o"
-nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/tokenizer.asm"
+obj tokenizer_bm -Werror -f elf64 -I"$sh_/" -DBARE_METAL "$sh_/tokenizer.asm"
 
 # 2. TIE's objects (programs.o: the graph programs)
 ops=$top/gpu/bm/runtime/ops
 inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 lanes="-DOPS_LANES -DLANES_BW"; [ "$isa" != sm90 ] || lanes=
 # (OPS_LANES, LANES_BW: a written token's branches side by side, docs/GPU-OPS.md)
-nasm -Werror -f elf64 $lanes $inc -o "$out/graph.o" "$ops/graph.asm"
+obj graph -Werror -f elf64 $lanes $inc "$ops/graph.asm"
 # (OPS_READ8: read120_rows.inc's modes and buffers; OPS_BIG: prompts in chunks of up to 2,048 tokens, prog.asm rows_max; STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
-nasm -Werror -f elf64 -DOPS_BIG -DOPS_KEEP -DOPS_READ8 $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
-nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
-nasm -Werror -f elf64 $def $lanes $inc -I"$ops/encoders/" -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
+obj prog -Werror -f elf64 -DOPS_BIG -DOPS_KEEP -DOPS_READ8 $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc "$ops/prog.asm"
+obj tok -f elf64 $inc "$ops/tok.asm"
+obj qmd3 -Werror -f elf64 $def $lanes $inc -I"$ops/encoders/" "$ops/encoders/qmd3.asm"
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)
 nasm -E $def -DOPS_KEEP $lanes ${PACK_DEFS:-} $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/ops_pack.o" "$out/ops_pack.i"
-rm "$out/ops_pack.i"
-nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
-nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
-nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
+[ -n "$parts" ] || rm "$out/ops_pack.i"
+obj sm120_absent -Werror -f elf64 "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
+obj programs -Werror -f elf64 -I"$ops/" -I"$ops/families/" "$ops/families/programs.asm"
+obj blob_shim -Werror -f elf64 $inc "$top/gpu/bm/blob_shim.asm"
 nasm -Werror -f elf64 $def -DCC_HOST -DOPS_KEEP $lanes $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 nasm -Werror -f elf64 -o "$out/cc_client.o" "$top/gpu/bm/cc/client.asm"	# a card in confidential mode
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/sm120_absent.o $out/tok.o $out/programs.o \
@@ -90,4 +97,16 @@ ld -static -nostdlib -z noexecstack -o "$out/tieops" "$out/linux_main.o" "$out/c
 ld -static -nostdlib -q -z noexecstack --no-warn-rwx-segments -T "$top/gpu/bm/blob.ld" \
 	-o "$out/tops.elf" $model "$out/tokenizer_bm.o" "$out/blob_shim.o"
 python3 "$src/00-engine/baremetal/m3/m3_blob.py" "$out/tops.elf" "$out/tops.blob"
+
+# 5. the parts
+if [ -n "$parts" ]; then
+	for m in "$dense/gguf_loader" "$dense/tokenizer_gguf" "$sh_/pretok" "$sh_/math"; do
+		echo "$(basename "$m") -Werror -f elf64 -I$dense/ -I$sh_/ $def -DSSE2=0 $m.asm" >> "$parts/sources"
+	done
+	printf '%s\n' "dense $d/kernels_sm86.o" "q35 $out/q35_kernels.o" "ma $out/ma_kernels.o" "mam $out/ma_moe.o" > "$parts/objects"
+	echo "$out/linux_main.o $out/cc_client.o $d/nvrm.o $d/tokenizer.o $d/syscalls.o" > "$parts/linux"
+	echo "ops_probe logits_va vocab temperature gpu_sm_count ops_mode ops_dump_logits tok_im_end ops_ple_base ops_ple_size ops_failed ops_keep ops_draft ops_keep_mb ops_slots g_fam_send g_fam_back g_fam_arm g_fam_turn" > "$parts/roots"
+	python3 "$top/scripts/gpu/cut.py" parts "$out"
+	rm "$out/ops_pack.i"
+fi
 ls -l "$out/tieops" "$out/tops.blob"

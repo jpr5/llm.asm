@@ -88,9 +88,9 @@ def rope_freqs():
     return S.emit(head, tens + [["rope_freqs.weight", (16,), F32T, np.linspace(1.0, 32.0, 16, dtype=np.float32).tobytes()]])
 
 
-def qwen2():
+def qwen2(shape=(64, 96, 2, 4, 2, 32)):
     """The Qwen3 file without its q / k norms, with biases on q, k and v."""
-    (nk, kv), tens = S.parse(G.build(rng(), template("smollm2"), shape=(64, 96, 2, 4, 2, 32))[0])
+    (nk, kv), tens = S.parse(G.build(rng(), template("smollm2"), shape=shape)[0])
     r = rng(6)
     bias = [["blk.%d.attn_%s.bias" % (l, c), (n,), F32T, r.uniform(-1, 1, n).astype(np.float32).tobytes()]
             for l in range(2) for c, n in (("q", 128), ("k", 64), ("v", 64))]
@@ -196,6 +196,14 @@ def qwen4(shape={}, table=None, **types):
 
 
 Q8, IQ4NL, IQ4XS = G.T_Q8_0, gen_qwen4_gguf.T_IQ4_NL, gen_qwen4_gguf.T_IQ4_XS
+
+
+def qwen4_ud(top_k):
+    """the types and the grouping (eight query heads a KV head) of Unsloth's UD-IQ4_XS of Qwen4-35B-A3B"""
+    return qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=top_k), table=IQ4NL, ffn_gate_exps=IQ4XS, ffn_up_exps=IQ4XS,
+                 ffn_down_exps=Q4K, attn_qkv_gate=Q5K, hc_attn_up=Q6K, hc_ffn_up=Q6K, ple_key=BF16T, ple_value=BF16T, token_embd=Q5K, output=Q6K)
+
+
 CASES.update({
     # Gated DeltaNet and gated attention with RoPE on part of a head, each layout of their matrices
     "qwen35": case(qwen35, q35=1),
@@ -249,10 +257,7 @@ CASES.update({
                                          (-91.6, -87.0, -100.0, -75.0, -60.0, -120.0)), n=24, q35=1),
     "qwen35-moe-256": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64), q35=1),
     "qwen4-256": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), n=40, q35=1),
-    # the types and the grouping (eight query heads a KV head) of Unsloth's UD-IQ4_XS of Qwen4-35B-A3B
-    "qwen4-ud": case(lambda: qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=64), table=IQ4NL, ffn_gate_exps=IQ4XS, ffn_up_exps=IQ4XS,
-                                   ffn_down_exps=Q4K, attn_qkv_gate=Q5K, hc_attn_up=Q6K, hc_ffn_up=Q6K, ple_key=BF16T, ple_value=BF16T,
-                                   token_embd=Q5K, output=Q6K), n=40, q35=1),
+    "qwen4-ud": case(lambda: qwen4_ud(64), n=40, q35=1),
 })
 CASES.update({
     # an LM head of its own in Q4_K or Q5_K: this loader makes Q8_0 rows of it, for prompts and generated tokens alike,
@@ -266,6 +271,8 @@ CASES.update({
 LONG = (511, 512, 513, 640)
 CASES.update({
     # more than one chunk of 512 cells in the layouts of heads of 128 and 256 (Qwen4: 512 cells its indexer chose)
+    # a feed-forward of more than 16,384 values (Qwen3-14B's 17,408): the Metal kernel takes it in two passes
+    "qwen3-wide": case(lambda: qwen3(shape=(256, 17408, 1, 2, 1, 128))),
     "qwen3-long": case(lambda: qwen3(mtypes=of(Q4K, _l0__attn_v=Q6K), drop_key="qwen3.context_length",
                                      extra_keys=[("qwen3.context_length", G.U32, 2048)]), n=640, at=LONG),
     "qwen35-long": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=K4, drop_key="qwen35.context_length",

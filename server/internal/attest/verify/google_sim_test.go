@@ -34,6 +34,25 @@ func nvPut(t *testing.T, tpm transport.TPM, index uint32, b []byte) {
 	}
 }
 
+// lock makes a TPM lock itself: wrong passwords, as many as it takes. Hard stops do the same to one with Google's key.
+func lock(t *testing.T, tpm transport.TPM) {
+	t.Helper()
+	const index = 0x01800123
+	pub := tpm2.TPMSNVPublic{NVIndex: index, NameAlg: tpm2.TPMAlgSHA256, DataSize: 8, Attributes: tpm2.TPMANV{AuthWrite: true, AuthRead: true, NT: tpm2.TPMNTOrdinary}}
+	_, err := tpm2.NVDefineSpace{AuthHandle: owner, Auth: tpm2.TPM2BAuth{Buffer: []byte("right")}, PublicInfo: tpm2.New2B(pub)}.Execute(tpm)
+	do(t, 0, err)
+	h := tpm2.NamedHandle{Handle: index, Name: nvName(t, tpm, index)}
+	defer func() { tpm2.NVUndefineSpace{AuthHandle: owner, NVIndex: h}.Execute(tpm) }()
+	for range 100 {
+		_, err := tpm2.NVWrite{AuthHandle: tpm2.AuthHandle{Handle: h.Handle, Name: h.Name, Auth: tpm2.PasswordAuth([]byte("wrong"))}, NVIndex: h,
+			Data: tpm2.TPM2BMaxNVBuffer{Buffer: make([]byte, 8)}}.Execute(tpm)
+		if errors.Is(err, tpm2.TPMRCLockout) {
+			return
+		}
+	}
+	t.Fatal("this TPM doesn't lock itself")
+}
+
 func extend(t *testing.T, tpm transport.TPM, pcr uint32, digest []byte) {
 	t.Helper()
 	_, err := tpm2.PCRExtend{PCRHandle: tpm2.AuthHandle{Handle: tpm2.TPMHandle(pcr), Auth: tpm2.PasswordAuth(nil)},
@@ -94,6 +113,16 @@ func TestSimGoogle(t *testing.T) {
 			wantNone(t, VerifyReceipt(d.SignReceipt([]byte(unsigned("weights", request))), []byte(request), ev, exp))
 			d.Close()
 		}
+	})
+	t.Run("on a TPM that has locked itself", func(t *testing.T) {
+		lock(t, tpm)
+		d, err := open(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		exp := g.expect()
+		wantNone(t, Verify(evidence(t, d, exp.Nonce, nil), exp))
 	})
 	t.Run("a server that does not start", func(t *testing.T) {
 		for want, c := range map[string]func(*attest.Options){

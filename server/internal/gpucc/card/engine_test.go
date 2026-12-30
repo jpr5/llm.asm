@@ -142,7 +142,12 @@ type run struct {
 
 // engine runs the program with args on a card of the model's.
 func engine(t *testing.T, bell bool, prepare func(*run), args ...string) *run {
-	prog := built(t, "build/gpu/ops_sm120/tieops")
+	return program(t, "build/gpu/ops_sm120/tieops", bell, prepare, args...)
+}
+
+// program does it with a program of one's own.
+func program(t *testing.T, path string, bell bool, prepare func(*run), args ...string) *run {
+	prog := built(t, path)
 	r := &run{d: fake(t, bell)}
 	was, wasOK, wasLong := takeCard, ok, LaunchPatience
 	takeCard, LaunchPatience = func() (int, error) { return -1, nil }, 5*time.Second

@@ -52,6 +52,8 @@ extern gpu_report, gpu_said, gpu_certificates ; the family's (gpu/bm/gb20x)
 extern g_tls_info
 %endif
 
+%include "tpmlock.inc"
+
 section .text
 global attest_efi_cfg, attest_efi_files, attest_http, attest_gpu
 global g_fw, g_fw_len, on_aws, attest_late
@@ -390,10 +392,55 @@ nv_get:
     mov     rax, -1
     jmp     .r
 
+; tpm_unlock(): ends the TPM's lock, if there is one and nobody has set a password for that. Why, and
+; what the numbers and lines are: server/internal/attest/tpmlock.go, which the Go server runs
+tpm_unlock:
+    sub     rsp, 8
+    mov     edi, LOCK_ASK_TAG
+    mov     esi, LOCK_ASK_CODE
+    call    cb_start
+    lea     rdi, [rel lock_ask]
+    mov     esi, LOCK_ASK_LEN
+    call    cb_mem
+    call    cb_send
+    test    rax, rax
+    jnz     .r
+    cmp     qword [rel g_tpm_rsplen], LOCK_ANSWER
+    jne     .r
+    mov     edi, LOCK_NAME
+    call    rsp_u32
+    cmp     eax, LOCK_PROPERTY
+    jne     .r
+    mov     edi, LOCK_VALUE
+    call    rsp_u32
+    and     eax, LOCK_MASK
+    cmp     eax, LOCK_MASK
+    je      .kept
+    cmp     eax, LOCK_IS
+    jne     .r
+    mov     edi, LOCK_END_TAG
+    mov     esi, LOCK_END_CODE
+    call    cb_start
+    lea     rdi, [rel lock_end]
+    mov     esi, LOCK_END_LEN
+    call    cb_mem
+    call    cb_send
+    lea     rdi, [rel lock_ended]
+    call    tpm_say
+    jmp     .r
+.kept:
+    KPUTS   "attest: "
+    lea     rdi, [rel lock_kept]
+    call    kputs
+    KPUTS   `\n`
+.r: add     rsp, 8
+    ret
+
 ; make_ak() -> rax = response code, rdi = the step: Google's key again, from its template
 ; (CreatePrimary in the endorsement hierarchy); g_ak = its handle, g_akpub = its public part
 make_ak:
     push    rbx
+    call    tpm_unlock
     mov     edi, NV_AK_CERT
     lea     rsi, [rel g_akcert]
     mov     edx, CERT_MAX

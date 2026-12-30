@@ -71,7 +71,14 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; ---------------------------------------------------------------------------
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
-extern pack_absent
+extern pack_absent, card120_has
+; CARD what: ZF clear: this card takes it by itself (runtime/ops/cards120.inc).  Keeps the registers
+%macro CARD 1
+    push rdx
+    mov edx,%1
+    call card120_has
+    pop rdx
+%endmacro
 %define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
 ; the cards that this build's choices know by their SM count, and the kind in the tables of cards that
 ; have run a file (x_ran120, gm_ran120). Hopper (-DSASS_SM90: scripts/gpu/ops_sm90.sh) is none of them
@@ -114,6 +121,10 @@ align 8
 pack_table:
 %ifdef SASS_SM120
 %include "read120_rows.inc"
+; Qwen3.5's Q4_K matrices for one token: a warp with whole rows, read in one piece (gemv120.inc)
+ROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8_1, FMT_F32, PC_ANY, p_fg_file, 0, k_fg_q4kp, 110, 0x400, 128, 1, a_fg_file, 0, 9, 4096
+ROW OP_NORM, WT_NONE, LAY_ANY, ONE, FAM_QWEN35, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, p_fg_norm, 0, k_fg_norm, 40, 0x400, 1024, 1, a_fg_norm, 0, 9, 4096
+ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_fg_glu, 0, k_fg_q4kp, 110, 0x400, 128, 1, a_fg_glu, 0, 9, 4096
 ; Qwen3.5's and 3.6's experts of a prompt with moe_fast.inc's kernels, all of moe_lists_args.inc's launches (down in Q4_K or Q5_K; the
 ; layers with Q6_K take moe120_rows.inc's): ahead of qwen35_rows.inc's
 ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
@@ -151,10 +162,15 @@ ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_rm
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0, 0, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_K_GE_4096, 0, 0, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%ifndef SASS_SM120
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_c4, 0, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%endif
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_mv_q4k_v4, 80, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 %ifdef SASS_SM120
 ; SM120: upstream's Blackwell build has neither vector GEMV above; its own,
 ; four warps a row, reads the first two planes of the same rows
+; ... a warp with whole rows, read in one piece (gemv120.inc)
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_fg, 0, k_fg_q4k, 110, 0x400, 128, 1, a_fg_pack, 0, 0, 0
 extern k_matvec_q4_k_q8_1_4w
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q4_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; nor the qwen35 engine's GEMVs on the Q8_1 vector (q35_k_mv_q4kg, q35_k_mv_q5kg):
@@ -1799,6 +1815,7 @@ pack_derive:
 %ifdef SASS_SM120
 %include "sm120_args.inc"
 %include "read120_args.inc"
+%include "gemv120_args.inc"
 %endif
 %include "exact_code.inc"
 %include "kq128_code.inc"               ; (kq_macros.inc: scripts/gpu/kq_macros.py)

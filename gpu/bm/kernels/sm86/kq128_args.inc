@@ -617,17 +617,16 @@ q_kh_whole:
 %ifndef SASS_SM120
 ; kh_sk(rdi = OPA) -> eax 1: two waves of tiles or more, whose last leaves 7% or more of the SMs idle: stream-K over a CTA an SM
 ; (kg_split). q_kh splits fewer than two waves itself. On an L4 (58 SMs) the 4,096 rows of an 8B file's matrices and 512 tokens are 128
-; tiles: a third wave for twelve of them. The files of prog.asm's dn_ran, others under test. Keeps rdi, rsi, rdx
-extern g_dn_big
+; tiles: a third wave for twelve of them; the 3,840 of Gemma 4 12B's 120, one for four. The files and GPUs of dense.inc, others under
+; test. Keeps rdi, rsi, rdx
+extern g_dn_split
 kh_sk:
     xor eax,eax
-    cmp dword [rel g_dn_big],0
+    cmp dword [rel g_dn_split],0
     jne kg_split
     test dword [rel ops_mode],PM_FTEST
-    jz .r
-    cmp dword [rel g_arch_buf],'gemm'   ; (Gemma's keep theirs)
-    jne kg_split
-.r: ret
+    jnz kg_split
+    ret
 
 ; p_kh_sk: a dense product but the pair's, that kh_sk splits (its sum with OUT too)
 p_kh_sk:
@@ -648,6 +647,20 @@ q_kh_sk:
     mov dword [rel kh_whole],0
     mov dword [rel kh_ctas],0
     ret
+%endif
+
+%ifndef SASS_SM120
+; q_kh_g: Gemma's (gemma_rows.inc), split between SMs as kh_sk says
+q_kh_g:
+    push rdi
+    push rcx
+    mov rdi,rsi
+    call kh_sk
+    pop rcx
+    pop rdi
+    test eax,eax
+    jnz q_kh_sk
+    jmp q_kh
 %endif
 
 ; q_kh_dn: q_kh on the fused pair's rows in the input activation (OPA_IN_VA:
@@ -915,10 +928,34 @@ kg_split:
     pop rdx
     ret
 
+%ifndef SASS_SM120
+; p_c4(rdi = OPA): one token times Q4_K rows of fewer than 4,096 columns with k_mv_q4k_c4 too (ops_pack.asm). It reads 144 bytes of a
+; super-block, k_mv_q4k_v4 160, and computes a little more: right where the memory is what a token waits for. By c4_ran: SMs and the
+; fewest columns; other GPUs under test.  Keeps rdi, rsi, rdx
+c4_ran:         dd 58, 2560,  80, 3072,  142, 2048,  0
+p_c4:
+    test dword [rel ops_mode],PM_FTEST
+    jnz .yes
+    lea r8,[rel c4_ran]
+.l: mov eax,[r8]
+    test eax,eax
+    jz .r
+    cmp eax,[rel ops_ctx+OC_SMS]
+    lea r8,[r8+8]
+    jne .l
+    mov eax,[rdi+OPA_K]
+    cmp eax,[r8-4]
+    jae .yes
+    xor eax,eax
+.r: ret
+.yes:
+    mov eax,1
+    ret
+%endif
+
 ; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another
-; split rounds the sums in another order, so without the rows under test only the kind of file
-; takes it whose logits were compared with it: the 27B's (5,120 values in a row) on the L4 (58
-; SMs), on another GPU only Qwen3.8's, which has an MTP block (Qwen3.5-27B and 3.6-27B don't)
+; split rounds the sums in another order, so without the rows under test only the files and GPUs of dense.inc
+; take it, and the 27B's (5,120 values in a row) with an MTP block, Qwen3.8's, on any
 extern g_q35_mtp
 p_kg:
     xor eax,eax
@@ -926,13 +963,10 @@ p_kg:
     jz .r
     test dword [rel ops_mode],PM_FTEST
     jnz .any
-    cmp dword [rel g_dn_big],0          ; (Qwen3.5-4B on the L4: prog.asm dn_ran)
+    cmp dword [rel g_dn_split],0
     jne .any
-    xor eax,eax
-    cmp dword [rel ops_ctx+OC_SMS],58
-    sete al
-    or eax,[rel g_q35_mtp]
-    jz .r
+    cmp dword [rel g_q35_mtp],0
+    je .r
     xor eax,eax
     cmp dword [rdi+OPA_K],5120
     je .any

@@ -30,8 +30,71 @@
         .equ    Q4CK_FRAME, Q4CK_SCR + 8 * 128
         .equ    Q4CK_TB, 0x40000                // scale table budget (bytes)
 
-        .type q4ck_range, %function
-q4ck_range:
+// The unrolled code of q4ck.inc, q4cm.inc and q4kq8.inc, from macros: \m for each token t = 0 .. 7 with the numbers
+// t, 8 + t, 16 + t and 24 + t of its registers, g (v0, v1, v4 .. v9: beside v2, v3 and v10), and \a, \b as they are.
+.macro  EACH8 m, a, b
+        \m      0, 8, 16, 24, 0, \a, \b
+        \m      1, 9, 17, 25, 1, \a, \b
+        \m      2, 10, 18, 26, 4, \a, \b
+        \m      3, 11, 19, 27, 5, \a, \b
+        \m      4, 12, 20, 28, 6, \a, \b
+        \m      5, 13, 21, 29, 7, \a, \b
+        \m      6, 14, 22, 30, 8, \a, \b
+        \m      7, 15, 23, 31, 9, \a, \b
+.endm
+// the same for each pair p = 0 .. 3 of tokens: p, 4 + p, 8 + p, then both tokens' registers from v8, v16 and v24 on
+.macro  EACH4 m, a, b
+        \m      0, 4, 8, 8, 9, 16, 17, 24, 25, \a, \b
+        \m      1, 5, 9, 10, 11, 18, 19, 26, 27, \a, \b
+        \m      2, 6, 10, 12, 13, 20, 21, 28, 29, \a, \b
+        \m      3, 7, 11, 14, 15, 22, 23, 30, 31, \a, \b
+.endm
+.macro  ck_zu t, u, f, s, g, a, b
+        movi    v\u\().4s, #0
+.endm
+.macro  ck_zs t, u, f, s, g, a, b
+        movi    v\s\().4s, #0
+.endm
+.macro  ck_zf t, u, f, s, g, a, b
+        movi    v\f\().2d, #0
+.endm
+.macro  ck_zs2 t, u, f, s, g, a, b
+        movi    v\s\().2d, #0
+.endm
+.macro  ck_step t, u, f, s, g, a, b            // the pointers x0 .. x7
+        add     x\t, x\t, #\a
+.endm
+.macro  ck_step2 t, u, f, s, g, a, b           // and x8 .. x15
+        add     x\t, x\t, #\a
+        add     x\u, x\u, #\b
+.endm
+.macro  ck_save t, u, f, s, g, a, b
+        str     q\f, [x9, #\a+128*\t]
+.endm
+.macro  ck_saves t, u, f, s, g, a, b
+        str     q\s, [x9, #\a+128*\t]
+.endm
+.macro  ck_half c, to, from                     // sub-block c's nibble of the codes
+        .if     \c & 1
+        ushr    v\to\().16b, v\from\().16b, #4
+        .else
+        and     v\to\().16b, v\from\().16b, v2.16b
+        .endif
+.endm
+.macro  ck_ptrs at
+        ldp     x0, x1, [sp, #\at]
+        ldp     x2, x3, [sp, #\at+16]
+        ldp     x4, x5, [sp, #\at+32]
+        ldp     x6, x7, [sp, #\at+48]
+.endm
+
+.macro  ck_scale up, from, by, at               // 4 rows of one scale byte times d (v6) or dmin (v7), into the table
+        \up     v3.4s, v\from
+        ucvtf   v3.4s, v3.4s
+        fmul    v3.4s, v3.4s, v\by\().4s
+        str     q3, [x10, #\at]
+.endm
+.macro  ck_enter                                // K, the rows and the table of scales of each tile; then 11: a batch
         lsr     x9, x3, #8
         mov     x10, #256
         mul     x10, x9, x10                    // table bytes per group
@@ -91,82 +154,15 @@ q4ck_range:
         fcvtl   v6.4s, v6.4h                    // d, rows 0..3
         ldr     d7, [x12, #8]
         fcvtl   v7.4s, v7.4h                    // dmin, rows 0..3
-        ldr     q0, [x12, #144]                // pair 0: sc, m of sub-blocks 0, 1
+        .irp    p, 0, 1, 2, 3                           // pair p: sc, m of sub-blocks 2 p, 2 p + 1
+        ldr     q0, [x12, #144+144*\p]
         uxtl    v1.8h, v0.8b
         uxtl2   v2.8h, v0.16b
-        uxtl    v3.4s, v1.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #0]
-        uxtl    v3.4s, v2.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #128]
-        uxtl2   v3.4s, v1.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #16]
-        uxtl2   v3.4s, v2.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #144]
-        ldr     q0, [x12, #288]                // pair 1: sc, m of sub-blocks 2, 3
-        uxtl    v1.8h, v0.8b
-        uxtl2   v2.8h, v0.16b
-        uxtl    v3.4s, v1.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #32]
-        uxtl    v3.4s, v2.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #160]
-        uxtl2   v3.4s, v1.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #48]
-        uxtl2   v3.4s, v2.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #176]
-        ldr     q0, [x12, #432]                // pair 2: sc, m of sub-blocks 4, 5
-        uxtl    v1.8h, v0.8b
-        uxtl2   v2.8h, v0.16b
-        uxtl    v3.4s, v1.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #64]
-        uxtl    v3.4s, v2.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #192]
-        uxtl2   v3.4s, v1.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #80]
-        uxtl2   v3.4s, v2.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #208]
-        ldr     q0, [x12, #576]                // pair 3: sc, m of sub-blocks 6, 7
-        uxtl    v1.8h, v0.8b
-        uxtl2   v2.8h, v0.16b
-        uxtl    v3.4s, v1.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #96]
-        uxtl    v3.4s, v2.4h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #224]
-        uxtl2   v3.4s, v1.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v6.4s             // sc * d
-        str     q3, [x10, #112]
-        uxtl2   v3.4s, v2.8h
-        ucvtf   v3.4s, v3.4s
-        fmul    v3.4s, v3.4s, v7.4s             // m * dmin
-        str     q3, [x10, #240]
+        ck_scale uxtl, 1.4h, 6, 32*\p
+        ck_scale uxtl, 2.4h, 7, 128+32*\p
+        ck_scale uxtl2, 1.8h, 6, 16+32*\p
+        ck_scale uxtl2, 2.8h, 7, 144+32*\p
+        .endr
         add     x10, x10, #256
         add     x12, x12, #592
         subs    x13, x13, #256
@@ -174,33 +170,8 @@ q4ck_range:
         add     x11, x11, #1
         cmp     x11, x9
         b.lo    20b
-11:
-        // pointers of tokens s .. s+7 (past B: token s again)
-        adrp    x0, q8b_px
-        add     x0, x0, :lo12:q8b_px
-        adrp    x1, q8b_ps
-        add     x1, x1, :lo12:q8b_ps
-        adrp    x2, q8b_pxsum
-        add     x2, x2, :lo12:q8b_pxsum
-        lsr     x3, x20, #3                     // scale bytes per vector
-        add     x4, sp, #Q4CK_PTR
-        mov     x5, #0
-12:
-        add     x6, x27, x5
-        cmp     x6, x23
-        csel    x6, x27, x6, hs
-        madd    x7, x6, x20, x0
-        str     x7, [x4, x5, lsl #3]
-        madd    x7, x6, x3, x1
-        add     x8, x4, #64
-        str     x7, [x8, x5, lsl #3]
-        madd    x7, x6, x3, x2
-        add     x8, x4, #128
-        str     x7, [x8, x5, lsl #3]
-        add     x5, x5, #1
-        cmp     x5, #8
-        b.lo    12b
-        mov     x25, x28                        // group
+.endm
+.macro  ck_group                                // 13: a group of 4 rows
 13:
         ldr     x9, [sp, #368]
         ldr     x10, [sp, #376]
@@ -209,1562 +180,60 @@ q4ck_range:
         str     x9, [sp, #168]                  // the table of the group
         movi    v2.16b, #0x0F
 
-        // F0: sub-blocks 0 and 4 of every super-block
-        ldp     x0, x1, [sp, #176]
-        ldp     x2, x3, [sp, #192]
-        ldp     x4, x5, [sp, #208]
-        ldp     x6, x7, [sp, #224]
-        ldp     x8, x9, [sp, #240]
-        ldp     x10, x11, [sp, #256]
-        ldp     x12, x13, [sp, #272]
-        ldp     x14, x15, [sp, #288]
-        madd    x16, x25, x24, x19
+.endm
+.macro  ck_dmin t, u, f, s, g, a, b
+        ldr     d\g, [x\t, #\a]
+.endm
+.macro  ck_gsum t, u, f, s, g, a, b
+        fmla    v\f\().4s, v3.4s, v\g\().s[0]
+        fmla    v\s\().4s, v10.4s, v\g\().s[1]
+.endm
+// the chains G_c and G_c+1 (c = 0 or 2): sub-blocks c, c + 1 and c + 4, c + 5 of every super-block; x\r: the table
+.macro  ck_G c, r
+        ck_ptrs 304
+        .if     \c
+        EACH8   ck_step, 8
+        .endif
         mov     x17, x20
-        ldr     x30, [sp, #168]
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
+        ldr     x\r, [sp, #168]
+        EACH8   ck_zf
+        EACH8   ck_zs2
 1:
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #0]
-        ldr     q9, [x1, #0]
-        ldr     q10, [x2, #0]
-        ldr     q11, [x3, #0]
-        ldr     q12, [x4, #0]
-        ldr     q13, [x5, #0]
-        ldr     q14, [x6, #0]
-        ldr     q15, [x7, #0]
-        ldr     q0, [x16, #16]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #32]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #48]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #64]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #16]
-        ldr     q9, [x1, #16]
-        ldr     q10, [x2, #16]
-        ldr     q11, [x3, #16]
-        ldr     q12, [x4, #16]
-        ldr     q13, [x5, #16]
-        ldr     q14, [x6, #16]
-        ldr     q15, [x7, #16]
-        ldr     q0, [x16, #80]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #96]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #112]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #128]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #0]
-        ldr     s4, [x8, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #128]
-        ldr     q9, [x1, #128]
-        ldr     q10, [x2, #128]
-        ldr     q11, [x3, #128]
-        ldr     q12, [x4, #128]
-        ldr     q13, [x5, #128]
-        ldr     q14, [x6, #128]
-        ldr     q15, [x7, #128]
-        ldr     q0, [x16, #304]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #320]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #336]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #352]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #144]
-        ldr     q9, [x1, #144]
-        ldr     q10, [x2, #144]
-        ldr     q11, [x3, #144]
-        ldr     q12, [x4, #144]
-        ldr     q13, [x5, #144]
-        ldr     q14, [x6, #144]
-        ldr     q15, [x7, #144]
-        ldr     q0, [x16, #368]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #384]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #400]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #416]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #64]
-        ldr     s4, [x8, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        add     x0, x0, #256
-        add     x8, x8, #32
-        add     x1, x1, #256
-        add     x9, x9, #32
-        add     x2, x2, #256
-        add     x10, x10, #32
-        add     x3, x3, #256
-        add     x11, x11, #32
-        add     x4, x4, #256
-        add     x12, x12, #32
-        add     x5, x5, #256
-        add     x13, x13, #32
-        add     x6, x6, #256
-        add     x14, x14, #32
-        add     x7, x7, #256
-        add     x15, x15, #32
-        add     x16, x16, #592
-        add     x30, x30, #256
+        .irp    j, 0, 1
+        ldp     q3, q10, [x\r, #128+16*\c+64*\j]          // fl(m * dmin)
+        EACH8   ck_dmin, 16*\j
+        EACH8   ck_gsum
+        .endr
+        EACH8   ck_step, 32
+        add     x\r, x\r, #256
         subs    x17, x17, #256
         b.hi    1b
         add     x9, sp, #Q4CK_SCR
-        str     q16, [x9, #0]
-        str     q17, [x9, #128]
-        str     q18, [x9, #256]
-        str     q19, [x9, #384]
-        str     q20, [x9, #512]
-        str     q21, [x9, #640]
-        str     q22, [x9, #768]
-        str     q23, [x9, #896]
-        // F1: sub-blocks 1 and 5 of every super-block
-        ldp     x0, x1, [sp, #176]
-        ldp     x2, x3, [sp, #192]
-        ldp     x4, x5, [sp, #208]
-        ldp     x6, x7, [sp, #224]
-        ldp     x8, x9, [sp, #240]
-        ldp     x10, x11, [sp, #256]
-        ldp     x12, x13, [sp, #272]
-        ldp     x14, x15, [sp, #288]
-        add     x0, x0, #32
-        add     x8, x8, #4
-        add     x1, x1, #32
-        add     x9, x9, #4
-        add     x2, x2, #32
-        add     x10, x10, #4
-        add     x3, x3, #32
-        add     x11, x11, #4
-        add     x4, x4, #32
-        add     x12, x12, #4
-        add     x5, x5, #32
-        add     x13, x13, #4
-        add     x6, x6, #32
-        add     x14, x14, #4
-        add     x7, x7, #32
-        add     x15, x15, #4
-        madd    x16, x25, x24, x19
-        mov     x17, x20
-        ldr     x30, [sp, #168]
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-1:
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #0]
-        ldr     q9, [x1, #0]
-        ldr     q10, [x2, #0]
-        ldr     q11, [x3, #0]
-        ldr     q12, [x4, #0]
-        ldr     q13, [x5, #0]
-        ldr     q14, [x6, #0]
-        ldr     q15, [x7, #0]
-        ldr     q0, [x16, #16]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #32]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #48]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #64]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #16]
-        ldr     q9, [x1, #16]
-        ldr     q10, [x2, #16]
-        ldr     q11, [x3, #16]
-        ldr     q12, [x4, #16]
-        ldr     q13, [x5, #16]
-        ldr     q14, [x6, #16]
-        ldr     q15, [x7, #16]
-        ldr     q0, [x16, #80]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #96]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #112]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #128]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #16]
-        ldr     s4, [x8, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #128]
-        ldr     q9, [x1, #128]
-        ldr     q10, [x2, #128]
-        ldr     q11, [x3, #128]
-        ldr     q12, [x4, #128]
-        ldr     q13, [x5, #128]
-        ldr     q14, [x6, #128]
-        ldr     q15, [x7, #128]
-        ldr     q0, [x16, #304]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #320]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #336]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #352]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #144]
-        ldr     q9, [x1, #144]
-        ldr     q10, [x2, #144]
-        ldr     q11, [x3, #144]
-        ldr     q12, [x4, #144]
-        ldr     q13, [x5, #144]
-        ldr     q14, [x6, #144]
-        ldr     q15, [x7, #144]
-        ldr     q0, [x16, #368]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #384]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #400]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #416]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #80]
-        ldr     s4, [x8, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        add     x0, x0, #256
-        add     x8, x8, #32
-        add     x1, x1, #256
-        add     x9, x9, #32
-        add     x2, x2, #256
-        add     x10, x10, #32
-        add     x3, x3, #256
-        add     x11, x11, #32
-        add     x4, x4, #256
-        add     x12, x12, #32
-        add     x5, x5, #256
-        add     x13, x13, #32
-        add     x6, x6, #256
-        add     x14, x14, #32
-        add     x7, x7, #256
-        add     x15, x15, #32
-        add     x16, x16, #592
-        add     x30, x30, #256
-        subs    x17, x17, #256
-        b.hi    1b
-        add     x9, sp, #Q4CK_SCR
-        str     q16, [x9, #16]
-        str     q17, [x9, #144]
-        str     q18, [x9, #272]
-        str     q19, [x9, #400]
-        str     q20, [x9, #528]
-        str     q21, [x9, #656]
-        str     q22, [x9, #784]
-        str     q23, [x9, #912]
-        // F2: sub-blocks 2 and 6 of every super-block
-        ldp     x0, x1, [sp, #176]
-        ldp     x2, x3, [sp, #192]
-        ldp     x4, x5, [sp, #208]
-        ldp     x6, x7, [sp, #224]
-        ldp     x8, x9, [sp, #240]
-        ldp     x10, x11, [sp, #256]
-        ldp     x12, x13, [sp, #272]
-        ldp     x14, x15, [sp, #288]
-        add     x0, x0, #64
-        add     x8, x8, #8
-        add     x1, x1, #64
-        add     x9, x9, #8
-        add     x2, x2, #64
-        add     x10, x10, #8
-        add     x3, x3, #64
-        add     x11, x11, #8
-        add     x4, x4, #64
-        add     x12, x12, #8
-        add     x5, x5, #64
-        add     x13, x13, #8
-        add     x6, x6, #64
-        add     x14, x14, #8
-        add     x7, x7, #64
-        add     x15, x15, #8
-        madd    x16, x25, x24, x19
-        mov     x17, x20
-        ldr     x30, [sp, #168]
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-1:
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #0]
-        ldr     q9, [x1, #0]
-        ldr     q10, [x2, #0]
-        ldr     q11, [x3, #0]
-        ldr     q12, [x4, #0]
-        ldr     q13, [x5, #0]
-        ldr     q14, [x6, #0]
-        ldr     q15, [x7, #0]
-        ldr     q0, [x16, #160]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #176]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #192]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #208]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #16]
-        ldr     q9, [x1, #16]
-        ldr     q10, [x2, #16]
-        ldr     q11, [x3, #16]
-        ldr     q12, [x4, #16]
-        ldr     q13, [x5, #16]
-        ldr     q14, [x6, #16]
-        ldr     q15, [x7, #16]
-        ldr     q0, [x16, #224]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #240]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #256]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #272]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #32]
-        ldr     s4, [x8, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #128]
-        ldr     q9, [x1, #128]
-        ldr     q10, [x2, #128]
-        ldr     q11, [x3, #128]
-        ldr     q12, [x4, #128]
-        ldr     q13, [x5, #128]
-        ldr     q14, [x6, #128]
-        ldr     q15, [x7, #128]
-        ldr     q0, [x16, #448]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #464]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #480]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #496]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #144]
-        ldr     q9, [x1, #144]
-        ldr     q10, [x2, #144]
-        ldr     q11, [x3, #144]
-        ldr     q12, [x4, #144]
-        ldr     q13, [x5, #144]
-        ldr     q14, [x6, #144]
-        ldr     q15, [x7, #144]
-        ldr     q0, [x16, #512]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #528]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #544]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #560]
-        and     v1.16b, v0.16b, v2.16b
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #96]
-        ldr     s4, [x8, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        add     x0, x0, #256
-        add     x8, x8, #32
-        add     x1, x1, #256
-        add     x9, x9, #32
-        add     x2, x2, #256
-        add     x10, x10, #32
-        add     x3, x3, #256
-        add     x11, x11, #32
-        add     x4, x4, #256
-        add     x12, x12, #32
-        add     x5, x5, #256
-        add     x13, x13, #32
-        add     x6, x6, #256
-        add     x14, x14, #32
-        add     x7, x7, #256
-        add     x15, x15, #32
-        add     x16, x16, #592
-        add     x30, x30, #256
-        subs    x17, x17, #256
-        b.hi    1b
-        add     x9, sp, #Q4CK_SCR
-        str     q16, [x9, #32]
-        str     q17, [x9, #160]
-        str     q18, [x9, #288]
-        str     q19, [x9, #416]
-        str     q20, [x9, #544]
-        str     q21, [x9, #672]
-        str     q22, [x9, #800]
-        str     q23, [x9, #928]
-        // F3: sub-blocks 3 and 7 of every super-block
-        ldp     x0, x1, [sp, #176]
-        ldp     x2, x3, [sp, #192]
-        ldp     x4, x5, [sp, #208]
-        ldp     x6, x7, [sp, #224]
-        ldp     x8, x9, [sp, #240]
-        ldp     x10, x11, [sp, #256]
-        ldp     x12, x13, [sp, #272]
-        ldp     x14, x15, [sp, #288]
-        add     x0, x0, #96
-        add     x8, x8, #12
-        add     x1, x1, #96
-        add     x9, x9, #12
-        add     x2, x2, #96
-        add     x10, x10, #12
-        add     x3, x3, #96
-        add     x11, x11, #12
-        add     x4, x4, #96
-        add     x12, x12, #12
-        add     x5, x5, #96
-        add     x13, x13, #12
-        add     x6, x6, #96
-        add     x14, x14, #12
-        add     x7, x7, #96
-        add     x15, x15, #12
-        madd    x16, x25, x24, x19
-        mov     x17, x20
-        ldr     x30, [sp, #168]
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-1:
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #0]
-        ldr     q9, [x1, #0]
-        ldr     q10, [x2, #0]
-        ldr     q11, [x3, #0]
-        ldr     q12, [x4, #0]
-        ldr     q13, [x5, #0]
-        ldr     q14, [x6, #0]
-        ldr     q15, [x7, #0]
-        ldr     q0, [x16, #160]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #176]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #192]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #208]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #16]
-        ldr     q9, [x1, #16]
-        ldr     q10, [x2, #16]
-        ldr     q11, [x3, #16]
-        ldr     q12, [x4, #16]
-        ldr     q13, [x5, #16]
-        ldr     q14, [x6, #16]
-        ldr     q15, [x7, #16]
-        ldr     q0, [x16, #224]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #240]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #256]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #272]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #48]
-        ldr     s4, [x8, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #0]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #0]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        movi    v24.4s, #0
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
-        movi    v28.4s, #0
-        movi    v29.4s, #0
-        movi    v30.4s, #0
-        movi    v31.4s, #0
-        ldr     q8, [x0, #128]
-        ldr     q9, [x1, #128]
-        ldr     q10, [x2, #128]
-        ldr     q11, [x3, #128]
-        ldr     q12, [x4, #128]
-        ldr     q13, [x5, #128]
-        ldr     q14, [x6, #128]
-        ldr     q15, [x7, #128]
-        ldr     q0, [x16, #448]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #464]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #480]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #496]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q8, [x0, #144]
-        ldr     q9, [x1, #144]
-        ldr     q10, [x2, #144]
-        ldr     q11, [x3, #144]
-        ldr     q12, [x4, #144]
-        ldr     q13, [x5, #144]
-        ldr     q14, [x6, #144]
-        ldr     q15, [x7, #144]
-        ldr     q0, [x16, #512]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[0]
-        sdot    v25.4s, v1.16b, v9.4b[0]
-        sdot    v26.4s, v1.16b, v10.4b[0]
-        sdot    v27.4s, v1.16b, v11.4b[0]
-        sdot    v28.4s, v1.16b, v12.4b[0]
-        sdot    v29.4s, v1.16b, v13.4b[0]
-        sdot    v30.4s, v1.16b, v14.4b[0]
-        sdot    v31.4s, v1.16b, v15.4b[0]
-        ldr     q0, [x16, #528]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[1]
-        sdot    v25.4s, v1.16b, v9.4b[1]
-        sdot    v26.4s, v1.16b, v10.4b[1]
-        sdot    v27.4s, v1.16b, v11.4b[1]
-        sdot    v28.4s, v1.16b, v12.4b[1]
-        sdot    v29.4s, v1.16b, v13.4b[1]
-        sdot    v30.4s, v1.16b, v14.4b[1]
-        sdot    v31.4s, v1.16b, v15.4b[1]
-        ldr     q0, [x16, #544]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[2]
-        sdot    v25.4s, v1.16b, v9.4b[2]
-        sdot    v26.4s, v1.16b, v10.4b[2]
-        sdot    v27.4s, v1.16b, v11.4b[2]
-        sdot    v28.4s, v1.16b, v12.4b[2]
-        sdot    v29.4s, v1.16b, v13.4b[2]
-        sdot    v30.4s, v1.16b, v14.4b[2]
-        sdot    v31.4s, v1.16b, v15.4b[2]
-        ldr     q0, [x16, #560]
-        ushr    v1.16b, v0.16b, #4
-        sdot    v24.4s, v1.16b, v8.4b[3]
-        sdot    v25.4s, v1.16b, v9.4b[3]
-        sdot    v26.4s, v1.16b, v10.4b[3]
-        sdot    v27.4s, v1.16b, v11.4b[3]
-        sdot    v28.4s, v1.16b, v12.4b[3]
-        sdot    v29.4s, v1.16b, v13.4b[3]
-        sdot    v30.4s, v1.16b, v14.4b[3]
-        sdot    v31.4s, v1.16b, v15.4b[3]
-        ldr     q3, [x30, #112]
-        ldr     s4, [x8, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v24.4s, v24.4s
-        fmla    v16.4s, v24.4s, v5.4s
-        ldr     s7, [x9, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v25.4s, v25.4s
-        fmla    v17.4s, v25.4s, v1.4s
-        ldr     s4, [x10, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v26.4s, v26.4s
-        fmla    v18.4s, v26.4s, v5.4s
-        ldr     s7, [x11, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v27.4s, v27.4s
-        fmla    v19.4s, v27.4s, v1.4s
-        ldr     s4, [x12, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v28.4s, v28.4s
-        fmla    v20.4s, v28.4s, v5.4s
-        ldr     s7, [x13, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v29.4s, v29.4s
-        fmla    v21.4s, v29.4s, v1.4s
-        ldr     s4, [x14, #16]
-        fmul    v5.4s, v3.4s, v4.s[0]          // * xs_j
-        scvtf   v30.4s, v30.4s
-        fmla    v22.4s, v30.4s, v5.4s
-        ldr     s7, [x15, #16]
-        fmul    v1.4s, v3.4s, v7.s[0]          // * xs_j
-        scvtf   v31.4s, v31.4s
-        fmla    v23.4s, v31.4s, v1.4s
-        add     x0, x0, #256
-        add     x8, x8, #32
-        add     x1, x1, #256
-        add     x9, x9, #32
-        add     x2, x2, #256
-        add     x10, x10, #32
-        add     x3, x3, #256
-        add     x11, x11, #32
-        add     x4, x4, #256
-        add     x12, x12, #32
-        add     x5, x5, #256
-        add     x13, x13, #32
-        add     x6, x6, #256
-        add     x14, x14, #32
-        add     x7, x7, #256
-        add     x15, x15, #32
-        add     x16, x16, #592
-        add     x30, x30, #256
-        subs    x17, x17, #256
-        b.hi    1b
-        add     x9, sp, #Q4CK_SCR
-        str     q16, [x9, #48]
-        str     q17, [x9, #176]
-        str     q18, [x9, #304]
-        str     q19, [x9, #432]
-        str     q20, [x9, #560]
-        str     q21, [x9, #688]
-        str     q22, [x9, #816]
-        str     q23, [x9, #944]
-        // G0 and G1: sub-blocks 0, 1 and 4, 5 of every super-block
-        ldp     x0, x1, [sp, #304]
-        ldp     x2, x3, [sp, #320]
-        ldp     x4, x5, [sp, #336]
-        ldp     x6, x7, [sp, #352]
-        mov     x17, x20
-        ldr     x30, [sp, #168]
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-        movi    v24.2d, #0
-        movi    v25.2d, #0
-        movi    v26.2d, #0
-        movi    v27.2d, #0
-        movi    v28.2d, #0
-        movi    v29.2d, #0
-        movi    v30.2d, #0
-        movi    v31.2d, #0
-1:
-        ldp     q3, q10, [x30, #128]               // fl(m * dmin) of sub-blocks 0, 1
-        ldr     d0, [x0, #0]
-        ldr     d1, [x1, #0]
-        ldr     d4, [x2, #0]
-        ldr     d5, [x3, #0]
-        ldr     d6, [x4, #0]
-        ldr     d7, [x5, #0]
-        ldr     d8, [x6, #0]
-        ldr     d9, [x7, #0]
-        fmla    v16.4s, v3.4s, v0.s[0]
-        fmla    v24.4s, v10.4s, v0.s[1]
-        fmla    v17.4s, v3.4s, v1.s[0]
-        fmla    v25.4s, v10.4s, v1.s[1]
-        fmla    v18.4s, v3.4s, v4.s[0]
-        fmla    v26.4s, v10.4s, v4.s[1]
-        fmla    v19.4s, v3.4s, v5.s[0]
-        fmla    v27.4s, v10.4s, v5.s[1]
-        fmla    v20.4s, v3.4s, v6.s[0]
-        fmla    v28.4s, v10.4s, v6.s[1]
-        fmla    v21.4s, v3.4s, v7.s[0]
-        fmla    v29.4s, v10.4s, v7.s[1]
-        fmla    v22.4s, v3.4s, v8.s[0]
-        fmla    v30.4s, v10.4s, v8.s[1]
-        fmla    v23.4s, v3.4s, v9.s[0]
-        fmla    v31.4s, v10.4s, v9.s[1]
-        ldp     q3, q10, [x30, #192]               // fl(m * dmin) of sub-blocks 4, 5
-        ldr     d0, [x0, #16]
-        ldr     d1, [x1, #16]
-        ldr     d4, [x2, #16]
-        ldr     d5, [x3, #16]
-        ldr     d6, [x4, #16]
-        ldr     d7, [x5, #16]
-        ldr     d8, [x6, #16]
-        ldr     d9, [x7, #16]
-        fmla    v16.4s, v3.4s, v0.s[0]
-        fmla    v24.4s, v10.4s, v0.s[1]
-        fmla    v17.4s, v3.4s, v1.s[0]
-        fmla    v25.4s, v10.4s, v1.s[1]
-        fmla    v18.4s, v3.4s, v4.s[0]
-        fmla    v26.4s, v10.4s, v4.s[1]
-        fmla    v19.4s, v3.4s, v5.s[0]
-        fmla    v27.4s, v10.4s, v5.s[1]
-        fmla    v20.4s, v3.4s, v6.s[0]
-        fmla    v28.4s, v10.4s, v6.s[1]
-        fmla    v21.4s, v3.4s, v7.s[0]
-        fmla    v29.4s, v10.4s, v7.s[1]
-        fmla    v22.4s, v3.4s, v8.s[0]
-        fmla    v30.4s, v10.4s, v8.s[1]
-        fmla    v23.4s, v3.4s, v9.s[0]
-        fmla    v31.4s, v10.4s, v9.s[1]
-        add     x0, x0, #32
-        add     x1, x1, #32
-        add     x2, x2, #32
-        add     x3, x3, #32
-        add     x4, x4, #32
-        add     x5, x5, #32
-        add     x6, x6, #32
-        add     x7, x7, #32
-        add     x30, x30, #256
-        subs    x17, x17, #256
-        b.hi    1b
-        add     x9, sp, #Q4CK_SCR
-        str     q16, [x9, #64]
-        str     q17, [x9, #192]
-        str     q18, [x9, #320]
-        str     q19, [x9, #448]
-        str     q20, [x9, #576]
-        str     q21, [x9, #704]
-        str     q22, [x9, #832]
-        str     q23, [x9, #960]
-        str     q24, [x9, #80]
-        str     q25, [x9, #208]
-        str     q26, [x9, #336]
-        str     q27, [x9, #464]
-        str     q28, [x9, #592]
-        str     q29, [x9, #720]
-        str     q30, [x9, #848]
-        str     q31, [x9, #976]
-        // G2 and G3: sub-blocks 2, 3 and 6, 7 of every super-block
-        ldp     x0, x1, [sp, #304]
-        ldp     x2, x3, [sp, #320]
-        ldp     x4, x5, [sp, #336]
-        ldp     x6, x7, [sp, #352]
-        add     x0, x0, #8
-        add     x1, x1, #8
-        add     x2, x2, #8
-        add     x3, x3, #8
-        add     x4, x4, #8
-        add     x5, x5, #8
-        add     x6, x6, #8
-        add     x7, x7, #8
-        mov     x17, x20
-        ldr     x30, [sp, #168]
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-        movi    v24.2d, #0
-        movi    v25.2d, #0
-        movi    v26.2d, #0
-        movi    v27.2d, #0
-        movi    v28.2d, #0
-        movi    v29.2d, #0
-        movi    v30.2d, #0
-        movi    v31.2d, #0
-1:
-        ldp     q3, q10, [x30, #160]               // fl(m * dmin) of sub-blocks 2, 3
-        ldr     d0, [x0, #0]
-        ldr     d1, [x1, #0]
-        ldr     d4, [x2, #0]
-        ldr     d5, [x3, #0]
-        ldr     d6, [x4, #0]
-        ldr     d7, [x5, #0]
-        ldr     d8, [x6, #0]
-        ldr     d9, [x7, #0]
-        fmla    v16.4s, v3.4s, v0.s[0]
-        fmla    v24.4s, v10.4s, v0.s[1]
-        fmla    v17.4s, v3.4s, v1.s[0]
-        fmla    v25.4s, v10.4s, v1.s[1]
-        fmla    v18.4s, v3.4s, v4.s[0]
-        fmla    v26.4s, v10.4s, v4.s[1]
-        fmla    v19.4s, v3.4s, v5.s[0]
-        fmla    v27.4s, v10.4s, v5.s[1]
-        fmla    v20.4s, v3.4s, v6.s[0]
-        fmla    v28.4s, v10.4s, v6.s[1]
-        fmla    v21.4s, v3.4s, v7.s[0]
-        fmla    v29.4s, v10.4s, v7.s[1]
-        fmla    v22.4s, v3.4s, v8.s[0]
-        fmla    v30.4s, v10.4s, v8.s[1]
-        fmla    v23.4s, v3.4s, v9.s[0]
-        fmla    v31.4s, v10.4s, v9.s[1]
-        ldp     q3, q10, [x30, #224]               // fl(m * dmin) of sub-blocks 6, 7
-        ldr     d0, [x0, #16]
-        ldr     d1, [x1, #16]
-        ldr     d4, [x2, #16]
-        ldr     d5, [x3, #16]
-        ldr     d6, [x4, #16]
-        ldr     d7, [x5, #16]
-        ldr     d8, [x6, #16]
-        ldr     d9, [x7, #16]
-        fmla    v16.4s, v3.4s, v0.s[0]
-        fmla    v24.4s, v10.4s, v0.s[1]
-        fmla    v17.4s, v3.4s, v1.s[0]
-        fmla    v25.4s, v10.4s, v1.s[1]
-        fmla    v18.4s, v3.4s, v4.s[0]
-        fmla    v26.4s, v10.4s, v4.s[1]
-        fmla    v19.4s, v3.4s, v5.s[0]
-        fmla    v27.4s, v10.4s, v5.s[1]
-        fmla    v20.4s, v3.4s, v6.s[0]
-        fmla    v28.4s, v10.4s, v6.s[1]
-        fmla    v21.4s, v3.4s, v7.s[0]
-        fmla    v29.4s, v10.4s, v7.s[1]
-        fmla    v22.4s, v3.4s, v8.s[0]
-        fmla    v30.4s, v10.4s, v8.s[1]
-        fmla    v23.4s, v3.4s, v9.s[0]
-        fmla    v31.4s, v10.4s, v9.s[1]
-        add     x0, x0, #32
-        add     x1, x1, #32
-        add     x2, x2, #32
-        add     x3, x3, #32
-        add     x4, x4, #32
-        add     x5, x5, #32
-        add     x6, x6, #32
-        add     x7, x7, #32
-        add     x30, x30, #256
-        subs    x17, x17, #256
-        b.hi    1b
-        add     x9, sp, #Q4CK_SCR
-        str     q16, [x9, #96]
-        str     q17, [x9, #224]
-        str     q18, [x9, #352]
-        str     q19, [x9, #480]
-        str     q20, [x9, #608]
-        str     q21, [x9, #736]
-        str     q22, [x9, #864]
-        str     q23, [x9, #992]
-        str     q24, [x9, #112]
-        str     q25, [x9, #240]
-        str     q26, [x9, #368]
-        str     q27, [x9, #496]
-        str     q28, [x9, #624]
-        str     q29, [x9, #752]
-        str     q30, [x9, #880]
-        str     q31, [x9, #1008]
+        EACH8   ck_save, 64+16*\c
+        EACH8   ck_saves, 80+16*\c
+.endm
+.macro  ck_store                                // v16 into rows x10 .. x10 + 3 at x11, those of r0 (x21) .. r1 (x22)
+        cmp     x10, x21
+        b.lo    6f
+        add     x14, x10, #4
+        cmp     x14, x22
+        b.hi    6f
+        str     q16, [x11]
+        b       8f
+6:
+        .irp    l, 0, 1, 2, 3
+        add     x14, x10, #\l
+        cmp     x14, x21
+        b.lo    7f
+        cmp     x14, x22
+        b.hs    7f
+        add     x15, x11, #4*\l
+        st1     {v16.s}[\l], [x15]
+7:
+        .endr
+8:
+.endm
+.macro  ck_rows                                 // the rows of the batch, and the ends of all loops
         // rows: ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3)), NaN mapping
         movz    w9, #0x7FC0, lsl #16
         dup     v30.4s, w9
@@ -1797,47 +266,7 @@ q4ck_range:
         add     x14, x27, x12
         ldr     x2, [x9, x14, lsl #3]
         add     x11, x2, x10, lsl #2
-        cmp     x10, x21
-        b.lo    6f
-        add     x14, x10, #4
-        cmp     x14, x22
-        b.hi    6f
-        str     q16, [x11]
-        b       8f
-6:
-        add     x14, x10, #0
-        cmp     x14, x21
-        b.lo    7f
-        cmp     x14, x22
-        b.hs    7f
-        add     x15, x11, #0
-        st1     {v16.s}[0], [x15]
-7:
-        add     x14, x10, #1
-        cmp     x14, x21
-        b.lo    7f
-        cmp     x14, x22
-        b.hs    7f
-        add     x15, x11, #4
-        st1     {v16.s}[1], [x15]
-7:
-        add     x14, x10, #2
-        cmp     x14, x21
-        b.lo    7f
-        cmp     x14, x22
-        b.hs    7f
-        add     x15, x11, #8
-        st1     {v16.s}[2], [x15]
-7:
-        add     x14, x10, #3
-        cmp     x14, x21
-        b.lo    7f
-        cmp     x14, x22
-        b.hs    7f
-        add     x15, x11, #12
-        st1     {v16.s}[3], [x15]
-7:
-8:
+        ck_store
         add     x12, x12, #1
         cmp     x12, x13
         b.lo    5b
@@ -1865,4 +294,100 @@ q4ck_range:
         add     sp, sp, #Q4CK_FRAME
         add     sp, sp, x10
         ret
+.endm
+
+.macro  ck_codes t, u, f, s, g, a, b
+        ldr     q\u, [x\t, #\a]
+.endm
+.macro  ck_dot t, u, f, s, g, a, b
+        sdot    v\s\().4s, v1.16b, v\u\().4b[\a]
+.endm
+.macro  ck_fsum1 u, f, s, at, xs, by
+        ldr     s\xs, [x\u, #\at]
+        fmul    v\by\().4s, v3.4s, v\xs\().s[0]          // * xs_j
+        scvtf   v\s\().4s, v\s\().4s
+        fmla    v\f\().4s, v\s\().4s, v\by\().4s
+.endm
+.macro  ck_fsum t, u, f, s, g, a, b
+        .if     \t & 1
+        ck_fsum1 \u, \f, \s, \a, 7, 1
+        .else
+        ck_fsum1 \u, \f, \s, \a, 4, 5
+        .endif
+.endm
+// the chain F_c: sub-blocks c and c + 4 of every super-block
+.macro  ck_F c
+        ck_ptrs 176
+        ldp     x8, x9, [sp, #240]
+        ldp     x10, x11, [sp, #256]
+        ldp     x12, x13, [sp, #272]
+        ldp     x14, x15, [sp, #288]
+        .if     \c
+        EACH8   ck_step2, 32*\c, 4*\c
+        .endif
+        madd    x16, x25, x24, x19
+        mov     x17, x20
+        ldr     x30, [sp, #168]
+        EACH8   ck_zf
+1:
+        .irp    j, 0, 1
+        EACH8   ck_zs
+        .irp    h, 0, 1
+        EACH8   ck_codes, 128*\j+16*\h
+        .irp    l, 0, 1, 2, 3
+        ldr     q0, [x16, #16+144*(\c/2+2*\j)+64*\h+16*\l]
+        ck_half \c, 1, 0
+        EACH8   ck_dot, \l
+        .endr
+        .endr
+        ldr     q3, [x30, #16*\c+64*\j]
+        EACH8   ck_fsum, 16*\j
+        .endr
+        EACH8   ck_step2, 256, 32
+        add     x16, x16, #592
+        add     x30, x30, #256
+        subs    x17, x17, #256
+        b.hi    1b
+        add     x9, sp, #Q4CK_SCR
+        EACH8   ck_save, 16*\c
+.endm
+
+        .type q4ck_range, %function
+q4ck_range:
+        ck_enter
+11:
+        // pointers of tokens s .. s+7 (past B: token s again)
+        adrp    x0, q8b_px
+        add     x0, x0, :lo12:q8b_px
+        adrp    x1, q8b_ps
+        add     x1, x1, :lo12:q8b_ps
+        adrp    x2, q8b_pxsum
+        add     x2, x2, :lo12:q8b_pxsum
+        lsr     x3, x20, #3                     // scale bytes per vector
+        add     x4, sp, #Q4CK_PTR
+        mov     x5, #0
+12:
+        add     x6, x27, x5
+        cmp     x6, x23
+        csel    x6, x27, x6, hs
+        madd    x7, x6, x20, x0
+        str     x7, [x4, x5, lsl #3]
+        madd    x7, x6, x3, x1
+        add     x8, x4, #64
+        str     x7, [x8, x5, lsl #3]
+        madd    x7, x6, x3, x2
+        add     x8, x4, #128
+        str     x7, [x8, x5, lsl #3]
+        add     x5, x5, #1
+        cmp     x5, #8
+        b.lo    12b
+        mov     x25, x28                        // group
+        ck_group
+        ck_F    0
+        ck_F    1
+        ck_F    2
+        ck_F    3
+        ck_G    0, 30
+        ck_G    2, 30
+        ck_rows
         .size q4ck_range, . - q4ck_range

@@ -1769,6 +1769,7 @@ inkling_forward:
     mov     rcx, rdx
     mov     rdx, rsi
     mov     esi, 1
+    jmp     inkling_chunk
 inkling_chunk:
     IKENTER 24
     mov     r12, rdi
@@ -2060,6 +2061,7 @@ ik_oom:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 section .rodata
 align 32

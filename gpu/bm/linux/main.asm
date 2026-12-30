@@ -435,8 +435,11 @@ _start:
     pop rcx
     extern gpu_sm_count
     lea rdx,[rax-1]
+    cmp byte [rel nullfam],0            ; (without a GPU: the engine takes it for a card with so many)
+    jne .sms
     cmp edx,[rel gpu_sm_count]          ; (no more than there are)
     jae .env
+.sms:
     mov [rel gpu_sm_count],eax
     jmp .env
 .maxseq13:

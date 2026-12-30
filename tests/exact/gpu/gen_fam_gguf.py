@@ -87,6 +87,8 @@ CPU engine:
   synth-q3-tools.gguf  (with --only) qwen3 (every matrix Q8_0): dim 512, 2 layers, 4 heads of 128 on 2 KV heads, with <tool_call> and
                       the others in its vocabulary (gpu/vfio/choice_test.py)
   synth-q35-tools.gguf  (with --only) synth-q35-g4's shape, the same
+  synth-q4-tools.gguf, synth-q4-tools.gguf.ple  (with --only) Qwen4, in the types of Unsloth's UD-IQ4_XS of Qwen4-35B-A3B, the same
+  synth-ll-tools.gguf, synth-gr-tools.gguf  (with --only) synth-ll-g4 and synth-gr-g4 with a context that a conversation with tools fits in
   synth-gm-tools.gguf  (with --only) synth-gm-g16's shape, with Gemma 4's own tokens for calls: <|tool_call>, <|"|> and the others
   synth-nl-tools.gguf  (with --only) synth-nl-g4's shape, with Nemotron 3.5 Lightning's own template and <tool_call> and the others
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
@@ -458,6 +460,14 @@ def build_inkling(rng, z=False, every=False):
     return it.build(rng, heads=24, kvh=8, layers=6, core=(2, 4), passes=3, q8_from=5, **kw)
 
 
+def with_context(blob, arch, n=4096):
+    """the file with a context that a conversation with tools fits in"""
+    key = arch + b".context_length" + struct.pack("<I", g.U32)
+    assert blob.count(key) == 1
+    at = blob.index(key) + len(key)
+    return blob[:at] + struct.pack("<I", n) + blob[at + 4:]
+
+
 def build_q3_tools(rng):
     """aarch64/tests/gen_gguf.py's Qwen3 file in the shape of Qwen3-0.6B's heads, with the tokens that a conversation with tools has
     and a context that one fits in"""
@@ -466,22 +476,25 @@ def build_q3_tools(rng):
     tokens, types, merges = g.vocabulary(rng)
     for i, t in ((151657, b"<tool_call>"), (151658, b"</tool_call>"), (151665, b"<tool_response>"), (151666, b"</tool_response>")):
         tokens[i], types[i] = t, 4
-    blob = g.build(rng, template, vocab=(tokens, types, merges), shape=(512, 1024, 2, 4, 2, 128))[0]
-    key = b"qwen3.context_length" + struct.pack("<I", g.U32)
-    assert blob.count(key) == 1
-    at = blob.index(key) + len(key)
-    return blob[:at] + struct.pack("<I", 4096) + blob[at + 4:]
+    return with_context(g.build(rng, template, vocab=(tokens, types, merges), shape=(512, 1024, 2, 4, 2, 128))[0], b"qwen3")
 
 
-def build_q35_tools(rng):
-    """build_q35's file with <tool_call> and the others in its vocabulary"""
+def with_calls35(make):
+    """a file of Qwen3.5's vocabulary, with <tool_call> and the others in it"""
     was = dict(g.USER_DEF35)
     g.USER_DEF35.update({248058: b"<tool_call>", 248059: b"</tool_call>", 248066: b"<tool_response>", 248067: b"</tool_response>"})
     try:
-        return build_q35(rng)
+        return make()
     finally:
         g.USER_DEF35.clear()
         g.USER_DEF35.update(was)
+
+
+def build_q4_tools(rng):
+    """tests/exact/models_test.py's qwen4-ud with a longer window, the types of Qwen4-35B-A3B's UD-IQ4_XS, and its table of n-gram rows"""
+    sys.path.insert(1, os.path.join(ROOT, "tests", "exact"))
+    import models_test
+    return with_calls35(lambda: models_test.qwen4_ud(2048))         # (the GPU packs take a context as long as that and no longer)
 
 
 def build_gm_tools(rng):
@@ -537,7 +550,10 @@ def main():
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
-                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools), ("synth-gm-tools.gguf", build_gm_tools), ("synth-nl-tools.gguf", build_nl_tools),
+                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools),
+                       ("synth-ll-tools.gguf", lambda rng: with_context(build(rng, arch="llama", heads=2, kv_heads=1, ropef=True), b"llama")),
+                       ("synth-gr-tools.gguf", lambda rng: with_context(build(rng, arch="granite", heads=4, kv_heads=1), b"granite")),
+                       ("synth-q35-tools.gguf", lambda r: with_calls35(lambda: build_q35(r))), ("synth-q4-tools.gguf", build_q4_tools), ("synth-gm-tools.gguf", build_gm_tools), ("synth-nl-tools.gguf", build_nl_tools),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -564,9 +580,13 @@ def main():
                        ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-gm-ag.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-gm-ag.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-q4-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf",
+                                                             "synth-ll-tools.gguf", "synth-gr-tools.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
+        if isinstance(blob, tuple):
+            blob, ple = blob
+            open(os.path.join(a.out, name + ".ple"), "wb").write(ple)
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
 

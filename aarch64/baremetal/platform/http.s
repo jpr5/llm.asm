@@ -242,7 +242,7 @@ http_serve:
 // http_conn(x0 = tcb): answer the request if it has arrived completely.
 // x19 = tcb, x20 = request, x21 = bytes received, x22 = header length,
 // x23 = Content-Length, x24 = Authorization value or 0, x25 = flags
-// (bit 0 Expect: 100-continue, bit 1 Transfer-Encoding), x26 = path, x27 = body
+// (bit 0 Expect: 100-continue, bit 1 Transfer-Encoding, bit 2 Cache-Control: no-cache), x26 = path, x27 = body
 // ----------------------------------------------------------------------------
         .type http_conn, %function
 http_conn:
@@ -369,8 +369,28 @@ http_conn:
 11:     mov     x0, x28
         ADRL    x1, s_h_te
         bl      hdr_match
-        cbz     x0, 12f
+        cbz     x0, 115f
         orr     x25, x25, #2
+        b       12f
+115:    mov     x0, x28
+        ADRL    x1, s_h_cache                   // Cache-Control: no-cache or no-store in it: the prompt is read whole
+        bl      hdr_match
+        cbz     x0, 12f
+        mov     x27, x0
+116:    mov     x0, x27
+        ADRL    x1, s_no_cache
+        bl      hdr_match
+        cbnz    x0, 117f
+        mov     x0, x27
+        ADRL    x1, s_no_store
+        bl      hdr_match
+        cbnz    x0, 117f
+        ldrb    w9, [x27], #1
+        cmp     w9, #'\r'
+        ccmp    w9, #'\n', #4, ne
+        b.ne    116b
+        b       12f
+117:    orr     x25, x25, #4
 12:     sub     x10, x28, x20
         b       8b
 .Lhc_headers_done:
@@ -519,6 +539,19 @@ http_conn:
         bl      ob_u
         ADRL    x0, s_models_c
         bl      ob_s
+        bl      keep_models
+        ADRL    x0, s_models_t
+        bl      ob_s
+        ADRL    x9, g_engine_info
+        ldr     x10, [x9, #EI_TMPL]
+        ADRL    x0, s_models_d
+        cmp     x10, #8
+        b.hi    1f
+        mov     w11, #0b101011100               // 2, 3, 4, 6, 8: models whose maker gave calls no form (server/toolcalls.go toolFormat)
+        lsr     w11, w11, w10
+        tbz     w11, #0, 1f
+        ADRL    x0, s_models_tie
+1:      bl      ob_s
         mov     w0, #200
         ADRL    x1, s_ct_json
         mov     x2, #0
@@ -670,6 +703,11 @@ http_conn:
         ADRL    x1, s_p_rerank
         bl      k_streq
         cbnz    x0, 174f
+        mov     x28, #VK_DECIDE                 // (decide.s)
+        mov     x0, x26
+        ADRL    x1, s_p_decide
+        bl      k_streq
+        cbnz    x0, 174f
         mov     x0, x26
         ADRL    x1, s_p_chat
         bl      k_streq
@@ -693,10 +731,16 @@ http_conn:
         mov     x1, x27
         mov     x2, x23
         cbz     x28, 181f
+        cmp     x28, #VK_DECIDE
+        b.eq    183f
         mov     x3, x28
         bl      api_vec                         // a job now, or answered (refused)
         b       182f
-181:    bl      api_chat                        // a job now, or answered (refused)
+183:    bl      api_decide
+        b       182f
+181:    ubfx    x9, x25, #2, #1
+        STG     x9, g_anew
+        bl      api_chat                        // a job now, or answered (refused)
 182:
         mov     x0, x19
         bl      api_has_job
@@ -1318,6 +1362,9 @@ s_continue:     .ascii "HTTP/1.1 100 Continue\r\n\r\n"
 s_h_len:        .asciz "content-length:"
 s_h_expect:     .asciz "expect:"
 s_h_auth:       .asciz "authorization:"
+s_h_cache:      .asciz "cache-control:"
+s_no_cache:     .asciz "no-cache"
+s_no_store:     .asciz "no-store"
 s_h_te:         .asciz "transfer-encoding:"
 s_get:          .asciz "GET"
 s_post:         .asciz "POST"
@@ -1327,6 +1374,7 @@ s_p_models:     .asciz "/v1/models"
 s_p_chat:       .asciz "/v1/chat/completions"
 s_p_emb:        .asciz "/v1/embeddings"
 s_p_rerank:     .asciz "/v1/rerank"
+s_p_decide:     .asciz "/v1/decide"
 s_p_boot:       .asciz "/v1/internal/boot"
 s_p_off:        .asciz "/v1/internal/poweroff"
 s_p_reboot:     .asciz "/v1/internal/reboot"
@@ -1378,7 +1426,10 @@ s_models_a:     .asciz "{\"data\":[{\"context_length\":"
 s_models_a2:    .asciz ",\"created\":"
 s_models_b:     .asciz ",\"id\":"
 s_models_b2:    .asciz ",\"max_model_len\":"
-s_models_c:     .asciz ",\"object\":\"model\",\"owned_by\":\"llm.asm\"}],\"object\":\"list\"}\n"
+s_models_c:     .asciz ",\"object\":\"model\",\"owned_by\":\"llm.asm\""
+s_models_t:     .asciz ",\"tool_format\":\""
+s_models_d:     .asciz "model\"}],\"object\":\"list\"}\n"
+s_models_tie:   .asciz "tie\"}],\"object\":\"list\"}\n"
 s_e_code:       .asciz "{\"error\":{\"code\":"
 s_e_msg:        .asciz ",\"message\":"
 s_e_param:      .asciz ",\"param\":"

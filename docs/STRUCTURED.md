@@ -79,7 +79,8 @@ messages of reasoning, start with the answer.
 
 - With `finish_reason` `"stop"` the content parses as JSON and satisfies
   the schema. The end of text is allowed only once the value is complete,
-  and nothing follows it.
+  and nothing follows it. The exception is a request with
+  [`stop`](../server/README.md#stop-texts): a stop text can cut the value off.
 - With `"length"` (`max_tokens` reached, or the context full) the content is
   the value cut off where generation stopped. Give `max_tokens` room; the
   extraction examples need 60 to 270 tokens.
@@ -97,7 +98,7 @@ messages of reasoning, start with the answer.
 
 Streaming works as without a schema, except that the head of the event
 stream waits for the first token: a schema the engine refuses is a plain
-400, not an error event. `logprobs` (Go front end) describe the tokens the
+400, not an error event. `logprobs` describe the tokens the
 schema allowed: the others count as probability 0 (-9999 in the answer).
 `logit_bias` is added first, then the schema decides.
 
@@ -234,8 +235,7 @@ x86 and the arm64 runners (`structured-compare`).
 The GPU computes the scores of all tokens, and the CPU engine's own code picks the next one from them
 (`shared/pick.inc`, `shared/jgram.asm`): the same schemas, limits, refusals and messages.  In exact mode the scores are
 the CPU engine's bytes, so the answer is too, and so is its [receipt](RECEIPTS.md).  `logprobs` and `logit_bias` work
-the same way.  The no-OS GPU image takes `response_format`; like the CPU image it refuses `logprobs` and ignores
-`logit_bias`.
+the same way, and all three work in the no-OS GPU image too.
 
 The GPU copies the scores into the computer's memory, 4 bytes for each token of the vocabulary: 0.6 MB a token with
 Qwen3's 151,936, 1 MB with Qwen3.5's 248,320 or Gemma's 262,144.  The GPU's copy engine writes them; the CPU never reads the card's memory

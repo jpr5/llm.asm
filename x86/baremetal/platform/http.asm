@@ -47,10 +47,11 @@
 %define CONTENT_SIZE    524288
 %define UTF_SIZE        3 * CONTENT_SIZE + 64
 
+extern g_anew, keep_models
 extern net_key_mix
 extern plat_alloc, plat_clock_ns, plat_unix_time, plat_fatal, k_memcpy, k_streq, k_strlen, k_atou
 extern kputs, kputu, net_poll, net_put_ip, cfg_num, boot_mark, boot_print, boot_json
-extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat, api_vec
+extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat, api_vec, api_decide
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
 extern api_busy, api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
@@ -282,7 +283,7 @@ http_serve:
 ; flags (bit 0 Expect: 100-continue, bit 1 Transfer-Encoding)
 ; ----------------------------------------------------------------------------
 %define HC_AUTH         0
-%define HC_FLAGS        8               ; (and bit 2 evidence without the token)
+%define HC_FLAGS        8               ; (and bit 2 evidence without the token, bit 3 Cache-Control: no-cache)
 %define HC_TMP          16
 http_conn:
     push    rbx
@@ -434,8 +435,36 @@ http_conn:
     lea     rsi, [rel s_h_te]
     call    hdr_match
     test    rax, rax
-    jz      .hnext
+    jz      .h5
     or      qword [rsp + HC_FLAGS], 2
+    jmp     .hnext
+.h5:
+    mov     rdi, rbp
+    lea     rsi, [rel s_h_cache]        ; Cache-Control: no-cache or no-store in it: the prompt is read whole
+    call    hdr_match
+    mov     r8, rax
+    test    rax, rax
+    jz      .hnext
+.cc:
+    mov     rdi, r8
+    lea     rsi, [rel s_no_cache]
+    call    hdr_match
+    test    rax, rax
+    jnz     .anew
+    mov     rdi, r8
+    lea     rsi, [rel s_no_store]
+    call    hdr_match
+    test    rax, rax
+    jnz     .anew
+    movzx   eax, byte [r8]
+    inc     r8
+    cmp     eax, `\r`
+    je      .hnext
+    cmp     eax, `\n`
+    je      .hnext
+    jmp     .cc
+.anew:
+    or      qword [rsp + HC_FLAGS], 8
 .hnext:
     mov     rcx, rbp
     sub     rcx, r12
@@ -608,6 +637,19 @@ http_conn:
     call    ob_u
     lea     rdi, [rel s_models_c]
     call    ob_s
+    call    keep_models
+    lea     rdi, [rel s_models_t]
+    call    ob_s
+    mov     rcx, [rel g_engine_info + EI_TMPL]
+    lea     rdi, [rel s_models_d]
+    cmp     rcx, 8
+    ja      .format
+    mov     eax, 101011100b             ; 2, 3, 4, 6, 8: models whose maker gave calls no form (server/toolcalls.go toolFormat)
+    bt      eax, ecx
+    lea     rax, [rel s_models_tie]
+    cmovc   rdi, rax
+.format:
+    call    ob_s
     jmp     .json200
 .boot:
 %ifdef BM_ATTEST
@@ -769,6 +811,12 @@ http_conn:
     call    k_streq
     test    rax, rax
     jnz     .post
+    mov     ebp, VK_DECIDE              ; (decide.asm)
+    lea     rdi, [rel g_http_path]
+    lea     rsi, [rel s_p_decide]
+    call    k_streq
+    test    rax, rax
+    jnz     .post
     xor     ebp, ebp
     lea     rdi, [rel g_http_path]
     lea     rsi, [rel s_p_chat]
@@ -786,10 +834,19 @@ http_conn:
     mov     rdx, r15
     test    ebp, ebp
     jz      .api_chat
+    cmp     ebp, VK_DECIDE
+    je      .api_decide
     mov     ecx, ebp
     call    api_vec                     ; a job now, or answered (refused)
     jmp     .api_done
+.api_decide:
+    call    api_decide
+    jmp     .api_done
 .api_chat:
+    mov     eax, [rsp + HC_FLAGS]
+    shr     eax, 3
+    and     eax, 1
+    mov     [rel g_anew], rax
     call    api_chat                    ; a job now, or answered (refused)
 .api_done:
     mov     rdi, rbx
@@ -1484,6 +1541,9 @@ s_continue:     db `HTTP/1.1 100 Continue\r\n\r\n`
 s_h_len:        db "content-length:", 0
 s_h_expect:     db "expect:", 0
 s_h_auth:       db "authorization:", 0
+s_h_cache:      db "cache-control:", 0
+s_no_cache:     db "no-cache", 0
+s_no_store:     db "no-store", 0
 s_h_te:         db "transfer-encoding:", 0
 s_get:          db "GET", 0
 s_post:         db "POST", 0
@@ -1493,6 +1553,7 @@ s_p_models:     db "/v1/models", 0
 s_p_chat:       db "/v1/chat/completions", 0
 s_p_emb:        db "/v1/embeddings", 0
 s_p_rerank:     db "/v1/rerank", 0
+s_p_decide:     db "/v1/decide", 0
 s_p_boot:       db "/v1/internal/boot", 0
 s_p_off:        db "/v1/internal/poweroff", 0
 s_p_reboot:     db "/v1/internal/reboot", 0
@@ -1545,7 +1606,10 @@ s_models_a:     db `{"data":[{"context_length":`, 0
 s_models_a2:    db `,"created":`, 0
 s_models_b:     db `,"id":`, 0
 s_models_b2:    db `,"max_model_len":`, 0
-s_models_c:     db `,"object":"model","owned_by":"llm.asm"}],"object":"list"}\n`, 0
+s_models_c:     db `,"object":"model","owned_by":"llm.asm"`, 0
+s_models_t:     db `,"tool_format":"`, 0
+s_models_d:     db `model"}],"object":"list"}\n`, 0
+s_models_tie:   db `tie"}],"object":"list"}\n`, 0
 s_e_code:       db `{"error":{"code":`, 0
 s_e_msg:        db `,"message":`, 0
 s_e_param:      db `,"param":`, 0

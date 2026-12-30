@@ -11,7 +11,9 @@ The GPU container's engine for the Radeon PRO V710 (scripts/gpu/vfio.sh amd-v710
              engine: the one that waits to give the card back passes the other's exit on, ends it on SIGTERM and SIGINT, and
              does not leave it behind when it is killed itself
   emulated   (--emulate) build/gpu/v710/tie-gpu-emu, the same program with the wave32 emulator in place of the
-             driver (gpu/bm/kernels/gfx11/tests/hw/cosim.py): the greedy tokens are the CPU engine's (build/asm-llm)
+             driver (gpu/bm/kernels/gfx11/tests/hw/cosim.py): the greedy tokens are the CPU engine's (build/asm-llm),
+             and so are those picked on the host, with logprobs and a bias and with a program for tools
+             (scripts/jgram_ref.py says what that allows)
   shipped    (--shipped, an image as scripts/gpu/container.sh amd-v710 makes it) its files and no other, AMD's firmware
              and licence byte for byte as pinned (gpu/firmware.pins), and what the container says without a card
   image      (--image, an image with that program, scripts/gpu/container.sh amd-v710) the container answers chat
@@ -47,13 +49,15 @@ MIX = os.path.join(B, "gguf", "synth-g4-mix.gguf")
 SMALL = os.path.join(B, "gpu", "v710", "emulated.gguf")
 COSIM = [sys.executable, os.path.join(ROOT, "gpu", "bm", "kernels", "gfx11", "tests", "hw", "cosim.py")]
 sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
+sys.path.insert(1, os.path.join(ROOT, "scripts"))
 import gen_gguf as g  # noqa: E402
+import jgram_ref as J  # noqa: E402
 
 REFUSED = 78
 GROUPS = 300                    # above every launch of the layers; the head's rows a group: 32
 HEAD_ROWS = GROUPS * 32
 YARN = (("qwen3.rope.scaling.type", g.STR, b"yarn"), ("qwen3.rope.scaling.factor", g.F32, 4.0), ("qwen3.rope.scaling.original_context_length", g.U32, 512))
-READY, TOKEN, DONE = 0x81, 0x82, 0x83
+READY, TOKEN, DONE, LOGPROBS, CALL = 0x81, 0x82, 0x83, 0x86, 0x8A
 SEED = 20                       # of the emulated model: its answers are tokens with text, another for each of ASK
 ASK = ("Hi", "Name three rivers.")
 
@@ -74,8 +78,8 @@ def model(shape, quant, layers=36, extra=(), seed=3):
         g.kv = kv
 
 
-def cpu_token(ids, cwd):
-    """the CPU engine's token after ids: the largest of its first HEAD_ROWS logits in exact mode"""
+def cpu_logits(ids, cwd):
+    """the CPU engine's first HEAD_ROWS logits after ids in exact mode"""
     out = os.path.join(cwd, "cpu.f32")
     r = subprocess.run([CPU, "-m", SMALL, "--tokens", ",".join(map(str, ids)), "-n", "1", "--exact", "--dump-logits", out, "-t", "2"],
                        capture_output=True, text=True, errors="replace")
@@ -83,7 +87,12 @@ def cpu_token(ids, cwd):
         raise SystemExit("the CPU engine: " + r.stderr[-400:])
     x = np.fromfile(out, np.float32)[:HEAD_ROWS]
     assert x.max() > 0
-    return int(x.argmax())
+    return x
+
+
+def cpu_token(ids, cwd):
+    """the CPU engine's token after ids: the largest of them"""
+    return int(cpu_logits(ids, cwd).argmax())
 
 
 def cpu_chat(text, cwd):
@@ -194,23 +203,66 @@ def main():
 
         if a.emulate:
             ids = [(i * 7919 + 1013) % 150000 + 300 for i in range(9)]
-            f = struct.pack("<IIffQII", 1 | 4, 2, 0.0, 1.0, 1, 1, 0) + struct.pack("<II%dI" % len(ids), 1, len(ids), *ids)
+            generate = lambda flags, n, top, more: struct.pack("<IIffQII", 1 | 4 | flags, n, 0.0, 1.0, 1, 1, top) + struct.pack("<II%dI" % len(ids), 1, len(ids), *ids) + more
+            tokens, _, _ = g.vocabulary(np.random.default_rng(SEED))
+            byte = {c.decode(): b for b, c in g.b2u().items()}
+            texts = [t if t.startswith((b"[PAD", b"<|")) else bytes(byte[c] for c in t.decode()) for t in tokens]
+            # a call of one function: f({})
+            program = J.pack_program([(0, [(b"f(", 1, 0, 1)], []), (0, [(b")", 2, None, 0)], []), (J.ENDS, [], [])], [(b'{"type":"object"}', 0)])
+            first = cpu_logits(ids, td)
+            second = int(np.argsort(-first, kind="stable")[1])
+            asked = [generate(0, 2, 0, b""), generate(8 | 16, 2, 3, struct.pack("<IIfIf", 2, second, 50.0, int(first.argmax()), -50.0)),
+                     generate(32, 6, 0, struct.pack("<II", 3, len(program)) + program)]
+            answers = []
             with open(os.path.join(td, "emu.log"), "w+b") as log:
                 p = subprocess.Popen(COSIM + ["--max-groups", str(GROUPS), "--", EMU, "-m", SMALL, "-c", "64", "-t", "1", "--exact", "--worker"], cwd=td,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
-                p.stdin.write(struct.pack("<IBBH", len(f), 1, 1, 0) + f)
-                p.stdin.flush()
-                out = frames(p, DONE)
+                for f in asked:
+                    p.stdin.write(struct.pack("<IBBH", len(f), 1, 1, 0) + f)
+                    p.stdin.flush()
+                    answers.append(frames(p, DONE))
                 p.stdin.close()                         # its end, once the answer is there
                 rc = p.wait()
                 log.seek(0)
                 said = log.read().decode(errors="replace")
-            got = [struct.unpack_from("<I", b)[0] for t, b in out if t == TOKEN]
-            t = [x for x, _ in out]
+            picked = lambda out: [struct.unpack_from("<I", b)[0] for t, b in out if t == TOKEN]
+            out = answers[0]
+            got, t = picked(out), [x for x, _ in out]
             want = [cpu_token(ids, td)]
             want.append(cpu_token(ids + want, td))
             check("on the emulator: two greedy tokens in exact mode are the CPU engine's", rc == 0 and t[:1] == [READY] and t[-1:] == [DONE] and got == want,
                   "%s, CPU %s%s" % (got, want, "" if got == want else "\n" + said[-1000:]))
+            got, want = [], []                          # each token, its ln p, and the three most likely ids
+            for t, b in answers[1]:
+                if t == LOGPROBS:
+                    n, at = struct.unpack_from("<I", b, 8)[0], 16
+                    lp, top = struct.unpack_from("<d", b)[0], []
+                    for _ in range(n):
+                        top.append(struct.unpack_from("<I", b, at)[0])
+                        at += 16 + struct.unpack_from("<I", b, at + 4)[0]
+                    got.append((round(lp, 3), top))
+            for k in range(2):
+                x = np.zeros(len(tokens))
+                x[:HEAD_ROWS] = cpu_logits(ids + [w[1][0] for w in want], td)
+                x[second] += 50
+                x[first.argmax()] -= 50
+                top = [int(i) for i in np.argsort(-x, kind="stable")[:3]]
+                want.append((round(float(x[top[0]] - x.max() - np.log(np.exp(x - x.max()).sum())), 3), top))
+            near = len(got) == 2 and all(a[1] == b[1] and abs(a[0] - b[0]) < 0.01 for a, b in zip(got, want))
+            check("on the emulator: logprobs with a bias", near and picked(answers[1]) == [w[1][0] for w in want], "%s, CPU %s" % (got, want))
+            m, want = J.Matcher(J.compile_tools(program, texts)), []
+            voc = J.Vocab(texts, len(texts), 151645, 151643)
+            while len(want) < 6:
+                x = np.zeros(len(tokens))
+                x[:HEAD_ROWS] = cpu_logits(ids + want, td)
+                k = next(int(i) for i in np.argsort(-x, kind="stable") if J.check_token(m, voc, int(i)))
+                if k in voc.eos:
+                    break
+                J.accept_token(m, voc, k)
+                want.append(k)
+            got = picked(answers[2])
+            check("on the emulator: a call, the tokens that the CPU engine's logits and the grammar give", got == want and CALL in [t for t, _ in answers[2]],
+                  "%r" % b"".join(texts[i] for i in got) if got == want else "%s, CPU %s" % (got, want))
 
         if a.shipped:
             box = subprocess.run(["docker", "create", a.shipped], capture_output=True, text=True, check=True).stdout.strip()

@@ -182,7 +182,7 @@ numbers:
   - what: x86, 4-bit file (Q4_K_M), vs llama.cpp
     value: "writing 1.23 to 1.30x on c7i, 0.88 to 0.94x on c7a; reading a prompt in the images' default mode (`--fast-prompt`) 1.38 to 1.43x on c7a, 1.21 to 1.28x on c7i at 16 threads; exact mode 1.30 to 1.34x on c7a, 1.05 to 1.08x on c7i at 16 threads; 1.07x or more on c7i at 8 threads in both"
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads, prompts of 512 and 2,048 tokens
-how: [terms, threads, chunks, context, decide, tiers]
+how: [terms, threads, chunks, context, tools, decide, tiers]
 licence:
   - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.

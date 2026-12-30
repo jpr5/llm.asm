@@ -2105,13 +2105,24 @@ gg_parse:
         stp     x0, x1, [sp, #-16]!
         bl      gg_tpl_sniff                    // what the template is (llama / qwen2 / granite files)
         str     x0, [x20, #GG_TPLK]
-        ldr     x9, [x20, #GG_NEXT]             // qwen3next: ChatML that opens no think block
+        ADDR    x9, g_tpl_seen
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        ldp     x0, x1, [sp]
+        blr     x9
+1:      ldr     x9, [x20, #GG_NEXT]             // qwen3next: ChatML that opens no think block
         cbz     x9, 1f                          // (Instruct, Coder); a thinking template is
         ldp     x0, x1, [sp]                    // none the engine knows
         ADDR    x2, gg_s_think
         bl      gg_find
-        cbz     x0, 1f
+        cbz     x0, 2f
         str     xzr, [x20, #GG_TPLK]
+2:
+        ldp     x0, x1, [sp]                    // and Coder writes a call's arguments one by one
+        ADDR    x2, gg_s_function
+        bl      gg_find
+        ADDR    x9, g_tpl_calls
+        str     x0, [x9]
 1:
         ldp     x0, x1, [sp], #16
         movz    x2, #0x2325
@@ -9463,6 +9474,8 @@ gg_s_qwen3next: .ascii  "qwen3next"
 gg_s_qwen3moe:  .ascii  "qwen3moe"
 gg_s_think:     .byte   7
                 .ascii  "<think>"
+gg_s_function:  .byte   10
+                .ascii  "<function="
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         MR_READ MR_FMT
@@ -9642,6 +9655,9 @@ g_xgrp:         .skip   8                       // 1: the experts' Q8_0, Q4_K ro
 g_gg_q6:        .skip   8                       // 1: Q6_K matrices keep their rows (main.s mode_settle)
 g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
 g_tplf2:        .skip   8                       // HDR_FLAG2_* of the chat template
+        .global g_tpl_calls, g_tpl_seen
+g_tpl_seen:     .skip   8                       // 0, or whom the file's chat template is shown to (x0 = text, x1 = bytes)
+g_tpl_calls:    .skip   8                       // qwen3next: 1 if its calls are Qwen3-Coder's (READY says so)
 g_gg_lmq6:      .skip   8                       // ... the untied LM head is Q6_K rows
 g_gg_q6any:     .skip   8                       // ... some matrix has them (tfb_setup)
         .balign 16

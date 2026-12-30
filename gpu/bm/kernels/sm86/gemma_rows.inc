@@ -4,7 +4,7 @@
 ; embedding, and RoPE and attention at heads of 256 and 512, with a window or
 ; without. Its matrix products, norms and quantizers are the dense rows.
 ; Before ops_pack.asm's dense rows: those have no predicate for the embedding.
-; Kernels: gemma_kernels.inc, gemma_attn.inc, gemma_attnb.inc, exact_attnc.inc, gemma_fast.inc; argument writers and predicates:
+; Kernels: gemma_kernels.inc, gemma_attn.inc, gemma_attnb.inc, exact_attnc.inc, gemma_fast.inc, gemma_wide.inc; argument writers and predicates:
 ; gemma_args.inc
 ; ============================================================================
 ; (the rows that keep a window: ROWF .. BROWF, tie_rows.inc)
@@ -59,11 +59,11 @@ GM_MIX GXROW, ANY, FMT_Q8E, a_gm_mix, 26
 GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq4_gelu_128, 232, 0xD000, 256, 1, q_kh_glu, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq6_gelu_128, 248, 0xD400, 256, 1, q_kh_glu, 0, 0, 0
 ; ... attention's matrices, split between CTAs or not
-GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh, 0, 0, 0
+GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh_g, 0, 0, 0
 ; (Q6_K with each 32 weights brought to one scale, kq6r.inc: attention's, then the down matrix of a fused pair)
-GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh, 0, 0, 0
+GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh_g, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dng, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
-GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, q_kh, 0, 0, 0
+GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, q_kh_g, 0, 0, 0
 ; ... and the Q8_0 products of a chunk on the same tiles
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_k80_gelu, OP_GEGLU, k_k80_gelu_128, 232, 0xD000, 256, 1, q_k80_gelu, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_k80_dn, 0, k_k80_imma_128, 232, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
@@ -94,6 +94,11 @@ ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_rop
 GROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_256, 0, k_g_attn1_256, 112, 0x4100, 512, 1, a_gm_attnf1, 0, 0, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_256, 0, k_g_attn1_256, 112, 0x4100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_512, 0, k_g_attn1_512, 112, 0x8100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
+; (a chunk's rows with a group's heads together: gemma_wide.inc)
+%ifndef SASS_SM120
+GROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gw_256, 0, k_g_attn_w256, 252, 0xC000, 128, 1, a_gw, 0, 26, 0, PM_WINDOW
+GROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gw_512, 0, k_g_attn_w512, 252, 0x16000, 256, 1, a_gw, 0, 26, 0, PM_WINDOW
+%endif
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_256, 0, k_g_attn_256, 128, 0x10000, 256, 1, a_gm_attnf, 0, 26, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_512, 0, k_g_attn_512, 128, 0x18000, 256, 1, a_gm_attnf, 0, 26, 0, PM_WINDOW
 ; the feed-forward's Q8_0 matrices of 2112 columns, as gpt-oss's (gptoss_rows.inc)

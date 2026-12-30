@@ -59,6 +59,7 @@ program-deletes | server/internal/start/google.go | "networks", "delete", s.Name
 
 # ---- a name or a foreign file is run
 python-runs-text | gpu/hopper/card.py | z.extractall(WORK) | the program's own archive, the file that is running; zipfile takes no path that leads out
+python-runs-text | scripts/gpu/cut.py | bool(eval(e | what our own graph programs require, as opdump.py wrote it, with no names but two functions; of a model file it sees numbers alone
 python-runs-text | scripts/gpu/xemu/memo.py | pickle.loads | what the emulator itself kept of an earlier run: CI takes it only from its own workflow on main (needed.py)
 python-runs-text | scripts/gpu/xemu/replay.py | pickle.loads(b) | from its own child process, through a pipe
 python-runs-text | scripts/gpu/xemu/replay.py | pickle.load(open(madef | a file that the same test wrote before (--made)
@@ -112,7 +113,7 @@ download-unchecked | scripts/gpu/v710-card.sh | model.part | the same
 download-unchecked | scripts/gpu/v710-card.sh | codeload.github.com | the test's own code by its commit, on that machine, which has nothing secret
 download-unchecked | scripts/quality/run.sh | wikitext | one named file is taken out, and that file's checksum is compared before it is read
 download-unchecked | shared/tls/get.sh | -o "$2" | down URL FILE: fetch compares the sha256 before the file gets its name
-unpinned-tool | .github/workflows/ci.yml | pip install numpy | a job that may only read the repository, on a runner of its own; numpy compares two tables there
+unpinned-tool | scripts/ci/jobs/mac.sh | pip install numpy | a job that may only read the repository, on a runner of its own; numpy compares two tables there
 
 # ---- a check passes on something nobody signed
 anybodys-signature | scripts/dist/verify.sh | COSIGN_NO_LOG | only with a key, and only release.yml's rehearsal sets it, for a key that it has just made

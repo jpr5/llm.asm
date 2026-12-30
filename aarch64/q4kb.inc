@@ -256,6 +256,106 @@ q4kb_quant:
         smmla   v15.4s, v3.16b, v17.16b
 .endm
 
+// What q4kb_range and q4kpm_range (q4kpm.inc) have in common.  Q4KBPAIRS: the pointers of pairs A (x11) and B (x24):
+// codes x16, x17, scales x19, x20, sums x21, x22.  Q4KBZERO: a super-block's sums, Q4KBZEROT: a sub-block pair's totals.
+// Q4KBEND: a super-block's sums into F with d (v3, v4) and dmin (v5, v6), loop 3, then the rows and the ends of loops 2 and 1.
+.macro  Q4KBPAIRS
+        adrp    x16, q4kb_px
+        add     x16, x16, :lo12:q4kb_px
+        madd    x17, x24, x12, x16
+        madd    x16, x11, x12, x16
+        adrp    x19, q4kb_ps
+        add     x19, x19, :lo12:q4kb_ps
+        madd    x20, x24, x13, x19
+        madd    x19, x11, x13, x19
+        adrp    x21, q4kb_pb
+        add     x21, x21, :lo12:q4kb_pb
+        madd    x22, x24, x14, x21
+        madd    x21, x11, x14, x21
+.endm
+.macro  Q4KBZERO
+        movi    v20.4s, #0                      // sum m_j * S_j
+        movi    v21.4s, #0
+        movi    v22.4s, #0
+        movi    v23.4s, #0
+        movi    v24.4s, #0                      // sum sc_j * T_j
+        movi    v25.4s, #0
+        movi    v26.4s, #0
+        movi    v27.4s, #0
+.endm
+.macro  Q4KBZEROT
+        movi    v8.4s, #0
+        movi    v9.4s, #0
+        movi    v10.4s, #0
+        movi    v11.4s, #0
+        movi    v12.4s, #0
+        movi    v13.4s, #0
+        movi    v14.4s, #0
+        movi    v15.4s, #0
+.endm
+.macro  Q4KBEND
+        ldr     q7, [x19], #16                  // xs of pair A: t0 t1 t0 t1
+        ldr     q16, [x20], #16                 // pair B
+        fmul    v8.4s, v3.4s, v7.4s
+        fmul    v9.4s, v4.4s, v7.4s
+        fmul    v10.4s, v3.4s, v16.4s
+        fmul    v11.4s, v4.4s, v16.4s
+        scvtf   v24.4s, v24.4s
+        scvtf   v25.4s, v25.4s
+        scvtf   v26.4s, v26.4s
+        scvtf   v27.4s, v27.4s
+        fmla    v18.4s, v24.4s, v8.4s
+        fmla    v19.4s, v25.4s, v9.4s
+        fmla    v28.4s, v26.4s, v10.4s
+        fmla    v29.4s, v27.4s, v11.4s
+        fmul    v8.4s, v5.4s, v7.4s
+        fmul    v9.4s, v6.4s, v7.4s
+        fmul    v10.4s, v5.4s, v16.4s
+        fmul    v11.4s, v6.4s, v16.4s
+        scvtf   v20.4s, v20.4s
+        scvtf   v21.4s, v21.4s
+        scvtf   v22.4s, v22.4s
+        scvtf   v23.4s, v23.4s
+        fmls    v18.4s, v20.4s, v8.4s
+        fmls    v19.4s, v21.4s, v9.4s
+        fmls    v28.4s, v22.4s, v10.4s
+        fmls    v29.4s, v23.4s, v11.4s
+        subs    x23, x23, #1
+        b.ne    3b
+
+        uzp1    v0.4s, v18.4s, v19.4s           // A t0, rows 0..3
+        uzp2    v1.4s, v18.4s, v19.4s           // A t1
+        uzp1    v2.4s, v28.4s, v29.4s           // B t0
+        uzp2    v3.4s, v28.4s, v29.4s           // B t1
+        movz    w1, #0x7FC0, lsl #16
+        dup     v6.4s, w1
+        movz    w1, #0xFFC0, lsl #16
+        dup     v7.4s, w1
+        Q4KBNAN 0
+        Q4KBNAN 1
+        Q4KBNAN 2
+        Q4KBNAN 3
+        lsl     x1, x11, #1
+        Q4KBST  0
+        lsl     x1, x11, #1
+        add     x1, x1, #1
+        Q4KBST  1
+        cmp     x24, x11
+        b.eq    5f
+        lsl     x1, x24, #1
+        Q4KBST  2
+        lsl     x1, x24, #1
+        add     x1, x1, #1
+        Q4KBST  3
+5:
+        add     x11, x11, #2
+        cmp     x11, x10
+        b.lo    2b
+        add     x7, x7, #1
+        cmp     x7, x8
+        b.lo    1b
+.endm
+
 // ----------------------------------------------------------------------------
 // q4kb_range (x0 q4il copy (group 0), x3 K, x4 r0, x5 r1): rows [r0, r1) of
 // every vector of the chunk (q8b_n, q8b_out). Saves x19-x26, d8-d15.
@@ -339,18 +439,7 @@ q4kb_range:
         add     x24, x11, #1                    // pair B (A again past the end)
         cmp     x24, x10
         csel    x24, x11, x24, hs
-        adrp    x16, q4kb_px
-        add     x16, x16, :lo12:q4kb_px
-        madd    x17, x24, x12, x16
-        madd    x16, x11, x12, x16
-        adrp    x19, q4kb_ps
-        add     x19, x19, :lo12:q4kb_ps
-        madd    x20, x24, x13, x19
-        madd    x19, x11, x13, x19
-        adrp    x21, q4kb_pb
-        add     x21, x21, :lo12:q4kb_pb
-        madd    x22, x24, x14, x21
-        madd    x21, x11, x14, x21
+        Q4KBPAIRS
         madd    x15, x7, x6, x0                 // group
         movi    v18.4s, #0
         movi    v19.4s, #0
@@ -361,24 +450,10 @@ q4kb_range:
         mov     x2, x26                         // super-block's table: d, dmin
         add     x26, x26, #64
         add     x15, x15, #16
-        movi    v20.4s, #0                      // sum m_j * S_j
-        movi    v21.4s, #0
-        movi    v22.4s, #0
-        movi    v23.4s, #0
-        movi    v24.4s, #0                      // sum sc_j * T_j
-        movi    v25.4s, #0
-        movi    v26.4s, #0
-        movi    v27.4s, #0
+        Q4KBZERO
         mov     x1, #4
 4:
-        movi    v8.4s, #0
-        movi    v9.4s, #0
-        movi    v10.4s, #0
-        movi    v11.4s, #0
-        movi    v12.4s, #0
-        movi    v13.4s, #0
-        movi    v14.4s, #0
-        movi    v15.4s, #0
+        Q4KBZEROT
         Q4KBCHUNK 0
         Q4KBCHUNK 1
         Q4KBCHUNK 2
@@ -414,66 +489,7 @@ q4kb_range:
 
         ldp     q3, q4, [x2]                    // d: r0 r0 r1 r1, r2 r2 r3 r3
         ldp     q5, q6, [x2, #32]               // dmin
-        ldr     q7, [x19], #16                  // xs of pair A: t0 t1 t0 t1
-        ldr     q16, [x20], #16                 // pair B
-        fmul    v8.4s, v3.4s, v7.4s
-        fmul    v9.4s, v4.4s, v7.4s
-        fmul    v10.4s, v3.4s, v16.4s
-        fmul    v11.4s, v4.4s, v16.4s
-        scvtf   v24.4s, v24.4s
-        scvtf   v25.4s, v25.4s
-        scvtf   v26.4s, v26.4s
-        scvtf   v27.4s, v27.4s
-        fmla    v18.4s, v24.4s, v8.4s
-        fmla    v19.4s, v25.4s, v9.4s
-        fmla    v28.4s, v26.4s, v10.4s
-        fmla    v29.4s, v27.4s, v11.4s
-        fmul    v8.4s, v5.4s, v7.4s
-        fmul    v9.4s, v6.4s, v7.4s
-        fmul    v10.4s, v5.4s, v16.4s
-        fmul    v11.4s, v6.4s, v16.4s
-        scvtf   v20.4s, v20.4s
-        scvtf   v21.4s, v21.4s
-        scvtf   v22.4s, v22.4s
-        scvtf   v23.4s, v23.4s
-        fmls    v18.4s, v20.4s, v8.4s
-        fmls    v19.4s, v21.4s, v9.4s
-        fmls    v28.4s, v22.4s, v10.4s
-        fmls    v29.4s, v23.4s, v11.4s
-        subs    x23, x23, #1
-        b.ne    3b
-
-        uzp1    v0.4s, v18.4s, v19.4s           // A t0, rows 0..3
-        uzp2    v1.4s, v18.4s, v19.4s           // A t1
-        uzp1    v2.4s, v28.4s, v29.4s           // B t0
-        uzp2    v3.4s, v28.4s, v29.4s           // B t1
-        movz    w1, #0x7FC0, lsl #16
-        dup     v6.4s, w1
-        movz    w1, #0xFFC0, lsl #16
-        dup     v7.4s, w1
-        Q4KBNAN 0
-        Q4KBNAN 1
-        Q4KBNAN 2
-        Q4KBNAN 3
-        lsl     x1, x11, #1
-        Q4KBST  0
-        lsl     x1, x11, #1
-        add     x1, x1, #1
-        Q4KBST  1
-        cmp     x24, x11
-        b.eq    5f
-        lsl     x1, x24, #1
-        Q4KBST  2
-        lsl     x1, x24, #1
-        add     x1, x1, #1
-        Q4KBST  3
-5:
-        add     x11, x11, #2
-        cmp     x11, x10
-        b.lo    2b
-        add     x7, x7, #1
-        cmp     x7, x8
-        b.lo    1b
+        Q4KBEND
         mov     x1, #576
         mul     x1, x9, x1
         add     sp, sp, x1

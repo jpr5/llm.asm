@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(GFX11, "tests"))
 import isarec  # noqa: E402
 
 NASM = os.environ.get("NASM", "nasm")
+isarec.written(GFX12)
 
 # the trap temporaries KD's prologue reads (gfx12's workgroup ids), for the renderer
 for _i in range(16):

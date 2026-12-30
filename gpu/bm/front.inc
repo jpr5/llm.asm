@@ -3,13 +3,15 @@
 ; (fe_base: the CPU engine's default build, fe_q35: its Qwen3.5 build) and
 ; the record it fills. Every call is System V.
 ; ============================================================================
-%define FE_INIT         0               ; (rdi = GGUF, rsi = bytes) -> rax 0, or its error line
+%define FE_INIT         0               ; (rdi = GGUF, rsi = bytes, rdx = rule_template or 0: shared/gguf.asm g_tpl_seen)
+                                        ;   -> rax 0, or its error line
 %define FE_ENCODE       8               ; (rdi = text, rsi = bytes, rdx = ids out, rcx = room)
                                         ;   -> rax ids, or -1: they do not fit
 %define FE_PIECE        16              ; (edi = id) -> rax = bytes, rdx = length
 %define FE_USER         24              ; (rdi = NUL-terminated text, rsi = ids out, rdx = room,
                                         ;   rcx = 1: a conversation starts, r8 = think) -> rax ids | -1
-%define FE_CHAT         32              ; (rdi = messages (bm.inc MSG_*), rsi = count, rdx = ids out,
+%define FE_CHAT         32              ; (rdi = messages (bm.inc MSG_*), rsi = count, or with FCF_TOOLS the
+                                        ;   request's functions (TL_*) and tools_render; rdx = ids out,
                                         ;   rcx = room, r8 = think | FCF_ANSWER, r9d = the date in the prompt,
                                         ;   days since 1970, 0: today) -> rax ids, -1: they do not
                                         ;   fit, -2: refused, rdx = why
@@ -38,11 +40,14 @@
                                         ;   none; (esi = 1) the NOTES payload of the request
 %define FE_NAMED        112             ; (rdi = a text, rsi = bytes) -> rax the token that is this text, or -1; no
                                         ;   record
+%define FE_OPEN         120             ; (rdi = messages, rsi = count, rdx = segments out, rcx = the end of that
+                                        ;   room, r8d = the date in the prompt) -> as engine_open (/v1/decide)
 %define FR_HOST         0               ; u32 1: the host chooses its tokens, 0: the GPU's argmax is the answer
 %define FR_LP           4               ; u32 not 0: its tokens have log-probabilities (FE_LOGPROBS)
 %define FR_SIZE         8288
 %define FCF_ANSWER      2               ; FE_CHAT: the reply is JSON (structured output): gpt-oss and the
                                         ;   others whose replies are messages start inside the answer's
+%define FCF_TOOLS       4               ; FE_CHAT: a request with functions
 %define FI_VOCAB        0               ; u32 token ids
 %define FI_EOS1         4               ; u32 the tokens that end a reply
 %define FI_EOS2         8
@@ -51,7 +56,8 @@
 %define FI_THINK        20              ; u32 what a think switch can do (bm.inc EI_THINK)
 %define FI_DAY          24              ; u32 the date in FE_CHAT's prompt, days since 1970; 0: none
 %define FI_CTX          28              ; u32 the model file's own context, as the CPU engine takes it
-%define FI_SIZE         32
+%define FI_V3           32              ; u32 1: Qwen3.5's template or one after it, which kind 0 doesn't tell from Qwen3's
+%define FI_SIZE         36
 
 ; A result's bytes at most (GR_RESULT's payload: a frame of the worker protocol, shared/wproto.inc W_MAX_PAYLOAD), and
 ; so the values of an embedding: a HIDDEN has 16 bytes before them

@@ -7,15 +7,18 @@ same folder and the same bytes of every file that run read, and assembles otherw
   NASM_REAL        the real nasm (default: the next one on the PATH)
   NASM_CACHE_LOG   a file that gets a line for each call: hit, made or plain
   NASM_CACHE_LONG  from how many bytes a source out of nasm -E goes through fold() (default 20 MiB)
-  NASM_CACHE_CHECK 1: nasm itself assembles all the same, and other bytes than its own are an error (the nightly run)
+  NASM_CACHE_CHECK a folder: nasm itself assembles all the same, once for each output, and other bytes than its own are an error
+                   (the nightly run); the folder has a mark for each that was looked at
 
 A run that isn't one source to one output (-E, -M, a list, no -o, macros from the environment), one that fails, one that
 says anything and one that reads the clock go to nasm as they are and are not kept.  Every place where nasm looks for an
 include ahead of where it is counts too: a new file there would be another answer."""
 import fcntl
 import hashlib
+import multiprocessing
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -102,21 +105,47 @@ def parse(args):
     return src, out, inc
 
 
-def inputs(text, inc):
+def switches(text, pos):
+    """The X of each %ifdef X whose first branch `pos` is in"""
+    on = []
+    for m in re.finditer(rb"(?im)^[ \t]*%(if\w*|el\w*|endif)\b[ \t]*([^\s;]*)", text[:pos]):
+        w = m[1].lower()
+        if w == b"endif":
+            del on[-1:]
+        elif w.startswith(b"if"):
+            on.append(m[2] if w == b"ifdef" else None)
+        elif on:
+            on[-1] = None
+    return [x for x in on if x]
+
+
+def said(x, text):
+    """whether the word X stands anywhere but in a comment, on an %ifdef line and in what only counts with X defined"""
+    for m in re.finditer(rb"(?im)^([^\n]*?)(?<![\w.$#@~?])" + re.escape(x) + rb"(?![\w.$#@~?])", text):
+        if not re.match(rb"[^'\"`]*;|[ \t]*%(el)?ifn?def\b", m[1], re.I) and x not in switches(text, m.start(1)):
+            return True
+    return False
+
+
+def inputs(text, inc, args=()):
     """Every file that the source and its includes name, whether the assembly takes that branch or not, each at every place
     ahead of where nasm finds it, and that place; or why this can't be told.  (nasm's own lists won't do: -MD beside the
     output, as 2.16 has it, leaves out every %include, and -M refuses a source with $ in a condition.)"""
-    seen, todo = set(), [text]
+    seen, todo, off, all_ = set(), [text], [], []
     while todo:
         t = todo.pop()
+        all_.append(t)
         if CLOCK.search(t):
             return "the clock or the environment"
         for m in NAMES.finditer(t):
             if m[1].lower() in (b"%pathsearch", b"%depend"):
                 return m[1].decode()
             lit = QUOTED.match(m[2])
-            if not lit:
-                return "a file's name from a macro"
+            if not lit:                     # (all the same if it stands behind the %ifdef of a word that nobody defines)
+                off.append(switches(t, m.start()))
+                if not off[-1]:
+                    return "a file's name from a macro"
+                continue
             name = os.fsdecode(lit[1] or lit[2] or lit[3])
             for i in [""] + inc:
                 f = i + name if not i or i.endswith("/") else i + "/" + name
@@ -130,38 +159,97 @@ def inputs(text, inc):
                         with open(f, "rb") as g:
                             todo.append(g.read())
                     break
+    for xs in off:
+        if all(any(x in os.fsencode(a) for a in args) or any(said(x, t) for t in all_) for x in xs):
+            return "a file's name from a macro"
     return sorted(seen)
 
 
-DATA = re.compile(rb"^[ \t]*(dq|dd)[ \t]+([-0-9a-fxA-FX()|&<>+*~^/ \t,]+)$")
-# what isn't a plain sum, or isn't read alike: words, comparisons, ** (Python's power), more digits than 64 bits are sure to hold
-WORD = re.compile(rb"\b(?!0[xX][0-9a-fA-F]+\b|[0-9]+\b)\w|[0-9a-fA-F]{17}|\*\*|&&|(?<!<)<(?!<)|(?<!>)>(?!>)|<<<|>>>|//")
-_N = r"(?:[0-9]|[1-5][0-9]|6[0-3])\b"
-SHIFT = re.compile((r"(<<|>>)(?!\s*(?:%s|\(\s*%s\s*\)|\(\s*\(\s*%s\s*\)\s*\))(?!\s*[-+*/]))" % (_N, _N, _N)).encode())      # by anything but a number under 64
+DATA = re.compile(rb"^[ \t]*(dq|dd)[ \t]+([-0-9a-fxA-FX()|&<>+*~^/!=?: \t,]+)$")
+# what isn't a plain sum: words, operators that aren't in RANK, more digits than 64 bits are sure to hold
+WORD = re.compile(rb"\b(?!0[xX][0-9a-fA-F]+\b|[0-9]+\b)\w|[0-9a-fA-F]{17}|\*\*|<<<|>>>|//|<=>|<>|\^\^")
 LATER = re.compile(rb"(?m)^[ \t]*%(?!line\b)|\\\r?$")      # something for the preprocessor is left, or a line goes on in the next one
-NUMBER = re.compile(r"\b(0[xX][0-9a-fA-F]+|[0-9]+)\b")
+INNER = re.compile(rb"\(([^()]*)\)")
+TOKEN = re.compile(rb"[ \t]*(?:(0[xX][0-9a-fA-F]+|[0-9]+)|(<<|>>|<=|>=|==|!=|&&|\|\||[-+*/&|^~!<>=?:]))")
+RANK = {b"||": 1, b"&&": 2, b"=": 3, b"==": 3, b"!=": 3, b"<": 3, b"<=": 3, b">": 3, b">=": 3, b"|": 4, b"^": 5, b"&": 6, b"<<": 7, b">>": 7, b"+": 8, b"-": 8, b"*": 9, b"/": 9}
+ALL = (1 << 64) - 1
 
 
-class U(int):
-    """a number of nasm's: 64 bits, without a sign when it is divided or shifted to the right"""
-
-    def __new__(cls, v):
-        return int.__new__(cls, v & (1 << 64) - 1)
-
-
-for _n in ("add", "sub", "mul", "and", "or", "xor", "lshift", "rshift", "floordiv"):
-    setattr(U, "__%s__" % _n, lambda a, b, f=getattr(int, "__%s__" % _n): U(f(int(a), int(b))))
-U.__neg__ = lambda a: U(-int(a))
-U.__pos__ = lambda a: a
-U.__invert__ = lambda a: U(~int(a))
+def join(op, a, b):
+    """nasm's a op b: 64 bits without a sign, but a comparison goes by the sign of the difference"""
+    if op in (b"<<", b">>", b"/") and (b > 63 if op != b"/" else not b):
+        raise ValueError("nasm says what that is")
+    if RANK[op] == 3:
+        d = a - b & ALL
+        less = d >> 63
+        return int({b"=": not d, b"==": not d, b"!=": d, b"<": less, b"<=": less or not d, b">": not less and d, b">=": not less}[op] and 1)
+    return {b"||": lambda: int(bool(a or b)), b"&&": lambda: int(bool(a and b)), b"|": lambda: a | b, b"^": lambda: a ^ b, b"&": lambda: a & b, b"<<": lambda: a << b, b">>": lambda: a >> b,
+            b"+": lambda: a + b, b"-": lambda: a - b, b"*": lambda: a * b, b"/": lambda: a // b}[op]() & ALL
 
 
-def worth(word, e):
+def flat(e, memo):
+    """an expression without brackets, as 64 bits"""
+    if e in memo:
+        return memo[e]
+    t, at = [], 0
+    while e[at:].strip():
+        m = TOKEN.match(e, at)
+        if not m:
+            raise ValueError(e)
+        t.append(int(m[1], 16 if m[1][:2] in (b"0x", b"0X") else 10) if m[1] else m[2])
+        if m[1] and t[-1] > ALL:
+            raise ValueError("more than 64 bits")
+        at = m.end()
+    t.append(None)
+    i = 0
+
+    def one():
+        nonlocal i
+        x = t[i]
+        i += 1
+        if isinstance(x, int):
+            return x
+        if x not in (b"-", b"+", b"~", b"!"):
+            raise ValueError(e)
+        v = one()
+        return {b"-": -v, b"+": v, b"~": ~v, b"!": int(not v)}[x] & ALL
+
+    def upto(rank):
+        nonlocal i
+        a = one()
+        while t[i] in RANK and RANK[t[i]] >= rank:
+            op = t[i]
+            i += 1
+            a = join(op, a, upto(RANK[op] + 1))
+        return a
+
+    def whole():
+        nonlocal i
+        a = upto(1)
+        if t[i] != b"?":
+            return a
+        i += 1
+        b = whole()
+        if t[i] != b":":
+            raise ValueError(e)
+        i += 1
+        c = whole()
+        return b if a else c
+    memo[e] = v = whole()
+    if t[i] is not None:
+        del memo[e]
+        raise ValueError(e)
+    return v
+
+
+def worth(word, e, memo):
     """the bytes of one number of dq or dd, as an integer; ValueError for what nasm has a word to say about"""
-    if b"/" in e or b">>" in e:
-        v = int(eval(NUMBER.sub(r"U(\1)", e.decode().replace("/", "//").strip()), {"__builtins__": {}, "U": U}))
-    else:                       # (the low 64 bits of all others come from the low 64 bits of what they join)
-        v = eval(e.decode().strip(), {"__builtins__": {}}) & (1 << 64) - 1
+    while b"(" in e:
+        n = INNER.sub(lambda m: b" %d " % flat(m[1], memo), e)
+        if n == e:
+            raise ValueError(e)
+        e = n
+    v = flat(e, memo)
     if word == b"dq":
         return v
     if v >= 1 << 32 and v < (1 << 64) - (1 << 31):
@@ -169,17 +257,48 @@ def worth(word, e):
     return v & (1 << 32) - 1
 
 
-def fold(text):
+PART = []                       # what the processes of fold() share: the text's parts
+
+
+def fold(text, beside, jobs=0):
     """The text after nasm -E with the numbers of its data worked out: the kernels are a million lines of dq with a long
-    sum of constants each, and nasm works each out again in every pass that the x86 code beside them needs.  Only what
-    is sure to be read alike: whole numbers, brackets, | & ^ + - * / ~ << >>.  The rest stays as it is, and so does a number
-    that doesn't fit its dd: nasm says so."""
-    memo, out, run, vals = {}, [], None, []
+    sum of constants each, and nasm works each out again in every pass that the x86 code beside them needs.  Their bytes
+    go into the file `beside`, and a line of the text takes them from there (incbin).  Only what is sure to be read
+    alike: whole numbers, brackets, the operators of RANK, ~ ! and ?:.  The rest stays as it is, and so does a number that doesn't fit
+    its dd: nasm says so.  The lines stand each for itself, so the text is cut into parts, one for each processor."""
+    jobs = jobs or min(16, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)
+    at, cuts = 0, [0]
+    for i in range(1, jobs):
+        at = text.find(b"\n", max(at, len(text) * i // jobs)) + 1
+        if at <= cuts[-1]:
+            break
+        cuts.append(at)
+    PART[:] = [text[a:b] for a, b in zip(cuts, cuts[1:] + [len(text)])]
+    if len(PART) > 1:
+        with multiprocessing.get_context("fork").Pool(len(PART)) as pool:
+            got = pool.map(part, range(len(PART)), 1)
+    else:
+        got = [part(i) for i in range(len(PART))]
+    PART.clear()
+    out, off = [], 0
+    with open(beside, "wb") as f:
+        for lines, data in got:
+            for x in lines:
+                out.append(x if isinstance(x, bytes) else b'incbin "%s",%d,%d' % (os.fsencode(beside), off + x[0], x[1]))
+            f.write(data)
+            off += len(data)
+    return b"\n".join(out)
+
+
+def part(k):
+    """a part's lines, a run of data as (where its bytes are, how many), and the bytes"""
+    memo, sums, out, data, start = {}, {}, [], bytearray(), 0
 
     def flush():
-        for i in range(0, len(vals), 64):
-            out.append(run + b" " + b",".join(vals[i:i + 64]))
-        vals.clear()
+        nonlocal start
+        if len(data) > start:
+            out.append((start, len(data) - start))
+        start = len(data)
 
     def items(e):
         deep, at, got = 0, 0, []
@@ -192,28 +311,38 @@ def fold(text):
                 got.append(e[at:i])
                 at = i + 1
         return got + [e[at:]]
-    for line in text.split(b"\n"):
+    lines = PART[k].split(b"\n")
+    if k + 1 < len(PART):
+        lines.pop()                             # (the part ends with a line's end, and the join puts it back)
+    for line in lines:
         if line.startswith(b"%line"):           # (only words of an error need it, and those come from nasm's own run)
             continue
         m = DATA.match(line)
-        if m and not WORD.search(m[2]) and not SHIFT.search(m[2]):
+        if m and not WORD.search(m[2]):
             v = memo.get(m[0])
             if v is None:
                 try:
-                    v = [b"%#x" % worth(m[1], x) for x in items(m[2])]
+                    v = b"".join(struct.pack("<Q" if m[1] == b"dq" else "<I", worth(m[1], x, sums)) for x in items(m[2]))
                 except Exception:
-                    v = []
+                    v = b""
                 memo[m[0]] = v
             if v:
-                if run != m[1]:
-                    flush()
-                    run = m[1]
-                vals += v
+                data += v
                 continue
         flush()
         out.append(line)
     flush()
-    return b"\n".join(out)
+    return out, bytes(data)
+
+
+def closed(text):
+    """Nothing but %line is left for the preprocessor (a % before a blank is a remainder's), and no file, clock, name of nasm's
+    own but a number's or map is asked for: what most long texts out of nasm -E are.  Found in a second, where the
+    expressions above take ten"""
+    low = text.lower()
+    return (low.count(b"%") == low.count(b"%line ") + low.count(b"% ") and not re.search(rb"(?m)^[ \t]*% ", low)
+            and low.count(b"__") == 2 * sum(low.count(b"__?float%d?__" % n) for n in (16, 32, 64))
+            and not any(x in low for x in (b"incbin", b"\\\n", b"\\\r")) and not re.search(rb"\[\s*map", low))
 
 
 def folds(src):
@@ -240,30 +369,39 @@ def assemble(nasm, args, src, out):
         long = src + ".long"
         with open(src, "rb") as f:
             text = f.read()
-        if LATER.search(text):
+        if not closed(text) and LATER.search(text):
             return subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         os.rename(src, long)
         try:
+            short = fold(text, os.path.abspath(src) + ".data")
             with open(src, "wb") as g:
-                g.write(fold(text))
+                g.write(short)
             r = subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         finally:
             os.replace(long, src)
+            if os.path.exists(src + ".data"):
+                os.unlink(src + ".data")
         if not r.returncode and not r.stdout:
             log("folded", src)
             return r
     return subprocess.run([nasm] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
-def checked(nasm, args, src, out):
+def checked(nasm, args, src, out, kept):
     """0 if NASM_CACHE_CHECK isn't set, or if nasm's own bytes are the ones in `out`"""
     if not os.environ.get("NASM_CACHE_CHECK"):
         return 0
     with open(out, "rb") as f:
         mine = f.read()
+    os.makedirs(os.environ["NASM_CACHE_CHECK"], exist_ok=True)
+    mark = os.path.join(os.environ["NASM_CACHE_CHECK"], os.path.basename(kept) + "." + hashlib.sha256(mine).hexdigest()[:32])
+    if os.path.exists(mark):
+        log("checked before", src)
+        return 0
     subprocess.run([nasm] + args, check=True)           # (to the same place: nothing of it can differ but the bytes)
     with open(out, "rb") as f:
         if f.read() == mine:
+            open(mark, "w").close()
             log("checked", src)
             return 0
     log("WRONG", src)
@@ -284,7 +422,8 @@ def main():
         plain(nasm, args, got)
     src, out, inc = got
     text = open(src, "rb").read()
-    maps = re.findall(rb"(?im)^\s*\[map\s+[^\]\n]*?(\S+)\s*\]", text)
+    short = folds(src) and closed(text)
+    maps = [] if short else re.findall(rb"(?im)^\s*\[map\s+[^\]\n]*?(\S+)\s*\]", text)
     # a source in a folder that is new in each run (a Python test's): its name and its map's are not part of the key
     d = os.path.dirname(os.path.abspath(src))
     passing = "-fbin" in "".join(args) and (d.startswith(tempfile.gettempdir() + os.sep) or bool(re.match(r"/(tmp|var/tmp)/", d)))
@@ -314,7 +453,7 @@ def main():
 
     def state(files):
         return "".join("%s %s\n" % (digest(f), f) for f in files)
-    files = inputs(text, inc)
+    files = [] if short else inputs(text, inc, fields)
     if isinstance(files, str):
         plain(nasm, args, files)
     was = state(files)
@@ -332,7 +471,7 @@ def main():
                 f.write(m)
         os.utime(kept + ".out")
         log("hit", src)
-        return checked(nasm, args, src, out)
+        return checked(nasm, args, src, out, kept)
     r = assemble(nasm, args, src, out)
     sys.stderr.buffer.write(r.stdout)
     if r.returncode or r.stdout:
@@ -354,7 +493,7 @@ def main():
         log("plain (%s)" % e, src)
         return 0
     log("made", src)
-    return checked(nasm, args, src, out)
+    return checked(nasm, args, src, out, kept)
 
 
 if __name__ == "__main__":

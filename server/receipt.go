@@ -87,6 +87,7 @@ type receiptOutput struct {
 	Tokens       uint64 `json:"tokens"`
 	FinishReason string `json:"finish_reason"`
 	Text         string `json:"text_sha256"`                // of message.content's UTF-8; receipts up to v0.8.6 have none
+	Stop         string `json:"stop_sha256,omitempty"`      // of the request's stop text that ended the answer
 	Reasoning    string `json:"reasoning_sha256,omitempty"` // of message.reasoning_content's, and
 	Calls        string `json:"calls_sha256,omitempty"`     // of message.tool_calls (toolRun.fingerprints); an answer without them has none
 }
@@ -314,9 +315,8 @@ func (s *Server) receiptMode() *apiError {
 var errNoPromptIDs = &apiError{http.StatusBadRequest, "invalid_request_error", "receipt_unavailable", "receipt",
 	"receipts are not supported by this engine"}
 
-// startReceipt prepares a receipt for a parsed request: raw is the body as
-// received. The engine is asked for the prompt's token ids.
-func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, p *parsedChat) (*receiptRun, *apiError) {
+// receiptReady is receiptLoad with the answer for a request that can't have its receipt.
+func (s *Server) receiptReady(ctx context.Context, admitted func()) (*receiptFacts, *apiError) {
 	f, err := s.receiptLoad(ctx, admitted)
 	switch {
 	case errors.Is(err, errReceiptBusy):
@@ -332,6 +332,16 @@ func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, 
 			msg = err.Error()
 		}
 		return nil, &apiError{http.StatusInternalServerError, "server_error", "receipt_failed", "receipt", msg}
+	}
+	return f, nil
+}
+
+// startReceipt prepares a receipt for a parsed request: raw is the body as
+// received. The engine is asked for the prompt's token ids.
+func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, p *parsedChat) (*receiptRun, *apiError) {
+	f, e := s.receiptReady(ctx, admitted)
+	if e != nil {
+		return nil, e
 	}
 	in := sha256.Sum256(raw)
 	g := &p.gen
@@ -368,20 +378,29 @@ func (rr *receiptRun) text(s string) {
 func (rr *receiptRun) complete(d *Done) bool { return rr.prompt.n == uint64(d.NPrompt) }
 
 // finish is the receipt's bytes, signed on a server that attests.
-func (rr *receiptRun) finish(created int64, reason string, tools *toolRun) json.RawMessage {
+func (rr *receiptRun) finish(created int64, reason string, stop *stopRun, tools *toolRun) json.RawMessage {
 	rr.r.Prompt = rr.prompt.sum()
 	o := rr.output.sum()
 	reasoning, calls := tools.fingerprints()
 	rr.r.Output = receiptOutput{SHA256: o.SHA256, Tokens: o.Tokens, FinishReason: reason,
 		Text: hex.EncodeToString(rr.words.Sum(nil)), Reasoning: reasoning, Calls: calls}
+	if stop.err() != nil {
+		h := sha256.Sum256([]byte(stop.hit))
+		rr.r.Output.Stop = hex.EncodeToString(h[:])
+	}
 	rr.r.Created = created
+	return receiptBytes(rr.att, rr.r)
+}
+
+// receiptBytes is a receipt as it goes out, signed by a server that attests (att).
+func receiptBytes(att *attDevice, r any) json.RawMessage {
 	var b bytes.Buffer
-	if err := json.NewEncoder(&b).Encode(rr.r); err != nil {
+	if err := json.NewEncoder(&b).Encode(r); err != nil {
 		return json.RawMessage("null")
 	}
 	out := bytes.TrimSpace(b.Bytes())
-	if rr.att != nil {
-		out = rr.att.SignReceipt(out)
+	if att != nil {
+		out = att.SignReceipt(out)
 	}
 	return out
 }

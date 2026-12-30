@@ -9,6 +9,8 @@ same server in front of the CPU engine. Per model:
   bytes    the receipt of every request is the CPU's, byte for byte, but for "created" and "output"
   replay   tie replay: a GPU receipt on the GPU server matches; on the CPU server, and a CPU
            receipt on the GPU server, nothing but the output differs
+  picked   logprobs with a bias, a JSON Schema, and a function's call: receipts as above, and with --same the
+           whole answer; a file whose vocabulary has no token for calls: refused in the CPU server's words
   refused  in fast mode, in the CPU server's words
 
 TIE_GPU of scripts/gpu/vfio.sh null needs no GPU, only one 1 GiB hugepage and root; its answers mean
@@ -43,6 +45,14 @@ REQUESTS = [
     ("system, thinking", {"messages": [{"role": "system", "content": "caf\u00e9"}, U("\U0001f600 \" \n")], "max_tokens": 5, "think": True,
                           "temperature": 1e-5, "seed": 2 ** 53 + 1}),
     ("one token", {"messages": [U("Hi")], "max_tokens": 1, "seed": 0}),
+]
+SCHEMA = {"type": "object", "properties": {"city": {"enum": ["Paris", "Oslo"]}, "n": {"type": "integer", "minimum": 1, "maximum": 99}}, "required": ["city", "n"],
+          "additionalProperties": False}
+PICKED = [
+    ("logprobs and a bias", {"messages": [U("Name three rivers.")], "max_tokens": 6, "seed": 5, "logprobs": True, "top_logprobs": 3, "logit_bias": {"42": 2.5, "7": -100}}),
+    ("a JSON Schema", {"messages": [U("Where?")], "max_tokens": 200, "seed": 5, "temperature": 0.7, "response_format": {"type": "json_schema", "json_schema": {"name": "where", "schema": SCHEMA}}}),
+    ("a function's call", {"messages": [U("Where?")], "max_tokens": 200, "seed": 5, "temperature": 0.7, "tool_choice": "required",
+                           "tools": [{"type": "function", "function": {"name": "look_up", "parameters": SCHEMA}}]}),
 ]
 FULL = ("max_tokens past the context", {"messages": [U("Hi")], "max_tokens": 8192, "seed": 2})
 LONG = ("1,200 digits", {"messages": [U("1234567890" * 120)], "max_tokens": 2, "seed": 1})  # its ids come in more than one PROMPT frame
@@ -212,12 +222,20 @@ def main():
                     for made, on, way in () if a.record else ways:
                         rc, line = replay(made, body, "--url", on.url)
                         check("%s: %s: %s" % (name, what, way), rc == 0 or (not a.same and rc == 1 and line.startswith("NO MATCH: output.")), line[:80])
-                body = json.dumps(dict(REQUESTS[0][1], receipt=True, logprobs=True)).encode()
-                if a.gpu and not a.record:
-                    s, t = gpu.post(body)
-                    # (Apple's engine refuses them, with its reason)
-                    ok = s == 200 and receipt(t) and '"logprobs":{"content":[' in t or s == 400 and "are not supported" in t and "logprobs" in t and "receipt" not in t
-                    check("%s: logprobs beside it: both, or the engine's reason" % name, ok, t.strip()[:120])
+                for what, q in PICKED:
+                    body = json.dumps(dict(q, receipt=True)).encode()
+                    (cs, ct), (gs, gt) = cpu.post(body), gpu.post(body)
+                    if cs == 400 and "function" in what:
+                        check("%s: %s: no token for it in this file" % (name, what), gs == 400 and ct == gt and "token" in gt, gt.strip()[:120])
+                        continue
+                    c, g = receipt(ct), receipt(gt)
+                    ok = cs == gs == 200 and c and g and re.sub(hide, "", c) == re.sub(hide, "", g)
+                    if ok:
+                        x, y = (json.loads(t)["choices"][0] for t in (ct, gt))
+                        for call in [z for m2 in (x, y) for z in m2["message"].get("tool_calls") or []]:
+                            call.pop("id")                              # (its own in every answer)
+                        ok = (x == y or not a.same) and ("logprobs" not in what or len(y["logprobs"]["content"][0]["top_logprobs"]) == 3)
+                    check("%s: %s" % (name, what), ok, "" if ok else "CPU %d %s\n GPU %d %s" % (cs, ct[:900], gs, gt[:900]))
             finally:
                 cpu.close()
                 gpu.close()

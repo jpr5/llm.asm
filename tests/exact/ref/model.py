@@ -157,6 +157,18 @@ def yarn(inv, theta, factor, orig, rot):
     return np.array(out), F(0.1 * (t + t + e * 0.6931471805599453) + 1.0)
 
 
+def yarn_by_dims(inv, hd, theta, factor, orig, fast, slow):
+    """YaRN by its correction dimensions (llama.cpp's rope_yarn, ext_factor 1), in binary64, on hd / 2 frequencies."""
+    lt = LIB.ref_log(float(theta))
+    corr = lambda b: float(hd) * LIB.ref_log(float(orig) / (float(F(b)) * 6.283185307179586)) / (lt + lt)
+    lo, hi = max(math.floor(corr(fast)), 0.0), min(math.ceil(corr(slow)), float(hd - 1))
+    span, s, out = max(hi - lo, 0.001), float(F(factor)), []
+    for i in range(hd // 2):
+        ramp = 1.0 - min(max((i - lo) / span, 0.0), 1.0)
+        out.append(((1.0 - ramp) * (1.0 / s) + ramp) * inv[i])
+    return np.array(out)
+
+
 def attend(q, K, V, scale, kv, lo=0, sink=None):
     """One query head over the rows K, V of its KV head, the first at position lo."""
     out = np.empty(len(q), F)
@@ -171,9 +183,13 @@ class Model:
         g = self.g
         self.kv, self.cache = g.kv, kv
         self.arch = g.kv["general.architecture"].decode()
-        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "muse-glimmer": Muse, "gpt-oss": GptOss, "qwen35": Qwen35,
-                          "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4,
-                          "inkling2_loop": Inkling}.get(self.arch, Model)
+        if self.arch == "deepseek41":
+            import deepseek                     # (a file of its own; it reads this one)
+            self.__class__ = deepseek.DeepSeek
+        else:
+            self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "muse-glimmer": Muse, "gpt-oss": GptOss, "qwen35": Qwen35,
+                              "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4,
+                              "inkling2_loop": Inkling}.get(self.arch, Model)
         self.dim, self.layers = self.k("embedding_length"), self.k("block_count")
         self.eps = F(self.k("attention.layer_norm_rms_epsilon"))
         self.setup()
@@ -663,21 +679,13 @@ class Muse(Model):
 
 class GptOss(Model):
     def make_rope(self):
-        """YaRN by its correction dimensions (llama.cpp's rope_yarn, ext_factor 1), in binary64."""
         hd, theta = self.hd, F(self.k("rope.freq_base"))
         inv = freqs(hd, theta)
         if self.kv.get("gpt-oss.rope.scaling.type") != b"yarn":
             return Rope(inv)
-        lt = LIB.ref_log(float(theta))
-        orig = float(self.k("rope.scaling.original_context_length"))
-        corr = lambda b: float(hd) * LIB.ref_log(orig / (float(F(b)) * 6.283185307179586)) / (lt + lt)
-        lo = max(math.floor(corr(self.k("rope.scaling.yarn_beta_fast"))), 0.0)
-        hi = min(math.ceil(corr(self.k("rope.scaling.yarn_beta_slow"))), float(hd - 1))
-        span, s, out = max(hi - lo, 0.001), float(F(self.k("rope.scaling.factor"))), []
-        for i in range(hd // 2):
-            ramp = 1.0 - min(max((i - lo) / span, 0.0), 1.0)
-            out.append(((1.0 - ramp) * (1.0 / s) + ramp) * inv[i])
-        return Rope(np.array(out), F(LIB.ref_log(s) * 0.1 + 1.0))
+        s = self.k("rope.scaling.factor")
+        inv = yarn_by_dims(inv, hd, theta, s, self.k("rope.scaling.original_context_length"), self.k("rope.scaling.yarn_beta_fast"), self.k("rope.scaling.yarn_beta_slow"))
+        return Rope(inv, F(LIB.ref_log(float(F(s))) * 0.1 + 1.0))
 
     def make_layer(self, l):
         b = "blk.%d." % l

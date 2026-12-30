@@ -217,7 +217,7 @@ def tests():
     n = set()
     for f in files("server/**/*_test.go"):
         n |= set(re.findall(r"^func ((?:Test|Fuzz)\w+)\(", read(f), re.M))
-    n |= set(re.findall(r"^((?:test|fuzz)-[A-Za-z0-9_-]+)(?:\s[^:=]*)?:(?!=)", read("Makefile"), re.M))
+    n |= set(re.findall(r"^((?:test|fuzz)-[A-Za-z0-9_-]+)(?:\s[^:=]*)?:(?!=)", "\n".join(map(read, ["Makefile", "tests/exact/exact.mk"] + files("mk/*.mk"))), re.M))
     return n
 
 

@@ -5,7 +5,7 @@ The engine itself holds a prompt's length against its context: what fits runs, o
 ERROR frame (or, from the command line, a line and exit status 3), and the next request is answered as
 if nothing had been.  For GENERATE, SCORE, POINT and SPEC, with one slot and with four, at a small
 context and at the model's own; for SPEC also a step after the context has filled; for --batch (ARM64)
-the prompt and the tokens after it.
+the prompt and the tokens after it.  A prompt on the command line (-p) is cut, with a line that says so.
 
   length_test.py --bin build/a64/dual/asm-llm --models DIR [--batch] [--run "qemu-aarch64 -cpu max"]
   length_test.py --bin build/asm-llm --models DIR
@@ -133,6 +133,24 @@ def batch(cfg, model):
         check(rc == 3 and not gen and "prompt too long" in err, "%s: --batch 3, %s: refused (status %d)" % (model, what, rc))
 
 
+def cut(cfg, model):
+    """the command line cuts a prompt to the context, and says how much of it is gone"""
+    def run(ctx, *a):
+        p = subprocess.run(cfg.run + [cfg.bin, "-m", os.path.join(cfg.models, model), "--temp", "0", "-t", "2", "-n", "4", "-c", str(ctx), "--print-tokens"] + shlex.split(cfg.engine_args) + list(a),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=cfg.timeout)
+        err = p.stderr.decode("utf-8", "replace").split("\n")
+        return p.returncode, p.stdout, [l for l in err if l.startswith("PROMPT_TOKENS:")][0][14:].split(","), [l for l in err if "left out" in l]
+    text = "Hello there, how are you today my friend"
+    rc, _, toks, said = run(256, "-p", text)
+    n = len(toks)
+    check(rc == 0 and not said, "%s: -p of %d tokens: nothing left out" % (model, n))
+    check(run(n, "-p", text)[2:] == (toks, []), "%s: -p in a context of %d: nothing left out" % (model, n))
+    rc, out, got, said = run(n - 3, "-p", text)
+    want = "[asm-llm] prompt too long: its last 3 tokens are left out, the context holds %d" % (n - 3)
+    check(rc == 0 and got == toks[:-3] and said == [want], "%s: -p in a context of %d: %s" % (model, n - 3, said))
+    check(out == run(n - 3, "--tokens", ",".join(toks[:-3]))[1], "%s: ... and the answer of the rest" % model)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bin", required=True)
@@ -144,6 +162,7 @@ def main():
     cfg = ap.parse_args()
     cfg.run, cfg.bin, cfg.models, cfg.kernel = shlex.split(cfg.run), os.path.abspath(cfg.bin), os.path.abspath(cfg.models), ""
     for model, own in MODELS:
+        cut(cfg, model)
         if cfg.batch:
             batch(cfg, model)
         for ctx in (64, own):

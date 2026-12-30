@@ -214,15 +214,15 @@ Container (`server/`):
   longest request makes room for another client after 5 minutes. Behind a load balancer without
   `TRUSTED_PROXIES` all are one client, and its answers may take `REQUEST_TIMEOUT` each. Tests: `TestOneClientCantKeepOthersOut`,
   `TestOneClientMakesRoom`.
-- What one client's prompt leaves for the next (`PROMPT_CACHE`, on by default in the NVIDIA
-  and AMD containers): how long an answer takes, or a count in it, could tell how somebody else's prompt
+- What one client's prompt leaves for the next (`PROMPT_CACHE`, on by default in the CPU containers, those for NVIDIA
+  and AMD GPUs and the program for Macs; `prompt_cache=` in the no-OS images): how long an answer takes, or a count in it, could tell how somebody else's prompt
   begins. So a prompt's start is used again only for the same owner: the
   token, the client certificate and the key of the request, hashed under a
   key that the server draws when it starts. All who have the one token are one owner unless
   they send a key: they can find out how each other's last prompt begins by guessing it, and
   `PROMPT_CACHE=key` or `off` ends that ([server/README.md](../server/README.md#the-next-message-of-a-chat)).
-  For another owner the GPU gets the same launches as after a start, and the answer counts
-  no cached tokens. A kept start ends at a whole chunk (fast mode) or a multiple of 128 tokens (exact
+  For another owner the engine does what it does after a start, and the answer counts
+  no cached tokens; a container's CPU engine gives the memory of the last owner's prompt back first. A kept start ends at a multiple of 128 tokens, or at a whole chunk (GPU, fast
   mode), so a guess must be right for that many tokens at once to show anything. With `NO_API_KEY=1` the client's address counts too, unless the key has 32
   characters or more. What shows still: one's own prompt was dropped,
   so somebody asked something in between, which the queue shows too. And `/metrics`
@@ -231,6 +231,17 @@ Container (`server/`):
   certificates that is everybody. Whoever knows
   the token and guesses a key can ask how that chat begins. Tests: `TestOwnerOf`, `TestPromptCacheKey`, `gpu/vfio/cache_default_test.py`,
   `gpu/vfio/state_test.py`.
+- Guess-ahead ([USAGE.md](USAGE.md#guess-ahead)), on by default on CPUs: tokens that the engine guessed right from the request's
+  own text leave together, up to 16 at once. **So whoever watches an encrypted stream, without the key, can tell from the times and sizes of its
+  packets how much of an answer repeats its prompt or itself, and roughly where:** that an answer is mostly a copy of what was
+  sent, with a change in the middle, say. They can't read the words, of the answer or of the prompt. A request's guesses come from its own
+  text only, so nothing that another one says gets into an answer or its guesses. Requests that run at the same time (`SLOTS`, `slots=`) share each pass,
+  though, and one with guesses in it takes longer: who has a request running can tell from its own times that others run, and roughly how much
+  those repeat. An answer that isn't streamed shows its length and the time it took, and the time is shorter
+  when much of it repeats. TIE doesn't even out the times of a stream. If that matters to you, switch it off: `ENGINE_ARGS="--guess off"` for a container,
+  `engine=--guess off` in `LLM.CFG` for an image without an operating system. Then every token leaves when it is computed, one at a time.
+  TIE on NVIDIA and AMD GPUs and on Macs doesn't guess from the text. A draft model (`DRAFT_MODEL_PATH`) and Qwen4's own guesses (`TIE_DRAFT=1`), both off by default, show in the
+  same way how well an answer could be foreseen.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's
   nesting, number of objects, values and array elements are checked
@@ -546,10 +557,10 @@ and earlier.  The [changelog](../CHANGELOG.md) says what each one was and whom
 it concerns.  The report covers a part of the source so far, and more may follow.
 
 One limit that is known and still open: a damaged model file with a weight that isn't a finite number can give an ordinary
-answer instead of an error, whatever the model.  Such a value can get lost on its way through the model, in attention, a
-feed-forward layer or a norm.  If the weight goes into a gate (Muse Glimmer, Inkling 2, Qwen3.5 to 3.8, Qwen4), the answer can
-also differ between x86-64 and ARM64.  It reads and writes no memory that it shouldn't.  A file that has its publisher's
-SHA-256 isn't damaged.
+answer instead of an error, whatever the model.  Such a value can get lost on its way through the model: when a row is rounded
+to 8 bits beside others that are sound, or in a choice of experts.  On a Mac's GPU, behind a gate too (Muse Glimmer, Inkling 2,
+Qwen3.5 to 3.8, Qwen4).  Fast mode on NVIDIA looks at every weight and gives no answer.  It reads and writes no memory that it
+shouldn't.  A file that has its publisher's SHA-256 isn't damaged.
 
 Our own second review, begun on December 23, 2026, looks for the same kinds
 of holes in everything that came in after the audit, and in the places the audit
@@ -635,11 +646,10 @@ didn't cover:
 | the engine in an image that `tie verify --image --rerun` tries out had a folder of this computer to write into, without a limit, and `tie` read all of what it left there (releases up to v0.9.1).  Test: `TestHostileEngine` | `server/internal/imagebuild/reference.go` | fixed (one file, 256 MiB at most; the container's own disk is read-only) |
 | `tie chip` ran `build/asm-llm`, `tie replay --engine` `build/server/server`, and `tie build` with programs of one's own a script, out of the folder that `tie` was started in (releases up to v0.9.1).  Test: `TestNothingRunsFromHere`, `TestFirmwareReadme` | `server/cmd/tie/chip.go`, `replay.go`, `server/internal/imagebuild/own.go` | fixed (what `make` wrote beside this `tie`, or what is named) |
 | the Python tools that ask a server with its token followed a redirect and took the token along, to any address and over plain HTTP (releases up to v0.9.1).  Test: `make test-eval` (`scripts/test_token_redirect.py`) | `tests/exact/answers.py`, `scripts/baremetal/coldstart.py`, `azure/stoptest.py`, `gcp/9-soak.sh`, `gpu/vfio/choice_test.py`, `scripts/ci/known-holes-tls.py` | fixed |
-| JSON inside the text of a call's `arguments` was not counted by the limits on a request's shape, and functions could have more values than is good for the server's memory: with the token, a few requests of 1 MiB took several hundred MiB before they had their turn (v0.9.0 and v0.9.1).  Test: `TestPreAdmissionMemoryBounded`, `TestToolsManyValues` | `server/tools.go`, `toolcalls.go` | fixed (32,768 values in a request's functions and arguments together) |
-| a list of numbers could be as long as the body, and one of empty texts 4,096 long in each of many places, also where the server makes a message, a part of one, a call, a stop text or a question of every element: with the token, a few requests of half a MiB took up to 600 MiB before they had their turn (releases up to v0.9.1).  Test: `TestPreAdmissionMemoryBounded`, `TestCheckShape` | `server/admit.go` | fixed (down to the lists of parts, calls and options, an element counts against the limit of 16,384 objects and arrays; an object there has 4,096 members at most) |
+| JSON inside the text of a call's `arguments` was not counted by the limits on a request's shape, and functions could have more values than is good for the server's memory: with the token, a few requests of 1 MiB took several hundred MiB before they had their turn (v0.9.0 and v0.9.1).  Test: `TestPreAdmissionMemoryBounded`, `TestToolsManyValues` | `server/tools.go`, `rulevm.go` | fixed (32,768 values in a request's functions and arguments together) |
+| a weight in front of a sigmoid gate that isn't a finite number gave an ordinary answer, and not the same one on x86-64 and ARM64 (Muse Glimmer, Inkling 2, Qwen3.5 to 3.8, Qwen4; releases up to v0.9.3; the file has to be damaged).  Test: `make test-exact-finite`, `make test-gpu-gate-weights` | `shared/math.asm`, `moe.inc`, `aarch64/math.s`, `moe.inc`, `gpu/bm/runtime/ops/finite.inc` | fixed on both CPU engines and on NVIDIA; on a Mac's GPU it's the limit above |
 | on ARM64, requests that ran at the same time on a model with Mamba-2 layers (Granite 4.0-H, Nemotron 3; any format but Q4_K_M and Q4_K_S) shared the one running state of those layers: what one request was about could show up in another one's answer, and most of these answers were wrong.  The container `server-granite-4.0-h-micro-q8_0` did so by default (v0.7.1 to v0.9.1; the engine since v0.7.0).  x86-64 has always run one at a time.  Test: `make test-slots-a64`, `test-slots-x86`, the group `unsupported`, and `make test-together` | `aarch64/main.s` | fixed (one request at a time) |
 | several requests in one pass on an A10G, L4 or L40S (`SLOTS` of 2 or more): each had a sixteenth of a scratch buffer for its attention, and in exact mode Qwen3.5, 3.6 and 3.8 needed more from a context of about 4,000 tokens on.  One request's part ran into the next one's, and that of the last of sixteen past the end of the buffer; the answers were wrong and could depend on each other.  A Gemma 4 file without a single sliding layer could do the same with a long context; it has to be made for it, and we know of none (v0.9.0 and v0.9.1).  Test: `make test-gpu-slots` | `gpu/bm/runtime/ops/slots.inc` | fixed (one request at a time with every family that has a running state, whatever `SLOTS` says; with the others, requests take turns at an attention that needs more than a part) |
-| in the GPU images without an operating system, why a schema was refused lay in one place for all requests, and the answer was written a round later: of two that were refused as they started, the first client read the words about the second one's schema, up to 238 bytes, which can name a field of it (v0.8.8 to v0.9.1; found by reading, not seen on a machine).  Test: `make test-vec-attack-x86`, `-a64` | `platform/api.asm`, `api.s` | fixed (a chat that is refused as it starts has its answer before the next one is read or started) |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines
 for every family but Gemma 4 above, Inkling 2's and Qwen4's among them, with its tokenizers, merges and list of templates

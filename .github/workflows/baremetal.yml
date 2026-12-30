@@ -1,4 +1,6 @@
 name: Bare metal
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
 # The bare-metal images (aarch64/baremetal, x86/baremetal) booted under QEMU on
 # GitHub's standard runners: the suites of test-baremetal-a64 and of the x86
@@ -45,17 +47,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-baremetal
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-records
-          path: needed/
-          retention-days: 2
+      - uses: ./.github/actions/records
+        with: { of: baremetal }
   x86:
     name: x86 ${{ matrix.suite }} (${{ matrix.accel }})
     needs: records
@@ -65,11 +58,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 test-baremetal-cvm-x86 test-baremetal-measured-x86 }
+          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 }
+          - { suite: measured, accel: kvm, targets: test-baremetal-cvm-x86 test-baremetal-measured-x86 }
           - { suite: mocks,   accel: kvm, targets: test-hyperv-x86 test-hyperv-cvm-x86 test-hyperv-tdx-x86 test-clock-x86 }
-          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-chat-x86 test-sha256-x86 test-receipt-text-x86 test-vec-attack-x86 test-input-attack-x86 test-firmware-x86 }
+          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-chat-x86 test-sha256-x86 test-receipt-text-x86 }
+          - { suite: input,   accel: kvm, targets: test-vec-attack-x86 test-input-attack-x86 test-answer-x86 test-firmware-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
-          - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 test-baremetal-vocab-x86 test-baremetal-wd-x86 }
+          - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
+          - { suite: watchdog, accel: kvm, targets: test-baremetal-vocab-x86 test-baremetal-wd-x86 }
           - { suite: console, accel: kvm, targets: test-baremetal-console-x86 }
           - { suite: modes,   accel: kvm, targets: test-baremetal-modes-x86 }
           - { suite: modes,   accel: tcg, targets: test-baremetal-modes-x86 }
@@ -79,13 +75,17 @@ jobs:
           - { suite: models,  accel: kvm, targets: test-baremetal-models-x86 }
           - { suite: gguf,    accel: kvm, targets: test-baremetal-gguf-x86 test-baremetal-q35-x86 test-baremetal-load-x86 }
           - { suite: chat,    accel: kvm, targets: test-baremetal-chat-x86 }
-          - { suite: verify,  accel: kvm, targets: test-baremetal-verify-x86 test-baremetal-receipt-x86 test-baremetal-parts-x86 }
+          - { suite: verify,  accel: kvm, targets: test-baremetal-verify-x86 }
+          - { suite: receipt, accel: kvm, targets: test-baremetal-receipt-x86 test-baremetal-parts-x86 }
           - { suite: multi,   accel: tcg, targets: test-baremetal-multi-x86 }
           - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-nic-attack-x86 test-nvme-attack-x86 test-query-attack-x86 test-baremetal-tdx-x86 test-baremetal-sev-x86 }
-          - { suite: azure,   accel: kvm, targets: test-baremetal-azure-x86 test-baremetal-nitro-x86 }
+          - { suite: azure,   accel: kvm, targets: test-baremetal-azure-x86 }
+          - { suite: nitro,   accel: kvm, targets: test-baremetal-nitro-x86 }
           # the image with HTTPS of its own (shared/tls)
-          - { suite: tls,        accel: kvm, targets: test-tls test-baremetal-tls-wire-x86 test-baremetal-tls-nitro-x86 }
-          - { suite: tls-server, accel: tcg, targets: test-baremetal-tls-server-x86 test-baremetal-tls-evidence-x86 }
+          - { suite: tls,        accel: kvm, targets: test-tls test-baremetal-tls-wire-x86 }
+          - { suite: tls-nitro,  accel: kvm, targets: test-baremetal-tls-nitro-x86 }
+          - { suite: tls-server, accel: tcg, targets: test-baremetal-tls-server-x86 }
+          - { suite: tls-cut,    accel: tcg, targets: test-baremetal-cut-x86 test-baremetal-tls-evidence-x86 }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test
@@ -128,23 +128,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-pci-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 test-vec-attack-a64 test-input-attack-a64 test-firmware-a64 }
-          - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 }
+          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-pci-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 test-vec-attack-a64 test-input-attack-a64 test-answer-a64 test-firmware-a64 }
+          - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 }
+          - { suite: packets, targets: test-baremetal-net-a64 }
           - { suite: tcp,     targets: test-baremetal-tcp-a64 }
           - { suite: sec,     targets: test-baremetal-sec-a64 test-baremetal-vocab-a64 test-baremetal-wd-a64 }
-          - { suite: console, targets: test-baremetal-console-a64 }
+          - { suite: console, targets: test-baremetal-console-exact-a64 }
+          - { suite: console-fast, targets: test-baremetal-console-fast-a64 }
           - { suite: server,  targets: test-baremetal-server-a64 }
           - { suite: models,  targets: test-baremetal-models-a64 }
           - { suite: power,   targets: test-baremetal-power-a64 }
           - { suite: load,    targets: test-baremetal-load-a64 }
           - { suite: chat,    targets: test-baremetal-chat-a64 }
           - { suite: gguf,    targets: test-baremetal-gguf-a64 }
-          - { suite: verify,  targets: test-baremetal-verify-a64 test-baremetal-receipt-a64 test-baremetal-parts-a64 }
+          - { suite: verify,  targets: test-baremetal-verify-a64 }
+          - { suite: receipt, targets: test-baremetal-receipt-a64 test-baremetal-parts-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
           - { suite: attest,  targets: test-baremetal-nitro-a64 }
           # the image with HTTPS of its own (shared/tls)
           - { suite: tls,        targets: test-tls test-baremetal-tls-wire-a64 }
-          - { suite: tls-server, targets: test-baremetal-tls-server-a64 test-baremetal-tls-nitro-a64 }
+          - { suite: tls-server, targets: test-baremetal-tls-server-a64 }
+          - { suite: tls-cut,    targets: test-baremetal-cut-a64 test-baremetal-tls-nitro-a64 }
           - { suite: big,     targets: test-baremetal-dual-a64 test-baremetal-big-a64 test-baremetal-big-q4k-a64 }
     steps:
       - uses: actions/checkout@v7
@@ -168,14 +172,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          pattern: "{needed-records,reads-*}"
-          path: got
-      - run: python3 scripts/ci/needed/needed.py merge needed got
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-v2-baremetal
-          path: needed/
-          retention-days: 14
+      - uses: ./.github/actions/record
+        with: { of: baremetal }

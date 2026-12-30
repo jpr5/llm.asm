@@ -44,4 +44,4 @@ if [ -n "${MADE:-}" ]; then
 fi
 # a release's images are signed: one without its bundle is not taken for a cloud image
 [ -f "$F.sigstore.json" ] || [ "${CHECKSUM_ONLY:-}" = 1 ] || die "release v$VERSION has no signature for $F ($F.sigstore.json)"
-say "$D/$F ($(wc -c < "$F") bytes)"
+say "$D/$F ($(bytes_of "$F") bytes)"

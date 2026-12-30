@@ -9,7 +9,8 @@ reads it (or generates it: a bias picks it) stops there. In three others one row
 -inf or NaN, and the other logits are what they were. Asked of the worker: greedy, sampled, with
 log-probabilities, with that id banned by a bias or refused by a grammar, several at once with --slots,
 speculative steps, SCORE, POINT. Every one must end in ERROR 15 with the same text, no DONE, no token
-picked from such logits; the next request must be answered as before. A grammar's own -inf is no such
+picked from such logits; the next request must be answered as before. A weight in front of a sigmoid gate that is not
+finite (one row of the gate, or all of them) ends every answer, too. A grammar's own -inf is no such
 result: the finite file must answer under one. Nor is a temperature that makes logit / temperature overflow:
 it gives temperature 0's tokens, after a bias and a grammar too. --no-point, --no-score: an engine that refuses those.
 An Apple GPU: --gpu --plain --no-point --no-spec --no-cli --flags "--exact -c 256".
@@ -60,6 +61,45 @@ def with_rows(blob, emb=None, head=None, tied=False):
             b[ROW * size + 34 * k:ROW * size + 34 * (k + 1)] = INF16 + head[32 * k:32 * (k + 1)].astype(np.int8).tobytes()
         t["output.weight"][3] = bytes(b)
     return S.emit((nk, kv), tens)
+
+
+# what a sigmoid comes after; Qwen3.5's attn_q has, for each head, its query's rows and then its gate's, and its attn_gate goes
+# through a SiLU
+GATES = {"muse": ["attn_gate"], "inkling": ["attn_gate"], "qwen4": ["attn_gate", "attn_qkv_gate", "attn_q", "ssm_beta", "ffn_gate_inp_shexp"],
+         "qwen35": ["attn_q", "ssm_beta"], "qwen35-moe": ["attn_q", "ssm_beta", "ffn_gate_inp_shexp"]}
+
+
+def gates(a, tmp):
+    """Files whose gates have a weight that is not finite: (what it is, the engines, the file, more flags)."""
+    out = []
+    for fam, build, bins in (("muse", lambda: M.muse(small=("o", "down"), cap=0.25), a.bin), ("inkling", M.inkling, a.bin),
+                             ("qwen35", M.qwen35, a.bin35), ("qwen35-moe", lambda: M.qwen_moe("qwen36"), a.bin35), ("qwen4", M.qwen4, a.bin35)):
+        if not bins or a.gpu:
+            continue
+        blob, more = build(), []
+        if isinstance(blob, tuple):
+            more = ["--ple", os.path.join(tmp, fam + ".ple")]
+            with open(more[1], "wb") as f:
+                f.write(blob[1])
+            blob = blob[0]
+        head, tens = S.parse(blob)
+        seen, shape = set(), {t[0]: t[1] for t in tens}
+        for i, (tensor, dims, t, data) in enumerate(tens):
+            kind = tensor.split(".", 2)[-1].removesuffix(".weight")
+            if kind not in GATES[fam] or kind in seen or t not in (M.Q8, M.F32T):
+                continue
+            seen.add(kind)
+            first = shape[tensor.replace("attn_q.", "attn_q_norm.")][0] * dims[0] // 32 * 34 if kind == "attn_q" else 0
+            for what, scale, value in ("inf", 0x7C00, np.inf), ("nan", 0x7E00, np.nan):
+                for every in False, True:
+                    b, size = bytearray(data), 34 if t == M.Q8 else 4
+                    for k in range(first, len(b) if every else first + size, size):
+                        b[k:k + size - 32 * (t == M.Q8)] = struct.pack("<H", scale) if t == M.Q8 else struct.pack("<f", value)
+                    path = os.path.join(tmp, "%s-%d-%s-%d.gguf" % (fam, i, what, every))
+                    with open(path, "wb") as f:
+                        f.write(S.emit(head, tens[:i] + [[tensor, dims, t, bytes(b)]] + tens[i + 1:]))
+                    out.append(("%s, %s in %s %s" % (fam, what, "all of" if every else "the first of", tensor), bins, path, more))
+    return out
 
 
 class Engine:
@@ -234,6 +274,18 @@ def main():
                 print("%s %s %s%s" % ("FAIL" if bad else "ok  ", name, fam, " --slots %d" % a.slots if a.slots else ""))
                 for x in bad[:12]:
                     print("     " + x)
+        made, wrong = gates(a, tmp), 0
+        for what, bins, path, more in made:
+            for b in bins:
+                e = Engine(shlex.split(b.split("=", 1)[1]), path, shlex.split(a.flags) + more)
+                r = e.ask((W.T_GENERATE, W.generate_payload([W.seg_tokens(PROMPT * 3)], max_tokens=4, seed=5)))[0] if e.ok else None
+                if not r or not is_error(r[2]) or r[0]:
+                    wrong += 1
+                    print("     %s: %s" % (what, r or "no READY"))
+                e.close()
+        if made:
+            print("%s gates that are not finite: %d files" % ("FAIL" if wrong else "ok  ", len(made)))
+        fails += bool(wrong)
     return 1 if fails else 0
 
 

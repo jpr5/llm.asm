@@ -331,6 +331,7 @@ func (g *slotGate) unlock(exclusive bool) {
 
 type SupervisorConfig struct {
 	Argv           []string // runner prefix + engine binary + arguments
+	Model          string   // its model's file (toolWords)
 	StartupTimeout time.Duration
 	CancelTimeout  time.Duration
 	StopTimeout    time.Duration
@@ -647,6 +648,9 @@ func (s *Supervisor) start() (*workerProc, error) {
 		if err != nil {
 			p.kill()
 			return nil, err
+		}
+		if info.Arch != nil && info.Arch.Kind == tplLlama31 {
+			info.Arch.Words = toolWords(s.cfg.Model)
 		}
 		p.info = info
 		if info.Slots > 1 {

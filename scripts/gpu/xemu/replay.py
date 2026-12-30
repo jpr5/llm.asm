@@ -98,6 +98,16 @@ def fast_experts():
     return xemu.Kernels(*xemu.assemble('%include "exact_kernels.inc"\n%include "moe_fast.inc"\n'))
 
 
+def one_token():
+    """the sm_86 form of gemv120.inc's kernels"""
+    return xemu.Kernels(*xemu.assemble('%include "exact_ext.inc"\n%include "gemv120.inc"\n'))
+
+
+def half_tiles():
+    """the sm_86 form of kq128.inc's kernels for matrices of 128 k + 64 rows"""
+    return xemu.Kernels(*xemu.assemble('%macro S_PAD_256 0\nalign 256\n%endmacro\n%define KH_HALVES\n%include "kq128.inc"\n', [("F32_ZERO", "0")]))
+
+
 def delta_chunks():
     """The delta rule's chunkwise kernels, which upstream has for Blackwell alone, for chunks of any length -> their sm_86 form, all three"""
     d = os.path.join(HERE, "..", "..", "..", "00-engine", "kernels", "sm86", "qwen35-moe")
@@ -125,12 +135,20 @@ def code_of(engine):
     images = {}
 
     def find(name):
+        if name == "q35_k_swiglu_batch_f32" and name not in syms:
+            name = "k_swiglu_batch_f32"                         # upstream's Blackwell copy: the same constants and work
         va = syms.get(name)
         if name.startswith("k_fx_"):                            # no sm_86 build has them
             if "k_fx" not in images:
                 k = fast_experts()
                 images["k_fx"] = k, dict(k.syms)                # (a launch puts its own there)
             return images["k_fx"][0], images["k_fx"][1][name]
+        own = next((f for f in (one_token, half_tiles) if name.startswith("k_fg_") and f is one_token or name.endswith("_128h") and f is half_tiles), None)
+        if own:                                                 # nor these
+            if own not in images:
+                k = own()
+                images[own] = k, dict(k.syms)
+            return images[own][0], images[own][1][name]
         if name in EXACT120:
             if "x120" not in images:
                 k = exact_prompt()

@@ -104,7 +104,9 @@ on one GPT disk. It takes the GGUFs of the families with a graph program
 ("What the images serve", below); the manifest's `gpu` object names the
 program. They run on TIE's op runtime; a Qwen3.5 file its program does not
 serve (projections of types the sm86 pack has no layout for) runs on
-upstream's Qwen3.5 engine, which the image carries too. Nothing GPU is built without `--gpu`. `bm.sh image FAMILY
+upstream's Qwen3.5 engine, which only an image for such a file carries. An image has
+the code that its own model can reach, and no other model's
+([docs/GPU-OPS.md](../docs/GPU-OPS.md#an-image-for-one-model)). Nothing GPU is built without `--gpu`. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
 (`firmware.sh install`). On a USB stick: `buildusb-writeusb.sh MODEL.gguf

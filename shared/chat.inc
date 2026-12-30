@@ -26,11 +26,15 @@
 %define CR_WHY          72              ; out: the refusal
 %define CR_OPEN         80              ; the segment being written, 0: none
 %define CR_SEPD         88              ; CT_SEP or NOTSYS1 was here
-%define CR_SIZE         96
+%define CR_SPLIT        96              ; out, with CRF_SPLIT: where the last message's text ends in CR_OUT,
+%define CR_SPLITN       104             ; and the segments up to there
+%define CR_SIZE         112
 %define CRF_THINK       1               ; thinking is on
 %define CRF_OPENS       2               ; kind 0: the prompt then ends in <think> \n (Qwen3.5)
 %define CRF_NOBLOCK     4               ; kind 0: the template has no think block (Qwen3-Next)
 
+%define CRF_SPLIT       16              ; the last message, a user's, stays open: what closes it and starts the reply is in
+                                        ; segments of its own (server/template.go openPrompt)
 %define CRF_ANSWER      8               ; the reply is JSON: the prompt opens the answer's message
 
 %define CTH_ON          1               ; thinking can be turned on
@@ -487,6 +491,27 @@ align 4
 .o_body:
     mov     rsi, [r13 + CM_TEXT]
     mov     rdx, [r13 + CM_LEN]
+    cmp     r14, 1
+    jne     .b_whole
+    test    dword [rbx + CR_FLAGS], CRF_SPLIT
+    jz      .b_whole
+    cmp     qword [r13 + CM_ROLE], CM_USER
+    jne     .b_whole
+    cmp     ecx, CTB_ESC                ; (what follows is trimmed with it, or not at all)
+    je      .b_open_esc
+    call    chat_text
+    jmp     .b_open
+.b_open_esc:
+    mov     r8d, ct_esc_i - ct_esc
+    call    chat_esc
+.b_open:
+    jc      .long
+    mov     [rbx + CR_SPLIT], r12
+    mov     rax, [rbx + CR_SEGS]
+    mov     [rbx + CR_SPLITN], rax
+    mov     qword [rbx + CR_OPEN], 0
+    jmp     .op
+.b_whole:
     lea     rdi, [rel .bodies]
     movsxd  rax, dword [rdi + rcx*4]
     add     rax, rdi

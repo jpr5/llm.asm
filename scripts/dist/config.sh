@@ -401,7 +401,7 @@ in_tools() {
 # 2 GiB. An estimate: the row's measured figure belongs in raw-sizes.tsv.
 ram_note() {
 	if _g=$("$REPO/build/tie" raw-memory "$1" "$RAW_ARCH" 2>/dev/null); then _from="the file's header"; else
-		_g=$(( ($(wc -c < "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
+		_g=$(( ($(bytes_of "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
 	fi
 	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from $_from)"
 }
@@ -484,7 +484,7 @@ raw_image() {
 	fi
 	# built here, or by fetch-raw.sh, which refuses a release's image without a bundle
 	CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
-	GIB=$(( ($(wc -c < "$IMG") + 1073741823) / 1073741824 ))
+	GIB=$(( ($(bytes_of "$IMG") + 1073741823) / 1073741824 ))
 	cfg_gate "$IMG"
 	gpu_gate "$IMG"
 }

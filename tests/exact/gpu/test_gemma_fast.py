@@ -3,6 +3,7 @@
 on the emulator against a binary64 reference, within FP16's error (fast mode has
 no bytes to keep), and nothing written outside the rows of the call.  RoPE with
 the KV store: test_xgemma.py.  test_gemma_fast.py [GROUP ...]"""
+import os
 import sys
 
 import numpy as np
@@ -18,7 +19,8 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "gemma_fast.inc"\n')
+                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "gemma_fast.inc"\n'
+                          + ("" if xemu.SM120 else '%include "heads_wide.inc"\n%include "gemma_wide.inc"\n'))
     return K
 
 
@@ -85,6 +87,25 @@ def t_attn(rng):
     return ok
 
 
+def t_attnw(rng):
+    """gemma_wide.inc: a group's heads together, groups of 1 to 16; heads of 512 in two warps"""
+    k, ok = kern(), True
+    for hd, nkv, group, B, start, rows, win, ring in [
+            (256, 2, 2, 40, 0, 64, 0, 0), (256, 1, 2, 33, 100, 256, 64, 1), (256, 2, 1, 70, 47, 128, 20, 0), (256, 1, 4, 17, 200, 256, 100, 1), (256, 1, 8, 20, 16, 64, 0, 0),
+            (512, 1, 16, 34, 0, 64, 0, 0), (512, 1, 16, 17, 61, 128, 0, 0), (512, 2, 4, 33, 30, 64, 0, 0), (512, 1, 8, 40, 100, 256, 50, 1), (512, 1, 2, 50, 15, 96, 0, 0),
+            (512, 1, 1, 70, 5, 96, 33, 0)] + ([(256, 1, 2, 2048, 1500, 4096, 1024, 1), (512, 1, 16, 512, 700, 1216, 0, 0)] if os.environ.get("BIG") else []):
+        mem, O, p, want = setup(rng, hd, nkv, group, B, start, rows, win, ring, group)
+        nh, Q, shift = nkv * group, min(4, group), max(0, group.bit_length() - 3)
+        p = p.d(0x1a0, Q).d(0x1a4, 4 // Q).d(0x1a8, shift).d(0x1ac, win or 0x7fffffff).d(0x1b0, rows - 1 if ring else 0xffffffff)
+        k.launch("k_g_attn_w%d" % hd, (nkv << shift, -(-B // (64 // Q)), 1), hd // 2, p.bytes(), mem, shmem=0xC000 if hd == 256 else 0x16000, regs=252)
+        tag = "attnw hd=%d nkv=%d group=%d B=%d start=%d window=%d%s" % (hd, nkv, group, B, start, win, " ring" if ring else "")
+        ok &= close(tag, mem.get(O, F, B * nh * hd), want, 1.5e-2)
+        if (mem.get(O + B * nh * hd * 4, np.uint8, nh * hd * 4) != 0xA5).any():
+            print("FAIL %s: a row past the chunk written" % tag)
+            ok = False
+    return ok
+
+
 def t_attn1(rng):
     k, ok = kern(), True
     # (gain 15: scores up to a few hundred apart, whose exp2 is subnormal or 0)
@@ -143,6 +164,8 @@ def glu_q8(k, rng, tag, kernel, fn, apart):
 
 
 GROUPS = {"gelu": t_gelu, "attn1": t_attn1, "attn": t_attn}
+if not xemu.SM120:
+    GROUPS["attnw"] = t_attnw
 
 
 def main():

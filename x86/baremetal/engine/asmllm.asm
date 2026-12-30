@@ -37,8 +37,12 @@
 %define WF_RESET        1
 %define WF_THINK        2
 %define WF_SEED         4
+%define WF_LOGPROBS     8
+%define WF_BIAS         16
 %define WF_GRAMMAR      32
 %define WF_PROMPT       64
+%define WF_OWNER        128             ; the last 32 bytes say whose prompt it is
+%define FEAT_KEEPS      2               ; of READY's feature word: it is kept for them
 %define WE_SCHEMA       14
 %define SEG_TOKENS      1
 %define SEG_TEXT        2
@@ -54,6 +58,7 @@
 %define READY_V3        76              ; READY payload of a v3 model
 
 
+extern tools_render, rule_program, rule_template, g_tpl_seen
 extern kputs, kputu, plat_unix_time, plat_date
 extern g_la_mem_told
 extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq, cpu_vec_on
@@ -61,7 +66,7 @@ extern g_layers_run, model_load, mode_pick, mode_settle, cpu_has_isa, g_model_er
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step
+global engine_keeps, engine_slots, engine_start, engine_cancel, engine_step, engine_open
 global engine_beats, guest_stdin, guest_stdout, guest_poll
 
 ; ARG reg: append to g_argv (rbx = g_argv, r12 = count)
@@ -75,6 +80,8 @@ global engine_beats, guest_stdin, guest_stdout, guest_poll
 ; asm-llm -m NAME [-t N] [-c N] --worker [engine= words]. g_argc = its length.
 ; ----------------------------------------------------------------------------
 build_argv:
+    lea     rax, [rel rule_template]    ; (before the file is read: a text of the model's maker that the rules for tools need)
+    mov     [rel g_tpl_seen], rax
     cmp     qword [rel g_argc], 0
     jne     .r
     push    rbx
@@ -126,9 +133,7 @@ build_argv:
     mov     eax, DEF_SLOTS
     test    rdi, rdi
     cmovz   rdi, rax
-    mov     [rel g_want_slots], rdi
-    cmp     rdi, 2
-    jb      .opts
+    mov     [rel g_want_slots], rdi     ; (1 too: READY says then whether prompts are kept)
     lea     rsi, [rel g_num_s]
     call    fmt_u
     lea     rax, [rel s_slots]
@@ -314,6 +319,10 @@ engine_init:
     call    k_memcpy
     mov     dword [rel g_tmpl + 32], 0  ; "system" goes as text
     mov     eax, [rel g_ready + 72]
+    mov     [rel g_class], eax
+    mov     edx, 2                      ; 5, Qwen3-Coder-Next: Qwen3-Next's
+    cmp     eax, 5
+    cmove   eax, edx
     xor     ecx, ecx
     cmp     eax, 1
     mov     edx, CRF_OPENS
@@ -377,7 +386,7 @@ engine_info:
     cmp     qword [rel g_ready_len], READY_V3
     jb      .named
     lea     rax, [rel s_model_id_v3]
-    dec     rdi                         ; (its ids are not Qwen3's)
+    mov     rdi, -1                     ; (its ids are not Qwen3's)
 .named:
     mov     [rbx + EI_NAME], rax
     mov     [rbx + EI_TMPL], rdi
@@ -469,6 +478,48 @@ exact_kv:
     ret
 
 ; ----------------------------------------------------------------------------
+; engine_open(rdi = messages, rsi = how many, rdx = dst, rcx = end, r8d = the day that a template with a date
+; names) -> rax = the end of their segments, in the
+; model's chat template with thinking off and the last message, a user's, left open; rdx = where what closes it
+; and starts the reply begins, ecx = the segments before, r8d = and of that part. rax = 0: they do not fit;
+; -1: the template refuses them, rdx says why. For decide.asm.
+; ----------------------------------------------------------------------------
+engine_open:
+    push    rbx
+    lea     rbx, [rel g_chat]
+    mov     [rbx + CR_MSGS], rdi
+    mov     [rbx + CR_NMSG], rsi
+    mov     [rbx + CR_OUT], rdx
+    mov     [rbx + CR_END], rcx
+    mov     edi, r8d
+    lea     rsi, [rel g_date]
+    call    plat_date
+    lea     rax, [rel g_date]
+    mov     [rbx + CR_DATE], rax
+    mov     rax, [rel g_ids]
+    mov     [rbx + CR_IDS], rax
+    mov     rax, [rel g_kind]
+    mov     [rbx + CR_KIND], rax
+    mov     ecx, CRF_SPLIT              ; Muse Glimmer, Inkling 2: the answer's message is open
+    mov     edx, CRF_SPLIT | CRF_ANSWER ; (server/archtmpl.go OpenPrompt)
+    sub     eax, 21
+    cmp     eax, 2
+    cmovb   ecx, edx
+    or      rcx, [rel g_crf]
+    mov     [rbx + CR_FLAGS], rcx
+    mov     rdi, rbx
+    call    chat_render
+    mov     rdx, [rbx + CR_WHY]
+    test    rax, rax
+    js      .r
+    mov     rdx, [rbx + CR_SPLIT]
+    mov     rcx, [rbx + CR_SPLITN]
+    mov     r8, [rbx + CR_SEGS]
+    sub     r8, rcx
+.r: pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; build_generate(rdi = gen_req, rsi = slot) -> rax = 0 and the GENERATE frame
 ; in g_tx (g_tx_len); GEN_TOO_LONG; or GEN_BAD_REQUEST, GR_ERRMSG says why. The
 ; segments are chat_render's, of the model's chat template.
@@ -514,8 +565,10 @@ build_generate:
     and     eax, CRF_THINK              ; GRF_THINK
     mov     [rcx + CF_THINK], eax
     or      rax, [rel g_crf]
-    cmp     dword [rbx + GR_GKIND], 0   ; structured output, where a reply is messages: the
-    je      .no_answer                  ; answer's is open
+    mov     edx, [rbx + GR_GKIND]       ; structured output, where a reply is messages: the
+    dec     edx                         ; answer's is open
+    cmp     edx, 1
+    ja      .no_answer
     or      eax, CRF_ANSWER
     mov     word [rcx + CF_STATE], 0x102 ; (and CF_CHAN)
 .no_answer:
@@ -531,18 +584,48 @@ build_generate:
     lea     rax, [rbp + 8 + 32]
     mov     [rdi + CR_OUT], rax
     mov     [rdi + CR_END], r13
+    cmp     dword [rbx + GR_GKIND], 3   ; with tools: the rules' prompt, or the messages for this one's
+    jne     .render
+    mov     rsi, [rbx + GR_SCHEMA]
+    mov     edx, [rel g_class]
+    call    tools_render
+    lea     rdi, [rel g_chat]
+    cmp     rax, 1
+    jne     .rendered
+.render:
     call    chat_render
+.rendered:
     test    rax, rax
     jz      .too_long
     js      .refused
     mov     r12, rax
-    mov     eax, [rbx + GR_GKIND]       ; structured output: the grammar block
+    mov     ecx, [rbx + GR_NBIAS]       ; the bias block
+    test    ecx, ecx
+    jz      .grammar
+    lea     rdx, [r12 + rcx * 8 + 4]
+    cmp     rdx, r13
+    ja      .too_long
+    mov     [r12], ecx
+    lea     rdi, [r12 + 4]
+    mov     rsi, [rbx + GR_BIAS]
+    lea     rdx, [rcx * 8]
+    call    k_memcpy
+    mov     r12, rax
+.grammar:
+    mov     eax, [rbx + GR_GKIND]       ; the grammar block: structured output, tools
     test    eax, eax
     jz      .header
+    mov     rsi, [rbx + GR_SCHEMA]
     xor     edx, edx
     cmp     eax, 2
-    jne     .glen
+    jb      .glen
     mov     edx, [rbx + GR_SCHEMA_LEN]
+    je      .glen
+    call    rule_program                ; (of the prompt just written)
+    test    edx, edx
+    jz      .too_long
+    mov     rsi, rax
+    mov     eax, 3
 .glen:
     lea     rcx, [r12 + 8 + rdx]
     cmp     rcx, r13
@@ -550,10 +633,26 @@ build_generate:
     mov     [r12], eax
     mov     [r12 + 4], edx
     lea     rdi, [r12 + 8]
-    mov     rsi, [rbx + GR_SCHEMA]
     call    k_memcpy
     mov     r12, rax
 .header:
+    xor     r8d, r8d                    ; whose prompt it is, where the engine keeps one
+    test    qword [rbx + GR_FLAGS], GRF_OWNER
+    jz      .no_owner
+    test    dword [rel g_features], FEAT_KEEPS
+    jz      .no_owner
+    lea     rax, [r12 + 32]
+    cmp     rax, r13                    ; (no room: it is read whole)
+    ja      .no_owner
+%assign i 0
+%rep 4
+    mov     rcx, [rbx + GR_OWNER + i]
+    mov     [r12 + i], rcx
+%assign i i + 8
+%endrep
+    mov     r12, rax
+    mov     r8d, WF_OWNER
+.no_owner:
     ; frame header and the fixed part of the request
     mov     rax, r12
     sub     rax, rbp
@@ -561,7 +660,7 @@ build_generate:
     mov     [rbp], eax                  ; payload length
     mov     dword [rbp + 4], 1 | (WT_GENERATE << 8) ; version 1, GENERATE, the slot
     mov     [rbp + 6], r14w
-    mov     eax, WF_RESET | WF_SEED
+    lea     eax, [r8 + (WF_RESET | WF_SEED)]
     test    qword [rbx + GR_FLAGS], 1
     jz      .flags
     or      eax, WF_THINK
@@ -574,6 +673,18 @@ build_generate:
     jz      .flags3
     or      eax, WF_PROMPT
 .flags3:
+    cmp     dword [rbx + GR_NBIAS], 0
+    je      .flags4
+    or      eax, WF_BIAS
+.flags4:
+    xor     edx, edx
+    cmp     [rbx + GR_LP], edx
+    je      .flags5
+    or      eax, WF_LOGPROBS
+    mov     edx, [rbx + GR_LP]
+    dec     edx
+.flags5:
+    mov     [rbp + 36], edx             ; top_n
     mov     [rbp + 8], eax
     mov     rax, [rbx + GR_MAX_TOKENS]
     mov     [rbp + 12], eax
@@ -583,7 +694,6 @@ build_generate:
     mov     [rbp + 24], rax
     mov     eax, [rel g_chat + CR_SEGS]
     mov     [rbp + 32], eax
-    mov     dword [rbp + 36], 0
     mov     rax, r12
     sub     rax, rbp
     mov     [rel g_tx_len], rax
@@ -803,6 +913,13 @@ engine_slots:
     mov     rax, [rel g_nslots]
     ret
 
+; engine_keeps() -> eax 1: a prompt's start is kept for its owner (GR_OWNER)
+engine_keeps:
+    xor     eax, eax
+    test    dword [rel g_features], FEAT_KEEPS
+    setnz   al
+    ret
+
 ; engine_beats() -> rax = a number that moves while a step is under way: the
 ; layers run (another core asks, watchdog.asm)
 engine_beats:
@@ -954,8 +1071,13 @@ rx_part:
     je      .result
     cmp     eax, WT_HIDDEN
     je      .result
-    cmp     eax, WT_PROMPT
+    cmp     eax, WT_LOGPROBS
     je      .result
+    cmp     eax, WT_PROMPT
+    jb      .no_result
+    cmp     eax, WT_NOTES               ; PROMPT, CALL, NOTES
+    jbe     .result
+.no_result:
     cmp     eax, WT_DONE
     je      .done
     cmp     eax, WT_ERROR
@@ -970,9 +1092,7 @@ rx_part:
     mov     rsi, r14
     call    k_memcpy
     mov     qword [rel g_have_ready], 1
-    cmp     qword [rel g_want_slots], 2 ; with --slots, the u32 after the 36,
-    jb      .frame                      ; 64 or 76 bytes: the slots
-    mov     ecx, 36
+    mov     ecx, 36                     ; the u32 after the 36, 64 or 76 bytes: the slots
     cmp     r15, 68
     jb      .rs
     mov     ecx, 64
@@ -1018,13 +1138,15 @@ rx_part:
     pop     rdi
     pop     rax
     mov     ecx, [r14]
+    lea     r8, [r14 + 8]               ; and as the model wrote it
+    mov     r9d, [r14 + 4]
     call    rax
     test    rax, rax
     jz      .frame
     mov     rdi, rbp                    ; the receiver wants no more
     call    engine_cancel
     jmp     .frame
-.result:                                ; SCORED, HIDDEN, PROMPT: to the request's receiver
+.result:                                ; all that isn't a token or the end: to the request's receiver
     mov     rcx, [rsp]
     test    rcx, rcx
     jz      .frame
@@ -1062,6 +1184,11 @@ rx_part:
     mov     [rcx + GR_PREFILL_NS], rax
     mov     rax, [r14 + 24]
     mov     [rcx + GR_DECODE_NS], rax
+    cmp     r15, 44                     ; for a prompt with an owner: tokens that were kept
+    jb      .done_ok
+    mov     eax, [r14 + 40]
+    mov     [rcx + GR_CACHED], eax
+.done_ok:
     mov     eax, GEN_OK
     jmp     .ended
 .error:                                 ; a refused request: its message, kept
@@ -1076,6 +1203,8 @@ rx_part:
     mov     r8d, 255
     cmp     dword [r14], WE_SCHEMA
     jne     .emsg
+    cmp     dword [rcx + GR_GKIND], 3   ; (a function's names the function)
+    je      .emsg
     lea     rsi, [rel s_rf_prefix]
     mov     edx, 17
     call    k_memcpy
@@ -1184,6 +1313,8 @@ g_tmpl:         resd 10                 ; Qwen3's ids, or a v3 model's
 alignb 8
 g_ids:          resq 1                  ; -> the ids of the chat template
 g_kind:         resq 1                  ; READY's kind, 0: Qwen3's layout
+g_class:        resd 1                  ; READY's word 18: which template of Qwen3.5's and after it (rulevm.asm TL_CLASS)
+alignb 8
 g_crf:          resq 1                  ; CRF_OPENS, CRF_NOBLOCK
 g_chat:         resb CR_SIZE
 g_date:         resb 12                 ; the prompt's date, and its day
@@ -1191,7 +1322,7 @@ g_day:          resd 1
 g_sl_reply:     resb MAX_SLOTS * CF_SIZE
 g_have_ready:   resq 1
 g_num_s:        resb 24
-g_want_slots:   resq 1                  ; slots asked for (--slots when 2 or more)
+g_want_slots:   resq 1                  ; slots asked for (--slots)
 g_nslots:       resq 1                  ; slots the engine has (READY)
 g_features:     resq 1                  ; READY's feature word (bit 0: SCORE / POINT in a slot)
 g_gstate:       resq 1                  ; the guest: 0 waits for input, 2 between two steps

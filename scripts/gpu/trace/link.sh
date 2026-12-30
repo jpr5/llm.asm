@@ -16,10 +16,10 @@
 #            first): the Go server's engine worker, OUT -m MODEL -c CTX -t 1
 #            --fast|--exact --worker; its launches' symbols are in
 #            build/gpu/ops_sm70/tops.elf
-#   gpu120   the same on a Blackwell GPU (build/gpu/ops_sm120/tops.elf)
+#   gpu120   the same on a Blackwell GPU (build/gpu/bm/nvidia-linux/cut120/tops.elf)
 #   gpu90    the same on a Hopper GPU (HOPPER=1 scripts/gpu/vfio.sh nvidia-linux first), with TIE_HOPPER=t
-#            (build/gpu/ops_sm90/tops.elf). Without HOPPER=1: the program that we ship, which refuses such a GPU
-#   gpu86    the same on an A10G or a 4090 (build/gpu/ops/tops.elf)
+#            (.../cut90/tops.elf). Without HOPPER=1: the program that we ship, which refuses such a GPU
+#   gpu86    the same on an A10G or a 4090 (.../cut/tops.elf)
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
@@ -70,30 +70,30 @@ gpu70)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	objcopy --prefix-symbols=v70_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
-	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_*.o $b/math.o $b/jgram.o $b/family.o \
 		$b/nvrm_v70.o $b/nvrm_v120.o $v90 $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu120)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	objcopy --prefix-symbols=v120_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
-	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_*.o $b/math.o $b/jgram.o $b/family.o \
 		$b/nvrm_v120.o $b/nvrm_v70.o $v90 $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu86)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
-	$L $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+	$L $g/plat.o $g/worker.o $b/engine.o $b/front_*.o $b/math.o $b/jgram.o $b/family.o \
 		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o $v90 $b/arch.o ;;
 gpu90)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	if [ -z "$v90" ]; then	# (it launches nothing: nothing to trace)
 		nasm -f elf64 -DNEWER -DHOPPER -DNO_SM90 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
-		$LD -static -nostdlib -z noexecstack -z muldefs -o "$2" $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+		$LD -static -nostdlib -z noexecstack -z muldefs -o "$2" $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_*.o $b/math.o $b/jgram.o $b/family.o \
 			$b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o
 		echo "trace: $2 (gpu90, without kernels for it)"
 		exit 0
 	fi
 	objcopy --prefix-symbols=v90_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER -DHOPPER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
-	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_*.o $b/math.o $b/jgram.o $b/family.o \
 		$v90 $b/nvrm_v120.o $b/nvrm_v70.o $b/arch.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 *) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120, gpu90, gpu86)" >&2; exit 2 ;;
 esac

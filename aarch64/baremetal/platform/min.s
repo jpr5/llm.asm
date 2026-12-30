@@ -12,7 +12,7 @@
 
         .text
         .global net_start, attest_will, attest_efi_cfg, attest_efi_files, plat_date
-        .global jg_vocab, jg_find_token
+        .global jg_vocab, jg_find_token, rule_template
 
 // net_start() -> x0 = 1: no network
         .type net_start, %function
@@ -33,6 +33,7 @@ attest_efi_files:
 // jg_vocab(..) -> x0 = -1: no grammar; main.s then refuses the request
 jg_vocab:
         mov     x0, #-1
+rule_template:                                  // (x0 = the file's chat template, x1 = bytes): nobody asks for functions here
         ret
 
 // what a server alone calls: an undefined instruction, which kernel.s reports
@@ -43,8 +44,8 @@ jg_vocab:
         .endr
         udf     #0
 .endm
-        NEVER   md_token, tcp_cap_note, http_serve
-        NEVER   ob_s, ob_c, ob_u, nic_json
+        NEVER   md_token, tcp_cap_note, keep_note, http_serve
+        NEVER   ob_s, ob_c, ob_u, nic_json, tools_render, rule_program
         NEVER   jg_new, jg_compile, jg_maskbuf, jg_mask, jg_check, jg_accept, jg_events, jg_notes
 
         .include "date.inc"

@@ -31,7 +31,7 @@ import volta_test as v  # noqa: E402
 import gemma_test as gt  # noqa: E402
 
 GPU = os.path.join(B, "tie-gpu86")
-v.OPS, v.ELF = os.path.join(B, "tieops86"), os.path.join(B, "gpu", "ops", "tops.elf")
+v.OPS, v.ELF = os.path.join(B, "tieops86"), v.linked("cut")
 
 
 def main():

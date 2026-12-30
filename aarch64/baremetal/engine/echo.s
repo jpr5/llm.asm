@@ -32,7 +32,7 @@
 
         .text
         .global engine_load, engine_init, engine_info, engine_generate
-        .global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
+        .global engine_keeps, engine_slots, engine_start, engine_cancel, engine_step, engine_beats, engine_open
 
 // engine_load(x0 = plat_env) -> LOAD_WHOLE: no model here; a payload file, if
 // there is one, arrives whole in ENV_PAYLOAD as before.
@@ -124,6 +124,13 @@ engine_slots:
         LDG     x0, g_nslots
         ret
         .size engine_slots, . - engine_slots
+
+// engine_keeps() -> x0 = 1: the platform's part of it (keep.s) is tested here; there is nothing to keep
+        .type engine_keeps, %function
+engine_keeps:
+        mov     x0, #1
+        ret
+        .size engine_keeps, . - engine_keeps
 
 // engine_start(x0 = gen_req, x1 = slot) -> 0, GEN_BAD_REQUEST, GEN_TOO_LONG.
 // The last message is upper-cased into the slot's buffer now; engine_step
@@ -223,6 +230,11 @@ beat:
 // engine_beats() -> x0: moves while a step is under way
 engine_beats:
         LDG     x0, g_beats
+        ret
+
+// engine_open(..) -> x0 = 0: no chat template here (EI_VOCAB 0: nobody asks)
+engine_open:
+        mov     x0, #0
         ret
 
 // engine_cancel(x0 = slot)

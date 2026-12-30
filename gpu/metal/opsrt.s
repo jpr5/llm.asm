@@ -500,7 +500,14 @@ ops_rec:
         cmp     w24, #OP_ATTENTION
         csel    x1, x2, x1, eq
         cbz     x1, 5f
-46:     tst     w0, #PF_NEEDSSQ
+46:     tst     w0, #PF_FAM                     // the attention of fam.h's families
+        b.eq    47f
+        LDRG    x1, prog_fam
+        cbz     x1, 5f
+        tbnz    w1, #0, 47f                     // (2: Qwen3.5's, in fast mode)
+        ldr     w1, [x26, #PE_MODE]
+        tbz     w1, #0, 5f
+47:     tst     w0, #PF_NEEDSSQ
         b.eq    6f
         cbz     w28, 5f
         b       6f

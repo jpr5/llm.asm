@@ -9,24 +9,11 @@
  *
  *   firmware_test [name of one case]
  * ========================================================================== */
-#define _GNU_SOURCE
+#include "guarded.h"
 #include <pthread.h>
-#include <signal.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
-#include <unistd.h>
-
-typedef uint8_t u8;
-typedef uint16_t u16;
-typedef uint32_t u32;
-typedef uint64_t u64;
-#define PAGE 65536ull
 #define BAD(...) (printf("     "), printf(__VA_ARGS__), putchar('\n'), fflush(stdout), _exit(1))
 
 #ifdef __x86_64__
@@ -62,12 +49,6 @@ u64 hv_detect(void) { return 0; }
 u64 plat_clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000 + (u64)t.tv_nsec; }
 u64 plat_unix_time(void) { return 1; }
 
-static u8 *guarded(u64 n) { /* n bytes that end at a hole */
-	n = (n + PAGE - 1) & ~(PAGE - 1);
-	u8 *p = mmap(0, n + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (p == MAP_FAILED || mprotect(p + n, PAGE, PROT_NONE)) _exit(2);
-	return p;
-}
 static u32 maps;
 static void map(u32 type, const void *at, u64 bytes) { /* one line of the firmware's memory map */
 	u8 *d = g_mmap_buf + maps++ * 48;

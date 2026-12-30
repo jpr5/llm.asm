@@ -115,7 +115,13 @@ func TestChatAsm(t *testing.T) {
 			}
 			var want []Segment
 			why, drv := "", uint64(kind)
-			answer := r.Intn(4) == 0 // response_format
+			split := msgs[len(msgs)-1].Role == "user" && r.Intn(3) == 0 // /v1/decide: the last message stays open
+			if split {
+				msgs[len(msgs)-1].Content = `"` + msgs[len(msgs)-1].Content
+				think, flags = false, 16
+			}
+			prefix := 0
+			answer := !split && r.Intn(4) == 0 || split && kind >= 24 // response_format
 			if answer {
 				flags |= 8
 			}
@@ -134,7 +140,11 @@ func TestChatAsm(t *testing.T) {
 					a.Effort = "high"
 				}
 				if why = a.messagesError(msgs); why == "" {
-					want = a.Prompt(msgs)
+					if want = a.Prompt(msgs); split {
+						a.Answer = false // (OpenPrompt's own)
+						open, reply := a.OpenPrompt(msgs)
+						want, prefix = append(open, reply...), len(open)
+					}
 				}
 			} else {
 				id := TemplateIDs{ImStart: ids[0], ImEnd: ids[1], ThinkStart: ids[2], ThinkEnd: ids[3], User: ids[4], Assistant: ids[5], NL: ids[6], NL2: ids[7]}
@@ -150,7 +160,9 @@ func TestChatAsm(t *testing.T) {
 				case 22, 23:
 					id.ThinkNL, id.KeepThink, id.SysEffort, drv = true, true, kind == 23, uint64(kind-3)
 				}
-				want = buildPrompt(&id, sys, msgs, think)
+				if want = buildPrompt(&id, sys, msgs, think); split {
+					want, prefix = openPromptIDs(&id, sys, msgs)
+				}
 			}
 			st, segs, got := d.run(t, drv, flags, ids, date, msgs)
 			if why != "" {
@@ -163,7 +175,7 @@ func TestChatAsm(t *testing.T) {
 			for _, s := range want {
 				b = appendSegment(b, s)
 			}
-			if n++; st != 1 || segs != uint64(len(want)) || !bytes.Equal(got, b) {
+			if n++; st != 1 || segs != uint64(prefix)<<32|uint64(len(want)) || !bytes.Equal(got, b) {
 				t.Fatalf("%s: kind %d think %v %q:\n%d, %d segments %q\nwant %d segments %q", cmd, kind, think, msgs, st, segs, got, len(want), b)
 			}
 		}

@@ -539,6 +539,8 @@ moe_pick:
         ldr     x1, [sp, #MF_X]
         mov     x2, x23
         bl      dot_f32_avx2
+        fsub    s1, s0, s0                      // 0, or a NaN when it is not finite
+        str     s1, [sp, #-16]!
         fcvt    d0, s0
         fneg    d0, d0
         bl      exp_f64
@@ -547,6 +549,8 @@ moe_pick:
         fdiv    d1, d1, d0
         fcvt    s0, d1
         CUT     s0
+        ldr     s1, [sp], #16
+        fadd    s0, s0, s1
 17:
         ldp     d8, d9, [sp, #96]
         ldp     x27, x28, [sp, #80]

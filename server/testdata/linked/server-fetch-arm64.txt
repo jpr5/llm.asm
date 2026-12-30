@@ -60,6 +60,7 @@ llm-asm/server
 llm-asm/server/internal/attest
 llm-asm/server/internal/decimal
 llm-asm/server/internal/modelcrc
+llm-asm/server/internal/rules
 log
 log/slog
 maps

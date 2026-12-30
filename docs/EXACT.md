@@ -427,6 +427,43 @@ There is no other norm around a block: `x` goes into its matrices as it is.
 
 `conv` is Gated DeltaNet's step 2 over all `n d` values, with one history for each `position mod ngram_size`.
 
+## DeepSeek V4.1
+
+`tests/exact/ref/deepseek.py`, one token at a time. No engine runs this family yet. `make test-deepseek-reference` compares the file with DeepSeek's own reference code. `n = 4` streams of `d` values (`hyper_connection.count`), each a copy of the embedding row at first; `chain(w_i, v_i)` is `y = fma(w_i, v_i, y)` from +0 in the order given; the epsilon of every RMSNorm is the file's. Every matrix is read as Q8_0 rows but the experts' (MXFP4 rows); the router, the coefficients' rows and the n-gram gates are binary32.
+
+    p = (1, 0, 0, 0)
+    per layer: [an n-gram layer first: x = x + ...]
+      for f in attention, experts:
+        a, b, C = coefficients(x)
+        o = f(rmsnorm(chain(p_s, x_s)))
+        x_s = chain(C_0s, x_0, .., C_3s, x_3, b_s, o)      all four from the old x
+        p = a
+    logits = W_head rmsnorm(chain(p_s, x_s))
+
+So a block mixes the streams with the numbers that the block before it made.
+
+*coefficients* (24 rows `R`, 3 scales `s`, 24 values `t`; `e` = `hyper_connection.epsilon`): `m_i = dot(R_i, rmsnorm(all streams as one vector, weights 1))`; `a_i = fl(sig(fl(fl(m_i s_0) + t_i)) + e)` for `i < n`; `b = 2 sig(m s_1 + t)` for the next `n`; the last `n n`, `c = fl(fl(m s_2) + t)`, are the matrix `C` by rows. Each row: `exp(fl(c - max))` (the contract's `exp` in binary32), over their sum in order, `+ e`. Then `sinkhorn_iterations` times: each row over `fl(its sum in order + e)` (not the first time), then each column over `fl(its sum in order + e)`.
+
+*Attention* of layer `l` on `h`:
+
+1. `r = rmsnorm(W_qa h)`; `q = W_qb r`, per head. The last `rope.dimension_count` values of a head are turned as pairs. The frequencies are `rope.freq_base`'s in layers without compressed rows, else those of `compress_rope_freq_base` with gpt-oss's YaRN; no factor on cos and sin.
+2. `rmsnorm(W_kv h)`, turned like a head of `q`, then `keep8`: the token's row in the layer's window. It is key and value of every head.
+3. A layer of `kv_source_layers` makes a compressed row of each `ratio` tokens when the last of them is there, for itself and the layers up to the next such layer. For ratio 1 `c = W_ck h`. Otherwise per value, over the group's tokens in order: `e_j = exp(fl(g_j - max g))`, `g = W_cg h`, `c = chain(fl(e_j / their sum in order), (W_ck h)_j)`. `c = rmsnorm(c)`. The index key is `rmsnorm(W_ik c)`, turned to the position of the group's first token, `keep4` of it. The row is `c` turned to the same position, `keepr` of it.
+4. A layer of `indexer.source_layers` chooses `top_k` compressed rows; the layers after it use the same ones up to the next choice. Queries `u = keep4` of `W_iq r`, per index head, turned to the token's position. A head's score of a key: per 32 values the whole number `T_b = sum of the codes' products` and `v_b = fl(float(T_b) * (scale_u scale_k))`; the `v_b` added in order; +0 where that is not above 0. A row's score is the chain over the heads of `(w_h, that)`, `w = fl((W_iw h) * fl(fl(1 / fl(sqrt(index head size))) * fl(1 / fl(sqrt(index heads)))))`. The largest are chosen, the earlier row first among equals.
+5. The layer `candidate_source_layer` also keeps a pool for the choosing layers after it: blocks of `candidate_block_size` rows, each with the largest score in it, the newest block before all others; the `candidate_top_k_blocks` best, the earlier first among equals. The later layers choose among the rows of those blocks only.
+6. Each head attends to the last `sliding_window` rows of its window, oldest first, then to the chosen rows in order of position, as if they were positions 0, 1, 2 and so on of a cache, with the head's sink (gpt-oss's). The last values of the result are turned back: `a' = fl(fl(a c) - fl(b (-s)))`, `b' = fl(fl(a (-s)) + fl(b c))`.
+7. The heads' results are cut into `output_group_count` groups; each goes through its own rows of `W_oa`; all of them together through `W_ob`.
+
+*Kept numbers.* `E4M3` and `E2M1` round to the nearest value of the format, ties to the even last bit, with subnormals. `up(m, t)` is the smallest power of two that is at least `fl(m * fl(1 / t))`.
+
+- `keep8`: per 32 values, `s = up(max(largest magnitude, 1e-4), 448)`, `E4M3(v / s) s`.
+- `keep4`: per 32 values, `s = up(largest magnitude, 6)`, codes `2 E2M1(v / s)` and scale `s / 2`; both 0 where the largest magnitude is below 2^-64.
+- `keepr`: per 16 values, `s = E4M3(fl(max(largest magnitude, 6 2^-9) / 6))`, `E2M1(fl(v / s))` cut to -6 .. 6, times `s`.
+
+*Experts.* `p_e = fl(sqrt(cut((float) log(exp(double(dot(router_e, h))) + 1))))`, with Mamba-2's limits for large and small arguments. The `k` largest `fl(p_e + bias_e)`, chosen as in Gemma's step 2; `P` the sum of their `p` in rank order, then `+ 1e-20`; `w_e = fl(fl(p_e / P) * expert_weights_scale)`. With the layer's limit `c`: `y_e = W_down,e SwiGLU(min(W_gate,e h, c), max(min(W_up,e h, c), -c))`. The output is `chain(w_e, y_e)` in ascending id, then `(1, the shared expert's)`.
+
+*The n-gram layer* `i` of `ple.layers`: Qwen4's, with these differences. A token stands for `token_map` of it; before the start of the text stands that of `engram.pad_token_id`, and no token ends the window. Multipliers, sizes and offsets are the layer's own part of the lists. One matrix gives the four keys and the value. The keys' norm has weights 1, the streams' has the gate's row. There is no convolution: `x_s = fl(x_s + fl(v * sig(a)))`.
+
 ## Mamba-2 (Granite 4.0-H, Nemotron 3)
 
 A mixer layer (`gh_mamba`, x86 `shared/granite.inc`; `mamba2_layer`, arm64 `aarch64/transformer.s`): `H` heads of `P` channels, `N` states, `G` groups, `inner = H P`, `C = inner + 2 G N` conv channels. The state `S[h][n][p]` and the last three conv inputs start at zero at position 0. On the normed input `h`:

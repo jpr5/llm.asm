@@ -32,6 +32,13 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 B = os.path.join(ROOT, "build")
 GPU, OPS, CPU = (os.path.join(B, x) for x in ("tie-gpu70", "tieops70", "asm-llm"))
 ELF = os.path.join(B, "gpu", "ops_sm70", "tops.elf")            # the blob's symbols: the kernels' names
+
+
+def linked(cut):
+    """the same for another card's runtime, as it is in tie-gpu: cut.py has left out what no model reaches, so its kernels lie elsewhere than tieops'"""
+    return os.path.join(B, "gpu", "bm", "nvidia-linux", cut, "tops.elf")
+
+
 sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests")]
 import gen_fam_gguf  # noqa: E402
 

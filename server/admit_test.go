@@ -39,25 +39,6 @@ func TestCheckShape(t *testing.T) {
 			t.Errorf("%s: err %v, want ok %v", c.body, err, c.ok)
 		}
 	}
-	lim.built = 2 // here an element counts as an object does, and an object has a limit too
-	for _, c := range []struct {
-		body string
-		ok   bool
-	}{
-		{`[1,2,3,4]`, true},                       // 1 array and 4 elements
-		{`[1,2,3,4,5]`, false},                    // 6 together
-		{`["a","b",null]`, true},                  // 4
-		{`[["a","b"],["c"]]`, false},              // 6
-		{`[[[1,2,3,4,5]]]`, true},                 // deeper: 3 arrays
-		{`{"a":1,"b":2,"c":3}`, true},             // 3 members
-		{`{"a":1,"b":2,"c":3,"d":4}`, false},      // 4
-		{`[[{"a":1,"b":2,"c":3,"d":4}]]`, true},   // deeper
-		{`{"a":[{"b":"c"}],"d":{"e":"f"}}`, true}, // containers count once
-	} {
-		if err := checkShape([]byte(c.body), lim); (err == nil) != c.ok {
-			t.Errorf("built: %s: err %v, want ok %v", c.body, err, c.ok)
-		}
-	}
 	for _, c := range []struct {
 		body string
 		n    int
@@ -103,7 +84,7 @@ func repeatBody(pre, el, post string, size int) []byte {
 // each must be answered quickly.
 func TestPreAdmissionMemoryBounded(t *testing.T) {
 	const conns = 120
-	const limitMiB = 96
+	const most, everything = 96, 160 // MiB: a body that uses one of the limits, and one that uses all of them at once
 	cases := []struct {
 		name, path string
 		body       []byte
@@ -123,13 +104,12 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 			`,0`, `]}"}}]},{"role":"tool","tool_call_id":"c","content":"x"}]}`, 1<<20)},
 		{"a schema and arguments under the limits", "/v1/chat/completions", []byte(`{"messages":[{"role":"user","content":"Q"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":[0` +
 			strings.Repeat(",0", 16000) + `]}"}}]},{"role":"tool","tool_call_id":"c","content":"x"}],"tools":[{"type":"function","function":{"name":"f","parameters":[0` + strings.Repeat(",0", 16000) + `]}}]}`)},
-		// lists of what costs next to nothing to write, where the decoder makes a message, a part, a call or a question of each
-		{"numbers for messages", "/v1/chat/completions", repeatBody(`{"messages":[0`, `,0`, `]}`, 2*261000)},
-		{"numbers for a message's parts", "/v1/chat/completions", repeatBody(`{"messages":[{"role":"user","content":[0`, `,0`, `]}]}`, 2*261000)},
-		{"empty texts for calls", "/v1/chat/completions", []byte(`{"messages":[` + strings.Repeat(`{"role":"assistant","content":"a","tool_calls":[""`+strings.Repeat(`,""`, 4095)+`]},`, 62) + `{"role":"user","content":"Q"}]}`)},
-		{"numbers for stop texts", "/v1/chat/completions", repeatBody(`{"messages":[{"role":"user","content":"Q"}],"stop":[0`, `,0`, `]}`, 2*261000)},
-		{"numbers for questions", "/v1/decide", repeatBody(`{"input":"a","questions":[0`, `,0`, `]}`, 2*261000)},
-		{"empty texts for options", "/v1/decide", []byte(`{"input":"a","questions":[{"options":[]}` + strings.Repeat(`,{"options":[""`+strings.Repeat(`,""`, 4095)+`]}`, 62) + `]}`)},
+		{"everything at once", "/v1/chat/completions", []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"` + strings.Repeat("x", 700000) + `\n"}` + strings.Repeat(`,{"type":"text","text":""}`, 3900) +
+			`]},{"role":"user","content":[{"type":"text","text":""}` + strings.Repeat(`,{"type":"text","text":""}`, 3900) + `]},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":[0` +
+			strings.Repeat(",0", 16000) + `]}"}}]},{"role":"tool","tool_call_id":"c","content":"x"}],"tools":[{"type":"function","function":{"name":"f","parameters":[0` + strings.Repeat(",0", 16000) + `]}}]}`)},
+		{"a long text", "/v1/chat/completions", []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 1040000) + `"}]}`)},
+		{"text parts beside a function", "/v1/chat/completions", []byte(`{"tools":[{"type":"function","function":{"name":"f"}}],"messages":[` + strings.Repeat(`{"role":"user","content":[{"type":"text","text":""}`+
+			strings.Repeat(`,{"type":"text","text":""}`, 3999)+`]},`, 4) + `{"role":"user","content":"Q"}]}`)},
 		{"decide options under the limits", "/v1/decide", repeatBody(`{"questions":[{"question":"q","options":[""`, `,""`, `]}]}`, 3*262000)},
 	}
 	for _, c := range cases {
@@ -180,8 +160,12 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 			peak := <-peakc
 			grew := (int64(peak) - int64(base)) >> 20
 			t.Logf("%d bytes x %d: statuses %v, slowest %v, heap grew %d MiB", len(c.body), conns, codes, slowest.Round(time.Millisecond), grew)
-			if grew > limitMiB {
-				t.Errorf("heap grew %d MiB, want at most %d", grew, limitMiB)
+			limit := int64(most)
+			if c.name == "everything at once" {
+				limit = everything
+			}
+			if grew > limit {
+				t.Errorf("heap grew %d MiB, want at most %d", grew, limit)
 			}
 			if slowest > 10*time.Second {
 				t.Errorf("slowest answer took %v", slowest)

@@ -130,11 +130,7 @@ def four(d, program, image, job=ask, args=(), names=None, runs=1, table=True):
     os.rename(file + ".ple", ask.second_file(file))
     if not table:
         os.remove(ask.second_file(file))
-    key = b"qwen4exp.attention.indexer.top_k" + struct.pack("<I", 4)
-    with open(file, "r+b") as f:                        # (the small file's context would be 64)
-        b = f.read(1 << 24)
-        f.seek(b.index(key + struct.pack("<I", 64)) + len(key))
-        f.write(struct.pack("<I", 2048))
+    e.wider(file, 2048)
     made = ask.words.qwen4(file, {q["name"]: q["like"] for q in questions})
     t.check("Qwen4: as many ids as recorded, but for the small vocabulary's first turn", {len(made[n]) - len(made["capital"]) for n in made} == {0, 36, 5, 1647}, {n: len(i) for n, i in made.items()})
     types = e.tape.g.vocabulary(e.tape.np.random.default_rng(11), q35=True)[1]

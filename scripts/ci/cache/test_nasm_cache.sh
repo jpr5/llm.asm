@@ -43,6 +43,10 @@ printf '%%warning hello\ndb 1\n' > w.asm; run plain "one that says something" -f
 printf 'nonsense here\n' > bad.asm
 if "$here/nasm" -f bin bad.asm -o bad.o 2> "$t/err"; then echo "FAIL a source with a fault passes"; fail=1
 elif ! grep -q 'bad.asm:1: error' "$t/err"; then echo "FAIL a fault without nasm's words"; fail=1; else echo "ok   a source with a fault fails, with nasm's words"; fi
+printf 'dd 4\n' > b/four.inc; printf '; ONE: that alone\n%%ifdef ONE\n%%defstr NAME ONE\n%%strcat NAME NAME, ".inc"\n%%include NAME\n%%else\n%%include "deep.inc"\n%%endif\n' > m.asm
+run made "a name from a macro, behind an %ifdef of what nobody defines" $F m.asm; run hit "again" $F m.asm
+run plain "a name from a macro" $F -DONE=four m.asm
+printf '%%include "sets.inc"\n' | cat - m.asm > m2.asm; printf '%%define ONE four\n' > b/sets.inc; run plain "one that an include defines" $F m2.asm
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$t/other"; chmod +x "$t/other"
 NASM_REAL="$t/other" run made "another nasm" $F s.asm
 # a new folder in each run, with a map of the symbols (scripts/gpu/xemu/xemu.py assemble)
@@ -74,6 +78,8 @@ case $(last) in hit) echo "FAIL what was made of a changed include is kept for t
 # sums that Python and nasm read differently, in a long source: the same bytes as nasm's, or its error
 n=0
 for e in '1 << (3) + 70' '1 << (3 | 64)' '1 << (2) * 40' '1 << ((3) + 64)' '0x8000000000000000 >> (1 | 64)' '1 << 3 | 64' '(1 << 3) * 40' '-8 / 2' '~0 >> 60' '1 << ((5))' '7 - 2 - 1' '6 ^ 3 & 1 | 8' \
+	'3 + (((3) & 15) < 2 && ((7 & 7) != 7 || 1 != 0)) * 5' '(1 < 2) + (2 <= 2) * 2 + (3 > 4) * 4 + (4 >= 5) * 8 + (5 == 5) * 16 + (5 != 5) * 32 + (1 = 1) * 64' '-1 < 1' '0x8000000000000000 < 1' \
+	'1 ? 5 : 6' '(0 ? 1 : 0 ? 2 : 3) + 4' '6 && 3 || 0' '4 || 0' '!5 + !0' '1 | 2 == 2' '8 & 12 > 3' '1 + 2 << 3' '-1 / 3' '7 / 0' '1 << 63 >> 63' '5 <> 4' '1 ^^ 1' \
 	'0x1ffffffffffffffff' '18446744073709551616' '2**3' '010' '-1 >> 4 << 2'; do
 	n=$((n + 1)); { python3 "$here/long_source.py"; echo " dq $e"; } > "sum$n.i"
 	a=0; "$real" -Werror -f elf64 "sum$n.i" -o ref.o 2> /dev/null || a=1
@@ -98,9 +104,11 @@ grep -q '^folded long.i' "$t/log" || { echo "FAIL the long source was not folded
 cmp -s long.i long.was && [ ! -e long.i.long ] || { echo "FAIL the long source is not as it was"; fail=1; }
 # the nightly run's check: right bytes pass, and wrong ones in the cache are an error
 rm -rf "$t/cache"; mkdir "$t/cache"
-if NASM_CACHE_CHECK=1 "$here/nasm" -f elf64 long.i -o out.o && [ "$(last)" = checked ]; then echo "ok   checked against nasm: the same"; else echo "FAIL the check of right bytes: $(tail -n 1 "$t/log")"; fail=1; fi
+if NASM_CACHE_CHECK="$t/looked" "$here/nasm" -f elf64 long.i -o out.o && [ "$(last)" = checked ]; then echo "ok   checked against nasm: the same"; else echo "FAIL the check of right bytes: $(tail -n 1 "$t/log")"; fail=1; fi
+if NASM_CACHE_CHECK="$t/looked" "$here/nasm" -f elf64 long.i -o out.o && [ "$(tail -n 1 "$t/log" | cut -d ' ' -f 1,2)" = "checked before" ]; then echo "ok   and once is enough"; else echo "FAIL checked twice: $(tail -n 1 "$t/log")"; fail=1; fi
+[ ! -e long.i.data ] || { echo "FAIL the numbers' file is still there"; fail=1; }
 for f in "$t"/cache/*/*.out; do printf x >> "$f"; done
-if NASM_CACHE_CHECK=1 "$here/nasm" -f elf64 long.i -o out.o 2> "$t/err" || ! grep -q 'other bytes' "$t/err"; then echo "FAIL wrong bytes pass the check"; fail=1; else echo "ok   checked against nasm: wrong bytes are an error"; fi
+if NASM_CACHE_CHECK="$t/looked" "$here/nasm" -f elf64 long.i -o out.o 2> "$t/err" || ! grep -q 'other bytes' "$t/err"; then echo "FAIL wrong bytes pass the check"; fail=1; else echo "ok   checked against nasm: wrong bytes are an error"; fi
 mkdir "$t/ro"; : > "$t/ro/file"
 "$real" $F s.asm -o ref.o
 if NASM_CACHE="$t/ro/file" "$here/nasm" $F s.asm -o out.o && cmp -s out.o ref.o; then echo "ok   a cache that can't be written: nasm's bytes"; else echo "FAIL a cache that can't be written"; fail=1; fi

@@ -74,17 +74,25 @@ Tokens a second, one request, Q4_K_M files.  TIE is in fast mode, and llama.cpp 
 | | llama.cpp | 5,277 | 5,264 | 70.1 | 67.6 |
 | gpt-oss-20b, MXFP4 | TIE fast | 4,931 | 5,394 | 83.7 | 81.0 |
 | | llama.cpp | 5,063 | 5,291 | 84.2 | 81.2 |
+| Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 3,061 | 4,255 | 56.1 | 53.0 |
+| | llama.cpp | 2,989 | 3,269 | 55.4 | 53.1 |
+| Qwen3.6-35B-A3B, UD-Q4_K_M | TIE fast | 2,464 | 3,499 | 67.0 | 66.7 |
+| | llama.cpp | 2,979 | 3,689 | 72.4 | 70.7 |
+| Qwen4-35B-A3B, UD-IQ4_XS | TIE fast | 1,868 | 1,533 (1,792) | 56.3 | 57.6 (1,792) |
+| | llama.cpp | 2,482 | 2,742 (1,792) | 64.4 | 63.3 (1,792) |
 
-What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
+The last three are from December 29, 2026, with all that was under test that day ([what a Spark takes by itself](../gpu/arm64/README.md)).  Qwen3.6 and Qwen4 are behind llama.cpp there.  What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
 
 **RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.13; TIE's engine without the container, medians, llama.cpp's the mean of 5 and the faster of its default and `-ub 2048`):
 
 | model | | read 512 | read 4,096 | read 8,000 | write |
 |---|---|---:|---:|---:|---:|
-| Qwen3-4B | TIE fast | 12,241 | 10,851 | 9,378 | 208 |
-| | llama.cpp | 11,077 | 9,995 | 8,939 | 210 |
-| Qwen3.5-4B | TIE fast | 10,768 | 10,558 | 10,179 | 189 |
-| | llama.cpp | 9,463 | 9,770 | 9,523 | 191 |
+| Qwen3-4B | TIE fast | 11,951 | 11,430 | 10,097 | 235 |
+| | llama.cpp | 10,958 | 9,943 | 8,857 | 209 |
+| Qwen3.5-4B | TIE fast | 11,401 | 11,444 | 11,067 | 202 |
+| | llama.cpp | 9,802 | 10,031 | 9,751 | 197 |
+| Nemotron 3.5 Lightning, Q4_0 | TIE fast | 6,929 | 10,236 (2,048) | 9,821 | 200 |
+| | llama.cpp | 6,601 | 8,780 (2,048) | 8,596 | 200 |
 | gpt-oss-20b, MXFP4 | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
 | | llama.cpp | 10,728 | 12,094 | 11,661 | 213 |
 | Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 8,453 | 8,710 | 7,579 | 161 |
@@ -97,7 +105,8 @@ What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wr
 | | llama.cpp | 5,447 | 6,026 (4,000) | 6,131 | 147 |
 
 Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, 7,403, 5,324 and 215 with gpt-oss-20b, 7,614, 6,879 and 147 with Gemma, 6,314, 7,327 and 157 with Qwen3.6-35B-A3B, 6,408, 7,153 and 158 with Qwen3.5-35B-A3B, and 2,579, 3,149 of 4,000 and 115 with Qwen4-35B-A3B.  Of 8,000 tokens Gemma, Qwen3.6, Qwen3.5 and Qwen4 read 5,865, 6,062, 5,935 and 3,044 a second in exact mode ([more](GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
-gpt-oss-20b's lines are from another machine of the same kind later that day: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
+The lines of Qwen3-4B, Qwen3.5-4B and Lightning are from December 29, one machine, medians of 6 to 10 runs, llama.cpp's too ([more](GPU-OPS.md#one-token-on-blackwell)); exact mode's above are from the day before.
+gpt-oss-20b's lines are from another machine of the same kind, December 28: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
 readings of 512 tokens spread by 3%, so the two are level there.  Gemma's lines and those of Qwen's two 35Bs are from a third machine, that evening: means of two medians (one with 8,000 tokens)
 ([more](GPU-OPS.md#experts-in-4-bits-on-blackwell)).  Qwen4's are from a sixth, December 29, in a context of 32,768 tokens; llama.cpp's reading of 512 and its writing are from a fourth, the evening before.  Of 32,000 tokens it read 6,411 a second there, and llama.cpp 6,001 ([more](GPU-OPS.md#qwen4-on-blackwell)).
 The tokens that Gemma and Qwen's two 35Bs wrote in exact mode, and Gemma's 161 in fast mode, are from a fifth machine, December 29: medians of three runs ([more](GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
@@ -196,6 +205,33 @@ Unsloth's Q4_K_M file (48.5 GB), 16 threads, a 492-token prompt (`scripts/bench/
 - x86 fast mode's Q4_K expert rows in a prompt chunk went expert by expert (`q4kf`, one expert's tokens at a time): `--fast-prompt` read 111.0 tok/s (0.84x llama.cpp). llama.cpp's `mul_mat_id` runs each expert's rows once over every token routed to it, with the inputs rounded to 8 bits per 256 values (q8_K). Fast mode now does the same through the pool-job path exact mode already used (`moe_pj`), with fast mode's Q4_K kernel: 169.6 tok/s (1.29x). On AMD Zen 4 (r7a.4xlarge, VNNI without AMX) `--fast-prompt` went from 111.9 (0.72x) to 193.3 (1.24x). Exact mode's bytes are unchanged.
 - Qwen3.6-35B-A3B UD-Q4_K_M on the same instance, `--fast-prompt` before / after: prompt 146.4 / 202.8 tok/s (0.90x / 1.24x llama.cpp's 163.2), writing 29.4 / 29.5; `--exact` 203.5 / 203.0, unchanged.
 - Spot instances, us-west-2c (the r7a.4xlarge us-west-2a), one run of each binary per round.
+
+## Kept prompts, December 29, 2026
+
+What [keeping a prompt's start](../server/README.md#the-next-message-of-a-chat) saves, on by default: this engine beside itself with `PROMPT_CACHE=off`, not against llama.cpp, whose server keeps prompts, too.
+An r8g.4xlarge (Graviton4, 16 vCPU, on demand, nothing else on it), 16 threads, fast mode, requests to `/v1/chat/completions` with temperature 0, streamed.  Seconds to the first word, median of 3 rounds:
+
+| request | prompt, tokens | of these kept | read whole | kept |
+|---|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B: the first question about a document | 8,197 | 0 | 38.06 | 37.70 |
+| the next question about it | 8,196 | 8,064 | 37.97 | 0.81 |
+| the first chat with long instructions | 1,339 | 0 | 4.64 | 4.68 |
+| another chat with the same instructions | 1,342 | 1,280 | 4.66 | 0.27 |
+| the tenth message of a chat | 685 | 512 | 2.30 | 0.64 |
+| Qwen3-4B: the tenth message of a chat | 553 | 384 | 1.92 | 0.65 |
+
+The two chats, message by message, read whole / kept:
+
+| message | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B | 0.22 / 0.23 | 0.40 / 0.41 | 0.64 / 0.65 | 0.85 / 0.42 | 1.10 / 0.61 | 1.34 / 0.54 | 1.58 / 0.37 | 1.81 / 0.58 | 2.01 / 0.42 | 2.30 / 0.64 |
+| Qwen3-4B | 0.19 / 0.20 | 0.31 / 0.31 | 0.48 / 0.49 | 0.59 / 0.21 | 0.76 / 0.36 | 0.92 / 0.53 | 1.08 / 0.24 | 1.30 / 0.47 | 1.56 / 0.73 | 1.92 / 0.65 |
+
+- A chat gains from about its fourth message on: what is kept ends at a multiple of 128 tokens.  Where nothing is kept, the two differ by 0.04 s at most in these medians, but for the document's first question, whose rounds differ by up to 0.4 s.
+- Every answer was the same text with and without: 81 requests to each server.  The writing after the first word is as fast as before.
+- Each request went to both servers, one after the other, and the order changed with every round.  Both were up, and the one that wasn't asked did nothing.  Each round began with words of its own, so it found nothing of the round before.
+- Files: Unsloth's Qwen3.6-35B-A3B-UD-Q4_K_M (revision `a483e9e6`) and Qwen3-4B-Q4_K_M (`22c9fc8a`).  Up to 40 tokens were written about the document, 20 after the instructions and 120 in a chat.
+- Not measured: x86-64, exact mode, several users at a time.
 
 ## Speculative decoding, December 2026
 

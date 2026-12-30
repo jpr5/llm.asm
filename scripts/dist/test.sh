@@ -1051,7 +1051,7 @@ CFG
 	reset; runs sh "$D/licenses.sh" "$ROW" raw "$T/lic-http"
 	reset; runs env GPU_FAMILY=nvidia-gb20x sh "$D/licenses.sh" "$ROW" raw "$T/lic-gpudisk"
 	check "licenses GPU_FAMILY: names NVIDIA's files in the boot file" grep -q 'open-gpu-kernel-modules' "$T/lic-gpudisk/NOTICE.TXT"
-	check "licenses: a CPU image doesn't" sh -c "! grep -q NVIDIA '$T/lic-http/NOTICE.TXT'"
+	check "licenses: a CPU image doesn't" sh -c "! grep -q open-gpu-kernel-modules '$T/lic-http/NOTICE.TXT'"
 	check "licenses: the other raw images don't" sh -c "! grep -q 'HACL\|rustls' '$T/lic-http/NOTICE.TXT' && [ ! -e '$T/lic-http/GO-LICENSE.TXT' ]"
 
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=riscv sh "$D/raw-image.sh" "$ROW"
@@ -1689,6 +1689,7 @@ git -C "$R" checkout -q -- scripts/dist/pins
 
 reset; runs sh "$D/licenses.sh" "phi-4-mini-instruct-q8_0" server "$T/lic-phi"
 check "licenses: a model's own licence file" grep -q "Microsoft Corporation" "$T/lic-phi/WEIGHTS-LICENSE.TXT"
+check "licenses: the server's has the makers of its words about tools" grep -q "tools.rules, in the HTTP server" "$T/lic-phi/NOTICE.TXT"
 check "licenses: a model's own notice" grep -q "^Model weights: microsoft/Phi-4-mini-instruct (Microsoft)" "$T/lic-phi/NOTICE.TXT"
 reset; runs sh "$D/licenses.sh" "nemotron-3-nano-4b-q4_k_m" server "$T/lic-nemo"
 check "licenses nemotron: NVIDIA's licence as the weights' licence" grep -q "NVIDIA" "$T/lic-nemo/WEIGHTS-LICENSE.TXT"
@@ -2429,6 +2430,10 @@ cr
 check "check-release: the same description and topics, in another order" rc_is 0
 cr v0.5.10
 check "check-release: a tag with an entry" rc_is 0
+mkdir "$R/changelog.d"; : > "$R/changelog.d/README.md"; : > "$R/changelog.d/work.md"
+cr v0.5.10
+check "check-release: entries left in changelog.d stop it" sh -c "[ $_rc -eq 1 ] && grep -q 'changelog.d still has work.md' '$T/out'"
+rm "$R/changelog.d/work.md"
 cr v0.5.1
 check "check-release: a tag with no entry stops (0.5.10 is not 0.5.1)" rc_is 1
 check "check-release: and says what is missing" out_has 'no entry for v0.5.1: a line "## v0.5.1 (Month D, YYYY)"'

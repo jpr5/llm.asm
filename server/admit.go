@@ -225,19 +225,11 @@ func pendingLimit(c Config) int {
 // jsonLimits bound what a body may make the decoder build: nesting depth,
 // objects plus arrays, values (strings, including keys, numbers and
 // literals), and elements of one array unless they are all numbers (token
-// ids, a schema's lists; not where built says). Decoding costs at most a small multiple of these, so a body of many
+// ids). Decoding costs at most a small multiple of these, so a body of many
 // tiny elements is refused before anything is built from it.
 type jsonLimits struct {
 	depth, containers, values, elements int
-	// built: down to this depth the decoder makes something of every element and member, whatever it is, and most of
-	// that is far larger than its text. There an element of an array counts as an object does, whatever it is,
-	// and an object has as many members as an array has elements. 0: for lists of token ids.
-	built int
 }
-
-// builtDepth: a chat's messages are at 2, their parts and calls at 4 (as a decision's options are); a schema's lists,
-// which are kept as they are, begin deeper.
-const builtDepth = 4
 
 const maxJSONDepth = 64
 
@@ -246,7 +238,7 @@ const maxJSONDepth = 64
 // but numbers. No request the API accepts comes near them (256 messages, 2048
 // embedding inputs, 1024 documents, 64 questions of 64 options).
 func bodyLimits(maxBody int64) jsonLimits {
-	return jsonLimits{depth: maxJSONDepth, containers: int(max(8192, maxBody/64)),
+	return jsonLimits{depth: maxJSONDepth, containers: int(max(1024, maxBody/64)),
 		values: int(max(16384, maxBody/4)), elements: int(max(4096, maxBody/256))}
 }
 
@@ -265,22 +257,11 @@ func checkShape(b []byte, lim jsonLimits) error {
 	var stack [maxJSONDepth + 1]level
 	depth, containers, values := 0, 0, 0
 	// element counts a new value at the current level
-	element := func(number, container bool) error {
-		if depth == 0 {
+	element := func(number bool) error {
+		if depth == 0 || !stack[depth].array {
 			return nil
 		}
 		l := &stack[depth]
-		if !l.array {
-			if l.n++; l.n > 2*lim.elements && depth <= lim.built { // (names and values)
-				return &shapeError{fmt.Sprintf("an object has more than %d members", lim.elements)}
-			}
-			return nil
-		}
-		if !container && depth <= lim.built {
-			if containers++; containers > lim.containers {
-				return &shapeError{fmt.Sprintf("more than %d JSON objects, arrays and elements of arrays", lim.containers)}
-			}
-		}
 		l.n++
 		l.numbers = l.numbers && number
 		if l.n > lim.elements && !l.numbers {
@@ -293,7 +274,7 @@ func checkShape(b []byte, lim jsonLimits) error {
 		case ' ', '\t', '\n', '\r', ',', ':':
 			continue
 		case '{', '[':
-			if err := element(false, true); err != nil {
+			if err := element(false); err != nil {
 				return err
 			}
 			depth++
@@ -317,7 +298,7 @@ func checkShape(b []byte, lim jsonLimits) error {
 					i++
 				}
 			}
-			if err := element(false, false); err != nil {
+			if err := element(false); err != nil {
 				return err
 			}
 		default: // number or literal: up to the next delimiter
@@ -325,7 +306,7 @@ func checkShape(b []byte, lim jsonLimits) error {
 			for i+1 < len(b) && !jsonDelim(b[i+1]) {
 				i++
 			}
-			if err := element(number, false); err != nil {
+			if err := element(number); err != nil {
 				return err
 			}
 		}
@@ -442,11 +423,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error
 	if p.read(nil); p.isLost() { // just now: its connection can't be read any more
 		return nil, errOverShare
 	}
-	lim := bodyLimits(limit)
-	if r.URL.Path != "/v1/embeddings" {
-		lim.built = builtDepth
-	}
-	if err := checkShape(b, lim); err != nil {
+	if err := checkShape(b, bodyLimits(limit)); err != nil {
 		return nil, err
 	}
 	return b, nil

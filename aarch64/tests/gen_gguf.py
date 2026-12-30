@@ -271,7 +271,7 @@ def kv(key, t, v):
         out += struct.pack("<IQ", et, len(items))
         return out + (b"".join(s(x) for x in items) if et == STR else
                       np.asarray(items, dtype={BOOL: "?", F32: "<f4"}.get(et, "<i4")).tobytes())
-    return out + struct.pack({U32: "<I", F32: "<f", BOOL: "<?"}[t], v)
+    return out + struct.pack({U32: "<I", I32: "<i", F32: "<f", BOOL: "<?"}[t], v)
 
 
 def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=None, retype=None,
@@ -496,6 +496,20 @@ def arch_vocabulary(rng, arch, n, pieces=GPT2_PIECES):
         seen.add(tokens[i])
         pool.append(i)
     return tokens, types, merges
+
+
+# Llama 3.1's marks in a template of ours, whose words for functions aren't those that the rules for tools know
+LLAMA31 = b"""{{- '<|start_header_id|>system<|end_header_id|>\\n\\nCutting Knowledge Date: December 2023\\n' }}
+{{- '<|start_header_id|>user<|end_header_id|>\\n\\n' -}}
+    {{- "Words of ours, " }}
+    {{- 'and more.\\n' }}
+{%- for t in tools %}{{- t }}{%- endfor %}"""
+
+
+def build_llama31(rng):
+    tokens, types, merges = arch_vocabulary(rng, "llama", 4096)
+    names = [b"<|begin_of_text|>", b"<|end_of_text|>", b"<|start_header_id|>", b"<|end_header_id|>", b"<|eot_id|>"]
+    return build_arch(rng, vocab=(list(tokens) + names, list(types) + [3] * len(names), merges), template=LLAMA31)
 
 
 def build_arch(rng, arch=b"llama", vocab=None, n_vocab=None, template=None, pre=None, drop_key=None,
@@ -828,6 +842,7 @@ def main():
     #        embedding, a vocabulary of 4099 (no multiple of 4), RMSNorm epsilon 0.2
     files["arch"] = ["synth-sm1.gguf", "synth-gr1.gguf"]
     open(os.path.join(a.out, "synth-sm1.gguf"), "wb").write(build_arch(np.random.default_rng(a.seed + 5)))
+    open(os.path.join(a.out, "synth-ll31.gguf"), "wb").write(build_llama31(np.random.default_rng(a.seed + 5)))
     open(os.path.join(a.out, "synth-gr1.gguf"), "wb").write(
         build_arch(np.random.default_rng(a.seed + 6), b"granite", shape=(64, 96, 4, 2, 1, 32), eps=0.2))
     gtpl = open(os.path.join(HERE, ARCH_TEMPLATES["granite"]), "rb").read()

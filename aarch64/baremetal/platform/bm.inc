@@ -2,6 +2,26 @@
 // bm.inc -- shared definitions of the bare-metal platform (aarch64/baremetal/)
 // ============================================================================
 
+// What an image leaves out because it can't meet it (scripts/image_parts.py sets these from the image's row):
+// BM_CLOUD      1 AWS, 2 Azure, 3 Google Cloud: only that cloud's network cards, metadata service and stop
+//               signal. 0: all of them, for the image that anybody can download and start anywhere
+// BM_VIRTIO     1: virtio-net too, for QEMU, whatever the cloud
+.ifndef BM_CLOUD
+        .equ    BM_CLOUD,       0
+.endif
+.ifndef BM_VIRTIO
+        .equ    BM_VIRTIO,      0
+.endif
+.if BM_CLOUD == 0
+        .equ    WITH_AWS,       1
+        .equ    WITH_AZURE,     1
+        .equ    WITH_GCP,       1
+.else
+        .equ    WITH_AWS,       (BM_CLOUD == 1) & 1
+        .equ    WITH_AZURE,     (BM_CLOUD == 2) & 1
+        .equ    WITH_GCP,       (BM_CLOUD == 3) & 1
+.endif
+
 .macro  ADRL reg, sym
         adrp    \reg, \sym
         add     \reg, \reg, :lo12:\sym
@@ -144,11 +164,16 @@
 .equ    CFG_COMMIT,     240
 .equ    CFG_WATCHDOG,   248             // watchdog=N: seconds without a step (watchdog.s)
 .equ    CFG_ATTEST_OPEN, 256            // attest_open=1: evidence without the token (http.s)
+.equ    CFG_PROMPT_CACHE, 264           // token|key|off: for whom a prompt is kept (cfg_keep, keep.s)
+.equ    KEEP_TOKEN,     1               // cfg_keep's: everybody with the token
+.equ    KEEP_KEY,       2               // whoever sends a prompt_cache_key
+.equ    KEEP_OFF,       3               // nobody (the greater, the stricter: keep_note)
+.equ    KEEP_NAME,      6               // bytes of a word in keep_names, in this order
 .ifdef BM_SELFTEST
-.equ    CFG_SELFTEST,   264             // test image only: selftest.s
-.equ    CFG_COUNT,      34
+.equ    CFG_SELFTEST,   272             // test image only: selftest.s
+.equ    CFG_COUNT,      35
 .else
-.equ    CFG_COUNT,      33
+.equ    CFG_COUNT,      34
 .endif
 .equ    CFG_BUF_SIZE,   4096
 
@@ -217,6 +242,7 @@
 .equ    EI_VEC_SLOT,    56              // 1: SCORE and POINT run in a slot beside the others
 .equ    EI_EXACT,       64              // -> the KV cache's number format ("f32") when the engine runs in
                                         // exact mode and reports a prompt's ids (receipts); else 0
+.equ    KIND_LLAMA31,   1               // (of EI_TMPL: server/archtmpl.go tplLlama31)
 .equ    EI_TMPL,        72              // the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
 .equ    EI_THINK,       80              // what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*); 8: levels of effort, which
                                         // the image does not offer, 16: and it always reasons
@@ -240,21 +266,31 @@
 .equ    GR_ERRMSG,      112             // out: text for status 1, or 0
 .equ    GR_DONE,        120             // out, engine_start: u32 1 once the request has ended
 .equ    GR_STATUS,      124             // out, engine_start: u32 GEN_* (or -1: the engine is gone)
-.equ    GR_GKIND,       128             // u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema
+.equ    GR_GKIND,       128             // u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema, 3 a program for tools
 .equ    GR_SCHEMA_LEN,  132             // u32 its length
-.equ    GR_SCHEMA,      136             // the schema text (kind 2)
+.equ    GR_SCHEMA,      136             // the schema text (kind 2), the packed program (kind 3)
 .equ    GR_KIND,        144             // u32 0: GENERATE of the messages; else the frame type
                                         // (GK_SCORE, GK_POINT) built by GR_BUILD
 .equ    GR_BUILD,       152             // build(ctx, dst, end) -> x0 = end of the payload, 0: too long
-.equ    GR_RESULT,      160             // result(ctx, type, payload, len): SCORED and HIDDEN frames
+.equ    GR_RESULT,      160             // result(ctx, type, payload, len): SCORED, HIDDEN, PROMPT, NOTES, and LOGPROBS and
+                                        // CALL in front of the token that they are about
 .equ    GR_WSTOP,       168             // out: u32 the stop of the engine's DONE frame
 .equ    GR_DAY,         172             // out: u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; 0: none
-.equ    GR_SIZE,        176
+.equ    GR_LP,          176             // u32 log-probabilities: 0 none, 1 + the alternatives for each token
+.equ    GR_NBIAS,       180             // u32 logit_bias: entries at GR_BIAS, {u32 token id, float32}
+.equ    GR_BIAS,        184
+.equ    GR_OWNER,       192             // -> 32 bytes: whose prompt it is, to keep it for (keep.s), or 0
+.equ    GR_CACHED,      200             // out: prompt tokens that were kept, -1: the engine says nothing of that
+.equ    GR_SIZE,        208
 .equ    GK_SCORE,       3
 .equ    GK_POINT,       4
+.equ    VK_DECIDE,      3               // J_VKIND of a job of decide.s (1, 2: vec.s's)
 .equ    WT_SCORED,      0x85
+.equ    WT_LOGPROBS,    0x86            // ln p of the token that follows, and of the likeliest (the worker protocol)
 .equ    WT_HIDDEN,      0x87
 .equ    WT_PROMPT,      0x89
+.equ    WT_CALL,        0x8A
+.equ    WT_NOTES,       0x8B
 .equ    WS_SCORED,      6               // DONE stops of SCORE and POINT
 .equ    WS_POINTED,     7
 .equ    GRF_THINK,      1
@@ -274,12 +310,31 @@
 .equ    MSG_TEXT,       8
 .equ    MSG_LEN,        16
 .equ    MSG_SIZE,       24
+.equ    MAX_MESSAGES,   256             // of one request
 .equ    ROLE_SYSTEM,    0
 .equ    ROLE_USER,      1
 .equ    ROLE_ASSISTANT, 2
+// what the rules for tools read of a request (rulevm.s): JSON as it came, {address, bytes} each, 0 bytes: not there
+.equ    TL_RAW,         0
+.equ    TL_TOOLS,       0
+.equ    TL_CHOOSE,      16              // tool_choice
+.equ    TL_FUNCTIONS,   32              // functions, function_call: the older ones, which are refused
+.equ    TL_FCALL,       48
+.equ    TL_GIVEN,       64              // messages
+.equ    TL_VALUES,      5
+.equ    TL_PARALLEL,    80              // parallel_tool_calls, 1 without it
+.equ    TL_THINK,       88              // and of the model: whether it thinks,
+.equ    TL_FAMILY,      96              // its template's kind (READY; 0: Qwen3 and those after it),
+.equ    TL_CLASS,       104             // which of these (READY's word 18),
+.equ    TL_IDS,         112             // -> its template's ids,
+.equ    TL_EFFORT,      120             // -> the level of effort, a zero byte after it, or 0,
+.equ    TL_DATE,        128             // -> YYYY-MM-DD
+.equ    TL_WORK,        136             // and where its answer is worked on (tools.s TW_*)
+.equ    TL_SIZE,        144
 .equ    GS_STOP,        1               // natural end
 .equ    GS_LENGTH,      2               // max_tokens or context full
 .equ    GS_CANCELLED,   3
+.equ    GS_CALLS,       4               // (the API's own) a natural end behind a call: "tool_calls"
 // engine_generate status
 .equ    GEN_OK,         0
 .equ    GEN_BAD_REQUEST, 1
@@ -288,6 +343,7 @@
 .equ    GEN_BAD_SCHEMA, 4               // the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 .equ    GEN_NOT_FINITE, 5               // an infinity or a NaN in the model's output (docs/EXACT.md)
 .equ    GEN_FAILED,     6               // the answer could not go on: no usable token
+.equ    GEN_LARGE,      7               // (the API's own) the answer doesn't fit its buffer
 .equ    MAX_SLOTS,      16
 .equ    BM_DEF_SLOTS,   4               // slots= absent (DEF_SLOTS of the engines)
 .equ    MEM_PER_SLOT,   0x900000        // 2 answer buffers of api.s (OUT_SIZE + CONTENT_SIZE)
@@ -401,4 +457,59 @@
 .else
 .equ    TCP_RAW_SIZE,   TCP_RX_SIZE
 .equ    ATT_TLS,        0
+.endif
+
+// ---- of a file that reads a request's JSON (REQ_MACROS set before this one): x26 = cursor, x27 = end ----
+.ifdef REQ_MACROS
+// if the key (x20, length x21) is \name, go to \label
+.macro  KEY name, label
+        .pushsection .rodata
+.Lkey\@: .ascii "\name"
+.Lkeyend\@:
+        .popsection
+        cmp     x21, #(.Lkeyend\@ - .Lkey\@)
+        b.ne    .Lnokey\@
+        mov     x0, x20
+        ADRL    x1, .Lkey\@
+        mov     x2, x21
+        bl      k_memeq
+        cbnz    x0, \label
+.Lnokey\@:
+.endm
+
+// answer 400 (or \status) with code / param / message and go to \to
+.macro  FAIL code, param, msg, status=400, to=.Lfail
+        .pushsection .rodata
+.Lfc\@: .asciz "\code"
+.Lfp\@: .asciz "\param"
+.Lfm\@: .asciz "\msg"
+        .popsection
+        mov     w0, #\status
+        ADRL    x2, .Lfc\@
+        ADRL    x3, .Lfp\@
+        ADRL    x4, .Lfm\@
+        b       \to
+.endm
+
+// append the literal \text to the message being built (g_vmsg)
+.macro  MS text
+        .pushsection .rodata
+.Lms\@: .asciz "\text"
+        .popsection
+        ADRL    x0, .Lms\@
+        bl      m_s
+.endm
+
+.macro  WS
+        bl      js_ws
+.endm
+
+// next byte must be \ch
+.macro  EXPECT ch, bad=.Lbad_json
+        cmp     x26, x27
+        b.hs    \bad
+        ldrb    w9, [x26], #1
+        cmp     w9, #\ch
+        b.ne    \bad
+.endm
 .endif

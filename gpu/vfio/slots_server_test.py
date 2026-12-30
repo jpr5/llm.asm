@@ -90,6 +90,9 @@ class Server:
 
     def engine(self):
         """the engine's process"""
+        if not os.path.isdir("/proc"):                  # a Mac
+            ps = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+            return next((int(p) for p, up in zip(ps[::2], ps[1::2]) if int(up) == self.p.pid), None)
         for d in os.listdir("/proc"):
             if d.isdigit():
                 try:
@@ -334,7 +337,7 @@ class Crowd:
                     self.parts.append((plain(body), text, [(x["function"]["name"], x["function"]["arguments"]) for x in calls]))
 
     def refused(self, r, who):
-        b, want = r.choice([(dict(messages=[{"role": "user", "content": "x"}], stop=["ab"]), 400), ({"messages": []}, 400), (None, 400),
+        b, want = r.choice([(dict(messages=[{"role": "user", "content": "x"}], stop=list("abcde")), 400), ({"messages": []}, 400), (None, 400),
                             (dict(messages=[{"role": "user", "content": self.words(r, 400)}], max_tokens=5), 400),
                             (dict(messages=[{"role": "user", "content": "x"}], max_tokens=0), 400)])
         st, raw = self.srv.ask("POST", "/v1/chat/completions", "{" if b is None else json.dumps(b), who)

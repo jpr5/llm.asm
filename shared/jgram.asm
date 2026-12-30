@@ -614,9 +614,13 @@ step_push:
 ; ---- a state of a tools program: free text, or one of its texts (st 1: a, b = those that fit so far, c = how much of
 ; them is written); d = the tool chosen + 1 ----
 st_state:
-    test    byte [r14 + N_FLAGS], PS_FREE
-    jnz     step_ok
-    cmp     word [r13 + F_ST], 0
+    test    byte [r14 + N_FLAGS], PS_FREE   ; free text, once it isn't one of the state's texts (st 2)
+    jz      .t
+    cmp     word [r13 + F_ST], 2
+    je      step_ok
+    cmp     dword [r14 + Q_NL], 0
+    je      step_ok
+.t: cmp     word [r13 + F_ST], 0
     jne     .m
     mov     word [r13 + F_ST], 1
     mov     dword [r13 + F_A], 0
@@ -629,7 +633,7 @@ st_state:
     mov     eax, [r14 + Q_L]
     lea     r11, [rbx + rax]                ; the texts
     call    narrow
-    je      step_rej
+    je      .free
     mov     [r13 + F_A], ecx
     mov     [r13 + F_B], edx
     inc     r10
@@ -655,6 +659,11 @@ st_state:
     test    eax, eax
     jz      step_ok
     jmp     step_rej
+.free:
+    test    byte [r14 + N_FLAGS], PS_FREE
+    jz      step_rej
+    mov     word [r13 + F_ST], 2
+    jmp     step_ok
 
 ; narrow(r11 = texts (TX_OFF, TX_LEN ..., 16 bytes each), ecx, r9d = from, to: they have r10 bytes in common, r12b = the next) -> ecx, edx =
 ; from, to of those that have it; ZF: none
@@ -1343,9 +1352,12 @@ between:
     je      .r
     cmp     dword [rbx + H_DEPTH], 1
     jne     .r
-    cmp     word [rbx + H_STACK + F_ST], 0
-    jne     .r
     mov     eax, [rbx + H_STACK + F_NODE]
+    cmp     word [rbx + H_STACK + F_ST], 0
+    je      .r
+    test    byte [rbx + rax + N_FLAGS], PS_FREE
+    jnz     .r
+    xor     eax, eax
 .r: ret
 
 ; is_ctl(edi = id) -> eax = 1: a control token of the program
@@ -2465,7 +2477,10 @@ can_finish:
     ret
 .state:
     cmp     word [rsi + F_ST], 0
-    jne     .no
+    je      .state0
+    test    byte [rdi + N_FLAGS], PS_FREE
+    jz      .no
+.state0:
     test    byte [rdi + N_FLAGS], PS_END1 | PS_END2
     jnz     .yes
 .no:
@@ -3153,6 +3168,11 @@ jg_mask:
     jz      .walk
     test    byte [rbx + rax + N_FLAGS], PS_FREE
     jz      .walk
+    cmp     dword [rbx + rax + Q_NL], 0
+    je      .elig
+    cmp     word [rbx + H_STACK + F_ST], 2  ; (it may still be one of the state's texts)
+    jne     .walk
+.elig:
     mov     r8, [r13 + G_ELIG]
     xor     eax, eax
     jmp     .all
@@ -3529,6 +3549,10 @@ jg_accept:
     mov     ebp, [rax + TK_START]
     mov     eax, [rax + TK_NEXT]
     mov     [rbx + H_STACK + F_NODE], eax
+    xor     eax, eax
+    mov     [rbx + H_STACK + F_ST], ax
+    mov     [rbx + H_STACK + F_A], rax
+    mov     [rbx + H_STACK + F_C], rax
     call    ev_told
     test    ebp, ebp
     jz      .ok
@@ -4816,8 +4840,6 @@ prog_compile:
     mov     ecx, [rbx + r13 + Q_NL]
     test    ecx, ecx
     jz      .sn
-    test    byte [rbx + r13 + N_FLAGS], PS_FREE
-    jnz     .bad
     mov     edx, [rbx + r13 + Q_L]
     add     rdx, rbx
 .o: dec     ecx                             ; in order, none the start of the next

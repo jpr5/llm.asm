@@ -1,6 +1,9 @@
 # cfg.sh -- LLM.CFG as the no-OS images read it (platform/cfg.s and cfg.asm). Sourced by whatever writes one;
 # die() is the caller's. A line ends at LF or at CR, a key begins its line, and the last line of a key counts.
 
+# bytes_of FILE: its size, asked for and not counted. (Ubuntu 26.04's wc -c reads the whole file: two minutes for an image of 32 GB)
+bytes_of() { stat -Lc %s "$1" 2>/dev/null || stat -Lf %z "$1"; }
+
 # cfg_value WHAT VALUE: stops unless VALUE stays in its line, and in the quotes of the image's .json
 cfg_value() {
 	case $2 in *[[:cntrl:]]*|*'"'*|*'\'*) die "$1 has a control character, a quote or a backslash in it: LLM.CFG can't hold that" ;; esac

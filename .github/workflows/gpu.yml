@@ -1,4 +1,6 @@
 name: GPU
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
 # Upstream's GPU engine and what GPU images need: kept apart from the CPU
 # engine, NVIDIA's firmware still at its pinned URL and sums, the GPU USB
@@ -13,9 +15,9 @@ name: GPU
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'mk/**', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'mk/**', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', 'shared/pick*.inc', 'shared/wproto.inc', 'shared/jgram.asm', 'scripts/ci/needed/**', 'scripts/ci/cache/**', '.github/actions/**', '.github/workflows/gpu.yml']
   schedule:
     - cron: "11 12 * * *"   # 04:11 Pacific standard time: every job, from nothing kept
   workflow_dispatch:
@@ -47,17 +49,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-gpu
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-records
-          path: needed/
-          retention-days: 2
+      - uses: ./.github/actions/records
+        with: { of: gpu }
 
   # The kernel packs and engines, assembled once: the jobs below take them from this job's cache of nasm's
   # outputs, by the bytes of all that went into each (scripts/ci/cache)
@@ -71,15 +64,35 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: sh scripts/ci/cache/test_nasm_cache.sh
-      - run: sh scripts/ci/needed/test_needed.sh
       - uses: ./.github/actions/nasm-cache
-      # (with every job, at night: nasm itself assembles all of it too, and its bytes have to be the cache's)
-      - run: NASM_CACHE_CHECK=$NEEDED_ALL sh scripts/ci/cache/warm.sh
+      - run: sh scripts/ci/cache/warm.sh
       - uses: actions/cache/save@v4
         with:
           path: ~/.nasm-cache
           key: nasm-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  tools:
+    name: What leaves jobs out, and the kernels' cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends nasm make gcc libc6-dev
+      - run: sh scripts/ci/cache/test_nasm_cache.sh
+      - run: sh scripts/ci/needed/test_needed.sh
+
+  # Nobody waits for this one: nasm itself assembles all of it too, and its bytes have to be the cache's
+  kernels-check:
+    name: The kernels in the cache are nasm's own
+    if: inputs.full || github.event_name == 'schedule'
+    needs: records
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - uses: ./.github/actions/nasm-cache
+      - run: sh scripts/ci/cache/warm.sh check
 
   firmware:
     name: NVIDIA firmware (pinned download, placed on an ESP)
@@ -129,14 +142,15 @@ jobs:
         with:
           path: build/gpu/firmware
           key: gpu-firmware-${{ hashFiles('gpu/firmware.pins') }}
-      # The build packs the model file without reading it: a stand-in keeps a
-      # model download out of this job. What is checked is the image: GPT, the
+      # A small generated file stands in for a model: the build reads its header, for
+      # the kernels that it needs. What is checked is the image: GPT, the
       # ESP's boot file, LLM.CFG, the model and its check file, NVIDIA's GSP firmware.
       - name: Build each family's image and look inside them
         run: |
           set -eu
           mkdir -p build/usb-ci
-          { printf 'GGUF\003\000\000\000'; head -c 1048576 /dev/zero; } > build/usb-ci/standin.gguf
+          python3 tests/exact/gpu/gen_fam_gguf.py --out build/usb-ci --only synth-gr-g4.gguf
+          mv build/usb-ci/synth-gr-g4.gguf build/usb-ci/standin.gguf
           for fam in ga10x ad10x gb20x; do
             ./buildusb-writeusb.sh build/usb-ci/standin.gguf --target $fam --build-only --out build/usb-ci
             img=build/usb-ci/tie-$fam-standin.img
@@ -172,16 +186,16 @@ jobs:
           # (six minutes of it are waiting)
           - { what: a machine that switches itself off, make: test-gpu-receipt RECEIPT_PART=off }
           - { what: a context that LLM.CFG asks for, make: test-gpu-receipt RECEIPT_PART=ctx }
+          - { what: conversations with functions, make: test-gpu-receipt RECEIPT_PART=tools }
+          - { what: an image with one model's code alone, make: test-gpu-cut-image }
+          - { what: each model's kernels alone, make: test-gpu-cut }
+          - { what: a container with one model's code alone, make: test-gpu-cut-container }
           # A request that the GPU cannot compute ends in an error
           - { what: requests that fail, make: test-gpu-fail }
           # A schema, logprobs and logit_bias: the CPU engine's answers
           - { what: "schemas, logprobs and logit_bias", make: test-gpu-choice }
           - { what: a token out of the logits, make: test-gpu-pick }
           - { what: several requests at a time, make: test-gpu-slots-worker }
-          # (the parts of scripts/gpu/test_slots.sh, on the emulator)
-          - { what: what several requests may touch, make: test-gpu-slots-touch }
-          - { what: several requests that come and end, make: test-gpu-slots-passes }
-          - { what: several requests of Gemma 4 and gpt-oss, make: test-gpu-slots-families }
           - { what: several requests from the HTTP API on, make: test-gpu-slots-server }
     steps:
       - uses: actions/checkout@v7
@@ -205,15 +219,16 @@ jobs:
         include:
           # test-gpu-fmnmx-imm: no FMAX / FMIN of the sm86 images reads an immediate
           # MOV's register under 5 cycles after it
-          - { what: accuracy and immediates, make: test-gpu-programs test-gpu-accuracy test-gpu-fmnmx-imm }
+          - { what: accuracy and immediates, make: test-gpu-programs test-gpu-accuracy test-gpu-fmnmx-imm test-gpu-runtimes }
           # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
-          - { what: the DGX Spark's client, make: test-spark-look test-spark-hello test-spark-big test-spark-steps test-arm64-engine }
+          - { what: the DGX Spark's client, make: test-spark-look test-spark-hello test-spark-big test-spark-steps }
+          - { what: the GPU engine on ARM64, make: test-arm64-engine }
           # its job that times a prompt's matrices one by one, small ones on the emulator; and one that the GPU stops
           - { what: the DGX Spark's matrix products, make: test-spark-gemm }
           # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder,
           # Qwen4's IQ4_XS experts on the emulator against NumPy; and every context size
           # has kernels for its graphs
-          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts test-gpu-slots-memory test-gpu-widths }
+          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts test-gpu-slots-memory test-gpu-widths test-gpu-gate-weights }
           # Fast mode's gated attention, for 1 to 8 query heads a KV head, and its own kernels
           - { what: Qwen3.5's fast kernels, make: test-gpu-gated test-gpu-fast35 }
     steps:
@@ -262,22 +277,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { what: the containers' engine, make: test-gpu-hostile-files HOSTILE_PART=null }
-          - { what: the tracing driver, make: test-gpu-hostile-files HOSTILE_PART=trace }
+          - { what: the containers' engine, make: "test-gpu-hostile-files HOSTILE_PART=null env:HOSTILE_GUARD= -- test-gpu-hostile-files HOSTILE_PART=null" }
+          - { what: the tracing driver, make: "test-gpu-hostile-files HOSTILE_PART=trace env:HOSTILE_GUARD= -- test-gpu-hostile-files HOSTILE_PART=trace" }
           - { what: the ARM64 engine, make: test-gpu-hostile-nv }
-          - { what: every number in turn, make: test-readers-gpu }
+          - { what: every number in turn 1/3, make: "test-readers-gpu GUARD= READERS=--only=head_count -- test-readers-gpu READERS=--part=1/3" }
+          - { what: every number in turn 2/3, make: "test-readers-gpu GUARD= READERS=--only=head_count -- test-readers-gpu READERS=--part=2/3" }
+          - { what: every number in turn 3/3, make: "test-readers-gpu GUARD= READERS=--only=head_count -- test-readers-gpu READERS=--part=3/3" }
           - { what: every number in turn on the ARM64 engine, make: test-readers-nv }
     # (no changes at random here: they are the nightly run's)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test
         with:
-          job: hostile ${{ matrix.make }}
+          job: hostile ${{ matrix.what }}
           make: ${{ matrix.make }}
           packages: nasm binutils-aarch64-linux-gnu qemu-user gcc libc6-dev python3-numpy
           kernels: true
-          # (scripts/guard_run.c traces the engine itself, and nothing else can then)
-          record: false
+          # (scripts/guard_run.c traces the engine itself, and nothing else can then: ahead of the -- it goes without, in short)
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
@@ -491,13 +507,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [exact-gpu, gpu]
+        what: [exact-gpu-prompts-q4idx-l4, exact-gpu-prompts-q4idx-cards, gpu-prompts-q4idx-l4, gpu-prompts-q4idx-sm120]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test
         with:
           job: prompts-q4-indexer ${{ matrix.what }}
-          make: test-${{ matrix.what }}-prompts-q4idx
+          make: test-${{ matrix.what }}
           packages: nasm gcc libc6-dev python3-numpy
           kernels: true
 
@@ -759,18 +775,28 @@ jobs:
           go: true
 
   blackwell:
-    name: The GPU container's engine as on a Blackwell card (sm120 pack, refusals, launches; the other cards' driver code unchanged)
+    name: The GPU container's engine as on a Blackwell card (sm120 pack, refusals, launches; the other cards' driver code unchanged), ${{ matrix.what }}
     needs: [records, kernels]
     runs-on: ubuntu-latest
     timeout-minutes: 75
-    # The no-OS image's start on upstream's simulated GPU, under QEMU
-    # The same on a card in confidential mode: the session, sealed messages, the card's memory by its firmware
+    # gb20x: the no-OS image's start on upstream's simulated GPU, under QEMU
+    # gb20x-cc: the same on a card in confidential mode: the session, sealed messages, the card's memory by its firmware.  In
+    # three jobs (one after another they take 40 minutes): the evidence with firmware 595, the rest of 595's, and 610
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: blackwell, make: test-gpu-blackwell }
+          - { what: gb20x, make: test-gpu-gb20x }
+          - { what: gb20x-cc 595 evidence, make: test-gpu-gb20x-cc GB20X_CC=595 GB20X_CC_PART=evidence }
+          - { what: gb20x-cc 595 rest, make: test-gpu-gb20x-cc GB20X_CC=595 GB20X_CC_PART=rest }
+          - { what: gb20x-cc 610, make: test-gpu-gb20x-cc GB20X_CC=610 TIE_CC_IMAGE=start }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test
         with:
-          job: blackwell
-          make: test-gpu-blackwell test-gpu-gb20x test-gpu-gb20x-cc
+          job: blackwell ${{ matrix.what }}
+          make: ${{ matrix.make }}
           packages: nasm python3-numpy qemu-system-x86 ovmf ipxe-qemu gcc libc6-dev libssl-dev xz-utils
           kernels: true
           go: true
@@ -819,7 +845,7 @@ jobs:
     name: gfx11 backend, ${{ matrix.what }}
     needs: [records, kernels]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.minutes || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -834,6 +860,8 @@ jobs:
           # synth-g4-mix's one-token prompt on tieops over cosim.py against the CPU
           # engine's logits (gen_gguf.py's files first)
           - { what: exact prompts, make: test-gfx11-prompts }
+          # A prompt that begins like its owner's last one, read from where they part
+          - { what: a kept prompt, make: test-gfx11-prefix, minutes: 60 }
           # On the three AMD packs
           - { what: a damaged model file in fast mode, make: test-gpu-finite FINITE_OPTS=--amd }
     # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
@@ -881,14 +909,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          pattern: "{needed-records,reads-*}"
-          path: got
-      - run: python3 scripts/ci/needed/needed.py merge needed got
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-v2-gpu
-          path: needed/
-          retention-days: 14
+      - uses: ./.github/actions/record
+        with: { of: gpu }

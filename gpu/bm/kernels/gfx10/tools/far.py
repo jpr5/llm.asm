@@ -9,7 +9,7 @@ tests run the copies against the same reference.
 
 Literal offsets are re-based line by line; the offsets %rep computes are the
 REP edits below (each a gfx11 line and its gfx10 replacement).
-Run: python3 gpu/bm/kernels/gfx10/tools/far.py
+The builds and the tests run it (scripts/gpu/ops_gfx10.sh, tests/isarec10.py): what it writes is in no commit.
 """
 import os
 import re
@@ -92,8 +92,10 @@ def main():
         lines = far_literals(src.splitlines(True))
         head = ("; kernels/gfx10/%s.inc - written by tools/far.py from kernels/gfx11/%s.inc: the\n"
                 "; same kernel, its global accesses past gfx10's 12-bit offsets re-based; do not edit.\n" % (k, k))
-        with open(os.path.join(G10, k + ".inc"), "w") as f:
+        out = os.path.join(G10, k + ".inc")
+        with open(out + ".%d" % os.getpid(), "w") as f:
             f.write(head + "".join(lines))
+        os.replace(f.name, out)
         print("wrote kernels/gfx10/%s.inc" % k)
 
 

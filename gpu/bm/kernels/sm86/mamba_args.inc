@@ -19,8 +19,8 @@ p_nh:
     jne .why
     cmp byte [rel g_arch_buf+10],0
 %ifdef SASS_SM120
-    je .why                             ; (nemotron_h ran right on an RTX PRO 4500, but reads and writes more slowly
-%else                                   ; than llama.cpp there: under test)
+    je .why                             ; (nemotron_h ran right on an RTX PRO 4500 and reads faster than llama.cpp there, but
+%else                                   ; writes 2 to 3% more slowly: under test)
     je .ran
 %endif
     push rdi                            ; nemotron_h_moe: Q4_0 experts (3.5 Lightning's file)

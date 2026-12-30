@@ -1,7 +1,8 @@
 ; chat_drv.asm -- a Linux program around shared/chat.inc, for server/chat_asm_test.go (make
 ; test-chat-x86). Per case on stdin: {u64 bytes that follow, u64 kind, flags, messages, u32 ids[10],
 ; the date (16 bytes), per message {u64 role, bytes}, the texts}; on stdout: {u64 chat_render's
-; result (1: segments, 0: too long, -1: refused), segments, bytes that follow} and the segments, or
+; result (1: segments, 0: too long, -1: refused), segments (with CRF_SPLIT those up to the split << 32
+; too), bytes that follow} and the segments, or
 ; the refusal's line.  Kind + 256: the messages are a reply's tokens {id, bytes}, and what follows
 ; is {u32 bytes, bytes} of chat_reply per token.  Kind + 512: the result is chat_thinks'.
 bits 64
@@ -76,7 +77,13 @@ _start:
     inc     r14
     jmp     .l
 .w: mov     [head], rax
-    mov     rax, [rbx + CR_SEGS]
+    mov     rax, [rbx + CR_SPLITN]
+    shl     rax, 32
+    test    dword [rbx + CR_FLAGS], CRF_SPLIT
+    jnz     .split
+    xor     eax, eax
+.split:
+    or      rax, [rbx + CR_SEGS]
     mov     [head + 8], rax
     mov     [head + 16], r14
     lea     rsi, [head]

@@ -65,15 +65,28 @@ def read(path):
         return f.read()
 
 
+def lines_of(path):
+    """a file's lines without its comments; a workflow's with what its make targets of mk/ci.mk run"""
+    lines = [x for x in read(path).splitlines() if not x.lstrip().startswith("#")]
+    if path.startswith(".github/workflows/"):
+        jobs = read("mk/ci.mk")
+        for t in sorted(set(re.findall(r"\bci-[a-z0-9-]+", "\n".join(lines)))):
+            m = re.search(r"^%s:.*\n((?:\t.*\n)*)" % re.escape(t), jobs, re.M)
+            lines += m.group(1).splitlines() if m else []
+            for f in re.findall(r"\$\(CI_JOBS\)/([\w-]+\.sh)", m.group(1) if m else ""):
+                lines += [x for x in read("scripts/ci/jobs/" + f).splitlines() if not x.lstrip().startswith("#")]
+    return lines
+
+
 def named(path, what):
     """a line of the file, and not a comment, has these words"""
-    lines = [x for x in read(path).splitlines() if not x.lstrip().startswith("#")]
+    lines = lines_of(path)
     return os.path.exists(os.path.join(ROOT, path)) and re.search(r"(?<![\w-])" + re.escape(what) + r"(?![\w-])", "\n".join(lines))
 
 
 def check(all_cases):
     """what of the list is gone"""
-    wrong, targets = [], set(re.findall(r"^([A-Za-z0-9_.-]+)(?: [A-Za-z0-9_. -]*)?:(?!=)", read("Makefile"), re.M))
+    wrong, targets = [], set(re.findall(r"^([A-Za-z0-9_.-]+)(?: [A-Za-z0-9_. -]*)?:(?!=)", "\n".join(map(read, ["Makefile", "tests/exact/exact.mk"] + sorted(glob.glob(os.path.join(ROOT, "mk", "*.mk"))))), re.M))
     names = [c.name for c in all_cases]
     for n in sorted({n for n in names if names.count(n) > 1}):
         wrong.append("%s: twice in the list" % n)
@@ -106,7 +119,7 @@ def check(all_cases):
         elif not named(path, what):
             wrong.append("%s: %s doesn't run %s any more" % (c.name, path, what))
     for path, arch in ((".github/workflows/ci.yml", "x86"), (".github/workflows/worker.yml", "a64")):     # the rest runs there
-        run = re.search(r"^[^#\n]*make test-security-rest PART=(\S+)", read(path), re.M)
+        run = re.search(r"^[^#\n]*\bmake:? .*?test-security-rest PART=([\w,]+)", read(path), re.M)
         for c in all_cases:
             if c.where == "-" and c.arch in ("", arch) and not (c.arch == "" and arch == "a64") and (not run or c.part not in run.group(1).split(",")):
                 wrong.append("%s: %s has no make test-security-rest PART=%s" % (c.name, path, c.part))

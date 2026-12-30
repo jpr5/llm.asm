@@ -101,6 +101,7 @@ func bootGPUCC(t *testing.T, g *fakeGoogle, dir, more string, change func(*x509.
 	tpm2.FlushContext{FlushHandle: k.ObjectHandle}.Execute(tpm)
 	nvPut(t, tpm, attest.GoogleAKCertIndex, append(g.certify(key.(*ecdsa.PublicKey), change), make([]byte, 9)...))
 	nvPut(t, tpm, attest.GoogleAKTemplateIndex, tpm2.Marshal(&template))
+	lock(t, tpm)                               // as after three hard stops
 	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
 	t.Cleanup(func() { os.RemoveAll(short) })
 	mu := new(sync.Mutex)
@@ -132,7 +133,8 @@ func TestGPUCCImage(t *testing.T) {
 	if ended {
 		t.Fatal("it ended")
 	}
-	for _, s := range []string{"attest: PCR 15: config, manifest, model and GPU firmware", "attest: the GPU's session is in PCR 15 too, and Google's key is there"} {
+	for _, s := range []string{"attest: PCR 15: config, manifest, model and GPU firmware", "attest: the GPU's session is in PCR 15 too, and Google's key is there",
+		"attest: the TPM had locked itself (hard stops, or wrong passwords): DictionaryAttackLockReset: rc 0000000000000000"} {
 		if !strings.Contains(m.Text(), s) {
 			t.Fatalf("no line %q", s)
 		}

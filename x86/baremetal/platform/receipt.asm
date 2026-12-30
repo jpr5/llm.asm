@@ -12,6 +12,8 @@
 ;                                       in g_utf: what the client gets, piece by piece
 ;   rc_write(rdi = rc, rsi = created)   "receipt":{...} at g_ob, of the request
 ;                                       in g_gen
+;   rc_open(), rc_close(rdi = created)  the beginning and the end that every receipt has,
+;                                       for decide.asm
 ;   rc_known(rdi = sha256 of a receipt) -> eax = 1: it is one of the last RC_KEPT
 ;                                       that rc_write wrote (evidence.asm)
 ;
@@ -25,7 +27,7 @@
 
 extern k_streq, k_strlen, ob_s, ob_u, ob_c, ob_json, fmt_g32
 extern sha256_init, sha256_update, sha256_final
-extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_check
+extern tools_sums, g_job, g_stop_text, g_stop_len, g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_check
 
 %define RC_KEPT         1024            ; a power of two
 
@@ -37,6 +39,7 @@ section .text
 %ifdef BM_ATTEST
 global rc_known
 %endif
+global rc_open, rc_close, zjson, rc_hex
 global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, rc_effort, plat_date
 
 rc_unavailable:
@@ -190,15 +193,13 @@ rc_effort:
     mov     rax, 'off'
     ret
 
-rc_write:
-    push    rbx
-    push    r12
-    sub     rsp, 40                     ; a digest
-    mov     rbx, rdi
-    mov     r12, rsi
+; rc_open(): a receipt's beginning at g_ob, up to its mode; rc_close(rdi = created): its end, from behind the
+; last member of "output", and its fingerprint kept
+rc_open:
+    sub     rsp, 8
     mov     rax, [g_ob]
     add     rax, 10                     ; behind "receipt":
-    mov     [rsp + 32], rax
+    mov     [g_rc_at], rax
     S       '"receipt":{"spec":"replay-receipt/0","model":{"name":'
     mov     rdi, [g_engine_info + EI_NAME]
     call    zjson
@@ -219,9 +220,46 @@ rc_write:
     S       ',"commit":'
     mov     rdi, [g_cfg + CFG_COMMIT]
     call    known
-    S       {'},"arithmetic":"tie-exact/', TIE_EXACT_VERSION, '","mode":"exact","input":{"sha256":"'}
+    S       {'},"arithmetic":"tie-exact/', TIE_EXACT_VERSION, '","mode":"exact"'}
+    add     rsp, 8
+    ret
+rc_close:
+    push    rdi
+    S       '},"created":'
+    mov     rdi, [rsp]
+    call    ob_u
+    mov     edi, '}'
+    call    ob_c
+%ifdef BM_ATTEST
+    lea     rdi, [g_rc_sha]             ; the receipt's own sha256, for evidence that names it
+    call    sha256_init
+    lea     rdi, [g_rc_sha]
+    mov     rsi, [g_rc_at]
+    mov     rdx, [g_ob]
+    sub     rdx, rsi
+    call    sha256_update
+    lea     rdi, [g_rc_sha]
+    mov     rsi, [g_rc_count]
+    and     esi, RC_KEPT - 1
+    shl     esi, 5
+    lea     rax, [g_rc_kept]
+    add     rsi, rax
+    call    sha256_final
+    inc     qword [g_rc_count]
+%endif
+    pop     rdi
+    ret
+
+rc_write:
+    push    rbx
+    push    r12
+    sub     rsp, 40                     ; a digest
+    mov     rbx, rdi
+    mov     r12, rsi
+    call    rc_open
+    S       ',"input":{"sha256":"'
     lea     rsi, [rbx + RC_INPUT]
-    call    ob_hex
+    call    rc_hex
     S       '"},"prompt":{"sha256":"'
     lea     rdi, [rbx + RC_PROMPT]
     call    .digest
@@ -295,33 +333,32 @@ rc_write:
     lea     rax, [s_length]
     cmp     qword [g_gen + GR_STOP], GS_STOP
     cmovne  rdi, rax
+    lea     rax, [s_calls]
+    cmp     qword [g_gen + GR_STOP], GS_CALLS
+    cmove   rdi, rax
     call    ob_s
     S       '","text_sha256":"'
     lea     rdi, [rbx + RC_TEXT]
     call    .digest
-    S       '"},"created":'
-    mov     rdi, r12
-    call    ob_u
-    mov     edi, '}'
-    call    ob_c
-    mov     qword [rbx + RC_ON], 0
-%ifdef BM_ATTEST
-    lea     rdi, [g_rc_sha]             ; the receipt's own sha256, for evidence that names it
+    cmp     qword [g_stop_len], 0
+    je      .no_stop
+    S       '","stop_sha256":"'
+    lea     rdi, [rbx + RC_TEXT]        ; (its state is free now)
     call    sha256_init
-    lea     rdi, [g_rc_sha]
-    mov     rsi, [rsp + 32]
-    mov     rdx, [g_ob]
-    sub     rdx, rsi
+    lea     rdi, [rbx + RC_TEXT]
+    mov     rsi, [g_stop_text]
+    mov     rdx, [g_stop_len]
     call    sha256_update
-    lea     rdi, [g_rc_sha]
-    mov     rsi, [g_rc_count]
-    and     esi, RC_KEPT - 1
-    shl     esi, 5
-    lea     rax, [g_rc_kept]
-    add     rsi, rax
-    call    sha256_final
-    inc     qword [g_rc_count]
-%endif
+    lea     rdi, [rbx + RC_TEXT]
+    call    .digest
+.no_stop:
+    mov     rdi, [g_job]                ; with tools: of the reasoning and of the calls
+    call    tools_sums
+    mov     edi, '"'
+    call    ob_c
+    mov     rdi, r12
+    call    rc_close
+    mov     qword [rbx + RC_ON], 0
     add     rsp, 40
     pop     r12
     pop     rbx
@@ -332,7 +369,7 @@ rc_write:
     call    sha256_final
     add     rsp, 8
     lea     rsi, [rsp + 8]
-    jmp     ob_hex
+    jmp     rc_hex
 .f32:                                   ; (edi = float32 bits)
     mov     rsi, [g_ob]
     sub     rsp, 8
@@ -386,8 +423,8 @@ zjson:                                  ; zjson(rdi = NUL-terminated string)
     mov     rsi, rax
     jmp     ob_json
 
-; ob_hex(rsi = 32 bytes): 64 hex digits
-ob_hex:
+; rc_hex(rsi = 32 bytes): 64 hex digits
+rc_hex:
     mov     rdi, [g_ob]
     lea     r8, [hexd]
     mov     ecx, 32
@@ -406,12 +443,17 @@ ob_hex:
     mov     [g_ob], rdi
     ret
 
+section .bss
+alignb 8
+g_rc_at:        resq 1                  ; the receipt being written, from its {
+
 section .rodata
 hexd:           db "0123456789abcdef"
 s_true:         db "true", 0
 s_false:        db "false", 0
 s_stop:         db "stop", 0
 s_length:       db "length", 0
+s_calls:        db "tool_calls", 0
 s_unknown:      db "unknown", 0
 s_m_mode:       db "receipts need exact mode: start the image with engine=--exact in LLM.CFG", 0
 s_m_model:      db "this image has no checked fingerprint of its model file (model_sha256= and model_crc= in LLM.CFG, and MODEL.CRC)", 0

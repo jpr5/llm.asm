@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cache_default_test.py --server SERVER --gpu TIE_GPU --model MODEL.gguf
+"""cache_default_test.py --server SERVER --gpu TIE_GPU --model MODEL.gguf [--one-slot]
 
 The start of a prompt is kept and used again by default (server/keep.go), from the HTTP API to the container's worker and without a
 GPU (scripts/gpu/test_slots_server.sh: a test's model writes the graphs, whose answer hangs on every token before it).  In exact and in fast mode:
@@ -11,6 +11,9 @@ GPU (scripts/gpu/test_slots_server.sh: a test's model writes the graphs, whose a
   - after the engine has been started again nothing is there
   - PROMPT_CACHE=key keeps nothing without a key, and its answers don't mention a cache
   - with several slots two chats with the same instructions in turns, and a third that begins, take nothing from each other
+    (--one-slot: not for an engine that has one)
+
+On a Mac without the certificates (its openssl makes others) and the second address (it has none).
 """
 import argparse
 import http.client
@@ -43,6 +46,7 @@ class Server(st.Server):
             head["Authorization"] = "Bearer " + token
         if self.cert:
             c = ssl.create_default_context(cafile=self.cert + "/ca.pem")
+            c.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)     # (Python 3.13 and later: this CA has only what the test needs)
             c.load_cert_chain(self.cert + "/%s.pem" % (who or "one"), self.cert + "/%s.key" % (who or "one"))
             h = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=60, context=c, source_address=(frm, 0))
         else:
@@ -82,6 +86,7 @@ def main():
     ap.add_argument("--server", required=True)
     ap.add_argument("--gpu", required=True)
     ap.add_argument("--model", required=True)
+    ap.add_argument("--one-slot", action="store_true")
     a = ap.parse_args()
     user = lambda t: {"role": "user", "content": t}
     text = lambda w, n: " ".join("%s %d" % (w, i) for i in range(n))
@@ -126,17 +131,21 @@ def main():
                 t, k, _ = s.chat(q, token="secret")
                 check(say("after the engine's restart: nothing kept, the same answer"), s.engine() not in (None, old) and k == 0 and t == want(q), k)
                 # who has another certificate
-                c = start("certificates", cert=pki, NO_API_KEY="", TLS_CERT=pki + "/server.pem", TLS_KEY=pki + "/server.key", TLS_CLIENT_CA=pki + "/ca.pem")
-                r = [c.chat(q, who=w) for w in ("one", "one", "two", "two", "one")]
-                check(say("two client certificates: neither has cached tokens from the other"), [bool(k) for _, k, _ in r] == [False, True, False, True, False] and all(t == want(q) for t, _, _ in r),
-                      [k for _, k, _ in r])
+                if sys.platform != "darwin":
+                    c = start("certificates", cert=pki, NO_API_KEY="", TLS_CERT=pki + "/server.pem", TLS_KEY=pki + "/server.key", TLS_CLIENT_CA=pki + "/ca.pem")
+                    r = [c.chat(q, who=w) for w in ("one", "one", "two", "two", "one")]
+                    check(say("two client certificates: neither has cached tokens from the other"), [bool(k) for _, k, _ in r] == [False, True, False, True, False] and all(t == want(q) for t, _, _ in r),
+                          [k for _, k, _ in r])
                 # neither token nor certificate: the address
                 o = start("open")
-                r = [o.chat(q, frm=f) for f in ("127.0.0.1", "127.0.0.1", "127.0.0.2", "127.0.0.2")]
-                check(say("an open server: only the same address shares"), [bool(k) for _, k, _ in r] == [False, True, False, True] and all(t == want(q) for t, _, _ in r), [k for _, k, _ in r])
+                frm = ("127.0.0.1", "127.0.0.1") + (() if sys.platform == "darwin" else ("127.0.0.2", "127.0.0.2"))
+                r = [o.chat(q, frm=f) for f in frm]
+                check(say("an open server: only the same address shares"), [bool(k) for _, k, _ in r] == [False, True, False, True][:len(frm)] and all(t == want(q) for t, _, _ in r), [k for _, k, _ in r])
                 b = start("key", PROMPT_CACHE="key", NO_API_KEY="", API_KEY="secret")
                 r = [b.chat(q, token="secret") for _ in range(2)] + [b.chat(q, token="secret", key="k") for _ in range(2)]
                 check(say("PROMPT_CACHE=key: nothing without one"), [k for _, k, _ in r[:3]] == [None, None, 0] and bool(r[3][1]) and all(t == want(q) for t, _, _ in r), [k for _, k, _ in r])
+                if a.one_slot:
+                    continue
                 # two chats with the same instructions, in turns, and others that come
                 m = start("slots", 4, NO_API_KEY="", API_KEY="secret")
                 chats, seen, ok = [[{"role": "system", "content": text("rule", 500)}] for _ in range(2)], [], True

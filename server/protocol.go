@@ -38,7 +38,7 @@ const (
 	flagBias     = 16
 	flagGrammar  = 32  // a grammar block follows: structured output, tools
 	flagPrompt   = 64  // PROMPT frames first: the prompt's token ids
-	flagOwner    = 128 // whose prompt it is: 32 bytes at the end; DONE is a u32 longer: the tokens that were kept
+	flagOwner    = 128 // whose prompt it is: 32 bytes at the end; DONE is a u32 longer: the tokens that were kept (an engine with readyKeepsPrompt)
 
 	segTokens = 1
 	segText   = 2
@@ -577,8 +577,8 @@ func parseReady(p []byte) (ReadyInfo, error) {
 		Threads: u(7), Pool: u(8), Slots: slots, Features: features}
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
-			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0 && u(18) != 2, NoThink: u(18) == 2,
-			KeepThink: u(18) == 3 || u(18) == 4, SysEffort: u(18) == 4}
+			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0 && u(18) != 2 && u(18) != 5, NoThink: u(18) == 2 || u(18) == 5,
+			KeepThink: u(18) == 3 || u(18) == 4, SysEffort: u(18) == 4, Coder: u(18) == 5}
 	}
 	if len(p) == 64 {
 		ri.Arch = &ArchTemplate{Kind: u(9)}

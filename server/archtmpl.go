@@ -95,6 +95,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"llm-asm/server/internal/rules"
 )
 
 const (
@@ -156,6 +158,8 @@ type ArchTemplate struct {
 	// Date: the date in gpt-oss's and Muse Glimmer's system message (YYYY-MM-DD);
 	// empty: today's.
 	Date string
+	// Words: what Llama 3.1's own template says around functions, out of the model's file (toolWords); "": it isn't known
+	Words string
 }
 
 // Known: the server can render this kind.
@@ -195,34 +199,6 @@ func (info ReadyInfo) thinking() (on, off, byDefault bool) {
 		return true, true, true
 	}
 	return false, true, false
-}
-
-// EndTexts: the texts of the tokens that end a reply (the engine stops at
-// them and does not send them).
-func (t *ArchTemplate) EndTexts() []string {
-	switch t.Kind {
-	case tplLlama31, tplLlama30:
-		return []string{"<|eot_id|>", "<|end_of_text|>"}
-	case tplR1, tplR1Think:
-		return []string{"<｜end▁of▁sentence｜>"}
-	case tplMistral:
-		return []string{"</s>"}
-	case tplGranite, tplGranite4, tplGranite41:
-		return []string{"<|end_of_text|>"}
-	case tplChatMLTh, tplChatMLBos:
-		return []string{"<|im_end|>"}
-	case tplPhi4:
-		return []string{"<|end|>", "<|endoftext|>"}
-	case tplGemma4, tplGemma4N:
-		return []string{"<turn|>", "<eos>"}
-	case tplGptOss:
-		return []string{"<|return|>", "<|call|>"}
-	case tplMuse:
-		return []string{"<|eot|>", "<|end_of_text|>"}
-	case tplInkling:
-		return []string{"<|content_model_end_sampling|>"}
-	}
-	return []string{"<|im_end|>", "<|endoftext|>"}
 }
 
 // TrimsReplySpace: the first piece of a reply starts with the space
@@ -562,7 +538,7 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 		b.tok(bos, start)
 		b.text("system")
 		b.tok(msg)
-		b.text(museSystem(t.date(), t.Effort, instr, nil))
+		b.text(museSystem(t.date(), t.Effort, instr))
 		b.tok(eot)
 		for i, m := range msgs {
 			b.tok(start)
@@ -836,11 +812,10 @@ func harmonySystem(date, effort string) string {
 // like in a caller's text, as the file's template does (its macro esc). A
 // special token's text in a message is never that token anyway: contents go
 // as text.
-var museEsc = strings.NewReplacer("<|", "< |", "<image>", "< image>", "<video>", "< video>")
+var museEsc = strings.NewReplacer(rules.Escapes[1]...)
 
 // museStrength: the words the template puts for "Reasoning effort" in the instructions
-var museStrength = strings.NewReplacer("Reasoning effort", "Reasoning strength", "Reasoning Effort", "Reasoning Strength",
-	"reasoning effort", "reasoning strength", "REASONING EFFORT", "REASONING STRENGTH")
+var museStrength = strings.NewReplacer(rules.Escapes[3]...)
 
 // museEfforts: reasoning_effort as the number the system message names
 var museEfforts = map[string]string{"low": "8", "medium": "32", "high": "256", "xhigh": "512", "": "512"}
@@ -852,18 +827,12 @@ var inklingEfforts = map[string]string{"none": "0", "minimal": "0.1", "low": "0.
 // museSystem: Muse Glimmer's system message as its template writes it with no
 // tools: model identity, knowledge cutoff, the date, the instructions, the
 // reasoning strength (unless the instructions name one), the recipients.
-func museSystem(date, effort, instr string, tools []*jsonValue) string {
+func museSystem(date, effort, instr string) string {
 	s := "You are an open source large language model trained by Meta Superintelligence Labs\n\n" +
 		"Knowledge cutoff: 2026-02-28.\n\nCurrent date: " + date + "."
 	instr = museStrength.Replace(museEsc.Replace(instr))
 	if instr != "" {
 		s += "\n\n" + instr
-	}
-	toTool, names := "", ""
-	if len(tools) > 0 {
-		s += "\n\n" + museFunctions(tools)
-		toTool = "- \"tool\" or \"[tool name]\": the name of the tool to call.\n"
-		names = "\"[func_name] (e.g., " + tools[0].get("function").get("name").text + ")\", "
 	}
 	if !strings.Contains(asciiLower(instr), "reasoning strength:") {
 		s += "\n\nReasoning strength: " + museEfforts[effort] + "."
@@ -871,10 +840,10 @@ func museSystem(date, effort, instr string, tools []*jsonValue) string {
 	return s + "\n\nUse the appropriate recipient for each message:\n\n" +
 		"- \"self\": private reasoning and tool planning.\n" +
 		"- \"commentary\": user-visible intermediate updates while the assistant will continue working, " +
-		"including messages sent to the user before or between tool calls.\n" + toTool +
+		"including messages sent to the user before or between tool calls.\n" +
 		"- \"user\": messages that end the assistant turn, such as a completed response or clarification question " +
 		"that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n" +
-		"# Valid recipients: \"self\", \"commentary\", " + names + "\"user\"."
+		"# Valid recipients: \"self\", \"commentary\", \"user\"."
 }
 
 // asciiLower: s with A-Z in lower case, every other byte as it is

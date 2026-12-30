@@ -25,15 +25,16 @@
 #               other bytes, and swtpm: PCR 15 has what the image uses (gpu/vfio/host_test.py)
 #   off         TIE_OFF_AFTER in the user data (gpu/vfio/off_test.py)
 #   ctx         ctx= in LLM.CFG does what CTX_LEN does in the container (gpu/vfio/ctx_test.py)
+#   tools       conversations with functions and without, a model of each family: the image's answers are the container's
 # Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
-# dosfstools, gdisk, swtpm for host, and but for disk, host, off and ctx root and one free 1 GiB hugepage (reserved here if none is).
+# dosfstools, gdisk, swtpm for host, and but for disk, host, off, ctx and tools root and one free 1 GiB hugepage (reserved here if none is).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
-[ $# -gt 0 ] || set -- plain filters qwen4 pager disk aws host off ctx
+[ $# -gt 0 ] || set -- plain filters qwen4 pager disk aws host off ctx tools
 huge=
 for p in "$@"; do
-	case $p in plain | filters | qwen4 | pager | aws) huge=1 ;; disk | host | off | ctx) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
+	case $p in plain | filters | qwen4 | pager | aws) huge=1 ;; disk | host | off | ctx | tools) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
 done
 hp=/sys/kernel/mm/hugepages/hugepages-1048576kB
 if [ -n "$huge" ] && [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; then
@@ -82,22 +83,18 @@ qwen4() { # with its second file, as on an L4, which has run it
 
 # IMAGE_MIB: clusters of 4 KiB and more, as on the real disks
 pager() {
-	make -s -B baremetal-gpu-objs BM_GPU_FLAGS=-DPG_TEST_FRAMES=4
-	sh scripts/gpu/vfio.sh null
+	BM_GPU_FLAGS=-DPG_TEST_FRAMES=4 sh scripts/gpu/vfio.sh null
 	export IMAGE_MIB=600
-	image synth-ll-g4u --part 0
-	image synth-ll-g4u --part 2621440
+	image synth-ll-g4u --paged --part 0
+	image synth-ll-g4u --paged --part 2621440
 	unset IMAGE_MIB
-	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
 }
 
 disk() {
 	export IMAGE_MIB=600
-	make -s -B baremetal-gpu-objs BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=4000"
-	sh scripts/gpu/vfio.sh null
+	BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=4000" sh scripts/gpu/vfio.sh null
 	python3 gpu/vfio/pager_test.py --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
 	unset IMAGE_MIB
-	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
 }
 
 aws() {
@@ -109,23 +106,18 @@ aws() {
 	[ -f "$m/qwen4-ud.gguf" ] || python3 tests/exact/models_test.py --lib-dir "$m/lib" --save "$m" --only qwen4-ud > /dev/null
 	BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/vfio.sh null
 	image qwen4-ud --oem AMAZON --ple "$m/qwen4-ud.gguf.ple" --part 4194304
-	make -s -B baremetal-gpu-objs BM_GPU_FLAGS=-DPG_TEST_FRAMES=4
-	BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/vfio.sh null
-	image qwen4-ud --oem AMAZON --ple "$m/qwen4-ud.gguf.ple" --part 0
+	BM_GPU_FLAGS=-DPG_TEST_FRAMES=4 BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/vfio.sh null
+	image qwen4-ud --oem AMAZON --paged --ple "$m/qwen4-ud.gguf.ple" --part 0
 	sh scripts/gpu/vfio.sh null
 	image synth-ll-g4u --oem AMAZON --part 2621440
-	make -s -B baremetal-gpu-objs BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=4000"
-	sh scripts/gpu/vfio.sh null
+	BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=4000" sh scripts/gpu/vfio.sh null
 	python3 gpu/vfio/pager_test.py --oem AMAZON --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
 	unset IMAGE_MIB
-	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
 }
 
 host() {
-	make -s -B baremetal-gpu-objs BM_GPU_FLAGS=-DPG_TEST_FRAMES=4
-	sh scripts/gpu/vfio.sh null
+	BM_GPU_FLAGS=-DPG_TEST_FRAMES=4 sh scripts/gpu/vfio.sh null
 	cp build/gpu/bm/null/BOOTX64.EFI "$m/paged.efi"
-	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
 	sh scripts/gpu/vfio.sh null
 	python3 gpu/vfio/host_test.py --efi build/gpu/bm/null/BOOTX64.EFI --paged "$m/paged.efi" "$m/synth-ll-g4u.gguf" || rc=1
 }
@@ -138,6 +130,25 @@ off() {
 ctx() {
 	sh scripts/gpu/null_linux.sh
 	python3 gpu/vfio/ctx_test.py --efi build/gpu/bm/null/BOOTX64.EFI --gpu build/gpu/vfio/null-linux/tie-gpu --server build/server/server || rc=1
+}
+
+tools() {
+	for t in q3 q35 q4 ll gr gm nl; do python3 tests/exact/gpu/gen_fam_gguf.py --out "$m" --only synth-$t-tools.gguf > /dev/null; done
+	sh scripts/gpu/null_linux.sh
+	chat synth-q3-tools synth-q35-tools synth-ll-tools synth-gr-tools synth-nl-tools
+	BM_FAMFLAGS=-DNULL_SMS=80 sh scripts/gpu/null_linux.sh
+	chat synth-mu-g16 synth-gptoss
+	BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/null_linux.sh     # (as an L4, which has run Qwen4)
+	chat synth-q4-tools
+	BM_TEST_ROWS=1 sh scripts/gpu/null_linux.sh
+	chat synth-gm-tools
+}
+
+chat() { # MODEL ...
+	models=
+	for f in "$@"; do models="$models --model $m/$f.gguf"; done
+	python3 aarch64/baremetal/tests/bm_test.py chat --arch x86 --efi build/gpu/bm/null/BOOTX64.EFI --linux build/gpu/vfio/null-linux/tie-gpu \
+		$models --smp 1 --mem 4G --timeout 400 --fast --go-server build/server/server || rc=1
 }
 
 for p in "$@"; do echo "== $p"; $p; done

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -85,6 +86,16 @@ func TestIntegrationSpec(t *testing.T) {
 	want := make([]map[string]any, len(bodies))
 	for i, b := range bodies {
 		_, want[i] = post(t, plain, b)
+	}
+	// and with a stop text: the same cut, and the same count of tokens, wherever in a round it is
+	whole, _ := chatContent(t, want[0])
+	for _, at := range []int{0, 1, 2} {
+		if words := []rune(strings.ReplaceAll(whole, "\uFFFD", "")); len(words) > 8 {
+			stop, _ := json.Marshal(string(words[at*len(words)/3 : at*len(words)/3+2]))
+			b := strings.Replace(bodies[0], `"max_tokens"`, `"stop":`+string(stop)+`,"max_tokens"`, 1)
+			_, m := post(t, plain, b)
+			bodies, want = append(bodies, b), append(want, m)
+		}
 	}
 	for _, dm := range drafts {
 		for _, c := range []struct {

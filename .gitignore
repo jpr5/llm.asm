@@ -10,6 +10,12 @@
 *.r1m
 *.sqlite*
 build/
+/gpu/bm/kernels/*/isa_ops.inc
+/gpu/bm/kernels/gfx10/k_attn.inc
+/gpu/bm/kernels/gfx10/k_attn_g.inc
+/gpu/bm/kernels/gfx10/k_norm.inc
+/gpu/bm/kernels/gfx1[02]/ops_pack.asm
+/gpu/bm/kernels/*/tests/isa_selftest.inc
 build-*/
 runs/
 models/

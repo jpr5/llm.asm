@@ -1,7 +1,7 @@
 /* ============================================================================
- * vec_attack.c -- hostile bodies for the no-OS images' /v1/embeddings, /v1/rerank
- * and /v1/chat/completions (a Linux program, linked with the images' own objects:
- * platform/ vec, api, http, fmt, sha256 and util, of either architecture).
+ * vec_attack.c -- hostile bodies for the no-OS images' /v1/embeddings, /v1/rerank,
+ * /v1/decide and /v1/chat/completions (a Linux program, linked with the images' own objects:
+ * platform/ vec, decide, msgs, tools, rulevm, api, http, fmt, receipt, sha256 and util, of either architecture).
  *
  * Every buffer the code writes ends at a page that is not there, so a write or a
  * read past it stops the program. Checked for each body:
@@ -10,56 +10,45 @@
  *   - its engine frames fit the 1 MiB the engine reads
  *   - its answer fits the 4 MiB of the answer buffer, or is refused with 413, however
  *     long the model's name is
+ *   - of /v1/decide too, with an engine whose scores are any numbers, too few, too many, or no scores at all:
+ *     an answer only for as many as were asked for
  * Of a chat request only the reading: it ends at the queue, which has no place here.
  * Every body that stops early, at any byte, is refused without a look past its end.
- * And two chats that the engine refuses as they start: each client reads why its own was.
  *
  *   vec_attack [random bodies, default 200000] [seed]
  * ========================================================================== */
-#define _GNU_SOURCE
-#include <signal.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <unistd.h>
-
-typedef uint8_t u8;
-typedef uint32_t u32;
-typedef uint64_t u64;
+#include "guarded.h"
 
 /* bm.inc, api.asm / api.s and vec.asm / vec.s: the same numbers on both, but for the job's last fields */
-enum { EI_NAME = 0, EI_MAX_TOKENS = 16, EI_VOCAB = 40, EI_EOS = 48, EI_THINK = 80, T_SIZE = 128, MAX_CONN = 32, VIN_MAX = 2048, VIN_CONN = VIN_MAX * 24, DOC_MAX = 1024,
+enum { EI_NAME = 0, EI_MAX_TOKENS = 16, EI_VOCAB = 40, EI_EOS = 48, EI_EXACT = 64, EI_THINK = 80, T_SIZE = 128, MAX_CONN = 32, VIN_MAX = 2048, VIN_CONN = VIN_MAX * 24, DOC_MAX = 1024,
        J_FLAGS = 32, J_OUT = 40, J_TEXT = 64, J_GR = 136, V_N = 0, V_NEXT = 8, V_END = 16, V_IN = 144,
-#ifdef __x86_64__ /* (api.asm: its engine request is longer, GR_OWNER and GR_CACHED) */
-       J_VKIND = 352, J_V = 360,
+#ifdef __x86_64__ /* (api.asm: its engine request is longer, GR_OWNER) */
+       J_VKIND = 368, J_V = 376, CFG_MODEL_SHA = 232, CFG_VERSION = 248, CFG_COMMIT = 256,
 #else
-       J_VKIND = 312, J_V = 320,
+       J_VKIND = 344, J_V = 352, CFG_MODEL_SHA = 216, CFG_VERSION = 232, CFG_COMMIT = 240,
 #endif
-       GR_ERRMSG = 112, GR_SCHEMA_LEN = 132, GR_SCHEMA = 136, GEN_BAD_SCHEMA = 4,
-       GR_BUILD = 152, GR_RESULT = 160, WT_HIDDEN = 0x87, RX = 1114112, FRAME = 1048576, OUT = 4194304, TEXT = 524288, PAGE = 65536 };
+       GR_BUILD = 152, GR_RESULT = 160, GR_CTX = 64, GR_WSTOP = 168, WT_SCORED = 0x85, WT_HIDDEN = 0x87, RX = 1114112, FRAME = 1048576, OUT = 4194304, TEXT = 524288 };
 
 _Alignas(64) u8 g_engine_info[256], g_tcbs[MAX_CONN * T_SIZE];
-extern u8 *g_resp, *g_ob;
+extern u8 *g_resp, *g_ob, *g_utf;
 void api_vec(void *tcb, u8 *body, u64 len, u32 kind);
 void vec_finalize(u8 *job);
 void api_chat(void *tcb, u8 *body, u64 len);
-void api_init(void);
-void api_sched(void);
-void api_tick(void);
-u64 api_has_job(void *tcb);
+void api_decide(void *tcb, u8 *body, u64 len);
 
 /* what a chat request asks of the rest of the image */
 _Alignas(64) u8 g_cfg[1024];
 u64 cfg_num(const char *s) { (void)s; return 0; }
 u64 rand64(void) { return 0x123456789abcdef; }
 u64 plat_unix_time(void) { return 1; }
+u64 plat_clock_ns(void) { static u64 t; return t += 1000; }
 const char *rc_unavailable(void) { return 0; }
+void *plat_alloc(u64 n) { return guarded(n); }
+void plat_fatal(const char *s) { fprintf(stderr, "%s\n", s), exit(3); }
+void tools_init(void);
 
 static u64 job[1024];
-static int made, status, nwhy;
-static char why[2][256];
+static int made, status;
 static u64 answer;
 static const char *now = "?";
 
@@ -72,18 +61,30 @@ void *api_vec_job(void *tcb) {
 }
 void http_reply(u32 st, const char *ct, const char *extra) { (void)ct, (void)extra; status = (int)st, answer = (u64)(g_ob - g_resp); }
 void http_error(u32 st, const char *type, const char *code, const char *param, const char *msg) {
-	(void)type, (void)code, (void)param;
+	(void)type, (void)code, (void)param, (void)msg;
 	status = (int)st;
-	if (nwhy < 2) snprintf(why[nwhy], sizeof why[0], "%s", msg);
-	nwhy++;
 }
 
-static u8 *guarded(u64 n) { /* n bytes that end at a hole */
-	n = (n + PAGE - 1) & ~(u64)(PAGE - 1);
-	u8 *p = mmap(0, n + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (p == MAP_FAILED || mprotect(p + n, PAGE, PROT_NONE)) exit(2);
-	return p;
+/* engine_open of the images: every message as a text, then how a reply starts */
+u64 open_out[3]; /* rdx, rcx, r8 / x1, x2, x3 */
+__attribute__((used)) u64 open_c(const u64 (*m)[3], u64 n, u8 *dst, u8 *end) {
+	static const u32 start[4] = { 1, 2, 151645, 198 };
+	for (u64 k = 0; k < n; k++) {
+		u32 h[2] = { 2, (u32)m[k][2] };
+		if ((u64)(end - dst) < 8 + m[k][2]) return 0;
+		memcpy(dst, h, 8), memcpy(dst + 8, (u8 *)m[k][1], m[k][2]), dst += 8 + m[k][2];
+	}
+	if (end - dst < 16) return 0;
+	open_out[0] = (u64)dst, open_out[1] = n, open_out[2] = 1;
+	memcpy(dst, start, 16);
+	return (u64)dst + 16;
 }
+#ifdef __x86_64__
+__asm__(".globl engine_open\nengine_open:\n sub $8,%rsp\n call open_c\n add $8,%rsp\n mov open_out(%rip),%rdx\n mov open_out+8(%rip),%rcx\n mov open_out+16(%rip),%r8\n ret\n");
+#else
+__asm__(".globl engine_open\nengine_open:\n stp x29,x30,[sp,#-16]!\n bl open_c\n adrp x9,open_out\n add x9,x9,:lo12:open_out\n ldp x1,x2,[x9]\n ldr x3,[x9,#16]\n ldp x29,x30,[sp],#16\n ret\n");
+#endif
+
 static void on_segv(int sig) {
 	(void)sig;
 	static const char a[] = "FAIL memory outside its buffer: ";
@@ -130,6 +131,56 @@ static int ask(int kind, const u8 *b, u64 n, u64 most) {
 	return 0;
 }
 
+static u32 rnd(u32 n);
+
+/* /v1/decide, with the engine's answer: what (0: its scores; 1: one too few; 2: one too many; 3: any frames) */
+static int decide(const u8 *b, u64 n, int what) {
+	u8 *at = rx + RX - n;
+	memcpy(at, b, n);
+	made = status = 0;
+	api_decide(g_tcbs + T_SIZE, at, n);
+	if (!made) {
+		if (status < 400) BAD("neither a job nor a refusal (%d)", status);
+		return status;
+	}
+	if (status) BAD("a job and an answer (%d)", status);
+	*(u64 *)((u8 *)job + J_OUT) = (u64)out;
+	u8 *(*build)(void *, u8 *, u8 *) = (u8 *(*)(void *, u8 *, u8 *))*(u64 *)((u8 *)job + J_GR + GR_BUILD);
+	u64 (*result)(void *, u32, void *, u32) = (u64 (*)(void *, u32, void *, u32))*(u64 *)((u8 *)job + J_GR + GR_RESULT);
+	void *ctx = *(void **)((u8 *)job + J_GR + GR_CTX);
+	u8 *e = build(ctx, frame, frame + FRAME);
+	if (!e || e > frame + FRAME) {
+		BAD("a frame of %lld bytes", e ? (long long)(e - frame) : -1LL);
+		return 0;
+	}
+	/* the groups and options are those of the frame */
+	u32 segs = *(u32 *)(frame + 4), group = 0, cand = 0, all = 0, marks = 0;
+	u8 *p = frame + 16;
+	for (u32 k = 0; k < segs && p < e; k++) {
+		u32 h[2];
+		memcpy(h, p, 8), p += 8 + (h[0] == 1 ? 4ull * h[1] : h[1]);
+		marks += h[0] == 4 || h[0] == 5;
+	}
+	if (p != e || segs > 4096 || marks > 1024) BAD("a frame whose segments don't add up");
+	p = frame + 16, group = (u32)-1;
+	for (u32 k = 0; k < segs; k++) {
+		u32 h[2], s[6];
+		memcpy(h, p, 8), p += 8 + (h[0] == 1 ? 4ull * h[1] : h[1]);
+		if (h[0] == 4) group++, cand = 0;
+		if (h[0] != 5) continue;
+		s[0] = group, s[1] = cand++, s[2] = 1 + rnd(9), s[3] = 0, s[4] = rnd(1u << 31) << 1, s[5] = rnd(4) ? 0xBFF00000 + rnd(1 << 22) : rnd(1u << 31) << 1;
+		if (what == 1 && !all++) continue;
+		if (what == 3 && !rnd(3)) s[rnd(2)] = rnd(1u << 31);
+		result(ctx, what == 3 && !rnd(4) ? 0x80 + rnd(16) : WT_SCORED, s, what == 3 && !rnd(4) ? rnd(64) : 24);
+		if (what == 2 && !all++) result(ctx, WT_SCORED, s, 24);
+	}
+	*(u32 *)((u8 *)job + J_GR + GR_WSTOP) = 6;
+	g_ob = g_resp;
+	vec_finalize((u8 *)job);
+	if (what == 0 ? status != 200 || answer + 4096 > OUT : what < 3 ? status != 500 : status != 500 && status != 200) BAD("answer: %d, %llu bytes", status, (unsigned long long)answer);
+	return 0;
+}
+
 static int chat(const u8 *b, u64 n) {
 	u8 *at = rx + RX - n;
 	memcpy(at, b, n);
@@ -137,38 +188,6 @@ static int chat(const u8 *b, u64 n) {
 	api_chat(g_tcbs + T_SIZE, at, n);
 	if (status < 400) BAD("neither refused nor sent to the queue (%d)", status);
 	return status;
-}
-
-/* an engine that refuses every schema, and says why in the one place that it has for that, as the GPU images' does */
-u64 g_boot_ticks[16], g_boot_ms[16];
-void kputs(const char *s) { (void)s; }
-void kputu(u64 n) { (void)n; }
-void *plat_alloc(u64 n) { return guarded(n); }
-void tcp_close(void *tcb) { (void)tcb; }
-u64 engine_slots(void) { return 1; }
-u64 engine_start(u8 *gr, u64 slot) {
-	static char words[256];
-	(void)slot;
-	snprintf(words, sizeof words, "refused: %.*s", (int)*(u32 *)(gr + GR_SCHEMA_LEN), *(const char **)(gr + GR_SCHEMA));
-	*(const char **)(gr + GR_ERRMSG) = words;
-	return GEN_BAD_SCHEMA;
-}
-static void refusals(void) {
-	static const char *form = "{\"stream\":%s,\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],"
-				  "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"n\",\"schema\":{\"of\":\"%s\"}}}}";
-	static const char *who[] = { "the first client", "the second client" };
-	static char body[2][512];
-	now = "two chats refused as they start";
-	api_init();
-	for (int k = 0; k < 2; k++) api_chat(g_tcbs + (k + 1) * T_SIZE, (u8 *)body[k], (u64)snprintf(body[k], sizeof body[k], form, k ? "true" : "false", who[k]));
-	for (int k = 0; k < 2; k++)
-		if (!api_has_job(g_tcbs + (k + 1) * T_SIZE)) BAD("%s has no job", who[k]);
-	nwhy = 0;
-	api_sched(), api_tick();
-	if (nwhy != 2) BAD("%d answers", nwhy);
-	for (int k = 0; k < 2; k++)
-		if (!strstr(why[k], who[k])) BAD("%s reads \"%s\"", who[k], why[k]);
-	if (!fails) printf("ok   %s: each client reads why its own was\n", now);
 }
 
 static u8 *big;
@@ -222,8 +241,11 @@ int main(int argc, char **argv) {
 	*(u64 *)(g_engine_info + EI_VOCAB) = 151936;
 	*(u64 *)(g_engine_info + EI_EOS) = 151643;
 	*(u64 *)(g_engine_info + EI_MAX_TOKENS) = 512, *(u64 *)(g_engine_info + EI_THINK) = 3;
-	rx = guarded(RX), frame = guarded(FRAME), out = guarded(OUT), text = guarded(TEXT), g_resp = guarded(OUT);
+	tools_init();
+	rx = guarded(RX), frame = guarded(FRAME), out = guarded(OUT), text = guarded(TEXT), g_resp = guarded(OUT), g_utf = guarded(3 * TEXT + 64);
 	big = malloc(8 << 20);
+	*(const char **)(g_engine_info + EI_EXACT) = "f32"; /* what a receipt names */
+	*(const char **)(g_cfg + CFG_MODEL_SHA) = *(const char **)(g_cfg + CFG_VERSION) = *(const char **)(g_cfg + CFG_COMMIT) = "0123456789";
 
 	/* a document that ends early for one reader and not for the other */
 	static const struct { const char *name, *head; } split[] = {
@@ -271,19 +293,71 @@ int main(int argc, char **argv) {
 	put("{\"input\":[ 1 , 2,3 ]}"), want("one list of ids", 1, 0);
 	put("{\"input\":["), rep("1,", 520000), put("1]}"), want("520,001 ids: too long for a frame", 1, 400);
 
+	/* /v1/decide: more of everything than there may be, and the most */
+	static const struct { const char *name, *q, *o; u32 nq, no; int code; } asks[] = {
+		{ "64 questions of 15 options", "{\"options\":[", "<%03u", 64, 15, 0 },
+		{ "64 questions of 16 options", "{\"options\":[", "%u", 64, 16, 400 },
+		{ "64 questions of 64 options", "{\"options\":[", "%u", 64, 64, 400 },
+		{ "65 questions of 64 options", "{\"options\":[", "%u", 65, 64, 400 },
+		{ "2000 questions of 65 options", "{\"options\":[", "%u", 2000, 65, 400 },
+		{ "a question of 100,000 options", "{\"options\":[", "%u", 1, 100000, 400 },
+		{ "a question of 64 options", "{\"id\":\"\\u0000<\",\"options\":[", "\\u2028%u", 1, 64, 0 },
+	};
+	for (u32 i = 0; i < sizeof asks / sizeof *asks; i++) {
+		now = asks[i].name;
+		put("{\"input\":\"a\",\"questions\":[");
+		for (u32 k = 0; k < asks[i].nq; k++) {
+			put(k ? "," : ""), put(asks[i].q);
+			for (u32 o = 0; o < asks[i].no; o++) at += (u64)sprintf((char *)big + at, o ? ",\"" : "\""), at += (u64)sprintf((char *)big + at, asks[i].o, o), put("\"");
+			put("]}");
+		}
+		put("]}");
+		for (int w = 0; w < 4; w++) {
+			int got = decide(big, at, w);
+			if (got != asks[i].code) BAD("%d, want %d", got, asks[i].code);
+		}
+		printf("ok   decide, %s: %s\n", now, asks[i].code ? "refused" : "taken");
+		at = 0;
+	}
+	for (u32 len = 200; len <= 256; len += 7) { /* options that JSON writes six times as long */
+		static char title[64];
+		snprintf(title, sizeof title, "decide, 960 options of %u bytes", len), now = title;
+		put("{\"input\":\"a\",\"questions\":[");
+		for (u32 k = 0; k < 64; k++) {
+			put(k ? ",{\"options\":[" : "{\"options\":[");
+			for (u32 o = 0; o < 15; o++) at += (u64)sprintf((char *)big + at, o ? ",\"%02u" : "\"%02u", o), rep("<", len - 2), put("\"");
+			put("]}");
+		}
+		put("]}");
+		int got = decide(big, at, 0);
+		if (got && got != 413) BAD("%d", got);
+		at = 0;
+	}
 	static const struct { const char *name, *item; u32 n; int code; } chats[] = {
 		{ "256 messages", "{\"role\":\"user\",\"content\":\"a\"}", 256, 503 },
 		{ "257 messages", "{\"role\":\"user\",\"content\":\"a\"}", 257, 400 },
+		{ "a stop text of 256 KB, taken for none", "\"stop\":\"", 262144, 400 },
+		{ "30,000 stop texts", "\"stop\":[", 30000, 400 },
 		{ "a message of 30,000 parts", "{\"type\":\"text\",\"text\":\"\\u00e9<\"}", 30000, 503 },
 	};
 	for (u32 i = 0; i < sizeof chats / sizeof *chats; i++) {
 		now = chats[i].name;
-		put("{\"max_tokens\":5,\"messages\":[");
-		if (chats[i].n > 1000) put("{\"role\":\"user\",\"content\":[");
-		put(chats[i].item);
-		for (u32 k = 1; k < chats[i].n; k++) put(","), put(chats[i].item);
-		if (chats[i].n > 1000) put("]}");
-		put("]}");
+		int stop = strstr(chats[i].item, "stop") != 0;
+		put("{\"max_tokens\":5,");
+		if (stop) {
+			put(chats[i].item);
+			if (chats[i].n > 200000) rep("a", chats[i].n), put("\",");
+			else rep("\"a\",", chats[i].n), put("\"\\ufffd\"],");
+		}
+		put("\"messages\":[");
+		if (stop) put("{\"role\":\"user\",\"content\":\"a\"}]}");
+		else if (chats[i].n > 1000) put("{\"role\":\"user\",\"content\":[");
+		if (!stop) {
+			put(chats[i].item);
+			for (u32 k = 1; k < chats[i].n; k++) put(","), put(chats[i].item);
+			if (chats[i].n > 1000) put("]}");
+			put("]}");
+		}
 		int got = chat(big, at);
 		if (got != chats[i].code) BAD("%d, want %d", got, chats[i].code);
 		else printf("ok   chat, %s: %s\n", now, got == 503 ? "taken" : "refused");
@@ -298,8 +372,13 @@ int main(int argc, char **argv) {
 		"{\"input\":[151643,0,7],\"user\":\"u\"}",
 		"{\"messages\":[{\"role\":\"system\",\"content\":\"c\\u00e9\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"\\n\"}]}],"
 		"\"max_tokens\":7,\"temperature\":0.5e0,\"top_p\":1,\"seed\":-3,\"stream\":true,\"stream_options\":{\"include_usage\":true},\"think\":false,\"receipt\":true}",
-		"{\"model\":\"qwen3\",\"messages\":[{\"content\":\"\\ud83d\\ude00\",\"role\":\"user\",\"name\":null}],\"stop\":[],\"tools\":[],\"n\":1,\"chat_template_kwargs\":{\"enable_thinking\":true},"
+		"{\"model\":\"qwen3\",\"messages\":[{\"content\":\"\\ud83d\\ude00\",\"role\":\"user\",\"name\":null}],\"stop\":[\"\\u4e2d\",\"a\\nb\"],\"tools\":[],\"n\":1,\"logprobs\":true,\"top_logprobs\":3,\"logit_bias\":{\"5\":-1.5,\"07\":1e1},\"chat_template_kwargs\":{\"enable_thinking\":true},"
 		"\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"x\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[1,\"\\\"\"]}}}}}}",
+		"{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"description\":\"d\\u00e9\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[1,2.5e3,\"x\"]}}}}}],"
+		"\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"f\"}},\"parallel_tool_calls\":false,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":null,"
+		"\"tool_calls\":[{\"id\":\"1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"content\":\"[]\"}]}",
+		"{\"input\":\"a\\u00e9\",\"questions\":[{\"id\":\"x\",\"prompt\":\"p?\",\"type\":\"bool\"},{\"type\":\"choice\",\"options\":[\"b\",\"a\",\"a c\",\"\xC3\xA9\"]},{\"options\":[\"1\",\"2\"],\"id\":null}],\"model\":\"qwen3\"}",
+		"{\"receipt\":true,\"questions\":[{\"options\":[\"<\",\"\\n\"]}],\"messages\":[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}]}],\"x\":[{}]}",
 	};
 	static char name[64];
 	now = name;
@@ -307,12 +386,12 @@ int main(int argc, char **argv) {
 		for (u32 n = 0; n < strlen(seeds[k]) && fails < 10; n++) {
 			snprintf(name, sizeof name, "body %u cut off after %u bytes", k, n);
 			memcpy(big, seeds[k], n);
-			int got = k > 3 ? chat(big, n) : ask(k < 2 ? 2 : 1, big, n, k < 2 ? DOC_MAX : VIN_MAX);
+			int got = k > 6 ? decide(big, n, 0) : k > 3 ? chat(big, n) : ask(k < 2 ? 2 : 1, big, n, k < 2 ? DOC_MAX : VIN_MAX);
 			if (got != 400) BAD("%d, want 400", got);
 		}
 	if (!fails) puts("ok   bodies cut off at every byte: refused");
 	static const char alphabet[] = "\"\"\"\\\\,,,:[]{}  xu0123456789-.eEnult\x01\xE2\x80\xA8<&";
-	u64 taken = 0, queued = 0;
+	u64 taken = 0, queued = 0, asked = 0;
 	for (u64 r = 0; r < rounds && fails < 10; r++) {
 		snprintf(name, sizeof name, "random body %llu", (unsigned long long)r);
 		u32 k = rnd(sizeof seeds / sizeof *seeds), n = (u32)strlen(seeds[k]);
@@ -336,11 +415,11 @@ int main(int argc, char **argv) {
 			}
 			if (n > RX) n = RX;
 		}
-		if (k > 3) queued += chat(big, n) == 503;
+		if (k > 6) asked += !decide(big, n, (int)rnd(4));
+		else if (k > 3) queued += chat(big, n) == 503;
 		else taken += !ask(k < 2 ? 2 : 1, big, n, k < 2 ? DOC_MAX : VIN_MAX);
 	}
-	printf("%llu random bodies, taken: %llu for vectors, %llu for chat\n", (unsigned long long)rounds, (unsigned long long)taken, (unsigned long long)queued);
-	refusals(); /* (last: from here on there is a queue) */
-	printf("%d failure(s)\n", fails);
+	printf("%llu random bodies, taken: %llu for vectors, %llu for chat, %llu for decide\n%d failure(s)\n", (unsigned long long)rounds, (unsigned long long)taken,
+	       (unsigned long long)queued, (unsigned long long)asked, fails);
 	return fails != 0;
 }

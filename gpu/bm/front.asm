@@ -23,7 +23,7 @@ default rel
 
 %define BUF_BYTES       (2300 << 10)    ; a conversation's segments (chat_render): a request's body and more
 
-extern gguf_load, tok_encode_bpe, tok_build_chat_prompt
+extern gguf_load, g_tpl_seen, tok_encode_bpe, tok_build_chat_prompt
 extern plat_alloc, plat_unix_time
 %if ARCH_GG
 extern arch_reset, g_tok_tpl, g_tpl_seq, g_tpl_force, tpl_date
@@ -53,11 +53,12 @@ global g_ctx, sys_write_all, str_len
 
 section .text
 ; ---------------------------------------------------------------------------
-; fe_init(rdi = GGUF, rsi = bytes) -> rax 0, or a line that says why not, and
+; fe_init(rdi = GGUF, rsi = bytes, rdx = g_tpl_seen) -> rax 0, or a line that says why not, and
 ; rdx 1 when memory ran out on the way (0: the file itself is the reason)
 ; ---------------------------------------------------------------------------
 fe_init:
     push rbx
+    mov [rel g_tpl_seen],rdx
     push r12
     push r13
     mov r12,rdi
@@ -144,8 +145,11 @@ fe_init:
     cmp ecx,8
     jb .ids
     cmp qword [rel g_q4_on],0
-    je .kind
+    je .v3
     mov dword [r9+FI_KIND],18
+    jmp .kind
+.v3:
+    mov dword [r9+FI_V3],1
 .kind:
     lea rdi,[rel ready]
     call fe_ready                       ; the template's ids, for fe_chat
@@ -156,6 +160,9 @@ fe_init:
     jne .program
     lea rax,[rel qids]                  ; Qwen3.5's: the eight ids, "system" as text
     mov rcx,[rel g_ctx+CTX_TPL_THINK_NL]
+    mov edx,2                           ; 5, Qwen3-Coder-Next: Qwen3-Next's
+    cmp ecx,5
+    cmove ecx,edx
     cmp ecx,3                           ; 3 and 4: the programs 19 and 20
     jae .keeps
     mov edx,CRF_OPENS                   ; 1
@@ -348,7 +355,7 @@ fe_ready:
 
 ; ---------------------------------------------------------------------------
 ; fe_chat(rdi = messages, rsi = count, rdx = ids out, rcx = room, r8 = think | FCF_ANSWER,
-; r9d = day, 0: today)
+; r9d = day, 0: today), or with FCF_TOOLS rdi = the request's functions (TL_*), rsi = tools_render
 ; -> rax ids, -1: they do not fit, -2: refused, rdx = why. chat_render's
 ; segments, encoded as the worker does a frame's. Starts fe_reply's state, and
 ; FI_DAY is the date in the prompt (0: it has none).
@@ -364,6 +371,7 @@ fe_chat:
     mov [rbx+CR_NMSG],rsi
     mov r13,rdx
     mov r14,rcx
+    mov ebp,r8d
     xor eax,eax
     test r8d,1
     mov ecx,CRF_THINK
@@ -396,8 +404,23 @@ fe_chat:
     mov [rbx+CR_OUT],rax
     add rax,BUF_BYTES
     mov [rbx+CR_END],rax
+    test ebp,FCF_TOOLS
+    jz .plain
+    mov rdi,rbx                         ; the rules' prompt, or the messages for this one's
+    mov rsi,[rbx+CR_MSGS]
+    mov rax,[rbx+CR_NMSG]
+    xor edx,edx
+%ifdef QWEN35
+    cmp dword [rbx+CR_KIND],18
+    cmovne edx,[rel g_ctx+CTX_TPL_THINK_NL]
+%endif
+    call rax
+    cmp rax,1
+    jne .rendered
+.plain:
     mov rdi,rbx
     call chat_render
+.rendered:
     mov rdx,[rbx+CR_WHY]
     test rax,rax
     jz .long
@@ -428,11 +451,79 @@ fe_chat:
 .text:
     mov rdi,rbx
     add rbx,rsi
+    cmp eax,7
+    je .named
+    ja .quoted
     call fe_encode
     test rax,rax
     js .long
     add r12,rax
     jmp .seg
+.named:                                 ; one token, by its text
+    test rcx,rcx
+    jz .long
+    call pick_named
+    test rax,rax
+    js .no_token
+    mov [r13+r12*4],eax
+    inc r12
+    jmp .seg
+.quoted:                                ; a token's text, 0xFF, and a text in which every other 0xFF is that token
+    push rbx                            ; (its end)
+    push rdi
+    call .mark
+    mov rsi,rdi
+    pop rdi
+    sub rsi,rdi
+    lea rax,[rdi+rsi+1]
+    push rax                            ; (the next piece)
+    call pick_named
+    test rax,rax
+    js .q_none
+    push rax                            ; (the token)
+    sub rsp,8
+.q: mov rdi,[rsp+16]
+    mov rbx,[rsp+24]
+    call .mark
+    mov rsi,rdi
+    xchg rdi,[rsp+16]
+    sub rsi,rdi
+    lea rdx,[r13+r12*4]
+    mov rcx,r14
+    sub rcx,r12
+    call fe_encode
+    test rax,rax
+    js .q_long
+    add r12,rax
+    cmp [rsp+16],rbx
+    jae .q_end
+    cmp r12,r14
+    jae .q_long
+    mov eax,[rsp+8]
+    mov [r13+r12*4],eax
+    inc r12
+    inc qword [rsp+16]
+    jmp .q
+.q_end:
+    add rsp,32
+    jmp .seg
+.q_long:
+    add rsp,32
+    jmp .long
+.q_none:
+    add rsp,16
+.no_token:
+    lea rdx,[rel s_no_token]
+    jmp .refused
+.mark:                                  ; rdi -> the next 0xFF from there, or rbx
+    cmp rdi,rbx
+    jae .mark_r
+    cmp byte [rdi],0xFF
+    je .mark_r
+    inc rdi
+    jmp .mark
+.mark_r:
+    ret
 .done:
     mov rax,r12
     jmp .r
@@ -446,6 +537,48 @@ fe_chat:
     pop r12
     pop rbp
     pop rbx
+    ret
+
+; fe_open(rdi = messages, rsi = count, rdx = segments out, rcx = the end of that room, r8d = day) -> rax = the end of
+; the segments, with thinking off and the last message, a user's, left open; rdx = where what closes it and starts the
+; reply begins, ecx = the segments before, r8d = and of that part. rax = 0: they do not fit; -1: refused, rdx = why.
+; Beside a running reply: what fe_reply reads stays.
+fe_open:
+    push rbx
+    lea rbx,[rel cr]
+    mov [rbx+CR_MSGS],rdi
+    mov [rbx+CR_NMSG],rsi
+    mov [rbx+CR_OUT],rdx
+    mov [rbx+CR_END],rcx
+    mov eax,[rbx+CR_KIND]
+    mov ecx,CRF_SPLIT                   ; Muse Glimmer, Inkling 2: the answer's message is open
+    mov edx,CRF_SPLIT|CRF_ANSWER        ; (server/archtmpl.go OpenPrompt)
+    lea esi,[rax-21]
+    cmp esi,2
+    cmovb ecx,edx
+    or ecx,[rel tpl_flags]
+    mov [rbx+CR_FLAGS],rcx
+%if ARCH_GG
+    mov [rel day],r8d
+    cmp eax,13                          ; gpt-oss, Muse Glimmer: the prompt has the date
+    je .date
+    cmp eax,21
+    jne .render
+.date:
+    call tpl_date
+    mov [rbx+CR_DATE],rax
+.render:
+%endif
+    mov rdi,rbx
+    call chat_render
+    mov rdx,[rbx+CR_WHY]
+    test rax,rax
+    js .r
+    mov rdx,[rbx+CR_SPLIT]
+    mov rcx,[rbx+CR_SPLITN]
+    mov r8,[rbx+CR_SEGS]
+    sub r8,rcx
+.r: pop rbx
     ret
 
 ; fe_reply(rsi = bytes, rdx = length, ecx = token id) -> rsi, rdx: that token of
@@ -600,13 +733,14 @@ section .rodata
 s_not_v3:       db "error: not a GGUF file (version 3)", 10, 0
 s_not_ours:     db "error: not a model this front end reads", 10, 0
 s_mem:          db "error: not enough memory for the tokenizer", 10, 0
+s_no_token:     db "token id out of range", 0
 
 section .data
 align 8
 gguf_ops:       dq gguf_read, gguf_alloc, gguf_free
 FE_NAME:
     dq fe_init, fe_encode, fe_piece, fe_user, fe_chat, fe_ready, info, fe_reply
-    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs, fe_told, pick_named
+    dq fe_fields, fe_grammar, fe_begin, fe_pick, fe_logprobs, fe_told, pick_named, fe_open
 align 4
 qids:                                   ; Qwen3's (server/template.go); the Qwen3.5
 %ifdef QWEN35                           ; build's from the file, "system" as text

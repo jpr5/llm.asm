@@ -2728,6 +2728,13 @@ gg_parse:
     mov     rsi, rdx
     call    gg_tpl_sniff                ; what the template is (llama / qwen2 files)
     mov     [rel gg_tplk], rax          ; (nemotron_h: its BOS, .kv_done)
+    mov     rax, [rel g_tpl_seen]
+    test    rax, rax
+    jz      .tpl_seen
+    mov     rdi, r13
+    mov     rsi, r14
+    call    rax
+.tpl_seen:
 %ifdef QWEN35
     cmp     qword [rel gg_next], 0      ; qwen3next: ChatML that opens no think block
     je      .tpl_kind                   ; (Instruct, Coder); a thinking template is
@@ -2736,8 +2743,14 @@ gg_parse:
     lea     rdx, [rel gg_s_think]
     call    gg_find
     test    eax, eax
-    jz      .tpl_kind
+    jz      .tpl_calls
     mov     qword [rel gg_tplk], 0
+.tpl_calls:
+    mov     rdi, r13                    ; and Coder writes a call's arguments one by one
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_function]
+    call    gg_find
+    mov     [rel g_tpl_calls], rax
 .tpl_kind:
 %endif
     mov     rdi, r13
@@ -11906,6 +11919,7 @@ gg_s_qwen3next: db "qwen3next"
 gg_s_qwen3moe:  db "qwen3moe"
 gg_s_qwen4exp:  db "qwen4exp"
 gg_s_think:     db 7, "<think>"
+gg_s_function:  db 10, "<function="
 %else
 gg_s_gemma4:    db "gemma4"
 gg_s_muse:      db "muse-glimmer."
@@ -12186,6 +12200,8 @@ gg_g_logit:     resd 1
 gg_p3:          resq 3                  ; phi3: rope.dimension_count, attn_factor (f32 bits), original_context_length; 0: absent
 gg_yarn:        resq 3                  ; qwen3: 1 rope.scaling.type yarn, factor (f32 bits), original_context_length
 gg_tplf2:       resd 2                  ; HDR_FLAG2_* of the chat template
+global g_tpl_calls, g_tpl_seen
+g_tpl_calls:    resq 1                  ; qwen3next: 1 if its calls are Qwen3-Coder's (READY says so)
 gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
 gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
 gg_x_ropeff:    resq 1
@@ -12318,6 +12334,7 @@ g_gg_hd:        resq 1                  ; the head width
 g_gg_kv1:       resq 1
 g_gg_row:       resq 1
 gg_zero_end:
+g_tpl_seen:     resq 1                  ; 0, or whom the file's chat template is shown to: (rdi = text, rsi = bytes), any stack
 
 section .bss
 alignb 8

@@ -1,4 +1,6 @@
 name: Models
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
 # The model-family suites on small generated files (Phi-4-mini, Granite 4,
 # Gemma 4, Muse Glimmer, gpt-oss, the MoE files, SentencePiece, the pre-tokenizers) and the
@@ -42,17 +44,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-models
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-records
-          path: needed/
-          retention-days: 2
+      - uses: ./.github/actions/records
+        with: { of: models }
+  # (Granite, Gemma and gpt-oss on the x86 engine: `cross` runs the same tests of the same builds, beside the ARM64 ones)
   x86:
     name: model suites (x86)
     needs: records
@@ -63,7 +57,7 @@ jobs:
       - uses: ./.github/actions/test
         with:
           job: x86
-          make: test-phi3-x86 test-granite-x86 test-gemma-x86 test-muse-x86 test-gptoss-x86 test-inkling-x86 test-spm-x86 test-pretok-x86 test-cpu-line
+          make: test-phi3-x86 test-muse-x86 test-inkling-x86 test-spm-x86 test-pretok-x86 test-cpu-line
           packages: nasm python3-numpy python3-jinja2 python3-pip binutils-aarch64-linux-gnu qemu-user
           before: pip3 install --user --break-system-packages tokenizers==0.23.3
 
@@ -95,8 +89,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # (Qwen4's files in two halves: aarch64/tests/qwen4_same.py --part)
-        models: [test-qwen4-cross QWEN4_CROSS_PART=1/2, test-qwen4-cross QWEN4_CROSS_PART=2/2, test-moe-cross]
+        # (Qwen4's files in quarters: aarch64/tests/qwen4_same.py --part)
+        models: [test-qwen4-cross QWEN4_CROSS_PART=1/4, test-qwen4-cross QWEN4_CROSS_PART=2/4, test-qwen4-cross QWEN4_CROSS_PART=3/4, test-qwen4-cross QWEN4_CROSS_PART=4/4, test-moe-cross]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/test
@@ -128,14 +122,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          pattern: "{needed-records,reads-*}"
-          path: got
-      - run: python3 scripts/ci/needed/needed.py merge needed got
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-v2-models
-          path: needed/
-          retention-days: 14
+      - uses: ./.github/actions/record
+        with: { of: models }

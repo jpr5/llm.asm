@@ -1049,7 +1049,7 @@ q8f_amx_prep:
 ; +24 row stride, +32 rows left, +40 token group, +48 tokens in it, +56 nb,
 ; +64 nb of whole groups (4 * (K / 128)), +72 block chunk start, +80 scale
 ; area of row 0, +88 out stride, +96 configured m, +104 blocks in the chunk
-q8f_amx_range:
+%macro QA_RANGE 1                       ; 1: q5f_amx_range (matmul.asm), 0: q8f_amx_range
     push    rbx
     push    rbp
     push    r12
@@ -1057,7 +1057,11 @@ q8f_amx_range:
     push    r14
     push    r15
     mov     rbp, rsp
+%if %1
+    sub     rsp, QA_FRAME + 4096 + 64
+%else
     sub     rsp, QA_FRAME + 64
+%endif
     and     rsp, -64
     mov     rax, r9
     sub     rax, r8
@@ -1072,13 +1076,22 @@ q8f_amx_range:
     shl     rax, 2
     mov     [rsp + QA_LOC + 64], rax
     mov     rax, rcx
+%if %1
+    shr     rax, 5
+    imul    rax, rax, 20
+    mov     [rsp + QA_LOC + 112], rax   ; scales of a row (Q5_0 rows)
+    mov     rax, rcx
+    shr     rax, 5
+    imul    rax, rax, 22
+%else
     shr     rax, 3
     cmp     dword [rel g_fp16_scales], 0
     je      .st
     shr     rax, 1
 .st:
     add     rax, rcx
-    mov     [rsp + QA_LOC + 24], rax
+%endif
+    mov     [rsp + QA_LOC + 24], rax    ; row stride
     lea     rdx, [rdx + r8*4]
     mov     [rsp + QA_LOC + 16], rdx
     imul    r8, rax
@@ -1169,23 +1182,52 @@ q8f_amx_range:
     dec     edx
     kmovw   k2, edx
     mov     rsi, [rsp + QA_LOC + 0]
+%if %1
+    add     rsi, [rsp + QA_LOC + 112]   ; scale area of row 0
+%else
     add     rsi, r15                    ; scale area of row 0
+%endif
     xor     edi, edi                    ; row
     lea     r8, [rsp + QA_SW]
 .cv:
+%if !(%1)
     cmp     dword [rel g_fp16_scales], 0
     je      .cv32
+%endif
     vcvtph2ps zmm0{k2}{z}, [rsi + rax*2]
+%if !(%1)
     jmp     .cvs
 .cv32:
     vmovups zmm0{k2}{z}, [rsi + rax*4]
 .cvs:
+%endif
     vmovaps [r8], zmm0
     add     r8, 64
     add     rsi, [rsp + QA_LOC + 24]
     inc     rdi
     cmp     rdi, [rsp + QA_LOC + 8]
     jb      .cv
+%if %1
+    ; the chunk's blocks of the m rows, q - 16, into the staging (256 B a row)
+    mov     [rsp + QA_LOC + 120], rcx
+    Q5_CONSTS512
+    mov     r14, [rsp + QA_LOC + 8]
+    mov     rdi, [rsp + QA_LOC + 0]
+    lea     rbx, [rsp + QA_ST]
+.dec:
+    mov     rsi, rbx
+    mov     rdx, [rsp + QA_LOC + 72]
+    mov     rcx, rdx
+    add     rcx, [rsp + QA_LOC + 120]
+    mov     r8, [rsp + QA_LOC + 56]
+    call    q5p_dec_512
+    add     rdi, [rsp + QA_LOC + 24]
+    add     rbx, 256
+    dec     r14
+    jnz     .dec
+    mov     rax, [rsp + QA_LOC + 72]
+    mov     rcx, [rsp + QA_LOC + 120]
+%endif
     ; a chunk of whole 128-byte groups only: 4 C tiles at a time, then per
     ; row its F0..F3 in registers over the chunk's blocks
     lea     rbx, [rax + rcx]            ; chunk end
@@ -1193,7 +1235,11 @@ q8f_amx_range:
     ja      .slow
     mov     [rsp + QA_LOC + 104], rcx   ; blocks in the chunk (a multiple of 4)
     mov     r14, rax                    ; b
+%if %1
+    mov     r10d, 256                   ; A stride (the staging)
+%else
     mov     r10, [rsp + QA_LOC + 24]    ; A stride
+%endif
     mov     r11d, 64
     lea     rdi, [rsp + QA_C]           ; C store of the block
 .t4:
@@ -1209,8 +1255,15 @@ q8f_amx_range:
 %assign qa_tb 6 + (qa_q & 1)
     lea     rax, [r14 + qa_q]
     mov     rsi, rax
+%if %1
+    sub     rax, [rsp + QA_LOC + 72]
+%endif
     shl     rax, 5
+%if %1
+    lea     rax, [rsp + QA_ST + rax]
+%else
     add     rax, [rsp + QA_LOC + 0]
+%endif
     tileloadd tmm%[qa_ta], [rax + r10]
     shl     rsi, 9
     add     rsi, r12
@@ -1284,15 +1337,26 @@ q8f_amx_range:
     ; blocks of the chunk
     mov     r14, rax                    ; b
     lea     rbx, [rax + rcx]            ; chunk end
+%if %1
+    mov     r10d, 256                   ; A stride (the staging)
+%else
     mov     r10, [rsp + QA_LOC + 24]    ; A stride
+%endif
     mov     r11d, 64
 .blk:
     cmp     r14, rbx
     jae     .chunk_next
     tilezero tmm0
     mov     rax, r14
+%if %1
+    sub     rax, [rsp + QA_LOC + 72]
+%endif
     shl     rax, 5
+%if %1
+    lea     rax, [rsp + QA_ST + rax]
+%else
     add     rax, [rsp + QA_LOC + 0]
+%endif
     tileloadd tmm4, [rax + r10]
     mov     rax, r14
     shl     rax, 9
@@ -1396,3 +1460,6 @@ q8f_amx_range:
     pop     rbp
     pop     rbx
     ret
+%endmacro
+q8f_amx_range:
+    QA_RANGE 0

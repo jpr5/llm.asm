@@ -424,6 +424,12 @@ write_f64_2dp:
         ret
         .size write_f64_2dp, . - write_f64_2dp
 
+// where a call ends to a part that this build is without (scripts/asm_split.py --cut); the no-OS
+// images have their own (platform/kernel.s)
+        .weak   tie_absent
+tie_absent:
+        brk     #0x7E1
+
         .section .rodata
         .balign 16
 .Lsc_d:

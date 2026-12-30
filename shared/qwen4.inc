@@ -729,6 +729,7 @@ q4_need:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group
+    ud2
 .ok:
     pop     rbx
     ret

@@ -19,7 +19,7 @@ func TestSlotsAuto(t *testing.T) {
 		slots             int
 	}{
 		{"/tie-gpu", "auto", "auto", 4}, {"/tie-gpu", "8", "8", 8}, {"/tie-gpu", "4", "4", 4}, {"/tie-gpu", "1", "", 1},
-		{"/asm-llm", "auto", "4", 4}, {"/asm-llm", "8", "8", 8},
+		{"/asm-llm", "auto", "4", 4}, {"/asm-llm", "8", "8", 8}, {"/asm-llm", "1", "1", 1}, // (it says only then that it keeps prompts)
 	} {
 		cfg, err := parse(c.engine, c.set)
 		if err != nil {

@@ -1,4 +1,6 @@
 name: Worker
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
 # The worker protocol suites (aarch64/tests/worker_test.py, every group) on
 # both engines, the exporter test, and receipts end to end (make test-receipt-*; the
@@ -40,17 +42,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-worker
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-records
-          path: needed/
-          retention-days: 2
+      - uses: ./.github/actions/records
+        with: { of: worker }
   x86:
     name: worker suites (x86)
     needs: records
@@ -61,7 +54,7 @@ jobs:
       - uses: ./.github/actions/test
         with:
           job: x86
-          make: test-worker-x86 test-q35-worker-x86 test-qwen4-ready-x86 test-receipt-x86
+          make: test-worker-x86 test-qwen4-ready-x86
           packages: nasm python3-numpy binutils-aarch64-linux-gnu qemu-user
           go: true
       - uses: actions/setup-go@v6
@@ -79,11 +72,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      # (the Qwen3.5 fixtures without the x86 recordings: the worker test reads only the models)
       - uses: ./.github/actions/test
         with:
           job: arm64
-          make: golden-q35-models test-worker-a64 test-qwen4-ready-a64 test-receipt-a64 test-q35-worker-a64 GOLDEN_Q35_DEP=
+          make: test-worker-a64 test-qwen4-ready-a64 test-security-rest PART=engine
           packages: gcc libc6-dev python3-numpy
           go: true
       # What the next steps need too, whether those tests ran or not
@@ -92,12 +84,6 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy
-      - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
-        run: make test-hostile-files
-      - name: Every number of a model file, tried on what reads it (tests/readers, the part for every change)
-        run: make test-readers-cpu
-      - name: The security tests that no other job runs (tests/security/cases.txt)
-        run: make test-security-rest PART=engine
       - name: The CPU engine's answers and receipts, for the Mac
         env:
           MODELS: synth-qwen3 synth-q35-g4
@@ -108,6 +94,52 @@ jobs:
           path: metal-receipts/
           retention-days: 3
           compression-level: 1
+
+  # Beside them, for a shorter time
+  more:
+    name: Qwen3.5's worker, and receipts (${{ matrix.arch }})
+    needs: records
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # (arm64: the Qwen3.5 fixtures without the x86 recordings, as the worker test reads only the models)
+        include:
+          - { arch: x86, runner: ubuntu-latest, make: test-q35-worker-x86 test-receipt-x86, packages: nasm python3-numpy binutils-aarch64-linux-gnu qemu-user }
+          - { arch: arm64, runner: ubuntu-24.04-arm, make: golden-q35-models test-q35-worker-a64 test-receipt-a64 GOLDEN_Q35_DEP=, packages: python3-numpy }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: more ${{ matrix.arch }}
+          make: ${{ matrix.make }}
+          packages: ${{ matrix.packages }}
+          go: true
+
+  # Damaged model files, and every number in one, on the ARM64 engine (behind the --: with the guard behind every block of
+  # memory, which nothing else can follow; ahead of it, in short, for the record)
+  files:
+    name: model files (arm64, ${{ matrix.what }})
+    needs: records
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: damaged, make: "test-hostile-files GUARD= -- test-hostile-files" }
+          - { what: every number 1/3, make: "test-readers-cpu GUARD= READERS=--only=head_count -- test-readers-cpu READERS=--part=1/3" }
+          - { what: every number 2/3, make: "test-readers-cpu GUARD= READERS=--only=head_count -- test-readers-cpu READERS=--part=2/3" }
+          - { what: every number 3/3, make: "test-readers-cpu GUARD= READERS=--only=head_count -- test-readers-cpu READERS=--part=3/3" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: arm64 ${{ matrix.what }}
+          make: ${{ matrix.make }}
+          packages: python3-numpy
+          go: true
 
   # The Apple GPU's engine on GitHub's Macs, whose GPU can't run the kernels: its worker,
   # loader and tokenizer with made-up tokens (scripts/metal/build.sh null). On a GPU, by
@@ -130,24 +162,16 @@ jobs:
           name: metal-receipts
           path: metal-receipts
       - run: make test-metal-receipt-null DIR=metal-receipts
+      - run: make test-keep-metal-null
       - run: make test-metal-ngram-kernels
 
   record:
     name: What the green jobs of this run read
     if: always()
-    needs: [records, x86, arm64]
+    needs: [records, x86, arm64, more, files]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          pattern: "{needed-records,reads-*}"
-          path: got
-      - run: python3 scripts/ci/needed/needed.py merge needed got
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-v2-worker
-          path: needed/
-          retention-days: 14
+      - uses: ./.github/actions/record
+        with: { of: worker }

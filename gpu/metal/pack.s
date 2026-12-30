@@ -27,6 +27,13 @@
         .p2align 3
         .globl pack_rows, pack_rows_end
 pack_rows:
+        // the families of fam.h: Llama, Qwen2, Phi-3 (one token: ROPE_KV is done by the attention)
+        ROW  OP_ROPE_KV,    WT_ANY, FMT_F32,   FMT_MROPE, PC_ONE,  -1,       PF_FAM, 0
+        ROW  OP_ROPE_KV,    WT_ANY, FMT_F32,   FMT_MH,    PC_MANY, K_FROPE,  PF_FAM, args_fam
+        ROW  OP_ATTENTION,  WT_ANY, FMT_MROPE, FMT_F32,   PC_ONE,  K_FATTN,  PF_FAM, args_famd
+        ROW  OP_ATTENTION,  WT_ANY, FMT_MH,    FMT_F32,   PC_MANY, K_FFA,    PF_FAM, args_fam
+        EROW OP_ROPE_KV,    WT_ANY, FMT_F32,   FMT_F32,   PC_ANY,  K_FXROPE, PF_FAM, args_fam
+        EROW OP_ATTENTION,  WT_ANY, FMT_F32,   FMT_Q8E,   PC_ANY,  K_FXATTN, PF_FAM, args_fam
         // gpt-oss: biases, heads of 64, a window, sinks
         ROW  OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_MH,  PC_ANY,  K_OROPE, PF_OSS, args_orope
         ROW  OP_ATTENTION,  WT_ANY, FMT_MH,  FMT_MH,  PC_ONE,  K_OATTN, PF_OSS, args_oattn
@@ -53,7 +60,7 @@ pack_rows:
         // mixture of experts (kernels.metal), fast mode
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
         ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, PF_SSQN, args_moeglu
-        ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, 0, args_gateadd
+        ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, PF_SSQN, args_gateadd
         // Qwen4 (the qwen4 program), exact mode: the fast rows' writers with the
         // exact kernels (xremap); a MATMUL, MOE_ROUTE, MOE_GLU of f32 rows
         EROW OP_HC_PRE,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_HC_PRE, 0, args_xhcpre
@@ -78,7 +85,7 @@ pack_rows:
         ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_ONE,  K_MV_BF16, 0, args_mv
         ROW OP_MATMUL,    WT_BF16, FMT_MH,  FMT_F32, PC_MANY, K_MM_BF16, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_MANY, K_MMF_BF16, PF_ADDT, args_mm
-        ROW OP_MATMUL,    WT_F32, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MV_BF16, 0, args_nof32
+        ROW OP_MATMUL,    WT_F32, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MF32, 0, args_mf32
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
@@ -98,6 +105,9 @@ pack_rows:
         ROW OP_MATMUL,    WT_Q8_0, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q80+1), PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q8_0, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q80+2), 0, args_mvn
         ROW OP_MATMUL,    WT_Q8_0, FMT_MH,    FMT_F32, PC_ONE, K_MV_Q80H, PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q4_K, FMT_MH,    FMT_F32, PC_ONE, K_MV_KH, PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q5_K, FMT_MH,    FMT_F32, PC_ONE, (K_MV_KH+1), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q6_K, FMT_MH,    FMT_F32, PC_ONE, (K_MV_KH+2), PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q4_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q4K,  PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q4_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q4K, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q6_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q6K,  PF_ADDT, args_mm
@@ -511,7 +521,12 @@ args_mv:
         AW_LEAVE 1
 
 args_mm:
-        AW_ENTER
+        ldr     w9, [x0, #OPA_K]                // (a tile takes 64 values of a row at a time)
+        tst     w9, #63
+        b.eq    1f
+        LADR    x0, s_mm64
+        b       die
+1:      AW_ENTER
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #MM_W]
         STACKED MM_W1
@@ -1021,9 +1036,38 @@ args_xmv:
         str     w0, [x22, #LD_BYTES]
         AW_LEAVE 1
 
-// a MATMUL with F32 rows in fast mode: no kernel
-args_nof32:
-        LADR    x0, s_nof32
+// a MATMUL with F32 rows in fast mode (Qwen3.5's alpha and beta): a threadgroup per row
+args_mf32:
+        AW_ENTER
+        ldr     w0, [x19, #OPA_ADD]
+        cbnz    w0, 9f
+        ldr     w0, [x19, #OPA_WT2]
+        ldr     w1, [x19, #OPA_M1]
+        orr     w0, w0, w1
+        cbnz    w0, 9f
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #MF_W]
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #MF_M]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MF_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #MF_LDY]
+        ldr     w0, [x19, #OPA_IN]
+        add     x1, x23, #MF_IN
+        ldr     w2, [x19, #OPA_K]
+        bl      moe_in
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #1
+        str     w0, [x22, #LD_GY]
+        mov     w0, #MF_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+9:      LADR    x0, s_nof32
         b       die
 
 // Qwen3.5's alpha / beta in exact mode: a threadgroup per row, the norm of
@@ -1175,7 +1219,7 @@ args_xswiglu:
         lsl     w0, w0, #2
         str     w0, [x23, #XS_LDH]
         ldr     w0, [x19, #OPA_M]
-        mov     w1, #16384
+        mov     w1, #52416
         cmp     w0, w1
         b.ls    1f
         LADR    x0, s_xglu
@@ -1191,6 +1235,13 @@ args_xswiglu:
         AW_LEAVE 1
 
 // ---- Qwen3.5 -------------------------------------------------------------------
+.macro DLT_MANY no                              // go on in fast mode with eight rows or more, else to `no`
+        LDRG    x1, ops_mode
+        tbnz    x1, #1, \no
+        ldr     w1, [x20, #OC_ROWS]
+        cmp     w1, #8
+        b.lo    \no
+.endm
 // CONV_L2: the conv + SiLU (a thread per channel), then the q / k L2 norms
 args_x35conv:
         AW_ENTER
@@ -1234,7 +1285,17 @@ args_x35conv:
         str     w1, [x23, #X35C_EPS]
         ldr     w1, [x20, #OC_SP]
         str     w1, [x23, #X35C_SP]
-        mov     w1, #X35C_SIZE
+        DLT_MANY 2f
+        ldp     w2, w3, [x23, #X35C_C]          // a prompt in fast mode (delta.h): a simdgroup per (128 channels, row)
+        lsr     w2, w2, #7
+        mov     w3, #K_DCONV
+        str     w3, [x22, #LD_KERNEL]
+        str     w2, [x22, #LD_GX]
+        ldr     w3, [x20, #OC_ROWS]
+        add     w3, w3, #7
+        lsr     w3, w3, #3
+        str     w3, [x22, #LD_GY]
+2:      mov     w1, #X35C_SIZE
         str     w1, [x22, #LD_BYTES]
         mov     w1, #256
         str     w1, [x22, #LD_TPT]
@@ -1257,7 +1318,18 @@ args_x35conv:
         str     w1, [x9, #LD_BYTES]
         mov     w1, #32
         str     w1, [x9, #LD_TPT]
-        AW_LEAVE 2
+        DLT_MANY 3f                             // ... and then the state
+        mov     w1, #K_DCONVS
+        str     w1, [x9, #LD_KERNEL]
+        ldr     w1, [x23, #X35C_C]
+        add     w1, w1, #255
+        lsr     w1, w1, #8
+        str     w1, [x9, #LD_GX]
+        mov     w1, #1
+        str     w1, [x9, #LD_GY]
+        mov     w1, #256
+        str     w1, [x9, #LD_TPT]
+3:      AW_LEAVE 2
 
 // DELTA: a threadgroup per value head, a thread per value column
 args_x35delta:
@@ -1332,7 +1404,14 @@ args_x35delta:
         mov     w0, #32
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 2
-9:      AW_LEAVE 1
+9:      DLT_MANY 10f                            // a prompt in fast mode: a threadgroup per (head, 64 columns)
+        mov     w0, #K_DDELTA
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #2
+        str     w0, [x22, #LD_GY]
+        mov     w0, #64
+        str     w0, [x22, #LD_TPT]
+10:     AW_LEAVE 1
 
 // GATED_NORM: a simdgroup per (head, row)
 args_x35gn:
@@ -1790,12 +1869,10 @@ args_moeroute:
         cmp     w2, #4096
         b.hi    8f
         bl      moe_in
-        str     xzr, [x23, #MR_XH]              // gpt-oss, one token: the router leaves x (a deferred
+        str     xzr, [x23, #MR_XH]              // one token: the router leaves x (a deferred
         ldr     w0, [x23, #(MR_IN + MI_MODE)]   // norm) as half values in the activation's own row,
         cmp     w0, #2                          // and the experts read that
         b.ne    2f
-        ldr     x0, [x23, #MR_BR]
-        cbz     x0, 2f
         AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MR_XH]
@@ -1843,13 +1920,24 @@ args_moeroute:
         cmp     w0, #1
         b.ne    1f
         ldp     w0, w1, [x23, #MR_B]            // rows, experts
-        cmp     w1, #64
-        b.hi    1f
         cmp     w0, #8
         b.lo    1f
-        ldr     w1, [x23, #MR_USED]
-        cmp     w1, #16
+        ldr     w2, [x23, #MR_USED]
+        cmp     w2, #16
         b.hi    1f
+        cmp     w1, #64
+        b.ls    11f
+        cmp     w1, #256
+        b.hi    1f
+        add     w0, w0, #15                     // up to 256 experts: 16 rows a threadgroup (moe.h)
+        lsr     w0, w0, #4
+        str     w0, [x22, #LD_GX]
+        mov     w0, #K_EROUTE
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+11:
         add     w0, w0, #31
         lsr     w0, w0, #5
         str     w0, [x22, #LD_GX]
@@ -1975,10 +2063,28 @@ args_moeglu:
         mov     w2, #WT_MXFP4
         cmp     w0, w2
         ccmp    w1, w2, #0, eq
+        mov     w5, #K_OGU
+        mov     w6, #K_ODOWN
+        b.eq    3f
+        ldr     w2, [x23, #(MG_IN + MI_MODE)]   // half rows of x: moe.h's
+        cmp     w2, #1
         b.ne    2f
-        mov     w0, #K_OGU
-        str     w0, [x22, #LD_KERNEL]
-        mov     w0, #K_ODOWN
+        bl      mx_tix
+        cmp     w0, #3
+        b.hi    2f
+        add     w5, w0, #K_EGU
+        ldr     w0, [x19, #OPA_WT2]
+        bl      mx_tix
+        cmp     w0, #3
+        b.hi    2f
+        add     w6, w0, #K_EDOWN
+        add     x9, x22, #LD_SIZE
+3:      str     w5, [x22, #LD_KERNEL]
+        ldr     w0, [x19, #OPA_M]               // gate | up: 2 simdgroups of four rows
+        add     w0, w0, #7
+        lsr     w0, w0, #3
+        str     w0, [x22, #LD_GX]
+        mov     w0, w6
         str     w0, [x9, #LD_KERNEL]
         mov     w0, #64
         str     w0, [x22, #LD_TPT]
@@ -2114,6 +2220,14 @@ moeglu_x:
         str     w0, [x22, #LD_TPT]
         mov     w0, #MX_SIZE
         str     w0, [x22, #LD_BYTES]
+        ldr     w0, [x23, #MX_E]                // up to 256 experts: moe.h's
+        cmp     w0, #256
+        b.hi    7f
+        mov     w0, #K_EMAP
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #1024
+        str     w0, [x22, #LD_TPT]
+7:
         // 1: the entries' input rows in the map's order, a threadgroup per entry
         add     x9, x22, #LD_SIZE
         mov     w0, #K_MOE_GATH
@@ -2238,7 +2352,17 @@ args_gateadd:
         add     x1, x23, #GA_IN
         ldr     w2, [x19, #OPA_K]
         bl      moe_in
-        mov     w0, #GA_SIZE
+        str     xzr, [x23, #GA_SSQ]             // one row: the sums of squares that the norm after it wants
+        str     wzr, [x20, #OC_NSSN]
+        ldr     w0, [x20, #OC_ROWS]
+        cmp     w0, #1
+        b.ne    2f
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_SSQ]
+        str     x0, [x23, #GA_SSQ]
+        mov     w0, #8
+        str     w0, [x20, #OC_NSSN]
+2:      mov     w0, #GA_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
@@ -3105,8 +3229,9 @@ s_ohd:    .asciz "gpt-oss: attention shape not supported (needs head dim 64, at 
 s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
 s_xab:    .asciz "exact mode: Qwen3.5's alpha / beta must be F32, Q8_0 or Q4_K"
 s_xf32:   .asciz "exact mode: no kernels for the type of a matrix: F32"
-s_nof32:  .asciz "fast mode: no kernels for the type of a matrix: F32 (exact mode reads Qwen3.5's ssm_alpha and ssm_beta in F32)"
+s_nof32:  .asciz "fast mode: a matrix of F32 rows that adds to its output, or beside another one, is not supported"
 s_xemb:   .asciz "exact mode: the embedding must be Q8_0, Q6_K, Q5_K or Q4_K"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
-s_xglu:   .asciz "exact mode: feed-forward width above 16384"
+s_xglu:   .asciz "exact mode: feed-forward width above 52416"
+s_mm64:   .asciz "fast mode: matrix rows that are no multiple of 64 values are not supported: use --exact"
 s_hd:     .asciz "attention shape not supported (head dim 128, at most 64 query heads)"

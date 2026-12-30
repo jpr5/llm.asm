@@ -21,6 +21,13 @@
 ; ============================================================================
 %include "opg.inc"
 
+; the q / k rows as the file has them, with RoPE on the first rot values (xrot): exact mode, and Metal, which reads the file in place
+%ifdef METAL
+%define FILE_ORDER 1
+%else
+%define FILE_ORDER EXACT
+%endif
+
 family phi3 1
 arch phi3
 tokenizer dense
@@ -45,7 +52,7 @@ f32 scale  = 1.0 / sqrt(hd)
 ; the q / k rows' order on the device: reordered in fast mode, the file's in exact
 u32 phd    = EXACT ? 0 : hd
 ; exact mode's RoPE on the first rot dims (0: the whole head)
-u32 xrot   = EXACT ? (rot == hd ? 0 : rot) : 0
+u32 xrot   = FILE_ORDER ? (rot == hd ? 0 : rot) : 0
 scratch max(max(dim, qd), ff)
 
 ; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
@@ -53,16 +60,16 @@ u32 kvb    = 2 + 2 * EXACT
 
 context cap=min(min(meta_or(@context_length,2048),meta_or(@rope.scaling.original_context_length,32768)),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
-tensor  emb      "token_embd.weight"  types q4_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  emb      "token_embd.weight"  types q4_k metal_too(q5_k) q6_k metal_too(q8_0)  shape k=dim m=count("tokenizer.ggml.tokens")
 tensor  rfs      "rope_factors_short.weight" optional  types f32  shape k=rot / 2
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
 ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32  shape k=dim
-ltensor wqkv     "blk.%d.attn_qkv.weight"  types q4_k q5_k q6_k perm partial hd=phd rot=rot rows=qd+kvd  shape k=dim m=qkvd
-ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k  shape k=qd m=dim
-ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k  shape k=dim m=2 * ff
-ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k  shape k=ff m=dim
+ltensor wqkv     "blk.%d.attn_qkv.weight"  types q4_k q5_k q6_k metal_too(q8_0) perm partial hd=phd rot=rot rows=qd+kvd  shape k=dim m=qkvd
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k metal_too(q8_0)  shape k=qd m=dim
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k metal_too(q8_0)  shape k=dim m=2 * ff
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k metal_too(q8_0)  shape k=ff m=dim
 tensor  out_norm "output_norm.weight"  types f32  shape k=dim
-tensor  head     "output.weight" optional  types q4_k q6_k  shape k=dim m=rows(emb)
+tensor  head     "output.weight" optional  types q4_k metal_too(q5_k) q6_k metal_too(q8_0)  shape k=dim m=rows(emb)
 
 ; what the kernels and the buffers below take
 check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
@@ -89,15 +96,15 @@ graph forward
   embed w=emb out=x k=dim
   for L in nlayer
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
-    matmul w=wqkv[L] in=xn out=qkv k=dim ldy=qkvd
+    matmul w=wqkv[L] in=xn out=qkv k=dim ldy=qkvd metal_too(xcv=3)
     ; flags: FP16 KV (fast)
     rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps rot=xrot flags=2
     attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
-    matmul w=wo[L] in=att out=x add=1 m=dim k=qd
+    matmul w=wo[L] in=att out=x add=1 m=dim k=qd metal_too(xcv=3)
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
-    matmul w=wup[L] in=xn out=gu k=dim
+    matmul w=wup[L] in=xn out=gu k=dim metal_too(xcv=3)
     swiglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
-    matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff
+    matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff metal_too(xcv=3)
   end
 end
 

@@ -16,7 +16,7 @@
 extern k_streq, k_strlen
 
 section .text
-global cfg_parse, cfg_defaults, cfg_check
+global cfg_parse, cfg_defaults, cfg_check, cfg_keep, keep_word
 
 ; cfg_parse(rdi = buffer, rsi = length); the buffer has room for one more byte
 cfg_parse:
@@ -153,6 +153,12 @@ cfg_check:
     add     rbx, 2
     jmp     .key
 .ok:
+    lea     rbx, [rel cfg_keep_msg]     ; (its message)
+    mov     r12d, CFG_PROMPT_CACHE / 8
+    mov     r13, [rel g_cfg + CFG_PROMPT_CACHE]
+    call    cfg_keep
+    test    rax, rax
+    js      .bad
     xor     eax, eax
 .r: pop     r13
     pop     r12
@@ -183,12 +189,52 @@ cfg_check:
     call    put
     lea     rsi, [rel s_bad_num]
     lea     rax, [rel s_bad_auto]
-    cmp     byte [rbx + 1], 0
-    cmovne  rsi, rax
+    cmp     byte [rbx + 1], 1
+    cmove   rsi, rax
+    lea     rax, [rel s_bad_keep]
+    cmova   rsi, rax
     mov     ecx, 128
     call    put
     lea     rax, [rel cfg_msg]
     jmp     .r
+
+; cfg_keep() -> rax = prompt_cache=: KEEP_TOKEN, also without the line, KEEP_KEY, KEEP_OFF; -1: something else
+cfg_keep:
+    mov     eax, KEEP_TOKEN
+    mov     rdi, [rel g_cfg + CFG_PROMPT_CACHE]
+    test    rdi, rdi
+    jz      keep_word.r
+    push    rdi
+    call    k_strlen
+    pop     rdi
+    mov     rsi, rax
+; keep_word(rdi = text, rsi = bytes) -> rax = KEEP_TOKEN, KEEP_KEY, KEEP_OFF; -1: none of them. Leaf; clobbers nothing else
+keep_word:
+    mov     rax, -1
+    cmp     rsi, 3
+    je      .three
+    cmp     rsi, 5
+    jne     .r
+    cmp     dword [rdi], 'toke'
+    jne     .r
+    cmp     byte [rdi + 4], 'n'
+    jne     .r
+    mov     eax, KEEP_TOKEN
+.r: ret
+.three:
+    cmp     word [rdi], 'ke'
+    jne     .off
+    cmp     byte [rdi + 2], 'y'
+    jne     .r
+    mov     eax, KEEP_KEY
+    ret
+.off:
+    cmp     word [rdi], 'of'
+    jne     .r
+    cmp     byte [rdi + 2], 'f'
+    jne     .r
+    mov     eax, KEEP_OFF
+    ret
 
 ; put(rdi = where, rsi = text, ecx = at most) -> rdi behind it, NUL-terminated
 put:
@@ -217,6 +263,8 @@ cfg_nums:
 s_bad_line:     db `error: this line of LLM.CFG is unclear: "`, 0
 s_bad_num:      db `": digits alone\n`, 0
 s_bad_auto:     db `": digits alone, or auto\n`, 0
+s_bad_keep:     db `": token, key or off\n`, 0
+cfg_keep_msg:   db CFG_PROMPT_CACHE / 8, 2 ; (as in cfg_nums; 2: s_bad_keep)
 cfg_keys:                               ; order = CFG_* offsets
     db      "mode", 0
     db      "model", 0
@@ -256,6 +304,7 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "ple_crc", 0
     db      "watchdog", 0
     db      "attest_open", 0
+    db      "prompt_cache", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif

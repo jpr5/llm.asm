@@ -14,6 +14,9 @@ With the real engine (--model-efi, --model; engine slots, batched decode):
               the slots free again
   oneslot     (--model1) a model without batched decode: one slot, requests
               in turn, each its own answer, health answered meanwhile
+  kept        what a slot keeps of its last prompt: a chat, two chats in turns in two slots or a chat and other owners in the
+              only one, a second question about a long text; every answer the one of a prompt read whole (Cache-Control: no-cache); another prompt_cache_key, an open
+              image, prompt_cache=key and a value that is none; each generated GGUF file of --kept, its context made longer
 With the echo engine (--efi):
   slow        a client that does not read keeps nobody waiting and is reset
               after 10 s of a full send buffer; one that reads slowly gets
@@ -25,12 +28,15 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bm_test                                  # noqa: E402
 from bm_test import U, post                     # noqa: E402
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import fuzz_gguf                                # noqa: E402
 
 FAILS = 0
 
@@ -313,6 +319,93 @@ def case_oneslot(args):
         m.close()
 
 
+def case_kept(args, model):
+    auth = {"Authorization": "Bearer secret"}
+    text = lambda w, n: " ".join("%s %d" % (w, i) for i in range(n))    # (more than two characters a token)
+
+    def say(port, msgs, headers=auth, **more):
+        """(the answer, the tokens that were kept or None, the prompt's), once it is that of the prompt read whole"""
+        b = dict(more, messages=msgs, max_tokens=8)
+        st, _, d = post(port, "/v1/chat/completions", b, headers)
+        s2, _, d2 = post(port, "/v1/chat/completions", b, dict(headers, **{"Cache-Control": "max-age=0, No-Cache"}))
+        if st != 200 or s2 != 200:
+            check("status 200", False, (st, d, s2, d2))
+            return "", None, 0
+        j, j2 = json.loads(d), json.loads(d2)
+        if j["choices"] != j2["choices"] or "prompt_tokens_details" in j2["usage"]:
+            check("the answer of the prompt read whole", False, (j, j2))
+        return j["choices"][0]["message"]["content"], j["usage"].get("prompt_tokens_details", {}).get("cached_tokens"), j["usage"]["prompt_tokens"]
+
+    def chat(port, msgs, turns, **more):
+        out = []
+        for turn in range(turns):
+            msgs.append(U(text("turn %d" % turn, 12)))
+            t, k, n = say(port, msgs, **more)
+            out.append((k, n))
+            msgs.append({"role": "assistant", "content": t})
+        return out
+    # what is asked again without the cache takes a slot too, so four slots for two chats
+    m, port, s = boot_model(args, model, "slots=4\ntoken=secret\n" + args.kept_cfg)
+    try:
+        one = slots_of(s) == 1
+        check("the console says for whom", b"kept prompts: token (the default)" in s)
+        good = lambda r: r[0][0] == 0 and all(k and k % 128 == 0 and n - k < 400 for k, n in r[1:])
+        a = [{"role": "system", "content": text("rule", 60)}]
+        first = chat(port, a, 3)
+        # (with one slot the prompt that is read whole leaves nothing of the one before)
+        check("a chat goes on from its last message", one or good(first), first)
+        if not one:
+            b = [{"role": "system", "content": text("law", 60)}]
+            r = [[], []]
+            for turn in range(3):
+                r[0] += chat(port, a, 1)
+                r[1] += chat(port, b, 1)
+            check("two chats in turns: each from its own", all(k for k, _ in r[0]) and good(r[1]), r)
+        else:                       # first what goes on from the last prompt, then the same prompts whole
+            def ask(msgs, **more):
+                h = dict(auth, **{"Cache-Control": "no-cache"}) if more.pop("whole", False) else auth
+                j = json.loads(post(port, "/v1/chat/completions", dict(more, messages=msgs, max_tokens=16), h)[2])
+                return j["choices"], (j["usage"].get("prompt_tokens_details", {}).get("cached_tokens"), j["usage"]["prompt_tokens"])
+            c, asked = [{"role": "system", "content": text("law", 60)}], []
+            for turn in range(4):
+                c.append(U(text("go %d" % turn, 12)))
+                asked.append((list(c),) + ask(c))
+                c.append({"role": "assistant", "content": asked[-1][1][0]["message"]["content"]})
+            r = [x[2] for x in asked]
+            check("a chat in the only slot goes on from its last message", good(r), r)
+            check("its answers are those of the prompts read whole", all(ask(x[0], whole=True)[0] == x[1] for x in asked))
+            k = [ask(c[:-1], prompt_cache_key=x)[1][0] for x in ("one", "one", "two", "one")]
+            check("another owner takes everything with it", k[1] > 0 and k[0] == k[2] == k[3] == 0, k)
+        doc = text("page", 200)
+        say(port, [U(doc + " what is it?")])
+        k = [json.loads(post(port, "/v1/chat/completions", {"messages": [U(doc + q)], "max_tokens": 4}, auth)[2])["usage"]["prompt_tokens_details"]["cached_tokens"]
+             for q in (" who?", " and where was that?")]
+        check("a second question about a long text", k[1] > 0 and k[1] % 128 == 0, k)
+        q = [U(doc + " who?")]
+        k = [say(port, q, prompt_cache_key="one")[1], say(port, q, prompt_cache_key="two")[1]]
+        check("another prompt_cache_key: nothing is there", k == [0, 0], k)
+        st, _, d = post(port, "/v1/chat/completions", {"messages": q, "prompt_cache_key": "k" * 513}, auth)
+        check("a key of 513 bytes is refused", st == 400 and json.loads(d)["error"]["param"] == "prompt_cache_key", (st, d))
+        check("no fault", b"*** " not in m.serial())
+    finally:
+        m.close()
+    m, port, s = boot_model(args, model, "slots=4\nprompt_cache=key\n" + args.kept_cfg)
+    try:
+        ask1 = lambda **more: json.loads(post(port, "/v1/chat/completions", dict(more, messages=q, max_tokens=4))[2])["usage"].get("prompt_tokens_details")
+        k = [ask1(), ask1(), ask1(prompt_cache_key="short"), ask1(prompt_cache_key="short"), ask1(prompt_cache_key="k" * 32), ask1(prompt_cache_key="k" * 32)]
+        check("prompt_cache=key without a token: only with a key that nobody guesses", k[:4] == [None] * 4 and k[4]["cached_tokens"] == 0 and k[5]["cached_tokens"] > 0, k)
+    finally:
+        m.close()
+    a = argparse.Namespace(**vars(args))
+    a.efi = args.model_efi
+    m = bm_test.Machine(a, "mode=server\nmodel=model.bin\nprompt_cache=of\n", args.smp, model, net_port=bm_test.free_port())
+    try:
+        m.wait_for(b"token, key or off")
+        check("prompt_cache=of: a line, and nothing is served", b"http: listening" not in m.serial())
+    finally:
+        m.close()
+
+
 def raw_request(port, body, rcvbuf=None):
     s = socket.socket()
     if rcvbuf:
@@ -403,6 +496,8 @@ def main():
     ap.add_argument("--model-efi", help="asm-llm engine image")
     ap.add_argument("--model", help=".asmbin with batched decode (Qwen3 Q8_0)")
     ap.add_argument("--model1", help=".asmbin without batched decode (one slot)")
+    ap.add_argument("--kept", nargs="*", default=[], help="generated GGUF files")
+    ap.add_argument("--kept-cfg", default="", help="lines of LLM.CFG for them")
     ap.add_argument("--qemu")
     bm_test.add_arch_args(ap)
     ap.add_argument("--mem", default="2G")
@@ -416,8 +511,9 @@ def main():
     ap.add_argument("cases", nargs="*", help="default: all")
     args = ap.parse_args()
     args.run = ""
+    args.kept_cfg = args.kept_cfg.replace("\\n", "\n")
     bm_test.fix_arch_args(args)
-    want = set(args.cases or ["concurrent", "health", "queue", "gone", "oneslot", "slow"])
+    want = set(args.cases or ["concurrent", "health", "queue", "gone", "oneslot", "kept", "slow"])
     if args.model and want & {"concurrent", "health", "queue", "gone"}:
         slots, queue = 4, 4
         m, port, s = boot_model(args, args.model, "slots=%d\nqueue=%d\n" % (slots, queue))
@@ -436,6 +532,12 @@ def main():
     if args.model1 and "oneslot" in want:
         print("-- oneslot", flush=True)
         case_oneslot(args)
+    for model in args.kept if "kept" in want else []:
+        print("-- kept, %s" % os.path.basename(model), flush=True)
+        with tempfile.NamedTemporaryFile(suffix=".gguf") as f:
+            g = fuzz_gguf.Gguf(model)
+            fuzz_gguf.apply(g, [["num", g.arch + ".context_length", 4096]], f.name)
+            case_kept(args, f.name)
     if "slow" in want:
         print("-- slow", flush=True)
         case_slow(args)

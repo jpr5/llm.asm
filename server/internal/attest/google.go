@@ -197,6 +197,9 @@ func OpenGoogleVTPM(t transport.TPMCloser, opt Options) (*Device, error) {
 }
 
 func (d *Device) openGoogleAK() error {
+	if err := unlock(d.t); err != nil {
+		return err
+	}
 	raw, err := nvRead(d.t, GoogleAKCertIndex)
 	if err != nil {
 		return fmt.Errorf("no attestation key certificate of Google's in this TPM (NV %#08x): %v", GoogleAKCertIndex, err)

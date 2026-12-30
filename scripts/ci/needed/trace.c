@@ -6,7 +6,8 @@
  * too, and what is asked twice is written once.  OUT is a file: nobody waits for its reader.
  *
  * An event is six fields, each ended by a 0: who ("make": the job's own make, in ROOT; else empty), the call, "1" if it went
- * well, the path from / on, that path without links ("" if it failed), and for git its arguments, each followed by \1.
+ * well, the path from / on, that path without links ("" if it failed), and for git in ROOT its arguments, each followed by \1.
+ * What git status reads is left out: it asks whether files are as git has them, and Go does that for every program it makes.
  * The last event's call is "end"; without it the rest is not to be believed.  Linux, x86-64 and ARM64, from 5.3 on. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -66,7 +67,8 @@ static const struct call { int nr; const char *name; int dir, path, kind; } call
 };
 #define CALLS (int)(sizeof calls / sizeof *calls)
 
-struct task { const struct call *in; int named, make; char *path, *args; };   /* in: the call that it is in the middle of */
+struct task { const struct call *in; int named, make, seen, skip, quiet; char *path, *args; };   /* in: the call that it is in the middle of; */
+/* skip: its calls are no reads: git status looks at every file, and git in another repository at none of ours; quiet: it will be so after its execve */
 #define PIDS (1 << 22)
 static struct task *tasks[PIDS + 1];
 static const char *root;
@@ -144,6 +146,29 @@ static void event(int id, struct task *t, int ok, int fd)
 	settled(t);
 }
 
+/* a git that starts in CWD with these arguments: does it only say what has changed, or work on another repository than ROOT (or make one)? */
+static int apart(const char *args, const char *cwd, int *elsewhere)
+{
+	char dir[2 * PATH_MAX + 2], word[PATH_MAX];
+	size_t n = strlen(root);
+	int k = 0, to = 0, over = 0;
+	snprintf(dir, sizeof dir, "%s", cwd);
+	*word = 0;
+	for (const char *p = args; *p; k++) {
+		size_t m = strcspn(p, "\1");
+		snprintf(word, sizeof word, "%.*s", (int)m, p);
+		p += m + (p[m] != 0);
+		if (!k) continue;
+		if (to) { if (*word == '/') *dir = 0; size_t d = strlen(dir); snprintf(dir + d, sizeof dir - d, "%s%s", d ? "/" : "", word); to = 0; continue; }
+		if (over) { over = 0; continue; }
+		if (!strcmp(word, "-C")) to = 1;
+		else if (!strcmp(word, "-c")) over = 1;
+		else if (*word != '-') break;
+	}
+	*elsewhere = !strcmp(word, "init") || strncmp(dir, root, n) || (dir[n] && dir[n] != '/') || !strncmp(dir + n, "/build/", 7);
+	return *elsewhere || !strcmp(word, "status");
+}
+
 /* a call that names a file: what it is, from before the kernel does it.  -> whether its end matters */
 static int entry(int id)
 {
@@ -151,11 +176,23 @@ static int entry(int id)
 	struct task *t = task(id);
 	char p[PATH_MAX], at[PATH_MAX], cwd[PATH_MAX];
 	settled(t);
+	if (!t->seen) {                         /* a new thread is as its program */
+		char q[64], l[128];
+		int g = 0;
+		snprintf(q, sizeof q, "/proc/%d/status", id);
+		FILE *f = fopen(q, "re");
+		while (f && fgets(l, sizeof l, f)) if (sscanf(l, "Tgid: %d", &g) == 1) break;
+		if (f) fclose(f);
+		t->seen = 1;
+		if (g > 0 && g <= PIDS && g != id && tasks[g]) t->skip = tasks[g]->skip;
+	}
 	if (ptrace(PTRACE_GET_SYSCALL_INFO, id, P(sizeof s), &s) <= 0 || s.op != PTRACE_SYSCALL_INFO_SECCOMP) return 0;
 	if (s.arch != ARCH) { foreign = 1; return 0; }
 	const struct call *c = calls;
 	while (c < calls + CALLS && c->nr != (int)s.seccomp.nr) c++;
 	if (c == calls + CALLS) return 0;
+	if (t->skip && c->kind != EXEC) return 0;
+	t->quiet = 0;
 	int dir = c->dir < 0 ? AT_FDCWD : (int)s.seccomp.args[c->dir];
 	*p = 0;
 	if (c->path >= 0 && (from(id, s.seccomp.args[c->path], p, sizeof p, 1) <= 0)) return 0;     /* (none, or the descriptor itself) */
@@ -181,6 +218,9 @@ static int entry(int id)
 			used += strlen(t->args + used);
 			t->args[used++] = 1; t->args[used] = 0;
 		}
+		int elsewhere = 0;
+		if (linkof(cwd, "/proc/%d/cwd", id, 0)) t->quiet = apart(t->args, cwd, &elsewhere);
+		if (elsewhere) *t->args = 0;
 	}
 	t->in = c;
 	return 1;
@@ -244,9 +284,11 @@ int main(int argc, char **argv)
 			unsigned long was = id;
 			ptrace(PTRACE_GETEVENTMSG, id, 0, &was);
 			struct task *w = task(was);
+			int quiet = w->quiet;
 			if (w->in) event(id, w, 1, -1);
 			settled(t);
-			t->named = w->named = 0;
+			t->named = w->named = w->quiet = 0;
+			t->skip = quiet; t->seen = 1;
 		} else if (what == PTRACE_EVENT_STOP) {
 			if (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) { ptrace(PTRACE_LISTEN, id, 0, 0); continue; }
 		} else if (what) ;                      /* a new process or thread: it is seized already */

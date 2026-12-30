@@ -44,11 +44,38 @@ var receiptFields = []string{"spec", "arithmetic", "mode", "engine.name", "engin
 	"model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
 	"settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
 	"settings.kv", "prompt.tokens", "prompt.sha256",
-	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.reasoning_sha256", "output.calls_sha256"}
+	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.stop_sha256", "output.reasoning_sha256", "output.calls_sha256"}
+
+// decideFields are those of a receipt of /v1/decide.
+var decideFields = []string{"spec", "route", "arithmetic", "mode", "engine.name", "engine.version", "engine.commit", "model.sha256",
+	"model.ple_sha256", "settings.prompt_date", "settings.kv", "prompt.tokens", "output.decisions", "output.decisions_sha256"}
+
+// receiptKind is what differs between the receipts of the two routes: what the answer is made of, the fields that count
+// it and hold its fingerprint, and all that are compared.
+type receiptKind struct {
+	route, of, count, sum string
+	fields                []string
+}
+
+var (
+	chatKind   = &receiptKind{"/v1/chat/completions", "output tokens", "output.tokens", "output.sha256", receiptFields}
+	decideKind = &receiptKind{"/v1/decide", "decisions", "output.decisions", "output.decisions_sha256", decideFields}
+)
+
+// kindOf a receipt; nil: one for a route that this tool doesn't know.
+func kindOf(rec any) *receiptKind {
+	switch route := field(rec, "route"); {
+	case route == nil:
+		return chatKind
+	case equal(route, decideKind.route):
+		return decideKind
+	}
+	return nil
+}
 
 var receiptMayLack = []string{"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
-	"output.text_sha256",                             // up to v0.8.6
-	"output.reasoning_sha256", "output.calls_sha256"} // an answer without them
+	"output.text_sha256",                                                   // up to v0.8.6
+	"output.stop_sha256", "output.reasoning_sha256", "output.calls_sha256"} // an answer without them
 
 var receiptWhy = map[string]string{
 	"arithmetic":  "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
@@ -234,9 +261,9 @@ func sameMember(a, b *object, k string) bool {
 	return inA == inB && equal(x, y)
 }
 
-// loadReceipt reads the receipt, and what the answer says when the file is the whole answer.
-// noWords: the file is an answer, or a part of one, with nothing in it to compare.
-func loadReceipt(path string) (receipt *object, says []any, noWords bool, err error) {
+// loadReceipt reads the receipt, and what the answer says when the file is the whole answer: a chat's choices, or the
+// decisions of /v1/decide. noWords: the file is an answer, or a part of one, with nothing in it to compare.
+func loadReceipt(path string) (receipt *object, says []any, decided *verify.Decisions, noWords bool, err error) {
 	var b []byte
 	if path == "-" {
 		b, err = io.ReadAll(os.Stdin)
@@ -244,18 +271,19 @@ func loadReceipt(path string) (receipt *object, says []any, noWords bool, err er
 		b, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	v, err := readOnce(b)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("%s: %v", path, err)
+		return nil, nil, nil, false, fmt.Errorf("%s: %v", path, err)
 	}
 	choices, inAnswer := answerChoices(v), false
 	rec, _ := v.(*object)
+	top := rec
 	if rec != nil {
 		for _, k := range rec.keys { // Go's programs read "Choices" as choices, and would show that
 			if k != "choices" && strings.EqualFold(k, "choices") {
-				return nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
+				return nil, nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
 			}
 		}
 	}
@@ -264,20 +292,35 @@ func loadReceipt(path string) (receipt *object, says []any, noWords bool, err er
 		inAnswer = true
 	}
 	if rec == nil || !slices.Contains(rec.keys, "spec") {
-		return nil, nil, false, fmt.Errorf("%s holds no receipt", path)
+		return nil, nil, nil, false, fmt.Errorf("%s holds no receipt", path)
 	}
 	if spec, ok := rec.get("spec").(string); spec != receiptSpec {
 		if spec = plain(rec.get("spec")); ok {
 			spec = "'" + spec + "'"
 		}
-		return nil, nil, false, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
+		return nil, nil, nil, false, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
 	}
-	for _, f := range receiptFields {
+	kind := kindOf(rec)
+	if kind == nil {
+		return nil, nil, nil, false, fmt.Errorf("%s: a receipt for %s, which this tool doesn't know", path, dump(field(rec, "route"), ", ", ": "))
+	}
+	for _, f := range kind.fields {
 		if !slices.Contains(receiptMayLack, f) && field(rec, f) == nil {
-			return nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
+			return nil, nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
 		}
 	}
-	return rec, choices, inAnswer && len(choices) == 0, nil
+	if kind == decideKind {
+		if decided, err = verify.ReadDecisions(b); err != nil {
+			return nil, nil, nil, false, fmt.Errorf("%s: %v", path, err)
+		}
+		return rec, nil, decided, inAnswer && decided == nil, nil
+	}
+	for _, k := range top.keys {
+		if strings.EqualFold(k, "decisions") && inAnswer {
+			return nil, nil, nil, false, fmt.Errorf("%s: it has %s, which a chat's receipt doesn't cover", path, dump(k, ", ", ": "))
+		}
+	}
+	return rec, choices, nil, inAnswer && len(choices) == 0, nil
 }
 
 // replayBody is the request again, with every setting as the receipt has it.
@@ -294,6 +337,14 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 		body.drop(k)
 	}
 	s := rec.get("settings").(*object) // loadReceipt has read fields of it
+	if kindOf(rec) == decideKind {
+		body.drop("prompt_date")
+		if v, ok := s.at["prompt_date"]; ok {
+			body.set("prompt_date", v)
+		}
+		body.set("receipt", true)
+		return []byte(dump(body, ", ", ": ")), nil
+	}
 	for _, k := range []string{"temperature", "top_p", "seed", "max_tokens"} {
 		body.set(k, s.get(k))
 	}
@@ -446,8 +497,8 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 }
 
 // ask sends the request and returns the answer.
-func (a *replayer) ask(url string, body []byte) (any, error) {
-	req, err := http.NewRequest("POST", strings.TrimRight(url, "/")+"/v1/chat/completions", bytes.NewReader(body))
+func (a *replayer) ask(url, route string, body []byte) (any, error) {
+	req, err := http.NewRequest("POST", strings.TrimRight(url, "/")+route, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -526,10 +577,11 @@ func cmdReplay(args []string) (bool, error) {
 func (a *replayer) run(receipt, request string) (bool, error) {
 	say := func(format string, v ...any) { fmt.Printf(format+"\n", v...) }
 	js := func(v any) string { return dump(v, ", ", ": ") }
-	rec, choices, noWords, err := loadReceipt(receipt)
+	rec, choices, decided, noWords, err := loadReceipt(receipt)
 	if err != nil {
 		return false, err
 	}
+	kind := kindOf(rec)
 	raw, err := os.ReadFile(request)
 	if err != nil {
 		return false, err
@@ -577,7 +629,7 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		}
 		defer stop()
 	}
-	answer, err := a.ask(url, body)
+	answer, err := a.ask(url, kind.route, body)
 	if err != nil {
 		return false, err
 	}
@@ -590,7 +642,7 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			return false, err
 		}
 	}
-	for _, f := range receiptFields {
+	for _, f := range kind.fields {
 		want, have := field(rec, f), field(now, f)
 		if f == "output.text_sha256" && (want == nil || have == nil) {
 			continue // one of the two releases does not write it
@@ -619,9 +671,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		if why != "" {
 			say("  %s", why)
 		}
-		same := equal(field(rec, "output.sha256"), field(now, "output.sha256"))
+		same := equal(field(rec, kind.sum), field(now, kind.sum))
 		if group != "output" {
-			say("  the output tokens are %s", map[bool]string{true: "the same", false: "different"}[same])
+			say("  the %s are %s", kind.of, map[bool]string{true: "the same", false: "different"}[same])
 		}
 		if c := corrected(rec, now); !same && c != "" {
 			say("%s", c)
@@ -641,16 +693,31 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		}
 		text = ", and the same text"
 	}
-	say("MATCH: %s output tokens, sha256 %s%s", plain(field(rec, "output.tokens")), plain(field(rec, "output.sha256")), text)
-	if noWords {
+	if decided != nil {
+		if !equal(decided.SHA256, field(rec, kind.sum)) {
+			say("NO MATCH: decisions: the replay's are the receipt's, but those in %s are others", receipt)
+			say("  the answer was changed after it was made")
+			return false, nil
+		}
+		text = ", and the answer has the same"
+	}
+	say("MATCH: %s %s, sha256 %s%s", plain(field(rec, kind.count)), kind.of, plain(field(rec, kind.sum)), text)
+	switch {
+	case noWords && kind == decideKind:
+		say("  note: there are no decisions in %s to compare", receipt)
+	case noWords:
 		say("  note: only the tokens were compared: there is no text in %s", receipt)
 	}
 	if slices.ContainsFunc(choices, func(c any) bool { return field(c, "logprobs") != nil }) {
 		say("  note: the log-probabilities in %s were not compared", receipt)
 	}
 	asked, _ := readJSON(raw) // replayBody has read it
-	for _, k := range [][2]string{{"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},
-		{"max_completion_tokens", "max_tokens"}, {"think", "thinking"}, {"prompt_date", "prompt_date"}} {
+	asks := [][2]string{{"prompt_date", "prompt_date"}, {"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},
+		{"max_completion_tokens", "max_tokens"}, {"think", "thinking"}}
+	if kind == decideKind {
+		asks = asks[:1]
+	}
+	for _, k := range asks {
 		want, have := field(asked, k[0]), field(rec, "settings."+k[1])
 		if want != nil && !equal(want, have) && !nearly(want, have) {
 			say("  note: the request asks for %s %s, and the answer was made with %s", k[0], js(want), js(have))

@@ -1765,6 +1765,7 @@ gemma_forward:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 ; ----------------------------------------------------------------------------
 ; gm_prep(rdi layer entry, rsi pos, rdx layer, rcx the row's q (k and v

@@ -219,6 +219,11 @@ else
 test-exact-models: $(A64_DUAL_TARGET)
 	$(EXACT_MODELS_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
 endif
+# DeepSeek V4.1's reference (ref/deepseek.py) against DeepSeek's own code: THEIRS is the inference/ folder of the
+# model's page on Hugging Face.  PyTorch 2.10 and sympy
+.PHONY: test-deepseek-reference
+test-deepseek-reference:
+	$(PYTHON) $(EXACT_DIR)/deepseek_theirs.py --theirs "$(THEIRS)" --lib-dir $(EXACT_BUILD)/ref
 # logits and hidden vectors that are not finite end an answer with an error (finite_test.py)
 EXACT_FINITE_PY = $(PYTHON) $(EXACT_DIR)/finite_test.py --lib-dir $(EXACT_BUILD)/ref --cc $(EXACT_CC)
 .PHONY: test-exact-finite

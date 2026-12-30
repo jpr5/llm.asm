@@ -89,7 +89,7 @@ gguf:*)
 			hub_get "$DEST.part" "$URL"
 			GOT=$(sha256_of "$DEST.part")
 			[ "$GOT" = "$GGUF_SHA256" ] || { rm -f "$DEST.part"; die "$URL: sha256 is $GOT, expected $GGUF_SHA256"; }
-			[ -z "$GGUF_SIZE" ] || [ "$(wc -c < "$DEST.part" | tr -d ' ')" = "$GGUF_SIZE" ] || die "$URL: not $GGUF_SIZE bytes"
+			[ -z "$GGUF_SIZE" ] || [ "$(bytes_of "$DEST.part")" = "$GGUF_SIZE" ] || die "$URL: not $GGUF_SIZE bytes"
 			mv "$DEST.part" "$DEST"
 		fi
 	else

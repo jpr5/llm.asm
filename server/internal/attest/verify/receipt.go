@@ -106,7 +106,11 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 			// of an answer to a request with tools
 			Reasoning string `json:"reasoning_sha256"`
 			Calls     string `json:"calls_sha256"`
+			// of an answer of /v1/decide
+			Decisions    int    `json:"decisions"`
+			DecisionsSum string `json:"decisions_sha256"`
 		} `json:"output"`
+		Route string `json:"route"`
 	}
 	if !r.add(json.Unmarshal(signed, &f) == nil, "receipt: parses") {
 		return
@@ -139,6 +143,15 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 		r.add(f.Input.SHA256 == hex.EncodeToString(h[:]), "receipt: made for the given request, byte for byte")
 	} else {
 		r.note("info", "receipt: made for the request with sha256 %s", f.Input.SHA256)
+	}
+	switch f.Route {
+	case "":
+	case "/v1/decide":
+		checkDecisions(r, raw, Decisions{f.Output.Decisions, f.Output.DecisionsSum})
+		return
+	default:
+		r.add(false, "receipt: it is for %q, which this tie doesn't know", f.Route)
+		return
 	}
 	r.note("info", "receipt: %d output tokens, sha256 %s", f.Output.Tokens, f.Output.SHA256)
 	said, held, err := readAnswer(raw)
@@ -174,6 +187,9 @@ type answer struct{ text, finish, reasoning, calls string }
 func readAnswer(raw []byte) (a answer, held bool, err error) {
 	top, err := members(raw)
 	if err != nil || top["spec"] != nil {
+		return a, false, err
+	}
+	if err := lacks(top, "decisions", "a chat's answer"); err != nil {
 		return a, false, err
 	}
 	for k := range top { // Go's programs, tie start among them, read "Choices" as choices

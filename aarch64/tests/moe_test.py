@@ -34,6 +34,7 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,12 @@ def main():
         nonlocal ok
         print(("ok    " if cond else "FAIL  ") + line)
         ok = ok and cond
+
+    for name, kind in files["ready"].items():
+        for b, rp in bins:
+            out = subprocess.run(rp + b.split() + ["-m", os.path.join(a.dir, name), "--worker"], stdin=subprocess.DEVNULL, capture_output=True).stdout
+            n, = struct.unpack_from("<I", out)
+            check(len(out) >= 8 + n >= 84 and struct.unpack_from("<I", out, 8 + 72)[0] == kind, "ready %s %s: template %d" % (name, tag(b), kind))
 
     for name in files["good"]:
         lo = files.get("loose", {}).get(name, {})

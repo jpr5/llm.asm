@@ -1,0 +1,1793 @@
+# Tools in the words of each model: the prompt (fn prompt) and the grammar program (fn program), for the Go server and for
+# the images without an operating system.  rules.go has the language.  server/tools_test.go holds the prompts to the models'
+# own templates, run by jinja2, and server/toolcalls_test.go the programs to scripts/jgram_ref.py.
+#
+
+# What the caller gives: the request's fields as JSON, nothing for one that isn't there,
+var tools node          # tools; after check the functions that the prompt has, none of them with tool_choice none
+var choose node         # tool_choice
+var given node          # messages
+var functions node      # the older fields, which are refused
+var functioncall node
+var parallel int        # parallel_tool_calls; 1 without it
+var most int            # messages that a request may have
+# and the model's:
+var family int          # its template's kind (archtmpl.go tplX), 0 for Qwen3 and those after it
+var think int
+var nothink int         # Qwen3-Next's template has no thoughts,
+var coder int           # and Qwen3-Coder-Next's calls are Qwen3.5's
+var thinknl int         # Qwen3.5 and after it
+var keep int            # earlier answers keep their thoughts (Qwen3.8, Ornith)
+var efforts int         # the system message names the effort (Qwen3.8)
+var effort text
+var date text
+
+# The words around Llama's functions are Meta's, so they aren't here: the model's file has them, in its chat template behind this
+# text.  Only these, of this length and with this SHA-256, are taken; how is empty without them.
+template how = "user<|end_header_id|>\\n\\n' -}}", 267, "8f36ecf7b07dbfd6d06ccfad7a36db42a004cc8122b4584c61afa8b9bece1f42"
+
+# What check makes of the request:
+var funcs node          # every function for the engine: [{name, schema, strict}]
+var msgs node           # [{role: system | user | assistant | tool, content, reasoning, calls: [{id, name, args}], id}]
+var choice int          # 0 auto, 1 none, 2 required, 3 and up: the function choice - 3
+
+var rest node       # the messages after the system message
+var why text        # an answer's thoughts and text (parts)
+var body text
+var base int        # the id that begins a turn (Nemotron 3 has <s> before it)
+
+# What a kind of model needs beside check, prompt and program: an image for one model has the rules of its group alone.
+group qwen3 = qwen3, jsonprogram
+group qwen35 = qwen35, xmlprogram
+group qwen4 = qwen4, xmlprogram
+group plain = jsonform, jsonprogram                 # Qwen2.5, Qwen3-Next, Granite 4.0 and 4.1
+group coder = qwencoder, xmlprogram
+group lightning = lightning, lightningprogram       # Nemotron 3, Granite 4.2
+group gemma = gemma, gemmaprogram
+group harmony = harmony, harmonyprogram
+group muse = muse, museprogram
+group llama = llama, llamaprogram
+group mistral = mistral, listprogram
+group granite3 = granite3, listprogram
+group phi = phi, listprogram
+group inkling = inkling, inklingprogram
+group own = own, listprogram
+
+# ---- the request ----
+
+const FORM = "tools must be an array of {\"type\": \"function\", \"function\": {\"name\": ...}}"
+const CHOICE = "tool_choice must be none, auto, required or {\"type\": \"function\", \"function\": {\"name\": ...}}"
+const NAME = ": the function needs a name of at most 64 letters, digits, _ and -"
+
+fn empty(v node) int { return !kind(v) || kind(v) == 'n' || kind(v) == '[' && !v || kind(v) == '"' && !v }
+
+fn idle(v node) int { return empty(v) || v == "none" || v == "auto" }        # nothing that needs a function
+
+fn isa(v node, k int) int { return !kind(v) || kind(v) == 'n' || kind(v) == k }
+
+fn typed(v node, k int) { if !isa(v, k) { fail("", "invalid_json", "invalid JSON body") } }
+
+fn named64(name text) int { return len(name) && 65 > len(name) && letters(name, 1) }
+
+# check reads the request and refuses what's wrong with it.  0: it has nothing to do with tools, 1: tools, funcs, msgs and
+# choice are set.
+fn check() int {
+  if !empty(functions) { fail("functions", "unsupported_parameter", "functions is not supported: use tools") }
+  if !idle(functioncall) { fail("function_call", "unsupported_parameter", "function_call is not supported: use tool_choice") }
+  if empty(tools) && !idle(choose) { fail("tool_choice", "invalid_value", "tool_choice needs tools") }
+  used := !empty(tools)
+  for m in given { if m.role == "tool" || count(m.tool_calls) { used = 1 } }
+  if !used { return 0 }
+  funcs = new('[')
+  choice = 1
+  if empty(tools) { tools = none }
+  else {
+    readtools()
+    choice = readchoice()
+    if choice == 1 { tools = none }      # (a model that reads of functions it can't call tries to, and then its answer is empty)
+  }
+  readturns()
+  return 1
+}
+
+fn readtools() {
+  if kind(tools) != '[' { fail("tools", "invalid_value", FORM) }
+  if count(tools) > 128 { fail("tools", "invalid_value", "at most 128 tools are allowed") }
+  i := 0
+  for t in tools {
+    at := cap { say "tools[", i, "]" }
+    f := t.function
+    strict := kind(f.strict)
+    if kind(t) != '{' { fail("tools", "invalid_value", FORM) }
+    if t.type != "function" { fail(cap { say at, ".type" }, "unsupported_parameter", cap { say at, ": only tools of type function are supported" }) }
+    if !isa(f.description, '"') || !(isa(f.strict, 't') || strict == 'f') { fail("tools", "invalid_value", FORM) }
+    name := text(f.name)
+    if !named64(name) { fail(cap { say at, ".function.name" }, "invalid_value", cap { say at, NAME }) }
+    for g in funcs {
+      if g.name == name { fail(cap { say at, ".function.name" }, "invalid_value", cap { say at, ": there are two functions ", name }) }
+    }
+    schema := "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"      # (it takes no parameters)
+    if !isa(f.parameters, 0) { schema = cap { raw(f.parameters) } }
+    if strict == 't' && len(schema) > 16384 {      # (as the engine says it, before the prompt it is in is too long)
+      fail("tools", "invalid_schema", cap { say "tools: function ", name, ": schema too large (at most 16384 bytes)" })
+    }
+    g := new('{')
+    attach(g, "name", string(name))
+    attach(g, "schema", string(schema))
+    if strict == 't' { attach(g, "strict", string("1")) }
+    attach(funcs, "", g)
+    i = i + 1
+  }
+}
+
+fn readchoice() int {
+  c := choose
+  if empty(c) || c == "auto" { return 0 }
+  if c == "none" { return 1 }
+  if c == "required" { return 2 }
+  f := c.function
+  if kind(c) != '{' || !isa(c.type, '"') || !isa(f, '{') || !isa(f.name, '"') { fail("tool_choice", "invalid_value", CHOICE) }
+  if c.type != "function" { fail("tool_choice", "unsupported_parameter", cap { say "tool_choice of type ", quoted(c.type), " is not supported" }) }
+  i := 3
+  for g in funcs { if g.name == text(f.name) { return i } i = i + 1 }
+  fail("tool_choice", "invalid_value", cap { say "tool_choice: there is no function ", quoted(f.name), " in tools" })
+}
+
+fn readturns() {
+  n := count(given)
+  if !n { fail("messages", "invalid_value", "messages must not be empty") }
+  if n > most { fail("messages", "invalid_value", cap { say "at most ", most, " messages are allowed" }) }
+  msgs = new('[')
+  open := none          # the calls that the results after them may answer
+  role := ""
+  i := 0
+  for m in given {
+    at := cap { say "messages[", i, "]" }
+    typed(m, '{')
+    typed(m.role, '"')
+    typed(m.tool_call_id, '"')
+    typed(m.reasoning_content, '"')
+    typed(m.tool_calls, '[')
+    role = text(m.role)
+    if role == "developer" { role = "system" }
+    if !(role == "system" || role == "user" || role == "assistant" || role == "tool") {
+      fail(cap { say at, ".role" }, "invalid_value", cap { say "role ", quoted(m.role), " is not supported (system, developer, user, assistant, tool)" })
+    }
+    t := new('{')
+    attach(t, "role", string(role))
+    if !(role == "assistant" && count(m.tool_calls) && empty(m.content)) { attach(t, "content", string(contentof(m.content, cap { say at, ".content" }))) }
+    if role == "tool" {
+      if !callname(open, m.tool_call_id) {
+        fail(cap { say at, ".tool_call_id" }, "invalid_value",
+          cap { say at, ": a message with role tool must follow the assistant message whose tool_calls has its tool_call_id" })
+      }
+      attach(t, "id", string(m.tool_call_id))
+    } else if role == "assistant" {
+      attach(t, "reasoning", string(m.reasoning_content))
+      open = new('[')
+      j := 0
+      for c in m.tool_calls { readcall(c, open, cap { say at, ".tool_calls[", j, "]" }) j = j + 1 }
+      attach(t, "calls", open)
+    } else { open = none }
+    attach(msgs, "", t)
+    i = i + 1
+  }
+  if role != "user" && role != "tool" { fail("messages", "invalid_value", "the last message must have role user or tool") }
+}
+
+fn readcall(c node, open node, at text) {
+  f := c.function
+  typed(c, '{')
+  typed(c.id, '"')
+  typed(c.type, '"')
+  typed(f, '{')
+  typed(f.name, '"')
+  typed(f.arguments, '"')
+  if c.type && c.type != "function" { fail(cap { say at, ".type" }, "unsupported_parameter", cap { say at, ": only calls of type function are supported" }) }
+  if !named64(f.name) { fail(cap { say at, ".function.name" }, "invalid_value", cap { say at, NAME }) }
+  if !c.id || callname(open, c.id) { fail(cap { say at, ".id" }, "invalid_value", cap { say at, ": the call needs an id of its own" }) }
+  args := text(f.arguments)
+  if !trim(args) { args = "{}" }
+  if kind(parse(args)) != '{' {
+    fail(cap { say at, ".function.arguments" }, "invalid_value", cap { say at, ": arguments must be the text of a JSON object" })
+  }
+  x := new('{')
+  attach(x, "id", string(c.id))
+  attach(x, "name", string(f.name))
+  attach(x, "args", string(args))
+  attach(open, "", x)
+}
+
+# contentof: a message's content, a text or a list of texts.
+fn contentof(v node, at text) text {
+  if isa(v, 0) { fail(at, "invalid_value", cap { say at, " is required" }) }
+  if kind(v) == '"' { return text(v) }
+  form := kind(v) == '['
+  for p in v { if !isa(p, '{') || !isa(p.type, '"') || !isa(p.text, '"') { form = 0 } }
+  if !form { fail(at, "invalid_value", cap { say at, " must be a string or an array of text parts" }) }
+  return cap {
+    i := 0
+    for p in v {
+      if p.type != "text" || kind(p.text) != '"' { fail(cap { say at, "[", i, "]" }, "invalid_value", "only text content parts are supported") }
+      say p.text
+      i = i + 1
+    }
+  }
+}
+
+# ordinary: nothing of tools is in the conversation, and the model's own template takes it.  Its prompt is the one without tools.
+fn ordinary() int {
+  if tools || choice != 1 { return 0 }
+  turn := 0
+  for m in msgs {
+    if m.role == "tool" || m.calls || m.reasoning { return 0 }
+    if family == 7 {        # (Mistral's own takes only users' and answers' messages in turn, its form for tools a system message too)
+      if m.role == "system" || (m.role == "user") == turn { return 0 }
+      turn = !turn
+    }
+  }
+  return 1
+}
+
+# ---- the models ----
+
+# prompt writes the prompt.  1: it's for the model's own template as ever (archtmpl.go, shared/chat_rules.inc), msgs are now
+# ordinary messages.
+fn prompt() int {
+  if ordinary() { return 1 }
+  if family == 13 { harmony() }
+  else if family == 21 { muse() }
+  else if family == 18 { qwen4() }
+  else if family == 11 || family == 12 { gemma() }
+  else if family == 16 || family == 17 { lightning() }
+  else if family == 1 { llama() }
+  else if family == 22 { inkling() }
+  else if family == 9 { granite3() }
+  else if family == 7 { mistral() }
+  else if family == 10 { phi() }
+  else if family == 2 || family == 3 || family == 4 || family == 6 || family == 8 { own() return 1 }
+  else if family == 5 { jsonform("\n", "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.") }
+  else if family == 14 { jsonform("", "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.") }
+  else if family == 15 { jsonform("", "") }
+  else if family { fail("tools", "unsupported_parameter", UNSUPPORTED) }
+  else if coder { qwencoder() }
+  else if nothink { jsonform("\n", "") }
+  else if thinknl { qwen35() }
+  else { qwen3() }
+  return 0
+}
+
+# program writes what the answer may be.
+fn program() {
+  if family == 13 { harmonyprogram() }
+  else if family == 21 { museprogram() }
+  else if family == 18 { xmlprogram(effort && effort != "off", "", "") }
+  else if family == 11 || family == 12 { gemmaprogram() }
+  else if family == 16 || family == 17 { lightningprogram() }
+  else if family == 1 { llamaprogram() }
+  else if family == 22 { inklingprogram() }
+  else if family == 9 { listprogram("<|tool_call|>", "<tool_call>", "", "", "", 0) }     # (3.0 writes the token, 3.1 the text)
+  else if family == 7 { listprogram("[TOOL_CALLS]", "", " ", "", "", 0) }
+  else if family == 10 { listprogram("<|tool_call|>", "", "", "", "<|/tool_call|>", 0) }
+  else if family == 2 || family == 6 || family == 8 { listprogram("", CALL, "", END, "", 0) }
+  else if family == 3 { think = 0 listprogram("", CALL, "", END, "", 1) }      # (its prompt never opens them)
+  else if family == 4 { think = 1 listprogram("", CALL, "", END, "", 1) }
+  else if family == 5 || family == 14 || family == 15 { jsonprogram(0) }
+  else if family { fail("tools", "unsupported_parameter", UNSUPPORTED) }
+  else if coder { xmlprogram(0, "\n", "\n\n") }
+  else if nothink { jsonprogram(0) }
+  else if thinknl { xmlprogram(think, "\n", "\n\n") }
+  else { jsonprogram(1) }
+}
+
+# ---- what several have ----
+
+const UNSUPPORTED = "tools are not supported for this model"
+const CALL = "<tool_call>"
+const END = "</tool_call>"
+const T0 = "<think>"
+const T1 = "</think>"
+const RESULT = "<tool_response>"
+const RESULTEND = "</tool_response>"
+
+fn pick(c int, a int, b int) int { if c { return a } return b }
+
+fn im(role text) { tok id(base) say role, "\n" }
+fn shut() { tok id(base + 1) say "\n" }
+
+# system: the system message at the front, or none; the others are rest.
+fn system() node {
+  s := first(msgs)
+  rest = s
+  if s.role == "system" { rest = next(s) return s }
+  return none
+}
+
+# after: what follows the last end in s, or all of s.
+fn after(s text, end text) text {
+  i := last(s, end)
+  if i > -1 { return part(s, i + len(end), len(s)) }
+  return s
+}
+
+fn answer(s text) text {        # without thoughts that the client left in it
+  if last(s, T1) > -1 { return nlleft(after(s, T1)) }
+  return s
+}
+
+# parts: an answer's thoughts and text as Qwen3's template takes them apart.
+fn parts(thoughts text, content text) {
+  why = thoughts
+  body = content
+  i := find(content, T1)
+  if !why && i > -1 {
+    why = nlleft(after(nlright(part(content, 0, i)), T0))
+    body = nlleft(after(content, T1))
+  }
+}
+
+# question: the last thing the user said that isn't a result in the form of one, or the last message.
+fn question(strip int) node {
+  q := none
+  end := none
+  for m in msgs {
+    end = m
+    c := text(m.content)
+    if strip { c = trim(c) }
+    if m.role == "user" && !(starts(c, RESULT) && ends(c, RESULTEND)) { q = m }
+  }
+  if kind(q) { return q }
+  return end
+}
+
+fn lastrole(role text) node {
+  q := none
+  for m in msgs { if m.role == role { q = m } }
+  return q
+}
+
+fn callname(calls node, id text) text {
+  name := ""
+  for c in calls { if c.id == id { name = text(c.name) } }
+  return name
+}
+
+fn result(s text) { named RESULT say "\n", s, "\n" named RESULTEND }
+
+# marked writes a text of the form's own: what is a token in it goes as one.
+fn marked(s text, tables int) {
+  while s {
+    at := len(s)
+    t := ""
+    i := find(s, CALL)
+    if i > -1 && at > i { at = i t = CALL }
+    i = find(s, END)
+    if i > -1 && at > i { at = i t = END }
+    if tables {
+      i = find(s, "<tools>")
+      if i > -1 && at > i { at = i t = "<tools>" }
+      i = find(s, "</tools>")
+      if i > -1 && at > i { at = i t = "</tools>" }
+    }
+    say part(s, 0, at)
+    if t { named t }
+    s = part(s, at + len(t), len(s))
+  }
+}
+
+# xmlcall: a call with its arguments one by one.  pythonic: what isn't a text, an object or an array stands there as Python
+# writes it, True and None, and not as in JSON.
+fn xmlcall(c node, pythonic int) {
+  named CALL
+  say "\n<function=", c.name, ">\n"
+  for v in parse(c.args) {
+    say "<parameter=", key(v), ">\n"
+    plain(v, pythonic)
+    say "\n</parameter>\n"
+  }
+  say "</function>\n"
+  named END
+}
+
+fn plain(v node, pythonic int) {
+  k := kind(v)
+  if k == '"' { say v }
+  else if pythonic && k != '{' && k != '[' { python(v) }
+  else { json(v) }
+}
+
+fn howto() {
+  say "\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n"
+  named CALL
+  say "\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n"
+      "<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n"
+  named END
+  say "\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within "
+  named CALL
+  named END
+  say " XML tags\n- Required parameters MUST be specified\n"
+      "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n"
+      "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>"
+}
+
+# ---- Qwen3 ----
+
+const SIGNATURES = "You are provided with function signatures within <tools></tools> XML tags:\n<tools>"
+const QWEN = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" SIGNATURES
+const FORMAT = "<function-name>, \"arguments\": <args-json-object>}"
+
+fn qwen3() {
+  s := system()
+  if tools {
+    im("system")
+    if kind(s) { say s.content, "\n\n" }
+    say QWEN
+    for t in tools { say "\n", json(t) }
+    say "\n</tools>\n\nFor each function call, return a json object with function name and arguments within "
+    named CALL
+    named END
+    say " XML tags:\n"
+    named CALL
+    say "\n{\"name\": " FORMAT "\n"
+    named END
+    shut()
+  } else if kind(s) { im("system") say s.content shut() }
+  q := question(0)
+  past := 0
+  was := ""
+  for m from rest {
+    if m.role == "assistant" {
+      parts(m.reasoning, m.content)
+      im("assistant")
+      if past && (!kind(next(m)) || why) {
+        tok id(2)
+        say "\n", nl(why), "\n"
+        tok id(3)
+        say "\n\n", nlleft(body)
+      } else { say body }
+      gap := len(body)
+      for c in m.calls {
+        if gap { say "\n" }
+        gap = 1
+        jsoncall(c, 0)
+      }
+      shut()
+    } else if m.role == "tool" {
+      if was != "tool" { tok id(0) say "user" }
+      say "\n"
+      result(m.content)
+      if text(next(m).role) != "tool" { shut() }
+    } else { im(m.role) say m.content shut() }
+    if same(m, q) { past = 1 }
+    was = text(m.role)
+  }
+  im("assistant")
+  if !think { tok id(2) say "\n\n" tok id(3) say "\n\n" }
+}
+
+fn jsoncall(c node, anew int) {
+  named CALL
+  say "\n{\"name\": \"", c.name, "\", \"arguments\": "
+  if anew { json(parse(c.args)) } else { say c.args }
+  say "}\n"
+  named END
+}
+
+# ---- Qwen2.5, Qwen3-Next, Granite 4.0 and 4.1: Qwen3's form in the words of a model without thoughts ----
+
+fn turn(role text) {
+  tok id(0)
+  say role
+  if family == 14 || family == 15 { tok id(1) }
+}
+
+fn close() { tok id(pick(family == 14 || family == 15, 2, 1)) say "\n" }
+
+# gap: what stands after the role; own: the template's system message, if the conversation has none.  Granite has that one only
+# without functions, and in the place of an empty one too, and an empty one is no turn there.
+fn jsonform(gap text, own text) {
+  granite := family == 14 || family == 15
+  s := system()
+  given := kind(s)
+  head := text(s.content)
+  if tools {
+    turn("system")
+    say gap
+    if !given && !granite { head = own }
+    if given || head { say head, "\n\n" }
+    if granite {
+      marked("You are a helpful assistant with access to the following tools. You may call one or more tools to assist with the user query.\n\n" SIGNATURES, 1)
+    } else { say QWEN }
+    for t in tools { say "\n", json(t) }
+    if granite {
+      marked("\n</tools>\n\nFor each tool call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n"
+        "{\"name\": " FORMAT "\n</tool_call>. If a tool does not exist in the provided list of tools, "
+        "notify the user that you do not have the ability to fulfill the request.", 1)
+    } else {
+      marked("\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n", 0)
+      if family == 5 { say "{" }        # (the two braces are its template's)
+      say "{\"name\": " FORMAT
+      if family == 5 { say "}" }
+      say "\n"
+      named END
+    }
+    close()
+  } else {
+    if !given || granite && !head { head = own given = len(own) }
+    if given { turn("system") say gap, head close() }
+  }
+  was := ""
+  for m from rest {
+    if m.role == "tool" {
+      if was != "tool" { turn("user") }
+      say "\n"
+      if family == 5 { say RESULT "\n", m.content, "\n" RESULTEND } else { result(m.content) }    # (no tokens there)
+      if text(next(m).role) != "tool" { close() }
+    } else {
+      turn(m.role)
+      say gap, m.content
+      more := len(m.content)
+      for c in m.calls {
+        if more { say "\n" }
+        more = 1
+        jsoncall(c, family == 5)
+      }
+      close()
+    }
+    was = text(m.role)
+  }
+  turn("assistant")
+  say gap
+}
+
+# ---- calls as one JSON list: Granite 3, Mistral, Phi-4-mini, and TIE's own form ----
+
+fn list(calls node, ids int) {
+  gap := "["
+  for c in calls {
+    say gap, "{\"name\": \"", c.name, "\", \"arguments\": ", json(parse(c.args))
+    if ids { say ", \"id\": \"", mistralid(c.id), "\"" }
+    say "}"
+    gap = ", "
+  }
+  say "]"
+}
+
+fn granite3() {
+  s := system()
+  turn3("system")
+  if kind(s) { say s.content }
+  else if tools {
+    say "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant with access to the following tools. "
+        "When a tool is required to answer the user's query, respond with "
+    named "<|tool_call|>"
+    say " followed by a JSON list of tools used. "
+        "If a tool does not exist in the provided list of tools, notify the user that you do not have the ability to fulfill the request."
+  } else { say "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant." }
+  close3()
+  if tools { turn3("tools") indented(tools) close3() }
+  for m from rest {
+    turn3(m.role)
+    say m.content
+    if m.calls { named "<|tool_call|>" list(m.calls, 0) }
+    close3()
+  }
+  turn3("assistant")
+}
+
+fn turn3(role text) { tok id(0) say role tok id(1) }
+fn close3() { tok id(2) say " " }
+
+fn mistral() {
+  s := system()
+  before := cap { if s.content { say s.content, "\n\n" } }
+  q := lastrole("user")
+  tok id(0)
+  turn := 0
+  for m from rest {
+    if m.role == "user" {
+      if turn != 0 { fail("messages", "invalid_value", "the calls in messages: " TURNS) }
+      turn = 1
+      if same(m, q) && tools {
+        named "[AVAILABLE_TOOLS]"
+        gap := " ["
+        for t in tools {
+          say gap, "{\"type\": \"function\", \"function\": {"
+          gap = ", "
+          comma := ""
+          for v in t.function {
+            if key(v) != "return" { say comma, quoted(key(v)), ": ", json(v) comma = ", " }
+          }
+          say "}}"
+        }
+        say "]"
+        named "[/AVAILABLE_TOOLS]"
+      }
+      tok id(1)
+      say " "
+      if same(m, q) { say before }
+      say m.content
+      tok id(2)
+    } else if m.role == "tool" {
+      named "[TOOL_RESULTS]"
+      say " {\"content\": "
+      v := parse(m.content)
+      if kind(v) { json(v) } else { quoted(m.content) }
+      say ", \"call_id\": \"", mistralid(m.id), "\"}"
+      named "[/TOOL_RESULTS]"
+    } else if m.calls {
+      named "[TOOL_CALLS]"
+      say " ", list(m.calls, 1)
+      tok id(3)
+    } else {
+      if m.role != "assistant" || turn != 1 { fail("messages", "invalid_value", "the calls in messages: " TURNS) }
+      turn = 0
+      say " ", trim(m.content)
+      tok id(3)
+    }
+  }
+}
+
+const TURNS = "this model's chat template needs user and assistant messages in turn, from a user message"
+
+fn phi() {
+  s := system()
+  if kind(s) || tools {
+    tok id(3)
+    if kind(s) { say s.content } else { say "You are a helpful assistant with some tools." }      # (its model card's)
+    if tools {
+      named "<|tool|>"
+      gap := "["
+      for t in tools { say gap, json(t.function) gap = ", " }
+      say "]"
+      named "<|/tool|>"
+    }
+    tok id(1)
+  }
+  for m from rest {
+    if m.role == "user" { tok id(0) }
+    else if m.role == "assistant" { tok id(2) }
+    else if m.role == "tool" { named "<|tool_response|>" }
+    else { tok id(3) }
+    say m.content
+    if m.calls { named "<|tool_call|>" list(m.calls, 0) named "<|/tool_call|>" }
+    tok id(1)
+  }
+  tok id(2)
+}
+
+fn mistralid(id text) text {      # 9 letters or digits
+  if len(id) == 9 && letters(id, 0) { return id }
+  return part(digest(id), 0, 9)
+}
+
+# letters: only letters and digits, and with more _ and - too.
+fn letters(s text, more int) int {
+  i := 0
+  while len(s) > i {
+    c := byte(s, i)
+    if !(c > '`' && '{' > c || c > '@' && '[' > c || c > '/' && ':' > c || more && (c == '_' || c == '-')) { return 0 }
+    i = i + 1
+  }
+  return 1
+}
+
+# own: for a model whose maker gave it no form.  The functions and how to call them are a part of the system message, calls and
+# results texts, all as ordinary messages: msgs, which the caller renders.
+fn own() {
+  out := new('[')
+  head := ""
+  m := first(msgs)
+  while m.role == "system" {
+    head = cap { say head if head { say "\n\n" } say m.content }
+    m = next(m)
+  }
+  if tools {
+    head = cap {
+      say head
+      if head { say "\n\n" }
+      say "You can call these functions:\n<tools>\n"
+      for t in tools { say json(t.function), "\n" }
+      say "</tools>\n\nTo call one or more of them, answer with this and nothing else:\n"
+          CALL "[{\"name\": \"FUNCTION\", \"arguments\": {\"PARAMETER\": VALUE}}]" END "\n"
+          "You then get the results. If no function helps, or when you have the results you need, answer in words."
+    }
+  }
+  if head { add(out, "system", head) }
+  results := ""
+  for x from m {
+    if x.role == "tool" {
+      results = cap { say results if results { say "\n" } say RESULT "\n", x.content, "\n" RESULTEND }
+      if text(next(x).role) != "tool" { add(out, "user", results) results = "" }
+    } else {
+      add(out, x.role, cap {
+        say x.content
+        if x.calls {
+          if x.content { say "\n" }
+          say CALL, list(x.calls, 0), END
+        }
+      })
+    }
+  }
+  msgs = out
+}
+
+fn add(to node, role text, content text) {
+  m := new('{')
+  attach(m, "role", string(role))
+  attach(m, "content", string(content))
+  attach(to, "", m)
+}
+
+# ---- Llama 3.1 to 3.3 ----
+
+fn llama() {
+  if tools && !len(how) { fail("tools", "unsupported_parameter", "tools are not supported for this file: its chat template doesn't have the known text for them") }
+  tok id(0)
+  s := system()
+  turnl("system")
+  if tools { say "Environment: ipython\n" }
+  say "Cutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n", trim(s.content)
+  tok id(3)
+  m := rest
+  if tools {
+    if m.role != "user" { fail("messages", "invalid_value", "the calls in messages: with tools, this model's conversation starts with a user message") }
+    turnl("user")
+    say how
+    for t in tools { say indented(t), "\n\n" }
+    say trim(m.content)
+    tok id(3)
+    m = next(m)
+  }
+  for x from m {
+    if x.role == "tool" { turnl("ipython") quoted(x.content) tok id(3) }
+    else if x.calls {       # (the form has room for one; more stand in as many answers)
+      for c in x.calls {
+        turnl("assistant")
+        say "{\"name\": \"", c.name, "\", \"parameters\": ", json(parse(c.args)), "}"
+        tok id(3)
+      }
+    } else { turnl(x.role) say trim(x.content) tok id(3) }
+  }
+  turnl("assistant")
+}
+
+fn turnl(role text) { tok id(1) say role tok id(2) say "\n\n" }
+
+# ---- Inkling 2 ----
+
+const INKMODEL = "<|message_model|>"
+const INKTEXT = "<|content_text|>"
+const INKWHY = "<|content_thinking|>"
+const INKEND = "<|end_message|>"
+const INKCALL = "<|content_invoke_tool_json|>"
+
+fn inkling() {
+  if tools {
+    tok id(0)
+    say "tool_declare"
+    named "<|content_xml|>"
+    gap := "["
+    for t in tools {
+      f := t.function
+      say gap, "{\"description\":"
+      if f.description { compactsorted(f.description) } else { say "\"\"" }
+      say ",\"name\":", compactsorted(f.name), ",\"parameters\":"
+      if f.parameters { compactsorted(f.parameters) } else { say "{}" }
+      say ",\"type\":", compactsorted(t.type), "}"
+      gap = ","
+    }
+    say "]"
+    tok id(2)
+  }
+  said := 0
+  calls := none
+  for m in msgs {
+    if m.role != "system" && !said {
+      said = 1
+      tok id(0)
+      tok id(1)
+      say "Thinking effort level: "
+      if effort == "none" { say "0" } else if effort == "minimal" { say "0.1" } else if effort == "low" { say "0.2" }
+      else if effort == "medium" { say "0.7" } else if effort == "xhigh" || effort == "max" { say "0.99" } else { say "0.9" }
+      tok id(2)
+    }
+    content := text(m.content)
+    ours := m.role == "assistant"
+    if ours {
+      content = answer(content)
+      if m.reasoning { inkhead(m, calls) named INKWHY say m.reasoning tok id(2) }
+    }
+    if content || !ours || !m.calls && !m.reasoning { inkhead(m, calls) tok id(1) say content tok id(2) }
+    for c in m.calls {
+      inkhead(m, calls)
+      say c.name
+      named INKCALL
+      say "{\"name\":\"", c.name, "\",\"args\":{"
+      gap := ""
+      for v in byname(parse(c.args)) { say gap, quoted(key(v)), ":", compact(v) gap = "," }
+      say "}}"
+      tok id(2)
+    }
+    if ours { tok id(4) calls = m.calls }
+  }
+}
+
+fn inkhead(m node, calls node) {
+  if m.role == "user" { tok id(3) }
+  else if m.role == "assistant" { tok id(3) + 1 }      # <|message_model|>
+  else if m.role == "tool" { named "<|message_tool|>" say callname(calls, m.id) }
+  else { tok id(0) }
+}
+
+# ---- Qwen3.5 to 3.8, Ornith 1.5 ----
+
+fn qwen35() {
+  m := first(msgs)
+  given := m.role == "system"
+  head := cap {
+    gap := ""
+    while m.role == "system" {
+      if trim(m.content) { say gap, trim(m.content) gap = "\n" }
+      m = next(m)
+    }
+  }
+  level := ""
+  if efforts && think {
+    if effort == "low" { level = "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration." }
+    else if effort != "medium" {
+      level = "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, "
+              "consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
+    }
+  }
+  if tools {
+    im("system")
+    if level { say level, "\n\n" }
+    say "# Tools\n\nYou have access to the following functions:\n\n<tools>"
+    for t in tools { say "\n", json(t) }
+    howto()
+    if head { say "\n\n", head }
+    shut()
+  } else if given && !keep || head || level {
+    im("system")
+    say level
+    if level && head { say "\n\n" }
+    say head
+    shut()
+  }
+  q := question(1)
+  past := 0
+  was := "system"
+  for y from m {
+    content := trim(y.content)
+    if y.role == "system" { fail("messages", "invalid_value", "the calls in messages: a system message must come before the others for this model") }
+    else if y.role == "user" { im("user") say content shut() }
+    else if y.role == "assistant" {
+      parts(y.reasoning, content)
+      im("assistant")
+      if past || keep {
+        tok id(2)
+        say "\n", trim(why), "\n"
+        tok id(3)
+        say "\n\n"
+      }
+      say body
+      gap := ""
+      if trim(body) { gap = "\n\n" }
+      for c in y.calls { say gap, xmlcall(c, !efforts) gap = "\n" }
+      shut()
+    } else {
+      if was != "tool" { tok id(0) say "user" }
+      say "\n"
+      result(content)
+      if text(next(y).role) != "tool" { shut() }
+    }
+    if same(y, q) { past = 1 }
+    was = text(y.role)
+  }
+  im("assistant")
+  tok id(2)
+  if think { say "\n" } else { say "\n\n" tok id(3) say "\n\n" }
+}
+
+# ---- Qwen4: results stand in the order of their calls ----
+
+fn qwen4() {
+  level := effort
+  if !level { level = "off" }
+  im("system")
+  say "Reasoning effort is set to ", level, "."
+  if tools {
+    say "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" SIGNATURES "\n"
+    for t in tools { say json(t), "\n" }
+    say "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
+    named CALL
+    say "\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n"
+    named END
+  }
+  shut()
+  for m in msgs {
+    if m.role == "assistant" {
+      why = trim(m.reasoning)
+      body = trim(m.content)
+      if !m.reasoning && last(m.content, T1) > -1 {
+        why = trim(part(m.content, 0, last(m.content, T1)))
+        if starts(why, T0) { why = trim(part(why, len(T0), len(why))) }
+        body = trim(after(m.content, T1))
+      }
+      im("assistant")
+      tok id(2)
+      say why
+      tok id(3)
+      say body
+      for c in m.calls { xmlcall(c, 0) }
+      shut()
+      for c in m.calls {
+        for r from next(m) {
+          if r.role != "tool" { break }
+          if r.id == c.id { im("tool") say r.content, "\n" shut() }
+        }
+      }
+    } else if m.role != "tool" { im(m.role) say m.content shut() }
+  }
+  im("assistant")
+  tok id(2)
+  if level == "off" { tok id(3) }
+}
+
+# ---- Nemotron 3 and 3.5 Lightning, Granite 4.2 ----
+
+# others writes the members of an object that have no place of their own, each between tags with its name.  whole: what isn't a
+# text stands there as JSON; otherwise only an object or an array does.
+fn others(v node, whole int, but text) {
+  if kind(v) != '{' { return }
+  for x in v {
+    if find(but, cap { say " ", key(x), " " }) > -1 && find(key(x), " ") == -1 { continue }
+    say "\n<", key(x), ">", plain(x, !whole), "</", key(x), ">"
+  }
+}
+
+fn xmlfunction(f node, whole int) {
+  say "\n<function>\n<name>", python(f.name), "</name>"
+  if kind(f.description) { say "\n<description>", trim(pystr(f.description)), "</description>" }
+  say "\n<parameters>"
+  s := f.parameters
+  if kind(s.properties) == '{' {
+    for v in s.properties {
+      say "\n<parameter>\n<name>", key(v), "</name>"
+      if kind(v.type) { say "\n<type>", python(v.type), "</type>" }
+      if kind(v.description) { say "\n<description>", trim(pystr(v.description)), "</description>" }
+      if whole { others(v, 1, " name type description ") }
+      else {
+        if kind(v.enum) { say "\n<enum>", json(v.enum), "</enum>" }
+        others(v, 0, " name type description enum ")
+      }
+      say "\n</parameter>"
+    }
+  }
+  if whole { others(s, 1, " type properties ") }
+  else {
+    others(s, 0, " type properties required ")
+    if kind(s.required) { say "\n<required>", json(s.required), "</required>" }
+  }
+  say "\n</parameters>"
+  others(f, whole, " type name description parameters ")
+  say "\n</function>"
+}
+
+# jsonfunction: a function as Granite 4.2's template writes it, JSON without two of its members.
+fn jsonfunction(f node) {
+  if f.defer_loading { return }
+  say "\n{"
+  gap := ""
+  for v in f {
+    if key(v) != "defer_loading" && key(v) != "strict" { say gap, "\"", key(v), "\": ", json(v) gap = ", " }
+  }
+  say "}"
+}
+
+# Two things differ from the templates, both in an answer whose thoughts a client left in its text, and as in a conversation
+# without tools (archtmpl.go): a <think> alone is text here, where the template takes it for the start of thoughts; and of an
+# answer before the last question all up to a </think> goes, where the template lets it stand if there is neither a <think>
+# nor a call.
+fn lightning() {
+  if family == 17 { tok id(0) base = 1 }
+  light := family == 16 && id(0) == 10 && id(1) == 11 && id(2) == 12 && id(3) == 13      # Nemotron 3.5's; Granite's others
+  s := system()
+  im("system")
+  say s.content
+  if tools {
+    if s.content { say "\n\n" }
+    say "# Tools\n\nYou have access to the following functions:\n\n<tools>"
+    for t in tools { if light || family == 17 { xmlfunction(t.function, 0) } else { jsonfunction(t.function) } }
+    howto()
+  }
+  shut()
+  q := lastrole("user")
+  past := !kind(q)
+  was := ""
+  for m from rest {
+    if m.role == "assistant" {
+      im("assistant")
+      content := text(m.content)
+      reasoned := len(trim(m.reasoning))
+      if !past {
+        content = after(content, T1)
+        tok id(base + 2)
+        tok id(base + 3)
+        if !m.calls {
+          if reasoned && !light && trim(content) { say "\n" }
+          content = trimright(content)
+        } else if !light { content = trim(content) }
+        say content
+      } else if reasoned {
+        tok id(base + 2)
+        say "\n", m.reasoning
+        if !light { say "\n" }
+        tok id(base + 3)
+        if !light && trim(content) { say "\n" }
+        say trimright(content)
+      } else if find(content, T1) > -1 {      # the client left the thoughts in the answer
+        head := trimleft(part(content, 0, find(content, T1)))
+        if starts(head, T0) { tok id(base + 2) head = part(head, len(T0), len(head)) }
+        say head
+        tok id(base + 3)
+        say trimright(part(content, find(content, T1) + len(T1), len(content)))
+      } else { tok id(base + 2) tok id(base + 3) say trimright(content) }
+      if m.calls { say "\n" }
+      for c in m.calls { say xmlcall(c, 1), "\n" }
+      shut()
+    } else if m.role == "tool" {
+      if was != "tool" { im("user") }
+      result(m.content)
+      say "\n"
+      if text(next(m).role) != "tool" { shut() }
+    } else { im(m.role) say m.content shut() }
+    if same(m, q) { past = 1 }
+    was = text(m.role)
+  }
+  im("assistant")
+  tok id(base + 2)
+  if think { say "\n" } else { tok id(base + 3) }
+}
+
+# ---- Qwen3-Coder-Next ----
+
+fn qwencoder() {
+  s := system()
+  if kind(s) || tools {
+    im("system")
+    if kind(s) { say s.content } else { say "You are Qwen, a helpful AI assistant that can interact with a computer to solve tasks." }
+    if tools {
+      say "\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>"
+      for t in tools { xmlfunction(t.function, 1) }
+      howto()
+    }
+    shut()
+  }
+  was := ""
+  for m from rest {
+    if m.role == "tool" {
+      if was != "tool" { tok id(0) say "user" }
+      say "\n"
+      result(m.content)
+      if text(next(m).role) != "tool" { shut() }
+    } else {
+      tok id(0)
+      say m.role
+      if m.calls {
+        if trim(m.content) { say "\n", trim(m.content), "\n" }
+        for c in m.calls { say "\n", xmlcall(c, 0) }
+      } else { say "\n", m.content }
+      shut()
+    }
+    was = text(m.role)
+  }
+  im("assistant")
+}
+
+# ---- gpt-oss ----
+
+# typescript: a schema as the template writes a type.
+fn typescript(s node) {
+  t := s.type
+  if t == "array" {
+    it := s.items
+    if !it { say "any" }
+    else {
+      k := text(it.type)
+      if k == "string" || k == "number" || k == "boolean" { say k }
+      else if k == "integer" { say "number" }
+      else {
+        inner := cap { typescript(it) }
+        if inner == "object | object" || runes(inner) > 50 { inner = "any" }
+        say inner
+      }
+    }
+    say "[]"
+    if s.nullable { say " | null" }
+  } else if kind(t) == '[' && t { join(t, " | ") }
+  else if kind(s.oneOf) == '[' && s.oneOf {
+    # (the template means to write "any" for a choice with objects, but sets that inside a loop, where Jinja forgets it)
+    gap := ""
+    for v in s.oneOf {
+      say gap, typescript(v)
+      if v.description { say "// ", plain(v.description, 0) }
+      if kind(v.default) { say space(20), "// default: ", json(v.default) }
+      gap = " | \n"
+    }
+  } else if t == "string" {
+    if kind(s.enum) == '[' && s.enum { say "\"", join(s.enum, "\" | \""), "\"" }
+    else { say "string" if s.nullable { say " | null" } }
+  } else if t == "number" || t == "integer" { say "number" }
+  else if t == "boolean" { say "boolean" }
+  else if t == "object" {
+    if kind(s.properties) != '{' || !s.properties { say "object" return }
+    gap := "{\n"
+    for v in s.properties {
+      say gap, key(v)
+      if !has(s.required, key(v)) { say "?" }
+      say ": \n", space(16), typescript(v)
+      gap = ", "
+    }
+    say "}"
+  } else { say "any" }
+}
+
+fn join(list node, gap text) {
+  between := ""
+  for v in list { say between, plain(v, 0) between = gap }
+}
+
+fn harmonyfunctions() {
+  say "## functions\n\nnamespace functions {\n\n"
+  for t in tools {
+    f := t.function
+    say "// ", f.description, "\ntype ", f.name, " = "
+    s := f.parameters
+    if kind(s.properties) != '{' || !s.properties { say "() => any;\n\n" continue }
+    say "(_: {\n"
+    for v in s.properties {
+      if v.description { say "// ", plain(v.description, 0), "\n" }
+      say key(v)
+      if !has(s.required, key(v)) { say "?" }
+      say ": ", typescript(v)
+      if kind(v.default) {
+        if v.enum || !v.oneOf { say ", " }
+        say "// default: "
+        if v.enum || v.oneOf { plain(v.default, 0) } else { json(v.default) }
+      }
+      say ",\n"
+    }
+    say "}) => any;\n\n"
+  }
+  say "} // namespace functions"
+}
+
+fn message(from text, channel text, body text) {
+  tok id(0)
+  say from
+  if channel { tok id(3) say channel }
+  tok id(1)
+  say body
+  tok id(2)
+}
+
+# Two things the template has no form for are written as OpenAI's harmony describes them: several calls in one message, one
+# after the other, and a text beside a call that has reasoning too, as a message in the commentary channel.
+fn harmony() {
+  level := effort
+  if !level { level = "medium" }
+  message("system", "", cap {
+    say "You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: ", date, "\n\nReasoning: ", level,
+        "\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
+    if tools { say "\nCalls to these tools must go to the commentary channel: 'functions'." }
+  })
+  s := system()
+  developer := cap {
+    if s.content { say "# Instructions\n\n", s.content, "\n\n" }
+    if tools { say "# Tools\n\n", harmonyfunctions() }
+  }
+  if developer { message("developer", "", developer) }
+  answered := none        # the last answer without a call: reasoning before it is dropped
+  for m from rest { if m.role == "assistant" && !m.calls { answered = m } }
+  past := !kind(answered)
+  calls := none
+  for m from rest {
+    if m.role == "user" { message("user", "", m.content) }
+    else if m.role == "tool" {
+      message(cap { say "functions.", callname(calls, m.id), " to=assistant" }, "commentary", cap { quoted(m.content) })
+    } else if m.role == "assistant" && !m.calls { message("assistant", "final", answer(m.content)) }
+    else if m.role == "assistant" {
+      calls = m.calls
+      thoughts := text(m.reasoning)
+      aside := text(m.content)
+      if !thoughts { thoughts = aside aside = "" }
+      if thoughts && past { message("assistant", "analysis", thoughts) }
+      if aside { message("assistant", "commentary", aside) }
+      for c in m.calls {
+        tok id(0)
+        say "assistant to=functions.", c.name
+        tok id(3)
+        say "commentary json"
+        tok id(1)
+        json(parse(c.args))
+        named "<|call|>"
+      }
+    }
+    if same(m, answered) { past = 1 }
+  }
+  tok id(0)
+  say "assistant"
+}
+
+# ---- Muse Glimmer ----
+
+const INVOKE = "<atem:function_calls>\n<atem:invoke name=\""
+const PARAMETER = "<atem:parameter name=\""
+const PARAMETEREND = "</atem:parameter>\n"
+const INVOKEEND = "</atem:invoke>\n</atem:function_calls>"
+
+fn musefunctions() {
+  say "In this environment you have access to a set of tools you can use to answer the user's question.\n\n"
+      "You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n"
+      INVOKE "$FUNCTION_NAME\">\n" PARAMETER "$PARAMETER_NAME\">$PARAMETER_VALUE" PARAMETEREND "...\n" INVOKEEND "\n\n"
+      "String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. "
+      "The output is not expected to be valid XML and is parsed with regular expressions.\n"
+      "Here are the functions available in JSONSchema format:\n// Tool metadata\n{\"name\": \"\", \"description\": \"\"}\n// Function schemas"
+  for t in tools {
+    f := t.function
+    say "\n{\"name\": ", glimmer(cap { json(f.name) }), ", \"description\": "
+    if f.defer_loading {
+      note := cap { if f.description { plain(f.description, 0) } say " [deferred: use tool_search to load full schema]" }
+      say glimmer(cap { quoted(note) }), ", \"defer_loading\": true}"
+      continue
+    }
+    if f.description { glimmer(cap { json(f.description) }) } else { say "\"\"" }
+    say ", \"parameters\": "
+    p := f.parameters
+    if !p { say "{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}" }
+    else {
+      s := cap { json(p) }
+      if kind(p) == '{' && !kind(p.additionalProperties) { s = cap { say part(s, 0, len(s) - 1), ", \"additionalProperties\": false}" } }
+      glimmer(s)
+    }
+    say "}"
+  }
+  say "\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message "
+      "(one tool call per message) in consecutive messages, as shown below:\n"
+      "(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\n"
+      "to=example_tool_name_1.example_function_name_1\n\n"
+      INVOKE "example_tool_name_1.example_function_name_1\">\n"
+      PARAMETER "example_parameter_1\">value_1" PARAMETEREND INVOKEEND "\n\n"
+      "to=example_tool_name_2.example_function_name_2\n\n"
+      INVOKE "example_tool_name_2.example_function_name_2\">\n"
+      PARAMETER "example_parameter_2\">This is the value for the second parameter\nthat can span\n\"multiple\" lines\n" PARAMETEREND
+      PARAMETER "example_parameter_3\">value_3" PARAMETEREND INVOKEEND "\n\n"
+      "Tool Use Constraints:\nYou can only invoke one tool call in a single message. To invoke multiple tools in parallel, "
+      "emit them across separate messages in the same assistant turn, one per message."
+}
+
+fn speak(head text, body text, end int) { tok id(1) say head tok id(2) say body tok id(end) }
+
+fn escaped(s text) text { return cap { glimmer(s) } }
+
+fn muse() {
+  s := system()
+  instructions := cap { strength(escaped(s.content)) }
+  tok id(0)
+  speak("system", cap {
+    say "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: ", date, "."
+    if instructions { say "\n\n", instructions }
+    if tools { say "\n\n", musefunctions() }
+    if find(upper(instructions), "REASONING STRENGTH:") == -1 {
+      say "\n\nReasoning strength: "
+      if effort == "low" { say "8" } else if effort == "medium" { say "32" } else if effort == "high" { say "256" } else { say "512" }
+      say "."
+    }
+    say "\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n"
+        "- \"commentary\": user-visible intermediate updates while the assistant will continue working, "
+        "including messages sent to the user before or between tool calls.\n"
+    if tools { say "- \"tool\" or \"[tool name]\": the name of the tool to call.\n" }
+    say "- \"user\": messages that end the assistant turn, such as a completed response or clarification question "
+        "that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n"
+        "# Valid recipients: \"self\", \"commentary\", "
+    if tools { t := first(tools) say "\"[func_name] (e.g., ", t.function.name, ")\", " }
+    say "\"user\"."
+  }, 3)
+  for m from rest {
+    if m.role == "tool" {
+      name := ""        # (an id that comes again: the last call that has it, as the template finds it)
+      for x from rest { if x.calls { n := callname(x.calls, m.id) if n { name = n } } }
+      speak(cap { say "tool ", name }, cap { say "<tool_output name=\"", name, "\">\n", glimmer(m.content), "\n</tool_output>" }, 3)
+    } else if m.role == "assistant" {
+      content := escaped(answer(m.content))
+      if m.reasoning { speak("assistant to=self", escaped(m.reasoning), 4) }
+      if !m.calls {
+        if content || !m.reasoning { speak("assistant to=user", content, 3) }
+        continue
+      }
+      if content { speak("assistant to=commentary", content, 4) }
+      for c in m.calls {
+        more := kind(next(c)) || next(m).role == "assistant"
+        speak(cap { say "assistant to=", c.name }, cap {
+          say INVOKE, c.name, "\">\n"
+          for v in parse(c.args) {
+            say PARAMETER, attr(escaped(key(v))), "\">"
+            if kind(v) == '0' { python(v) } else { glimmer(cap { plain(v, 0) }) }
+            say PARAMETEREND
+          }
+          say INVOKEEND
+        }, pick(more, 4, 3))
+      }
+    } else { speak(m.role, escaped(m.content), 3) }
+  }
+  tok id(1)
+  say "assistant"
+}
+
+# ---- Gemma 4: as in Unsloth's files of the 26B-A4B and the 31B; the E2B's and E4B's differs in the prompt's end alone ----
+
+fn q(s text) { mark say s mark }
+
+fn pystr(v node) text { return cap { python(v) } }
+
+fn qlist(v node) {
+  say "["
+  gap := ""
+  if kind(v) == '[' { for x in v { say gap, q(pystr(x)) gap = "," } }
+  say "]"
+}
+
+# gvalue is a value as the template's format_argument writes it; keys: the names in an object are quoted too.
+fn gvalue(v node, keys int) {
+  k := kind(v)
+  gap := ""
+  if k == '"' { q(v) }
+  else if k == '{' {
+    say "{"
+    for x in dictsort(v) {
+      say gap
+      if keys { q(key(x)) } else { say key(x) }
+      say ":", gvalue(x, keys)
+      gap = ","
+    }
+    say "}"
+  } else if k == '[' {
+    say "["
+    for x in v { say gap, gvalue(x, keys) gap = "," }
+    say "]"
+  } else if k == '0' { python(v) }
+  else { json(v) }
+}
+
+# gparameters: an object's properties; bare: of an object without "properties", whose other members the template takes for them.
+fn gparameters(props node, bare int) {
+  gap := ""
+  for v in dictsort(props) {
+    k := key(v)
+    if bare && (k == "description" || k == "type" || k == "properties" || k == "required" || k == "nullable") { continue }
+    say gap, k, ":{"
+    gap = ","
+    if v.description { say "description:", q(pystr(v.description)), "," }
+    type := upper(pystr(v.type))
+    if type == "STRING" { if v.enum { say "enum:", gvalue(v.enum, 1), "," } }
+    else if type == "ARRAY" { if kind(v.items) == '{' && v.items { say "items:{", gitems(v.items), "}," } }
+    if v.nullable { say "nullable:true," }
+    if type == "OBJECT" {
+      say "properties:{"
+      if kind(v.properties) == '{' { gparameters(v.properties, 0) } else { gparameters(v, 1) }
+      say "},"
+      if v.required { say "required:", qlist(v.required), "," }
+    }
+    say "type:", q(type), "}"
+  }
+}
+
+fn gitems(it node) {
+  gap := ""
+  for v in dictsort(it) {
+    k := key(v)
+    if kind(v) == 'n' { continue }
+    say gap, k, ":"
+    gap = ","
+    if k == "properties" { say "{" if kind(v) == '{' { gparameters(v, 0) } say "}" }
+    else if k == "required" { qlist(v) }
+    else if k == "type" && kind(v) == '[' {
+      say "["
+      between := ""
+      for x in v { say between, q(upper(pystr(x))) between = "," }
+      say "]"
+    } else if k == "type" { q(upper(pystr(v))) }
+    else { gvalue(v, 1) }
+  }
+}
+
+fn declaration(f node) {
+  say "declaration:", f.name, "{description:", q(pystr(f.description))
+  s := f.parameters
+  if s {
+    say ",parameters:{"
+    if s.properties { say "properties:{" if kind(s.properties) == '{' { gparameters(s.properties, 0) } say "}," }
+    if s.required { say "required:", qlist(s.required), "," }
+    if s.type { say "type:", q(upper(pystr(s.type))), "}" }
+  }
+  if kind(f.response) {
+    say ",response:{"
+    r := f.response
+    if r.description { say "description:", q(pystr(r.description)), "," }
+    if upper(pystr(r.type)) == "OBJECT" { say "type:", q("OBJECT"), "}" }
+  }
+  say "}"
+}
+
+# unthought: an answer without the thoughts that stand in it between <|channel> and <channel|>.
+fn unthought(s text) text {
+  return trim(cap {
+    while s {
+      to := find(s, "<channel|>")
+      piece := s
+      if to > -1 { piece = part(s, 0, to) s = part(s, to + 10, len(s)) } else { s = "" }
+      from := find(piece, "<|channel>")
+      if from > -1 { piece = part(piece, 0, from) }
+      say piece
+    }
+  })
+}
+
+# The results of an answer's calls stand right after them, before the answer's own text, and the model goes on in the same
+# turn.  After a text it doesn't: there the template closes the turn and opens no other, and so the prompt ends (docs/TOOLS.md).
+fn gemma() {
+  tok id(0)
+  s := system()
+  if kind(s) || tools {
+    tok id(1)
+    say "system\n", trim(s.content)
+    for t in tools { named "<|tool>" declaration(t.function) named "<tool|>" }
+    tok id(2)
+    say "\n"
+  }
+  asked := lastrole("user")
+  past := !kind(asked)
+  before := ""        # the message before that isn't a result
+  open := 0           # the model's turn goes on
+  for m from rest {
+    if m.role == "tool" { continue }
+    ours := m.role == "assistant"
+    content := trim(m.content)
+    if ours { content = unthought(m.content) }
+    if !ours || before != "assistant" {
+      tok id(1)
+      if ours { say "model\n" } else { say m.role, "\n" }
+    }
+    before = text(m.role)
+    if m.reasoning && past { named "<|channel>" say "thought\n", m.reasoning, "\n" named "<channel|>" }
+    for c in m.calls { named "<|tool_call>" say "call:", c.name, gvalue(parse(c.args), 0) named "<tool_call|>" }
+    results := 0
+    then := ""          # the next message that isn't a result
+    for r from next(m) {
+      if r.role != "tool" { then = text(r.role) break }
+      if m.calls {
+        named "<|tool_response>"
+        say "response:", callname(m.calls, r.id), "{value:", q(r.content), "}"
+        named "<tool_response|>"
+        results = 1
+      }
+    }
+    say content
+    open = count(m.calls)
+    if open && !results { named "<|tool_response>" }
+    else if ours && then == "assistant" { }        # its turn goes on
+    else if !results || content || then { tok id(2) say "\n" }
+    if same(m, asked) { past = 1 }
+  }
+  if !open {
+    tok id(1)
+    say "model\n"
+    if family == 11 { named "<|channel>" say "thought\n" named "<channel|>" }
+  }
+}
+
+# ---- the grammar programs (scripts/jgram_ref.py): states, and the texts and tokens that lead from one to the next ----
+
+const TEXT = 0x101      # a state of free text, the answer's,
+const WHY = 0x201       # or thoughts
+const ENDS = 6          # the answer may end here: with the first or the second end-of-text token
+
+fn forced() int { return choice > 1 }
+fn several() int { return parallel && !(choice > 2) }
+fn takes(i int) int { return choice == 0 || choice == 2 || choice == 3 + i }
+
+# heads: for each function that may be called, a text with its name.
+fn heads(before text, behind text, to int, start int) {
+  i := 0
+  for f in funcs {
+    if takes(i) { on(cap { say before, f.name, behind }, to, i + 1, start) }
+    i = i + 1
+  }
+}
+
+fn then(s text, to int) { on(s, to, 0, 0) }
+
+# values: the functions' schemas; written: how the arguments stand, 0 as JSON, 2, 6 and 8 in a model's own way.
+fn values(written int) { for f in funcs { value(f.schema, written + pick(len(f.strict), 1, 0)) } }
+
+# jsonprogram: <tool_call>\n{"name": NAME, "arguments": {...}}\n</tool_call>, one or more, after text and thoughts.
+fn jsonprogram(thinks int) {
+  if forced() { state(0) if thinks && think { ontok(T0, 6, 0) } else { ontok(CALL, 1, 0) } }      # 0: the answer's text
+  else {
+    state(TEXT + ENDS)
+    if thinks { ontok(T0, 6, 0) ontok(T1, 0, 0) }
+    if choice != 1 { ontok(CALL, 1, 0) }
+  }
+  state(0) heads("\n{\"name\": \"", "\", \"arguments\": ", 2, 1)     # 1: a call's head
+  state(0) then("}\n", 3)                                            # 2: its tail
+  state(0) ontok(END, 4, 0)                                          # 3
+  state(ENDS) if several() { then("\n", 5) }                         # 4: after a call
+  state(0) ontok(CALL, 1, 0)                                         # 5: before the next
+  control(END)
+  if thinks {
+    state(pick(forced(), WHY, WHY + ENDS)) ontok(T1, pick(forced(), 7, 0), 0)      # 6: thoughts
+    state(0) then("\n\n", 5)                                         # 7: after them, in an answer that must call
+    control(T0)
+    control(T1)
+  }
+  control(CALL)
+  values(0)
+}
+
+# listprogram: calls as one list, [{"name": NAME, "arguments": {...}}, ...], which ends the answer.  It comes after a token, or
+# after a text if an answer begins with it.  lead, tail: what stands before and after it; end: a token after it; thinks: the
+# model may think first, and with think the prompt has left the thoughts open.
+fn listprogram(token text, tag text, lead text, tail text, end text, thinks int) {
+  if thinks && think { listthoughts() } else { liststart(token, tag, thinks) if thinks { ontok(T0, 5, 0) } }     # 0
+  state(0) heads(cap { say lead, "[{\"name\": \"" }, "\", \"arguments\": ", 2, 1)                                # 1: the first call
+  state(0) then(cap { say "}]", tail }, 3) if several() { heads("}, {\"name\": \"", "\", \"arguments\": ", 2, 1) }     # 2: its tail
+  if end { state(0) ontok(end, 4, 0) }
+  state(ENDS)
+  if token { control(token) }
+  if end { control(end) }
+  if thinks { liststart(token, tag, 1) listthoughts() control(T0) control(T1) }        # 4: the answer after thoughts, 5: thoughts
+  values(0)
+}
+
+fn liststart(token text, tag text, thinks int) {
+  state(pick(forced(), 0, TEXT + ENDS))
+  if choice != 1 {
+    if token { ontok(token, 1, 0) }
+    if tag { then(tag, 1) }
+    if thinks { then(cap { say "\n", tag }, 1) then(cap { say "\n\n", tag }, 1) }
+  }
+}
+
+fn listthoughts() { state(pick(forced(), WHY, WHY + ENDS)) ontok(T1, 4, 0) }
+
+# llamaprogram: a call is the whole answer, {"name": NAME, "parameters": {...}}, with or without the token <|python_tag|> before
+# it.  It is one from the function's name on.
+fn llamaprogram() {
+  tag := "<|python_tag|>"
+  state(pick(forced(), 0, TEXT + ENDS)) heads("{\"name\": \"", "\"", 1, 0) if choice != 1 { ontok(tag, 4, 0) }
+  state(0) on(", \"parameters\": ", 2, 0, 1)
+  state(0) then("}", 3)
+  state(ENDS)
+  state(0) heads("{\"name\": \"", "\"", 1, 0)
+  control(tag)
+  values(0)
+}
+
+# xmlprogram: <tool_call>\n<function=NAME>\n<parameter=A>\nVALUE\n</parameter>\n</function>\n</tool_call>.  With open the prompt
+# has left the thoughts open.  between: what stands between two calls; behind: between the thoughts and a call.
+fn xmlprogram(open int, between text, behind text) {
+  if open { xmlthoughts() } else if forced() { state(0) ontok(CALL, 1, 0) } else { xmltext() }     # 0
+  xmlcalls()
+  state(ENDS) if several() { if between { then(between, 5) } else { ontok(CALL, 1, 0) } }          # 4: after a call
+  state(0) ontok(CALL, 1, 0)                                                                       # 5: before the next
+  xmlrest(behind)
+}
+
+fn xmltext() {
+  state(TEXT + ENDS)
+  ontok(T0, 7, 0)
+  ontok(T1, 6, 0)
+  if choice != 1 { ontok(CALL, 1, 0) }
+}
+
+fn xmlthoughts() { state(pick(forced(), WHY, WHY + ENDS)) ontok(T1, pick(forced(), 8, 6), 0) }
+
+fn xmlcalls() {
+  state(0) heads("\n<function=", ">\n", 2, 1)      # 1: a call's head
+  state(0) then("\n", 3)                           # 2: its tail
+  state(0) ontok(END, 4, 0)                        # 3
+}
+
+fn xmlrest(behind text) {
+  xmltext()                                        # 6: the answer's text
+  xmlthoughts()                                    # 7: thoughts
+  state(0) if behind { then(behind, 9) } else { ontok(CALL, 1, 0) }        # 8: after them, in an answer that must call
+  state(0) ontok(CALL, 1, 0)                       # 9
+  control(END)
+  control(T0)
+  control(T1)
+  control(CALL)
+  values(2)
+}
+
+# lightningprogram: the same with one newline before the first call, also where the prompt has closed the thoughts, and one
+# after every call.
+fn lightningprogram() {
+  if think { xmlthoughts() } else if forced() { state(0) then("\n", 9) } else { xmltext() }
+  xmlcalls()
+  state(ENDS) then("\n", 5)
+  state(ENDS) if several() { ontok(CALL, 1, 0) }
+  xmlrest("\n")
+}
+
+# harmonyprogram: gpt-oss answers in messages, <|channel|>HEADER<|message|>TEXT.  A call is one to functions.NAME in the
+# commentary channel, and ends the answer.
+fn harmonyprogram() {
+  msg := "<|message|>"
+  state(0) ontok("<|channel|>", 1, 0)                                      # 0: a message begins
+  state(0) then("analysis", 2) if choice != 1 { then("commentary", 3) } if !forced() { then("final", 4) }     # 1
+  state(0) ontok(msg, 9, 0)                                                # 2: analysis
+  state(0) heads(" to=functions.", " ", 5, 0) if !forced() { ontok(msg, 13, 0) }     # 3: commentary
+  state(0) ontok(msg, 12, 0)                                               # 4: final
+  state(0) then("json", 7) ontok("<|constrain|>", 6, 0)                    # 5: to a function
+  state(0) then("json", 7)                                                 # 6: its type
+  state(0) ontok(msg, 8, 1)                                                # 7: before the arguments
+  state(4)                                                                 # 8: after them (<|call|>)
+  state(WHY) ontok("<|end|>", 10, 0)                                       # 9: thoughts
+  state(0) ontok("<|start|>", 11, 0)                                       # 10: a message has ended
+  state(0) then("assistant", 0)                                            # 11
+  state(TEXT + 2)                                                          # 12: the answer
+  state(TEXT) ontok("<|end|>", 10, 0)                                      # 13: a word before a call
+  values(0)
+}
+
+# gemmaprogram: <|tool_call>call:NAME{ARGUMENTS}<tool_call|>, one directly after the other, after text and thoughts.  After the
+# last one Gemma 4 writes <|tool_response>, where the result would stand; that ends the answer too.
+fn gemmaprogram() {
+  go := "<|tool_call>"
+  end := "<tool_call|>"
+  wait := "<|tool_response>"
+  open := "<|channel>"
+  shut := "<channel|>"
+  if forced() { state(0) ontok(go, 1, 0) ontok(open, 5, 0) }               # 0: the answer's text
+  else { state(TEXT + ENDS) ontok(open, 5, 0) if choice != 1 { ontok(go, 1, 0) } }
+  state(0) heads("call:", "{", 2, 1)                                       # 1: a call's head
+  state(0) ontok(end, 3, 0)                                                # 2: its end
+  state(ENDS) ontok(wait, 4, 0) if several() { ontok(go, 1, 0) }           # 3
+  state(ENDS)                                                              # 4: it waits for the results
+  state(0) then("thought\n", 6)                                            # 5: the head of its thoughts
+  state(pick(forced(), WHY, WHY + ENDS)) ontok(shut, pick(forced(), 7, 0), 0)        # 6
+  state(0) ontok(go, 1, 0)                                                 # 7: after them, in an answer that must call
+  control(end)
+  control(wait)
+  control("<tool_response|>")
+  control(open)
+  control(shut)
+  control(go)
+  control("<|turn>")
+  control("<|tool>")
+  control("<tool|>")
+  values(8)
+}
+
+# ---- names that may begin like each other (Muse Glimmer, Inkling 2): a state for each, with a token after it ----
+
+var words node      # by name: a number, the state behind the name, and in it at, the state after the name, and kids
+
+fn word(name text, to int) {
+  w := new('{')
+  attach(w, "at", new('0'))
+  attach(w, "kids", new('0'))
+  attach(words, name, w)
+  setnum(w, to)
+}
+
+# goeson: x is the next name that goes on from at, and not from last, the one before it.  least: only names that lead to this
+# state or a later one.
+fn goeson(x node, at text, last text, least int) int {
+  k := key(x)
+  return num(x) > least - 1 && k != at && starts(k, at) && !(last && starts(k, last))
+}
+
+# wordstate is the state after the name w: the names that go on from it, none of them the start of the next.  A state that is
+# there already is taken again.
+fn wordstate(w node, token text, least int) int {
+  n := 0
+  known := num(w.at)
+  last := ""
+  for x in words {
+    if goeson(x, key(w), last, least) {
+      last = key(x)
+      was := num(x.at)
+      if wordstate(x, token, least) != was { known = 0 }
+      n = n + 1
+    }
+  }
+  if known && n == num(w.kids) { return known }
+  at := state(0)
+  last = ""
+  for x in words {
+    if goeson(x, key(w), last, least) {
+      last = key(x)
+      then(part(last, len(key(w)), len(last)), num(x.at))
+    }
+  }
+  ontok(token, num(w), 0)
+  setnum(w.at, at)
+  setnum(w.kids, n)
+  return at
+}
+
+# wordsfrom adds the names to a state that is there.
+fn wordsfrom(from int, before text, token text, least int) {
+  last := ""
+  for x in words {
+    if goeson(x, "", last, least) {
+      last = key(x)
+      to := wordstate(x, token, least)
+      into(from)
+      then(cap { say before, last }, to)
+    }
+  }
+}
+
+# inklingprogram: Inkling 2 answers in messages, <|message_model|>HEAD TEXT<|end_message|>.  HEAD is <|content_thinking|>,
+# <|content_text|>, or for a call NAME<|content_invoke_tool_json|>, and then the text is {"name":NAME,"args":{...}}.
+fn inklingprogram() {
+  state(0) ontok(INKMODEL, 1, 0)                                           # 0: a message begins
+  state(0) ontok(INKWHY, 2, 0) if !forced() { ontok(INKTEXT, 3, 0) }       # 1: its head
+  state(WHY) ontok(INKEND, 4, 0)                                           # 2: thoughts
+  state(TEXT) ontok(INKEND, 4, 0)                                          # 3: a text
+  state(pick(forced(), 0, ENDS)) ontok(INKMODEL, 1, 0)                     # 4: a message has ended
+  state(0) ontok(INKEND, 7, 0)                                             # 5: a call's end
+  state(0)                                                                 # 6: the next call's name
+  state(ENDS) if several() { ontok(INKMODEL, 6, 0) }                       # 7: after a call
+  state(0) then("}", 5)                                                    # 8: a call's tail
+  words = new('{')
+  i := 0
+  for f in funcs {
+    if takes(i) { word(f.name, state(0)) on(cap { say "{\"name\":\"", f.name, "\",\"args\":" }, 8, i + 1, 1) }
+    i = i + 1
+  }
+  byname(words)
+  wordsfrom(1, "", INKCALL, 0)
+  wordsfrom(6, "", INKCALL, 0)
+  values(0)
+}
+
+# museprogram: Muse Glimmer answers in messages, " to=NAME<|message|>TEXT"; the first one's "assistant" is the prompt's.  "self"
+# are thoughts, "commentary" a word before a call, "user" the answer.  A call is a message to the function, and only more calls
+# can follow it.
+fn museprogram() {
+  start := "<|start|>"
+  end := "<|eom|>"
+  state(0)                                                                 # 0: before a name
+  state(WHY) ontok(end, 4, 0)                                              # 1: thoughts
+  state(TEXT) ontok(end, 4, 0)                                             # 2: a word before a call
+  state(TEXT + 2)                                                          # 3: the answer
+  state(0) ontok(start, 5, 0)                                              # 4: a message has ended
+  state(0) then("assistant", 0)                                            # 5
+  state(0) then("\n</atem:function_calls>", 7)                             # 6: a call's tail
+  state(2) if several() { ontok(end, 8, 0) }                               # 7
+  state(0) ontok(start, 9, 0)                                              # 8: before the next call
+  state(0) then("assistant", 10)                                           # 9
+  state(0)                                                                 # 10: before its name
+  words = new('{')
+  word("self", 1)
+  word("commentary", 2)
+  if !forced() { word("user", 3) }
+  i := 0
+  for f in funcs {
+    if f.name == "self" || f.name == "commentary" || f.name == "user" {     # (whom its messages go to)
+      fail("tools", "invalid_value", cap { say "tools: this model can't have a function named ", f.name })
+    }
+    if takes(i) { word(f.name, state(0)) on(cap { say INVOKE, f.name, "\">\n" }, 6, i + 1, 1) }
+    i = i + 1
+  }
+  byname(words)
+  wordsfrom(0, " to=", "<|message|>", 0)
+  wordsfrom(10, " to=", "<|message|>", 11)
+  values(6)
+}

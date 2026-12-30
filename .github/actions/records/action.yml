@@ -1,0 +1,25 @@
+# The first job of a workflow whose jobs run only if something that they read has changed (scripts/ci/needed): what earlier runs
+# left, for `test`, and in the summary which jobs run and why
+name: records
+description: what the jobs of a workflow read when they were last green
+inputs:
+  of:
+    description: the workflow, as scripts/ci/needed/needed.py knows it (FROM)
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        OF: ${{ inputs.of }}
+      run: python3 scripts/ci/needed/needed.py fetch needed "needed-v3-$OF"
+    - shell: bash
+      continue-on-error: true
+      run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: needed-records
+        path: needed/
+        retention-days: 2

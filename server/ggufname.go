@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"llm-asm/server/internal/rules"
 )
 
 const defaultModelName = "qwen3-0.6b"
@@ -30,16 +32,24 @@ func modelNameFor(path string) string {
 }
 
 // ggufArch reads general.architecture from a GGUF file (version 2 or 3).
-func ggufArch(path string) (string, error) {
+func ggufArch(path string) (string, error) { return ggufText(path, "general.architecture") }
+
+// toolWords is the text of the model file's own chat template that the rules for tools ask for, "" if it isn't there.
+func toolWords(path string) string {
+	t, _ := ggufText(path, "tokenizer.chat_template")
+	return rules.Tools.Template.Text(t)
+}
+
+func ggufText(path, key string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	return ggufArchFrom(bufio.NewReader(f))
+	return ggufTextFrom(bufio.NewReader(f), key)
 }
 
-func ggufArchFrom(r *bufio.Reader) (string, error) {
+func ggufTextFrom(r *bufio.Reader, want string) (string, error) {
 	le := binary.LittleEndian
 	var hdr [24]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -121,12 +131,12 @@ func ggufArchFrom(r *bufio.Reader) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if key == "general.architecture" && typ == 8 {
+		if key == want && typ == 8 {
 			return str(true)
 		}
 		if err := skip(typ); err != nil {
 			return "", err
 		}
 	}
-	return "", errors.New("GGUF file without general.architecture")
+	return "", errors.New("GGUF file without " + want)
 }

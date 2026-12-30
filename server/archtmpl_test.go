@@ -556,15 +556,14 @@ func TestArchFakeEngine(t *testing.T) {
 				t.Fatalf("kind %d slots %d stream: %q %s", kind, slots, finish, text.String())
 			}
 
-			ends := archInfo(kind).Arch.EndTexts()
-			stop, _ := json.Marshal(ends)
-			resp, m = post(t, ts, strings.Replace(string(body), `"max_tokens"`, `"stop":`+string(stop)+`,"max_tokens"`, 1))
-			if resp.StatusCode != 200 {
-				t.Fatalf("kind %d stop %s: %d %v", kind, stop, resp.StatusCode, m)
-			}
-			resp, m = post(t, ts, strings.Replace(string(body), `"max_tokens"`, `"stop":"\n","max_tokens"`, 1))
-			if resp.StatusCode != 400 || errCode(m) != "unsupported_parameter" || !strings.Contains(m["error"].(map[string]any)["message"].(string), ends[0]) {
-				t.Fatalf("kind %d stop newline: %d %v", kind, resp.StatusCode, m)
+			if words := strings.Fields(want); len(words) > 1 { // a stop text in what the client sees of the reply
+				last := words[len(words)-1]
+				stop, _ := json.Marshal(last)
+				resp, m = post(t, ts, strings.Replace(string(body), `"max_tokens"`, `"stop":`+string(stop)+`,"max_tokens"`, 1))
+				before, _, _ := strings.Cut(want, last)
+				if got, finish := chatContent(t, m); resp.StatusCode != 200 || got != before || finish != "stop" {
+					t.Fatalf("kind %d stop %s: %d %q %s, want %q", kind, stop, resp.StatusCode, got, finish, before)
+				}
 			}
 		}
 	}

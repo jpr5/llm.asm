@@ -1345,6 +1345,7 @@ go_oom:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 %if PREFILL_BATCHED
 ; ----------------------------------------------------------------------------

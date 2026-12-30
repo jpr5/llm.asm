@@ -6,7 +6,7 @@ A receipt is a small JSON record that comes with an answer when you ask for one.
 
 ## Asking for one
 
-Add `"receipt": true` to a chat request. The server must run in exact mode: `TIE_EXACT=1` for the container, `engine=--exact` in `LLM.CFG` for the bare-metal images.  It's the same on an NVIDIA GPU and for `tie-serve` on a Mac, and the bare-metal GPU image also takes `TIE_EXACT=1` from the instance's user data.
+Add `"receipt": true` to a chat request, or to one for [`/v1/decide`](#decisions). The server must run in exact mode: `TIE_EXACT=1` for the container, `engine=--exact` in `LLM.CFG` for the bare-metal images.  It's the same on an NVIDIA GPU and for `tie-serve` on a Mac, and the bare-metal GPU image also takes `TIE_EXACT=1` from the instance's user data.
 
 ```bash
 printf '%s' '{"messages":[{"role":"user","content":"Name three rivers."}],"temperature":0.7,"max_tokens":40,"receipt":true}' > request.json
@@ -174,6 +174,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |
 | `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop`, `length` or `tool_calls`) |
 | `output.text_sha256` | SHA-256 of the answer's text ([which bytes](#the-text)).  Receipts from v0.8.6 and earlier don't have it |
+| `output.stop_sha256` | only when a [stop text](../server/README.md#stop-texts) of the request ended the answer: SHA-256 of that text |
 | `output.reasoning_sha256` | only for a request [with tools](TOOLS.md), when the answer has `reasoning_content`: its SHA-256, as for the text |
 | `output.calls_sha256` | only when the answer has `tool_calls`: SHA-256 of each call's name and arguments in order, as UTF-8 with a zero byte after each of the two.  The calls' ids aren't in it: the server makes up new ones for every answer |
 | `created` | the answer's `created`: Unix time in seconds |
@@ -192,11 +193,38 @@ A receipt can be checked without TIE's tools: hash the request, hash the model f
 - **Streaming**: the `delta.content` strings of all chunks, joined in order.  It's the same text and the same fingerprint as without `stream`.
 - **Thoughts**: without `tools` in the request, a `<think>` block that the model writes is in `content`, and so in the fingerprint.  Taking it out before you compare changes it.
 - **Tools**: an answer to a request with tools has its calls and its thoughts in fields of their own, `tool_calls` and `reasoning_content`, and the receipt has a fingerprint for each.  `content` is `null` when there is no text beside the calls, and its fingerprint then is that of an empty text.
-- **Stop strings**: TIE refuses them, other than the model's own end of turn, so nothing is cut off the text for them.  The end-of-turn token itself isn't in the text.
+- **Stop texts**: the text ends in front of the stop text, and `output.stop_sha256` says which one it was.  `output.sha256` and `output.tokens` cover the model's tokens up to the one that completed it, so there are more of them than the text shows.  The stop texts are in the request, which the receipt covers, and `tie replay` ends at the same place.  Releases up to v0.9.1 refuse such a request.  The end-of-turn token isn't in the text.
 - **Bytes that aren't UTF-8**: a token can hold half a letter, and a model can write bytes that never become one.  Each such byte is one U+FFFD (`EF BF BD`) in the answer, and a letter that the end of the answer cuts off is a single one.  The fingerprint is over what you get, U+FFFD included.
 - **An empty answer** has the SHA-256 of nothing, `e3b0c442…7852b855`.
 
 To check a streamed answer by hand, put its text in a file without a newline at the end and run `sha256sum`.  The server, the x86 image and the ARM image are held to one list of cases, [`tests/receipt/text.json`](../tests/receipt/text.json).
+
+### Decisions
+
+A receipt for `/v1/decide` has the same `spec`, the same signature, and is replayed and checked with the same commands.  It holds what decides the scores, and a fingerprint of everything the answer says about the questions:
+
+```json
+{"spec":"replay-receipt/0","model":{…},"engine":{…},"arithmetic":"tie-exact/0.2","mode":"exact",
+ "route":"/v1/decide",
+ "input":{"sha256":"…"},
+ "prompt":{"tokens":111},
+ "settings":{"context":2048,"kv":"f32"},
+ "output":{"decisions":3,"decisions_sha256":"…"},
+ "created":1797987043}
+```
+
+| Field | What it holds |
+|---|---|
+| `route` | `/v1/decide`.  A chat's receipt has no such field |
+| `input.sha256` | SHA-256 of the request body as received: the input or the messages, the questions, the options and their order |
+| `prompt.tokens` | how many tokens the model read.  There is no fingerprint of them |
+| `settings` | `context`, `kv` and, where the template has a date, `prompt_date`, as for chat.  A request can set `prompt_date` here too.  Nothing is sampled and thinking is off, so there is nothing else |
+| `output.decisions` | how many decisions the answer has |
+| `output.decisions_sha256` | SHA-256 of the answer's `decisions`: the bytes from `[` to `]` as the server sent them, without blanks and without the `ms` of each decision |
+
+So the receipt covers every choice, probability, log-probability, `option_mass` and token count, bit for bit, and not the times.  Keep the answer as it came: a number written another way, or keys in another order, give another fingerprint.
+
+`tie` up to v0.9.1 doesn't know these receipts.  `tie replay` refuses them there, and `tie verify --receipt` checks the signature but not the decisions.
 
 ## The model's fingerprint
 
@@ -231,8 +259,8 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 
 - Exact mode only, on the CPU engines, the NVIDIA GPU engine, the AMD Radeon PRO V710 and Apple GPUs.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
-- Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
-- On Apple's GPU, `logprobs`, `logit_bias`, `response_format` and `tools` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last three does not replay there.  On an NVIDIA GPU all three work, and such receipts replay both ways.
+- `/v1/embeddings`, `/v1/rerank` and `/v1/systemone` have none.
+- On Apple's GPU, up to v0.9.2, `logprobs`, `logit_bias`, `response_format` and `tools` are refused, and a CPU receipt of a request that has one of the last three does not replay there.  Later engines take them, and such receipts replay both ways, as they do on an NVIDIA GPU.
 - Only a server that attests signs.  Of the releases, that is the CPU container.  The containers for NVIDIA GPUs and for the V710 and the Mac download don't attest, so their receipts are unsigned.  So are the no-OS images'; on a confidential VM the hardware [vouches for one](#receipts-of-the-no-os-image) when asked.  On Google's g4-standard-48 the CPU container [attests](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) and signs, but computes on the CPU.  Our image for that machine's GPU signs too, and is [not released](GPU-CC.md#the-server-on-this-engine).
 
 ## Tests
@@ -241,11 +269,13 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 |---|---|
 | `make test-server` (`receipt_test.go`) | the receipt's exact bytes, streamed and not; off by default; refused in fast mode, by an engine that cannot give the prompt's tokens and after the model file changed; gpt-oss's date; the arithmetic version against the golden suite |
 | `make test-attest` | signed receipts against the TPM simulator, go-sev-guest's test signer and the recorded evidence, through the server's API and `tie verify --receipt`: a good one, streamed and not; a changed one, field by field; one from another start; one whose model, PLE table, engine version or request is another; an unsigned one; evidence with the key written in; an expired certificate; receipts and evidence recorded on confidential VMs on AWS, Azure and Google Cloud (SEV-SNP, and Intel TDX on the last two) and on AWS Graviton, each over two starts of the server ([what was run where](ATTESTATION.md#tested)) |
+| `make test-server` (`decide_receipt_test.go`), `make test-attest` (`decisions_test.go`, `replay_test.go`) | the same for `/v1/decide`: the receipt's exact bytes and its refusals; an answer that was changed, or that programs could read in two ways |
 | `make test-attest` (`replay_test.go`, `replay_script_test.go`) | `tie replay` against stand-ins for the server: the exit status and the words for each field, setting and refusal, and the receipt saved |
 | `make test-receipt-text-x86`, `test-receipt-text-a64` | the text and its fingerprint in the bare-metal images, whole and in pieces, on the cases of `tests/receipt/text.json`; `make test-server` runs the same cases through the server |
 | `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `tie replay` matching, and naming each changed field and a changed text |
 | `make test-sha256-x86`, `test-sha256-a64` | the bare-metal SHA-256: the official vectors, and Python's `hashlib` on 361 random messages, with the CPU's SHA instructions and without |
-| `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, replays in both directions, the refusals |
+| `make test-answer-x86`, `test-answer-a64` | the images' answers and receipts, chat's and `/v1/decide`'s, against the server's on thousands of requests |
+| `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, for chat and `/v1/decide`, replays in both directions, the refusals |
 | `make test-gpu-receipt` | the NVIDIA forms without a GPU (root, one 1 GiB hugepage): the container's receipts byte for byte the CPU container's except the output, replays, the refusals; the bare-metal GPU image under QEMU against the container, its model in one file and in parts |
 | `scripts/metal/test_receipt.sh` | the Mac's engine and the CPU engine, each on its own system, each with the other's answers: the same receipts byte for byte, for Qwen3, Qwen3.5, its mixture of experts and Qwen4 with its second file; replays in both directions, on a server and with `--engine`; the refusals.  `make test-metal-receipt-null` does the Mac's part without a GPU, as CI does: everything but the output's fingerprint |
 | `gpu/metal/tests/frames_test.py` | how the Mac's engine reports the prompt's tokens: in order, complete, before anything else, and none for a request it refuses; broken frames at random |

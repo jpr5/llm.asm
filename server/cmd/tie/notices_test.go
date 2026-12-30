@@ -21,7 +21,7 @@ var ourFiles = []string{
 
 // programNotices: the notices (licenses/notices) that go with a program; one that isn't here carries nothing of others.
 var programNotices = map[string][]string{
-	".":              {"server", "server-attest", "nvidia-open"},
+	".":              {"server", "tools", "server-attest", "nvidia-open"},
 	"cmd/tie":        {"tie"},
 	"cmd/tie-boot":   {"tie"}, // (scripts/gpu/cc-image.sh)
 	"cmd/tie-gpu-cc": {"tie"},

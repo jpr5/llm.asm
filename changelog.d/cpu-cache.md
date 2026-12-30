@@ -1,0 +1,3 @@
+## Added
+
+- **In the CPU containers, too, a chat's next message is read from where the last one ended,** with any OpenAI client and without a setting.  So is the next question about the same long document.  The answers are the same, byte for byte, and receipts replay.  It works for models without a recurrent state: Qwen3, Llama, Mistral, Gemma 4, gpt-oss and others, not for Qwen3.5 and 3.6.  The prompt stays in the memory that its slot may use anyway, until the next request takes the slot.  Whoever has the token can find out by guessing how somebody else's last prompt begins: `PROMPT_CACHE=key` or `off` ends that ([docs](server/README.md#the-next-message-of-a-chat)).

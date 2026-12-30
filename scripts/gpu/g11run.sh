@@ -17,6 +17,7 @@ out=$top/build/gpu/g11run
 mkdir -p "$out"
 ops=$top/gpu/bm/runtime/ops
 g11=$top/gpu/bm/kernels/gfx11
+python3 "$g11/tools/gen_isa.py" > /dev/null
 inc="-I$ops/ -I$g11/"
 nasm -Werror -f elf64 $inc -o "$out/pm4.o" "$ops/encoders/pm4.asm"
 nasm -Werror -f elf64 $inc -o "$out/ops_pack.o" "$g11/ops_pack.asm"

@@ -86,6 +86,12 @@ extern gqa_attn_range
 
 section .text
 
+; where a call ends to a part that this build is without (scripts/nasm_split.py --cut); the no-OS images have their own
+; (platform/kernel.asm).  In a file that no part is in: nasm would bind a jump in its own file to this one.
+global tie_absent:weak
+tie_absent:
+    ud2
+
 global tp_init
 global tp_shutdown
 global tp_matmul_q8_0

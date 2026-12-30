@@ -1491,6 +1491,11 @@ pack_table:
         .quad   a_xwv, 0, p_x35_mv
         .word   0, 0x3, 0x1, 2, 0, 0
         .word   3, 0x8, 0x40, 0x1, 0x1, 0
+        .quad   KO_k_fx_q80
+        .word   244, 0x8000, 128, 1
+        .quad   a_xgw, 0, p_fx_mm_q
+        .word   0, 0x3, 0x2, 2, 17, 0
+        .word   3, 0x8, 0x40, 0x1, 0x1, 0
         .quad   KO_k_x_gs_q80
         .word   240, 0x12000, 256, 1
         .quad   a_xgs, 0, p_x35_mm
@@ -1530,4 +1535,12 @@ pack_layouts:
         .quad   cv_q4kb
 pack_layouts_end:
 pack_hold_ops:  .word 0x48002064
+// Blackwell's cards (cards120.inc): SMs, tokens of a mixture's prompt at once, CARD_*
+        .include "ops.inc"
+        .balign 4
+        .globl  cards120
+cards120:
+        .word   82, 2048, CARD_OSS | CARD_EXPERTS | CARD_ATT8 | CARD_TOKEN | CARD_LONG_ALL          // RTX PRO 4500
+        .word   48, 2048, CARD_OSS | CARD_EXPERTS          // DGX Spark
+        .word   0, 0, 0
         .section .note.GNU-stack, "", %progbits

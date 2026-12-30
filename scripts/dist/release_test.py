@@ -6,6 +6,7 @@ program in its plan job. Run by scripts/dist/test.sh (make test-dist).
 
 Knows the part of GitHub's expression language that condition uses: ! && || ==
 !=, parentheses, 'strings', names and cancelled(). Anything else is an error."""
+import importlib.util
 import json
 import os
 import re
@@ -192,10 +193,106 @@ class Publish(unittest.TestCase):
             self.assertRegex(jobs[j], r"\n    concurrency:.*\n      group: %s\n      cancel-in-progress: false\n" % group)
 
 
+def check_green():
+    spec = importlib.util.spec_from_file_location("check_green", os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-green.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class Gate(unittest.TestCase):
+    """check-green.py: a tag whose commit isn't tested stops, and a missing run of all jobs is only told"""
+    G = check_green()
+
+    def run_(self, w, conclusion="success", status="completed", title="a commit", at=1, event="push"):
+        return {"path": ".github/workflows/" + w, "status": status, "conclusion": conclusion, "display_title": title, "created_at": "2026-12-01T00:00:%02dZ" % at,
+                "id": at, "event": event, "html_url": "https://x/" + w, "head_sha": "c" * 40}
+
+    def always(self, *without):
+        return [self.run_(w) for w in self.G.ALWAYS if w not in without]
+
+    def judge(self, runs, statuses=(), before=None):
+        return self.G.judge(runs, list(statuses), before or {})
+
+    def test_green_and_what_it_says_beside(self):
+        stop, say = self.judge(self.always(), before={"gpu.yml": self.run_("gpu.yml", "failure")})
+        self.assertEqual(stop, [])
+        self.assertTrue(any("gpu.yml didn't run on this commit" in x and "failure" in x for x in say))
+        self.assertTrue(any("no run of all jobs is known" in x for x in say))
+
+    def test_what_stops_a_tag(self):
+        for w in self.G.ALWAYS:
+            self.assertIn(w, " ".join(self.judge(self.always(w))[0]), "it never ran")
+        for c in ("failure", "cancelled", "timed_out", "action_required", "skipped", "neutral", None):
+            self.assertEqual(len(self.judge(self.always() + [self.run_("ci.yml", c, at=2)])[0]), 1, c)
+        self.assertIn("not over yet", self.judge(self.always() + [self.run_("ci.yml", None, "in_progress", at=2)])[0][0])
+        self.assertEqual(len(self.judge(self.always() + [self.run_("gpu.yml", "failure")])[0]), 1, "one that needn't have run, and failed")
+        self.assertEqual(len(self.judge([])[0]), len(self.G.ALWAYS))
+
+    def test_the_newest_run_counts_and_the_release_itself_does_not(self):
+        self.assertEqual(self.judge(self.always("ci.yml") + [self.run_("ci.yml", at=9), self.run_("ci.yml", "failure", at=3)])[0], [])
+        self.assertEqual(self.judge(self.always() + [self.run_("release.yml", None, "in_progress"), self.run_("gpu-amis.yml", "failure")])[0], [])
+
+    def test_a_run_of_all_jobs(self):
+        every = [self.run_(w, title=self.G.EVERY, at=2) for w in self.G.FULL]
+        self.assertIn("all jobs ran on this commit", self.judge(self.always() + every)[1])
+        self.assertIn("missing: gpu.yml", " ".join(self.judge(self.always() + [r for r in every if "gpu" not in r["path"]])[1]))
+        ours = {"context": "full-run", "state": "success", "description": "257 jobs"}
+        self.assertIn("257 jobs", " ".join(self.judge(self.always(), [ours])[1]))
+        self.assertIn("says failure", " ".join(self.judge(self.always(), [dict(ours, state="failure"), ours])[1]))
+        self.assertEqual(self.judge(self.always(), [dict(ours, state="failure")])[0], [])
+
+    def test_the_lists_are_the_workflows(self):
+        folder = os.path.dirname(WORKFLOW)
+        text = {}
+        for f in os.listdir(folder):
+            with open(os.path.join(folder, f), encoding="utf-8") as g:
+                text[f] = g.read()
+        on = {f: re.search(r"\non:\n((?:[ #].*\n|\n)+)", t).group(1) for f, t in text.items() if "\non:\n" in t}
+        push = {f: re.search(r"^  push:\n((?:    .*\n)*)", t, re.M) for f, t in on.items()}
+        for w in self.G.ALWAYS:
+            self.assertIn("main", push[w].group(1), w)
+            self.assertNotIn("paths", push[w].group(1), w + " doesn't run for every commit")
+            self.assertIn("workflow_dispatch", on[w], w + " can't be started by hand")
+        for w in self.G.FULL:
+            self.assertIn("inputs.full", text[w])
+            self.assertIn("\nrun-name: ${{ (inputs.full || github.event_name == 'schedule') && '%s' || '' }}\n" % self.G.EVERY, text[w], w)
+        self.assertLessEqual(set(self.G.SOMETIMES) | self.G.NOT_CHECKS, set(text))
+
+    def test_the_plan_job_asks_and_a_tag_stops(self):
+        with open(WORKFLOW, encoding="utf-8") as f:
+            text = f.read()
+        script = textwrap.dedent(re.search(r"check-green\.py \"\$GITHUB_SHA\"", text) and re.search(r"      - name: GitHub's checks are green.*?        run: \|\n(.*?)\n      - name:", text, re.S).group(1))
+        for ref, rc, want in (("tag", 0, 0), ("tag", 1, 1), ("branch", 1, 0)):
+            with tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "python3"), "w") as f:
+                    f.write("#!/bin/sh\necho 'note: a word'\n%s" % ("echo 'STOP: ci.yml: failure'\nexit 1\n" if rc else ""))
+                os.chmod(os.path.join(d, "python3"), 0o755)
+                r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script], cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                   env={"PATH": d + ":/usr/bin:/bin", "GITHUB_SHA": "c", "GITHUB_REF_TYPE": ref, "GITHUB_STEP_SUMMARY": os.path.join(d, "sum")})
+                self.assertEqual(r.returncode, want, (ref, rc, r.stdout, r.stderr))
+                self.assertIn("::warning::a word", r.stdout)
+                self.assertEqual("::error::" in r.stdout and "ci.yml: failure" in r.stdout, bool(want))
+
+
+class Kernels(unittest.TestCase):
+    """the kernels are assembled once, by a job whose failure costs time and no release"""
+    def test_nobody_is_held_up_by_it(self):
+        with open(WORKFLOW, encoding="utf-8") as f:
+            jobs = {t.split(":")[0].strip(): t for t in re.split(r"\n(?=  [a-z][\w-]*:\n)", f.read().partition("\njobs:")[2])}
+        for j in ("gpu", "boot-files"):
+            self.assertIn("runtimes.sh wait", jobs[j])
+            self.assertNotIn("runtime", re.search(r"^    needs: (.*)$", jobs[j], re.M).group(1))
+        self.assertRegex(jobs["gpu-container"], r"needs: \[plan, runtime\]\n    if: \$\{\{ !cancelled\(\) ")
+        for j in ("gpu", "boot-files", "gpu-container", "gpu-container-amd"):
+            self.assertIn("actions: read", jobs[j], j)
+        self.assertNotRegex(jobs["runtime"], r"id-token|contents: write|packages: write|cache")
+
+
 class Runners(unittest.TestCase):
     def test_what_makes_model_files_and_images_names_its_ubuntu(self):
         """an export rounds as the runner's numpy and BLAS do, and the Kev rows' sha256 are pinned"""
-        makes = re.compile(r"fetch-weights\.sh|ci_fetch_model\.sh|build/tie build|tie-linux-amd64 build|docker buildx build|scripts/gpu/bm\.sh")
+        makes = re.compile(r"fetch-weights\.sh|ci_fetch_model\.sh|build/tie build|tie-linux-amd64 build|docker buildx build|scripts/gpu/bm\.sh|\bci-(smoke|structured)\b")
         folder, seen = os.path.dirname(WORKFLOW), []
         for f in sorted(os.listdir(folder)):
             with open(os.path.join(folder, f), encoding="utf-8") as g:
@@ -229,7 +326,7 @@ class Plan(unittest.TestCase):
             if fails:
                 return p.stderr
             out = {}
-            for f in ("matrix.json", "raw.json", "ami.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json", "gpu_cc.json"):
+            for f in ("matrix.json", "raw.json", "azure.json", "ami.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json", "gpu_cc.json"):
                 with open(os.path.join(d, f), encoding="utf-8") as h:
                     out[f[:f.index(".")]] = json.load(h) if f.endswith(".json") else h.read()
             return out
@@ -256,6 +353,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(b["cvm"], "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0")
         self.assertEqual((b["boot"], b["public"], b["ami"]), (a["boot"], a["public"], a["raw"]))      # AWS has none of them
         self.assertEqual(b["boot_clouds"], a["boot"] + new[:2])                   # one of each boot file, the largest
+
+    def test_azure_begins_with_what_its_boot_tests_start(self):
+        for more in ({}, {"attest": "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m", "cvm": "yes"}):
+            a = self.plan(self.R, **more)
+            key = lambda x: (x["row"], x["arch"], x.get("attest"))
+            self.assertEqual(sorted(map(str, a["azure"])), sorted(map(str, a["raw"])))
+            n = len(a["boot_clouds"])
+            self.assertEqual({key(x) for x in a["azure"][:n]}, {key(x) for x in a["boot_clouds"]})
 
     def test_gpu_rows(self):
         small, large = "qwen3-4b-q4_k_m", "gpt-oss-20b-mxfp4"

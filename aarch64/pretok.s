@@ -811,4 +811,12 @@ g_tok_gpt4o:                                    // 1 = the gpt-4o expression (Ph
         .quad   0
 
         .section .rodata
+.macro  UC_NOTE text:vararg
+.endm
+.macro  UC_ALIGN
+        .balign 4
+.endm
+.macro  UC_RANGES ranges:vararg
+        .word   \ranges
+.endm
         .include "unicode.inc"

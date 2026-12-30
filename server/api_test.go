@@ -37,9 +37,11 @@ type fakeEngine struct {
 	calls    int
 	events   [][]CallEvent // a CALL frame before each token (toolcalls_test.go)
 	notes    string
+	lps      []*TokenLogprob // each token's, in place of made-up ones
 	// Score: scores(group, candidate) is the candidate's log-probability
 	// (default -(candidate + 1)); lastScore is the request.
 	scores    func(g, c int) float64
+	optTokens func(g, c int) uint32 // how many tokens an option has (default 1)
 	lastScore *ScoreRequest
 	hidden    func(g, m int) []float32
 	lastPoint *PointRequest
@@ -123,6 +125,9 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 					lp.Top = append(lp.Top, TopLogprob{ID: 1000 + k, LogProb: lp.LogProb - float64(k), Bytes: []byte(fmt.Sprintf("alt%d", k))})
 				}
 			}
+			if f.lps != nil {
+				lp = &TokenLogprob{LogProb: f.lps[i].LogProb, Top: f.lps[i].Top[:min(int(req.TopN), len(f.lps[i].Top))]}
+			}
 			req.OnLogprobs(lp)
 		}
 		if i == 0 && f.notes != "" {
@@ -204,7 +209,11 @@ func (f *fakeEngine) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *D
 			if f.scores != nil {
 				lp = f.scores(g, c)
 			}
-			out = append(out, Scored{Group: uint32(g), Cand: uint32(c), NTokens: 1, First: 7, LogProb: lp,
+			n := uint32(1)
+			if f.optTokens != nil {
+				n = f.optTokens(g, c)
+			}
+			out = append(out, Scored{Group: uint32(g), Cand: uint32(c), NTokens: n, First: 7, LogProb: lp,
 				At: time.Duration(5+g) * time.Millisecond})
 		}
 	}
@@ -270,7 +279,7 @@ func TestChatValidation(t *testing.T) {
 		{"content number", `{"messages":[{"role":"user","content":5}]}`, 400, "invalid_value"},
 		{"unknown model", `{"model":"gpt-4",` + user + `}`, 404, "model_not_found"},
 		{"n=2", `{"n":2,` + user + `}`, 400, "invalid_value"},
-		{"stop", `{"stop":["x"],` + user + `}`, 400, "unsupported_parameter"},
+		{"stop", `{"stop":[5],` + user + `}`, 400, "invalid_value"},
 		{"tools", `{"tools":[{"type":"function"}],` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs without logprobs", `{"top_logprobs":2,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs 21", `{"logprobs":true,"top_logprobs":21,` + user + `}`, 400, "invalid_value"},
@@ -712,9 +721,13 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	}
 	c.EngineArgs = ""
 	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
-	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c auto -t %d --worker", defaultThreads(cpuCount()))
+	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c auto -t %d --slots 1 --worker", defaultThreads(cpuCount()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
+	}
+	c.PromptCache = keepOff
+	if a := strings.Join(engineArgv(c), " "); a != strings.Replace(want, " --slots 1", "", 1) {
+		t.Fatalf("argv %q with PROMPT_CACHE=off", a)
 	}
 	for _, bad := range [][]string{{"-threads", "65"}, {"-slots", "0"}, {"-slots", "17"}, {"-queue", "-1"}, {"-default-top-p", "0"}, {"extra"}, {"-ctx", "x"}} {
 		if _, _, err := parseConfig(bad, io.Discard); err == nil {
@@ -732,7 +745,7 @@ func TestConfigEnvAndFlags(t *testing.T) {
 		t.Fatalf("CTX_LEN=auto: %v %d", err, c.CtxLen)
 	}
 	c.EngineRun = ""
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 4 --mem-share 2 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 4 --slots 1 --mem-share 2 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	// not given: auto, but 8192 for several engines, which load side by side; an empty CTX_LEN is not given

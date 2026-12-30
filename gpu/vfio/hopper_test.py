@@ -30,7 +30,7 @@ import volta_test as v  # noqa: E402
 sys.path.insert(0, os.path.join(v.ROOT, "scripts", "gpu"))
 from longer import longer  # noqa: E402
 
-v.OPS, v.ELF = os.path.join(v.B, "tieops90"), os.path.join(v.B, "gpu", "ops_sm90", "tops.elf")
+v.OPS, v.ELF = os.path.join(v.B, "tieops90"), v.linked("cut90")
 GPU = os.path.join(v.B, "tie-gpu90")
 bad = 0
 

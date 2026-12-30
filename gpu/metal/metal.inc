@@ -137,7 +137,22 @@
 .equ K_MV_Q80H,  128     // one token's Q8_0 product of a half row
 .equ K_ROUTEL,   129     // gpt-oss's router, one token: the logits, the choice
 .equ K_ROUTEK,   130
-.equ NKERNELS,   131
+.equ K_FROPE,    131     // the families of fam.h: heads of 32, 64, 128, 256, 512 (+ 0 .. 4)
+.equ K_FFA,      136
+.equ K_FATTN,    141
+.equ K_FRED,     146
+.equ K_FXROPE,   151     // ... in exact mode
+.equ K_FXATTN,   156
+.equ K_DCONV,    161     // Qwen3.5's DeltaNet over a prompt's rows (delta.h)
+.equ K_DCONVS,   162
+.equ K_DDELTA,   163
+.equ K_MF32,     164     // a product with a few F32 rows
+.equ K_MV_KH,    165     // one token's Q4_K, Q5_K, Q6_K products of a half row
+.equ K_EGU,      168     // moe.h: one token's experts, + 0 q4k, 1 q5k, 2 q6k, 3 q80
+.equ K_EDOWN,    172
+.equ K_EROUTE,   176     // a prompt's router, up to 256 experts
+.equ K_EMAP,     177     // ... and its map
+.equ NKERNELS,   178
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -201,6 +216,46 @@
 .equ MV_B1, 96
 .equ MV_B2, 100
 .equ MV_SIZE, 112
+// FmArgs (fam.h)
+.equ FM_QKV, 0
+.equ FM_O, 8
+.equ FM_PART, 16
+.equ FM_BQ, 24
+.equ FM_BK, 32
+.equ FM_BV, 40
+.equ FM_QN, 48
+.equ FM_KN, 56
+.equ FM_KC, 64
+.equ FM_VC, 72
+.equ FM_CS, 80
+.equ FM_SP, 88
+.equ FM_NH, 92
+.equ FM_NKV, 96
+.equ FM_ROWS, 100
+.equ FM_MASK, 104
+.equ FM_WIN, 108
+.equ FM_B, 112
+.equ FM_LD, 116
+.equ FM_LDO, 120
+.equ FM_ROT, 124
+.equ FM_TAB, 128
+.equ FM_FLAGS, 132
+.equ FM_C0, 136
+.equ FM_NCH, 140
+.equ FM_SCALE, 144
+.equ FM_EPS, 148
+.equ FM_Q, 152                  // (fast mode's kernels alone read from here on)
+.equ FM_K, 160
+.equ FM_V, 168
+.equ FM_LDQ, 176
+.equ FM_LDK, 180
+.equ FM_LDV, 184
+.equ FM_SIZE, 192
+.equ FM_F_PAIRS, 1
+.equ FM_F_VNORM, 2
+.equ FM_F_VISK, 4
+.equ FM_F_QALONE, 8
+.equ FM_F_QGATE, 16
 // MmArgs
 .equ MM_W, 0
 .equ MM_X, 8
@@ -564,6 +619,13 @@
 .equ XGA_EPS, 72
 .equ XGA_SIZE, 80
 // mixture of experts (kernels.metal MoeIn, MoeRArgs, MoeGArgs, GateArgs)
+// Mf32Args
+.equ MF_W, 0
+.equ MF_Y, 8
+.equ MF_M, 16
+.equ MF_LDY, 20
+.equ MF_IN, 24
+.equ MF_SIZE, 80
 .equ MI_X, 0
 .equ MI_NW, 8
 .equ MI_SSQ, 16
@@ -735,7 +797,8 @@
 .equ GA_LDY, 44
 .equ GA_LDR, 48
 .equ GA_IN, 56
-.equ GA_SIZE, 104
+.equ GA_SSQ, 112
+.equ GA_SIZE, 120
 // XsArgs
 .equ XS_G, 0
 .equ XS_U, 8

@@ -633,7 +633,8 @@ func (r *Row) gpuDisk(family string, m *Object, engine string) error {
 	if https != "1" {
 		dir, suffix = family, "-http"
 	}
-	if err := r.script(map[string]string{"NOOS_HTTPS": https}, "scripts/gpu/bm.sh", family); err != nil {
+	// (MODEL: the boot file has this model's code alone, scripts/gpu/cut.py)
+	if err := r.script(map[string]string{"NOOS_HTTPS": https, "MODEL": r.weights, "PLE": r.ple}, "scripts/gpu/bm.sh", family); err != nil {
 		return err
 	}
 	efi := filepath.Join(r.root, "build", "gpu", "bm", dir, "BOOTX64.EFI")
@@ -678,7 +679,16 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	if local != "" && kind == "" {
 		return refuse("the %s container is not published (LOCAL_REGISTRY)", family)
 	}
-	if err := r.script(nil, "scripts/gpu/vfio.sh", family); err != nil {
+	// (MODEL: the program has this model's code alone, scripts/gpu/cut.py; a row without its file here goes by the
+	// header that the repository has of it)
+	var model map[string]string
+	if family == GPULinux {
+		model = map[string]string{"MODEL": "row:" + r.Name}
+		if r.weights != "" {
+			model = map[string]string{"MODEL": r.weights, "PLE": r.ple}
+		}
+	}
+	if err := r.script(model, "scripts/gpu/vfio.sh", family); err != nil {
 		return err
 	}
 	program := filepath.Join(r.root, "build", "gpu", "vfio", family, "tie-gpu")

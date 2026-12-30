@@ -200,7 +200,7 @@ numbers:
   - what: Text split into tokens, vs llama.cpp
     value: Granite identical; SmolLM2 identical but for one case (below)
     where: 98 texts and 7 chat conversations, on Graviton4 and c7i
-how: [terms, threads, chunks, context, decide, tiers]
+how: [terms, threads, chunks, context, tools, decide, tiers]
 licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.

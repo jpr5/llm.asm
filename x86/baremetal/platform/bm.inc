@@ -11,6 +11,20 @@
 bits 64
 default rel
 
+; What an image leaves out because it can't meet it (the build sets these from the image's row, as on
+; ARM: aarch64/baremetal/platform/bm.inc). BM_CLOUD: 1 AWS, 2 Azure, 3 Google Cloud: only that cloud's
+; network cards, metadata service and stop signal; 0: all of them. BM_VIRTIO=1: virtio-net too, for
+; QEMU
+%ifndef BM_CLOUD
+%define BM_CLOUD 0
+%endif
+%ifndef BM_VIRTIO
+%define BM_VIRTIO 0
+%endif
+%assign WITH_AWS   (BM_CLOUD == 0) || (BM_CLOUD == 1)
+%assign WITH_AZURE (BM_CLOUD == 0) || (BM_CLOUD == 2)
+%assign WITH_GCP   (BM_CLOUD == 0) || (BM_CLOUD == 3)
+
 ; An image that attests: the confidential VM image (attest.asm), or with NitroTPM on
 ; AWS (nitro.asm: BM_NITRO_CPU the CPU engine's image, BM_NITRO a GPU's). BM_COPY: the
 ; model is read whole into memory before the engine's load step, which gets it from there
@@ -180,11 +194,16 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define CFG_PLE_CRC     280
 %define CFG_WATCHDOG    288             ; watchdog=N: seconds without a step (watchdog.asm)
 %define CFG_ATTEST_OPEN 296             ; attest_open=1: evidence without the token (http.asm)
+%define CFG_PROMPT_CACHE 304            ; token|key|off: for whom a prompt is kept (cfg_keep, keep.asm)
+%define KEEP_TOKEN      1               ; cfg_keep's: everybody with the token
+%define KEEP_KEY        2               ; whoever sends a prompt_cache_key
+%define KEEP_OFF        3               ; nobody (the greater, the stricter: keep_note)
+%define KEEP_NAME       6               ; bytes of a word in keep_names, in this order
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    304             ; test image only: selftest.asm
-%define CFG_COUNT       39
+%define CFG_SELFTEST    312             ; test image only: selftest.asm
+%define CFG_COUNT       40
 %else
-%define CFG_COUNT       38
+%define CFG_COUNT       39
 %endif
 %define CFG_BUF_SIZE    4096
 %define SHARED_VA       (1 << 45)       ; a confidential VM: memory the host may see, at this + its address (tdx.asm)
@@ -247,6 +266,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define EI_VEC_SLOT     56              ; 1: SCORE and POINT run in a slot beside the others
 %define EI_EXACT        64              ; -> the KV cache's number format ("f32") when the engine runs in
                                         ; exact mode and reports a prompt's ids (receipts); else 0
+%define KIND_LLAMA31    1               ; (of EI_TMPL: server/archtmpl.go tplLlama31)
 %define EI_TMPL         72              ; the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
 %define EI_THINK        80              ; what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*); 8: levels of effort, which
                                         ; the image does not offer, 16: and it always reasons
@@ -269,21 +289,30 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define GR_ERRMSG       112
 %define GR_DONE         120             ; out, engine_start: u32 1 once the request has ended
 %define GR_STATUS       124             ; out, engine_start: u32 GEN_* (or -1: the engine is gone)
-%define GR_GKIND        128             ; u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema
+%define GR_GKIND        128             ; u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema, 3 a program for tools
 %define GR_SCHEMA_LEN   132             ; u32 its length
-%define GR_SCHEMA       136             ; the schema text (kind 2)
+%define GR_SCHEMA       136             ; the schema text (kind 2), the packed program (kind 3)
 %define GR_KIND         144             ; u32 0: GENERATE of the messages; else the frame type
                                         ; (GK_SCORE, GK_POINT) built by GR_BUILD
 %define GR_BUILD        152             ; build(ctx, dst, end) -> rax = end of the payload, 0: too long
-%define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED and HIDDEN frames
+%define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED, HIDDEN, PROMPT, NOTES, and LOGPROBS and
+                                        ; CALL in front of the token that they are about
 %define GR_WSTOP        168             ; out: u32 the stop of the engine's DONE frame
 %define GR_DAY          172             ; u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; in: 0: today, out: 0: none
 %define GR_OWNER        176             ; 32 bytes whose prompt it is (GRF_OWNER): the engine may keep its start for the
                                         ; same owner's next one, and for nobody else's (gpu/bm/engine.asm)
-%define GR_CACHED       208             ; out: u32 the prompt's tokens that were kept from the owner's last one
-%define GR_SIZE         216             ; (a multiple of 8)
+%define GR_CACHED       208             ; out: u32 the prompt's tokens that were kept from the owner's last one; an image's API
+                                        ; begins with -1: the engine says nothing of that
+%define GR_LP           212             ; u32 log-probabilities: 0 none, 1 + the alternatives for each token
+%define GR_NBIAS        216             ; u32 logit_bias: entries at GR_BIAS, {u32 token id, float32}
+%define GR_BIAS         224
+%define GR_SIZE         232             ; (a multiple of 8)
+%if GR_OWNER + 32 > GR_CACHED || GR_BIAS + 8 > GR_SIZE ; (a name defined twice: NASM takes the last one without a word)
+%error "GR_OWNER, GR_SIZE"
+%endif
 %define GK_SCORE        3
 %define GK_POINT        4
+%define VK_DECIDE       3               ; J_VKIND of a job of decide.asm (1, 2: vec.asm's)
 %define WT_SCORED       0x85
 %define WT_LOGPROBS     0x86            ; ln p of the token that follows, and of the likeliest (the worker protocol)
 %define WT_HIDDEN       0x87
@@ -299,17 +328,37 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define MSG_TEXT        8
 %define MSG_LEN         16
 %define MSG_SIZE        24
+%define MAX_MESSAGES    256             ; of one request
 %define ROLE_SYSTEM     0
 %define ROLE_USER       1
 %define ROLE_ASSISTANT  2
+; what the rules for tools read of a request (rulevm.asm): JSON as it came, {address, bytes} each, 0 bytes: not there
+%define TL_RAW          0
+%define TL_TOOLS        0
+%define TL_CHOOSE       16              ; tool_choice
+%define TL_FUNCTIONS    32              ; functions, function_call: the older ones, which are refused
+%define TL_FCALL        48
+%define TL_GIVEN        64              ; messages
+%define TL_VALUES       5
+%define TL_PARALLEL     80              ; parallel_tool_calls, 1 without it
+%define TL_THINK        88              ; and of the model: whether it thinks,
+%define TL_FAMILY       96              ; its template's kind (READY; 0: Qwen3 and those after it),
+%define TL_CLASS        104             ; which of these (READY's word 18),
+%define TL_IDS          112             ; -> its template's ids,
+%define TL_EFFORT       120             ; -> the level of effort, a zero byte after it, or 0,
+%define TL_DATE         128             ; -> YYYY-MM-DD
+%define TL_WORK         136             ; and where its answer is worked on (tools.asm TW_*)
+%define TL_SIZE         144
 %define GS_STOP         1
 %define GS_LENGTH       2
 %define GS_CANCELLED    3
+%define GS_CALLS        4               ; (the API's own) a natural end behind a call: "tool_calls"
 %define GEN_OK          0
 %define GEN_BAD_REQUEST 1
 %define GEN_TOO_LONG    2
 %define GEN_BAD_SCHEMA  4               ; the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 %define GEN_NOT_FINITE  5               ; an infinity or a NaN in the model's output (docs/EXACT.md)
+%define GEN_LARGE       7               ; (the API's own) the answer doesn't fit its buffer
 %define GEN_FAILED      6               ; the answer could not go on: no usable token, or on a GPU no kernel for a graph, or a time-out
 %define START_AGAIN     3               ; engine_start: not now, call again after engine_step
 %define MAX_SLOTS       16
@@ -446,3 +495,78 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define ATT_TLS         0
 %endif
 %define ATT_EVENTS      3 + ATT_TLS
+; ---- of a file that reads a request's JSON (%define REQ_MACROS before this one): r12 = cursor, r13 = end ----
+%ifdef REQ_MACROS
+; if the key (r14, length r15) is %1, go to %2
+%macro  KEY 2
+    [section .rodata]
+%%k:    db      %1
+%%e:
+    __SECT__
+    cmp     r15, %%e - %%k
+    jne     %%no
+    mov     rdi, r14
+    lea     rsi, [rel %%k]
+    mov     rdx, r15
+    call    k_memeq
+    test    eax, eax
+    jnz     %2
+%%no:
+%endmacro
+
+; answer 400 (or %4) with code / param / message and go to .fail
+%macro  FAIL 3-4 400
+    [section .rodata]
+%%c:    db      %1, 0
+%%p:    db      %2, 0
+%%m:    db      %3, 0
+    __SECT__
+    mov     edi, %4
+    lea     rdx, [rel %%c]
+    lea     rcx, [rel %%p]
+    lea     r8, [rel %%m]
+    jmp     .fail
+%endmacro
+
+; append the literal %1 to the message being built
+%macro  MS 1
+    [section .rodata]
+%%t:    db      %1, 0
+    __SECT__
+    lea     rdi, [rel %%t]
+    call    m_s
+%endmacro
+
+%macro  WS 0
+    call    js_ws
+%endmacro
+
+; next byte must be %1
+%macro  EXPECT 1
+    cmp     r12, r13
+    jae     .bad_json
+    movzx   eax, byte [r12]
+    inc     r12
+    cmp     eax, %1
+    jne     .bad_json
+%endmacro
+
+; push / pop of every callee-saved register (6 pushes: rsp stays aligned
+; as at the call)
+%macro  SAVE 0
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+%endmacro
+%macro  RESTORE 0
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+%endmacro
+%endif

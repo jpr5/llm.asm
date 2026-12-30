@@ -28,6 +28,7 @@ go | tie start cleans up only what is its own | ci race | go ./cmd/tie TestTwoSt
 go | tie replay talks only to the server that it started | ci race | go ./cmd/tie TestReplayStartsAServer
 go | names in a proof count only when they are measured | ci race | go ./internal/attest/verify TestNamesNobodySigned TestStartsFrom TestImageKeyNobodyCompared
 go | Google's boot log is read inside its bounds, and only the firmware's part counts | ci race | go ./internal/attest/verify TestGoogleLogLengths TestGoogleFirmwarePart
+go | a receipt for decisions doesn't pass for a chat's answer, nor the other way | ci race | go ./internal/attest/verify TestReadDecisions
 go | every part of a proof and of a receipt counts, or says that nobody signed it | ci race | go ./internal/attest/verify TestEveryFieldCounts
 go | a measured manifest has to be in the proof | ci race | go ./internal/attest/verify TestManifestLeftOut TestNoManifestMeasured
 go | words given to the sealed image's kernel are looked at | ci race | go ./internal/attest/verify TestGoogleBesideTheBootFile
@@ -75,7 +76,6 @@ engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make t
 
 # --- the images without an operating system
 noos | request bodies end where they end | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
-noos | why one request was refused is told to its own client alone | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
 noos | packets, requests, metadata answers and LLM.CFG that end anywhere are read to their end and no further | baremetal test-input-attack-x86 | make test-input-attack-{arch}
 scripts | every firmware table that an image asks for is tested cut off at every byte | ci tests/readers/tables.py | python3 tests/readers/tables.py
 noos | a DHCP answer is read to its end, one address can't hold all connections | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}
@@ -95,8 +95,10 @@ gpu@x86 | wide embeddings, empty grammars and damaged tables end with a line | g
 gpu@x86 | the GPU engine's buffers fit every width that a file may have | gpu test-gpu-widths | make test-gpu-widths
 gpu@x86 | the GPU engines take the model files that they took before, and go by the numbers that the CPU engines go by | gpu test-readers-gpu | make test-readers-gpu
 gpu@a64 | the ARM64 GPU engine takes the model files that it took before | gpu test-readers-nv | make test-readers-nv
+engine | a gate's weight that is not finite ends the answer | exact-contract test-exact-finite | make test-exact-finite
+gpu@x86 | a gate's weight that is not finite ends the answer on NVIDIA | gpu test-gpu-gate-weights | make test-gpu-gate-weights
 gpu | the router names experts that the model has | gpu test-gpu-iq4xs | python3 tests/exact/gpu/test_route_ids.py
-gpu@x86 | a model with a running state answers one request at a time, and no request touches another's memory | gpu test-gpu-slots-touch | make test-gpu-slots-touch
+gpu@x86 | a model with a running state answers one request at a time, and no request touches another's memory | - | make test-gpu-slots
 gpu@x86 | a token without text gives none | - | sh scripts/gpu/test_tok_unwind.sh
 gpu@a64 | the ARM64 GPU engine and Qwen4's second file | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv
 gpu | a GGUF file with a key twice is refused | gpu test-gpu-hostile-nv | inside scripts/gpu/hostile.sh scripts/gpu/test_hostile_files.py

@@ -100,6 +100,47 @@ Before leaving boot services it prints, through the firmware's console, what
 the ACPI tables say (SPCR UART type and address, MCFG, IORT), so that output
 exists even if the platform's own console does not come up.
 
+### An image for one model, without the other models' code
+
+The boot file of `make baremetal-a64-tls` runs every model that the engine knows. An image has one model file on its disk, so
+`scripts/dist/raw-image.sh` can leave out what that file never needs: with `ROW_PARTS=yes`, `scripts/image_parts.py` reads the
+file's header (its family, its tensor types, its tokenizer) and builds the boot file without the rest. The release builds its images
+like this. There is nothing to choose.
+The drivers of all clouds stay in, so there is still one image for AWS, Azure and Google Cloud. `tie build` makes the general one.
+
+- **What can be left out** is in `scripts/image_parts.tsv`, by part, with the reason why a model needs it. The x86-64 images have a list
+  of their own, `scripts/image_parts_x86.tsv`, and the same files beside it (`RAW_ARCH=amd64`). The images for confidential VMs
+  (`--attest`) are always whole.
+- **Only a file that has run in such an image gets one.** Those files are in `scripts/image_parts_ran.tsv`, by their SHA-256. For
+  every other file the build says so and makes the general boot file.
+- **If the list were ever wrong,** the image would stop with a line that says so: a call to a part that isn't there ends in
+  `tie_absent` (`platform/kernel.s`).
+- **The tests:** `make test-image-parts` holds the catalogue's headers against the lists. `make test-image-parts-a64` (on an ARM64
+  machine) and `make test-image-parts-x86` (on an x86-64 one with AVX-512 VNNI) compare an engine without each set of parts with
+  the whole one, on small models of every family, and show that the parts are really gone from the image.
+
+#### A new part
+
+Code that only some models need (a family, a tensor type, a tokenizer) belongs into the lists, or every image carries it. The build
+sees to that: `image_parts.py` stops at a Qwen3 image, the smallest one, when it has a function of the engine or a file of the
+platform that no list names, and says which. `make test-image-lists` does the same in CI, without building HTTPS.
+
+1. **Give it a file of its own with a few entry points,** and go to them only after a question to the model file's header, or through
+   a table that is looked up by it. A test inside a loop that every model runs can't be left out.
+2. **Name the entry points** in `scripts/image_parts.tsv` (ARM64) and `scripts/image_parts_x86.tsv`: the part, when a model needs it
+   (families, or `tensor type` and the types), and the functions that everything else of the part is reached through. What only they
+   call goes with them and needs no line. For a piece inside a larger function write `FILE:.Llabel`. A family that uses another
+   one's code gets a line in `unneeded()` of `scripts/image_parts.py`, and a new family its name in `FAMILIES` there.
+3. **If every model needs it,** it goes into `scripts/image_parts_all.tsv` and `scripts/image_parts_x86_all.tsv`:
+   `RECORD=yes TRY=yes python3 scripts/image_parts.py build MODEL any DIR` adds what is missing there, with a Qwen3 file in Q8_0
+   and one in Q4_K_M. Read each new line: this is the place where somebody has to say that all images grow.
+4. **Add a small model of the family** to the generators in `aarch64/tests/`, and run `make test-image-parts-a64` and
+   `make test-image-parts-x86`. They compare the engine with and without each set of parts. `image_parts_test.py run DIR --record`
+   writes down the sets that passed (`_sets.tsv`), `image_parts_test.py calls DIR --record` the places that go to a part (`_calls.tsv`).
+   A place that isn't written down fails the test. Look whether it asks the header first.
+5. **Run the row's real file** in the whole image and in the one without the parts, with the same questions. If the answers are the
+   same, its SHA-256 goes into `_ran.tsv`. Until then its image is the general one.
+
 ## Without a network
 
 The released images only answer over the network. Without one the console says why, then `[exit 4]`, and
@@ -143,6 +184,7 @@ default.  With anything else in one of these four, or in `queue`, `port` or `sto
 | `max_tokens` | 4096 (console: 128) | completion length when the request has none; the end of the context cuts it too |
 | `slots` | 4 | chat requests the engine runs at once, 1 to 16 ([Requests at once](#requests-at-once)); a model without batched decode runs one |
 | `queue` | 24 | chat requests that may wait for a slot; one more is answered 503.  With 4 running that leaves 4 of the 32 connections, so health checks still get in |
+| `prompt_cache` | `token` | for whom the start of a prompt is kept: `token` (everybody with the token; without a token requests from one address), `key` (only requests with a `prompt_cache_key`) or `off`; anything else stops the start ([Kept prompts](#kept-prompts)); `TIE_PROMPT_CACHE` in the user data can only make it stricter |
 | `prompt` | | console mode: answer this prompt once, then exit |
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
@@ -167,8 +209,8 @@ HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protec
 when the image serves without memory protection), `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`, structured output with
-`response_format` included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
-and `POST /v1/rerank` (below), `GET /v1/attestation` (on an AWS instance with a
+`response_format` and [`tools`](#tools) included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
+and `POST /v1/rerank`, `POST /v1/decide` (both below), `GET /v1/attestation` (on an AWS instance with a
 TPM: [ATTESTATION.md](ATTESTATION.md#on-awss-cpu-instances)), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
@@ -195,6 +237,23 @@ here and in `server/`.
 gpt-oss's system message holds the date: the image takes it from its clock, and its replay
 receipts carry it as `prompt_date`, as `server/`'s do.
 
+### Tools
+
+The image takes [`tools`](TOOLS.md) as `server/` does and gives its answers, byte for byte in exact mode.
+How each model is told about functions, and how it may write a call, stands in one file for the server and
+the images of both architectures: `server/internal/rules/tools.rules`. The server compiles it when it starts.
+The images have the same instructions assembled in (`shared/tool_rules.inc`, written by
+`go test ./internal/rules -write` in `server/`), and `platform/rulevm.asm` and `rulevm.s` run them. An image for
+one model has the instructions of its own family alone.
+
+Nothing of a request is an instruction or an address there. A request's functions, calls and results become a list
+of values, and what they can cost has an end: the values, the text made of them, how deep they go, the steps, and
+the size of what the engine gets. Past an end the request gets a 400, and nothing is left of it.
+`platform/tools.asm` and `tools.s` write the calls into the answer, whole or streamed, and into the receipt.
+
+Llama 3.1's words around the functions come [out of the model's file](TOOLS.md#llama-31-to-33-one-call-and-nothing-else),
+which the image checks as it loads the model.
+
 ### Embeddings and reranking
 
 `POST /v1/embeddings` and `POST /v1/rerank` take the requests of `server/`
@@ -218,6 +277,22 @@ Checked by `make test-baremetal-server-a64` / `-x86` against the Go server
 on the same model (44 requests and errors, and on ARM, or on x86 with
 `BMX_VEC_SPLIT=--vec-split`, 600 inputs and 300 documents that take two
 frames), and the number formatting by `make test-fmt-a64` / `-x86`.
+
+### Decisions
+
+`POST /v1/decide` takes the requests of `server/`
+([server/README.md](../server/README.md#decisions-v1decide)) and gives its answers:
+the same prompt, choice, probabilities, `option_mass` and refusals, byte for byte in
+exact mode, but for the id and the times. It runs in a slot beside chat requests, as in
+`server/`. An answer that could be longer than the 4 MiB answer buffer is refused with 413
+`answer_too_large` before the engine starts; that takes hundreds of long options, or
+ids, full of characters that JSON writes as six. It takes `receipt` and
+`prompt_date` too ([RECEIPTS.md](RECEIPTS.md#decisions)). An image with an NVIDIA GPU answers it too; there the
+model runs one request at a time. The echo engine doesn't have the route (404).
+
+Checked by `make test-answer-a64` / `-x86` (thousands of requests, and the engine's frame
+for each, against the Go server), `make test-baremetal-server-a64` / `-x86` on a model, and hostile
+requests by `make test-vec-attack-a64` / `-x86`.
 
 ### Requests at once
 
@@ -267,6 +342,13 @@ never a client.
   one that lets its answer buffer fill. Twice as many answer buffers as
   slots, so that clients still reading finished answers do not keep a free
   slot idle.
+- A [stop text](../server/README.md#stop-texts) ends the answer as in the
+  containers, and the slot is free at the next step.
+- [Log-probabilities](../server/README.md#log-probabilities-and-logit-bias)
+  wait in the same 4 MiB until their text goes out.  With 20 alternatives a
+  token takes about 1.5 kB of them, so an answer of a few thousand tokens that
+  isn't streamed may not fit: it ends with a 400, `answer_too_large`.  A stream
+  sends them as it goes.
 - A client that closes its connection while its request waits or runs is
   dropped (`http: 499` on the console); a running request is cancelled and
   its slot is free at the next step.
@@ -291,6 +373,31 @@ for do not fit, the engine takes one fewer at a time until they do
 needs after the engine has started (answer buffers, network rings, 64 MiB)
 stays out of its reach meanwhile. On x86 every slot has a cache of its own.
 The platform adds 9 MB per slot (two answer buffers and two text buffers).
+
+### Kept prompts
+
+An image keeps the last prompt of each slot, and the next request goes on where the two part, as
+[the containers do](../server/README.md#the-next-message-of-a-chat): the same answer, `cached_tokens` in `usage`, a multiple of 128 tokens,
+copies of the state for models that have a running one, and `Cache-Control: no-cache` to have a prompt read whole.
+
+The images for NVIDIA GPUs have one slot, so one chat at a time finds its last prompt there. In fast mode they go on from a whole chunk, as
+[the containers](GPU-OPS.md) do, and a short chat is read whole. Another owner's request empties the cache, as the first one after a start finds it.
+
+On an L4 (AWS g6.xlarge, Qwen3-4B Q4_K_M, December 29, 2026, one run) the second to fifth message of a chat of 5,200 tokens found 5,120 of them in exact mode and 4,096 in fast
+mode. The whole answers of up to 48 tokens, over the internet: 0.6 to 1.3 s against 3.0 to 3.8 s in exact mode, 0.7 to 1.3 s against 1.4 to 2.0 s in fast mode. Every answer was that of the prompt
+read whole, also with functions, and another `prompt_cache_key` found nothing. The other cards' images haven't run it.
+
+- **Who shares it** is the same too: everybody with the token, unless they send a `prompt_cache_key`. They can find out how somebody else's last prompt
+  begins by guessing it; `prompt_cache=key` or `off` in `LLM.CFG` ends that, and so does `TIE_PROMPT_CACHE=key` or `off` in the
+  [user data](#settings-from-the-user-data).
+- **The stricter of the two holds:** `off` before `key` before `token`. `LLM.CFG` is measured and the user data isn't, so nobody can loosen there
+  what your evidence says. The console and `prompt_cache` in `GET /v1/models` say which one holds:
+
+      kept prompts: key (TIE_PROMPT_CACHE in the user data)
+
+- **Which slot a request gets:** the one that has the whole chat so far, else one whose first long message (1,024 bytes or more) begins the same, else the
+  one that has been idle for the longest time (`platform/keep.s`). The engine compares the tokens itself, so a wrong slot costs time and nothing else.
+- What was kept for one owner isn't wiped when another one takes the slot, but written over: the image has no other process that could read it.
 
 ### Token from the instance metadata
 
@@ -358,10 +465,10 @@ instance.
 
 ### Settings from the user data
 
-Besides `TIE_TOKEN`, five lines in the user data change a protection at
+Besides `TIE_TOKEN`, six lines in the user data change a protection at
 launch, without a new image. Each is read like `TIE_TOKEN` (a line that
 starts with the name, the last one counting, trailing blanks and CR
-ignored) and wins over its `LLM.CFG` key; without the line the key
+ignored) and, but for the last one, wins over its `LLM.CFG` key; without the line the key
 decides, and without either the protection is on:
 
 | user data | `LLM.CFG` | default | |
@@ -371,6 +478,7 @@ decides, and without either the protection is on:
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
 | `TIE_WATCHDOG=N` | `watchdog=N` | 120 | the machine restarts after N seconds without a step of the engine, 1 to 86400; `0` never; another value is ignored with a console note ([Watchdog](#watchdog)) |
 | `TIE_ATTEST_OPEN=1` | `attest_open=1` | closed | `GET /v1/attestation` needs no token, on an image that gives evidence ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)); any other value in the user data keeps it closed |
+| `TIE_PROMPT_CACHE=key` or `off` | `prompt_cache=` | `token` | for whom the start of a prompt is kept ([Kept prompts](#kept-prompts)); only towards stricter: a line that is less strict than `LLM.CFG` is ignored with a console note, and one that is none of the three words counts as `off` |
 
 The user data isn't measured, so a line changed there doesn't show in `tie verify`.
 A key of `LLM.CFG` does on the images that measure that file
@@ -898,8 +1006,12 @@ engine is gone.
 | `GR_MAX_TOKENS` | in | 1 .. `EI_MAX_TOKENS` |
 | `GR_TEMP`, `GR_TOP_P` | in | float32; temperature 0 = greedy |
 | `GR_SEED` | in | sampler seed |
-| `GR_FLAGS` | in | `GRF_THINK`: reasoning on |
-| `GR_EMIT`, `GR_CTX` | in | `emit(ctx, bytes, n)` for each piece of output, as soon as it exists; nonzero return = stop |
+| `GR_FLAGS` | in | `GRF_THINK`: reasoning on; `GRF_PROMPT`: `GR_RESULT` gets the prompt's token ids first |
+| `GR_GKIND`, `GR_SCHEMA`, `GR_SCHEMA_LEN` | in | what the output has to be: 0 any text, 1 a JSON object, 2 a value of the JSON Schema, 3 a request with functions: `GR_SCHEMA` points at it (`TL_*`), and the engine has `tools_render` write the prompt and `rule_program` what the answer may be |
+| `GR_LP` | in | 0, or 1 + the alternatives that each token's log-probabilities are to have |
+| `GR_NBIAS`, `GR_BIAS` | in | logit bias: so many `{u32 token id, float32}` |
+| `GR_EMIT`, `GR_CTX` | in | `emit(ctx, bytes, n, id, raw, nraw)` for each piece of output, as soon as it exists: its text as the client gets it, its token id, its bytes as the model wrote them; nonzero return = stop |
+| `GR_RESULT` | in | `result(ctx, type, payload, len)`: what else there is to say, in the payloads of the worker protocol (`WT_PROMPT`, `WT_NOTES`; `WT_LOGPROBS` and `WT_CALL` before their token) |
 | `GR_POLL` | in | `poll(ctx)`, or 0. Call it between pieces of work (at least once per token): it keeps the network alive and returns nonzero when the request should be cancelled |
 | `GR_STOP` | out | `GS_STOP`, `GS_LENGTH`, `GS_CANCELLED` |
 | `GR_NPROMPT`, `GR_NGEN` | out | token counts for `usage` |
@@ -937,7 +1049,7 @@ interface, and both platforms provide it to the same object files:
 | model file | read by the loader (`aarch64/loader.s`) with `pread`, from `model_init` | read by the loader (`aarch64/loader.s`) in `engine_load`, through the platform's `read` |
 | process start, system calls | the kernel | `engine/linux_abi.s`: `svc` traps served from `plat_*` (files in memory, `mmap` = `plat_alloc`, `clone` = one core per thread, `futex` = WFE/SEV) |
 | other end of the worker protocol | `server/` (Go) | `engine/asmllm.s`: chat template (`aarch64/chat.inc`, [Chat templates](#chat-templates)), GENERATE/TOKEN/DONE frames per slot (`--slots`) |
-| HTTP | `server/` (Go) | `platform/http.s`, `api.s` |
+| HTTP | `server/` (Go) | `platform/http.s`, `api.s`, with `tools.s` and `rulevm.s` for functions |
 
 The load step is the one place where the image calls engine code directly
 instead of running it as a guest: `engine_load` (`engine/asmllm.s`) picks the
@@ -1911,6 +2023,7 @@ measures speed.
 | HTTP server alone: 200 kB body, oversized body, request in 7-byte pieces, 6 clients at once, client gone mid-stream, idle connection, curl with `Expect: 100-continue`, curl streaming, bearer token, static address, `/v1/internal/boot` | pass |
 | `BM_ENGINE=echo`, 4 cores: parallel-for pool, 119 kB answer, 1.5 MB event stream | pass |
 | Requests at once (`make test-baremetal-multi-a64`, `tests/multi_test.py`), shipped image, 4 cores, `slots=4`, `queue=4`: 8 requests (plain and streamed, greedy and seeded sampling, history, thinking, UTF-8) one at a time, then all at once, staggered 0.15 s, and 4 of them twice side by side; 4 streams together; `/healthz`, `/readyz` and `/v1/models` during a 300-token answer; 11 requests at once; clients gone while running and while waiting; a Q4_K model (one slot); with the echo engine a client that never reads (1 MB stream) and one that reads 16 kB every 50 ms | every answer the bytes it had alone (id and created aside), chunk for chunk; every stream's first token before any stream's end; health checks answered in 0.03 s or less; the first 8 answered, 3 refused with 503 `queue_full` and `Retry-After`; the others answered and every slot free again, 499 logged; the Q4_K model one slot, its requests in turn and each its own answer; the reader that never reads costs the others nothing and is reset after 10 s (`tcp_given_up`), the slow one gets every byte |
+| Kept prompts (the same test, `kept`), generated Qwen3 and Qwen3.5 files, `slots=4`: a chat, two chats in turns, a second question about a long text; another `prompt_cache_key`; `prompt_cache=key` without a token; `prompt_cache=of` | every answer that of the prompt read whole (`Cache-Control: no-cache`), `cached_tokens` a multiple of 128; 0 with another key; only with a key of 32 characters or more; the start stops with a line |
 | TCP against a peer driven by hand over a QEMU socket network (`make test-baremetal-tcp-a64`, `tests/tcp_test.py`): 400 connections in a row, SYN-ACK lost, SYN twice, handshake ACK lost, 20 connections reset after the SYN-ACK, 12 SYNs never followed up, a port used again while its old connection lingers or is open, 40 answers reset by the client, 8 clients gone after their request, 24 connections at once, 6 connections opened while the engine answers | pass; before the fixes the image answered no SYN after 8 reset or abandoned handshakes and ignored a SYN on a lingering connection's port |
 | 16550 console code on a QEMU `pci-serial` card | same bytes as the Linux binary |
 | Synthetic model of Qwen3-0.6B's shape and size (644 MB; 664 MB disk image, 3 GiB guest, 2 cores) | identical to the Linux binary |
@@ -2012,23 +2125,6 @@ Cobalt.
   in a private network and put the cloud's load balancer in front for
   anything external. The Linux and container builds can terminate TLS themselves
   (`-tls-cert`, `-tls-key`, [server/README.md](../server/README.md#tls)).
-- No `/v1/decide`, and `logprobs: true` is refused (`logit_bias` is
-  ignored like any unknown field). The engine inside the image is the Linux
-  engine in worker mode and understands SCORE frames and GENERATE with
-  LOGPROBS or BIAS ([DESIGN.md](../aarch64/DESIGN.md), "Worker mode"); the
-  image's HTTP server (`platform/api.s`, `platform/http.s`) and the glue
-  that writes the frames (`engine/asmllm.s`) do not use them. What
-  `/v1/decide` would take there, none of it written: a route in `http.s`;
-  in `api.s` a parser for `input` / `messages` (the message parser exists)
-  and for `questions`, an array of objects with a nested array of strings,
-  with the Go server's validation and error texts; in `asmllm.s` an
-  `engine_score` beside `engine_generate` that renders the messages with
-  the last turn left open, adds the question text, GROUP / CAND markers and
-  options, and collects SCORED frames; and for the answer, things the
-  image's JSON writer has never needed: escaped strings as object keys,
-  `exp` of a float64 and a float64-to-decimal printer (chat answers hold
-  only integers and text). With tests on the QEMU harness that is of the
-  order of a thousand lines of assembly, about the size of `api.s` today.
 - TCP has no congestion control, no out-of-order reassembly and no window
   scaling; packet loss and reordering are untested beyond what the EC2 runs
   met. DHCP renewal has not been observed (it comes at half the lease).

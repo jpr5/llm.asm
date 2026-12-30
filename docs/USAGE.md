@@ -223,7 +223,7 @@ With the interleaved placement on, the weights of the interleaved kernels (`il16
 ## Context length
 
 - `-c N` (the server's `CTX_LEN`) sets the context, the KV cache, in tokens: 2,048 by default, at most the model's own maximum (an `.asmbin`'s header, a GGUF file's `context_length`). A larger `-c` is lowered to that maximum. `-c auto` (or `-c 0`) is the server's default: the longest context that the memory allows, up to that maximum.
-- `-c auto` counts what every slot needs to have a whole context at the same time: the KV cache, and once the attention scratch of a prompt's chunk. All of it fits in three quarters of the memory available less 256 MiB. The rest is for the engine's other buffers, the answers that the server keeps, and whatever else runs. A model that runs one request at a time (Qwen3.5, 4-bit weights, Gemma 4 and others) needs one cache, whatever `--slots` says. The pages come as the context fills, so a long context that nobody uses costs no memory and no time at the start. It never gets fewer tokens than `-c 8192` would. Where the kernel counts a mapping as memory at once (`vm.overcommit_memory=2`) it stops at 8,192.
+- `-c auto` counts what every slot needs to have a whole context at the same time: the KV cache, and once the attention scratch of a prompt's chunk and, for a model with a running state, that state with its [copies](../server/README.md#the-next-message-of-a-chat). All of it fits in three quarters of the memory available less 256 MiB. The rest is for the engine's other buffers, the answers that the server keeps, and whatever else runs. A model that runs one request at a time (Qwen3.5, 4-bit weights, Gemma 4 and others) needs one cache, whatever `--slots` says. The pages come as the context fills, so a long context that nobody uses costs no memory and no time at the start. It never gets fewer tokens than `-c 8192` would. Where the kernel counts a mapping as memory at once (`vm.overcommit_memory=2`) it stops at 8,192.
 - A context of N tokens (`-c N`) is also lowered to what the memory available holds of the KV cache, so that a long request is refused ("prompt too long", the server's 400 `context_length_exceeded`) instead of the engine running out of memory part way through it. On Linux, once the model is loaded: MemAvailable of `/proc/meminfo`, at most the cgroup's limit less its usage without its file pages, which the kernel can drop (`memory.max`, `memory.current` and `memory.stat` at the cgroup mount root, or cgroup v1's `memory.limit_in_bytes`, `memory.usage_in_bytes`, `memory.stat`; of a mapped `.asmbin`, on x86, only the inactive ones; `--cgroup-root DIR` reads them under DIR), of which 7/8 may go to the KV cache: one copy per worker slot (`--slots`), times `--mem-share N` when N engines share the machine (the server passes its `WORKERS`). Not below 256 tokens. The engine says so on stderr (`[asm-llm] context: N tokens, what the memory available holds of the KV cache (asked for M)`), and READY carries the lowered context. The image without an operating system doesn't lower a `ctx=N`; without the line it goes by the largest free piece of its memory as `-c auto` does, and takes 2,048 tokens at least ([BAREMETAL.md](BAREMETAL.md#requests-at-once)).
 - Before the engine reads the weights of a GGUF file (on ARM64, of an `.asmbin` too) it looks whether they, and what a start takes beside them, fit into the memory available, swap included. If not, it ends with a line that has both numbers and with status 78, instead of being killed by the kernel. `--no-mem-check` leaves that out. Weights of less than 64 MiB aren't looked at.
 - On an NVIDIA GPU the container goes by the card's free memory. `CTX_LEN=N` asks for N tokens, also for more than the engine takes by itself. If they don't fit, it takes as many as do and says so at the start ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  In the image without an operating system `ctx=N` in `LLM.CFG` does the same ([how to set it](build-your-own.md#another-context-length-for-a-gpu-disk)).
@@ -319,6 +319,31 @@ the model is not verified; `TIE_VERIFY=0` skips the check
 ([server/README.md](../server/README.md#model-check-at-start)). The
 bare-metal image does the same with `MODEL.CRC` ([BAREMETAL.md](BAREMETAL.md#the-model-check)).
 
+### Guess-ahead
+
+Much of what a model writes stood in the prompt or in its answer before: the code that it changes, the names in a summary, the keys of a JSON list.  So the CPU engines look where the
+last tokens stood before, take what followed there as a guess, and compute the scores behind up to 15 guessed tokens in the same pass as those for the next one.  This is on by default.  To switch it off:
+
+| | |
+|---|---|
+| the engine by itself | `--guess off` |
+| a container | `ENGINE_ARGS="--guess off"` |
+| an image without an operating system | `engine=--guess off` in `LLM.CFG`, behind the words that are there |
+
+The programs for GPUs, those for Macs among them, don't have it, and don't know the setting.
+
+- **The answer is the same, byte for byte,** in exact and in fast mode.  Every token is chosen as always, greedily or drawn, with a schema, a `logit_bias` or `logprobs`.  When it is the one that was guessed, the scores for the next are there already.  When it isn't, the rest is thrown away.
+- It needs no second model, and looks only at the request's own text.
+- `--guess auto`, the default, starts once a text has shown that it repeats, and stops when guessing no longer pays: it adds up what each guess would have won or lost, also of those that it doesn't run, and runs them only while that is a gain.  It measures what a pass takes with more tokens in it, on this machine and at this length of text.  Guesses run
+  only if every request in the pass could bear it should all of them be wrong: it may lose half a pass, 0.4% of its time, and part of what guesses have won for it.  So a request is not slowed down by the guesses of those beside it either.
+- `--guess N` always checks N guesses (1 to 15), whether it pays or not.  It is for tests.
+- With `--guess` given, the engine says at its end on stderr how many guesses were right.
+- **Someone who watches an encrypted stream can see how much of an answer repeats, and roughly where,** because tokens that were guessed right arrive together; never the words ([SECURITY.md](SECURITY.md)).  `--guess off` ends that.
+- Both CPU engines have it for Qwen3, Llama, Qwen2, Granite and the other models whose layers keep nothing but their keys and values.  On x86-64 the output matrix has to be Q8_0 (or a type that is read as Q8_0).  Other models run as without it: Qwen3.5, 3.6 and 3.8, Qwen4, Gemma 4, gpt-oss, Nemotron, Granite 4.0-H and
+  Inkling 2.
+
+`make test-guess-x86` and `make test-guess-a64` compare every frame of an engine's answers with and without guesses.  `tests/guess/bench.py` measures a model of yours.
+
 ### Speculative decoding
 
 With `DRAFT_MODEL_PATH` the server runs a small draft model of the same
@@ -377,7 +402,7 @@ Qwen3-0.6B answers (x86-64 engine, numbers rounded):
 
 For field extraction (invoices, claims, forms) `/v1/chat/completions` takes OpenAI's `response_format`: with `{"type": "json_schema", "json_schema": {"schema": {...}}}` the reply is a JSON value of the schema, with `{"type": "json_object"}` a JSON object. The engine allows only tokens that continue a valid value, so a reply that ends with `finish_reason` `"stop"` always parses and matches; a schema outside the supported subset is refused with a 400 that says where. The bare-metal image serves it too, and so do the GPU container and the GPU image for NVIDIA cards ([on a GPU](STRUCTURED.md#on-a-gpu)). Supported keywords, examples, cost and limits: [STRUCTURED.md](STRUCTURED.md).
 
-Agents can use OpenAI's `tools` with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4, gpt-oss, Muse Glimmer 1.5, Gemma 4 and Nemotron 3.5 Lightning: the model answers with calls of your functions, and their arguments fit the schemas ([TOOLS.md](TOOLS.md)).
+Agents can use OpenAI's `tools` with [every model](TOOLS.md) that chats: the model answers with calls of your functions, and their arguments fit the schemas ([TOOLS.md](TOOLS.md)).
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{

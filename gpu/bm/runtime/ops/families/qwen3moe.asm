@@ -73,7 +73,12 @@ act qkv    qkvd rows              ; q | k | v (q and k normed and turned in plac
 act og     max(dim, qd) rows      ; attention output; the head's norm
 act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up
+%ifdef METAL                      ; (gate | up stand there first in exact mode)
+act ed     nused * max(2 * eff, dim) rows ; a chunk's experts' rows, by slot
+act mp     2 * nused + 4 rows     ; a prompt's expert map (entries by expert, tiles)
+%else
 act ed     nused * dim rows       ; a chunk's experts' outputs, by slot
+%endif
 act gu     2 * eff rows           ; scratch (argmax)
 act logits vocab
 
@@ -91,7 +96,7 @@ graph forward
     matmul w=wo[L] in=og out=x add=1
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
-    moe_glu in=xn in2=rt out=x a3=eh a4=ed w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1
+    moe_glu in=xn in2=rt out=x a3=eh a4=ed metal_too(a5=mp) w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1
   end
 end
 

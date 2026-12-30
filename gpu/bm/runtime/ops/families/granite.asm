@@ -20,6 +20,13 @@
 ; ============================================================================
 %include "opg.inc"
 
+; the q / k rows as the file has them, with RoPE on its pairs (flags 34): exact mode, and Metal, which reads the file in place
+%ifdef METAL
+%define FILE_ORDER 1
+%else
+%define FILE_ORDER EXACT
+%endif
+
 family granite 1
 arch granite
 tokenizer dense
@@ -92,7 +99,7 @@ graph forward
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
     matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
     ; flags: FP16 KV (fast); exact: RoPE on the file's pairs
-    rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=EXACT ? 34 : 2
+    rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=FILE_ORDER ? 34 : 2
     attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
     matmul w=wo[L] in=att out=x add=1 m=dim k=qd
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim

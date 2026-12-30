@@ -93,7 +93,7 @@ The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 ([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
 `mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
 `onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`, `watchdog`,
-`sleep_button`, `metadata`, `metadata_addr`, `power` (here `off` or
+`sleep_button`, `metadata`, `metadata_addr`, `prompt_cache`, `power` (here `off` or
 `pm1:HEXPORT` instead of ARM's GED / PL061 addresses), plus two
 of this platform:
 

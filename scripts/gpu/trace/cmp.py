@@ -55,7 +55,7 @@ def load(binp, trp):
     wid = max(dmad, key=lambda i: dmad[i])
     ends = {'sass_begin': 'sass_end', 'sass_kernels_start': 'sass_kernels_end',
             'q35_sass_begin': 'q35_sass_end', 'pack_code_start': 'pack_code_end',
-            'ma_sass_kernels_start': 'ma_sass_kernels_end', 'ma_k_gemv_f32_4w': 'ma_sass_moe_end', 'kq128_start': 'kq128_end'}
+            'ma_sass_kernels_start': 'ma_sass_kernels_end', 'ma_k_gemv_f32_4w': 'ma_sass_moe_end', 'kq128_start': 'kq128_end', 'cut_code_start': 'cut_code_end'}
     def kname(q):
         d = struct.unpack_from('<64I', q)
         return d[48] | ((d[49] & 0x1ffff) << 32)
@@ -64,7 +64,7 @@ def load(binp, trp):
     for i in progs:
         best = None
         for st, en in ends.items():
-            if st not in symd: continue
+            if st not in symd or en not in symd: continue
             size = symd[en] - symd[st]
             # (the image whose bytes were copied there; else the largest that fits)
             if allocs[i][1] >= size and allocs[i][1] - size < 0x100000 and (
@@ -101,6 +101,9 @@ def ptr_ok(vo, vn):
     if vo in o2n: return o2n[vo] == vn
     if vn in n2o: return False
     o2n[vo] = vn; n2o[vn] = vo; return True
+HIGH = [{a >> 32 for a, _ in al} for al in (aal, bal)]
+def low_ok(vo, vn):
+    return any(ptr_ok(h << 32 | vo, g << 32 | vn) for h in HIGH[0] for g in HIGH[1])
 resets = [int(x) for x in args[args.index('--reset') + 1].split(',')] if '--reset' in args else []
 for li in range(min(len(A), len(B), opt('--n', 1 << 30))):
     if li in resets: o2n.clear(); n2o.clear()
@@ -118,6 +121,7 @@ for li in range(min(len(A), len(B), opt('--n', 1 << 30))):
             if r is False: bad.append('p@%x ptr %x vs %x' % (i * 4, vo, vn)); i += 2; continue
         if pa[i] != pb[i]:
             if pb[i] == 0 and li > 0 and pa[i] == A[li - 1][2][i]: stale[(ka, i * 4)] += 1
+            elif low_ok(pa[i], pb[i]): pass     # (a pointer's lower half, left where another argument wrote over the upper one)
             elif pb[i] == 0 and ka.startswith('k_embed_') and (2 <= i < 4 or i >= 12): stale[(ka, i * 4)] += 1
             else: bad.append('d@%x %x vs %x' % (i * 4, pa[i], pb[i]))
         i += 1

@@ -18,7 +18,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,6 +183,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		"data": []map[string]any{{
 			"id": s.cfg.ModelName, "object": "model", "created": s.started.Unix(), "owned_by": "llm.asm",
 			"context_length": s.eng.Info().MaxSeq, "max_model_len": s.eng.Info().MaxSeq,
+			"tool_format": toolFormat(s.eng.Info()),
 		}},
 	}
 	if h := s.kev; h != nil { // the list in the shape of Kev's server: both names answer /v1/systemone
@@ -443,6 +443,7 @@ type parsedChat struct {
 	logprobs     bool
 	trimSpace    bool        // drop the leading space of the reply's first piece (TrimsReplySpace)
 	filter       replyFilter // the template's (gpt-oss), or nil
+	stop         *stopRun    // the request's stop texts, or nil
 	tools        *toolRun    // a conversation with tools: the answer's calls and texts; nil: without
 	date         string      // the date in the prompt, for templates that carry one
 	effort       string      // the reasoning effort, for templates that have one
@@ -485,14 +486,7 @@ func contentText(raw json.RawMessage, i int) (string, *apiError) {
 	if err := json.Unmarshal(raw, &parts); err != nil {
 		return "", badRequest(param, "invalid_value", "%s must be a string or an array of text parts", param)
 	}
-	n := 0
-	for _, p := range parts {
-		if p.Text != nil {
-			n += len(*p.Text)
-		}
-	}
 	var b strings.Builder
-	b.Grow(n) // (once, and not by copying all of it again and again)
 	for j, p := range parts {
 		if p.Type != "text" || p.Text == nil {
 			return "", badRequest(fmt.Sprintf("%s[%d]", param, j), "invalid_value", "only text content parts are supported")
@@ -568,19 +562,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := s.checkModel(req.Model); e != nil {
 		return nil, e
 	}
-	if e := toolFields(req); e != nil {
-		return nil, e
-	}
 	var msgs []Message
-	var turns []toolTurn
-	var tools *toolSet
-	var e *apiError
-	if usesTools(req) {
-		left := maxToolValues
-		if tools, e = parseTools(req, &left); e == nil {
-			turns, e = s.parseToolTurns(req.Messages, &left)
-		}
-	} else {
+	tools, e := s.readTools(req)
+	if e == nil && tools == nil {
 		msgs, e = s.parseMessages(req.Messages)
 	}
 	if e != nil {
@@ -617,7 +601,8 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := messagesError(info, msgs, "messages"); e != nil {
 		return nil, e
 	}
-	if e := parseStop(req.Stop, endTexts(info)); e != nil {
+	stops, e := parseStop(req.Stop)
+	if e != nil {
 		return nil, e
 	}
 	logprobs := req.Logprobs != nil && *req.Logprobs
@@ -766,35 +751,17 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		a.Answer = true
 		info.Arch = &a
 	}
-	date := ""
-	if info.Arch != nil && info.Arch.hasDate() {
-		a := *info.Arch
-		if req.PromptDate != nil {
-			if _, err := time.Parse(time.DateOnly, *req.PromptDate); err != nil {
-				return nil, badRequest("prompt_date", "invalid_value", "prompt_date must be a date, YYYY-MM-DD")
-			}
-			a.Date = *req.PromptDate
-		} else {
-			a.Date = harmonyDate() // once: the prompt and its receipt name the same day
-		}
-		date = a.Date
-		info.Arch = &a
-	} else if req.PromptDate != nil {
-		return nil, badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
+	date, e := promptDate(&info, req.PromptDate)
+	if e != nil {
+		return nil, e
 	}
 	var segs []Segment
 	var program *toolProgram
 	if tools != nil {
-		var ok bool
-		var err error
-		if segs, program, ok, err = toolPrompt(info, tools, turns, think); !ok {
-			return nil, badRequest("tools", "unsupported_parameter", "tools are not supported for this model")
-		} else if e := (*apiError)(nil); errors.As(err, &e) {
+		if segs, program, e = toolPrompt(tools, info, think); e != nil {
 			return nil, e
-		} else if err != nil {
-			return nil, badRequest("messages", "invalid_value", "the calls in messages: %v", err)
 		}
-		grammar = &Grammar{Kind: grammarTools, Schema: program.pack(tools.funcs)}
+		grammar = &Grammar{Kind: grammarTools, Schema: program.pack()}
 	} else {
 		segs = BuildPromptFor(info, msgs, think)
 	}
@@ -808,6 +775,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		},
 		stream: req.Stream, logprobs: logprobs, model: s.cfg.ModelName,
 		trimSpace: info.Arch != nil && info.Arch.TrimsReplySpace(),
+		stop:      newStopRun(stops),
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
@@ -816,7 +784,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 	}
 	if tools != nil {
-		p.filter, p.tools = nil, newToolRun(tools, program)
+		p.filter, p.tools = nil, newToolRun(tools.get("funcs"), program)
 		p.gen.OnNotes = func(s string) { p.tools.notes = s }
 		p.gen.OnCall = func(e []CallEvent) { p.tools.next = e }
 	}
@@ -824,7 +792,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		p.includeUsage = req.StreamOptions.IncludeUsage
 	}
 	if len(p.gen.Segments) > maxSegments {
-		if tools != nil && len(tools.defs) > 0 {
+		if tools != nil && len(tools.get("tools").items) > 0 {
 			return nil, badRequest("messages", "invalid_value", "too many messages or functions")
 		}
 		return nil, badRequest("messages", "invalid_value", "too many messages")
@@ -833,29 +801,6 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		return nil, badRequest("messages", "context_length_exceeded", "the prompt is too long")
 	}
 	return p, nil
-}
-
-// parseStop: OpenAI's stop, a string or an array of strings. The engine ends
-// a reply at the model's end-of-turn tokens, so a stop that lists only their
-// texts changes nothing and is accepted; any other stop is refused.
-func parseStop(raw json.RawMessage, ends []string) *apiError {
-	if isNullOrEmpty(raw) {
-		return nil
-	}
-	var list []string
-	var one string
-	if json.Unmarshal(raw, &one) == nil {
-		list = []string{one}
-	} else if json.Unmarshal(raw, &list) != nil {
-		return badRequest("stop", "unsupported_parameter", "stop sequences are not supported")
-	}
-	for _, st := range list {
-		if !slices.Contains(ends, st) {
-			return badRequest("stop", "unsupported_parameter",
-				"stop sequences are not supported; the reply ends at the model's end of turn (%s)", strings.Join(ends, ", "))
-		}
-	}
-	return nil
 }
 
 func finishReason(stop uint32) string {
@@ -1125,7 +1070,9 @@ func logprobSize(tok []byte, lp *TokenLogprob) int {
 type logprobList struct {
 	ans     *answer
 	entries []json.RawMessage
-	size    int
+	costs   []int
+	ends    []int // with stop texts: where each token ends in the text (stopRun.got)
+	from    int   // and where the first one begins
 	buf     []byte
 }
 
@@ -1141,13 +1088,39 @@ func (l *logprobList) add(tok []byte, lp *TokenLogprob) error {
 	l.entries = append(l.entries, bytes.Clone(l.buf))
 	n := min(len(l.buf)+64, most) // and what the slice and the copy cost
 	l.ans.give(most - n)
-	l.size += n
+	l.costs = append(l.costs, n)
 	return nil
 }
 
-func (l *logprobList) clear() {
-	l.ans.give(l.size)
-	l.entries, l.size = nil, 0
+// mark: the text of the tokens so far has been given to s.
+func (l *logprobList) mark(s *stopRun) {
+	for s != nil && len(l.ends) < len(l.entries) {
+		l.ends = append(l.ends, s.got)
+	}
+}
+
+// ready are the entries of the tokens whose text has gone out.  A stop text ends the list with the last token that
+// has a part in the text before it.
+func (l *logprobList) ready(s *stopRun) []json.RawMessage {
+	n := len(l.entries)
+	if s != nil {
+		n = 0
+		for at := l.from; n < len(l.ends) && (l.ends[n] <= s.gone && s.hit == "" || at < s.gone && s.hit != ""); n++ {
+			at = l.ends[n]
+		}
+	}
+	return l.entries[:n]
+}
+
+// sent drops the first n entries.
+func (l *logprobList) sent(n int) {
+	for _, c := range l.costs[:n] {
+		l.ans.give(c)
+	}
+	l.entries, l.costs = l.entries[n:], l.costs[n:]
+	if n > 0 && len(l.ends) > 0 {
+		l.from, l.ends = l.ends[n-1], l.ends[n:]
+	}
 }
 
 // textCost is what a byte of an answer's text may take until it is written: the bytes, the
@@ -1254,7 +1227,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		for _, d := range ds {
 			switch d.kind {
 			case 'c':
-				out = append(out, d.text...)
+				out = append(out, p.stop.push([]byte(d.text))...)
 			case 'r':
 				reasoning.WriteString(d.text)
 			}
@@ -1271,20 +1244,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return over
 		}
 		if p.tools != nil {
-			ds, shown := p.tools.token(b)
+			ds, shown := p.tools.token(trim.cut(b))
 			if take(ds); !shown {
 				pending = nil
 			}
 		} else {
-			out = append(out, p.cut(&trim, id, b)...)
+			out = append(out, p.stop.push(p.cut(&trim, id, b))...)
 		}
 		if pending != nil {
 			over = logprobs.add(b, pending)
 			pending = nil
 		}
+		logprobs.mark(p.stop)
+		if over == nil {
+			return p.stop.err()
+		}
 		return over
 	})
 	release() // the answer is in memory: a slow client must not hold the engine
+	p.stopText(done, err)
 	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
@@ -1322,6 +1300,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		ds, reason = p.tools.end(done.Stop)
 		take(ds)
 	}
+	out = append(out, p.stop.rest()...)
 	info.stop = reason
 	s.metrics.Request(http.StatusOK)
 	text := validUTF8(out)
@@ -1355,9 +1334,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		"usage":   usage(done),
 	}
 	if p.receipt != nil {
-		answer["receipt"] = p.receipt.finish(created, reason, p.tools)
+		answer["receipt"] = p.receipt.finish(created, reason, p.stop, p.tools)
 	}
-	writeAnswer(w, answer, logprobs.entries)
+	writeAnswer(w, answer, logprobs.ready(p.stop))
 }
 
 func usage(d *Done) map[string]any {
@@ -1527,8 +1506,9 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		if !p.logprobs {
 			return sseChunk(id, created, p.model, map[string]any{"content": text}, nil, nil)
 		}
-		b := sseChunkLogprobs(id, created, p.model, text, logprobs.entries)
-		logprobs.clear()
+		ready := logprobs.ready(p.stop)
+		b := sseChunkLogprobs(id, created, p.model, text, ready)
+		logprobs.sent(len(ready))
 		return b
 	}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
@@ -1537,8 +1517,13 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		for _, d := range ds {
 			b := []byte(nil)
 			if d.kind == 'c' {
-				p.receipt.text(d.text)
-				b = content(d.text)
+				text := string(p.stop.push([]byte(d.text)))
+				logprobs.mark(p.stop)
+				if text == "" {
+					continue
+				}
+				p.receipt.text(text)
+				b = content(text)
 			} else {
 				b = sseChunk(id, created, p.model, p.tools.delta(d), nil, nil)
 			}
@@ -1556,14 +1541,18 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 			if over = ans.take(2*len(b) + 2*callCost(p.tools.next)); over != nil {
 				return over
 			}
-			ds, shown := p.tools.token(b)
+			ds, shown := p.tools.token(trim.cut(b))
 			if shown && pending != nil {
 				over = logprobs.add(b, pending)
 			}
 			if pending = nil; over != nil {
 				return over
 			}
-			return pass(ds)
+			if err := pass(ds); err != nil {
+				return err
+			}
+			logprobs.mark(p.stop)
+			return p.stop.err()
 		}
 		if pending != nil {
 			over = logprobs.add(b, pending)
@@ -1571,13 +1560,18 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 				return over
 			}
 		}
-		if text := u.push(p.cut(&trim, id, b)); text != "" {
+		text := u.push(p.stop.push(p.cut(&trim, id, b)))
+		logprobs.mark(p.stop)
+		if text != "" {
 			p.receipt.text(text)
-			return send(content(text))
+			if err := send(content(text)); err != nil {
+				return err
+			}
 		}
-		return nil
+		return p.stop.err()
 	})
 	release() // the rest goes from memory
+	p.stopText(done, err)
 	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
@@ -1631,7 +1625,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		ds, reason = p.tools.end(done.Stop)
 		_ = pass(ds)
 	}
-	if text := u.flush(); text != "" || len(logprobs.entries) > 0 {
+	if text := u.push(p.stop.rest()) + u.flush(); text != "" || len(logprobs.ready(p.stop)) > 0 {
 		p.receipt.text(text)
 		_ = send(content(text))
 	}
@@ -1642,7 +1636,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		_ = send(sseChunk(id, created, p.model, nil, nil, usage(done)))
 	}
 	if p.receipt != nil && p.receipt.complete(done) {
-		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(created, reason, p.tools)))
+		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(created, reason, p.stop, p.tools)))
 	}
 	_ = send(sseDone)
 }

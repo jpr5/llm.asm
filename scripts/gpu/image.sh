@@ -28,7 +28,8 @@
 #   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional); no
 #                       OUT.img.expect.json without a BUILD.JSON in it
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
-#   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
+#   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY.  Without it the boot file has what
+#                       this model can reach and no other model's code (MODEL= there)
 #   VERSION, REVISION   the release and the commit (tie sets both);
 #                       REVISION's default: this checkout's
 #   NOOS_HTTPS=0        without HTTPS, on HTTP_PORT (8080).  By default the image has HTTPS of its
@@ -64,7 +65,7 @@ case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: BAKE_TOKEN=yes T
 sha() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
-size() { wc -c < "$1" | tr -d ' '; }
+size() { bytes_of "$1"; }
 if [ -z "${REVISION:-}" ]; then
 	REVISION=$(git -C "$top" rev-parse HEAD 2>/dev/null || true)
 	[ -z "$(git -C "$top" status --porcelain --untracked-files=no 2>/dev/null)" ] || REVISION=$REVISION-dirty
@@ -84,7 +85,7 @@ nparts=$(( (bytes + split - 1) / split ))
 
 efi=${GPU_EFI:-}
 if [ -z "$efi" ]; then
-	NOOS_HTTPS=$NOOS_HTTPS sh "$top/scripts/gpu/bm.sh" "$fam"
+	MODEL=$WEIGHTS NOOS_HTTPS=$NOOS_HTTPS sh "$top/scripts/gpu/bm.sh" "$fam"
 	efi=$top/build/gpu/bm/$fam$https/BOOTX64.EFI
 fi
 [ -f "$efi" ] || die "no $efi"

@@ -95,6 +95,7 @@ notice() {
 		say ""; fill server
 		if [ "${ATTEST:-1}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
+	case $FORM in server|gpu-container|raw) say ""; fill tools ;; esac
 	if [ "$FORM" = raw ] && [ "${NOOS_HTTPS:-0}" = 1 ]; then say ""; fill tls; fi
 	if [ "$FORM" = raw ] && [ -n "${GPU_FAMILY:-}" ]; then say ""; fill gpu-disk; fi
 	if [ "$FORM" = raw ] && [ "${GPU_CC:-0}" = 1 ]; then say ""; fill gpu-cc-session; say ""; fill nvidia-open; fi

@@ -115,17 +115,17 @@ grids:
       - name: Chat, streaming
         cells: {cpu: released, nvidia: released, v710: released, apple: released}
       - name: JSON Schema, logprobs, logit_bias
-        cells: {cpu: released, nvidia: released, v710: none, apple: none}
+        cells: {cpu: released, nvidia: released, v710: none, apple: next}
         notes: {nvidia: "no-OS image: schema only"}
       - name: Tools for agents
-        cells: {cpu: released, nvidia: released, v710: none, apple: none}
-        notes: {cpu: "not for every model", nvidia: "container, not for every model"}
+        cells: {cpu: released, nvidia: released, v710: none, apple: next}
+        notes: {cpu: "every model from the next release on", nvidia: "container, every model from the next release on"}
       - name: Several requests at once
         cells: {cpu: released, nvidia: released, v710: none, apple: none}
         notes: {cpu: not for mixtures of experts, nvidia: "container, with SLOTS set"}
       - name: Keeps the start of a conversation
-        cells: {cpu: none, nvidia: released, v710: none, apple: none}
-        notes: {nvidia: "container, with prompt_cache_key"}
+        cells: {cpu: next, nvidia: released, v710: next, apple: next}
+        notes: {cpu: "containers, not for every model", nvidia: "container, with prompt_cache_key", apple: "Qwen3 and gpt-oss"}
 
   - id: machine
     title: Proof of What Is Running

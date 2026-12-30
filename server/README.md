@@ -55,14 +55,12 @@ of the schema; a schema outside it is a 400 with code `invalid_schema`),
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the
 prompt carries, `YYYY-MM-DD`, default today),
 `prompt_cache_key` ([below](#the-next-message-of-a-chat)),
-`stop` (only the
-texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
-`["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).
-Rejected with 400: `n` other than 1, other `stop` sequences, `functions`. Other
+`stop` ([below](#stop-texts)).
+Rejected with 400: `n` other than 1, `functions`. Other
 fields are ignored. Errors use the
 OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 
-`finish_reason` is `stop` at an end-of-turn token (the engine stops at the
+`finish_reason` is `stop` at a [stop text](#stop-texts) or an end-of-turn token (the engine stops at the
 two its chat template names: `<|im_end|>` and `<|endoftext|>` for Qwen3,
 Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` for
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
@@ -73,6 +71,24 @@ for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>`
 the time may end it too. One that names a length gets a 504 then. It is `tool_calls` when the answer is
 [calls](../docs/TOOLS.md). `usage` reports the
 engine's prompt and generated token counts.
+
+### Stop texts
+
+`"stop": "\nObservation:"`, or a list of up to four texts, ends the answer in front of the first of them that the model
+has written in full.  The stop text itself isn't in the answer, `finish_reason` is `stop`, and the engine is free for the
+next request at once.
+
+- A text has 1 to 256 bytes and no U+FFFD.  Anything else is a 400 before the engine starts.  `null`, `""` and `[]` mean none.
+- It doesn't matter how the model's tokens divide a stop text.  Of several, the one that is complete first counts, and of two
+  that end at the same letter the longer one.
+- A stream holds back what may still become a stop text, and sends it once it's clear that it doesn't.
+- `usage` counts the tokens that the model wrote, those of the stop text too.  With `logprobs` there are entries only for tokens
+  that have a part in the text.
+- They're looked for in `content`.  A `<think>` block that is in `content` counts.  With [`tools`](../docs/TOOLS.md) thoughts and calls
+  are in fields of their own, and a stop text there ends nothing.  If there are finished calls before it, `finish_reason` is `tool_calls`.
+- With a `response_format` the answer can be JSON that is cut off.
+
+The no-OS images do the same.
 
 ### Log-probabilities and logit bias
 
@@ -141,8 +157,8 @@ special tokens and role names as token ids and message contents as text,
 which the engine encodes with its built-in BPE (the encoder the CLI uses).
 For a single user message this gives exactly the tokens of
 `asm-llm -p TEXT` (tested). The API is stateless: every request carries the
-whole conversation and starts from an empty KV cache; there is no prefix
-reuse between requests.
+whole conversation, and only the time that it takes depends on what an engine kept of
+the last one ([The next message of a chat](#the-next-message-of-a-chat)).
 
 With an `.asmbin` v3 model (Qwen3.5) the same layout is built from the token
 ids the engine reports when it starts (its READY frame), the role name
@@ -271,10 +287,12 @@ Request:
 | `input` | the text to decide about, a string; or |
 | `messages` | a conversation as for chat completions (same roles and content forms, the last message `user`): the decision is about its last user message, with the earlier messages as context. Exactly one of `input` and `messages` |
 | `questions` | 1 to 64 questions |
-| `questions[].id` | echoed in the answer; default `q1`, `q2`, ...; must be unique |
+| `questions[].id` | echoed in the answer; default `q1`, `q2`, ...; must be unique, and without U+FFFD |
 | `questions[].prompt` | the question; may be empty when the input is the question |
-| `questions[].options` | 2 to 64 different strings of 1 to 256 bytes: the possible answers, scored exactly as written |
+| `questions[].options` | 2 to 64 different strings of 1 to 256 bytes, without NUL and U+FFFD (what broken text turns into): the possible answers, scored exactly as written |
 | `questions[].type` | `"bool"`: the options are `yes` and `no` (leave `options` out); `"choice"` or absent: `options` is required |
+
+`"receipt": true` adds a [replay receipt](../docs/RECEIPTS.md#decisions), in exact mode only.
 
 At most 1024 questions and options together. `think`, `temperature`,
 `max_tokens` and the other generation fields have no meaning here and are
@@ -360,9 +378,8 @@ macro-F1, the mean `option_mass`, calibration before and after fitting one
 temperature on a held-out split, and decisions per second, for Qwen3-0.6B,
 1.7B and 4B at Q8_0, each with the question wording fixed in advance.
 
-The bare-metal image does not serve `/v1/decide`, `logprobs` or
-`logit_bias`; its engine understands the requests, its HTTP server does not
-([BAREMETAL.md](../docs/BAREMETAL.md)).
+The no-OS images serve `/v1/decide` with the same answers
+([BAREMETAL.md](../docs/BAREMETAL.md#decisions)).
 
 ## Kev decision models (`/v1/systemone`)
 
@@ -622,9 +639,9 @@ limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
 ### The next message of a chat
 
-A chat sends its whole history with every message.  The NVIDIA and AMD containers read
+A chat sends its whole history with every message.  The CPU containers, those for NVIDIA and AMD GPUs and the program for Macs read
 only what is new, without anything in the request: they keep what the last
-prompt left in the card's memory, and the next one goes on where the two part.
+prompt left in memory, and the next one goes on where the two part.
 
 - The answer is the same as from a prompt read whole, byte for byte, in fast and in exact
   mode.  `usage.prompt_tokens_details.cached_tokens` says how many of the
@@ -634,12 +651,21 @@ prompt left in the card's memory, and the next one goes on where the two part.
   as it always was.  With several slots the server sends a chat's next message to the
   slot that has the whole last one, and a new chat to an empty slot, or else to the one that hasn't been
   used for the longest time.
-- Fast mode goes on from the end of a whole chunk of the prompt (512 tokens or more),
-  exact mode from a multiple of 128 tokens.
-- Qwen3.5, 3.6, 3.8, Qwen4 and Nemotron go on from a copy that the engine keeps
-  on the card (A10G, L4, L40S), with one slot only.  With little memory left beside the context there are
-  fewer copies or none, and the whole prompt is read.
-- The CPU engines, Macs and the no-OS images read every prompt whole.
+- On a CPU the next one goes on from a multiple of 128 tokens.  On a GPU fast mode goes on from the end of
+  a whole chunk of the prompt (512 tokens or more), exact mode from a multiple of 128 tokens.
+- Only the prompt is kept, not the answer: the next message has the answer's tokens read, and what is new.
+- On a CPU a kept prompt stays in memory until the slot's next request, or until the engine ends.  It takes no more than the slot
+  may take anyway ([how long the context is](#slots)), but for the copies of the next point.
+- Qwen3.5, 3.6, 3.8, Qwen4, Nemotron, Granite 4.0-H and Inkling 2 have a running state that can't go back.  They go on from a copy of it
+  that the engine took while it read the prompt before:
+  - The copies are taken shortly before a prompt's end, at the end of its first message, and where two prompts parted.
+    So a chat's next message, another chat with the same instructions and another question about the same document find one.
+    A prompt that parts from the last one anywhere else goes on from the last copy before that place, or is read whole.
+  - On CPUs and Macs there are four at most, each as large as the state: 19 MiB with Qwen3.5-2B, 50 MiB with the 4B and 9B, 63 MiB with Qwen3.6-35B-A3B,
+    74 MiB with Granite 4.0-H micro, 81 MiB with Nemotron 3 Nano 4B.  A context that the engine chooses itself leaves room for them.
+  - On NVIDIA cards that is so with the A10G, L4 and L40S, and with one slot only.  With little memory left beside the context there are
+    fewer copies or none, and the whole prompt is read.
+- The no-OS images do the same ([docs](../docs/BAREMETAL.md#kept-prompts)).  Those for GPUs have one slot.
 - `Cache-Control: no-cache` in the request's header has the whole prompt read;
   `tie replay` sends it.
 - Nothing is kept past the engine: after a restart every prompt is read whole.
@@ -650,7 +676,7 @@ different tokens.  But there is one token for everybody, so:
 
 - **Everyone who has the token can find out how somebody else's last prompt begins, by guessing it.**  They send a
   prompt that begins the way they think, and see in `cached_tokens`, or in the time, whether that was right.  A guess has to be right
-  for 128 tokens in exact mode, or a whole chunk in fast mode, before anything shows.  What an answer says never
+  for 128 tokens at once, or on a GPU in fast mode for a whole chunk, before anything shows.  What an answer says never
   has anything of another request in it.
 - **A `prompt_cache_key` keeps chats apart.**  What was kept with a key is only for requests with the same key:
   a random text such as a UUID, at most 512 bytes, for each chat or each user.  Don't use one that others can guess, such as a
@@ -775,8 +801,8 @@ Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
 floats where the server starts the engine with `--fast`, `--fast-prompt` or
 `--fast-native` (Qwen3-0.6B 112 KiB per token, 896 MiB at 8,192 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
-`--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
-follows the requests that are running.
+`--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. When its request ends, the pages of the prompt stay for
+[the next message](#the-next-message-of-a-chat) and the others are given back; with `PROMPT_CACHE=off` all of them are.
 
 **How long the context is.** Without `CTX_LEN` the engine takes as many tokens
 as the memory allows, up to the model's own maximum, and says how many

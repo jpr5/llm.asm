@@ -114,7 +114,7 @@ if [ "$R_KIND" = fetch ]; then
 	[ -z "$PLE_URL" ] || say "# and its PLE table $PLE_URL ($PLE_SIZE bytes, sha256 $PLE_SHA)"
 else
 	SHA=$(sha256_of "$WEIGHTS")
-	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
+	BYTES=$(bytes_of "$WEIGHTS")
 	say "# weights $WEIGHTS: $BYTES bytes, sha256 $SHA"
 	EXT=${WEIGHTS##*.}
 fi

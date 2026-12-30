@@ -27,6 +27,9 @@ R8ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_Q8 | FMT_Q8S
 ; every other matrix
 R8ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, r8_gemm, 0, 0, 0
+; ... of 128 k + 64 rows (Nemotron 3 Nano 4B)
+R8ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_half, 0, k_kq4_imma_128h, 232, 0xD000, 256, 1, r8_gemm, 0, 0, 0
+R8ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_half, 0, k_kq6_imma_128h, 248, 0xD400, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q5_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq5g_imma_128, 248, 0xD000, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q6_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, r8_gemm, 0, 0, 0

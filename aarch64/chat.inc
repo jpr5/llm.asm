@@ -24,10 +24,14 @@
         .equ    CR_END,         56
         .equ    CR_SEGS,        64              // out: segments
         .equ    CR_WHY,         72              // out: the refusal
-        .equ    CR_SIZE,        80
+        .equ    CR_SPLIT,       80              // out, with CRF_SPLIT: where the last message's text ends in CR_OUT,
+        .equ    CR_SPLITN,      88              // and the segments up to there
+        .equ    CR_SIZE,        96
         .equ    CRF_THINK,      1               // thinking is on
         .equ    CRF_OPENS,      2               // kind 0: the prompt then ends in <think> \n (Qwen3.5)
         .equ    CRF_NOBLOCK,    4               // kind 0: the template has no think block (Qwen3-Next)
+        .equ    CRF_SPLIT,      16              // the last message, a user's, stays open: what closes it and starts the reply is in
+                                                // segments of its own (server/template.go openPrompt)
         .equ    CRF_ANSWER,     8               // the reply is JSON: the prompt opens the answer's message
 
         .equ    CTH_ON,         1               // thinking can be turned on
@@ -481,7 +485,25 @@ chat_render:
 // ---- CT_BODY: x0, x1 = the message's text ----
 .Lo_body:
         ldp     x0, x1, [x23, #CM_TEXT]
-        CT_JUMP 28, .Lct_bodies
+        cmp     x24, #1
+        b.ne    3f
+        ldr     w9, [x19, #CR_FLAGS]
+        tbz     w9, #4, 3f                      // CRF_SPLIT
+        ldr     x9, [x23, #CM_ROLE]
+        cmp     x9, #CM_USER
+        b.ne    3f
+        cmp     w28, #CTB_ESC                   // (what follows is trimmed with it, or not at all)
+        b.eq    1f
+        bl      chat_text
+        b       2f
+1:      mov     x2, #(ct_esc_i - ct_esc)
+        bl      chat_esc
+2:      cbnz    x0, .Lct_long
+        ldr     x9, [x19, #CR_SEGS]
+        stp     x21, x9, [x19, #CR_SPLIT]       // and CR_SPLITN
+        mov     x26, #0
+        b       .Lct_op
+3:      CT_JUMP 28, .Lct_bodies
 .Lct_bodies:
         .hword  .Lct_piece - .Lct_bodies, .Lb_trim - .Lct_bodies, .Lb_after - .Lct_bodies, .Lb_atrim - .Lct_bodies
         .hword  .Lb_visible - .Lct_bodies, .Lb_reason - .Lct_bodies, .Lb_thoughts - .Lct_bodies, .Lb_aend - .Lct_bodies

@@ -167,6 +167,20 @@
 ; high = ^0x20), %2 B store, %3:%3+1 = W + row(tid >> 1) * stride + 16 (tid & 1)
 ; (A; plus 32 k0 when %6), %4 B0 (tokens tid >> 2), %5 B1 (+64 tokens);
 ; R8 row_ld, R9 c, R16 [0x1b0], R17 [0x1b4].
+; KH_HALF: M is 64 more than a multiple of 128 ([0x1c0] M; Nemotron 3 Nano 4B's 3,136).  The last tile's upper 64 rows
+; are not the matrix's: it reads the lower ones for them, and nothing of theirs is written (KH_EPI, KH_FIXUP).  In Blackwell's
+; build (KH_HALVES)
+%ifdef SASS_SM120
+%define KH_HALVES
+%endif
+%define KH_HALF 0
+%macro KH_HALF_ROW 1                    ; R11: a row's index; %1, P0: temps
+%if KH_HALF
+    S_MOV_C0            %1, 0x1c0, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R11, %1, CTRL_YLD(13)
+    S_IADD3_I           R11, R11, -64, RZ, CTRL_ALU(6), PRED_P0
+%endif
+%endmacro
 %macro KH_AB_SETUP 6
     S_SHF_R_U32_I       R8, R0, 1, CTRL_ALU(1)              ; row_ld (0..127)
     S_LOP3_I            R9, R0, 1, LOP3_AND, CTRL_ALU(1)    ; c (0..1)
@@ -191,6 +205,7 @@
     S_MOV_C0            (%3 + 1), 0x16c, CTRL_ALU(1)
     S_IMAD_R            R11, R62, R16, R8, CTRL_ALU(6)
     S_IMAD_R            R11, R18, R17, R11, CTRL_ALU(6)
+    KH_HALF_ROW         R19
     S_IMAD_WIDE_U32_R   %3, R11, R5, %3, CTRL_ALU(6)
 %if %6 && KH_LG == 2                    ; in 16s: 11 (k0 >> 2) + 2 (k0 & 3) + 3 = 2 k0 + 3 (k0 >> 2) + 3
     S_SHF_R_U32_I       R18, R59, 2, CTRL_ALU(6)
@@ -224,6 +239,7 @@
     S_SHF_R_U32_I       R18, R0, 6, CTRL_ALU(6)
     S_IMAD_R            R11, R62, R16, R0, CTRL_ALU(6)
     S_IMAD_R            R11, R18, R17, R11, CTRL_ALU(6)
+    KH_HALF_ROW         R12
 %endmacro
 
 ; ---------------------------------------------------------------------------
@@ -1713,6 +1729,11 @@
     S_SHL_I             R22, R63, 7, CTRL_ALU(1)            ; b_base
     S_ISETP_U32_I       CMP_NE, P5, R17, 0, CTRL_ALU(4)
     S_IMAD_WIDE_U32_I   R12, R21, 4, R12, CTRL_ALU(6)
+%if KH_HALF
+    S_MOV_C0            R20, 0x1c0, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R21, R20, CTRL_YLD(13)
+    S_MOV_I             R18, 0, CTRL_ALU(6), PRED_P0        ; no token's row to write
+%endif
     S_BRA               %%go, PRED_PT, CTRL_ALU(5)
 %%part:
     S_MOV_C0            R12, 0x1a8, CTRL_ALU(1)             ; FX
@@ -2261,6 +2282,11 @@
     S_IMAD_I            R17, R28, KH_TM, R15, CTRL_ALU(1)   ; m
     S_SHL_I             R18, R29, 7, CTRL_ALU(5)            ; b_base
     S_IMAD_WIDE_U32_I   R2, R17, 4, R2, CTRL_ALU(6)
+%if KH_HALF
+    S_MOV_C0            R19, 0x188, CTRL_ALU(6)             ; M
+    S_ISETP_U32_R       CMP_GE, P0, R17, R19, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+%endif
     S_IMAD_I            R19, R14, KH_TM, R15, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R32, R19, 4, R32, CTRL_ALU(6)
 %if %2
@@ -2342,6 +2368,9 @@
 global k_kq4_imma_128, k_kq6_imma_128, k_kq4_glu_128, k_kq6_glu_128, k_kq_fixup_128
 global k_kq4g_imma_128, k_kq4g_glu_128, k_kq6g_imma_128, k_kq_fixup_128w, k_kq_fixup_128e
 global k_kq5g_imma_128
+%ifdef KH_HALVES
+global k_kq4_imma_128h, k_kq6_imma_128h, k_kq_fixup_128h
+%endif
 %ifndef SASS_SM120                          ; (Gemma 4's: no Blackwell engine takes them)
 global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_imma_128
 %endif
@@ -2354,6 +2383,13 @@ global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_im
 align 256
 k_kq4_imma_128:
     KH_GEMM 4, 0
+%ifdef KH_HALVES                           ; (Nemotron's: read120_rows.inc)
+%define KH_HALF 1
+align 256
+k_kq4_imma_128h:
+    KH_GEMM 4, 0
+%define KH_HALF 0
+%endif
 align 256
 k_kq4_glu_128:
     KH_GEMM 4, 1
@@ -2396,6 +2432,13 @@ k_kq5g_imma_128:
 align 256
 k_kq6_imma_128:
     KH_GEMM 6, 0
+%ifdef KH_HALVES
+%define KH_HALF 1
+align 256
+k_kq6_imma_128h:
+    KH_GEMM 6, 0
+%define KH_HALF 0
+%endif
 align 256
 k_kq6_glu_128:
     KH_GEMM 6, 1
@@ -2423,3 +2466,11 @@ align 256
 k_kq_fixup_128e:                        ; after k_kq6g_imma_128
     KH_FIXUP 1, 1
     S_END_KERNEL
+%ifdef KH_HALVES
+%define KH_HALF 1
+align 256
+k_kq_fixup_128h:                        ; after k_kq4_imma_128h and k_kq6_imma_128h
+    KH_FIXUP 0, 1
+    S_END_KERNEL
+%define KH_HALF 0
+%endif

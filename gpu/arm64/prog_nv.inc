@@ -46,7 +46,6 @@
         .equ    STATE_BYTES, 16384
         .equ    S_IDS, 0x1000                   // the state block: the prompt's ids
         .equ    G_REC, 64                       // a graph's record (enc.s)
-        .equ    CHUNK, 512
 
 .macro  SETG    reg, sym                        // (x17 is lost)
         adrp    x17, \sym
@@ -55,6 +54,10 @@
 .macro  GETW    reg, sym
         adrp    x17, \sym
         ldr     \reg, [x17, :lo12:\sym]
+.endm
+.macro  CHUNKS  to, reg                         // reg, for each token of the longest chunk (x9 is lost)
+        GETW    w9, ops_ctx + OC_MAX_CHUNK
+        mul     \to, \reg, x9
 .endm
 .macro  FRAME   bytes=0                         // x19-x28, and BYTES at sp
         stp     x29, x30, [sp, #-96]!
@@ -1161,78 +1164,6 @@ load:
         b       1b
 8:      UNFRAME
 
-// rope_turns() -> w0 = 0: the program's table has a rotation of no dims (rot=0)
-rope_turns:
-        stp     x29, x30, [sp, #-16]!
-        LDRG    x9, g_prog
-        ldr     w10, [x9, #PH_EXT]
-        cbz     w10, 8f
-        add     x10, x9, x10
-        ldr     w11, [x10]
-        cmp     w11, #2
-        b.lo    8f
-        ldr     w10, [x10, #EXT_RX]
-        cbz     w10, 8f
-        LDRG    x11, g_ro
-        mov     w12, #12
-        madd    w10, w11, w12, w10
-        ldr     w0, [x9, w10, uxtw]
-        cmn     w0, #1
-        b.eq    8f
-        bl      eval
-        b       9f
-8:      mov     w0, #1
-9:      ldp     x29, x30, [sp], #16
-        ret
-
-// rope_divs(x0 = binary64 inverse frequencies, x1 = dims): each over its divisor, where the table names a tensor of them
-rope_divs:
-        stp     x29, x30, [sp, #-32]!
-        stp     x0, x1, [sp, #16]
-        LDRG    x9, g_prog
-        ldr     w10, [x9, #PH_EXT]
-        cbz     w10, 9f
-        add     x10, x9, x10
-        ldr     w11, [x10]
-        cmp     w11, #2
-        b.lo    9f
-        ldr     w10, [x10, #EXT_RX]
-        cbz     w10, 9f
-        LDRG    x11, g_ro
-        mov     w12, #12
-        madd    w10, w11, w12, w10
-        add     x10, x9, x10
-        ldr     w0, [x10, #4]
-        cmn     w0, #1
-        b.eq    9f
-        SETG    xzr, g_L
-        bl      tref_rec
-        cbz     x0, 9f                          // (an optional tensor that the file lacks)
-        ldr     w9, [x0, #TR_TYPE]
-        cbnz    w9, 8f                          // f32, one a frequency
-        ldr     x9, [x0, #TR_NE0]
-        ldr     x10, [sp, #24]
-        cmp     x9, x10, lsr #1
-        b.lo    8f
-        lsr     x10, x10, #1
-        LADR    x9, g_m
-        ldr     x9, [x9, #M_FILE]
-        ldr     x11, [x0, #TR_OFF]
-        add     x9, x9, x11
-        ldr     x0, [sp, #16]
-1:      cbz     x10, 9f
-        ldr     s1, [x9], #4
-        fcvt    d1, s1
-        ldr     d0, [x0]
-        fdiv    d0, d0, d1
-        str     d0, [x0], #8
-        sub     x10, x10, #1
-        b       1b
-9:      ldp     x29, x30, [sp], #32
-        ret
-8:      LADR    x0, s_limits
-        bl      die
-
 // mine_rows(): fast mode, a Qwen3.5 file: its matrices once more in the dense pack's rows, for Qwen3's kernels
 // (gen.py, MINE).  Q6_K ones for everything but an embedding, made here from the file; Q4_K ones for a prompt
 // alone, which derive makes: a written token reads the file's blocks, four fifths of the bytes
@@ -1634,7 +1565,7 @@ buffers:
         ALLOC2  x24                             // (one of them is the scores, which nv_logits' caller reads)
         mov     x25, x0
         cbz     w23, 31f                        // kind 0: one buffer for both
-        lsl     x24, x24, #9                    // CHUNK rows
+        CHUNKS  x24, x24
         ALLOC   x24
 31:     LDRG    x9, g_big                       // the largest: derive's scratch
         cmp     x24, x9
@@ -1739,7 +1670,9 @@ buffers:
         fmov    s0, w23
         LADR    x0, g_xinv
         bl      init_rope_freqs
-        ALLOC2  #(CHUNK * 1024)                 // (set_state)
+        mov     x24, #1024                      // (set_state)
+        CHUNKS  x24, x24
+        ALLOC2  x24
         SETG    x0, g_angles
         SETG    x0, ops_ctx + OC_ROPE
         LADR    x9, g_rocs
@@ -1783,35 +1716,44 @@ buffers:
         cbnz    x9, 73f
         LDRG    x9, g_round
         cbz     x9, 73f
-        lsl     x21, x28, #9                    // fast mode's: int8 rows, their scales, a chunk's f16 rows
+        CHUNKS  x21, x28                        // fast mode's: int8 rows, their scales, a chunk's f16 rows
         ALLOC   x21
         str     x0, [x20, #OC_Q81]
         str     x0, [x20, #OC_Q8X]              // (Qwen3.5's names for the first two)
-        lsl     x21, x28, #6
+        CHUNKS  x21, x28
+        lsr     x21, x21, #3
         ALLOC   x21
         str     x0, [x20, #OC_Q81_DS]
         str     x0, [x20, #OC_Q8X_SC]
-        lsl     x21, x28, #10
+        CHUNKS  x21, x28
+        lsl     x21, x21, #1
         ALLOC   x21
         str     x0, [x20, #OC_F16P]
         LDRG    x9, g_next                      // Qwen3.5's delta rule 32 tokens at a time (fast.s, delta_wy)
         cbz     x9, 75f
+        LDRG    x9, g_moe                       // (not its mixtures': on a DGX Spark a token at a time is faster there)
+        cbnz    x9, 75f
         GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    75f
-        ldr     x21, =WY_ROOM
+        GETW    w9, ops_ctx + OC_MAX_CHUNK
+        ldr     x21, =WY_ROOM                   // (for 512 tokens)
+        lsr     x9, x9, #9
+        mul     x21, x21, x9
         ALLOC   x21
         SETG    x0, g_wy
 75:     LDRG    x9, g_int8
         cbz     x9, 77f
         mov     x22, #0                         // twice: int8 rows, a scale and what a GEMM reads beside them
-74:     lsl     x21, x28, #9
+74:     CHUNKS  x21, x28
         ALLOC   x21
         mov     x23, x0
-        lsl     x21, x28, #6
+        CHUNKS  x21, x28
+        lsr     x21, x21, #3
         ALLOC   x21
         mov     x24, x0
-        lsl     x21, x28, #7
+        CHUNKS  x21, x28
+        lsr     x21, x21, #2
         ALLOC   x21
         add     x9, x20, #OC_Q8B
         LADR    x10, g_q8c
@@ -1831,7 +1773,7 @@ buffers:
         LDRG    x10, g_nemo
         orr     x9, x9, x10
         cbz     x9, 72f
-73:     lsl     x21, x28, #9
+73:     CHUNKS  x21, x28
         SETG    x21, g_q8e_n
         ALLOC   x21
         str     x0, [x20, #OC_Q8E]
@@ -1864,7 +1806,9 @@ buffers:
         bl      moe_room
         LDRG    x9, g_q4                        // a chunk's rows of the n-gram table
         cbz     x9, 76f
-        ALLOC2  #(CHUNK * 32 * 128 * 4)
+        mov     x21, #(32 * 128 * 4)
+        CHUNKS  x21, x21
+        ALLOC2  x21
         bl      ple_room
 76:
         ALLOC2  #STATE_BYTES
@@ -1897,7 +1841,7 @@ nv_setup:
 11:     SETG    x9, ops_mode
         ldr     w9, [x19, #PH_FID]
         SETG    w9, ops_ctx + OC_FAM
-        mov     w9, #CHUNK
+        LDRG    x9, g_longest                   // (cards.s)
         SETG    w9, ops_ctx + OC_MAX_CHUNK
         mov     x22, #0                         // the file's architecture among the program's
 1:      ldr     w9, [x19, #PH_NARCH]
@@ -2186,7 +2130,7 @@ nv_prefill:
         mov     w20, w1
         mov     w25, w1
         LADR    x24, ops_ctx
-1:      mov     w21, #CHUNK
+1:      ldr     w21, [x24, #OC_MAX_CHUNK]
         cmp     w20, w21
         csel    w21, w20, w21, lo
         cmp     w21, #1                         // a last token alone: as the pack says

@@ -12,10 +12,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+const maxTools = 128 // (tools.rules)
 
 // answerCase is a line of testdata/tools_answers.py.
 type answerCase struct {
@@ -50,12 +53,11 @@ func (c *answerCase) engine(t *testing.T) *fakeEngine {
 	case "muse":
 		a := museArch
 		f.arch = &a
-	case "gemma4":
-		a := gemmaArch
+	case "gemma4", "lightning", "granite42", "qwen25", "granite40", "granite31", "mistral", "phi4", "smollm2", "r1", "llama31", "inkling":
+		a := toolArchs[c.Model]
 		f.arch = &a
-	case "lightning":
-		a := lightningArch
-		f.arch = &a
+	case "qwen3next":
+		f.tmpl = &nextIDs
 	case "qwen35":
 		f.tmpl = &qwen35IDs
 	case "qwen4":
@@ -88,11 +90,14 @@ func (c *answerCase) check(t *testing.T, how string, m toolMessage, finish strin
 	if m.Content != nil {
 		content = *m.Content
 	}
-	want := "stop"
+	want, text := "stop", c.Content
 	if len(c.Calls) > 0 {
 		want = "tool_calls"
 	}
-	if content != c.Content || m.Reasoning != c.Reasoning || finish != want || len(m.ToolCalls) != len(c.Calls) || (m.Content == nil) != (content == "" && len(c.Calls) > 0) {
+	if c.Model == "mistral" { // (SentencePiece's space in front of a reply)
+		text = strings.TrimPrefix(text, " ")
+	}
+	if content != text || m.Reasoning != c.Reasoning || finish != want || len(m.ToolCalls) != len(c.Calls) || (m.Content == nil) != (content == "" && len(c.Calls) > 0) {
 		t.Fatalf("%s, %s: %+v, content %q, finish_reason %s; want %+v", c.Model, how, m, content, finish, c)
 	}
 	ids := map[string]bool{}
@@ -204,7 +209,7 @@ func TestToolAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := all(want); n != 112 {
+	if n := all(want); n != 288 {
 		t.Fatalf("%d cases in %s", n, record)
 	}
 	if _, err := os.Stat("../scripts/jgram_ref.py"); err != nil {
@@ -315,14 +320,6 @@ func TestToolsRefused(t *testing.T) {
 			t.Errorf("%v: %d %v", c.err, resp.StatusCode, e)
 		}
 	}
-	// another model's form, and a model without any
-	for _, f := range []*fakeEngine{{tmpl: &TemplateIDs{ThinkNL: true, KeepThink: true}}, {tmpl: &TemplateIDs{NoThink: true}}, {arch: &ArchTemplate{Kind: tplLlama31}}} {
-		f.ready.Store(true)
-		_, ts := newTestServer(t, f, nil)
-		if resp, m := post(t, ts, `{`+user+`,`+oneTool+`}`); resp.StatusCode != 400 || errCode(m) != "unsupported_parameter" {
-			t.Errorf("%+v: %d %v", f.Info(), resp.StatusCode, m)
-		}
-	}
 }
 
 // The receipt's fingerprints are of what the client gets, whole or streamed.
@@ -376,7 +373,7 @@ func FuzzParseCall(f *testing.F) {
 		if !bytes.Equal(b, p) {
 			t.Errorf("%x: %+v", p, ev)
 		}
-		r := newToolRun(&toolSet{funcs: []toolFunction{{name: "f"}}}, &toolProgram{})
+		r := newToolRun(&jsonValue{kind: '[', items: []*jsonValue{jsonObject("name", jsonText("f"))}}, &toolProgram{})
 		r.next = ev
 		r.token([]byte("x"))
 		r.end(stopEOS)
@@ -459,7 +456,12 @@ func TestToolsManyNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := harmonyFunctions(tool.items); !strings.Contains(s, "\np99999: any,") {
+	r := newRuleRun()
+	r.set("tools", ruleCell{n: tool})
+	if _, err := r.run("harmonyfunctions"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(r.out.done()[0].Text), "\np99999: any,") {
 		t.Error("the last name isn't there as a required one")
 	}
 	if d := time.Since(start); d > 5*time.Second { // (a hundredth of what looking through all of them for each one takes)
@@ -482,17 +484,59 @@ func TestToolsManyValues(t *testing.T) {
 		}{
 			{"as many as may be", ask(numbers(maxToolValues-beside-2), "1"), ""},
 			{"half in each", ask(numbers(maxToolValues/2-beside), numbers(maxToolValues/2-2)), ""},
-			{"one more in the arguments", ask(numbers(maxToolValues/2-beside), numbers(maxToolValues/2-1)), "messages[1].tool_calls[0].function.arguments"},
+			{"one more in the arguments", ask(numbers(maxToolValues/2-beside), numbers(maxToolValues/2-1)), "messages"},
 			{"too many in the schema", ask(numbers(maxToolValues), "1"), "tools"},
-			{"too many in the arguments", ask("{}", numbers(maxToolValues)), "messages[1].tool_calls[0].function.arguments"},
+			{"too many in the arguments", ask("{}", numbers(maxToolValues)), "messages"},
 		} {
 			f := (&answerCase{Model: model}).engine(t)
 			f.tokens, f.events = [][]byte{[]byte("x")}, [][]CallEvent{callFrame(callText, 1)}
 			_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 20 })
 			resp, m := post(t, ts, c.body)
 			e, _ := m["error"].(map[string]any)
-			if c.param == "" && resp.StatusCode != 200 || c.param != "" && (resp.StatusCode != 400 || e["param"] != c.param || !strings.Contains(fmt.Sprint(e["message"]), "JSON values")) {
+			if c.param == "" && resp.StatusCode != 200 || c.param != "" && (resp.StatusCode != 400 || e["param"] != c.param || !strings.Contains(fmt.Sprint(e["message"]), "request may have")) {
 				t.Errorf("%s, %s: %d, %.300v", model, c.what, resp.StatusCode, m)
+			}
+		}
+	}
+}
+
+// A prompt that is longer than the request, as Granite 3's with its indented functions, stays small with that limit, which holds
+// for a result that Mistral's template reads as JSON, too.
+func TestToolsPromptSize(t *testing.T) {
+	numbers := func(n int) string { return strings.Repeat("0,", n-1) + "0" }
+	deep := func(n int) string { return strings.Repeat("[", 50) + numbers(n) + strings.Repeat("]", 50) }
+	ask := func(schema, args, result string) string {
+		return `{"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":` + args +
+			`}"}}]},{"role":"tool","tool_call_id":"c","content":"` + result + `"}],"tools":[{"type":"function","function":{"name":"f","parameters":` + schema + `}}]}`
+	}
+	const some, many = maxToolValues / 4, maxToolValues + 1
+	for _, name := range []string{"granite31", "mistral", "granite40"} {
+		a := toolArchs[name]
+		f := newFake("x")
+		f.arch, f.events = &a, [][]CallEvent{callFrame(callText, 1)}
+		_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 20 })
+		for _, c := range []struct {
+			what, body string
+			ok         bool
+		}{
+			{"a few", ask(`{"type":"object"}`, "1", "x"), true},
+			{"many", ask("["+numbers(some)+"]", "1", "x"), true},
+			{"many in the arguments", ask(`{}`, "["+numbers(some)+"]", "x"), true},
+			{"too many", ask("["+numbers(many)+"]", "1", "x"), false},
+			{"as many as may be, deep", ask(deep(maxToolValues-100), "1", "x"), name != "granite31"}, // (its spaces alone are 6 MiB)
+			{"too many, deep", ask(deep(many), "1", "x"), false},
+			{"too many in the arguments", ask(`{}`, "["+numbers(many)+"]", "x"), false},
+			{"too many in a result", ask(`{}`, "1", "["+numbers(many)+"]"), name != "mistral"},
+		} {
+			var from, to runtime.MemStats
+			runtime.ReadMemStats(&from)
+			resp, m := post(t, ts, c.body)
+			runtime.ReadMemStats(&to)
+			if got := resp.StatusCode; got != 200 && c.ok || got != 400 && !c.ok {
+				t.Errorf("%s, %s: %d, %.300v", name, c.what, got, m)
+			}
+			if mb := (to.TotalAlloc - from.TotalAlloc) >> 20; mb > 40 {
+				t.Errorf("%s, %s: %d MiB for one request", name, c.what, mb)
 			}
 		}
 	}
@@ -534,18 +578,12 @@ func TestToolsGemmaLightning(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	granite := lightningArch // Granite 4.2 has template 16 too, with ids of its own
-	granite.IDs = [6]uint32{100264, 100265, 100267, 100268}
-	nano := ArchTemplate{Kind: tplChatMLBos, IDs: [6]uint32{1, 10, 11, 12, 13}}
-	for _, c := range []struct {
-		arch ArchTemplate
-		want int
-	}{{gemmaArch, 200}, {lightningArch, 200}, {granite, 400}, {nano, 400}, {ArchTemplate{Kind: tplGemma4N, IDs: [6]uint32{2, 105, 106}}, 400}} {
+	for name, a := range toolArchs {
 		f := newFake("x")
-		f.arch, f.events = &c.arch, [][]CallEvent{callFrame(callText, 1)}
+		f.arch, f.events = &a, [][]CallEvent{callFrame(callText, 1)}
 		_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
-		if resp, m := post(t, ts, `{"messages":[{"role":"user","content":"Q"}],`+oneTool+`}`); resp.StatusCode != c.want {
-			t.Errorf("template %d, %v: %d, %v", c.arch.Kind, c.arch.IDs, resp.StatusCode, m)
+		if resp, m := post(t, ts, `{"messages":[{"role":"user","content":"Q"}],`+oneTool+`}`); resp.StatusCode != 200 {
+			t.Errorf("%s: %d, %v", name, resp.StatusCode, m)
 		}
 	}
 	// what Lightning's template would write otherwise: thoughts left in an answer before the last question, with one tag of the two
@@ -571,6 +609,77 @@ func TestToolsGemmaLightning(t *testing.T) {
 	}
 }
 
+// tool_choice none: the prompt is the one without functions.
+func TestToolsNonePrompt(t *testing.T) {
+	s := &Server{cfg: Config{MaxMessages: 8}}
+	content := func(role, s string) chatMessage { return chatMessage{Role: role, Content: json.RawMessage(s)} }
+	req := &chatRequest{Tools: json.RawMessage(`[{"type":"function","function":{"name":"f"}}]`), ToolChoice: json.RawMessage(`"none"`),
+		Messages: []chatMessage{content("user", `"Q"`), content("assistant", `"A"`), content("user", `"R"`)}}
+	msgs := []Message{{Role: "user", Content: "Q"}, {Role: "assistant", Content: "A"}, {Role: "user", Content: "R"}}
+	for kind := range archIDs {
+		info := ReadyInfo{Arch: &ArchTemplate{Kind: kind, Date: "2026-01-02", Words: llamaWords}}
+		r, err := s.readTools(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		segs, _, err := toolPrompt(r, info, false)
+		if want := BuildPromptFor(info, msgs, false); err != nil || !sameSegments(segs, want) {
+			t.Errorf("template %d: %v\n%s\n%s", kind, err, fmt.Sprintf("%v", segs), fmt.Sprintf("%v", want))
+		}
+	}
+}
+
+// sameSegments: two prompts of the same tokens and texts, wherever a text is cut (every token's id is 0 here).
+func sameSegments(a, b []Segment) bool {
+	flat := func(segs []Segment) string {
+		var s strings.Builder
+		for _, x := range segs {
+			if x.Kind == segText {
+				s.Write(x.Text)
+			} else {
+				s.WriteString(strings.Repeat("\x00", max(len(x.Tokens), 1)))
+			}
+		}
+		return s.String()
+	}
+	return flat(a) == flat(b)
+}
+
+// noTools: the templates that have no form for tools here, and why.  Every other one takes them.
+var noTools = map[uint32]string{}
+
+// A model takes tools, or noTools says why it doesn't: a new family doesn't go without them unnoticed.
+func TestToolsEveryFamily(t *testing.T) {
+	ask := func(info ReadyInfo) *apiError {
+		r, err := (&Server{cfg: Config{MaxMessages: 8}}).readTools(&chatRequest{Tools: json.RawMessage(`[{"type":"function","function":{"name":"f"}}]`),
+			Messages: []chatMessage{{Role: "user", Content: json.RawMessage(`"Q"`)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = toolPrompt(r, info, false)
+		return err
+	}
+	if err := ask(ReadyInfo{Arch: &ArchTemplate{Kind: tplLlama31}}); err == nil || !strings.Contains(err.Error(), "for this file") {
+		t.Errorf("Llama's template without the words for functions: %v", err)
+	}
+	for kind := range archIDs {
+		err := ask(ReadyInfo{Arch: &ArchTemplate{Kind: kind, Date: "2026-01-02", Words: llamaWords}})
+		if why := noTools[kind]; (err == nil) != (why == "") {
+			t.Errorf("template %d: %v; the list says %q", kind, err, why)
+		}
+	}
+	for kind := range noTools {
+		if _, ok := archIDs[kind]; !ok {
+			t.Errorf("there is no template %d", kind)
+		}
+	}
+	for _, ids := range []*TemplateIDs{nil, {ThinkNL: true}, {NoThink: true}, {NoThink: true, Coder: true}, {ThinkNL: true, KeepThink: true}, {ThinkNL: true, KeepThink: true, SysEffort: true}} {
+		if err := ask(ReadyInfo{Tmpl: ids}); err != nil {
+			t.Errorf("%+v: %v", ids, err)
+		}
+	}
+}
+
 // As many functions as a request may have, each with 10 parameters that have a type and a description: every model's prompt
 // and program for them stay within what an engine takes.
 func TestToolsManyFunctions(t *testing.T) {
@@ -591,9 +700,9 @@ func TestToolsManyFunctions(t *testing.T) {
 	}
 	ask := `{"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"","tool_calls":[` + strings.Join(calls, ",") + `]},` + strings.Join(results, ",") +
 		`],"tools":[` + strings.Join(tools, ",") + `]}`
-	muse, gemma, light, effort := museArch, gemmaArch, lightningArch, qwen35IDs
+	muse, effort := museArch, qwen35IDs
 	effort.KeepThink, effort.SysEffort = true, true
-	for name, set := range map[string]func(*fakeEngine){
+	models := map[string]func(*fakeEngine){
 		"qwen3": func(*fakeEngine) {}, "qwen35": func(f *fakeEngine) { f.tmpl = &qwen35IDs }, "qwen38": func(f *fakeEngine) { f.tmpl = &effort },
 		"qwen4": func(f *fakeEngine) {
 			f.arch = &ArchTemplate{Kind: tplQwen4, IDs: [6]uint32{248045, 248046, 248068, 248069}}
@@ -601,9 +710,12 @@ func TestToolsManyFunctions(t *testing.T) {
 		"gptoss": func(f *fakeEngine) {
 			f.arch = &ArchTemplate{Kind: tplGptOss, IDs: [6]uint32{200006, 200008, 200007, 200005}}
 		},
-		"muse": func(f *fakeEngine) { f.arch = &muse }, "gemma4": func(f *fakeEngine) { f.arch = &gemma },
-		"lightning": func(f *fakeEngine) { f.arch = &light },
-	} {
+		"muse": func(f *fakeEngine) { f.arch = &muse }, "qwen3next": func(f *fakeEngine) { f.tmpl = &nextIDs },
+	}
+	for name, a := range toolArchs {
+		models[name] = func(f *fakeEngine) { f.arch = &a }
+	}
+	for name, set := range models {
 		f := newFake("x")
 		set(f)
 		f.events = [][]CallEvent{callFrame(callText, 1)}

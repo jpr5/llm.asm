@@ -47,6 +47,7 @@ BANNER_RE = re.compile(
 CPU_RE = re.compile(rb"CPU\s*:\s*([^\r\n]*)")
 SMP_RE = re.compile(rb"SMP\s*:\s*(\d+)/(\d+)\s+x86-64 cores online")
 PREFILL_RE = re.compile(rb"\[asm-llm-os\] prefill:\s*(\d+) tok in ([0-9.]+) ms \(([0-9.]+) tok/s\)")
+HALF_RE = re.compile(rb"(?:[\xc2-\xdf]|[\xe0-\xef][\x80-\xbf]?|[\xf0-\xf4][\x80-\xbf]{0,2})(?=\r?\n\[cut at max_tokens)")
 DECODE_RE = re.compile(
     rb"\[asm-llm-os\] decode\s*:\s*(\d+) tok in ([0-9.]+) ms \(([0-9.]+) tok/s, cores=(\d+)\)"
 )
@@ -635,7 +636,8 @@ def main():
     if a.mode == "gen":
         pm = re.search(rb"Prompt: " + re.escape(a.prompt.encode()) + rb"[ \t]*\r?\n(.*?)\r?\n\[asm-llm-os\] prefill",
                        buf, re.S)
-        reply = pm.group(1).decode("utf-8", "replace").strip() if pm else ""
+        # (the last of max_tokens tokens may be the first part of a character)
+        reply = HALF_RE.sub(b"", pm.group(1)).decode("utf-8", "replace").strip() if pm else ""
         print(f"[test] reply: {reply!r}")
         check(bool(reply), "model produced a non-empty reply")
         if a.expect_text:

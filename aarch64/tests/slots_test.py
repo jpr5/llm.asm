@@ -31,7 +31,7 @@ from worker_test import (frame, generate_payload, score_payload, point_payload, 
                          S_POINTED, D_KV_DISCARDED, E_FRAME, EXIT_WORKER)
 
 E_BUSY = 13
-FEAT_SCORE_IN_SLOT = 1
+FEAT_SCORE_IN_SLOT, FEAT_KEEPS = 1, 2
 FAILS = []
 
 
@@ -58,10 +58,10 @@ class SlotWorker:
         f = self.read()
         assert f and f[0] == T_READY, "no READY"
         self.ready = f[2]
-        # 36 / 76 bytes, + u32 slots with --slots, + u32 features with more than one
+        # 36 / 76 bytes, + u32 slots with --slots, + u32 features where there are any
         n = len(self.ready)
-        self.features = struct.unpack("<I", self.ready[-4:])[0] if n in (44, 84) else 0
-        self.slots = struct.unpack("<I", self.ready[(-8 if n in (44, 84) else -4):][:4])[0] if n in (40, 44, 80, 84) else 1
+        self.features = struct.unpack("<I", self.ready[-4:])[0] if n in (44, 72, 84) else 0
+        self.slots = struct.unpack("<I", self.ready[(-8 if n in (44, 72, 84) else -4):][:4])[0] if n in (40, 44, 68, 72, 80, 84) else 1
 
     def scores_in_slot(self):
         return self.slots > 1 and self.features & FEAT_SCORE_IN_SLOT != 0
@@ -180,7 +180,7 @@ def equal_model(cfg, model, sets):
     for slots, threads in sets:
         w = SlotWorker(cfg, model, slots, threads)
         check(w.slots == slots and len(w.ready) in (40, 44), "READY slots field (%d slots)" % slots)
-        check(len(w.ready) == 40 or w.features == FEAT_SCORE_IN_SLOT, "READY features %#x" % w.features)
+        check(len(w.ready) == 40 or w.features & ~FEAT_KEEPS == FEAT_SCORE_IN_SLOT * (slots > 1), "READY features %#x" % w.features)
         # all at once, as many as there are slots
         n = min(slots, len(reqs))
         for i in range(n):
@@ -304,7 +304,7 @@ def g_unsupported(cfg):
     for model, binary in models:
         check(os.path.exists(model), "missing " + model)
         w = SlotWorker(cfg, model, 4, binary=binary)
-        check(len(w.ready) in (40, 68, 80) and w.ready[-4:] == struct.pack("<I", 1), "%s: READY slots %r" % (model, w.ready[-4:]))
+        check(len(w.ready) in (40, 44, 68, 72, 80, 84) and w.slots == 1 and not w.scores_in_slot(), "%s: READY %r" % (model, w.ready[-8:]))
         w.gen(0, [seg_tokens([5, 6])], max_tokens=3)
         r = w.collect([0])[0]
         check(r.get("kind") == "done", "%s: request" % model)

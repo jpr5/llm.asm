@@ -35,6 +35,10 @@
 //                         metadata service address instead of 169.254.169.254:80
 //   slots=N               requests the engine runs at once, 1..16 (default 4;
 //                         engines without batched decode run one)
+//   prompt_cache=token|key|off
+//                         for whom the start of a prompt is kept: everybody with
+//                         the token (default), only requests with a
+//                         prompt_cache_key, or nobody (keep.s)
 //   queue=N               requests that may wait for a slot (default 16);
 //                         one more is answered 503
 //   allow_unprotected_memory=1
@@ -60,7 +64,7 @@
         .include "bm.inc"
 
         .text
-        .global cfg_parse, cfg_defaults, cfg_check
+        .global cfg_parse, cfg_defaults, cfg_check, cfg_keep, keep_word
 
 // cfg_parse(x0 = buffer, x1 = length); the buffer has room for one more byte
         .type cfg_parse, %function
@@ -182,7 +186,15 @@ cfg_check:
 4:      cbz     x14, 7f                         // nothing after the =
 5:      add     x10, x10, #2
         b       1b
-6:      mov     x0, #0
+6:      stp     x29, x30, [sp, #-16]!
+        bl      cfg_keep
+        ldp     x29, x30, [sp], #16
+        mov     w12, #2                         // (its message)
+        mov     x11, #CFG_PROMPT_CACHE / 8
+        ADRL    x9, g_cfg
+        ldr     x13, [x9, x11, lsl #3]
+        tbnz    x0, #63, 7f
+        mov     x0, #0
         ret
 7:      mov     x15, x30
         ADRL    x0, cfg_msg
@@ -206,11 +218,83 @@ cfg_check:
         ADRL    x9, s_bad_auto
         cmp     w12, #0
         csel    x1, x9, x1, ne
+        ADRL    x9, s_bad_keep
+        cmp     w12, #2
+        csel    x1, x9, x1, eq
         mov     x2, #128
         bl      put
         ADRL    x0, cfg_msg
         ret     x15
         .size cfg_check, . - cfg_check
+
+// cfg_keep() -> x0 = prompt_cache=: KEEP_TOKEN, also without the line, KEEP_KEY, KEEP_OFF; -1: something else
+        .type cfg_keep, %function
+cfg_keep:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADRL    x9, g_cfg
+        ldr     x19, [x9, #CFG_PROMPT_CACHE]
+        mov     x0, #KEEP_TOKEN
+        cbz     x19, 1f
+        mov     x0, x19
+        bl      k_strlen
+        mov     x1, x0
+        mov     x0, x19
+        bl      keep_word
+1:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size cfg_keep, . - cfg_keep
+
+// keep_word(x0 = text, x1 = bytes) -> x0 = KEEP_TOKEN, KEEP_KEY, KEEP_OFF; -1: none of them. Leaf; clobbers x9, x10
+        .type keep_word, %function
+keep_word:
+        mov     x9, x0
+        mov     x0, #-1
+        cmp     x1, #5
+        b.eq    1f
+        cmp     x1, #3
+        b.ne    9f
+        ldrb    w10, [x9]
+        cmp     w10, #'k'
+        b.eq    2f
+        cmp     w10, #'o'
+        b.ne    9f
+        ldrb    w10, [x9, #1]
+        cmp     w10, #'f'
+        b.ne    9f
+        ldrb    w10, [x9, #2]
+        cmp     w10, #'f'
+        b.ne    9f
+        mov     x0, #KEEP_OFF
+        ret
+2:      ldrb    w10, [x9, #1]
+        cmp     w10, #'e'
+        b.ne    9f
+        ldrb    w10, [x9, #2]
+        cmp     w10, #'y'
+        b.ne    9f
+        mov     x0, #KEEP_KEY
+        ret
+1:      ldrb    w10, [x9]
+        cmp     w10, #'t'
+        b.ne    9f
+        ldrb    w10, [x9, #1]
+        cmp     w10, #'o'
+        b.ne    9f
+        ldrb    w10, [x9, #2]
+        cmp     w10, #'k'
+        b.ne    9f
+        ldrb    w10, [x9, #3]
+        cmp     w10, #'e'
+        b.ne    9f
+        ldrb    w10, [x9, #4]
+        cmp     w10, #'n'
+        b.ne    9f
+        mov     x0, #KEEP_TOKEN
+9:      ret
+        .size keep_word, . - keep_word
 
 // put(x0 = where, x1 = text, x2 = at most) -> x0 behind it, NUL-terminated
         .type put, %function
@@ -237,6 +321,7 @@ cfg_nums:                                       // the keys that take a number: 
 s_bad_line:     .asciz "error: this line of LLM.CFG is unclear: \""
 s_bad_num:      .asciz "\": digits alone\n"
 s_bad_auto:     .asciz "\": digits alone, or auto\n"
+s_bad_keep:     .asciz "\": token, key or off\n"
 cfg_keys:                                       // order = CFG_* offsets
         .asciz  "mode"
         .asciz  "model"
@@ -271,6 +356,7 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "engine_commit"
         .asciz  "watchdog"
         .asciz  "attest_open"
+        .asciz  "prompt_cache"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif

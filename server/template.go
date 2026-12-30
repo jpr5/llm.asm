@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -79,9 +80,10 @@ const effortXhigh = "Reasoning effort is set to xhigh. Please think carefully th
 // KeepThink: every earlier assistant message has its think block, empty or
 // not (Ornith 1.5, Qwen3.8). SysEffort: with thinking on the system turn
 // starts with the reasoning effort (Qwen3.8); Effort is the one asked for.
+// Coder: calls are Qwen3-Coder's.
 type TemplateIDs struct {
 	ImStart, ImEnd, ThinkStart, ThinkEnd, User, Assistant, NL, NL2, Limit uint32
-	ThinkNL, NoThink, KeepThink, SysEffort                                bool
+	ThinkNL, NoThink, KeepThink, SysEffort, Coder                         bool
 	Effort                                                                string
 }
 
@@ -153,12 +155,17 @@ func openPrompt(info ReadyInfo, msgs []Message) (prefix, reply []Segment) {
 		return info.Arch.OpenPrompt(msgs)
 	}
 	ids, system := templateFor(info)
+	segs, n := openPromptIDs(ids, system, msgs)
+	return segs[:n:n], segs[n:]
+}
+
+// openPromptIDs is openPrompt for a template of ids: both parts, and how many segments the first has.
+func openPromptIDs(ids *TemplateIDs, system uint32, msgs []Message) ([]Segment, int) {
 	prefix, toks := renderMessages(ids, system, msgs, true, false)
 	if len(toks) > 0 {
 		prefix = append(prefix, Segment{Kind: segTokens, Tokens: toks})
 	}
-	reply = []Segment{{Kind: segTokens, Tokens: append([]uint32{ids.ImEnd, ids.NL}, generationPrompt(ids, false)...)}}
-	return prefix, reply
+	return append(prefix, Segment{Kind: segTokens, Tokens: append([]uint32{ids.ImEnd, ids.NL}, generationPrompt(ids, false)...)}), len(prefix)
 }
 
 // templateError: the engine loaded a file whose template kind this server
@@ -169,6 +176,27 @@ func templateError(info ReadyInfo) *apiError {
 	}
 	return &apiError{http.StatusInternalServerError, "server_error", "unsupported_template", "",
 		fmt.Sprintf("the engine reports chat template kind %d, which this server cannot render", info.Arch.Kind)}
+}
+
+// promptDate settles the day that the prompt carries, "" for a template that has none: the one asked for, or
+// today, once, so that the prompt and its receipt name the same.
+func promptDate(info *ReadyInfo, asked *string) (string, *apiError) {
+	if info.Arch == nil || !info.Arch.hasDate() {
+		if asked != nil {
+			return "", badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
+		}
+		return "", nil
+	}
+	a := *info.Arch
+	a.Date = harmonyDate()
+	if asked != nil {
+		if _, err := time.Parse(time.DateOnly, *asked); err != nil {
+			return "", badRequest("prompt_date", "invalid_value", "prompt_date must be a date, YYYY-MM-DD")
+		}
+		a.Date = *asked
+	}
+	info.Arch = &a
+	return a.Date, nil
 }
 
 // messagesError: messages the file's template refuses (Mistral: only user
@@ -189,14 +217,6 @@ func replyLead(info ReadyInfo) string {
 		return ""
 	}
 	return info.Arch.ReplyLead()
-}
-
-// endTexts: the texts of the tokens the engine ends a reply at.
-func endTexts(info ReadyInfo) []string {
-	if info.Arch != nil {
-		return info.Arch.EndTexts()
-	}
-	return []string{"<|im_end|>", "<|endoftext|>"}
 }
 
 // renderMessages renders the turns; toks are the ids not yet in a segment.

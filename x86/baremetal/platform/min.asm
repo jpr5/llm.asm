@@ -13,7 +13,7 @@
 extern kputs
 
 section .text
-global net_start, plat_date, jg_vocab, jg_find_token
+global net_start, plat_date, jg_vocab, jg_find_token, rule_template
 
 ; net_start() -> rax = 1: no network
 net_start:
@@ -26,6 +26,7 @@ net_start:
 ; jg_vocab(..) -> rax = -1: no grammar; the engine then refuses the request
 jg_vocab:
     mov     rax, -1
+rule_template:                          ; (rdi = the file's chat template, rsi = bytes): nobody asks for functions here
     ret
 
 ; what a server alone calls: an undefined instruction, which kernel.asm reports
@@ -37,8 +38,8 @@ global %1
 %endrep
     ud2
 %endmacro
-    NEVER   md_token, tcp_cap_note, http_serve
-    NEVER   ob_s, ob_c, ob_u, nic_json
+    NEVER   md_token, tcp_cap_note, keep_note, http_serve
+    NEVER   ob_s, ob_c, ob_u, nic_json, tools_render, rule_program
     NEVER   jg_new, jg_compile, jg_maskbuf, jg_mask, jg_check, jg_accept, jg_events, jg_notes
 
 %include "date.inc"

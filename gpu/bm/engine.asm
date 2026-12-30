@@ -37,7 +37,7 @@
 ; the first when the family says that the GPU is a Volta or a Blackwell
 ; (GF_PACK). The build of upstream's Qwen3.5 engine here has kernels for
 ; neither, so it does not stand in there. The Blackwell image (BLACKWELL) has
-; the op runtime with the sm120 pack as its first blob, and no other either.
+; the op runtime with the sm120 pack as its first blob, and no other either (NO_BLOB2).
 ; For AMD's V710 (bm.sh amd-v710: NO_BLOB2, FAMILY_CHECK, HOST_LOGITS) there is
 ; the op runtime alone, with the gfx11 pack; the family says before the GPU is
 ; touched which files and modes it takes; and the logits come back into host
@@ -77,6 +77,9 @@
 ; without one does not start: an exact request never gets fast bytes.
 ; ============================================================================
 %include "bm.inc"
+%define WF_LOGPROBS     8               ; a GENERATE's flags (shared/wproto.inc)
+%define WF_BIAS         16
+%define WF_GRAMMAR      32
 %include "family.inc"
 %include "front.inc"
 
@@ -188,14 +191,20 @@ extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
 extern all_finite, softmax_avx2, argmax_f32, log_f64
+%ifdef FRONT                            ; (scripts/gpu/bm.sh with a MODEL: the build that reads that file, alone)
+extern FRONT
+%else
 extern fe_base, fe_q35
+%endif
+extern tools_render:weak, rule_program:weak, rule_template:weak ; the no-OS image's code for tools (tools_code); under Linux
+                                        ; the server renders
 %ifdef FAMILY_CHECK
 extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> rax 0 | why not
 %endif
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
+global engine_slots, engine_start, engine_cancel, engine_step, engine_beats, engine_open
 global engine_frame, engine_front, engine_keeps, engine_file_ctx
 global g_exact_ask, g_ple, g_ctx, g_full
 global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask, g_ctx_ask, g_ms
@@ -361,10 +370,15 @@ engine_init:
     mov [rel g_pack],al
     cmp al,PACK_SM86
     je .pack
+%ifdef NO_SM70                          ; an engine for one model, which no Volta GPU can run (scripts/gpu/bm.sh)
+    cmp al,PACK_SM70
+    je .no_other
+%else
     lea r12,[rel blob70]
     lea rbx,[rel bt_ops70]
     cmp al,PACK_SM70
     je .pack
+%endif
     lea r12,[rel blob120]
     lea rbx,[rel bt_ops120]
 %ifdef BLOB90_FILE                      ; (without it the family starts no such GPU)
@@ -402,8 +416,10 @@ engine_init:
     je .fast
     mov dword [r13+rax],PM_EXACT
 .fast:
+%ifndef TEST_ROWS                       ; (the null family's test build: always)
     cmp dword [rel g_exact_ask],3       ; a test of fast rows that no card has run
     jne .probe
+%endif
     mov dword [r13+rax],PM_FAST | PM_FTEST
 .probe:
     lea rax,[rel GPU_FAMILY]            ; the probe asks which GPU it is, too (prog.asm, q36_ran)
@@ -461,15 +477,15 @@ engine_init:
     jne .no_exact
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
     ; Qwen3.5 file; it reads no other)
-%ifndef BLOB2_FILE
+%ifdef BLACKWELL                        ; (upstream's engine has the sm86 kernels alone)
+    lea rbx,[rel s_no_blackwell]
+    jmp .refuse
+%elifndef BLOB2_FILE
     jmp .no_program
 %else
 %ifdef BLOB70_FILE
     cmp byte [rel g_pack],PACK_SM86
     jne .no_other
-%elifdef BLACKWELL                      ; (that engine's kernels here are the sm86 ones)
-    lea rbx,[rel s_no_blackwell]
-    jmp .refuse
 %endif
     lea rax,[rel fe_q35]
     cmp rax,[rel g_fe]
@@ -738,9 +754,26 @@ ctx_cfg:
 ; the CPU engine's default build reads the file, or its Qwen3.5 build does
 front_init:
     push rbx
+%ifdef FRONT
+    lea rbx,[rel FRONT]
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    mov rdx,[rel tools_code+16]
+    call [rbx+FE_INIT]
+    test rax,rax
+    jz .ok
+    push rdx
+    mov rbx,rax
+    lea rdi,[rel s_no_front]
+    call kputs
+    mov rdi,rbx
+    call put_line
+    lea rdi,[rel s_nl]
+%else
     lea rbx,[rel fe_base]
     mov rdi,[rel g_gguf]
     mov rsi,[rel g_gguf_len]
+    mov rdx,[rel tools_code+16]
     call [rbx+FE_INIT]
     test rax,rax
     jz .ok
@@ -749,6 +782,7 @@ front_init:
     lea rbx,[rel fe_q35]
     mov rdi,[rel g_gguf]
     mov rsi,[rel g_gguf_len]
+    mov rdx,[rel tools_code+16]
     call [rbx+FE_INIT]
     pop rdi
     pop rcx
@@ -767,6 +801,7 @@ front_init:
     mov rdi,rbx
     call put_line
     lea rdi,[rel s_no_front3]
+%endif
     call kputs
     pop rcx
     cmp rcx,1                           ; 0: -2, 1: -1
@@ -1079,6 +1114,10 @@ engine_info:
     mov eax,[rcx+FI_VOCAB]
     mov [rdi+EI_VOCAB],rax
     mov eax,[rcx+FI_KIND]
+    cmp dword [rcx+FI_V3],0             ; (-1, as the CPU engines' images: no reranker's prompt)
+    je .kind
+    mov rax,-1
+.kind:
     mov [rdi+EI_TMPL],rax
     mov eax,[rcx+FI_THINK]
     mov [rdi+EI_THINK],rax
@@ -1108,6 +1147,11 @@ engine_file_ctx:
 engine_beats:
     mov rax,[rel g_chunks]
     ret
+
+; engine_open: engine/asmllm.asm's, by the front end
+engine_open:
+    mov rax,[rel g_fe]
+    jmp [rax+FE_OPEN]
 
 engine_cancel:
     mov byte [rel g_cancel],1
@@ -1139,10 +1183,18 @@ engine_start:
     mov rdx,[rel g_ids]
     mov r8,[rbx+GR_FLAGS]
     and r8d,GRF_THINK
-    cmp dword [rbx+GR_GKIND],0          ; structured output: where a reply is messages, the
-    je .ask                             ; answer's is open
+    mov eax,[rbx+GR_GKIND]              ; structured output: where a reply is messages, the
+    dec eax                             ; answer's is open
+    cmp eax,1
+    ja .ask
     or r8d,FCF_ANSWER
 .ask:
+    cmp dword [rbx+GR_GKIND],3          ; with tools: the functions, whose rules write the prompt
+    jne .fe
+    or r8d,FCF_TOOLS
+    mov rdi,[rbx+GR_SCHEMA]
+    mov rsi,[rel tools_code]
+.fe:
     mov r9d,[rbx+GR_DAY]
     mov rax,[rel g_fe]
     call [rax+FE_CHAT]
@@ -1153,14 +1205,67 @@ engine_start:
     mov rcx,[rcx+FE_DATA]
     mov ecx,[rcx+FI_DAY]                ; (for the receipt)
     mov [rbx+GR_DAY],ecx
-    lea rdi,[rel g_rec]                 ; its grammar; no bias, no log-probabilities
-    mov esi,[rbx+GR_GKIND]
-    xor ecx,ecx
-    cmp esi,2
-    cmove ecx,[rbx+GR_SCHEMA_LEN]
-    mov rdx,[rbx+GR_SCHEMA]
+    mov r8,[rel g_frame]                ; its log-probabilities, bias and grammar, as a GENERATE frame has them
+    xor edx,edx
+    xor eax,eax
+    mov ecx,[rbx+GR_LP]
+    test ecx,ecx
+    jz .no_lp
+    or edx,WF_LOGPROBS
+    lea eax,[rcx-1]
+.no_lp:
+    mov [r8+28],eax
+    lea rdi,[r8+32]
+    mov ecx,[rbx+GR_NBIAS]
+    test ecx,ecx
+    jz .no_bias
+    or edx,WF_BIAS
+    mov [rdi],ecx
+    add rdi,4
+    mov rsi,[rbx+GR_BIAS]
+    rep movsq
+.no_bias:
+    mov eax,[rbx+GR_GKIND]
+    test eax,eax
+    jz .no_grammar
+    or edx,WF_GRAMMAR
+    mov rsi,[rbx+GR_SCHEMA]
+    cmp eax,2
+    jb .glen
+    mov ecx,[rbx+GR_SCHEMA_LEN]
+    je .glen
+    push rdi
+    push rdx
+    push r8
+    sub rsp,8
+    call [rel tools_code+8]             ; (of the prompt just written)
+    mov rsi,rax
+    mov rcx,rdx
+    add rsp,8
+    pop r8
+    pop rdx
+    pop rdi
+    test rcx,rcx
+    jz .too_long
+    lea rax,[rdi+rcx+8]
+    sub rax,r8
+    cmp rax,FRAME_MAX
+    ja .too_long
+    mov eax,3
+.glen:
+    mov [rdi],eax
+    mov [rdi+4],ecx
+    add rdi,8
+    rep movsb
+.no_grammar:
+    mov [r8],edx
+    mov rsi,r8
+    mov rdx,rdi
+    sub rdx,r8
+    mov ecx,32
+    lea rdi,[rel g_rec]
     mov rax,[rel g_fe]
-    mov rax,[rax+FE_GRAMMAR]
+    mov rax,[rax+FE_FIELDS]
     call call_es
     test eax,eax
     jnz .schema
@@ -1174,11 +1279,15 @@ engine_start:
     test rdx,rdx
     jz .why
     lea rdi,[rel g_errmsg]
+    mov ecx,255
+    cmp dword [rbx+GR_GKIND],3          ; (a function's names the function)
+    je .from
     lea rsi,[rel s_rf_prefix]
     mov ecx,17
     rep movsb
-    mov rsi,rdx
     mov ecx,255-17
+.from:
+    mov rsi,rdx
 .msg:
     lodsb
     stosb
@@ -1191,6 +1300,9 @@ engine_start:
     lea rcx,[rel g_errmsg]
     mov eax,GEN_BAD_SCHEMA
     jmp .why
+.too_long:
+    mov eax,GEN_TOO_LONG
+    jmp .r
 .not:
     cmp rax,-1
     mov eax,GEN_TOO_LONG
@@ -1406,12 +1518,16 @@ engine_step:
     mov edi,r13d                        ; the token's bytes to the client
     call [rax+FE_PIECE]
     mov rsi,rax
+    push rax
+    push rdx
     cmp byte [rel g_filter],0           ; a conversation's (engine_start): what its template
     je .send                            ; shows of the reply, as the Go server
     mov ecx,r13d
     mov rax,[rel g_fe]
     call [rax+FE_REPLY]
 .send:
+    pop r9                              ; and as the model wrote them
+    pop r8
     mov rdi,[rbx+GR_CTX]
     mov ecx,r13d                        ; (and its id)
     call [rbx+GR_EMIT]
@@ -1499,13 +1615,14 @@ cache_reset:
 ; prompt_start(rdi = request, rsi = its prompt's ids, rdx = how many) -> rax = the tokens of it that are
 ; in the cache already: its owner's last one began with them (GR_CACHED says so).
 ; A request without an owner, or with another one than the last: 0, an empty
-; cache, and the work of a first request
+; cache, and the work of a first request. Without an owner GR_CACHED stays as it
+; was: an image's API has -1 there, and says nothing of it
 prompt_start:
     push rbx
     mov rbx,rdi
-    mov dword [rbx+GR_CACHED],0
     test qword [rbx+GR_FLAGS],GRF_OWNER
     jz .empty
+    mov dword [rbx+GR_CACHED],0
     mov rax,[rel g_bt]
     mov rax,[rax+BT_KEEP]
     test rax,rax
@@ -1668,8 +1785,10 @@ align 16
 blob2:          incbin BLOB2_FILE
 %endif
 %ifdef BLOB70_FILE
+%ifndef NO_SM70
 align 16
 blob70:         incbin BLOB70_FILE
+%endif
 align 16
 blob120:        incbin BLOB120_FILE
 %endif
@@ -1684,7 +1803,9 @@ align 8
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
+%ifndef NO_SM70
 bt_ops70:       BT_OPS BLOB70
+%endif
 bt_ops120:      BT_OPS BLOB120
 %endif
 %ifdef BLOB90_FILE
@@ -1694,6 +1815,10 @@ bt_ops90:       BT_OPS BLOB90
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
                 dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 %endif
+
+section .data
+align 8
+tools_code:     dq tools_render, rule_program, rule_template
 
 section .bss
 alignb 16

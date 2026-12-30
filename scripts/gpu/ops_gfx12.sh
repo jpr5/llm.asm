@@ -27,6 +27,7 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 
 ops=$top/gpu/bm/runtime/ops
 g12=$top/gpu/bm/kernels/gfx12
+for t in gen_isa pack; do python3 "$g12/tools/$t.py" > /dev/null; done          # what gfx12 has from gfx11 (.gitignore)
 g11=$top/gpu/bm/kernels/gfx11
 q35=$src/00-engine/kernels/sm86/qwen35-moe
 inc="-I$ops/ -I$g12/ -I$g11/ -I$top/gpu/bm/kernels/ -I$dense/ -I$q35/ -I$sh_/"

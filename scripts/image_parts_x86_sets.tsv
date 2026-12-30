@@ -1,0 +1,18 @@
+# The families and sets of absent parts that image_parts_test.py run has tried on small models (--record)
+gemma4	nemoe gptoss inkling qwen4 qwen35 mamba mxfp4 nvfp4
+gpt-oss	nemoe gemma inkling qwen4 qwen35 mamba spm nvfp4
+granite	moe nemoe gemma gptoss inkling qwen4 qwen35 mamba spm mxfp4 nvfp4 q4_0
+granitehybrid	nemoe gemma gptoss inkling qwen4 qwen35 spm mxfp4 nvfp4
+inkling2_loop	nemoe qwen35 mamba spm mxfp4
+llama	moe nemoe gemma gptoss inkling qwen4 qwen35 mamba spm mxfp4 nvfp4 q4_0
+muse-glimmer	nemoe gptoss inkling qwen4 qwen35 mamba spm mxfp4 nvfp4
+nemotron_h	nemoe gemma gptoss inkling qwen4 qwen35 spm mxfp4 nvfp4
+nemotron_h_moe	gemma gptoss inkling qwen4 qwen35 spm mxfp4 nvfp4
+phi3	moe nemoe gemma gptoss inkling qwen4 qwen35 mamba spm mxfp4 nvfp4 q4_0
+qwen3	moe nemoe gemma gptoss inkling qwen4 qwen35 mamba others spm mxfp4 nvfp4
+qwen3	moe nemoe gemma gptoss inkling qwen4 qwen35 mamba others spm mxfp4 nvfp4 q4_0
+qwen35	moe nemoe gemma gptoss inkling qwen4 mamba spm mxfp4 nvfp4
+qwen35	moe nemoe gemma gptoss inkling qwen4 mamba spm mxfp4 nvfp4 q4_0
+qwen35moe	nemoe gemma gptoss inkling qwen4 mamba spm mxfp4 nvfp4
+qwen3moe	nemoe gemma gptoss inkling qwen4 qwen35 mamba spm mxfp4 nvfp4
+qwen3next	nemoe gemma gptoss inkling qwen4 mamba spm mxfp4 nvfp4

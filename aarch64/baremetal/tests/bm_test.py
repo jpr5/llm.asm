@@ -883,12 +883,26 @@ def post(port, path, body, headers=None, method="POST", timeout=None, source=Non
     return r.status, dict((k.lower(), v) for k, v in r.getheaders()), data
 
 
+TOOL_NOTES = "tie-tools-notes"
+
+
+def calls_of(calls):
+    """calls without their ids, which are random, but for whether there is one"""
+    return [dict(c, id=bool(c.get("id"))) for c in calls]
+
+
+def used(u):
+    """An answer's usage without cached_tokens: the image keeps prompts and the server beside it doesn't (start_go).
+    How many are kept, and that the answers are the same: multi_test.py kept."""
+    return {k: v for k, v in u.items() if k != "prompt_tokens_details"}
+
+
 def digest(status, hdrs, data, stream):
     """What must be equal between the two servers for one answer."""
     if status != 200:
         try:
             e = json.loads(data)["error"]
-            if (e.get("param") or "").startswith("response_format"):    # the schema's messages too
+            if (e.get("param") or "").startswith(("response_format", "tools", "tool_choice")):    # the schema's messages too
                 return (status, e.get("type"), e.get("code"), e.get("param"), e.get("message"))
             return (status, e.get("type"), e.get("code"), e.get("param"))
         except Exception:
@@ -897,8 +911,9 @@ def digest(status, hdrs, data, stream):
         j = json.loads(data)
         ch = j["choices"][0]
         return (status, j["object"], j["model"], ch["index"], ch["message"]["role"],
-                ch["message"]["content"], ch["finish_reason"], j["usage"])
-    text, finish, usage, done, role = "", None, None, False, None
+                ch["message"]["content"], ch["finish_reason"], used(j["usage"]), ch.get("logprobs"), ch["message"].get("reasoning_content"),
+                calls_of(ch["message"].get("tool_calls", [])), hdrs.get(TOOL_NOTES))
+    text, finish, usage, done, role, lps, calls = "", None, None, False, None, [], []
     for ev in data.decode("utf-8").split("\n\n"):
         if not ev:
             continue
@@ -911,13 +926,17 @@ def digest(status, hdrs, data, stream):
             return (status, "stream-error", j["error"].get("code"))
         assert j["object"] == "chat.completion.chunk"
         if j.get("usage"):
-            usage = j["usage"]
+            usage = used(j["usage"])
         for ch in j["choices"]:
             d = ch["delta"]
             role = d.get("role", role)
-            text += d.get("content", "")
+            text += d.get("content") or ""
+            if "tool_calls" in d or "reasoning_content" in d:
+                calls.append((calls_of(d.get("tool_calls", [])), d.get("reasoning_content")))
             finish = ch["finish_reason"] or finish
-    return (status, "sse", hdrs.get("content-type"), role, text, finish, usage, done)
+            if "logprobs" in ch:            # which of them come with which text
+                lps.append((d["content"], ch["logprobs"]))
+    return (status, "sse", hdrs.get("content-type"), role, text, finish, usage, done, lps, calls, hdrs.get(TOOL_NOTES))
 
 
 def U(text):
@@ -938,6 +957,32 @@ RF_INVOICE = RF({"type": "object", "properties": {
         "sku": {"type": "string", "pattern": "^[A-Z]{2}-\\d{3}$"}, "qty": {"type": "integer", "minimum": 1}},
         "required": ["sku", "qty"]}}},
     "required": ["invoice_number", "total", "currency"], "additionalProperties": False})
+
+def stop_compare(bport, gport):
+    """Stop texts out of an answer that the model really gives: both servers end it in front of them, and at once."""
+    fails, body = 0, {"messages": [U("hello world")], "max_tokens": 24}
+    text = json.loads(post(gport, "/v1/chat/completions", body)[2])["choices"][0]["message"]["content"]
+    middle = [text[i:i + 3] for i in range(len(text) // 3, len(text) - 3) if "\ufffd" not in text[i:i + 3]]
+    assert middle, "no text to stop at in %r" % text
+    word = middle[0]
+    for name, stop, cut in (
+            ("a stop text", word, text.index(word)),
+            ("four, one of them there", ["\u4e2d\u6587 no", word + "zz", "zz" + word, word], text.index(word)),
+            ("the first letter", [text[0]] if text[0] != "\ufffd" else [word], 0 if text[0] != "\ufffd" else text.index(word)),
+            ("one that isn't there", ["\u4e2d\u6587 no"], len(text))):
+        for stream in (False, True):
+            b = dict(body, stop=stop, stream=stream)
+            if stream:
+                b["stream_options"], b["logprobs"] = {"include_usage": True}, True
+            a = [digest(*post(p, "/v1/chat/completions", b), stream) for p in (bport, gport)]
+            got = a[1][4] if stream else a[1][5]
+            ok = a[0] == a[1] and got == text[:cut]
+            print("%s %-40s %s" % ("ok  " if ok else "FAIL", "stop: %s%s" % (name, ", stream" if stream else ""), str(a[0])[:110]))
+            if not ok:
+                print("  go + linux %s, want %r" % (a[1], text[:cut]))
+            fails += not ok
+    return fails
+
 
 LONG = " ".join("word%d and more," % i for i in range(12))
 REQUESTS = [
@@ -970,6 +1015,20 @@ REQUESTS = [
                       "stream_options": {"include_usage": True}}),
     ("stream sampling", {"messages": [U("pick")], "max_tokens": 30, "stream": True, "temperature": 1.0, "seed": 99}),
     ("to the context limit", {"messages": [U("go on")], "max_tokens": 2000}),
+    ("logprobs", {"messages": [U("hello world")], "max_tokens": 12, "logprobs": True}),
+    ("top_logprobs", {"messages": [U("hello world")], "max_tokens": 12, "logprobs": True, "top_logprobs": 20}),
+    ("logprobs, stream, sampling", {"messages": [U("pick something")], "max_tokens": 12, "logprobs": True, "top_logprobs": 3,
+                                    "stream": True, "temperature": 0.8, "seed": 7}),
+    ("logprobs of a schema's answer", {"messages": [U("the invoice")], "max_tokens": 12, "logprobs": True, "top_logprobs": 2,
+                                       "response_format": RF_INVOICE}),
+    ("logit_bias", {"messages": [U("hello world")], "max_tokens": 12, "logprobs": True, "top_logprobs": 3,
+                    "logit_bias": {"%d" % i: 100 - i % 7 for i in range(300, 330)}}),
+    ("logit_bias, stream, sampling", {"messages": [U("pick something")], "max_tokens": 12, "stream": True, "temperature": 0.8, "seed": 7,
+                                      "logit_bias": {"300": 12.5, "301": 11.75, "5": -100}}),
+    ("logit_bias of no token", {"messages": [U("a")], "logit_bias": {"99999999": 1}}),
+    ("logit_bias 101", {"messages": [U("a")], "logit_bias": {"5": 101}}),
+    ("top_logprobs alone", {"messages": [U("a")], "top_logprobs": 2}),
+    ("top_logprobs 21", {"messages": [U("a")], "logprobs": True, "top_logprobs": 21}),
     ("model name", {"model": "qwen3", "messages": [U("hello")], "max_tokens": 5}),
     # refused requests: status and error type / code / param must match
     ("bad json", '{"messages": [}'),
@@ -985,7 +1044,9 @@ REQUESTS = [
     ("content missing", {"messages": [{"role": "user"}]}),
     ("content a number", {"messages": [U("a"), {"role": "user", "content": 5}]}),
     ("n = 2", {"messages": [U("a")], "n": 2}),
-    ("stop", {"messages": [U("a")], "stop": ["x"]}),
+    ("five stop texts", {"messages": [U("a")], "stop": list("abcde")}),
+    ("a stop text of 257 bytes", {"messages": [U("a")], "stop": "a" * 257}),
+    ("a stop text that is no text", {"messages": [U("a")], "stop": ["a", 5]}),
     ("max_tokens 0", {"messages": [U("a")], "max_tokens": 0}),
     ("max_tokens too large", {"messages": [U("a")], "max_tokens": 100000}),
     ("temperature 3", {"messages": [U("a")], "temperature": 3}),
@@ -1048,6 +1109,12 @@ REQUESTS = [
 # every chat template (shared/chat_rules.inc): the prompt's length and the greedy answer are the Go front end's
 SYS = {"role": "system", "content": "  You are terse.\n"}
 ASST = {"role": "assistant", "content": "<think>\nhm\n</think>\n\n first answer "}
+TOOLS = [{"type": "function", "function": {"name": "weather", "description": "The weather of a \"city\", <now>.", "parameters": {
+             "type": "object", "properties": {"city": {"type": "string", "description": "its name", "contentEncoding": "base64"}, "days": {"type": "integer", "enum": [1, 2.5e3, 7]}},
+             "required": ["city"], "additionalProperties": False}}},
+         {"type": "function", "function": {"name": "now", "parameters": {"type": "object", "properties": {}}}}]
+CALLED = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+                                                                 "function": {"name": "weather", "arguments": "{\"city\": \"Paris\", \"days\": 7}"}}]}
 CHAT_REQUESTS = [
     ("one message", {"messages": [U("hello world")], "max_tokens": 8}),
     ("system", {"messages": [SYS, U("hello world ")], "max_tokens": 8}),
@@ -1064,43 +1131,70 @@ CHAT_REQUESTS = [
     ("template kwargs off, think on", {"messages": [U("hello world")], "max_tokens": 8, "think": True,
                                        "chat_template_kwargs": {"enable_thinking": False}}),
     ("json_object", {"messages": [U("an object")], "max_tokens": 8, "response_format": {"type": "json_object"}}),
+    ("tools", {"messages": [SYS, U("the weather in Paris?")], "max_tokens": 12, "tools": TOOLS}),
+    ("tools, a call", {"messages": [U("the weather in Paris?")], "max_tokens": 48, "tools": TOOLS, "tool_choice": "required"}),
+    ("tools, a call to one, stream", {"messages": [U("the time?")], "max_tokens": 48, "tools": TOOLS, "stream": True,
+                                      "tool_choice": {"type": "function", "function": {"name": "now"}}}),
+    ("tools, none, think", {"messages": [U("hello")], "max_tokens": 8, "tools": TOOLS, "tool_choice": "none", "think": True}),
+    ("tools, a result", {"messages": [U("the weather in Paris?"), CALLED, {"role": "tool", "tool_call_id": "c1", "content": "21 degrees"}],
+                         "max_tokens": 12, "tools": TOOLS, "stream": True}),
+    ("tools, a small one", {"messages": [U("?")], "max_tokens": 24, "tools": TOOLS[1:], "tool_choice": "required"}),
+    ("tools, a name that Muse Glimmer keeps for itself", {"messages": [U("?")], "max_tokens": 4, "tools": [{"type": "function", "function": {"name": "self"}}]}),
+    ("tools, a name twice", {"messages": [U("hello")], "max_tokens": 8, "tools": TOOLS + TOOLS[:1]}),
 ]
+REQUESTS += [r for r in CHAT_REQUESTS if r[0].startswith("tools")]
 
 
 def cmd_chat(args):
-    """Each --model behind the image's API and behind the Go front end: CHAT_REQUESTS answered alike."""
+    """Each --model behind the image's API and behind the Go front end: CHAT_REQUESTS answered alike, and a call that comes."""
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "tests"))
+    import gen_tools
     fails = 0
     for model in args.model:
         smp, bport, gport = args.smp[-1], free_port(), free_port()
         name = os.path.basename(model)
-        m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n" % smp, smp, model, args.machine[0], net_port=bport)
+        tmp = tempfile.mkdtemp(prefix="bm-chat-")
+        more, second, ple = second_file(args, model + ".ple" if os.path.exists(model + ".ple") else None, tmp)
+        m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n" % smp + more, smp, model, args.machine[0], net_port=bport, tweak=second)
         go = None
         try:
             m.wait_for(b"http: listening")
             family = json.loads(post(bport, "/v1/models", None, method="GET")[2])["data"][0]["id"]
-            go = start_go(args, model, smp, gport, ("-model-name", family))
-            bad = 0
-            for what, body in CHAT_REQUESTS:
+            go = start_go(args, model, smp, gport, ("-model-name", family) + ple)
+            bad, called, refused = 0, 0, []
+            at_once = ("tools, a call at once", {"messages": [U("the time?")], "max_tokens": 64, "tools": TOOLS, "tool_choice": "required",
+                                                 "logit_bias": gen_tools.to_a_call(model)})
+            for what, body in CHAT_REQUESTS + [at_once]:
                 stream = body.get("stream", False)
-                a, b = (digest(*post(p, "/v1/chat/completions", body)[:3], stream) for p in (bport, gport))
+                a, b = (post(p, "/v1/chat/completions", body)[:3] for p in (bport, gport))
+                called += b'"tool_calls":[{' in a[2]
+                refused += [what] if a[0] != 200 else []
+                if what == at_once[0] and name != "synth-ll31.gguf" and b'"tool_calls":[{' not in a[2]:     # (two refusals are alike, too)
+                    print("FAIL %s: no call: %d %r" % (name, a[0], a[2][:400]))
+                    bad += 1
+                a, b = (digest(*x, stream) for x in (a, b))
                 if family == "inkling-2" and "reasoning_effort" in body:    # (none is a level there, and the image takes no levels)
                     b = (400, "invalid_request_error", "unsupported_parameter", "reasoning_effort")
                 if a != b:
                     print("FAIL %s, %s\n  bare metal %s\n  go + linux %s" % (name, what, a, b))
                     bad += 1
-            a, b = (digest(*post(p, "/v1/rerank", {"query": "q", "documents": ["a"]})[:3], False) if family != "qwen3" else 0
-                    for p in (bport, gport))
+            a, b = (post(p, "/v1/rerank", {"query": "q", "documents": ["a"]})[:3] if family != "qwen3" else (0, 0, 0) for p in (bport, gport))
+            a, b = (x[0] if x[0] in (0, 200) else digest(*x, False) for x in (a, b))    # (200: a Qwen3 file by another name)
             if a != b:
                 print("FAIL %s, rerank\n  bare metal %s\n  go + linux %s" % (name, a, b))
+                bad += 1
+            if name == "synth-ll31.gguf" and b"doesn't have the known text for them (25 bytes there)" not in m.serial():    # (its template has words of ours)
+                print("FAIL %s: the console doesn't say that the template has other words for functions" % name)
                 bad += 1
             if b"*** " in m.serial():
                 print("FAIL %s: the machine reported a fault\n%s" % (name, m.serial().decode("latin1")[-1500:]))
                 bad += 1
             if not bad:
-                print("ok   %-28s %-12s %d requests as the Go front end" % (name, family, len(CHAT_REQUESTS)))
+                print("ok   %-28s %-12s %d requests as the Go front end, %d answers with calls, refused: %s" % (name, family, len(CHAT_REQUESTS) + 1, called, refused))
             fails += bad
         finally:
             m.close()
+            shutil.rmtree(tmp)
             if go:
                 go.terminate()
                 go.wait()
@@ -1112,8 +1206,8 @@ def start_go(args, model, threads, port, extra=()):
     # must not add --fast-prompt by itself on a host CPU that has AMX or AMD AVX-512 VNNI
     cmd = [args.go_server, "--listen", "127.0.0.1:%d" % port, "--engine", args.linux,
            "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads),
-           "-exact", "-no-api-key"] + list(extra)
-    # (PROMPT_CACHE=off: the image keeps no prompt for the next request, and its usage has no cached_tokens)
+           *(["-engine-args", "--fast"] if getattr(args, "fast", False) else ["-exact"]), "-no-api-key"] + list(extra)
+    # (PROMPT_CACHE=off: every prompt of the reference is read whole)
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, PROMPT_CACHE="off"))
     end = time.time() + 120
     while time.time() < end:
@@ -1149,7 +1243,8 @@ def cmd_server(args):
         b = json.loads(post(gport, "/v1/models", None, method="GET")[2])
         for j in (a, b):
             j["data"][0]["created"] = 0
-        ok = a == b
+        kept = a["data"][0].pop("prompt_cache", None)   # (the containers don't say it)
+        ok = a == b and kept == "token"
         print("%s GET /v1/models -> %s" % ("ok  " if ok else "FAIL", a))
         fails += not ok
         for path, method in (("/nope", "GET"), ("/v1/chat/completions", "GET"), ("/v1/nope", "POST")):
@@ -1171,20 +1266,14 @@ def cmd_server(args):
             else:
                 print("FAIL %s\n  bare metal %s\n  go + linux %s" % (name, da, db))
                 fails += 1
+        plain = json.loads(post(bport, "/v1/chat/completions", dict(REQUESTS[0][1]))[2])["choices"][0]["message"]["content"]
+        moved = json.loads(post(bport, "/v1/chat/completions", dict(REQUESTS[0][1], logit_bias={"300": 100}))[2])["choices"][0]["message"]["content"]
+        print("%s a logit_bias changes the answer" % ("ok  " if plain != moved else "FAIL"))
+        fails += plain == moved
+        fails += stop_compare(bport, gport)
         fails += vec_compare(args, bport, gport)
         if args.vec_only:
             return fails
-        # what the Go front end answers and the image refuses: logprobs, and calls of functions (docs/TOOLS.md)
-        f = [{"type": "function", "function": {"name": "now"}}]
-        for name, body, code, param in (
-                ("logprobs", {"messages": [U("a")], "logprobs": True}, "unsupported_parameter", "logprobs"),
-                ("tools", {"messages": [U("a")], "tools": f}, "unsupported_parameter", "tools"),
-                ("a function's result", {"messages": [U("a"), {"role": "tool", "tool_call_id": "1", "content": "x"}]}, "invalid_value", "messages[1].role")):
-            a = post(bport, "/v1/chat/completions", body)
-            da = digest(a[0], a[1], a[2], False)
-            ok = da == (400, "invalid_request_error", code, param)
-            print("%s %-40s %s" % ("ok  " if ok else "FAIL", name + " refused by the image", da))
-            fails += not ok
         fails += server_only(args, bport, apart)
         # curl, as a client we did not write (sends Expect: 100-continue for large bodies)
         if shutil.which("curl"):
@@ -1270,11 +1359,25 @@ VEC_REQUESTS = [
     ("/v1/rerank", "a letter after a document's text", '{"query":"q","documents":[{"text":"a"x,"b","b"}]}'),
     ("/v1/rerank", "a bad escape in a document", '{"query":"q","documents":[{"text":"a","\\q,"b","b"}]}'),
     ("/v1/embeddings", "a letter after an input", '{"input":["a"x,"b"]}'),
+    # decide.s: the engine's scores, and what they make of the options
+    ("/v1/decide", "a yes/no question", {"input": "Win a free phone now!", "questions": [{"id": "spam", "prompt": "Is this spam?", "type": "bool"}]}),
+    ("/v1/decide", "options of many tokens, model named", {"model": "qwen3", "input": "caf\u00e9 \"quoted\" \n",
+     "questions": [{"prompt": "Where?", "options": ["New York City", "Rome", "a \u4e2d\u6587 caf\u00e9", "<&>"]}]}),
+    ("/v1/decide", "four questions", {"messages": [U("hello world"), {"role": "assistant", "content": "hi"}, U("pick something")], "questions": [
+        {"type": "bool"}, {"id": "b", "options": ["b", "a", "ab", "B"]}, {"prompt": "Which one is it?", "options": ["one", "two three"], "type": "choice"}, {"prompt": "Good?", "type": "bool"}]}),
+    ("/v1/decide", "a system message, 64 options", {"messages": [{"role": "system", "content": "Be brief."}, U("the invoice")], "questions": [{"options": ["o%d" % i for i in range(64)]}]}),
+    ("/v1/decide", "no questions", {"input": "a"}),
+    ("/v1/decide", "input and messages", {"input": "a", "messages": [U("a")], "questions": [{"type": "bool"}]}),
+    ("/v1/decide", "an option twice", {"input": "a", "questions": [{"type": "bool"}, {"options": ["a", "b", "a"]}]}),
+    ("/v1/decide", "another model", {"model": "nope", "input": "a", "questions": [{"type": "bool"}]}),
+    ("/v1/decide", "options a text", {"input": "a", "questions": [{"options": "ab"}]}),
 ]
 # messages that differ by design: the image's own text for an unknown model,
 # and Go's decoder's text for a value of the wrong type
 VEC_OWN_MESSAGE = ("another model", "documents not a list", "a letter after a document's text", "a bad escape in a document",
-                   "a letter after an input")
+                   "a letter after an input", "options a text")
+# of a decision's answer its own: when, how long, which
+DECIDE_OWN = re.compile(rb'"created":\d+|"id":"decide-[0-9a-f]{24}"|"[a-z_]*ms":[-+.0-9e]+')
 # more than one engine frame: 600 inputs (512 a frame) and 300 documents (292 a frame)
 VEC_SPLIT = [
     ("/v1/embeddings", "600 inputs (two frames)", {"input": [[i % 50 + 1] for i in range(600)]}),
@@ -1293,6 +1396,26 @@ RECEIPT_REQUESTS = [
     ("receipt not a boolean", {"messages": [U("hello")], "receipt": 1}),
     ("too long, stream", {"messages": [U("x " * 3000)], "stream": True, "seed": 1, "receipt": True}),
 ]
+
+
+def second_file(args, path, tmp):
+    """a Qwen4 model's table of n-gram rows, on the disk in the same parts (x86/baremetal/platform/ple.asm): LLM.CFG's
+    lines, the disk's files, the server's arguments"""
+    if not path:
+        return "", (), ()
+    second, pcrc = (), os.path.join(tmp, "p.crc")
+    make_crc(args, path, pcrc, part=args.part)
+    with open(path, "rb") as f:
+        table = f.read()
+    step = args.part or len(table)
+    for i in range(0, len(table), step):
+        with open(os.path.join(tmp, "ple.%d" % (i // step)), "wb") as f:
+            f.write(table[i:i + step])
+        second += (("PLE.GGUF" + (".%d" % (i // step + 1) if i else ""), f.name),)
+    with open(pcrc, "rb") as f:
+        cfg = "ple=PLE.GGUF\nple_sha256=%s\nple_crc=%s\n" % (hashlib.sha256(table).hexdigest(), f.read()[31:27:-1].hex())
+    os.environ["EXTRA_BYTES"] = str(len(table) + (1 << 20))
+    return cfg, second + (("PLE.CRC", pcrc),), ("-ple", path)
 
 
 def cmd_receipt(args):
@@ -1317,22 +1440,8 @@ def cmd_receipt(args):
            "engine_commit=abc-dirty\n" % (smp, sha))
     if args.oem:                # (no metadata service here, and on a cloud no answers without a token otherwise)
         cfg += "metadata=off\n"
-    second, ple = (), ()
-    if args.ple:                # a Qwen4 model's second file, on the disk in the same parts (x86/baremetal/platform/ple.asm)
-        pcrc = os.path.join(tmp, "p.crc")
-        make_crc(args, args.ple, pcrc, part=args.part)
-        with open(args.ple, "rb") as f:
-            table = f.read()
-        step = args.part or len(table)
-        for i in range(0, len(table), step):
-            with open(os.path.join(tmp, "ple.%d" % (i // step)), "wb") as f:
-                f.write(table[i:i + step])
-            second += (("PLE.GGUF" + (".%d" % (i // step + 1) if i else ""), f.name),)
-        with open(pcrc, "rb") as f:
-            cfg += "ple=PLE.GGUF\nple_sha256=%s\nple_crc=%s\n" % (hashlib.sha256(table).hexdigest(), f.read()[31:27:-1].hex())
-        second += (("PLE.CRC", pcrc),)
-        ple = ("-ple", args.ple)
-        os.environ["EXTRA_BYTES"] = str(len(table) + (1 << 20))
+    more, second, ple = second_file(args, args.ple, tmp)
+    cfg += more
     created = re.compile(rb'"created":[0-9]+')
 
     def receipt(r):
@@ -1349,6 +1458,8 @@ def cmd_receipt(args):
     go = None
     try:
         m.wait_for(b"http: listening")
+        if args.paged:
+            result(b" MiB will be read from the disk again" in m.serial(), "the model is larger than the memory for it")
         if args.oem == "AMAZON":
             result(m.serial().count(b"model: read, compared and hashed in ") == 1 and m.serial().count(b"model check: verified against ") == (2 if ple else 1),
                    "read after ExitBootServices")
@@ -1376,6 +1487,22 @@ def cmd_receipt(args):
                                capture_output=True, text=True)
             says = (r.stdout + r.stderr).strip()
             result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"), says[:100])
+        # /v1/decide: the same receipt, and it replays both ways
+        ask = json.dumps({"input": "My card was charged twice.", "questions": [{"prompt": "A complaint?", "type": "bool"},
+                                                                               {"options": ["billing", "a long one", "<b>"]}], "receipt": True}).encode()
+        a, b = (post(p, "/v1/decide", ask) for p in (bport, gport))
+        da, db = (digest(*r, False) if r[0] != 200 else None for r in (a, b))
+        small = da is not None and da == db and da[0] == 400 and da[2] == "context_length_exceeded"     # (a test model of so few tokens; the server's message says how many)
+        result(small or a[0] == b[0] == 200 and DECIDE_OWN.sub(b"", a[2]) == DECIDE_OWN.sub(b"", b[2]) and b'"receipt":{' in a[2], "/v1/decide",
+               "%d, %r" % (a[0], (receipt(a) or a[2])[-120:]))
+        for made, on in () if small else ((b, bport), (a, gport)):
+            for n, body in (("req", ask), ("ans", made[2])):
+                with open(os.path.join(tmp, n), "wb") as f:
+                    f.write(body)
+            r = subprocess.run([os.path.join(HERE, "..", "..", "..", "build", "tie"), "replay", os.path.join(tmp, "ans"), os.path.join(tmp, "req"),
+                                "--url", "http://127.0.0.1:%d" % on], capture_output=True, text=True)
+            says = (r.stdout + r.stderr).strip()
+            result(r.returncode == 0 and "and the answer has the same" in says, "tie replay of it, the %s's" % ("server" if made is b else "image"), says[:100])
         dated = b'"prompt_date"' in d                           # (gpt-oss, Muse Glimmer)
         for name, more in (("another day", {"prompt_date": "2024-02-29"}), ("no such day", {"prompt_date": "2023-02-29"}), ("no date", {"prompt_date": "soon"}),
                            ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),) if args.arch == "x86" else ():
@@ -1398,6 +1525,8 @@ def cmd_receipt(args):
             m.wait_for(b"http: listening")
             a = post(bport, "/v1/chat/completions", RECEIPT_REQUESTS[0][1])
             result(a[0] == 400 and b"receipt_unavailable" in a[2] and want in a[2], name + ": refused", a[2].decode().strip()[:120])
+            b = post(bport, "/v1/decide", {"input": "a", "questions": [{"type": "bool"}], "receipt": True})
+            result(b[0] == 400 and b[2] == a[2], name + ": refused by /v1/decide too")
         finally:
             m.close()
     shutil.rmtree(tmp)
@@ -1411,7 +1540,8 @@ def vec_compare(args, bport, gport):
         a = post(bport, path, body)
         b = post(gport, path, body)
         if a[0] == 200 or b[0] == 200:
-            ok = a[0] == b[0] and a[2] == b[2] and a[1].get("content-type") == b[1].get("content-type")
+            own = DECIDE_OWN if path == "/v1/decide" else re.compile(b"$^")
+            ok = a[0] == b[0] and own.sub(b"", a[2]) == own.sub(b"", b[2]) and a[1].get("content-type") == b[1].get("content-type")
             info = "%d bytes" % len(a[2])
         else:
             da, db = digest(a[0], a[1], a[2], False), digest(b[0], b[1], b[2], False)
@@ -2328,9 +2458,11 @@ def main():
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
     ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
+    ap.add_argument("--fast", action="store_true", help="chat: the server's engine in fast mode, as the GPU images are by themselves")
     ap.add_argument("--ple", help="receipt: a Qwen4 model's PLE table, the image's second file")
     ap.add_argument("--oem", help="receipt: the machine's ACPI tables are of this maker. AMAZON: a GPU image reads the model after "
                     "ExitBootServices (x86/baremetal/platform/late.asm), which is checked too")
+    ap.add_argument("--paged", action="store_true", help="receipt, x86: the image has to say that it reads the model again (pager.asm); one that has it whole fails")
     ap.add_argument("--part", type=int, default=0, help="receipt: the model in parts of this many bytes (whole 64 KiB blocks)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",

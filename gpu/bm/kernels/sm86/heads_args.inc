@@ -301,8 +301,8 @@ p_hw_q8:                                ; ... whose output rows are whole blocks
     xor eax,eax
     ret
 ; hw_early() -> ZF 0: a prompt's first 512 tokens on Ada, where k_atk_q8 (it writes the int8 rows itself) and
-; k_flash256_half_4w are as fast or faster. Not for the files of prog.asm's dn_ran: measured with the new ones throughout.
-; Keeps rdi, rdx
+; k_flash256_half_4w are as fast or faster. A chunk of more than 512 (runtime/ops/dense.inc) has the new ones from its first
+; position on. rdi = OPA; keeps rdi, rdx
 extern g_dn_big
 hw_early:
     xor eax,eax
@@ -310,8 +310,8 @@ hw_early:
     jae .r
     test dword [rel ops_mode],PM_FTEST
     jnz .n
-    cmp dword [rel g_dn_big],0
-    jne .n
+    cmp dword [rdi+OPA_ROWS],512
+    ja .n
     call kh_sm89
 .r: test eax,eax
     ret
@@ -372,9 +372,12 @@ p_hw_256:                               ; k_h_attn_q256: more than 16 rows, the 
     jne .r
     cmp dword [rdi+OPA_ROWS],17
     jb .r
+    cmp dword [rel g_dn_big],0          ; (dense.inc's: from the start, where Qwen3.5-4B's took two thirds of the time on an L4)
+    jne .new
     call hw_early
     mov eax,0                           ; (the flags stay)
     jnz .r
+.new:
     mov ecx,[rdi+ATA_NKV]
     shl ecx,3
     cmp ecx,[rdi+ATA_NH]

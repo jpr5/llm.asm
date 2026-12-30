@@ -1119,7 +1119,7 @@ q_delta_pf:                                     // a chunk's gates, then the rul
 
 // delta_wy: the rule for 32 tokens at a time, as products of matrices (upstream's
 // kernels_sm120_prefill.asm, "Chunkwise WY"): the gates, a record for each head and 32 tokens, then the states
-// through the records.  x21: the gates' logarithms, 2,048 bytes a head, and the records behind them
+// through the records.  x21: the gates' logarithms, four bytes a head and token of the longest chunk, and the records behind them
         .equ    WY_HEADS, 64
         .equ    WY_RECORD, 34832
         .globl  WY_ROOM
@@ -1159,7 +1159,10 @@ delta_wy:
         CQ      0x170, OPA_A3_VA
         str     x21, [x0, #0x178]
         CQ      0x180, OPA_A3_VA + 16
-        add     x21, x21, x22, lsl #11
+        LADR    x9, ops_ctx
+        ldr     w9, [x9, #OC_MAX_CHUNK]
+        mul     w9, w9, w22
+        add     x21, x21, x9, lsl #2
         str     x21, [x0, #0x188]
         CD      0x190, DTA_NQK
         str     w22, [x0, #0x194]

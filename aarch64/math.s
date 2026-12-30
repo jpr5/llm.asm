@@ -786,7 +786,10 @@ silu_mul_avx2:
 // void sigmoid_mul_avx2(float *dst_inout, const float *gate, uint64 n)
 // x0 = dst, x1 = gate, x2 = n (multiple of 8): dst[i] = dst[i] * sigmoid(gate[i])
 // Same branchless form as silu_mul: e = exp(-|g|); num = (g < 0) ? e : 1;
-// out = (num * dst) / (1 + e). State in v19-v23 (preserved by fast_expf_avx2).
+// out = (num * dst) / (1 + e). State in v18-v23 (preserved by fast_expf_avx2).
+// With a gate that is not finite (a damaged file) all of dst is NaN: the check of the
+// logits sees that, where one NaN among other numbers could be lost when the row is
+// quantized (docs/EXACT.md).
 // ----------------------------------------------------------------------------
         .type sigmoid_mul_avx2, %function
 sigmoid_mul_avx2:
@@ -798,6 +801,7 @@ sigmoid_mul_avx2:
         mov     x20, x1                         // gate
         lsl     x21, x2, #2                     // n_bytes
         fmov    v19.4s, #1.0
+        movi    v18.4s, #0
         mov     x22, #0
 1:
         cmp     x22, x21
@@ -821,11 +825,25 @@ sigmoid_mul_avx2:
         fmul    v3.4s, v3.4s, v23.4s
         fdiv    v2.4s, v2.4s, v0.4s
         fdiv    v3.4s, v3.4s, v1.4s
+        fsub    v20.4s, v20.4s, v20.4s          // 0, or a NaN where g is not finite
+        fsub    v21.4s, v21.4s, v21.4s
+        orr     v20.16b, v20.16b, v21.16b
+        orr     v18.16b, v18.16b, v20.16b
         add     x9, x19, x22
         stp     q2, q3, [x9]
         add     x22, x22, #32
         b       1b
 2:
+        umaxv   s18, v18.4s
+        fmov    w9, s18
+        cbz     w9, 4f
+        movi    v0.16b, #0xFF
+3:
+        cbz     x21, 4f
+        sub     x21, x21, #16
+        str     q0, [x19, x21]
+        b       3b
+4:
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #48

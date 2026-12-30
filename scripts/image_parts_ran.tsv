@@ -1,0 +1,9 @@
+# Model files that have run in an image without these parts, with the same answers as from the whole image (docs/BAREMETAL.md).
+# Only for these does ROW_PARTS=yes of raw-image.sh leave anything out.
+# row	sha256 of the model file	parts left out	where
+qwen3-0.6b-q8_0	14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796	moe gemma gptoss inkling qwen4 qwen35 mamba others spm gguf kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16	QEMU, exact and fast mode; AWS c7g.large, fast mode
+qwen3-1.7b-q8_0	91efa3f29bc5131512a9b3da9b324913e2c9b0abb62f4d472772207829055348	moe gemma gptoss inkling qwen4 qwen35 mamba others spm gguf kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16	QEMU, exact and fast mode
+qwen3-4b-q4_k_m	f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a	moe gemma gptoss inkling qwen4 qwen35 mamba others spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16	Graviton3 (m7g.large), exact and fast mode
+qwen3-embedding-0.6b-q8_0	dccaa44625f0864faaa1dd6bdce38a1d9e2d3df4d217bf2e0f31ce2a07b576db	moe gemma gptoss inkling qwen4 qwen35 mamba others spm gguf kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16	QEMU, exact and fast mode
+qwen3-reranker-0.6b-q8_0	658c2195e4c31f13fe14dd0672683e0e4184806c5e8608b60cab79b5fdc2d4b1	moe gemma gptoss inkling qwen4 qwen35 mamba others spm gguf kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16	QEMU, exact and fast mode
+qwen3.5-4b-q4_k_m	00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4	moe gemma gptoss inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16	QEMU, exact and fast mode; AWS m7g.large, fast mode

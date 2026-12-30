@@ -1009,7 +1009,14 @@ denied". Give it to a group first: `sudo chgrp docker /dev/tpmrm0 && sudo chmod 
 
 At start it measures, makes Google's key in the TPM from the template that Google keeps there, gets the
 certificates above it from the address in the certificate (Google's storage, plain HTTP; nothing is taken on
-trust), and has the GPU sign once. It does not start if
+trust), and has the GPU sign once.
+
+Google's key counts each start after a hard stop as a wrong password, and after three the TPM signs nothing
+for up to 17 minutes. The key's template says so, and another template would make another key. So the server ends such a
+lock at its start, as anybody may who has the TPM. If you have set a password for that (`tpm2_changeauth -c lockout`),
+it doesn't try, and says why it doesn't start; `tpm2_dictionarylockout --clear-lockout --auth=PASSWORD` ends the lock.
+
+It does not start if
 
 - the boot log is missing, says "none" for memory encryption, or is not this start's;
 - the key is not the one Google's certificate is for;
@@ -1256,8 +1263,8 @@ too. On Azure:
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
-  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`, `TIE_ATTEST_OPEN`), so a changed value doesn't show in
-  `tie verify`. The token decides who may call the API, not
+  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`, `TIE_ATTEST_OPEN`, `TIE_PROMPT_CACHE`), so a changed value doesn't show in
+  `tie verify`. `TIE_PROMPT_CACHE` can only be stricter than `prompt_cache=` in `LLM.CFG`, which is measured. The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
   user data could read it anyway. The launch measurement is the paravisor's and checked
   [as for the server](#azures-launch-measurements).

@@ -647,6 +647,82 @@ a_gm_attnf:
     pop rbx
     ret
 
+%ifndef SASS_SM120
+; ... with a group's heads together, 16 rows a warp (gemma_wide.inc): more than 16 rows, on the GPUs that
+; ran them (runtime/ops/dense.inc dn_cards), elsewhere under test
+extern g_dn_wide
+p_gw_256:
+    call p_gm_attf_256
+    jmp p_gw
+p_gw_512:
+    call p_gm_attf_512
+p_gw:
+    test eax,eax
+    jz .r
+    cmp dword [rdi+OPA_ROWS],17
+    jb .no
+    cmp dword [rel g_dn_wide],0
+    jne .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+.no:
+    xor eax,eax
+.r: ret
+a_gw:
+    call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
+    mov eax,[rsi+ATA_WINDOW]
+    test eax,eax
+    jnz .w
+    mov eax,0x7fffffff
+.w: mov [rdi+0x1ac],eax
+    mov r8d,2
+    call gm_mask
+    mov [rdi+0x1b0],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    push rbx
+    mov r8d,[rdi+0x198]                 ; the group: 1, 2, 4, 8 or 16
+    xor r9d,r9d                         ; log2 of its CTAs
+.p: cmp r8d,4
+    jbe .q
+    shr r8d,1
+    inc r9d
+    jmp .p
+.q: mov [rdi+0x1a0],r8d
+    mov [rdi+0x1a8],r9d
+    mov ebx,4                           ; blocks of 16 rows: 4 / Q
+    shr r8d,1
+.b: test r8d,r8d
+    jz .g
+    shr ebx,1
+    shr r8d,1
+    jmp .b
+.g: mov [rdi+0x1a4],ebx
+    shl ebx,4
+    mov eax,[rsi+OPA_ROWS]
+    lea eax,[rax+rbx-1]
+    push rdx
+    xor edx,edx
+    div ebx
+    pop rdx
+    mov r8d,eax
+    push rcx
+    mov ecx,r9d
+    mov eax,[rsi+ATA_NKV]
+    shl eax,cl
+    pop rcx
+    GRID eax,r8w,1
+    mov eax,[rsi+ATA_HDIM]              ; a block of 128 threads, or 256
+    shr eax,1
+    shl eax,16
+    or eax,X_QMD_VERSION
+    mov [rcx+18*4],eax
+    pop rbx
+    ret
+%endif
+
 a_gm_geglu:
     call a_swiglu
     mov eax,[rsi+OPA_LDY]

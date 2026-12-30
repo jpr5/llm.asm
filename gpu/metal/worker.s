@@ -7,6 +7,8 @@
 //   READY      36 bytes: one slot, the vocabulary, the context; 76 with a
 //              Qwen3.5 file's template ids, 64 with a known template's kind
 //              and ids (Qwen4: kind 18), as the CPU engine's worker
+//              With --slots 8 more where a prompt is kept for its owner's next
+//              one (cpukeep.s): one slot, and that
 //   GENERATE   TOKENS, TEXT and CHAT segments; RESET; greedy on the GPU
 //              (argmax feeds the next step, steps queued three deep) or
 //              sampled (the CPU engine's sample_top_p on the logits where
@@ -18,9 +20,11 @@
 //              log_f64); SCORED frames, DONE
 //
 // Text goes through the CPU engine's own tokenizer (tok_encode_bpe,
-// tok_build_chat_prompt; cpuglue.s), token bytes from its tables. Refused
-// with ERROR 5 and a reason: LOGPROBS, BIAS, GRAMMAR, a GENERATE without
-// RESET, POINT.
+// tok_build_chat_prompt; cpuglue.s), token bytes from its tables. A request
+// with LOGPROBS, BIAS or GRAMMAR (structured output, tools) is one step at a
+// time as a sampled one is, its pick and its frames the CPU engine's own code
+// (cpupick.s) on those logits. Refused with ERROR 5 and a reason: a GENERATE
+// without RESET, POINT.
 // ============================================================================
         .include "metal.inc"
         .include "ops.inc"
@@ -38,7 +42,20 @@
 .equ FR_ERROR,      0x84
 .equ FR_SCORED,     0x85
 .equ FR_PROMPT,     0x89            // the prompt's token ids (the flag PROMPT)
+.equ FR_CALL,       0x8A            // before a TOKEN: what it adds to a call (jgram.s's events)
+.equ FR_NOTES,      0x8B            // before the first: what the tools' schemas had to give up
+.equ WE_FAILED,     16              // ERROR: the grammar allows no token
+.equ WS_FAILED,     9
+.equ MAXTOP,        20              // the most ids in a LOGPROBS frame
+.equ MAXBIAS,       1024
+.equ JG_ERR,        1536            // (aarch64/jgram.s) the message of a refused schema
 .equ PROMPT_IDS,    2000            // the most ids in one PROMPT frame, as the CPU engines'
+.macro KP_NOTE text:vararg               // the numbers of what is kept of a prompt
+.endm
+.macro KP_RULE name, value
+.equ \name, \value
+.endm
+        .include "cpu/keep_rules.inc"
 .equ MAXREQ,        (1 << 20)
 .equ PMAX,          65536           // prompt tokens (the larger of 8192 and the context)
 .equ MAXMARKS,      1024
@@ -50,6 +67,8 @@
 .equ CTX_TOK_BYTES_PTR, 48
 .equ CTX_VOCAB_SIZE, 152
 .equ CTX_EOS_1,     184
+.equ CTX_BUF_LOGITS, 280
+.equ CTX_BUF_PROBS, 360
 .equ CTX_EOS_2,     192
 .equ CTX_SAMPLE_N,  496             // (aarch64/constants.inc)
 .equ CTX_TOK_IM_START, 512
@@ -164,9 +183,11 @@ w_done:
         LADR    x10, g_m
         ldr     x10, [x10, #M_CTX]
         str     w10, [x9, #36]
+        add     x0, x9, #40
+        bl      keep_told
+        add     x2, x0, #40
         mov     w0, #FR_DONE
-        mov     x1, x9
-        mov     x2, #40
+        LADR    x1, g_out
         bl      w_send
         ldp     x29, x30, [sp], #16
         ret
@@ -227,10 +248,22 @@ is_eos:
         cset    x0, eq
         ret
 
-// w_token(w0 = id): TOKEN {id, n, bytes}
+// w_token(w0 = id): TOKEN {id, n, bytes}, with tools its CALL before it, and
+// before both its LOGPROBS if the request wants them
 w_token:
-        stp     x29, x30, [sp, #-16]!
+        stp     x29, x30, [sp, #-32]!
         mov     x29, sp
+        str     w0, [sp, #16]
+        LADR    x9, w_lp_on
+        ldr     w9, [x9]
+        cbz     w9, 0f
+        bl      w_emit_logprobs
+0:      LDRG    x0, w_gram
+        cbz     x0, 5f
+        bl      jg_events
+        mov     w2, #FR_CALL
+        bl      w_told
+5:      ldr     w0, [sp, #16]
         LADR    x9, g_ctx
         ldr     x10, [x9, #CTX_TOK_OFFS_PTR]
         add     x10, x10, w0, uxtw #2
@@ -255,7 +288,7 @@ w_token:
         mov     x1, x9
         add     x2, x12, #8
         bl      w_send
-        ldp     x29, x30, [sp], #16
+        ldp     x29, x30, [sp], #32
         ret
 3:      stp     x13, x12, [sp, #-16]!
         LADR    x1, g_shdr                      // the header, id and count, then the text
@@ -276,10 +309,20 @@ w_token:
         mov     w0, #1
         bl      sys_write_all
         cbnz    x0, 4f
-        ldp     x29, x30, [sp], #16
+        ldp     x29, x30, [sp], #32
         ret
 4:      mov     w0, #5
         bl      _exit
+
+// w_told(x0 = bytes, x1 = how many, w2 = type): that frame, if it has something to say
+w_told:
+        cbz     x1, 1f
+        mov     w9, w2
+        mov     x2, x1
+        mov     x1, x0
+        mov     w0, w9
+        b       w_send
+1:      ret
 
 // w_prompt(w0 = count): the first w0 ids of g_toks, the prompt as the model
 // reads it, in PROMPT frames of at most PROMPT_IDS ids (u32 each)
@@ -311,7 +354,7 @@ w_prompt:
 // the segments end
 // ----------------------------------------------------------------------------
 w_segments:
-        stp     x29, x30, [sp, #-96]!
+        stp     x29, x30, [sp, #-112]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -347,6 +390,10 @@ w_segments:
         b.eq    40f
         cmp     w27, #5
         b.eq    40f
+        cmp     w27, #7
+        b.eq    50f
+        cmp     w27, #8
+        b.eq    60f
         b       e6kind
 10:     // TOKENS
         lsl     x10, x28, #2
@@ -422,6 +469,70 @@ w_segments:
         adrp    x11, g_nmarks@PAGE
         str     x10, [x11, g_nmarks@PAGEOFF]
         b       1b
+50:     // NAMED: the one token whose text this is
+        cmp     x28, x9
+        b.hi    e6seg
+        mov     x3, x19
+        mov     x4, x28
+        add     x19, x19, x28
+        bl      w_named
+        tbnz    x0, #63, e7
+        mov     x11, #PMAX
+        cmp     x24, x11
+        b.hs    e8
+        str     w0, [x25, x24, lsl #2]
+        add     x24, x24, #1
+        b       1b
+60:     // QUOTED: a token's text, 0xFF, and a text in which every other 0xFF is that token
+        cmp     x28, x9
+        b.hi    e6seg
+        add     x28, x19, x28                   // where it ends
+        bl      w_mark
+        cmp     x27, x28
+        b.eq    e6seg
+        mov     x3, x19
+        sub     x4, x27, x19
+        add     x19, x27, #1
+        bl      w_named
+        tbnz    x0, #63, e7
+        str     w0, [sp, #96]
+61:     bl      w_mark
+        subs    x1, x27, x19
+        b.eq    62f
+        mov     x0, x19                         // the text up to it, as a TEXT of its own
+        add     x2, x25, x24, lsl #2
+        mov     x3, #PMAX
+        sub     x3, x3, x24
+        bl      tok_encode_bpe
+        tbnz    x0, #63, e8
+        add     x24, x24, x0
+62:     mov     x19, x27
+        cmp     x19, x28
+        b.eq    1b
+        mov     x11, #PMAX
+        cmp     x24, x11
+        b.hs    e8
+        ldr     w0, [sp, #96]
+        str     w0, [x25, x24, lsl #2]
+        add     x24, x24, #1
+        add     x19, x19, #1
+        b       61b
+w_named:                                        // (x3 = a text, x4 = its bytes) -> x0 the token, or -1
+        LADR    x9, g_ctx
+        ldr     x0, [x9, #CTX_TOK_OFFS_PTR]
+        ldr     x1, [x9, #CTX_TOK_BYTES_PTR]
+        mov     x2, x26
+        b       jg_find_token
+w_mark:                                         // -> x27: the next byte 0xFF from x19, or x28
+        mov     x27, x19
+63:     cmp     x27, x28
+        b.hs    64f
+        ldrb    w9, [x27]
+        cmp     w9, #0xFF
+        b.eq    64f
+        add     x27, x27, #1
+        b       63b
+64:     ret
 90:     mov     x0, x24
         b       99f
 e6seg:  mov     x0, #-6
@@ -453,7 +564,7 @@ e8:     mov     x0, #-8
         ldp     x23, x24, [sp, #48]
         ldp     x25, x26, [sp, #64]
         ldp     x27, x28, [sp, #80]
-        ldp     x29, x30, [sp], #96
+        ldp     x29, x30, [sp], #112
         ret
 
 // w_prefill(x0 = first token in g_toks, w1 = count, w2 = position): run them
@@ -488,89 +599,126 @@ w_prefill:
         ldp     x29, x30, [sp], #48
         ret
 
-// rs_prep() -> w0 0 when a logit is not finite, else 1 and what gives
-// ln p of any id from the last pass's logits: g_lmax, g_logz
-// (the CPU engine's rs_prep: softmax_avx2 on a copy, argmax_f32, log_f64)
-rs_prep:
-        stp     x29, x30, [sp, #-32]!
+// w_logits(): the CPU engine's context has the last pass's logits
+w_logits:
+        stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        stp     x19, x20, [sp, #16]
         bl      prog_logits
-        mov     x19, x0
         LADR    x9, g_ctx
-        ldr     x20, [x9, #CTX_SAMPLE_N]        // the ids there are: a row more has no token
-        mov     x1, x20
-        bl      all_finite
-        cbz     w0, 1f
-        LDRG    x0, g_probs
-        mov     x1, x19
-        lsl     x2, x20, #2
-        bl      _memcpy
-        LDRG    x0, g_probs
-        mov     x1, x20
-        bl      softmax_avx2
-        mov     x0, x19
-        mov     x1, x20
-        bl      argmax_f32
-        ldr     w9, [x19, x0, lsl #2]
-        adrp    x10, g_lmax@PAGE
-        str     w9, [x10, g_lmax@PAGEOFF]
-        LDRG    x10, g_probs
-        ldr     s0, [x10, x0, lsl #2]
-        fcvt    d0, s0
-        bl      log_f64
-        adrp    x10, g_logz@PAGE
-        str     d0, [x10, g_logz@PAGEOFF]
-        mov     w0, #1
-1:      ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #32
+        str     x0, [x9, #CTX_BUF_LOGITS]
+        ldp     x29, x30, [sp], #16
         ret
 
-// rs_lp(w0 = id) -> d0 ln p(id), after rs_prep
-rs_lp:
-        stp     x29, x30, [sp, #-32]!
+// w_lprep() -> w0 0 when a logit is not finite, else 1 and rs_lp gives ln p of
+// any id from the last pass's logits
+w_lprep:
+        stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        str     x19, [sp, #16]
-        mov     w19, w0
-        bl      prog_logits
-        ldr     s0, [x0, w19, uxtw #2]
-        LADR    x9, g_lmax
-        ldr     s1, [x9]
-        fcvt    d0, s0
-        fcvt    d1, s1
-        fsub    d0, d0, d1
-        LADR    x9, g_logz
-        ldr     d1, [x9]
-        fadd    d0, d0, d1
-        ldr     x19, [sp, #16]
-        ldp     x29, x30, [sp], #32
+        bl      w_logits
+        bl      logits_ok
+        cbz     w0, 1f
+        bl      rs_prep
+        mov     w0, #1
+1:      ldp     x29, x30, [sp], #16
         ret
 
-// w_sample() -> x0 an id from the last pass's logits (the CPU engine's
-// sample_top_p: temperature, top-p, xorshift64*), or -1 when one is not finite
-w_sample:
+// w_pick() -> x0 the next id from the last pass's logits (pick.inc), -1 when
+// one is not finite, -2 when the grammar allows none
+w_pick:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      w_logits
+        bl      pick_next_token
+        ldp     x29, x30, [sp], #16
+        ret
+
+// w_blocks(x0 = where the segments end, x1 = end of payload, w2 = flags) -> x0
+// 0, or an error code with x1 its reason: the BIAS and GRAMMAR blocks (as
+// aarch64/main.s reads them), and nothing after them
+w_blocks:
         stp     x29, x30, [sp, #-48]!
         mov     x29, sp
-        bl      prog_logits
-        LDRG    x1, g_probs
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     w21, w2
+        LADR    x9, w_nbias
+        str     wzr, [x9]
+        LADR    x9, w_gram_new
+        str     xzr, [x9]
+        LADR    x9, w_gram
+        str     xzr, [x9]
+        tbz     w21, #4, 3f
+        // {u32 n, n x {u32 token id, f32 bias}}; |bias| <= 100. The entries stay in g_in
+        sub     x9, x20, x19
+        cmp     x9, #4
+        b.lo    8f
+        ldr     w10, [x19], #4
+        sub     x9, x9, #4
+        LADR    x1, s_nbias
+        cbz     w10, 7f
+        cmp     w10, #MAXBIAS
+        b.hi    7f
+        cmp     x9, x10, lsl #3
+        b.lo    8f
+        LADR    x9, w_bias_ptr
+        str     x19, [x9]
+        LADR    x9, w_nbias
+        str     w10, [x9]
         LADR    x9, g_ctx
-        ldr     x2, [x9, #CTX_SAMPLE_N]
-        stp     x0, x1, [sp, #16]
-        str     x2, [sp, #32]
-        mov     x1, x2
-        bl      all_finite
-        mov     w9, w0
-        ldp     x0, x1, [sp, #16]
-        ldr     x2, [sp, #32]
-        cbz     w9, 1f
-        LADR    x9, g_temp
-        ldr     s0, [x9]
-        ldr     s1, [x9, #4]
-        LADR    x3, g_rng
-        bl      sample_top_p
-        ldp     x29, x30, [sp], #48
-        ret
-1:      mov     x0, #-1
+        ldr     x9, [x9, #CTX_VOCAB_SIZE]
+        mov     w13, #0x42C80000                // 100.0f
+1:      ldp     w11, w12, [x19], #8
+        cmp     x11, x9
+        b.hs    6f
+        and     w12, w12, #0x7FFFFFFF           // NaN and infinity are larger
+        cmp     w12, w13
+        LADR    x1, s_bias
+        b.hi    7f
+        subs    w10, w10, #1
+        b.ne    1b
+3:      tbz     w21, #5, 5f
+        // {u32 kind (1 any JSON object, 2 a JSON Schema, 3 a program for tools), u32 n, n bytes of it}
+        sub     x9, x20, x19
+        cmp     x9, #8
+        b.lo    8f
+        ldp     w0, w2, [x19], #8
+        sub     x9, x9, #8
+        LADR    x1, s_gkind
+        sub     w10, w0, #1
+        cmp     w10, #2
+        b.hi    7f
+        cbnz    w10, 4f
+        cbnz    w2, 7f                          // any object: no schema text
+4:      cmp     x2, x9
+        b.hi    8f
+        mov     x1, x19
+        add     x19, x19, x2
+        bl      w_gram_compile
+        LADR    x1, s_nogram
+        mov     x9, #12
+        cmn     x0, #2
+        b.eq    9f
+        LDRG    x1, w_gram_new
+        add     x1, x1, #JG_ERR
+        mov     x9, #14
+        tbnz    x0, #63, 9f
+5:      LADR    x1, s_trail
+        mov     x9, #6
+        cmp     x19, x20
+        csel    x9, xzr, x9, eq
+        b       9f
+6:      LADR    x1, s_tok
+        mov     x9, #7
+        b       9f
+7:      mov     x9, #5
+        b       9f
+8:      LADR    x1, s_block
+        mov     x9, #6
+9:      mov     x0, x9
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
         ldp     x29, x30, [sp], #48
         ret
 
@@ -640,11 +788,11 @@ worker_main:
 11:     lsl     x0, x0, #2
         mov     x1, #0
         bl      ld_alloc
-        adrp    x1, g_probs@PAGE
-        str     x0, [x1, g_probs@PAGEOFF]
+        LADR    x1, g_ctx
+        str     x0, [x1, #CTX_BUF_PROBS]
         mov     x0, #1
-        adrp    x1, g_rng@PAGE
-        str     x0, [x1, g_rng@PAGEOFF]
+        LADR    x1, opt_rng
+        str     x0, [x1]
         // READY
         LADR    x9, g_out
         LADR    x10, g_ctx
@@ -717,8 +865,21 @@ worker_main:
 8:      subs    x14, x14, #1
         b.ne    7b
         mov     x2, #64
-9:      mov     w0, #FR_READY
-        mov     x1, x9
+9:      str     x2, [sp, #-16]!
+        add     x0, x9, x2
+        LADR    x1, g_m
+        ldr     x1, [x1, #M_CTX]
+        LADR    x2, g_toks
+        mov     x3, #KP_STEP                    // exact mode's bytes don't depend on the chunks; fast mode's do
+        LDRG    x9, ops_mode
+        cmp     x9, #PM_EXACT
+        mov     x9, #MAXB
+        csel    x3, x3, x9, eq
+        bl      keep_ready                      // (cpukeep.s)
+        ldr     x2, [sp], #16
+        add     x2, x2, x0
+        mov     w0, #FR_READY
+        LADR    x1, g_out
         bl      w_send
         adrp    x1, g_exit@PAGE                 // from here on a stop is a failure
         mov     w0, #1
@@ -806,11 +967,17 @@ w_generate:
         mov     w20, w0
         cmp     w20, #32
         b.lo    .Lg_e5fix
+        mov     x0, x19                         // whose prompt it is, off the end
+        mov     x1, x20
+        ldr     w2, [x19]
+        bl      keep_owner
+        tbnz    x0, #63, .Lg_e5flags
+        mov     x20, x0
+        cmp     w20, #32
+        b.lo    .Lg_e5fix
         ldr     w21, [x19]                      // flags
-        tst     w21, #~0x7f
+        tst     w21, #~0xff
         b.ne    .Lg_e5flags
-        tst     w21, #(8 | 16 | 32)
-        b.ne    .Lg_e5unsup
         tbz     w21, #0, .Lg_e5reset
         ldr     w22, [x19, #4]                  // max_tokens
         mov     w9, #8192
@@ -831,21 +998,29 @@ w_generate:
         fmov    s1, #1.0
         fcmp    s2, s1
         b.gt    .Lg_e5topp
-        LADR    x9, g_temp
+        LADR    x9, opt_temp
         str     s0, [x9]
-        str     s2, [x9, #4]
+        LADR    x9, opt_topp
+        str     s2, [x9]
         ldr     w23, [x19, #24]                 // segments
         cbz     w23, .Lg_e5nseg
         cmp     w23, #4096
         b.hi    .Lg_e5nseg
-        ldr     w9, [x19, #28]
+        ldr     w9, [x19, #28]                  // top_n
+        cmp     w9, #MAXTOP
+        b.hi    .Lg_e5many
+        tbnz    w21, #3, 0f                     // LOGPROBS
         cbnz    w9, .Lg_e5topn
+0:      ubfx    w10, w21, #3, #1
+        add     w9, w9, w10
+        LADR    x10, w_lp_on                    // 0, or top_n + 1
+        str     w9, [x10]
         tbz     w21, #2, 1f                     // SEED (0 is 1)
         ldr     x9, [x19, #16]
         cmp     x9, #0
         csinc   x9, x9, xzr, ne
-        adrp    x10, g_rng@PAGE
-        str     x9, [x10, g_rng@PAGEOFF]
+        LADR    x10, opt_rng
+        str     x9, [x10]
 1:      add     x0, x19, #32
         add     x1, x19, x20
         mov     w2, w23
@@ -857,10 +1032,12 @@ w_generate:
         neg     w0, w0
         bl      w_err
         b       .Lg_ret
-2:      add     x9, x19, x20
-        cmp     x2, x9
-        b.ne    .Lg_e6trail
-        mov     x24, x0                         // prompt tokens
+2:      mov     x24, x0                         // prompt tokens
+        mov     x0, x2
+        add     x1, x19, x20
+        mov     w2, w21
+        bl      w_blocks
+        cbnz    w0, .Lg_e
         cbz     x24, .Lg_e9
         LADR    x9, g_m
         ldr     x25, [x9, #M_CTX]               // context
@@ -869,13 +1046,29 @@ w_generate:
         tbz     w21, #6, 3f                     // PROMPT: its ids, before anything else
         mov     w0, w24
         bl      w_prompt
-3:      // the prompt
+3:      LDRG    x0, w_gram_new
+        LADR    x9, w_gram
+        str     x0, [x9]
+        cbz     x0, 4f
+        bl      jg_notes                        // what the tools' schemas had to give up
+        mov     w2, #FR_NOTES
+        bl      w_told
+4:      // the prompt
         bl      now_ns
         mov     x26, x0
-        mov     x0, #0
-        mov     w1, w24
-        mov     w2, #0
+        mov     x0, x24
+        bl      keep_begin                      // so many of its tokens are in the caches already
+        mov     x23, x0
+41:     mov     x0, x23
+        mov     x1, x24
+        bl      keep_next                       // the rest in pieces, where a copy of a state is wanted
+        mov     w2, w23
+        sub     w1, w0, w23
+        mov     x23, x0
+        mov     x0, x2
         bl      w_prefill
+        cmp     x23, x24
+        b.lo    41b
         bl      now_ns
         sub     x0, x0, x26
         str     x0, [sp, #96]                   // prefill ns
@@ -894,9 +1087,11 @@ w_generate:
         str     w9, [sp, #104]                  // stop reason; [108]: w_poll's code
         mov     x28, #0                         // ids sent
         cbz     x27, .Lg_done
-        LADR    x9, g_temp
+        LADR    x9, opt_temp
         ldr     s0, [x9]
         fcmp    s0, #0.0
+        b.ne    .Lg_sampled
+        tst     w21, #(8 | 16 | 32)
         b.ne    .Lg_sampled
 
         // ---- greedy: argmax on the GPU, steps queued WINFLIGHT deep -------------
@@ -949,12 +1144,13 @@ w_generate:
         bl      ops_run
         b       .Lg_drain
 
-        // ---- sampled: one step at a time, the id written where the next reads it
+        // ---- sampled, and with LOGPROBS, a bias or a grammar: one step at a time, the
+        // id written where the next reads it
 .Lg_sampled:
         bl      prog_state
         str     x0, [sp, #112]
         mov     x21, #1                         // next step
-        bl      w_sample
+        bl      w_pick
         bl      .Lg_emit
         cbnz    w0, .Lg_done
 30:     cmp     x21, x27
@@ -970,7 +1166,7 @@ w_generate:
         bl      ops_end
         bl      ops_run
         add     x21, x21, #1
-        bl      w_sample
+        bl      w_pick
         bl      .Lg_emit
         cbnz    w0, .Lg_done
         b       30b
@@ -981,12 +1177,16 @@ w_generate:
         ldr     w0, [sp, #104]
         cmp     w0, #WS_NOT_FINITE
         b.eq    .Lg_e15
+        cmp     w0, #WS_FAILED
+        b.eq    .Lg_e16
         mov     w1, #0
         mov     w2, w24
         mov     w3, w28
         ldr     x4, [sp, #96]
         add     w6, w24, w28
         bl      w_done
+        sub     x0, x24, #1
+        bl      keep_end
         ldr     w0, [sp, #108]
         cbz     w0, .Lg_ret
         bl      w_after
@@ -1007,6 +1207,9 @@ w_generate:
         mov     w25, w0
         mov     w9, #WS_NOT_FINITE              // (never sent: ERROR in place of DONE)
         cmn     w0, #1
+        b.eq    2f
+        mov     w9, #WS_FAILED                  // (nor this)
+        cmn     w0, #2
         b.eq    2f
         bl      is_eos
         cbz     x0, 1f
@@ -1045,9 +1248,6 @@ w_generate:
 .Lg_e5flags:
         LADR    x1, s_flags
         b       .Lg_e5
-.Lg_e5unsup:
-        LADR    x1, s_unsup
-        b       .Lg_e5
 .Lg_e5reset:
         LADR    x1, s_reset
         b       .Lg_e5
@@ -1063,22 +1263,26 @@ w_generate:
 .Lg_e5nseg:
         LADR    x1, s_nseg
         b       .Lg_e5
+.Lg_e5many:
+        LADR    x1, s_topmany
+        b       .Lg_e5
 .Lg_e5topn:
         LADR    x1, s_topn
 .Lg_e5: mov     w0, #5
-        bl      w_err
-        b       .Lg_ret
-.Lg_e6trail:
-        mov     w0, #6
-        LADR    x1, s_trail
-        bl      w_err
+.Lg_e:  bl      w_err
         b       .Lg_ret
 .Lg_e15:
+        bl      keep_drop
         bl      prog_clear
         mov     w0, #WE_NOT_FINITE
         LADR    x1, s_nf
         bl      w_err
         b       .Lg_ret
+.Lg_e16:
+        bl      keep_drop
+        mov     w0, #WE_FAILED
+        LADR    x1, s_failed
+        b       .Lg_e
 .Lg_e9:
         mov     w0, #9
         LADR    x1, s_empty
@@ -1186,6 +1390,7 @@ w_score:
 
 5:      // run it. [104] start, [112] SCORED frames, [120] after the prefix,
         // [128] w_poll's code, [136] j, [144] m, d8 the candidate's sum
+        bl      keep_drop
         bl      now_ns
         str     x0, [sp, #104]
         str     xzr, [sp, #112]
@@ -1230,7 +1435,7 @@ w_score:
         bl      w_prefill
         add     x28, x28, x22
 8:      add     x22, x22, x26                   // base: prefix + own
-        bl      rs_prep
+        bl      w_lprep
         cbz     w0, .Ls_e15
         mov     x20, x23                        // every candidate's first token from this pass
 9:      cmp     x20, x25
@@ -1285,7 +1490,7 @@ w_score:
         sub     w2, w2, #1
         bl      w_prefill
         add     x28, x28, #1
-        bl      rs_prep
+        bl      w_lprep
         cbz     w0, .Ls_e15
         ldr     x9, [sp, #136]
         add     x9, x19, x9
@@ -1432,13 +1637,19 @@ s_flags:    .asciz "unknown flags"
 s_snap:     .asciz "no memory for the recurrent state"
 s_sflags:   .asciz "SCORE takes only the THINK flag"
 s_sres:     .asciz "reserved field not 0"
-s_unsup:    .asciz "logprobs, logit_bias and response_format are not supported by tie-metal"
 s_reset:    .asciz "a GENERATE without RESET (continuing a cached conversation) is not supported by tie-metal"
 s_max:      .asciz "max_tokens out of range (0..8192)"
 s_temp:     .asciz "temperature out of range (0..100)"
 s_topp:     .asciz "top_p out of range (0, 1]"
 s_nseg:     .asciz "segment count out of range (1..4096)"
 s_topn:     .asciz "top_n without LOGPROBS"
+s_topmany:  .asciz "top_n out of range (0..20)"
+s_nbias:    .asciz "logit bias entries out of range (1..1024)"
+s_bias:     .asciz "a logit bias out of range (-100..100)"
+s_block:    .asciz "a bias or grammar block outside the payload"
+s_gkind:    .asciz "unknown kind of grammar"
+s_nogram:   .asciz "no memory for the grammar"
+s_failed:   .asciz "the model has no usable token here"
 s_trail:    .asciz "bytes after the last segment"
 s_seg:      .asciz "a segment outside the payload"
 s_kind:     .asciz "unknown segment kind"
@@ -1460,11 +1671,6 @@ s_own:      .asciz "a later group without tokens of its own"
         .zerofill __DATA,__bss,g_shdr,8,3
         .zerofill __DATA,__bss,g_phdr,8,3
         .zerofill __DATA,__bss,g_pfd,8,3
-        .zerofill __DATA,__bss,g_probs,8,3
-        .zerofill __DATA,__bss,g_rng,8,3
-        .zerofill __DATA,__bss,g_temp,8,3
-        .zerofill __DATA,__bss,g_lmax,8,3
-        .zerofill __DATA,__bss,g_logz,8,3
         .zerofill __DATA,__bss,g_nmarks,8,3
         .zerofill __DATA,__bss,g_marks,(MAXMARKS * 8),3
         .zerofill __DATA,__bss,g_first,(MAXMARKS * 8),3

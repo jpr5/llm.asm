@@ -212,6 +212,7 @@ power_init:
 ; is now the stop signal; tried where the ACPI fixed buttons cannot be watched
 ; (Azure's FADT marks its buttons control-method devices)
 power_hv:
+%if WITH_AZURE
     sub     rsp, 8
     call    hv_detect
     test    rax, rax
@@ -225,8 +226,9 @@ power_hv:
     add     rsp, 8
     ret
 .no:
-    mov     eax, 1
     add     rsp, 8
+%endif
+    mov     eax, 1
     ret
 
 ; power_poll() -> rax = 1 once a stop has been requested. Looks at the
@@ -250,6 +252,7 @@ power_poll:
     jae     .hit
 .hv:
 %endif
+%if WITH_AZURE
     cmp     qword [rel g_power_kind], KIND_HV
     jne     .pm1
     call    hv_ic_poll                  ; 1: shutdown, 2: restart
@@ -257,6 +260,7 @@ power_poll:
     jz      .console
     lea     edi, [rax + WHY_HV_OFF - 1]
     jmp     .hit
+%endif
 .pm1:
     cmp     qword [rel g_power_kind], KIND_PM1
     jne     .console

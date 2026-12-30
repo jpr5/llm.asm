@@ -8,19 +8,23 @@
 #   files   both
 #   nv      the ARM64 engine for NVIDIA's driver against the model of it; qemu-aarch64 on x86-64
 # SECONDS: changes at random for that long too, for each file; what fails goes to the folder KEEP.
+# HOSTILE_GUARD= (empty): in short and without the guard, for a run that something else traces (scripts/ci/needed/reads.py):
+# two files of each kind, and every file of ours read that the whole run reads
 set -eu
 cd "$(dirname "$0")/../.."
+guard=${HOSTILE_GUARD-build/guard_run} most=1000
+[ -n "$guard" ] || { most=2; cat tests/hostile/* > /dev/null; }
 what=$1 s=${2:-0} seed=${3:-1} keep=${4:-build/fuzz-files}
 py=${PYTHON:-python3} d=build/hostile-gpu
 [ -f build/gguf/synth-y1-yarn.gguf ] || $py aarch64/tests/gen_gguf.py --out build/gguf
 hostile() { # OPTION ENGINE TABLE [OPTION]: the files on standard input, the largest first
-	xargs ls -S | xargs -P "${JOBS:-$(nproc)}" -I{} "$py" scripts/gpu/test_hostile_files.py "$1" "$2" \
-		--guard build/guard_run --seconds "$s" --seed "$seed" --keep "$keep" {} "$3" $4
+	xargs ls -S | tail -n $most | xargs -P "${JOBS:-$(nproc)}" -I{} "$py" scripts/gpu/test_hostile_files.py "$1" "$2" \
+		${guard:+--guard "$guard"} --seconds "$s" --seed "$seed" --keep "$keep" {} "$3" $4
 }
 null() {
 	sh scripts/gpu/null_linux.sh
-	$py gpu/vfio/embed_width_test.py build/gpu/vfio/null-linux/tie-gpu --guard build/guard_run
-	$py gpu/vfio/no_token_test.py build/gpu/vfio/null-linux/tie-gpu $d/synth-q35-g4.gguf --guard build/guard_run
+	$py gpu/vfio/embed_width_test.py build/gpu/vfio/null-linux/tie-gpu ${guard:+--guard "$guard"}
+	$py gpu/vfio/no_token_test.py build/gpu/vfio/null-linux/tie-gpu $d/synth-q35-g4.gguf ${guard:+--guard "$guard"}
 	sh scripts/gpu/test_ple_bounds.sh
 	$py aarch64/tests/gen_qwen4_gguf.py --out $d/qwen4
 	printf '%s\n' $d/synth-*.gguf $d/qwen4/synth-q3-udq4km.gguf build/gguf/synth-g4-mix.gguf build/gguf/synth-y1-yarn.gguf |

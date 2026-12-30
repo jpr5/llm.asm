@@ -141,10 +141,18 @@ nic_json:
         .section .data
         .balign 8
 nic_drivers:
+.if WITH_AWS
         .quad   ena_probe, ena_tx, ena_rx, ena_mac, s_ena_name, 0, 0
+.endif
+.if WITH_GCP
         .quad   gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, s_gvnic_name, gvnic_retry, gvnic_json
+.endif
+.if WITH_GCP || BM_VIRTIO
         .quad   virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac, s_virtio, 0, 0
+.endif
+.if WITH_AZURE
         .quad   netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac, s_netvsc, 0, 0
+.endif
         .quad   0
 // largest IP packet the network carries; a driver that learns a smaller one
 // from its device stores it here in probe (TCP derives its segment size)

@@ -173,6 +173,7 @@ gh_begin:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 ; ----------------------------------------------------------------------------
 ; gh_win(rdi = x, rsi = n, r12 = the layer's entry): gh_proj rows [z | xBC | dt] =

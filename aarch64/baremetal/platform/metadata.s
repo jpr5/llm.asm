@@ -25,7 +25,8 @@
 // serve without memory protection (md_allow, main.s); TIE_TCP_PEER_CONNS=N
 // and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.s),
 // TIE_WATCHDOG=N the watchdog (watchdog.s), TIE_ATTEST_OPEN=1 lets an image that
-// gives evidence give it without the token (http.s).
+// gives evidence give it without the token (http.s), TIE_PROMPT_CACHE=key or off
+// keeps prompts for fewer than LLM.CFG says (keep.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
 // machine (tcp.s only accepts connections): active open, the request in one
@@ -319,8 +320,11 @@ md_fetch:
         mov     w19, w0
         STG     wzr, g_md_why
         STG     wzr, g_md_status
+.if WITH_AWS
+.if WITH_AZURE || WITH_GCP
         cmp     w19, #C_AWS
         b.ne    .Lf_azure
+.endif
         // IMDSv2: a session token first; without one, IMDSv1 may still answer
         bl      rq_reset
         ADRL    x0, s_aws_put
@@ -363,10 +367,14 @@ md_fetch:
         bl      rq_s
         bl      md_get
         b       .Lf_plain
+.endif
 
 .Lf_azure:
+.if WITH_AZURE
+.if WITH_GCP
         cmp     w19, #C_AZURE
         b.ne    .Lf_gcp
+.endif
         bl      rq_reset
         ADRL    x0, s_az_get
         bl      rq_s
@@ -389,12 +397,15 @@ md_fetch:
 3:      mov     w9, #3                          // not base64
         STG     w9, g_md_why
         b       .Lf_fail
+.endif
 
 .Lf_gcp:
+.if WITH_GCP
         bl      rq_reset
         ADRL    x0, s_gcp_get
         bl      rq_s
         bl      md_get
+.endif
 .Lf_plain:
         cbz     x0, .Lf_fail
         cmp     x0, #404
@@ -1267,7 +1278,7 @@ md_line:
 // (1 if "1", else 2); the last such line of each counts, none leaves 0
 // (tcp.s, tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
 // g_md_wd_set (watchdog.s, wd_start), TIE_ATTEST_OPEN= g_md_attest_open (1 if "1",
-// else 2; http.s).
+// else 2; http.s), TIE_PROMPT_CACHE= g_md_keep (KEEP_*, or -1; keep.s).
 md_tcp:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
@@ -1309,6 +1320,14 @@ md_tcp:
         mov     x9, #1
 4:      STG     x9, g_md_attest_open
 5:      mov     x0, x19
+        mov     x1, x20
+        ADRL    x2, s_keep
+        mov     x3, #17
+        bl      md_line
+        cbz     x0, 6f
+        bl      keep_word
+        STG     x0, g_md_keep
+6:      mov     x0, x19
         mov     x1, x20
         ADRL    x2, s_wd
         mov     x3, #13
@@ -1424,6 +1443,7 @@ s_tcp_cap:      .ascii "TIE_TCP_PEER_CONNS="
 s_wd:           .ascii "TIE_WATCHDOG="
 s_tcp_off:      .ascii "TIE_ALLOW_UNPROTECTED_TCP="
 s_open:         .ascii "TIE_ATTEST_OPEN="
+s_keep:         .ascii "TIE_PROMPT_CACHE="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
 s_h_te:         .asciz "transfer-encoding:"
@@ -1457,7 +1477,8 @@ g_md_cloud:     .quad 0
         .global g_md_public
 g_md_public:    .quad 0                         // md_public: an IPv4 address, or 0
         .endif
-        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
+        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token, g_md_keep
+g_md_keep:      .quad 0                         // TIE_PROMPT_CACHE: KEEP_*, -1 none of the words, 0 no line (md_tcp)
 g_md_disk_token: .quad 0                        // not 0: LLM.CFG has a token= with something in it
 g_md_attest_open: .quad 0                       // TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        .quad 0                         // TIE_WATCHDOG (md_tcp)

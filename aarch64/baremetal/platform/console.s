@@ -41,9 +41,11 @@ con_init:
         ldrb    w9, [x19]
         cmp     w9, #'8'
         b.eq    2f
+.if BM_CLOUD == 0
         ldrb    w9, [x19, #1]
         cmp     w9, #'c'                        // pciserial
         b.eq    3f
+.endif
         mov     w13, #UART_PL011
         b       .Lset
 2:      mov     w13, #UART_8250_8
@@ -52,6 +54,7 @@ con_init:
         b.ne    .Lset
         mov     w13, #UART_8250_32
         b       .Lset
+.if BM_CLOUD == 0
 3:      // 16550 on a PCI card: I/O BAR inside the given I/O window; set 8N1
         mov     x20, x12
         mov     w0, #0x1B36
@@ -73,15 +76,20 @@ con_init:
         strb    w9, [x12, #3]                   // 8 data bits, 1 stop bit
         mov     w13, #UART_8250_8
         b       .Lset
+.endif
 .Lspcr: movz    w0, #0x5053
         movk    w0, #0x5243, lsl #16            // "SPCR"
         bl      acpi_find
         cbnz    x0, 0f
+.if WITH_AZURE == 0
+        b       9f
+.else
         bl      hv_detect                       // Hyper-V without an SPCR: its
         cbz     x0, 9f                          // first PL011 is at a fixed address
         ldr     x12, =0xEFFEC000
         mov     w13, #UART_PL011
         b       .Lhave
+.endif
 0:
         ldrb    w9, [x0, #36]                   // interface type
         ldrb    w10, [x0, #40]                  // address space: 0 = memory

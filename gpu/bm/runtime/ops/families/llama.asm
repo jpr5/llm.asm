@@ -17,6 +17,13 @@
 ; ============================================================================
 %include "opg.inc"
 
+; the q / k rows as the file has them, with RoPE on its pairs (flags 34): exact mode, and Metal, which reads the file in place
+%ifdef METAL
+%define FILE_ORDER 1
+%else
+%define FILE_ORDER EXACT
+%endif
+
 family llama 1
 arch llama
 tokenizer dense
@@ -45,19 +52,19 @@ u32 kvb    = 2 + 2 * EXACT
 
 context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
-tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  emb      "token_embd.weight"  types q4_k metal_too(q5_k) q6_k q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
 tensor  rfreqs   "rope_freqs.weight" optional  types f32  shape k=hd / 2
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
 ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32  shape k=dim
-ltensor wq       "blk.%d.attn_q.weight"  types q4_k q6_k q8_0 perm pairs hd=phd  shape k=dim m=qd
-ltensor wk       "blk.%d.attn_k.weight"  types q4_k q6_k q8_0 perm pairs hd=phd  shape k=dim m=kvd
-ltensor wv       "blk.%d.attn_v.weight"  types q4_k q6_k q8_0  shape k=dim m=kvd
-ltensor wo       "blk.%d.attn_output.weight"  types q4_k q6_k q8_0  shape k=qd m=dim
-ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q6_k q8_0  shape k=dim m=ff
-ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q6_k q8_0  shape k=dim m=ff
-ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q6_k q8_0  shape k=ff m=dim
+ltensor wq       "blk.%d.attn_q.weight"  types q4_k metal_too(q5_k) q6_k q8_0 perm pairs hd=phd  shape k=dim m=qd
+ltensor wk       "blk.%d.attn_k.weight"  types q4_k metal_too(q5_k) q6_k q8_0 perm pairs hd=phd  shape k=dim m=kvd
+ltensor wv       "blk.%d.attn_v.weight"  types q4_k metal_too(q5_k) q6_k q8_0  shape k=dim m=kvd
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k metal_too(q5_k) q6_k q8_0  shape k=qd m=dim
+ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k metal_too(q5_k) q6_k q8_0  shape k=dim m=ff
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k metal_too(q5_k) q6_k q8_0  shape k=dim m=ff
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k metal_too(q5_k) q6_k q8_0  shape k=ff m=dim
 tensor  out_norm "output_norm.weight"  types f32  shape k=dim
-tensor  head     "output.weight" optional  types q4_k q6_k q8_0  shape k=dim m=rows(emb)
+tensor  head     "output.weight" optional  types q4_k metal_too(q5_k) q6_k q8_0  shape k=dim m=rows(emb)
 
 ; what the kernels and the buffers below take
 check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
@@ -86,7 +93,7 @@ graph forward
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
     matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
     ; flags: FP16 KV (fast); exact: RoPE on the file's pairs
-    rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=EXACT ? 34 : 2
+    rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=FILE_ORDER ? 34 : 2
     attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
     matmul w=wo[L] in=att out=x add=1 m=dim k=qd
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim

@@ -85,6 +85,7 @@ MOE = ((14, 0, 1, 1, "k_x_rdots", 136, 0x400, 128, "a_xmr", "p_xmr", 1, 3),
        (9, 8, 0, 0, "k_x_ip_q80", 24, 0x2400, 256, "a_x35_ip", "p_x35_ip", 3, 1),
        (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_x_k256", 3, 3),
        (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_x35_mv", 3, 1),
+       (3, 8, 0x40, 1, "k_fx_q80", 244, 0x8000, 128, "a_xgw", "p_fx_mm_q", 3, 2),
        (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_x35_mm", 3, 2),
        (13, 8, 0x40, 0x40, "k_x_gr_q80", 88, 0x400, 128, "a_x35_glu1q8r", "p_x35_glu1", 3, 1),
        (13, 8, 0x40, 0x40, "k_x_gs_q80", 240, 0x12000, 256, "a_x35_glubq8s", "p_x35_glub", 3, 2))
@@ -335,7 +336,7 @@ def pack():
         if rel[r + 24] == "cv_bf16q":       # Gemma 4 E2B's and E4B's alone, which this engine has no rows for
             continue
         o.append("        .word   %d, %d, %d, %d, %d, %d\n        .quad   %s" % (*struct.unpack_from("<6I", table, r), rel[r + 24]))
-    o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
+    o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0], *cards(),
           '        .section .note.GNU-stack, "", %progbits']
     k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
@@ -343,11 +344,21 @@ def pack():
     for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc",
                  "mamba_args.inc", "nmoe_args.inc", "gemma_args.inc", "moe_fast_args.inc"):
         with open(os.path.join(PACK, name)) as f:
-            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_(?:x|fx)_\w+), *(\d+), *(\w+), *(\d+), *\w+, *0", f.read(), re.M):
+            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_(?:x|fx)_\w+|k_gm_tiles), *(\d+), *(\w+), *(\d+), *\w+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])
     k += ["// Their registers, shared memory and block"]
     k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]
     return "\n".join(o) + "\n", "\n".join(k) + "\n", image
+
+
+def cards():
+    """cards120: runtime/ops/cards120.inc's rows"""
+    with open(os.path.join(OPS, "cards120.inc")) as f:
+        rows = re.findall(r"^    dd (\d+), (\d+), (\w[\w |]*?) *(?:; (.*))?$", f.read(), re.M)
+    if not rows or rows[-1][:3] != ("0", "0", "0"):
+        raise SystemExit("gen.py: cards120.inc's rows don't end with zeros")
+    return ["// Blackwell's cards (cards120.inc): SMs, tokens of a mixture's prompt at once, CARD_*", "        .include \"ops.inc\"", "        .balign 4", "        .globl  cards120", "cards120:"] + [
+        "        .word   %s, %s, %s%s" % (*r[:3], "          // " + r[3] if r[3] else "") for r in rows]
 
 
 def program(name):

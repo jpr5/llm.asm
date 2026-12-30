@@ -126,7 +126,7 @@ numbers:
   - what: ARM64 vs x86-64, exact mode
     value: the same bytes, at 1, 5, 7 and 16 threads
     where: "AWS: Graviton3, AMD Zen 4, Sapphire Rapids; GitHub runners (synthetic files)"
-how: [terms, threads, tiers]
+how: [terms, threads, tools, tiers]
 licence:
   - Qwen3-Next-80B-A3B-Instruct is Apache-2.0 (Qwen team, Alibaba Cloud). The GGUF file is Unsloth's conversion, under the same licence.
   - TIE itself is MIT, and ships none of the weights.

@@ -887,9 +887,10 @@ kernel void kx_swiglu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     device const float *g = LDF(a.g) + (ulong)tg * a.ldg;
     device const float *u = LDF(a.u) + (ulong)tg * a.ldg;
     const uint nb = a.n / 32;
-    float hv[XS_MAXB];
+    for (uint b0 = 0; b0 < nb; b0 += 32 * XS_MAXB) {    // 16,384 values at a time: what a pass writes lies in what is read by then
+    float hv[XS_MAXB];                                  // (its codes always; the scales, at 4 to 5 n / 4 bytes, up to n = 52,416)
     for (uint k = 0; k < XS_MAXB; k++) {
-        const uint b = sg + 32 * k;
+        const uint b = b0 + sg + 32 * k;
         if (b < nb) {
             const float gv = g[32 * b + lane];
             const float e = cexp(-fabs(gv));
@@ -900,8 +901,10 @@ kernel void kx_swiglu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     threadgroup_barrier(mem_flags::mem_device);
     device uchar *y = A + a.h + (ulong)tg * a.ldh;
     for (uint k = 0; k < XS_MAXB; k++) {
-        const uint b = sg + 32 * k;
+        const uint b = b0 + sg + 32 * k;
         if (b < nb) quant32(hv[k], lane, (device char *)y + 32 * b, (device float *)(y + a.n) + b, (device float *)(y + a.n + a.n / 8) + b);
+    }
+    threadgroup_barrier(mem_flags::mem_device);
     }
 }
 
@@ -1822,9 +1825,9 @@ struct PSel {
 // wrong scores from the second chunk on, others in every run, though no two
 // threads share anything without a barrier. As vectors indexed by constants it
 // does not. models_test.py's *-long cases and tests/exact/drv/attn_stress.m look for it.
-template <int D, typename CT>
+template <int D, typename CT, typename PS>
 static INLINE void ychunk35(threadgroup float *s, threadgroup float *ms, threadgroup const float *q,
-                            device const CT *kc, uint t0, uint t1, float scale, uint tid, PSel ps) {
+                            device const CT *kc, uint t0, uint t1, float scale, uint tid, PS ps) {
     const uint n = t1 - t0;
     for (uint t = tid; t < n; t += D) {
         device const CT *k = kc + (ulong)ps.at(t0 + t) * D;
@@ -1887,9 +1890,9 @@ static INLINE void ychunk35(threadgroup float *s, threadgroup float *ms, threadg
 }
 // o of the chunk [t0, t1) of dim tid: fma over the positions ascending, the
 // weight fl(e_t r) made by every thread for itself
-template <int D, typename CT>
+template <int D, typename CT, typename PS>
 static INLINE float ychunk35_o(threadgroup const float *s, threadgroup const float *ms, device const CT *vc,
-                               uint t0, uint t1, uint tid, PSel ps) {
+                               uint t0, uint t1, uint tid, PS ps) {
     const uint n = t1 - t0;
     const float r = 1.0f / ms[1];
     bool lo = false;                                    // a sum in the subnormals' range: the chain again
@@ -2700,3 +2703,5 @@ kernel void xo_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
 }
 template [[host_name("xo_rope")]] kernel void xo_rope<64>(device const uchar *, device uchar *, constant XorArgs &, uint, ushort, ushort, ushort);
 template [[host_name("xo_attn")]] kernel void xo_attn<64>(device const uchar *, device uchar *, constant XoaArgs &, uint2, uint);
+
+#include "fam_exact.h"

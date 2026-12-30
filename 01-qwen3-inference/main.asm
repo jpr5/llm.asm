@@ -27,6 +27,7 @@ default rel
 ; ---- Worker mode (--worker): framed protocol on stdin/stdout ----
 %include "wproto.inc"
 %include "pickrec.inc"
+%include "guess.inc"
 ; the running request's record; worker slots: put together for each token
 ; (ws_pick), a grammar's arena by slot (w_gram_arenas)
 %define opt_temp            w_pick + PK_TEMP
@@ -88,12 +89,25 @@ default rel
 %define WD_MARK             3           ; POINT: the tokens up to a MARK
 %define WS_MARKS_SZ         (W_MAX_MARKS * 8)
 %define W_FEAT_SCORE_IN_SLOT 1          ; READY feature word: SCORE and POINT in a slot
+; What is kept of a prompt: the numbers that all engines have (keep_rules.inc)
+%macro KP_NOTE 0-1+
+%endmacro
+%macro KP_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "keep_rules.inc"
+%if KP_STEP % PREFILL_SLICE
+%error "KP_STEP isn't a multiple of PREFILL_SLICE"
+%endif
 %define WS_BIAS_SZ          (W_MAX_BIAS * 8)
 
 %ifndef FAST_Q8
 %define FAST_Q8 1
 %endif
 
+%ifdef QWEN35
+extern g_tpl_calls
+%endif
 extern g_ctx
 extern state_bytes, state_copy          ; shared/state.inc
 extern sys_openat_wr
@@ -120,6 +134,7 @@ extern parse_f32
 extern write_cstr
 extern g_mem_div
 extern g_mem_share
+extern g_mem_copies
 extern g_mem_low
 extern g_ctx_auto
 extern g_ctx_least
@@ -750,13 +765,41 @@ _start:
     lea     rsi, [rel flg_memshare]
     call    str_eq
     test    eax, eax
-    jz      .chk_least
+    jz      .chk_guess
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rdi, [r13 + rbx*8]
     call    parse_u64
     mov     [rel opt_mem_share], rax
+    jmp     .arg_next
+.chk_guess:
+    ; --guess off | auto | N: guess-ahead (guess_rows.inc): no, as many as pay, or always N (tests)
+    mov     rdi, r14
+    lea     rsi, [rel flg_guess]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_least
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     r14, [r13 + rbx*8]
+    mov     rdi, r14
+    lea     rsi, [rel gv_auto]
+    call    str_eq
+    test    eax, eax
+    mov     eax, GR_AUTO
+    jnz     .guess_set
+    mov     rdi, r14
+    call    parse_u64                   ; ("off" is 0)
+    cmp     rax, GR_ROWS - 1
+    jbe     .guess_set
+    mov     eax, GR_ROWS - 1
+.guess_set:
+%if WS_ON
+    mov     [rel gs_mode], eax
+    mov     dword [rel gr_asked], 1
+%endif
     jmp     .arg_next
 .chk_least:
     ; --ctx-least N: -c auto takes no fewer tokens, whatever the memory (the no-OS image)
@@ -971,6 +1014,11 @@ _start:
     cmp     rdx, 1
     cmovbe  rdx, rcx
     mov     [rel g_mem_share], rdx
+    xor     ecx, ecx                    ; copies of a running state (keep_state.inc)
+    cmp     dword [rel opt_slots], 0
+    mov     esi, KC_MAX
+    cmovne  ecx, esi
+    mov     [rel g_mem_copies], rcx
     imul    rax, rdx
     mov     [rel g_mem_div], rax
 
@@ -1244,6 +1292,7 @@ _start:
     jmp     .chat_loop
 
 .shutdown:
+    call    gr_say
     call    tp_shutdown
     call    model_free
     xor     edi, edi
@@ -1461,6 +1510,17 @@ worker_main:
 %if WS_ON
     call    ws_init
 %endif
+    cmp     dword [rel opt_slots], 0    ; a prompt's start can be kept where all that a token leaves
+    je      .keeps_done                 ; behind is its rows in the KV cache, and the front end asks
+    call    kc_init                     ; for the word that says so; for one sequence also from copies of
+    test    rax, rax                    ; a state (keep_state.inc)
+    js      .keeps_done
+    jz      .keeps
+    cmp     dword [rel w_nslots], 1
+    ja      .keeps_done
+.keeps:
+    mov     dword [rel kp_ok], W_FEAT_KEEPS
+.keeps_done:
 
     ; READY: {u32 version, vocab, max_seq, max_prompt, max_gen, eos1, eos2,
     ;         threads (as threads=), pool threads}
@@ -1515,6 +1575,9 @@ worker_main:
     mov     rax, [rbp + CTX_SAMPLE_N]
     mov     [rbx + 76], eax
     mov     rax, [rbp + CTX_TPL_THINK_NL]
+    mov     rcx, [rel g_tpl_calls]      ; (5: 2, and calls as Qwen3-Coder writes them)
+    lea     ecx, [rcx + rcx*2]
+    add     eax, ecx
     mov     [rbx + 80], eax
     mov     esi, 76
 .ready_tail:
@@ -1565,9 +1628,12 @@ worker_main:
     mov     eax, [rel w_nslots]
     mov     [rbx + 8 + rsi], eax
     add     esi, 4
-    cmp     eax, 1                      ; more than one: the feature word,
-    jbe     .ready_send                 ; SCORE and POINT run in a slot
-    mov     dword [rbx + 8 + rsi], W_FEAT_SCORE_IN_SLOT
+    xor     ecx, ecx                    ; the feature word, where it says something: more than
+    cmp     eax, 1                      ; one slot: SCORE and POINT run in a slot
+    seta    cl
+    or      ecx, [rel kp_ok]            ; prompts are kept
+    jz      .ready_send
+    mov     [rbx + 8 + rsi], ecx
     add     esi, 4
 .ready_send:
     call    w_send_tx
@@ -1674,8 +1740,24 @@ worker_main:
     cmp     r12d, W_REQ_FIXED
     jb      .err
     lea     rbx, [rel w_rx]
-    test    dword [rbx], ~(WF_RESET | WF_THINK | WF_SEED | WF_LOGPROBS | WF_BIAS | WF_GRAMMAR | WF_PROMPT)
+    mov     eax, [rbx]
+    test    eax, ~(WF_RESET | WF_THINK | WF_SEED | WF_LOGPROBS | WF_BIAS | WF_GRAMMAR | WF_PROMPT | WF_OWNER)
     jnz     .err
+    mov     dword [rel kp_own], 0
+    test    eax, WF_OWNER               ; off the end: what follows sees a payload without it
+    jz      .no_owner
+    cmp     dword [rel kp_ok], 0
+    je      .err
+    cmp     r12d, W_REQ_FIXED + W_OWNER
+    jb      .err
+    sub     r12, W_OWNER
+    and     dword [rbx], ~WF_OWNER
+    movdqu  xmm0, [rbx + r12]
+    movdqu  xmm1, [rbx + r12 + 16]
+    movdqu  [rel kp_who], xmm0
+    movdqu  [rel kp_who + 16], xmm1
+    mov     dword [rel kp_own], 1
+.no_owner:
     cmp     dword [rbx + 4], MAX_GEN_TOKENS
     ja      .err
     vmovss  xmm0, [rbx + 8]             ; temperature: 0 <= t <= 100
@@ -2042,9 +2124,30 @@ worker_main:
     mov     dword [rel w_stop], 0
     mov     dword [rel w_flags], 0
     mov     dword [rel w_exit], 0
+    mov     eax, [rel kp_own]           ; an owner's: it starts behind what is kept of its last one
+    mov     [rel kp_run], eax
+    xor     edi, edi
+    mov     rsi, r14
+    call    kp_begin
+    cmp     dword [rel kp_run], 0
+    je      .run
+    mov     [rel g_chat_pos], rax
+.run:
     mov     rdi, r14
     call    run_tokens
     mov     qword [rel w_gram], 0
+    cmp     dword [rel kp_run], 0
+    je      .w_done
+    mov     qword [rel g_chat_pos], 0
+    lea     rsi, [r14 - 1]              ; what was read of it, but for its last token
+    mov     rax, [rel w_n_prompt]
+    cmp     rax, rsi
+    cmovb   rsi, rax
+    xor     eax, eax
+    cmp     dword [rel w_stop], WS_NOT_FINITE
+    cmovae  rsi, rax                    ; (that or WS_FAILED: nothing)
+    xor     edi, edi
+    call    kp_end
 .w_done:
     mov     edi, WE_NOT_FINITE          ; ERROR in place of DONE
     cmp     dword [rel w_stop], WS_NOT_FINITE
@@ -2076,6 +2179,13 @@ worker_main:
     mov     [rbx + 44], eax
     mov     edi, WT_DONE
     mov     esi, 40
+    cmp     dword [rel kp_run], 0       ; its owner hears how much was there
+    je      .done_send
+    mov     rax, [rel kp_recs + KP_CACHED]
+    mov     [rbx + 48], eax
+    mov     esi, 44
+    mov     dword [rel kp_run], 0
+.done_send:
     call    w_send_tx
     mov     eax, [rel w_exit]
     test    eax, eax
@@ -2140,6 +2250,9 @@ worker_main:
     jmp     .loop
 .score_alone:
 %endif
+    mov     dword [rel kp_run], 0
+    xor     edi, edi                    ; its passes write over what is kept
+    call    kp_drop
     mov     dword [rel w_stop], 0
     mov     dword [rel w_flags], 0
     mov     dword [rel w_exit], 0
@@ -2189,6 +2302,9 @@ worker_main:
     jmp     .seg
 .spec_run:
     mov     dword [rel w_mode], 0
+    mov     dword [rel kp_run], 0
+    xor     edi, edi
+    call    kp_drop
     mov     rdi, r14
     call    run_spec
     mov     edi, eax
@@ -2266,6 +2382,8 @@ run_tokens:
     ; Multi-turn KV-cache bounds check (chat mode only)
     cmp     dword [rel opt_chat], 0
     je      .ctx_room_ok
+    cmp     dword [rel kp_run], 0       ; the whole prompt is here, its start in the cache too
+    jne     .ctx_room_ok
     mov     rax, [rel g_chat_pos]
     test    rax, rax
     jz      .ctx_room_ok
@@ -2280,11 +2398,29 @@ run_tokens:
     lea     rsi, [rel msg_ctx_full]
     call    write_cstr
 .ctx_room_ok:
-    mov     rax, [rbp + CTX_MAX_SEQ]
-    cmp     r12, rax
+    mov     r13, [rbp + CTX_MAX_SEQ]    ; the command line's prompt is cut to the context, and
+    cmp     r12, r13                    ; says so (a worker's is not longer)
     jbe     .prompt_len_ok
-    mov     r12, rax
+    mov     edi, 2
+    lea     rsi, [rel msg_cut_a]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r12
+    sub     rsi, r13
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel msg_cut_b]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r13
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel msg_nl_z]
+    call    write_cstr
+    mov     r12, r13
 .prompt_len_ok:
+    mov     rdi, r12
+    call    gr_start
 
     ; Print PROMPT_TOKENS if requested
     cmp     dword [rel opt_print_toks], 0
@@ -2315,6 +2451,8 @@ run_tokens:
     call    q8_prompt                   ; --fast-prompt: fast kernels while reading
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
     xor     ebx, ebx                    ; i = 0
+    cmp     dword [rel kp_run], 0       ; (or the first token that isn't there yet)
+    cmovne  rbx, r13
     mov     r14, [rbp + CTX_BUF_PROMPT]
     cmp     qword [rel opt_embed], 0
     jne     .embed_run
@@ -2335,6 +2473,8 @@ run_tokens:
     add     r13, r12                    ; pos = g_chat_pos + n_prompt
     jmp     .prefill_done
 .pf_slice:
+    mov     rdi, rbx
+    call    kc_at                       ; a copy of the state, if one is wanted here
     cmp     rbx, r12
     jae     .prefill_done
     call    w_poll_cancel
@@ -2541,11 +2681,12 @@ run_tokens:
     cmp     r13, [rbp + CTX_MAX_SEQ]
     jae     .stop_ctx
 
-    ; Forward pass for generated token at position r13
+    ; Forward pass for generated token at position r13 (or its scores, from a guess)
     mov     rdi, r14
     mov     rsi, r13
-    mov     edx, 1                      ; compute_logits = 1
-    call    transformer_forward
+    mov     rdx, rbx
+    sub     rdx, r15
+    call    gr_forward
     inc     r13
 
     call    pick_next_token
@@ -2567,6 +2708,7 @@ run_tokens:
 .decode_done_unfed:
     mov     dword [rsp], 1
 .decode_done:
+    call    gr_end
     mov     [rel w_next], r14           ; SPEC: the next token, not fed
     call    sys_clock_ns
     mov     [rel tm_decode_end], rax
@@ -2583,6 +2725,8 @@ run_tokens:
     ; In --chat mode, close assistant turn in KV-cache with <|im_end|> + \n
     cmp     dword [rel opt_chat], 0
     je      .after_kv_close
+    cmp     dword [rel kp_run], 0       ; (nothing goes on from here: the next request brings all of it)
+    jne     .after_kv_close
 
     cmp     dword [rsp], 0
     je      .close_eot
@@ -2795,6 +2939,7 @@ run_tokens:
     je      .not_finite_exit
     mov     dword [rel w_stop], WS_NOT_FINITE
 .drop:
+    call    gr_end
     xor     r13d, r13d
     mov     qword [rel g_chat_pos], 0
     jmp     .rt_worker_ret
@@ -4721,6 +4866,8 @@ rs_state_copy:
 .out:
     ret
 
+%include "keep.inc"                 ; kp_begin, kp_end, kp_drop: what a slot keeps of its last prompt
+
 %if WS_ON
 ; ============================================================================
 ; Worker slots (--slots N, 2..16): N requests side by side. A slot is a
@@ -4773,7 +4920,10 @@ ws_init:
     ; prompt buffer
     mov     r13, [rbx + CTX_VOCAB_SIZE]
     shl     r13, 2
-    imul    r13, r12
+    mov     eax, WS_MAX                 ; (guesses have rows too)
+    cmp     dword [rel gs_mode], 0
+    cmove   eax, r12d
+    imul    r13, rax
     add     r13, 63
     and     r13, -64                    ; logits rows
     mov     r14, [rbx + CTX_KV_MAX_BLOCKS]
@@ -4941,12 +5091,23 @@ ws_begin:
     mov     rax, [rel w_gram]
     mov     [rbx + SL_GRAM], rax
     mov     [rbx + SL_NPROMPT], r13
-    xor     eax, eax
+    mov     edi, r12d
+    mov     rsi, r13
+    call    kp_begin                    ; tokens that are there already: the same owner's
     mov     [rbx + SL_DONEP], rax
     mov     [rbx + SL_POS], rax
+    xor     eax, eax
     mov     [rbx + SL_NGEN], rax
     mov     [rbx + SL_HW], rax
     mov     [rbx + SL_FLAGS], eax
+    mov     edi, r12d
+    call    gr_ptr
+    mov     rdi, rax
+    mov     rsi, [rbx + SL_PROMPT]
+    mov     rdx, r13
+    lea     rcx, [rel g_ctx]
+    mov     rcx, [rcx + CTX_MAX_SEQ]
+    call    gs_begin
     call    sys_clock_ns
     mov     [rbx + SL_T0], rax
     mov     [rbx + SL_T1], rax
@@ -5073,7 +5234,7 @@ ws_after:
 ; void ws_finish(edi slot, esi stop reason): DONE for the slot (WS_NOT_FINITE,
 ; WS_FAILED: that ERROR in its place), the pages of
 ; the KV blocks it wrote given back (madvise MADV_DONTNEED: the next request
-; reads zeros), the slot free.
+; reads zeros), but for the prompt of one with an owner (kp_*), the slot free.
 ws_finish:
     push    rbx
     push    r12
@@ -5120,10 +5281,43 @@ ws_finish:
     lea     rcx, [rel g_ctx]
     mov     rax, [rcx + CTX_MAX_SEQ]
     mov     [r9 + 44], eax
-    mov     edi, WT_DONE
+    mov     edi, r12d                   ; its owner hears how much was there
+    call    kp_ptr
+    mov     rcx, [rax + KP_CACHED]
+    mov     [r9 + 48], ecx
     mov     esi, 40
+    cmp     dword [rax + KP_ON], 0
+    je      .send
+    mov     esi, 44
+.send:
+    mov     edi, WT_DONE
     call    w_send_tx
 .sent:
+    mov     edi, r12d
+    call    kp_ptr
+    cmp     dword [rax + KP_ON], 0
+    je      .all
+    mov     r14, [rbx + SL_NPROMPT]     ; kept: what was read of the prompt, but for its last token
+    dec     r14
+    cmp     r14, [rbx + SL_DONEP]
+    cmova   r14, [rbx + SL_DONEP]
+    xor     eax, eax
+    cmp     r13d, WS_NOT_FINITE
+    cmovae  r14, rax                    ; (that or WS_FAILED: nothing)
+    mov     rsi, [rbx + SL_POS]         ; the pages behind it given back, those that only guesses reached too
+    cmp     rsi, [rbx + SL_HW]
+    cmovb   rsi, [rbx + SL_HW]
+    add     rsi, KV_BLOCK_MASK
+    shr     rsi, KV_BLOCK_SHIFT
+    lea     rdx, [r14 + KV_BLOCK_MASK]
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rdi, [rbx + SL_KVTAB]
+    call    kv_discard
+    mov     edi, r12d
+    mov     rsi, r14
+    call    kp_end
+    jmp     .free
+.all:
     mov     rsi, [rbx + SL_POS]         ; blocks written: the highest
     cmp     rsi, [rbx + SL_HW]          ; position a SCORE / POINT reached
     jae     .blocks
@@ -5134,6 +5328,7 @@ ws_finish:
     mov     rdi, [rbx + SL_KVTAB]
     xor     edx, edx
     call    kv_discard
+.free:
     mov     dword [rbx + SL_STATE], 0
     dec     dword [rel w_active]
     add     rsp, 8
@@ -5199,6 +5394,8 @@ ws_dbegin:
     push    r13                         ; 3 pushes + ret = 32
     mov     r12d, edi
     mov     r13, rsi
+    call    kp_drop                     ; its passes write over what is kept
+    mov     edi, r12d
     call    ws_slot_ptr
     mov     rbx, rax
     mov     ecx, [rel w_nmarks]         ; the markers, out of w_marks (2 or more)
@@ -5711,7 +5908,10 @@ ws_step:
 .dc_done:
     test    r13, r13
     jz      .ret
-    cmp     r13, 1
+    mov     edi, r13d
+    call    gr_add                      ; with guesses, behind the slots' own rows
+    mov     r14d, eax
+    cmp     eax, 1
     jne     .batch
     mov     r12, [rel ws_rows]          ; one: the single-sequence pass
     mov     edi, r12d
@@ -5723,22 +5923,27 @@ ws_step:
     mov     rsi, [rbx + SL_POS]
     mov     edx, 1
     call    transformer_forward
+    call    gr_pass
     inc     qword [rbx + SL_POS]
     mov     edi, r12d
     call    ws_pick
     mov     edi, r12d
     mov     rsi, rax
     call    ws_after
+    mov     edi, r12d
+    xor     esi, esi
+    call    gr_more
     xor     edi, edi
     call    ws_kv_in
     jmp     .ret
 .batch:
     lea     rdi, [rel ws_tok]
     lea     rsi, [rel ws_pos]
-    mov     rdx, r13
+    mov     edx, r14d
     lea     rcx, [rel ws_kv]
     mov     r8, [rel ws_logits]
     call    transformer_decode_batch
+    call    gr_pass
     mov     r15, [rbp + CTX_BUF_LOGITS]
     xor     r14d, r14d
 .br:
@@ -5759,6 +5964,9 @@ ws_step:
     mov     edi, r12d
     mov     rsi, rax
     call    ws_after
+    mov     edi, r12d
+    mov     esi, r14d
+    call    gr_more
     inc     r14
     jmp     .br
 .br_done:
@@ -5773,6 +5981,8 @@ ws_step:
     pop     rbx
     ret
 %endif
+
+%include "guess_rows.inc"
 
 
 ; ============================================================================
@@ -6092,6 +6302,8 @@ flg_worker:     db "--worker", 0
 flg_slots:      db "--slots", 0
 flg_memshare:   db "--mem-share", 0
 flg_least:      db "--ctx-least", 0
+flg_guess:      db "--guess", 0
+gv_auto:        db "auto", 0
 flg_memany:     db "--no-mem-check", 0
 msg_memcap1:    db "[asm-llm] context: ", 0
 msg_memcap2:    db " tokens, what the memory available holds of the KV cache (asked for ", 0
@@ -6150,6 +6362,9 @@ msg_nl:         db 10
 msg_comma:      db ","
 msg_slash:      db "/", 0
 msg_ptoks:      db "PROMPT_TOKENS:", 0
+msg_cut_a:      db "[asm-llm] prompt too long: its last ", 0
+msg_cut_b:      db " tokens are left out, the context holds ", 0
+msg_nl_z:       db 10, 0
 msg_gtoks:      db "GEN_TOKENS:", 0
 msg_prefill:    db "[asm-llm] prefill: ", 0
 msg_decode:     db "[asm-llm] decode : ", 0
@@ -6214,6 +6429,7 @@ msg_usage:
     db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
     db "  --exact-q6           The same as --exact (kept for scripts)", 10
     db "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)", 10
+    db "  --guess off|auto|N   Guess-ahead: check tokens copied from the text beside the next one; same answer (default: auto)", 10
     db "  -h, --help           Show this help", 10, 0
 
 section .bss
@@ -6291,6 +6507,17 @@ w_pick:           resb PK_SIZE          ; the running request's record (pickrec.
 %if WS_ON
 w_gram_arenas:    resq WS_MAX           ; each slot's grammar arena (jgram.asm), made at its first
 %endif
+kp_ok:            resd 1                ; W_FEAT_KEEPS: this model's prompts can be kept
+kp_own:           resd 1                ; the GENERATE being read has an owner,
+kp_run:           resd 1                ; and the one that run_tokens runs
+alignb 8
+kc_bytes:         resq 1                ; one copy of a running state, 0: the model has none
+kc_mem:           resq 1                ; KC_MAX of them, once there is one
+kc_pos:           resq KC_MAX           ; the tokens each has seen, 0: free
+kc_want:          resq KC_MAX           ; where the running prompt wants them
+kc_on:            resq 1                ; not 0: the running request has an owner
+kp_who:           resb W_OWNER
+kp_recs:          resb WS_MAX * KP_SZ
 w_nmarks:         resd 1
 w_quote:          resd 1                ; a QUOTED segment's token, where its data end, and its next mark
 alignb 8

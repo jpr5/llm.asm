@@ -4,7 +4,9 @@
 ;
 ; An infinity or a NaN in a model file (a damaged one) has to end a request
 ; with "not finite" and no token (docs/EXACT.md, "Results that are not
-; finite"). In exact mode it reaches the logits, where the argmax finds it.
+; finite"). In exact mode most of them reach the logits, where the argmax finds
+; them; behind a sigmoid gate one doesn't, so there the gates' rows are looked
+; at (fin_gates).
 ; Fast mode's kernels make activation rows 8-bit, and there it is gone. No
 ; finite weight of a K-quant or an FP16 gives an infinity on the way: rows
 ; are normalized before every product. So the file's values are looked at
@@ -18,7 +20,7 @@
 ; A run then costs one compare. "No answer" is what the argmax's own finding
 ; looks like: token -1, and a NaN in the logits for whoever reads them.
 ;
-; Not looked at: exact mode's files (above), the metadata's numbers, and a
+; Not looked at: exact mode's other weights (above), the metadata's numbers, and a
 ; second GGUF (Qwen4's table: read by the host, per token).
 ; ============================================================================
 %define FIN_IDS         256
@@ -37,6 +39,20 @@ k_fin_emb:      db "token_embd.weight"
 K_FIN_EMB_LEN   equ $ - k_fin_emb
 k_fin_out:      db "output.weight"
 K_FIN_OUT_LEN   equ $ - k_fin_out
+; the ends of the names of the tensors that a sigmoid comes after: length, text (Qwen3.5's gate is in attn_q)
+%macro FIN_GATE 1
+    db %%e - %%t
+%%t: db %1
+%%e:
+%endmacro
+fin_gates:
+    FIN_GATE ".attn_gate.weight"
+    FIN_GATE ".attn_qkv_gate.weight"
+    FIN_GATE ".attn_q.weight"
+    FIN_GATE ".ssm_beta.weight"
+    FIN_GATE ".ssm_beta_alpha.weight"
+    FIN_GATE ".ffn_gate_inp_shexp.weight"
+    db 0
 s_fin:          db "ops: the model file is damaged: a value that is not finite in ", 0
 
 section .bss
@@ -46,7 +62,7 @@ fin_ids:        resd FIN_IDS
 fin_n:          resd 1                  ; ids in fin_ids
 fin_all:        resd 1                  ; 1: every request
 fin_hit:        resd 1                  ; 1: this sequence read such a weight
-fin_on:         resd 1                  ; 1: the upload looks (fast mode)
+fin_on:         resd 1                  ; the upload looks: 1 at every row (fast mode), 2 at the gates' (exact mode)
 
 section .text
 ; fin_init(): before the upload
@@ -55,10 +71,39 @@ fin_init:
     mov [rel fin_n],eax
     mov [rel fin_all],eax
     mov [rel fin_hit],eax
+    inc eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    setz al
+    jz .on
+    inc eax
+.on:
     mov [rel fin_on],eax
     ret
+
+; fin_gate(rbx = tensor record) -> ZF 0: it is one of fin_gates. Keeps rax, rsi, rdi
+fin_gate:
+    push rsi
+    push rdi
+    lea r8,[rel fin_gates]
+.g: movzx ecx,byte [r8]
+    test ecx,ecx
+    jz .r
+    inc r8
+    mov edx,[rbx+TR_NLEN]
+    cmp edx,ecx
+    jb .n
+    mov rsi,[rbx+TR_NAME]
+    add rsi,rdx
+    sub rsi,rcx
+    mov rdi,r8
+    add r8,rcx
+    repe cmpsb
+    jne .g
+    or ecx,1
+.r: pop rdi
+    pop rsi
+    ret
+.n: add r8,rcx
+    jmp .g
 
 ; fin_row(rsi = a row of the file, edi = type, rdx = cols) -> eax 1: every
 ; value is finite (or the type is none of the above), 0; keeps rsi
@@ -205,8 +250,12 @@ fin_row:
 ; row that is not finite; keeps every register but rax, rcx, rdx, r8 .. r11
 ; and xmm0 .. xmm3
 fin_up:
-    cmp dword [rel fin_on],0
-    je .r
+    cmp dword [rel fin_on],1
+    jb .r
+    je .look
+    call fin_gate
+    jz .r
+.look:
     push rdi
     push rsi
     push rax

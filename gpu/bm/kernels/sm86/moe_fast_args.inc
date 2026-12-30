@@ -1,8 +1,8 @@
 ; ============================================================================
 ; kernels/sm86/moe_fast_args.inc - when fast mode takes moe_fast.inc's kernels
 ; ============================================================================
-; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, a Qwen4, or a mixture of Qwen3.5's or 3.6's in fast mode, on an RTX PRO 4500 (82 SMs),
-; which has run them, or with the rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
+; fx_on() -> ZF clear: a gpt-oss file, a Gemma 4, a Qwen4, or a mixture of Qwen3.5's or 3.6's in fast mode, on a card that takes them
+; by itself (cards120.inc), or with the rows under test (TIE_FAST=t).  Not on a DGX Spark's GPU: this engine's launches there are those of gpu/arm64,
 ; which has a switch of its own.  Nor in confidential mode, where no card has run them.  FX_OFF (PACK_DEFS=-DFX_OFF): never, to compare.  Keeps the registers
 fx_on:
 %ifdef FX_OFF
@@ -18,7 +18,7 @@ fx_on:
     cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
     je .r
     cmp dword [rel g_arch_buf+4],'oss'
-    je .ran
+    je .oss
     cmp dword [rel g_arch_buf+4],'a4'   ; Gemma 4
     je .ran
     cmp dword [rel g_arch_buf+4],'4exp' ; Qwen4
@@ -29,8 +29,15 @@ fx_on:
     mov al,1
     test dword [rel ops_mode],PM_FTEST
     jnz .r
-    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
-    sete al
+    CARD CARD_EXPERTS
+    setnz al
+    jmp .r
+.oss:
+    mov al,1
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    CARD CARD_OSS
+    setnz al
 .r: test eax,eax
     pop rax
     ret
@@ -38,6 +45,9 @@ fx_on:
 ; fx_many(rbx = the call) -> the same, with FX_ROWS tokens or more: an RTX PRO 4500 read 100 tokens at once 5% slower
 ; with them than with exact mode's kernels, and 512 38% faster.  Experts in Q8_0, which no card has run: under test
 %define FX_ROWS 128
+; ... and Lightning's Q4_0 experts, 128 of them with 6 a token: 512 tokens leave the tiles of 64 mostly empty, and an RTX PRO 4500 read them 12%
+; more slowly than with exact mode's kernels.  Chunks of 2,048 it read 17% faster.  Nothing between was measured
+%define FX_ROWS_Q40 1536
 fx_many:
     cmp dword [rbx+OPA_ROWS],FX_ROWS
     jb .no
@@ -47,10 +57,19 @@ fx_many:
     je fx_on
     cmp dword [rbx+OPA_WT],WT_IQ4_XS
     je fx_on
+    cmp dword [rbx+OPA_WT],WT_Q4_0      ; Nemotron 3.5 Lightning's experts, where r8_mode takes its prompts in 8 bits
+    je .q40
     test dword [rel ops_mode],PM_FTEST
     jnz fx_on
 .no:
     cmp esp,esp
+    ret
+.q40:
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .no
+    cmp dword [rbx+OPA_ROWS],FX_ROWS_Q40
+    jb .no
+    test dword [rel ops_mode],PM_R8
     ret
 
 p_fx_mm_o:                              ; FX_ROWS tokens or more of rows of 64 k values
@@ -58,6 +77,21 @@ p_fx_mm_o:                              ; FX_ROWS tokens or more of rows of 64 k
     jz .no
     cmp dword [rdi+OPA_ROWS],FX_ROWS
     jae p_h_gs_o
+.no:
+    xor eax,eax
+    ret
+
+p_fx_mm_n:                              ; Nemotron's, where r8_mode takes its prompts in 8 bits
+    test dword [rel ops_mode],PM_R8
+    jz .no
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .no
+    cmp dword [rdi+OPA_ROWS],FX_ROWS
+    jb .no
+    call p_nh
+    test eax,eax
+    jnz p_h_gs
+    ret
 .no:
     xor eax,eax
     ret
@@ -130,10 +164,35 @@ a_fx_quant:                             ; k_x_quant's bank, a CTA for 4096 value
     GRID eax,r8w,1
     ret
 
+p_fx_norm_n:                            ; Nemotron's norm of a prompt, where p_fx_mm_n takes its matrix
+    test dword [rdi+OPA_K],31
+    jnz p_fx_mm_n.no
+    test dword [rel ops_mode],PM_R8
+    jz p_fx_mm_n.no
+    cmp dword [rel g_arch_buf],'nemo'
+    jne p_fx_mm_n.no
+    cmp dword [rdi+OPA_ROWS],FX_ROWS
+    jae p_nh
+    jmp p_fx_mm_n.no
+a_fx_norm:
+    call ctx_norm
+    call a_x_quant
+    mov rax,[rsi+NRA_W]
+    mov [rdi+0x190],rax
+    mov eax,[rsi+NRA_EPS]
+    mov [rdi+0x198],eax
+    mov eax,[rdx+OC_INV_DIM]
+    mov [rdi+0x19c],eax
+    mov eax,[rsi+OPA_ROWS]
+    GRID eax,1,1
+    ret
+
 ; x_fx_sum(rbx = the call) -> ZF clear: not this way; else rax = r15 = the launch of the experts' sum, or 0: no room
 x_fx_sum:
     call fx_many
     jz x_fx_glu.not
+    cmp dword [rbx+OPA_WT],WT_Q4_0
+    je x_fx_glu.not
     cmp dword [rbx+MOA_USED],4
     jne x_fx_glu.not
     QNEW k_fx_sum, 72, 0x400, 256, 0, 0

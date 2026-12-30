@@ -42,7 +42,7 @@ gen_fam_gguf = v.gen_fam_gguf
 import test_real_files  # noqa: E402
 sys.path.insert(0, os.path.join(v.ROOT, "tests", "exact"))
 B, G = v.B, os.path.join(v.B, "gpu")
-v.OPS, v.ELF = os.path.join(B, "tieops120"), os.path.join(G, "ops_sm120", "tops.elf")
+v.OPS, v.ELF = os.path.join(B, "tieops120"), v.linked("cut120")
 GPU = os.path.join(B, "tie-gpu120")
 SM86 = os.path.join("00-engine", "kernels", "sm86", "dense")
 SM70 = os.path.join("00-engine", "kernels", "sm70", "dense")

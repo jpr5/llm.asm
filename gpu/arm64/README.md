@@ -11,14 +11,13 @@ its probability as recorded.
 It reads mixtures of experts, too: gpt-oss (experts in MXFP4 or Q8_0, the rest in Q8_0) and
 Qwen3.5's and Qwen3.6's (experts in Q4_K, Q5_K and Q6_K), and Qwen4 (its experts' gates and
 ups in Q4_K or IQ4_XS), all in both modes.  An RTX PRO 4500 gave their recorded answers in exact mode,
-with the x86-64 engine and the same kernels.  No DGX Spark has run them yet: for this engine there are the
-tests below, on small files of their kinds.  Until a chip has its row for them in
+with the x86-64 engine and the same kernels, and so did a DGX Spark with this one, on December 28 and 29, 2026.  Until a chip has its row for them in
 [gpu/chips.tsv](../chips.tsv), they start only with `TIE_EXACT=t` in the environment, and in
 fast mode only with `TIE_FAST=t`.  The Spark's jobs (`gpu/spark`) set both.
 
 The same goes for three more, in both modes: Nemotron 3.5 Lightning 30B-A3B (its Q4_0 file), Nemotron 3
-Nano 4B (its Q4_K_M file) and Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M).  The RTX PRO 4500 ran them too, and no DGX Spark.  In fast
-mode their Q8_0 and Q5_0 matrices, the mixer and the experts stay on exact mode's kernels, whose products are of 8-bit
+Nano 4B (its Q4_K_M file) and Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M).  The RTX PRO 4500 ran them too, and a DGX Spark Gemma.  In fast
+mode the Nemotrons' Q8_0 and Q5_0 matrices, the mixer and the experts stay on exact mode's kernels, whose products are of 8-bit
 numbers already.
 
 Qwen4 is two files.  The second one, its n-gram table, is the program's last argument
@@ -90,17 +89,29 @@ multiplied one of those in 49 to 51 us in 16 bits and in 57 to 58 in 8.  But the
 gpt-oss's fast mode has programs of its own for a prompt's experts and Q8_0 matrices (`moe.s`,
 [what they are](../../docs/GPU-OPS.md#gpt-oss-prompts-on-blackwell)), since a Spark ran them on December 28, 2026.  563 is fast mode without them.
 
-4,096 more, so 4131 or 4147, is for Qwen's mixtures of experts, under test in both modes.  Their experts' matrices in Q5_K, Q6_K (down) and
-IQ4_XS (gate, up) become Q8_0 rows for a prompt, and the engine converts them again for every chunk.  With this it keeps them beside the
-model (`moe.s`, "Converted rows, kept"): the first prompt that reads a matrix converts all its experts, and later chunks only read
-them.  It keeps as many matrices as fit into the memory that is free after the model, 16 GiB aside, and says how much that is.  The answers are the same
-in exact mode, because the rows are the same.  No Spark has run it.
+**A mixture's prompt** goes through in chunks of up to 2,048 tokens and not of 512.  Of 512 tokens an expert of Qwen3.6's 256 gets 16 on average, and its
+tiles have room for 64.  With four times as many they are fuller, and its rows are read and converted once for all of them.  In fast mode the experts in Q4_K, Q5_K and
+IQ4_XS have programs of their own, as gpt-oss's have: Gemma 4 26B-A4B's (its dense Q8_0 matrices too), Qwen3.5-35B-A3B's, Qwen3.6-35B-A3B's and Qwen4's
+([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  A Spark ran both on December 29, 2026 (J25): Qwen3.6, Qwen4 and Gemma 4 with every
+recorded token and probability in exact mode, and fast mode's tokens were exact mode's.  gpt-oss, Lightning and Qwen4's fast mode stay at 512 tokens until a Spark has read them faster in longer
+ones: with 1,682 at once Qwen4's Q5_K matrix (12,288 x 2,048) went from 16.2 to 3.3 T products a second.
 
-8,192 more, so 8243, is fast mode with programs of its own for the experts of a prompt in Q4_K and Q5_K, as gpt-oss's: Gemma 4 26B-A4B's (its dense
-Q8_0 matrices too), Qwen3.5-35B-A3B's and Qwen3.6-35B-A3B's ([what they are](../../docs/GPU-OPS.md#experts-in-4-bits-on-blackwell)).  No Spark has run them.
+What is under test, one number each to add to HOW:
+
+| HOW | What | For |
+|---|---|---|
+| 64 | the newer attention of the dense files (`k_att256`), `k_fx_q80` for the Q8_0 matrices; Qwen4's Q5_K and Q6_K matrices in 8 bits.  The delta rule stays a token at a time: 32 at a time took 70 ms of a chunk of 1,671 tokens on a Spark, and one at a time 15 ms of 512 | Qwen's mixtures, fast mode |
+| 4,096 | the Q8_0 rows of the experts' Q5_K, Q6_K (down) and IQ4_XS (gate, up) matrices stay beside the model (`moe.s`, "Converted rows, kept"): the first prompt that reads a matrix converts all its experts, and later chunks only read them.  As many as fit into the memory that is free after the model, 16 GiB aside, and it says how much that is: 10,880 MiB with Qwen3.6 and 21,760 with Qwen4.  Fast mode reads Q5_K and IQ4_XS as they are and keeps the Q6_K ones alone, 816 MiB with Qwen3.6 | Qwen's mixtures |
+| 16,384 | chunks of 2,048 tokens for those that don't take them by themselves | gpt-oss, Lightning, Qwen4's fast mode |
+| 32,768 | fast mode's own programs for the experts for prompts of 16 to 127 tokens, too | every mixture that has them |
+
+The answers are the same in exact mode with all of them.
+
+What a card takes without HOW is its row in [cards120.inc](../bm/runtime/ops/cards120.inc), one table for this engine and the x86-64 one (`cards.s`).
+The kernels are the same for all cards.
 
 256 more, under test: the rows of a prompt's experts are fetched ahead into the GPU's L2 cache (`moe.s`).  For Nemotron in both modes, and
-with 8,192 for the programs above, so 8499.  No Spark has run it.
+for the programs above.  No Spark has run it.
 
 PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
 clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a

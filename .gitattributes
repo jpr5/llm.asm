@@ -1,0 +1,3 @@
+# Lists of one line each: when two branches add lines at the same place, both stay (scripts/check_tree.sh finds a row that is there twice)
+docs/TESTING.md merge=union
+scripts/image_parts*_all.tsv merge=union

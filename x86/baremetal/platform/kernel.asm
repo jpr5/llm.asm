@@ -416,6 +416,12 @@ isr_common:
     mov     edi, 70
     jmp     plat_exit
 
+; where a call ends to a part that this image was built without (scripts/nasm_split.py --cut)
+global tie_absent
+tie_absent:
+    lea     rdi, [rel s_absent]
+    jmp     plat_fatal
+
 ; plat_fatal(rdi = message): print and stop the machine.
 plat_fatal:
     and     rsp, -16
@@ -844,6 +850,7 @@ isr_table:
     dq      isr %+ i
 %assign i i + 1
 %endrep
+s_absent:       db "a part that this image was built without was called", 0
 s_no_mem:       db "no memory for the platform stack", 0
 align 8
 null_idt:       dw 0

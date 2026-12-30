@@ -433,6 +433,7 @@ power_init:
         b       .Lpi_ret
 
 .Lpi_scan:
+.if WITH_AZURE
         bl      hv_detect                       // Hyper-V: its shutdown channel
         cbz     x0, 29f
         bl      hv_ic_init
@@ -443,6 +444,7 @@ power_init:
         mov     x20, #KIND_HV
         mov     x22, #0
         b       .Lpi_arm
+.endif
 29:                                             // the DSDT, then every SSDT
         ldr     w0, =0x50434146                 // "FACP"
         bl      acpi_find
@@ -605,12 +607,14 @@ power_poll:
         STG     x0, g_power_last
         LDG     x10, g_power_base
         LDG     x9, g_power_kind
+.if WITH_AZURE
         cmp     x9, #KIND_HV
         b.ne    7f
         bl      hv_ic_poll                      // 1: shutdown, 2: restart
         cbz     x0, 3f
         add     w0, w0, #WHY_HV_OFF - 1
         b       21f
+.endif
 7:      cmp     x9, #KIND_GED
         b.ne    1f
         ldr     w11, [x10]                      // read clears

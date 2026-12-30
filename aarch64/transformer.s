@@ -60,6 +60,7 @@
         .global g_ctx_auto
         .global g_ctx_least
         .global g_mem_share
+        .global g_mem_copies
         .global g_prompt_cap
         .global g_gb_widen
         .global model_init
@@ -478,7 +479,8 @@ model_init:
 //   min(256, N). Gemma 4 (g_gm_on 1) isn't sized then.
 // - The longest (-c auto, g_ctx_auto): what fits in 3/4 of mem_avail() less
 //   CTX_SPARE, with a cache for each request that this model runs at once and
-//   the attention scratch of a prompt chunk counted too. The rest is for what
+//   the attention scratch of a prompt chunk and the copies of a running state
+//   (g_mem_copies) counted too. The rest is for what
 //   the engine still allocates, the server's answers and the others on the
 //   machine. Never less than CTX_PLAIN as far as -c CTX_PLAIN would have given
 //   it, nor than --ctx-least, whatever the memory. No more than that where a
@@ -602,8 +604,8 @@ one_at_a_time:
 
 // kv_fits(x0 = bytes, x1 = caches, x2 = 1: the attention scratch of a prompt chunk counts too) -> x0 =
 // the positions whose KV cache (K and V of every layer with one) fits, -1 for a model without one;
-// x1 = 1: the recurrent state (one an engine, g_mem_share engines) alone is more. That and what
-// Qwen4's indexer keeps come off first. x19 = g_ctx. Leaf; clobbers x3, x4, x9-x14.
+// x1 = 1: the recurrent state (one an engine, g_mem_share engines) alone is more. That, with x2 = 1
+// its g_mem_copies copies, and what Qwen4's indexer keeps come off first. x19 = g_ctx. Leaf; clobbers x3, x4, x9-x14.
         .type kv_fits, %function
 kv_fits:
         mov     x3, x1
@@ -627,7 +629,11 @@ kv_fits:
         madd    x9, x10, x11, x9
         cmp     x9, x0
         b.hi    7f
-        ADDR    x10, g_mem_share
+        cbz     x4, 1f                          // (-c auto: with the copies of it)
+        ADDR    x10, g_mem_copies
+        ldr     x10, [x10]
+        madd    x9, x9, x10, x9
+1:      ADDR    x10, g_mem_share
         ldr     x10, [x10]
         mul     x9, x9, x10
         subs    x0, x0, x9
@@ -920,6 +926,10 @@ ctx_alloc_arena:
         ldr     x10, [x10]
         cmp     x10, #0
         csel    x9, x9, xzr, eq
+        cbz     x9, 1f
+        ADDR    x10, g_kv_half
+        str     x9, [x10]
+1:
         ALLOC_BUF CTX_BUF_K_CACHE, x9
         ALLOC_BUF CTX_BUF_V_CACHE, x9
         ldr     x9, [x19, #CTX_BUF_K_CACHE]     // no zeros needed there: a position is written before
@@ -3298,16 +3308,75 @@ tfb_step:
         ret
         .size tfb_step, . - tfb_step
 
+// void tfb_rows(x0 tokens, x1 pos, x2 n, x3 m, x4 const u32 *src): tfb_step for n rows,
+// the first m on their slots, the others with the buffers of the slots behind and the
+// KV cache of slot src[row] (guess-ahead: src[row] < m)
+        .global tfb_rows
+        .type tfb_rows, %function
+tfb_rows:
+        cmp     x2, x3
+        b.eq    tfb_step
+        stp     x29, x30, [sp, #-(48 + 16 * TFB_MAX)]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x2
+        mov     x20, x3
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x11, x20, x10, x9
+        add     x12, sp, #48
+        mov     x13, x20
+1:
+        ldr     x14, [x11, #(CTX_BUF_K_CACHE - TFB_LO)]
+        ldr     x15, [x11, #(CTX_BUF_V_CACHE - TFB_LO)]
+        stp     x14, x15, [x12], #16
+        ldr     w14, [x4, x13, lsl #2]
+        madd    x15, x14, x10, x9
+        ldr     x14, [x15, #(CTX_BUF_K_CACHE - TFB_LO)]
+        ldr     x15, [x15, #(CTX_BUF_V_CACHE - TFB_LO)]
+        str     x14, [x11, #(CTX_BUF_K_CACHE - TFB_LO)]
+        str     x15, [x11, #(CTX_BUF_V_CACHE - TFB_LO)]
+        add     x11, x11, x10
+        add     x13, x13, #1
+        cmp     x13, x19
+        b.lo    1b
+        bl      tfb_step
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x11, x20, x10, x9
+        add     x12, sp, #48
+2:
+        ldp     x14, x15, [x12], #16
+        str     x14, [x11, #(CTX_BUF_K_CACHE - TFB_LO)]
+        str     x15, [x11, #(CTX_BUF_V_CACHE - TFB_LO)]
+        add     x11, x11, x10
+        add     x20, x20, #1
+        cmp     x20, x19
+        b.lo    2b
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #(48 + 16 * TFB_MAX)
+        ret
+        .size tfb_rows, . - tfb_rows
+
+// void tfb_logits(x0 row): the logits of a row of the last tfb_rows or tfb_verify (there
+// not row 0) are those that g_ctx has (leaf)
+        .global tfb_logits
+        .type tfb_logits, %function
+tfb_logits:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x0, x10, x9
+        ldr     x9, [x9, #(CTX_BUF_LOGITS - TFB_LO)]
+        ADDR    x10, g_ctx
+        str     x9, [x10, #CTX_BUF_LOGITS]
+        ret
+        .size tfb_logits, . - tfb_logits
+
         .type tfb_kv_release, %function
 tfb_kv_release:
+        ADDR    x9, g_kv_half
+        ldr     x10, [x9]                       // bytes of one cache
         ADDR    x9, g_ctx
-        ldr     x10, [x9, #CTX_N_FULL]
-        ldr     x11, [x9, #CTX_MAX_SEQ]
-        mul     x10, x10, x11
-        ldr     x11, [x9, #CTX_KV_DIM]
-        mul     x10, x10, x11
-        lsl     x10, x10, #2                    // bytes of one cache
-        KVHALF  x10, x15
         ldr     x12, [x9, #CTX_BUF_K_CACHE]
         ldr     x13, [x9, #CTX_BUF_V_CACHE]
         mov     x14, #2
@@ -3351,7 +3420,7 @@ tfb_copy:
 // with each token's final norm and LM head (the batched path's, each row
 // the 1-token kernel's) and Q4_K rows on the one-vector kernels (no q4kb),
 // so each token's logits are those of transformer_forward; ids[s] = the
-// greedy pick of token s's logits (argmax over the sampling limit).
+// greedy pick of token s's logits (argmax over the sampling limit). ids 1: no picks.
         .global tfb_prefill
         .global tfb_verify
         .type tfb_prefill, %function
@@ -3449,6 +3518,9 @@ tfb_verify:
         cbz     x10, 9f
         ldr     x0, [sp, #TP_Q4KB]
         bl      q4kb_hold
+        ldr     x10, [sp, #TP_IDS]
+        cmp     x10, #1
+        b.eq    9f
         mov     x21, #0                         // each token's greedy pick
 8:
         bl      .Ltp_logits
@@ -4547,6 +4619,11 @@ deltanet_heads_range:
         fdiv    d1, d1, d0
         fcvt    s1, d1
         CUT     s1
+        ldr     x9, [sp, #DH_MB]
+        add     x9, x9, #256
+        ldr     s0, [x9, x21, lsl #2]
+        fsub    s0, s0, s0                      // 0, or a NaN when b is not finite
+        fadd    s1, s1, s0
         str     s1, [sp, #DH_BETA]              // beta = sigmoid(b)
 
         ldr     x9, [x19, #CTX_LIN_HEADS]
@@ -7711,8 +7788,10 @@ g_slot_len:                                     // byte length of the 12 slots o
         .skip   192                             // then of a type 1 layer (0: slot not used)
 g_mem_div: .skip  8                          // ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_share: .skip 8                         // ctx_mem_cap: engines that share the memory (--mem-share)
+g_mem_copies: .skip 8                        // and the copies of its running state that each of them may keep
         .balign 8
 g_kv_raw: .skip 16                           // from, to: the bytes of the next mapping that need no zeros
+g_kv_half: .skip 8                           // bytes of a sequence's K cache (its V cache's are as many)
 g_ctx_auto: .skip 8                          // ctx_mem_cap: the longest context that the memory allows (-c auto)
 g_ctx_least: .skip 8                         // and at least so many tokens, whatever the memory (--ctx-least), or 0
 g_mem_low: .skip  8                          // ctx_mem_cap: the context asked for, when memory lowered it

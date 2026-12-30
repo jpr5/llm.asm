@@ -639,10 +639,14 @@ feed1:
 // free text, or one of its texts (st 1: a, b = those that fit so far, c =
 // how much of them is written); d = the tool chosen + 1
 st_state:
-        ldrb    w9, [x22, #N_FLAGS]
-        tbnz    w9, #0, .Lstep_ok
-        ldrh    w9, [x21, #F_ST]
-        cbnz    w9, 1f
+        ldrb    w10, [x22, #N_FLAGS]            // free text, once it isn't one of the
+        ldrh    w9, [x21, #F_ST]                // state's texts (st 2)
+        tbz     w10, #0, 2f
+        ldr     w10, [x22, #Q_NL]
+        cbz     w10, .Lstep_ok
+        cmp     w9, #2
+        b.eq    .Lstep_ok
+2:      cbnz    w9, 1f
         mov     w9, #1
         strh    w9, [x21, #F_ST]
         ldr     w10, [x22, #Q_NL]
@@ -653,7 +657,7 @@ st_state:
         ldr     w13, [x22, #Q_L]
         add     x13, x19, x13                   // the texts
         bl      narrow
-        b.eq    .Lstep_rej
+        b.eq    3f
         add     x12, x12, #1
         stp     w10, w15, [x21, #F_A]
         str     x12, [x21, #F_C]
@@ -673,6 +677,11 @@ st_state:
         bl      args_start
         cbz     x0, .Lstep_ok
         b       .Lstep_rej
+3:      ldrb    w9, [x22, #N_FLAGS]
+        tbz     w9, #0, .Lstep_rej
+        mov     w9, #2
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
 
 // narrow(x13 = texts (TX_OFF, TX_LEN ..., 16 bytes each), w10, w11 = from,
 // to: they have x12 bytes in common, w20 = the next) -> w10, w15 = from, to
@@ -1364,8 +1373,12 @@ between:
         cmp     w9, #1
         b.ne    1f
         ldrh    w9, [x19, #H_STACK + F_ST]
-        cbnz    w9, 1f
         ldr     w0, [x19, #H_STACK + F_NODE]
+        cbz     w9, 1f
+        add     x9, x19, x0
+        ldrb    w9, [x9, #N_FLAGS]              // (free text all the same)
+        tst     w9, #PS_FREE
+        csel    w0, w0, wzr, ne
 1:      ret
 
 // is_ctl(w0 = id) -> w0 = 1: a control token of the program. Leaf.
@@ -2420,10 +2433,11 @@ can_finish:
         b.ne    2f
 1:      mov     w0, #1
         ret
-3:      ldrh    w9, [x1, #F_ST]
-        cbnz    w9, 2f
+3:      ldrh    w10, [x1, #F_ST]
         ldrb    w9, [x0, #N_FLAGS]
-        tst     w9, #PS_END1 | PS_END2
+        cbz     w10, 4f
+        tbz     w9, #0, 2f
+4:      tst     w9, #PS_END1 | PS_END2
         b.ne    1b
 2:      mov     w0, #0
         ret
@@ -2498,6 +2512,10 @@ restore_level:
 
 // mmap_anon(x0 = bytes) -> x0 = zeroed memory or 0
 mmap_anon:
+        .ifdef  MACHO                           // a Mac: gpu/metal/cpuglue.s
+        mov     x1, #0
+        b       ld_alloc
+        .endif
         mov     x1, x0
         mov     x0, #0
         mov     x2, #3                          // PROT_READ | PROT_WRITE
@@ -3036,8 +3054,14 @@ jg_mask:
         bl      between                         // free text: every token that is text
         cbz     w0, .Lm_walk
         add     x9, x19, x0
-        ldrb    w9, [x9, #N_FLAGS]
-        tbz     w9, #0, .Lm_walk
+        ldrb    w10, [x9, #N_FLAGS]
+        tbz     w10, #0, .Lm_walk
+        ldr     w10, [x9, #Q_NL]
+        cbz     w10, 2f
+        ldrh    w10, [x19, #H_STACK + F_ST]     // (it may still be one of the state's texts)
+        cmp     w10, #2
+        b.ne    .Lm_walk
+2:
         ldr     x13, [x21, #G_ELIG]
         mov     x9, #0
 1:      ldr     x14, [x13, x9, lsl #3]
@@ -3414,6 +3438,9 @@ jg_accept:
         cbz     x0, 8f
         ldp     w9, w23, [x0, #TK_NEXT]         // and TK_START
         str     w9, [x19, #H_STACK + F_NODE]
+        strh    wzr, [x19, #H_STACK + F_ST]
+        str     xzr, [x19, #H_STACK + F_A]
+        str     xzr, [x19, #H_STACK + F_C]
         bl      ev_told
         cbz     w23, 7f
         bl      args_start
@@ -4678,7 +4705,6 @@ prog_compile:
         add     w13, w12, w13, lsl #4
         str     w13, [x25, #Q_T]
         cbz     w11, 8f
-        tbnz    w9, #0, .Lpg_bad
         add     x10, x19, x10
 6:      subs    w11, w11, #1                    // in order, none the start of the next
         b.eq    8f

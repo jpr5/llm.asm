@@ -238,6 +238,9 @@ def main():
                              mtypes=dict({e: T_Q4_K for e in exps}, **{"ffn_down_exps.weight": T_Q6_K,
                                                                       "ssm_in.weight": T_Q4_K}), **nx))
     files["good"].append(put("synth-n3-wide.gguf", E=320, used=10, ab=T_Q4_K, shg=G.T_F16, **nx))
+    # what READY says of the template (server/protocol.go): Qwen3-Coder-Next's calls are others
+    put("synth-n4-coder.gguf", shg=G.T_F16, **dict(nx, template=open(os.path.join(HERE, "qwen3codernext_chat_template.jinja"), "rb").read()))
+    files["ready"] = {"synth-n1.gguf": 2, "synth-n4-coder.gguf": 5}
     # qwen3moe (Qwen3-30B-A3B): the Qwen3 vocabulary and chat template, Qwen3 attention, experts only;
     # 128 experts as the real file, 8 per token
     qtpl = open(os.path.join(HERE, "qwen3_chat_template.jinja"), "rb").read()

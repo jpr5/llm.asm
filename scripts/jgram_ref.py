@@ -11,6 +11,7 @@ goes to the parent), or is refused. A token is allowed when every one of its
 bytes is accepted in turn. See docs/STRUCTURED.md.
 """
 
+import functools
 import sys
 
 # ---- limits (as the assembly) ----
@@ -1291,6 +1292,8 @@ def compile_doc(c, src, used=0):
 # a model family), the engine checks it.  In a state the model writes free text, or one of a few fixed texts, or a
 # control token that leads on.  A fixed text with a tool's name in it chooses the tool, and there or further on its
 # arguments start: a value of that tool's schema, after which the program goes on in the next state.
+# A state of free text may have fixed texts too.  What it begins with is one of them, or it is free text from the first byte on
+# that none of them has: so a model without a token for it can begin a call.
 #
 #   u32 version = 1, states, texts, tokens, values, string bytes, first state, 0
 #   states   {u32 flags, first text, texts, first token, tokens}
@@ -1456,7 +1459,7 @@ def compile_tools(src, toks):
         named.append((string(off, n), nxt, go))
     for i, st in enumerate(states):
         fl, l0, ln, t0, tn = struct.unpack_from("<5I", src, 32 + 20 * i)
-        if fl & ~0x307 or fl >> S_OUT > 2 or l0 > nl or ln > nl - l0 or t0 > nt or tn > nt - t0 or (fl & S_FREE and ln):
+        if fl & ~0x307 or fl >> S_OUT > 2 or l0 > nl or ln > nl - l0 or t0 > nt or tn > nt - t0:
             raise bad
         for a, b in zip(texts[l0:l0 + ln], texts[l0 + 1:l0 + ln]):
             if a[0] >= b[0] or b[0].startswith(a[0]):
@@ -1539,6 +1542,62 @@ O_TEXT, O_WHY = 1 << S_OUT, 2 << S_OUT
 ENDS = S_END1 | S_END2
 
 
+def form_json(tools, choice, parallel, think):
+    """form_qwen3 for a model without thoughts (Qwen2.5, Qwen3-Next, Granite 4.0 and 4.1): neither <think> nor its states"""
+    call, end = b"<tool_call>", b"</tool_call>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    go = (0, [], [(call, 1, 0)])
+    states = [go if forced else (S_FREE | ENDS | O_TEXT, [], [(call, 1, 0)] if choice != "none" else []),
+              (0, [(b'\n{"name": "' + tools[i][0] + b'", "arguments": ', 2, i, 1) for i in some], []),
+              (0, [(b"}\n", 3, None, 0)], []),
+              (0, [], [(end, 4, 0)]),
+              (ENDS, [(b"\n", 5, None, 0)] if parallel and type(choice) is str else [], []),
+              go]
+    return pack_program(states, [(x[1], x[2]) for x in tools], [end, call])
+
+
+def form_list(tools, choice, parallel, think, call=b"<|tool_call|>", tags=(b"<tool_call>",), lead=b"", tail=b"", end=None, why=False):
+    """A model that writes its calls as one list, [{"name": NAME, "arguments": {...}}, ...], which ends the answer: after the token
+    call, or after one of the texts tags if an answer begins with it.  lead, tail: what stands before and after the list; end: a token
+    after it; why: the model may think first, between <think> and </think>, and with think the prompt has left the thoughts open.
+    Granite 3.0 and 3.1 as it stands; Mistral, Phi-4-mini, and TIE's own form (server/toolcalls.go)"""
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    head = lambda i: b'{"name": "' + tools[i][0] + b'", "arguments": '
+    texts, toks = [(t, 1, None, 0) for t in tags] if choice != "none" else [], [(call, 1, 0)] if call and choice != "none" else []
+    start = 0 if forced else S_FREE | ENDS | O_TEXT
+    states = [(start, texts, toks),
+              (0, [(lead + b"[" + head(i), 2, i, 1) for i in some], []),
+              (0, [(b"}]" + tail, 3, None, 0)] + ([(b"}, " + head(i), 2, i, 1) for i in some] if parallel and type(choice) is str else []), []),
+              (0, [], [(end, 4, 0)]) if end else (ENDS, [], [])] + ([(ENDS, [], [])] if end else [])
+    more = [x for x in (call, end) if x]
+    if why:
+        n, t0, t1 = len(states), b"<think>", b"</think>"
+        thoughts = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, n, 0)])
+        states += [states[0], thoughts]
+        states[0] = thoughts if think else (start, texts, toks + [(t0, n + 1, 0)])
+        more += [t0, t1]
+    return pack_program(states, [(x[1], x[2]) for x in tools], more)
+
+
+form_mistral = functools.partial(form_list, call=b"[TOOL_CALLS]", tags=(), lead=b" ")
+form_phi = functools.partial(form_list, tags=(), end=b"<|/tool_call|>")
+form_own = functools.partial(form_list, call=None, tail=b"</tool_call>")
+form_r1 = functools.partial(form_list, call=None, tags=(b"<tool_call>", b"\n<tool_call>", b"\n\n<tool_call>"), tail=b"</tool_call>", why=True)
+
+
+def form_llama(tools, choice, parallel, think, tag=b"<|python_tag|>"):
+    """Llama 3.1 to 3.3: an answer that begins with {"name": "NAME", and goes on with "parameters": {...}} is a call, the only one.
+    Before it the token tag may stand"""
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    heads = [(b'{"name": "' + tools[i][0] + b'"', 1, i, 0) for i in some]
+    states = [(0 if forced else S_FREE | ENDS | O_TEXT, heads, [(tag, 4, 0)] if choice != "none" else []),
+              (0, [(b', "parameters": ', 2, None, 1)], []),
+              (0, [(b"}", 3, None, 0)], []),
+              (ENDS, [], []),
+              (0, heads, [])]
+    return pack_program(states, [(x[1], x[2]) for x in tools], [tag])
+
+
 def form_qwen3(tools, choice, parallel, think):
     """<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>, one or more, after text and thoughts"""
     call, end, t0, t1 = b"<tool_call>", b"</tool_call>", b"<think>", b"</think>"
@@ -1556,6 +1615,38 @@ def form_qwen3(tools, choice, parallel, think):
     if forced:
         states[0] = (0, [], [(t0, 6, 0)] if think else [(call, 1, 0)])
     return pack_program(states, [(x[1], x[2]) for x in tools], more)
+
+
+def form_inkling(tools, choice, parallel, think):
+    """Inkling 2: messages, each <|message_model|>HEAD TEXT<|end_message|>.  HEAD is <|content_thinking|>, <|content_text|>, or for a call
+    NAME<|content_invoke_tool_json|>, with {"name":NAME,"args":{...}} as the text.  After a call only more of them"""
+    model, text, why, end, invoke = b"<|message_model|>", b"<|content_text|>", b"<|content_thinking|>", b"<|end_message|>", b"<|content_invoke_tool_json|>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    # 0 a message begins, 1 its head, 2 thoughts, 3 a text, 4 a message has ended, 5 a call's end, 6 the next call's name, 7 after a
+    # call, 8 a call's tail; the calls' texts and the names follow
+    states = [(0, [], [(model, 1, 0)]), None, (S_FREE | O_WHY, [], [(end, 4, 0)]), (S_FREE | O_TEXT, [], [(end, 4, 0)]),
+              (0 if forced else ENDS, [], [(model, 1, 0)]), (0, [], [(end, 7, 0)]), None,
+              (ENDS, [], [(model, 6, 0)] if parallel and type(choice) is str else []), (0, [(b"}", 5, None, 0)], [])]
+    calls = {}
+    for i in some:
+        calls[tools[i][0]] = len(states)
+        states.append((0, [(b'{"name":"' + tools[i][0] + b'","args":', 8, i, 1)], []))
+
+    def names(at):
+        texts = []
+        for x in sorted(x for x in calls if x != at and x.startswith(at)):
+            if not texts or not x.startswith(texts[-1]):
+                texts.append(x)
+        out = []
+        for x in texts:
+            s = (0, names(x), [(invoke, calls[x], 0)])
+            if s not in states:
+                states.append(s)
+            out.append((x[len(at):], states.index(s), None, 0))
+        return out
+    first = names(b"")
+    states[1], states[6] = (0, first, [(why, 2, 0)] + ([] if forced else [(text, 3, 0)])), (0, first, [])
+    return pack_program(states, [(x[1], x[2]) for x in tools])
 
 
 def form_xml(tools, choice, parallel, think, family):
@@ -1968,7 +2059,7 @@ class Matcher:
             f.node = c or n.str
             return PUSH_REDO
         if k == K_STATE:
-            if n.flags & S_FREE:
+            if n.flags & S_FREE and (f.st == 2 or not n.lits):
                 return OK
             if f.st == 0:
                 f.st, f.a, f.b, f.c = 1, 0, len(n.lits), 0
@@ -1978,6 +2069,9 @@ class Matcher:
             j = i
             while j < hi and lits[j][0][p] == b:
                 j += 1
+            if i == j and n.flags & S_FREE:     # (free text it is)
+                f.st = 2
+                return OK
             if i == j:
                 return REJECT
             f.a, f.b, f.c = i, j, p + 1
@@ -2406,7 +2500,7 @@ class Matcher:
         f = self.stack[0]
         n = f.node
         if n.kind == K_STATE:
-            return f.st == 0 and (n.flags & (S_END1 | S_END2)) != 0
+            return (f.st == 0 or n.flags & S_FREE) and (n.flags & (S_END1 | S_END2)) != 0
         if n.kind == K_NUM:
             return num_can_end(n, f)
         if n.kind == K_LIT:
@@ -2448,7 +2542,7 @@ class Vocab:
 
 def between(m):
     """the state of a tools program, where a control token may come, or None"""
-    if m.prog and not m.dead and len(m.stack) == 1 and m.stack[0].st == 0:
+    if m.prog and not m.dead and len(m.stack) == 1 and (m.stack[0].st == 0 or m.stack[0].node.flags & S_FREE):
         return m.stack[0].node
     return None
 
@@ -2537,7 +2631,9 @@ def accept_token(m, voc, tid):
             if n is None or tid not in n.toks:
                 m.dead = True
                 return False
-            m.stack[0].node, start = n.toks[tid]
+            f = m.stack[0]
+            f.node, start = n.toks[tid]
+            f.st = f.a = f.b = f.c = 0
             told()
             if start:
                 if not m.arguments():

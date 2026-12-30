@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_prefix.py TIEOPS MODEL [--fast] [--copies] [--plant TIEOPS2 CASE].. [CASE..] -- a prompt that begins like what the cache
+"""test_prefix.py TIEOPS MODEL [--amd] [--fast] [--copies] [--plant TIEOPS2 CASE].. [CASE..] -- a prompt that begins like what the cache
 holds (gpu/bm/runtime/ops/prefix.inc): the logits after it, and after every token written behind it, are the bytes of a fresh
 start, and as many tokens were kept as the rules allow.
 
@@ -14,6 +14,8 @@ alone.
   %S:CASE     exact mode goes on from a multiple of S (TIE_STEP; 1 when it isn't said), a prompt's copy is taken at one
   @C:CASE     in chunks of C tokens (TIE_CHUNK)
   =T:CASE     T tokens are kept, not what the rule for models without rings says
+  --amd       TIEOPS has the gfx11 kernels and the emulator's end for a driver (scripts/gpu/ops_gfx11.sh, build/gpu/g11run/emuamd.o): its
+              launches run on the wave32 emulator as they come (gpu/bm/kernels/gfx11/tests/hw/cosim.py).  It writes real tokens, so K <= N
   --fast      fast mode: whole chunks are kept
   --copies    the model has a state that can't go back: a prompt goes on from a copy of it (gpu/bm/runtime/ops/copies.inc)
   --damaged   fast mode and a file whose row of one token's embedding has a NaN: a prompt that has the token in the part that is kept
@@ -31,6 +33,8 @@ import numpy as np
 
 TOP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 JOBS = os.environ.get("JOBS", "1")
+COSIM = [sys.executable, TOP + "/gpu/bm/kernels/gfx11/tests/hw/cosim.py", "--max-groups", "64", "--"]
+AMD = "--amd" in sys.argv
 
 
 def rows(model):
@@ -105,6 +109,13 @@ def parse(case, fast, none, vocab):
     return out, chunk, step, keep if kept is None else kept
 
 
+def said(z):
+    """logits that a head wrote"""
+    if not all(len(np.unique(x)) > 48 and np.isfinite(x).all() for x in z):       # (a head of a row a workgroup: 64 of them)
+        raise SystemExit("test_prefix: logits that nothing wrote, or that say nothing: %s" % [len(np.unique(x)) for x in z])
+    return z
+
+
 def run(tie, model, prompts, chunk, step, fast, d, made):
     """-> the tokens kept of each prompt, [logits of each answer token] of the last, the launches"""
     os.makedirs(d)
@@ -115,23 +126,25 @@ def run(tie, model, prompts, chunk, step, fast, d, made):
         args += [who + ":ids%d" % i, str(g)]
     with open(d + "/all", "w") as f:
         f.write(",".join(map(str, sorted({t for ids, _, _ in prompts for t in ids} | {0}))))
-    env = dict(os.environ, TIE_EXACT="0" if fast else os.environ.get("EXACT", "1"), **({"TIE_CHUNK": str(chunk)} if chunk else {}), **({"TIE_STEP": str(step)} if step != 128 else {}))
+    env = dict(os.environ, TIE_EXACT="0" if fast else os.environ.get("EXACT", "t" if AMD else "1"), **({"TIE_CHUNK": str(chunk)} if chunk else {}), **({"TIE_STEP": str(step)} if step != 128 else {}))
     env.setdefault("TIE_MAX_SEQ", "2048")
-    r = subprocess.run([tie, model, "again", *args], cwd=d, env=env, capture_output=True, text=True)
+    if AMD:
+        env["TIE_DUMP_LOGITS"] = d + "/z"
+    r = subprocess.run((COSIM if AMD else []) + [tie, model, "again", *args], cwd=d, env=env, capture_output=True, text=True)
     kept = [int(m[1]) for m in re.finditer(r"^AGAIN (\d+) of \d+: ", r.stdout, re.M)]
     if r.returncode or len(kept) != len(prompts):
         raise SystemExit("test_prefix: tieops failed:\n" + (r.stdout + r.stderr)[-600:])
-    n = sum(g for _, g, _ in prompts)
+    n, last = sum(g for _, g, _ in prompts), prompts[-1][1]
+    if AMD:                                                     # (one file, a token's logits after the other's)
+        z = list(np.fromfile(d + "/z", np.float32).reshape(n, -1)[n - last:, :256])
+        return kept, said(z), int(re.search(r"submits, (\d+) launches", r.stderr)[1])
     r = subprocess.run([sys.executable, TOP + "/scripts/gpu/xemu/replay.py", tie, d + "/trace.bin", "--head-ctas", "64", "--ids", d + "/all", "--made", made,
                         "--jobs", JOBS, "--stop-at-argmax", str(n), "--logits", d + "/z", "--no-noise"], capture_output=True, text=True)
     if r.returncode or "logits at" not in r.stdout:
         raise SystemExit("test_prefix: the replay failed:\n" + (r.stdout + r.stderr)[-600:])
-    last = prompts[-1][1]
     z = [np.fromfile(d + "/z" + ("" if i == n else ".%d" % i), np.float32)[:256] for i in range(n - last + 1, n + 1)]
-    if not all(len(np.unique(x)) > 48 and np.isfinite(x).all() for x in z):       # (a head of a row a workgroup: 64 of them)
-        raise SystemExit("test_prefix: logits that nothing wrote, or that say nothing: %s" % [len(np.unique(x)) for x in z])
     os.remove(d + "/trace.bin")
-    return kept, z, int(re.search(r"replay: (\d+) launches in", r.stdout)[1])
+    return kept, said(z), int(re.search(r"replay: (\d+) launches in", r.stdout)[1])
 
 
 def damaged(tie, model, d, plant):
@@ -171,6 +184,8 @@ def main():
         x = a.pop(0)
         if x == "--fast":
             fast = True
+        elif x == "--amd":
+            pass
         elif x == "--copies":
             none = True
         elif x == "--plant":

@@ -11,9 +11,10 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
 | gpt-oss | yes ([speeds](#gpt-oss-the-gptoss-program)) | yes |
+| Llama 3.x, Mistral v0.3, SmolLM2, Qwen2.5, Phi-4-mini | yes | yes |
+| Qwen3's mixture of experts (Qwen3-30B-A3B) | yes | yes |
 
-Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
-on Metal yet. Everything here marked measured was run on an M5 Max (40-core
+The other families do not run on Metal yet. Everything here marked measured was run on an M5 Max (40-core
 GPU, 128 GB), macOS 27.2.1, Xcode 27.3.
 
 ## The download
@@ -262,11 +263,25 @@ stdout, so TIE's Go server (`server/`) runs it as it runs `asm-llm`:
 `gpu/metal/worker.s`:
 
 - READY: 36 bytes, one slot; the server renders the Qwen3 template itself
-  and sends TOKENS and TEXT segments (CHAT works too).
+  and sends TOKENS and TEXT segments (CHAT works too). With `--slots`, 8 bytes more
+  for a model whose prompts it keeps.
+- What is kept of a prompt ([server/README.md](../server/README.md#the-next-message-of-a-chat)):
+  the CPU engine's own plan (`aarch64/keep.inc`, `shared/keep_rules.inc`; `gpu/metal/cpukeep.s`
+  has what the worker calls). The rows stay in the caches, and the next prompt of the same owner goes on from a multiple
+  of 128 tokens in exact mode and from the end of a whole chunk, 512 tokens, in fast mode, where another cut of the chunks gives
+  other bits. Qwen3 and gpt-oss can go back to any position. The other families have a state that has seen
+  every token, so they go on from copies of it (`aarch64/keep_state.inc`, over `prog_states`, which SCORE uses too):
+  the worker reads a prompt in pieces that end where a copy is wanted (`keep_next`).
+  `make test-keep-metal` compares it with prompts read whole, on this Mac's GPU, and `test-keep-metal-null` without one.
 - GENERATE with RESET: greedy runs as `--ids` does (the GPU's argmax feeds
   the next step, steps queued three deep) and sends each TOKEN as its step
   completes; with a temperature the CPU engine's `sample_top_p` picks from
   the logits where the GPU left them (shared memory), one step at a time.
+  So does a request with LOGPROBS, BIAS or GRAMMAR (`logprobs`,
+  `logit_bias`, `response_format`, `tools`): the pick, the mask and the
+  frames are the CPU engine's own code (`aarch64/pick.inc`, `logprobs.inc`,
+  `jgram.s`; `gpu/metal/cpupick.s`) on those logits, so in exact mode they
+  are its bytes.
   Stops at EOS, `max_tokens` or the context; CANCEL and end of input are
   polled between tokens, as the CPU engine does. With PROMPT the prompt's ids
   come back first, for [receipts](#receipts).
@@ -275,11 +290,10 @@ stdout, so TIE's Go server (`server/`) runs it as it runs `asm-llm`:
   further token; ln p as the CPU engine computes it (`rs_prep` / `rs_lp`:
   `softmax_avx2`, `argmax_f32`, `log_f64`), SCORED frames, DONE.
 - Refused with ERROR 5 and the reason (the server answers 400 "... is not
-  supported"): LOGPROBS, BIAS, GRAMMAR (logprobs, logit_bias,
-  response_format), POINT (embeddings, systemone), a GENERATE without RESET.
+  supported"): POINT (embeddings, systemone), a GENERATE without RESET.
 
-**The tokenizer is the CPU engine's own code.** `scripts/metal/macho.py`
-turns `aarch64/gguf.s`, `tokenizer.s`, `pretok.s`, `arch.s`, `math.s` and
+**The tokenizer and the grammars are the CPU engine's own code.** `scripts/metal/macho.py`
+turns `aarch64/gguf.s`, `tokenizer.s`, `pretok.s`, `arch.s`, `math.s`, `jgram.s` and
 their includes into Apple-assembler sources (`adrp`/`:lo12:` to
 `@PAGE`/`@PAGEOFF`, `.type`/`.size`/`.arch` dropped, `.rodata` to
 `__DATA,__const`, `.L` labels to Mach-O's `L`), and the build assembles and
@@ -299,7 +313,7 @@ darwin/arm64 from `server/`, Qwen3-4B Q4_K_M, `CTX_LEN=4096`):
 text), with thinking on, multi-turn with a system message, a 1,383-token
 prompt (three chunks), `max_tokens` reached (`length`), a prompt past the
 context (400 `context_length_exceeded`), a client that disconnects mid-stream
-(`cancelled`, no engine restart), logprobs refused (400); `/v1/decide` with a
+(`cancelled`, no engine restart), logprobs refused (400, as it was then); `/v1/decide` with a
 bool and a four-option question. The same SCORE frame on the CPU engine
 (`--fast`) gives scores within 0.3 of tie-metal's (-28.44 / -31.23 / -38.87
 against -28.69 / -31.36 / -38.70). `server/integration_worker_test.go`
@@ -480,7 +494,7 @@ The kernels:
 | MATMUL, a prompt | `kx_t_q4k`, `kx_t_q6k` (Q8_0 rows by the integer route), `kx_t_q80` (Q8_0, or Q4_K by the float route): 64 rows x 64 tokens, 8 simdgroups; four 32-blocks of the 64 rows (as int8) and their scale terms staged into threadgroup memory by all 256 threads under one barrier, then per block an int8 x int8 -> int32 `matmul2d` on the tensor units (exact: integer accumulation) and each element's chain step `F[j mod 4]` in one thread, in block order, with no barrier between blocks; each thread's (row, token) indices worked out once; Q4_K's `G` chains in a second pass, staged the same way |
 | ROPE_KV | `kx_rope`: q/k norm, RoPE from the tables, K and V to the f32 cache |
 | ATTENTION | `kx_attn` (`kx_attn2`, `kx_attn1` for two / one query heads a kv head): a threadgroup per (token, up to four query heads of one kv head), 128 threads a head; scores 32 (head, position) pairs a simdgroup, lane l running accumulator l of each with coalesced K reads, the 32-lane tree by a reduce-scatter over the tree's own xor pairs (8, 16, 4, 1, 2); softmax in the contract's order, `o` by fma over positions ascending, a thread per dim running all the group's heads (each V value read once for them); with more than one chunk of 512, each chunk's M and S first, then each chunk's `o` made again and merged in order; output to `FMT_Q8E` |
-| SWIGLU | `kx_swiglu`: the contract's SwiGLU, then `FMT_Q8E` over the gate's row |
+| SWIGLU | `kx_swiglu`: the contract's SwiGLU, then `FMT_Q8E` over the gate's row, 16,384 values at a time, up to 52,416 |
 | ARGMAX, LAST_ROW | fast mode's kernels (integer compares, a copy) |
 
 Integer totals are taken in float (every partial sum an integer below
@@ -642,6 +656,30 @@ a program that lists Q8_0 for its tensors (the shared one does not); it was
 run with such a copy, not committed. Not measured against llama.cpp (the
 machine's load stayed above 4).
 
+### A prompt in fast mode (Dec 29)
+
+These kernels went through a prompt row by row, and the gated attention made its scores one position at a time. Both now
+use the tensor units (`gpu/metal/delta.h`, `fam.h`); one written token and exact mode keep what is above, but for fast mode's
+attention:
+
+| piece | now |
+|---|---|
+| CONV_L2, 8 rows or more | `kd_conv`: a simdgroup per (128 channels, row) does the conv, silu and the L2 norm; q and k as half values, k's row right after q's. `kd_conv_st` then keeps the last three rows |
+| DELTA, 8 rows or more | `kd_delta`: blocks of 32 rows. Written out over a block, the rule is four matrix products and one short triangular solve (delta.h has the formulas) |
+| ROPE_KV, ATTENTION | `fam.h`'s kernels, which take q with its gate (`FM_QGATE`), for prompts and for one token |
+
+Against the kernels before, Qwen3.5-2B Q4_K_M, a text of 8 to 4,000 tokens, after it and after eight written ones: the
+same tokens, KL at most 1.4e-6. Speed, one round in turns with llama.cpp (build b13810, flash attention on, `-ub` 512 and
+2,048), at a load of 40 to 43, in tok/s:
+
+| reading | before | now | llama.cpp | with `-ub 2048` |
+|---|---:|---:|---:|---:|
+| 512 tokens | 6,000 | 9,186 | 5,980 to 8,558 | |
+| 2,048 | 3,850 | 8,167 | 6,872 to 8,137 | 6,921 to 8,227 |
+| 8,000 | 1,772 | 4,410 | 3,820 to 4,577 | 3,792 to 4,279 |
+
+(llama.cpp's lower figures are from the same round as TIE's, the higher ones from two rounds 20 minutes earlier.)
+
 ### Exact mode (Dec 19)
 
 The CPU engines' bytes for Qwen3.5 dense files. What exact mode adds:
@@ -713,6 +751,37 @@ them keeps the plain form. Checked (Dec 18, 11:20 pm, load 73 to 88, so not
 a speed measurement): Qwen3.5-35B-A3B Q4_K_M, a 57-token prompt, 16 greedy
 tokens equal llama.cpp Metal's; a 513-token prompt 4,200 / 4,407 ms before,
 1,122 / 1,167 ms after (same 4 tokens).
+
+### Faster experts (Dec 29)
+
+Against llama.cpp, Qwen3.5-35B-A3B was a quarter slower at reading and a fifth at writing. TIE_PROF gave the causes, and
+`gpu/metal/moe.h` has the repairs:
+
+| cause | now |
+|---|---|
+| one token: the router's 2 MB of F32 rows read by one core, 533 us a layer | gpt-oss's two launches (`k_moe_route_l`, `_k`) for every family; they leave the normed row as half values for the experts, the shared expert and the gate |
+| one token: the experts' rows went through a scalar loop | `ke_gu_*`, `ke_down_*`: the products' own inner loops (`mv_any`), four rows a simdgroup |
+| one token: `gate_add` left no sums of squares, so the next norm was a launch | it leaves them |
+| a prompt: the router row by row, 1,657 us a chunk of 512 | `ke_route`: 16 rows and 64 experts a product on the tensor units |
+| a prompt: tiles of 64 entries, of which most held a dozen | the product is 16, 32 or 64 entries wide, by what the tile holds |
+| a prompt: the map searched all entries once an expert | `ke_map`: a bit per (expert, row); the same order |
+
+One round in turns on the M5 Max at a load of 34 to 36, so not a quiet Mac; tok/s, and the GPU's energy for the test:
+
+| Qwen3.5-35B-A3B Q4_K_M | before | now | llama.cpp b13810 | with `-ub 2048` |
+|---|---:|---:|---:|---:|
+| reading 512 | 2,374 (23.5 J) | 3,025 (19.4 J) | 2,773 (21.2 J) | |
+| reading 2,048 | 1,346 (61.5 J) | 1,601 (48.1 J) | 1,513 (54.4 J) | 1,698 (45.7 J) |
+| writing 128 | 57.8 (50.7 J) | 95.5 (34.2 J) | 88.1 (34.5 J) | |
+
+Prompts of 200 to 700 tokens against exact mode: KL 1.8e-3 to 2.0e-2, before 2.1e-3 to 2.5e-2, the same first choices.
+
+Matrices of F32 rows, as Qwen3.6's files have for alpha and beta, run in fast mode through `k_mf32` (until December 29 it refused
+these files).
+
+Qwen3's own mixture (`qwen3moe.asm`, Qwen3-30B-A3B) runs with the same kernels, on Qwen3's attention. Built for Metal it names
+the scratch rows of the grouped form. Exact mode gives the contract's bytes on four small files (`models_test.py --metal`,
+`*qwen3-moe*`); fast mode was compared with exact mode on two of them; no published file was run yet.
 
 Checked (unsloth Qwen3.5-35B-A3B Q4_K_M, 22 GB, sha256 against Hugging Face,
 on the internal disk): the 16 greedy tokens of the 10-token prompt equal
@@ -908,6 +977,24 @@ And with small files of random weights:
 | the server in exact mode: the x86-64 engine's receipts replayed on Metal, chat prompts of 193 to 1,391 tokens (`test_receipt.sh`) | the same bytes |
 | fast mode against the family's float64 reference (`make test-metal-gptoss`): prompts of 1 to 300 tokens, then written ones | KL at most 4.2e-5 |
 
+## Llama, Qwen2.5 and Phi
+
+The shared programs `llama.asm`, `qwen2.asm` and `phi3.asm`, built for Metal (`-DMETAL`): there they take Q5_K rows (Phi's also
+Q8_0) and leave the q and k rows in the file's order, since nothing is copied, with RoPE on adjacent pairs where the file has pairs.
+
+One set of attention kernels serves them, `gpu/metal/fam.h` (exact mode: `fam_exact.h`), for heads of 32 to 512 values: biases,
+norms on q, k and v, RoPE on halves or pairs, on all of a head, a part or none, a sliding window whose cache is a ring. cos and
+sin come from the host's tables in both modes (`ropes.inc`: a file's own divisors and factor, shared with the ARM64 NVIDIA
+engine). A program is chosen by the architectures that it names (`fam.s`, `prog_find`).
+
+| check | result |
+|---|---|
+| exact mode against the contract's reference (`models_test.py --metal`: `llama-f32`, `llama3-freqs`, `qwen2`, `phi3`, `phi3-mix`), prompts of up to 1,100 tokens and four written ones | the same bytes |
+| fast mode against a float64 reference (`make test-metal-families`): seven small files, prompts of 1 to 700 tokens, then written ones | KL at most 1.8e-7 |
+| Llama-3.2-1B and Qwen2.5-0.5B, Q8_0, a question in each mode | right, the same tokens in both modes |
+
+Fast mode refuses a file whose matrices have rows that are no multiple of 64 values; exact mode takes it.
+
 ## Packaging
 
 `make metal-macos [MODEL=FILE.gguf [PLE=FILE.gguf] [LINK=1]]`
@@ -987,16 +1074,12 @@ s). Not checked: streaming, sampling with a seed, thinking on, tools,
 
 ## What is left
 
-1. **The worker's refusals:** logprobs and logit_bias (the logits are in
-   shared memory; the CPU engine's `w_emit_logprobs` and bias code can run
-   on them), structured output (the CPU engine's `jgram.s` through the same
-   Mach-O path), POINT, continuing a conversation without RESET, more than
-   one slot.
+1. **The worker's refusals:** POINT, continuing a conversation without RESET,
+   more than one slot.
 2. **Sampling** is the CPU engine's `sample_top_p`, one step at a time;
-   sampled decode does not queue steps on the GPU yet.
-3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
-   biases, other RoPE flags: new pack rows, no new runtime), and Qwen3's
-   mixture of experts.
+   sampled decode does not queue steps on the GPU yet, nor does an answer
+   with a grammar.
+3. **More families on the same ops:** Gemma 4, Nemotron, Muse Glimmer, Granite.
 4. **Stacking policy:** stacked gate | up cost Qwen3-0.6B decode 2%
    (599 vs 612 tok/s, under the lock, 1:51-1:59 am) and gained Qwen3-4B
    2%; single A/B runs the same night put the loss on gate | up (q | k

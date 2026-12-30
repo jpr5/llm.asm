@@ -14,15 +14,16 @@ import argparse
 import concurrent.futures as cf
 import datetime
 import hashlib
+import multiprocessing
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import eval_quant  # noqa: E402
 import gguf_ref  # noqa: E402
 
 PAIRS = [
@@ -79,6 +80,35 @@ def write(path, dirs, biases, margins, alpha, base, note, kind):
         f.write(out + b"".join(raw[l] for l in layers))
 
 
+def tokenize(exe, gguf, texts):
+    """The ids of every text, from one worker of the engine (aarch64/DESIGN.md, "Worker mode"): a large model is read once."""
+    p = subprocess.Popen([exe, "-m", gguf, "-c", "512", "--worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def frame():
+        size, _, kind, _ = struct.unpack("<IBBH", p.stdout.read(8))
+        return kind, p.stdout.read(size)
+    assert frame()[0] == 0x81  # READY
+    out = []
+    for t in texts:
+        b = t.encode()
+        body = struct.pack("<IIffQII", 1 | 64, 1, 0.0, 1.0, 0, 1, 0) + struct.pack("<II", 2, len(b)) + b  # RESET, PROMPT; one text
+        p.stdin.write(struct.pack("<IBBH", len(body), 1, 1, 0) + body)
+        p.stdin.flush()
+        ids = b""
+        while True:
+            kind, b = frame()
+            if kind == 0x89:
+                ids += b
+            elif kind == 0x83:
+                break
+            elif kind == 0x84:
+                sys.exit("the engine: %r" % b)
+        out.append(list(struct.unpack("<%dI" % (len(ids) // 4), ids)))
+    p.stdin.close()
+    p.wait()
+    return out
+
+
 def means(job):
     """The mean of the residual stream behind every layer, over a sentence's tokens but the first (it is like no other)."""
     path, ids = job
@@ -93,13 +123,12 @@ def means(job):
     return np.stack([got[l] for l in range(len(got))])
 
 
-def exact_means(job):
+EXACT = []  # exact mode's reference and the model in it, read once: the processes made after that share its memory
+
+
+def exact_means(sentences):
     """The same for several sentences from exact mode's reference, which takes one token at a time."""
-    path, sentences, lib = job
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../tests/exact/ref"))
-    import model as ref
-    ref.load(path=lib)
-    m, out = ref.Model(path, 0), []
+    (ref, m), out = EXACT, []
     for ids in sentences:
         got = {}
 
@@ -124,19 +153,20 @@ def main():
     ap.add_argument("--jobs", type=int, default=4)
     a = ap.parse_args()
     first, last = map(int, a.layers.split("-"))
-    ids = [eval_quant.tokenize(a.bin, a.gguf, s) for pair in PAIRS for s in pair]
+    ids = tokenize(a.bin, a.gguf, [s for pair in PAIRS for s in pair])
     kind = gguf_ref.ga.GGUF(a.gguf).kv["general.architecture"].decode()
-    with cf.ProcessPoolExecutor(a.jobs) as ex:
-        if kind == "qwen3":
+    if kind == "qwen3":
+        with cf.ProcessPoolExecutor(a.jobs) as ex:
             m = list(ex.map(means, [(a.gguf, i) for i in ids]))
-        else:
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../tests/exact/ref"))
-            import model as ref
-            with tempfile.TemporaryDirectory() as lib:
-                ref.load(build_dir=lib)
-                parts = [ids[i::a.jobs] for i in range(a.jobs)]
-                done = list(ex.map(exact_means, [(a.gguf, p, os.path.join(lib, "libexact_ref.so")) for p in parts if p]))
-            m = [done[i % a.jobs][i // a.jobs] for i in range(len(ids))]
+    else:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../tests/exact/ref"))
+        import model as ref
+        with tempfile.TemporaryDirectory() as lib:
+            ref.load(build_dir=lib)
+            EXACT[:] = ref, ref.Model(a.gguf, 0)
+            with cf.ProcessPoolExecutor(a.jobs, mp_context=multiprocessing.get_context("fork")) as ex:
+                done = list(ex.map(exact_means, [ids[i::a.jobs] for i in range(min(a.jobs, len(ids)))]))
+        m = [done[i % a.jobs][i // a.jobs] for i in range(len(ids))]
     m = np.stack(m).astype(np.float64)
     english = m[0::2].mean(axis=0)
     d = m[1::2].mean(axis=0) - english

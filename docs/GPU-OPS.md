@@ -1532,7 +1532,8 @@ Blackwell and Volta cards have no such passes and take one request at a time, wh
   state block of its own, `SL_BLOCK` bytes each from 0x400 on (`OPA_STATE`).  A request that writes takes the kernels for one token; RoPE and attention follow each other, so
   fast mode's fused kernel takes them.  A piece takes a chunk's.
 - The writers' own calls run side by side (`encoders/qmd3_side.inc`): a lane a request, each lane's launches a chain with a semaphore, and the channel goes on when all have
-  released theirs.  What such a kernel keeps in scratch memory until it is done is a part of its own for each lane.  `TIE_LANES=0` leaves them one after the other.
+  released theirs.  What such a kernel keeps in scratch memory until it is done is a part of its own for each lane.  Where an attention can need more than that (`sl_part_holds`, by the kernels' sums), the requests take turns at it, each with the whole scratch.  With real files they
+  do so all through exact mode (`sl_side_on`).  `TIE_LANES=0` leaves them one after the other.
 - The head runs once, on a row of each request that has a token to choose (`sl_head`).  Each token is then chosen on its own.
 - Matrix products take `exact_gemmf.inc`'s tiles of 64 matrix rows by 16 tokens, or by 8, for Q4_K, Q6_K and Q8_0: with so few tokens the time goes into reading the matrix, and a tile
   reads each weight once.  Fast mode takes them too, with exact mode's norm, SwiGLU and int8 rows (`ops_rows_x`).  So only attention is fast mode's own there, and what a request gets from the

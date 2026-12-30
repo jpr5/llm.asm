@@ -13,9 +13,10 @@ nothing chooses any here.
   --alone             a family that model.py doesn't have: only against the request alone (scripts/gpu/test_exact_prompts.sh
                       compares that one with the CPU engine)
   --bounds            every request at once and nothing else: no launch reads or writes outside what was allocated (TIEOPS is a
-                      trace of TRACE_GUARD=1).  SLOTS_CTX=N: the context; SLOTS_SHORT=N: replay.py's --short
+                      trace of TRACE_GUARD=1).  SLOTS_SHORT=N: replay.py's --short
   --fits PROGRAM      slots_fits.asm: a pass that has too many requests or rows, one request twice, or one past its context, is
                       refused before anything is written, and every other one is not
+  SLOTS_CTX=N         the context, also one longer than the file says
   CASE                START:PROMPT:TOKENS,..[@PIECE] a request each: the pass before which it comes, its prompt's length, the
                       tokens it reads after it; a prompt that comes while others write is read beside them, PIECE tokens
                       a pass (0, or none given: alone).  TIE_CHUNK as tieops reads it"""
@@ -40,6 +41,7 @@ BOUNDS = "--bounds" in sys.argv
 
 
 VOCAB = [150000]
+SIDE = [0]                                          # places of the last run where chains ran side by side
 
 
 def ids_of(k, n):
@@ -55,6 +57,21 @@ def vocab_of(model):
     kind, item, n = np.frombuffer(b, np.uint32, 2, i).tolist() + np.frombuffer(b, np.uint64, 1, i + 8).tolist()
     assert (kind, item) == (9, 8)
     return n
+
+
+def with_context(model, ctx, d):
+    """the model, or a copy in folder d whose file says that it has a context of ctx tokens: a generated one has 512, and the
+    engine takes no more than the file says"""
+    with open(model, "rb") as f:
+        b = bytearray(f.read())
+    i = b.index(b".context_length") + 15
+    assert b[i:i + 4] == b"\4\0\0\0"                    # a u32
+    if int.from_bytes(b[i + 4:i + 8], "little") >= ctx:
+        return model
+    b[i + 4:i + 8] = ctx.to_bytes(4, "little")
+    with open(d + "/model.gguf", "wb") as f:
+        f.write(b)
+    return d + "/model.gguf"
 
 
 def run(tie, model, reqs, d, made, fast, ctx, piece=0, turned=False, more={}, quiet=False, noise=True, whose="", kept=None):
@@ -90,6 +107,7 @@ def run(tie, model, reqs, d, made, fast, ctx, piece=0, turned=False, more={}, qu
     z = [np.fromfile(d + "/z" + ("" if n + 1 == len(said) else ".%d" % (n + 1)), np.float32)[:CTAS * 4] for n in range(len(said))]
     if not all(x.any() for x in z):
         raise SystemExit("test_slots: logits that nothing wrote")
+    SIDE[0] = int((re.findall(r"^replay: (\d+) times chains side by side", r.stdout, re.M) or [0])[0])
     if len(reqs) > 1 and not quiet:
         print("  " + re.search(r"^slots: (.*), in \d+ us(.*)$", r0.stderr, re.M).expand(r"\1\2"), flush=True)
     return dict(zip(said, z))
@@ -190,6 +208,7 @@ def main():
     VOCAB[0] = min(VOCAB[0], vocab_of(model))
     with tempfile.TemporaryDirectory() as tmp:
         made = tmp + "/made"
+        model = with_context(model, int(os.environ.get("SLOTS_CTX", 0)), tmp)
         for n, case in enumerate(a[2:] or CASES):
             reqs, (spec, _, piece) = [], case.partition("@")
             piece = int(piece or 0)
@@ -198,6 +217,7 @@ def main():
                 reqs.append((s, p, ids_of(16 * n + i, p + g)))
             ctx = int(os.environ.get("SLOTS_CTX", 0)) or max(256, 1 << max(len(r[2]) for r in reqs).bit_length())
             both = run(tie, model, reqs, "%s/%d" % (tmp, n), made, fast, ctx, piece)
+            print("%s: requests side by side at %d places" % (case[:60], SIDE[0]), flush=True)
             if BOUNDS:
                 print("%s: %s mode, a context of %d: %d requests, nothing outside the allocations" % (case[:60], "fast" if fast else "exact", ctx, len(reqs)), flush=True)
                 continue

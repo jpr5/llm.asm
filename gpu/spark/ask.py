@@ -60,6 +60,7 @@ number in it.
 
 Exit status: 0 every token is right, 1 not, 2 this can't run here.
 """
+import argparse
 import array
 import hashlib
 import heapq
@@ -331,8 +332,18 @@ def judge(questions, lines, rounds=ROUNDS):
     return worst
 
 
+def how(text):
+    """--how's number: bits that spark.inc names (HOW_*), and no others"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "spark.inc")) as f:
+        known = sum({int(n) for n in re.findall(r"^\s*\.equ\s+HOW_\w+,\s*(\d+)\b", f.read(), re.M) if bin(int(n)).count("1") == 1})
+    n = int(text)
+    if n < 0 or n & ~known:
+        raise argparse.ArgumentTypeError("%s has bits that spark.inc has no HOW_* for" % text)
+    return n
+
+
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(65536), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=how, metavar="N", help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 

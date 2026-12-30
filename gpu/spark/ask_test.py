@@ -4,6 +4,7 @@ recorded ones, and the job's verdicts, with the engine reading a file of
 Qwen3-4B's shape (its weights zeros) against the model of the driver and the GPU.
 The model runs no kernel: it only writes the tokens it is told to.  Needs what
 gpu/arm64/tests/engine_test.py needs, and 3 GB of disk while it runs."""
+import argparse
 import hashlib
 import json
 import math
@@ -317,6 +318,23 @@ def main():
     new = {names[l["at"]] for l in m[1].list}
     t.check("Qwen3.5-4B, --fast --how 243: every matrix of a prompt in 8 bits", rc == 0 and "fast mode, --how 243:" in out and
             {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128", "q35_k_delta_chunk_state"} <= new and not {n for n in new if "hmma_sm86" in n or "hmma_t" in n}, (new, out))
+    # --how: every number that the engine knows, those that a job names among them, and no other
+    ap = argparse.ArgumentParser(exit_on_error=False)
+    ask.options(ap)
+
+    def takes(n):
+        try:
+            return ap.parse_args(["--how", str(n)]).how == n
+        except argparse.ArgumentError:
+            return False
+    with open(ask.__file__) as f:
+        named = {int(n) for n in re.findall(r"--how\s+(\d+)", f.read())}
+    named |= {m | more for m in (ask.EXACT, ask.FAST) for more in (0, ask.ONE, ask.ONE | ask.LANES)} | {ask.together(ask.recorded(w)[0], x) for w in ("qwen4-35b-a3b-ud-iq4_xs", *REAL) for x in (False, True)}
+    t.check("--how: takes what its own words and the jobs name", len(named) > 10 and not [n for n in named if not takes(n)], [n for n in named if not takes(n)])
+    t.check("--how: refuses a bit that the engine has no name for", not takes(1 << 30) and not takes(-1))
+    for args in (["--how", str(ask.EXACT | ask.ONE | ask.LANES)], ["--fast", "--how", str(ask.FAST | ask.ONE | ask.LANES)]):
+        rc, out, _ = four(d, program, image, args=args, runs=2 if "--fast" in args else 1)
+        t.check("Qwen4, %s: the same" % " ".join(args), rc == 0 and (out.count("every token exact mode's") == 4 if "--fast" in args else out.count(": right") == 8), out)
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

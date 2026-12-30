@@ -60,5 +60,16 @@ TIE_CHUNK=40 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-t
 # (fast mode: the requests' attention side by side, on both sides of the 256th position, from where on gpt-oss's shares a head's positions out among CTAs:
 # no launch touches what one beside it wrote)
 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss.gguf" --fast --alone 0:254:4,0:257:3
+# (exact mode, a file whose attention needs almost all of a request's part of FMT_Q8E's scratch, 2,097,152 bytes, or a little more: Gemma 4 without a sliding
+# layer keeps 32,896 for each 512 tokens of context.  63 times that fits, and the requests run side by side; 64 times doesn't, and they take turns: nothing
+# touches what another wrote.  gpt-oss's take turns in any context of that size, as the real file's do)
+ag=$fam/synth-gm-ag.gguf
+[ -f "$ag" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only synth-gm-ag.gguf > /dev/null
+edge() { # FILE CONTEXT WANTED: a pattern for the line that says at how many places they ran side by side (0: they took turns everywhere)
+	SLOTS_CTX=$2 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$1" --alone 0:3:4,0:5:4,1:4:3 > "$out/edge.txt" 2>&1 &&
+		grep -q "side by side at $3 places" "$out/edge.txt" || { echo "test_slots.sh: $1, a context of $2"; cat "$out/edge.txt"; exit 1; }
+	echo "test_slots.sh: ${1##*/}, a context of $2: $(grep 'side by side at' "$out/edge.txt")"
+}
+edge "$ag" 32256 "[1-9][0-9]*"; edge "$ag" 32768 0; edge "$fam/synth-gptoss.gguf" 8192 0
 # (a pass of exactly as many launches as go out while the rest is recorded, qmd3.asm enc_split_at, some of them side by side: it runs once)
 TIE_LISTS=64 TIE_LANES=1 TIE_EXACT=t python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-trace" "$fam/synth-gptoss-q8.gguf" --alone 0:1:4,1:3:1,1:5:1@2

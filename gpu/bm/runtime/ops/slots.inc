@@ -123,6 +123,7 @@ sl_sig_dyn:     resd 1                  ; ops_dyn_n as it was recorded (0: none 
 sl_auto:        resd 1                  ; 1: nobody asked for a number
 sl_least:       resd 1                  ; what sl_floor said for several
 sl_kept:        resd 1                  ; passes that ran a graph again
+sl_turns:       resd 1                  ; 1: the calls held run one request after the other (sl_part_holds)
 
 section .text
 ; sl_card() -> ZF: this model on this GPU isn't in sl_ran
@@ -1041,6 +1042,7 @@ sl_flush:
     inc ebx
     cmp ebx,[rel sl_qn]
     jb .new
+    call sl_part_holds
     lea r13,[rel sl_opa]
     xor r12d,r12d                       ; request of the pass
 .seg:
@@ -1092,6 +1094,8 @@ sl_flush:
     xor eax,eax                         ; a writer's: beside the others'
     cmp dword [rel enc_side],0
     je .lane
+    cmp dword [rel sl_turns],0
+    jne .lane
     lea rcx,[rel sl_pkind]
     cmp dword [rcx+r12*4],0
     jne .lane
@@ -1872,6 +1876,67 @@ sl_side_off:
     mov rax,[rel ops_side_q8e+16]
     mov [rel ops_ctx+OC_Q8E_XSUM],rax
     pop rax
+.r: ret
+
+; sl_part_holds(): sl_turns: 1 where an attention among the calls held can need more of FMT_Q8E's int8 rows than a request's part
+; (ops_side_part): its requests run one after the other then, each with the whole of them.  One token's, by the kernels' sums, at most:
+;   exact mode: a CTA for up to 4 query heads and 512 positions of the cache writes 4 rows of a head's floats and a record of 32 bytes
+;               (exact_args.inc x_d_fits, p_x_att_c, heads_args.inc p_h_att_c; gemma_args.inc p_gm_att1: a head at a time, the same or less)
+;   fast mode:  its output as a row of FMT_Q8E, whose scales, 32 rows apart, take 4 bytes a value and have an eighth of the rows' bytes
+;               (gptoss_args.inc a_attn_fused_bw)
+; It goes by the call, and so by the layer: they can differ (Gemma 4's), and its shape is the same for every request
+sl_part_holds:
+    mov dword [rel sl_turns],0
+    cmp dword [rel enc_side],0
+    je .r
+    push rbx
+    xor ebx,ebx
+.call:
+    imul ecx,ebx,OPA_SIZE
+    lea rsi,[rel sl_q]
+    add rsi,rcx
+    cmp dword [rsi+OPA_OP],OP_ATTENTION
+    jne .n
+    mov ecx,[rsi+ATA_HDIM]
+    mov r8d,[rsi+ATA_NKV]
+    test ecx,ecx
+    jz .n
+    test r8d,r8d
+    jz .n
+    mov eax,[rsi+ATA_NH]
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .exact
+    imul rax,rcx
+    shl rax,5
+    jmp .cmp
+.exact:
+    lea r9d,[r8*4]                      ; the CTAs for 512 positions
+    lea eax,[rax+r9-1]
+    xor edx,edx
+    div r9d
+    imul r8d,eax
+    mov r9d,ecx
+    shl r9,4 + 7                        ; 512 positions of a KV head's cache, bytes
+    mov eax,[rsi+ATA_KVSTRIDE]
+    lea rax,[rax+r9-1]
+    xor edx,edx
+    div r9
+    imul rax,r8
+    shl ecx,4
+    add ecx,32
+    imul rax,rcx
+.cmp:
+    mov ecx,[rel ops_side_part]
+    cmp rax,rcx
+    ja .turns
+.n: inc ebx
+    cmp ebx,[rel sl_qn]
+    jb .call
+    pop rbx
+    ret
+.turns:
+    mov dword [rel sl_turns],1
+    pop rbx
 .r: ret
 
 ; sl_same() -> eax 1: g_pf is the pass at hand: the same requests write, in the same order, each

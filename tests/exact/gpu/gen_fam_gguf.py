@@ -92,6 +92,7 @@ CPU engine:
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
                       the experts' gate | up Q4_K, their down matrices Q5_1 (Q8_0 in 2); the rest as a4b.
                       A seed with which the CPU engine's --fast is at most 0.02 off (g8q too)
+  synth-gm-ag.gguf    (with --only) the same without a sliding layer: 16 heads of 512 on 2 KV heads in each
 
 The others: head dim 128 (h64: 64), FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
@@ -406,7 +407,7 @@ def build_gemma_moe(rng):
                     window=6, softcap=30.0, vocab=vocab, merges=merges, types=types)
 
 
-def build_gemma_ud(rng):
+def build_gemma_ud(rng, pattern=(1, 1, 0)):
     import gemma_test as gt
     import nemotron_test as nt
     gt.MORE_TYPES.update({nt.T_Q5_1: nt.q5_1_tensor})
@@ -415,7 +416,7 @@ def build_gemma_ud(rng):
     types["gu_exps"] = g.T_Q4_K
     for l, t in enumerate((nt.T_Q5_1, nt.T_Q5_1, g.T_Q8_0)):
         types["blk.%d.ffn_down_exps.weight" % l] = t
-    return gt.build(rng, dim=256, hidden=320, pattern=(1, 1, 0), heads=16, kvs=8, hds=256, kvg=2, hdg=512, moe=(16, 8, 192),
+    return gt.build(rng, dim=256, hidden=320, pattern=pattern, heads=16, kvs=8, hds=256, kvg=2, hdg=512, moe=(16, 8, 192),
                     window=6, softcap=30.0, vocab=vocab, merges=merges, types=types)
 
 
@@ -554,6 +555,7 @@ def main():
                        ("synth-gm-e2b.gguf", lambda r: build_gemma_ple(np.random.default_rng(13), dict(
                            (k, g.T_Q4_K) for k in ("emb", "q", "k", "v", "o", "gate", "up", "ple_emb")))),
                        ("synth-gm-a4b.gguf", build_gemma_moe), ("synth-gm-a4q.gguf", lambda r: build_gemma_ud(np.random.default_rng(134))),
+                       ("synth-gm-ag.gguf", lambda r: build_gemma_ud(np.random.default_rng(134), (0, 0, 0))),
                        ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
                        ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True)),
                        ("synth-mu-g16.gguf", lambda r: build_muse(r, 16, 1, {})),
@@ -562,7 +564,7 @@ def main():
                        ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-gm-ag.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

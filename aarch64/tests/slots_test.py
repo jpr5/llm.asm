@@ -21,7 +21,10 @@ ARM: any mode (--engine-args) and kernel (--kernel). x86: --kernel "" (the defau
 """
 import argparse, os, random, shlex, struct, subprocess, sys, tempfile, time, select
 
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gen_gguf, granite_test, nemotron_test
 from worker_test import (frame, generate_payload, score_payload, point_payload, seg_tokens, seg_text, seg_chat,
                          template_segments, mutate, T_GENERATE, T_CANCEL, T_SCORE, T_POINT, T_READY, T_TOKEN,
                          T_DONE, T_ERROR, T_LOGPROBS, T_SCORED, T_HIDDEN, S_EOS, S_MAX, S_CANCEL, S_SCORED,
@@ -287,14 +290,21 @@ def g_cancel(cfg):
 
 
 def g_unsupported(cfg):
-    # Qwen3.5 (DeltaNet) or Q4 models: one slot; READY still says so
+    # Qwen3.5 (DeltaNet), hybrids (one Mamba-2 state) or Q4 models: one slot; READY still says so
     models = [(os.path.join(cfg.models, "synth-q1-q4k.asmbin"), cfg.bin)]
     if cfg.q35_models:
         models.append((os.path.join(cfg.q35_models, "synth-q1-v3.asmbin"), cfg.q35_bin or cfg.bin))
+    d = tempfile.TemporaryDirectory()
+    for name, m in (("granite4h", granite_test), ("nemotron", nemotron_test)):
+        rng = np.random.default_rng(5)
+        vocab = gen_gguf.arch_vocabulary(rng, "granite", 4099) if m == granite_test else m.vocabulary(rng)
+        models.append((os.path.join(d.name, name + ".gguf"), cfg.bin))
+        with open(models[-1][0], "wb") as f:
+            f.write(m.build(rng, vocab=vocab))
     for model, binary in models:
         check(os.path.exists(model), "missing " + model)
         w = SlotWorker(cfg, model, 4, binary=binary)
-        check(len(w.ready) in (40, 80) and w.ready[-4:] == struct.pack("<I", 1), "%s: READY slots %r" % (model, w.ready[-4:]))
+        check(len(w.ready) in (40, 68, 80) and w.ready[-4:] == struct.pack("<I", 1), "%s: READY slots %r" % (model, w.ready[-4:]))
         w.gen(0, [seg_tokens([5, 6])], max_tokens=3)
         r = w.collect([0])[0]
         check(r.get("kind") == "done", "%s: request" % model)

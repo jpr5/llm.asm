@@ -26,8 +26,9 @@ TIE         a file of ask.py's, fast mode, then exact mode, where one of ask.py'
             prompts (ask.py, parts); exact mode has to write the same.  --write, with one of Qwen's
             mixtures: fast mode with a written token's newer programs, without and with two branches of a
             layer side by side, and exact mode with both, which has to write the same
-llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
-            pieces of 512 and of 2,048 tokens, of which the faster counts
+llama.cpp   the same file, llama-bench: every layer on the GPU, with flash attention and
+            without, pieces of 512 and of 2,048 tokens.  The fastest of the four counts for
+            each number, and which one that was stands below the table
 vLLM        with Qwen3-4B only: a checkpoint of its own, because its GGUF support is experimental and
             slow by its own word: Qwen/Qwen3-4B-AWQ, 4 bits like the file, whose
             size and SHA-256 are checked.  Prefix caching is off, or a prompt that
@@ -64,7 +65,7 @@ import look
 from look import note, say
 
 SIZES, WRITE, ROUNDS, CONTEXT = (512, 4096), 128, 6, 4608       # (the first round warms up)
-LIMITS = {"TIE": 240, "llama.cpp": 240, "vLLM": 900}             # seconds; llama-bench runs twice
+LIMITS = {"TIE": 240, "llama.cpp": 420, "vLLM": 900}             # seconds; llama-bench runs twice
 AWQ = {"file": "model.safetensors", "bytes": 2666027672, "sha256": "a7043493ebd993f5fea18794ad7b5b3e064a52023f392a7fcce7ce0984c341f0"}
 CACHE = 11 << 30                                # bytes for vLLM's keys and values: 16 requests of CONTEXT tokens and a little
 QUIET = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1"}
@@ -163,10 +164,10 @@ def tie(engine, path, folder, texts, how, long, fast=False):
 
 def llama(bench, path, *place):
     """llama-bench, twice: prompts, then writing after as many tokens as the prompts have.  place: where it puts what"""
-    every = [bench, "-m", path, "-ngl", "99", "-fa", "1", "-r", str(ROUNDS - 1), "-o", "json", *place]
-    out, what = {}, ""
+    every = [bench, "-m", path, "-ngl", "99", "-fa", "0,1", "-r", str(ROUNDS - 1), "-o", "json", *place]
+    out, best, what = {}, {}, ""
     for more in (["-p", ",".join(map(str, SIZES)), "-n", "0", "-ub", "512,2048"],
-                 ["-p", "0", "-n", str(WRITE), "-d", ",".join(map(str, SIZES)), "-ub", "2048"]):
+                 ["-p", "0", "-n", str(WRITE), "-d", ",".join(map(str, SIZES)), "-ub", "512,2048"]):
         note("  llama-bench " + " ".join(every[3:] + more))
         text = outside(every + more, LIMITS["llama.cpp"])
         if text is None:
@@ -179,11 +180,12 @@ def llama(bench, path, *place):
         for r in rows:
             speed = statistics.median(r["samples_ts"]) if r.get("samples_ts") else r["avg_ts"]
             key = ("read", r["n_prompt"]) if r["n_prompt"] else ("write", r.get("n_depth", 0))
-            note("  %s %d, pieces of %s: %.1f tokens/s" % (*key, r.get("n_ubatch"), speed))
+            how = "-fa %d -ub %s" % (int(r.get("flash_attn", 1)), r.get("n_ubatch"))
+            note("  %s %d, %s: %.1f tokens/s" % (*key, how, speed))
             if key[1] in SIZES and speed > out.get(key, 0):
-                out[key] = speed
+                out[key], best[key] = speed, how
             what = "b%s (%s), %s" % (r.get("build_number"), str(r.get("build_commit"))[:12], r.get("backends", "?"))
-    return out, what
+    return out, what + ", -ngl 99" + "".join(" " + x for x in place) + ", the fastest of -fa 0 and 1 with -ub 512 and 2048", "; ".join("%s %d: %s" % (*k, best[k]) for k in sorted(best))
 
 
 def docker(*words):
@@ -337,7 +339,7 @@ def play(folder, path, a):
                                                                   # (Qwen4's table in the CPU's part: how it ran on other cards)
                                                                   ("ple" in model and alone() and llama(a.llama_bench, path, "-ot", "per_layer_token_embd=CPU")))),
              ("vLLM", "its own checkpoint", (a.vllm or a.vllm_image) and (lambda: vllm(a, folder, texts)))]
-    exact = []
+    exact, settings = [], ""
     for name, words, part in parts:
         say("")
         if not part:
@@ -357,6 +359,8 @@ def play(folder, path, a):
         if got:
             say("  " + got[1])
             table.append((name + (" " + got[1].split()[0] if name == "llama.cpp" else ""), got[0]))
+            if name == "llama.cpp":
+                settings = got[2]
     say("")
     say("tokens/s, one request, the median of %d" % (ROUNDS - 1))
     more = "{:,}".format(SIZES[1])
@@ -364,6 +368,8 @@ def play(folder, path, a):
     for name, got in table:
         say("%-17s" % name + "".join("%*s" % (w, "%.*f" % (k[0] == "write", got[k]) if k in got else "-") for w, k in (
             (12, ("read", 512)), (12, ("read", SIZES[1])), (16, ("write", 512)), (16, ("write", SIZES[1])))))
+    if settings:
+        say("llama.cpp's fastest: " + settings)
     many = next((got["many", 512] for _, got in table if ("many", 512) in got), None)
     if many:
         say("vLLM, 16 requests at once, 512 tokens read each: %.0f tokens/s written in all; TIE and llama-bench: not measured" % many)

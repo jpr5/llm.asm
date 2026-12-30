@@ -26,8 +26,8 @@ with open("%s/asked", "a") as f:
     f.write(" ".join(a) + "\\n")
 v = lambda k: [int(x) for x in a[a.index(k) + 1].split(",")]
 rows = [{"n_prompt": p, "n_gen": n, "n_depth": d, "n_ubatch": u, "avg_ts": 1.0, "build_number": 9000, "build_commit": "abcdef0123456789",
-         "backends": "CUDA", "samples_ts": [p / 2 + u / 10 + n / 4 - d / 1000 + k for k in (-3, 0, 90)], "model_filename": a[1]}
-        for p in v("-p") for n in v("-n") for u in v("-ub") for d in (v("-d") if "-d" in a else [0])]
+         "backends": "CUDA", "samples_ts": [p / 2 + u / 10 + n / 4 - d / 1000 + k - 7 * (f == 0) for k in (-3, 0, 90)], "model_filename": a[1], "flash_attn": f == 1}
+        for f in v("-fa") for p in v("-p") for n in v("-n") for u in v("-ub") for d in (v("-d") if "-d" in a else [0])]
 print("a word before it\\n" + json.dumps(rows))
 print("a warning", file=sys.stderr)
 """
@@ -237,7 +237,8 @@ def main():
             "b9000 (abcdef012345), CUDA" in out and "\nllama.cpp b9000 " in out, row)
     with open(os.path.join(d, "asked")) as f:
         asked = f.read()
-    t.check("llama.cpp: every layer on the GPU, flash attention, five rounds", asked.count("-ngl 99 -fa 1 -r 5") == 2, asked)
+    t.check("llama.cpp: every layer on the GPU, with and without flash attention, five rounds", asked.count("-ngl 99 -fa 0,1 -r 5") == 2 and asked.count("-ub 512,2048") == 2, asked)
+    t.check("llama.cpp: which settings its numbers are from", "llama.cpp's fastest: read 512: -fa 1 -ub 2048; read 4096: -fa 1 -ub 2048; write 512: -fa 1 -ub 2048; write 4096: -fa 1 -ub 2048" in out, out)
     v = [float(x) for x in row.get("vLLM", [0] * 4)]
     t.check("vLLM: its speeds, 16 at once", 1e4 < v[0] < 512e3 and v[1] < 512e3 and 1e3 < v[2] < 2e4 and "16 requests at once" in out and
             "vLLM 0.30.0, PyTorch 2.9.0, awq, 4 bits weights" in out, (v, out))

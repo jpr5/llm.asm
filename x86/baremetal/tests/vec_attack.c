@@ -12,6 +12,7 @@
  *     long the model's name is
  * Of a chat request only the reading: it ends at the queue, which has no place here.
  * Every body that stops early, at any byte, is refused without a look past its end.
+ * And two chats that the engine refuses as they start: each client reads why its own was.
  *
  *   vec_attack [random bodies, default 200000] [seed]
  * ========================================================================== */
@@ -36,6 +37,7 @@ enum { EI_NAME = 0, EI_MAX_TOKENS = 16, EI_VOCAB = 40, EI_EOS = 48, EI_THINK = 8
 #else
        J_VKIND = 312, J_V = 320,
 #endif
+       GR_ERRMSG = 112, GR_SCHEMA_LEN = 132, GR_SCHEMA = 136, GEN_BAD_SCHEMA = 4,
        GR_BUILD = 152, GR_RESULT = 160, WT_HIDDEN = 0x87, RX = 1114112, FRAME = 1048576, OUT = 4194304, TEXT = 524288, PAGE = 65536 };
 
 _Alignas(64) u8 g_engine_info[256], g_tcbs[MAX_CONN * T_SIZE];
@@ -43,6 +45,10 @@ extern u8 *g_resp, *g_ob;
 void api_vec(void *tcb, u8 *body, u64 len, u32 kind);
 void vec_finalize(u8 *job);
 void api_chat(void *tcb, u8 *body, u64 len);
+void api_init(void);
+void api_sched(void);
+void api_tick(void);
+u64 api_has_job(void *tcb);
 
 /* what a chat request asks of the rest of the image */
 _Alignas(64) u8 g_cfg[1024];
@@ -52,7 +58,8 @@ u64 plat_unix_time(void) { return 1; }
 const char *rc_unavailable(void) { return 0; }
 
 static u64 job[1024];
-static int made, status;
+static int made, status, nwhy;
+static char why[2][256];
 static u64 answer;
 static const char *now = "?";
 
@@ -65,8 +72,10 @@ void *api_vec_job(void *tcb) {
 }
 void http_reply(u32 st, const char *ct, const char *extra) { (void)ct, (void)extra; status = (int)st, answer = (u64)(g_ob - g_resp); }
 void http_error(u32 st, const char *type, const char *code, const char *param, const char *msg) {
-	(void)type, (void)code, (void)param, (void)msg;
+	(void)type, (void)code, (void)param;
 	status = (int)st;
+	if (nwhy < 2) snprintf(why[nwhy], sizeof why[0], "%s", msg);
+	nwhy++;
 }
 
 static u8 *guarded(u64 n) { /* n bytes that end at a hole */
@@ -128,6 +137,38 @@ static int chat(const u8 *b, u64 n) {
 	api_chat(g_tcbs + T_SIZE, at, n);
 	if (status < 400) BAD("neither refused nor sent to the queue (%d)", status);
 	return status;
+}
+
+/* an engine that refuses every schema, and says why in the one place that it has for that, as the GPU images' does */
+u64 g_boot_ticks[16], g_boot_ms[16];
+void kputs(const char *s) { (void)s; }
+void kputu(u64 n) { (void)n; }
+void *plat_alloc(u64 n) { return guarded(n); }
+void tcp_close(void *tcb) { (void)tcb; }
+u64 engine_slots(void) { return 1; }
+u64 engine_start(u8 *gr, u64 slot) {
+	static char words[256];
+	(void)slot;
+	snprintf(words, sizeof words, "refused: %.*s", (int)*(u32 *)(gr + GR_SCHEMA_LEN), *(const char **)(gr + GR_SCHEMA));
+	*(const char **)(gr + GR_ERRMSG) = words;
+	return GEN_BAD_SCHEMA;
+}
+static void refusals(void) {
+	static const char *form = "{\"stream\":%s,\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],"
+				  "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"n\",\"schema\":{\"of\":\"%s\"}}}}";
+	static const char *who[] = { "the first client", "the second client" };
+	static char body[2][512];
+	now = "two chats refused as they start";
+	api_init();
+	for (int k = 0; k < 2; k++) api_chat(g_tcbs + (k + 1) * T_SIZE, (u8 *)body[k], (u64)snprintf(body[k], sizeof body[k], form, k ? "true" : "false", who[k]));
+	for (int k = 0; k < 2; k++)
+		if (!api_has_job(g_tcbs + (k + 1) * T_SIZE)) BAD("%s has no job", who[k]);
+	nwhy = 0;
+	api_sched(), api_tick();
+	if (nwhy != 2) BAD("%d answers", nwhy);
+	for (int k = 0; k < 2; k++)
+		if (!strstr(why[k], who[k])) BAD("%s reads \"%s\"", who[k], why[k]);
+	if (!fails) printf("ok   %s: each client reads why its own was\n", now);
 }
 
 static u8 *big;
@@ -298,7 +339,8 @@ int main(int argc, char **argv) {
 		if (k > 3) queued += chat(big, n) == 503;
 		else taken += !ask(k < 2 ? 2 : 1, big, n, k < 2 ? DOC_MAX : VIN_MAX);
 	}
-	printf("%llu random bodies, taken: %llu for vectors, %llu for chat\n%d failure(s)\n", (unsigned long long)rounds, (unsigned long long)taken,
-	       (unsigned long long)queued, fails);
+	printf("%llu random bodies, taken: %llu for vectors, %llu for chat\n", (unsigned long long)rounds, (unsigned long long)taken, (unsigned long long)queued);
+	refusals(); /* (last: from here on there is a queue) */
+	printf("%d failure(s)\n", fails);
 	return fails != 0;
 }

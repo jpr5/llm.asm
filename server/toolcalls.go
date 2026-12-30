@@ -33,6 +33,9 @@ import (
 const (
 	maxTools    = 128
 	maxToolName = 64
+	// maxToolValues is how many JSON values a request's functions and its calls' arguments may have together: each costs
+	// far more memory than its text, and they're read before the request has its turn.
+	maxToolValues = 32768
 )
 
 // noParameters: a function without "parameters" takes none.
@@ -110,7 +113,8 @@ func validToolName(s string) bool {
 	return s != "" && len(s) <= maxToolName
 }
 
-func parseTools(req *chatRequest) (*toolSet, *apiError) {
+// parseTools reads the functions; their JSON values are taken from *left.
+func parseTools(req *chatRequest, left *int) (*toolSet, *apiError) {
 	set := &toolSet{choice: toolChoice{word: "none"}, parallel: req.ParallelToolCalls == nil || *req.ParallelToolCalls}
 	if isNullOrEmpty(req.Tools) {
 		return set, nil
@@ -118,7 +122,10 @@ func parseTools(req *chatRequest) (*toolSet, *apiError) {
 	// (one reader for what is checked here, what the prompt says and what the engine holds: encoding/json would take
 	// "Name" for "name" too)
 	form := badRequest("tools", "invalid_value", `tools must be an array of {"type": "function", "function": {"name": ...}}`)
-	defs, err := parseJSON(string(req.Tools))
+	defs, err := parseSome(string(req.Tools), left)
+	if err == errJSONMany {
+		return nil, badRequest("tools", "invalid_value", "tools: %v", err)
+	}
 	if err != nil || defs.kind != '[' {
 		return nil, form
 	}
@@ -201,8 +208,9 @@ func parseToolChoice(raw json.RawMessage, funcs []toolFunction) (toolChoice, *ap
 	return toolChoice{}, badRequest("tool_choice", "invalid_value", "tool_choice: there is no function %q in tools", one.Function.Name)
 }
 
-// parseToolTurns validates the messages of a request with tools; the last is a user's or a result.
-func (s *Server) parseToolTurns(in []chatMessage) ([]toolTurn, *apiError) {
+// parseToolTurns validates the messages of a request with tools; the last is a user's or a result.  The JSON values in
+// the calls' arguments are taken from *left.
+func (s *Server) parseToolTurns(in []chatMessage, left *int) ([]toolTurn, *apiError) {
 	if len(in) == 0 {
 		return nil, badRequest("messages", "invalid_value", "messages must not be empty")
 	}
@@ -255,7 +263,11 @@ func (s *Server) parseToolTurns(in []chatMessage) ([]toolTurn, *apiError) {
 				if c.Function.Arguments != nil && strings.TrimSpace(*c.Function.Arguments) != "" {
 					args = *c.Function.Arguments
 				}
-				if v, err := parseJSON(args); err != nil || v.kind != '{' {
+				v, err := parseSome(args, left)
+				if err == errJSONMany {
+					return nil, badRequest(param+".function.arguments", "invalid_value", "%s: %v", param, err)
+				}
+				if err != nil || v.kind != '{' {
 					return nil, badRequest(param+".function.arguments", "invalid_value", "%s: arguments must be the text of a JSON object", param)
 				}
 				open[c.ID] = true

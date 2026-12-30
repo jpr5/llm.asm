@@ -546,8 +546,10 @@ and earlier.  The [changelog](../CHANGELOG.md) says what each one was and whom
 it concerns.  The report covers a part of the source so far, and more may follow.
 
 One limit that is known and still open: a damaged model file with a weight that isn't a finite number can give an ordinary
-answer instead of an error, and not the same one on x86-64 and ARM64, if that weight goes into a gate (Muse Glimmer and
-Qwen4).  It reads and writes no memory that it shouldn't.  A file that has its publisher's SHA-256 isn't damaged.
+answer instead of an error, whatever the model.  Such a value can get lost on its way through the model, in attention, a
+feed-forward layer or a norm.  If the weight goes into a gate (Muse Glimmer, Inkling 2, Qwen3.5 to 3.8, Qwen4), the answer can
+also differ between x86-64 and ARM64.  It reads and writes no memory that it shouldn't.  A file that has its publisher's
+SHA-256 isn't damaged.
 
 Our own second review, begun on December 23, 2026, looks for the same kinds
 of holes in everything that came in after the audit, and in the places the audit
@@ -633,6 +635,7 @@ didn't cover:
 | the engine in an image that `tie verify --image --rerun` tries out had a folder of this computer to write into, without a limit, and `tie` read all of what it left there (releases up to v0.9.1).  Test: `TestHostileEngine` | `server/internal/imagebuild/reference.go` | fixed (one file, 256 MiB at most; the container's own disk is read-only) |
 | `tie chip` ran `build/asm-llm`, `tie replay --engine` `build/server/server`, and `tie build` with programs of one's own a script, out of the folder that `tie` was started in (releases up to v0.9.1).  Test: `TestNothingRunsFromHere`, `TestFirmwareReadme` | `server/cmd/tie/chip.go`, `replay.go`, `server/internal/imagebuild/own.go` | fixed (what `make` wrote beside this `tie`, or what is named) |
 | the Python tools that ask a server with its token followed a redirect and took the token along, to any address and over plain HTTP (releases up to v0.9.1).  Test: `make test-eval` (`scripts/test_token_redirect.py`) | `tests/exact/answers.py`, `scripts/baremetal/coldstart.py`, `azure/stoptest.py`, `gcp/9-soak.sh`, `gpu/vfio/choice_test.py`, `scripts/ci/known-holes-tls.py` | fixed |
+| JSON inside the text of a call's `arguments` was not counted by the limits on a request's shape, and functions could have more values than is good for the server's memory: with the token, a few requests of 1 MiB took several hundred MiB before they had their turn (v0.9.0 and v0.9.1).  Test: `TestPreAdmissionMemoryBounded`, `TestToolsManyValues` | `server/tools.go`, `toolcalls.go` | fixed (32,768 values in a request's functions and arguments together) |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines
 for every family but Gemma 4 above, Inkling 2's and Qwen4's among them, with its tokenizers, merges and list of templates

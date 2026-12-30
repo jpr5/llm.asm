@@ -569,8 +569,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	var tools *toolSet
 	var e *apiError
 	if usesTools(req) {
-		if tools, e = parseTools(req); e == nil {
-			turns, e = s.parseToolTurns(req.Messages)
+		left := maxToolValues
+		if tools, e = parseTools(req, &left); e == nil {
+			turns, e = s.parseToolTurns(req.Messages, &left)
 		}
 	} else {
 		msgs, e = s.parseMessages(req.Messages)

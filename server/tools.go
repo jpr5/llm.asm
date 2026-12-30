@@ -26,6 +26,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -55,6 +56,7 @@ const few = 8
 var (
 	errJSON     = errors.New("not valid JSON")
 	errJSONDeep = errors.New("JSON nested too deeply")
+	errJSONMany = fmt.Errorf("the functions and calls of a request may have at most %d JSON values together", maxToolValues)
 	absent      = &jsonValue{}
 )
 
@@ -62,10 +64,17 @@ type jsonReader struct {
 	s     string
 	i     int
 	depth int
+	left  *int // values that may still be made; nil: any number
 }
 
-func parseJSON(s string) (*jsonValue, error) {
-	r := &jsonReader{s: s}
+func parseJSON(s string) (*jsonValue, error) { return parseSome(s, nil) }
+
+// parseSome is parseJSON for text of a request that nothing has counted yet: each value takes one of *left.
+func parseSome(s string, left *int) (*jsonValue, error) {
+	if left != nil && commas(s) >= *left { // (seen before anything is built)
+		return nil, errJSONMany
+	}
+	r := &jsonReader{s: s, left: left}
 	v, err := r.value()
 	if err != nil {
 		return nil, err
@@ -74,6 +83,21 @@ func parseJSON(s string) (*jsonValue, error) {
 		return nil, errJSON
 	}
 	return v, nil
+}
+
+// commas counts those outside of texts: JSON has more values than that.
+func commas(s string) (n int) {
+	for i, in := 0, false; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"':
+			in = !in
+		case in && c == '\\':
+			i++
+		case !in && c == ',':
+			n++
+		}
+	}
+	return n
 }
 
 func (r *jsonReader) space() {
@@ -107,6 +131,11 @@ func (r *jsonReader) bare() (*jsonValue, error) {
 	}
 	if r.depth++; r.depth > maxJSONDepth {
 		return nil, errJSONDeep
+	}
+	if r.left != nil {
+		if *r.left--; *r.left < 0 {
+			return nil, errJSONMany
+		}
 	}
 	defer func() { r.depth-- }()
 	switch c := r.s[r.i]; c {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime"
 	"runtime/metrics"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -98,6 +99,11 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 		{"embedding token ids under the limits", "/v1/embeddings", repeatBody(`{"input":[[1`, `,1`, `]]}`, 2*262000)},
 		{"rerank documents under the limits", "/v1/rerank", repeatBody(`{"query":"q","documents":[""`, `,""`, `]}`, 3*262000)},
 		{"rerank numbers", "/v1/rerank", repeatBody(`{"query":"q","documents":[1`, `,1`, `]}`, 2*262000)},
+		{"numbers in a function's schema", "/v1/chat/completions", repeatBody(`{"messages":[{"role":"user","content":"Q"}],"tools":[{"type":"function","function":{"name":"f","parameters":[0`, `,0`, `]}}]}`, 2*262000)},
+		{"numbers in a call's arguments", "/v1/chat/completions", repeatBody(`{"messages":[{"role":"user","content":"Q"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":[0`,
+			`,0`, `]}"}}]},{"role":"tool","tool_call_id":"c","content":"x"}]}`, 1<<20)},
+		{"a schema and arguments under the limits", "/v1/chat/completions", []byte(`{"messages":[{"role":"user","content":"Q"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":[0` +
+			strings.Repeat(",0", 16000) + `]}"}}]},{"role":"tool","tool_call_id":"c","content":"x"}],"tools":[{"type":"function","function":{"name":"f","parameters":[0` + strings.Repeat(",0", 16000) + `]}}]}`)},
 		{"decide options under the limits", "/v1/decide", repeatBody(`{"questions":[{"question":"q","options":[""`, `,""`, `]}]}`, 3*262000)},
 	}
 	for _, c := range cases {

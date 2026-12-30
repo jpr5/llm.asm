@@ -32,7 +32,7 @@ All but `/healthz` and `/readyz` need the token, or a client certificate where o
 <!-- checked: server-routes -->
 | route | kinds | what stands in the way | tests |
 |---|---|---|---|
-| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue, where clients take turns; what an answer keeps is reserved first | `TestOneClientCantKeepOthersOut` `TestQueueNobodyStarves` `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `TestChatAnswerHasALimit` `FuzzChatBody` |
+| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue, where clients take turns; what an answer keeps is reserved first; functions and calls' arguments have a limit of their own | `TestToolsManyValues` `TestOneClientCantKeepOthersOut` `TestQueueNobodyStarves` `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `TestChatAnswerHasALimit` `FuzzChatBody` |
 | `/v1/decide` | 1 2 4 | the same | `TestDecideValidation` `FuzzDecideBody` |
 | `/v1/systemone` | 1 2 4 | the same | `TestKevValidation` `FuzzSystemOneBody` |
 | `/v1/embeddings` | 1 2 4 | the same; the frame is packed once | `TestFramesPackedOnce` `TestEmbeddingsKeepTheirMemory` `TestEmbeddingsValidation` `FuzzEmbeddingsBody` |

@@ -95,6 +95,7 @@ A [receipt](RECEIPTS.md) covers the tokens as the model wrote them.  For an answ
 
 ## Limits
 
+- The functions and the arguments of the calls in `messages` may have 32,768 JSON values together: a number, a text, an object and an array count one each.  More is a 400.
 - The functions are part of the prompt and take room in the context.  A handful of functions with descriptions is easily a thousand tokens, and results come on top.
 - The model decides which function fits.  A small one can choose badly; what it can't do is write a call that doesn't parse.
 

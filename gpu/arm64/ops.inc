@@ -376,6 +376,7 @@
         .equ    CARD_FEW4, 2048
         .equ    CARD_ONE, 512
         .equ    CARD_LANES, 1024
+        .equ    CARD_TILES, 8192
         .equ    CARD_FEW, 128
         .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0

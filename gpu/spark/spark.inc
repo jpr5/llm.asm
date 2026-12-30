@@ -76,6 +76,7 @@
         .equ    HOW_FEW, 32768                  // (gpu/arm64: under test in fast mode, a mixture's own programs for prompts of 16 to 127 tokens too, cards.s)
         .equ    HOW_ONE, 65536                  // (gpu/arm64: a written token of Qwen's mixtures, by itself on a DGX Spark: matrices in even shares of the rows, gate and up in one launch, cards.s)
         .equ    HOW_LANES, 131072               // (gpu/arm64: two branches of a layer side by side for a written token of Qwen's mixtures, by itself on a DGX Spark, rec.s)
+        .equ    HOW_TILES, 262144               // (gpu/arm64: under test, a prompt of Qwen's mixtures: the router, alpha, beta and the 8-bit rows by kernels that read a row once for many products, moe.s)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

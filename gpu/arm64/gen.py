@@ -138,6 +138,11 @@ ONE = ((15, 23, 0x40, 1, "k_fx_ge_iq4xs", 108, 0x400, 128, "x_mgre", "p_x4_mg_gr
        (3, 8, 0x40, 1, "k_x_ge_q80", 88, 0x400, 128, "a_xwv_ev", "p_x35_mv_nw", 3, 1),
        (13, 8, 0x40, 0x40, "k_x_ge_q80", 88, 0x400, 128, "a_x35_glu1e", "p_x35_glu1_nw", 3, 1),
        (3, 14, 0x40, 1, "k_x_ge_q6k", 96, 0x400, 128, "a_xwv_ev6", "p_q6_short_nw", 5, 1))
+# A prompt of Qwen's mixtures in fast mode (g_tiles, moe.s: IN_TILES): the router, F32 ssm_alpha and ssm_beta and the 8-bit rows
+# by kernels that read a row once for many products or have 32 values a lane; exact mode's rows are the x86-64 pack's (p_*_nb).  MINE's columns
+TILED = ((14, 0, 1, 1, "k_x_rdots_c", 240, 0x400, 128, "a_gm_route_c", "p_xmr_c_nb", 1, 2),
+         (3, 0, 1, 1, "k_x_rdots_c", 240, 0x400, 128, "a_x35_dotc", "p_x35_dotc_nb", 1, 2),
+         (9, ANY, 1, 0x40, "k_x_quant_l", 126, 0x400, 128, "a_xe_quant", "p_xe_quant_nb", ANY, 2))
 # What says that a program's branches run side by side (serves(lane); no launch is made with it), for both modes
 LANE = (40, ANY, 1, 1, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_lanes", ANY, 3, 0, 2, 3)
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
@@ -304,8 +309,8 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if (pred or "").endswith(("_nb", "_nb_g", "_g_nw", "p_gm_gr_nw", "p_lanes_nw")):     # for cards that have run them (x_newb), and a Spark's GPU never takes them
-            continue                        # (p_*_nw: g_one)
+        if (pred or "").endswith(("_nb", "_nb_g", "_g_nw", "p_gm_gr_nw", "p_lanes_nw")) and pred not in {r[9] for r in TILED}:     # for cards that have run them (x_newb), and a Spark's GPU never takes them
+            continue                        # (p_*_nw: g_one, TILED's: g_tiles)
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]
         if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
@@ -329,9 +334,9 @@ def pack():
                         *f[:4], mode, f[5], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
-    ahead, one = [], {r[8:10] for r in (*ONE, LANE)}
+    ahead, one = [], {r[8:10] for r in (*ONE, *TILED, LANE)}
     numbers["k_fx_ge_q5kg"] = 100, 0x400, 128                   # (x_mgre's own launch)
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + (LANE,) + tuple((*r, 0, 2, 1) for r in ONE) + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + (LANE,) + tuple((*r, 0, 2, 1) for r in ONE + TILED) + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
         fuse, fam, mode = (*more, FTEST)[:3] if more else (0, 2, 1)
         split = 17 if kernel.startswith("k_fx_") else 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_", "k_g_attn1_512", "k_x_norm_mix")) else 0
         (ahead if (args, pred) in one else rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"

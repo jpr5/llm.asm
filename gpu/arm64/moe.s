@@ -1762,6 +1762,77 @@ p_xmg_grp:                                      // a chunk; Q5_K and Q6_K from a
         ONE_TOKEN p_xmg_few
         ONE_TOKEN p_x4_mg_gr
         ONE_TOKEN p_q6_short
+// a prompt's newer programs, in the same way (g_tiles): a chunk of 16 rows or more
+.macro  IN_TILES p
+        .globl  \p\()_nb
+\p\()_nb:
+        LDRG    x9, g_tiles
+        cbz     x9, no
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #16
+        b.hs    \p
+        b       no
+.endm
+        IN_TILES p_xmr_c
+        IN_TILES p_x35_dotc
+        IN_TILES p_xe_quant
+p_xmr_c:                                        // k_x_rdots_c: sixteen experts at a time
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #15
+        b.ne    no
+        b       p_xmr
+p_x35_dotc:                                     // ... alpha's and beta's dots: a token's results side by side, the rows too
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #15
+        b.ne    no
+        ldr     w10, [x0, #OPA_LDY]
+        cmp     w10, #0
+        ccmp    w10, w9, #4, ne
+        b.ne    no
+        ldr     w9, [x0, #OPA_K]
+        ldr     w10, [x0, #OPA_WSTRIDE]
+        cmp     w10, w9, lsl #2
+        b.ne    no
+        b       p_x35_dot
+p_xe_quant:                                     // k_x_quant_l: two blocks of 32 values or more
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #31
+        b.ne    no
+        cmp     w9, #64
+        cset    w0, hs
+        ret
+        .globl  a_x35_dotc, a_xe_quant
+a_x35_dotc:
+        OA      0x160, OUT
+        CQ      0x168, OPA_W
+        OA      0x170, IN
+        CD      0x17c, OPA_K
+        str     w9, [x0, #0x184]
+        CD      0x180, OPA_ROWS
+        add     w10, w9, #31
+        lsr     w10, w10, #5
+        CD      0x178, OPA_M
+        lsr     w9, w9, #4
+        mov     w11, #1
+        GRID    w9, w10, w11
+        ret
+a_xe_quant:                                     // a thread a block, all rows' one after the other
+        ENTER
+        bl      a_x_quant
+        ldr     w9, [x1, #OPA_K]
+        lsr     w9, w9, #5
+        ldr     w10, [x1, #OPA_ROWS]
+        mul     w10, w10, w9
+        str     w10, [x0, #0x1a0]
+        mov     w11, #-1                        // 2^32 / a row's blocks, rounded up
+        udiv    w11, w11, w9
+        add     w11, w11, #1
+        str     w11, [x0, #0x1a4]
+        add     w10, w10, #127
+        lsr     w10, w10, #7
+        mov     w11, #1
+        GRID    w10, w11, w11
+        LEAVE
         .globl  p_lanes
 p_lanes:                                        // a written token's graph, and no clock on its launches
         LDRG    x9, g_lanes

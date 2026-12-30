@@ -555,6 +555,7 @@
 %define CARD_FEW4       2048            ; CARD_FEW for Qwen4 alone
 %define CARD_ONE        512             ; a DGX Spark's: one written token of Qwen's mixtures in even shares of the rows (gpu/arm64/moe.s, ONE_TOKEN)
 %define CARD_LANES      1024            ; a DGX Spark's: ... with branches of a layer side by side (gpu/arm64/rec.s, "Lanes")
+%define CARD_TILES      8192            ; a DGX Spark's: a prompt's router, F32 alpha and beta and 8-bit rows of Qwen's mixtures by the kernels that read a row once for many products (gpu/arm64/moe.s, IN_TILES)
 %define CARD_FEW        128             ; fast mode's own programs for a prompt of 16 tokens on, not of 128 (gpu/arm64/moe.s)
 %define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 %ifdef OPS_DRAFT

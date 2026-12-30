@@ -5,7 +5,7 @@
 //   card_ways(w0 = HOW, w1 = the family's bit in chips.s): g_longest, the tokens of a chunk at most; g_fx, fast mode's own
 //   programs for the experts, for prompts of a few tokens too with g_fx_few; g_keep, their converted rows kept; g_next, the newer attention of
 //   Qwen's mixtures and fast mode's own program for their Q8_0 matrices, and Qwen4's others in 8 bits (g_int8); g_one, a
-//   written token's newer programs in both modes, Qwen's mixtures' (moe.s, ONE_TOKEN)
+//   written token's newer programs in both modes, Qwen's mixtures' (moe.s, ONE_TOKEN); g_tiles, a prompt's (IN_TILES)
 // ============================================================================
         .include "spark.inc"
         .include "ops.inc"
@@ -18,11 +18,12 @@
 
         .bss
         .balign 8
-        .globl  g_longest, g_fx_few, g_one, g_lanes
+        .globl  g_longest, g_fx_few, g_one, g_lanes, g_tiles
 g_longest:      .skip   8
 g_fx_few:       .skip   8                       // (moe.s, FX_LEAST)
 g_one:          .skip   8
 g_lanes:        .skip   8                       // 1: its branches side by side (rec.s)
+g_tiles:        .skip   8
 
         .text
 // UNDER_TEST bit, flag: HOW's bit asks for what the card's flag says
@@ -56,6 +57,7 @@ card_ways:
         UNDER_TEST HOW_NEXT, CARD_NEXT
         UNDER_TEST HOW_ONE, CARD_ONE
         UNDER_TEST HOW_LANES, CARD_LANES
+        UNDER_TEST HOW_TILES, CARD_TILES
 
         cmp     w1, #OSS                        // which file takes what
         b.eq    3f
@@ -85,6 +87,9 @@ card_ways:
         ubfx    x9, x13, #10, #1                // CARD_LANES
         csel    x9, x9, xzr, eq
         stg     x9, g_lanes
+        ubfx    x9, x13, #13, #1                // CARD_TILES
+        csel    x9, x9, xzr, eq
+        stg     x9, g_tiles
         mov     w9, #MAX_CHUNK
         cmp     w1, #OSS                        // (the dense ones, below it, read 512 tokens at once)
         ccmp    w1, #NANO, #4, hs

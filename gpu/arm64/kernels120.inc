@@ -964,6 +964,9 @@
         .equ    KR_k_x_quant, 56
         .equ    KS_k_x_quant, 0x400
         .equ    KB_k_x_quant, 256
+        .equ    KR_k_x_quant_l, 126
+        .equ    KS_k_x_quant_l, 0x400
+        .equ    KB_k_x_quant_l, 128
         .equ    KR_k_x_rdots, 136
         .equ    KS_k_x_rdots, 0x400
         .equ    KB_k_x_rdots, 128

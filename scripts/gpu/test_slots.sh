@@ -36,7 +36,8 @@ if SLOTS_SHORT=64 python3 "$top/scripts/gpu/test_slots.py" "$out/tieops-guard" "
 echo "test_slots.sh: a read past an allocation: found"
 # (which files sl_ask turns down: nothing runs then)
 fam=${FAM_DIR:-$out}
-for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8 synth-gptoss; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
+running="synth-q35-g4 synth-q35moe-g4 synth-nm-g4 synth-nl-g4 synth-gh-g4"
+for m in synth-gm-e2q synth-gm-a4q synth-gptoss-q8 synth-gptoss $running; do [ -f "$fam/$m.gguf" ] || python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$fam" --only $m.gguf > /dev/null; done
 echo 300,301,302,303 > "$out/ids"
 ask() { # WANTED MODEL VAR=VALUE..: does it take two requests?
 	w=$1 m=$2; shift 2
@@ -45,6 +46,9 @@ ask() { # WANTED MODEL VAR=VALUE..: does it take two requests?
 }
 ask no synth-gm-e2q TIE_EXACT=t; ask no synth-gm-e2q TIE_FAST=t
 ask yes synth-gm-a4q TIE_FAST=t; ask yes synth-gm-a4q TIE_EXACT=t
+# (a family with a state that every token changes answers one request at a time, whoever asks for more: Qwen3.5, 3.6 and 3.8, whose requests wrote into
+# each other's scratch memory, Nemotron-H, Granite 4.0-H)
+for m in $running; do ask no $m TIE_EXACT=t; ask no $m TIE_FAST=t; done
 echo "test_slots.sh: which files are turned down: ok"
 mv "$o/prog.o" "$out/prog-kept.o"
 trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT

@@ -1542,8 +1542,8 @@ Blackwell and Volta cards have no such passes and take one request at a time, wh
 - A matrix that no tile takes, for example the head's when the vocabulary isn't a multiple of 64, is read once a token.
 - How far apart an activation's rows are goes by the op that wrote them last (`sl_now`), not by the size that the program declares: Gemma 4's q | k | v has another width in each kind of layer.
 - A mixture's experts are read by lists from 4 rows on (`TIE_LISTS=N`), an expert's weights once for all the rows that go to it.  With fewer rows each token's own product reads them.
-- Qwen3.5's and Qwen3.6's recurrent layers have a state for each request, zeroed when a new one comes.  RoPE by angles: a request's rows have theirs behind each other in the table that the
-  host writes (`sl_angles`, `sl_rope`).  An activation without rows, attention's scratch there, exists once for each request (`sl_whole`).
+- No family with a running state (Qwen3.5, 3.6 and 3.8, Nemotron-H, Granite 4.0-H) has such passes: `sl_ask` says one request at a time, whatever `SLOTS` says.  Qwen3.5's had them up to v0.9.1.  In exact mode its attention needs more of `FMT_Q8E`'s
+  scratch than the sixteenth that a request has, from a context of about 4,000 tokens on.  The code for its recurrent states, a request's each and zeroed when a new one comes, RoPE by angles (`sl_angles`, `sl_rope`) and an activation without rows (`sl_whole`) is still there.
 - In fast mode a call that no exact row takes, for example a planar Q8_0 matrix, goes to fast mode's own rows.
 - Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`, `sl_kind`).  In exact mode a prompt's tokens read the Q8_0 rows of a layer that has Q6_K
   matrices, a generated one the file's own rows, also beside others.

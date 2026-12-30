@@ -42,6 +42,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - ARM64 images have only AWS's NitroTPM in them, the one proof there is on ARM, and nothing for AMD, Intel, Azure and Google.
 - **The NVIDIA containers don't have the kernels for the H100 and H200 any more.**  No card has run them yet.  The container refuses such a GPU, as before, and `TIE_HOPPER=t` doesn't start it now.  If you have such a card and want to try it, build the test yourself ([docs](docs/GPU-OPS.md#trying-it-on-a-card)).
 - **A request's functions and the arguments of its calls may have 32,768 JSON values together.**  Without that limit, somebody with the token could make the server in a container take several hundred MiB with a few requests, and a container with little memory to spare could be stopped for it (v0.9.0 and v0.9.1).  More is a 400 now ([docs](docs/TOOLS.md#limits)).
+- **With Qwen3.5, 3.6 or 3.8 on an A10G, L4 or L40S, requests that ran together could get into each other's answers** (v0.9.0 and v0.9.1).  It took exact mode, `SLOTS` set to 2 or more by hand, and a context of about 4,000 tokens or more for each, which is what they get by themselves.  The answers
+  came out wrong, often as garbage, and one could depend on what somebody else had asked.  If you run it that way, upgrade, or set `SLOTS=1` until you do.  The NVIDIA container answers one request at a time with these models now, in fast mode too, whatever `SLOTS` says.  Without `SLOTS` it did so already, and wasn't affected
+  ([docs](docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)).
 - A release checks each CPU image, as it already did each GPU container: a file, setting or Go module in it that isn't on the list stops the release.
 - `tie chip` no longer takes a command to run the engine with from `TIE_ENGINE_RUN`.  It was there for our tests.
 - **`tie replay` could say MATCH, "and the same text", for an answer that somebody had changed** (releases up to v0.9.1).  If you got an answer and its receipt from somebody else and `tie replay` with the whole answer was your check, check it again with this release.  Receipts themselves weren't affected.
@@ -139,7 +142,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The `tie` program's notices name the chat templates in it, and Google's and NVIDIA's certificates.
 - The server's notices name the makers of the words that it uses to tell a model about tools.
 
-||||||| 910ee65d5
 ## v0.9.1 (December 28, 2026)
 
 **Before you upgrade**

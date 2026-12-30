@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""steer_french.py -- a steering file that takes the French out of a Qwen3 model (docs/STEERING.md): the demo's.
+"""steer_french.py -- a steering file that takes the French out of a model (docs/STEERING.md): the demo's.
 
   steer_french.py --gguf Qwen3-1.7B-Q8_0.gguf --bin build/asm-llm --out no-french.gguf [--layers 5-15] [--alpha 1]
 
@@ -7,6 +7,7 @@ The direction of a layer is the mean of the residual stream behind it over the F
 over the same sentences in English, at length 1. The English mean's part along it is the layer's bias, and the file has a
 clamp: only what goes from there towards French is taken out (GLP version 4). The residual stream comes from the numpy
 forward pass of scripts/gguf_ref.py on the model's own weights, and the ids from the engine's tokenizer. numpy only.
+For any other kind than Qwen3 it comes from exact mode's reference (tests/exact/ref), which needs a C compiler and is slow.
 
 The two lists are part of the script on purpose: it makes this one direction and no other."""
 import argparse
@@ -16,6 +17,7 @@ import hashlib
 import os
 import struct
 import sys
+import tempfile
 
 import numpy as np
 
@@ -50,11 +52,11 @@ def text(s):
     return struct.pack("<Q", len(b)) + b
 
 
-def write(path, dirs, biases, margins, alpha, base, note):
+def write(path, dirs, biases, margins, alpha, base, note, kind):
     """dirs: {layer: unit vector, float32}, and a bias and a margin for each"""
     layers = sorted(dirs)
     raw = {l: dirs[l].astype("<f4").tobytes() for l in layers}
-    keys = [("general.architecture", T_STR, "controlvector"), ("controlvector.model_hint", T_STR, "qwen3"),
+    keys = [("general.architecture", T_STR, "controlvector"), ("controlvector.model_hint", T_STR, kind),
             ("controlvector.layer_count", T_U32, len(layers)), ("general.name", T_STR, note),
             ("glp.spec_version", T_U32, 4), ("glp.mode", T_STR, "project"), ("glp.alpha_default", T_F32, alpha),
             ("glp.rank", T_U32, 1), ("glp.orthonormal", T_BOOL, True), ("glp.hook_point", T_STR, "residual_stream_post_layer"),
@@ -91,9 +93,29 @@ def means(job):
     return np.stack([got[l] for l in range(len(got))])
 
 
+def exact_means(job):
+    """The same for several sentences from exact mode's reference, which takes one token at a time."""
+    path, sentences, lib = job
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../tests/exact/ref"))
+    import model as ref
+    ref.load(path=lib)
+    m, out = ref.Model(path, 0), []
+    for ids in sentences:
+        got = {}
+
+        def note(place, l, x):
+            if place == "out":
+                got.setdefault(l, []).append(np.array(x, np.float64))
+            return x
+        ref.STEER[0] = note
+        m.logits(ids, (len(ids),))
+        out.append(np.stack([np.mean(got[l][1:], axis=0) for l in range(len(got))]))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--gguf", required=True, help="a Qwen3 model")
+    ap.add_argument("--gguf", required=True, help="the model")
     ap.add_argument("--bin", required=True, help="the engine (asm-llm), for its tokenizer")
     ap.add_argument("--out", required=True)
     ap.add_argument("--layers", default="5-15", help="FIRST-LAST, counted from 0 (5-15 does it for the 1.7B model, 8-20 for the 0.6B)")
@@ -102,15 +124,26 @@ def main():
     ap.add_argument("--jobs", type=int, default=4)
     a = ap.parse_args()
     first, last = map(int, a.layers.split("-"))
-    jobs = [(a.gguf, eval_quant.tokenize(a.bin, a.gguf, s)) for pair in PAIRS for s in pair]
+    ids = [eval_quant.tokenize(a.bin, a.gguf, s) for pair in PAIRS for s in pair]
+    kind = gguf_ref.ga.GGUF(a.gguf).kv["general.architecture"].decode()
     with cf.ProcessPoolExecutor(a.jobs) as ex:
-        m = np.stack(list(ex.map(means, jobs))).astype(np.float64)
+        if kind == "qwen3":
+            m = list(ex.map(means, [(a.gguf, i) for i in ids]))
+        else:
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../tests/exact/ref"))
+            import model as ref
+            with tempfile.TemporaryDirectory() as lib:
+                ref.load(build_dir=lib)
+                parts = [ids[i::a.jobs] for i in range(a.jobs)]
+                done = list(ex.map(exact_means, [(a.gguf, p, os.path.join(lib, "libexact_ref.so")) for p in parts if p]))
+            m = [done[i % a.jobs][i // a.jobs] for i in range(len(ids))]
+    m = np.stack(m).astype(np.float64)
     english = m[0::2].mean(axis=0)
     d = m[1::2].mean(axis=0) - english
     margin = np.linalg.norm(d, axis=1)
     d /= margin[:, None]
     write(a.out, {l: d[l].astype(np.float32) for l in range(first, last + 1)}, (english * d).sum(axis=1), margin, a.alpha,
-          a.base or os.path.basename(a.gguf), "takes the French out, made " + datetime.date.today().isoformat())
+          a.base or os.path.basename(a.gguf), "takes the French out, made " + datetime.date.today().isoformat(), kind)
     print("%s: layers %d to %d, alpha %g" % (a.out, first, last, a.alpha))
 
 

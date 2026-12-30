@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -630,6 +631,18 @@ func TestWhole(t *testing.T) {
 	}
 }
 
+// What a file says is quoted in an error, and no more than a line of it.
+func TestShort(t *testing.T) {
+	long := strings.Repeat("\x1b9", maxString/2)
+	for _, key := range []string{"glp.mode", "glp.clamp", "glp.layer_scales", "glp.rank", "glp.content_sha256", "glp.dir_scales", long} {
+		keys, tensors := whole()
+		keys = append(slices.DeleteFunc(keys, func(k kv) bool { return k.key == key }), kv{key, tString, long})
+		if _, err := Parse(file(3, keys, tensors)); err == nil || len(err.Error()) > 1000 || strings.ContainsAny(err.Error(), "\x1b\n") {
+			t.Errorf("%.20q: %.200v", key, err)
+		}
+	}
+}
+
 func FuzzParse(f *testing.F) {
 	keys, tensors := good()
 	b := file(3, keys, tensors)
@@ -637,9 +650,19 @@ func FuzzParse(f *testing.F) {
 	f.Add(b[:200])
 	keys, tensors = whole()
 	f.Add(file(3, keys, tensors))
+	for _, name := range []string{"v1", "v2-rank2-scales", "v3-fold"} {
+		b, err := os.ReadFile("../../../tests/steer/weightless/" + name + ".gguf")
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		s, err := Parse(b)
 		if err != nil {
+			if len(err.Error()) > 2000 || strings.ContainsAny(err.Error(), "\x1b\n\r") {
+				t.Errorf("not one plain line: %.300q", err)
+			}
 			return
 		}
 		p := s.Plan(s.Alpha, 1)

@@ -187,7 +187,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	fs.BoolVar(&c.Exact, "exact", envTrue("TIE_EXACT"), "keep the engine's exact mode on Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI and x86 CPUs without AVX-512 VNNI, where the server otherwise adds --fast-prompt (Intel with AMX) or --fast-native (env TIE_EXACT=1)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
 	str(&c.PLEPath, "ple", "PLE_PATH", "", "PLE table (n-gram embeddings, a second GGUF file) of a Qwen4 model, the engine's --ple; needed by one, refused with any other model")
-	str(&c.SteerPath, "steer", "TIE_STEER", "", "steering file of a Qwen3 model (docs/STEERING.md): a direction that is taken out of the residual stream after some layers. It is named in receipts, in evidence and in /v1/models")
+	str(&c.SteerPath, "steer", "TIE_STEER", "", "steering file (docs/STEERING.md): a direction that is taken out of the residual stream after some layers. It is named in receipts, in evidence and in /v1/models")
 	str(&c.SteerAlpha, "steer-alpha", "TIE_STEER_ALPHA", "", "strength of -steer, in place of the file's own; 1 takes the direction out, 0 changes nothing")
 	fs.BoolVar(&c.Verify, "verify", !envFalse("TIE_VERIFY"), "model check at start: compare the model file with its check file (MODEL_PATH.crc, one CRC32C per block) when there is one and refuse a damaged file; -verify=0 (env TIE_VERIFY=0) skips it")
 	fs.BoolVar(&c.DraftAdapt, "draft-adapt", envTrue("DRAFT_ADAPT"), "with a draft model: per pass, propose the number of tokens (0 to DRAFT_K) that has cost the least time per written token so far, 0 being the model alone (env DRAFT_ADAPT=1)")

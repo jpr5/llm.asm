@@ -173,6 +173,8 @@ jobs:
         # an hour.  null and trace are all of test-gpu-hostile-files)
         include:
           - { what: the x86 CPU engines, on: ubuntu-latest, make: -j4 fuzz-files FUZZ_FILES_SECONDS=1200 }
+          - { what: steering files on x86-64, on: ubuntu-latest, make: fuzz-steer STEER_FUZZ_SECONDS=1200 }
+          - { what: steering files on ARM64, on: ubuntu-24.04-arm, make: fuzz-steer STEER_FUZZ_SECONDS=1200 }
           - { what: the GPU containers' and no-OS images' engine, on: ubuntu-latest, make: test-gpu-hostile-files HOSTILE_PART=null HOSTILE_SECONDS=120 }
           - { what: the GPU runtime on the tracing driver, on: ubuntu-latest, make: test-gpu-hostile-files HOSTILE_PART=trace HOSTILE_SECONDS=120 }
           - { what: the ARM64 CPU engine, on: ubuntu-24.04-arm, make: -j4 fuzz-files FUZZ_FILES_SECONDS=1200 }
@@ -187,6 +189,11 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy python3-jinja2 \
             ${{ matrix.on == 'ubuntu-latest' && 'nasm binutils-aarch64-linux-gnu qemu-user' || '' }}
+      - uses: actions/setup-go@v6
+        if: startsWith(matrix.make, 'fuzz-steer')
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - run: make ${{ matrix.make }} FUZZ_FILES_SEED="$GITHUB_RUN_ID"
       - uses: actions/upload-artifact@v7
         if: failure()

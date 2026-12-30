@@ -30,7 +30,8 @@ def read(path):
     meta = {}
     for _ in range(keys):
         k, t = text(), get("I")
-        meta[k] = text() if t == 8 else get(SCALARS[t])
+        one = lambda t: text() if t == 8 else get(SCALARS[t])
+        meta[k] = one(t) if t != 9 else [one(t) for t in [get("I")] for _ in range(get("Q"))]
     infos = [(text(), get("I"), get("Q"), get("I"), get("Q")) for _ in range(tensors)]
     align = meta.get("general.alignment", 32)
     base = (at + align - 1) // align * align

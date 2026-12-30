@@ -2819,6 +2819,13 @@ STEER_FAMILIES_OPTS ?=
 test-steer-families: $(STEER_BIN) $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET)) $(BUILD)/tie
 	$(PYTHON) tests/steer/families_test.py --lib-dir $(BUILD)/exact/ref --tie $(BUILD)/tie --bin $(STEER_BIN) $(if $(filter x86_64,$(HOST_ARCH)),--bin35 $(Q35_TARGET)) $(STEER_FAMILIES_OPTS)
 
+# steering files and plans changed at random (scripts/fuzz_steer.py), for STEER_FUZZ_SECONDS; what fails is kept in $(FUZZ_FILES_KEEP)
+.PHONY: fuzz-steer test-steer-all
+STEER_FUZZ_SECONDS ?= 60
+fuzz-steer: $(STEER_BIN) $(BUILD)/tie $(GUARD_RUN)
+	$(PYTHON) scripts/fuzz_steer.py --tie $(BUILD)/tie --bin $(STEER_BIN) --guard $(GUARD_RUN) --seconds $(STEER_FUZZ_SECONDS) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP)
+test-steer-all: test-steer test-steer-kernel test-steer-families fuzz-steer
+
 test-gguf-quant:
 	$(PYTHON) $(A64_DIR)/tests/gguf_quant_test.py
 
@@ -3240,7 +3247,7 @@ test-gguf-faults-a64: gguf-faults-files
 
 # A model file is hostile.  test-hostile-files: the changes to small generated files that once made an engine crash
 # or hang (tests/hostile), on this machine's engines, with a guard behind every block of memory (scripts/guard_run.c).
-# fuzz-files: those, then changes at random to GGUF and .asmbin files of every family, for FUZZ_FILES_SECONDS; what
+# (steering files: fuzz-steer.)  fuzz-files: those, then changes at random to GGUF and .asmbin files of every family, for FUZZ_FILES_SECONDS; what
 # fails is kept in $(FUZZ_FILES_KEEP), and belongs in tests/hostile with the fix.  Native: x86-64 or ARM64 Linux.
 .PHONY: test-hostile-files fuzz-files hostile-asmbin
 GUARD_RUN := $(BUILD)/guard_run

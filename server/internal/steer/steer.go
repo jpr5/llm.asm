@@ -127,13 +127,13 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 		since, ok := known[key]
 		switch {
 		case !ok && !slices.Contains(informational, key) && !strings.HasPrefix(key, "general."):
-			return fmt.Errorf("key %q is unknown here, and it could change what the file means", key)
+			return fmt.Errorf("key %.80q is unknown here, and it could change what the file means", key)
 		case since > f.Version && k.err == nil:
 			return fmt.Errorf("%s needs glp.spec_version %d, and this file says %d", key, since, f.Version)
 		}
 	}
 	if s, ok := k.text("general.architecture"); ok && s != "controlvector" {
-		return fmt.Errorf("general.architecture is %q: a steering file has \"controlvector\"", s)
+		return fmt.Errorf("general.architecture is %.80q: a steering file has \"controlvector\"", s)
 	}
 	if f.Hint, _ = k.text("controlvector.model_hint"); f.Hint == "" {
 		f.warn("the file doesn't say which kind of model it is for (controlvector.model_hint)")
@@ -144,7 +144,7 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 	case s == "add":
 		f.Add = true
 	case s != "project":
-		return fmt.Errorf("glp.mode is %q: \"project\" and \"add\" are taken", s)
+		return fmt.Errorf("glp.mode is %.80q: \"project\" and \"add\" are taken", s)
 	}
 	place, ok := k.text("glp.hook_point")
 	switch {
@@ -153,23 +153,23 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 	case !ok:
 		return errors.New("glp.hook_point is missing: the file doesn't say where its directions belong")
 	case place == fold && f.Version < 3:
-		return fmt.Errorf("glp.hook_point %q needs glp.spec_version 3, and this file says %d", place, f.Version)
+		return fmt.Errorf("glp.hook_point %.80q needs glp.spec_version 3, and this file says %d", place, f.Version)
 	case !slices.Contains(places, place):
-		return fmt.Errorf("glp.hook_point is %q: %s are taken", place, strings.Join(places, ", "))
+		return fmt.Errorf("glp.hook_point is %.80q: %s are taken", place, strings.Join(places, ", "))
 	}
 	f.Place = place
 	if s, ok := k.text("glp.derived_at"); ok && s != place {
-		f.warn("the directions were taken at %q and are applied at %q", s, place)
+		f.warn("the directions were taken at %.80q and are applied at %.80q", s, place)
 	}
 	switch s, ok := k.text("glp.clamp"); {
 	case ok && s == "relu":
 		f.Clamped = true
 	case ok && s != "none":
-		return fmt.Errorf("glp.clamp is %q: \"none\" and \"relu\" are taken", s)
+		return fmt.Errorf("glp.clamp is %.80q: \"none\" and \"relu\" are taken", s)
 	}
 	// a model with one stream of its own width: all four mean the same there
 	if s, ok := k.text("glp.stream_convention"); ok && !slices.Contains([]string{"single", "mean", "per_stream", "concat"}, s) {
-		return fmt.Errorf("glp.stream_convention is %q: \"single\", \"mean\", \"per_stream\" and \"concat\" are taken", s)
+		return fmt.Errorf("glp.stream_convention is %.80q: \"single\", \"mean\", \"per_stream\" and \"concat\" are taken", s)
 	}
 	f.Base, _ = k.text("glp.base_model")
 	f.Alpha = 1
@@ -225,7 +225,7 @@ func (f *File) directions(k *keys, tensors map[name][]byte) error {
 		return fmt.Errorf("controlvector.layer_count is %d, and the file has directions for %d layers", n, len(f.Layers))
 	}
 	if s, ok := k.text("glp.layer_ids_zero_based"); ok && strings.ReplaceAll(s, " ", "") != f.layerList() {
-		return fmt.Errorf("glp.layer_ids_zero_based is %q, and the directions are for the layers %s", s, f.layerList())
+		return fmt.Errorf("glp.layer_ids_zero_based is %.80q, and the directions are for the layers %s", s, f.layerList())
 	}
 	if f.Rank > 1 {
 		if f.Version < 2 {
@@ -240,7 +240,7 @@ func (f *File) directions(k *keys, tensors map[name][]byte) error {
 	}
 	if f.Add {
 		for _, r := range f.rows {
-			if l := math.Sqrt(dot(r.write, r.write)); l == 0 || l > maxLength {
+			if l := math.Sqrt(dot(r.write, r.write)); !(l > 0 && l <= maxLength) { // (a NaN is neither)
 				return fmt.Errorf("%s has length %.6g: more than 0 and at most %g is taken", r.name, l, float64(maxLength))
 			}
 		}
@@ -293,7 +293,7 @@ func (f *File) probes(k *keys, tensors map[name][]byte) error {
 			return errors.New("the probes are not for the same layers and directions as the directions: it is one for each, or none")
 		}
 		l := math.Sqrt(dot(r.read, r.read))
-		if l == 0 || l > maxLength {
+		if !(l > 0 && l <= maxLength) {
 			return fmt.Errorf("%s has length %.6g: more than 0 and at most %g is taken", name{true, r.layer, r.j}, l, float64(maxLength))
 		}
 		if l > 4 {
@@ -396,19 +396,19 @@ func (f *File) list(k *keys, key string, most float64, byRow bool, set func(*row
 				err = errors.New("three numbers")
 			}
 		} else if err == nil && n.j == 0 && f.Rank > 1 && byRow {
-			return fmt.Errorf("%s: %q: with %d directions a layer it is L.j:number", key, part, f.Rank)
+			return fmt.Errorf("%s: %.80q: with %d directions a layer it is L.j:number", key, part, f.Rank)
 		}
 		at := slices.IndexFunc(f.rows, func(r row) bool { return r.name == n })
 		if err != nil || at < 0 || (n.j > 0 && !byRow) {
-			return fmt.Errorf("%s: %q names nothing that the file has a direction for", key, part)
+			return fmt.Errorf("%s: %.80q names nothing that the file has a direction for", key, part)
 		}
 		if seen[n] {
-			return fmt.Errorf("%s names %q twice", key, id)
+			return fmt.Errorf("%s names %.80q twice", key, id)
 		}
 		seen[n] = true
 		v, err := number(num, most)
 		if err != nil {
-			return fmt.Errorf("%s: %q: %v", key, part, err)
+			return fmt.Errorf("%s: %.80q: %v", key, part, err)
 		}
 		last := at + 1
 		if !byRow {
@@ -445,7 +445,7 @@ func (f *File) claims(k *keys, _ map[name][]byte) error {
 	f.Content = hex.EncodeToString(all.Sum(nil))
 	for key, sum := range map[string]string{"glp.content_sha256": f.Content, "glp.probe_sha256": hex.EncodeToString(probes.Sum(nil))} {
 		if s, ok := k.text(key); ok && !strings.EqualFold(s, sum) {
-			return fmt.Errorf("%s is %q, and the values in the file have %s: the file has been changed", key, s, sum)
+			return fmt.Errorf("%s is %.80q, and the values in the file have %s: the file has been changed", key, s, sum)
 		}
 	}
 	return nil
@@ -540,10 +540,10 @@ func number(s string, most float64) (float64, error) {
 	s = strings.TrimSpace(s)
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || strings.ContainsAny(s, "xXpP_") {
-		return 0, fmt.Errorf("%q is no number", s)
+		return 0, fmt.Errorf("%.80q is no number", s)
 	}
 	if !(math.Abs(v) <= most) {
-		return 0, fmt.Errorf("%s is not between -%g and %g", s, most, most)
+		return 0, fmt.Errorf("%.80s is not between -%g and %g", s, most, most)
 	}
 	return v, nil
 }

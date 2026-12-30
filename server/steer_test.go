@@ -80,7 +80,6 @@ func TestSteerRefused(t *testing.T) {
 		{"alpha alone", "without TIE_STEER", Config{SteerAlpha: "1"}},
 		{"behind the server's back", "ENGINE_ARGS", Config{EngineArgs: "--exact --steer /x"}},
 		{"behind the server's back, in one word", "ENGINE_ARGS", Config{SteerPath: good, EngineArgs: "--steer=/x"}},
-		{"with a draft model", "DRAFT_MODEL_PATH", Config{SteerPath: good, DraftModel: "d"}},
 		{"with a Kev head", "KEV_HEAD", Config{SteerPath: good, KevHead: "k"}},
 		{"another kind of model", `this model is "llama"`, Config{SteerPath: good, ModelPath: llama}},
 		{"a model of another width", "models of width 32, and this model's is 64", Config{SteerPath: good, ModelPath: wide}},

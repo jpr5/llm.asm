@@ -114,7 +114,7 @@ func parseName(s string) (name, error) {
 	}
 	switch {
 	case err1 != nil || err2 != nil || n.String() != s:
-		return n, fmt.Errorf("tensor %q: a steering file has direction.N, direction.N.j, probe.N and probe.N.j", s)
+		return n, fmt.Errorf("tensor %.80q: a steering file has direction.N, direction.N.j, probe.N and probe.N.j", s)
 	case n.layer < 0 || n.layer > maxLayer:
 		return n, fmt.Errorf("%s: layers 0 to %d can be steered", s, maxLayer)
 	case n.j < 0 || n.j >= maxRank:
@@ -168,16 +168,16 @@ func container(b []byte) (meta map[string]value, tensors map[name][]byte, width 
 				c.bad = true
 			}
 		} else if !c.bad {
-			return fail("key %q has a value of type %d: a steering file has plain numbers and texts", k, v.typ)
+			return fail("key %.80q has a value of type %d: a steering file has plain numbers and texts", k, v.typ)
 		}
 		if c.bad {
 			return nil, nil, 0, errShort
 		}
 		if _, twice := meta[k]; twice {
-			return fail("key %q is there twice", k)
+			return fail("key %.80q is there twice", k)
 		}
 		if !utf8.ValidString(k) || !utf8.ValidString(v.text) {
-			return fail("key %q or its value is no UTF-8 text", k)
+			return fail("key %.80q or its value is no UTF-8 text", k)
 		}
 		meta[k] = v
 	}
@@ -194,7 +194,7 @@ func container(b []byte) (meta map[string]value, tensors map[name][]byte, width 
 	for range count {
 		s, dims := c.str(), c.u32()
 		if !c.bad && dims != 1 {
-			return fail("%q has %d dimensions: a direction has one", s, dims)
+			return fail("%.80q has %d dimensions: a direction has one", s, dims)
 		}
 		w, typ, offset := c.u64(), c.u32(), c.u64()
 		if c.bad {

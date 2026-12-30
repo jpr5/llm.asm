@@ -116,7 +116,7 @@ Every kind above is tested with small made-up models of its own: files at all th
 
 A direction that is taken out has to have length 1, within 0.001 for its square, in version 1 too.  Every number has to be finite.  The strength times the file's scales has to stay between -100 and 100.  A direction whose strength comes out as 0 isn't applied at all.
 
-A draft model or a Kev head together with steering is refused.
+A Kev head together with steering is refused.  A draft model (`DRAFT_MODEL_PATH`) works: it isn't steered and only guesses, and the steered model checks every guess, so the answers are the same ones.  It guesses right less often then, so it helps less.
 
 ### The fold
 

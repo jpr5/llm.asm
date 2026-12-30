@@ -41,9 +41,6 @@ func checkSteer(cfg *Config, log *slog.Logger) error {
 	if !steerBuilt {
 		return errors.New("TIE_STEER (-steer): the GPU engines have no steering, only the CPU containers do")
 	}
-	if cfg.DraftModel != "" {
-		return errors.New("TIE_STEER (-steer) and DRAFT_MODEL_PATH (-draft-model) don't go together")
-	}
 	if cfg.KevHead != "" {
 		return errors.New("TIE_STEER (-steer) and KEV_HEAD (-kev-head) don't go together: the head was made for the model as it is")
 	}

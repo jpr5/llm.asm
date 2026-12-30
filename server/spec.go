@@ -389,6 +389,7 @@ const draftBuilt = true
 // sc is what the two engines' supervisors have in common.
 func startDraft(cfg Config, target *Supervisor, pl workerPlan, name string, sc SupervisorConfig, reaper *Reaper, stats *SpecStats, log *slog.Logger) (*Supervisor, poolWorker) {
 	cfg.Slots = 1
+	cfg.steering = nil // the draft only guesses; the model, which is steered, decides
 	sc.Argv, sc.StartupTimeout = engineArgvModel(cfg, cfg.DraftModel, pl.Threads), startupTimeout(cfg, cfg.DraftModel)
 	sc.CPUs, sc.Slots, sc.Name = pl.CPUs, 1, "draft"
 	if name != "" {

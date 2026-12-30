@@ -5,6 +5,7 @@
 
   1. requests that are answered together, and one after the other so that a kept prompt may be used, get the
      answers that a server with one place gives; and none is the unsteered one
+     (with a draft model too, whose guesses the steered model has to correct)
   2. tie replay computes a steered answer again from the file, and refuses it without the file, with another file,
      and a receipt from an unsteered server with a file
   3. a file that doesn't fit the model (another width, or a layer that it doesn't have) ends the server: it never answers
@@ -14,6 +15,8 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -28,8 +31,8 @@ import steer_test as st  # noqa: E402
 PROMPTS = ["Hello there", "Name three rivers, and say where each of them ends. " * 4, "x", "Name three rivers, and say where each of them ends. " * 4 + "Quickly."]
 
 
-def ask(port, prompt):
-    body = json.dumps({"messages": [{"role": "user", "content": prompt}], "max_tokens": 24, "temperature": 0, "receipt": True}).encode()
+def ask(port, prompt, receipt=True):
+    body = json.dumps({"messages": [{"role": "user", "content": prompt}], "max_tokens": 24, "temperature": 0, **({"receipt": True} if receipt else {})}).encode()
     r = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, body, {"Content-Type": "application/json"})
     try:
         return body, urllib.request.urlopen(r, timeout=300).read()
@@ -104,6 +107,18 @@ def main():
                 except SystemExit as e:
                     raise SystemExit("%s\n%s" % (e, s.said()[-3000:]))
         st.check("24 requests, 4 at a time: the same answers", got == [text(x[1]) for x in alone] * 6, got)
+
+        draft = os.path.join(t, "draft.gguf")
+        shutil.copy(a.gguf, draft)
+        for name, path in (("a draft model", draft), ("the model itself as its draft", a.gguf)):
+            with Server(a, TIE_STEER=files["steer"], DRAFT_MODEL_PATH=path, DRAFT_K="4", DRAFT_P_MIN="0") as s:
+                assert s.ready(), s.said()
+                got = [ask(s.port, p, receipt=False)[1] for p in PROMPTS * 2]
+                m = urllib.request.urlopen("http://127.0.0.1:%d/metrics" % s.port).read().decode()
+            drafted, kept = (int(re.search(r"^asmllm_spec_%s_total (\d+)" % w, m, re.M)[1]) for w in ("drafted", "accepted"))
+            want = [json.loads(ask1)["choices"][0]["message"]["content"] for _, ask1 in alone] * 2
+            st.check("%s: the same answers" % name, [json.loads(g)["choices"][0]["message"]["content"] for g in got] == want, got)
+            st.check("%s: it guessed, and was corrected" % name, 0 <= kept < drafted, (kept, drafted))
 
         def replay(kept, *more):
             for name, b in zip(("request", "answer"), kept):

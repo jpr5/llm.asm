@@ -58,11 +58,11 @@ func (f *File) For(m *Model, kinds Kinds) error {
 	names, ok := kinds[m.Arch]
 	switch {
 	case f.Place == fold && !slices.Contains(streams, m.Arch):
-		return fmt.Errorf("the file steers at %s, a place that only models with several copies of the residual stream have, and this model (%q) has one", fold, m.Arch)
+		return fmt.Errorf("the file steers at %s, a place that only models with several copies of the residual stream have, and this model (%.80q) has one", fold, m.Arch)
 	case !ok:
-		return fmt.Errorf("this model is %q, and this engine doesn't steer that kind yet", m.Arch)
+		return fmt.Errorf("this model is %.80q, and this engine doesn't steer that kind yet", m.Arch)
 	case f.Hint != "" && plain(f.Hint) != plain(m.Arch) && !slices.ContainsFunc(names, func(n string) bool { return plain(n) == plain(f.Hint) }):
-		return fmt.Errorf("the file is for %q models (controlvector.model_hint), and this model is %q", f.Hint, m.Arch)
+		return fmt.Errorf("the file is for %.80q models (controlvector.model_hint), and this model is %.80q", f.Hint, m.Arch)
 	case f.Width != m.Width:
 		return fmt.Errorf("the file is for models of width %d, and this model's is %d", f.Width, m.Width)
 	case f.Layers[len(f.Layers)-1] >= m.Layers:
@@ -70,7 +70,7 @@ func (f *File) For(m *Model, kinds Kinds) error {
 	}
 	base := strings.TrimSuffix(plain(path.Base(f.Base)), "gguf")
 	if name := plain(m.Name); f.Base != "" && name != "" && !strings.Contains(base, name) && !strings.Contains(name, base) {
-		f.warn("the file says that it was made for %q, and this model calls itself %q: a direction fits the model it was made from", f.Base, m.Name)
+		f.warn("the file says that it was made for %.80q, and this model calls itself %.80q: a direction fits the model it was made from", f.Base, m.Name)
 	}
 	return nil
 }

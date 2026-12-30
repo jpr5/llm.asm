@@ -2,6 +2,7 @@
 """families_test.py -- steering in every model family that the CPU engines steer, byte for byte (make test-steer-families).
 
   families_test.py --lib-dir build/exact/ref --tie build/tie --bin ASM-LLM [--bin35 ASM-LLM-QWEN35] [--only GLOB]
+  families_test.py ... --model MODEL.gguf [--steer FILE.gguf] [--tokens 12]    a real model: slow, the reference is Python
 
 The models are the small ones of tests/exact/models_test.py, and the reference is its reference (ref/model.py), with
 steer_vec's arithmetic as docs/EXACT.md has it (kernel_test.py) at the places where it belongs. The engine gets the plan that
@@ -13,6 +14,7 @@ import argparse
 import fnmatch
 import os
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -62,6 +64,22 @@ def parts(path, places):
     return {p: list(range(m.layers)) for p in places}, m
 
 
+def against(cmd, a, name, what, path, c, plain, f, p, t):
+    """the engine with the file f against the reference with it"""
+    r = subprocess.run([a.tie, "steer", f, "--model", path, "--plan", p], capture_output=True, text=True)
+    if any(fnmatch.fnmatch(name, o) for o in OWN):
+        return check("%s: refused" % what, r.returncode != 0 and "steer" in r.stderr, r)
+    if r.returncode:
+        return check(what, False, r.stderr)
+    ref.STEER[0] = hook(open(p, "rb").read())
+    z, gen, _ = mt.outputs(path, c)
+    ref.STEER[0] = ref.steered
+    if z.tobytes() == plain[0].tobytes():
+        return check(what, False, "it changes nothing in the reference")
+    e = mt.engine(cmd + ["--steer", p], path, c, z, gen, t)
+    check(what, not e, e)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lib-dir", required=True)
@@ -70,15 +88,22 @@ def main():
     ap.add_argument("--bin", required=True)
     ap.add_argument("--bin35")
     ap.add_argument("--only", default="*")
+    ap.add_argument("--model", help="a real model in place of the small ones")
+    ap.add_argument("--steer", help="with --model: this steering file too")
+    ap.add_argument("--tokens", type=int, default=12, help="with --model: the prompt's length")
     a = ap.parse_args()
     ref.load(build_dir=a.lib_dir, cc=a.cc)
     names = [n for n in CASES if fnmatch.fnmatch(n, a.only)]
+    if a.model:
+        names = [os.path.basename(a.model)]
+        arch = ref.ga.GGUF(a.model).kv["general.architecture"].decode()
+        mt.CASES[names[0]] = mt.case(None, n=a.tokens, gen=2, q35=arch in ("qwen35", "qwen35moe", "qwen3next", "qwen3moe"))
     assert names, "no such case"
     with tempfile.TemporaryDirectory() as t:
         for name in names:
             c = mt.CASES[name]
-            path = os.path.join(t, name + ".gguf")
-            files = c["build"]()
+            path = a.model or os.path.join(t, name + ".gguf")
+            files = c["build"]() if c["build"] else ()
             files = files if isinstance(files, tuple) else (files,)
             for end, b in zip(("", ".ple"), files):
                 open(path + end, "wb").write(b)
@@ -88,8 +113,12 @@ def main():
             plain = mt.outputs(path, c)
             shapes = [("out", dict(rank=2, relu=True, probes=True, biases=True, taus="layers", scales=True, alpha=1.35)), ("out", dict(add=True, alpha=0.25)),
                       ("ffn", dict(rank=2, biases=True)), ("att", dict(alpha=2.0))]
-            for i, (place, shape) in enumerate(shapes):
+            for i, (place, shape) in enumerate(shapes + ([("file", {})] if a.steer else [])):
                 f, p = os.path.join(t, "s.gguf"), os.path.join(t, "plan")
+                if place == "file":
+                    shutil.copy(a.steer, f)
+                    against(cmd, a, name, "%s, %s" % (name, os.path.basename(a.steer)), path, c, plain, f, p, t)
+                    continue
                 layers = have[place] if place != "out" or i else have[place][::2] + have[place][-1:] * (len(have[place]) % 2 == 0)
                 layers = [l for l in layers if l or place == "out"]
                 what = "%s, %s, layers %s%s" % (name, place, ",".join(map(str, layers)), ", a vector to add" if shape.get("add") else "")
@@ -98,20 +127,7 @@ def main():
                 s = st.Steer("s", layers, m.dim, place, **shape)
                 s.meta["controlvector.model_hint"] = m.arch
                 s.write(f)
-                r = subprocess.run([a.tie, "steer", f, "--model", path, "--plan", p], capture_output=True, text=True)
-                if any(fnmatch.fnmatch(name, o) for o in OWN):
-                    check("%s: refused" % what, r.returncode != 0 and "steer" in r.stderr, r)
-                    continue
-                if r.returncode:
-                    check(what, False, r.stderr)
-                    continue
-                ref.STEER[0] = hook(open(p, "rb").read())
-                z, gen, _ = mt.outputs(path, c)
-                ref.STEER[0] = ref.steered
-                if z.tobytes() == plain[0].tobytes():
-                    check(what, False, "it changes nothing in the reference")
-                    continue
-                check(what, *(lambda e: (not e, e))(mt.engine(cmd + ["--steer", p], path, c, z, gen, t)))
+                against(cmd, a, name, what, path, c, plain, f, p, t)
             if m.arch in ("nemotron_h", "nemotron_h_moe"):
                 for place, other in (("ffn", "att"), ("att", "ffn")):
                     s = st.Steer("s", [l for l in have[other] if l][:1], m.dim, place)

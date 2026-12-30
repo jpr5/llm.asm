@@ -109,6 +109,24 @@ jobs:
           retention-days: 3
           compression-level: 1
 
+  # Steering files (docs/STEERING.md): every family against the exact-mode reference, a real server with replay, broken files
+  steering:
+    name: steering, ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make -j"$(nproc)" test-steer-all
+
   # The Apple GPU's engine on GitHub's Macs, whose GPU can't run the kernels: its worker,
   # loader and tokenizer with made-up tokens (scripts/metal/build.sh null). On a GPU, by
   # hand: make test-metal-receipt

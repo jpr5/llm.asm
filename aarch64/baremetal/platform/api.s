@@ -1483,7 +1483,14 @@ api_sched:
         LDG     x9, g_excl_pending
         STG     xzr, g_excl_pending
         cbnz    x0, 9f
-        cbz     x9, 1b
+        ldr     x10, [x21, #J_VKIND]            // a chat refused at once: its answer now, for the words that say why lie where the
+        cbnz    x10, 5f                         // next request that is read or started writes its own
+        ldr     w10, [x21, #J_GR + GR_DONE]
+        cbz     w10, 1b
+        mov     x0, x21
+        bl      job_finalize
+        b       1b
+5:      cbz     x9, 1b
         STG     x21, g_excl                     // it runs alone from now on
 9:      LEAVE
         .size api_sched, . - api_sched

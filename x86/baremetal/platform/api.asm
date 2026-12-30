@@ -1672,6 +1672,13 @@ api_sched:
     call    job_start
     test    rax, rax
     jnz     .r
+    cmp     qword [rbx + J_VKIND], 0    ; a chat refused at once: its answer now, for the words that say why lie where the next
+    jne     .runs                       ; request that is read or started writes its own
+    cmp     dword [rbx + J_GR + GR_DONE], 0
+    je      .runs
+    mov     rdi, rbx
+    call    job_finalize
+.runs:
     cmp     qword [rel g_excl_pending], 0
     je      .again
     mov     [rel g_excl], rbx           ; it runs alone from now on

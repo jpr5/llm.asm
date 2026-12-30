@@ -75,6 +75,7 @@ engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make t
 
 # --- the images without an operating system
 noos | request bodies end where they end | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
+noos | why one request was refused is told to its own client alone | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
 noos | packets, requests, metadata answers and LLM.CFG that end anywhere are read to their end and no further | baremetal test-input-attack-x86 | make test-input-attack-{arch}
 scripts | every firmware table that an image asks for is tested cut off at every byte | ci tests/readers/tables.py | python3 tests/readers/tables.py
 noos | a DHCP answer is read to its end, one address can't hold all connections | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}

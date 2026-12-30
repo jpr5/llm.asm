@@ -55,6 +55,9 @@ jobs:
           - { targets: test-rt-sel-a64 test-numa-sel-a64 }
           - { targets: test-decimal }
           - { targets: test-quality test-tp-stress-plant-all, on: ubuntu-24.04-arm }
+          # requests at the same time on every small model, each engine on its own kind of machine
+          - { targets: test-together }
+          - { targets: test-together, on: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain

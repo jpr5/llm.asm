@@ -104,18 +104,18 @@ func TestGood(t *testing.T) {
 	if f.SHA256 != hex.EncodeToString(sum[:]) || i.Content != keys[11].v || i.Alpha != "1.5" || i.Layers != "2,11" || f.Width != 64 || f.Base != "some/model" || f.Warnings != nil {
 		t.Errorf("read as %+v, %v", f, i)
 	}
-	p := f.Plan(0.25)
+	p := f.Plan(0.25, 1)
 	if len(p) != 128+2*256 || string(p[:8]) != "TIESTEER" || !slices.Equal(words(p, 8, 14), []uint32{1, 64, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) ||
 		!slices.Equal(words(p, 64, 16), []uint32{2, 1, f32(0.25), 0, 0, 0, 0, 0, 11, 1, f32(0.25), 0, 0, 0, 0, 0}) || !bytes.Equal(p[128:], b[len(b)-512:]) {
 		t.Errorf("the plan is not the file's: % x", p[:128])
 	}
-	if p := f.Plan(0); len(p) != 64 || p[16] != 0 {
+	if p := f.Plan(0, 1); len(p) != 64 || p[16] != 0 {
 		t.Errorf("alpha 0 is not an empty plan: % x", p)
 	}
 	// the order of the directions in the file is its own affair
 	tensors[0], tensors[1] = tensors[1], tensors[0]
 	tensors[0].at, tensors[1].at = 0, 256
-	if f, err = Parse(file(3, keys, tensors)); err != nil || !bytes.Equal(f.Plan(0.25), p) {
+	if f, err = Parse(file(3, keys, tensors)); err != nil || !bytes.Equal(f.Plan(0.25, 1), p) {
 		t.Errorf("the same directions in another order: %v", err)
 	}
 	// numbers as texts, as the format's own test files have them
@@ -130,7 +130,7 @@ func TestGood(t *testing.T) {
 			keys[i].typ, keys[i].v = tString, "True"
 		}
 	}
-	if f, err = Parse(file(3, keys, tensors)); err != nil || !bytes.Equal(f.Plan(f.Alpha), p) {
+	if f, err = Parse(file(3, keys, tensors)); err != nil || !bytes.Equal(f.Plan(f.Alpha, 1), p) {
 		t.Errorf("numbers as texts: %v", err)
 	}
 }
@@ -168,7 +168,7 @@ func TestVersion4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := f.Plan(f.Alpha)
+	p := f.Plan(f.Alpha, 1)
 	n := func(v float32) uint32 { return f32(v) }
 	if len(p) != 192+8*256 || !slices.Equal(words(p, 8, 4), []uint32{1, 64, 4, 3}) || !bytes.Equal(p[192:], b[len(b)-8*256:]) || !slices.Equal(words(p, 64, 32), []uint32{
 		0, 2, n(2), 0, 0, 0, 0, 0, 0, 1, n(1), 0, 0, 0, 0, 0,
@@ -183,27 +183,55 @@ func TestVersion4(t *testing.T) {
 	if f, err = Parse(file(3, keys, tensors)); err != nil {
 		t.Fatal(err)
 	}
-	if p = f.Plan(1); len(p) != 128+4*256 || !slices.Equal(words(p, 64, 2), []uint32{0, 1}) || !slices.Equal(words(p, 96, 2), []uint32{5, 1}) || !bytes.Equal(p[128:384], b[len(b)-7*256:][:256]) {
+	if p = f.Plan(1, 1); len(p) != 128+4*256 || !slices.Equal(words(p, 64, 2), []uint32{0, 1}) || !slices.Equal(words(p, 96, 2), []uint32{5, 1}) || !bytes.Equal(p[128:384], b[len(b)-7*256:][:256]) {
 		t.Errorf("without the first directions: % x", p[:128])
 	}
 }
 
-// A threshold goes into the bias: one for the file, and a layer's own goes before it.
+// A threshold goes into the bias: the file's, or a layer's own.
 func TestThreshold(t *testing.T) {
+	for _, c := range []struct {
+		key  kv
+		want []float32
+	}{
+		{kv{"glp.clamp_tau", tF32, float32(0.5)}, []float32{0.5, 0.5, -1.5 + 0.5, 0.75 + 0.5}},
+		{kv{"glp.layer_taus", tString, "5:2"}, []float32{0, 0, -1.5 + 2, 0.75 + 2}},
+	} {
+		keys, tensors := whole()
+		f, err := Parse(file(3, append(keys, c.key), tensors))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := f.Plan(1, 1)
+		for i, want := range c.want {
+			if got := words(p, 64+32*i+12, 1)[0]; got != f32(want) {
+				t.Errorf("%s: record %d has the bias %v, want %v", c.key.key, i, math.Float32frombits(got), want)
+			}
+		}
+		if !strings.Contains(f.String(), "above a threshold") {
+			t.Errorf("it says %q", f)
+		}
+	}
+}
+
+// An engine that keeps the stream divided by a scale gets the bias, and a vector to add, divided too; a strength is a factor.
+func TestResidual(t *testing.T) {
 	keys, tensors := whole()
-	keys = append(keys, kv{"glp.clamp_tau", tF32, float32(0.5)}, kv{"glp.layer_taus", tString, "5:2"})
 	f, err := Parse(file(3, keys, tensors))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := f.Plan(1)
-	for i, want := range []float32{0.5, 0.5, -1.5 + 2, 0.75 + 2} {
-		if got := words(p, 64+32*i+12, 1)[0]; got != f32(want) {
-			t.Errorf("record %d has the bias %v, want %v", i, math.Float32frombits(got), want)
-		}
+	p := f.Plan(2, 0.25)
+	if got := words(p, 64+64+8, 2); !slices.Equal(got, []uint32{f32(0.5), f32(-1.5 * 4)}) {
+		t.Errorf("the record of direction.5: % x", got)
 	}
-	if !strings.Contains(f.String(), "above a threshold") {
-		t.Errorf("it says %q", f)
+	keys, tensors = good()
+	keys[5].v = "add"
+	if f, err = Parse(file(3, keys, tensors)); err != nil {
+		t.Fatal(err)
+	}
+	if got := words(f.Plan(1.5, 0.25), 72, 1); got[0] != f32(6) {
+		t.Errorf("a vector to add at strength 1.5: %v", math.Float32frombits(got[0]))
 	}
 }
 
@@ -223,7 +251,7 @@ func TestAlignment(t *testing.T) {
 	want, _ := Parse(file(3, keys, tensors))
 	for what, b := range map[string][]byte{"to the last value": b, "to the alignment": append(bytes.Clone(b), make([]byte, 768)...)} {
 		f, err := Parse(b)
-		if err != nil || !bytes.Equal(f.Plan(1), want.Plan(1)) {
+		if err != nil || !bytes.Equal(f.Plan(1, 1), want.Plan(1, 1)) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -242,13 +270,13 @@ func TestFold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.For(&Model{Arch: "qwen3", Width: 64, Layers: 36}); err == nil || !strings.Contains(err.Error(), "several copies of the residual stream") {
+	if err := f.For(&Model{Arch: "qwen3", Width: 64, Layers: 36}, CPU); err == nil || !strings.Contains(err.Error(), "several copies of the residual stream") {
 		t.Errorf("a Qwen3 model: %v", err)
 	}
-	if err := f.For(&Model{Arch: "deepseek41", Width: 64, Layers: 36}); err == nil || !strings.Contains(err.Error(), "doesn't steer that kind yet") {
+	if err := f.For(&Model{Arch: "deepseek41", Width: 64, Layers: 36}, CPU); err == nil || !strings.Contains(err.Error(), "this engine doesn't steer that kind yet") {
 		t.Errorf("a model of that kind: %v", err)
 	}
-	if at := words(f.Plan(1), 20, 1)[0] & 0x300; at != 0x300 {
+	if at := words(f.Plan(1, 1), 20, 1)[0] & 0x300; at != 0x300 {
 		t.Errorf("the plan's place is %#x: an engine with one stream has to refuse it", at)
 	}
 }
@@ -265,13 +293,13 @@ func TestFor(t *testing.T) {
 	}
 	m := Model{Arch: "qwen3", Name: "Qwen3 1.7B Instruct", Width: 64, Layers: 12}
 	for _, hint := range []string{"qwen3", "Qwen3", "qwen-3"} {
-		if err := is(hint, "").For(&m); err != nil {
+		if err := is(hint, "").For(&m, CPU); err != nil {
 			t.Errorf("hint %q: %v", hint, err)
 		}
 	}
 	for base, warns := range map[string]int{"Qwen/Qwen3-1.7B-Instruct": 0, "Qwen/Qwen3-1.7B-Instruct-GGUF": 0, "Qwen/Qwen3-1.7B": 0, "Qwen/Qwen3-4B": 1, "someone/else": 1, "": 0} {
 		f := is("qwen3", base)
-		if err := f.For(&m); err != nil || len(f.Warnings) != warns {
+		if err := f.For(&m, CPU); err != nil || len(f.Warnings) != warns {
 			t.Errorf("made for %q: %v, warnings %q, want %d", base, err, f.Warnings, warns)
 		}
 	}
@@ -280,11 +308,11 @@ func TestFor(t *testing.T) {
 		m          Model
 	}{
 		"another kind":     {"llama", `the file is for "llama" models`, m},
-		"a model we don't": {"qwen3", "doesn't steer that kind yet", Model{Arch: "mamba", Width: 64, Layers: 12}},
+		"a model we don't": {"qwen3", "this engine doesn't steer that kind yet", Model{Arch: "mamba", Width: 64, Layers: 12}},
 		"another width":    {"qwen3", "width 64, and this model's is 96", Model{Arch: "qwen3", Width: 96, Layers: 12}},
 		"too few layers":   {"qwen3", "direction for layer 11, and this model has the layers 0 to 10", Model{Arch: "qwen3", Width: 64, Layers: 11}},
 	} {
-		if err := is(c.hint, "").For(&c.m); err == nil || !strings.Contains(err.Error(), c.says) {
+		if err := is(c.hint, "").For(&c.m, CPU); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want %q", what, err, c.says)
 		}
 	}
@@ -304,12 +332,24 @@ func head() []byte {
 
 func TestReadModel(t *testing.T) {
 	m, err := readModel(bufio.NewReader(bytes.NewReader(head())))
-	if err != nil || *m != (Model{"qwen3", "A model", 1024, 28}) {
+	if err != nil || *m != (Model{"qwen3", "A model", 1024, 28, 1}) {
 		t.Errorf("read as %+v, %v", m, err)
 	}
 	for n := range len(bytes.TrimRight(head(), "\x00")) {
 		if m, err := readModel(bufio.NewReader(bytes.NewReader(head()[:n]))); err == nil {
 			t.Fatalf("read as %+v from its first %d bytes", m, n)
+		}
+	}
+	granite := func(scale float32) []byte {
+		return file(3, []kv{{"general.architecture", tString, "granite"}, {"granite.block_count", tU32, uint32(4)}, {"granite.embedding_length", tU32, uint32(64)},
+			{"granite.residual_scale", tF32, scale}, {"tokenizer.ggml.model", tString, "gpt2"}}, nil)
+	}
+	if m, err := readModel(bufio.NewReader(bytes.NewReader(granite(0.25)))); err != nil || m.Residual != 0.25 {
+		t.Errorf("Granite's residual scale: %+v, %v", m, err)
+	}
+	for _, v := range []float32{0, -1, float32(math.NaN()), float32(math.Inf(1))} {
+		if m, err := readModel(bufio.NewReader(bytes.NewReader(granite(v)))); err == nil {
+			t.Errorf("residual scale %v: read as %+v", v, m)
 		}
 	}
 }
@@ -323,16 +363,16 @@ func FuzzReadModel(f *testing.F) {
 	})
 }
 
-// A control vector from before the format, with nothing of it in it: it is added, at strength 1.
+// A control vector with its mode and nothing else of the format in it: it is added after the layer, at strength 1.
 func TestAdd(t *testing.T) {
 	v := make([]float32, 32)
 	v[7] = 12
-	f, err := Parse(file(3, []kv{{"general.architecture", tString, "controlvector"}, {"controlvector.model_hint", tString, "qwen3"}, {"controlvector.layer_count", tI32, uint32(1)}},
+	f, err := Parse(file(3, []kv{{"general.architecture", tString, "controlvector"}, {"controlvector.model_hint", tString, "qwen3"}, {"controlvector.layer_count", tI32, uint32(1)}, {"glp.mode", tString, "add"}},
 		[]tensor{{"direction.3", []uint64{32}, 0, 0, v}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := f.Plan(f.Alpha); !f.Add || !slices.Equal(words(p, 8, 4), []uint32{1, 32, 1, 4}) || !slices.Equal(words(p, 64, 4), []uint32{3, 1, f32(1), 0}) || len(p) != 128+128 {
+	if p := f.Plan(f.Alpha, 1); !f.Add || !slices.Equal(words(p, 8, 4), []uint32{1, 32, 1, 4}) || !slices.Equal(words(p, 64, 4), []uint32{3, 1, f32(1), 0}) || len(p) != 128+128 {
 		t.Errorf("the plan: % x", p)
 	}
 }
@@ -345,7 +385,7 @@ func TestPlaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if at := words(f.Plan(1), 20, 1)[0]; at != uint32(i)<<8 || (len(f.Warnings) == 0) != (i == 1) {
+		if at := words(f.Plan(1, 1), 20, 1)[0]; at != uint32(i)<<8 || (len(f.Warnings) == 0) != (i == 1) {
 			t.Errorf("%s: flags %#x, warnings %q", place, at, f.Warnings)
 		}
 	}
@@ -437,6 +477,8 @@ func TestRefused(t *testing.T) {
 		{"another number of layers", "layer_count is 28", set("controlvector.layer_count", tU32, uint32(28))},
 		{"a mode nobody knows", `glp.mode is "multiply"`, set("glp.mode", tString, "multiply")},
 		{"an empty mode", `glp.mode is ""`, set("glp.mode", tString, "")},
+		{"no mode", "glp.mode is missing, so this is no valid GLP file", without("glp.mode")},
+		{"a threshold in version 3", "glp.layer_taus needs glp.spec_version 4", both(set("glp.spec_version", tU32, uint32(3)), set("glp.layer_taus", tString, "2:1"))},
 		{"mode as a number", "glp.mode is no text", set("glp.mode", tU32, uint32(1))},
 		{"version 5", "glp.spec_version is 5", set("glp.spec_version", tU32, uint32(5))},
 		{"version 0", "glp.spec_version is 0", set("glp.spec_version", tU32, uint32(0))},
@@ -493,7 +535,7 @@ func TestRefused(t *testing.T) {
 		{"a direction of zeros", "has length 0", vec(func(ts []tensor) []tensor { ts[1].value = make([]float32, 64); return ts })},
 		{"a NaN", "no finite number", vec(func(ts []tensor) []tensor { ts[1].value[5] = nan; return ts })},
 		{"an infinity", "no finite number", vec(func(ts []tensor) []tensor { ts[1].value[5] = inf; return ts })},
-		{"zeros to add", "has length 0", both(without("glp.mode"), vec(func(ts []tensor) []tensor { ts[1].value = make([]float32, 64); return ts }))},
+		{"zeros to add", "has length 0", both(set("glp.mode", tString, "add"), vec(func(ts []tensor) []tensor { ts[1].value = make([]float32, 64); return ts }))},
 	} {
 		try(c.what, c.says, good, c.change)
 	}
@@ -543,6 +585,7 @@ func TestRefused(t *testing.T) {
 		{"a layer's threshold under 0", "under 0", set("glp.layer_taus", tString, "5:-0.5")},
 		{"a direction's threshold", "names nothing", set("glp.layer_taus", tString, "5.1:0.5")},
 		{"a threshold of another layer", "names nothing", set("glp.layer_taus", tString, "4:0.5")},
+		{"both kinds of threshold", "are both there", both(set("glp.clamp_tau", tF32, float32(0.5)), set("glp.layer_taus", tString, "5:0.5"))},
 		{"a threshold twice", "twice", set("glp.layer_taus", tString, "5:0.5,5:0.5")},
 		{"a scale too few", "1 numbers for 2 directions", set("glp.dir_scales", tString, "1")},
 		{"a scale infinite", "not between", set("glp.dir_scales", tString, "1,inf")},
@@ -599,7 +642,7 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		p := s.Plan(s.Alpha)
+		p := s.Plan(s.Alpha, 1)
 		rows := int(words(p, 16, 1)[0])
 		vectors := rows * (1 + int(p[20]>>1&1))
 		if len(s.Layers) == 0 || rows > len(s.Layers)*s.Rank || len(p) != (64+32*rows+63)&^63+vectors*s.Width*4 {

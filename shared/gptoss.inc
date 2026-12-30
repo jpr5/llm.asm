@@ -1191,6 +1191,9 @@ go_c_pn:
     mov     rsi, [rax + GO_BO]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    ROW_STEER g_steer_in, r13, GOBUF(GOB_CXB)
+%endif
     mov     rdi, r13
     add     rdi, GOBUF(GOB_CX)
     mov     rsi, r13
@@ -1213,12 +1216,18 @@ go_c_res:
     mov     r13, [rbx + CTX_DIM]
     imul    r13, r12
     shl     r13, 2
+%if STEER_ON
+    ROW_STEER g_steer_in, r13, GOBUF(GOB_CXB)
+%endif
     mov     rdi, r13
     add     rdi, GOBUF(GOB_CX)
     mov     rsi, r13
     add     rsi, GOBUF(GOB_CXB)
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    ROW_STEER g_steer_out, r13, GOBUF(GOB_CX)
+%endif
     GO_CEND
 
 ; ----------------------------------------------------------------------------
@@ -1302,6 +1311,9 @@ gptoss_forward:
     mov     rsi, [r12 + GO_BO]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    TF_STEER STEER_ATT, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -1315,10 +1327,16 @@ gptoss_forward:
     call    rmsnorm_avx2
     mov     rdi, [rsp + 24]
     call    go_moe
+%if STEER_ON
+    TF_STEER STEER_FFN, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
+%endif
     inc     qword [rsp + 16]
     jmp     .layer
 .layers_done:
@@ -1454,11 +1472,18 @@ gptoss_chunk:
     mov     rax, [rbx + CTX_DIM]
     call    .mm
     ; per row: xb += b_o; x += xb; xb = rmsnorm(x, post_attention_norm)
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_ATT, g_steer_in
+%endif
     lea     rdi, [rel go_c_pn]
     call    .rows
     mov     rdi, [rsp + 24]
     mov     rsi, [rsp + 32]
     call    go_moe_chunk
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+%endif
     lea     rdi, [rel go_c_res]
     call    .rows
     inc     qword [rsp + 16]

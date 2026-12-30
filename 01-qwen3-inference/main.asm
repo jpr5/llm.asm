@@ -816,14 +816,15 @@ _start:
     lea     rsi, [rel flg_ple]
     call    str_eq
     test    eax, eax
-    jz      .chk_proc_cg
+    jz      .chk_steer
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rax, [r13 + rbx*8]
     mov     [rel g_q4_ple_path], rax
     jmp     .arg_next
-%else
+.chk_steer:
+%endif
     mov     rdi, r14                    ; a direction to take out after layers (steerload.inc)
     lea     rsi, [rel flg_steer]
     call    str_eq
@@ -835,7 +836,6 @@ _start:
     mov     rax, [r13 + rbx*8]
     mov     [rel opt_steer], rax
     jmp     .arg_next
-%endif
 
 .chk_proc_cg:
     mov     rdi, r14
@@ -1015,13 +1015,11 @@ _start:
     lea     rsi, [rel msg_memcap3]
     call    write_cstr
 .mem_ok:
-%ifndef QWEN35
     mov     rdi, [rel opt_steer]
     test    rdi, rdi
     jz      .not_steered
     call    steer_load
 .not_steered:
-%endif
 
     ; Start thread pool
     mov     rdi, [rel opt_threads]
@@ -3605,9 +3603,7 @@ read_stdin_line:
     ret
 
 %include "pick.inc"
-%ifndef QWEN35
 %include "steerload.inc"
-%endif
 
 ; What the rest of this file calls, over the logits of the last pass:
 ; pick_here() -> rdi = the running request's record with them (keeps the rest,
@@ -6148,9 +6144,7 @@ flg_help:       db "--help", 0
 flg_cpus:       db "--cpus", 0
 flg_cg_root:    db "--cgroup-root", 0
 flg_ple:        db "--ple", 0
-%ifndef QWEN35
 flg_steer:      db "--steer", 0
-%endif
 flg_proc_cg:    db "--proc-cgroup", 0
 flg_sysfs:      db "--sysfs-cpu", 0
 flg_ptest:      db "--placement-test", 0
@@ -6239,9 +6233,7 @@ msg_usage:
     db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
     db "  --exact-q6           The same as --exact (kept for scripts)", 10
     db "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)", 10
-%ifndef QWEN35
-    db "  --steer <path>       Steering plan of a Qwen3 model, made by tie steer (docs/STEERING.md)", 10
-%endif
+    db "  --steer <path>       Steering plan, made by tie steer (docs/STEERING.md)", 10
     db "  -h, --help           Show this help", 10, 0
 
 section .bss

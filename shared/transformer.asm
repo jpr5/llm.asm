@@ -81,13 +81,11 @@ extern f_2m64                           ; 2^-64
 %define Q4X_ON 1
 %endif
 %endif
-; STEER_ON: steering (steer.inc), the Linux engine for Qwen3
+; STEER_ON: steering (steer.inc), the Linux engines
 %define STEER_ON 0
-%ifndef QWEN35
 %ifndef BARE_METAL
 %undef STEER_ON
 %define STEER_ON 1
-%endif
 %endif
 %if Q4X_ON
 extern g_q4k                            ; gguf.asm: a Qwen4 file's keys (qwen4.inc)
@@ -3200,6 +3198,19 @@ kv_discard:
     call    steer_vec
 %%none:
 %endmacro
+; the steering of a row, in the chunks of gemma.inc and gptoss.inc
+%macro ROW_STEER 2-3                    ; g_steer_in or g_steer_out, the row, or its offset and its buffer's place
+    mov     rsi, [rel %1]
+    test    rsi, rsi
+    jz      %%none
+    mov     rdi, %2
+%if %0 == 3
+    add     rdi, %3
+%endif
+    mov     rdx, [rbx + CTX_DIM]
+    call    steer_vec
+%%none:
+%endmacro
 ; for the sum that comes: layer %1's records of place %2 -> %3; layer -1 has none
 %macro STEER_SET 3
     mov     rax, %1
@@ -3212,6 +3223,23 @@ kv_discard:
     xor     eax, eax
 %%set:
     mov     [rel %3], rax
+%endmacro
+; for the sum that comes, of what layer %1 left in BXB: its last block's records -> g_steer_in
+%macro STEER_LAST 1
+    STEER_SET %1, STEER_FFN, g_steer_in
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Nemotron-H: a mixer with no FFN block
+    je      %%done
+    mov     rax, %1
+    test    rax, rax
+    js      %%done
+    imul    rax, rax, GHL_SZ
+    add     rax, [rel g_gh_lt]
+    cmp     byte [rax + GHL_NOFFN], 0
+    je      %%done
+    STEER_SET %1, STEER_ATT, g_steer_in
+%%done:
+%endif
 %endmacro
 %endif
 transformer_forward:
@@ -3888,6 +3916,9 @@ transformer_forward:
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
 %if GH_ON
+%if STEER_ON
+    TF_STEER STEER_MID, CTX_BUF_X
+%endif
     cmp     qword [rel g_gh_on], 0      ; Nemotron-H: a mixer with no FFN block
     je      .gh_ffn
     mov     rax, [rsp + 16]
@@ -4007,12 +4038,12 @@ transformer_forward:
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
-%if STEER_ON
-    TF_STEER STEER_OUT, CTX_BUF_X
-%endif
 
 %if GH_ON
 .gh_next_layer:
+%endif
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
 %endif
 %ifdef QWEN35
     TAP_CALL [rsp + 16]
@@ -5138,7 +5169,7 @@ transformer_forward_batch:
     mov     [rsp + 272], rax
 %if STEER_ON
     dec     qword [rsp + 16]            ; the layer before: this one's 2a ends it
-    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_LAST [rsp + 16]
     STEER_SET [rsp + 16], STEER_OUT, g_steer_out
     inc     qword [rsp + 16]
 %endif
@@ -5320,7 +5351,7 @@ transformer_forward_batch:
     mov     qword [rsp + 264], 1
 %if STEER_ON
     STEER_SET [rsp + 16], STEER_ATT, g_steer_in
-    mov     qword [rel g_steer_out], 0  ; (2e ends no layer)
+    STEER_SET [rsp + 16], STEER_MID, g_steer_out
 %endif
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
@@ -5390,7 +5421,7 @@ transformer_forward_batch:
     je      .done
 %if STEER_ON
     dec     qword [rsp + 16]            ; the last layer
-    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_LAST [rsp + 16]
     STEER_SET [rsp + 16], STEER_OUT, g_steer_out
 %endif
     cmp     qword [rsp + 224], 0

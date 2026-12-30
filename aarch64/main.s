@@ -6758,7 +6758,7 @@ msg_usage:
         .ascii "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them\n"
         .ascii "  --exact-q6           The same as --exact (kept for scripts)\n"
         .ascii "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)\n"
-        .ascii "  --steer <path>       Steering plan of a Qwen3 model, made by tie steer (docs/STEERING.md)\n"
+        .ascii "  --steer <path>       Steering plan, made by tie steer (docs/STEERING.md)\n"
         .asciz "  -h, --help           Show this help\n"
 
         .bss

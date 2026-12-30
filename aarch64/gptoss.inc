@@ -1153,6 +1153,7 @@ gptoss_forward:
         ldr     x1, [x27, #LT_SLOT + 11*8]
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
+        TF_STEER STEER_ATT, CTX_BUF_XB, GF_L
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
@@ -1165,10 +1166,12 @@ gptoss_forward:
         bl      rmsnorm_avx2
         mov     x0, x27
         bl      go_moe
+        TF_STEER STEER_FFN, CTX_BUF_XB, GF_L
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
+        TF_STEER STEER_OUT, CTX_BUF_X, GF_L
         ldr     x9, [sp, #GF_L]
         add     x9, x9, #1
         str     x9, [sp, #GF_L]
@@ -1362,6 +1365,9 @@ go_c_pn:
         ldr     x1, [x27, #LT_SLOT + 11*8]
         mov     x2, x23
         bl      vec_add_avx2
+        ldr     x25, [x20, #(GOB_CXB * 8)]
+        add     x25, x25, x22, lsl #2
+        ROW_STEER g_steer_in, x25
         ldr     x0, [x20, #(GOB_CX * 8)]
         add     x0, x0, x22, lsl #2
         ldr     x1, [x20, #(GOB_CXB * 8)]
@@ -1389,12 +1395,16 @@ go_c_res:
         cmp     x21, x26
         b.hs    go_c_out
         mul     x22, x21, x23
-        ldr     x0, [x20, #(GOB_CX * 8)]
-        add     x0, x0, x22, lsl #2
-        ldr     x1, [x20, #(GOB_CXB * 8)]
-        add     x1, x1, x22, lsl #2
+        ldr     x25, [x20, #(GOB_CXB * 8)]
+        add     x25, x25, x22, lsl #2
+        ROW_STEER g_steer_in, x25
+        mov     x1, x25
+        ldr     x25, [x20, #(GOB_CX * 8)]
+        add     x25, x25, x22, lsl #2
+        mov     x0, x25
         mov     x2, x23
         bl      vec_add_avx2
+        ROW_STEER g_steer_out, x25
         add     x21, x21, #1
         b       1b
         .size go_c_res, . - go_c_res
@@ -1512,11 +1522,14 @@ gptoss_chunk:
         lsl     x6, x23, #2
         bl      .Lgoc_mm
         // per row: xb += b_o; x += xb; xb = rmsnorm(x, post_attention_norm)
+        GC_STEER STEER_ATT, g_steer_in
         ADDR    x0, go_c_pn
         bl      .Lgoc_rows
         mov     x0, x27
         mov     x1, x24
         bl      go_moe_chunk
+        GC_STEER STEER_FFN, g_steer_in
+        GC_STEER STEER_OUT, g_steer_out
         ADDR    x0, go_c_res
         bl      .Lgoc_rows
         ldr     x9, [sp, #GC_L]

@@ -1547,6 +1547,7 @@ gemma_forward:
         ADDR    x9, gm_epsp
         ldr     s0, [x9]
         bl      rmsnorm_avx2
+        TF_STEER STEER_ATT, CTX_BUF_XB, GF_L
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
@@ -1608,6 +1609,7 @@ gemma_forward:
         ADDR    x9, gm_epsp
         ldr     s0, [x9]
         bl      rmsnorm_avx2
+        TF_STEER STEER_FFN, CTX_BUF_XB, GF_L
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
@@ -1635,6 +1637,7 @@ gemma_forward:
         ldr     x1, [x19, #CTX_DIM]
         bl      gm_scale
 1:
+        TF_STEER STEER_OUT, CTX_BUF_X, GF_L
         ldr     x9, [sp, #GF_L]
         add     x9, x9, #1
         str     x9, [sp, #GF_L]
@@ -2195,6 +2198,7 @@ gemma_chunk:
         bl      .Lgc_mm
         GC_W1   9
         GC_W2   1
+        GC_STEER STEER_ATT, g_steer_in
         GC_RUN  GMP_PN
         // x_b += rmsnorm(W_down (gelu(W_gate h'_b) * W_up h'_b), post_ffw_norm),
         // then x_b *= layer_output_scale
@@ -2238,6 +2242,8 @@ gemma_chunk:
 .Lgc_no_moe:
         GC_W1   10
         GC_W2   11
+        GC_STEER STEER_FFN, g_steer_in
+        GC_STEER STEER_OUT, g_steer_out
         ADDR    x9, g_gm_ple
         ldr     x9, [x9]
         cbnz    x9, .Lgc_ple
@@ -2275,6 +2281,8 @@ gemma_chunk:
         ldr     x9, [x27, #LT_GM_PN]
         ADDR    x10, gmp_w1
         str     x9, [x10]
+        ADDR    x9, g_steer_in                  // (the per-layer embedding isn't the FFN's)
+        str     xzr, [x9]
         GC_RUN  GMP_PL
 .Lgc_next:
         ldr     x9, [sp, #GC_L]
@@ -2909,6 +2917,7 @@ gm_j_dn:
 //   GMP_NQ  xb = rmsnorm(x, w1), quantized
 //   GMP_AO  the attention row (Muse Glimmer: times its gate) quantized
 //   GMP_PN  xb = rmsnorm(xb, w1); x += xb; xb = rmsnorm(x, w2), quantized
+//           (--steer: xb by g_steer_in before its sum; x by g_steer_out after GMP_PS)
 //   GMP_GE  gate = gelu(gate) * up, quantized
 //   GMP_PS  xb = rmsnorm(xb, w1); x += xb; x *= *w2
 //   GMP_RP  gm_prep of the row (gmp_ent)
@@ -2956,6 +2965,7 @@ gm_phase:
         ADDR    x9, gm_epsp
         ldr     s0, [x9]
         bl      rmsnorm_avx2
+        ROW_STEER g_steer_in, x22
         mov     x0, x21
         mov     x1, x22
         ldr     x2, [x19, #CTX_DIM]
@@ -3002,11 +3012,13 @@ gm_phase:
 .Lgp_ps:
         ADDR    x9, g_mu_on
         ldr     x9, [x9]
-        cbnz    x9, .Lgp_ret
+        cbnz    x9, .Lgp_os
         ldr     w2, [x2]
         mov     x0, x21
         ldr     x1, [x19, #CTX_DIM]
         bl      gm_scale
+.Lgp_os:
+        ROW_STEER g_steer_out, x21
         b       .Lgp_ret
 .Lgp_ao:
         ldr     x9, [x19, #CTX_N_HEADS]

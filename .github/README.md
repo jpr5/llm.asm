@@ -60,17 +60,17 @@ scripts/steer_demo.sh --replay Qwen3-1.7B-Q8_0.gguf $E/no-french.gguf $E
 
 | | works | refused, with a line that says why |
 |---|---|---|
-| version 1 | `project`, `add`, one direction a layer, `alpha_default`, content hash | an unknown mode, version, key or tensor |
+| version 1 | `project`, `add`, one direction a layer, `alpha_default`, content hash | no mode, an unknown mode, version, key or tensor |
 | version 2 | up to 32 directions a layer, `dir_scales`, `layer_scales` | directions that aren't orthonormal |
 | version 3 | everything of version 2 in a version 3 file | `hc_fold_pre_engram`: for models with several residual streams, which TIE doesn't steer yet |
-| version 4 | `clamp` relu, probes, `layer_biases`, `orientation_margin`, `stream_convention` | probes that don't fit their directions, margins that aren't positive, `clamp_tau`, `layer_taus` |
+| version 4 | `clamp` relu, a threshold for it (`clamp_tau` or `layer_taus`), probes, `layer_biases`, `orientation_margin`, `stream_convention` | probes that don't fit their directions, margins that aren't positive, both kinds of threshold in one file |
 | places | `residual_stream_post_layer`, `ffn_out_pre_residual`, `attn_out_pre_residual` | every other |
 
 Field by field: [docs/STEERING.md](../docs/STEERING.md).  The reader and the arithmetic are written from the format's description; no code was taken over.
 
 ## What doesn't work yet
 
-- Models other than Qwen3 without experts.  Tried: 0.6B and 1.7B, Q8_0.
+- Qwen4, which carries several residual streams, and Inkling 2.  The other families that TIE's CPU engines run are steered: [which, and where](../docs/STEERING.md#models).  Tried with real models: Qwen3 0.6B and 1.7B, Q8_0; the others with small made-up ones.
 - GPUs, and the images without an operating system.
 - Gating: steering is on for every request of a server, or for none.
 - There is no release and no container image of this.  You build it.
@@ -83,6 +83,6 @@ Field by field: [docs/STEERING.md](../docs/STEERING.md).  The reader and the ari
 | the arithmetic, twice | [shared/steer.inc](../shared/steer.inc) (x86-64), [aarch64/steer.inc](../aarch64/steer.inc), and its definition in [docs/EXACT.md](../docs/EXACT.md#steering) |
 | the engines' own check of what the reader gives them | [shared/steerload.inc](../shared/steerload.inc), [aarch64/steerload.inc](../aarch64/steerload.inc) |
 | the proof | [server/internal/attest/verify/steer.go](../server/internal/attest/verify/steer.go) |
-| the tests | `make test-steer`, and `go test ./internal/steer` in `server` |
+| the tests | `make test-steer`, `make test-steer-kernel`, `make test-steer-families`, and `go test ./internal/steer` in `server` |
 
 TIE is MIT licensed and builds on [llm.asm](https://github.com/alesha-pro/llm.asm) and others: [LICENSE](../LICENSE), [credits](../README.md#upstream-and-license).

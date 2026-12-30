@@ -165,6 +165,23 @@ def attend(q, K, V, scale, kv, lo=0, sink=None):
     return out
 
 
+def steered(place, l, v):
+    """What a steering plan makes of v (docs/EXACT.md, "Steering"; tests/steer/families_test.py puts a plan in its place):
+    "att" and "ffn", what the mixer and the FFN of the file's layer l add to the residual stream; "out", the stream after it."""
+    return v
+
+
+STEER = [steered]
+
+
+def put(x, y, place, l):
+    return x + STEER[0](place, l, y)
+
+
+def end(x, l):
+    return STEER[0]("out", l, x)
+
+
 class Model:
     def __init__(self, path, kv=0):
         self.path, self.g = path, ga.GGUF(path)
@@ -321,8 +338,8 @@ class Model:
 
     def layer(self, l, x, pos, gen):
         n = self.L[l]
-        x = x + self.attention(n, x, self.state[l], pos, gen)
-        return x + self.ffn(n, x, gen)
+        x = put(x, self.attention(n, x, self.state[l], pos, gen), "att", l)
+        return end(put(x, self.ffn(n, x, gen), "ffn", l), l)
 
     def embed(self, t):
         x = self.emb.row(t)
@@ -454,16 +471,16 @@ class Hybrid(Model):
     def layer(self, l, x, pos, gen):
         n = self.L[l]
         if n["mix"]:
-            x = x + self.mamba(n, rmsnorm(x, n["an"], self.eps), l)
+            x = put(x, self.mamba(n, rmsnorm(x, n["an"], self.eps), l), "att", l)
         if n["attn"]:
-            x = x + self.attention(n, x, self.state[l], pos, gen)
+            x = put(x, self.attention(n, x, self.state[l], pos, gen), "att", l)
         if "fn" in n:
-            return x + self.ffn(n, x, gen)
+            return end(put(x, self.ffn(n, x, gen), "ffn", l), l)
         if n["ffn"]:
             h = rmsnorm(x, n["an"], self.eps)
             y = n["down"](relu2(n["up"](h, gen)), gen)
-            return x + (self.experts(n, h, y) if "router" in n else y)
-        return x
+            x = put(x, self.experts(n, h, y) if "router" in n else y, "ffn", l)
+        return end(x, l)
 
     def mamba(self, n, h, l):
         inner, N, H, G = (self.k(x) for x in ("ssm.inner_size", "ssm.state_size", "ssm.time_step_rank", "ssm.group_count"))
@@ -585,15 +602,15 @@ class Gemma(Model):
         st = self.state[src][lo:]
         K, V = np.stack([s[0] for s in st], 1), np.stack([s[1] for s in st], 1)
         o = [attend(q[i], K[i * kvh // self.heads], V[i * kvh // self.heads], F(1), self.cache, lo) for i in range(self.heads)]
-        x = x + rmsnorm(n["o"](np.concatenate(o), gen), n["pa"], eps)
+        x = put(x, rmsnorm(n["o"](np.concatenate(o), gen), n["pa"], eps), "att", l)
         h = rmsnorm(x, n["fn"], eps)
         d = n["down"](gelu(n["gate"](h, gen), n["up"](h, gen)), gen)
         if self.experts_n:
             d = rmsnorm(d, n["p1"], eps) + rmsnorm(self.experts(n, x), n["po"], eps)
-        x = x + rmsnorm(d, n["pf"], eps)
+        x = put(x, rmsnorm(d, n["pf"], eps), "ffn", l)
         if self.ple:
             x = x + rmsnorm(n["pj"](gelu(n["pg"](x), self.pin[l])), n["pn"], eps)
-        return x * n["os"][0]
+        return end(x * n["os"][0], l)
 
     def experts(self, n, x):
         xr = rmsnorm(x, np.ones(self.dim, F), self.eps) * (F(1) / np.sqrt(F(self.dim))) * n["rs"]
@@ -650,8 +667,8 @@ class Muse(Model):
                             for i in range(self.heads)])
         g = n["g"](h, gen)
         LIB.ref_sigmoid_mul(P(o), P(g), len(o))
-        x = x + rmsnorm(n["o"](o, gen), n["pa"], post)
-        return x + rmsnorm(self.ffn(n, x, gen), n["pf"], post)
+        x = put(x, rmsnorm(n["o"](o, gen), n["pa"], post), "att", l)
+        return end(put(x, rmsnorm(self.ffn(n, x, gen), n["pf"], post), "ffn", l), l)
 
     def out(self, x):
         z = self.head(self.final(x)) * F(self.k("logit_scale"))
@@ -702,7 +719,7 @@ class GptOss(Model):
         K, V = np.stack([s[0] for s in st[lo:]], 1), np.stack([s[1] for s in st[lo:]], 1)
         o = [attend(q[i], K[i * self.kvh // self.heads], V[i * self.kvh // self.heads], self.scale, self.cache, lo, n["sink"][i:i + 1].copy())
              for i in range(self.heads)]
-        x = x + (n["o"](np.concatenate(o)) + n["bo"])
+        x = put(x, n["o"](np.concatenate(o)) + n["bo"], "att", l)
         h = rmsnorm(x, n["fn"], self.eps)
         r = np.array([LIB.ref_dot_f32(P(f32(w)), P(h), self.dim) for w in n["router"]], F) + n["br"]
         sel = top_k(r, self.k("expert_used_count"))
@@ -713,7 +730,7 @@ class GptOss(Model):
             LIB.ref_oai_act(P(g), P(u), P(f32(n["bgate"][e])), P(f32(n["bup"][e])), ff)
             y = part(n["down"], e * self.dim, (e + 1) * self.dim)(g) + n["bdown"][e]
             LIB.ref_saxpy(P(acc), P(y), self.dim, w)
-        return x + acc
+        return end(put(x, acc, "ffn", l), l)
 
 
 class Qwen35(Model):
@@ -793,9 +810,9 @@ class Qwen35(Model):
     def layer(self, l, x, pos, gen):
         n = self.L[l]
         h = rmsnorm(x, n["an"], self.eps)
-        x = x + (self.attend(n, h, self.state[l], pos) if n["attn"] else self.deltanet(n, h, l))
+        x = put(x, self.attend(n, h, self.state[l], pos) if n["attn"] else self.deltanet(n, h, l), "att", l)
         h = rmsnorm(x, n["fn"], self.eps)
-        return x + (self.experts(n, h) if "router" in n else n["down"](swiglu(n["gate"](h), n["up"](h))))
+        return end(put(x, self.experts(n, h) if "router" in n else n["down"](swiglu(n["gate"](h), n["up"](h))), "ffn", l), l)
 
     def attend(self, n, h, st, pos):
         if not st:

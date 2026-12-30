@@ -763,3 +763,4 @@
 %define STEER_OUT           0           ; the stream after the layer
 %define STEER_FFN           (256 * 8)   ; what the FFN adds to it
 %define STEER_ATT           (512 * 8)   ; what the attention adds to it
+%define STEER_MID           (768 * 8)   ; the stream after the attention's part of a layer (Nemotron: a block)

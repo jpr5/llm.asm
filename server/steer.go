@@ -18,6 +18,9 @@ import (
 // steerBuilt: this server's engines can steer. A GPU container's can't (gpu_off.go), and it has no draft models either.
 const steerBuilt = draftBuilt
 
+// steerKinds are the models that this server's engine steers.
+var steerKinds = steer.CPU
+
 // steering is what a server steers with.
 type steering struct {
 	info *steer.Info
@@ -48,18 +51,21 @@ func checkSteer(cfg *Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	residual := 1.0
 	if m, err := steer.ReadModel(cfg.ModelPath); errors.Is(err, steer.ErrNoGGUF) {
 		log.Warn("steering: the model file doesn't say what kind of model it is, so that isn't compared: the engine compares the width and the layers")
 	} else if err != nil {
 		return fmt.Errorf("%s: %w", cfg.ModelPath, err)
-	} else if err := f.For(m); err != nil {
+	} else if err := f.For(m, steerKinds); err != nil {
 		return fmt.Errorf("%s: %w", cfg.SteerPath, err)
+	} else {
+		residual = m.Residual
 	}
 	alpha, err := f.At(cfg.SteerAlpha)
 	if err != nil {
 		return fmt.Errorf("%s: %w (TIE_STEER_ALPHA, -steer-alpha)", cfg.SteerPath, err)
 	}
-	cfg.steering = &steering{info: f.Info(alpha), plan: f.Plan(alpha)}
+	cfg.steering = &steering{info: f.Info(alpha), plan: f.Plan(alpha, residual)}
 	for _, w := range f.Warnings {
 		log.Warn("steering file: " + w)
 	}

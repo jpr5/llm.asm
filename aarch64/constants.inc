@@ -494,6 +494,7 @@
 .equ STEER_OUT,             0           // the stream after the layer
 .equ STEER_FFN,             256 * 8     // what the FFN adds to it
 .equ STEER_ATT,             512 * 8     // what the attention adds to it
+.equ STEER_MID,             768 * 8     // the stream after the attention's part of a layer (Nemotron: a block)
 .equ LT_NOFFN,              125         // byte: 1 = no FFN block after the mixer (Nemotron-H)
 .equ LT_V_SLOT,             8           // slot of a separate v_proj (free in a full-attention layer)
 // W_proj of a Qwen3.5 layer in a GGUF file whose runs have different weight types in the engine

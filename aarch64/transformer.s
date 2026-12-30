@@ -1866,12 +1866,31 @@ model_free:
         .endm
 
 // this layer's steering of a buffer, if it has any (steer.inc). Clobbers what steer_vec does
-.macro  TF_STEER place, buf
-        ldr     x9, [sp, #TF_L]
+.macro  TF_STEER place, buf, at=TF_L
+        ldr     x9, [sp, #\at]
         ADDR    x10, (g_steer_tab + \place)
         ldr     x1, [x10, x9, lsl #3]
         cbz     x1, 804f
         ldr     x0, [x19, #\buf]
+        ldr     x2, [x19, #CTX_DIM]
+        bl      steer_vec
+804:
+.endm
+
+// the same for gemma_chunk and gptoss_chunk, whose jobs take a row each: the layer's records -> g_steer_in
+// or g_steer_out, and in the job a row of those (x19 = g_ctx)
+.macro  GC_STEER place, which
+        ldr     x9, [sp, #GC_L]
+        ADDR    x10, (g_steer_tab + \place)
+        ldr     x9, [x10, x9, lsl #3]
+        ADDR    x10, \which
+        str     x9, [x10]
+.endm
+.macro  ROW_STEER which, row:vararg
+        ADDR    x9, \which
+        ldr     x1, [x9]
+        cbz     x1, 804f
+        mov     x0, \row
         ldr     x2, [x19, #CTX_DIM]
         bl      steer_vec
 804:
@@ -2196,6 +2215,7 @@ transformer_forward:
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
+        TF_STEER STEER_MID, CTX_BUF_X
         ldrb    w9, [x27, #LT_NOFFN]            // Nemotron-H: a mixer with no FFN block
         cbnz    w9, .Ltf_next_layer
 
@@ -2733,6 +2753,7 @@ tfb_phase_one:
         SLOTP   x1, CTX_BUF_XB
         ldr     x2, [x20, #CTX_DIM]
         bl      vec_add_avx2
+        PH_STEER g_steer_out, CTX_BUF_X
         SLOTP   x0, CTX_BUF_XB
         SLOTP   x1, CTX_BUF_X
         ldr     x2, [x21, #LT_SLOT + 1*8]
@@ -4013,6 +4034,7 @@ transformer_forward_batch:
         cbnz    w9, .Ltb_ffn_done               // output goes in with PH_RES_IN / PH_RES_FIN)
         Q4_TB   1, 9101f
         TB_STEER STEER_ATT, g_steer_in          // for PH_POST
+        TB_STEER STEER_MID, g_steer_out
         mov     x0, #PH_POST
         PROF_B
         TRC_B   (TRC_K_PH+PH_POST)
@@ -4076,6 +4098,10 @@ transformer_forward_batch:
         TRC_E   TRC_K_DOWN
 .Ltb_ffn_done:
         TB_STEER STEER_FFN, g_steer_in          // for PH_RES_IN, PH_RES_FIN
+        ldrb    w9, [x27, #LT_NOFFN]            // (Nemotron-H: what a mixer left)
+        cbz     w9, 9103f
+        TB_STEER STEER_ATT, g_steer_in
+9103:
         TB_STEER STEER_OUT, g_steer_out
         add     x27, x27, #LT_STRIDE
         subs    x28, x28, #1

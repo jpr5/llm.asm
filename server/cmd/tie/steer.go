@@ -88,14 +88,16 @@ func cmdSteer(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	residual := 1.0
 	if *model != "" {
 		m, err := steer.ReadModel(*model)
 		if err != nil {
 			return false, fmt.Errorf("%s: %w", *model, err)
 		}
-		if err := f.For(m); err != nil {
+		if err := f.For(m, steer.CPU); err != nil {
 			return false, fmt.Errorf("%s: %w", s.file, err)
 		}
+		residual = m.Residual
 	}
 	kind := f.Hint
 	if kind == "" {
@@ -107,7 +109,7 @@ func cmdSteer(args []string) (bool, error) {
 		fmt.Println("warning: " + printable(w))
 	}
 	if *out != "" {
-		return true, os.WriteFile(*out, f.Plan(f.Alpha), 0o644)
+		return true, os.WriteFile(*out, f.Plan(f.Alpha, residual), 0o644)
 	}
 	return true, nil
 }

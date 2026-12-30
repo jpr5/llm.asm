@@ -7,7 +7,7 @@
      answers that a server with one place gives; and none is the unsteered one
   2. tie replay computes a steered answer again from the file, and refuses it without the file, with another file,
      and a receipt from an unsteered server with a file
-  3. an engine that refuses its plan (the model is too narrow, or has too few layers) ends the server: it never answers
+  3. a file that doesn't fit the model (another width, or a layer that it doesn't have) ends the server: it never answers
 
 python3 and numpy."""
 import argparse
@@ -117,7 +117,7 @@ def main():
                 ("an unsteered answer", plain[1], [], 0, "MATCH"), ("an unsteered answer with a file", plain[1], ["--steer", files["steer"]], 1, "NO MATCH: steering")):
             r = replay(kept, *more)
             st.check("tie replay: " + what, r[0] == code and says in r[1], r)
-        for name, says in (("narrow", "for a model of another width"), ("deep", "a layer that this model doesn't have")):
+        for name, says in (("narrow", "the file is for models of width"), ("deep", "the file has a direction for layer")):
             with Server(a, TIE_STEER=files[name]) as s:
                 st.check("a file for a model that is too %s: the server ends" % {"narrow": "wide", "deep": "deep"}[name], not s.ready() and s.p.returncode != 0 and says in s.said(), s.said()[-400:])
     print("server_test: %s" % ("FAIL, %d" % st.bad if st.bad else "ok"))

@@ -25,7 +25,6 @@ func TestTheirs(t *testing.T) {
 	}
 	differ := map[string]string{
 		"test_additive_mode_is_fatal":              "glp.mode is project or add, and a reader fails on one it does not implement: add works here",
-		"test_missing_mode_is_fatal":               "reader rule 1: an absent glp.mode is add. Taken with a warning",
 		"test_wrong_hook_point_is_fatal":           "reader rule 3: a reader fails at a place it does not apply at. This one is ffn_out_pre_residual, which works here",
 		"test_hook_argument_is_enforced":           "the file is a good one; the test asks that reader for it at another place",
 		"test_unimplemented_spec_version_is_fatal": "version 4 works here",
@@ -33,7 +32,7 @@ func TestTheirs(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range cases {
 		seen[c.Test] = true
-		f, err := Parse(c.File)
+		_, err := Parse(c.File)
 		_, other := differ[c.Test]
 		if (err == nil) != (c.Taken || other) {
 			t.Errorf("%s: %v; weightless takes it: %v (%s)", c.Test, err, c.Taken, c.Says)
@@ -41,8 +40,8 @@ func TestTheirs(t *testing.T) {
 		if other && c.Taken {
 			t.Errorf("%s: weightless takes it now, so it is no difference any more", c.Test)
 		}
-		if c.Test == "test_missing_mode_is_fatal" && !strings.Contains(strings.Join(f.Warnings, "\n"), "are ADDED") {
-			t.Errorf("no word of an absent glp.mode: %q", f.Warnings)
+		if c.Test == "test_missing_mode_is_fatal" && (err == nil || !strings.Contains(err.Error(), "glp.mode is missing")) {
+			t.Errorf("no word of an absent glp.mode: %v", err)
 		}
 	}
 	if len(cases) != 27 || len(seen) != 27 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -18,13 +19,25 @@ type Model struct {
 	Name   string // general.name, or empty
 	Width  int    // embedding_length
 	Layers int    // block_count
+
+	// Residual is what a block's output is multiplied by before it goes into the stream (granite.residual_scale), or 1.
+	// The engines keep the stream divided by it.
+	Residual float64
 }
 
-// kinds are the models that the engines steer, by general.architecture, with the names that steering files have for
-// them: the model_type of Hugging Face's config.json, or llama.cpp's own.
-var kinds = map[string][]string{
-	"qwen3": {"qwen3"},
+// Kinds are models that an engine steers, by general.architecture, with the names that steering files have for them: the
+// model_type of Hugging Face's config.json, if it isn't the same word. llama.cpp's files have the architecture itself.
+type Kinds map[string][]string
+
+// CPU are the kinds that both CPU engines steer.
+var CPU = Kinds{
+	"qwen3": nil, "qwen3moe": nil, "qwen35": {"qwen3_5_text"}, "qwen35moe": {"qwen3_5_moe_text"}, "qwen3next": nil,
+	"llama": {"mistral", "smollm"}, "qwen2": nil, "phi3": nil, "granite": nil, "granitehybrid": {"granitemoehybrid"},
+	"nemotron_h": nil, "nemotron_h_moe": {"nemotron_h"}, "gpt-oss": nil, "gemma4": {"gemma4_text"}, "muse-glimmer": nil,
 }
+
+// GPU are the kinds that the NVIDIA engine steers.
+var GPU = Kinds{"qwen3": nil}
 
 // streams are models that carry several copies of the residual stream: the ones that fold is for.
 var streams = []string{"deepseek41"}
@@ -39,14 +52,15 @@ func plain(s string) string {
 	}, strings.ToLower(s))
 }
 
-// For says whether the file can steer this model, and adds a warning if it names another one.
-func (f *File) For(m *Model) error {
+// For says whether the file can steer this model on an engine that steers these kinds, and adds a warning if it names
+// another model.
+func (f *File) For(m *Model, kinds Kinds) error {
 	names, ok := kinds[m.Arch]
 	switch {
 	case f.Place == fold && !slices.Contains(streams, m.Arch):
 		return fmt.Errorf("the file steers at %s, a place that only models with several copies of the residual stream have, and this model (%q) has one", fold, m.Arch)
 	case !ok:
-		return fmt.Errorf("this model is %q, and TIE doesn't steer that kind yet", m.Arch)
+		return fmt.Errorf("this model is %q, and this engine doesn't steer that kind yet", m.Arch)
 	case f.Hint != "" && plain(f.Hint) != plain(m.Arch) && !slices.ContainsFunc(names, func(n string) bool { return plain(n) == plain(f.Hint) }):
 		return fmt.Errorf("the file is for %q models (controlvector.model_hint), and this model is %q", f.Hint, m.Arch)
 	case f.Width != m.Width:
@@ -101,7 +115,7 @@ func readModel(r *bufio.Reader) (*Model, error) {
 	if v := le.Uint32(head[4:]); bad || string(head[:4]) != "GGUF" || v != 2 && v != 3 {
 		return nil, ErrNoGGUF
 	}
-	m := &Model{}
+	m := &Model{Residual: 1}
 	numbers := map[string]int{}
 	for n := le.Uint64(head[16:]); n > 0 && !bad; n-- {
 		size := u64()
@@ -114,6 +128,8 @@ func readModel(r *bufio.Reader) (*Model, error) {
 			copy(w[:], take(bytes))
 			if v := le.Uint64(w[:]); (typ == tU32 || typ == tI32 || typ == tU64 || typ == tI64) && v < 1<<31 {
 				numbers[key] = int(v)
+			} else if typ == tF32 && m.Arch != "" && key == m.Arch+".residual_scale" {
+				m.Residual = float64(math.Float32frombits(uint32(v)))
 			}
 		} else if typ == tString {
 			if size = u64(); size <= maxString && (key == "general.architecture" || key == "general.name") {
@@ -140,12 +156,17 @@ func readModel(r *bufio.Reader) (*Model, error) {
 			bad = true
 		}
 		m.Width, m.Layers = numbers[m.Arch+".embedding_length"], numbers[m.Arch+".block_count"]
-		if m.Width > 0 && m.Layers > 0 && !strings.HasPrefix(key, "general.") { // those come first, the name with them
-			return m, nil
+		if m.Width > 0 && m.Layers > 0 && strings.HasPrefix(key, "tokenizer.") { // those come last, and are long
+			break
 		}
 	}
-	if m.Arch == "" || bad {
+	switch {
+	case m.Arch == "" || bad && (m.Width == 0 || m.Layers == 0):
 		return nil, errModel
+	case m.Width > 0 && m.Layers > 0 && !(m.Residual > 0 && m.Residual <= math.MaxFloat32):
+		return nil, fmt.Errorf("the model file's residual_scale is %v", m.Residual)
+	case m.Width > 0 && m.Layers > 0:
+		return m, nil
 	}
 	return nil, fmt.Errorf("the model file names no %s.embedding_length and block_count", m.Arch)
 }

@@ -1,6 +1,6 @@
 ; steer.inc -- what a steering file does to a layer (docs/STEERING.md; its arithmetic:
-; docs/EXACT.md, "Steering"). Included by transformer.asm in the Linux engine for Qwen3.
-; g_steer_tab has, for each of three places (STEER_OUT, STEER_FFN, STEER_ATT) and each layer,
+; docs/EXACT.md, "Steering"). Included by transformer.asm in the Linux engines.
+; g_steer_tab has, for each of four places (STEER_OUT, STEER_FFN, STEER_ATT, STEER_MID) and each layer,
 ; the layer's first record, 0 for none. It is all zeros unless the engine was started with
 ; --steer (steerload.inc).
 ;
@@ -174,7 +174,7 @@ steer_sign: dd 0x80000000
 
 section .bss
 alignb 8
-g_steer_tab:   resq 3 * 256             ; by place and layer: its first record, or 0
+g_steer_tab:   resq 4 * 256             ; by place and layer: its first record, or 0
 g_steer_in:    resq 1                   ; for bb_j_norm: the records for BXB[b] before the
 g_steer_out:   resq 1                   ; sum, and for BX[b] after it
 g_steer_flags: resd 2

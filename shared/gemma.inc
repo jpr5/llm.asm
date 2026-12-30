@@ -1643,6 +1643,9 @@ gemma_forward:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rel gm_epsp]
     call    rmsnorm_avx2
+%if STEER_ON
+    TF_STEER STEER_ATT, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -1715,6 +1718,9 @@ gemma_forward:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rel gm_epsp]
     call    rmsnorm_avx2
+%if STEER_ON
+    TF_STEER STEER_FFN, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -1740,6 +1746,9 @@ gemma_forward:
     mov     rcx, [rbx + CTX_DIM]
     call    gm_scale
 .no_os:
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
+%endif
     inc     qword [rsp + 16]
     jmp     .layer
 
@@ -2606,6 +2615,9 @@ gemma_chunk:
     mov     [rel gmp_w1], rax
     mov     rax, [r12 + GM_FN]
     mov     [rel gmp_w2], rax
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_ATT, g_steer_in
+%endif
     mov     edi, GMP_PN
     mov     rsi, [rbx + CTX_DIM]
     call    .run
@@ -2675,6 +2687,10 @@ gemma_chunk:
     mov     [rel gmp_w1], rax
     mov     rax, [r12 + GM_OS]
     mov     [rel gmp_w2], rax
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+%endif
     cmp     qword [rel g_gm_ple], 0
     jne     .ple_l
     mov     edi, GMP_PS
@@ -2716,6 +2732,9 @@ gemma_chunk:
     mov     r12, [rsp + 24]
     mov     rax, [r12 + GM_PN]
     mov     [rel gmp_w1], rax
+%if STEER_ON
+    mov     qword [rel g_steer_in], 0   ; (the per-layer embedding isn't the FFN's)
+%endif
     mov     edi, GMP_PL
     xor     esi, esi
     call    .run
@@ -3507,6 +3526,7 @@ gm_job:
 ;   GMP_NQ  xb = rmsnorm(x, w1), quantized
 ;   GMP_AO  the attention row (Muse Glimmer: times its gate) quantized
 ;   GMP_PN  xb = rmsnorm(xb, w1); x += xb; xb = rmsnorm(x, w2), quantized
+;           (--steer: xb by g_steer_in before its sum; x by g_steer_out after GMP_PS)
 ;   GMP_GE  gate = gelu(gate) * up, quantized
 ;   GMP_PS  xb = rmsnorm(xb, w1); x += xb; x *= *w2
 ;   GMP_RP  gm_prep of the row (gmp_ent)
@@ -3549,6 +3569,9 @@ gm_phase:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rel gm_epsp]
     call    rmsnorm_avx2
+%if STEER_ON
+    ROW_STEER g_steer_in, r14
+%endif
     mov     rdi, r13
     mov     rsi, r14
     mov     rdx, [rbx + CTX_DIM]
@@ -3575,12 +3598,16 @@ gm_phase:
     jmp     .quant
 .ps:
     cmp     qword [rel g_mu_on], 0
-    jne     .ret
+    jne     .os
     mov     rdi, r13
     mov     rcx, [rbx + CTX_DIM]
     mov     rax, [rel gmp_w2]
     mov     eax, [rax]
     call    gm_scale
+.os:
+%if STEER_ON
+    ROW_STEER g_steer_out, r13
+%endif
     jmp     .ret
 .rp:
     mov     rdi, [rel gmp_ent]

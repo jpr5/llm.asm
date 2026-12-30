@@ -450,7 +450,7 @@ $(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHAR
 
 $(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc $(SHARED_DIR)/ht_runs.inc
 
-$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
+$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/steerload.inc $(SHARED_DIR)/steercheck.inc $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
 
 $(Q35_TARGET): $(Q35_OBJS)
@@ -2812,6 +2812,12 @@ endif
 STEER_SECONDS ?= 20
 test-steer-kernel: $(BUILD)/steer/kernel.so $(BUILD)/tie
 	$(PYTHON) tests/steer/kernel_test.py --lib $(BUILD)/steer/kernel.so --tie $(BUILD)/tie --seconds $(STEER_SECONDS)
+
+# steering in every family, against the exact-mode reference, byte for byte
+.PHONY: test-steer-families
+STEER_FAMILIES_OPTS ?=
+test-steer-families: $(STEER_BIN) $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET)) $(BUILD)/tie
+	$(PYTHON) tests/steer/families_test.py --lib-dir $(BUILD)/exact/ref --tie $(BUILD)/tie --bin $(STEER_BIN) $(if $(filter x86_64,$(HOST_ARCH)),--bin35 $(Q35_TARGET)) $(STEER_FAMILIES_OPTS)
 
 test-gguf-quant:
 	$(PYTHON) $(A64_DIR)/tests/gguf_quant_test.py

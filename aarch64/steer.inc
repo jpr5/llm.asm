@@ -1,6 +1,6 @@
 // steer.inc -- what a steering file does to a layer (docs/STEERING.md; its arithmetic:
-// docs/EXACT.md, "Steering"). Included by transformer.s. g_steer_tab has, for each of three
-// places (STEER_OUT, STEER_FFN, STEER_ATT) and each layer, the layer's first record, 0 for
+// docs/EXACT.md, "Steering"). Included by transformer.s. g_steer_tab has, for each of four
+// places (STEER_OUT, STEER_FFN, STEER_ATT, STEER_MID) and each layer, the layer's first record, 0 for
 // none. It is all zeros unless the engine was started with --steer (steerload.inc).
 //
 // A record is a direction of a layer, 32 bytes:
@@ -119,7 +119,7 @@ steer_vec:
         .balign 8
         .global g_steer_tab
         .global g_steer_flags
-g_steer_tab:   .skip 3 * 256 * 8                // by place and layer: its first record, or 0
+g_steer_tab:   .skip 4 * 256 * 8                // by place and layer: its first record, or 0
 g_steer_in:    .skip 8                          // for the phase that adds buf_xb to buf_x: the
 g_steer_out:   .skip 8                          // records for buf_xb before it, for buf_x after it
 g_steer_flags: .skip 8

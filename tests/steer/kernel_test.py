@@ -6,7 +6,9 @@
   1. steer_vec gives, to the bit, what docs/EXACT.md ("Steering") says in words: that text as numpy code stands below
   2. on files that weightless' own exporter wrote, it gives what weightless' own code gives for the same vectors, number
      by number (tests/steer/weightless, written by theirs.py), within the rounding of 32-bit floats
-  3. steer_check: plans with anything changed in them, at the end of the memory that may be read. It says what the rules
+  3. on files with everything that version 4 has, and with vectors to add, it gives what second.py gives: the file read and
+     computed once more from the format's description, in binary64 (weightless has no code for either)
+  4. steer_check: plans with anything changed in them, at the end of the memory that may be read. It says what the rules
      say, written down here a second time, and it reads and writes nowhere else
 
 python3 and numpy; the library is tests/steer/kernel.asm or kernel.s."""
@@ -153,6 +155,41 @@ def theirs(k, tie):
         check("%s: weightless' own numbers for the layers %s, off by %.1e of the largest" % (c["name"], c["layers"], worst), ok and worst < c["within"], worst)
 
 
+def again(k, tie):
+    sys.path[:0] = [HERE]
+    import second
+    import steer_test as st
+    width, rng = 256, np.random.default_rng(21)
+    h = (rng.standard_normal((8, width)) * np.array([1, 1, 10, 100, 1000, 0.01, 1, 1])[:, None]).astype(F)
+    shapes = [dict(add=True, alpha=0.5), dict(add=True, alpha=-3), dict(add=True, scales=True), dict(add=True, place="ffn"), dict(add=True, place="att", scales=True)]
+    for relu in (False, True):
+        for probes in (False, True):
+            for biases in (False, True):
+                shapes += [dict(relu=relu, probes=probes, biases=biases, taus=taus, rank=rank, scales=rank > 1, alpha=1.35, place=place)
+                           for taus in ((False, True, "layers") if relu else (False,)) for rank, place in ((1, "out"), (3, "out"), (2, "ffn"), (4, "att"))]
+    worst, wrong = {"add": 0.0, "project": 0.0}, []
+    with tempfile.TemporaryDirectory() as t:
+        for i, shape in enumerate(shapes):
+            f = t + "/s.gguf"
+            s = st.Steer("s", ([0] if shape.get("place", "out") == "out" else []) + [1, 7, 30], width, **shape)
+            s.write(f)
+            alpha = float(rng.choice([-2.5, 0.25, 1.0, 4.0])) if i % 3 == 0 else None
+            r = subprocess.run([tie, "steer", f, "--plan", t + "/p"] + (["--alpha=%r" % alpha] if alpha is not None else []), capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            assert k.check(open(t + "/p", "rb").read(), width, 36)[0] == 0, shape
+            for l in s.rows:
+                want = second.steered(f, l, h, alpha)
+                got = np.stack([k.vec(x, {"out": 0, "ffn": 1, "att": 2}[shape.get("place", "out")], l) for x in h])
+                size = np.maximum(np.abs(h).max(axis=1), np.abs(want).max(axis=1))
+                off = float((np.abs(got - want).max(axis=1) / size).max())
+                kind = "add" if shape.get("add") else "project"
+                worst[kind] = max(worst[kind], off)
+                if off > 2e-6 or (want == h).all() and not shape.get("relu"):
+                    wrong.append((off, l, shape))
+    check("%d files of version 4 and to add, read and computed a second time in binary64: off by at most %.1e (project) and %.1e (add) of the largest"
+          % (len(shapes), worst["project"], worst["add"]), not wrong, wrong[:2])
+
+
 def verdict(b, width, layers):
     """what steer_check has to say: the rules of shared/steercheck.inc once more"""
     if len(b) < 64 or b[:8] != b"TIESTEER":
@@ -235,6 +272,7 @@ def main():
     k = Kernel(os.path.abspath(a.lib))
     arithmetic(k)
     theirs(k, a.tie)
+    again(k, a.tie)
     broken(k, a.seconds)
     print("kernel_test: %s" % ("FAIL, %d" % bad if bad else "ok"))
     return 1 if bad else 0

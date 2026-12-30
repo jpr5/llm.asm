@@ -139,9 +139,8 @@ func (f *File) what(k *keys, tensors map[name][]byte) error {
 		f.warn("the file doesn't say which kind of model it is for (controlvector.model_hint)")
 	}
 	switch s, ok := k.text("glp.mode"); {
-	case !ok: // as every control vector from before the key
-		f.Add = true
-		f.warn("the file has no glp.mode, so its vectors are ADDED and not taken out")
+	case !ok: // the format's text says add; its author says that such a file is invalid, and so do his readers
+		return errors.New("glp.mode is missing, so this is no valid GLP file: it has to say \"project\" (take the directions out) or \"add\"")
 	case s == "add":
 		f.Add = true
 	case s != "project":
@@ -352,7 +351,8 @@ func (f *File) numbers(k *keys, _ map[name][]byte) error {
 	})
 }
 
-// thresholds: with a clamp, only what is above them is taken out. One for the file, and one for a layer goes before it.
+// thresholds: with a clamp, only what is above them is taken out. One for the file, or one for each layer that has one:
+// the format has a single threshold in a layer, and doesn't say which it is when a file has both keys.
 func (f *File) thresholds(k *keys) error {
 	set := func(r *row, v float64) error {
 		if v < 0 {
@@ -365,6 +365,9 @@ func (f *File) thresholds(k *keys) error {
 	_, some := k.text("glp.layer_taus")
 	if (all || some) && !f.Clamped {
 		return errors.New("glp.clamp_tau and glp.layer_taus go with glp.clamp \"relu\"")
+	}
+	if all && some {
+		return errors.New("glp.clamp_tau and glp.layer_taus are both there, and the format doesn't say which one a layer has: one of them is taken")
 	}
 	if all && !(math.Abs(v) <= maxLength) {
 		return fmt.Errorf("glp.clamp_tau is %g: not between 0 and %g", v, float64(maxLength))
@@ -630,8 +633,10 @@ func (f *File) String() string {
 }
 
 // Plan is what the engine reads (--steer; shared/steerload.inc and aarch64/steerload.inc have the layout).
-// Directions without strength are not in it, and a threshold is in the bias: read.h - b - t, as one number.
-func (f *File) Plan(alpha float32) []byte {
+// Directions without strength are not in it, and a threshold is in the bias: read.h - b - t, as one number. An engine that
+// keeps the stream divided by residual (Model.Residual; 1 otherwise) gets everything that is compared with
+// the stream or added to it divided, too.
+func (f *File) Plan(alpha float32, residual float64) []byte {
 	const relu, reads, add = 1, 2, 4
 	le := binary.LittleEndian
 	var rows []row
@@ -657,7 +662,14 @@ func (f *File) Plan(alpha float32) []byte {
 			left++
 		}
 		b = le.AppendUint32(le.AppendUint32(b, uint32(r.layer)), uint32(left))
-		b = le.AppendUint32(le.AppendUint32(b, math.Float32bits(r.strength(alpha))), math.Float32bits(float32(r.bias+r.tau)))
+		if f.Place != places[0] { // what a block adds is what the block gives, before the model multiplies it
+			residual = 1
+		}
+		a, bias := r.strength(alpha), float32((r.bias+r.tau)/residual)
+		if f.Add {
+			a = float32(float64(a) / residual)
+		}
+		b = le.AppendUint32(le.AppendUint32(b, math.Float32bits(a)), math.Float32bits(bias))
 		b = append(b, make([]byte, 16)...)
 	}
 	b = append(b, make([]byte, -len(b)&63)...)

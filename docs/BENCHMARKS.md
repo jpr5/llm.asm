@@ -535,6 +535,21 @@ Reading the prompt, tok/s (this engine: its prefill line, prompts read in chunks
 - The first table is the engine's `--batch` benchmark. The server batches requests through engine slots ([server/README.md](../server/README.md#slots)): on 12 CPUs of the same machine type, one client per slot, 221 tok/s with one slot, 540 with four and 675 with sixteen on Graviton3; 233, 592 and 751 on Graviton4.
 - One instance per type, one model, one thread count.
 
+### Graviton4 against llama.cpp at its best settings, December 28, 2026
+
+c8g.2xlarge (Graviton4, 8 vCPU), Ubuntu, Qwen's own Q8_0 GGUF files, one request.  TIE is commit 95eb616b with `--fast`, run by `scripts/bench/reproduce.sh`: reading `prompt.txt`, 496 tokens, median of 3 rounds.  llama.cpp is v1.2.0, the best of the builds and settings that we tried on the same machine: with KleidiAI (`-DGGML_CPU_KLEIDIAI=ON`) and flash attention off, `llama-bench -p 496 -r 3`.
+
+| model | threads | TIE, tok/s | llama.cpp, tok/s | TIE / llama.cpp |
+|---|---:|---:|---:|---:|
+| Qwen3-0.6B | 1 | 150 | 59.6 | 2.5x |
+| Qwen3-0.6B | 4 | 552 | 217 | 2.5x |
+| Qwen3-0.6B | 8 | 960 | 395 | 2.4x |
+| Qwen3-1.7B | 1 | 62.2 | 44.2 | 1.4x |
+| Qwen3-1.7B | 4 | 226 | 165 | 1.4x |
+| Qwen3-1.7B | 8 | 391 | 299 | 1.3x |
+
+Without KleidiAI, llama.cpp read 189 and 344 tok/s of the 0.6B file at 4 and 8 threads, and 123 and 223 of the 1.7B file.
+
 ### A 4-vCPU Graviton3
 
 c7g.xlarge (4 vCPU, about $0.15 an hour), the same method as above (`scripts/load/ctxbench.sh`): Qwen3-0.6B Q8_0, llama.cpp b12855 the faster of flash attention off and on, median of 3, tok/s.

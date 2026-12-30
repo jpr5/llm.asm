@@ -1,9 +1,9 @@
 # TIE: Trusted Inference Engine
 
-**An LLM server your security team can sign off on.**  It's self-hosted: it serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have.  And it's small enough to read.  Two forms:
+**An LLM server your security team can sign off on.**  It's built to be audited, secured and trusted: the smallest surface possible, no operating system needed, proof of what's running, and answers that you can replay.  And it's self-hosted: it serves an OpenAI-compatible API inside your own network, on the CPUs and GPUs you already have.  Two forms:
 
 - **A container:** the engine behind a small Go server, one image for ARM64 and x86-64.  Runs anywhere containers run, with TLS and a bearer token built in.
-- **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly, and HTTPS made of [rustls and HACL\*](shared/tls/README.md).  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).
+- **A bare-metal image:** the same engine with no operating system at all.  One bootable image holds the engine, network drivers, TCP/IP and an HTTP server, all in assembly, and HTTPS from two components the industry already trusts, [rustls and HACL\*](shared/tls/README.md).  It boots on AWS, Azure and Google Cloud, on ARM64 and x86-64, and [on NVIDIA GPUs](gpu/README.md#ready-made-images).
 
 Site: [trustedinference.ai](https://trustedinference.ai)
 
@@ -11,17 +11,18 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 
 ## Why
 
-- **Almost nothing to audit.**  The CPU bare-metal image is under 50,000 lines of assembly, not counting comments or blank lines.  With the [code for its HTTPS](shared/tls/README.md), which is Rust and C, that's everything between the cloud's firmware and the model.  No kernel, no libc, no Python, no ML framework, no shell.  You patch it by replacing it.
+- **The smallest surface possible.**  Whatever you run, somebody has to audit, patch and defend.  So TIE leaves out the operating system, the C library, Python, the ML framework and the shell.  The whole system is under 1 MB of code on a CPU server and 9 MB with an NVIDIA GPU.  A typical model server installs 857 MB and 5,700 MB ([how we measured](docs/SIZE.md)).  You patch it by replacing it.
+- **Proven parts where it counts.**  None of the encryption in the bare-metal image is ours.  The TLS protocol is [rustls](https://github.com/rustls/rustls), [audited by Cure53](https://cure53.de/pentest-report_rustls.pdf) and [in use at 1Password, Fly.io and FIS](https://memorysafety.org/blog/rustls-adoption-grows).  The cryptography is [HACL\*](https://github.com/hacl-star/hacl-star), formally verified and [built into Firefox, the Linux kernel and WireGuard](https://cordis.europa.eu/project/id/683032/reporting).
 - **The same answer on every chip.**  Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.
-- **Fast.**  Faster than llama.cpp at writing text on Graviton2 to 4 for every model measured, and on an NVIDIA A10G for every file measured ([benchmarks](docs/BENCHMARKS.md)).
+- **Fast.**  Faster than llama.cpp, on CPUs and GPUs.  If you find a case where it isn't, that's a bug, and we'll fix it.  On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings ([benchmarks](docs/BENCHMARKS.md)).
 - **Stays in your network.**  No outside API, so no third-party outage, rate limit, price change or data-retention terms.  Works air-gapped.
 - **Paid for out of compute you already have.**  An ordinary CPU instance is enough.  No per-token bill.
 
-**Status:** early.  TIE has been audited for security hardening by an independent firm, and it will keep being audited as it changes.  What is and isn't defended: [docs/SECURITY.md](docs/SECURITY.md).  The bare-metal image has [HTTPS of its own](docs/SECURITY.md#https-in-the-image) from v0.9.0 on.  Nobody outside TIE has reviewed that code yet, so keep the image on a private network.
+**Status:** early.  TIE has been audited for security hardening by an independent firm, and it will keep being audited as it changes.  What is and isn't defended: [docs/SECURITY.md](docs/SECURITY.md).  The bare-metal image has [HTTPS of its own](docs/SECURITY.md#https-in-the-image) from v0.9.0 on.  Its encryption comes from audited and formally verified libraries.  What connects them to the image is ours and hasn't had an outside review yet, so keep the image on a private network.
 
 ## TIE and llm.asm
 
-TIE started from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), a language model engine in pure x86-64 assembly, and the two went in different directions.  **llm.asm goes down into the machine:** a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel.  **TIE goes out onto the network:** a model that runs as a service, in your cloud or your containers, that other systems depend on.  And it's faster than the most common open source model runners.
+TIE started from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), a language model engine in pure x86-64 assembly, and the two went in different directions.  **llm.asm goes down into the machine:** a model that boots on your own PC and graphics card, a model inside a hypervisor, even a small neural network inside the Linux kernel.  **TIE goes out onto the network:** a model that runs as a service, in your cloud or your containers, that other systems depend on.  And it's faster than llama.cpp.
 
 **The biggest change is the architecture.**  llm.asm ran on GPUs through a separate hand-written engine for each family of models on each kind of chip.  In TIE's GPU engine those parts come apart:
 
@@ -114,7 +115,7 @@ docker run --rm -p 8443:8080 -e API_KEY -v /etc/tie/tls:/tls:ro -e TLS_CERT=/tls
 
 More: [the token](server/README.md#bearer-token), [HTTPS](server/README.md#tls).
 
-For a bigger model, put `qwen3-1.7b` or `qwen3-4b` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
+For a bigger model, put `qwen3-1.7b` or `qwen3-4b-q4_k_m` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
 
 On a Linux host with an NVIDIA A10G, L4 or L40S, NVIDIA's driver and its container toolkit:
 
@@ -181,7 +182,7 @@ ARM needs ARMv8.2-A with dotprod and LSE (Graviton2 or newer); x86 needs AVX2, F
 
 TIE runs standard GGUF files as they are: Qwen, Llama, Mistral, Gemma, Muse Glimmer, gpt-oss, Granite, Nemotron, Phi, SmolLM2, and embedding, reranking and decision models.  The whole list, and what runs on which GPU: [docs/MODELS.md](docs/MODELS.md).
 
-On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Graviton2 to 4 with 8-bit weights.  With no operating system it answers 15.5 to 22.5 s after launch, against 50 s on Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+It's faster than llama.cpp: 4% to 22% at writing text on Graviton2 to 4 with 8-bit weights.  With no operating system it answers 15.5 to 22.5 s after launch, against 50 s on Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## What's next
 

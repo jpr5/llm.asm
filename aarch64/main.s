@@ -3989,7 +3989,9 @@ ws_init:
         cbnz    w11, 9f
         ldr     x11, [x10, #CTX_N_LIN]          // nor does a Qwen3.5 model's
         ldr     x12, [x10, #CTX_GATE_DIM]       // (prompt chunks only)
-        orr     x11, x11, x12
+        ldr     x13, [x10, #CTX_N_SSM]          // nor a hybrid's: one Mamba-2 state for all
+        orr     x11, x11, x12                   // (Granite 4.0-H, Nemotron)
+        orr     x11, x11, x13
         cbnz    x11, 9f
         mov     x10, #WS_MAX
         cmp     x19, x10

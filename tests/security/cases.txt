@@ -68,6 +68,7 @@ engine | model files made to do harm are refused | ci test-hostile-files | make 
 engine | every number of a model file ends in the answer that it had before or in a refusal, on both CPU engines and in tie check | ci test-readers-cpu | make test-readers-cpu
 engine | the memory for a model's state is there before READY | ci test-hostile-files | inside Makefile state_memory_test.py
 engine | the converter writes no weights of a malformed file | ci test-hostile-files | inside Makefile scripts/test_gguf_to_asmbin.py
+engine | requests at the same time share no running state | suites test-slots-x86 | make test-slots-{arch}
 engine@x86 | a vocabulary can't make every search a long one | suites test-gguf-x86 | make test-gguf-x86
 engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make test-gguf-a64
 

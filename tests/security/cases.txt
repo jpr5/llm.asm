@@ -92,6 +92,7 @@ gpu@x86 | the GPU engine's buffers fit every width that a file may have | gpu te
 gpu@x86 | the GPU engines take the model files that they took before, and go by the numbers that the CPU engines go by | gpu test-readers-gpu | make test-readers-gpu
 gpu@a64 | the ARM64 GPU engine takes the model files that it took before | gpu test-readers-nv | make test-readers-nv
 gpu | the router names experts that the model has | gpu test-gpu-iq4xs | python3 tests/exact/gpu/test_route_ids.py
+gpu@x86 | a model with a running state answers one request at a time, and no request touches another's memory | - | make test-gpu-slots
 gpu@x86 | a token without text gives none | - | sh scripts/gpu/test_tok_unwind.sh
 gpu@a64 | the ARM64 GPU engine and Qwen4's second file | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv
 gpu | a GGUF file with a key twice is refused | gpu test-gpu-hostile-nv | inside scripts/gpu/hostile.sh scripts/gpu/test_hostile_files.py

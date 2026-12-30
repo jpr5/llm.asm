@@ -64,7 +64,8 @@ sl_ran:         dd '3', 2560, 58,  '3', 2560, 80,  '3', 2560, 142       ; Qwen3-
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
 s_sl_tried:     db "ops: up to 4 requests at a time: tested with this model on this GPU; SLOTS sets another number", 10, 0
 s_sl_untried:   db "ops: one request at a time: more aren't tested with this model on this GPU; SLOTS=2 to 16 asks for them", 10, 0
-s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
+; (no family with a running state: Qwen3.5's, 3.6's and 3.8's attention wrote past its part of FMT_Q8E's scratch in exact mode; the others never ran so)
+s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "gpt-oss", 0, "gemma4", 0, 0
 s_sl_few:       db "ops: requests at a time: ", 0
 s_sl_few2:      db ", as many as fit with ", 0
 s_sl_few3:      db " tokens each", 10, 0

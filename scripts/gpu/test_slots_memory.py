@@ -142,7 +142,7 @@ def main():
             mib = write(model, read(os.path.join(d, src + ".gguf")), *shape())
             for exact in modes:
                 for free in (mib + 5000, mib + 9000):
-                    for k in (1, 4, 8, 16):
+                    for k in (1, 4, 8, 16) if name != "qwen35moe" else (1,):    # (one request at a time: sl_ask)
                         env = dict(os.environ, TIE_FREE_MB=str(free), TIE_ALLOC_LOG="1", TIE_PIECE="0", TIE_EXACT=exact, TIE_FAST="t")
 
                         def run(k, ids="0", **more):

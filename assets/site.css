@@ -265,7 +265,7 @@ select {
 @media (min-width: 640px) { .side-facts li { grid-template-columns: 14rem minmax(0, 1fr); } }
 
 /* trust: the claims get the right-hand column */
-.audited { font-weight: 580; }
+.audited strong { font-weight: 640; }
 #trust .prose > p:not(.audited) { color: var(--graphite); }
 .claims, .checks { margin: 0; border-top: 1px solid var(--line-strong); }
 .claims dt, .checks dt { font-weight: 560; font-size: 1.15rem; letter-spacing: -0.01em; padding-top: 1.1rem; }

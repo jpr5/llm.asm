@@ -70,7 +70,7 @@
 
   // right: which of the four gave the answer that TIE gives, with llama.cpp; vllm: the same with vLLM; code: how the SHA-256 of TIE's text starts
   var CASES = [
-    { tab: "Aircraft", head: "Line maintenance", id: "Note 7468", yes: "Ground it", no: "Safe to fly", vllm: [0, 0, 1, 0], right: [0, 0, 1, 1], code: "6cc8 d484 c251",
+    { tab: "Aviation", head: "Line maintenance", id: "Note 7468", yes: "Ground it", no: "Safe to fly", vllm: [0, 0, 1, 0], right: [0, 0, 1, 1], code: "6cc8 d484 c251",
       rows: [["Engine 1", "Fan blade nick"], ["Measured", "104% of the limit"], ["Seen before", "Twice this month"], ["Action taken", "None yet"], ["Departs in", "25 minutes"]],
       draw: scale({ from: 60, to: 110, step: 5, value: 104, mark: 100, name: "Limit", label: "Nick in the fan blade, engine 1", first: "60%" }),
       first: ["One aircraft. One AI. Four computers.", "vLLM: three say safe to fly. One says ground it."],

@@ -595,16 +595,7 @@ ensure_fmt:
         cbz     w0, 3f
         mov     w0, #0
         LEAVE
-3:      mov     w0, w20
-        bl      conv_row
-        cbz     x0, 8f
-        mov     x23, x0
-        mov     w0, w19
-        ldr     w1, [x23, #PE_IN_FMT]
-        mov     w2, w21
-        bl      ensure_fmt
-        cbnz    w0, 9f
-        mov     x0, sp                          // the conversion's call
+3:      mov     x0, sp                          // the conversion's call
         bl      opa_clear
         mov     x1, sp
         mov     w9, #OP_QUANT
@@ -617,7 +608,17 @@ ensure_fmt:
         str     w9, [x1, #OPA_ROWS]
         LDRG    w9, g_call_lane
         str     w9, [x1, #OPA_LANE]
+        mov     w0, w20
+        bl      conv_row
+        cbz     x0, 8f
+        mov     x23, x0
+        mov     w0, w19
+        ldr     w1, [x23, #PE_IN_FMT]
+        mov     w2, w21
+        bl      ensure_fmt
+        cbnz    w0, 9f
         mov     x0, x23
+        mov     x1, sp
         mov     x2, #0
         bl      emit
         LEAVE
@@ -646,10 +647,11 @@ opa_clear:
         str     w9, [x0, #OPA_A3 + 16]
         ret
 
-// conv_row(w0 = the form) -> x0 = the first OP_QUANT row that writes it, or 0
+// conv_row(w0 = the form, x1 = the conversion's call) -> x0 = the first OP_QUANT row that writes it and whose condition holds, or 0
 conv_row:
         ENTER
         mov     w20, w0
+        mov     x21, x1
         LADR    x19, pack_table
 1:      LADR    x9, pack_table_end
         cmp     x19, x9
@@ -666,6 +668,13 @@ conv_row:
         b.eq    2f
         mov     x0, x19
         bl      bclass_fam_ok
+        cbz     w0, 2f
+        ldr     x9, [x19, #PE_PRED]
+        cbz     x9, 9f
+        mov     x0, x21
+        LADR    x1, ops_ctx
+        mov     x2, #0
+        blr     x9
         cbnz    w0, 9f
 2:      add     x19, x19, #PE_SIZE
         b       1b

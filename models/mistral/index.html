@@ -115,12 +115,14 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
   <p>bartowski&#39;s Q8_0 file, pinned to the one we tested. Run as written on Graviton4; on x86 (c7i.4xlarge, c7a.4xlarge) the engine and the server were checked on this file with <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
   https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-mistral-7b-q4">Mistral-7B-Instruct-v0.3, 4-bit <span class="badge warn">needs verification</span></h4>
   <p>bartowski&#39;s Q4_K_M file from the same revision. Needs release 0.5.5 or later (release 0.5.4 refuses this file).</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf \
   https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf
-build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>

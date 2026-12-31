@@ -123,32 +123,38 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
   <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-12B-it-Q8_0.gguf \
   https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/gemma-4-12B-it-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/gemma-4-12B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gemma-4-12B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-gemma4-12b-q4">gemma-4-12b-it, 4-bit <span class="badge warn">needs verification</span></h4>
   <p>unsloth&#39;s Q4_K_M file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-12b-it-Q4_K_M.gguf \
   https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/gemma-4-12b-it-Q4_K_M.gguf
-build/server/server -engine build/a64/asm-llm -model models/gemma-4-12b-it-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gemma-4-12b-it-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-gemma4-e2b">gemma-4-E2B-it, 8-bit <span class="badge warn">needs verification</span></h4>
   <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-E2B-it-Q8_0.gguf \
   https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/gemma-4-E2B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gemma-4-E2B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-gemma4-e4b">gemma-4-E4B-it, 8-bit <span class="badge warn">needs verification</span></h4>
   <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-E4B-it-Q8_0.gguf \
   https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/gemma-4-E4B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gemma-4-E4B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-gemma4-26b">gemma-4-26B-A4B-it, 8-bit <span class="badge warn">needs verification</span></h4>
   <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested. Needs 32 GB of memory.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-26B-A4B-it-Q8_0.gguf \
   https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF/resolve/1ca99aae748b4b01f609fa51eb23682ee5f00b85/gemma-4-26B-A4B-it-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/gemma-4-26B-A4B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gemma-4-26B-A4B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-gemma4-31b">gemma-4-31B-it, 8-bit <span class="badge warn">needs verification</span></h4>
   <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested. Needs 40 GB of memory.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-31B-it-Q8_0.gguf \
   https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF/resolve/f39d380138390ea246513ff0f087352f3cfc3a1b/gemma-4-31B-it-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>

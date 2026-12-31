@@ -118,14 +118,16 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
   <p>Unsloth&#39;s Q8_0 file, the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3.5-2B-Q8_0.gguf \
   https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/Qwen3.5-2B-Q8_0.gguf -model-name qwen3.5-2b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Qwen3.5-2B-Q8_0.gguf -model-name qwen3.5-2b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen35-4b">Qwen3.5-4B <span class="badge ok">verified</span></h4>
   <p>Exports Qwen&#39;s checkpoint (needs Python with numpy).</p>
   <div class="cmd multi"><pre class="snippet"><code>python3 -m venv .venv &amp;&amp; . .venv/bin/activate
 pip install numpy huggingface_hub
 hf download Qwen/Qwen3.5-4B --revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a --local-dir models/qwen3.5-4b
 python3 scripts/export_weights.py --model-dir models/qwen3.5-4b --out models/qwen3.5-4b-q8_0.asmbin
-build/server/server -engine build/a64/asm-llm -model models/qwen3.5-4b-q8_0.asmbin -model-name qwen3.5-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/qwen3.5-4b-q8_0.asmbin -model-name qwen3.5-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
@@ -154,10 +156,10 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
   </section>
   <section class="recipe">
     <h3 id="docker-file" class="notoc">Docker, your own model file <span class="badge warn">needs verification</span></h3>
-    <p>Another Qwen3.5 file, such as a 4-bit <code>.asmbin</code> you exported: mount it into the server image and point <code>MODEL_PATH</code> at it.</p>
-    <div class="cmd multi"><pre class="snippet"><code># models/qwen3.5-2b-q4_0.asmbin: see Build it yourself above
+    <p>Another Qwen3.5 file, such as the 8-bit <code>.asmbin</code> of Qwen3.5-4B you exported: mount it into the server image and point <code>MODEL_PATH</code> at it.</p>
+    <div class="cmd multi"><pre class="snippet"><code># models/qwen3.5-4b-q8_0.asmbin: see Build it yourself above
 TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/qwen3.5-2b-q4_0.asmbin -e MODEL_NAME=qwen3.5-2b ghcr.io/jpr5/tie:server-qwen3.5-2b-q8_0
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/qwen3.5-4b-q8_0.asmbin -e MODEL_NAME=qwen3.5-4b ghcr.io/jpr5/tie:server-qwen3.5-2b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -587,7 +589,7 @@ gcloud compute firewall-rules delete tie-8443 --quiet</code></pre><button type="
     <p>OpenAI chat completions, as for every model, in Qwen3.5&#39;s own chat format.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
-  -d &#39;{&quot;model&quot;:&quot;qwen3.5-2b&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
     <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge warn">needs verification</span></h3>

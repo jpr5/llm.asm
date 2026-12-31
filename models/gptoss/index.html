@@ -115,7 +115,8 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
   <p>ggml-org&#39;s file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gpt-oss-20b-MXFP4.gguf \
   https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/41e8a94d15d62070b36cf4553a0250717ecf46b8/gpt-oss-20b-MXFP4.gguf
-build/server/server -engine build/a64/asm-llm -model models/gpt-oss-20b-MXFP4.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/gpt-oss-20b-MXFP4.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>

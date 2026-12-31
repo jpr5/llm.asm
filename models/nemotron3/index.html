@@ -141,7 +141,9 @@ build/a64/asm-llm -m models/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf -p &quot;What i
 build/asm-llm -m models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf -p &quot;What is the capital of France?&quot; -n 24</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-nemotron3-30b-a64">Nemotron 3 Nano 30B-A3B, Q4_K_M, ARM64 <span class="badge warn">needs verification</span></h4>
   <p>The same file on the ARM64 build (<code>make inference-a64</code>). About 33 GB of memory.</p>
-  <div class="cmd multi"><pre class="snippet"><code>build/a64/asm-llm -m models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf -p &quot;What is the capital of France?&quot; -n 24</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF/resolve/9ad8b366c308f931b2a96b9306f0b41aef9cd405/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf
+build/a64/asm-llm -m models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf -p &quot;What is the capital of France?&quot; -n 24</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>

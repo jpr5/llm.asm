@@ -143,12 +143,14 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
 pip install numpy huggingface_hub
 hf download Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c --local-dir models/qwen3-4b
 python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
-build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen3-q4">Qwen3, 4-bit weights <span class="badge ok">verified</span></h4>
   <p>Unsloth&#39;s Q4_K_M file of 1.7B; ggml-org&#39;s <code>Qwen3-0.6B-Q4_0.gguf</code> works the same way.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
   https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf
-build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen3-8b">Qwen3-8B, 14B and 32B <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 files, at the revisions we ran. For 14B use <code>Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q8_0.gguf</code>, for 32B <code>Qwen/Qwen3-32B-GGUF/resolve/938a7432affaec9157f883a87164e2646ae17555/Qwen3-32B-Q8_0.gguf</code>. Qwen&#39;s <code>Qwen3-14B-Q4_K_M.gguf</code> and <code>Qwen3-32B-Q4_K_M.gguf</code> load too: on x86 from release 0.5.7. We ran the engine on its own, as below, on Graviton4 and on Intel (8B and 14B, and the two Q4_K_M files). The server loads these files the way it loads the 4-bit file above, but hasn&#39;t been run with them.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-8B-Q8_0.gguf \
@@ -158,20 +160,23 @@ build/a64/asm-llm -m models/Qwen3-8B-Q8_0.gguf -p &quot;What is the capital of F
   <p>Unsloth&#39;s Q4_K_M file of Qwen3-8B-128K asks for YaRN (factor 4 over Qwen3&#39;s 32,768 positions), which the engine applies. <code>-ctx auto</code> takes the file&#39;s 131,072 tokens as far as the memory holds their KV cache; <code>--kv q8</code> keeps it at 8 bits: 76.5 KiB a token, 9.6 GiB at 131,072 tokens instead of 36 GiB at 32 bits. On a Graviton4 c8g.8xlarge or m8g.8xlarge (32 vCPU) a 125,704-token prompt took 71 minutes to read and answers came at 6.3 tok/s at that depth; peak memory 17.3 GiB. We ran these on the engine&#39;s worker, the way the server drives it; not through the server itself.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-8B-128K-Q4_K_M.gguf \
   https://huggingface.co/unsloth/Qwen3-8B-128K-GGUF/resolve/4a4ca8eeed6a9f3cdf58de9a1e86f7376d0059f9/Qwen3-8B-128K-Q4_K_M.gguf
-build/server/server -engine build/a64/asm-llm -model models/Qwen3-8B-128K-Q4_K_M.gguf -model-name qwen3-8b-128k \
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Qwen3-8B-128K-Q4_K_M.gguf -model-name qwen3-8b-128k \
   -ctx auto -engine-args &quot;--kv q8&quot;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen3-embedding">Qwen3-Embedding-0.6B <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 file. Answers <code>/v1/embeddings</code>. Both engines.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
   https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/Qwen3-Embedding-0.6B-Q8_0.gguf -model-name qwen3-embedding-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Qwen3-Embedding-0.6B-Q8_0.gguf -model-name qwen3-embedding-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen3-reranker">Qwen3-Reranker-0.6B <span class="badge ok">verified</span></h4>
   <p>From Qwen&#39;s checkpoint (needs Python with numpy); a GGUF file of the reranker hasn&#39;t been run. Answers <code>/v1/rerank</code>. Both engines.</p>
   <div class="cmd multi"><pre class="snippet"><code>python3 -m venv .venv &amp;&amp; . .venv/bin/activate
 pip install numpy huggingface_hub
 hf download Qwen/Qwen3-Reranker-0.6B --revision e61197ed45024b0ed8a2d74b80b4d909f1255473 --local-dir models/qwen3-reranker-0.6b
 python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out models/qwen3-reranker-0.6b-q8_0.asmbin
-build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>

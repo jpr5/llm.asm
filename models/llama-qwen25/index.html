@@ -119,22 +119,26 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
   <p>bartowski&#39;s Q8_0 file. The model id is the file name.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Llama-3.2-1B-Instruct-Q8_0.gguf \
   https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/Llama-3.2-1B-Instruct-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/Llama-3.2-1B-Instruct-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen2.5-0.5b">Qwen2.5-0.5B-Instruct <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 file.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/qwen2.5-0.5b-instruct-q8_0.gguf \
   https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/qwen2.5-0.5b-instruct-q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/qwen2.5-0.5b-instruct-q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen2.5-coder-1.5b">Qwen2.5-Coder-1.5B-Instruct <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 file.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/qwen2.5-coder-1.5b-instruct-q8_0.gguf \
   https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/qwen2.5-coder-1.5b-instruct-q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/qwen2.5-coder-1.5b-instruct-q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-deepseek-r1-1.5b">DeepSeek-R1-Distill-Qwen-1.5B <span class="badge ok">verified</span></h4>
   <p>bartowski&#39;s Q8_0 file.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf \
   https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/9cc28b17e86fa2415fcb070f8ee5ec27c965aa61/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm -model models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen2.5-7b">Qwen2.5-7B-Instruct <span class="badge ok">verified</span></h4>
   <p>bartowski&#39;s Q8_0 file, at the revision we ran. We ran the engine on its own, as below, on Graviton4 and on Intel; the server line is the same as for the smaller files but hasn&#39;t been run with this one.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen2.5-7B-Instruct-Q8_0.gguf \

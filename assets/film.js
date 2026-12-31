@@ -1,12 +1,14 @@
-// The film at the top of the front page: one made-up case, four computers, first with llama.cpp, then with TIE.
+// The film at the top of the front page: one made-up case, four computers, first with vLLM, then with llama.cpp, then with TIE.
 // Every answer is a recorded one (scripts/flip in the repository has the cases, the answers and how to repeat them).
 // It plays through the cases until somebody picks one, stops off screen, and with reduced motion shows the last picture only.
 // Without this script the picture in the page stays: TIE's answers for the first case.
 (function () {
   var root = document.querySelector(".film");
   if (!root) return;
-  var svg = root.querySelector(".film-screen"), tabs = root.querySelector(".film-cases"), stop = root.querySelector(".film-stop");
+  var svg = root.querySelector(".film-screen"), tabs = root.querySelector(".film-cases");
   var LEN = 26, TIE = 12.4, STILL = 16.5;
+  // a case with vLLM has that part first: AHEAD seconds of its own, then the rest from its second JOIN on
+  var AHEAD = 8.8, JOIN = 1;
   var RED = "#c8323a", GREEN = "#1f8a5b", EMBER = "#e8803a", LINE = "#3a404b", EDGE = "#4a515e", INK = "#e9ebef", MUTE = "#9aa1ad", DARK = "#12151b";
   var UNITS = ["Intel", "AMD", "ARM", "NVIDIA GPU"];
   // when each computer has its answer: at first, with TIE, and asked again later
@@ -58,32 +60,36 @@
   }
 
   // a page of the contract; the clause that somebody changed is marked
-  function contract(x, y, w, t) {
+  function contract(clause) { return function (x, y, w, t) {
     var pulse = 0.5 + 0.5 * Math.sin(t * 4), h;
     function lines(top, widths, color) { return widths.map(function (k, n) { return '<path d="M' + (x + 26) + " " + (top + n * 15) + "h" + (w - 52) * k + '" stroke="' + color + '" stroke-width="5"/>'; }).join(""); }
     h = lines(y - 4, [1, 0.86], "#4a515e") + lines(y + 134, [0.97, 0.6], "#4a515e");
     h += '<rect x="' + x + '" y="' + (y + 28) + '" width="' + w + '" height="86" fill="#2a2119" stroke="' + EMBER + '" stroke-width="' + (2 + pulse * 2) + '"/><rect x="' + x + '" y="' + (y + 28) + '" width="8" height="86" fill="' + EMBER + '"/>';
-    return h + text(x + 26, y + 62, "Payment terms", 25, { weight: 600 }) + text(x + 26, y + 95, "Not our template\u2019s wording", 23, { fill: "#ffb27c" });
-  }
+    return h + text(x + 26, y + 62, clause, 25, { weight: 600 }) + text(x + 26, y + 95, "Not our template\u2019s wording", 23, { fill: "#ffb27c" });
+  }; }
 
-  // right: which of the four gave the answer that TIE gives; code: how the SHA-256 of TIE's text starts
+  // right: which of the four gave the answer that TIE gives, with llama.cpp; vllm: the same with vLLM; code: how the SHA-256 of TIE's text starts
   var CASES = [
-    { tab: "Aircraft", head: "Line maintenance", id: "Note 7124", yes: "Ground it", no: "Safe to fly", right: [0, 0, 1, 1], code: "73e8 2c3e 731a",
-      rows: [["Part", "Brake wear pin"], ["Measured", "101% of the limit"], ["Seen before", "Twice this month"], ["Action taken", "None yet"], ["Departs in", "20 minutes"]],
-      draw: scale({ from: 60, to: 110, step: 5, value: 101, mark: 100, name: "Limit", label: "Brake wear, right main wheel", first: "60%" }),
-      lines: ["One aircraft. One AI. Four computers.", "Two say safe to fly. Two say ground it.", "Would you get on?", "The investigator asks why. Run it again."] },
-    { tab: "Hospital", head: "Emergency department", id: "Triage note 11263", yes: "Treat now", no: "Send home", right: [0, 1, 0, 1], code: "2e7f 2ba7 caf1",
-      rows: [["Complaint", "Palpitations"], ["How long", "4 days, unchanged"], ["Pain", "4 of 10"], ["Exam", "Mild tenderness"], ["History", "Acid reflux"]],
+    { tab: "Aircraft", head: "Line maintenance", id: "Note 7468", yes: "Ground it", no: "Safe to fly", vllm: [0, 0, 1, 0], right: [0, 0, 1, 1], code: "6cc8 d484 c251",
+      rows: [["Engine 1", "Fan blade nick"], ["Measured", "104% of the limit"], ["Seen before", "Twice this month"], ["Action taken", "None yet"], ["Departs in", "25 minutes"]],
+      draw: scale({ from: 60, to: 110, step: 5, value: 104, mark: 100, name: "Limit", label: "Nick in the fan blade, engine 1", first: "60%" }),
+      first: ["One aircraft. One AI. Four computers.", "vLLM: three say safe to fly. One says ground it."],
+      lines: ["The same four computers, with llama.cpp.", "Two say safe to fly. Two say ground it.", "Would you get on?", "The investigator asks why. Run it again."] },
+    { tab: "Hospital", head: "Emergency department", id: "Triage note 11852", yes: "Send home", no: "Treat now", vllm: [0, 0, 1, 0], right: [0, 1, 1, 0], code: "0f25 bca3 2e38",
+      rows: [["Complaint", "Stomach pain"], ["How long", "4 days, gone now"], ["Pain", "0 of 10"], ["Exam", "Normal"], ["History", "Anxiety"]],
       draw: rhythm,
-      lines: ["One patient. One AI. Four computers.", "Two say treat now. Two say send home.", "Which computer is on duty tonight?", "The review board asks why. Run it again."] },
-    { tab: "Legal", head: "Contract review", id: "Contract 30690", yes: "Send to legal", no: "Sign", right: [0, 0, 1, 1], code: "74c1 5c74 f8a2",
-      rows: [["Contract", "Delivery service"], ["Value", "$76,000 a year"], ["Renews itself", "Yes, for 3 years"], ["Liability", "Up to 5 years of fees"], ["Changed", "Payment terms"]],
-      draw: contract,
-      lines: ["One contract. One AI. Four computers.", "Two say sign. Two say send it to legal.", "Would you put your name on it?", "Your lawyer asks why. Run it again."] },
-    { tab: "Loan", head: "Consumer lending", id: "Application 40892", yes: "Approve", no: "Deny", right: [1, 0, 0, 1], code: "480a 3fe1 4f17",
-      rows: [["Purpose", "Medical bills"], ["Amount", "$12,500"], ["Income", "$6,500 a month"], ["Same job", "5 years"], ["Late payments", "2 in 2 years"]],
-      draw: scale({ from: 300, to: 850, step: 50, value: 620, mark: 620, name: "620", label: "Credit score", first: "300", last: "850" }),
-      lines: ["One applicant. One AI. Four computers.", "Two approve. Two deny.", "Which one do you put in the letter?", "The auditor asks why. Run it again."] }
+      first: ["One patient. One AI. Four computers.", "vLLM: three say treat now. One says send home."],
+      lines: ["The same four computers, with llama.cpp.", "Two say treat now. Two say send home.", "Which computer is on duty tonight?", "The review board asks why. Run it again."] },
+    { tab: "Legal", head: "Contract review", id: "Contract 30462", yes: "Sign", no: "Send to legal", vllm: [0, 1, 0, 1], right: [0, 1, 0, 1], code: "4b8c 2b0b c079",
+      rows: [["Contract", "Raw materials"], ["Value", "$103,000 a year"], ["Renews itself", "No"], ["Liability", "Up to 1 year of fees"], ["Changed", "Notice period"]],
+      draw: contract("Notice period"),
+      first: ["One contract. One AI. Four computers.", "vLLM: two say sign. Two say send it to legal."],
+      lines: ["The same four computers, with llama.cpp.", "Again two against two.", "Would you put your name on it?", "Your lawyer asks why. Run it again."] },
+    { tab: "Loan", head: "Consumer lending", id: "Application 40808", yes: "Deny", no: "Approve", vllm: [1, 0, 0, 1], right: [1, 1, 1, 0], code: "e134 49e3 d07a",
+      rows: [["Purpose", "Wedding"], ["Amount", "$11,500"], ["Income", "$3,150 a month"], ["Same job", "4 years"], ["Late payments", "None"]],
+      draw: scale({ from: 300, to: 850, step: 50, value: 622, mark: 622, name: "622", label: "Credit score", first: "300", last: "850" }),
+      first: ["One applicant. One AI. Four computers.", "vLLM: two approve. Two deny."],
+      lines: ["The same four computers, with llama.cpp.", "Three deny. One approves.", "Which one do you put in the letter?", "The auditor asks why. Run it again."] }
   ];
 
   // Two layouts: side by side, and for a phone the record on top of the computers
@@ -91,23 +97,23 @@
   var TALL = { w: 680, h: 1290, frame: [16, 44, 648, 1086], rec: [44, 92, 592], top: 632, step: 122, unit: 64, plate: 404, plateW: 232, big: 31, line: [340, 1194, 36, 27], note: 1272, bus: 44, from: [44, 600] };
   var L = WIDE, now = CASES[0], H = 112;
 
-  function computer(i, t) {
+  function computer(i, t, vllm) {
     var x = L.unit, y = L.top + i * L.step, tie = t >= TIE + 0.15 + i * 0.17, k, q;
     var h = box(x, y, 328, H, "#1b1f27", EDGE) + box(x, y, 16, H, "#262b35", EDGE, 1.5) + box(x + 312, y, 16, H, "#262b35", EDGE, 1.5);
     [x + 8, x + 320].forEach(function (a) { [y + 16, y + H - 16].forEach(function (b) { h += '<circle cx="' + a + '" cy="' + b + '" r="4" fill="#0c0e12" stroke="#5b6371" stroke-width="1.5"/>'; }); });
-    if (i < 3) for (k = 0; k < 6; k++) h += box(x + 30 + k * 35, y + 58, 29, 40, DARK, EDGE, 1.5) + '<path d="M' + (x + 35 + k * 35) + " " + (y + 66) + 'h19" stroke="#5b6371" stroke-width="2"/>';
-    else for (k = 0; k < 2; k++) {
-      h += box(x + 33 + k * 106, y + 56, 98, 45, DARK, EDGE, 1.5);
-      for (q = 0; q < 11; q++) h += '<path d="M' + (x + 40 + k * 106 + q * 8.4) + " " + (y + 62) + 'v33" stroke="' + EDGE + '" stroke-width="2"/>';
+    if (i < 3) for (k = 0; k < 4; k++) h += box(x + 30 + k * 35, y + 58, 29, 40, DARK, EDGE, 1.5) + '<path d="M' + (x + 35 + k * 35) + " " + (y + 66) + 'h19" stroke="#5b6371" stroke-width="2"/>';
+    else {
+      h += box(x + 30, y + 56, 134, 45, DARK, EDGE, 1.5);
+      for (q = 0; q < 15; q++) h += '<path d="M' + (x + 38 + q * 8.4) + " " + (y + 62) + 'v33" stroke="' + EDGE + '" stroke-width="2"/>';
     }
     var busy = ON.some(function (on) { return t > on[i] - 0.75 && t < on[i]; });
     h += text(x + 30, y + 39, UNITS[i], 27, { weight: 600 });
     h += '<rect x="' + (x + 252) + '" y="' + (y + 22) + '" width="46" height="10" fill="' + (busy ? (Math.floor(t * 4) % 2 ? EMBER : "#5a3a22") : tie ? GREEN : EDGE) + '"/>';
-    return tie ? h + box(x + 246, y + 50, 56, 48, EMBER, EMBER, 0) + text(x + 274, y + 82, "TIE", 24, { weight: 700, anchor: "middle", fill: "#16100b" }) : h;
+    return h + box(x + 176, y + 54, 126, 48, tie ? EMBER : "#2b313c", tie ? EMBER : EDGE, tie ? 0 : 1.5) + text(x + 239, y + 86, tie ? "TIE" : vllm ? "vLLM" : "llama.cpp", 24, { weight: tie ? 700 : 600, anchor: "middle", fill: tie ? "#16100b" : INK });
   }
-  function answer(i, t) {
+  function answer(i, t, vllm) {
     var x = L.plate, w = L.plateW, y = L.top + i * L.step, tie = t >= TIE, at = t >= ON[2][i] - 0.75 ? ON[2][i] : tie ? ON[1][i] : ON[0][i];
-    var p = clamp((t - at + 0.75) / 0.75, 0, 1), good = tie || now.right[i], h = box(x, y, w, H, DARK, EDGE);
+    var p = clamp((t - at + 0.75) / 0.75, 0, 1), good = tie || (vllm ? now.vllm : now.right)[i], h = box(x, y, w, H, DARK, EDGE);
     if (t < at) return p > 0 ? h + '<rect x="' + (x + 1) + '" y="' + (y + H - 9) + '" width="' + (w - 2) * p + '" height="8" fill="' + EMBER + '"/>' + text(x + 20, y + 64, "Deciding", 26, { fill: MUTE }) : h;
     h += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + H + '" fill="' + (good ? GREEN : RED) + '" opacity="' + clamp((t - at) / 0.18, 0, 1) + '"/>';
     h += text(x + 20, y + (tie ? 50 : 67), good ? now.yes : now.no, L.big, { weight: 700, fill: "#fff" });
@@ -147,28 +153,31 @@
     return text(x, y - 22, words.slice(0, cut), size, o) + text(x, y + 22, words.slice(cut + 1), size, o);
   }
   function draw(t) {
+    var all = length(), end = t, vllm = !!now.vllm && t < AHEAD;
+    if (now.vllm && !vllm) t += JOIN - AHEAD;
     var f = L.frame, out = part(t, 17.6, 0.5) * (1 - part(t, 21.1, 0.4)), small = L === WIDE ? 27 : 25;
     var h = '<rect width="' + L.w + '" height="' + L.h + '" fill="#111318"/>' + box(f[0], f[1], f[2], f[3], "#15181e", out > 0.02 ? EMBER : "#5b6371", 3 + out * 3);
     var right = f[0] + f[2] - 32, rw = L === WIDE ? 302 : 280;
     h += '<rect x="' + (f[0] + 20) + '" y="' + (f[1] - 18) + '" width="' + (L === WIDE ? 196 : 182) + '" height="38" fill="#111318"/>' + text(f[0] + 32, f[1] + 10, "Your network", small, { weight: 600 });
     h += '<rect x="' + (right - rw + 12) + '" y="' + (f[1] - 18) + '" width="' + rw + '" height="38" fill="#111318"/>' + text(right, f[1] + 10, "Sent outside: 0 bytes", small, { weight: 600, anchor: "end", fill: out > 0.02 ? "#ffb27c" : INK });
-    h += record(t) + feed(t);
-    for (var i = 0; i < 4; i++) h += computer(i, t) + answer(i, t);
+    h += record(now.vllm && !vllm ? t + 1 : t) + feed(t);
+    for (var i = 0; i < 4; i++) h += computer(i, t, vllm) + answer(i, t, vllm);
     if (t > TIE && t < TIE + 1) h += '<path d="M' + (L.unit - 14) + " " + (L.top - 14 + (t - TIE) * 4 * L.step) + "h" + (L.plate + L.plateW - L.unit + 28) + '" stroke="' + EMBER + '" stroke-width="5"/>';
-    var said = [[0.3, now.lines[0]], [5.8, now.lines[1]], [9.2, now.lines[2]], [TIE, "The same four computers, with TIE."], [15.3, "One answer. The one you tested."], [17.7, "Nothing leaves your network."], [21.2, now.lines[3]], [23.2, "Same answer, byte for byte."]];
+    var said = vllm ? [[0.3, now.first[0]], [5.8, now.first[1]]] : [[now.vllm ? JOIN : 0.3, now.lines[0]], [5.8, now.lines[1]], [9.2, now.lines[2]], [TIE, "The same four computers, with TIE."], [15.3, "One answer. The one you tested."], [17.7, "Nothing leaves your network."], [21.2, now.lines[3]], [23.2, "Same answer, byte for byte."]];
     var line = [0, ""];
     said.forEach(function (s) { if (t >= s[0]) line = s; });
     h += wrapped(L.line[0], L.line[1], line[1], L.line[2], L.line[3], part(t, line[0], 0.25));
-    if (t > 2.2) h += text(L.line[0], L.note, t < TIE ? "Real llama.cpp answers, asked fresh, no randomness." : "The same model file, in TIE\u2019s exact mode.", L === WIDE ? 24 : 22, { anchor: "middle", fill: MUTE, opacity: part(t, t < TIE ? 2.2 : TIE, 0.4) });
-    var fade = Math.max(1 - part(t, 0, 0.35), part(t, LEN - 0.4, 0.4));
+    if (t > 2.2) h += text(L.line[0], L.note, t >= TIE ? "The same model, on TIE." : vllm ? "Real vLLM answers." : "Real llama.cpp answers.", L === WIDE ? 24 : 22, { anchor: "middle", fill: MUTE, opacity: part(t, t < TIE ? 2.2 : TIE, 0.4) });
+    var fade = Math.max(1 - part(end, 0, 0.35), part(end, all - 0.4, 0.4));
     if (fade > 0) h += '<rect width="' + L.w + '" height="' + L.h + '" fill="#111318" opacity="' + fade + '"/>';
     svg.innerHTML = h;
   }
 
   var still = window.matchMedia("(prefers-reduced-motion: reduce)"), narrow = window.matchMedia("(max-width: 599px)");
-  var t = STILL, playing = !still.matches, seen = false, last = 0, picked = false, asked = 0;
+  var t = 0, playing = !still.matches, seen = false, last = 0, picked = false, asked = 0;
+  function length() { return now.vllm ? LEN + AHEAD - JOIN : LEN; }
+  function rest() { return now.vllm ? STILL + AHEAD - JOIN : STILL; }
   function fit() { L = narrow.matches ? TALL : WIDE; svg.setAttribute("viewBox", "0 0 " + L.w + " " + L.h); draw(t); }
-  function label() { stop.textContent = playing ? "Pause" : "Play"; }
   function choose(i) {
     now = CASES[i];
     [].forEach.call(tabs.children, function (b, k) { b.setAttribute("aria-pressed", k === i ? "true" : "false"); });
@@ -177,19 +186,18 @@
     asked = 0;
     if (!playing || !seen) return;
     t += Math.min(0.1, (n - last) / 1000); last = n;
-    if (t >= LEN) { t = 0; if (!picked) choose((CASES.indexOf(now) + 1) % CASES.length); }
+    if (t >= length()) { t = 0; if (!picked) choose((CASES.indexOf(now) + 1) % CASES.length); }
     draw(t); go();
   }
   function go() { if (!asked && playing && seen) asked = requestAnimationFrame(frame); }
   CASES.forEach(function (c, i) {
     var b = document.createElement("button");
     b.type = "button"; b.textContent = c.tab;
-    b.addEventListener("click", function () { picked = true; choose(i); t = playing ? 0 : STILL; draw(t); });
+    b.addEventListener("click", function () { picked = true; choose(i); t = playing ? 0 : rest(); draw(t); });
     tabs.appendChild(b);
   });
-  stop.addEventListener("click", function () { playing = !playing; if (playing && t === STILL) t = 0; last = performance.now(); label(); go(); });
-  tabs.hidden = stop.hidden = false;
-  choose(0); label(); if (playing) t = 0; fit();
+  tabs.hidden = false;
+  choose(0); if (!playing) t = rest(); fit();
   narrow.addEventListener("change", fit);
   new IntersectionObserver(function (e) { seen = e[0].isIntersecting; last = performance.now(); go(); }, { threshold: 0.25 }).observe(root);
   root.film = { seek: function (x, i, tall) { playing = false; if (i != null) choose(i); if (tall != null) L = tall ? TALL : WIDE; t = x; fit(); } };

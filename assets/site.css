@@ -125,9 +125,10 @@ h1 {
   .hero-film .lede { font-size: clamp(1.05rem, 0.85rem + 0.4vw, 1.25rem); }
 }
 .film { margin: 0; align-self: center; min-width: 0; }
-.film-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.7rem; min-height: 2.75rem; }
+.film-bar { margin-bottom: 0.7rem; min-height: 2.75rem; }
 .film-cases { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.film-cases[hidden], .film-stop[hidden] { display: none; }
+.film-cases[hidden] { display: none; }
+@media (max-width: 420px) { .film-cases { gap: 0.3rem; } .film .film-cases button { flex: 1 1 auto; padding: 0 0.5rem; } }
 .film button {
   font: 600 0.9rem var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong);
   border-radius: 6px; min-height: 2.75rem; padding: 0 0.95rem; cursor: pointer;

@@ -22,6 +22,8 @@
 #   make test-exact-models     whole small models of every family by the reference
 #                              (ref/model.py) against this host's engine
 #   make test-exact-metal      both on an Apple GPU (macOS)
+#   make test-exact-rare       files with equal numbers, numbers near zero and zeros;
+#                              -metal: on an Apple GPU
 #   make test-exact-cert       exact mode refuses / avoids kernels whose
 #                              descriptor is not exact-certified (cert_test.py)
 #   make test-exact-plant      breaks the contract on purpose in throwaway
@@ -57,6 +59,7 @@ $(EXACT_GOLDEN)/.stamp: $(EXACT_BUILD)/exact_gen $(EXACT_DIR)/server_ref.py $(EX
 	@touch $@
 
 exact-golden: $(EXACT_GOLDEN)/.stamp
+	@$(PYTHON) $(EXACT_DIR)/run_exact_test.py
 	@$(PYTHON) $(EXACT_DIR)/golden_sum.py --check $(EXACT_DIR)/golden.sha256 $(EXACT_GOLDEN)
 
 test-exact-ref: exact-golden test-exact-answers
@@ -109,7 +112,7 @@ test-exact-contract-x86: exact-golden $(EXACT_X86)/kx_x86
 EXACT_A64    := $(EXACT_BUILD)/a64
 EXACT_A64_RUN ?= $(A64_RUN)
 EXACT_A64_XFLAGS ?=
-EXACT_A64_ASFLAGS := -march=armv8.2-a+dotprod+lse -I$(A64_DIR) $(EXACT_A64_XFLAGS)
+EXACT_A64_ASFLAGS := -march=armv8.2-a+dotprod+lse -I$(A64_DIR) -I$(SHARED_DIR) $(EXACT_A64_XFLAGS)
 # the run-time selection build's kernels (q8sel.inc ids): every Q8 kernel
 # with each Q4 kernel, each on the copy the loader makes (q8_register) with
 # the Q6_K kernel of the Q4 family (q6_kdesc); il8mmla is skipped without i8mm
@@ -138,7 +141,7 @@ $(EXACT_A64)/kx_a64-%: $(EXACT_A64)/kx_a64.o $(EXACT_A64)/syscalls.o $(EXACT_A64
 # That build reads prompts one token at a time (no prompt chunks), so the batch groups (mm_*)
 # are not its own and are left out for it.
 $(EXACT_A64)/matmul-portable.o: $(A64_MM_DEPS) | $(EXACT_A64)
-	$(A64_AS) -march=armv8-a --defsym A64_PORTABLE=1 -I$(A64_DIR) $(EXACT_A64_XFLAGS) --defsym A64_EXACT=1 $< -o $@.tmp
+	$(A64_AS) -march=armv8-a --defsym A64_PORTABLE=1 -I$(A64_DIR) -I$(SHARED_DIR) $(EXACT_A64_XFLAGS) --defsym A64_EXACT=1 $< -o $@.tmp
 	$(A64_OBJCOPY) $(EXACT_A64_GLOBALS) $@.tmp $@ && rm -f $@.tmp
 
 EXACT_A64_DRIVERS := --driver "a64-exact-build=$(EXACT_A64)/kx_a64-exact" \
@@ -214,25 +217,61 @@ EXACT_MODELS_PY = $(PYTHON) $(EXACT_DIR)/models_test.py --lib-dir $(EXACT_BUILD)
 .PHONY: test-exact-models exact-models-golden
 ifeq ($(HOST_ARCH),x86_64)
 test-exact-models: $(TARGET) $(Q35_TARGET)
-	$(EXACT_MODELS_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)"
+	$(EXACT_MODELS_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)" --bin35 "avx2=$(X86_RUN) $(Q35_TARGET) --kernel avx2"
 else
 test-exact-models: $(A64_DUAL_TARGET)
 	$(EXACT_MODELS_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
 endif
+# fast mode reads each matrix of a layer by its own type, too: the files near-* against exact mode (near_fast.py)
+.PHONY: test-near-fast
+NEAR_FAST_PY = $(PYTHON) $(EXACT_DIR)/near_fast.py $(NEAR_FAST_OPTS)
+ifeq ($(HOST_ARCH),x86_64)
+test-near-fast: $(TARGET) $(Q35_TARGET)
+	$(NEAR_FAST_PY) --modes="--fast --fast-native" --bin "$(X86_RUN) $(TARGET)" --bin35 "$(X86_RUN) $(Q35_TARGET)"
+else
+test-near-fast: $(A64_DUAL_TARGET)
+	$(NEAR_FAST_PY) --bin "$(A64_RUN) $(A64_DUAL_TARGET)"
+endif
+# one file of each family with equal numbers, with numbers near zero and with zeros in it, against the reference (rare_test.py)
+.PHONY: test-exact-rare test-exact-rare-metal
+EXACT_RARE_PY = $(PYTHON) $(EXACT_DIR)/rare_test.py --lib-dir $(EXACT_BUILD)/ref --cc $(EXACT_CC)
+ifeq ($(HOST_ARCH),x86_64)
+test-exact-rare: $(TARGET) $(Q35_TARGET)
+	$(EXACT_RARE_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)"
+else
+test-exact-rare: $(A64_DUAL_TARGET)
+	$(EXACT_RARE_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
+endif
+test-exact-rare-metal:
+	sh scripts/metal/build.sh
+	$(EXACT_RARE_PY) --metal build/metal/tie-metal
+# DeepSeek V4.1's reference (ref/deepseek.py) against DeepSeek's own code: THEIRS is the inference/ folder of the
+# model's page on Hugging Face.  PyTorch 2.10 and sympy
+.PHONY: test-deepseek-reference
+test-deepseek-reference:
+	$(PYTHON) $(EXACT_DIR)/deepseek_theirs.py --theirs "$(THEIRS)" --lib-dir $(EXACT_BUILD)/ref
 # logits and hidden vectors that are not finite end an answer with an error (finite_test.py)
 EXACT_FINITE_PY = $(PYTHON) $(EXACT_DIR)/finite_test.py --lib-dir $(EXACT_BUILD)/ref --cc $(EXACT_CC)
 .PHONY: test-exact-finite
 ifeq ($(HOST_ARCH),x86_64)
 test-exact-finite: $(TARGET) $(Q35_TARGET)
-	$(EXACT_FINITE_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)"
-	$(EXACT_FINITE_PY) --bin "x86=$(X86_RUN) $(TARGET)" --slots 3
+	$(EXACT_FINITE_PY) --proves --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)"
+	$(EXACT_FINITE_PY) --proves --bin "x86=$(X86_RUN) $(TARGET)" --slots 3
 else
 test-exact-finite: $(A64_DUAL_TARGET)
-	$(EXACT_FINITE_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)" --bin35 "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
-	$(EXACT_FINITE_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)" --slots 3
+	$(EXACT_FINITE_PY) --proves --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)" --bin35 "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
+	$(EXACT_FINITE_PY) --proves --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)" --slots 3
 endif
+# A GGUF file with one number that is an infinity or a NaN doesn't start: every kind of tensor and weight type
+.PHONY: test-weights
+test-weights: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+	$(PYTHON) $(EXACT_DIR)/weights_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET)) $(WEIGHTS_OPTS)
 # an Apple GPU's kernels and engine (a Mac with the Metal toolchain; tests/exact/metal.sh)
-.PHONY: test-exact-metal
+.PHONY: test-exact-metal test-exact-metal-near
+# (the files in which every matrix once has another type than its neighbours, by themselves; NEAR='near-q4k-*': those)
+test-exact-metal-near:
+	sh scripts/metal/build.sh
+	$(EXACT_MODELS_PY) --metal build/metal/tie-metal --only '$(or $(NEAR),near-*)'
 test-exact-metal: exact-golden
 	BUILD=$(BUILD) PYTHON=$(PYTHON) sh $(EXACT_DIR)/metal.sh
 exact-models-golden:

@@ -48,6 +48,7 @@ extern log_f64
 extern exp_f64
 extern fast_expf_avx2
 
+%define GO_NE_MAX 512                   ; experts at most (model_rules.inc GO_MAX_E, DS_MAX_E)
 %define GO_ROWS 8                       ; rows per item of the experts' jobs
 %define GO_MXG  8                       ; GO_WT: MXFP4 rows in groups (gguf.asm ET_MXG)
 %define GO_NB   25                      ; go_setup's buffers:
@@ -83,26 +84,18 @@ extern fast_expf_avx2
 section .text
 %if GM_ON
 
-; go_rs(rdi K, esi weight type) -> rax = bytes of a row of K weights (Q8_0:
-; K + K/16; MXFP4 (5): K/2 + K/32). Leaf.
+; go_rs(rdi K, esi weight type) -> rax = bytes of a row of K weights. Leaf.
 go_rs:
-    mov     rax, rdi
-    cmp     esi, 5
-    je      .mx
-    shr     rax, 4
-    add     rax, rdi
-    ret
-.mx:
-    shr     rax, 1
-    mov     rcx, rdi
-    shr     rcx, 5
-    add     rax, rcx
+    mov     esi, esi
+    ROW_RS  rax, rdi, rsi
     ret
 
 ; ----------------------------------------------------------------------------
-; go_setup: once per model (g_go_ready): the buffers (one mapping), the YaRN
-; inverse frequencies and the cos / sin scale, in double, as aarch64
-; go_setup, operation for operation. -> eax = 0, or -1: no memory.
+; go_setup: once per model (g_go_ready): the buffers (one mapping), what the experts' jobs
+; call (go_actp: go_act or another family's, go_routep, go_lgtp, go_pickp, go_bdst), the RoPE tables
+; (go_freqs). -> eax = 0, or -1: no memory.
+; go_freqs(rdi out f64 [hd / 2], rsi hd, xmm0 theta): the inverse frequencies with YaRN's mix,
+; and the cos / sin scale (go_ms), in double, as aarch64 go_freqs, operation for operation:
 ;   inv_i = theta^(-2i / hd) (init_rope_freqs); with YaRN (factor f,
 ;   original context n, betas bf, bs; llama.cpp's ext_factor 1):
 ;   corr(b) = hd ln(n / (b 2 pi)) / (2 ln theta); lo = max(0, floor(corr(bf))),
@@ -116,7 +109,6 @@ go_setup:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 48                     ; [rsp] 2 ln theta, +8 lo, +16 span, +24 fs
     lea     rbx, [rel g_ctx]
     mov     r12, [rbx + CTX_HEAD_DIM]
     mov     r13, [rel g_go_k]
@@ -216,15 +208,46 @@ go_setup:
     cmp     ecx, GO_NB
     jb      .bf
 
-    ; RoPE: theta^(-2i / hd), then YaRN's mix per frequency
+    lea     rax, [rel go_act]
+    mov     [rel go_actp], rax
+    lea     rax, [rel go_route]
+    mov     [rel go_routep], rax
+    lea     rax, [rel go_lgt]
+    mov     [rel go_lgtp], rax
+    lea     rax, [rel go_pick]
+    mov     [rel go_pickp], rax
+    lea     rax, [r15*4]                ; (an expert's row of down biases)
+    mov     [rel go_bdst], rax
     mov     rdi, GOBUF(GOB_INV)
     mov     rsi, r12
-    vmovd   xmm0, [rbx + CTX_ROPE_THETA]
+    vmovss  xmm0, [rbx + CTX_ROPE_THETA]
+    call    go_freqs
+    mov     dword [rel g_go_ready], 1
+    xor     eax, eax
+    jmp     .ret
+.oom:
+    mov     eax, -1
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+go_freqs:
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48                     ; [rsp] 2 ln theta, +8 lo, +16 span, +24 fs, +32 theta
+    mov     r13, rdi
+    mov     r12, rsi
+    vmovss  [rsp + 32], xmm0
     call    init_rope_freqs
     vmovss  xmm0, [rel go_f1]
     cmp     qword [rel g_go_yarn], 0    ; scaling type: 0 none, 1 yarn
     je      .ms
-    vcvtss2sd xmm0, xmm0, [rbx + CTX_ROPE_THETA]
+    vcvtss2sd xmm0, xmm0, [rsp + 32]
     call    log_f64
     vaddsd  xmm0, xmm0, xmm0            ; 2 ln theta
     vmovsd  [rsp], xmm0
@@ -257,7 +280,7 @@ go_setup:
     vmovsd  xmm0, [rel go_d1]
     vdivsd  xmm0, xmm0, xmm1            ; fs = 1 / factor
     vmovsd  [rsp + 24], xmm0
-    mov     rdi, GOBUF(GOB_INV)
+    mov     rdi, r13
     mov     rcx, r12
     shr     rcx, 1
     xor     edx, edx
@@ -291,18 +314,10 @@ go_setup:
     vcvtsd2ss xmm0, xmm0, xmm0
 .ms:
     vmovss  [rel go_ms], xmm0
-    mov     dword [rel g_go_ready], 1
-    xor     eax, eax
-    jmp     .ret
-.oom:
-    mov     eax, -1
-.ret:
     add     rsp, 48
-    pop     r15
     pop     r14
     pop     r13
     pop     r12
-    pop     rbx
     ret
 ; corr(xmm0 beta, f32) -> xmm0 = hd ln(n / (beta 2 pi)) / (2 ln theta);
 ; [rsp + 8] here = 2 ln theta, r12 = hd
@@ -426,19 +441,20 @@ go_act:
     ret
 
 ; ----------------------------------------------------------------------------
+; go_top(rdi scores [E]) -> go_lv / go_sel (rank order): the choice of go_pick
+; go_order: go_sel -> go_ord, and the --dump-experts record. Both for another family too
 ; go_pick(rdi logits [E]) -> go_sel / go_w (rank order), go_ord (the slots in
 ; ascending expert id), the --dump-experts record: top-k by (logit
 ; descending, id ascending), -0 as +0, NaN as -inf; e_j = (float)exp_f64(l_j
 ; - l_0), S their float sum in rank order, w_j = e_j / S (llama.cpp's
 ; SOFTMAX_WEIGHT gating). aarch64 go_pick.
 ; ----------------------------------------------------------------------------
-go_pick:
+go_top:
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
-    sub     rsp, 16
     mov     r12, rdi
 %ifdef GO_DBG
     mov     rdi, [rel g_go_dump_fd]
@@ -455,7 +471,7 @@ go_pick:
     xor     r9d, r9d                    ; entries
 .e_lp:
     cmp     r8, r13
-    jae     .w
+    jae     .ret
     vmovss  xmm0, [r12 + r8*4]
     vucomiss xmm0, xmm0
     jnp     .num
@@ -489,7 +505,22 @@ go_pick:
 .next:
     inc     r8
     jmp     .e_lp
-.w:
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+go_pick:
+    push    r12
+    push    r14
+    push    r15
+    sub     rsp, 16
+    call    go_top
+    mov     r14, [rel g_go_k]
+    lea     r15, [rel go_lv]
     xor     r12d, r12d
     vxorps  xmm0, xmm0, xmm0
     vmovss  [rsp], xmm0                 ; S
@@ -516,6 +547,16 @@ go_pick:
     inc     rcx
     cmp     rcx, r14
     jb      .d_lp
+    add     rsp, 16
+    pop     r15
+    pop     r14
+    pop     r12
+go_order:
+    push    rbx
+    push    r14
+    sub     rsp, 8
+    lea     rbx, [rel go_sel]
+    mov     r14, [rel g_go_k]
     mov     rdi, [rel g_go_dump_fd]     ; --dump-experts (test hook)
     test    rdi, rdi
     jle     .ord
@@ -542,11 +583,8 @@ go_pick:
     inc     rcx
     cmp     rcx, r14
     jb      .o_lp
-    add     rsp, 16
-    pop     r15
+    add     rsp, 8
     pop     r14
-    pop     r13
-    pop     r12
     pop     rbx
     ret
 
@@ -609,7 +647,7 @@ go_moe:
     mov     r12, rdi
     mov     rsi, [rbx + CTX_BUF_XB]
     lea     rdx, [rel go_lg]
-    call    go_route
+    call    [rel go_routep]
     cmp     byte [r12 + GO_WT], GO_MXG
     jne     .rows
     call    go_moe_g                    ; rows in groups: go_y[s]
@@ -653,7 +691,7 @@ go_moe:
     mov     rcx, [r12 + GO_BU]
     add     rcx, rax
     mov     r8, r15
-    call    go_act
+    call    [rel go_actp]
     mov     rdi, rbp
     mov     rsi, r15
     mov     rdx, r13
@@ -724,7 +762,7 @@ go_moe:
     imul    rdx, r9
     add     rdx, rsi
     vmovups xmm2, [rdx + rax]           ; y
-    imul    r14, r9
+    imul    r14, [rel go_bdst]
     add     r14, r8
     vaddps  xmm2, xmm2, [r14 + rax]     ; + bd
     vfmadd231ps xmm0, xmm2, xmm1
@@ -877,7 +915,7 @@ go_j_dn:
 
 ; ----------------------------------------------------------------------------
 ; go_prep(rdi entry, rsi pos, rdx layer, rcx q (k and v after it), r8 cos,
-; r9 sin): one row between the q | k | v matmul and attention: the biases,
+; r9 sin, r10 its KV block table): one row between the q | k | v matmul and attention: the biases,
 ; RoPE of q and k, K and V into the cache at pos (f32 or f16, the block
 ; table; gemma.inc gm_prep's store). aarch64 go_prep.
 ; ----------------------------------------------------------------------------
@@ -888,7 +926,7 @@ go_prep:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 56                     ; [rsp] pos, +8 layer, +16 q, +24 k, +32 v, +40 cos, +48 sin
+    sub     rsp, 72                     ; [rsp] pos, +8 layer, +16 q, +24 k, +32 v, +40 cos, +48 sin, +56 table
     lea     rbx, [rel g_ctx]
     mov     r12, rdi
     mov     [rsp], rsi
@@ -896,6 +934,7 @@ go_prep:
     mov     [rsp + 16], rcx
     mov     [rsp + 40], r8
     mov     [rsp + 48], r9
+    mov     [rsp + 56], r10
     mov     rax, [rbx + CTX_Q_DIM]
     lea     rcx, [rcx + rax*4]
     mov     [rsp + 24], rcx
@@ -937,7 +976,7 @@ go_prep:
     mov     rcx, [rsp]
     mov     rdx, rcx
     shr     rdx, KV_BLOCK_SHIFT
-    mov     rdi, [rbx + CTX_KV_TABLE]
+    mov     rdi, [rsp + 56]
     mov     rdi, [rdi + rdx*8]
     add     rdi, rax
     and     ecx, KV_BLOCK_MASK
@@ -985,7 +1024,7 @@ go_prep:
     jnz     .kv_head
 .kv_done:
     vzeroupper
-    add     rsp, 56
+    add     rsp, 72
     pop     r15
     pop     r14
     pop     r13
@@ -1125,8 +1164,7 @@ go_c_emb:
     add     rdi, GOBUF(GOB_CROPE)       ; cos of the row
     mov     rsi, [rbx + CTX_HEAD_DIM]
     lea     rsi, [rdi + rsi*2]          ; sin
-    mov     rdx, [rbp]
-    add     rdx, r12
+    GM_RPOS rdx, r12, [rbp]
     call    go_rope
     GO_CEND
 ; xb = rmsnorm(x, attn_norm), quantized
@@ -1154,8 +1192,8 @@ go_c_nq:
 go_c_prep:
     GO_CJOB
     mov     rdi, [rbp + 24]
-    mov     rsi, [rbp]
-    add     rsi, r12
+    GM_RPOS rsi, r12, [rbp]
+    GM_RKV  r10, r12
     mov     rdx, [rbp + 16]
     mov     rcx, [rbp + 56]
     imul    rcx, r12
@@ -1191,6 +1229,9 @@ go_c_pn:
     mov     rsi, [rax + GO_BO]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    ROW_STEER g_steer_in, r12, r13, GOBUF(GOB_CXB)
+%endif
     mov     rdi, r13
     add     rdi, GOBUF(GOB_CX)
     mov     rsi, r13
@@ -1207,18 +1248,44 @@ go_c_pn:
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
     GO_CEND
+; transformer_decode_batch: xb = rmsnorm(x, the final norm), quantized
+go_c_fin:
+    GO_CJOB
+    mov     r13, [rbx + CTX_DIM]
+    imul    r13, r12
+    shl     r13, 2
+    mov     rdi, r13
+    add     rdi, GOBUF(GOB_CXB)
+    mov     rsi, r13
+    add     rsi, GOBUF(GOB_CX)
+    mov     rdx, [rbx + CTX_FINAL_NORM_PTR]
+    mov     rcx, [rbx + CTX_DIM]
+    vmovss  xmm0, [rbx + CTX_RMS_EPS]
+    call    rmsnorm_avx2
+    mov     rdi, r13
+    add     rdi, GOBUF(GOB_CXB)
+    mov     rsi, [rbx + CTX_DIM]
+    mov     rdx, r12
+    call    bb_quant
+    GO_CEND
 ; x += xb
 go_c_res:
     GO_CJOB
     mov     r13, [rbx + CTX_DIM]
     imul    r13, r12
     shl     r13, 2
+%if STEER_ON
+    ROW_STEER g_steer_in, r12, r13, GOBUF(GOB_CXB)
+%endif
     mov     rdi, r13
     add     rdi, GOBUF(GOB_CX)
     mov     rsi, r13
     add     rsi, GOBUF(GOB_CXB)
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    ROW_STEER g_steer_out, r12, r13, GOBUF(GOB_CX)
+%endif
     GO_CEND
 
 ; ----------------------------------------------------------------------------
@@ -1283,6 +1350,7 @@ gptoss_forward:
     mov     rcx, [rbx + CTX_BUF_Q]
     mov     r8, [rbx + CTX_BUF_COS]
     mov     r9, [rbx + CTX_BUF_SIN]
+    mov     r10, [rbx + CTX_KV_TABLE]
     call    go_prep
     mov     rdi, [rsp + 24]
     mov     rsi, [rsp]
@@ -1302,6 +1370,9 @@ gptoss_forward:
     mov     rsi, [r12 + GO_BO]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    TF_STEER STEER_ATT, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -1315,10 +1386,16 @@ gptoss_forward:
     call    rmsnorm_avx2
     mov     rdi, [rsp + 24]
     call    go_moe
+%if STEER_ON
+    TF_STEER STEER_FFN, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
+%endif
     inc     qword [rsp + 16]
     jmp     .layer
 .layers_done:
@@ -1345,6 +1422,7 @@ go_oom:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 %if PREFILL_BATCHED
 ; ----------------------------------------------------------------------------
@@ -1354,11 +1432,13 @@ go_oom:
 ; batched matmul (bb_quant, bb_matmul), the experts by expert (each over the
 ; rows that picked it), everything else row by row with gptoss_forward's
 ; routines, so every row gets the bytes it gets one token at a time. Logits
-; (compute_logits) of the last row only; its hidden state is left in
+; (compute_logits) of the last row only (3: of every row, at bb_logits); its hidden state is left in
 ; CTX_BUF_X as gptoss_forward leaves it. aarch64 gptoss_chunk.
+; From transformer_decode_batch (gm_rpos) the rows are tokens of n sequences,
+; and every row's logits go to gm_rlog.
 ; Frame: [rsp] pos0, +8 compute_logits, +16 layer, +24 its entry, +32 n,
 ; +40 tokens, +48 row, +56 q | k | v row bytes, +64 CTX_BUF_Q, +72
-; CTX_BUF_ATT_OUT (put back)
+; CTX_BUF_ATT_OUT, +80 CTX_KV_TABLE (put back)
 ; ----------------------------------------------------------------------------
 gptoss_chunk:
     push    rbx
@@ -1383,6 +1463,8 @@ gptoss_chunk:
     mov     [rsp + 64], rax
     mov     rax, [rbx + CTX_BUF_ATT_OUT]
     mov     [rsp + 72], rax
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     [rsp + 80], rax
     mov     rax, [rbx + CTX_Q_DIM]
     add     rax, [rbx + CTX_KV_DIM]
     add     rax, [rbx + CTX_KV_DIM]
@@ -1417,6 +1499,12 @@ gptoss_chunk:
     ; per row: biases, RoPE, K and V; then attention
     lea     rdi, [rel go_c_prep]
     call    .rows
+    GM_LOGITS .att_on                   ; else nobody reads what the last layer does after its K and V
+    mov     rax, [rsp + 16]
+    inc     rax
+    cmp     rax, [rbx + CTX_N_LAYERS]
+    je      .layers_done
+.att_on:
     xor     r12d, r12d
 .att:
     mov     rax, [rsp + 56]
@@ -1428,9 +1516,10 @@ gptoss_chunk:
     shl     rax, 2
     add     rax, GOBUF(GOB_CATT)
     mov     [rbx + CTX_BUF_ATT_OUT], rax
+    GM_RKV  rax, r12
+    mov     [rbx + CTX_KV_TABLE], rax
     mov     rdi, [rsp + 24]
-    mov     rsi, [rsp]
-    add     rsi, r12
+    GM_RPOS rsi, r12, [rsp]
     mov     rdx, [rsp + 16]
     call    go_attn
     inc     r12
@@ -1440,6 +1529,8 @@ gptoss_chunk:
     mov     [rbx + CTX_BUF_Q], rax
     mov     rax, [rsp + 72]
     mov     [rbx + CTX_BUF_ATT_OUT], rax
+    mov     rax, [rsp + 80]
+    mov     [rbx + CTX_KV_TABLE], rax
     ; the attention rows quantized; W_o
     lea     rdi, [rel go_c_aq]
     call    .rows
@@ -1454,16 +1545,38 @@ gptoss_chunk:
     mov     rax, [rbx + CTX_DIM]
     call    .mm
     ; per row: xb += b_o; x += xb; xb = rmsnorm(x, post_attention_norm)
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_ATT, g_steer_in
+%endif
     lea     rdi, [rel go_c_pn]
     call    .rows
     mov     rdi, [rsp + 24]
     mov     rsi, [rsp + 32]
     call    go_moe_chunk
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+%endif
     lea     rdi, [rel go_c_res]
     call    .rows
     inc     qword [rsp + 16]
     jmp     .layer
 .layers_done:
+    cmp     qword [rel gm_rpos], 0      ; every row's logits
+    je      .last
+    lea     rdi, [rel go_c_fin]
+    call    .rows
+    xor     edi, edi
+    call    matmul_set_wq4
+    mov     rdi, [rel g_go_lm]
+    test    rdi, rdi
+    cmovz   rdi, [rbx + CTX_LMHEAD_PTR]
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8, [rel gm_rlog]
+    mov     rax, [rbx + CTX_VOCAB_SIZE]
+    lea     r9, [rax*4]
+    call    .mm
+.last:
     mov     rsi, [rsp + 32]             ; the last row's x into CTX_BUF_X
     dec     rsi
     imul    rsi, [rbx + CTX_DIM]
@@ -1537,7 +1650,7 @@ go_moe_chunk:
     imul    rdx, r12
     shl     rdx, 2
     add     rdx, GOBUF(GOB_CLG)
-    call    go_route
+    call    [rel go_routep]
     mov     rax, [rel g_go_k]
     imul    rax, r12
     shl     rax, 2
@@ -1693,7 +1806,7 @@ go_moe_chunk:
     mov     rcx, [rcx + GO_BU]
     add     rcx, rax
     mov     r8, r15
-    call    go_act
+    call    [rel go_actp]
     mov     rdi, rbp
     mov     rsi, [rbx + CTX_HIDDEN_DIM]
     mov     rdx, r12
@@ -1722,8 +1835,7 @@ go_moe_chunk:
     call    .mm
     ; acc_t = fma(w, y + bd, acc_t)
     mov     rax, [rsp + 16]
-    imul    rax, [rbx + CTX_DIM]
-    shl     rax, 2
+    imul    rax, [rel go_bdst]
     mov     rcx, [rsp]
     mov     r14, [rcx + GO_BD]
     add     r14, rax                    ; bd of e
@@ -1872,21 +1984,78 @@ go_items:
 ; go_gu_h_dn: the three jobs over go_ex and the items
 go_gu_h_dn:
     sub     rsp, 8
-    mov     rsi, [rbx + CTX_HIDDEN_DIM]
-    shr     rsi, GO_GB_SHIFT - 1        ; blocks of [gate F | up F]
+    mov     rcx, [rbx + CTX_HIDDEN_DIM] ; blocks of [gate F | up F]
+    call    go_blocks
+    lea     rsi, [rax + rax]
     imul    rsi, [rel go_ne]
     lea     rdi, [rel go_j_ggu]
     call    tp_run
+%if SPLIT
+    mov     rdi, GOBUF(GOB_PGU)         ; (--split: the other machines' rows)
+    mov     rsi, [rbx + CTX_HIDDEN_DIM]
+    lea     rdx, [rsi*4]
+    mov     rcx, [rel go_np]
+    add     rcx, rcx
+    call    sp_gather_at
+%endif
     lea     rdi, [rel go_j_gh]
     mov     rsi, [rel go_np]
     call    tp_run
-    mov     rsi, [rbx + CTX_DIM]
-    shr     rsi, GO_GB_SHIFT
+    mov     rcx, [rbx + CTX_DIM]
+    call    go_blocks
+    mov     rsi, rax
     imul    rsi, [rel go_ne]
     lea     rdi, [rel go_j_gdn]
     call    tp_run
+%if SPLIT
+    mov     rax, GOBUF(GOB_ID)
+    mov     rdi, [rax + 8]              ; the first pair's, the others' after it
+    mov     rsi, [rbx + CTX_DIM]
+    lea     rdx, [rsi*4]
+    mov     rcx, [rel go_np]
+    call    sp_gather_at
+%endif
     add     rsp, 8
     ret
+
+; go_blocks(rcx = rows of an expert's matrix) -> go_b0, go_bn = rax: the first of the
+; blocks of 32 rows that this machine computes, and how many (all, without --split)
+go_blocks:
+%if SPLIT
+    sub     rsp, 8
+    call    sp_rows
+    add     rsp, 8
+%else
+    xor     eax, eax
+    mov     rdx, rcx
+%endif
+    shr     rax, GO_GB_SHIFT
+    mov     [rel go_b0], rax
+    lea     rax, [rdx + (1 << GO_GB_SHIFT) - 1]
+    shr     rax, GO_GB_SHIFT
+    mov     [rel go_bn], rax
+    ret
+
+%if SPLIT
+; go_split_ok -> eax = 1: every layer's experts run in these jobs (--split)
+global go_split_ok
+go_split_ok:
+    mov     rcx, [rel g_ctx + CTX_N_LAYERS]
+    mov     rdx, [rel g_go_lt]
+    mov     eax, 1
+.lp:
+    cmp     word [rdx + GO_WT], GO_MXG | GO_MXG << 8
+    jne     .no
+    add     rdx, GO_LT_SZ
+    dec     rcx
+    jnz     .lp
+    ret
+.no:
+    xor     eax, eax
+    ret
+extern sp_rows
+extern sp_gather_at
+%endif
 
 ; GO_GITEM: item r12 of go_ne experts side by side -> rax = its block, r8d = the
 ; expert, r9d = its first pair * 16, edx = its pairs
@@ -1919,19 +2088,18 @@ go_j_ggu:
     cmp     r12, r13
     jae     .done
     GO_GITEM
-    shl     rax, GO_GB_SHIFT
     mov     rsi, GOBUF(GOB_IG)
-    cmp     rax, r15
+    cmp     rax, [rel go_bn]
     jb      .g
-    sub     rax, r15
+    sub     rax, [rel go_bn]
     add     r8, [rel g_go_e]            ; up rows: (E + e) F
     mov     rsi, GOBUF(GOB_IU)
 .g:
+    add     rax, [rel go_b0]
+    shl     rax, GO_GB_SHIFT
     add     rsi, r9
     mov     rcx, [rbx + CTX_DIM]
-    mov     rdi, rcx                    ; 17 K / 32 bytes a row
-    shr     rdi, 5
-    imul    rdi, rdi, 17
+    ROW_RC  rdi, rcx, GO_MXG            ; bytes of a row
     imul    rdi, r15
     imul    rdi, r8
     add     rdi, [r14 + GO_WGU]
@@ -1963,6 +2131,7 @@ go_j_gdn:
     cmp     r12, r13
     jae     .done
     GO_GITEM
+    add     rax, [rel go_b0]
     shl     rax, GO_GB_SHIFT
     mov     rsi, GOBUF(GOB_ID)
     add     rsi, r9
@@ -2024,7 +2193,7 @@ go_j_gh:
     add     rdx, rax
     mov     rcx, [r14 + GO_BU]
     add     rcx, rax
-    call    go_act
+    call    [rel go_actp]
     mov     rax, GOBUF(GOB_IG)
     mov     rdi, [rax + r15 + 8]
     mov     rsi, [rbx + CTX_HIDDEN_DIM]
@@ -2063,7 +2232,7 @@ go_j_grt:
     imul    rdx, r12
     shl     rdx, 2
     add     rdx, GOBUF(GOB_CLG)
-    call    go_lgt
+    call    [rel go_lgtp]
     mov     rsi, [rbx + CTX_DIM]
     mov     rdi, rsi
     imul    rdi, r12
@@ -2113,7 +2282,7 @@ go_j_gsum:
     vbroadcastss ymm1, [rax + r10*4]
     mov     rax, GOBUF(GOB_CSEL)
     mov     esi, [rax + r10*4]
-    imul    rsi, r15
+    imul    rsi, [rel go_bdst]
     add     rsi, [r14 + GO_BD]          ; bd of e
     imul    rcx, r15
     add     rcx, GOBUF(GOB_PY)          ; y
@@ -2177,7 +2346,7 @@ go_moe_chunk_g:
     imul    rdi, r12
     shl     rdi, 2
     add     rdi, GOBUF(GOB_CLG)
-    call    go_pick
+    call    [rel go_pickp]
     mov     rax, [rel g_go_k]
     imul    rax, r12
     shl     rax, 2
@@ -2307,15 +2476,26 @@ go_cf:          resq 1                  ; gptoss_chunk's frame, for its jobs
 go_je:          resq 1                  ; the jobs of the rows in groups: the entry,
 go_ne:          resq 1                  ; the experts with pairs (go_ex),
 go_np:          resq 1                  ; the pairs
-go_ex:          resd 3 * 256            ; each: expert, first pair, pairs
+go_b0:          resq 1                  ; the blocks of 32 rows of an expert's matrix that a job
+go_bn:          resq 1                  ; runs: the first, how many (go_blocks)
+go_ex:          resd 3 * GO_NE_MAX            ; each: expert, first pair, pairs
+section .data                           ; (what is called through it: in .data, in front of every buffer)
+align 8
+go_actp:        dq 0                    ; the experts' activation: go_act(gate, up, their biases, n)
+go_routep:      dq 0                    ; and their choice: go_route(entry, x, room for the logits)
+go_lgtp:        dq 0                    ; for a chunk, in two steps: go_lgt(entry, x, out), for its tokens side by side,
+go_pickp:       dq 0                    ; and go_pick(what go_lgt wrote)
+section .bss
+alignb 8
+go_bdst:        resq 1                  ; from an expert's down biases to the next one's, bytes (0: one row for all)
 go_job:         resq 4                  ; go_moe's jobs: rows, bytes of a row, items an expert
 alignb 16
-go_lg:          resd 256                ; router logits of one token
+go_lg:          resd GO_NE_MAX                ; router logits of one token
 go_lv:          resd 16                 ; the top-k list: logits, ids (rank order)
 go_sel:         resd 16
 go_w:           resd 16                 ; weights (rank order)
 go_ord:         resd 16                 ; slots in ascending expert id
-go_cnt:         resd 256
-go_off:         resd 256
-go_fill:        resd 256
+go_cnt:         resd GO_NE_MAX
+go_off:         resd GO_NE_MAX
+go_fill:        resd GO_NE_MAX
 section .text

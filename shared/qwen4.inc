@@ -42,12 +42,12 @@
 ; rows: q35b_cur). Buffers (q4_setup, one mapping): Q4B_*.
 ; ============================================================================
 
-global g_q4_on
-global g_q4_ple_path
+global g_q4_on, g_q4_tpl
 extern g_q4k
 extern q4_lt
 extern g_q4g
 extern str_len
+extern gg_numbers
 extern sys_exit_group
 
 %define Q4B_RES         0               ; [PREFILL_BATCH_MAX][hc dim] the residual streams
@@ -61,15 +61,15 @@ extern sys_exit_group
 %define Q4B_PT2         8               ; [hc dim] scratch
 %define Q4B_IRING       9               ; [QSA layers][CR][ikl] raw indexer keys
 %define Q4B_IPOOL       10              ; [QSA layers][blocks][ikl] pooled keys
-%define Q4B_IQ          11              ; [ih][ikl] the indexer's query
-%define Q4B_ISC         12              ; [blocks] f32 scores
-%define Q4B_ISEL        13              ; [blocks] bytes: picked
-%define Q4B_IHEAP       14              ; [top blocks] {f32 score, u32 block}
+%define Q4B_IQ          11              ; [PREFILL_BATCH_MAX][ih][ikl] the indexer's query
+%define Q4B_ISC         12              ; [PREFILL_BATCH_MAX][blocks] f32 scores
+%define Q4B_ISEL        13              ; [PREFILL_BATCH_MAX][blocks] bytes: picked
+%define Q4B_IHEAP       14              ; [PREFILL_BATCH_MAX][top blocks] {f32 score, u32 block}
 %define Q4B_GK          15              ; [QSA layers][kv heads][gcap][cache row] the cells' K
 %define Q4B_GV          16              ;   and V
 %define Q4B_RCS         17              ; [rot] cos | sin at another position
 %define Q4B_HG          18              ; [PREFILL_BATCH_MAX][hc dim] a mixer's gate
-%define Q4B_CELLS       19              ; [top_k + CR] u32 the cells attended
+%define Q4B_CELLS       19              ; [PREFILL_BATCH_MAX][top_k + CR] u32 the cells attended
 %define Q4B_GT          20              ; [QSA layers][gcap / KV_BLOCK_TOKENS + 2] block tables of Q4B_GK
 %define Q4B_GC          21              ; [QSA layers] {u64 cells (0: none), u64 the last of them, u32 [top_k + CR]}:
                                         ; which cells a layer's Q4B_GK and GV rows are of
@@ -89,334 +89,55 @@ extern sys_exit_group
 %macro Q4BUF 2
     mov     %1, [rel q4_buf + (%2) * 8]
 %endmacro
+; Q4SBUF reg, buffer, slot: a slot's row of a Q4B_* buffer (q4_ss: its bytes)
+%macro Q4SBUF 3
+    mov     %1, [rel q4_ss + (%2) * 8]
+    imul    %1, %3
+    add     %1, [rel q4_buf + (%2) * 8]
+%endmacro
+; Q4SIZE buffer: rax = bytes a slot needs of it -> q4_ss, q4_sz (r13)
+%macro Q4SIZE 1
+    add     rax, 63
+    and     rax, -64
+    mov     [rel q4_ss + (%1) * 8], rax
+    imul    rcx, rax, PREFILL_BATCH_MAX
+    mov     [r13 + (%1) * 8], rcx
+%endmacro
 ; Q4K reg, key: a g_q4k value
 %macro Q4K 2
     mov     %1, [rel g_q4k + (%2) * 8]
 %endmacro
 
+; Q4KEEP part, offset in it, bytes: in a pass with guesses, what a token left in this part of the state goes into the copy
+; of the state behind it (dn_snapv; state.inc has the parts' order).  Clobbers what q4_keep does
+%macro Q4KEEP 3
+%if Q35B
+    cmp     qword [rel dn_snapn], 0
+    je      %%n
+    mov     r8, %3
+    mov     rdx, %2
+    mov     edi, Q4P_%1
+    call    q4_keep
+%%n:
+%endif
+%endmacro
+%define Q4P_PHIST       0
+%define Q4P_IRING       1
+%define Q4P_TOKH        2
+; MTP_KV label: on to label where the guessing layer runs for its keys and values alone
+%macro MTP_KV 1
+%if Q35B
+    cmp     dword [rel g_mtp_run], MTP_KV_ONLY
+    je      %1
+%endif
+%endmacro
+%define MTP_KV_ONLY     2
+
 section .text
-
-; q4_rows(rdi n, esi weight type) -> rax = bytes of a PLE table row of n values
-; (IQ4_NL 20: n/32 * 18; Q8_0 8: n/32 * 34; F32 0: 4n; F16 1, BF16 30: 2n), or 0
-; for another type. Leaf.
-q4_rows:
-    mov     rax, rdi
-    shr     rax, 5
-    cmp     esi, 20
-    jne     .q8
-    imul    rax, rax, 18
-    ret
-.q8:
-    cmp     esi, 8
-    jne     .f32
-    imul    rax, rax, 34
-    ret
-.f32:
-    test    esi, esi
-    jnz     .half
-    lea     rax, [rdi*4]
-    ret
-.half:
-    cmp     esi, 1
-    je      .two
-    cmp     esi, 30
-    je      .two
-    xor     eax, eax
-    ret
-.two:
-    lea     rax, [rdi*2]
-    ret
-
-; q4_gskip(rdi cursor, rsi end, edx value type) -> rax = the cursor past one GGUF
-; value, or 0 when it would pass end. Leaf; clobbers rcx, rdx, r8-r11.
-q4_gskip:
-    mov     rax, rdi
-    xor     r8d, r8d                    ; array elements left (0: one value)
-    mov     r9d, edx
-.v:
-    cmp     r9d, 8
-    jne     .nstr
-    lea     rcx, [rax + 8]              ; a string: u64 length, bytes
-    cmp     rcx, rsi
-    ja      .bad
-    mov     r10, [rax]
-    mov     r11, rsi
-    sub     r11, rcx
-    cmp     r10, r11
-    ja      .bad
-    lea     rax, [rcx + r10]
-    jmp     .one
-.nstr:
-    cmp     r9d, 9
-    jne     .num
-    test    r8, r8                      ; (no arrays of arrays)
-    jnz     .bad
-    lea     rcx, [rax + 12]
-    cmp     rcx, rsi
-    ja      .bad
-    mov     r9d, [rax]
-    mov     r8, [rax + 4]
-    mov     rax, rcx
-    test    r8, r8
-    jz      .done
-    cmp     r9d, 8                      ; strings one by one, numbers at once
-    je      .v
-    cmp     r9d, 12
-    ja      .bad
-    lea     r10, [rel q4_gsz]
-    movzx   r10d, byte [r10 + r9]
-    test    r10d, r10d
-    jz      .bad
-    mov     r11, rax
-    mov     rax, r8
-    mul     r10
-    jc      .bad
-    mov     rcx, rax
-    mov     rax, r11
-    mov     r11, rsi
-    sub     r11, rax
-    cmp     rcx, r11
-    ja      .bad
-    add     rax, rcx
-    jmp     .done
-.num:
-    cmp     r9d, 12
-    ja      .bad
-    lea     r10, [rel q4_gsz]
-    movzx   r10d, byte [r10 + r9]
-    test    r10d, r10d
-    jz      .bad
-    add     rax, r10
-    cmp     rax, rsi
-    ja      .bad
-.one:
-    test    r8, r8
-    jz      .done
-    dec     r8
-    jnz     .v
-.done:
-    ret
-.bad:
-    xor     eax, eax
-    ret
-
-; q4_ple_open -> rax = 0, or the error line: --ple FILE mapped read-only, its
-; GGUF header read in place, per_layer_token_embd.weight found: [phd, rows] of
-; IQ4_NL, Q8_0, F32, F16 or BF16, every head's rows inside it, all of it inside
-; the file. -> q4_ple {data, row bytes, rows, type, alignment}.
-; rbx = fd, then keys left; r12 = file size, then the table's dims; r13 = the
-; mapping; r14 = its end; r15 = tensors left; rbp = cursor.
-q4_ple_open:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, STAT_SIZE + 8
-    mov     rdi, [rel g_q4_ple_path]
-    test    rdi, rdi
-    jz      .nople
-    call    sys_openat_ro
-    test    rax, rax
-    js      .open
-    mov     ebx, eax
-    mov     edi, ebx
-    mov     rsi, rsp
-    call    sys_fstat
-    test    rax, rax
-    js      .open_c
-    mov     r12, [rsp + STAT_ST_SIZE]
-    cmp     r12, 64
-    jb      .open_c
-    mov     rdi, r12
-    mov     esi, ebx
-    call    sys_mmap_file
-    mov     r13, rax
-    mov     edi, ebx
-    call    sys_close
-    cmp     r13, -4096
-    ja      .open
-    lea     r14, [r13 + r12]            ; end of the file
-    cmp     dword [r13], 0x46554747     ; "GGUF"
-    jne     .hdr
-    cmp     dword [r13 + 4], 3
-    jne     .hdr
-    mov     r15, [r13 + 8]              ; tensors
-    mov     rbx, [r13 + 16]             ; keys
-    lea     rbp, [r13 + 24]
-    mov     qword [rel q4_ple + 32], 32 ; alignment (general.alignment, else 32)
-.key:
-    test    rbx, rbx
-    jz      .tensors
-    dec     rbx
-    lea     rax, [rbp + 8]              ; the key
-    cmp     rax, r14
-    ja      .hdr
-    mov     rcx, [rbp]
-    mov     rdx, r14
-    sub     rdx, rax
-    cmp     rcx, rdx
-    ja      .hdr
-    lea     rdx, [rax + rcx]            ; its value type
-    lea     rsi, [rdx + 4]
-    cmp     rsi, r14
-    ja      .hdr
-    cmp     rcx, 17                     ; general.alignment (UINT32)
-    jne     .skip
-    lea     rdi, [rel q4_s_align]
-    xor     r8d, r8d
-.kcmp:
-    movzx   r9d, byte [rax + r8]
-    cmp     r9b, [rdi + r8]
-    jne     .skip
-    inc     r8
-    cmp     r8, 17
-    jb      .kcmp
-    cmp     dword [rdx], 4
-    jne     .hdr
-    lea     r8, [rsi + 4]
-    cmp     r8, r14
-    ja      .hdr
-    mov     r8d, [rsi]
-    test    r8d, r8d                    ; a power of two
-    jz      .hdr
-    lea     r9d, [r8 - 1]
-    test    r8d, r9d
-    jnz     .hdr
-    mov     [rel q4_ple + 32], r8
-.skip:
-    mov     edx, [rdx]
-    mov     rdi, rsi
-    mov     rsi, r14
-    call    q4_gskip
-    test    rax, rax
-    jz      .hdr
-    mov     rbp, rax
-    jmp     .key
-.tensors:
-    ; tensors: name, dims, type, offset; ours is per_layer_token_embd.weight
-    xor     r12d, r12d                  ; its dims, once found
-.tn:
-    test    r15, r15
-    jz      .tn_done
-    dec     r15
-    lea     rax, [rbp + 8]
-    cmp     rax, r14
-    ja      .hdr
-    mov     rcx, [rbp]
-    mov     rdx, r14
-    sub     rdx, rax
-    cmp     rcx, rdx
-    ja      .hdr
-    lea     rdx, [rax + rcx]            ; n_dims
-    lea     rsi, [rdx + 4]
-    cmp     rsi, r14
-    ja      .hdr
-    mov     r8d, [rdx]
-    cmp     r8d, 4
-    ja      .hdr
-    lea     r9, [rsi + r8*8]            ; type, offset after the dims
-    lea     r10, [r9 + 12]
-    cmp     r10, r14
-    ja      .hdr
-    cmp     rcx, 27
-    jne     .tn_next
-    lea     rdi, [rel q4_n_ple]
-    xor     r11d, r11d
-.ncmp:
-    movzx   ebx, byte [rax + r11]
-    cmp     bl, [rdi + r11]
-    jne     .tn_next
-    inc     r11
-    cmp     r11, 27
-    jb      .ncmp
-    cmp     r8d, 2
-    jne     .tab
-    mov     r12, rsi                    ; dims
-.tn_next:
-    mov     rbp, r10
-    jmp     .tn
-.tn_done:
-    test    r12, r12
-    jz      .tab
-    mov     rax, [r12]                  ; phd
-    Q4K     rcx, Q4K_PHD
-    cmp     rax, rcx
-    jne     .tab
-    mov     rdi, rax
-    mov     esi, [r12 + 16]             ; type
-    call    q4_rows
-    test    rax, rax
-    jz      .tab
-    mov     [rel q4_ple + 8], rax       ; row bytes
-    mov     eax, [r12 + 16]
-    mov     [rel q4_ple + 24], rax      ; type
-    mov     r10, [r12 + 8]              ; rows
-    mov     [rel q4_ple + 16], r10
-    lea     r11, [rel g_q4k]            ; every head's rows inside the table
-    mov     rcx, [r11 + Q4K_NG*8]
-    dec     rcx
-    imul    rcx, [r11 + Q4K_PER*8]
-    xor     edx, edx
-.hd:
-    mov     rax, [r11 + rdx*8 + Q4K_OFF*8]
-    add     rax, [r11 + rdx*8 + Q4K_VOC*8]
-    cmp     rax, r10
-    ja      .tab
-    inc     rdx
-    cmp     rdx, rcx
-    jb      .hd
-    mov     rax, rbp                    ; data: the header's end, aligned
-    sub     rax, r13
-    mov     rcx, [rel q4_ple + 32]
-    dec     rcx
-    add     rax, rcx
-    not     rcx
-    and     rax, rcx
-    add     rax, [r12 + 20]             ; its offset in the data
-    jc      .tab
-    mov     r8, rax
-    mov     rax, [rel q4_ple + 8]
-    mul     r10                         ; table bytes
-    jc      .tab
-    add     rax, r8
-    jc      .tab
-    mov     rcx, r14
-    sub     rcx, r13
-    cmp     rax, rcx
-    ja      .tab
-    add     r8, r13
-    mov     [rel q4_ple], r8
-    xor     eax, eax
-    jmp     .ret
-.nople:
-    lea     rax, [rel q4_e_nople]
-    jmp     .ret
-.open_c:
-    mov     edi, ebx
-    call    sys_close
-.open:
-    lea     rax, [rel q4_e_pleopen]
-    jmp     .ret
-.hdr:
-    lea     rax, [rel q4_e_plehdr]
-    jmp     .ret
-.tab:
-    lea     rax, [rel q4_e_pletab]
-.ret:
-    add     rsp, STAT_SIZE + 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
 
 ; q4_setup: once per model (q4_need): the buffers (one mapping), the PLE conv
 ; weights as float32 tap-major, the gathered cells' block table, the PLE table
-; (q4_ple_open). -> rax = 0, or the error line. rbx = g_ctx, r12 = g_q4k,
+; (ple_open). -> rax = 0, or the error line. rbx = g_ctx, r12 = g_q4k,
 ; r13 = q4_sz, r14 = dim, r15 = hc dim; [rsp] blocks of the cache, [rsp + 8]
 ; rows a gathered head has room for (gcap), [rsp + 16] a cache row's bytes, [rsp + 24]
 ; top_k, 0 where the context is too short for the indexer to leave a position out.
@@ -522,16 +243,17 @@ q4_setup:
     mov     [r13 + Q4B_IPOOL*8], rax
     mov     rax, [r12 + Q4K_IH*8]
     imul    rax, rcx
-    mov     [r13 + Q4B_IQ*8], rax
+    Q4SIZE  Q4B_IQ
     mov     rax, [rsp]
-    mov     [r13 + Q4B_ISEL*8], rax
+    Q4SIZE  Q4B_ISEL
+    mov     rax, [rsp]
     shl     rax, 2
-    mov     [r13 + Q4B_ISC*8], rax
+    Q4SIZE  Q4B_ISC
     mov     rax, [rsp + 24]
     xor     edx, edx
     div     qword [r12 + Q4K_CR*8]
     shl     rax, 3
-    mov     [r13 + Q4B_IHEAP*8], rax
+    Q4SIZE  Q4B_IHEAP
     mov     rax, [rbx + CTX_N_KV_HEADS]
     imul    rax, [rsp + 8]
     imul    rax, [rsp + 16]
@@ -544,8 +266,9 @@ q4_setup:
     mov     rax, [rsp + 24]
     add     rax, [r12 + Q4K_CR*8]
     shl     rax, 2
-    mov     [r13 + Q4B_CELLS*8], rax
-    add     rax, 16
+    mov     r8, rax
+    Q4SIZE  Q4B_CELLS
+    lea     rax, [r8 + 16]
     mov     [rel q4_gcb], rax           ; bytes of a layer's Q4B_GC row
     imul    rax, [rbx + CTX_N_FULL]
     mov     [r13 + Q4B_GC*8], rax
@@ -611,7 +334,7 @@ q4_setup:
     add     rax, r8
     dec     r9
     jnz     .gtl
-    ; the PLE layer's conv weights: f16 [channel][tap] in the file -> f32 [tap][channel]
+    ; the PLE layer's conv weights: f32 [channel][tap] in the image -> f32 [tap][channel]
     mov     rax, [r12 + Q4K_PLEL*8]
     imul    rax, rax, Q4L_STRIDE
     lea     rsi, [rel q4_lt]
@@ -622,9 +345,7 @@ q4_setup:
     xor     edx, edx                    ; tap
 .tap:
     lea     rax, [rcx*4 + rdx]
-    movzx   eax, word [rsi + rax*2]
-    vmovd   xmm0, eax
-    vcvtph2ps xmm0, xmm0
+    vmovss  xmm0, [rsi + rax*4]
     mov     rax, rdx
     imul    rax, r15
     add     rax, rcx
@@ -635,7 +356,30 @@ q4_setup:
     inc     rcx
     cmp     rcx, r15
     jb      .ch
-    call    q4_ple_open
+    lea     rdi, [rel q4_pld]
+    lea     rax, [rel g_q4k]
+    mov     rcx, [rax + Q4K_NG*8]
+    mov     [rdi + PLD_NG], rcx
+    dec     rcx
+    imul    rcx, [rax + Q4K_PER*8]
+    mov     [rdi + PLD_HEADS], rcx
+    mov     rcx, [rax + Q4K_PER*8]
+    mov     [rdi + PLD_PER], rcx
+    mov     rcx, [rax + Q4K_PHD*8]
+    mov     [rdi + PLD_PHD], rcx
+    lea     rcx, [rax + Q4K_MULT*8]
+    mov     [rdi + PLD_MULT], rcx
+    lea     rcx, [rax + Q4K_OFF*8]
+    mov     [rdi + PLD_OFF], rcx
+    lea     rcx, [rax + Q4K_VOC*8]
+    mov     [rdi + PLD_VOC], rcx
+    push    rdi
+    call    ple_own
+    pop     rdi
+    cmp     qword [rel g_ple_path], 0
+    lea     rax, [rel q4_e_nople]
+    je      .ret
+    call    ple_open
     test    rax, rax
     jnz     .ret
     mov     dword [rel q4_ready], 1
@@ -656,60 +400,6 @@ q4_setup:
     pop     rbx
     ret
 
-; q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE
-; table (--ple) into its page cache, as a prompt's tokens touch it all over and a
-; page that isn't there costs each of them a disk read. Only with twice the file's
-; size of memory left (mem_avail); a file that can't be opened is q4_ple_open's to
-; report. In steps of 128 KB: one advice reads no more than the disk's read-ahead
-; window. Takes as long as the disk does; nothing to do for pages already there.
-; rbx = fd, r12 = size, r13 = offset.
-q4_ple_warm:
-    push    rbx
-    push    r12
-    push    r13
-    sub     rsp, STAT_SIZE              ; 3 pushes + 144 + ret = 176
-    cmp     qword [rel g_q4_on], 0
-    je      .ret
-    mov     rdi, [rel g_q4_ple_path]
-    test    rdi, rdi
-    jz      .ret
-    call    sys_openat_ro
-    test    rax, rax
-    js      .ret
-    mov     ebx, eax
-    mov     edi, ebx
-    mov     rsi, rsp
-    call    sys_fstat
-    test    rax, rax
-    js      .close
-    mov     r12, [rsp + STAT_ST_SIZE]
-    call    mem_avail
-    shr     rax, 1
-    cmp     rax, r12
-    jb      .close
-    xor     r13d, r13d
-.step:
-    cmp     r13, r12
-    jae     .close
-    mov     edi, ebx
-    mov     rsi, r13
-    mov     edx, 1 << 17
-    mov     r10d, POSIX_FADV_WILLNEED
-    mov     eax, SYS_fadvise64
-    syscall
-    add     r13, 1 << 17
-    test    rax, rax                    ; (refused: no other step fares better)
-    jz      .step
-.close:
-    mov     edi, ebx
-    call    sys_close
-.ret:
-    add     rsp, STAT_SIZE
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
-
 ; q4_need: q4_setup unless done; a failure ends the process with its line.
 q4_need:
     cmp     dword [rel q4_ready], 0
@@ -720,6 +410,7 @@ q4_need:
     call    q4_setup
     test    rax, rax
     jz      .ok
+q4_ends:                                ; rax = the line; rsp a multiple of 16
     mov     rbx, rax
     mov     rdi, rax
     call    str_len
@@ -729,88 +420,9 @@ q4_need:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group
-.ok:
+    ud2
+q4_need.ok:
     pop     rbx
-    ret
-
-; q4_ple_row(rdi row, rsi float *out): row rdi of the PLE table, phd values as
-; float32: d * code per block (IQ4_NL: d * kvalues[q]; Q8_0: d * q; d the
-; block's f16 scale), F32 as it is, F16 / BF16 widened. Leaf; clobbers rax,
-; rcx, rdx, rsi, r8-r11, xmm0, xmm1.
-q4_ple_row:
-    mov     rax, [rel q4_ple + 8]
-    imul    rax, rdi
-    add     rax, [rel q4_ple]           ; the row
-    mov     ecx, [rel q4_ple + 24]      ; type
-    Q4K     rdx, Q4K_PHD                ; values
-    cmp     ecx, 20
-    jne     .q8
-    lea     r8, [rel q4_kv_iq4nl]
-.iq:
-    movzx   r9d, word [rax]
-    vmovd   xmm0, r9d
-    vcvtph2ps xmm0, xmm0
-    xor     r10d, r10d
-.iq16:
-    movzx   r9d, byte [rax + 2 + r10]
-    mov     r11d, r9d
-    and     r11d, 15
-    vmulss  xmm1, xmm0, [r8 + r11*4]
-    vmovss  [rsi + r10*4], xmm1
-    shr     r9d, 4
-    vmulss  xmm1, xmm0, [r8 + r9*4]
-    vmovss  [rsi + r10*4 + 64], xmm1
-    inc     r10d
-    cmp     r10d, 16
-    jb      .iq16
-    add     rax, 18
-    add     rsi, 128
-    sub     rdx, 32
-    ja      .iq
-    ret
-.q8:
-    cmp     ecx, 8
-    jne     .wide
-.q8b:
-    movzx   r9d, word [rax]
-    vmovd   xmm0, r9d
-    vcvtph2ps xmm0, xmm0
-    xor     r10d, r10d
-.q8v:
-    movsx   r9d, byte [rax + 2 + r10]
-    vcvtsi2ss xmm1, xmm1, r9d
-    vmulss  xmm1, xmm0, xmm1
-    vmovss  [rsi + r10*4], xmm1
-    inc     r10d
-    cmp     r10d, 32
-    jb      .q8v
-    add     rax, 34
-    add     rsi, 128
-    sub     rdx, 32
-    ja      .q8b
-    ret
-.wide:
-    xor     r10d, r10d
-.w:
-    test    ecx, ecx
-    jnz     .wh
-    mov     r9d, [rax + r10*4]          ; F32
-    jmp     .wput
-.wh:
-    movzx   r9d, word [rax + r10*2]
-    cmp     ecx, 1
-    jne     .wb
-    vmovd   xmm1, r9d                   ; F16
-    vcvtph2ps xmm1, xmm1
-    vmovd   r9d, xmm1
-    jmp     .wput
-.wb:
-    shl     r9d, 16                     ; BF16
-.wput:
-    mov     [rsi + r10*4], r9d
-    inc     r10
-    cmp     r10, rdx
-    jb      .w
     ret
 
 ; q4_copy(rdi dst, rsi src, rdx n): n floats. Leaf; clobbers rcx, rsi, rdi.
@@ -1069,6 +681,55 @@ q4_comb:
     vzeroupper
     ret
 
+; Q4_STEER place, layer, row, fn: what steers that place of the layer (steer.inc), if something does: fn on
+; the token's row, or its streams, as a step of its own (q4_pj). rbx = g_ctx.
+%macro Q4_STEER 4
+%if STEER_ON
+    mov     rax, [rel g_steer_cur]
+    test    rax, rax
+    jz      %%none
+    mov     rcx, %2
+    mov     rax, [rax + rcx*8 + %1]
+    test    rax, rax
+    jz      %%none
+    mov     rdi, %3
+    mov     rsi, rax
+    mov     rdx, [rbx + CTX_DIM]
+    lea     r10, [rel %4]
+    call    q4_pj
+%%none:
+%endif
+%endmacro
+
+%if STEER_ON
+; q4_steer_res(rdi res, rsi records, rdx dim): the four streams after a layer, as the file takes them:
+; every one by what is read from their mean, each by itself, or the first alone.
+q4_steer_res:
+    mov     eax, [rsi]
+    and     eax, STEER_FIRST
+    cmp     eax, STEER_MEAN
+    je      steer_fold
+    cmp     eax, STEER_FIRST
+    je      steer_vec
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rsi
+    mov     r12, rdx
+    mov     r13d, 4
+.s:
+    mov     rsi, rbx
+    mov     rdx, r12
+    call    steer_vec                   ; (keeps rdi)
+    lea     rdi, [rdi + r12*4]
+    dec     r13d
+    jnz     .s
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
+
 ; q4_tile(rdi res, rsi x [dim]): every stream a copy of x. Leaf; clobbers rax,
 ; rcx, rdx, rsi, rdi, r8.
 q4_tile:
@@ -1189,99 +850,72 @@ q4_mix_lt:
     add     rsp, 8
     ret
 
+; q4_window(rdi = pos, rsi -> its token, those before it in front, rdx = c [ngram] u64 out): c_0 = the token; c_s (s = 1 .. ngram - 1) = the token s
+; back, EOS from the first that is EOS or before the start on. Leaf; clobbers rax, rcx, r10, r11
+q4_window:
+    mov     r11, [rel g_q4k + Q4K_NG*8]
+    mov     r10, [rel g_q4k + Q4K_PEOS*8]
+    mov     eax, [rsi]
+    mov     [rdx], rax
+    mov     ecx, 1                      ; s
+.w:
+    cmp     rcx, r11
+    jae     .r
+    cmp     rdi, rcx
+    jb      .eos
+    mov     rax, rcx
+    neg     rax
+    mov     eax, [rsi + rax*4]
+    cmp     rax, r10
+    je      .eos
+    mov     [rdx + rcx*8], rax
+    inc     ecx
+    jmp     .w
+.eos:
+    mov     [rdx + rcx*8], r10
+    inc     ecx
+    cmp     rcx, r11
+    jb      .eos
+.r:
+    ret
+
 ; q4_ple_emb(rdi pos, rsi out [dim]): the token at pos's PLE rows (q4_tokh holds
-; the tokens by position, mod 256). The window: c_0 = the token; c_s (s = 1 ..
-; ngram - 1) = the token s back, EOS from the first that is EOS or before the
-; start on. Per n-gram size n (2 .. ngram): m = (c_0 m_0) ^ ... ^ (c_{n-1} m_{n-1})
-; (64-bit products); heads h = (n - 2) per + g take row m mod vocab_h + offset_h.
-; rbx = g_q4k, r12 = out, r13 = pos, r14 = ngram, rbp = n, r15 = head;
-; [rsp] c[8], [rsp + 64] m, [rsp + 72] heads of this size left.
+; the tokens by position, mod 256). ple_ngram reads the rows. [rsp] c[8], [rsp + 64] the token and the 7 before it.
 q4_ple_emb:
     push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 88
-    lea     rbx, [rel g_q4k]
-    mov     r12, rsi
-    mov     r13, rdi
-    mov     r14, [rbx + Q4K_NG*8]
-    mov     r10, [rbx + Q4K_PEOS*8]
+    sub     rsp, 96
+    mov     rbx, rsi
     lea     r11, [rel q4_tokh]
-    mov     eax, r13d
-    and     eax, 255
-    mov     eax, [r11 + rax*4]
-    mov     [rsp], rax
-    mov     ecx, 1                      ; s
-    xor     edx, edx                    ; cut
-.w:
-    cmp     rcx, r14
-    jae     .sizes
-    test    edx, edx
-    jnz     .eos
-    cmp     r13, rcx
-    jb      .cut
-    mov     rax, r13
-    sub     rax, rcx
-    and     eax, 255
-    mov     eax, [r11 + rax*4]
-    cmp     rax, r10
-    jne     .put
-.cut:
-    mov     edx, 1
-.eos:
-    mov     rax, r10
-.put:
-    mov     [rsp + rcx*8], rax
-    inc     rcx
-    jmp     .w
-.sizes:
-    mov     ebp, 2                      ; n
-    xor     r15d, r15d                  ; head
-.n:
-    cmp     rbp, r14
-    ja      .done
-    mov     rax, [rsp]
-    imul    rax, [rbx + Q4K_MULT*8]
-    mov     ecx, 1
-.m:
-    cmp     rcx, rbp
-    jae     .heads
-    mov     rdx, [rsp + rcx*8]
-    imul    rdx, [rbx + rcx*8 + Q4K_MULT*8]
-    xor     rax, rdx
-    inc     rcx
-    jmp     .m
-.heads:
-    mov     [rsp + 64], rax
-    mov     rax, [rbx + Q4K_PER*8]
-    mov     [rsp + 72], rax
-.h:
-    mov     rax, [rsp + 64]
+    lea     ecx, [rdi - 7]
     xor     edx, edx
-    div     qword [rbx + r15*8 + Q4K_VOC*8]
-    mov     rdi, rdx
-    add     rdi, [rbx + r15*8 + Q4K_OFF*8]
-    mov     rsi, [rbx + Q4K_PHD*8]
-    imul    rsi, r15
-    lea     rsi, [r12 + rsi*4]
-    call    q4_ple_row
-    inc     r15
-    dec     qword [rsp + 72]
-    jnz     .h
-    inc     rbp
-    jmp     .n
-.done:
-    add     rsp, 88
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
+.t:
+    movzx   eax, cl
+    mov     eax, [r11 + rax*4]
+    mov     [rsp + 64 + rdx*4], eax
+    inc     ecx
+    inc     edx
+    cmp     edx, 8
+    jb      .t
+    lea     rsi, [rsp + 64 + 7*4]
+    mov     rdx, rsp
+    call    q4_window
+    lea     rdi, [rel q4_pld]
+    mov     rsi, rsp
+    mov     rdx, rbx
+    call    ple_ngram
+    add     rsp, 96
     pop     rbx
     ret
+
+%if Q35B
+; q4_ahead(rdi = a prompt's tokens, rsi = those of the next chunk, rdx = all that are left, rcx = the first one's position): their rows of the table (ple_ahead)
+q4_ahead:
+    lea     r8, [rel q4_tokh]
+    lea     r9, [rel q4_pld]
+    mov     r10d, 1
+    lea     r11, [rel q4_window]
+    jmp     ple_ahead
+%endif
 
 ; q4_ple_post(rdi res, rsi key [hc dim], rdx value [dim], rcx pos): the PLE layer's
 ; residual update for one token, after its key and value matmuls:
@@ -1474,6 +1108,12 @@ q4_idx_put:
     mov     rsi, rbx
     mov     rdx, r14
     call    q4_copy
+    mov     rax, [rel g_q4k + Q4K_CR*8]
+    imul    rax, r14
+    shl     rax, 2                      ; (the layer's ring)
+    mov     rcx, r12
+    imul    rcx, rax
+    Q4KEEP  IRING, rcx, rax
     mov     rax, [rsp]
     inc     rax
     cmp     rax, [rel g_q4k + Q4K_CR*8]
@@ -1559,18 +1199,26 @@ q4_rcs:
     add     rsp, 8
     ret
 
-; q4_score_rows(i0, i1) (tp_run): the scores of blocks [i0, i1) -> Q4B_ISC: sum_h
-; relu(q_h . pooled_j), heads in order. rbx = block, r12 = i1, r13 = head, r14 =
-; ikl, r15 = the layer's pooled keys; [rsp] score.
+; q4_score_rows(i0, i1) (tp_run): slot 0's scores of blocks [i0, i1).
+; q4_scores(rdi i0, rsi i1, rdx slot): sum_h relu(q_h . pooled_j), heads in order, from
+; the slot's Q4B_IQ into its Q4B_ISC. rbx = block, r12 = i1, r13 = head, r14 =
+; ikl, r15 = the layer's pooled keys, rbp = Q4B_ISC's row; [rsp] score, [rsp + 8]
+; Q4B_IQ's row.
 q4_score_rows:
+    xor     edx, edx
+q4_scores:
     push    rbx
+    push    rbp
     push    r12
     push    r13
     push    r14
     push    r15
-    sub     rsp, 16
+    sub     rsp, 24
     mov     rbx, rdi
     mov     r12, rsi
+    Q4SBUF  rax, Q4B_IQ, rdx
+    mov     [rsp + 8], rax
+    Q4SBUF  rbp, Q4B_ISC, rdx
     Q4K     r14, Q4K_IKL
     mov     r15, [rel q4_sc_keys]
 .blk:
@@ -1584,7 +1232,7 @@ q4_score_rows:
     jae     .bput
     mov     rax, r13
     imul    rax, r14
-    Q4BUF   rdi, Q4B_IQ
+    mov     rdi, [rsp + 8]
     lea     rdi, [rdi + rax*4]
     mov     rax, rbx
     imul    rax, r14
@@ -1599,12 +1247,77 @@ q4_score_rows:
     jmp     .bh
 .bput:
     vmovss  xmm0, [rsp]
-    Q4BUF   rax, Q4B_ISC
-    vmovss  [rax + rbx*4], xmm0
+    vmovss  [rbp + rbx*4], xmm0
     inc     rbx
     jmp     .blk
 .done:
-    add     rsp, 16
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; q4_idx_sel(rdi x [dim], rsi q4_lt entry, rdx attention-layer ordinal, rcx pos) ->
+; rax = cells attended (the slot's Q4B_CELLS row, in position order), when more blocks
+; than top_k / CR are complete: the query W_q x here, the rest in q4_idx_pick, which in a
+; prompt chunk runs for all of its tokens side by side (q4_pj). rbx = entry, r12 =
+; ordinal, r13 = pos, r14 = the slot, r15 = its Q4IS_* record.
+%define Q4IS_ENTRY      0
+%define Q4IS_POS        8
+%define Q4IS_Q          16                      ; W_q x
+%define Q4IS_COS        24                      ; the token's RoPE tables
+%define Q4IS_SIN        32
+%define Q4IS_CELLS      40                      ; out: the cells
+%define Q4IS_SIZE       64
+q4_idx_sel:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rbx, rsi
+    mov     r12, rdx
+    mov     r13, rcx
+    mov     rsi, rdi
+    mov     rdi, [rbx + Q4L_IQ]
+    lea     rax, [rel g_ctx]
+    mov     rdx, [rax + CTX_BUF_ATT_OUT]
+    Q4K     rcx, Q4K_IH
+    imul    rcx, [rel g_q4k + Q4K_IKL*8]
+    mov     r8, [rax + CTX_DIM]
+    movzx   r9d, byte [rbx + Q4L_WT_IQ]
+    call    q4_mm
+    Q4S     r14
+    mov     r15, r14
+    imul    r15, r15, Q4IS_SIZE
+    lea     rax, [rel q4_is]
+    add     r15, rax
+    mov     [r15 + Q4IS_ENTRY], rbx
+    mov     [r15 + Q4IS_POS], r13
+    lea     rcx, [rel g_ctx]
+    mov     rax, [rcx + CTX_BUF_ATT_OUT]
+    mov     [r15 + Q4IS_Q], rax
+    mov     rax, [rcx + CTX_BUF_COS]
+    mov     [r15 + Q4IS_COS], rax
+    mov     rax, [rcx + CTX_BUF_SIN]
+    mov     [r15 + Q4IS_SIN], rax
+    mov     rax, [rcx + CTX_MAX_SEQ]    ; the layer's pooled keys
+    xor     edx, edx
+    div     qword [rel g_q4k + Q4K_CR*8]
+    inc     rax
+    imul    rax, r12
+    imul    rax, [rel g_q4k + Q4K_IKL*8]
+    shl     rax, 2
+    add     rax, [rel q4_buf + Q4B_IPOOL*8]
+    mov     [rel q4_sc_keys], rax
+    mov     rdi, r15
+    mov     rsi, r14
+    lea     r10, [rel q4_idx_pick]
+    call    q4_pj
+    mov     rax, [r15 + Q4IS_CELLS]
     pop     r15
     pop     r14
     pop     r13
@@ -1612,14 +1325,13 @@ q4_score_rows:
     pop     rbx
     ret
 
-; q4_idx_sel(rdi x [dim], rsi q4_lt entry, rdx attention-layer ordinal, rcx pos) ->
-; rax = cells attended (Q4B_CELLS, in position order), when more blocks than top_k
-; / CR are complete: q_h = rope(rmsnorm(W_q x per head, q_norm)) at pos; score_j =
-; sum_h relu(q_h . pooled_j), heads in order; the top_k / CR blocks by (score
-; descending, block ascending), then the incomplete tail. rbx = entry, r12 =
-; ordinal, r13 = pos, r14 = ikl, r15 = the layer's pooled keys; [rsp] complete
-; blocks, [rsp + 8] top blocks, [rsp + 24] head. The scores: q4_score_rows.
-q4_idx_sel:
+; q4_idx_pick(rdi a Q4IS_* record, rsi its slot): q_h = rope(rmsnorm(W_q x per head,
+; q_norm)) at pos; score_j = sum_h relu(q_h . pooled_j), heads in order; the top_k / CR
+; blocks by (score descending, block ascending), then the incomplete tail, as cells into
+; the slot's Q4B_CELLS row, their number into the record. rbx = the record, r12 = slot,
+; r13 = pos, r14 = ikl, r15 = the slot's Q4B_ISEL row; [rsp] complete blocks, [rsp + 8]
+; top blocks, [rsp + 24] head. The scores: q4_scores.
+q4_idx_pick:
     push    rbx
     push    rbp
     push    r12
@@ -1627,11 +1339,10 @@ q4_idx_sel:
     push    r14
     push    r15
     sub     rsp, 40
-    mov     rbx, rsi
-    mov     r12, rdx
-    mov     r13, rcx
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     r13, [rbx + Q4IS_POS]
     Q4K     r14, Q4K_IKL
-    mov     rbp, rdi
     lea     rax, [r13 + 1]
     xor     edx, edx
     div     qword [rel g_q4k + Q4K_CR*8]
@@ -1640,15 +1351,6 @@ q4_idx_sel:
     xor     edx, edx
     div     qword [rel g_q4k + Q4K_CR*8]
     mov     [rsp + 8], rax              ; top blocks
-    mov     rdi, [rbx + Q4L_IQ]         ; the query
-    mov     rsi, rbp
-    lea     rax, [rel g_ctx]
-    mov     rdx, [rax + CTX_BUF_ATT_OUT]
-    Q4K     rcx, Q4K_IH
-    imul    rcx, r14
-    mov     r8, [rax + CTX_DIM]
-    movzx   r9d, byte [rbx + Q4L_WT_IQ]
-    call    q4_mm
     mov     qword [rsp + 24], 0
 .qh:
     mov     rax, [rsp + 24]
@@ -1656,49 +1358,44 @@ q4_idx_sel:
     jae     .scores
     imul    rax, r14
     shl     rax, 2
-    mov     rbp, rax
-    Q4BUF   rdi, Q4B_IQ
-    add     rdi, rbp
-    lea     rax, [rel g_ctx]
-    mov     rsi, [rax + CTX_BUF_ATT_OUT]
-    add     rsi, rbp
-    mov     rdx, [rbx + Q4L_IQN]
+    Q4SBUF  rbp, Q4B_IQ, r12
+    add     rbp, rax
+    mov     rdi, rbp
+    mov     rsi, [rbx + Q4IS_Q]
+    add     rsi, rax
+    mov     rax, [rbx + Q4IS_ENTRY]
+    mov     rdx, [rax + Q4L_IQN]
     mov     rcx, r14
+    lea     rax, [rel g_ctx]
     vmovss  xmm0, [rax + CTX_RMS_EPS]
     call    rmsnorm_avx2
-    Q4BUF   rdi, Q4B_IQ
-    add     rdi, rbp
-    lea     rax, [rel g_ctx]
-    mov     rsi, [rax + CTX_BUF_COS]
-    mov     rdx, [rax + CTX_BUF_SIN]
+    mov     rdi, rbp
+    mov     rsi, [rbx + Q4IS_COS]
+    mov     rdx, [rbx + Q4IS_SIN]
     mov     ecx, 1
+    lea     rax, [rel g_ctx]
     mov     r8, [rax + CTX_ROT_DIM]
     call    rope_apply_avx2
     inc     qword [rsp + 24]
     jmp     .qh
 .scores:
-    lea     rax, [rel g_ctx]            ; the layer's pooled keys
-    mov     rax, [rax + CTX_MAX_SEQ]
-    xor     edx, edx
-    div     qword [rel g_q4k + Q4K_CR*8]
-    inc     rax
-    imul    rax, r12
-    imul    rax, r14
-    Q4BUF   r15, Q4B_IPOOL
-    lea     r15, [r15 + rax*4]
-    mov     [rel q4_sc_keys], r15
-    mov     rsi, [rsp]
 %if Q35B
-    lea     rdi, [rel q4_score_rows]
+    cmp     dword [rel q35b_on], 0
+    jne     .alone
+    mov     rsi, [rsp]
+    lea     rdi, [rel q4_score_rows]    ; one token: its blocks across the pool
     call    tp_run
-%else
-    xor     edi, edi
-    call    q4_score_rows
+    jmp     .top
+.alone:
 %endif
+    xor     edi, edi
+    mov     rsi, [rsp]
+    mov     rdx, r12
+    call    q4_scores
 .top:
     ; the top blocks: a heap of {score, block} whose root is the worst kept
-    Q4BUF   r10, Q4B_IHEAP
-    Q4BUF   r11, Q4B_ISC
+    Q4SBUF  r10, Q4B_IHEAP, r12
+    Q4SBUF  r11, Q4B_ISC, r12
     mov     r9, [rsp + 8]               ; entries
     xor     ecx, ecx
 .first:
@@ -1714,7 +1411,7 @@ q4_idx_sel:
     shr     rbp, 1
 .hp:
     mov     rdi, rbp
-    call    q4_sift
+    call    heap_sift
     test    rbp, rbp
     jz      .rest
     dec     rbp
@@ -1731,17 +1428,18 @@ q4_idx_sel:
     mov     [r10], eax
     mov     [r10 + 4], ebp
     xor     edi, edi
-    call    q4_sift
+    call    heap_sift
 .rn:
     inc     rbp
     jmp     .rl
 .mark:
-    Q4BUF   rdi, Q4B_ISEL               ; picked blocks, then cells in order
+    Q4SBUF  r15, Q4B_ISEL, r12          ; picked blocks, then cells in order
+    mov     rdi, r15
     mov     rcx, [rsp]
     xor     eax, eax
     cld
     rep     stosb
-    Q4BUF   rdi, Q4B_ISEL
+    mov     rdi, r15
     xor     ecx, ecx
 .pick:
     mov     eax, [r10 + rcx*8 + 4]
@@ -1749,7 +1447,7 @@ q4_idx_sel:
     inc     rcx
     cmp     rcx, r9
     jb      .pick
-    Q4BUF   rsi, Q4B_CELLS
+    Q4SBUF  rsi, Q4B_CELLS, r12
     Q4K     r8, Q4K_CR
     xor     eax, eax                    ; cells
     xor     ecx, ecx                    ; block
@@ -1781,6 +1479,7 @@ q4_idx_sel:
     inc     rdx
     jmp     .tl
 .ret:
+    mov     [rbx + Q4IS_CELLS], rax
     add     rsp, 40
     pop     r15
     pop     r14
@@ -1788,50 +1487,6 @@ q4_idx_sel:
     pop     r12
     pop     rbp
     pop     rbx
-    ret
-
-; q4_sift(rdi i): sift entry i of the heap at r10 (r9 entries) down: a parent is
-; never better than a child (better: a larger score, or an equal score and the
-; lower block -- so equal scores keep the lower block). Leaf; clobbers rax, rcx,
-; rdx, rdi, r8, xmm0, xmm1.
-q4_sift:
-.lp:
-    lea     rax, [rdi*2 + 1]            ; left child
-    cmp     rax, r9
-    jae     .done
-    mov     rcx, rax                    ; the worse child
-    lea     rdx, [rax + 1]
-    cmp     rdx, r9
-    jae     .cmp
-    vmovss  xmm0, [r10 + rax*8]         ; left
-    vmovss  xmm1, [r10 + rdx*8]         ; right worse: smaller score, or equal
-    vucomiss xmm1, xmm0                 ; and the higher block
-    jp      .cmp
-    jb      .right
-    jne     .cmp
-    mov     r8d, [r10 + rdx*8 + 4]
-    cmp     r8d, [r10 + rax*8 + 4]
-    jbe     .cmp
-.right:
-    mov     rcx, rdx
-.cmp:
-    vmovss  xmm0, [r10 + rdi*8]         ; parent
-    vmovss  xmm1, [r10 + rcx*8]         ; child worse than the parent: swap
-    vucomiss xmm1, xmm0
-    jp      .done
-    jb      .swap
-    jne     .done
-    mov     r8d, [r10 + rcx*8 + 4]
-    cmp     r8d, [r10 + rdi*8 + 4]
-    jbe     .done
-.swap:
-    mov     rax, [r10 + rdi*8]
-    mov     rdx, [r10 + rcx*8]
-    mov     [r10 + rdi*8], rdx
-    mov     [r10 + rcx*8], rax
-    mov     rdi, rcx
-    jmp     .lp
-.done:
     ret
 
 ; q4_gather_rows(i0, i1) (tp_run): items [i0, i1) of q4_gather_att's copy: item =
@@ -2194,6 +1849,8 @@ q4_attn_one:
     dec     r12
     jnz     .kv_lp
 .kv_done:
+    Q35B_KV [rel q35_l], .ret
+    MTP_KV  .ret
     ; attention: every cell, or the indexer's
     mov     ecx, [rsp + 36]             ; an even GQA ratio: items are pairs of heads
     not     ecx
@@ -2224,6 +1881,18 @@ q4_attn_one:
     mov     rdi, [rsp + 40]
     mov     rdx, [rsp + 32]
     mov     rcx, [rsp + 48]
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    je      .gather
+    mov     r9, [rel q35b_cur]          ; a prompt chunk: each token's own cells
+    Q4SBUF  rax, Q4B_CELLS, r9          ; (att_heads.inc reads the rows where they are)
+    lea     r8, [rel q35b_acl]
+    mov     [r8 + r9*8], rax
+    mov     dword [rel q35b_asel], 1
+    dec     rsi
+    jmp     .park
+.gather:
+%endif
     mov     r8, [rsp + 24]
     mov     r9, [rsp + 16]
     call    q4_gather_att
@@ -2238,6 +1907,7 @@ q4_attn_one:
     je      .one
     ; a prompt chunk: the tokens park here once their K and V are stored, then
     ; one job runs the items of every token (q35b_att_run), as transformer_forward
+.park:
     mov     [rel q35b_alo], rdi
     mov     [rel q35b_apk], rdx
     mov     [rel q35b_aun], rcx
@@ -2266,6 +1936,7 @@ q4_attn_one:
     mov     r8, [rbx + CTX_Q_DIM]
     mov     r9d, 3
     call    q35_mm
+.ret:
     add     rsp, 56
     pop     r15
     pop     r14
@@ -2321,12 +1992,27 @@ q4_ple_one:
     mov     rdx, [rax + CTX_BUF_XB]
     mov     rcx, rbp
     call    q4_ple_post
+    Q4KEEP  PHIST, 0, [rel q4_sz + Q4B_PHIST*8]
     add     rsp, 8
     pop     r13
     pop     r12
     pop     rbp
     pop     rbx
     ret
+
+; q4_mix_tok(rdi the token's slot, r9 out [dim]): the head's mixer on a slot's streams
+q4_mix_tok:
+    imul    rdi, [rel q4_hcb]
+    add     rdi, [rel q4_buf + Q4B_RES * 8]
+; q4_mix_head(rdi res, r9 out [dim]): the head's mixer
+q4_mix_head:
+    lea     rax, [rel g_q4g]
+    mov     rsi, [rax]
+    mov     rdx, [rax + 8]
+    mov     rcx, [rax + 16]
+    movzx   r8d, word [rax + 24]
+    xor     r10d, r10d
+    jmp     q4_mix_one
 
 ; q4_seq_start: a sequence's first token: the DeltaNet state and conv history (as
 ; transformer_forward) and the PLE conv histories cleared. Leaf.
@@ -2367,6 +2053,7 @@ qwen4_forward:
     mov     ebp, edi                    ; token
     call    q4_need
     lea     rbx, [rel g_ctx]
+    MTP_ELSE .scale                     ; (the guessing layer: no token of the sequence's)
     cmp     qword [rsp], 0
     jne     .tok
     call    q4_seq_start
@@ -2375,6 +2062,8 @@ qwen4_forward:
     and     eax, 255
     lea     rcx, [rel q4_tokh]
     mov     [rcx + rax*4], ebp
+    Q4KEEP  TOKH, 0, 1024
+.scale:
     mov     rax, [rbx + CTX_HEAD_DIM]   ; (gqa << 32) | 1 / sqrt(head_dim)
     vcvtsi2ss xmm0, xmm0, rax
     vsqrtss xmm0, xmm0, xmm0
@@ -2385,6 +2074,7 @@ qwen4_forward:
     xor     edx, edx
     div     qword [rbx + CTX_N_KV_HEADS]
     mov     [rsp + 44], eax
+    MTP_ELSE .emb_done                  ; (its input is in the streams: q4_mtp.inc)
     ; the embedding row (Q8_0 rows: dim + dim >> scale_shift bytes) -> CTX_BUF_X
     mov     rax, [rbx + CTX_DIM]
     mov     ecx, [rbx + CTX_SCALE_SHIFT]
@@ -2392,11 +2082,13 @@ qwen4_forward:
     shr     rdx, cl
     add     rdx, rax
     mov     edi, ebp
+    mov     rsi, [rbx + CTX_BUF_X]
+    EMB_CR  .emb_done
     imul    rdi, rdx
     add     rdi, [rbx + CTX_EMB_PTR]
-    mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, rax
     call    dequant_row_q8_0
+.emb_done:
     mov     rdi, [rbx + CTX_BUF_COS]
     mov     rsi, [rbx + CTX_BUF_SIN]
     mov     rdx, [rbx + CTX_BUF_INV_FREQ]
@@ -2412,18 +2104,30 @@ qwen4_forward:
     shl     rcx, 5
     Q4BUF   r13, Q4B_INJ
     add     r13, rcx
+    MTP_ELSE .tiled
     mov     rdi, r12
     mov     rsi, [rbx + CTX_BUF_X]
     call    q4_tile
+.tiled:
     xor     eax, eax
     mov     [rsp + 16], rax
     mov     [rsp + 24], rax
     mov     [rsp + 32], rax
     lea     r14, [rel q4_lt]
+%if Q35B
+    MTP_IF  .layer
+    mov     rax, [rbx + CTX_N_LAYERS]   ; the row behind the trunk's
+    mov     [rsp + 16], rax
+    imul    rax, rax, Q4L_STRIDE
+    add     r14, rax
+    mov     rax, [rsp + 16]
+    jmp     .run
+%endif
 .layer:
     mov     rax, [rsp + 16]
     cmp     rax, [rbx + CTX_N_LAYERS]
     jae     .layers_done
+.run:
     mov     [rel q35_l], rax            ; the layer's slots (absolute = file base + offset)
     imul    rax, rax, DESC_STRIDE
     add     rax, [rbx + CTX_LAYER_TABLE]
@@ -2461,8 +2165,11 @@ qwen4_forward:
     mov     rcx, [rsp + 24]
     mov     r8, [rsp + 40]
     call    q4_attn_one
+    Q35B_KV [rsp + 16], .done
+    MTP_KV  .done
     inc     qword [rsp + 24]
 .comb:
+    Q4_STEER STEER_ATT, [rsp + 16], [rbx + CTX_BUF_XB], steer_vec
     mov     rdi, r12
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, r13
@@ -2474,36 +2181,37 @@ qwen4_forward:
     call    q4_mix_lt
     mov     rdi, [rsp + 16]
     call    moe_ffn
+    Q4_STEER STEER_FFN, [rsp + 16], [rbx + CTX_BUF_XB], steer_vec
     mov     rdi, r12
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, r13
     lea     r10, [rel q4_comb]
     call    q4_pj
+    Q4_STEER STEER_OUT, [rsp + 16], r12, q4_steer_res
     inc     qword [rsp + 16]
     add     r14, Q4L_STRIDE
     jmp     .layer
 .layers_done:
     cmp     qword [rsp + 8], 0
     je      .done
-    lea     rax, [rel g_q4g]            ; the head's mixer -> CTX_BUF_X
+    MTP_ELSE .done                      ; (its mixer and scores: q4_mtp.inc)
+    Q35B_LAST
+%if Q35B
+    mov     [rel mtp_out], r12          ; (what the guessing layer reads)
+%endif
     mov     rdi, r12
-    mov     rsi, [rax]
-    mov     rdx, [rax + 8]
-    mov     rcx, [rax + 16]
-    movzx   r8d, word [rax + 24]
     mov     r9, [rbx + CTX_BUF_X]
-    xor     r10d, r10d
-    call    q4_mix_one
+    call    q4_mix_head
     cmp     qword [rsp + 8], 2
     je      .done
-    xor     edi, edi                    ; the LM head, Q8_0 rows (as transformer_forward)
-    call    matmul_set_wq4
+    LMH_CR                              ; the LM head (as transformer_forward)
     mov     rdi, [rbx + CTX_LMHEAD_PTR]
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8, [rbx + CTX_DIM]
     call    tp_matmul_q8_0
+    LMH_END
 .done:
     add     rsp, 152
     pop     r15
@@ -2518,25 +2226,20 @@ section .rodata
 align 16
 q4_absmask:     dd 0x7FFFFFFF, 0, 0, 0
 q4_signmask:    dd 0x80000000, 0, 0, 0
-q4_kv_iq4nl:                            ; ggml's kvalues_iq4nl
-    dd -127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0
-    dd 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0
 q4_c1:          dd 1.0
 q4_c1e6:        dd 1e-6
-q4_gsz:         db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8 ; GGUF value sizes by type
-q4_s_align:     db "general.alignment"
-q4_n_ple:       db "per_layer_token_embd.weight"
 q4_e_mem:       db "error: not enough memory for the Qwen4 buffers", 10, 0
 q4_e_nople:     db "error: this Qwen4 model needs its PLE table (n-gram per-layer embeddings): --ple FILE (the base model's per_layer_token_embd GGUF, e.g. Unsloth's Qwen4-35B-A3B shard 2)", 10, 0
-q4_e_pleopen:   db "error: cannot open or map the PLE table (--ple)", 10, 0
-q4_e_plehdr:    db "error: the PLE table (--ple) is not a GGUF file the engine reads", 10, 0
-q4_e_pletab:    db "error: the PLE table (--ple) has no per_layer_token_embd.weight of this model's shape (IQ4_NL, Q8_0, F32, F16 or BF16 rows; every head's rows inside it)", 10, 0
 q4_e_shape:     db "error: unsupported Qwen4 buffer shapes (the projection buffer must hold hc * dim and lr + hc values, the attention output the indexer query)", 10, 0
 
+%if Q35B
+section .data align=8
+q4_pj_fn:       dq 0                    ; q4_pj: the parked step (jumped to: in front of every buffer)
+%endif
 section .bss
 alignb 16
 g_q4_on:        resq 1                  ; 1: a Qwen4 model (gguf.asm)
-g_q4_ple_path:  resq 1                  ; --ple FILE (main.asm)
+g_q4_tpl:       resq 1                  ; 1: with Qwen4's own chat template
 q4_ready:       resq 1
 q4_hcb:         resq 1                  ; bytes of the residual streams (hc dim * 4)
 q4_ghb:         resq 1                  ; bytes of a gathered head (Q4B_GK, GV)
@@ -2549,12 +2252,13 @@ q4_gcb:         resq 1                  ; bytes of a layer's Q4B_GC row, and of 
 q4_gtb:         resq 1
 q4_sc_keys:     resq 1                  ; q4_score_rows: the layer's pooled keys
 %if Q35B
-q4_pj_fn:       resq 1                  ; q4_pj: the parked step and each token's arguments
-q4_pj_arg:      resq PREFILL_BATCH_MAX * 4 ; {rdi, rsi, rdx, xmm0's float}
+q4_pj_arg:      resq PREFILL_BATCH_MAX * 4 ; each token's arguments: {rdi, rsi, rdx, xmm0's float}
 %endif
-q4_ple:         resq 6                  ; the table: data, row bytes, rows, type, alignment
+q4_pld:         resq PLD_N              ; ple.inc: which rows of the table a token has
 q4_tokh:        resd 256                ; the sequence's tokens by position mod 256
 q4_sz:          resq Q4B_N
 q4_buf:         resq Q4B_N
+q4_ss:          resq Q4B_N              ; bytes of a slot's row (the buffers that q4_idx_pick writes)
+q4_is:          resb PREFILL_BATCH_MAX * Q4IS_SIZE ; q4_idx_sel's records
 
 section .text

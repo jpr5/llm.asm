@@ -36,7 +36,7 @@
 // (transformer_forward, the prompt-chunk phases: q4_tb_*). One sequence.
 // Buffers (q4_setup, one mapping): Q4B_*.
 // ============================================================================
-        .global g_q4_on, g_q4_ple_path
+        .global g_q4_on
         .equ    Q4B_RES,        0               // [TFB_PF_MAX][hc dim] the residual streams
         .equ    Q4B_XN,         1               // [TFB_PF_MAX][hc dim] normed streams
         .equ    Q4B_INJ,        2               // [TFB_PF_MAX][8] the mixer's w_s
@@ -57,321 +57,15 @@
         .equ    Q4B_RCS,        17              // [rot] cos | sin at another position
         .equ    Q4B_HG,         18              // [hc dim] a mixer's gate (one token)
         .equ    Q4B_CELLS,      19              // [top_k + CR] u32 the cells attended
-        .equ    Q4B_N,          20
+        .equ    Q4B_IQB,        20              // [TFB_PF_MAX][ih][ikl] a prompt chunk's tokens: the indexer's query,
+        .equ    Q4B_HEAPB,      21              // [TFB_PF_MAX][top blocks] {f32 score, u32 block}, then a bit for each block,
+        .equ    Q4B_CELLB,      22              // [TFB_PF_MAX][top_k + CR] u32 the cells (q4_pick)
+        .equ    Q4B_N,          23
 
         .text
 
-// q4_rows(x0 n, w1 weight type) -> x0 = bytes of a PLE table row of n values
-// (IQ4_NL 20: n/32 * 18; Q8_0 8: n/32 * 34; F32 0: 4n; F16 1, BF16 30: 2n), or 0
-// for another type. Leaf.
-        .type q4_rows, %function
-q4_rows:
-        lsr     x9, x0, #5
-        cmp     w1, #20
-        b.ne    1f
-        mov     x10, #18
-        mul     x0, x9, x10
-        ret
-1:
-        cmp     w1, #8
-        b.ne    2f
-        mov     x10, #34
-        mul     x0, x9, x10
-        ret
-2:
-        cbnz    w1, 3f
-        lsl     x0, x0, #2
-        ret
-3:
-        cmp     w1, #1
-        b.eq    4f
-        cmp     w1, #30
-        b.eq    4f
-        mov     x0, #0
-        ret
-4:
-        lsl     x0, x0, #1
-        ret
-        .size q4_rows, . - q4_rows
-
-// q4_gskip(x0 cursor, x1 end, w2 value type) -> x0 = the cursor past one GGUF value,
-// or 0 when it would pass end. Leaf; clobbers x9-x15.
-        .type q4_gskip, %function
-q4_gskip:
-        mov     x15, #0                         // array elements left (0: one value)
-        mov     w14, w2
-1:
-        cmp     w14, #8
-        b.ne    2f
-        add     x9, x0, #8                      // a string: u64 length, bytes
-        cmp     x9, x1
-        b.hi    9f
-        ldr     x10, [x0]
-        sub     x11, x1, x9
-        cmp     x10, x11
-        b.hi    9f
-        add     x0, x9, x10
-        b       5f
-2:
-        cmp     w14, #9
-        b.ne    3f
-        cbnz    x15, 9f                         // (no arrays of arrays)
-        add     x9, x0, #12
-        cmp     x9, x1
-        b.hi    9f
-        ldr     w14, [x0]
-        ldr     x15, [x0, #4]
-        mov     x0, x9
-        cbz     x15, 8f
-        cmp     w14, #8                         // strings one by one, numbers at once
-        b.eq    1b
-        cmp     w14, #12
-        b.hi    9f
-        ADDR    x10, q4_gsz
-        ldrb    w10, [x10, x14]
-        cbz     w10, 9f
-        umulh   x11, x15, x10
-        cbnz    x11, 9f
-        mul     x10, x15, x10
-        sub     x11, x1, x0
-        cmp     x10, x11
-        b.hi    9f
-        add     x0, x0, x10
-        b       8f
-3:
-        cmp     w14, #12
-        b.hi    9f
-        ADDR    x10, q4_gsz
-        ldrb    w10, [x10, x14]
-        cbz     w10, 9f
-        add     x0, x0, x10
-        cmp     x0, x1
-        b.hi    9f
-5:
-        cbz     x15, 8f
-        subs    x15, x15, #1
-        b.ne    1b
-8:
-        ret
-9:
-        mov     x0, #0
-        ret
-        .size q4_gskip, . - q4_gskip
-
-// q4_ple_open -> x0 = 0, or the error line: --ple FILE mapped read-only, its
-// GGUF header read in place, per_layer_token_embd.weight found: [phd, rows] of
-// IQ4_NL, Q8_0, F32, F16 or BF16, every head's rows inside it, all of it inside
-// the file. -> q4_ple {data, row bytes, rows, type}.
-        .type q4_ple_open, %function
-q4_ple_open:
-        stp     x29, x30, [sp, #-48 - STAT_SIZE]!
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        stp     x21, x22, [sp, #32]
-        ADDR    x9, g_q4_ple_path
-        ldr     x0, [x9]
-        cbz     x0, 90f
-        bl      sys_openat_ro
-        tbnz    x0, #63, 91f
-        mov     x19, x0
-        add     x1, sp, #48
-        bl      sys_fstat
-        tbnz    x0, #63, 92f
-        ldr     x20, [sp, #48 + STAT_ST_SIZE]
-        cmp     x20, #64
-        b.lo    92f
-        mov     x0, x20
-        mov     x1, x19
-        bl      sys_mmap_file
-        mov     x21, x0
-        mov     x0, x19
-        bl      sys_close
-        tbnz    x21, #63, 92f
-        add     x22, x21, x20                   // end of the file
-        ldr     w9, [x21]
-        movz    w10, #0x4747                    // "GGUF"
-        movk    w10, #0x4655, lsl #16
-        cmp     w9, w10
-        b.ne    93f
-        ldr     w9, [x21, #4]
-        cmp     w9, #3
-        b.ne    93f
-        ldr     x19, [x21, #8]                  // tensors
-        ldr     x20, [x21, #16]                 // keys
-        add     x0, x21, #24
-        mov     x9, #32
-        ADDR    x10, q4_ple
-        str     x9, [x10, #32]                  // alignment (general.alignment, else 32)
-1:
-        cbz     x20, 3f
-        sub     x20, x20, #1
-        add     x9, x0, #8                      // the key
-        cmp     x9, x22
-        b.hi    93f
-        ldr     x10, [x0]
-        sub     x11, x22, x9
-        cmp     x10, x11
-        b.hi    93f
-        add     x11, x9, x10                    // its value type
-        add     x12, x11, #4
-        cmp     x12, x22
-        b.hi    93f
-        cmp     x10, #17                        // general.alignment (UINT32)
-        b.ne    2f
-        ADDR    x15, q4_s_align
-        mov     x16, #0
-21:
-        ldrb    w13, [x9, x16]
-        ldrb    w14, [x15, x16]
-        cmp     w13, w14
-        b.ne    2f
-        add     x16, x16, #1
-        cmp     x16, #17
-        b.lo    21b
-        ldr     w13, [x11]
-        cmp     w13, #4
-        b.ne    93f
-        add     x13, x12, #4
-        cmp     x13, x22
-        b.hi    93f
-        ldr     w13, [x12]
-        sub     x14, x13, #1                    // a power of two
-        tst     x13, x14
-        b.ne    93f
-        cbz     x13, 93f
-        ADDR    x14, q4_ple
-        str     x13, [x14, #32]
-2:
-        ldr     w2, [x11]
-        mov     x0, x12
-        mov     x1, x22
-        bl      q4_gskip
-        cbz     x0, 93f
-        b       1b
-3:
-        // tensors: name, dims, type, offset; ours is per_layer_token_embd.weight
-        mov     x20, #0                         // its info, once found
-4:
-        cbz     x19, 6f
-        sub     x19, x19, #1
-        add     x9, x0, #8
-        cmp     x9, x22
-        b.hi    93f
-        ldr     x10, [x0]
-        sub     x11, x22, x9
-        cmp     x10, x11
-        b.hi    93f
-        add     x11, x9, x10                    // n_dims
-        add     x12, x11, #4
-        cmp     x12, x22
-        b.hi    93f
-        ldr     w13, [x11]
-        cmp     w13, #4
-        b.hi    93f
-        add     x14, x12, x13, lsl #3           // type, offset after the dims
-        add     x15, x14, #12
-        cmp     x15, x22
-        b.hi    93f
-        cmp     x10, #27
-        b.ne    5f
-        ADDR    x16, q4_n_ple                   // "per_layer_token_embd.weight"
-        mov     x17, #0
-41:
-        ldrb    w1, [x9, x17]
-        ldrb    w2, [x16, x17]
-        cmp     w1, w2
-        b.ne    5f
-        add     x17, x17, #1
-        cmp     x17, #27
-        b.lo    41b
-        cmp     w13, #2
-        b.ne    94f
-        mov     x20, x12                        // dims
-5:
-        mov     x0, x15
-        b       4b
-6:
-        cbz     x20, 94f
-        mov     x19, x0                         // past the last tensor info
-        ldr     x10, [x20]                      // phd
-        ADDR    x11, g_q4k
-        ldr     x12, [x11, #(Q4K_PHD * 8)]
-        cmp     x10, x12
-        b.ne    94f
-        mov     x0, x10
-        ldr     w1, [x20, #16]                  // type
-        bl      q4_rows
-        cbz     x0, 94f
-        ADDR    x16, q4_ple
-        str     x0, [x16, #8]                   // row bytes
-        ldr     w9, [x20, #16]
-        str     x9, [x16, #24]                  // type
-        mov     x0, x19
-        ldr     x10, [x20, #8]                  // rows
-        str     x10, [x16, #16]
-        ADDR    x11, g_q4k                      // every head's rows inside the table
-        ldr     x12, [x11, #(Q4K_NG * 8)]
-        sub     x12, x12, #1
-        ldr     x13, [x11, #(Q4K_PER * 8)]
-        mul     x12, x12, x13
-        mov     x13, #0
-7:
-        add     x14, x11, x13, lsl #3
-        ldr     x15, [x14, #(Q4K_OFF * 8)]
-        ldr     x17, [x14, #(Q4K_VOC * 8)]
-        add     x15, x15, x17
-        cmp     x15, x10
-        b.hi    94f
-        add     x13, x13, #1
-        cmp     x13, x12
-        b.lo    7b
-        ldr     x14, [x16, #32]                 // data: the header's end, aligned
-        sub     x15, x0, x21                    // (x0: past the last tensor info)
-        add     x15, x15, x14
-        sub     x15, x15, #1
-        neg     x14, x14
-        and     x15, x15, x14
-        ldr     x14, [x20, #20]                 // its offset in the data
-        adds    x15, x15, x14
-        b.cs    94f
-        ldr     x17, [x16, #8]
-        umulh   x13, x17, x10
-        cbnz    x13, 94f
-        mul     x13, x17, x10                   // table bytes
-        adds    x13, x13, x15
-        b.cs    94f
-        sub     x14, x22, x21
-        cmp     x13, x14
-        b.hi    94f
-        add     x15, x21, x15
-        str     x15, [x16]
-        mov     x0, #0
-        b       99f
-90:
-        ADDR    x0, q4_e_nople
-        b       99f
-91:
-        ADDR    x0, q4_e_pleopen
-        b       99f
-92:
-        mov     x0, x19
-        bl      sys_close
-        ADDR    x0, q4_e_pleopen
-        b       99f
-93:
-        ADDR    x0, q4_e_plehdr
-        b       99f
-94:
-        ADDR    x0, q4_e_pletab
-99:
-        ldp     x21, x22, [sp, #32]
-        ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #48 + STAT_SIZE
-        ret
-        .size q4_ple_open, . - q4_ple_open
-
 // q4_setup: once per model (q4_ready): the buffers (one mapping), the PLE conv weights
-// as float32 tap-major, the PLE table (q4_ple_open). -> x0 = 0, or the error line.
+// as float32 tap-major, the PLE table (ple_open). -> x0 = 0, or the error line.
 // x19 = g_ctx, x20 = g_q4k, x21 = q4_sz, x22 = dim, x23 = hc dim, x24 = blocks of the
 // cache, x25 = cells attended at most by the indexer's choice (top_k + CR), x26 = a cache
 // row's bytes. top_k counts as 0 where the context is too short for it to leave a position out.
@@ -486,6 +180,22 @@ q4_setup:
         str     x10, [x21, #(Q4B_RCS * 8)]
         lsl     x10, x25, #2
         str     x10, [x21, #(Q4B_CELLS * 8)]
+        mov     x9, #TFB_PF_MAX
+        ADDR    x11, q4_clb                     // bytes of a token's row of them
+        str     x10, [x11]
+        mul     x10, x10, x9
+        str     x10, [x21, #(Q4B_CELLB * 8)]
+        ldr     x10, [x21, #(Q4B_IQ * 8)]
+        mul     x10, x10, x9
+        str     x10, [x21, #(Q4B_IQB * 8)]
+        ldr     x10, [x21, #(Q4B_IHEAP * 8)]
+        add     x12, x24, #63
+        lsr     x12, x12, #6                    // (blocks, whole words)
+        add     x10, x10, x12, lsl #3
+        ADDR    x11, q4_hpb
+        str     x10, [x11]
+        mul     x10, x10, x9
+        str     x10, [x21, #(Q4B_HEAPB * 8)]
         mov     x0, #0
         mov     x10, #0
 1:
@@ -521,7 +231,7 @@ q4_setup:
         str     s0, [x9], #4
         subs    x10, x10, #4
         b.ne    3b
-        // the PLE layer's conv weights: f16 [channel][tap] in the file -> f32 [tap][channel]
+        // the PLE layer's conv weights: f32 [channel][tap] from the loader -> f32 [tap][channel]
         ldr     x9, [x20, #(Q4K_PLEL * 8)]
         ADDR    x10, q4_lt
         mov     x11, #Q4L_STRIDE
@@ -533,8 +243,7 @@ q4_setup:
         mov     x13, #0                         // tap
 5:
         add     x14, x13, x12, lsl #2
-        ldr     h0, [x10, x14, lsl #1]
-        fcvt    s0, h0
+        ldr     s0, [x10, x14, lsl #2]
         madd    x14, x13, x23, x12
         str     s0, [x11, x14, lsl #2]
         add     x13, x13, #1
@@ -543,12 +252,34 @@ q4_setup:
         add     x12, x12, #1
         cmp     x12, x23
         b.lo    4b
-        bl      q4_ple_open
+        ADDR    x0, q4_pld
+        ADDR    x9, g_q4k
+        ldr     x10, [x9, #(Q4K_NG * 8)]
+        ldr     x11, [x9, #(Q4K_PER * 8)]
+        ldr     x12, [x9, #(Q4K_PHD * 8)]
+        stp     x10, x11, [x0, #PLD_NG]
+        sub     x10, x10, #1
+        mul     x10, x10, x11
+        str     x12, [x0, #PLD_PHD]
+        add     x11, x9, #(Q4K_MULT * 8)
+        str     x11, [x0, #PLD_MULT]
+        add     x11, x9, #(Q4K_OFF * 8)
+        add     x12, x9, #(Q4K_VOC * 8)
+        stp     x11, x12, [x0, #PLD_OFF]
+        str     x10, [x0, #PLD_HEADS]
+        bl      ple_own
+        ADDR    x9, g_ple_path
+        ldr     x9, [x9]
+        cbz     x9, 6f
+        bl      ple_open
         cbnz    x0, 9f
         ADDR    x9, q4_ready
         mov     w10, #1
         str     w10, [x9]
         mov     x0, #0
+        b       9f
+6:
+        ADDR    x0, q4_e_nople
         b       9f
 7:
         ADDR    x0, q4_e_mem
@@ -565,58 +296,6 @@ q4_setup:
         ret
         .size q4_setup, . - q4_setup
 
-// q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE table
-// (--ple) into its page cache, as a prompt's tokens touch it all over and a page that
-// isn't there costs each of them a disk read. Only with twice the file's size of memory
-// left (mem_avail); a file that can't be opened is q4_ple_open's to report. In steps of
-// 128 KB: one advice reads no more than the disk's read-ahead window. Takes as long as
-// the disk does; nothing to do for pages already there. x0 is kept.
-        .type q4_ple_warm, %function
-q4_ple_warm:
-        stp     x29, x30, [sp, #-48 - STAT_SIZE]!
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        stp     x21, x22, [sp, #32]
-        mov     x22, x0
-        ADDR    x9, g_q4_on
-        ldr     x9, [x9]
-        cbz     x9, 9f
-        ADDR    x9, g_q4_ple_path
-        ldr     x0, [x9]
-        cbz     x0, 9f
-        bl      sys_openat_ro
-        tbnz    x0, #63, 9f
-        mov     x19, x0
-        add     x1, sp, #48
-        bl      sys_fstat
-        tbnz    x0, #63, 8f
-        ldr     x20, [sp, #48 + STAT_ST_SIZE]
-        bl      mem_avail
-        cmp     x20, x0, lsr #1
-        b.hi    8f
-        mov     x21, #0
-1:
-        cmp     x21, x20
-        b.hs    8f
-        mov     x0, x19
-        mov     x1, x21
-        mov     x2, #(1 << 17)
-        mov     x3, #POSIX_FADV_WILLNEED
-        mov     x8, #SYS_fadvise64
-        svc     #0
-        add     x21, x21, #(1 << 17)
-        cbz     x0, 1b                          // (refused: no other step fares better)
-8:
-        mov     x0, x19
-        bl      sys_close
-9:
-        mov     x0, x22
-        ldp     x21, x22, [sp, #32]
-        ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #48 + STAT_SIZE
-        ret
-        .size q4_ple_warm, . - q4_ple_warm
-
 // q4_need: q4_setup unless done; a failure ends the process with its line.
         .type q4_need, %function
 q4_need:
@@ -630,6 +309,7 @@ q4_need:
         str     x19, [sp, #16]
         bl      q4_setup
         cbz     x0, 2f
+q4_ends:                                        // x0 = the line
         mov     x19, x0
         bl      str_len
         mov     x2, x0
@@ -643,91 +323,6 @@ q4_need:
         ldp     x29, x30, [sp], #32
         ret
         .size q4_need, . - q4_need
-
-// q4_ple_row(x0 row, x1 float *out): row x0 of the PLE table, phd values as
-// float32: d * code per block (IQ4_NL: d * kvalues[q]; Q8_0: d * q; d the
-// block's f16 scale), F32 as it is, F16 / BF16 widened. Leaf; clobbers x9-x16,
-// v0-v3.
-        .type q4_ple_row, %function
-q4_ple_row:
-        ADDR    x9, q4_ple
-        ldr     x10, [x9]
-        ldr     x11, [x9, #8]
-        madd    x10, x0, x11, x10               // the row
-        ldr     x12, [x9, #24]                  // type
-        ADDR    x13, g_q4k
-        ldr     x13, [x13, #(Q4K_PHD * 8)]      // values
-        cmp     w12, #20
-        b.ne    3f
-        ADDR    x14, q4_kv_iq4nl
-1:
-        ldr     h0, [x10]
-        fcvt    s0, h0
-        mov     x15, #0
-2:
-        add     x16, x10, x15
-        ldrb    w16, [x16, #2]
-        and     w9, w16, #15
-        ldr     s1, [x14, x9, lsl #2]
-        fmul    s1, s0, s1
-        str     s1, [x1, x15, lsl #2]
-        lsr     w9, w16, #4
-        ldr     s1, [x14, x9, lsl #2]
-        fmul    s1, s0, s1
-        add     x9, x15, #16
-        str     s1, [x1, x9, lsl #2]
-        add     x15, x15, #1
-        cmp     x15, #16
-        b.lo    2b
-        add     x10, x10, #18
-        add     x1, x1, #128
-        subs    x13, x13, #32
-        b.hi    1b
-        ret
-3:
-        cmp     w12, #8
-        b.ne    6f
-4:
-        ldr     h0, [x10]
-        fcvt    s0, h0
-        mov     x15, #0
-5:
-        add     x16, x10, x15
-        ldrsb   w16, [x16, #2]
-        scvtf   s1, w16
-        fmul    s1, s0, s1
-        str     s1, [x1, x15, lsl #2]
-        add     x15, x15, #1
-        cmp     x15, #32
-        b.lo    5b
-        add     x10, x10, #34
-        add     x1, x1, #128
-        subs    x13, x13, #32
-        b.hi    4b
-        ret
-6:
-        mov     x15, #0
-7:
-        cbnz    w12, 8f
-        ldr     s1, [x10, x15, lsl #2]          // F32
-        b       10f
-8:
-        cmp     w12, #1
-        b.ne    9f
-        ldr     h1, [x10, x15, lsl #1]          // F16
-        fcvt    s1, h1
-        b       10f
-9:
-        ldrh    w16, [x10, x15, lsl #1]         // BF16
-        lsl     w16, w16, #16
-        fmov    s1, w16
-10:
-        str     s1, [x1, x15, lsl #2]
-        add     x15, x15, #1
-        cmp     x15, x13
-        b.lo    7b
-        ret
-        .size q4_ple_row, . - q4_ple_row
 
 // q4_sig(s0 v) -> s0 = (float)(1 / (1 + exp_f64(-(double)v))), moe.inc's shared-expert
 // gate. Clobbers x9, x10, v0-v3.
@@ -1026,96 +621,61 @@ q4_tile:
         ret
         .size q4_tile, . - q4_tile
 
-// q4_ple_emb(x0 pos, x1 out [dim]): the token at pos's PLE rows (q4_tokh holds the
-// tokens by position, mod 256). The window: c_0 = the token; c_s (s = 1 .. ngram - 1)
-// = the token s back, EOS from the first that is EOS or before the start on. Per
-// n-gram size n (2 .. ngram): m = (c_0 m_0) ^ ... ^ (c_{n-1} m_{n-1}) (64-bit
-// products); heads h = (n - 2) per + g take row m mod vocab_h + offset_h.
-// x19 = g_q4k, x20 = out, x21 = pos, x22 = n, x23 = m, x24 = head, x25 = ngram.
-        .type q4_ple_emb, %function
-q4_ple_emb:
-        stp     x29, x30, [sp, #-144]!
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        stp     x21, x22, [sp, #32]
-        stp     x23, x24, [sp, #48]
-        stp     x25, x26, [sp, #64]             // [sp, #80]: c[8]
-        ADDR    x19, g_q4k
-        mov     x20, x1
-        mov     x21, x0
-        ldr     x25, [x19, #(Q4K_NG * 8)]
-        ldr     x10, [x19, #(Q4K_PEOS * 8)]
-        ADDR    x11, q4_tokh
-        and     x9, x21, #255
-        ldr     w12, [x11, x9, lsl #2]
-        str     x12, [sp, #80]
+// q4_window(x0 = pos, x1 -> its token, those before it in front, x2 = c [ngram] u64 out): c_0 = the token; c_s (s = 1 .. ngram - 1) = the token s
+// back, EOS from the first that is EOS or before the start on. Leaf; clobbers x1, x2, x9 .. x13
+        .type q4_window, %function
+q4_window:
+        ADDR    x9, g_q4k
+        ldr     x10, [x9, #(Q4K_PEOS * 8)]
+        ldr     x11, [x9, #(Q4K_NG * 8)]
+        ldr     w12, [x1], #-4
+        str     x12, [x2], #8
         mov     x13, #1                         // s
-        mov     x14, #0                         // cut
 1:
-        cmp     x13, x25
+        cmp     x13, x11
         b.hs    3f
-        cbnz    x14, 2f
-        cmp     x21, x13
-        b.lo    21f
-        sub     x9, x21, x13
-        and     x9, x9, #255
-        ldr     w12, [x11, x9, lsl #2]
+        cmp     x0, x13
+        b.lo    2f
+        ldr     w12, [x1], #-4
         cmp     x12, x10
-        b.ne    22f
-21:
-        mov     x14, #1
-2:
-        mov     x12, x10
-22:
-        add     x9, sp, #80
-        str     x12, [x9, x13, lsl #3]
+        b.eq    2f
+        str     x12, [x2], #8
         add     x13, x13, #1
         b       1b
-3:
-        mov     x22, #2
-        mov     x24, #0
-4:
-        cmp     x22, x25
-        b.hi    9f
-        ldr     x9, [sp, #80]
-        ldr     x10, [x19, #(Q4K_MULT * 8)]
-        mul     x23, x9, x10
-        mov     x13, #1
-5:
-        cmp     x13, x22
-        b.hs    6f
-        add     x9, sp, #80
-        ldr     x9, [x9, x13, lsl #3]
-        add     x10, x19, x13, lsl #3
-        ldr     x10, [x10, #(Q4K_MULT * 8)]
-        mul     x9, x9, x10
-        eor     x23, x23, x9
+2:
+        str     x10, [x2], #8
         add     x13, x13, #1
-        b       5b
-6:
-        ldr     x26, [x19, #(Q4K_PER * 8)]
-7:
-        add     x9, x19, x24, lsl #3
-        ldr     x10, [x9, #(Q4K_VOC * 8)]
-        ldr     x11, [x9, #(Q4K_OFF * 8)]
-        udiv    x12, x23, x10
-        msub    x0, x12, x10, x23
-        add     x0, x0, x11
-        ldr     x9, [x19, #(Q4K_PHD * 8)]
-        mul     x9, x9, x24
-        add     x1, x20, x9, lsl #2
-        bl      q4_ple_row
-        add     x24, x24, #1
-        subs    x26, x26, #1
-        b.ne    7b
-        add     x22, x22, #1
-        b       4b
-9:
-        ldp     x25, x26, [sp, #64]
-        ldp     x23, x24, [sp, #48]
-        ldp     x21, x22, [sp, #32]
-        ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #144
+        cmp     x13, x11
+        b.lo    2b
+3:
+        ret
+        .size q4_window, . - q4_window
+
+// q4_ple_emb(x0 pos, x1 out [dim]): the token at pos's PLE rows (q4_tokh holds the
+// tokens by position, mod 256). ple_ngram reads the rows. [sp, #32] c[8], [sp, #96] the token and the 7 before it.
+        .type q4_ple_emb, %function
+q4_ple_emb:
+        stp     x29, x30, [sp, #-128]!
+        mov     x29, sp
+        str     x1, [sp, #16]
+        ADDR    x11, q4_tokh
+        add     x10, sp, #96
+        sub     x9, x0, #7
+1:
+        and     x12, x9, #255
+        ldr     w12, [x11, x12, lsl #2]
+        str     w12, [x10], #4
+        add     x9, x9, #1
+        cmp     x9, x0
+        b.le    1b
+        sub     x1, x10, #4
+        add     x2, sp, #32
+        bl      q4_window
+        ADDR    x0, q4_pld
+        add     x1, sp, #32
+        ldr     x2, [sp, #16]
+        bl      ple_ngram
+        ldp     x29, x30, [sp], #128
         ret
         .size q4_ple_emb, . - q4_ple_emb
 
@@ -1552,7 +1112,7 @@ q4_idx_sel:
         lsr     x21, x21, #1
 81:
         mov     x0, x21
-        bl      q4_sift
+        bl      heap_sift
         cbz     x21, 82f
         sub     x21, x21, #1
         b       81b
@@ -1569,7 +1129,7 @@ q4_idx_sel:
         str     s0, [x20]
         str     w21, [x20, #4]
         mov     x0, #0
-        bl      q4_sift
+        bl      heap_sift
 91:
         add     x21, x21, #1
         b       9b
@@ -1633,56 +1193,296 @@ q4_idx_sel:
         ret
         .size q4_idx_sel, . - q4_idx_sel
 
-// q4_sift(x0 i): sift entry i of the heap at x20 (x26 entries) down: a parent is
-// never better than a child (better: a larger score, or an equal score and the
-// higher block, which is worse to keep -- so equal scores keep the lower block).
-// Leaf; clobbers x0, x9-x15, v0-v3.
-        .type q4_sift, %function
-q4_sift:
+// q4_pick(x0 s0, x1 s1) (a pool job, packed 6): for tokens [s0, s1) of a prompt chunk, whose W_q x are in their
+// CTX_BUF_ATT_OUT, the cells that each attends (its Q4B_CELLB row, in position order) and their number (q4_ncell):
+// q4_idx_sel's choice, or every cell where no more than top_k / CR blocks are complete at its position.  The chunk's
+// later keys are pooled already: a token sees those complete at its own.  q4_sel = the q4_lt entry, q4_sck the layer's
+// pooled keys.  x19 = the token, x20 = its heap, x21 = its cells, x22 = entry, x23 = pos, x24 = ikl * 4, x25 = complete
+// blocks, x26 = top blocks, x27 = its queries, x28 = block.
+        .equ    QP_END,  160
+        .equ    QP_SLOT, 168
+        .equ    QP_IH,   176
+        .equ    QP_LAST, 184                    // the last block of the round
+        .equ    QP_ROWS, 32                     // blocks of a round, at most
+        .equ    QP_QS,   192                    // the queries' pointers [16 + 3]
+        .equ    QP_SUM,  352                    // [QP_ROWS] their sums
+        .equ    QP_SC,   (QP_SUM + 4 * QP_ROWS) // gb_sc4's scores
+        .equ    QP_KW,   (QP_SC + 4 * GB_STR)   // the pooled keys, by fours
+        .equ    QP_KB,   32768
+        .equ    QP_FRAME, (QP_KW + QP_KB)
+        .type q4_pick, %function
+q4_pick:
+        sub     sp, sp, #(QP_FRAME & ~0xfff)
+        sub     sp, sp, #(QP_FRAME & 0xfff)
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        stp     d8, d9, [sp, #96]               // (gb_sc4)
+        stp     d10, d11, [sp, #112]
+        stp     d12, d13, [sp, #128]
+        stp     d14, d15, [sp, #144]
+        mov     x19, x0
+        str     x1, [sp, #QP_END]
+        ADDR    x22, q4_sel
+        ldr     x22, [x22]
+.Lqp_token:
+        ldr     x9, [sp, #QP_END]
+        cmp     x19, x9
+        b.hs    .Lqp_done
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x19, x10, x9
+        str     x9, [sp, #QP_SLOT]
+        ADDR    x9, tfb_pos
+        ldr     x9, [x9]
+        ldr     x23, [x9, x19, lsl #3]
+        ADDR    x9, g_q4k
+        ldr     x24, [x9, #(Q4K_IKL * 8)]
+        lsl     x24, x24, #2
+        ldr     x10, [x9, #(Q4K_CR * 8)]
+        add     x11, x23, #1
+        udiv    x25, x11, x10
+        ldr     x11, [x9, #(Q4K_TOPK * 8)]
+        udiv    x26, x11, x10
+        ldr     x11, [x9, #(Q4K_IH * 8)]
+        str     x11, [sp, #QP_IH]
+        ADDR    x12, q4_buf
+        ldr     x21, [x12, #(Q4B_CELLB * 8)]
+        ADDR    x9, q4_clb
+        ldr     x9, [x9]
+        madd    x21, x19, x9, x21
+        cmp     x25, x26
+        b.hi    1f
+        mov     x9, #0                          // every cell
+        mov     x14, x21
+        b       .Lqp_tail
 1:
-        lsl     x9, x0, #1
-        add     x9, x9, #1                      // left child
-        cmp     x9, x26
-        b.hs    9f
-        mov     x10, x9                         // the worse child
-        add     x11, x9, #1
-        cmp     x11, x26
-        b.hs    2f
-        add     x12, x20, x9, lsl #3
-        add     x13, x20, x11, lsl #3
-        ldr     s0, [x12]
-        ldr     s1, [x13]
-        ldr     w14, [x12, #4]
-        ldr     w15, [x13, #4]
-        fcmp    s1, s0                          // right worse: smaller score, or equal
-        b.mi    11f                             // and the higher block
-        b.ne    2f
-        cmp     w15, w14
-        b.ls    2f
-11:
-        mov     x10, x11
+        ldr     x20, [x12, #(Q4B_HEAPB * 8)]
+        ADDR    x9, q4_hpb
+        ldr     x9, [x9]
+        madd    x20, x19, x9, x20
+        ldr     x27, [x12, #(Q4B_IQB * 8)]
+        mul     x9, x11, x24
+        madd    x27, x19, x9, x27
+        mov     x28, #0                         // the queries: q_h = rope(rmsnorm(W_q x, q_norm))
 2:
-        add     x12, x20, x0, lsl #3
-        add     x13, x20, x10, lsl #3
-        ldr     s0, [x12]
-        ldr     s1, [x13]
-        ldr     w14, [x12, #4]
-        ldr     w15, [x13, #4]
-        fcmp    s1, s0                          // child worse than the parent: swap
-        b.mi    3f
-        b.ne    9f
-        cmp     w15, w14
-        b.ls    9f
+        madd    x0, x28, x24, x27
+        add     x9, sp, #QP_QS
+        str     x0, [x9, x28, lsl #3]
+        ldr     x9, [sp, #QP_SLOT]
+        ldr     x1, [x9, #(CTX_BUF_ATT_OUT - TFB_LO)]
+        madd    x1, x28, x24, x1
+        ldr     x2, [x22, #Q4L_IQN]
+        lsr     x3, x24, #2
+        ADDR    x9, g_ctx
+        ldr     s0, [x9, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        madd    x0, x28, x24, x27
+        ldr     x9, [sp, #QP_SLOT]
+        ldr     x1, [x9, #(CTX_BUF_COS - TFB_LO)]
+        ldr     x2, [x9, #(CTX_BUF_SIN - TFB_LO)]
+        mov     x3, #1
+        ADDR    x9, g_ctx
+        ldr     x4, [x9, #CTX_ROT_DIM]
+        bl      rope_apply_avx2
+        add     x28, x28, #1
+        ldr     x9, [sp, #QP_IH]
+        cmp     x28, x9
+        b.lo    2b
+        add     x9, sp, #QP_QS                  // copies of the last one up to whole fours
+        add     x10, x9, x28, lsl #3
+        ldur    x11, [x10, #-8]
+        stp     x11, x11, [x10]
+        str     x11, [x10, #16]
+        // the scores, some blocks at a time: relu(q_h . pooled_j) added up, heads in order; the heap has the best x26 of
+        // them so far, its root the worst (q4_idx_sel's)
+        mov     x28, #0
+.Lqp_round:
+        mov     x9, #QP_KB
+        udiv    x9, x9, x24                     // rows that there is room for
+        and     x9, x9, #~3
+        mov     x10, #QP_ROWS
+        cmp     x9, x10
+        csel    x9, x9, x10, lo
+        add     x9, x28, x9
+        cmp     x9, x25
+        csel    x9, x9, x25, lo
+        str     x9, [sp, #QP_LAST]
+        ADDR    x0, q4_sck
+        ldr     x0, [x0]
+        madd    x0, x28, x24, x0
+        mov     x1, x24
+        sub     x2, x9, x28
+        add     x3, sp, #(QP_KW & ~0xfff)
+        add     x3, x3, #(QP_KW & 0xfff)
+        mov     x4, x24
+        bl      gb_kt
+        add     x9, sp, #QP_SUM
+        movi    v0.2d, #0
+        .irp    o, 0, 32, 64, 96
+        stp     q0, q0, [x9, #\o]
+        .endr
+        mov     x17, #0                         // head
+1:
+        add     x0, sp, #QP_QS
+        add     x0, x0, x17, lsl #3
+        add     x1, sp, #(QP_KW & ~0xfff)
+        add     x1, x1, #(QP_KW & 0xfff)
+        mov     x2, x24
+        ldr     x3, [sp, #QP_LAST]
+        sub     x3, x3, x28
+        add     x4, sp, #QP_SC
+        fmov    s0, #1.0
+        stp     x17, x3, [sp, #-16]!
+        bl      gb_sc4
+        ldp     x17, x3, [sp], #16
+        mov     x10, #0
+2:
+        ldr     x9, [sp, #QP_IH]
+        add     x11, x17, x10
+        cmp     x11, x9
+        b.hs    4f
+        mov     x9, #GB_STR
+        add     x11, sp, #QP_SC
+        madd    x11, x10, x9, x11
+        add     x12, sp, #QP_SUM
+        mov     x13, #0
 3:
-        str     s1, [x12]
-        str     w15, [x12, #4]
-        str     s0, [x13]
-        str     w14, [x13, #4]
-        mov     x0, x10
-        b       1b
+        ldr     q0, [x11], #16
+        ldr     q1, [x12]
+        fcmgt   v2.4s, v0.4s, #0.0              // relu: d > 0 ? d : 0
+        and     v0.16b, v0.16b, v2.16b
+        fadd    v1.4s, v1.4s, v0.4s
+        str     q1, [x12], #16
+        add     x13, x13, #4
+        cmp     x13, x3
+        b.lo    3b
+        add     x10, x10, #1
+        cmp     x10, #4
+        b.lo    2b
+4:
+        add     x17, x17, #4
+        ldr     x9, [sp, #QP_IH]
+        cmp     x17, x9
+        b.lo    1b
+        mov     x5, x28                         // (heap_sift leaves x5-x8 alone)
+        add     x6, sp, #QP_SUM
+5:
+        ldr     s0, [x6], #4
+        cmp     x5, x26
+        b.hs    6f
+        add     x9, x20, x5, lsl #3             // the first x26 blocks
+        str     s0, [x9]
+        str     w5, [x9, #4]
+        add     x9, x5, #1
+        cmp     x9, x26
+        b.ne    7f
+        sub     x7, x26, #1                     // all there: sift down from the last parent
+        lsr     x7, x7, #1
+51:
+        mov     x0, x7
+        bl      heap_sift
+        cbz     x7, 7f
+        sub     x7, x7, #1
+        b       51b
+6:
+        ldr     s1, [x20]                       // the root goes for a larger score
+        fcmp    s0, s1                          // (equal scores keep the lower block, which is the root's)
+        b.le    7f
+        b.vs    7f
+        str     s0, [x20]
+        str     w5, [x20, #4]
+        mov     x0, #0
+        bl      heap_sift
+7:
+        add     x5, x5, #1
+        ldr     x9, [sp, #QP_LAST]
+        cmp     x5, x9
+        b.lo    5b
+        mov     x28, x5
+        cmp     x28, x25
+        b.lo    .Lqp_round
+        // a bit for each block that was picked, then the cells in order
+        add     x10, x20, x26, lsl #3
+        add     x11, x25, #63
+        lsr     x11, x11, #6                    // words
+        mov     x12, #0
+8:
+        str     xzr, [x10, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, x11
+        b.lo    8b
+        mov     x12, #0
+        mov     x13, #1
 9:
+        add     x9, x20, x12, lsl #3
+        ldr     w9, [x9, #4]
+        lsr     w14, w9, #6
+        lsl     x15, x13, x9
+        ldr     x16, [x10, x14, lsl #3]
+        orr     x16, x16, x15
+        str     x16, [x10, x14, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, x26
+        b.lo    9b
+        ADDR    x15, g_q4k
+        ldr     x15, [x15, #(Q4K_CR * 8)]
+        mov     x14, x21
+        mov     x12, #0
+10:
+        ldr     x16, [x10, x12, lsl #3]
+11:
+        cbz     x16, 13f
+        rbit    x9, x16
+        clz     x9, x9
+        sub     x13, x16, #1
+        and     x16, x16, x13
+        add     x9, x9, x12, lsl #6
+        mul     x9, x9, x15
+        mov     x13, x15
+12:
+        str     w9, [x14], #4
+        add     x9, x9, #1
+        subs    x13, x13, #1
+        b.ne    12b
+        b       11b
+13:
+        add     x12, x12, #1
+        cmp     x12, x11
+        b.lo    10b
+        mul     x9, x25, x15                    // and the tail
+.Lqp_tail:
+        cmp     x9, x23
+        b.hi    1f
+        str     w9, [x14], #4
+        add     x9, x9, #1
+        b       .Lqp_tail
+1:
+        sub     x14, x14, x21
+        lsr     x14, x14, #2
+        ADDR    x9, q4_ncell
+        str     x14, [x9, x19, lsl #3]
+        add     x19, x19, #1
+        b       .Lqp_token
+.Lqp_done:
+        ldp     d8, d9, [sp, #96]
+        ldp     d10, d11, [sp, #112]
+        ldp     d12, d13, [sp, #128]
+        ldp     d14, d15, [sp, #144]
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #(QP_FRAME & ~0xfff)
+        add     sp, sp, #(QP_FRAME & 0xfff)
         ret
-        .size q4_sift, . - q4_sift
+        .size q4_pick, . - q4_pick
 
 // q4_gather_rows(x0 i0, x1 i1) (a pool job, packed 6): items [i0, i1) of
 // q4_gather_att's copy: item = (part * KV heads + KV head) * units + u, part 0 K,
@@ -1807,6 +1607,14 @@ q4_gather_att:
         ret
         .size q4_gather_att, . - q4_gather_att
 
+        .equ    MTP_KV_ONLY, 2                  // g_mtp_run: the guessing layer runs for its keys and values alone
+// MTP_KV label: on to label then
+.macro  MTP_KV label
+        ADDR    x9, g_mtp_run
+        ldr     x9, [x9]
+        cmp     x9, #MTP_KV_ONLY
+        b.eq    \label
+.endm
 // q4_attn_one(x0 layer-table entry, x1 q4_lt entry, x2 pos, x3 attention-layer
 // ordinal, x4 packed gqa << 32 | scale): transformer_forward's gated attention for
 // one token (CTX_BUF_XB in, out), over the cells the indexer keeps once more blocks
@@ -1938,6 +1746,7 @@ q4_attn_one:
 7:
         KV_STORE_H
 8:
+        MTP_KV  11f
         // attention: every cell, or the indexer's
         ldr     x3, [x19, #CTX_N_HEADS]
         lsr     x9, x22, #32                    // an even GQA ratio: items are pairs of heads
@@ -1989,6 +1798,7 @@ q4_attn_one:
         ldr     x3, [x19, #CTX_DIM]
         ldr     x4, [x19, #CTX_Q_DIM]
         bl      tp_matmul_q8_0
+11:
         ldp     x27, x28, [sp, #80]
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
@@ -2077,6 +1887,40 @@ q4_seq_start:
         ret
         .size q4_seq_start, . - q4_seq_start
 
+.if STEERING
+// q4_steer_res(x0 res, x1 records, x2 dim): the four streams after a layer, as the file takes them (steer.inc):
+// every one by what is read from their mean, each by itself, or the first alone.
+        .type q4_steer_res, %function
+q4_steer_res:
+        ldr     w9, [x1]
+        and     w9, w9, #STEER_FIRST
+        cmp     w9, #STEER_MEAN
+        b.eq    steer_fold
+        cmp     w9, #STEER_FIRST
+        b.eq    steer_vec
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     w22, #4
+1:
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x21
+        bl      steer_vec
+        add     x19, x19, x21, lsl #2
+        subs    w22, w22, #1
+        b.ne    1b
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size q4_steer_res, . - q4_steer_res
+.endif
+
 // ----------------------------------------------------------------------------
 // void qwen4_forward(x0 token, x1 pos, x2 compute_logits): transformer_forward
 // for a Qwen4 model (its arguments and results; logits 2: the head mixer's vector in
@@ -2090,7 +1934,8 @@ q4_seq_start:
         .equ    QF_FULL,  120
         .equ    QF_LIN,   128
         .equ    QF_PACK,  136
-        .equ    QF_FRAME, 144
+        .equ    QF_MTP,   144
+        .equ    QF_FRAME, 160
         .type qwen4_forward, %function
 qwen4_forward:
         stp     x29, x30, [sp, #-QF_FRAME]!
@@ -2105,6 +1950,10 @@ qwen4_forward:
         mov     x20, x0
         bl      q4_need
         ADDR    x19, g_ctx
+        ADDR    x9, g_mtp_run                   // the guessing layer: no token of the sequence's, and its input is in the
+        ldr     x9, [x9]                        // streams (q4_mtp.inc)
+        str     x9, [sp, #QF_MTP]
+        cbnz    x9, .Lqf_scale
         ldr     x9, [sp, #QF_POS]
         cbnz    x9, 1f
         bl      q4_seq_start
@@ -2113,6 +1962,7 @@ qwen4_forward:
         ADDR    x10, q4_tokh
         and     x9, x9, #255
         str     w20, [x10, x9, lsl #2]
+.Lqf_scale:
         ldr     x9, [x19, #CTX_HEAD_DIM]        // (gqa << 32) | 1 / sqrt(head_dim)
         scvtf   s0, x9
         fsqrt   s0, s0
@@ -2124,8 +1974,11 @@ qwen4_forward:
         udiv    x9, x9, x10
         orr     x9, x11, x9, lsl #32
         str     x9, [sp, #QF_PACK]
+        ldr     x9, [sp, #QF_MTP]
+        cbnz    x9, 2f
         mov     w0, w20
         bl      tfb_embed                       // the embedding row -> CTX_BUF_X
+2:
         ldr     x0, [x19, #CTX_BUF_COS]
         ldr     x1, [x19, #CTX_BUF_SIN]
         ldr     x2, [x19, #CTX_BUF_INV_FREQ]
@@ -2136,19 +1989,32 @@ qwen4_forward:
         ADDR    x9, q4_buf
         ldr     x25, [x9, #(Q4B_RES * 8)]
         ldr     x24, [x9, #(Q4B_INJ * 8)]
+        ldr     x9, [sp, #QF_MTP]
+        cbnz    x9, 2f
         mov     x0, x25
         ldr     x1, [x19, #CTX_BUF_X]
         bl      q4_tile
+2:
         str     xzr, [sp, #QF_L]
         str     xzr, [sp, #QF_FULL]
         str     xzr, [sp, #QF_LIN]
         ldr     x27, [x19, #CTX_LAYER_TAB]
         ADDR    x26, q4_lt
+        ldr     x9, [sp, #QF_MTP]
+        cbz     x9, .Lqf_layer
+        ldr     x9, [x19, #CTX_N_LAYERS]        // the row behind the trunk's
+        str     x9, [sp, #QF_L]
+        mov     x10, #LT_STRIDE
+        madd    x27, x9, x10, x27
+        mov     x10, #Q4L_STRIDE
+        madd    x26, x9, x10, x26
+        b       .Lqf_run
 .Lqf_layer:
         ldr     x9, [sp, #QF_L]
         ldr     x10, [x19, #CTX_N_LAYERS]
         cmp     x9, x10
         b.hs    .Lqf_done_layers
+.Lqf_run:
         ldrb    w9, [x26, #Q4L_PLE]
         cbz     w9, 1f
         mov     x0, x25
@@ -2176,7 +2042,9 @@ qwen4_forward:
         str     x10, [sp, #QF_FULL]
         ldr     x4, [sp, #QF_PACK]
         bl      q4_attn_one
+        MTP_KV  .Lqf_done
 3:
+        TF_STEER STEER_ATT, CTX_BUF_XB, QF_L
         mov     x0, x25
         ldr     x1, [x19, #CTX_BUF_XB]
         mov     x2, x24
@@ -2187,10 +2055,23 @@ qwen4_forward:
         bl      q4_mix_lt
         mov     x0, x27
         bl      moe_ffn
+        TF_STEER STEER_FFN, CTX_BUF_XB, QF_L
         mov     x0, x25
         ldr     x1, [x19, #CTX_BUF_XB]
         mov     x2, x24
         bl      q4_comb
+.if STEERING
+        ADDR    x10, g_steer_cur                // what steers the streams after this layer
+        ldr     x10, [x10]
+        cbz     x10, 4f
+        ldr     x9, [sp, #QF_L]
+        ldr     x1, [x10, x9, lsl #3]           // (STEER_OUT)
+        cbz     x1, 4f
+        mov     x0, x25
+        ldr     x2, [x19, #CTX_DIM]
+        bl      q4_steer_res
+4:
+.endif
         ldr     x9, [sp, #QF_L]
         add     x9, x9, #1
         str     x9, [sp, #QF_L]
@@ -2200,6 +2081,10 @@ qwen4_forward:
 .Lqf_done_layers:
         ldr     x9, [sp, #QF_CL]
         cbz     x9, .Lqf_done
+        ldr     x9, [sp, #QF_MTP]               // (its mixer and scores: q4_mtp.inc)
+        cbnz    x9, .Lqf_done
+        ADDR    x9, mtp_out                     // (what the guessing layer reads)
+        str     x25, [x9]
         ADDR    x9, g_q4g                       // the head's mixer -> CTX_BUF_X
         mov     x0, x25
         ldr     x1, [x9]
@@ -2313,12 +2198,22 @@ q4_phase:
         cmp     x22, #QS_COMBN
         ccmp    x22, #QS_COMB, #4, ne
         b.ne    2f
+        PH_STEER g_steer_in, CTX_BUF_XB, x21
         mov     x0, x23
         SLOTP   x1, CTX_BUF_XB
         ADDR    x9, q4_buf
         ldr     x2, [x9, #(Q4B_INJ * 8)]
         add     x2, x2, x21, lsl #5
         bl      q4_comb
+.if STEERING
+        ADDR    x9, g_steer_out                 // (one request: the layer's records or 0)
+        ldr     x1, [x9]
+        cbz     x1, 21f
+        mov     x0, x23
+        ldr     x2, [x20, #CTX_DIM]
+        bl      q4_steer_res
+21:
+.endif
         cmp     x22, #QS_COMB
         b.eq    9f
         b       3f
@@ -2526,6 +2421,18 @@ q4_tb:
         add     x13, x13, #1
         cmp     x13, x11
         b.lo    12b
+        mov     x25, #0                         // (the tokens behind it are written before they're read)
+13:
+        mov     x0, x25
+        mov     w1, #Q4P_TOKH
+        mov     x2, #0
+        mov     x3, #1024
+        bl      q4_keep
+        add     x25, x25, #1
+        ADDR    x9, tfb_n
+        ldr     x9, [x9]
+        cmp     x25, x9
+        b.lo    13b
         mov     x24, #QS_TILE
         ldrb    w9, [x22, #Q4L_PLE]
         cbz     w9, 5f
@@ -2680,6 +2587,12 @@ q4_tb_ple:
         ldr     x9, [x9]
         ldr     x3, [x9, x21, lsl #3]
         bl      q4_ple_post
+        ADDR    x9, q4_sz                       // (a pass with guesses: the histories behind this token)
+        ldr     x3, [x9, #(Q4B_PHIST * 8)]
+        mov     x0, x21
+        mov     w1, #Q4P_PHIST
+        mov     x2, #0
+        bl      q4_keep
         add     x21, x21, #1
         b       1b
 2:
@@ -2737,19 +2650,117 @@ q4_tb_keys:
         ldr     x9, [x9]
         ldr     x3, [x9, x21, lsl #3]
         bl      q4_idx_put
+        ADDR    x9, g_q4k                       // (and the layer's ring)
+        ldr     x3, [x9, #(Q4K_IKL * 8)]
+        ldr     x10, [x9, #(Q4K_CR * 8)]
+        mul     x3, x3, x10
+        lsl     x3, x3, #2
+        mul     x2, x22, x3
+        mov     x0, x21
+        mov     w1, #Q4P_IRING
+        bl      q4_keep
         add     x21, x21, #1
         b       3b
 4:
+        ADDR    x9, tfb_pos                     // the last token: are more than top_k / CR blocks complete there?
+        ldr     x9, [x9]
+        add     x9, x9, x21, lsl #3
+        ldur    x9, [x9, #-8]
+        add     x9, x9, #1
+        ADDR    x10, g_q4k
+        ldr     x11, [x10, #(Q4K_CR * 8)]
+        udiv    x9, x9, x11
+        ldr     x12, [x10, #(Q4K_TOPK * 8)]
+        udiv    x12, x12, x11
+        cmp     x9, x12
+        b.ls    5f
+        ADDR    x9, q4_sel                      // then the attention goes by ga_attend_lists: the queries' W_q x
+        str     x20, [x9]                       // for q4_pick, and where the layer's pooled keys are
+        ldr     x9, [x19, #CTX_MAX_SEQ]
+        udiv    x9, x9, x11
+        add     x9, x9, #1
+        mul     x9, x9, x22
+        ldr     x11, [x10, #(Q4K_IKL * 8)]
+        mul     x9, x9, x11
+        ADDR    x12, q4_buf
+        ldr     x12, [x12, #(Q4B_IPOOL * 8)]
+        add     x9, x12, x9, lsl #2
+        ADDR    x12, q4_sck
+        str     x9, [x12]
+        ldrb    w0, [x20, #Q4L_WT_IQ]
+        bl      matmul_set_wq4
+        ldr     x0, [x20, #Q4L_IQ]
+        ADDR    x9, g_q4k
+        ldr     x1, [x9, #(Q4K_IH * 8)]
+        ldr     x2, [x9, #(Q4K_IKL * 8)]
+        mul     x1, x1, x2
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_ATT_OUT
+        bl      tfb_mm
+5:
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #48
         ret
         .size q4_tb_keys, . - q4_tb_keys
 
+// ----------------------------------------------------------------------------
+// void ga_attend_lists(x0 layer_kv_base, x2 packed): as ga_attend_tfb, each token over the cells that q4_pick has
+// put down for it (q4_sel = the layer's q4_lt entry), in their order: chunks of ATT_CHUNK count from the list's start,
+// as those of q4_gather_att do.
+// ----------------------------------------------------------------------------
+        .type ga_attend_lists, %function
+ga_attend_lists:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x0, x2, [sp, #16]
+        ADDR    x0, q4_pick                     // (packed 6: a job with its function)
+        mov     x1, #0
+        mov     x2, #6
+        ADDR    x3, tfb_n
+        ldr     x3, [x3]
+        bl      tp_gqa_attn
+        ADDR    x9, q4_sel
+        str     xzr, [x9]
+        ldp     x0, x2, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ADDR    x9, tfb_slots
+        ldr     x1, [x9, #(CTX_BUF_V_CACHE - TFB_LO)]
+        add     x1, x1, x0
+        ldr     x10, [x9, #(CTX_BUF_K_CACHE - TFB_LO)]
+        add     x0, x0, x10
+        ADDR    x10, tfb_n
+        ldr     x3, [x10]
+        ADDR    x10, q4_ncell
+        ADDR    x11, ga_rows
+        ADDR    x4, q4_buf
+        ldr     x4, [x4, #(Q4B_CELLB * 8)]
+        ADDR    x5, q4_clb
+        ldr     x5, [x5]
+        mov     x12, x3
+1:
+        ldr     x13, [x10], #8
+        sub     x13, x13, #1
+        ldr     x14, [x9, #(CTX_BUF_Q - TFB_LO)]
+        stp     x13, x14, [x11, #GR_POS]
+        ldr     x13, [x9, #(CTX_BUF_ATT_OUT - TFB_LO)]
+        ldr     x14, [x9, #(CTX_BUF_ATT_SCR - TFB_LO)]
+        stp     x13, x14, [x11, #GR_OUT]
+        str     x4, [x11, #GR_LIST]
+        add     x4, x4, x5
+        add     x9, x9, #TFB_SZ
+        add     x11, x11, #GR_SZ
+        subs    x12, x12, #1
+        b.ne    1b
+        mov     x4, #0
+        mov     x5, #2
+        b       ga_chunk
+        .size ga_attend_lists, . - ga_attend_lists
+
 // void qwen4_prefill(x0 const u32 *tokens, x1 n, x2 pos0): tfb_prefill for a Qwen4
-// model: the prompt's tokens at pos0 .. pos0 + n - 1, no logits. The positions whose
-// attention reads every cell (pos < top_k + CR - 1) as one chunk (tfb_verify, the
-// phases above), the rest one token at a time (the indexer's selection).
+// model: the prompt's tokens at pos0 .. pos0 + n - 1, no logits, as one chunk (tfb_verify, the
+// phases above; what the indexer keeps by q4_pick).  Heads wider than a chunk's attention takes
+// (GB_HBMAX) go one token at a time from the first position with a selection on.
         .type qwen4_prefill, %function
 qwen4_prefill:
         stp     x29, x30, [sp, #-48]!
@@ -2764,6 +2775,10 @@ qwen4_prefill:
         ldr     x11, [x9, #(Q4K_CR * 8)]
         add     x10, x10, x11
         sub     x10, x10, #1                    // the first position with a selection
+        ADDR    x9, g_ctx
+        ldr     x9, [x9, #CTX_HEAD_DIM]
+        cmp     x9, #(GB_HBMAX / 4)
+        csinv   x10, x10, xzr, hi               // (none, where lists can be attended)
         subs    x1, x10, x21
         b.ls    1f
         cmp     x1, x20
@@ -2771,6 +2786,17 @@ qwen4_prefill:
         cmp     x1, #2
         b.lo    1f
         str     x1, [sp, #40]
+        ADDR    x9, pf_after                    // their rows of the table, and those of the next chunk
+        ldr     x2, [x9]
+        add     x2, x2, x20
+        mov     x0, x19
+        mov     x3, x21
+        ADDR    x4, q4_tokh
+        ADDR    x5, q4_pld
+        mov     x6, #1
+        ADDR    x7, q4_window
+        bl      ple_ahead
+        ldr     x1, [sp, #40]
         mov     x0, x19
         mov     x2, x21
         mov     x3, #0
@@ -2797,30 +2823,25 @@ qwen4_prefill:
 
         .section .rodata
         .balign 4
-q4_kv_iq4nl:                                    // ggml's kvalues_iq4nl
-        .float  -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
 q4_c1e6:        .float  1e-6
-q4_gsz:         .byte   1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8      // GGUF value sizes by type
-q4_s_align:     .ascii  "general.alignment"
-q4_n_ple:       .ascii  "per_layer_token_embd.weight"
 q4_e_mem:       .asciz  "error: not enough memory for the Qwen4 buffers\n"
 q4_e_nople:     .asciz  "error: this Qwen4 model needs its PLE table (n-gram per-layer embeddings): --ple FILE (the base model's per_layer_token_embd GGUF, e.g. Unsloth's Qwen4-35B-A3B shard 2)\n"
-q4_e_pleopen:   .asciz  "error: cannot open or map the PLE table (--ple)\n"
-q4_e_plehdr:    .asciz  "error: the PLE table (--ple) is not a GGUF file the engine reads\n"
-q4_e_pletab:    .asciz  "error: the PLE table (--ple) has no per_layer_token_embd.weight of this model's shape (IQ4_NL, Q8_0, F32, F16 or BF16 rows; every head's rows inside it)\n"
 q4_e_shape:     .asciz  "error: unsupported Qwen4 buffer shapes (the projection buffer must hold hc * dim and lr + hc values, the attention output the indexer query)\n"
 
         .bss
         .balign 16
 g_q4_on:        .skip   8                       // 1: a Qwen4 model (gguf.s)
-g_q4_ple_path:  .skip   8                       // --ple FILE (main.s)
 q4_ready:       .skip   8
-q4_ple:         .skip   48                      // the table: data, row bytes, rows, type, alignment
+q4_pld:         .skip   8 * PLD_N               // ple.inc: which rows of the table a token has
 q4_tokh:        .skip   1024                    // the sequence's tokens by position mod 256
 q4_sub:         .skip   8                       // q4_phase's sub-phase (QS_*)
 q4_gj:          .skip   32                      // q4_gather_rows
 q4_sck:         .skip   8                       // q4_score_rows: the layer's pooled keys
 q4_tbn:         .skip   16                      // q4_tb_mix: the norm, w (1) or none (0)
+q4_sel:         .skip   8                       // a prompt chunk's layer whose tokens attend lists (its q4_lt entry), or 0
+q4_ncell:       .skip   8 * TFB_PF_MAX          // q4_pick: the cells of each token
+q4_clb:         .skip   8                       // bytes of a token's row of Q4B_CELLB, of Q4B_HEAPB
+q4_hpb:         .skip   8
 q4_tilenn:      .skip   8                       // 1: QS_TILE without the norms
         .global q4_tbtok
 q4_tbtok:       .skip   8                       // the chunk's tokens (transformer_forward_batch)

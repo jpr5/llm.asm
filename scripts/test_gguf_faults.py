@@ -5,6 +5,8 @@ The two CPU loaders against each other on files with one fault. From every FILE 
 fault: a metadata key left out, of another type or with another number, another general.architecture, a tensor left out, twice,
 of another type or shape, or past the end. Both engines load each:
 
+A list of the family's own keys (numbers per layer and the like) also gets shorter and longer, and other numbers at its ends.
+
   - both refuse it with the same line, or both load it; no engine crashes,
   - what both load gives the same six tokens and the same logits in exact mode: a tensor of another type gets random rows of
     that type, every other fault leaves the data as it is. (Files over 8 MB: the key faults only; the others are sparse, zeros.)
@@ -16,20 +18,25 @@ The x86-64 engine is two builds; the one that knows FILE's architecture is asked
 each with its reason (shared/model_rules.inc has the rules both loaders are assembled from)."""
 import argparse, concurrent.futures as cf, hashlib, json, os, random, re, shlex, struct, subprocess, sys, tempfile
 
+FMT = {4: "I", 5: "i", 6: "I", 10: "Q", 11: "q"}
 SZ = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-ARCHS = ("qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "inkling2_loop",
+ARCHS = ("qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "deepseek41", "inkling2_loop",
          "granitehybrid", "nemotron_h", "nemotron_h_moe", "mamba", "qwen", "")
 IN_35 = ("qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp")     # what build/asm-llm-qwen35 is for
 # (architecture, fault, x86-64's line, ARM64's line): regular expressions, and why
 KNOWN = [
     # builds: build/asm-llm-qwen35 does not know Gemma 4's tokenizer or the other build's keys
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"neither byte-level BPE nor SentencePiece", r""),
-    (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"is missing or has an unexpected type|without its hyper-connection", r"is missing or has an unexpected type|without its hyper-connection"),
-    (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|muse-glimmer|gpt-oss|inkling2_loop|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
+    (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"is missing or has an unexpected type", r"is missing or has an unexpected type"),
+    (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|muse-glimmer|gpt-oss|deepseek41|inkling2_loop|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
     # order: a file with two faults (the number contradicts two tensors): x86-64 splits phi3's fused tensors before it looks at a layer
     (r"^phi3", r"^key phi3\.", r"attn_qkv.weight (is missing|does not have the shape)", r"attn_norm.weight (is missing|does not have the shape)"),
+    # no layer with full attention: x86-64 says that it doesn't run that, ARM64 does and misses the tensors of the layers that changed their kind
+    (r"^qwen35(moe)?$", r"^key \w+\.full_attention_interval = ", r"layers are all Gated DeltaNet does not run", r"blk\.\d+\.\w+\.weight is missing"),
     # kernels: the x86-64 Mamba-2 kernels take channels 32 at a time, its line says so
     (r"^(granitehybrid|nemotron_h)", r"", r"unsupported Mamba-2 shape .*, 32-channel multiples", r"unsupported Mamba-2 shape"),
+    # builds: ARM64 also runs a model of Gated DeltaNet layers alone, so it goes on to the layers; this file has one with attention
+    (r"^qwen35", r"^key qwen35(moe)?\.full_attention_interval = ", r"all Gated DeltaNet does not run on x86-64", r"ssm_\w+\.weight is missing"),
 ]
 
 
@@ -111,6 +118,16 @@ def faults(g):
             x, = struct.unpack_from("<I", v, 4)
             for y in (0, x + 1, x * 3):
                 yield "key %s = %d" % (name, y), put(struct.pack("<II", 4, y)), g.tn, True
+        e, = struct.unpack_from("<I", v, 4) if v[:4] == b"\11\0\0\0" else (0,)
+        if e in FMT and name.startswith(g.arch + "."):
+            f = FMT[e]; x = list(struct.unpack_from("<%d%s" % ((len(v) - 16) // SZ[e], f), v, 16)); top = (1 << 8 * SZ[e] - (f in "iq")) - 1
+            lists = [("shorter", x[:-1]), ("longer", x + x[-1:]), ("empty", [])]
+            for at in {0, len(x) - 1} if x else ():
+                for y in dict.fromkeys((0, x[at] + 1, max(x) + 1, top, -1 if f in "iq" else top // 2 + 1)):
+                    if y != x[at] and y <= top:
+                        lists.append(("[%d] = %d" % (at, y), x[:at] + [y] + x[at + 1:]))
+            for what, y in lists:
+                yield "key %s %s" % (name, what), put(struct.pack("<IIQ%d%s" % (len(y), f), 9, e, len(y), *y)), g.tn, True
     for a in ARCHS:
         if a != g.arch:
             yield "architecture " + (a or "of no letters"), [(k, struct.pack("<IQ", 8, len(a)) + a.encode() if k == b"general.architecture" else v) for k, v in g.kv], g.tn, False
@@ -134,10 +151,11 @@ def faults(g):
         yield "tensor %s twice" % name, g.kv, g.tn + [g.tn[i]], small
 
 
-def ask(cmd, path, real):
+def ask(cmd, path, real, table):
     """What an engine says of a file: its error line, or that it loads (with its answer and logits)."""
     log = path + ".logits"
     a = ["-m", path, "-t", "1", "-n", "6" if real else "1", "-p", "Hello world, this is it"] + (["--dump-logits", log] if real else [])
+    a += ["--ple", table] if os.path.exists(table) else []
     try:
         p = subprocess.run(cmd + a, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
     except subprocess.TimeoutExpired:
@@ -184,9 +202,9 @@ def main():
                 x, a = other.get("%s: %s" % (base, what), [None, None])
                 try:
                     if args.x86:
-                        x = ask(shlex.split(args.x86_run) + [args.x86_35 if arch in IN_35 else args.x86], p, real)
+                        x = ask(shlex.split(args.x86_run) + [args.x86_35 if arch in IN_35 else args.x86], p, real, path + ".ple")
                     if args.a64:
-                        a = ask(shlex.split(args.a64_run) + [args.a64], p, real)
+                        a = ask(shlex.split(args.a64_run) + [args.a64], p, real, path + ".ple")
                     return what, arch, x, a
                 finally:
                     os.unlink(p)

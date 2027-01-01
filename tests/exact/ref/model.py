@@ -33,7 +33,8 @@ def load(path=None, build_dir=None, cc="cc"):
         os.makedirs(build_dir, exist_ok=True)
         path = os.path.join(build_dir, "libexact_ref.so")
         subprocess.run([cc, "-std=c99", "-O2", "-Wall", "-ffp-contract=off", "-fno-fast-math", "-shared", "-fPIC",
-                        os.path.join(HERE, "exact_ref.c"), "-lm", "-o", path], check=True)
+                        os.path.join(HERE, "exact_ref.c"), "-lm", "-o", path + ".%d" % os.getpid()], check=True)
+        os.replace(path + ".%d" % os.getpid(), path)            # (several at a time make it: whole, or as it was)
     L = C.CDLL(path)
     p, z, f = C.c_void_p, C.c_size_t, C.c_float
     for name, res, args in (
@@ -93,6 +94,7 @@ def part(m, r0, r1):
 def rmsnorm(x, w, eps):
     out = np.empty(len(x), F)
     x, w = f32(x), f32(w)
+    assert len(w) >= len(x)
     LIB.ref_rmsnorm(P(out), P(x), P(w), len(x), eps)
     return out
 
@@ -157,6 +159,18 @@ def yarn(inv, theta, factor, orig, rot):
     return np.array(out), F(0.1 * (t + t + e * 0.6931471805599453) + 1.0)
 
 
+def yarn_by_dims(inv, hd, theta, factor, orig, fast, slow):
+    """YaRN by its correction dimensions (llama.cpp's rope_yarn, ext_factor 1), in binary64, on hd / 2 frequencies."""
+    lt = LIB.ref_log(float(theta))
+    corr = lambda b: float(hd) * LIB.ref_log(float(orig) / (float(F(b)) * 6.283185307179586)) / (lt + lt)
+    lo, hi = max(math.floor(corr(fast)), 0.0), min(math.ceil(corr(slow)), float(hd - 1))
+    span, s, out = max(hi - lo, 0.001), float(F(factor)), []
+    for i in range(hd // 2):
+        ramp = 1.0 - min(max((i - lo) / span, 0.0), 1.0)
+        out.append(((1.0 - ramp) * (1.0 / s) + ramp) * inv[i])
+    return np.array(out)
+
+
 def attend(q, K, V, scale, kv, lo=0, sink=None):
     """One query head over the rows K, V of its KV head, the first at position lo."""
     out = np.empty(len(q), F)
@@ -165,15 +179,37 @@ def attend(q, K, V, scale, kv, lo=0, sink=None):
     return out
 
 
+def steered(place, l, v):
+    """What a steering plan makes of v (docs/EXACT.md, "Steering"; tests/steer/families_test.py puts a plan in its place):
+    "att" and "ffn", what the mixer and the FFN of the file's layer l add to the residual stream; "out", the stream after it,
+    or its copies ([copies][width]: Qwen4); "fold", DeepSeek V4.1's four copies at one."""
+    return v
+
+
+STEER = [steered]
+
+
+def put(x, y, place, l):
+    return x + STEER[0](place, l, y)
+
+
+def end(x, l):
+    return STEER[0]("out", l, x)
+
+
 class Model:
     def __init__(self, path, kv=0):
         self.path, self.g = path, ga.GGUF(path)
         g = self.g
         self.kv, self.cache = g.kv, kv
         self.arch = g.kv["general.architecture"].decode()
-        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "muse-glimmer": Muse, "gpt-oss": GptOss, "qwen35": Qwen35,
-                          "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4,
-                          "inkling2_loop": Inkling}.get(self.arch, Model)
+        if self.arch == "deepseek41":
+            import deepseek                     # (a file of its own; it reads this one)
+            self.__class__ = deepseek.DeepSeek
+        else:
+            self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "muse-glimmer": Muse, "gpt-oss": GptOss, "qwen35": Qwen35,
+                              "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4,
+                              "inkling2_loop": Inkling}.get(self.arch, Model)
         self.dim, self.layers = self.k("embedding_length"), self.k("block_count")
         self.eps = F(self.k("attention.layer_norm_rms_epsilon"))
         self.setup()
@@ -242,12 +278,17 @@ class Model:
         self.file_eps = self.eps
         if a in ("granite", "granitehybrid"):
             self.granite()
-        self.emb = self.mat("token_embd.weight")
-        self.head = self.mat("output.weight" if self.has("output.weight") else "token_embd.weight", only=True)
+        self.emb, self.head = self.ends()
         self.norm = self.vec("output_norm.weight")
         self.ids = self.head.M                  # ids the engine picks from
         self.rope = self.make_rope()
         self.L = [self.make_layer(l) for l in range(L)]
+
+    def ends(self):
+        """The embedding and the LM head. A Q4_K embedding that is no LM head becomes Q8_0 rows."""
+        if not self.has("output.weight"):
+            return self.mat("token_embd.weight"), self.mat("token_embd.weight", only=True)
+        return self.mat("token_embd.weight", to_q8=True), self.mat("output.weight", only=True)
 
     def granite(self):
         """x = e * es, x += rs * f(x) runs as y = x / rs: y = e * (es / rs), y += f(y), with eps / rs^2 in every
@@ -262,12 +303,24 @@ class Model:
         inv = freqs(rot, theta)
         for name in ("rope_freqs.weight", "rope_factors_short.weight"):
             if self.has(name):
-                inv = inv / self.vec(name).astype(np.float64)
+                base, inv = inv, inv / self.vec(name).astype(np.float64)
         if self.arch == "phi3" and "phi3.rope.scaling.attn_factor" in self.kv:
             scale = F(self.k("rope.scaling.attn_factor"))
         if self.kv.get(self.arch + ".rope.scaling.type") == b"yarn":
             inv, scale = yarn(inv, theta, F(self.k("rope.scaling.factor")), self.k("rope.scaling.original_context_length"), rot)
-        return Rope(inv, scale, self.arch in ("llama", "granite"))
+        rope = Rope(inv, scale, self.arch in ("llama", "granite"))
+        if self.arch == "phi3" and self.has("rope_factors_long.weight"):
+            self.orig = self.k("rope.scaling.original_context_length")
+            self.ropes = rope, Rope(base / self.vec("rope_factors_long.weight").astype(np.float64), scale)
+        return rope
+
+    orig = 0                                    # LongRoPE: the most tokens of a text that has the short factors
+
+    def text(self, n):
+        """A text of n tokens comes (or several with one beginning, the longest of n)."""
+        if self.orig:
+            self.rope = self.ropes[n > self.orig]
+        self.start()
 
     def make_layer(self, l):
         b, n = "blk.%d." % l, {}
@@ -321,8 +374,8 @@ class Model:
 
     def layer(self, l, x, pos, gen):
         n = self.L[l]
-        x = x + self.attention(n, x, self.state[l], pos, gen)
-        return x + self.ffn(n, x, gen)
+        x = put(x, self.attention(n, x, self.state[l], pos, gen), "att", l)
+        return end(put(x, self.ffn(n, x, gen), "ffn", l), l)
 
     def embed(self, t):
         x = self.emb.row(t)
@@ -337,20 +390,34 @@ class Model:
         return y if self.ls is None else y * self.ls
 
     def start(self):
-        self.pos, self.state = 0, [[] for _ in range(self.layers)]
+        self.pos, self.state, self.read = 0, [[] for _ in range(self.layers)], []
 
     def step(self, t, gen=False):
         """The logits after one more token; gen: a generated one, which reads the Q6_K rows a loader keeps."""
+        if self.orig and self.pos == self.orig and self.rope is self.ropes[0]:
+            before = self.read                  # it grows past the short factors: read again, as a prompt, with the long ones
+            self.text(self.orig + 1)
+            for u in before:
+                self.through(u, False)
+        return self.out(self.through(t, gen))
+
+    def through(self, t, gen):
         x = self.embed(t)
         for l in range(self.layers):
             x = self.layer(l, x, self.pos, gen)
         self.pos += 1
         self.last = x
-        return self.out(x)
+        self.read.append(t)
+        return x
 
     def logits(self, ids, at=None):
         """After every token of a prompt, or after its first `at[0]`, `at[1]`, ... tokens."""
-        self.start()
+        if at and self.orig:                    # (each a text of its own)
+            return np.stack([self.logits(ids[:k], (k,))[0] for k in at]) if len(at) > 1 else self.logits_of(ids[:at[0]], at)
+        return self.logits_of(ids, at)
+
+    def logits_of(self, ids, at):
+        self.text(len(ids))
         keep = [z for z in (self.step(t) if at is None or i + 1 in at else self.feed(t) for i, t in enumerate(ids)) if z is not None]
         return np.stack(keep)
 
@@ -362,19 +429,19 @@ class Model:
         finally:
             del self.out
 
-    def after(self, prefix):
-        """The state after a prefix, to go back to: self.back()."""
-        self.start()
+    def after(self, prefix, more):
+        """The state after a prefix, to go back to: self.back().  more: the tokens of the longest text behind it."""
+        self.text(len(prefix) + more)
         for t in prefix:
             self.feed(t)
-        self.saved = copy.deepcopy({k: v for k, v in self.__dict__.items() if k in ("pos", "state", "toks", "phist")})
+        self.saved = copy.deepcopy({k: v for k, v in self.__dict__.items() if k in ("pos", "state", "read", "toks", "phist")})
 
     def back(self):
         self.__dict__.update(copy.deepcopy(self.saved))
 
     def point(self, prefix, groups):
         """A POINT request: groups of parts of tokens after a prefix; the vector of each part's last token."""
-        self.after(prefix)
+        self.after(prefix, max(sum(map(len, parts)) for parts in groups))
         out = []
         for g, parts in enumerate(groups):
             self.back()
@@ -387,14 +454,14 @@ class Model:
     def score(self, prefix, groups):
         """A SCORE request: groups of (tokens after the prefix, candidate continuations); ln p of each candidate, the sum
         of its tokens' in binary64."""
-        self.after(prefix)
+        self.after(prefix, max(len(own) + len(c) for own, cands in groups for c in cands))
         out = []
         for g, (own, cands) in enumerate(groups):
             self.back()
             for t in own[:-1]:
                 self.feed(t)
             z, here = self.step(own[-1]), None
-            here = copy.deepcopy({k: v for k, v in self.__dict__.items() if k in ("pos", "state", "toks", "phist")})
+            here = copy.deepcopy({k: v for k, v in self.__dict__.items() if k in ("pos", "state", "read", "toks", "phist")})
             for c, cand in enumerate(cands):
                 lp = logprob(z[:self.ids], cand[0])
                 self.__dict__.update(copy.deepcopy(here))
@@ -406,7 +473,7 @@ class Model:
     def greedy(self, ids, n, top=20, keep=None):
         """n greedy tokens after a prompt: [(token, ln p, [(id, ln p) of the `top` likeliest])], as a worker's
         LOGPROBS frames have them. keep: a list that gets the logits each was picked from."""
-        self.start()
+        self.text(len(ids))
         for t in ids:
             z = self.step(t)
         out = []
@@ -446,7 +513,7 @@ class Hybrid(Model):
             n["up"], n["down"] = self.mat(b + "ffn_up_shexp.weight", True), self.mat(b + "ffn_down_shexp.weight", True)
             n["router"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim)
             n["pb"] = self.vec(b + "exp_probs_b.bias")
-            n["eup"], n["edn"] = self.mat(b + "ffn_up_exps.weight"), self.mat(b + "ffn_down_exps.weight")
+            n["eup"], n["edn"] = self.mat(b + "ffn_up_exps.weight", to_q8=True), self.mat(b + "ffn_down_exps.weight", to_q8=True)
         elif n["ffn"]:
             n["up"], n["down"] = self.mat(b + "ffn_up.weight", True), self.mat(b + "ffn_down.weight", True)
         return n
@@ -454,16 +521,16 @@ class Hybrid(Model):
     def layer(self, l, x, pos, gen):
         n = self.L[l]
         if n["mix"]:
-            x = x + self.mamba(n, rmsnorm(x, n["an"], self.eps), l)
+            x = put(x, self.mamba(n, rmsnorm(x, n["an"], self.eps), l), "att", l)
         if n["attn"]:
-            x = x + self.attention(n, x, self.state[l], pos, gen)
+            x = put(x, self.attention(n, x, self.state[l], pos, gen), "att", l)
         if "fn" in n:
-            return x + self.ffn(n, x, gen)
+            return end(put(x, self.ffn(n, x, gen), "ffn", l), l)
         if n["ffn"]:
             h = rmsnorm(x, n["an"], self.eps)
             y = n["down"](relu2(n["up"](h, gen)), gen)
-            return x + (self.experts(n, h, y) if "router" in n else y)
-        return x
+            x = put(x, self.experts(n, h, y) if "router" in n else y, "ffn", l)
+        return end(x, l)
 
     def mamba(self, n, h, l):
         inner, N, H, G = (self.k(x) for x in ("ssm.inner_size", "ssm.state_size", "ssm.time_step_rank", "ssm.group_count"))
@@ -556,7 +623,7 @@ class Gemma(Model):
             n["pg"], n["pj"] = self.mat(b + "inp_gate.weight", to_q8=True), self.mat(b + "proj.weight", to_q8=True)
         if self.experts_n:
             n["router"], n["rs"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim), self.vec(b + "ffn_gate_inp.scale")
-            n["egu"], n["edn"], n["ds"] = self.mat(b + "ffn_gate_up_exps.weight"), self.mat(b + "ffn_down_exps.weight", to_q8=True), self.vec(b + "ffn_down_exps.scale")
+            n["egu"], n["edn"], n["ds"] = self.mat(b + "ffn_gate_up_exps.weight"), self.mat(b + "ffn_down_exps.weight"), self.vec(b + "ffn_down_exps.scale")
         return n
 
     def embed(self, t):
@@ -585,15 +652,15 @@ class Gemma(Model):
         st = self.state[src][lo:]
         K, V = np.stack([s[0] for s in st], 1), np.stack([s[1] for s in st], 1)
         o = [attend(q[i], K[i * kvh // self.heads], V[i * kvh // self.heads], F(1), self.cache, lo) for i in range(self.heads)]
-        x = x + rmsnorm(n["o"](np.concatenate(o), gen), n["pa"], eps)
+        x = put(x, rmsnorm(n["o"](np.concatenate(o), gen), n["pa"], eps), "att", l)
         h = rmsnorm(x, n["fn"], eps)
         d = n["down"](gelu(n["gate"](h, gen), n["up"](h, gen)), gen)
         if self.experts_n:
             d = rmsnorm(d, n["p1"], eps) + rmsnorm(self.experts(n, x), n["po"], eps)
-        x = x + rmsnorm(d, n["pf"], eps)
+        x = put(x, rmsnorm(d, n["pf"], eps), "ffn", l)
         if self.ple:
             x = x + rmsnorm(n["pj"](gelu(n["pg"](x), self.pin[l])), n["pn"], eps)
-        return x * n["os"][0]
+        return end(x * n["os"][0], l)
 
     def experts(self, n, x):
         xr = rmsnorm(x, np.ones(self.dim, F), self.eps) * (F(1) / np.sqrt(F(self.dim))) * n["rs"]
@@ -617,6 +684,9 @@ class Gemma(Model):
 
 class Muse(Model):
     """Muse Glimmer: Gemma's two kinds of layer, with a gate on the attention's output."""
+
+    def ends(self):                             # (a Q4_K embedding stays what it is)
+        return self.mat("token_embd.weight"), self.mat("output.weight", only=True)
 
     def make_rope(self):
         return Rope(freqs(self.hd, F(self.k("rope.freq_base_swa", self.k("rope.freq_base")))), pairs=True)
@@ -650,8 +720,8 @@ class Muse(Model):
                             for i in range(self.heads)])
         g = n["g"](h, gen)
         LIB.ref_sigmoid_mul(P(o), P(g), len(o))
-        x = x + rmsnorm(n["o"](o, gen), n["pa"], post)
-        return x + rmsnorm(self.ffn(n, x, gen), n["pf"], post)
+        x = put(x, rmsnorm(n["o"](o, gen), n["pa"], post), "att", l)
+        return end(put(x, rmsnorm(self.ffn(n, x, gen), n["pf"], post), "ffn", l), l)
 
     def out(self, x):
         z = self.head(self.final(x)) * F(self.k("logit_scale"))
@@ -662,22 +732,18 @@ class Muse(Model):
 
 
 class GptOss(Model):
+    def ends(self):                             # (as every matrix of it but the experts' MXFP4: Q8_0 rows)
+        emb = self.mat("token_embd.weight", to_q8=True)
+        return emb, self.mat("output.weight", to_q8=True) if self.has("output.weight") else emb
+
     def make_rope(self):
-        """YaRN by its correction dimensions (llama.cpp's rope_yarn, ext_factor 1), in binary64."""
         hd, theta = self.hd, F(self.k("rope.freq_base"))
         inv = freqs(hd, theta)
         if self.kv.get("gpt-oss.rope.scaling.type") != b"yarn":
             return Rope(inv)
-        lt = LIB.ref_log(float(theta))
-        orig = float(self.k("rope.scaling.original_context_length"))
-        corr = lambda b: float(hd) * LIB.ref_log(orig / (float(F(b)) * 6.283185307179586)) / (lt + lt)
-        lo = max(math.floor(corr(self.k("rope.scaling.yarn_beta_fast"))), 0.0)
-        hi = min(math.ceil(corr(self.k("rope.scaling.yarn_beta_slow"))), float(hd - 1))
-        span, s, out = max(hi - lo, 0.001), float(F(self.k("rope.scaling.factor"))), []
-        for i in range(hd // 2):
-            ramp = 1.0 - min(max((i - lo) / span, 0.0), 1.0)
-            out.append(((1.0 - ramp) * (1.0 / s) + ramp) * inv[i])
-        return Rope(np.array(out), F(LIB.ref_log(s) * 0.1 + 1.0))
+        s = self.k("rope.scaling.factor")
+        inv = yarn_by_dims(inv, hd, theta, s, self.k("rope.scaling.original_context_length"), self.k("rope.scaling.yarn_beta_fast"), self.k("rope.scaling.yarn_beta_slow"))
+        return Rope(inv, F(LIB.ref_log(float(F(s))) * 0.1 + 1.0))
 
     def make_layer(self, l):
         b = "blk.%d." % l
@@ -702,7 +768,7 @@ class GptOss(Model):
         K, V = np.stack([s[0] for s in st[lo:]], 1), np.stack([s[1] for s in st[lo:]], 1)
         o = [attend(q[i], K[i * self.kvh // self.heads], V[i * self.kvh // self.heads], self.scale, self.cache, lo, n["sink"][i:i + 1].copy())
              for i in range(self.heads)]
-        x = x + (n["o"](np.concatenate(o)) + n["bo"])
+        x = put(x, n["o"](np.concatenate(o)) + n["bo"], "att", l)
         h = rmsnorm(x, n["fn"], self.eps)
         r = np.array([LIB.ref_dot_f32(P(f32(w)), P(h), self.dim) for w in n["router"]], F) + n["br"]
         sel = top_k(r, self.k("expert_used_count"))
@@ -713,7 +779,7 @@ class GptOss(Model):
             LIB.ref_oai_act(P(g), P(u), P(f32(n["bgate"][e])), P(f32(n["bup"][e])), ff)
             y = part(n["down"], e * self.dim, (e + 1) * self.dim)(g) + n["bdown"][e]
             LIB.ref_saxpy(P(acc), P(y), self.dim, w)
-        return x + acc
+        return end(put(x, acc, "ffn", l), l)
 
 
 class Qwen35(Model):
@@ -724,6 +790,8 @@ class Qwen35(Model):
     def setup(self):
         k = self.k
         self.q3m, self.next = self.arch == "qwen3moe", self.arch == "qwen3next"
+        if self.arch != "qwen4exp":             # (a guessing layer behind them: no answer comes from it; Qwen4 has taken it off already)
+            self.layers -= k("nextn_predict_layers", 0)
         self.every = 1 if self.q3m else k("full_attention_interval", 4)
         self.heads, self.kvh, self.hd = k("attention.head_count"), k("attention.head_count_kv"), k("attention.key_length")
         self.scale = LIB.ref_att_scale(self.hd)
@@ -739,11 +807,29 @@ class Qwen35(Model):
         dims, t, _ = self.g.tensors[name]
         return f32(ga.file_weights(self.g, name, int(np.prod(dims[1:])), dims[0]))
 
+    def draft_block(self):
+        """The guessing layer behind the last (nextn_predict_layers; docs/USAGE.md). No part of the contract, as Qwen4's below:
+        the GPU's block takes the contract's steps, and tests/exact/gpu/test_draft.py compares the two."""
+        b = "blk.%d.nextn." % self.layers
+        self.eh, self.en, self.hn, self.sn = [self.mat(b + "eh_proj.weight")] + [self.vec(b + n + ".weight") for n in ("enorm", "hnorm", "shared_head_norm")]
+        self.L.append(self.make_layer(self.layers))
+
+    def draft(self, x, t, pos, st):
+        """Logits for the token at pos + 2, from the last layer's output at position pos and the token t of pos + 1. st: the
+        block's own state (a list), which has the positions before."""
+        e, h = rmsnorm(self.emb.row(t), self.en, self.eps), rmsnorm(rmsnorm(x, self.norm, self.eps), self.hn, self.eps)
+        self.state.append(st)
+        try:
+            x = self.layer(self.layers, self.eh(np.concatenate([e, h])), pos, True)
+        finally:
+            self.state.pop()
+        return self.head(rmsnorm(x, self.sn, self.eps))
+
     def make_layer(self, l):
         b, n = "blk.%d." % l, {}
         n["an"] = self.vec(b + "attn_norm.weight")
         n["fn"] = self.vec(b + ("ffn_norm.weight" if self.q3m else "post_attention_norm.weight"))
-        n["attn"] = (l + 1) % self.every == 0
+        n["attn"] = (l + 1) % self.every == 0 or l == self.layers       # (the guessing layer attends)
         if n["attn"]:
             self.make_attn(n, b)
         else:
@@ -761,7 +847,7 @@ class Qwen35(Model):
         n["o"], n["qn"], n["kn"] = self.mat(b + "attn_output.weight"), self.vec(b + "attn_q_norm.weight"), self.vec(b + "attn_k_norm.weight")
 
     def make_experts(self, n, b):
-        n["router"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim)
+        n["router"] = f32(self.floats(b + "ffn_gate_inp.weight").reshape(-1, self.dim))      # (F32, or BF16)
         n["egate"], n["eup"] = self.pair(b + "ffn_gate_exps.weight", b + "ffn_up_exps.weight", False)
         n["edn"] = self.mat(b + "ffn_down_exps.weight")
         if not self.q3m:
@@ -793,9 +879,9 @@ class Qwen35(Model):
     def layer(self, l, x, pos, gen):
         n = self.L[l]
         h = rmsnorm(x, n["an"], self.eps)
-        x = x + (self.attend(n, h, self.state[l], pos) if n["attn"] else self.deltanet(n, h, l))
+        x = put(x, self.attend(n, h, self.state[l], pos) if n["attn"] else self.deltanet(n, h, l), "att", l)
         h = rmsnorm(x, n["fn"], self.eps)
-        return x + (self.experts(n, h) if "router" in n else n["down"](swiglu(n["gate"](h), n["up"](h))))
+        return end(put(x, self.experts(n, h) if "router" in n else n["down"](swiglu(n["gate"](h), n["up"](h))), "ffn", l), l)
 
     def attend(self, n, h, st, pos):
         if not st:
@@ -867,7 +953,8 @@ class Qwen4(Qwen35):
     def setup(self):
         k = self.k
         self.layers -= k("nextn_predict_layers", 0)
-        self.hc, self.lr, self.recurrent = k("hyper_connection.count"), k("hyper_connection.low_rank"), k("attention.recurrent_layers")
+        self.hc, self.lr, every = k("hyper_connection.count"), k("hyper_connection.low_rank"), k("full_attention_interval", 4)
+        self.recurrent = k("attention.recurrent_layers", [(l + 1) % every != 0 for l in range(self.layers)])    # (not every file has the list)
         self.cr, self.topk = max(k("attention.compress_ratios")), k("attention.indexer.top_k")
         self.ih, self.ikl = k("attention.indexer.head_count"), k("attention.indexer.key_length")
         self.ng, self.per, self.eos = k("ple.ngram_size"), k("ple.heads_per_ngram"), k("ple.eos_token_id")
@@ -882,7 +969,14 @@ class Qwen4(Qwen35):
         return super().vec(name)
 
     def mixer(self, b, down="down_inject.weight"):
-        return self.vec(b + "norm.weight").reshape(self.hc, -1), self.mat(b + down), self.mat(b + "up.weight")
+        if self.has(b + down):
+            d = self.mat(b + down)
+        else:                                   # two tensors, one matrix: Q4_K if both are, else both as Q8_0 rows
+            two = [b + "down.weight", b + "inject.weight"]
+            two = [self.mat(x, to_q8=[self.typ(y) for y in two] != [12, 12]) for x in two]
+            assert two[0].prompt[0] == two[1].prompt[0]
+            d = Matrix(two[0].M + two[1].M, two[0].K, (two[0].prompt[0], np.ascontiguousarray(np.concatenate([x.prompt[1] for x in two]))))
+        return self.vec(b + "norm.weight").reshape(self.hc, -1), d, self.mat(b + "up.weight")
 
     def make_layer(self, l):
         b, n = "blk.%d." % l, {"attn": not self.recurrent[l]}
@@ -950,11 +1044,11 @@ class Qwen4(Qwen35):
         if "pk" in n:
             res = self.ngrams(n, res, pos)
         x, w = self.mix(res, n["m1"])
-        o = self.attend(n, x, self.state[l], pos) if n["attn"] else self.deltanet(n, x, l)
+        o = STEER[0]("att", l, self.attend(n, x, self.state[l], pos) if n["attn"] else self.deltanet(n, x, l))
         res = np.stack([r + o * v for r, v in zip(res, w)])
         x, w = self.mix(res, n["m2"])
-        o = self.experts(n, f32(x))
-        return np.stack([r + o * v for r, v in zip(res, w)])
+        o = STEER[0]("ffn", l, self.experts(n, f32(x)))
+        return STEER[0]("out", l, np.stack([r + o * v for r, v in zip(res, w)]))
 
     def final(self, res):
         return self.mix(res, self.mixers[0], False)[0]
@@ -1030,7 +1124,7 @@ class Inkling(Model):
         self.en, self.norm, self.oq = self.vec("token_embd_norm.weight"), self.vec("output_norm.weight"), self.vec("output_res_query.weight")
         self.ids, self.es, self.ls = k("vocab_size_unpadded"), None, None
         self.head = part(self.head, 0, self.ids)
-        self.one = np.ones(2 * self.dim, F)
+        self.one = np.ones(max(2 * self.dim, 256), F)       # (or a head's width)
         self.c5, self.c9 = F(1) / np.sqrt(F(5)), F(1) / np.sqrt(F(9))
         self.L = [self.make_layer(l) for l in range(self.layers)]
         core = list(range(self.start_l, self.end_l))

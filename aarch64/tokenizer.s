@@ -20,6 +20,8 @@
 
         .text
         .global tok_encode_bpe
+        .global tok_room_at
+        .global req_room
         .global tok_build_chat_prompt
         .global tok_write_stdout
         .global tok_tpl_close
@@ -42,11 +44,11 @@
 // x17 = the caller's out_toks when toks is tok_work, else 0.
 // The merges start from one token per byte, in out_toks when the piece has no
 // more bytes than max_toks. A longer piece is merged in tok_work
-// (TOK_WORK_SLOTS) by the same loop, and its tokens are copied to out_toks if
+// (tok_room_at) by the same loop, and its tokens are copied to out_toks if
 // they fit: the same ids as with room for every byte, since the merges never
-// look at the room. -1 (TOK_TOO_LONG) when they do not fit (or the piece is
-// longer than tok_work). Same on x86 (shared/tokenizer.asm).
-// A piece of BPE_TREE_MIN to BPE_TREE_MAX bytes takes its merges from a tree
+// look at the room. -1 (TOK_TOO_LONG) when they do not fit, or the piece is
+// longer than there is room for. Same on x86 (shared/tokenizer.asm).
+// A piece of BPE_TREE_MIN bytes or more takes its merges from a tree
 // (.Lbpe_tree): looking through all of it for each merge is the square of its
 // length, and a client chooses that.  Same merges in the same order, same
 // tokens.
@@ -54,20 +56,24 @@
         .ifndef BPE_TREE_MIN
         .equ    BPE_TREE_MIN, 64
         .endif
-        .equ    BPE_TREE_MAX, 0x100000          // bytes: a request's body, by default
-        .equ    BPE_TREE_TOP, 0x111110          // tok_tree's last value (tok_tree_at)
+        // tok_room: bytes of the longest text (tok_room_at), and
+        .equ    TR_WORK,  8                     // -> tok_bpe_piece: a piece longer than its room
+        .equ    TR_TREE,  16                    // -> .Lbpe_tree's values,
+        .equ    TR_LINKS, 24                    // the places before and after each,
+        .equ    TR_TOP,   32                    // and the number of its last level
         .type tok_bpe_piece, %function
 tok_bpe_piece:
         cbz     x1, .Lbpe_ret_zero
         mov     x17, #0                         // merged in out_toks
         cmp     x1, x3
         b.ls    0f
-        mov     x4, #TOK_WORK_SLOTS
+        ADDR    x8, tok_room
+        ldr     x4, [x8]
         cmp     x1, x4
         b.hi    .Lbpe_too_long
         str     x3, [sp, #-16]!                 // max_toks
         mov     x17, x2                         // out_toks
-        ADDR    x2, tok_work                    // toks: tok_work
+        ldr     x2, [x8, #TR_WORK]              // toks: tok_work
 0:
         ADDR    x8, g_ctx
         ldr     x9, [x8, #CTX_B2T_PTR]          // uint32 byte_to_tok[256]
@@ -92,11 +98,14 @@ tok_bpe_piece:
         movk    x16, #0x9E37, lsl #48           // FIB_MULT_64
 
         // Step 2: greedy lowest-rank BPE merge loop
-        cmp     x12, #BPE_TREE_MAX
-        b.hi    .Lbpe_loop
         mov     x4, #BPE_TREE_MIN
         cmp     x12, x4
-        b.hs    .Lbpe_tree
+        b.lo    .Lbpe_loop
+        ADDR    x8, tok_room
+        ldr     x4, [x8]
+        cmp     x12, x4
+        b.ls    .Lbpe_tree
+        b       .Lbpe_too_long                  // (nothing is on the stack: no longer than out_toks)
 .Lbpe_loop:
         cmp     x12, #2
         b.lo    .Lbpe_done
@@ -163,9 +172,22 @@ tok_bpe_piece:
         // x14 = the place.
 .Lbpe_tree:
         str     x30, [sp, #-16]!
-        ADDR    x9, tok_tree
-        ADDR    x13, tok_links
-        ADDR    x15, tok_tree_at
+        ADDR    x15, tok_tree_at                // where each level starts: the first has the places,
+        mov     w3, #0                          // and each has a 16th of the one under it, up to one
+        mov     w4, w12
+        mov     x7, #0
+0:      str     w3, [x15, x7, lsl #2]
+        cmp     w4, #1
+        b.eq    0f
+        add     w4, w4, #15
+        and     w4, w4, #~15
+        add     w3, w3, w4
+        lsr     w4, w4, #4
+        add     x7, x7, #1
+        b       0b
+0:      ADDR    x8, tok_room
+        str     x7, [x8, #TR_TOP]
+        ldp     x9, x13, [x8, #TR_TREE]         // and TR_LINKS
         mov     x3, #0
 1:      add     x4, x13, x3, lsl #3
         sub     w5, w3, #1
@@ -202,15 +224,18 @@ tok_bpe_piece:
         cmp     x6, x14
         b.lo    6b
         add     x7, x7, #1
-        cmp     x7, #5
+        ADDR    x4, tok_room
+        ldr     x4, [x4, #TR_TOP]
+        cmp     x7, x4
         b.lo    3b
 .Lbpe_t_loop:
-        MOVW    x4, BPE_TREE_TOP
+        ADDR    x7, tok_room
+        ldr     x7, [x7, #TR_TOP]
+        ldr     w4, [x15, x7, lsl #2]
         ldr     w4, [x9, x4, lsl #2]
         cmn     w4, #1                          // == HT_EMPTY_RANK ?
         b.eq    .Lbpe_t_done
         mov     x14, #0
-        mov     x7, #5
 7:      sub     x7, x7, #1                      // the first of the 16 under it
         lsl     x14, x14, #4
         ldr     w3, [x15, x7, lsl #2]
@@ -350,7 +375,9 @@ tok_bpe_set:
         b.eq    2f                              // as before: so is all over it
         str     w1, [x5, x0, lsl #2]
         add     x7, x7, #1
-        cmp     x7, #5
+        ADDR    x6, tok_room
+        ldr     x6, [x6, #TR_TOP]
+        cmp     x7, x6
         b.lo    1b
 2:      ret     x8
         .size tok_bpe_set, . - tok_bpe_set
@@ -368,13 +395,70 @@ tok_bpe_min16:
         ret
         .size tok_bpe_min16, . - tok_bpe_min16
 
-        // Where each level of tok_tree starts, in u32: 2^20, 2^16, 2^12, 2^8,
-        // 16, 1.
-        .section .rodata
-        .balign 4
-tok_tree_at:
-        .word   0, 0x100000, 0x110000, 0x111000, 0x111100, BPE_TREE_TOP
-        .text
+// ----------------------------------------------------------------------------
+// req_room(x0 = context, x1 = --max-request, 0: not given) -> x0 = the bytes of
+// the largest request (limits.inc)
+// ----------------------------------------------------------------------------
+        .type req_room, %function
+req_room:
+        mov     x2, #REQ_MOST
+        mov     x3, #(REQ_MOST / REQ_PER_TOKEN)
+        cmp     x0, x3
+        csel    x0, x0, x3, lo
+        mov     x3, #REQ_PER_TOKEN
+        mul     x0, x0, x3
+        mov     x3, #REQ_LEAST
+        cmp     x0, x3
+        csel    x0, x0, x3, hs
+        cmp     x0, x1
+        csel    x0, x0, x1, hs
+        cmp     x0, x2
+        csel    x0, x0, x2, ls
+        ret
+        .size req_room, . - req_room
+
+// ----------------------------------------------------------------------------
+// tok_room_at(x0 = memory, or 0, x1 = bytes) -> x0 = past its end: room for a
+// text of so many bytes, used only as far as a text needs it: tok_spm's buffers
+// with a SentencePiece vocabulary (g_spm, once the file is loaded), else
+// tok_bpe_piece's. With 0, x0 is the bytes to get for it. Until it was called
+// with memory, no piece of BPE_TREE_MIN bytes or more is taken. Clobbers x2-x4.
+// ----------------------------------------------------------------------------
+        .type tok_room_at, %function
+tok_room_at:
+        ADDR    x2, tok_room
+        cmp     x0, #0
+        csel    x3, x1, xzr, ne
+        str     x3, [x2]
+        add     x0, x0, #63
+        and     x0, x0, #~63
+        ADDR    x4, g_spm
+        ldr     x3, [x4, #SPM_ON]
+        cbnz    x3, 1f
+        str     x0, [x2, #TR_WORK]              // u32 a byte
+        add     x0, x0, x1, lsl #2
+        add     x0, x0, #63
+        and     x0, x0, #~63
+        str     x0, [x2, #TR_LINKS]             // u64 a byte
+        add     x0, x0, x1, lsl #3
+        add     x0, x0, #63
+        and     x0, x0, #~63
+        str     x0, [x2, #TR_TREE]              // u32 a byte, and a 15th of that and 16 a level over it
+        add     x3, x1, x1, lsr #3
+        add     x3, x3, #256
+        add     x0, x0, x3, lsl #2
+        ret
+1:      add     x3, x1, #8
+        str     x0, [x4, #SPM_SYM]
+        add     x0, x0, x3, lsl #4
+        str     x0, [x4, #SPM_HEAP]
+        add     x3, x3, x3, lsl #1
+        add     x0, x0, x3, lsl #4
+        str     x0, [x4, #SPM_BUF]
+        add     x0, x0, x3
+        add     x0, x0, #64
+        ret
+        .size tok_room_at, . - tok_room_at
 
 // ----------------------------------------------------------------------------
 // int64 tok_whole(x0 bytes, x1 length) -> x0 = the NORMAL token with exactly
@@ -590,6 +674,11 @@ tok_build_chat_prompt:
         cset    x9, eq
 14:
         cbz     x9, 16f
+        cmp     x21, #24                        // what the rest of the template takes
+        b.hs    15f
+        mov     x0, #-1                         // TOK_TOO_LONG
+        b       .Lcp_ret
+15:
         str     x0, [sp, #56]                   // the user prompt's byte length
         ldr     w9, [x12, #CTX_TOK_IM_START]
         str     w9, [x20]
@@ -728,10 +817,17 @@ tok_tpl_items:
         sub     x23, x23, #1
         ldp     x9, x10, [x19], #16
         cbz     x9, 9f
-        cmp     x22, x21
-        b.hs    9f
+        cmp     x9, #4                          // an item that is there with thinking on alone
+        b.lo    11f
+        ADDR    x11, g_tpl_think
+        ldr     x11, [x11]
+        cbz     x11, 1b
+        sub     x9, x9, #3
+11:
         cmp     x9, #1
         b.ne    2f
+        cmp     x22, x21                        // no room: too long, and not the sequence without its end
+        b.hs    7f
         str     w10, [x20, x22, lsl #2]
         add     x22, x22, #1
         b       1b
@@ -758,8 +854,10 @@ tok_tpl_items:
         tbnz    x0, #63, 8f
         add     x22, x22, x0
         b       1b
+7:
+        mov     x0, #-1                         // TOK_TOO_LONG
 8:
-        mov     x22, x0                         // TOK_TOO_LONG
+        mov     x22, x0
 9:
         mov     x0, x22
         ldr     x23, [sp, #48]
@@ -781,6 +879,10 @@ tok_tpl_chat:
         mov     x21, x2
         mov     x22, x3
         mov     x23, #0
+        cmp     x4, #1                          // (4: the switch wasn't given)
+        cset    x10, eq
+        ADDR    x9, g_tpl_think
+        str     x10, [x9]
         ADDR    x9, g_tpl_force
         ldr     x9, [x9]
         tbz     x9, #63, 1f
@@ -794,6 +896,20 @@ tok_tpl_chat:
         mov     x1, x21
         mov     x2, x22
         bl      tok_tpl_seq
+        tbnz    x0, #63, 9f
+        add     x23, x23, x0
+        ADDR    x9, g_tok_tpl                   // DeepSeek V4.1, thinking on: <｜System｜> and the
+        ldr     x9, [x9]                        // reasoning effort
+        cmp     x9, #TPL_DS
+        b.ne    2f
+        ldr     x9, [sp, #56]
+        cbz     x9, 2f
+        ADDR    x0, g_tpl_seq
+        add     x0, x0, #(4 * TPL_ITEMS * 16)
+        add     x1, x21, x23, lsl #2
+        sub     x2, x22, x23
+        mov     x3, #2
+        bl      tok_tpl_items
         tbnz    x0, #63, 9f
         add     x23, x23, x0
 2:
@@ -821,7 +937,7 @@ tok_tpl_chat:
         bl      tok_tpl_seq
         tbnz    x0, #63, 9f
         ldr     x9, [sp, #56]                   // thinking on, Granite 4.2 and Nemotron: the
-        cbz     x9, 3f                          // suffix <|im_end|> \n ... <think> </think> ends
+        cbz     x9, 21f                         // suffix <|im_end|> \n ... <think> </think> ends
         ADDR    x9, g_tok_tpl                   // in <think> \n
         ldr     x9, [x9]
         sub     x9, x9, #16
@@ -830,6 +946,17 @@ tok_tpl_chat:
         add     x9, x21, x23, lsl #2
         ldr     w10, [x9, #4]                   // (its own second token)
         add     x9, x9, x0, lsl #2
+        stur    w10, [x9, #-4]
+        b       3f
+21:
+        ADDR    x9, g_tok_tpl                   // off, DeepSeek V4.1: it ends in </think>, the id after <think>
+        ldr     x9, [x9]
+        cmp     x9, #TPL_DS
+        b.ne    3f
+        add     x9, x21, x23, lsl #2
+        add     x9, x9, x0, lsl #2
+        ldur    w10, [x9, #-4]
+        add     w10, w10, #1
         stur    w10, [x9, #-4]
 3:
         add     x0, x23, x0
@@ -897,6 +1024,22 @@ tok_tpl_chat:
         mov     x3, #TPL_ITEMS
         bl      tok_tpl_items
         tbnz    x0, #63, 5f
+        ADDR    x9, g_tok_tpl                   // Gemma 4 with thinking on opens its thoughts itself: without
+        ldr     x9, [x9]                        // <|channel> and what follows it
+        cmp     x9, #TPL_GEMMA4
+        b.ne    7f
+        ADDR    x9, g_tpl_think
+        ldr     x9, [x9]
+        cbz     x9, 7f
+        ADDR    x9, g_tpl_seq
+        ldr     x9, [x9, #((2 * TPL_ITEMS + 4) * 16 + 8)]
+        add     x11, x21, x23, lsl #2
+6:      cbz     x0, 7f
+        sub     x0, x0, #1
+        ldr     w10, [x11, x0, lsl #2]
+        cmp     w10, w9
+        b.ne    6b
+7:
         add     x0, x23, x0
 5:
         add     sp, sp, #64
@@ -1118,14 +1261,14 @@ tok_tpl_close:
 // {u64 bytes, u64 length} (length 0: none), taken one after the other as one
 // piece of text: U+2581 in front of it when x3 != 0 (add_space_prefix: a
 // piece that follows a special token or starts the text) and in place of
-// every space, at most SPM_MAX_IN bytes of the parts. The piece is cut into
+// every space, as many bytes of the parts as there is room for. The piece is cut into
 // UTF-8 characters (the length its lead byte gives); then, as long as two
 // neighbours make a token, the pair whose token has the highest score is
 // joined (equal scores: the leftmost pair). The pairs wait in a binary heap
 // keyed score << 32 | ~left; a pair whose sides have changed since it was
 // pushed is dropped when it comes up. A piece that is no token goes out as
 // the byte tokens of its bytes (CTX_B2T_PTR). All of it or nothing: -1
-// (TOK_TOO_LONG) when the parts have more than SPM_MAX_IN bytes or the tokens
+// (TOK_TOO_LONG) when there is no room for all of the parts or the tokens
 // do not fit in max_toks.
 // x19 = text, x20 = symbols, x21 = heap, x22 = pairs in it, x23 = score
 // keys, x24 = out, x25 = max_toks, x26 = n (and a counter), x27 = g_spm,
@@ -1165,14 +1308,15 @@ tok_spm:
         strb    w17, [x19, #2]
         mov     x9, #3
 1:
-        MOVW    x12, SPM_MAX_IN                 // bytes of the parts left to read
+        ADDR    x12, tok_room
+        ldr     x12, [x12]                      // bytes of the parts left to read
         mov     x13, #3
         mov     x14, x0
 2:
         ldp     x10, x11, [x14], #16            // part: bytes, length
 3:
         cbz     x11, 5f
-        cbz     x12, .Lspm_long                 // more than SPM_MAX_IN bytes
+        cbz     x12, .Lspm_long                 // more than there is room for
         ldrb    w8, [x10], #1
         sub     x11, x11, #1
         sub     x12, x12, #1
@@ -1237,6 +1381,11 @@ tok_spm:
         sub     x13, x9, x10
         cmp     x11, x13
         csel    x11, x11, x13, ls
+        ADDR    x14, tok_room                   // a text that isn't UTF-8 can have more of them than bytes: no
+        ldr     x14, [x14]                      // more than there is room for (tok_room_at)
+        add     x14, x14, #8
+        cmp     x28, x14
+        b.hs    .Lspm_long
         add     x14, x20, x28, lsl #4
         stp     w10, w11, [x14]
         sub     w15, w28, #1
@@ -1612,12 +1761,10 @@ tok_write_stdout:
 
         .bss
         .balign 64
-tok_work:                                       // tok_bpe_piece: a piece longer than its room
-        .skip   TOK_WORK_SLOTS * 4
-tok_tree:                                       // .Lbpe_tree
-        .skip   (BPE_TREE_TOP + 4) * 4
-tok_links:
-        .skip   BPE_TREE_MAX * 8
+tok_room:
+        .skip   40
+tok_tree_at:                                    // where each level starts, in u32
+        .skip   32
 g_tie_date:                                     // TIE_DATE (main.s), or 0
         .skip   8
 tpl_datebuf:                                    // tpl_date

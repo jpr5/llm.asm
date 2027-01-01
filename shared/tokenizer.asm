@@ -22,7 +22,7 @@ extern str_len
 
 section .text
 
-global tok_encode_bpe
+global tok_encode_bpe, tok_room_at, req_room
 global tok_build_chat_prompt
 global tok_build_chat_prompt_sys
 %ifndef BARE_METAL
@@ -42,12 +42,13 @@ extern g_tok_whole
 extern g_tok_tpl
 extern g_tpl_seq
 extern g_tpl_force
+extern g_tpl_think
 extern g_chat_pos
 extern g_spm
 %endif
 %ifdef QWEN35
 %ifndef BARE_METAL
-extern g_q4_on                          ; transformer.asm (qwen4.inc): a Qwen4 model
+extern g_q4_tpl                         ; transformer.asm (qwen4.inc): a Qwen4 model with its own chat template
 extern g_chat_pos
 %endif
 %endif
@@ -136,18 +137,16 @@ tok_encode_bpe:
 
 ; The byte-level BPE of one piece: same arguments and result.
 ; The merges start from one token per byte, in out_toks when the piece has no
-; more bytes than max_toks. A longer piece is merged in tok_work (TOK_WORK_SLOTS)
+; more bytes than max_toks. A longer piece is merged in tok_work (tok_room_at)
 ; by the same loop, and its tokens are copied to out_toks if they fit: the same
 ; ids as with room for every byte, since the merges never look at the room.
-; TOK_TOO_LONG when they do not fit (or the piece is longer than tok_work).
-; A piece of BPE_TREE_MIN to BPE_TREE_MAX bytes takes its merges from a tree
+; TOK_TOO_LONG when they do not fit, or the piece is longer than there is room for.
+; A piece of BPE_TREE_MIN bytes or more takes its merges from a tree
 ; (.tree): looking through all of it for each merge is the square of its length,
 ; and a client chooses that.  Same merges in the same order, same tokens.
 %ifndef BPE_TREE_MIN
 %define BPE_TREE_MIN    64
 %endif
-%define BPE_TREE_MAX    0x100000        ; bytes: a request's body, by default
-%define BPE_TREE_TOP    0x111110        ; tok_tree's last value (tok_tree_at)
 tok_bpe_piece:
     push    rbx
     push    rbp
@@ -170,9 +169,9 @@ tok_bpe_piece:
     test    rsi, rsi
     jz      .ret_zero
 %else
-    cmp     rsi, TOK_WORK_SLOTS
+    cmp     rsi, [rel tok_room]
     ja      .too_long
-    lea     r15, [rel tok_work]         ; tokens: tok_work
+    mov     r15, [rel tok_work]         ; tokens: tok_work
     mov     qword [rsp], 1
 %endif
 .len_ok:
@@ -196,9 +195,11 @@ tok_bpe_piece:
     ; Step 2: Greedy lowest-rank BPE merge loop
 .bpe_loop:
 %ifndef BARE_METAL
-    lea     rax, [rbx - BPE_TREE_MIN]
-    cmp     rax, BPE_TREE_MAX - BPE_TREE_MIN
-    jbe     .tree
+    cmp     rbx, BPE_TREE_MIN
+    jb      .scan_loop
+    cmp     rbx, [rel tok_room]
+    ja      .too_long
+    jmp     .tree
 .scan_loop:
 %endif
     cmp     rbx, 2
@@ -282,8 +283,23 @@ tok_bpe_piece:
     ; up to one: the lowest rank of all, and the first of 16 that has it leads
     ; to the leftmost pair.  A merge changes three places.
 .tree:
-    lea     rbp, [rel tok_tree]
-    lea     r12, [rel tok_links]
+    lea     r11, [rel tok_tree_at]      ; where each level starts: the first has the places, and
+    xor     eax, eax                    ; each has a 16th of the one under it, up to one
+    mov     ecx, ebx
+.t_at:
+    mov     [r11], eax
+    cmp     ecx, 1
+    je      .t_top
+    add     ecx, 15
+    and     ecx, -16
+    add     eax, ecx
+    shr     ecx, 4
+    add     r11, 4
+    jmp     .t_at
+.t_top:
+    mov     [rel tok_tree_top], r11
+    mov     rbp, [rel tok_tree]
+    mov     r12, [rel tok_links]
     xor     ecx, ecx
 .t_link:
     lea     eax, [rcx - 1]
@@ -324,14 +340,15 @@ tok_bpe_piece:
     cmp     r10d, ebx
     jb      .t_group
     add     r11, 4
-    lea     rax, [rel tok_tree_top]
+    mov     rax, [rel tok_tree_top]
     cmp     r11, rax
     jb      .t_level
 .t_loop:
-    mov     eax, [rbp + BPE_TREE_TOP*4]
+    mov     r11, [rel tok_tree_top]
+    mov     eax, [r11]
+    mov     eax, [rbp + rax*4]
     cmp     eax, HT_EMPTY_RANK
     je      .t_done
-    lea     r11, [rel tok_tree_top]
     xor     edi, edi
 .t_down:                                ; the first of the 16 under it
     sub     r11, 4
@@ -483,7 +500,7 @@ tok_bpe_set:
     cmp     [rsi + rdi*4], eax
     je      .ret                        ; as before: so is all over it
     mov     [rsi + rdi*4], eax
-    lea     rcx, [rel tok_tree_top]
+    mov     rcx, [rel tok_tree_top]
     cmp     r11, rcx
     jb      .up
 .ret:
@@ -502,12 +519,69 @@ tok_bpe_min16:
     jb      .l
     ret
 
-; Where each level of tok_tree starts, in u32: 2^20, 2^16, 2^12, 2^8, 16, 1.
-section .rodata
-align 4
-tok_tree_at:    dd 0, 0x100000, 0x110000, 0x111000, 0x111100
-tok_tree_top:   dd BPE_TREE_TOP
-section .text
+; ----------------------------------------------------------------------------
+; req_room(rdi = context, rsi = --max-request, 0: not given) -> rax = the bytes
+; of the largest request (limits.inc)
+; ----------------------------------------------------------------------------
+req_room:
+    mov     eax, REQ_MOST
+    mov     ecx, REQ_MOST / REQ_PER_TOKEN
+    cmp     rdi, rcx
+    jae     .r
+    imul    rdi, rdi, REQ_PER_TOKEN
+    cmp     rsi, rax
+    jae     .r
+    mov     eax, REQ_LEAST
+    cmp     rdi, rax
+    cmova   rax, rdi
+    cmp     rsi, rax
+    cmova   rax, rsi
+.r: ret
+
+; ----------------------------------------------------------------------------
+; tok_room_at(rdi = memory, or 0, rsi = bytes) -> rax = past its end: room for a
+; text of so many bytes, used only as far as a text needs it: tok_spm's buffers
+; with a SentencePiece vocabulary (g_spm, once the file is loaded), else
+; tok_bpe_piece's. With 0, rax is the bytes to get for it. Until it was called
+; with memory, no piece of BPE_TREE_MIN bytes or more is taken. Clobbers rcx.
+; ----------------------------------------------------------------------------
+tok_room_at:
+    mov     [rel tok_room], rsi
+    lea     rax, [rdi + 63]
+    and     rax, -64
+%if ARCH_GG
+    cmp     qword [rel g_spm + SPM_ON], 0
+    je      .bpe
+    lea     rcx, [rsi + 8]
+    shl     rcx, 4
+    mov     [rel g_spm + SPM_SYM], rax
+    add     rax, rcx
+    mov     [rel g_spm + SPM_HEAP], rax
+    lea     rcx, [rcx + rcx*2]
+    add     rax, rcx
+    mov     [rel g_spm + SPM_BUF], rax
+    lea     rcx, [rsi + rsi*2 + 24 + 64]
+    add     rax, rcx
+    jmp     .end
+.bpe:
+%endif
+    mov     [rel tok_work], rax         ; u32 a byte
+    lea     rax, [rax + rsi*4 + 63]
+    and     rax, -64
+    mov     [rel tok_links], rax        ; u64 a byte
+    lea     rax, [rax + rsi*8 + 63]
+    and     rax, -64
+    mov     [rel tok_tree], rax         ; u32 a byte, and a 15th of that and 16 a level over it
+    mov     rcx, rsi
+    shr     rcx, 3
+    lea     rcx, [rcx + rsi + 256]
+    lea     rax, [rax + rcx*4]
+.end:
+    test    rdi, rdi
+    jnz     .got
+    mov     [rel tok_room], rdi
+.got:
+    ret
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -611,8 +685,10 @@ tok_build_chat_prompt_sys:
 %ifndef BARE_METAL
     ; Qwen4 (shared/qwen4.inc): its system turn with the reasoning effort off,
     ; <|im_start|> "system\nReasoning effort is set to off." <|im_end|> "\n"
-    cmp     qword [rel g_q4_on], 0
+    cmp     qword [rel g_q4_tpl], 0
     je      .q4_sys_done
+    cmp     r14, 24                     ; what the rest of the template takes
+    jb      .no_room
     mov     [rsp + 16], rax             ; the user prompt's byte length
     mov     edx, [r15 + CTX_TOK_IM_START]
     mov     [r13], edx
@@ -644,6 +720,8 @@ tok_build_chat_prompt_sys:
     cmp     dword [rel g_tpl_new], 0    ; (a request that starts a new one)
     je      .eff_done
 .eff:
+    cmp     r14, 24                     ; what the rest of the template takes
+    jb      .no_room
     mov     [rsp + 16], rax             ; the user prompt's byte length
     mov     edx, [r15 + CTX_TOK_IM_START]
     mov     [r13], edx
@@ -672,6 +750,8 @@ tok_build_chat_prompt_sys:
     jz      .user_turn
     cmp     byte [r9], 0
     je      .user_turn
+    cmp     r14, 24                     ; what the rest of the template takes
+    jb      .no_room
     mov     [rsp + 16], rax             ; save user prompt byte length
     mov     dword [r13 + 0], TOK_IM_START
     mov     dword [r13 + 4], TOK_SYSTEM
@@ -743,7 +823,7 @@ tok_build_chat_prompt_sys:
 %ifndef BARE_METAL
     ; Qwen4: the reply opened by an empty <think></think> (2 tokens), thinking or not
     ; (its template with enable_thinking false; thinking on is not offered yet)
-    cmp     qword [rel g_q4_on], 0
+    cmp     qword [rel g_q4_tpl], 0
     je      .q4_think_done
     mov     edx, [r15 + CTX_TOK_THINK_START]
     mov     [r13 + rcx*4 + 0], edx
@@ -792,6 +872,10 @@ tok_build_chat_prompt_sys:
     add     rcx, 2
 %endif
 
+    jmp     .ret_cnt
+.no_room:
+    mov     rax, TOK_TOO_LONG
+    jmp     .done
 .ret_cnt:
     mov     rax, rcx
 %ifdef QWEN35
@@ -909,10 +993,18 @@ tok_tpl_items:
     add     rbx, 16
     test    rax, rax
     jz      .done
-    cmp     r14, r13
-    jae     .done
+%if ARCH_GG
+    cmp     rax, 4                      ; an item that is there with thinking on alone
+    jb      .there
+    cmp     qword [rel g_tpl_think], 0
+    je      .item
+    sub     rax, 3
+.there:
+%endif
     cmp     rax, 1
     jne     .text
+    cmp     r14, r13                    ; no room: too long, and not the sequence without its end
+    jae     .full
     mov     [r12 + r14*4], r15d
     inc     r14
     jmp     .item
@@ -944,8 +1036,10 @@ tok_tpl_items:
     js      .long
     add     r14, rax
     jmp     .item
+.full:
+    mov     rax, TOK_TOO_LONG
 .long:
-    mov     r14, rax                    ; TOK_TOO_LONG
+    mov     r14, rax
 .done:
     mov     rax, r14
     add     rsp, 8
@@ -970,6 +1064,12 @@ tok_tpl_chat:
     mov     r13, rdx                    ; out
     mov     r14, rcx                    ; max_toks
     xor     r15d, r15d                  ; n
+%if ARCH_GG
+    xor     eax, eax
+    cmp     r8, 1                       ; (4: the switch wasn't given)
+    sete    al
+    mov     [rel g_tpl_think], rax
+%endif
     mov     rax, [rel g_tpl_force]
     test    rax, rax
     jns     .forced
@@ -983,6 +1083,19 @@ tok_tpl_chat:
     mov     rsi, r13
     mov     rdx, r14
     call    tok_tpl_seq
+    test    rax, rax
+    js      .chat_ret
+    add     r15, rax
+    cmp     qword [rel g_tok_tpl], TPL_DS ; DeepSeek V4.1, thinking on: <｜System｜> and the
+    jne     .prefix                     ; reasoning effort
+    cmp     qword [rsp + 40], 0
+    je      .prefix
+    lea     rdi, [rel g_tpl_seq + 4 * TPL_ITEMS * 16]
+    lea     rsi, [r13 + r15*4]
+    mov     rdx, r14
+    sub     rdx, r15
+    mov     ecx, 2
+    call    tok_tpl_items
     test    rax, rax
     js      .chat_ret
     add     r15, rax
@@ -1018,7 +1131,7 @@ tok_tpl_chat:
     test    rax, rax
     js      .chat_ret
     cmp     qword [rsp + 40], 0         ; thinking on, Granite 4.2 and Nemotron: the
-    je      .chat_n                     ; suffix <|im_end|> \n ... <think> </think> ends
+    je      .off                        ; suffix <|im_end|> \n ... <think> </think> ends
     mov     rcx, [rel g_tok_tpl]        ; in <think> \n
     sub     rcx, 16
     cmp     rcx, 1
@@ -1026,6 +1139,12 @@ tok_tpl_chat:
     lea     rcx, [r13 + r15*4]
     mov     edx, [rcx + 4]              ; (its own second token)
     mov     [rcx + rax*4 - 4], edx
+    jmp     .chat_n
+.off:
+    cmp     qword [rel g_tok_tpl], TPL_DS ; off, DeepSeek V4.1: it ends in </think>, the id after <think>
+    jne     .chat_n
+    lea     rcx, [r13 + r15*4]
+    inc     dword [rcx + rax*4 - 4]
 .chat_n:
     add     rax, r15
 .chat_ret:
@@ -1108,6 +1227,21 @@ tok_tpl_chat:
     call    tok_tpl_items
     test    rax, rax
     js      .spm_ret
+%if ARCH_GG
+    cmp     qword [rel g_tok_tpl], TPL_GEMMA4 ; Gemma 4 with thinking on opens its thoughts itself: without <|channel> and
+    jne     .spm_n                      ; what follows it
+    cmp     qword [rel g_tpl_think], 0
+    je      .spm_n
+    mov     rdx, [rel g_tpl_seq + (2 * TPL_ITEMS + 4) * 16 + 8]
+    lea     rcx, [r13 + r15*4]
+.spm_cut:
+    test    rax, rax
+    jz      .spm_n
+    dec     rax
+    cmp     [rcx + rax*4], edx
+    jne     .spm_cut
+.spm_n:
+%endif
     add     rax, r15
 .spm_ret:
     add     rsp, 64
@@ -1223,14 +1357,14 @@ tok_tpl_close:
 ; three {u64 bytes, u64 length} (length 0: none), taken one after the other
 ; as one piece of text: U+2581 in front of it when rcx != 0
 ; (add_space_prefix: a piece that follows a special token or starts the
-; text) and in place of every space, at most SPM_MAX_IN bytes of the parts.
+; text) and in place of every space, as many bytes of the parts as there is room for.
 ; The piece is cut into UTF-8 characters (the length its lead byte gives);
 ; then, as long as two neighbours make a token, the pair whose token has the
 ; highest score is joined (equal scores: the leftmost pair). The pairs wait
 ; in a binary heap keyed score << 32 | ~left; a pair whose sides have changed
 ; since it was pushed is dropped when it comes up. A piece that is no token
 ; goes out as the byte tokens of its bytes (CTX_B2T_PTR). All of it or
-; nothing: TOK_TOO_LONG when the parts have more than SPM_MAX_IN bytes or
+; nothing: TOK_TOO_LONG when there is no room for all of the parts or
 ; the tokens do not fit in max_toks.
 ; rbx = text, rbp = symbols, r12 = heap, r13 = pairs in it (then n),
 ; r14 = out, r15 = max_toks; [rsp] counter, [rsp + 8] symbols / the symbol
@@ -1262,7 +1396,7 @@ tok_spm:
     mov     byte [rbx + 2], 0x81
     mov     r9d, 3
 .text:
-    mov     r10d, SPM_MAX_IN            ; bytes of the parts left to read
+    mov     r10, [rel tok_room]         ; bytes of the parts left to read
     mov     r11d, 3
     mov     r8, rdi
 .part:
@@ -1273,7 +1407,7 @@ tok_spm:
     test    rcx, rcx
     jz      .part_end
     test    r10, r10
-    jz      .long                       ; more than SPM_MAX_IN bytes
+    jz      .long                       ; more than there is room for
     movzx   eax, byte [rsi]
     inc     rsi
     dec     rcx
@@ -1342,6 +1476,10 @@ tok_spm:
     sub     rcx, r10
     cmp     rax, rcx
     cmova   rax, rcx
+    mov     rsi, [rel tok_room]         ; a text that isn't UTF-8 can have more of them than bytes: no
+    add     rsi, 8                      ; more than there is room for (tok_room_at)
+    cmp     r11, rsi
+    jae     .long
     mov     rsi, r11
     shl     rsi, 4
     mov     [rbp + rsi], r10d
@@ -1917,10 +2055,12 @@ g_tie_date:     resq 1                  ; TIE_DATE (main.asm), or 0
 tpl_datebuf:    resb 16                 ; tpl_date
 %endif
 alignb 64
-tok_work:       resd TOK_WORK_SLOTS     ; tok_bpe_piece: a piece longer than its room
-tok_tree:       resd BPE_TREE_TOP + 1   ; tok_bpe_piece.tree
-alignb 8
-tok_links:      resq BPE_TREE_MAX
+tok_room:       resq 1                  ; bytes of the longest text (tok_room_at)
+tok_work:       resq 1                  ; -> tok_bpe_piece: a piece longer than its room
+tok_tree:       resq 1                  ; -> tok_bpe_piece.tree
+tok_links:      resq 1
+tok_tree_top:   resq 1                  ; -> the last of
+tok_tree_at:    resd 8                  ; where each level of tok_tree starts, in u32
 %endif
 
 section .data

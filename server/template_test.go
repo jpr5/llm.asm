@@ -172,7 +172,7 @@ func TestEncodeLayout(t *testing.T) {
 		Segments:  []Segment{{Kind: segTokens, Tokens: []uint32{1, 151644}}, {Kind: segText, Text: []byte("hé")}},
 		MaxTokens: 64, Temperature: 0.5, TopP: 0.9, Seed: 0x0102030405060708, UseSeed: true, Reset: true, Think: true,
 	}
-	b, err := r.Encode()
+	b, err := r.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,20 +198,24 @@ func TestEncodeLayout(t *testing.T) {
 }
 
 func TestEncodeLimits(t *testing.T) {
-	if _, err := (&GenRequest{}).Encode(); err == nil {
+	if _, err := (&GenRequest{}).Encode(leastRequest); err == nil {
 		t.Error("no segments accepted")
 	}
-	big := GenRequest{Segments: []Segment{{Kind: segText, Text: make([]byte, maxRequestPayload-40)}}}
-	if b, err := big.Encode(); err != nil || len(b) != 8+maxRequestPayload {
+	big := GenRequest{Segments: []Segment{{Kind: segText, Text: make([]byte, leastRequest-40)}}}
+	if b, err := big.Encode(leastRequest); err != nil || len(b) != 8+leastRequest {
 		t.Errorf("max payload: len %d err %v", len(b), err)
 	}
-	big.Segments[0].Text = make([]byte, maxRequestPayload-39)
-	if _, err := big.Encode(); err != errPayloadTooLarge {
+	big.Segments[0].Text = make([]byte, leastRequest-39)
+	if _, err := big.Encode(leastRequest); err != errPayloadTooLarge {
 		t.Errorf("oversized: %v", err)
 	}
-	many := GenRequest{Segments: make([]Segment, maxSegments+1)}
-	if _, err := many.Encode(); err == nil {
-		t.Error("too many segments accepted")
+	many := GenRequest{Segments: make([]Segment, (leastRequest-32)/8)} // as many as there are bytes for
+	if _, err := many.Encode(leastRequest); err != nil {
+		t.Error(err)
+	}
+	many.Segments = append(many.Segments, Segment{})
+	if _, err := many.Encode(leastRequest); err != errPayloadTooLarge {
+		t.Errorf("one more: %v", err)
 	}
 }
 

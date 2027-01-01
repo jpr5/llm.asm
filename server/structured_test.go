@@ -1,3 +1,5 @@
+//go:build !nostructured
+
 package main
 
 import (
@@ -27,7 +29,7 @@ func TestParseResponseFormat(t *testing.T) {
 		{in: `{"type":"xml"}`, param: "response_format.type", code: "invalid_value"},
 		{in: `{"type":"json_schema"}`, param: "response_format.json_schema", code: "invalid_value"},
 		{in: `{"type":"json_schema","json_schema":{"name":"x"}}`, param: "response_format.json_schema.schema", code: "invalid_value"},
-		{in: `{"type":"json_schema","json_schema":{"schema":` + `{"description":"` + strings.Repeat("x", 16400) + `"}}}`,
+		{in: `{"type":"json_schema","json_schema":{"schema":` + `{"description":"` + strings.Repeat("x", maxSchemaBytes) + `"}}}`,
 			param: "response_format", code: "invalid_schema"},
 	} {
 		g, e := parseResponseFormat(json.RawMessage(c.in))
@@ -56,7 +58,7 @@ func TestParseResponseFormat(t *testing.T) {
 func TestEncodeGrammar(t *testing.T) {
 	r := GenRequest{Segments: []Segment{{Kind: segChat, Text: []byte("hi")}}, MaxTokens: 5,
 		Bias: []TokenBias{{ID: 7, Bias: 1}}, Grammar: &Grammar{Kind: grammarJSONSchema, Schema: []byte(`{"type":"null"}`)}}
-	b, err := r.Encode()
+	b, err := r.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +76,7 @@ func TestEncodeGrammar(t *testing.T) {
 		t.Fatalf("frame length %d, payload %d", binary.LittleEndian.Uint32(b), len(p))
 	}
 	r.Grammar = &Grammar{Kind: grammarJSONObject}
-	b, _ = r.Encode()
+	b, _ = r.Encode(leastRequest)
 	if tail := b[8+32+10+12:]; !bytes.Equal(tail, []byte{1, 0, 0, 0, 0, 0, 0, 0}) {
 		t.Fatalf("json_object block %v", tail)
 	}
@@ -133,8 +135,10 @@ func checkInvoice(t *testing.T, content string) {
 }
 
 func structuredBody(rf string, extra string) string {
-	return `{"messages":[{"role":"user","content":"Extract the invoice: ACME-1, 2024-03-05, 3 widgets at 4.50 USD"}],` +
-		`"max_tokens":400,"response_format":` + rf + extra + `}`
+	if !strings.Contains(extra, `"max_tokens"`) { // (a field that is there twice is refused)
+		extra += `,"max_tokens":400`
+	}
+	return `{"messages":[{"role":"user","content":"Extract the invoice: ACME-1, 2024-03-05, 3 widgets at 4.50 USD"}],"response_format":` + rf + extra + `}`
 }
 
 func TestIntegrationStructured(t *testing.T) {

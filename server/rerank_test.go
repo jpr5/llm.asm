@@ -72,7 +72,7 @@ func TestRerank(t *testing.T) {
 }
 
 func TestRerankValidation(t *testing.T) {
-	_, ts := newTestServer(t, newFake(), func(c *Config) { c.MaxBodyBytes = 2 * maxRequestPayload })
+	_, ts := newTestServer(t, newFake(), func(c *Config) { c.MaxBodyBytes = 2 * leastRequest })
 	cases := []struct {
 		body, code string
 		status     int
@@ -86,7 +86,7 @@ func TestRerankValidation(t *testing.T) {
 		{`{"query":"q","documents":["a"],"top_n":0}`, "invalid_value", 400},
 		{`{"query":"q","documents":["a"],"instruction":""}`, "invalid_value", 400},
 		{`{"query":"q","documents":["a"],"model":"x"}`, "model_not_found", 404},
-		{`{"query":"q","documents":["` + strings.Repeat("d", maxRequestPayload) + `"]}`, "context_length_exceeded", 400},
+		{`{"query":"q","documents":["` + strings.Repeat("d", leastRequest) + `"]}`, "context_length_exceeded", 400},
 	}
 	for _, c := range cases {
 		resp, m := postRerank(t, ts, c.body)
@@ -105,7 +105,7 @@ func TestRerankFrames(t *testing.T) {
 	for i := range docs {
 		docs[i] = strings.Repeat("z", 100)
 	}
-	frames, first, e := rerankFrames(rerankDefaultInstruct, "q", docs)
+	frames, first, e := rerankFrames(rerankDefaultInstruct, "q", docs, nil, leastRequest)
 	if e != nil {
 		t.Fatal(e)
 	}

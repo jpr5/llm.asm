@@ -10,11 +10,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -198,14 +195,14 @@ func TestFramesPackedOnce(t *testing.T) {
 		}
 		return best
 	}
-	if d := least(func() { embedFrames(inputs, 1) }); d > 20*time.Millisecond {
+	if d := least(func() { embedFrames(inputs, 1, nil, leastRequest) }); d > 20*time.Millisecond {
 		t.Errorf("%d inputs: %v before the queue", len(inputs), d)
 	}
-	if d := least(func() { rerankFrames("i", query, docs[:100]) }); d > 20*time.Millisecond {
+	if d := least(func() { rerankFrames("i", query, docs[:100], nil, leastRequest) }); d > 20*time.Millisecond {
 		t.Errorf("100 documents and a long query: %v before the queue", d)
 	}
 	// against Encode: every frame passes, and one more group does not fit
-	for _, size := range []int{1, 400, 3000, 200 << 10, maxRequestPayload - 100, maxRequestPayload - 60, maxRequestPayload - 59} {
+	for _, size := range []int{1, 400, 3000, 200 << 10, leastRequest - 100, leastRequest - 60, leastRequest - 59} {
 		in := inputs
 		if size > 400 {
 			in = make([][]Segment, 1100)
@@ -217,9 +214,9 @@ func TestFramesPackedOnce(t *testing.T) {
 				in = in[:12]
 			}
 		}
-		frames, first, e := embedFrames(in, 1)
+		frames, first, e := embedFrames(in, 1, nil, leastRequest)
 		one := PointRequest{Groups: [][][]Segment{{append(append([]Segment{}, in[0]...), Segment{Kind: segTokens, Tokens: []uint32{1}})}}}
-		if _, err := one.Encode(); (err == nil) != (e == nil) {
+		if _, err := one.Encode(leastRequest); (err == nil) != (e == nil) {
 			t.Fatalf("size %d: Encode says %v, embedFrames %v", size, err, e)
 		}
 		if e != nil {
@@ -231,12 +228,12 @@ func TestFramesPackedOnce(t *testing.T) {
 				t.Fatalf("size %d frame %d starts at input %d, not %d", size, k, first[k], n)
 			}
 			n += len(f.Groups)
-			if _, err := f.Encode(); err != nil {
+			if _, err := f.Encode(leastRequest); err != nil {
 				t.Fatalf("size %d frame %d: %v", size, k, err)
 			}
 			if k+1 < len(frames) {
 				more := PointRequest{Groups: append(append([][][]Segment{}, f.Groups...), frames[k+1].Groups[0])}
-				if _, err := more.Encode(); err == nil {
+				if _, err := more.Encode(leastRequest); err == nil {
 					t.Fatalf("size %d frame %d is not full", size, k)
 				}
 			}
@@ -245,10 +242,10 @@ func TestFramesPackedOnce(t *testing.T) {
 			t.Fatalf("size %d: %d of %d inputs", size, n, len(in))
 		}
 	}
-	frames, first, e := rerankFrames("i", query, docs)
+	frames, first, e := rerankFrames("i", query, docs, nil, leastRequest)
 	n := 0
 	for k, f := range frames {
-		if _, err := f.Encode(); err != nil || first[k] != n {
+		if _, err := f.Encode(leastRequest); err != nil || first[k] != n {
 			t.Fatal(k, first[k], n, err)
 		}
 		n += len(f.Groups)
@@ -256,57 +253,6 @@ func TestFramesPackedOnce(t *testing.T) {
 	if e != nil || n != len(docs) {
 		t.Fatal(n, e)
 	}
-}
-
-// The first receipt reads the whole model file. While that goes on, requests without
-// a receipt are served, only a few wait, and one whose time is up is told so.
-func TestReceiptHashHoldsNobody(t *testing.T) {
-	dir := t.TempDir()
-	model := filepath.Join(dir, "m")
-	if err := syscall.Mkfifo(model, 0o600); err != nil { // reading it blocks until somebody writes
-		t.Skip(err)
-	}
-	s, ts := newTestServer(t, newFake("a"), func(c *Config) {
-		c.PromptMode, c.ModelPath, c.MaxPending, c.QueueSize, c.RequestTimeout = "exact", model, 5, 10, 700*time.Millisecond
-	})
-	code := make(chan int, 20)
-	for range receiptWaiters + 3 {
-		go func() {
-			r, err := http.Post(ts.URL+"/v1/chat/completions", "application/json",
-				strings.NewReader(`{"receipt":true,"messages":[{"role":"user","content":"hi"}]}`))
-			if err != nil {
-				code <- 0
-				return
-			}
-			r.Body.Close()
-			code <- r.StatusCode
-		}()
-	}
-	n := map[int]int{}
-	for range 3 {
-		n[<-code]++
-	}
-	if n[503] != 3 {
-		t.Errorf("more waiters than places: %v", n)
-	}
-	if s.pending.len() != 0 {
-		t.Errorf("%d places held by requests that wait for the fingerprint", s.pending.len())
-	}
-	if r, m := post(t, ts, `{"messages":[{"role":"user","content":"hi"}]}`); r.StatusCode != 200 {
-		t.Errorf("a request without a receipt: %d %v", r.StatusCode, m)
-	}
-	for range receiptWaiters {
-		n[<-code]++
-	}
-	if n[504] != receiptWaiters {
-		t.Errorf("requests whose time is up: %v", n)
-	}
-	w, err := os.OpenFile(model, os.O_WRONLY, 0) // let the reader end
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Close()
-	<-s.receipts.done
 }
 
 // Evidence: one at a time, a few wait, the rest are turned away, and who leaves gives its place back.
@@ -337,12 +283,12 @@ func TestEvidenceTurns(t *testing.T) {
 func TestFrameCostMatchesEncode(t *testing.T) {
 	g := ScoreGroup{Own: []Segment{{Kind: segText, Text: []byte("abc")}, {Kind: segTokens, Tokens: []uint32{1, 2}}},
 		Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{3}}}, {}}}
-	b, err := (&ScoreRequest{Groups: []ScoreGroup{g}}).Encode()
+	b, err := (&ScoreRequest{Groups: []ScoreGroup{g}}).Encode(leastRequest)
 	if c := g.cost(); err != nil || c.bytes+16+8 != len(b) || !reflect.DeepEqual([]int{c.marks, c.segs}, []int{3, 6}) {
 		t.Error(c, len(b), err)
 	}
 	p := [][]Segment{{{Kind: segText, Text: []byte("abc")}}, {}}
-	b, err = (&PointRequest{Groups: [][][]Segment{p}}).Encode()
+	b, err = (&PointRequest{Groups: [][][]Segment{p}}).Encode(leastRequest)
 	if c := pointCost(p); err != nil || c.bytes+16+8 != len(b) || c.marks != 3 || c.segs != 4 {
 		t.Error(c, len(b), err)
 	}

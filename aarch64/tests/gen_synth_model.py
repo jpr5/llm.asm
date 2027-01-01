@@ -388,6 +388,14 @@ def q4k_matrix(rng, M, K, scale):
     return np.concatenate([pack_q4_codes(c), hdr.reshape(M, nsb * 16)], axis=1).tobytes()
 
 
+def write_whole(path, out):
+    """The file appears all at once: another make may write it again while an engine reads it."""
+    tmp = "%s.%d" % (path, os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(out)
+    os.replace(tmp, path)
+
+
 def write_q4_model(path, name, tok_blob, seed):
     """One of Q4_MODELS: .asmbin v3, fp16 scales."""
     shape, qtype, mask, q4_embed = Q4_MODELS[name]
@@ -446,8 +454,7 @@ def write_q4_model(path, name, tok_blob, seed):
                       HT_MASK, flags, off_tok, off_emb, off_layers, stride, off_fn, fsize, mask, b"\x00" * 12)
     assert len(hdr) == HEADER_SIZE
     out[0:HEADER_SIZE] = hdr
-    with open(path, "wb") as f:
-        f.write(out)
+    write_whole(path, out)
     return dict(file=os.path.basename(path), shape=shape, version=3, bytes=len(out),
                 q4_type=qtype, q4_mask=mask, q4_embed=int(q4_embed),
                 sha256=hashlib.sha256(out).hexdigest(), **{k: v for k, v in sh.items()})
@@ -497,8 +504,7 @@ def write_model(path, shape, fp16, tok_blob, seed):
                       HT_MASK, flags, off_tok, off_emb, off_layers, stride, off_fn, fsize, b"\x00" * 16)
     assert len(hdr) == HEADER_SIZE
     out[0:HEADER_SIZE] = hdr
-    with open(path, "wb") as f:
-        f.write(out)
+    write_whole(path, out)
     return dict(file=os.path.basename(path), shape=shape, version=2 if fp16 else 1, bytes=len(out),
                 sha256=hashlib.sha256(out).hexdigest(), **{k: v for k, v in sh.items()})
 
@@ -804,8 +810,7 @@ def write_model_v3(path, shape, fp16, tok_blob, seed, qtypes_of=None):
                                                   "user", "assistant", "nl", "nl2", "argmax_limit")))
     hdr += b"\x00" * (HEADER_SIZE_V3 - len(hdr))
     out[0:HEADER_SIZE_V3] = hdr
-    with open(path, "wb") as f:
-        f.write(out)
+    write_whole(path, out)
     return dict(file=os.path.basename(path), shape=shape, version=3, fp16=fp16, bytes=len(out),
                 sha256=hashlib.sha256(out).hexdigest(), ids=ids, layers=L, q40=bool(qtypes_of), **sh)
 
@@ -941,7 +946,7 @@ def main():
     s3v2 = os.path.join(args.out, "synth-s3-v2.asmbin")
     if os.path.exists(s3v2):
         # same model with max_seq 8448 (header offset 36): room for more than
-        # MAX_GEN_TOKENS generated tokens (e2e case long-n-above-gen-buffer)
+        # 8192 generated tokens (e2e case long-n-above-gen-buffer)
         with open(s3v2, "rb") as f:
             b = bytearray(f.read())
         struct.pack_into("<I", b, 36, 8448)

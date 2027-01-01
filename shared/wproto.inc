@@ -8,8 +8,6 @@
 %define SYS_ppoll           271
 %define W_VERSION           1
 %define W_MAX_PAYLOAD       65536       ; a frame the engine sends (HIDDEN)
-%define W_MAX_REQUEST       1048576     ; a frame the engine reads
-%define W_MAX_SEGMENTS      4096
 %define W_REQ_FIXED         32          ; fixed part of a GENERATE payload
 %define WT_GENERATE         0x01        ; front end -> engine
 %define WT_CANCEL           0x02

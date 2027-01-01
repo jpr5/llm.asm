@@ -465,8 +465,8 @@ def build_matrix():
     add("s1v2-n1", ["-m", s1b, "-n", "1", "-t", "1", "--print-tokens"])
     add("s2v1-n2", ["-m", s2, "-n", "2", "-t", "1", "--print-tokens"])
     add("s1v1-n-huge-stops-at-ctx", ["-m", s1, "-c", "96", "-n", "100000", "-t", "2", "--print-tokens"])
-    # -n is clamped to the generated-token buffer (MAX_GEN_TOKENS = 8192): the
-    # context (8448) would allow 8192 + 256 tokens. Recording this case under
+    # an answer of more than 8,192 tokens, where the context (8448) has room for
+    # them. Recording this case under
     # qemu-x86_64 takes ~25 minutes; use a large E2E_TIMEOUT there.
     add("long-n-above-gen-buffer", ["-m", LONG_MODEL, "-c", "8448", "-p", "Hi", "-n", "8193", "-t", "2"],
         timeout_scale=4, slow=True)

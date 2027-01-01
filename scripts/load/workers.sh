@@ -1,11 +1,11 @@
 #!/bin/bash
 # workers.sh -- the server with 1 to N engine workers on one arm64 machine:
-# total throughput and per-request latency for each WORKERS value. The
+# total throughput and per-request latency for each TIE_WORKERS value. The
 # server and its engines get SERVER_CPUS, the load generator LG_CPUS.
 #
 #   WORK=, MODEL=, SERVER_NEW=, LOADGEN=, ENGINE=  as in run.sh
 #   SERVER_CPUS=   default 0-11; LG_CPUS= default 12-15
-#   WORKER_SETS=   "WORKERS[:THREADS] ..." (default "1 2 3 4 6 12")
+#   WORKER_SETS=   "TIE_WORKERS[:TIE_THREADS] ..." (default "1 2 3 4 6 12")
 #   STEP=          seconds per measurement (default 60)
 set -uo pipefail
 : "${WORK:=/var/tmp/load}" "${STEP:=60}" "${SERVER_CPUS:=0-11}" "${LG_CPUS:=12-15}" "${WORKER_SETS:=1 2 3 4 6 12}"
@@ -22,10 +22,11 @@ start_server() { # rest: env assignments
 	if curl -s -o /dev/null 127.0.0.1:8080/healthz 2>/dev/null; then
 		echo "port 8080 still answers: refusing to start a second server" >&2; exit 1
 	fi
-	env "$@" NO_API_KEY=1 LISTEN=127.0.0.1:8080 ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json QUEUE_SIZE=64 \
+	env "$@" TIE_NO_API_KEY=1 TIE_LISTEN=127.0.0.1:8080 TIE_ENGINE_PATH="$ENGINE" TIE_MODEL_PATH="$MODEL" TIE_LOG_FORMAT=json TIE_QUEUE_SIZE=64 \
 		taskset -c "$SERVER_CPUS" "$SERVER_NEW" > "$OUT/server-$TAG.log" 2>&1 &
 	SPID=$!
-	for i in $(seq 1 900); do
+	local end; end=$(($(date +%s) + 180))
+	while [ "$(date +%s)" -lt $end ]; do
 		if [ "$W" = 1 ]; then
 			curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:8080/readyz 2>/dev/null | grep -q 200 && break
 		else
@@ -49,7 +50,7 @@ for set in $WORKER_SETS; do
 	W=${set%%:*}; T=""; [ "$set" != "$W" ] && T=${set#*:}
 	TAG="w$W${T:+t$T}"
 	say "workers $W ${T:+threads $T}"
-	if [ -n "$T" ]; then start_server WORKERS=$W THREADS=$T; else start_server WORKERS=$W; fi
+	if [ -n "$T" ]; then start_server TIE_WORKERS=$W TIE_THREADS=$T; else start_server TIE_WORKERS=$W; fi
 	grep -h '"msg":"worker"' "$OUT/server-$TAG.log" | sed 's/^/# /' >> "$R"
 	for c in $(printf '%s\n' 1 $W $((2 * W)) | sort -un); do
 		line=$(lg -mode chat -c $c -d ${STEP}s -max-tokens 64 -probe 0 | tail -1)

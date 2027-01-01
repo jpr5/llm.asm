@@ -62,6 +62,9 @@ def same(what, x, y):
     return True
 
 
+AMX = "amx_int8" in open("/proc/cpuinfo").read()     # (reads Q4_K chunks with inputs of its own: docs/USAGE.md)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="build/asm-llm")
@@ -79,10 +82,11 @@ def main():
         for pn, p in PROMPTS.items():
             base = ["-p", p, "--raw", "-n", "12", "--print-tokens"]
             tag = "%s/%s" % (name, pn)
-            ref = run(a, m, ["--fast-native", "-t", "2"] + base)
+            dflt = run(a, m, ["--fast-native", "-t", "2"] + base)
+            vnni = run(a, m, ["--fast-native", "-t", "2", "--kernel", "vnni"] + base) if AMX else dflt
             for extra in (["-t", "1"], ["-t", "3"], ["-t", "2", "--kernel", "vnni"],
                           ["-t", "2", "--kernel", "avx2"]):
-                r = run(a, m, ["--fast-native"] + extra + base)
+                r, ref = run(a, m, ["--fast-native"] + extra + base), vnni if "--kernel" in extra else dflt
                 same(tag + ": %s stdout" % " ".join(extra), r[0], ref[0])
                 same(tag + ": %s logits" % " ".join(extra), r[1], ref[1])
                 same(tag + ": %s tokens" % " ".join(extra), r[2], ref[2])
@@ -91,7 +95,7 @@ def main():
                  run(a, m, ["--fast-native", "-t", "1"] + da)[1], run(a, m, ["--fast-native", "-t", "3"] + da)[1])
             if not q6:
                 fp = run(a, m, ["--fast-prompt", "-t", "2"] + base)
-                same(tag + ": no Q6_K matrix: --fast-prompt's bytes", (ref[0], ref[1], ref[2]), fp)
+                same(tag + ": no Q6_K matrix: --fast-prompt's bytes", (dflt[0], dflt[1], dflt[2]), fp)
             n += 1
         chat = b"what is two plus two\nand three more\n"
         cbase = ["--chat", "-n", "10", "-c", "400"]

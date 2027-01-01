@@ -20,9 +20,17 @@ import (
 	"os"
 
 	"llm-asm/server/internal/modelcrc"
+	"llm-asm/server/internal/stdout"
 )
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() {
+	code := run(os.Args[1:], stdout.Std, os.Stderr)
+	if err := stdout.Missing(); err != nil && code == 0 {
+		fmt.Fprintln(os.Stderr, "tie-crc:", err)
+		code = 1
+	}
+	os.Exit(code)
+}
 
 func run(args []string, out, errw io.Writer) int {
 	usage := func() int {

@@ -13,6 +13,7 @@ KERNEL_ELF="${1:?usage: mkiso.sh <asm-llm-os.elf> <model.asmbin> <out.iso> [cmdl
 MODEL_BIN="${2:?missing model.asmbin}"
 OUT_ISO="${3:?missing output .iso path}"
 CMDLINE="${4:-}"
+case $CMDLINE in *[$'\n\r{}']*) echo "error: the command line is one line of grub.cfg, without { or }" >&2; exit 1 ;; esac
 # Optional second GRUB entry (e.g. KERNEL2=build/asm-llm-os-qwen35.elf MODEL2=models/qwen35-2b-q8_0-v3.asmbin): shows a 5 s menu.
 KERNEL2="${KERNEL2:-}"
 MODEL2="${MODEL2:-}"

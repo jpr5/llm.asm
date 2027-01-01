@@ -11,6 +11,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/stdout"
 	"math"
 	"os"
 	"os/exec"
@@ -150,10 +152,10 @@ func ownBuild() string {
 	return ""
 }
 
-// findEngine: --engine, TIE_ENGINE, the release image's /asm-llm, the engine made in the same
+// findEngine: --engine, TIE_ENGINE_PATH, the release image's /asm-llm, the engine made in the same
 // checkout as this tie, asm-llm on PATH, else the engine that this release published.
 func findEngine(given, partsFile, work string) (*chipEngine, error) {
-	for _, p := range []string{given, os.Getenv("TIE_ENGINE")} {
+	for _, p := range []string{given, settings.Get("TIE_ENGINE_PATH")} {
 		if p != "" {
 			if !executable(p) {
 				return nil, fmt.Errorf("%s: not an executable engine", p)
@@ -387,7 +389,7 @@ func (e *chipEngine) version() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, c := os.Getenv("VERSION"), commit
+	v, c := settings.Get("TIE_VERSION"), commit
 	if e.release != nil {
 		v, c = e.release.Version, e.release.Revision
 	} else if b, ok := debug.ReadBuildInfo(); ok && c == "" {
@@ -568,7 +570,7 @@ func (a *chipBench) run(e *chipEngine, line string) error {
 		w("None: no forced combination beats the engine's pick by 5%% or more (in every round, or by more than " +
 			"the rounds' spread) without losing over 2%% elsewhere.")
 	}
-	fmt.Println(strings.Join(out, "\n"))
+	stdout.Println(strings.Join(out, "\n"))
 	return nil
 }
 
@@ -609,7 +611,7 @@ func cmdChip(args []string) (bool, error) {
 	for _, n := range []string{"t", "threads"} {
 		fs.StringVar(&t, n, "", "thread counts, one or more (default: 4, or fewer if the CPU has fewer, and all)")
 	}
-	engine := oneOf(fs, "engine", "the asm-llm binary (default: TIE_ENGINE, /asm-llm, the one made beside a tie in build/, asm-llm on PATH, the release's)")
+	engine := oneOf(fs, "engine", "the asm-llm binary (default: TIE_ENGINE_PATH, /asm-llm, the one made beside a tie in build/, asm-llm on PATH, the release's)")
 	parts := oneOf(fs, "parts", "take the release's engine from this list (scripts/dist/parts.py)")
 	fs.IntVar(&a.cpus, "cpus", 0, "")
 	// -t takes every number that follows it
@@ -669,7 +671,7 @@ func cmdChip(args []string) (bool, error) {
 		return false, fmt.Errorf("the engine gave no cpu line (exit %d): %s", rc, string(r[max(0, len(r)-400):]))
 	}
 	if !*bench {
-		fmt.Println(line)
+		stdout.Println(line)
 		return true, nil
 	}
 	err = a.run(e, line)

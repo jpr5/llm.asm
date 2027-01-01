@@ -38,7 +38,7 @@ var SeenOnAzure = []SeenMeasurement{
 // firmware, so expect new values. Add one only from a machine of our own.
 var SeenOnGoogle = []SeenMeasurement{
 	{attest.PlatformTDX, "8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5",
-		"us-central1-a, c3-standard-4", "December 22, 2026"},
+		"us-central1-a, c3-standard-4 and a3-highgpu-1g", "December 22 to 29, 2026"},
 }
 
 // SeenOnAWS is the same list for AWS's guest firmware on SEV-SNP, with its own
@@ -48,7 +48,7 @@ var SeenOnGoogle = []SeenMeasurement{
 // calculate the value from it. Add one only from a machine of our own.
 var SeenOnAWS = []SeenMeasurement{
 	{"sev-snp", "7a89cceaaba0bbdddc4f775acca3ef15d1f9bf8abccdc6115cfad7fb8eae113df3ee0bb50efa34db9c53ae065b1dc766",
-		"us-east-2, c6a.large and m6a.large (2 vCPUs)", "December 8 to 24, 2026"},
+		"us-east-2, c6a.large and m6a.large (2 vCPUs)", "December 8 to 29, 2026"},
 }
 
 // SeenDrivers is the same list for PCR 2 of Azure's vTPM: the drivers that the

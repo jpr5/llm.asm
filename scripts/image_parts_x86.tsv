@@ -1,0 +1,28 @@
+# What a no-OS CPU image for x86-64 can do without, by part, as image_parts.tsv says for ARM64: scripts/image_parts.py reads
+# this and a row's model file. A name: a function that everything else of the part is reached through. A call to it ends
+# in tie_absent; the linker then drops what only it needed (scripts/nasm_split.py).
+# Kernels that the CPU decides about (AVX2, AVX-512, AMX) are in no part: every image runs on every machine.
+#
+# part	when a row needs it	names
+moe	expert_count above 0	moe_ffn moe_chunk
+nemoe	nemotron_h_moe	nme_save nme_tail nme_chunk
+gemma	gemma4 muse-glimmer	gemma_forward gemma_chunk gg_header_gm gg_walk_gm gg_gm_ranks gg_alias_mu
+gptoss	gpt-oss	gptoss_forward gptoss_chunk
+experts4	gpt-oss deepseek41	go_emb gg_header_go gg_walk_go
+deepseek	deepseek41	ds_forward ds_chunk ds_setup ds_places gg_ds_key gg_alias_ds gg_ds_shape gg_ds_after gg_ds_layer gg_ds_publish ds_ahead ds_window
+ngrams	qwen4exp deepseek41	la_table ple_open ple_own ple_rows ple_warm heap_sift ple_ahead ple_addrs ple_host
+inkling	inkling2_loop	inkling_forward inkling_chunk ik_relbias gg_header_ik gg_walk_ik
+qwen4	qwen4exp	q4_setup q4_need qwen4_forward q4_pj_rows gg_q4_check gg_alias_q4 gg_walk_q4 ple_warm q4_mtp_in q4_mtp_mix q4_mtp_outs q4_window q4_ahead
+qwen35	qwen35 qwen35moe qwen3next qwen4exp	deltanet_layer deltanet_heads_range dn_chunk_range
+heads	qwen3moe qwen35 qwen35moe qwen3next qwen4exp gemma4 muse-glimmer	gah_run gah_scy_0 gah_scy_1 gah_scz_1_0 gah_scz_1_1 gah_scz_2_0 gah_scz_2_1 gah_scz_4_0 gah_scz_4_1 gah_scz_6_0 gah_scz_6_1 gah_scz_8_0 gah_scz_8_1 gah_vy_0 gah_vy_1 gah_vz_1_0 gah_vz_1_1 gah_vz_2_0 gah_vz_2_1 gah_vz_4_0 gah_vz_4_1 gah_vz_6_0 gah_vz_6_1 gah_vz_8_0 gah_vz_8_1
+mamba	granitehybrid nemotron_h nemotron_h_moe	gh_setup gh_begin gh_mamba gh_chunk gg_header_gh gg_gh_layer gg_alias_nm gg_nm_remap gr_room_m2 gr_state_m2 gr_keep_m2 gr_verify_m2 gr_outs_m2 gr_back_m2 gr_kept_all_m2 gr_layer_m2 gr_lbegin_m2 gr_lend_m2 gr_saw_m2 gr_follow_m2 mtp_use_m2 mtp_input
+others	any but qwen3	arch_qk gg_walk_ext
+spm	tokenizer.ggml.model llama gemma4	gg_spm_post tok_spm
+mxfp4	tensor type MXFP4	mxf4_range mxf4_batch_range mxf4_range_xp gg_mxq_row
+nvfp4	tensor type NVFP4	nvf4_rows
+q4_0	tensor types Q1_0 Q2_0 Q4_0 Q4_1 Q5_0 Q5_1 IQ4_NL IQ4_XS IQ3_S IQ1_S IQ1_M IQ2_XXS IQ2_XS IQ2_S IQ3_XXS	matmul_q4_0_range matmul_q4_0_range_b dequant_row_q4_0 gg_q5_row gg_q20_row gg_q10_row gg_q40_row gg_q40g_row gg_q5p_row gg_iq_dec
+cli	never: the engine's command line, for Linux	go_emit read_stdin_line write_tok_csv_stderr write_f64_2dp
+split	never: a model over several machines (--split), for Linux	sp_flag sp_parse sp_open sp_matmul sp_agree sp_least sp_fed sp_fed1 sp_fed_rows sp_send sp_recv sp_report go_split_ok split_none
+files	never: a model in several files or one beside it, for Linux	files_open files_close files_at files_front files_layer
+small	never: the small model that guesses for Gemma 4, in a file of its own (--mtp), for Linux	gmm_load gmm_at gmm_ready gmm_saw gmm_room gmm_few gmm_catch gmm_guess gmm_wipe
+draft	never: the server's drafting frames, which the images don't send	run_spec

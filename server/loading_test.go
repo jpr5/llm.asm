@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -8,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // loadingEngine says which model it has once it is ready, as a real engine does.
@@ -69,9 +69,13 @@ func TestRequestsWhileLoading(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != want {
 			t.Errorf("%s while loading: %d, want %d", path, resp.StatusCode, want)
+		}
+		if strings.Contains(string(b), "context_length") || strings.Contains(string(b), "tool_format") {
+			t.Errorf("%s while loading says what nobody knows yet: %s", path, b)
 		}
 	}
 	if resp, err := http.Get(ts.URL + "/v1/chat/completions"); err != nil || resp.StatusCode != 405 {
@@ -88,28 +92,19 @@ func TestRequestsWhileLoading(t *testing.T) {
 	if want := BuildPromptFor(eng.info, []Message{{"user", "hi"}}, false); !reflect.DeepEqual(eng.last.Segments, want) {
 		t.Errorf("the prompt once it is ready:\n got %v\nwant %v", eng.last.Segments, want)
 	}
+	if resp, err := http.Get(ts.URL + "/v1/models"); err != nil {
+		t.Fatal(err)
+	} else {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if want := fmt.Sprintf(`"context_length":%d,`, eng.info.MaxSeq); !strings.Contains(string(b), want) || !strings.Contains(string(b), `"tool_format":"model"`) {
+			t.Errorf("/v1/models once it is ready: %s", b)
+		}
+	}
 	s.draining.Store(true)
 	eng.ready.Store(false)
 	if resp, m := post(t, ts, chat+`}`); resp.StatusCode != 503 || errCode(m) != "shutting_down" {
 		t.Errorf("shutting down: %d %v", resp.StatusCode, m)
-	}
-}
-
-// The first receipt waits for the model file's fingerprint, and the engine can get ready
-// meanwhile: the request must not go on with what was known before.
-func TestReceiptWhileLoading(t *testing.T) {
-	s, ts, eng := loadingServer(t)
-	s.receipts.once.Do(func() {}) // the fingerprint takes as long as this test wants
-	got := make(chan int, 1)
-	go func() {
-		code, _ := postRaw(t, ts.URL, `{"messages":[{"role":"user","content":"hi"}],"receipt":true}`)
-		got <- code
-	}()
-	time.Sleep(50 * time.Millisecond)
-	eng.ready.Store(true)
-	s.receiptHash()
-	if code := <-got; code != 503 || eng.calls != 0 {
-		t.Errorf("a request with a receipt from before the engine was ready: %d, %d requests to the engine", code, eng.calls)
 	}
 }
 

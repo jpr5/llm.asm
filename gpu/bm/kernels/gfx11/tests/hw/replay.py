@@ -15,6 +15,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import casefile  # noqa: E402
 import emu  # noqa: E402
 import kcase  # noqa: E402
 
@@ -73,28 +74,9 @@ def decode(ib):
 
 
 def parse_case(path):
-    d = open(path, "rb").read()
-    magic, nl, nb, nlen, _ = struct.unpack_from("<8sIIII", d, 0)
-    assert magic == b"G11CASE2"
-    name = d[24:24 + nlen].decode()
-    p = (24 + nlen + 7) & ~7
-    for _ in range(nl):
-        kd, gx, gy, gz, blk, lds, kb, nr = struct.unpack_from("<8I", d, p)
-        p += 32
-        p = (p + kb + 7) & ~7
-        p = (p + 8 * nr + 7) & ~7
-    bufs = []
-    for _ in range(nb):
-        flags, fill, n = struct.unpack_from("<IIQ", d, p)
-        p += 16
-        if flags & 1:
-            p = (p + n + 7) & ~7
-        exp = None
-        if flags & 2:
-            exp = np.frombuffer(d, dtype=np.uint8, count=n, offset=p).copy()
-            p = (p + n + 7) & ~7
-        bufs.append((n, exp))
-    return name, bufs
+    with open(path, "rb") as f:
+        name, _, bufs = casefile.read(f.read())
+    return name, [(b["n"], None if b["exp"] is None else np.frombuffer(b["exp"], np.uint8)) for b in bufs]
 
 
 def main():
@@ -104,7 +86,7 @@ def main():
     allocs = []
     pending = []
     case_i = 0
-    fails = 0
+    fails = compared = 0
     image_va = None
     for r in read_trace(trace):
         if r[0] == "A":
@@ -127,10 +109,11 @@ def main():
         try:
             for pgm, karg, grid, blk, lds, rsrc2 in decode(ib):
                 e.launch_raw(pgm - image_va, karg, grid, blk, lds, rsrc2)
-            bad = []
+            bad, some = [], False
             for (n, exp), a in zip(cbufs, bufaddrs):
                 if exp is None:
                     continue
+                some = True
                 got = mem.read(a, n)
                 if not np.array_equal(got, exp):
                     k = int(np.nonzero(got != exp)[0][0])
@@ -140,11 +123,12 @@ def main():
         if bad:
             fails += 1
             print("[FAIL] %s: %s" % (name, "; ".join(bad)))
-        else:
-            print("[PASS] %s (the IB: %d dwords, %d launches)" % (name, len(ib), len(decode(ib))))
+        else:                           # (a case with a tolerance has no bytes in its file)
+            compared += some
+            print("[%s] %s (the IB: %d dwords, %d launches)" % ("PASS" if some else "ran, nothing compared", name, len(ib), len(decode(ib))))
         case_i += 1
-    print("replay: %d cases, %d failed" % (case_i, fails))
-    sys.exit(1 if fails or case_i != len(names) else 0)
+    print("replay: %d cases, %d failed, %d with bytes to compare" % (case_i, fails, compared))
+    sys.exit(1 if fails or case_i != len(names) or not compared else 0)
 
 
 if __name__ == "__main__":

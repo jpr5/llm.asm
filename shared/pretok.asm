@@ -35,6 +35,16 @@
 ; g_tok_gpt2 = 2 (tokenizer.ggml.pre granite-docling: Granite 4.2) GPT-2's
 ; expression alone, numbers as runs ( ?\p{N}+) like the letters.
 ;
+; With g_tok_gpt2 = 3 (tokenizer.ggml.pre joyai-llm: DeepSeek V4.1) every \p{N}{1,3} alone, then
+; every run of Chinese characters and kana ([U+4E00-U+9FA5 U+3040-U+30FF]+), then this expression on
+; the text between them (the splits of the model's tokenizer.json):
+;
+;   [!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+ | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
+;   | ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+;
+; Characters that no alternative takes (controls, unassigned ones) are a piece together, as far
+; as they go: what lies between two matches is a piece for the reference too.
+;
 ; With g_tok_gpt4o set (GGUF tokenizer.ggml.pre gpt-4o: Phi-4-mini) the
 ; expression is the gpt-4o one (o200k), as aarch64/pretok.s matches it:
 ;
@@ -58,6 +68,8 @@ default rel
 %define G_UPPER     5                   ; pt_class4 (gpt-4o): \p{Lu} \p{Lt}; C_LETTER is then
 %define G_LOWER     6                   ; \p{Lm} \p{Lo} only (letters of both cases)
 %define G_MARK      7                   ; \p{M}
+%define G_CJK       9                   ; pt_class5: a Chinese character or kana that the split before takes
+%define G_PUNCT     8                   ; pt_class5 (DeepSeek V4.1): \p{P} \p{S}; the marks are C_LETTER
 
 section .text
 
@@ -448,6 +460,21 @@ pretok_next:
     sub     rax, rbx
     cmp     r14, rbp
     jae     .ret
+%ifndef QWEN35
+    cmp     qword [rel g_tok_gpt2], 3   ; (DeepSeek V4.1: a number or a Chinese character ends
+    jne     .space_two                  ; the text)
+    push    rax
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class5
+    mov     rdx, rax
+    pop     rax
+    cmp     rdx, C_NUMBER
+    je      .ret
+    cmp     rdx, G_CJK
+    je      .ret
+.space_two:
+%endif
     cmp     r12, rbx
     je      .ret
     mov     rax, r12
@@ -464,6 +491,8 @@ pretok_next:
 %ifndef QWEN35
     ; ---- smollm / refact: \p{N} alone, else GPT-2's expression up to the next \p{N} ----
 .gpt2:
+    cmp     qword [rel g_tok_gpt2], 3
+    je      .v3
     mov     rdi, rbx
     mov     rsi, rbp
     call    pt_class
@@ -577,6 +606,104 @@ pretok_next:
     sub     rax, rbx
     jmp     .ret
 .gs_all:
+    mov     rax, r14
+    sub     rax, rbx
+    jmp     .ret
+
+    ; ---- joyai-llm (DeepSeek V4.1): \p{N}{1,3}, a run of G_CJK, else the alternatives in order ----
+.v3:
+    mov     rdi, rbx
+    mov     rsi, rbp
+    call    pt_class5
+    mov     r12, rax                    ; class of the first character
+    mov     r13, rdx                    ; its bytes
+    cmp     r12, C_NUMBER               ; (g_tok_num3 is set)
+    je      .number
+    mov     r14, rbx
+    mov     r15, r12                    ; (the class that a run is of)
+    cmp     r12, C_LETTER
+    je      .v3_word
+    cmp     r12, G_CJK
+    je      .v3_word
+    mov     r15d, C_LETTER
+    cmp     r12, C_NL
+    je      .space
+    cmp     r12, G_PUNCT
+    jne     .v3_lead
+    ; [!-~][A-Za-z]+, else [\p{P}\p{S}]+[\r\n]*
+    cmp     r13, 1
+    jne     .v3_punct
+    lea     rax, [rbx + 1]
+.v3_az:
+    cmp     rax, rbp
+    jae     .v3_az_end
+    movzx   ecx, byte [rax]
+    or      ecx, 0x20
+    sub     ecx, 'a'
+    cmp     ecx, 25
+    ja      .v3_az_end
+    inc     rax
+    jmp     .v3_az
+.v3_az_end:
+    sub     rax, rbx
+    cmp     rax, 1
+    ja      .ret
+.v3_punct:                              ; from r14
+    cmp     r14, rbp
+    jae     .punct_nl
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class5
+    cmp     rax, G_PUNCT
+    jne     .punct_nl
+    add     r14, rdx
+    jmp     .v3_punct
+.v3_lead:                               ; whitespace, or a character of no class: before a word?
+    lea     r14, [rbx + r13]
+    cmp     r14, rbp
+    jae     .v3_none
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class5
+    cmp     rax, C_LETTER
+    je      .v3_word
+    cmp     rax, G_PUNCT                ; a space before punctuation
+    jne     .v3_none
+    cmp     byte [rbx], ' '
+    je      .v3_punct
+.v3_none:
+    cmp     r12, C_SPACE
+    je      .space
+.v3_gap:                                ; no alternative: up to a character that begins one
+    cmp     r14, rbp
+    jae     .v3_end
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class5
+    test    rax, rax                    ; (C_OTHER)
+    jnz     .v3_end
+    lea     r12, [r14 + rdx]
+    cmp     r12, rbp
+    jae     .v3_gap_on
+    mov     rdi, r12
+    mov     rsi, rbp
+    call    pt_class5
+    cmp     rax, C_LETTER
+    je      .v3_end
+.v3_gap_on:
+    mov     r14, r12
+    jmp     .v3_gap
+.v3_word:                               ; the run of r15's class ([\p{L}\p{M}]+) from r14
+    cmp     r14, rbp
+    jae     .v3_end
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class5
+    cmp     rax, r15
+    jne     .v3_end
+    add     r14, rdx
+    jmp     .v3_word
+.v3_end:
     mov     rax, r14
     sub     rax, rbx
     jmp     .ret
@@ -715,6 +842,45 @@ pretok_next:
 ; pt_class4(rdi p, rsi end) -> rax = class (C_*, G_*), rdx = bytes: pt_class
 ; with letters split by case and the marks told apart. Clobbers rcx, r8-r11.
 ; ----------------------------------------------------------------------------
+pt_class5:                              ; pt_class, the marks with the letters, G_PUNCT told apart
+    call    pt_class
+    cmp     edx, 3
+    jne     .not_cjk
+    lea     ecx, [r9 - 0x3040]
+    cmp     ecx, 0x30FF - 0x3040
+    jbe     .cjk
+    lea     ecx, [r9 - 0x4E00]
+    cmp     ecx, 0x9FA5 - 0x4E00
+    ja      .not_cjk
+.cjk:
+    mov     eax, G_CJK
+    ret
+.not_cjk:
+    test    eax, eax                    ; (C_OTHER)
+    jnz     .ret
+    cmp     edx, 1
+    je      .byte
+    lea     r10, [rel uc_mark]
+    lea     r11, [rel uc_mark_end]
+    call    pt_in
+    mov     eax, C_LETTER
+    jc      .ret
+    lea     r10, [rel uc_punct]
+    lea     r11, [rel uc_punct_end]
+    call    pt_in
+    mov     eax, G_PUNCT
+    jc      .ret
+    xor     eax, eax
+.ret:
+    ret
+.byte:                                  ; ! to ~: what is no letter or digit there. (Any other: a
+    movzx   ecx, byte [rdi]             ; control, or no character)
+    sub     ecx, '!'
+    cmp     ecx, '~' - '!'
+    mov     ecx, G_PUNCT
+    cmovbe  eax, ecx
+    ret
+
 pg_word:
     push    r12
     push    r13
@@ -846,4 +1012,15 @@ pt_nomarks:     dq 0                    ; 1 = marks are no letters (a qwen3next 
 
 section .rodata
 
+%macro UC_NOTE 0-*
+%endmacro
+%macro UC_ALIGN 0
+    align 4
+%endmacro
+%macro UC_RANGES 1-*
+%rep %0
+    dd      %1
+%rotate 1
+%endrep
+%endmacro
 %include "unicode.inc"

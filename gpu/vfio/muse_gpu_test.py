@@ -70,7 +70,7 @@ def main():
                 want = "exact mode was asked for" if mode == "--exact" and why != ALONE else why
                 check("%s: does not start" % what, r.returncode == REFUSED and want in last, "%d: %s" % (r.returncode, last[:240]))
                 if a.server:
-                    env = dict(base, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=model, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(base, TIE_LISTEN="127.0.0.1:0", TIE_NO_API_KEY="1", TIE_MODEL_PATH=model, TIE_ENGINE_PATH=prog, TIE_ENGINE_ARGS=mode, TIE_CTX_LEN="auto", TIE_SLOTS="1", TIE_WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     check("%s: the server stops" % what, r.returncode == 1 and "restarting" not in r.stderr, "%d" % r.returncode)
     print("muse_gpu_test: %s" % ("%d FAILED" % bad if bad else "ok"))

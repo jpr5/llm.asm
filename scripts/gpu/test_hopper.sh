@@ -21,4 +21,8 @@ python3 tests/exact/gpu/test_packregs.py build/gpu/ops_sm90/tieops
 sh scripts/gpu/trace/link.sh gpu90 build/tie-gpu90
 sh scripts/gpu/trace/link120.sh ops90 build/tieops90
 python3 scripts/gpu/check_container.py --program build/gpu/vfio/nvidia-linux/tie-gpu && { echo "check_container.py takes a program with Hopper's kernels" >&2; exit 1; }
-exec python3 gpu/vfio/hopper_test.py
+python3 gpu/vfio/hopper_test.py
+# a build that takes the card without the switch (BM_FAMFLAGS=-DHOPPER_START)
+nasm -f elf64 -DWITH_SM90 -DHOPPER_START -Ibuild/gpu/ops-src/00-engine/kernels/sm86/dense/ -Igpu/bm/ gpu/bm/linux/family.asm -o build/family90-start.o
+FAMILY_OBJ=build/family90-start.o sh scripts/gpu/trace/link.sh gpu90 build/tie-gpu90-start
+exec python3 gpu/vfio/hopper_test.py --starts build/tie-gpu90-start

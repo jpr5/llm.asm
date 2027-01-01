@@ -69,6 +69,7 @@ import arch_ref  # noqa: E402
 import gemma_test as gm  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
 import gptoss_test as go  # noqa: E402
+import recorded  # noqa: E402
 from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_K, T_Q6_K, T_Q8_0, U32, kv,  # noqa: E402
                       q4k_tensor, q6k_tensor, q8_tensor, s)
 
@@ -318,14 +319,16 @@ def main():
     def want(c):
         return only is None or c in only
 
-    def agree(res, what):
-        """The exact binaries' results are the same, and so are the --fast-native ones'."""
-        for tag, names in (("exact", [k for k in res if not k.startswith("fast")]),
-                           ("fast-native", [k for k in res if k.startswith("fastn")])):
-            if len(names) > 1:
-                bad = [k for k in names if res[k] != res[names[0]]]
-                check(not bad, "%s %s: %s" % (tag, what, "%s differ from %s" % (bad, names[0]) if bad else
-                                              ", ".join(names) + " byte-identical"))
+    def agree(res, what, key):
+        """The exact binaries' results are the same, and the --fast-native ones' are the recorded ones, on either CPU."""
+        names = [k for k in res if not k.startswith("fast")]
+        if len(names) > 1:
+            bad = [k for k in names if res[k] != res[names[0]]]
+            check(not bad, "exact %s: %s" % (what, "%s differ from %s" % (bad, names[0]) if bad else ", ".join(names) + " byte-identical"))
+        for k in res:
+            if k.startswith("fastn"):
+                bad = recorded.held("muse fast-native " + what, files[key], repr(res[k]).encode())
+                check(not bad, "fast-native %s: %s %s" % (what, k, bad or "as recorded"))
 
     for key in [k for k in ("mu", "mu-v") if k in files]:
         g = G(files[key])
@@ -366,7 +369,7 @@ def main():
                     lg, _, _ = gm.engine_logits(eng, files[key], ids, os.path.join(a.out, "lg.f32"))
                     got[name] = lg.tobytes()
                     fails += not gm.compare("logits %s %s n=%d" % (name, key, n), ref, refnq, lg, go.VOCAB)
-                agree(got, "logits %s n=%d" % (key, n))
+                agree(got, "logits %s n=%d" % (key, n), key)
     if want("same"):
         ids = [go.SPECIAL_AT] + list(range(300, 340))
         res = {}
@@ -376,7 +379,7 @@ def main():
             runs = [(lg.tobytes(), so) for lg, so, _ in runs]
             check(runs[0] == runs[1], "same %s: 1 and 3 threads" % name)
             res[name] = runs[0]
-        agree(res, "8 tokens after 41")
+        agree(res, "8 tokens after 41", "mu")
     if want("chunk"):
         # the prompt in chunks (1 and 3 threads) against one token at a time. A fast build reads Q4_K rows
         # in a chunk with its own arithmetic: there its chunks need only agree with each other.
@@ -397,7 +400,7 @@ def main():
                     check(isinstance(runs[0], tuple) and all(r == runs[0] for r in runs[:last]),
                           "chunk %s %s n=%d" % (name, key, n))
                     res[name] = runs[0]
-                agree(res, "chunk %s n=%d" % (key, n))
+                agree(res, "chunk %s n=%d" % (key, n), key)
     if want("refuse"):
         for tag, (kw, needle) in REFUSE.items():
             p = os.path.join(a.out, "bad.gguf")

@@ -25,15 +25,15 @@
         { "name": "http", "containerPort": 8080, "protocol": "tcp" }
       ],
       "environment": [
-        { "name": "THREADS", "value": "<THREADS>" },
-        { "name": "CTX_LEN", "value": "2048" },
-        { "name": "QUEUE_SIZE", "value": "4" },
-        { "name": "REQUEST_TIMEOUT", "value": "5m" },
-        { "name": "SHUTDOWN_TIMEOUT", "value": "25s" },
-        { "name": "LOG_FORMAT", "value": "json" }
+        { "name": "TIE_THREADS", "value": "<TIE_THREADS>" },
+        { "name": "TIE_CTX_LEN", "value": "2048" },
+        { "name": "TIE_QUEUE_SIZE", "value": "4" },
+        { "name": "TIE_REQUEST_TIMEOUT", "value": "5m" },
+        { "name": "TIE_SHUTDOWN_TIMEOUT", "value": "25s" },
+        { "name": "TIE_LOG_FORMAT", "value": "json" }
       ],
       "secrets": [
-        { "name": "API_KEY", "valueFrom": "<API_KEY_SECRET_ARN>" }
+        { "name": "TIE_API_KEY", "valueFrom": "<API_KEY_SECRET_ARN>" }
       ],
       "healthCheck": {
         "command": ["CMD", "/server", "-healthcheck"],

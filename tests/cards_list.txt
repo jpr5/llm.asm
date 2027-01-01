@@ -1,0 +1,5 @@
+# FILE | a part of the line | why it isn't a list of what has run on a card (cards_list_test.py)
+.github/workflows/nightly.yml | test-gpu-apart APART= | which kernels a job tests, on an emulator
+.github/workflows/nightly.yml | test-gpu-rare APART= | the same
+scripts/dist/pins/qwen3.8-27b-q4_k_m.tsv | downloaded by the GPU container | where the file comes from; the cards are said for people
+scripts/gpu/xemu/ways.py | the V100's kernels have macros of their own | how the packs are read

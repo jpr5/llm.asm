@@ -23,6 +23,7 @@ Usage:
                   --model qwen3-8b-q8_0.asmbin --out disk.img [--cmdline "..."]
 """
 import argparse
+import contextlib
 import math
 import os
 import stat
@@ -84,9 +85,9 @@ def main():
     if not (CLUSTER <= args.chunk_size <= FAT32_MAX_FILE):
         sys.exit(f"--chunk-size must be in [{CLUSTER}, {FAT32_MAX_FILE}]")
 
-    model_size = os.path.getsize(args.model)
-    with open(args.model, "rb") as f:
-        hdr = f.read(128)
+    model = open(args.model, "rb")  # (once: what is copied is the file whose header was read)
+    model_size = os.fstat(model.fileno()).st_size
+    hdr = model.read(128)
     if hdr[:4] != b"ASML":
         sys.exit(f"{args.model}: not an .asmbin (bad magic)")
     hdr_file_size = struct.unpack_from("<Q", hdr, 104)[0]
@@ -225,7 +226,7 @@ def main():
             if n.data is not None:
                 out.seek(dst); out.write(n.data)
                 continue
-            with open(n.src, "rb") as f:
+            with contextlib.nullcontext(model) if n.src == args.model else open(n.src, "rb") as f:
                 f.seek(n.offset)
                 left = n.size
                 while left:

@@ -119,26 +119,7 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     v_cvt_f32_u32       v(7), s(43)
     v_mul_f32           v(7), v(5), v(7)        ; fl(dmin m)
     v_sub_f32           v(6), v(6), v(7)        ; w
-    ; the float route: scale = fp16(fl(max |w| / 127))
-    v_and_b32           v(7), lit(0x7fffffff), v(6)
-    XQMAX               v(8), v(7), v(9), s(46), s(40), s(41)
-    v_readlane_b32      s(47), v(8), k(0)
-    v_mov_b32           v(8), s(47)
-    v_mov_b32           v(9), lit(0x42fe0000)
-    XDIV                v(10), v(8), v(9), v(11), v(12), v(13), v(14)
-    v_cvt_f16_f32       v(10), v(10)
-    v_and_b32           v(10), lit(0xffff), v(10)
-    v_mov_b32           v(29), v(10)            ; its fp16 bits
-    v_cvt_f32_f16       v(10), v(10)            ; scale
-    v_mov_b32           v(15), F_ONE
-    XDIV                v(16), v(15), v(10), v(11), v(12), v(13), v(14)
-    v_cmp_lt_f32_e64    VCC, k(0), v(10)
-    v_cndmask_b32       v(16), k(0), v(16)      ; fl(1 / scale), 0 for 0
-    v_mul_f32           v(17), v(6), v(16)
-    v_rndne_f32         v(17), v(17)
-    v_cvt_i32_f32       v(17), v(17)
-    v_med3_i32          v(17), v(17), s(44), s(45)
-    v_mov_b32           v(28), v(17)            ; the code
+    XWIDEN_F            6, 7, 28, 29, s(46), s(47), s(40), s(41), s(44), s(45)
     v_cvt_f32_i32       v(17), v(17)
     v_mul_f32           v(20), v(17), v(10)
     s_branch            .store
@@ -189,52 +170,7 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     v_lshl_or_b32       v(3), v(5), k(4), v(3)  ; code
     v_subrev_nc_u32     v(3), k(32), v(3)       ; code - 32
     v_mul_i32_i24       v(10), v(3), v(7)       ; v
-    v_sub_nc_u32        v(11), k(0), v(10)
-    v_max_i32           v(11), v(10), v(11)     ; |v|
-    ; m = max |v| over the block (integers: any order)
-    v_max_i32_dpp       v(12), v(11), v(11), DPP_ROW_XMASK(1)
-    v_max_i32_dpp       v(12), v(12), v(12), DPP_ROW_XMASK(2)
-    v_max_i32_dpp       v(12), v(12), v(12), DPP_ROW_XMASK(4)
-    v_max_i32_dpp       v(12), v(12), v(12), DPP_ROW_XMASK(8)
-    v_permlanex16_b32   v(13), v(12), s(40), s(41)
-    v_max_i32           v(12), v(12), v(13)     ; m
-    ; q8 = sign(v) ((2 |v| 127 + m) div 2m): a float quotient, then exact
-    v_mul_u32_u24       v(13), lit(254), v(11)
-    v_add_nc_u32        v(13), v(13), v(12)     ; numerator
-    v_lshlrev_b32       v(14), k(1), v(12)      ; 2m
-    v_max_u32           v(14), k(1), v(14)
-    v_cvt_f32_u32       v(15), v(13)
-    v_cvt_f32_u32       v(16), v(14)
-    v_rcp_f32           v(16), v(16)
-    s_waitcnt_depctr    DEPCTR_VA_VDST0
-    v_mul_f32           v(15), v(15), v(16)
-    v_cvt_u32_f32       v(15), v(15)            ; q, maybe one off
-    v_mul_u32_u24       v(16), v(15), v(14)
-    v_sub_nc_u32        v(17), v(13), v(16)     ; remainder (as signed)
-    v_cmp_gt_i32        k(0), v(17)
-    v_cndmask_b32_e64   v(18), k(0), km(1), VCC
-    v_add_nc_u32        v(15), v(15), v(18)     ; too big: one less
-    v_mul_u32_u24       v(16), v(15), v(14)
-    v_sub_nc_u32        v(17), v(13), v(16)
-    v_cmp_ge_u32        v(17), v(14)
-    v_cndmask_b32_e64   v(18), k(0), k(1), VCC
-    v_add_nc_u32        v(15), v(15), v(18)     ; too small: one more
-    v_sub_nc_u32        v(16), k(0), v(15)
-    v_cmp_gt_i32        k(0), v(10)
-    v_cndmask_b32       v(15), v(15), v(16)     ; sign(v)
-    ; scale = fp16(fl(fl(d m) / 127)), 0 when m = 0
-    v_cvt_f32_f16       v(9), v(9)
-    v_cvt_f32_u32       v(16), v(12)
-    v_mul_f32           v(16), v(9), v(16)
-    v_mov_b32           v(17), lit(0x42fe0000)
-    XDIV                v(18), v(16), v(17), v(19), v(20), v(21), v(22)
-    v_cvt_f16_f32       v(18), v(18)
-    v_and_b32           v(18), lit(0xffff), v(18)
-    v_cmp_eq_u32        k(0), v(12)
-    v_cndmask_b32_e64   v(18), v(18), k(0), VCC
-    v_cndmask_b32_e64   v(15), v(15), k(0), VCC
-    v_mov_b32           v(29), v(18)
-    v_mov_b32           v(28), v(15)
+    XWIDEN_I            9, 28, 29, s(40), s(41)
     v_cvt_f32_f16       v(18), v(18)
     v_cvt_f32_i32       v(15), v(15)
     v_mul_f32           v(20), v(15), v(18)

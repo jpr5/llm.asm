@@ -1,0 +1,90 @@
+{
+ "family": "qwen35",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "ornith-ai/Ornith-1.5-9B-GGUF",
+  "revision": "abdd624b12ebf020b767fff532ff44fe552b28c3",
+  "file": "Ornith-1.5-9B-Q4_K_M.gguf",
+  "bytes": 5780090816,
+  "sha256": "70c112196e0b7023803c9762752e46d29e612a92c83f995bc3ba1ceb07e8fab6"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 24,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "435594adc3f704227aba5d9c10f475fef5fc84eba7eec057cf0f865ca56e5f4b",
+   "logprobs_sha256": "92edfeccd37e1a7c6aa219730b22be3f857b6ad4146ad97300a8fdf0b2f7e4ce",
+   "output": [760, 6511, 314, 9338, 369, 11751, 13]
+  },
+  "turns": {
+   "prompt_tokens": 62,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "e968e15a875aa063592980ee901cf3988e934831f755c384d13de047104fe896",
+   "logprobs_sha256": "5aaac5f03fd1019c4f2fbc846312a1e9310edcb533e5c0c0cd3cdb0e47e1f6c4",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 29,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes a value `x` and returns `x + 1`.\n\nIf you'd like, here",
+   "text_sha256": "26af83f5910e37afc18a7321db728292ca6431707a4d07ea0e802cf8d7ccf7cf",
+   "prompt_sha256": "8ba2fcc2d818be1f736878269ca780711699c7d5c46aa684a2a7da168930b4de",
+   "logprobs_sha256": "7ca8ab757c35479abc3e404dd61b90a856d18df48440624516663f8235a12cf0",
+   "output": [71093, 12305, 198, 727, 281, 2007, 1590, 198, 262, 460, 830, 478, 220, 16, 198, 71093, 271, 1919, 709, 4829, 264, 869, 1510, 87, 63, 321, 4523, 1510, 87, 478, 220, 16, 27653, 271, 2592, 488, 4035, 1040, 11, 1532]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "Every morning, the crab would arrive at the corner café to sip his espresso and watch the world go by. One day, the barista noticed the little crustacean and, instead of asking him to leave, set out a fresh plate",
+   "text_sha256": "9d8f6b6646661171023a09934be36b9abddbc4baa95ab08c043498853e44c22d",
+   "prompt_sha256": "bf40cd5f88876e5555d9e2542e7b2a86b7555da5229a957e2b23be03500b6760",
+   "logprobs_sha256": "6bac66a0834a88939899e2e086d91bd7f5d881b316e89779770504b767be015b",
+   "output": [11179, 6353, 11, 279, 57406, 1000, 16821, 506, 279, 8858, 50203, 310, 45057, 780, 63214, 321, 3609, 279, 1814, 708, 539, 13, 3648, 1834, 11, 279, 3498, 8814, 13293, 279, 2545, 38300, 563, 276, 321, 11, 4370, 314, 9859, 1384, 310, 5106, 11, 716, 680, 264, 7478, 11629]
+  },
+  "long": {
+   "prompt_tokens": 1671,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Section 34 mentions 62 hours.\n\n\"Section 34: the pump at station 4 ran",
+   "text_sha256": "67c6ca0784dd4eee9343707864c583c3ad54b2ed664845260632f8728b45209e",
+   "prompt_sha256": "892ae06666cd4b71adec0288d12b98d3b35bbe472868238b0e873f0eaa8ed238",
+   "logprobs_sha256": "4d8f99e8d3e9694c3b7cd7eaef75e4c03c0783f510a08374f31a05e498ca136c",
+   "output": [9333, 220, 18, 19, 32726, 220, 21, 17, 3979, 13, 271, 1, 9333, 220, 18, 19, 25, 279, 13438, 506, 7803, 220, 19, 10298]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS c7a build machine: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "2582c13f",
+   "date": "2026-12-31",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "AWS ARM build machine: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "2582c13f",
+   "date": "2026-12-31",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g7.2xlarge: RTX PRO 4500 Blackwell, driver 595.112.13, kernels sm120, tie-gpu, with the guessing layer (TIE_DRAFT=1) and without",
+   "commit": "7503618a",
+   "date": "2026-12-31",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

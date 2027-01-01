@@ -1,0 +1,36 @@
+# The headers of the rows in scripts/dist/models.tsv, as image_parts.py needs them (image_parts_test.py rows --fetch).
+# row	general.architecture	expert_count	tokenizer.ggml.model	tensor types	from
+qwen3-0.6b-q8_0	qwen3	0	asmbin	F32,Q8_0	export
+qwen3-1.7b-q8_0	qwen3	0	asmbin	F32,Q8_0	export
+qwen3-4b-q8_0	qwen3	0	asmbin	F32,Q8_0	export
+qwen3-0.6b-q4_k	qwen3	0	asmbin	F32,Q8_0,Q4_K	export
+qwen3-1.7b-q4_k	qwen3	0	asmbin	F32,Q8_0,Q4_K	export
+qwen3-4b-q4_k	qwen3	0	asmbin	F32,Q8_0,Q4_K	export
+qwen3-0.6b-q4_k_m	?	?	?	?	no pinned file
+qwen3-1.7b-q4_k_m	?	?	?	?	no pinned file
+qwen3-4b-q4_k_m	qwen3	0	gpt2	F32,Q4_K,Q6_K	unsloth/Qwen3-4B-GGUF 22c9fc8a8c7700b76a1789366280a6a5a1ad1120 Qwen3-4B-Q4_K_M.gguf
+qwen3.5-2b-q8_0	qwen35	0	gpt2	F32,Q8_0	unsloth/Qwen3.5-2B-GGUF f6d5376be1edb4d416d56da11e5397a961aca8ae Qwen3.5-2B-Q8_0.gguf
+qwen3.5-2b-q4_k_m	?	?	?	?	no pinned file
+qwen3.5-4b-q4_k_m	qwen35	0	gpt2	F32,Q4_K,Q5_K,Q6_K,Q8_0	unsloth/Qwen3.5-4B-GGUF e87f176479d0855a907a41277aca2f8ee7a09523 Qwen3.5-4B-Q4_K_M.gguf
+kev-0.8b-q8_0	qwen35	0	asmbin	F32,Q8_0	export
+kev-4b-q8_0	qwen35	0	asmbin	F32,Q8_0	export
+qwen3-embedding-0.6b-q8_0	qwen3	0	asmbin	F32,Q8_0	export
+qwen3-reranker-0.6b-q8_0	qwen3	0	asmbin	F32,Q8_0	export
+qwen2.5-0.5b-instruct-q8_0	qwen2	0	gpt2	F32,Q8_0	Qwen/Qwen2.5-0.5B-Instruct-GGUF 9217f5db79a29953eb74d5343926648285ec7e67 qwen2.5-0.5b-instruct-q8_0.gguf
+mistral-7b-instruct-v0.3-q8_0	llama	0	llama	F32,Q8_0	bartowski/Mistral-7B-Instruct-v0.3-GGUF 61fd4167fff3ab01ee1cfe0da183fa27a944db48 Mistral-7B-Instruct-v0.3-Q8_0.gguf
+phi-4-mini-instruct-q8_0	phi3	0	gpt2	F32,Q8_0	bartowski/microsoft_Phi-4-mini-instruct-GGUF 7ff82c2aaa4dde30121698a973765f39be5288c0 microsoft_Phi-4-mini-instruct-Q8_0.gguf
+granite-3.1-2b-instruct-q8_0	granite	0	gpt2	F32,Q8_0	bartowski/granite-3.1-2b-instruct-GGUF e47b8b46c04cede00f9e19d5a846551b14b2efce granite-3.1-2b-instruct-Q8_0.gguf
+qwen3.6-35b-a3b-ud-q4_k_m	qwen35moe	256	gpt2	F32,Q4_K,Q5_K,Q6_K,Q8_0	unsloth/Qwen3.6-35B-A3B-GGUF a483e9e6cbd595906af30beda3187c2663a1118c Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+gemma-4-12b-it-q8_0	?	?	?	?	no pinned file
+gemma-4-12b-it-q4_k_m	gemma4	0	gemma4	F32,Q4_K,Q6_K	unsloth/gemma-4-12b-it-GGUF fc034cfff751157913579611efad8462ac1be606 gemma-4-12b-it-Q4_K_M.gguf
+gpt-oss-20b-mxfp4	gpt-oss	32	gpt2	F32,MXFP4,Q8_0	ggml-org/gpt-oss-20b-GGUF 41e8a94d15d62070b36cf4553a0250717ecf46b8 gpt-oss-20b-MXFP4.gguf
+granite-4.0-h-micro-q8_0	granitehybrid	0	gpt2	F32,Q8_0	ibm-granite/granite-4.0-h-micro-GGUF 4a3531463f3d8d2294ee6f629e2f691f15f8f5c3 granite-4.0-h-micro-Q8_0.gguf
+granite-4.1-3b-q4_k_m	granite	0	gpt2	F32,Q4_K,Q6_K	ibm-granite/granite-4.1-3b-GGUF ab4701481089b58a082ef63cc1cee738887293ff granite-4.1-3b-Q4_K_M.gguf
+granite-4.2-3b-q4_k_m	granite	0	gpt2	F32,Q4_K,Q6_K	ibm-granite/granite-4.2-3b-GGUF c40945d71cd90f249a56985e8155551a9188dc30 granite-4.2-3b-Q4_K_M.gguf
+nemotron-3-nano-4b-q4_k_m	nemotron_h	0	gpt2	F32,Q4_K,Q5_0,Q6_K,Q8_0	nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF ba223d14e45525f7fae81db77ea8cabeb2fc6c25 NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
+gemma-4-e2b-it-q8_0	gemma4	0	gemma4	BF16,F32,Q8_0	ggml-org/gemma-4-E2B-it-GGUF 2a8538c2e2d4687953a86c422c7c623cfd022880 gemma-4-E2B-it-Q8_0.gguf
+gemma-4-e4b-it-q8_0	gemma4	0	gemma4	BF16,F32,Q8_0	ggml-org/gemma-4-E4B-it-GGUF 8903cb408c7df39cde2ed15fac397e6d7be92951 gemma-4-E4B-it-Q8_0.gguf
+nemotron-3-nano-30b-a3b-q4_k_m	nemotron_h_moe	128	gpt2	F32,Q4_K,Q5_0,Q5_1,Q8_0	unsloth/Nemotron-3-Nano-30B-A3B-GGUF 9ad8b366c308f931b2a96b9306f0b41aef9cd405 Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf
+gemma-4-26b-a4b-it-q8_0	gemma4	128	gemma4	F32,Q8_0	ggml-org/gemma-4-26B-A4B-it-GGUF 1ca99aae748b4b01f609fa51eb23682ee5f00b85 gemma-4-26B-A4B-it-Q8_0.gguf
+qwen3-next-80b-a3b-instruct-q4_k_m	qwen3next	512	gpt2	BF16,F32,Q4_K,Q5_K,Q6_K	unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF 6688872b7a4e5eb8a121ceea08009530a024ba1d Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf
+qwen4-35b-a3b-ud-q4_k_m	qwen4exp	256	gpt2	BF16,F16,F32,IQ4_XS,Q4_K,Q5_K,Q6_K,Q8_0	unsloth/Qwen4-35B-A3B-GGUF 3260a77d6f04ad2a5b227b1915b6a1d148140fad UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf

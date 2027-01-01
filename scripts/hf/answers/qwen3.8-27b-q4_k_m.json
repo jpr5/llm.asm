@@ -1,0 +1,183 @@
+{
+ "family": "qwen35",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "lmstudio-community/Qwen3.8-27B-GGUF",
+  "revision": "5a7da681f60570ab5b439a587e912d2e5eddb582",
+  "file": "Qwen3.8-27B-Q4_K_M.gguf",
+  "bytes": 16810714336,
+  "sha256": "e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520"
+ },
+ "requests": "chat",
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "build machine: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "unknown",
+   "date": "2026-12-30",
+   "compared": "tokens",
+   "answers": [
+    "capital",
+    "turns",
+    "code",
+    "sampled",
+    "long"
+   ]
+  },
+  {
+   "kind": "arm64",
+   "where": "build machine: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "unknown",
+   "date": "2026-12-30",
+   "compared": "tokens",
+   "answers": [
+    "capital",
+    "turns",
+    "code",
+    "sampled",
+    "long"
+   ]
+  }
+ ],
+ "answers": {
+  "capital": {
+   "prompt_tokens": 24,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "435594adc3f704227aba5d9c10f475fef5fc84eba7eec057cf0f865ca56e5f4b",
+   "logprobs_sha256": "d5b485894026e1177f97f312cea037b1cb1d1c90112c3e2b6918b29715e2e289",
+   "output": [
+    760,
+    6511,
+    314,
+    9338,
+    369,
+    11751,
+    13
+   ]
+  },
+  "turns": {
+   "prompt_tokens": 62,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "e968e15a875aa063592980ee901cf3988e934831f755c384d13de047104fe896",
+   "logprobs_sha256": "3deea01d4a698e3bc70c84f6d2e640acd1f226650e3d8f9b2ab3cda41148c1d8",
+   "output": [
+    16,
+    18,
+    13
+   ]
+  },
+  "code": {
+   "prompt_tokens": 29,
+   "output_tokens": 16,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "8ba2fcc2d818be1f736878269ca780711699c7d5c46aa684a2a7da168930b4de",
+   "logprobs_sha256": "a3a1b4577bfa114de2021594e2ee5807b79d4063bd2dc0b0ea54d97cc8ffd65c",
+   "output": [
+    71093,
+    12305,
+    198,
+    727,
+    281,
+    2007,
+    1590,
+    198,
+    262,
+    460,
+    830,
+    478,
+    220,
+    16,
+    198,
+    71093
+   ]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The small crab scuttled across the checkered floor of the bustling café, stopping directly in front of a forgotten cup of espresso. With a determined pinch of his claws, he knocked the cup over, spilling a warm, dark stain",
+   "text_sha256": "5a202f12cdc4b98e4b054a76745565bcffad39042562592984c82e0799d8dba9",
+   "prompt_sha256": "bf40cd5f88876e5555d9e2542e7b2a86b7555da5229a957e2b23be03500b6760",
+   "logprobs_sha256": "6536dcdba69ef7d7598862f52f02d946fb7141f13883fa4247e3b4443629ac0d",
+   "output": [
+    760,
+    2526,
+    57406,
+    1100,
+    20192,
+    806,
+    3808,
+    279,
+    1716,
+    11983,
+    6220,
+    314,
+    279,
+    86088,
+    50203,
+    11,
+    21835,
+    5774,
+    303,
+    3929,
+    314,
+    264,
+    23772,
+    10212,
+    314,
+    63214,
+    13,
+    2985,
+    264,
+    10521,
+    47589,
+    314,
+    780,
+    65173,
+    11,
+    551,
+    30932,
+    279,
+    10212,
+    888,
+    11,
+    947,
+    9121,
+    264,
+    7948,
+    11,
+    6121,
+    50217
+   ]
+  },
+  "long": {
+   "prompt_tokens": 1671,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "892ae06666cd4b71adec0288d12b98d3b35bbe472868238b0e873f0eaa8ed238",
+   "logprobs_sha256": "0dbe5c48f8a7caab805f9baa247c53d0c1814c207ec126c2248701cecbe020be",
+   "output": [
+    9333,
+    220,
+    17,
+    15,
+    32726,
+    220,
+    21,
+    17,
+    3979,
+    13
+   ]
+  }
+ }
+}

@@ -607,6 +607,10 @@ q4_plain_dispatch:
         cmp     w16, #3
         .endif
         b.eq    q6_dispatch                     // Q6_K rows (q6k.inc)
+        .ifndef A64_PORTABLE
+        cmp     w16, #CR_C5
+        b.eq    cr5k_dispatch                   // Q5_K rows (cr.inc)
+        .endif
         b       q6m_dispatch                    // q | k Q4_K + v Q6_K (q6k.inc)
 1:
         .if     Q8B_PLAIN

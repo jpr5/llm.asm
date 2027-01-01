@@ -13,37 +13,6 @@
 ;     kernarg +0 scratch  +8 out (u32: the token word)  +16 u32 pairs
 ; ============================================================================
 
-; AM_MERGE v, i, t0, t1, sT, ctrl: (v, i) of this lane against the lane
-; the DPP control names: theirs replaces when greater, or equal with a
-; smaller index (NaN never replaces)
-%macro AM_MERGE 6
-    v_mov_b32_dpp       %3, %1, %6
-    v_mov_b32_dpp       %4, %2, %6
-    v_cmp_gt_f32_e64    %5, %3, %1
-    v_cmp_eq_f32_e64    VCC, %3, %1
-    v_cmp_lt_u32_e64    s(63), %4, %2
-    s_and_b32           VCC, VCC, s(63)
-    s_or_b32            %5, %5, VCC
-    v_cndmask_b32_e64   %1, %1, %3, %5
-    v_cndmask_b32_e64   %2, %2, %4, %5
-%endmacro
-; AM_ACROSS v, i, t0, t1, sT, sLo, sHi: the merge over the 32 lanes (lane 0)
-%macro AM_ACROSS 7
-    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(1)
-    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(2)
-    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(4)
-    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(8)
-    v_permlanex16_b32   %3, %1, %6, %7
-    v_permlanex16_b32   %4, %2, %6, %7
-    v_cmp_gt_f32_e64    %5, %3, %1
-    v_cmp_eq_f32_e64    VCC, %3, %1
-    v_cmp_lt_u32_e64    s(63), %4, %2
-    s_and_b32           VCC, VCC, s(63)
-    s_or_b32            %5, %5, VCC
-    v_cndmask_b32_e64   %1, %1, %3, %5
-    v_cndmask_b32_e64   %2, %2, %4, %5
-%endmacro
-
 KD k_argmax1_kd, k_argmax1, 24, 0, 16, RSRC2_X
     s_load_b256         s(4), s(0), 0           ; s4 x, s6 scratch, s8 n, s9 slice
     v_lshrrev_b32       v(1), k(5), v(0)

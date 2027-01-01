@@ -24,7 +24,7 @@ type Image struct {
 	Owner  string `json:"owner,omitempty"` // AWS: the account that owns the AMI
 	// Regions are those with the AMI. Without them it is us-west-2, where every release has made its AMIs.
 	Regions []string `json:"regions,omitempty"`
-	// Cards are the kinds of machine (g5, g6, g6e, g7, g7e, on Google Cloud g4) whose card has run the model with this kind of
+	// Cards are the kinds of machine (g5, g6, g6e, g7, g7e, on Google Cloud g4) whose card runs the model with this kind of
 	// image, the one that start takes by itself first (scripts/dist/gpu-instances.tsv).
 	Cards []string `json:"cards,omitempty"`
 	// DiskGB is the disk that a GPU container needs, with its model and Ubuntu.

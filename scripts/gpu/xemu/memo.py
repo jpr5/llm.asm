@@ -1,5 +1,6 @@
 """memo.py -- what a run on the emulator came to, kept under a key of all that went into it: REPLAY_MEMO names the folder
 (CI's: scripts/ci/needed/README.md); without it, or with NEEDED_ALL (a release's checks, the nightly run), all is run.
+(Nor with KERNEL_COVER, cover.py: what isn't run says nothing of the ways that it takes.)
 What was taken or made in this run is also put into REPLAY_MEMO_USED, for the next one."""
 import ast
 import hashlib
@@ -12,7 +13,7 @@ ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def on():
-    return bool(os.environ.get("REPLAY_MEMO")) and not os.environ.get("NEEDED_ALL")
+    return bool(os.environ.get("REPLAY_MEMO")) and not os.environ.get("NEEDED_ALL") and not os.environ.get("KERNEL_COVER")
 
 
 def sources(*start):

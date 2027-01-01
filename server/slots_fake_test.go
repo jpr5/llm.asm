@@ -246,8 +246,8 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 // An engine that reports one slot when four are configured (the x86 engine
-// with the default SLOTS) runs one request; the others wait in the queue,
-// where QUEUE_SIZE and the queue depth count them, not in the pool.
+// with the default TIE_SLOTS) runs one request; the others wait in the queue,
+// where TIE_QUEUE_SIZE and the queue depth count them, not in the pool.
 func TestQueueFollowsReportedSlots(t *testing.T) {
 	sup, pool := newSlotSupervisor(t, "slots:1", 4)
 	if sup.Slots() != 1 || pool.Capacity() != 1 {

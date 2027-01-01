@@ -49,6 +49,39 @@ func loggedIn(t *testing.T, host string) {
 
 // The login that docker keeps for a registry goes to that registry, and to no server that it, or the
 // storage behind it, names.
+// What a registry sends its client on to has a signature in its address, which opens the file for whoever has it: no error shows it.
+func TestSignedAddressIsNotShown(t *testing.T) {
+	const secret = "5ec7e7"
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	storage := newTold(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "<SignatureProvided>"+r.URL.Query().Get("signed")+"</SignatureProvided>")
+	})
+	for what, at := range map[string]string{"refuses": storage.URL, "isn't there": gone.URL} {
+		reg := newTold(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, at+"/blob?signed="+secret, http.StatusTemporaryRedirect)
+		})
+		r, err := newRegistry(reg.host()+"/o/n", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := r.do("GET", r.url("blobs/x"), nil, 0, nil)
+		if err == nil {
+			err = failure(resp)
+		}
+		if s := err.Error(); strings.Contains(s, secret) || !strings.Contains(s, at+"/blob") {
+			t.Errorf("the storage %s: %s", what, s)
+		}
+		if err := Download(at+"/blob?signed="+secret, "", filepath.Join(t.TempDir(), "x")); err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("a download from storage that %s: %v", what, err)
+		}
+		if _, err := firstBytes("http://"+reg.host()+"/x", 9); err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("the first bytes of a file from storage that %s: %v", what, err)
+		}
+	}
+}
+
 func TestLoginStaysWithItsRegistry(t *testing.T) {
 	const basic = "Basic bWU6c2VjcmV0"
 	other := newTold(t, token)

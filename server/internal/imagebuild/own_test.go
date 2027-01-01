@@ -137,3 +137,38 @@ func TestGPUServer(t *testing.T) {
 		t.Error(x, err, said)
 	}
 }
+
+// A disk from programs of one's own takes the firmware out of the folder that tie is run in, and runs nothing of it.
+func TestFirmwareOfAFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script")
+	}
+	dir := t.TempDir()
+	put := func(name, text string, mode os.FileMode) {
+		f := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const gsp = "firmware"
+	ran := filepath.Join(dir, "ran")
+	put(releasedAt, "", 0o644)
+	put("gpu/firmware.pins", "version 1.2.3\nfile x/gsp_ga10x.bin 8 "+strings.TrimPrefix(digestOf([]byte(gsp)), "sha256:")+"\n", 0o644)
+	put("build/gpu/firmware/1.2.3/gsp_ga10x.bin", gsp, 0o644)
+	put("build/gpu/firmware/1.2.3/LICENSE", "a licence", 0o644)
+	for _, name := range []string{"scripts/gpu/firmware.sh", "sh", "make", "python3"} {
+		put(name, "#!/bin/sh\necho \"$0\" >> '"+ran+"'\n", 0o755)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", ".:"+os.Getenv("PATH"))
+	p, err := checkoutFirmware()
+	if err != nil || p == nil || p.Version != "1.2.3" {
+		t.Fatalf("no firmware out of the folder: %v %v", p, err)
+	}
+	if b, err := os.ReadFile(ran); err == nil {
+		t.Errorf("the build ran %s", b)
+	}
+}

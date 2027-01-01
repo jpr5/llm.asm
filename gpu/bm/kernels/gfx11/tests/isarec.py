@@ -9,9 +9,11 @@ integer, 5 text, 6 offset:, 7 branch target, 8 neg_lo mask, 9 DPP control,
 10 offset0:, 11 offset1:. Every item but 5 carries u8 width, u8 modifiers
 (bit 0 neg, bit 1 abs), u64 value.
 """
+import glob
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +45,15 @@ class Insn:
 
     def __repr__(self):
         return "%04x %s" % (self.pc, render(self))
+
+
+def written(pack):
+    """the pack's files that its tools write (.gitignore)"""
+    for t in sorted(glob.glob(os.path.join(pack, "tools", "*.py"))):
+        subprocess.run([sys.executable, t], check=True, stdout=subprocess.DEVNULL)
+
+
+written(GFX11)
 
 
 def assemble(src, defines=(), incdirs=()):

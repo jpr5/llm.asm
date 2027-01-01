@@ -91,6 +91,10 @@ def verdict(means, positions, ids_kl):
         if min(len(old), len(new)) < MIN_RUNS:
             none.append("%s: %d and %d runs, %d needed" % (m, len(old), len(new), MIN_RUNS))
             continue
+        if not np.isfinite([*old, *new]).all():         # (a comparison with a NaN is never a loss)
+            fail = True
+            lines.append("%-10s not a number: old %s, new %s  LOSS" % (m, list(old), list(new)))
+            continue
         d, lim = judge(old, new)
         base = float(np.mean(old))
         if m.startswith("kl") and (len(set(old)) == 1 or len(set(new)) == 1):

@@ -731,7 +731,7 @@ q6_unpack_row:
         .type q6_emb_row, %function
 q6_emb_row:
         .if     Q8_RTSEL
-        adrp    x9, q8_rp_fn                    // weight type 3 has a layout: the copy
+        adrp    x9, q8_rp_fn + 24               // weight type 3 has a layout: the copy
         ldr     x9, [x9, :lo12:q8_rp_fn + 24]
         cbnz    x9, 1f
         .elseif Q6COPY

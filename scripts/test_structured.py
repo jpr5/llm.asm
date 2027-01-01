@@ -26,10 +26,10 @@ import http.client
 import json
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import time
+from own_port import free_port
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -134,14 +134,6 @@ CASES = [
     ("invoice, json_object", {"messages": msgs(INVOICE_DOC, "invoice number, date and total"),
                               "max_tokens": 200, "response_format": {"type": "json_object"}}, None),
 ]
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def post(port, body, timeout=900):

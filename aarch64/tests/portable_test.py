@@ -128,8 +128,9 @@ def main():
     if a.objdump:
         # the objects (the binaries are stripped): those every binary links, and each build's matmul.o
         d = os.path.dirname(os.path.dirname(os.path.abspath(a.exact)))
-        common = {}
-        for o in sorted(glob.glob(os.path.join(d, "*.o"))):
+        common, objects = {}, sorted(glob.glob(os.path.join(d, "*.o")))
+        check("the objects of both builds are there", len(objects) > 5, "%d in %s" % (len(objects), d))
+        for o in objects:
             for sym, v in later_instructions(a.objdump, o).items():
                 common[os.path.basename(o) + ":" + sym] = v
         check("objects of both builds: no dotprod, i8mm or LSE instruction", not common, repr(common))

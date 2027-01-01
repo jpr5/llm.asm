@@ -43,7 +43,7 @@ func loadBuildManifest(path string) ([]byte, error) {
 
 func (s *Server) handleBuild(w http.ResponseWriter, r *http.Request) {
 	if s.build == nil {
-		writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "this image has no build manifest")
+		s.fail(w, r, &apiError{http.StatusNotFound, "invalid_request_error", "not_found", "", "this image has no build manifest"})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

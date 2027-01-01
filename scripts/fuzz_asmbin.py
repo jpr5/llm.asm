@@ -11,6 +11,7 @@ engine gets N GB of address space, and asking for more is a failure: such a file
 import argparse
 import json
 import os
+import pathlib
 import random
 import shlex
 import struct
@@ -128,7 +129,7 @@ class Place:
         self.files, self.at = files, {}
         for f in files:
             p = self.at[f.name] = os.path.join(folder, "%d-%s" % (threading.get_ident(), f.name))
-            open(p, "wb").write(f.b)
+            pathlib.Path(p).write_bytes(f.b)
 
     def run(self, cmd, f, ops, options, seconds):
         p, size = self.at[f.name], len(f.b)

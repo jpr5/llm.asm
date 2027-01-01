@@ -30,6 +30,7 @@ a DeltaNet head dim other than 128 (the exporter must refuse it).
 
 import argparse
 import json
+import math
 import os
 import struct
 import sys
@@ -194,7 +195,7 @@ def tensor_chunks(name, shape, dtype, seed, rows_per=8192):
     if name == "lm_head.weight" and not _UNTIED and any(n.startswith("model.language_model.") for n in _NAMES):
         src = "model.language_model.embed_tokens.weight"
     M = shape[0]
-    K = int(np.prod(shape[1:])) if len(shape) > 1 else 1
+    K = math.prod(shape[1:]) if len(shape) > 1 else 1
     for r0 in range(0, M, rows_per):
         r1 = min(M, r0 + rows_per)
         rng = np.random.default_rng([seed, sum(map(ord, src)), r0])
@@ -221,7 +222,7 @@ _UNTIED = []  # non-empty: lm_head.weight is not a copy of the embedding (--unti
 def write_shards(out, tensors, n_shards, dtype, seed, index):
     _NAMES[:] = [n for n, _ in tensors]
     esize = 4 if dtype == "F32" else 2
-    sizes = [int(np.prod(s)) * esize for _, s in tensors]
+    sizes = [math.prod(s) * esize for _, s in tensors]
     total = sum(sizes)
     # contiguous split by bytes, like HF's max_shard_size
     groups, cur, acc = [[] for _ in range(n_shards)], 0, 0

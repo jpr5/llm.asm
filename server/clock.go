@@ -1,8 +1,8 @@
 package main
 
 // A request's time. Waiting in line and working are counted apart, so that a long line doesn't eat
-// the time of the answer (QUEUE_TIMEOUT, then REQUEST_TIMEOUT). With QueueTimeout 0 they are counted
-// together: REQUEST_TIMEOUT as the operator set it.
+// the time of the answer (TIE_QUEUE_TIMEOUT, then TIE_REQUEST_TIMEOUT). With QueueTimeout 0 they are counted
+// together: TIE_REQUEST_TIMEOUT as the operator set it.
 
 import (
 	"context"

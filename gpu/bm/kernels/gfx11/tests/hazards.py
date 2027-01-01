@@ -7,7 +7,7 @@ them for each chip. This gives it the kernels as we wrote them: each
 instruction's record (isa.inc) is rendered as assembly, llvm-mc turns it into
 LLVM's own instruction, llc reads the list as machine IR, and whatever the
 pass adds is a wait we lack. Loads' waits (s_waitcnt) are another pass's: the
-emulator audits those (emu.py).
+emulator audits those (emu.py), and waits.py on the ways that no case takes.
 
 usage: hazards.py [--llvm DIR] [-v] [gfx11 gfx10 gfx12]
   --llvm DIR: llc's and llvm-mc's directory, LLVM 20 or newer (older ones
@@ -263,6 +263,7 @@ def main():
                 print("[FAIL] %s %s: LLVM adds %d waits" % (chip, name, len(got)))
                 for r, ln in got[:None if a.v else 4]:
                     print("    %s   before %04x %s" % (ln, r.pc - kd, render(r)))
+        bad += not n
         print("%s: %d kernels under LLVM %s's hazard recognizer for %s" % (chip, n, v.group(1), CHIPS[chip]))
     sys.exit(1 if bad else 0)
 

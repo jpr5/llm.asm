@@ -99,7 +99,7 @@ limits:
 {{- end -}}
 {{- end -}}
 
-{{/* THREADS: the threads value, else whole cores of requests.cpu when there is no CPU limit. */}}
+{{/* TIE_THREADS: the threads value, else whole cores of requests.cpu when there is no CPU limit. */}}
 {{- define "tie.threads" -}}
 {{- if .Values.threads -}}
 {{- .Values.threads -}}

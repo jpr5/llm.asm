@@ -19,7 +19,7 @@ imagePullSecrets: []
 # Per model: memory (limit and request), cpu where 4 cores are too few and,
 # for an image that downloads its model on first start, fetch, storage (the
 # volume) and startupTimeout (the engine's model load). Memory is the model plus a cache of 4 x 2048
-# tokens with headroom. The engine takes as long a context as the limit holds for each of SLOTS (4): raise it for longer prompts.
+# tokens with headroom. The engine takes as long a context as the limit holds for each of TIE_SLOTS (4): raise it for longer prompts.
 presets:
   qwen3-0.6b-q8_0: {memory: 2Gi}
   qwen3-1.7b-q8_0: {memory: 4Gi}
@@ -58,13 +58,13 @@ memory: ""
 # engine thread count comes from requests.cpu, or set threads.
 resources: {}
 
-# Engine threads per pod (THREADS); 0: one per core of the CPU limit.
+# Engine threads per pod (TIE_THREADS); 0: one per core of the CPU limit.
 threads: 0
 
 # The bearer token every request but /healthz and /readyz needs.
 apiKey:
-  # false: anyone who can reach the Service can use it (the chart sets NO_API_KEY=1,
-  # unless env or extraEnv brings an API_KEY or API_KEY_FILE of yours).
+  # false: anyone who can reach the Service can use it (the chart sets TIE_NO_API_KEY=1,
+  # unless env or extraEnv brings a TIE_API_KEY or TIE_API_KEY_FILE of yours).
   enabled: true
   # A Secret of yours, and its key holding the token.
   existingSecret: ""
@@ -73,7 +73,7 @@ apiKey:
   value: ""
 
 # Other server settings as environment variables (server/README.md, Flags),
-# e.g. SLOTS: "4", CTX_LEN: "4096", QUEUE_SIZE: "16", LOG_FORMAT: json.
+# e.g. TIE_SLOTS: "4", TIE_CTX_LEN: "4096", TIE_QUEUE_SIZE: "16", TIE_LOG_FORMAT: json.
 env: {}
 # Extra env entries as Kubernetes writes them (valueFrom and the like).
 extraEnv: []
@@ -87,7 +87,7 @@ modelFile:
   size: ""
   # file name inside the volume
   name: model.gguf
-  # model id in the API (MODEL_NAME); empty: the image's
+  # model id in the API (TIE_MODEL_NAME); empty: the image's
   modelName: ""
 
 # The volume at /models, for an image that downloads its model. enabled:
@@ -145,7 +145,7 @@ probes:
     timeoutSeconds: 3
     failureThreshold: 2
 
-# The server drains for SHUTDOWN_TIMEOUT (25s) on SIGTERM.
+# The server drains for TIE_SHUTDOWN_TIMEOUT (25s) on SIGTERM.
 terminationGracePeriodSeconds: 35
 
 serviceAccount:
@@ -208,4 +208,4 @@ networkPolicy:
 
 # helm test: a pod that checks the token and asks for the model list.
 tests:
-  image: curlimages/curl:8.11.1
+  image: curlimages/curl:8.24.0

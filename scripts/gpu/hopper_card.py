@@ -58,7 +58,7 @@ def tape(path, image, syms):
             new = image[syms[name]:syms[name] + n]
             for i in range(0, n - 15, 16):
                 x, y = (int.from_bytes(z[i:i + 16], "little") for z in (new, b[at:at + n]))
-                if test_sm90.as120(x) != y:
+                if not test_sm90.same(x, y):
                     raise SystemExit("%s: %s is not today's kernel: %#x" % (path, name, i))
             b[at:at + n] = new
     return bytes(b), len(names)

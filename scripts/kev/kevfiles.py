@@ -97,6 +97,13 @@ def _plain(v, depth=0, seen=None):
 
 
 def read_head(path):
+    try:
+        return _read_head(path)
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, KeyError) as e:
+        raise ValueError(f"head.pt: not an archive that torch.save writes: {e}") from e
+
+
+def _read_head(path):
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
         pkl = [n for n in names if n.endswith("/data.pkl") and n.count("/") == 1]
@@ -337,19 +344,24 @@ def _loads_unique(text, path):
 
 def st_header(path):
     with open(path, "rb") as f:
-        b = f.read(8)
-        n = struct.unpack("<Q", b)[0] if len(b) == 8 else 1 << 64
-        if n > os.path.getsize(path) - 8:
-            raise ValueError(f"{path}: safetensors header runs past the end of the file")
-        if n > _MAX_HEADER:
-            raise ValueError(f"{path}: safetensors header of {n} bytes")
-        try:
-            hdr = _loads_unique(f.read(n), path)
-        except RecursionError:
-            raise ValueError(f"{path}: safetensors header is nested too deep") from None
+        return _st_header(path, f)
+
+
+def _st_header(path, f):
+    size = os.fstat(f.fileno()).st_size
+    b = f.read(8)
+    n = struct.unpack("<Q", b)[0] if len(b) == 8 else 1 << 64
+    if n > size - 8:
+        raise ValueError(f"{path}: safetensors header runs past the end of the file")
+    if n > _MAX_HEADER:
+        raise ValueError(f"{path}: safetensors header of {n} bytes")
+    try:
+        hdr = _loads_unique(f.read(n), path)
+    except RecursionError:
+        raise ValueError(f"{path}: safetensors header is nested too deep") from None
     if not isinstance(hdr, dict):
         raise ValueError(f"{path}: safetensors header is not a JSON object")
-    _st_ranges(path, hdr, os.path.getsize(path) - 8 - n)
+    _st_ranges(path, hdr, size - 8 - n)
     return hdr, 8 + n
 
 
@@ -375,11 +387,15 @@ def _st_ranges(path, hdr, size):
 
 
 def st_read(path, hdr, base, name):
+    with open(path, "rb") as f:
+        return _st_read(f, hdr, base, name)
+
+
+def _st_read(f, hdr, base, name):
     m = hdr[name]
     a, b = m["data_offsets"]
-    with open(path, "rb") as f:
-        f.seek(base + a)
-        raw = f.read(b - a)
+    f.seek(base + a)
+    raw = f.read(b - a)
     if m["dtype"] == "F32":
         x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
     elif m["dtype"] == "BF16":
@@ -411,26 +427,29 @@ def load_lora(adapter_dir, prefix="model.language_model."):
             or cfg.get("rank_pattern") or cfg.get("alpha_pattern"):
         raise ValueError("adapter_config.json: biases, saved modules, trained token rows or per-module ranks "
                          "are not supported")
-    r, alpha = int(cfg["r"]), float(cfg["lora_alpha"])
+    r, alpha = cfg["r"], cfg["lora_alpha"]
+    if type(r) is not int or r < 1 or type(alpha) not in (int, float) or not math.isfinite(alpha):
+        raise ValueError(f"adapter_config.json: r is {r!r} and lora_alpha {alpha!r}")
     path = os.path.join(adapter_dir, "adapter_model.safetensors")
-    hdr, base = st_header(path)
     out = {}
-    for name in hdr:
-        if name == "__metadata__":
-            continue
-        m = re.fullmatch(r"base_model\.model\.(.+)\.lora_([AB])\.weight", name)
-        if not m or m.group(1).split(".")[-1] not in LORA_TARGETS:
-            raise ValueError(f"adapter tensor {name}: not a LoRA matrix of a known projection")
-        if m.group(2) == "A":
-            bname = name.replace(".lora_A.", ".lora_B.")
-            if bname not in hdr:
-                raise ValueError(f"adapter tensor {bname} is missing")
-            A, B = st_read(path, hdr, base, name), st_read(path, hdr, base, bname)
-            if A.ndim != 2 or B.ndim != 2 or A.shape[0] != r or B.shape[1] != r:
-                raise ValueError(f"adapter tensor {name}: rank is not {r}")
-            out[prefix + m.group(1) + ".weight"] = (A, B, np.float32(alpha / r))
-        elif name.replace(".lora_B.", ".lora_A.") not in hdr:
-            raise ValueError(f"adapter tensor {name} has no lora_A")
+    with open(path, "rb") as f:  # (once: header and matrices are of one file)
+        hdr, base = _st_header(path, f)
+        for name in hdr:
+            if name == "__metadata__":
+                continue
+            m = re.fullmatch(r"base_model\.model\.(.+)\.lora_([AB])\.weight", name)
+            if not m or m.group(1).split(".")[-1] not in LORA_TARGETS:
+                raise ValueError(f"adapter tensor {name}: not a LoRA matrix of a known projection")
+            if m.group(2) == "A":
+                bname = name.replace(".lora_A.", ".lora_B.")
+                if bname not in hdr:
+                    raise ValueError(f"adapter tensor {bname} is missing")
+                A, B = _st_read(f, hdr, base, name), _st_read(f, hdr, base, bname)
+                if A.ndim != 2 or B.ndim != 2 or A.shape[0] != r or B.shape[1] != r:
+                    raise ValueError(f"adapter tensor {name}: rank is not {r}")
+                out[prefix + m.group(1) + ".weight"] = (A, B, np.float32(alpha / r))
+            elif name.replace(".lora_B.", ".lora_A.") not in hdr:
+                raise ValueError(f"adapter tensor {name} has no lora_A")
     return out, cfg
 
 

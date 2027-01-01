@@ -3,6 +3,7 @@
 
   golden_sum.py --check tests/exact/golden.sha256 build/exact/golden
   golden_sum.py --write tests/exact/golden.sha256 build/exact/golden
+  golden_sum.py --released v1.2.3       (when a release is made)
 
 The goldens are generated, not stored; this file pins their bytes, so a
 change of the reference, of the generator or of the compiler that builds them
@@ -13,6 +14,9 @@ The list grows at its end. Records of what it did not cover before are new
 lines there and leave the version as it is: tests/exact/versions then has
 several lines of that version, each the sha256 of the list as far as it went.
 A line that changes or goes away takes a new version.
+
+What a release had stays: tests/exact/released has a line for each release (golden_sum.py --released NAME adds it), and everything that this
+list and tests/exact/versions had then has to be there still, unchanged, in its order and in front of whatever came later.
 """
 import hashlib, os, re, sys
 
@@ -80,21 +84,52 @@ def table_error(now, rows, golden, grown=()):
     return ""
 
 
+def table_sum(rows):
+    return hashlib.sha256("".join("%s %s\n" % r for r in rows).encode()).hexdigest()
+
+
+def released_error(released, rows, grown):
+    """released: (release, sha256 of the golden list, table_sum() of versions' lines) of tests/exact/released. Why the list or the table no
+    longer begins with what a release had, or "". A list of an earlier version of the contract isn't there any more: only its sum is."""
+    tables = [table_sum(rows[:n]) for n in range(len(rows) + 1)]
+    for name, golden, table in released:
+        if table not in tables:
+            return "a line that tests/exact/versions had in %s is changed, gone or behind a later one" % name
+        version, last = rows[tables.index(table) - 1]
+        if golden != last:
+            return "tests/exact/released: the golden list of %s isn't the one that versions had last" % name
+        if version == rows[-1][0] and golden not in grown:
+            return "a line that the golden list had in %s is changed, gone or behind a later one: new lines stand at its end" % name
+    return ""
+
+
+def table_of(name, fields):
+    with open(os.path.join(HERE, name)) as f:
+        rows = [tuple(l.split()) for l in f if l.strip() and not l.startswith("#")]
+    if any(len(r) != len(fields.split(", ")) for r in rows):
+        sys.exit("tests/exact/%s: a line is %s" % (name, fields))
+    return rows
+
+
 def version_error(ref):
     """The golden list `ref` is the one tests/exact/versions records for the
     version in server/exact.version, or why not."""
     with open(os.path.join(HERE, "../../server/exact.version")) as f:
         now = f.read().strip()
-    with open(os.path.join(HERE, "versions")) as f:
-        rows = [tuple(l.split()) for l in f if l.strip() and not l.startswith("#")]
-    if any(len(r) != 2 for r in rows):
-        return "tests/exact/versions: a line is a version and a sha256"
+    rows = table_of("versions", "a version, a sha256")
     with open(ref) as f:
         grown = prefixes(f.read())
-    return table_error(now, rows, grown[-1] if grown else "", grown)
+    return table_error(now, rows, grown[-1] if grown else "", grown) or released_error(table_of("released", "a release, the list's sha256, the table's"), rows, grown)
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--released":
+        rows = table_of("versions", "a version, a sha256")
+        with open(os.path.join(HERE, "released"), "a") as f:
+            f.write("%s %s %s\n" % (sys.argv[2], rows[-1][1], table_sum(rows)))
+        err = version_error(os.path.join(HERE, "golden.sha256"))
+        print(err or "tests/exact/released has a line for " + sys.argv[2])
+        return 1 if err else 0
     if len(sys.argv) != 4 or sys.argv[1] not in ("--check", "--write"):
         print(__doc__.strip(), file=sys.stderr)
         return 2

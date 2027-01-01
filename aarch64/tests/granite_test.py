@@ -200,6 +200,11 @@ def kl(a, b):
     return float((np.exp(la) * (la - lb)).sum())
 
 
+def with_chatml(vocab):
+    """ChatML's tokens, which a 4.2 file has, after the rest of the vocabulary."""
+    return list(vocab[0]) + [b"<|im_start|>", b"<|im_end|>", b"<think>", b"</think>"], list(vocab[1]) + [3, 3, 4, 4], vocab[2]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -216,9 +221,7 @@ def main():
     exact = [(n, e) for n, e in bins if not n.startswith("fast")]
     rng = np.random.default_rng(11)
     vocab = arch_vocabulary(rng, "granite", 4099, pieces=PIECES)
-    # ChatML's tokens for the 4.2 file, after the rest of the vocabulary
-    t42 = (list(vocab[0]) + [b"<|im_start|>", b"<|im_end|>", b"<think>", b"</think>"],
-           list(vocab[1]) + [3, 3, 4, 4], vocab[2])
+    t42 = with_chatml(vocab)
     files = {}
 
     def put(tag, data):

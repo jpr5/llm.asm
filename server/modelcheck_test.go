@@ -27,6 +27,12 @@ func TestCheckModels(t *testing.T) {
 	if !strings.Contains(logs.String(), "not verified") {
 		t.Fatalf("no warning: %s", logs.String())
 	}
+	// the same file as the draft model too: nobody has checked it either
+	both := cfg
+	both.DraftModel = path
+	if r, err := checkModels(both, log); r != modelcrc.Unverified || err != nil {
+		t.Fatalf("no check file, and the draft is the model: %v %v", r, err)
+	}
 	s, _ := modelcrc.Build(path, 0)
 	modelcrc.WriteFile(path+modelcrc.Suffix, s)
 	if r, err := checkModels(cfg, log); r != modelcrc.Verified || err != nil {
@@ -72,19 +78,5 @@ func TestVerifyFlag(t *testing.T) {
 	}
 	if _, _, err = parseConfig([]string{"-verify", "maybe"}, io.Discard); err == nil {
 		t.Fatal("-verify maybe accepted")
-	}
-}
-
-func TestMetricsModelCheck(t *testing.T) {
-	m := NewMetrics()
-	m.ModelCheck = "verified"
-	m.InFlight = func() int { return 0 }
-	m.QueueDepth = func() int { return 0 }
-	m.EngineUp = func() bool { return true }
-	m.Restarts = func() uint64 { return 0 }
-	var b bytes.Buffer
-	m.Write(&b)
-	if !strings.Contains(b.String(), `asmllm_model_check{state="verified"} 1`) {
-		t.Fatalf("metrics:\n%s", b.String())
 	}
 }

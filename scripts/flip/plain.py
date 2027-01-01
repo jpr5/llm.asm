@@ -2,7 +2,7 @@
 """plain.py FILE.gguf DIR: a Qwen3 GGUF's weights as plain float32 in safetensors, in the names that Qwen's own files have; the tokenizer's files and config.json
 are in DIR already.  Every number is worked out exactly (in 64 bits, which hold each product and difference of a block whole) and rounded once, to the nearest
 float32.  Says how far that is from the exact value at most, and, where gguf-py is there, how far from what gguf-py reads."""
-import hashlib, json, os, struct, sys
+import hashlib, json, math, os, struct, sys
 import numpy as np
 src, out = sys.argv[1:3]; f = open(src, "rb"); rd = lambda s: struct.unpack("<" + s, f.read(struct.calcsize("<" + s)))
 assert f.read(4) == b"GGUF"; ver, nt, nk = rd("IQQ"); SIMPLE = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
@@ -18,7 +18,7 @@ for _ in range(nk): k = text().decode(); kv[k] = value(rd("I")[0])
 T = {}
 for _ in range(nt):
     n = text().decode(); d = rd("I")[0]; dims = rd("%dQ" % d); t, off = rd("IQ"); T[n] = (dims, t, off)
-al = kv.get("general.alignment", 32); base = (f.tell() + al - 1) // al * al; mm = np.memmap(src, np.uint8, "r")
+al = kv.get("general.alignment", 32); base = (f.tell() + al - 1) // al * al; mm = np.memmap(f, np.uint8, "r")
 assert kv["general.architecture"] == "qwen3"; print("tensors", nt, "layers", kv["qwen3.block_count"], flush=True)
 half = lambda b: b.copy().view("<f2").astype(np.float64)
 def q4k(b):         # d, dmin, 12 bytes of 6-bit scales and minimums, 256 nibbles
@@ -44,19 +44,19 @@ def name(n):
     return "model.layers.%s.%s.weight" % (i, m[r])
 shards, size = [[]], 0
 for n, (dims, t, off) in T.items():
-    b = int(np.prod(dims)) * 4
+    b = math.prod(dims) * 4
     if size + b > 4 << 30: shards.append([]); size = 0
     shards[-1].append(n); size += b
 where, far, apart, count, kinds = {}, 0.0, 0.0, 0, {}
 for k, names in enumerate(shards):
     p = "model-%05d-of-%05d.safetensors" % (k + 1, len(shards)); head, at = {"__metadata__": {"format": "pt"}}, 0
     for n in names:
-        b = int(np.prod(T[n][0])) * 4; head[name(n)] = {"dtype": "F32", "shape": [int(x) for x in T[n][0][::-1]], "data_offsets": [at, at + b]}; at += b; where[name(n)] = p
+        b = math.prod(T[n][0]) * 4; head[name(n)] = {"dtype": "F32", "shape": [int(x) for x in T[n][0][::-1]], "data_offsets": [at, at + b]}; at += b; where[name(n)] = p
     h = json.dumps(head).encode(); h += b" " * (-len(h) % 8); sha = hashlib.sha256()
     with open(os.path.join(out, p), "wb") as o:
         w = lambda x: (o.write(x), sha.update(x)); w(struct.pack("<Q", len(h))); w(h)
         for n in names:
-            dims, t, off = T[n]; what, bs, per, how = KIND[t]; blocks = int(np.prod(dims)) // per; kinds[what] = kinds.get(what, 0) + 1
+            dims, t, off = T[n]; what, bs, per, how = KIND[t]; blocks = math.prod(dims) // per; kinds[what] = kinds.get(what, 0) + 1
             step = max(1, (1 << 24) // per)
             for i in range(0, blocks, step):
                 c = min(step, blocks - i); raw = np.asarray(mm[base + off + i * bs:base + off + (i + c) * bs]).reshape(c, bs); x = how(raw); y = x.astype("<f4")

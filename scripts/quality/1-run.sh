@@ -51,7 +51,7 @@ trap 'exit 1' INT TERM
 
 NM=$(echo $MODELS | wc -w)
 : "${WAIT_MIN:=$(( NM * BUDGET_S / 60 + 40 ))}"
-i=0; SEEN=0; ST=""
+SEEN=0; ST=""; within $((WAIT_MIN * 60))
 while :; do
 	ST=$(aws s3 cp "$S3/$RUN/status" - 2>/dev/null || true)
 	if aws s3 cp --only-show-errors "$S3/$RUN/instance.log" "$D/instance.log" 2>/dev/null; then
@@ -59,8 +59,7 @@ while :; do
 		[ "$N" -le "$SEEN" ] || { grep '^== ' "$D/instance.log" | tail -n $((N - SEEN)); SEEN=$N; }
 	fi
 	[ "$ST" = done ] || [ "$ST" = failed ] && break
-	i=$((i + 1)); [ "$i" -le $((WAIT_MIN * 2)) ] || { ST=timeout; break; }
-	sleep 30
+	again 30 || { ST=timeout; break; }
 done
 aws s3 cp --recursive --only-show-errors "$S3/$RUN/out" "$D" || true
 aws s3 cp --only-show-errors "$S3/$RUN/instance.log" "$D/instance.log" || true

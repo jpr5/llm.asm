@@ -4,7 +4,8 @@ reads a register a fixed-latency instruction wrote fewer than N issue cycles
 before it (default 6), in straight-line order through the stall counts. A
 V100 read the old value there where the ALUs' own dependents were on time:
 k_x_mv_q4k's fold SHFL four cycles after the FADD it reads
-(kernels/sm70/exact_ext.inc XG8_FOLD_STALL); xemu's audit allows it. With
+(kernels/sm70/exact_ext.inc XG8_FOLD_STALL); xemu's audit allows it. An
+instruction whose registers xemu doesn't know counts as such a one. With
 XEMU_ARCH=sm70 for Volta code (scripts/gpu/check_sm70.sh)."""
 import sys
 
@@ -37,7 +38,9 @@ def main():
             continue
         try:
             d, s, _, _ = cta.regs_of(ins)
-        except Exception:
+        except Exception as e:
+            print("%05x %s (%s): its registers aren't known: %r" % (ins.pc, sym_of(ins.pc), ins.name, e))
+            n += 1
             d, s = [], []
         if ins.name.startswith("S_SHFL") or ins.name.startswith(xemu.MEM_PREFIX):
             for r in cta.expand(s):

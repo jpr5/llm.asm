@@ -16,10 +16,11 @@
 ;   tie-amdvf load GROUP BDF MODEL [reset]
 ; ============================================================================
 %define LD_CHUNK        (8 << 20)               ; file bytes per read
-%define LD_MAXBLK       (8 << 20)               ; largest check block
+%define LD_MINBLK       (4 << 10)               ; smallest and largest check block (tiecrc.py)
+%define LD_MAXBLK       (8 << 20)
 %define CRC_MAGIC       0x43524354              ; "TCRC"
 %define LD_CRC_MAX      (32 + 4 * 524288)       ; up to 32 GB at 64 KiB blocks
-%define SYS_FSTAT       5
+%define LD_PATH_BYTES   512
 %define SYS_LSEEK       8
 
 section .text
@@ -137,22 +138,23 @@ model_load:
     lea rdi,[ld_crcpath]
     mov rsi,r12
     lea rdx,[s_dotcrc]
+    mov ecx,LD_PATH_BYTES
     call strcpy2
     lea rdi,[ld_crcpath]
     lea rsi,[ld_crc]
     mov edx,LD_CRC_MAX
     call file_read
-    test rax,rax
-    jle .nocrc
+    cmp rax,-2                              ; ENOENT: there is none. Anything else is one that can't be used
+    je .nocrc
     cmp rax,32
-    jb .badcrc
+    jl .badcrc
     cmp dword [ld_crc],CRC_MAGIC
     jne .badcrc
     cmp dword [ld_crc+4],1
     jne .badcrc
     mov ecx,[ld_crc+16]                     ; block
-    test ecx,ecx
-    jz .badcrc
+    cmp ecx,LD_MINBLK
+    jb .badcrc
     cmp ecx,LD_MAXBLK
     ja .badcrc
     lea edx,[ecx-1]
@@ -207,16 +209,31 @@ model_load:
     mov eax,SYS_LSEEK
     syscall
     mov [ld_size],rax
+    test rax,rax
+    jle .nosize                             ; a pipe has none
     mov rdi,[ld_fd]
     xor esi,esi
     xor edx,edx
     mov eax,SYS_LSEEK
     syscall
+    test rax,rax
+    jnz .nosize
     cmp byte [ld_have_crc],0
     je .sz
     mov rax,[ld_size]
     cmp rax,[ld_crc+8]
     jne .wrongsize
+    ; the table has a CRC for every block, and no other
+    mov ecx,[ld_crc+16]
+    lea rax,[rax+rcx-1]
+    xor edx,edx
+    div rcx
+    mov ecx,[ld_crc+20]
+    cmp rax,rcx
+    jne .badcrc
+    lea rax,[rcx*4+32]
+    cmp rax,[ld_crclen]
+    jne .badcrc
 .sz:
     mov rax,[ld_size]
     add rax,[ld_off]
@@ -441,6 +458,10 @@ model_load:
     LOG "load: the check file is for a file of another size"
     LOGNL
     jmp .fail
+.nosize:
+    LOG "load: the model has no size: a file is needed, not a pipe"
+    LOGNL
+    jmp .fail
 .toobig:
     LOG "load: the file does not fit in VRAM here"
     LOGNL
@@ -493,7 +514,7 @@ ld_size:        resq 1
 ld_buf:         resq 1
 ld_crclen:      resq 1
 ld_have_crc:    resb 1
-ld_crcpath:     resb 512
+ld_crcpath:     resb LD_PATH_BYTES
 alignb 64
 ld_crc:         resb LD_CRC_MAX
 section .text

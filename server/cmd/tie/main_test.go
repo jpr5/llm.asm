@@ -55,9 +55,10 @@ func TestVerifyHeldBack(t *testing.T) {
 		want     []string // what was sent
 	}{
 		"once":            {1, "1", 5 * time.Second, "secret", []string{"", ""}},
-		"for good":        {99, "1", time.Second, "secret", []string{"", "", "Bearer secret"}},
+		"for good":        {99, "1", 1500 * time.Millisecond, "secret", []string{"", "", "Bearer secret"}},
 		"for long":        {99, "4000", time.Minute, "secret", []string{"", "Bearer secret"}},
-		"without a token": {99, "", time.Second, "", []string{"", ""}},
+		"without a token": {99, "", 1500 * time.Millisecond, "", []string{"", ""}},
+		"a slow answer":   {98, "1", 1500 * time.Millisecond, "secret", []string{"", "Bearer secret"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			patience = c.patience
@@ -65,6 +66,9 @@ func TestVerifyHeldBack(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				a := r.Header.Get("Authorization")
 				if sent = append(sent, a); a == "" && len(sent) <= c.held {
+					if c.held == 98 { // (its own time counts, too)
+						time.Sleep(700 * time.Millisecond)
+					}
 					w.Header().Set("Retry-After", c.again)
 					http.Error(w, "held back", http.StatusTooManyRequests)
 					return

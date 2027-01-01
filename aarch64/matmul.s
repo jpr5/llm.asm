@@ -108,6 +108,7 @@
 809:
 .endm
 
+        .include "crnum.inc"
         .equ    Q8_MAX_K, 32768
         .ifndef TFB_PF_MAX
         .equ    TFB_PF_MAX, 128                 // prompt chunk, = constants.inc
@@ -1487,10 +1488,8 @@ q8k_r2pf512_x:
         .include "q4il.inc"                     // Q4 interleaved copies and kernels
         .include "q4ck.inc"                     // prompt chunks x Q4_K on the copies, exact
         .include "q4cm.inc"                     // the same with smmla (i8mm)
-        .include "q4kb.inc"                     // prompt chunks x Q4_K with i8mm
-        .include "q4kp.inc"                     // the same with sdot (file layout, q4il)
-        .include "q4kq8.inc"                    // q4kq with 8 vectors per weight load
-        .include "q4kpm.inc"                    // the same with smmla on the file layout
+        .include "q4cp.inc"                     // and for a few vectors
+        .include "q4kb.inc"                     // prompt chunks x Q4_K in fast mode: smmla or sdot, copy or file layout
         .include "q8sel.inc"                    // selection table, dispatcher
         .endif  // Q8_RTSEL
 
@@ -1643,6 +1642,7 @@ q8b_pxi8:  .skip Q8B_MAX * (Q8_MAX_K / 32) * 4
 
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
         .include "q6k.inc"                      // fast mode's Q6_K rows
+        .include "cr.inc"                       // fast mode's Q5_K rows
         .include "mx.inc"                       // MXFP4 rows (gpt-oss experts)
         .include "nv.inc"                       // NVFP4 rows (Inkling 2's)
 
@@ -1771,6 +1771,8 @@ q8_emb_row:                                     // (x0 W, x1 row, x2 K, x3 wtype
         .global q8_load_policy
         .type q8_load_policy, %function
 q8_load_policy:
+        mov     x0, #0
+        mov     x1, #0
         ret
         .size q8_load_policy, . - q8_load_policy
         .endif
@@ -2174,3 +2176,17 @@ q4kb_hold:
         .endif
         ret
         .size q4kb_hold, . - q4kb_hold
+
+// uint64 q4kb_used(): 1 where prompt chunks read Q4_K matrices with q4kb's arithmetic,
+// not with that of one token at a time. Leaf, clobbers x9
+        .global q4kb_used
+        .type q4kb_used, %function
+q4kb_used:
+        .if     (A64_EXACT == 0) && Q8_RTSEL
+        adrp    x9, q4kb_on
+        ldr     x0, [x9, :lo12:q4kb_on]
+        .else
+        mov     x0, #0
+        .endif
+        ret
+        .size q4kb_used, . - q4kb_used

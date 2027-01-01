@@ -1,0 +1,5 @@
+# scripts/hf/speeds.tsv: the measured speeds on the Hugging Face pages: TIE alone, one request, tokens a second, from docs/BENCHMARKS.md and docs/GPU-OPS.md
+# row	machine	mode	prompt tokens	reading	writing	measured	where
+gpt-oss-20b-mxfp4	AWS Graviton4, 16 threads (m8g.4xlarge)	exact	512	279	72.7	December 25, 2026	docs/BENCHMARKS.md#mixtures-of-experts-on-cpus
+gpt-oss-20b-mxfp4	Intel Sapphire Rapids, 16 threads (m7i.4xlarge)	exact	512	261	33.2	December 25, 2026	docs/BENCHMARKS.md#mixtures-of-experts-on-cpus
+gpt-oss-20b-mxfp4	AMD EPYC, Zen 4, 16 threads (m7a.4xlarge)	exact	512	399	27.4	December 25, 2026	docs/BENCHMARKS.md#mixtures-of-experts-on-cpus

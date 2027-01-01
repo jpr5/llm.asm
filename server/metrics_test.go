@@ -1,6 +1,9 @@
+//go:build !nometrics
+
 package main
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -47,5 +50,45 @@ func TestMetricsSlowReaderHoldsNobody(t *testing.T) {
 	<-read
 	if !strings.Contains(c.String(), "asmllm_slot_wait_seconds_count 0\n") {
 		t.Errorf("not the whole text: %q", c.String())
+	}
+}
+
+func TestMetricsModelCheck(t *testing.T) {
+	m := NewMetrics()
+	m.ModelCheck = "verified"
+	m.InFlight = func() int { return 0 }
+	m.QueueDepth = func() int { return 0 }
+	m.EngineUp = func() bool { return true }
+	m.Restarts = func() uint64 { return 0 }
+	var b bytes.Buffer
+	m.Write(&b)
+	if !strings.Contains(b.String(), `asmllm_model_check{state="verified"} 1`) {
+		t.Fatalf("metrics:\n%s", b.String())
+	}
+}
+
+func TestPromptModeMetric(t *testing.T) {
+	m := NewMetrics()
+	m.InFlight, m.QueueDepth = func() int { return 0 }, func() int { return 0 }
+	m.EngineUp, m.Restarts = func() bool { return true }, func() uint64 { return 0 }
+	var b strings.Builder
+	m.Write(&b)
+	if strings.Contains(b.String(), "asmllm_prompt_mode") {
+		t.Fatal("prompt mode shown without one")
+	}
+	m.PromptMode = "fast-prompt"
+	b.Reset()
+	m.Write(&b)
+	if !strings.Contains(b.String(), "asmllm_prompt_mode{mode=\"fast-prompt\"} 1\n") {
+		t.Fatalf("no prompt mode line:\n%s", b.String())
+	}
+	if strings.Contains(b.String(), "asmllm_exact_arithmetic") {
+		t.Fatal("an exact arithmetic version outside exact mode")
+	}
+	m.PromptMode = "exact"
+	b.Reset()
+	m.Write(&b)
+	if !strings.Contains(b.String(), "asmllm_exact_arithmetic{version=\""+arithmeticVersion()+"\"} 1\n") {
+		t.Fatalf("no exact arithmetic line:\n%s", b.String())
 	}
 }

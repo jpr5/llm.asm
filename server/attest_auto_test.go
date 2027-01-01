@@ -42,9 +42,9 @@ func TestProvable(t *testing.T) {
 		{"AWS, device given, not the group", map[string]string{vendor: vendorAWS, tpm: ""}, closed, "may open " + closed, false, false},
 		{"Azure without a TPM", map[string]string{vendor: vendorAzure, product: "Virtual Machine"}, none, "has no TPM; a confidential VM has", true, true},
 		{"Azure, no device given", map[string]string{vendor: vendorAzure, product: "Virtual Machine", tpm: ""}, none, "it takes --device " + none, true, true},
-		{"Intel TDX", map[string]string{"sys/class/misc/tdx_guest": "", vendor: vendorGoogle}, none, "ATTEST_TSM", true, true},
+		{"Intel TDX", map[string]string{"sys/class/misc/tdx_guest": "", vendor: vendorGoogle}, none, "TIE_ATTEST_TSM", true, true},
 		{"AMD SEV-SNP on AWS, which isn't taken for less", map[string]string{"sys/class/misc/sev-guest": "", vendor: vendorAWS, tpm: ""}, closed, "it takes --device /dev/sev-guest", true, true},
-		{"Google Cloud", map[string]string{vendor: vendorGoogle, tpm: ""}, none, "ATTEST_PLATFORM=google-vtpm", true, true},
+		{"Google Cloud", map[string]string{vendor: vendorGoogle, tpm: ""}, none, "TIE_ATTEST_PLATFORM=google-vtpm", true, true},
 	} {
 		if !c.root && os.Getuid() == 0 || c.cvm && !cvmBuilt {
 			continue
@@ -77,7 +77,7 @@ func TestFindProof(t *testing.T) {
 		{"0", "sev-snp", "-attest", true, true},
 	} {
 		t.Setenv("TIE_ATTEST", c.env)
-		t.Setenv("ATTEST_PLATFORM", c.platform)
+		t.Setenv("TIE_ATTEST_PLATFORM", c.platform)
 		cfg, _, err := parseConfig(strings.Fields("-no-api-key "+c.flag), io.Discard)
 		if err != nil {
 			t.Fatal(err)
@@ -88,9 +88,9 @@ func TestFindProof(t *testing.T) {
 		}
 	}
 	t.Setenv("TIE_ATTEST", "")
-	t.Setenv("ATTEST_OPEN", "1")
+	t.Setenv("TIE_ATTEST_OPEN", "1")
 	if _, _, err := parseConfig([]string{"-no-api-key"}, io.Discard); err == nil || !strings.Contains(err.Error(), "TIE_ATTEST=1") {
-		t.Errorf("ATTEST_OPEN=1 alone: %v", err)
+		t.Errorf("TIE_ATTEST_OPEN=1 alone: %v", err)
 	}
 }
 

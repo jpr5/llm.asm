@@ -1606,16 +1606,10 @@ ik_moe:
     lea     rdi, [rel ik_j_x]
     jmp     tp_run
 
-; ik_rs(edi weight type, rsi K) -> rax = bytes of a row: Q8_0 K + K/16, Q4_K and
-; NVFP4 K/2 + K/16. Clobbers rsi. Leaf.
+; ik_rs(edi weight type, rsi K) -> rax = bytes of a row. Leaf.
 ik_rs:
-    mov     rax, rsi
-    test    edi, edi
-    jz      .q8
-    shr     rax, 1
-.q8:
-    shr     rsi, 4
-    add     rax, rsi
+    mov     edi, edi
+    ROW_RS  rax, rsi, rdi
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1769,6 +1763,7 @@ inkling_forward:
     mov     rcx, rdx
     mov     rdx, rsi
     mov     esi, 1
+    jmp     inkling_chunk
 inkling_chunk:
     IKENTER 24
     mov     r12, rdi
@@ -2025,7 +2020,7 @@ ik_ready:
     mov     [rel ik_histb], rax
     add     rbp, rax
     mov     [rel ik_ones], rbp
-    lea     rdi, [rbp + r13 + 4096]
+    lea     rdi, [rbp + r13 + 4096]     ; (as many as the model or a head is wide: both, one after the other)
     call    sys_mmap_anon
     cmp     rax, -4096
     ja      ik_oom
@@ -2043,6 +2038,7 @@ ik_ready:
     add     [rel ik_ones], rax
     mov     rdi, [rel ik_ones]
     mov     rcx, [rbx + CTX_DIM]
+    add     rcx, 4096 / 4
     mov     eax, 0x3F800000
     rep     stosd
     vcvtsi2ss xmm0, xmm0, qword [rbx + CTX_DIM]
@@ -2060,6 +2056,7 @@ ik_oom:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 section .rodata
 align 32

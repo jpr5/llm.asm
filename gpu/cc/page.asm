@@ -19,6 +19,9 @@ global _start
 
 section .rodata
 %include "hello_kernel.inc"
+%ifdef SASS_SM90
+%include "qmd_v4_table.inc"
+%endif
 
 section .text
 _start:
@@ -34,7 +37,11 @@ _start:
     cmp rax,r12
     jne .bad
     lea rax,[rel g_gpu]
+%ifdef SASS_SM90
+    mov dword [rax+GPU_SASS_VERSION],0x90
+%else
     mov dword [rax+GPU_SASS_VERSION],QMD_SASS_SM120
+%endif
     lea rdi,[r12+0x1000]
     lea rsi,[rel sass_hello_kernel]
     mov ecx,SASS_HELLO_SIZE
@@ -60,7 +67,11 @@ _start:
     mov rdi,r12
     lea rsi,[r12+0x500]
     xor edx,edx
+%ifdef SASS_SM90
+    call qmd_to_v4
+%else
     call gpu_qmd_to_v5
+%endif
     mov edi,1
     mov rsi,r12
     mov edx,0x2000
@@ -75,3 +86,41 @@ _start:
     mov edi,1
     mov eax,SYS_exit_group
     syscall
+
+%ifdef SASS_SM90
+; qmd_to_v4(rdi = v03, rsi = 384 zero bytes): Hopper's descriptor, by the encoder's table
+; (encoders/qmd3.asm, qmd_to_v5, does the same in the engine)
+qmd_to_v4:
+    push rbx
+    lea r9,[rel qmd5_rows]
+    mov r10d,QMD5_ROWS
+.row:
+    movzx eax,word [r9]
+    movzx edx,word [r9+2]
+    mov ecx,eax
+    shr ecx,3
+    mov r11,[rdi+rcx]
+    mov ecx,eax
+    and ecx,7
+    shr r11,cl
+    movzx ecx,byte [r9+4]
+    mov eax,1
+    shl rax,cl
+    dec rax
+    and r11,rax
+    movzx ecx,byte [r9+5]
+    shr r11,cl
+    mov ecx,edx
+    and ecx,7
+    shl r11,cl
+    shr edx,3
+    or [rsi+rdx],r11
+    add r9,6
+    dec r10d
+    jnz .row
+    or qword [rsi+(QMD5_MAJOR_BIT >> 3)],(QMD5_MAJOR << (QMD5_MAJOR_BIT & 7))
+    or qword [rsi+(QMD5_TYPE_BIT >> 3)],(2 << (QMD5_TYPE_BIT & 7))
+    add word [rsi+(QMD5_REGS_BIT >> 3)],2       ; the card's own two registers a thread
+    pop rbx
+    ret
+%endif

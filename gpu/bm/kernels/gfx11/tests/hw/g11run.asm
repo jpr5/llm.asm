@@ -30,13 +30,16 @@ default rel
 %define GPU_ALLOC_CPU   2
 %define MAX_FILE        (256 << 20)
 %define MAX_BUFS        32
+%define MAX_KARG        768             ; of a slot's (behind its first 256 bytes)
+%define MAX_BUF         (1 << 40)
+%define PATH_BYTES      4096
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 extern enc_init, enc_upload_code, enc_begin, enc_slot, enc_end, enc_run, ops_qmd
 extern gfx11_code_start, gfx11_code_end
 
 global _start, fam_alloc, fam_dma, fam_submit, fam_wait
-global ops_ctx, ops_mode, ops_why, ops_many, t_find, gpu_fill_qmd_base_g11
+global ops_ctx, ops_mode, ops_why, ops_many, ops_lost, ops_short, beside_q6, t_find, gpu_fill_qmd_base_g11
 
 section .text
 _start:
@@ -161,15 +164,13 @@ run_case:
     sub rsp,8
     mov [rel cname],rdi
     mov rbx,rsi
-    mov rax,'G11CASE2'
-    cmp [rbx],rax
-    jne .bad
+    call case_ok
+    test eax,eax
+    jz .bad
     mov eax,[rbx+8]
     mov [rel nlaunch],eax
     mov eax,[rbx+12]
     mov [rel nbuf],eax
-    cmp eax,MAX_BUFS
-    ja .bad
     mov ecx,[rbx+16]                    ; name bytes
     lea rax,[rbx+24+rcx+7]
     and rax,-8
@@ -390,6 +391,132 @@ run_case:
     pop rbx
     ret
 
+; case_ok(rsi = a case file, rdx = its bytes) -> eax 1: it is one, its parts lie inside it, each
+; launch's descriptor at a place for one (enc_kernel_va: in the image), its arguments in a slot, and each relocation in the arguments
+; and at a buffer that there is; 0: it isn't. Everything below reads the file as it stands
+case_ok:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rsi
+    lea r12,[rsi+rdx]                   ; its end
+    cmp rdx,24
+    jb .no
+    mov rax,'G11CASE2'
+    cmp [rbx],rax
+    jne .no
+    mov r14d,[rbx+8]                    ; launches
+    mov r15d,[rbx+12]                   ; buffers
+    cmp r15d,MAX_BUFS
+    ja .no
+    mov ecx,[rbx+16]                    ; name bytes
+    lea r13,[rbx+24+rcx+7]
+    and r13,-8
+.l: test r14d,r14d
+    jz .bufs
+    dec r14d
+    lea rax,[r13+32]
+    cmp rax,r12
+    ja .no
+    mov eax,[r13]
+    test al,63
+    jnz .no
+    mov eax,[r13+24]                    ; kernarg bytes
+    cmp eax,MAX_KARG
+    ja .no
+    mov ecx,[r13+28]                    ; relocations
+    lea rdi,[r13+32+rax+7]
+    and rdi,-8
+    lea r13,[rdi+rcx*8]
+    cmp r13,r12
+    ja .no
+.r: test ecx,ecx
+    jz .l
+    dec ecx
+    mov edx,[rdi]
+    add rdx,8
+    cmp rdx,rax
+    ja .no
+    cmp [rdi+4],r15d
+    jae .no
+    add rdi,8
+    jmp .r
+.bufs:
+    test r15d,r15d
+    jz .yes
+    dec r15d
+    lea rax,[r13+16]
+    cmp rax,r12
+    ja .no
+    mov edx,[r13]                       ; flags
+    mov rcx,[r13+8]                     ; bytes
+    mov r13,rax
+    mov rax,MAX_BUF
+    cmp rcx,rax
+    ja .no
+    add rcx,7
+    and rcx,-8
+    test dl,1
+    jz .noin
+    add r13,rcx
+    cmp r13,r12
+    ja .no
+.noin:
+    test dl,2
+    jz .bufs
+    add r13,rcx
+    cmp r13,r12
+    jbe .bufs
+.no:
+    xor eax,eax
+    jmp .out
+.yes:
+    mov eax,1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; mkpath(rsi = a name in DIR) -> path = DIR/name, rdi = its end (the NUL); CF: too long (8 bytes are left for a suffix)
+mkpath:
+    push rbx
+    mov rbx,rsi
+    lea rdi,[rel path]
+    lea rdx,[rdi+PATH_BYTES-9]
+    mov rsi,[rel dir]
+.d: lodsb
+    test al,al
+    jz .s
+    call .put
+    jmp .d
+.s: mov al,'/'
+    call .put
+    mov rsi,rbx
+.n: lodsb
+    test al,al
+    jz .e
+    call .put
+    jmp .n
+.e: mov [rdi],al
+    clc
+    pop rbx
+    ret
+.put:
+    cmp rdi,rdx
+    jae .long
+    stosb
+    ret
+.long:
+    add rsp,8
+    stc
+    pop rbx
+    ret
+
 ; dump_bufs: each buffer with expected bytes or the dump flag to
 ; DIR/<case file>.b<n>
 dump_bufs:
@@ -404,22 +531,10 @@ dump_bufs:
     add r12,rax
     test dword [r12+24],6
     jz .n
-    lea rdi,[rel path]
-    mov rsi,[rel dir]
-.c1: lodsb
-    test al,al
-    jz .c2
-    stosb
-    jmp .c1
-.c2: mov al,'/'
-    stosb
     mov rsi,[rel cname]
-.c3: lodsb
-    test al,al
-    jz .c4
-    stosb
-    jmp .c3
-.c4: mov ax,'.b'
+    call mkpath
+    jc .n
+    mov ax,'.b'
     stosw
     mov eax,ebx
     cmp eax,10
@@ -480,6 +595,7 @@ fam_submit:
     jmp gpu_submit_compute
 fam_wait:
     jmp gpu_wait_u64
+beside_q6:
 t_find:
     xor eax,eax
     ret
@@ -492,22 +608,9 @@ gpu_fill_qmd_base_g11:
 ; read_file(rsi = name in DIR) -> rax = bytes in fbuf | negative
 read_file:
     push rbx
-    ; path = dir + "/" + name
-    lea rdi,[rel path]
-    mov rbx,rsi
-    mov rsi,[rel dir]
-.c1: lodsb
-    test al,al
-    jz .c2
-    stosb
-    jmp .c1
-.c2: mov al,'/'
-    stosb
-    mov rsi,rbx
-.c3: lodsb
-    stosb
-    test al,al
-    jnz .c3
+    call mkpath
+    mov rax,-36                         ; ENAMETOOLONG
+    jc .r
     mov eax,257                         ; openat
     mov edi,-100
     lea rsi,[rel path]
@@ -552,6 +655,8 @@ mmap_anon:
     xor r9d,r9d
     mov eax,9
     syscall
+    cmp rax,-4095
+    jae no_gpu
     ret
 
 ; mmap_anon_copy(rdi = bytes of fbuf) -> rax = copy, rdx = its end
@@ -662,8 +767,10 @@ s_failed:   db " failed", 10, 0
 s_nl:       db 10, 0
 align 4
 ops_mode:   dd PM_FAST
+ops_lost:       dd 0                    ; (prog.asm's: 0, the GPU has ended all its work)
 ops_why:    dq 0                        ; (the pack's reason for a refusal)
 ops_many:   dd 0
+ops_short:  dd 0                        ; (graph.asm's)
 
 section .bss
 alignb 8
@@ -680,5 +787,5 @@ nbuf:       resd 1
 passes:     resd 1
 dump:       resb 1
 fails:      resd 1
-path:       resb 4096
+path:       resb PATH_BYTES
 numbuf:     resb 32

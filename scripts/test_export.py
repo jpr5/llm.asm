@@ -175,6 +175,9 @@ def q4_tests(a, w):
     bad = os.path.join(w, "k256-imatrix-3layers.npz")
     np.savez_compressed(bad, ntokens=np.int64(1000), **im, **{f"2.{g}": im[f"0.{g}"] for g in dims})
 
+    cut = os.path.join(w, "k256-imatrix-cut.npz")
+    with open(imx, "rb") as f, open(cut, "wb") as g:
+        g.write(f.read()[:-100])
     # label -> (extra args, version, flags beyond tied|qknorm|fp16 (= 7), mask)
     cases = [
         ("q4_0", ["--quant", "q4_0"], 4, 8, 0x7F),
@@ -244,6 +247,7 @@ def q4_tests(a, w):
         ("Q4_0 embedding on dim 160 (s4)", s4, "fp16", ["--embed-quant", "q4_0"], "multiple of 64"),
         ("Q4 with fp32 scales", k1, "fp32", ["--quant", "q4_0"], "fp16"),
         ("imatrix of a model with another layer count", k1, "fp16", ["--quant", "q4_k", "--imatrix", bad], "does not match"),
+        ("an imatrix cut short", k1, "fp16", ["--quant", "q4_k", "--imatrix", cut], "zip"),
         ("unknown --q8-keep group", k1, "fp16", ["--quant", "q4_0", "--q8-keep", "mlp"], "unknown group"),
     ]
     for label, d, scale, extra, text in refusals:

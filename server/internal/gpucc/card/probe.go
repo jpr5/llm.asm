@@ -3,10 +3,8 @@
 package card
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
-	_ "embed"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -23,10 +21,8 @@ import (
 	"unsafe"
 
 	"llm-asm/server/internal/gpucc"
+	"llm-asm/server/internal/lines"
 )
-
-//go:embed launch.page
-var page []byte // gpu/cc/page.asm
 
 const (
 	sharedVA = 0x1000000000 // shared memory, open to the host
@@ -51,7 +47,7 @@ const (
 	oSecPush  = 0x2000 // 16 pushbuffers of 1 KiB, then signatures
 	oSem      = 0x8000
 	oTags     = 0x9000
-	oNotes    = 0xa000 // 64 values the copy engine copies out as "done"
+	oNotes    = 0xa000 // 64 values a channel that the copy engine copies out as "done"
 	oDone     = 0xb000
 	oTurn     = 0xc000  // the fixed turn's messages, tags and values
 	oText     = 0x10000 // 1 MiB of ciphertext in turns
@@ -184,13 +180,20 @@ func (e *sec) run() error {
 // engine writes every entry.
 type queue struct {
 	*channel
-	e    *sec
-	base uint64
-	put  uint32
-	last uint64
-	keys *gpucc.Keys
-	n    uint32 // answers
+	e     *sec
+	base  uint64
+	put   uint32
+	last  uint64
+	keys  *gpucc.Keys
+	n     uint32 // answers
+	first uint32 // where its places for them begin, of 64
 }
+
+// at is the place of a channel's answer n among its 64 at o. Each channel has its own: two that count for themselves come to
+// the same place sooner or later, and one's answer would be lost under the other's.
+func (q *queue) at(o int, n uint32) int { return o + 4*int(q.first+n%64) }
+
+func (q *queue) done(n uint32) *uint32 { return word(q.e.m, q.at(oDone, n)) }
 
 func (q *queue) next() gpucc.Next {
 	return gpucc.Next{Put: q.base + oUserd + 0x8c, Token: q.token}
@@ -275,14 +278,14 @@ func (q *queue) give(s *gpucc.Stream, src uint64, n int) {
 
 func (q *queue) say(s *gpucc.Stream) {
 	q.n++
-	note, done := oNotes+4*int(q.n%64), oDone+4*int(q.n%64)
+	note, done := q.at(oNotes, q.n), q.at(oDone, q.n)
 	atomic.StoreUint32(word(q.e.m, done), 0)
 	atomic.StoreUint32(word(q.e.m, note), q.n)
 	s.CopyShared(sharedVA+uint64(done), sharedVA+uint64(note), 4)
 }
 
 func (q *queue) said() error {
-	if !until(word(q.e.m, oDone+4*int(q.n%64)), q.n, nil) {
+	if !until(q.done(q.n), q.n, nil) {
 		return &refusal{q.channel, "the " + q.name + " did not answer"}
 	}
 	return nil
@@ -336,38 +339,35 @@ type options struct {
 
 // probe is the card, set up.
 type probe struct {
-	r        *rm
-	alone    bool // no other process may have work on the card
-	m        []byte
-	e        *sec
-	c, a, g  *queue // copy (answers), copy (messages), compute
-	turn     gpucc.Turn
-	seen     uint32
-	limit    uint64
-	counters []byte // the security engine's
-	secret   []byte
+	r       *rm
+	alone   bool // no other process may have work on the card
+	m       []byte
+	e       *sec
+	c, a, g *queue // copy (answers), copy (messages), compute
+	turn    gpucc.Turn
+	seen    uint32
+	limit   uint64 // the work after which a copy channel's keys are to be changed,
+	most    uint64 // and what they may do at all
+	secret  []byte
 }
 
-// keys takes a new channel's keys. Only the security engine's channel gets a
-// count buffer. On Blackwell the driver looks at none for a copy channel, and
+// keys takes a new channel's keys. On Blackwell only the security engine's
+// channel gets a count buffer: the driver looks at none for a copy channel, and
 // never gives one back: it stays mapped in the kernel after the channel is
-// gone (confComputeRotationNotifHandler_GB100).
+// gone (confComputeRotationNotifHandler_GB100). Hopper's looks at every one.
 func (p *probe) keys(c *channel) (*gpucc.Keys, error) {
 	var h uint32
-	if c == p.e.channel {
+	if c == p.e.channel || driverCounts {
 		var err error
-		if h, p.counters, err = p.r.object(4096, true, false); err != nil { // private: only the driver reads it
+		if h, c.count, err = p.r.object(4096, true, false); err != nil { // private: only the driver reads it
 			return nil, fmt.Errorf("the count buffer: %w", err)
 		}
 	}
-	k, limit, err := p.r.takeKeys(c, h)
+	k, limit, most, err := p.r.takeKeys(c, h)
 	if err != nil {
 		return nil, fmt.Errorf("the keys of the %s: %w", c.name, err)
 	}
-	if h != 0 {
-		k.Report(p.counters)
-	}
-	p.limit = limit
+	p.limit, p.most = limit, most
 	return k, nil
 }
 
@@ -387,6 +387,9 @@ func (p *probe) open() error {
 		}
 	}
 	ok("driver open as %s", uid())
+	if err := r.fullClocks(); err != nil { // before the card's first work
+		ok("the card's clocks can't be held at their maximum (%v): it may stop answering while a model loads", err)
+	}
 	hShared, m, err := r.mem(sharedVA, sharedN, true)
 	if err != nil {
 		return fmt.Errorf("shared memory: %w", err)
@@ -459,7 +462,7 @@ func (p *probe) open() error {
 		class uint32
 	}{{&p.c, "answer channel", cg, gpucc.ClassCopy}, {&p.a, "message channel", cg, gpucc.ClassCopy}, {&p.g, "compute channel", gg, gpucc.ClassCompute}} {
 		off := uint64(i) * stride
-		q := &queue{e: e, base: queueVA + off}
+		q := &queue{e: e, base: queueVA + off, first: 64 * uint32(i)}
 		if q.channel, err = r.channel(x.name, x.g, x.class, q.base+oQueue, entries, h[0], off+oUserd); err != nil {
 			return fmt.Errorf("%s: %w", x.name, err)
 		}
@@ -727,12 +730,15 @@ func (p *probe) rotations(n int) error {
 		if _, _, due := oldA.Due(1); !due {
 			return errors.New("nothing was counted")
 		}
+		if driverCounts {
+			continue // the driver says when, and refuses it before
+		}
 		t := time.Now()
 		if err := p.r.newKeys(p.a.channel, p.c.channel); err != nil {
 			return fmt.Errorf("new keys: %w", err)
 		}
 		for _, q := range []*queue{p.c, p.a} {
-			k, _, err := p.r.takeKeys(q.channel, 0)
+			k, _, _, err := p.r.takeKeys(q.channel, 0)
 			if err != nil {
 				return fmt.Errorf("the new keys: %w", err)
 			}
@@ -750,8 +756,10 @@ func (p *probe) rotations(n int) error {
 			return errors.New("an old key opened a new answer")
 		}
 	}
-	ok("%d times: a new IV for messages, one for answers, new keys for both channels, and 20 right turns after each", n)
-	ok("a new IV: %v", ivs)
+	if ok("a new IV, %d times each way, and 20 right turns after each: %v", n, ivs); driverCounts {
+		return nil
+	}
+	ok("%d times: new keys for both channels, and 20 right turns after them", n)
 	ok("new keys: %v", keys)
 	return nil
 }
@@ -818,16 +826,18 @@ func (p *probe) run(o options) error {
 		}
 		ok("after rest %d of %v: the security engine in %v, the fixed schedule %v", i, o.idle, took, d)
 	}
+	if o.secKey && driverCounts {
+		return errors.New("the security engine's key: on this card the driver says when")
+	}
 	if o.secKey {
 		old := p.e.keys
 		if err := p.r.newKeys(p.e.channel); err != nil {
 			return fmt.Errorf("new security-engine keys: %w", err)
 		}
-		k, _, err := p.r.takeKeys(p.e.channel, 0)
+		k, _, _, err := p.r.takeKeys(p.e.channel, 0)
 		if err != nil {
 			return fmt.Errorf("new security-engine keys: %w", err)
 		}
-		k.Report(p.counters)
 		p.e.keys = k
 		if k.Same(old) {
 			return errors.New("the security engine's key did not change")
@@ -902,14 +912,12 @@ func supervise(quiet, grace time.Duration) int {
 }
 
 func scan(f *os.File) <-chan string {
-	lines := make(chan string, 256)
+	said := make(chan string, 256)
 	go func() {
-		for s := bufio.NewScanner(f); s.Scan(); {
-			lines <- s.Text()
-		}
-		close(lines)
+		lines.Each(f, func(l string) { said <- l })
+		close(said)
 	}()
-	return lines
+	return said
 }
 
 func wait(cmd *exec.Cmd) <-chan struct{} {

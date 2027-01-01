@@ -41,12 +41,16 @@ import tempfile
 import threading
 import time
 
+from qemu_file import qemu_file
+from own_port import free_port
+
 BANNER_RE = re.compile(
     rb"Model\s*:\s*(Qwen3-[0-9.]+B) (Q(?:8_0|4_0|4_K)(?:-all|-mix)?) \((\d+) MiB @ (0x[0-9a-fA-F]+), (\d+)L, ctx=(\d+)\)"
 )
 CPU_RE = re.compile(rb"CPU\s*:\s*([^\r\n]*)")
 SMP_RE = re.compile(rb"SMP\s*:\s*(\d+)/(\d+)\s+x86-64 cores online")
 PREFILL_RE = re.compile(rb"\[asm-llm-os\] prefill:\s*(\d+) tok in ([0-9.]+) ms \(([0-9.]+) tok/s\)")
+HALF_RE = re.compile(rb"(?:[\xc2-\xdf]|[\xe0-\xef][\x80-\xbf]?|[\xf0-\xf4][\x80-\xbf]{0,2})(?=\r?\n\[cut at max_tokens)")
 DECODE_RE = re.compile(
     rb"\[asm-llm-os\] decode\s*:\s*(\d+) tok in ([0-9.]+) ms \(([0-9.]+) tok/s, cores=(\d+)\)"
 )
@@ -73,9 +77,9 @@ def build_cmd(a):
     if a.uefi_disk:
         # q35 + OVMF, the disk on virtio as a USB stick's ESP would be read through the firmware
         cmd += ["-machine", "q35",
-                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={a.ovmf_code}",
-                "-drive", f"if=pflash,format=raw,unit=1,file={a.ovmf_vars_copy}",
-                "-drive", f"if=virtio,format=raw,snapshot=on,file={a.uefi_disk}", "-nic", "none"]
+                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={qemu_file(a.ovmf_code)}",
+                "-drive", f"if=pflash,format=raw,unit=1,file={qemu_file(a.ovmf_vars_copy)}",
+                "-drive", f"if=virtio,format=raw,snapshot=on,file={qemu_file(a.uefi_disk)}", "-nic", "none"]
     elif a.iso:
         cmd += ["-cdrom", a.iso, "-boot", "d"]
     else:
@@ -276,9 +280,7 @@ def run_tlog_test(cmd, timeout):
     import struct
     import tempfile
     tokhost = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "tokhost.py")
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = free_port(socket.SOCK_DGRAM)
     t0 = time.time()
     with tempfile.TemporaryDirectory() as store:
         host = subprocess.Popen([sys.executable, tokhost, "--dir", store, "--port", str(port)],
@@ -635,7 +637,8 @@ def main():
     if a.mode == "gen":
         pm = re.search(rb"Prompt: " + re.escape(a.prompt.encode()) + rb"[ \t]*\r?\n(.*?)\r?\n\[asm-llm-os\] prefill",
                        buf, re.S)
-        reply = pm.group(1).decode("utf-8", "replace").strip() if pm else ""
+        # (the last of max_tokens tokens may be the first part of a character)
+        reply = HALF_RE.sub(b"", pm.group(1)).decode("utf-8", "replace").strip() if pm else ""
         print(f"[test] reply: {reply!r}")
         check(bool(reply), "model produced a non-empty reply")
         if a.expect_text:

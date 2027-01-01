@@ -88,9 +88,9 @@ func parseSettings(data string) (settings, error) {
 			continue
 		}
 		switch k {
-		case "TIE_TOKEN":
+		case "TIE_API_KEY":
 			if !plain(v, 512) {
-				return s, errors.New("TIE_TOKEN: 1 to 512 printable characters, no space")
+				return s, errors.New("TIE_API_KEY: 1 to 512 printable characters, no space")
 			}
 			s.token = v
 		case "TIE_MODEL_URL":
@@ -116,9 +116,9 @@ func parseSettings(data string) (settings, error) {
 			s.modelName = v
 		case "TIE_ATTEST_OPEN":
 			s.open = v == "1"
-		case "TIE_CTX":
+		case "TIE_CTX_LEN":
 			if n, err := strconv.Atoi(v); v != "auto" && (err != nil || n < 1) {
-				return s, errors.New("TIE_CTX: a number of tokens, or auto")
+				return s, errors.New("TIE_CTX_LEN: a number of tokens, or auto")
 			}
 			s.ctx = v
 		default:
@@ -128,7 +128,7 @@ func parseSettings(data string) (settings, error) {
 		}
 	}
 	if s.token == "" {
-		return s, errors.New("no TIE_TOKEN: a server that anyone can use is not started")
+		return s, errors.New("no TIE_API_KEY: a server that anyone can use is not started")
 	}
 	if s.modelURL != "" && (s.modelSHA == "" || s.modelSize == "") {
 		return s, errors.New("TIE_MODEL_URL needs TIE_MODEL_SHA256 and TIE_MODEL_SIZE")
@@ -152,34 +152,34 @@ func plain(s string, max int) bool {
 // chose (/etc/tie/server.env). model: the model file in the image, or empty.
 func serverEnv(b boot, s settings, fixed []string, model string) ([]string, error) {
 	env := append([]string{
-		"LISTEN=:8443", "ENGINE_PATH=/engine", "TMPDIR=/tmp", "HOME=/tmp",
-		"TLS_CERT=/run/tie/tls.crt", "TLS_KEY=/run/tie/tls.key",
+		"TIE_LISTEN=:8443", "TIE_ENGINE_PATH=/engine", "TMPDIR=/tmp", "HOME=/tmp",
+		"TIE_TLS_CERT=/run/tie/tls.crt", "TIE_TLS_KEY=/run/tie/tls.key",
 	}, fixed...)
 	add := func(k, v string) {
 		if v != "" {
 			env = append(env, k+"="+v)
 		}
 	}
-	add("API_KEY", s.token)
-	add("CTX_LEN", s.ctx)
-	add("MODEL_NAME", s.modelName)
+	add("TIE_API_KEY", s.token)
+	add("TIE_CTX_LEN", s.ctx)
+	add("TIE_MODEL_NAME", s.modelName)
 	switch {
 	case model != "":
-		add("MODEL_PATH", model)
+		add("TIE_MODEL_PATH", model)
 	case s.modelURL != "":
-		add("MODEL_PATH", "/run/models/model.gguf")
-		add("MODEL_URL", s.modelURL)
-		add("MODEL_SHA256", s.modelSHA)
-		add("MODEL_SIZE", s.modelSize)
+		add("TIE_MODEL_PATH", "/run/models/model.gguf")
+		add("TIE_MODEL_URL", s.modelURL)
+		add("TIE_MODEL_SHA256", s.modelSHA)
+		add("TIE_MODEL_SIZE", s.modelSize)
 	default:
 		return nil, errors.New("no model: none in the image, and no TIE_MODEL_URL")
 	}
 	if b.gpu {
 		add("TIE_ATTEST", "1")
-		add("ATTEST_PLATFORM", "google-vtpm")
-		add("ATTEST_EVENT_LOG", "/run/tie/boot-log")
+		add("TIE_ATTEST_PLATFORM", "google-vtpm")
+		add("TIE_ATTEST_EVENT_LOG", "/run/tie/boot-log")
 		if s.open {
-			add("ATTEST_OPEN", "1")
+			add("TIE_ATTEST_OPEN", "1")
 		}
 	}
 	return env, nil

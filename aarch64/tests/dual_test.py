@@ -64,6 +64,8 @@ def main():
     ap.add_argument("--model", action="append", help="model file names (default: every synth-*.asmbin)")
     a = ap.parse_args()
     names = a.model or sorted(n for n in os.listdir(a.models) if n.startswith("synth-") and n.endswith(".asmbin"))
+    if not names:
+        sys.exit("dual_test: no synth-*.asmbin in " + a.models)
     for name in names:
         m = os.path.join(a.models, name)
         q4 = q4_model(m)

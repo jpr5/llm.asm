@@ -3,12 +3,16 @@ package imagebuild
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
-	"errors"
+	"encoding/hex"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+
+	"llm-asm/server/internal/access"
+	"llm-asm/server/internal/modelgate"
 )
 
 // GGUF is the key table and the tensor table of a model file. The file can come from
@@ -91,108 +95,38 @@ func (l *list) at(i int) any {
 	return scalar(l.kind, l.raw[i*n:(i+1)*n])
 }
 
-type headerReader struct {
-	r         *bufio.Reader
-	pos, size int64
-}
-
-var errEnds = errors.New("the file ends inside its header")
-
 // headerMost: the largest vocabularies make headers of some 30 MB. The file can be sparse,
 // so its size alone is no limit to what is read into memory.
 const headerMost = 1 << 30
 
-func (h *headerReader) bytes(n int64) ([]byte, error) {
-	if n > headerMost-h.pos && n <= h.size-h.pos {
-		return nil, refuse("a header of more than %d MiB: not a model file", headerMost>>20)
+// readValue takes a key's value out of the header; the gate has looked at all of its lengths.
+func readValue(head []byte, k *modelgate.Key) any {
+	b, le := head[k.From:k.To], binary.LittleEndian
+	text := func() []byte {
+		n := 8 + le.Uint64(b)
+		s := b[8:n:n]
+		b = b[n:]
+		return s
 	}
-	if n > h.size-h.pos {
-		return nil, refuse("%v", errEnds)
+	switch {
+	case k.Type == kindString:
+		return text()
+	case k.Type != kindArray:
+		return scalar(k.Type, b)
 	}
-	b := make([]byte, n)
-	if _, err := io.ReadFull(h.r, b); err != nil {
-		return nil, refuse("%v", errEnds)
+	l := &list{kind: k.Of, n: int(k.Count)}
+	if k.Of != kindString {
+		l.raw = b
+		return l
 	}
-	h.pos += n
-	return b, nil
+	l.strs = make([][]byte, k.Count)
+	for i := range l.strs {
+		l.strs[i] = text()
+	}
+	return l
 }
 
-func (h *headerReader) u32() (uint32, error) {
-	b, err := h.bytes(4)
-	if err != nil {
-		return 0, err
-	}
-	return binary.LittleEndian.Uint32(b), nil
-}
-
-func (h *headerReader) u64() (uint64, error) {
-	b, err := h.bytes(8)
-	if err != nil {
-		return 0, err
-	}
-	return binary.LittleEndian.Uint64(b), nil
-}
-
-func (h *headerReader) str() ([]byte, error) {
-	n, err := h.u64()
-	if err != nil {
-		return nil, err
-	}
-	if n > uint64(h.size) {
-		return nil, refuse("a string longer than the file")
-	}
-	return h.bytes(int64(n))
-}
-
-func (h *headerReader) value(kind uint32, depth int) (any, error) {
-	if kind == kindString {
-		return h.str()
-	}
-	if kind != kindArray {
-		n, ok := scalarSize[kind]
-		if !ok {
-			return nil, refuse("metadata value of unknown type %d", kind)
-		}
-		b, err := h.bytes(int64(n))
-		if err != nil {
-			return nil, err
-		}
-		return scalar(kind, b), nil
-	}
-	if depth > 8 {
-		return nil, refuse("arrays within arrays within arrays: not a model file")
-	}
-	et, err := h.u32()
-	if err != nil {
-		return nil, err
-	}
-	n, err := h.u64()
-	if err != nil {
-		return nil, err
-	}
-	if n > 1<<24 {
-		return nil, refuse("an array of %d entries", n)
-	}
-	l := &list{kind: et, n: int(n)}
-	if sz, ok := scalarSize[et]; ok {
-		l.raw, err = h.bytes(int64(n) * int64(sz))
-		return l, err
-	}
-	for range n {
-		v, err := h.value(et, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		if s, ok := v.([]byte); ok {
-			l.strs = append(l.strs, s)
-		} else {
-			l.any = append(l.any, v)
-		}
-	}
-	return l, nil
-}
-
-// ReadGGUF reads the header; the tensor data is not touched.
+// ReadGGUF looks at all of the header (package modelgate) and reads it; the tensor data is not touched.
 func ReadGGUF(path string) (*GGUF, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -206,103 +140,58 @@ func ReadGGUF(path string) (*GGUF, error) {
 	if !st.Mode().IsRegular() {
 		return nil, refuse("%s is not a file", path)
 	}
-	g := &GGUF{Path: path, Size: st.Size(), kv: map[string]value{}, byName: map[string]*Tensor{}}
-	h := &headerReader{r: bufio.NewReaderSize(f, 1<<20), size: g.Size}
-	if m, err := h.bytes(4); err != nil || string(m) != "GGUF" {
-		return nil, refuse("%s is not a GGUF file", path)
-	}
-	v, err := h.u32()
+	h, err := modelgate.Look(f, st.Size())
 	if err != nil {
+		return nil, refuse("%v", err)
+	}
+	if h.End > headerMost {
+		return nil, refuse("a header of more than %d MiB: not a model file", headerMost>>20)
+	}
+	head := make([]byte, h.End)
+	if _, err := f.ReadAt(head, 0); err != nil && err != io.EOF {
 		return nil, err
 	}
-	if v != 3 {
-		return nil, refuse("GGUF version %d: the engine reads version 3 only", v)
-	}
-	nt, err := h.u64()
-	if err != nil {
-		return nil, err
-	}
-	nkv, err := h.u64()
-	if err != nil {
-		return nil, err
-	}
-	if nkv > 1<<16 || nt > 1<<20 {
-		return nil, refuse("GGUF header: %d keys, %d tensors: not a model file", nkv, nt)
-	}
-	for range nkv {
-		x := value{start: h.pos}
-		k, err := h.str()
-		if err != nil {
-			return nil, err
-		}
-		if x.kind, err = h.u32(); err != nil {
-			return nil, err
-		}
-		if x.v, err = h.value(x.kind, 0); err != nil {
-			return nil, err
-		}
-		x.end = h.pos
-		key := decode(k)
-		// which of the two counts would be each reader's own choice
-		if _, twice := g.kv[key]; twice {
+	g := &GGUF{Path: path, Size: st.Size(), kv: map[string]value{}, byName: map[string]*Tensor{}, tiStart: h.List, tiEnd: h.End, align: h.Align, data: h.Data}
+	for i := range h.Keys {
+		k := &h.Keys[i]
+		n := int64(le64(head[k.Start:]))
+		key := decode(head[k.Start+8:][:n])
+		if _, twice := g.kv[key]; twice { // (two names that aren't UTF-8 can read alike)
 			return nil, refuse("%s is in the file twice", key)
 		}
-		g.kv[key] = x
+		g.kv[key] = value{v: readValue(head, k), kind: k.Type, start: k.Start, end: k.To}
 		g.order = append(g.order, key)
 	}
-	g.tiStart = h.pos
-	for range nt {
-		k, err := h.str()
-		if err != nil {
-			return nil, err
-		}
-		t := Tensor{Name: decode(k)}
-		nd, err := h.u32()
-		if err != nil {
-			return nil, err
-		}
-		if nd < 1 || nd > 4 {
-			return nil, refuse("tensor %s has %d dimensions", t.Name, nd)
-		}
-		for range nd {
-			d, err := h.u64()
-			if err != nil {
-				return nil, err
-			}
-			t.Dims = append(t.Dims, d)
-		}
-		ty, err := h.u32()
-		if err != nil {
-			return nil, err
-		}
-		if _, err := h.u64(); err != nil {
-			return nil, err
-		}
-		t.Type = typeName(ty)
+	for i := range h.Tensors {
+		t := &Tensor{Name: decode(head[h.Tensors[i].NameAt:][:h.Tensors[i].NameLen]), Dims: h.Tensors[i].Dims, Type: typeName(h.Tensors[i].Type)}
 		if g.byName[t.Name] != nil {
 			return nil, refuse("tensor %s is in the file twice", t.Name)
 		}
-		g.byName[t.Name] = &t
-		g.Tensors = append(g.Tensors, t)
-	}
-	g.tiEnd = h.pos
-	g.align = 32
-	if a, ok := g.kv["general.alignment"]; ok {
-		n, _ := a.v.(int64)
-		if a.kind != 4 || n <= 0 || n&(n-1) != 0 {
-			return nil, refuse("general.alignment is %s: not a power of two below 2^32", repr(a.v))
-		}
-		g.align = n
-	}
-	if g.align > g.Size {
-		return nil, refuse("%v", errEnds)
-	}
-	g.data = (g.tiEnd + g.align - 1) / g.align * g.align
-	if g.data > g.Size {
-		return nil, refuse("%v", errEnds)
+		g.byName[t.Name] = t
+		g.Tensors = append(g.Tensors, *t)
 	}
 	return g, nil
 }
+
+// NamesTable says whether the model's own keys speak of a table of n-gram rows, which then is in a second file or in this one.
+func (g *GGUF) NamesTable() bool {
+	arch, _ := g.get("general.architecture").([]byte)
+	return g.has(decode(arch) + ".ple.ngram_size")
+}
+
+// CheckTable looks at a model's second file, its table of n-gram rows, as at the first one: all of its header, and that the table is in it.
+func CheckTable(path string) error {
+	h, err := modelgate.File(path)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if !h.Has("per_layer_token_embd.weight") {
+		return refuse("%s has no per_layer_token_embd.weight: it isn't a model's table of n-gram rows", path)
+	}
+	return nil
+}
+
+func le64(b []byte) uint64 { return binary.LittleEndian.Uint64(b) }
 
 func (g *GGUF) get(key string) any { return g.kv[key].v }
 
@@ -339,14 +228,14 @@ func (g *GGUF) num(key string) (int64, error) {
 
 // WriteWith writes a copy of the file with the string value of key replaced: the header
 // is written again, the tensor table and the data are copied as they are (a tensor's
-// offset counts from the data section, which is aligned again).
-func (g *GGUF) WriteWith(out, key string, text []byte) error {
+// offset counts from the data section, which is aligned again). It gives the copy's sha256.
+func (g *GGUF) WriteWith(out, key string, text []byte) (sum string, err error) {
 	if g.kv[key].kind != kindString {
-		return refuse("%s is not a string key of this file", key)
+		return "", refuse("%s is not a string key of this file", key)
 	}
 	src, err := os.Open(g.Path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer src.Close()
 	var head bytes.Buffer
@@ -368,20 +257,23 @@ func (g *GGUF) WriteWith(out, key string, text []byte) error {
 			put(uint64(len(text)))
 			head.Write(text)
 		} else if err := piece(g.kv[k].start, g.kv[k].end); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := piece(g.tiStart, g.tiEnd); err != nil {
-		return err
+		return "", err
 	}
 	head.Write(make([]byte, (g.align-int64(head.Len())%g.align)%g.align))
-	return writeFile(out, func(w io.Writer) error {
+	h := sha256.New()
+	err = writeFile(out, func(w io.Writer) error {
+		w = io.MultiWriter(w, h)
 		if _, err := w.Write(head.Bytes()); err != nil {
 			return err
 		}
 		_, err := io.Copy(w, io.NewSectionReader(src, g.data, g.Size-g.data))
 		return err
 	})
+	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 // writeFile writes a file beside its place and moves it there when it is whole, so that
@@ -397,7 +289,7 @@ func writeFile(path string, write func(io.Writer) error) error {
 		err = w.Flush()
 	}
 	if err == nil {
-		err = f.Chmod(0o644)
+		err = access.Like(f, path)
 	}
 	if e := f.Close(); err == nil {
 		err = e

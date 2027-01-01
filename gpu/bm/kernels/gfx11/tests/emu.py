@@ -26,11 +26,15 @@ hazards that need s_nop or s_delay_alu (none of the kernels rely on any).
 """
 import os
 import struct
+import sys
 
 import numpy as np
 
 import fp
 import isarec
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "..", "scripts", "gpu", "xemu"))
+import cover  # noqa: E402
 
 MASK32 = 0xffffffff
 TRANS = ("v_rcp_", "v_rsq_", "v_sqrt_", "v_exp_", "v_log_")
@@ -66,7 +70,7 @@ class Memory:
         self.write(a, data)
         return a
 
-    def check(self, addrs, n):
+    def check(self, addrs, n, store=False):
         lo = addrs.min()
         hi = addrs.max() + n
         for a, b in self.regions:
@@ -110,13 +114,13 @@ def noise(n):
 
 
 class Wave:
-    def __init__(self, wid, nlanes):
+    def __init__(self, wid, nlanes, vgprs=256):
         self.wid = wid
-        self.v = np.zeros((256, 32), dtype=np.uint32)
+        self.v = np.zeros((vgprs, 32), dtype=np.uint32)     # (as many as the descriptor asks for: a card takes v0 for one behind them)
         self.s = np.zeros(128, dtype=np.uint64)       # 32-bit values in u64
         self.scc = 0
         if POISON:
-            self.v[:] = noise(256 * 32).reshape(256, 32)
+            self.v[:] = noise(256 * 32).reshape(256, 32)[:vgprs]
             self.s[:108] = noise(108)                 # s0 .. s105, vcc
         self.exec_valid = (1 << nlanes) - 1
         self.s[126] = self.exec_valid
@@ -143,6 +147,7 @@ class Emu:
         self.order = order
         self.by_pc = {r.pc: i for i, r in enumerate(recs)}
         self.counts = {}
+        self.cover = cover.on(code)
 
     # ------------------------------------------------------------ launch
     def launch(self, kd_name, kernarg, grid, block, lds=0):
@@ -188,9 +193,13 @@ class Emu:
         self.epoch = 0
         nw = (block + 31) // 32
         waves = []
+        kd = entry - 256                              # (isa.inc's KD: the code is 256 bytes behind its descriptor)
+        if kd < 0 or struct.unpack_from("<q", self.code, kd + 16)[0] != 256:
+            raise EmuError("no descriptor in front of the code at %#x" % entry)
+        vgprs = 8 * ((struct.unpack_from("<I", self.code, kd + 48)[0] & 63) + 1)
         for w in range(nw):
             n = min(32, block - 32 * w)
-            wv = Wave(w, n)
+            wv = Wave(w, n, vgprs)
             wv.s[0] = karg & MASK32
             wv.s[1] = karg >> 32
             r = user
@@ -204,7 +213,10 @@ class Emu:
         while True:
             order = waves if self.order > 0 else list(reversed(waves))
             for wv in order:
-                self.run_wave(wv)
+                try:
+                    self.run_wave(wv)
+                except IndexError as ex:
+                    raise EmuError("a register behind the %d vector registers that the descriptor asks for, near %#x: %s" % (vgprs, self.recs[wv.pc].pc, ex))
             live = [wv for wv in waves if not wv.done]
             if not live:
                 break
@@ -212,6 +224,8 @@ class Emu:
             self.epoch += 1
             for wv in live:
                 wv.at_barrier = False
+        if self.cover:
+            self.cover.said(entry, 4)
 
     def run_wave(self, wv):
         steps = 0
@@ -222,6 +236,8 @@ class Emu:
                 raise EmuError("runaway wave")
             nxt = wv.pc + 1
             name = r.name
+            if self.cover and (not name.startswith(("v_", "global_", "ds_")) or int(wv.s[126]) & wv.exec_valid):
+                self.cover.ran.add(r.pc)
             if name == "s_barrier":
                 self.flush(wv, all_=True)
                 wv.pc = nxt
@@ -1246,6 +1262,78 @@ class Emu:
             res = np.where(nan, np.float32(np.nan), res).astype(np.float32)
         self.vout(wv, r, fp.bits(res))
 
+    # -------------------------------------------------------- binary64
+    def dsrc(self, wv, it):
+        """a source as 32 lanes of binary64: a register pair, an inline constant (a float's is the binary64 one), a literal: the high word"""
+        v = it.value
+        if it.kind == 3 and (v >> 32) & 1:
+            lo, hi = np.zeros(32, dtype=np.uint32), np.full(32, v & MASK32, dtype=np.uint32)
+        elif it.kind == 3 and 240 <= (v & 0x1ff) <= 247:
+            x = np.full(32, {0: 0.5, 1: 1.0, 2: 2.0, 3: 4.0}[(v - 240) >> 1] * (-1 if v & 1 else 1), dtype=np.float64)
+            lo, hi = self.pair(x)
+        else:
+            lo, hi = self.vread(wv, it, 2)
+        x = (lo.astype(np.uint64) | (hi.astype(np.uint64) << np.uint64(32))).view(np.float64).copy()
+        if it.mods & 2:
+            x = np.abs(x)
+        return -x if it.mods & 1 else x
+
+    @staticmethod
+    def pair(x):
+        b = np.asarray(x, dtype=np.float64).view(np.uint64)
+        return (b & np.uint64(MASK32)).astype(np.uint32), (b >> np.uint64(32)).astype(np.uint32)
+
+    def dout(self, wv, r, x):
+        lo, hi = self.pair(x)
+        self.vout(wv, r, lo, 0)
+        self.vout(wv, r, hi, 1)
+
+    def i_v_add_f64(self, wv, r):
+        with np.errstate(all="ignore"):
+            self.dout(wv, r, self.dsrc(wv, r.items[1]) + self.dsrc(wv, r.items[2]))
+
+    def i_v_mul_f64(self, wv, r):
+        with np.errstate(all="ignore"):
+            self.dout(wv, r, self.dsrc(wv, r.items[1]) * self.dsrc(wv, r.items[2]))
+
+    def i_v_fma_f64(self, wv, r):
+        self.dout(wv, r, fp.fma64(*(self.dsrc(wv, r.items[i]) for i in (1, 2, 3))))
+
+    def i_v_rndne_f64(self, wv, r):
+        with np.errstate(all="ignore"):
+            self.dout(wv, r, np.rint(self.dsrc(wv, r.items[1])))
+
+    def i_v_rcp_f64(self, wv, r):
+        """an approximation, about 2^-24 off at most (the ISA guide's 2^29 ulp): with perturb, a random part of that"""
+        x = self.dsrc(wv, r.items[1])
+        with np.errstate(all="ignore"):
+            e = 1.0 / x
+            if self.perturb:
+                e = e * (1.0 + np.random.default_rng(len(self.counts)).uniform(-1, 1, 32) * 2.0 ** -24)
+        self.dout(wv, r, e)
+
+    def i_v_ldexp_f64(self, wv, r):
+        x, e = self.dsrc(wv, r.items[1]), self.src(wv, r.items[2], 1).view(np.int32)
+        with np.errstate(all="ignore"):
+            self.dout(wv, r, np.ldexp(x, np.clip(e, -4000, 4000)))
+
+    def i_v_cvt_f64_f32(self, wv, r):
+        with np.errstate(all="ignore"):
+            self.dout(wv, r, self.fsrc(wv, r.items[1]).astype(np.float64))
+
+    def i_v_cvt_f32_f64(self, wv, r):
+        with np.errstate(all="ignore"):
+            self.vout(wv, r, fp.bits(self.dsrc(wv, r.items[1]).astype(np.float32)))
+
+    def i_v_cvt_f64_i32(self, wv, r):
+        self.dout(wv, r, self.src(wv, r.items[1], 1).view(np.int32).astype(np.float64))
+
+    def i_v_cvt_i32_f64(self, wv, r):
+        x = self.dsrc(wv, r.items[1])
+        with np.errstate(all="ignore"):
+            y = np.where(np.isnan(x), 0, np.clip(np.trunc(x), -2 ** 31, 2 ** 31 - 1))
+        self.vout(wv, r, (y.astype(np.int64) & MASK32).astype(np.uint32))
+
     # ------------------------------------------------------------- VOPC
     def cmp(self, wv, r, name):
         e64 = r.name.endswith("_e64")
@@ -1261,7 +1349,7 @@ class Emu:
             out, a, b = 106, it[1], it[2]
             op = name[6:]
         c, t = op.rsplit("_", 1)
-        if t == "f32":
+        if t in ("f32", "f64"):
             if c == "class":
                 x = self.fsrc(wv, a)
                 m = self.src(wv, b, 1)
@@ -1274,7 +1362,7 @@ class Emu:
                                 np.where(x < 0, 3, 8)))))
                 res = ((m >> cls.astype(np.uint32)) & 1) == 1
             else:
-                x, y = self.fsrc(wv, a), self.fsrc(wv, b)
+                x, y = (self.fsrc if t == "f32" else self.dsrc)(wv, a), (self.fsrc if t == "f32" else self.dsrc)(wv, b)
                 with np.errstate(all="ignore"):
                     res = {"lt": x < y, "eq": x == y, "le": x <= y, "gt": x > y, "lg": (x < y) | (x > y),
                            "ge": x >= y, "o": ~(np.isnan(x) | np.isnan(y)), "u": np.isnan(x) | np.isnan(y),
@@ -1351,8 +1439,9 @@ class Emu:
         val, write = self.dpp_src(wv, wv.v[n0], ctrl_it.value, ctrl_it.mods, wv.v[n])
         saved = wv.v[n0].copy()
         # run the base op with src0 replaced by the permuted values
-        tmp = 255
-        wv.v[tmp] = val
+        tmp, own = min(len(wv.v), 255), len(wv.v)     # (a register behind the kernel's own; one that has all gets it back)
+        kept = wv.v[255].copy() if own > 255 else None
+        wv.v = np.vstack([wv.v[:tmp], val[None, :]])
         from copy import copy
         r2 = copy(r)
         it2 = list(ops)
@@ -1363,9 +1452,9 @@ class Emu:
         before = wv.v[n].copy()
         h = getattr(self, "i_" + base)
         h(wv, r2)
+        wv.v = wv.v[:tmp] if kept is None else np.vstack([wv.v[:tmp], (wv.v[255] if n == 255 else kept)[None, :]])
         wv.v[n] = np.where(write, wv.v[n], before)
-        if n0 != tmp:
-            wv.v[n0] = saved if n0 != n else wv.v[n0]
+        wv.v[n0] = saved if n0 != n else wv.v[n0]
 
     def permlane(self, wv, r, cross):
         n = self.dst(r)
@@ -1562,6 +1651,22 @@ class Emu:
     def i_ds_add_u32(self, wv, r):
         self.ds_store(wv, r, 1, op="add")
 
+    def i_ds_add_rtn_u32(self, wv, r):
+        """the word before the addition, a lane after the other (a GPU's order is open: the reversed run takes them backwards)"""
+        dst, addr, data = r.items[0], r.items[1], r.items[2]
+        a, m = self.lds_addr(wv, addr, r.items[3].value), self.lanes(wv)
+        self.lds_check(a, 4, m)
+        x, g = self.vread(wv, data, 1)[0], dst.value - 256
+        val = wv.v[g].copy()
+        for ln in range(32)[::self.order]:
+            if m[ln]:
+                o = int(a[ln])
+                val[ln] = int(self.lds[o:o + 4].view(np.uint32)[0])
+                self.lds[o:o + 4] = np.array([(int(val[ln]) + int(x[ln])) & MASK32], np.uint32).view(np.uint8)
+        self.pend(wv, g)
+        wv.lgkm_q.append((wv.seq, "lds", [("v", g, val)]))
+        wv.seq += 1
+
     def i_ds_add_f32(self, wv, r):
         self.ds_store(wv, r, 1, op="addf")
 
@@ -1675,7 +1780,7 @@ class Emu:
         m = self.lanes(wv)
         nb = nbytes or 4 * n
         if m.any():
-            self.mem.check(a[m], nb)
+            self.mem.check(a[m], nb, True)
         vals = self.vread(wv, data, n)
         for ln in np.nonzero(m)[0]:
             o = int(a[ln]) - self.mem.base

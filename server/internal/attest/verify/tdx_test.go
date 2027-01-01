@@ -54,12 +54,14 @@ func must[T any](v T, err error) T {
 // fakeTDX makes quotes as a TDX host's quoting enclave would, from the genuine
 // sample quote with every signature replaced.
 type fakeTDX struct {
-	root, ca, tcb  *x509.Certificate // the last signs collateral
-	rootKey, caKey *ecdsa.PrivateKey
-	pckKey, tcbKey *ecdsa.PrivateKey
-	chain          []byte                                         // platform certificate, CA, root (PEM)
-	mutate         func(td *pb.TDQuoteBody, qe *pb.EnclaveReport) // before signing
-	asked          [][64]byte
+	root, ca, tcb   *x509.Certificate // the last signs collateral
+	rootKey, caKey  *ecdsa.PrivateKey
+	pckKey, tcbKey  *ecdsa.PrivateKey
+	chain           []byte                                         // platform certificate, CA, root (PEM)
+	mutate          func(td *pb.TDQuoteBody, qe *pb.EnclaveReport) // before signing
+	asked           [][64]byte
+	ak              *ecdsa.PrivateKey // of the last quote
+	signed, enclave func([]byte)      // change the quote's header and body, the quoting enclave's report: signedAgain
 }
 
 const rootCRL = "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der"
@@ -123,6 +125,7 @@ func (f *fakeTDX) quote(rd [64]byte) ([]byte, error) {
 		f.mutate(td, cd.QeReport)
 	}
 	ak := must(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
+	f.ak = ak
 	sd.EcdsaAttestationKey = append(ak.X.FillBytes(make([]byte, 32)), ak.Y.FillBytes(make([]byte, 32))...)
 	bound := sha256.Sum256(append(slices.Clone(sd.EcdsaAttestationKey), cd.QeAuthData.Data...))
 	cd.QeReport.ReportData = append(bound[:], make([]byte, 32)...)
@@ -133,7 +136,8 @@ func (f *fakeTDX) quote(rd [64]byte) ([]byte, error) {
 	cd.PckCertificateChainData.Size += grown
 	sd.CertificationData.Size += grown
 	q.SignedDataSize += grown
-	return abi.QuoteToAbiBytes(q)
+	b, err := abi.QuoteToAbiBytes(q)
+	return f.signedAgain(b), err
 }
 
 func (f *fakeTDX) open(t *testing.T, model string) *attest.Device {

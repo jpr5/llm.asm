@@ -92,13 +92,14 @@ func TestUnknownKind(t *testing.T) {
 // A GPU container's engine is the GPU program that its manifest names, not the CPU engine of the reference answer.
 func TestEngineOfAGPUContainer(t *testing.T) {
 	td, nonce := newFakeTDX(), []byte(strings.Repeat("n", 32))
+	pinned := ""
 	check := func(program string) *Result {
 		man := []byte(`{"model":{"sha256":"` + hexSHA("weights") + `"},"gpu":{"family":"nvidia-linux","program_sha256":"` + hexSHA(program) + `"},` +
 			`"reference":{"platform":"linux/amd64","engine_sha256":"` + hexSHA("the CPU's engine") + `"}}`)
 		files, d := snpFiles(t, "weights"), sha256.Sum256(man)
 		files[2].Digest = d[:]
 		exp := td.expect()
-		exp.Nonce, exp.Manifest = nonce, man
+		exp.Nonce, exp.Manifest, exp.EngineSHA256 = nonce, man, pinned
 		return Verify(must(must(attest.OpenTDX(td.quote, attest.Options{Files: files, Arch: "amd64"})).Evidence(nonce, man)), exp)
 	}
 	r := check("engine") // (what snpFiles has measured as the engine)
@@ -106,4 +107,11 @@ func TestEngineOfAGPUContainer(t *testing.T) {
 	hasCheck(t, r, "ok", "measured engine is the manifest's program for the GPU")
 	hasCheck(t, r, "warn", "the model runs on a GPU, and nothing here says that it is a genuine one")
 	onlyFail(t, check("another program"), "measured engine is the manifest's program for the GPU")
+
+	// the engine pinned: the CPU maker's proof covers the GPU no more than before
+	pinned = hexSHA("engine")
+	r = check("engine")
+	wantNone(t, r)
+	hasCheck(t, r, "ok", "measured engine is the expected one")
+	hasCheck(t, r, "warn", "the model runs on a GPU, and nothing here says that it is a genuine one")
 }

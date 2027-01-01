@@ -11,7 +11,8 @@ prompt and on long token lists that span many chunks (LONG).
 
 KERNELS: for every Q8 kernel of the fast build (--kernel) and for the exact
 build (--exact), a long token list read in chunks must really go through
-the chunks (`--print-prompt-chunks`: all prompt tokens but the last) and
+the chunks (`--print-prompt-chunks`: all prompt tokens, but one that
+is left alone after pieces of 128) and
 give the bytes of one token at a time: the same tokens and the same
 `--dump-logits` file as `--no-batch-prompt`.
 
@@ -33,7 +34,7 @@ RoPE, fewer key than value heads), with KERNELS35 and the exact build.
   batch_test.py --bin FAST_BIN [--exact EXACT_BIN] --models DIR [--models35 DIR]
                 [--run "qemu-aarch64 -cpu max"]
 """
-import argparse, os, shlex, shutil, struct, subprocess, sys, tempfile
+import argparse, math, os, shlex, shutil, struct, subprocess, sys, tempfile
 
 PROMPT = "Hello there, how are you today my friend"
 CASES = [  # model, B, threads
@@ -92,6 +93,10 @@ def run(cmd):
 
 def lines(err, key):
     return [l.split(":", 1)[1].strip() for l in err.splitlines() if l.startswith(key + ":")]
+
+
+def in_chunks(n):
+    return n - (n % 128 == 1)
 
 
 def main():
@@ -173,8 +178,8 @@ def main():
         why = []
         if on[0] or off[0]:
             why.append(f"rc {on[0]} / {off[0]}")
-        if on[2] != str(n - 1):
-            why.append(f"{on[2]} of {n} prompt tokens read in chunks (want {n - 1})")
+        if on[2] != str(in_chunks(n)):
+            why.append(f"{on[2]} of {n} prompt tokens read in chunks (want {in_chunks(n)})")
         if off[2] != "0":
             why.append(f"--no-batch-prompt read {off[2]} in chunks")
         if on[1] is None or on[1] != off[1]:
@@ -184,7 +189,7 @@ def main():
         if why:
             print(f"FAIL {tag} {model} {n} prompt tokens T={t}: " + "; ".join(why))
             return 1
-        print(f"ok   {tag} {model} {n} prompt tokens T={t}: {n - 1} read in chunks, "
+        print(f"ok   {tag} {model} {n} prompt tokens T={t}: {in_chunks(n)} read in chunks, "
               f"logits ({len(on[3])} bytes) and tokens = one at a time")
         return 0
 
@@ -207,10 +212,10 @@ def main():
             q = struct.unpack(f"<{len(res['t1'][2]) // 4}f", res["t1"][2])
             o = struct.unpack(f"<{len(res['one'][2]) // 4}f", res["one"][2])
             big = max(abs(v) for v in o)
-            dev = max(abs(x - y) for x, y in zip(q, o)) / big
+            dev = max(abs(x - y) for x, y in zip(q, o)) / big if all(map(math.isfinite, q + o)) else math.inf
             top = sorted(range(len(o)), key=lambda i: -o[i])[:2]
             tie = (o[top[0]] - o[top[1]]) / big < Q4KB_TOL
-            if dev > Q4KB_TOL:
+            if not dev <= Q4KB_TOL:
                 why.append(f"logits {dev:.4f} of the largest from one at a time (> {Q4KB_TOL})")
             elif q.index(max(q)) != top[0] and not tie:
                 why.append("top token differs from one at a time")

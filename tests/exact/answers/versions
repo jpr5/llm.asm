@@ -292,6 +292,11 @@
 0.2 nemotron-3.5-lightning-30b-a3b-q4_0 code agreed ab0d29740321c6102b86d164a47be2320e1bcf8cb9c46d2bba1848bb76354cee
 0.2 nemotron-3.5-lightning-30b-a3b-q4_0 sampled agreed 2c18ab6132bd928b9b5914520afa5d810ead04fdb8c16cebcaec686ca447b450
 0.2 nemotron-3.5-lightning-30b-a3b-q4_0 long agreed b8ab0893ba3acea798745581d9bea2bc8923f4464442ee13f4fced6b566304dc
+0.2 ornith-1.5-9b-q4_k_m capital agreed e763fb0a62ebed36bb52efa16a72522bbad4e5d80607dc6267ebefa13865186e
+0.2 ornith-1.5-9b-q4_k_m turns agreed c0c8c7bf7ce05e5114978250885cc63c683cb101d18344208eb2a943bbbaf064
+0.2 ornith-1.5-9b-q4_k_m code agreed 83c507c6b66dcbfd6b84d7ada27a41c3453de216a26590e315a70319ff44df55
+0.2 ornith-1.5-9b-q4_k_m sampled agreed 897109474652ddd233f10c2fc3a48fe7b41b92f07dbfeddd6c6d1b962fbc1fbc
+0.2 ornith-1.5-9b-q4_k_m long agreed 4b6fe8425887d85bfa8b8b3414ae14441934082e5297bb2ecffbbe9ff75e5754
 0.2 phi-4-mini-instruct-q4_k_m capital agreed 5b4d7fb22129698fcbf96688afdaaa08292a8379653f7249a29931420ad6ff71
 0.2 phi-4-mini-instruct-q4_k_m turns agreed 2c6a346ec9b87595bd6ab3e5f3d4074b194fd6f90b12b84debdd7e73f1cbdc1d
 0.2 phi-4-mini-instruct-q4_k_m code agreed 8276486fccf5a183497a1c6d6a9a4297628b0762610f5bd6fb92e6be3e5b8a4e
@@ -352,6 +357,11 @@
 0.2 qwen3.5-4b-q4_k_m code agreed ff8b7fa20ddbe08f3055c0b68eb2c7f4e760332e9e06f57777de25863371b5f1
 0.2 qwen3.5-4b-q4_k_m sampled agreed 7a925f227271d8f089b345629c317d673d471f3e6d559cf26cc0a9ba28400fa4
 0.2 qwen3.5-4b-q4_k_m long agreed f12d8ccf7d4e6429cd599534f94b60bbf389f87302825babb83ba79a9401ea86
+0.2 qwen3.6-35b-a3b-ud-q4_k_m-unsloth capital agreed 2a8e70513408f82d69e9e0a6ece74bd57a761e56879f28dbaab35f4e065a4176
+0.2 qwen3.6-35b-a3b-ud-q4_k_m-unsloth turns agreed f0f1f2336ea1800e41ddd8d512647809f333bbd6206ce54ef062c020348b869d
+0.2 qwen3.6-35b-a3b-ud-q4_k_m-unsloth code agreed fd09d0baf5aad15ced21c341aec801592b814ecb43d56839f2f954cb145309c6
+0.2 qwen3.6-35b-a3b-ud-q4_k_m-unsloth sampled agreed db9d7586c85b525ae3558993c46aad545b76de5a0aa3a242f4e262891071df66
+0.2 qwen3.6-35b-a3b-ud-q4_k_m-unsloth long agreed 7c96e10be0920f0e5e30d0d6d440b0414eb470ca206b125c4da521c14a52a1b5
 0.2 qwen3.6-35b-a3b-ud-q4_k_m capital agreed d512e4aeb79ce6604d9924c834638f06c95ccfed64bc7be0aaf9ab9e1a1f5d27
 0.2 qwen3.6-35b-a3b-ud-q4_k_m turns agreed 3ec3f5c0e68ff1271aa40129eb033f7dabd4084cdb81957163a97d094a0d5ed7
 0.2 qwen3.6-35b-a3b-ud-q4_k_m code agreed dd42e1fe0ea6741395d62a7fe85e516cffc8ba1ccce3271eee13cc685ed51fc3

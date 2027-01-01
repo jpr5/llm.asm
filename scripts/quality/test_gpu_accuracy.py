@@ -59,6 +59,12 @@ def verdicts():
     say = lambda means, n=3200, ids=0.0008: G.verdict(means, n, ids)[0]
     check(say(good) == "pass", "equal: pass")
     check(say(dict(good, kl_exact=(good["kl_exact"][0], [1.1, 1.11, 1.09, 1.1]))) == "fail", "one measure worse: fail")
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        for m in G.MEASURES:
+            for old in (0, 1):
+                runs = [list(x) for x in good[m]]
+                runs[1 - old][2] = bad
+                check(say(dict(good, **{m: tuple(runs)})) == "fail", "%s, %s in a run of the %s kernels: fail" % (m, bad, "old" if old else "new"))
     check(say(good, n=640) == "none", "640 positions: no verdict")
     check(say(good, ids=0.0126) == "none", "other ids: no verdict")
     check(say({m: (a[:2], b) for m, (a, b) in good.items()}) == "none", "two runs: no verdict")

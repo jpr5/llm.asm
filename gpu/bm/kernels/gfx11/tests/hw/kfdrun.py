@@ -33,38 +33,10 @@ import subprocess
 import sys
 import time
 
+import casefile
+
 ROCM = os.environ.get("ROCM", "/opt/rocm/core-10.0")
 TARGET = os.environ.get("KFDRUN_TARGET", "gfx1101")
-
-
-def parse_case(b):
-    if b[:8] != b"G11CASE2":
-        raise ValueError("not a G11CASE2 file")
-    nl, nb, nn = struct.unpack_from("<III", b, 8)
-    name = b[24:24 + nn].decode()
-    p = (24 + nn + 7) & ~7
-    launches = []
-    for _ in range(nl):
-        kd, gx, gy, gz, blk, lds, nk, nr = struct.unpack_from("<8I", b, p)
-        p += 32
-        karg = bytearray(b[p:p + nk])
-        p = (p + nk + 7) & ~7
-        rel = [struct.unpack_from("<II", b, p + 8 * i) for i in range(nr)]
-        p = (p + 8 * nr + 7) & ~7
-        launches.append(dict(kd=kd, grid=(gx, gy, gz), block=blk, lds=lds, karg=karg, rel=rel))
-    bufs = []
-    for _ in range(nb):
-        fl, fill, n = struct.unpack_from("<IIQ", b, p)
-        p += 16
-        data = exp = None
-        if fl & 1:
-            data = b[p:p + n]
-            p = (p + n + 7) & ~7
-        if fl & 2:
-            exp = b[p:p + n]
-            p = (p + n + 7) & ~7
-        bufs.append(dict(flags=fl, fill=fill, n=n, data=data, exp=exp))
-    return name, launches, bufs
 
 
 def kd_info(image, off):
@@ -171,8 +143,10 @@ def main():
     cases = {}
     kds = set()
     for n in names:
-        nm, ls, bs = parse_case(open(os.path.join(d, n), "rb").read())
+        nm, ls, bs = casefile.read(open(os.path.join(d, n), "rb").read())
         cases[n] = (nm, ls, bs)
+        if any(l["kd"] % 64 or l["kd"] + 64 > len(image) for l in ls):
+            sys.exit("kfdrun: %s: a kernel that isn't in image.bin" % n)
         kds.update(l["kd"] for l in ls)
     co = build_co(d, image, kds)
     if "--co-only" in a:
@@ -266,7 +240,7 @@ def main():
         for p in ptrs:
             h.hipFree(p)
     print("kfdrun: %d passed, %d failed" % (passes, fails))
-    sys.exit(fails)
+    sys.exit(1 if fails else 0)             # (a status has eight bits: 256 would be none)
 
 
 main()

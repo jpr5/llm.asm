@@ -88,11 +88,12 @@ q4k_kdesc_end:
 q4kn_r1:    db "q4r1", 0
 q4kn_il:    db "q4il", 0
 
+section .data align=8                   ; (jumped to: in front of every buffer)
+q4k_fn1:        dq 0                    ; the selected family's kernels (0: the engine's rows)
+q4k_fnb:        dq 0
+q4k_fnl:        dq 0                    ; its layout function, or 0
 section .bss
 alignb 8
-q4k_fn1:        resq 1                  ; the selected family's kernels (0: the engine's rows)
-q4k_fnb:        resq 1
-q4k_fnl:        resq 1                  ; its layout function, or 0
 q4k_sel:        resd 1                  ; the selected entry
 g_q4k_force:    resd 1                  ; --q4-kernel: entry + 1, 0 = automatic
 q4k_row_unit:   resd 1                  ; rows per thread-pool unit of a Q4_K matmul (0: 1)

@@ -202,6 +202,9 @@ now_us:
     div rcx
     imul rcx,[rsp],1000000
     add rax,rcx
+%ifdef CLOCK_FAST
+    imul rax,rax,CLOCK_FAST     ; a test's clock, so many times as fast
+%endif
     add rsp,16
     pop r11
     pop rdi
@@ -220,6 +223,11 @@ sleep_us:
     sub rsp,16
     mov rax,rdi
     xor edx,edx
+%ifdef CLOCK_FAST
+    mov ecx,CLOCK_FAST
+    div rcx
+    xor edx,edx
+%endif
     mov ecx,1000000
     div rcx
     mov [rsp],rax
@@ -368,25 +376,40 @@ streq:
 .no:
     ret
 
-; strcpy2(rdi = dst, rsi = a, rdx = b): dst = a then b, NUL-terminated
+; strcpy2(rdi = dst, rsi = a, rdx = b, ecx = dst's bytes, 1 at least): dst = a then b, NUL-terminated.
+; Longer than dst: dst is empty (no file has that name), and a line says so. Keeps rcx
 strcpy2:
+    push rdi
+    push rcx
 .a:
     mov al,[rsi]
     test al,al
     jz .b
-    mov [rdi],al
-    inc rdi
+    call .put
     inc rsi
     jmp .a
 .b:
     mov al,[rdx]
-    mov [rdi],al
-    test al,al
-    jz .r
-    inc rdi
+    call .put
     inc rdx
-    jmp .b
-.r:
+    test al,al
+    jnz .b
+    pop rcx
+    pop rdi
+    ret
+.put:
+    dec ecx
+    js .long
+    mov [rdi],al
+    inc rdi
+    ret
+.long:
+    add rsp,8
+    pop rcx
+    pop rdi
+    mov byte [rdi],0
+    LOG "a path is too long"
+    LOGNL
     ret
 
 ; getenv(rdi = "NAME=") -> rax = the value or 0 (g_envp from main)

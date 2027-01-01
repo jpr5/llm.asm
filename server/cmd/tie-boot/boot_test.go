@@ -30,15 +30,15 @@ func TestParseBoot(t *testing.T) {
 }
 
 func TestParseSettings(t *testing.T) {
-	s, err := parseSettings("#!/bin/sh\r\nTIE_TOKEN=abc=def\r\nLD_PRELOAD=/x\nENGINE_PATH=/bin/sh\nrm -rf /\nTIE_CTX=auto\n")
-	if err != nil || s.token != "abc=def" || s.ctx != "auto" || !slices.Equal(s.ignored, []string{"LD_PRELOAD", "ENGINE_PATH"}) {
+	s, err := parseSettings("#!/bin/sh\r\nTIE_API_KEY=abc=def\r\nLD_PRELOAD=/x\nTIE_ENGINE_PATH=/bin/sh\nrm -rf /\nTIE_CTX_LEN=auto\n")
+	if err != nil || s.token != "abc=def" || s.ctx != "auto" || !slices.Equal(s.ignored, []string{"LD_PRELOAD", "TIE_ENGINE_PATH"}) {
 		t.Fatalf("%+v %v", s, err)
 	}
-	const token = "TIE_TOKEN=x\n"
+	const token = "TIE_API_KEY=x\n"
 	for _, bad := range []string{
-		"", "TIE_TOKEN=", "TIE_TOKEN=a b", token + "TIE_MODEL_URL=http://x/y", token + "TIE_MODEL_URL=file:///x",
+		"", "TIE_API_KEY=", "TIE_API_KEY=a b", token + "TIE_MODEL_URL=http://x/y", token + "TIE_MODEL_URL=file:///x",
 		token + "TIE_MODEL_URL=https://x/y", token + "TIE_MODEL_URL=https://x/y\nTIE_MODEL_SHA256=" + hex32,
-		token + "TIE_MODEL_SHA256=12", token + "TIE_MODEL_SIZE=-1", token + "TIE_CTX=0", token + "TIE_CTX=1 --flag",
+		token + "TIE_MODEL_SHA256=12", token + "TIE_MODEL_SIZE=-1", token + "TIE_CTX_LEN=0", token + "TIE_CTX_LEN=1 --flag",
 	} {
 		if _, err := parseSettings(bad); err == nil {
 			t.Errorf("%q taken", bad)
@@ -47,7 +47,7 @@ func TestParseSettings(t *testing.T) {
 }
 
 func TestServerEnv(t *testing.T) {
-	s, err := parseSettings("TIE_TOKEN=x\nTIE_MODEL_URL=https://x/y\nTIE_MODEL_SHA256=" + hex32 + "\nTIE_MODEL_SIZE=5\nTIE_ATTEST=0\n")
+	s, err := parseSettings("TIE_API_KEY=x\nTIE_MODEL_URL=https://x/y\nTIE_MODEL_SHA256=" + hex32 + "\nTIE_MODEL_SIZE=5\nTIE_ATTEST=0\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,24 +55,24 @@ func TestServerEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"API_KEY=x", "MODEL_URL=https://x/y", "TIE_ATTEST=1", "ATTEST_PLATFORM=google-vtpm", "TLS_KEY=/run/tie/tls.key"} {
+	for _, want := range []string{"TIE_API_KEY=x", "TIE_MODEL_URL=https://x/y", "TIE_ATTEST=1", "TIE_ATTEST_PLATFORM=google-vtpm", "TIE_TLS_KEY=/run/tie/tls.key"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("no %s in %v", want, env)
 		}
 	}
 	// the model in the image is the one that is used
-	if slices.Contains(env, "ATTEST_OPEN=1") {
+	if slices.Contains(env, "TIE_ATTEST_OPEN=1") {
 		t.Error("the evidence is open, and nobody asked for that")
 	}
 	for v, want := range map[string]bool{"1": true, "0": false, "yes": false} {
-		o, err := parseSettings("TIE_TOKEN=x\nTIE_ATTEST_OPEN=" + v + "\n")
+		o, err := parseSettings("TIE_API_KEY=x\nTIE_ATTEST_OPEN=" + v + "\n")
 		e, _ := serverEnv(boot{gpu: true}, o, nil, "/model/m.gguf")
-		if err != nil || slices.Contains(e, "ATTEST_OPEN=1") != want {
+		if err != nil || slices.Contains(e, "TIE_ATTEST_OPEN=1") != want {
 			t.Errorf("TIE_ATTEST_OPEN=%s: %v %v", v, e, err)
 		}
 	}
 	env, _ = serverEnv(boot{}, s, nil, "/model/m.gguf")
-	if j := strings.Join(env, " "); strings.Contains(j, "MODEL_URL") || strings.Contains(j, "TIE_ATTEST") || !strings.Contains(j, "MODEL_PATH=/model/m.gguf") {
+	if j := strings.Join(env, " "); strings.Contains(j, "TIE_MODEL_URL") || strings.Contains(j, "TIE_ATTEST") || !strings.Contains(j, "TIE_MODEL_PATH=/model/m.gguf") {
 		t.Error(j)
 	}
 	if _, err := serverEnv(boot{}, settings{token: "x"}, nil, ""); err == nil {

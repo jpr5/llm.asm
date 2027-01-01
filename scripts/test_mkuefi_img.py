@@ -49,20 +49,27 @@ class ImageOutputTests(unittest.TestCase):
         paths = set(self.root.iterdir())
         real_open = open
 
-        # The model header and first chunk are readable. Fail during the second
-        # chunk, after the image already contains the boot files and first chunk.
-        model_reads = 0
-        partial_modes = []
+        # The model is opened once. Its header and first chunk are readable; it ends where the
+        # second chunk begins, after the image already contains the boot files and first chunk.
+        opened, partial_modes = [], []
+        chunk = int(self.argv[-1])
+
+        def left():
+            return [p for p in self.root.iterdir() if p not in paths]
+
+        class CutOff(io.BufferedReader):
+            def read(self, size=-1):
+                if self.tell() >= chunk:
+                    partial_modes.extend(stat.S_IMODE(p.stat().st_mode) for p in left())
+                    return b""
+                return super().read(size)
 
         def open_input(path, mode):
-            nonlocal model_reads
-            if path == str(self.model) and mode == "rb":
-                model_reads += 1
-                if model_reads == 3:
-                    partial_modes.extend(stat.S_IMODE(p.stat().st_mode)
-                                         for p in self.root.iterdir() if p not in paths)
-                    return io.BytesIO()
-            return real_open(path, mode)
+            if path != str(self.model) or mode != "rb":
+                return real_open(path, mode)
+            opened.append(CutOff(io.FileIO(path)))
+            self.addCleanup(opened[-1].close)
+            return opened[-1]
 
         with patch.object(sys, "argv", self.argv), patch.object(mkuefi_img, "open", open_input, create=True):
             with self.assertRaisesRegex(SystemExit, "short read"):
@@ -70,6 +77,8 @@ class ImageOutputTests(unittest.TestCase):
         self.assertEqual(self.image.read_bytes(), b"previous image")
         self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o600)
         self.assertEqual(set(self.root.iterdir()), paths)
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(partial_modes, "the read was not cut off while an image was being written")
         for mode in partial_modes:
             self.assertEqual(mode & 0o077, 0, f"partial image had mode {mode:04o}")
 

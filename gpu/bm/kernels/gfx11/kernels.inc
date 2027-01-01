@@ -28,3 +28,11 @@
 %include "k_wt.inc"
 %include "k_mm_h.inc"
 %include "k_attn_g.inc"
+%include "k_q35.inc"
+%include "k_attn35.inc"
+%include "../../../../shared/modules.inc"
+%if STEERING
+%include "k_steer.inc"
+%endif
+%include "k_moe.inc"
+%include "k_moe_mm.inc"

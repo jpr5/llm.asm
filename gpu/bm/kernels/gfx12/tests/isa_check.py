@@ -42,41 +42,6 @@ def kernel_sources():
     return out
 
 
-def check(path, mc, mcpus, verbose):
-    code, (recs, syms) = isarec12.assemble(path)
-    lines = [isarec12.render(r) for r in recs]
-    fails = 0
-    for mcpu in mcpus:
-        encs, err = g11.llvm_encode(mc, mcpu, lines)
-        if encs is None or len(encs) != len(lines):
-            for r, ln in zip(recs, lines):
-                e, err1 = g11.llvm_encode(mc, mcpu, [ln])
-                if e is None or len(e) != 1:
-                    print("[FAIL] %s %s: llvm-mc rejects '%s': %s" % (path, mcpu, ln,
-                          err1.strip().splitlines()[0] if err1.strip() else "?"))
-                    fails += 1
-            continue
-        exempt = 0
-        for r, ln, ref in zip(recs, lines, encs):
-            got = code[r.pc:r.pc + len(ref)]
-            if got == ref:
-                continue
-            if g11.vop3_unused_exempt(r.name, got, ref):
-                exempt += 1
-                continue
-            print("[FAIL] %s %s @%04x: %s\n   nasm %s\n   llvm %s" % (os.path.basename(path), mcpu, r.pc, ln,
-                                                                    got.hex(), ref.hex()))
-            fails += 1
-        if not fails:
-            print("[PASS] %s: %d instructions, %d bytes == llvm-mc -mcpu=%s%s" % (
-                os.path.relpath(path), len(recs), sum(len(e) for e in encs), mcpu,
-                " (%d VOP3 unused source fields exempt)" % exempt if exempt else ""))
-        if verbose:
-            for r, ln in zip(recs, lines):
-                print("  %04x  %s" % (r.pc, ln))
-    return fails
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="*")
@@ -86,7 +51,7 @@ def main():
     a = ap.parse_args()
     mc = g11.find_llvm_mc(a.llvm_mc)
     files = a.files or ([os.path.join(isarec12.HERE, "isa_selftest.inc")] + kernel_sources())
-    fails = sum(check(f, mc, a.mcpu.split(","), a.v) for f in files)
+    fails = sum(g11.check(f, mc, a.mcpu.split(","), a.v, isarec12) for f in files)
     sys.exit(1 if fails else 0)
 
 

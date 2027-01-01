@@ -72,23 +72,38 @@ def vop3_unused_exempt(name, got, ref):
     return a == b
 
 
-def check(path, mc, mcpus, verbose):
-    code, (recs, syms) = isarec.assemble(path)
-    lines = [isarec.render(r) for r in recs]
+def check(path, mc, mcpus, verbose, isa=isarec):
+    """-> how many instructions of the file aren't what llvm-mc makes of their text (isa: the chip's assemble and render)"""
+    code, (recs, syms) = isa.assemble(path)
+    lines = [isa.render(r) for r in recs]
+    if not recs:
+        print("[FAIL] %s: no instruction in it" % path)
+        return 1
     fails = 0
     for mcpu in mcpus:
         encs, err = llvm_encode(mc, mcpu, lines)
         if encs is None or len(encs) != len(lines):
             # find the offending lines one by one
+            before = fails
             for r, ln in zip(recs, lines):
                 e, err1 = llvm_encode(mc, mcpu, [ln])
                 if e is None or len(e) != 1:
                     print("[FAIL] %s %s: llvm-mc rejects '%s': %s" % (path, mcpu, ln, err1.strip().splitlines()[0] if err1.strip() else "?"))
                     fails += 1
+            if fails == before:
+                print("[FAIL] %s %s: %s encodings for %d instructions" % (path, mcpu, "no" if encs is None else len(encs), len(lines)))
+                fails += 1
             continue
         exempt = 0
+        starts = {r.pc for r in recs}
+        ends = dict(zip([r.pc for r in recs], sorted(starts | set(syms.values()))[1:]))
         for r, ln, ref in zip(recs, lines, encs):
             got = code[r.pc:r.pc + len(ref)]
+            end = ends.get(r.pc, len(code))
+            if 0 < end - r.pc < len(ref) or any(code[r.pc + len(ref):end]) and end in starts:       # (behind a kernel's last one: a descriptor's or a table's bytes)
+                print("[FAIL] %s %s @%04x: %s\n   %d bytes, and llvm's has %d" % (os.path.basename(path), mcpu, r.pc, ln, end - r.pc, len(ref)))
+                fails += 1
+                continue
             if got == ref:
                 continue
             if vop3_unused_exempt(r.name, got, ref):

@@ -65,7 +65,7 @@ stop() {
 trap stop EXIT
 trap 'exit 1' INT TERM
 WAIT_MIN=$(( (17 * STEP + 2 * 60 + 60 + SOAK + 300) / 60 + 30 ))
-i=0; SEEN=0
+SEEN=0; within $((WAIT_MIN * 60))
 while :; do
 	ST=$(aws s3 cp "$S3/status" - 2>/dev/null || true)
 	if aws s3 cp --only-show-errors "$S3/instance.log" "$D/instance.log" 2>/dev/null; then
@@ -73,9 +73,9 @@ while :; do
 		[ "$N" -le "$SEEN" ] || { grep '^== ' "$D/instance.log" | tail -n $((N - SEEN)); SEEN=$N; }
 	fi
 	[ -z "$ST" ] || break
-	i=$((i + 1)); [ $i -le $WAIT_MIN ] || { echo "no result after $WAIT_MIN minutes" >&2; break; }
-	sleep 60
+	again 60 || { echo "no result after $WAIT_MIN minutes" >&2; break; }
 done
 aws s3 cp --only-show-errors --recursive "$S3/out" "$D/out" || true
 echo "status: ${ST:-none}"
-[ -f "$D/out/results.md" ] && cat "$D/out/results.md"
+[ ! -f "$D/out/results.md" ] || cat "$D/out/results.md"
+[ "$ST" = done ] || exit 1

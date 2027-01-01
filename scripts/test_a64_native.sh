@@ -131,9 +131,15 @@ for s in $suites; do
 	extra=""
 	if [ -n "$noi8mm" ]; then
 		case $s in
-		tune)       extra="TUNE_TESTS=\"$(${MAKE} -s print-TUNE_TESTS | tr ' ' '\n' | grep -v mmla | tr '\n' ' ')\"" ;;
-		repack-e2e) extra="REPACK_E2E=\"$(${MAKE} -s print-REPACK_E2E | tr ' ' '\n' | grep -v mmla | tr '\n' ' ')\"" ;;
+		tune)       of=TUNE_TESTS ;;
+		repack-e2e) of=REPACK_E2E ;;
+		*)          of="" ;;
 		esac
+		if [ -n "$of" ]; then
+			list=$(${MAKE} -s "print-$of" | tr ' ' '\n' | grep -v mmla | tr '\n' ' ')
+			case $list in *[!\ ]*) ;; *) echo "FAIL  $s (make names none of its tests)"; fails=$((fails + 1)); continue ;; esac
+			extra="$of=\"$list\""
+		fi
 	fi
 	start=$(date +%s)
 	if eval "$MAKE --no-print-directory $t $vars $extra" > "$logs/$s.log" 2>&1; then

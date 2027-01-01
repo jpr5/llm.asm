@@ -3,7 +3,7 @@
 
 Each file is: mode byte, size byte for net_udp_recv's buffer, then the message
 (see the top of fuzz_net.py). The files are committed; this script says what each is."""
-import os, struct
+import os, pathlib, struct
 
 OUT = "corpus"
 ME_MAC = bytes([0x52, 0x54, 0, 0x12, 0x34, 0x56])
@@ -147,5 +147,5 @@ os.makedirs(OUT, exist_ok=True)
 for name, body in seeds.items():
     mode = 0 if name.startswith("frame_") else None
     data = b"\0\x40" + body if mode == 0 else body
-    open(os.path.join(OUT, name), "wb").write(data)
+    pathlib.Path(os.path.join(OUT, name)).write_bytes(data)
 print(len(seeds), "seeds in", OUT)

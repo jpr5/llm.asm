@@ -14,8 +14,8 @@
 ; (mxgpu_nv.c, amdgpu_virt.c in Linux), read, not copied: this file is NASM.
 ;
 ; Platform contract (gpu/vfio/amd/amdvf.asm provides it): av_mmio (BAR5,
-; 512 KB of registers), av_vram (BAR0, the VF's VRAM), av_db (BAR2,
-; doorbells) mapped uncached; now_us, sleep_us, udelay; the LOG macros.
+; 512 KB of registers), av_vram (BAR0, the VF's VRAM: av_vram_map bytes), av_db
+; (BAR2, doorbells) mapped uncached; now_us, sleep_us, udelay; the LOG macros.
 ; ============================================================================
 
 %include "regs.inc"
@@ -135,13 +135,88 @@ mbox_trans:
     pop rbx
     ret
 
-; mbox_poll(edi = event, esi = timeout ms) -> eax 0 (received and acknowledged), -1 timeout,
-; -2 the host answered IDH_FAIL. av_mb_rcv[0..3] hold the message.
+%define MBOX_START_US   600000000       ; how long the start waits for the host
+%define MBOX_OTHER_US   75000000        ; and any other request
+%define MBOX_START_MS   2000            ; the start asks again so often: a host that is busy with the card's reset drops what it's asked, and answers the first question after that at once
+%define MBOX_OTHER_MS   15000           ; and any other request (as amdgpu)
+%define MBOX_CLEAR_US   100000          ; the valid bit is gone by then after an acknowledgement, or it's of a new message
+
+; mbox_take(rbx = av_mmio) -> eax = a message of the host's that is new, logged and acknowledged; 0: there is none.  Keeps the others.
+; Its word stays after the acknowledgement, only the valid bit goes: the same word is a new message once that bit was gone and is back
+mbox_take:
+    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW0*4]
+    test eax,eax
+    jz .none
+    cmp eax,[av_mb_seen]
+    jne .new
+    call mbox_fresh
+    jz .none
+.new:
+    call mbox_nl
+    inc dword [av_mb_msgs]
+    LOG "mailbox: the host sent "
+    LOGD rax
+    LOG " ("
+    push rax
+    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW1*4]
+    LOGX rax
+    pop rax
+    LOG "), acknowledged"
+    LOGNL
+mbox_ack:                               ; (eax = its word)
+    push rax
+    call now_us
+    mov [av_mb_acked],rax
+    pop rax
+    mov [av_mb_seen],eax
+    mov byte [av_mb_open],1
+    mov byte [rbx+MBOX_RCV_BYTE],2      ; RCV_MSG_ACK
+    ret
+mbox_take.none:
+    xor eax,eax
+    ret
+
+; mbox_fresh(rbx = av_mmio) -> ZF 0: the valid bit is set, and not for the message that was acknowledged last.  Keeps all.
+; mbox_fresh_ask, for the word that somebody waits for: also when the bit has been set for too long to be that one's
+mbox_fresh_ask:
+    call mbox_fresh
+    jnz .r
+    test byte [rbx+MBOX_RCV_BYTE],1
+    jz .r
+    push rax
+    call now_us
+    sub rax,[av_mb_acked]
+    cmp rax,MBOX_CLEAR_US
+    pop rax
+    ja .r                               ; (ZF 0)
+    cmp eax,eax
+.r: ret
+mbox_fresh:
+    test byte [rbx+MBOX_RCV_BYTE],1
+    jnz .set
+    mov byte [av_mb_open],0
+    cmp eax,eax
+    ret
+.set:
+    cmp byte [av_mb_open],1             ; (0 or 1)
+    ret
+
+mbox_nl:                                ; ends the line that a request has begun.  Keeps all
+    cmp byte [av_mb_line],0
+    je .r
+    mov byte [av_mb_line],0
+    LOGNL
+.r: ret
+
+; mbox_poll(edi = event, esi = timeout ms) -> eax 0 (received and acknowledged), -1 timeout, -2 the host answered IDH_FAIL,
+; -3 the host has reset the function meanwhile (what was asked before is gone).  av_mb_rcv[0..3] hold the message.  Whatever else the host
+; sends is taken and named: it sends nothing more before that
 mbox_poll:
     push rbx
     push r12
     push r13
     push r14
+    push r15
     mov r12d,edi
     mov rbx,[av_mmio]
     call now_us
@@ -150,10 +225,31 @@ mbox_poll:
     imul r14,r14,1000
 .p:
     mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW0*4]
-    cmp eax,r12d
-    je .got
     cmp eax,IDH_FAIL
-    je .fail
+    je .old
+    cmp eax,r12d
+    jne .other
+    cmp byte [av_mb_start],0            ; for the card itself an answer counts only if it came after the question: the one
+    je .got                             ; before may have been for an engine that has ended
+.old:
+    cmp eax,[av_mb_had]
+    jne .mine
+    call mbox_fresh_ask
+    jz .on
+.mine:
+    cmp eax,IDH_FAIL
+    jne .got
+    call mbox_ack
+    mov eax,-2
+    jmp .out
+.other:
+    call mbox_take
+    cmp eax,IDH_FLR_NOTIFICATION_CMPL
+    jne .on
+    mov eax,-3
+    jmp .out
+.on:
+    call mbox_say
     mov edi,1000
     call sleep_us
     call now_us
@@ -162,30 +258,73 @@ mbox_poll:
     jb .p
     mov eax,-1
     jmp .out
-.fail:
-    mov byte [rbx+MBOX_RCV_BYTE],2
-    mov eax,-2
-    jmp .out
 .got:
     mov [av_mb_rcv],eax
-    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW1*4]
-    mov [av_mb_rcv+4],eax
-    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW2*4]
-    mov [av_mb_rcv+8],eax
-    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW3*4]
-    mov [av_mb_rcv+12],eax
-    mov byte [rbx+MBOX_RCV_BYTE],2      ; RCV_MSG_ACK
+    mov ecx,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW1*4]
+    mov [av_mb_rcv+4],ecx
+    mov ecx,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW2*4]
+    mov [av_mb_rcv+8],ecx
+    mov ecx,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW3*4]
+    mov [av_mb_rcv+12],ecx
+    call mbox_ack
     xor eax,eax
 .out:
+    pop r15
     pop r14
     pop r13
     pop r12
     pop rbx
     ret
 
+; mbox_say(rbx = av_mmio): while the start waits for the host: a line after a second, then one a minute
+mbox_say:
+    cmp byte [av_mb_start],0
+    je .r
+    call now_us
+    cmp rax,[av_mb_next]
+    jb .r
+    call mbox_nl
+    mov rcx,rax
+    sub rcx,[av_mb_first]
+    cmp rcx,30000000
+    jae .still
+    LOG "gpu: waiting for the card's host, which hasn't handed the card over yet; after an engine that was ended by force that can take minutes.  Up to "
+    LOGD MBOX_START_US / 60000000
+    LOG " minutes"
+    mov rax,[av_mb_first]
+    jmp .next
+.still:
+    push rax
+    mov rax,rcx
+    xor edx,edx
+    mov ecx,60000000
+    div rcx
+    LOG "gpu: still waiting for the card's host, "
+    LOGD rax
+    LOG " of "
+    LOGD MBOX_START_US / 60000000
+    LOG " minutes (asked "
+    mov eax,[av_mb_asked]
+    LOGD rax
+    LOG " times; its last word "
+    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW0*4]
+    LOGX rax
+    LOG ", control "
+    mov eax,[rbx+NBIF_VF_MAILBOX_CONTROL*4]
+    LOGX rax
+    LOG ")"
+    pop rax
+.next:
+    LOGNL
+.n: add rax,60000000
+    mov [av_mb_next],rax
+.r: ret
+
 ; mbox_request(edi = request, esi = data1, edx = data2, ecx = data3) -> eax 0 / negative.
-; Sends, and for the requests the host answers, waits for the answer (five tries, as amdgpu).
-; Logs the round trip.
+; Sends, and for the requests the host answers, waits for the answer, and asks again: for the two of the start (INIT_DATA, INIT_ACCESS)
+; every 2 s and for 10 minutes in all, since a host that still has to do with an engine ended by force has taken 5; for the others every
+; 15 s and for 75.  An answer to an earlier question that comes behind the one taken is a message like any other (mbox_take).
+; Five IDH_FAIL end it, too.  Logs the round trip.
 mbox_request:
     push rbx
     push r12
@@ -198,24 +337,40 @@ mbox_request:
     mov r13d,esi
     mov r14d,edx
     mov r15d,ecx
+    call now_us
+    mov [av_mb_t0],rax
+    mov dword [av_mb_asked],0
+    mov byte [av_mb_start],0
+    lea rcx,[rax+MBOX_OTHER_US]
+    mov [av_mb_end],rcx
     mov ebp,-1                  ; the event we wait for
     cmp r12d,IDH_REQ_GPU_INIT_DATA
     jne .e1
     mov ebp,IDH_REQ_GPU_INIT_DATA_READY
+    jmp .start
 .e1:
-    cmp r12d,IDH_REQ_GPU_INIT_ACCESS
-    je .rdy
     cmp r12d,IDH_REQ_GPU_FINI_ACCESS
     je .rdy
     cmp r12d,IDH_REQ_GPU_RESET_ACCESS
+    je .rdy
+    cmp r12d,IDH_REQ_GPU_INIT_ACCESS
     jne .go
+    mov ebp,IDH_READY_TO_ACCESS_GPU
+.start:
+    mov byte [av_mb_start],1
+    cmp qword [av_mb_first],0           ; the two have their minutes together
+    jne .both
+    mov [av_mb_first],rax
+.both:
+    lea rcx,[rax+1000000]
+    mov [av_mb_next],rcx
+    mov rcx,[av_mb_first]
+    add rcx,MBOX_START_US
+    mov [av_mb_end],rcx
+    jmp .go
 .rdy:
     mov ebp,IDH_READY_TO_ACCESS_GPU
 .go:
-    mov ebx,5
-.try:
-    call now_us
-    mov [av_mb_t0],rax
     LOG "mailbox: send {"
     LOGD r12
     LOG ","
@@ -225,6 +380,19 @@ mbox_request:
     LOG ","
     LOGD r15
     LOG "}"
+    mov byte [av_mb_line],1
+    mov ebx,5
+.try:
+    push rbx
+    mov rbx,[av_mmio]
+    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW0*4]
+    mov [av_mb_had],eax
+    call mbox_fresh_ask                 ; one that nobody has acknowledged is taken first
+    jz .clean
+    call mbox_take.new
+.clean:
+    pop rbx
+    inc dword [av_mb_asked]
     mov edi,r12d
     mov esi,r13d
     mov edx,r14d
@@ -232,38 +400,83 @@ mbox_request:
     call mbox_trans
     test eax,eax
     jz .acked
+    cmp dword [av_mb_asked],1
+    jne .acked
     LOG " (no ack from the host within 500 ms, going on)"
 .acked:
     cmp ebp,-1
     jne .wait
-    LOGNL
+    call mbox_nl
     xor eax,eax
     jmp .out
 .wait:
     mov edi,ebp
-    mov esi,15000
+    mov esi,MBOX_OTHER_MS
+    cmp byte [av_mb_start],0
+    je .poll
+    mov esi,MBOX_START_MS
+.poll:
     call mbox_poll
     test eax,eax
     jz .got
-    LOG " -> no answer ("
-    LOGD rax
-    LOG ")"
+    cmp eax,-2
+    jne .late
+    call mbox_nl
+    LOG "mailbox: the host refuses {"
+    LOGD r12
+    LOG "}"
     LOGNL
     dec ebx
-    jnz .try
+    jz .none
+    mov edi,1000000
+    call sleep_us
+.late:
+    call now_us
+    cmp rax,[av_mb_end]
+    jb .try
+.none:
+    call mbox_nl
+    cmp byte [av_mb_start],0
+    je .short
+    call now_us
+    sub rax,[av_mb_first]
+    xor edx,edx
+    mov ecx,1000000
+    div rcx
+    LOG "gpu: the card's host hasn't handed the card over in "
+    LOGD rax
+    LOG " s: this engine ends without it.  If the next one gets no answer either, stop the machine and start it again"
+    LOGNL
+.short:
+    LOG "mailbox: {"
+    LOGD r12
+    LOG "} -> no answer, asked "
+    mov eax,[av_mb_asked]
+    LOGD rax
+    LOG " times"
+    LOGNL
     mov eax,-1
     jmp .out
 .got:
+    cmp byte [av_mb_line],0
+    jne .same
+    LOG "mailbox: {"
+    LOGD r12
+    LOG "}"
+.same:
+    mov byte [av_mb_line],0
     call now_us
     sub rax,[av_mb_t0]
     LOG " -> {"
     LOGX qword [av_mb_rcv]
     LOG " "
+    push rax
     mov eax,[av_mb_rcv+8]
     LOGX rax
     LOG " "
     mov eax,[av_mb_rcv+12]
     LOGX rax
+    pop rax
     LOG "} after "
     xor edx,edx
     mov ecx,1000
@@ -288,22 +501,7 @@ mbox_request:
 mbox_service:
     push rbx
     mov rbx,[av_mmio]
-    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW0*4]
-    test eax,eax
-    jz .out
-    cmp eax,[av_mb_seen]
-    je .out
-    mov [av_mb_seen],eax
-    inc dword [av_mb_msgs]
-    LOG "mailbox: the host sent "
-    LOGD rax
-    LOG " ("
-    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW1*4]
-    LOGX rax
-    LOG "), acknowledged"
-    LOGNL
-    mov byte [rbx+MBOX_RCV_BYTE],2
-.out:
+    call mbox_take
     pop rbx
     ret
 
@@ -392,10 +590,34 @@ grbm_select:
     mov edi,GC_GRBM_GFX_CNTL
     jmp gc_w
 
+; ---- the card's memory ----------------------------------------------------------
+; vram_size -> eax 0 / -1: av_vram_bytes, as the host's register says it; it has to be what
+; BAR0 maps at the most, and room for the driver's own part and the critical region at the least
+vram_size:
+    mov edi,NBIF_RCC_CONFIG_MEMSIZE
+    call rreg
+    shl rax,20                  ; (from MB, 32 bits)
+    mov [av_vram_bytes],rax
+    cmp rax,VO_END + DISC_TMR_BYTES
+    jb .bad
+    cmp rax,[av_vram_map]
+    ja .bad
+    xor eax,eax
+    ret
+.bad:
+    LOG "vf: the host says that the card has "
+    LOGX rax
+    LOG " bytes of memory, and its window is "
+    LOGX qword [av_vram_map]
+    LOGNL
+    mov eax,-1
+    ret
+
 ; ---- IP discovery -------------------------------------------------------------
 ; discovery_check: read the VF's IP discovery table at the top 64 KB of its VRAM
 ; (critical region v1), log every IP, and check that the bases regs.inc was
-; generated from are this VF's. -> eax 0 ok, -1 no table, -2 bases differ.
+; generated from are this VF's. -> eax 0 ok, -1 no table (or not all of it in the
+; 64 KB), -2 bases differ.
 discovery_check:
     push rbx
     push r12
@@ -416,6 +638,8 @@ discovery_check:
     LOG "."
     LOGD rax
     movzx r12d,word [rbx+12]    ; table_list[IP_DISCOVERY].offset
+    cmp r12d,DISC_TMR_BYTES - 20
+    ja .cut
     cmp dword [rbx+r12],DISC_TABLE_SIG
     jne .none
     movzx eax,word [rbx+r12+4]
@@ -423,12 +647,18 @@ discovery_check:
     LOGD rax
     LOGNL
     movzx r13d,word [rbx+r12+16]  ; die 0's offset (die_info[0].die_offset)
+    cmp r13d,DISC_TMR_BYTES - 4
+    ja .cut
     movzx r14d,word [rbx+r13+2]   ; number of IPs
     lea r13,[rbx+r13+4]
+    lea r12,[rbx+DISC_TMR_BYTES]  ; the table's end
     xor r15d,r15d               ; bad bases
 .ip:
     test r14d,r14d
     jz .end
+    lea rax,[r13+12]            ; (its first base with it)
+    cmp rax,r12
+    ja .cut
     movzx eax,word [r13]        ; hw_id
     movzx ecx,byte [r13+2]      ; instance
     movzx edx,byte [r13+3]      ; number of bases
@@ -496,6 +726,11 @@ discovery_check:
     jz .out
     mov eax,-2
     jmp .out
+.cut:
+    LOG "discovery: the table does not end in its 64 KB"
+    LOGNL
+    mov eax,-1
+    jmp .out
 .none:
     LOG "discovery: no table at the top of VRAM (signature "
     mov eax,[rbx]
@@ -517,11 +752,22 @@ av_mmio:        resq 1
 av_vram:        resq 1
 av_db:          resq 1
 av_vram_bytes:  resq 1
+av_vram_map:    resq 1
 av_disc:        resq 1
 av_mb_t0:       resq 1
+av_mb_first:    resq 1                  ; when the start first asked the host, 0: not yet
+av_mb_end:      resq 1                  ; until when a request waits
+av_mb_next:     resq 1                  ; when the wait says its next line
+av_mb_acked:    resq 1                  ; when the last message was acknowledged
 av_mb_rcv:      resd 4
 av_mb_seen:     resd 1
 av_mb_msgs:     resd 1
+av_mb_had:      resd 1                  ; the host's word before the request went out
+av_mb_asked:    resd 1
+av_mb_start:    resb 1                  ; 1: a request of the start
+av_mb_open:     resb 1                  ; 1: the valid bit is still that of the message acknowledged last
+av_mb_line:     resb 1                  ; 1: the log's line isn't ended
+alignb 4
 av_rlcg_errs:   resd 1
 av_rlcg_last_err: resd 1
 av_grbm_cntl:   resd 1

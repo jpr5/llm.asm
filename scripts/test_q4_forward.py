@@ -20,7 +20,7 @@ def make_forward_model(q4_mask, q4_embed=True):
     # A = e_0, B = e_51, V sends e_0 to e_17, O sends e_17 to e_51 with
     # weight 1/4. Q/K and the MLP are zero. After "AA", attention averages
     # identical V vectors, so logits for A and B follow from two RMSNorms.
-    model = make_asmbin_v4(q4_mask=q4_mask, q4_embed=q4_embed)
+    model = make_asmbin_v4(q4_mask=q4_mask, q4_embed=q4_embed, weights=False)
     emb, layer, norm = (get(model, *HDR[f"off_{name}"]) for name in ("embed", "layers", "final_norm"))
     rows, _ = v4_layer_rows(DIM, q4_mask)
 

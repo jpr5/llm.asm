@@ -387,13 +387,9 @@ q8f_range4:
 %define Q8R_T0      4528
 %define Q8R_GN      4536                ; groups left
 %define Q8R_SP      4544
-%if Q4KF35
 %define Q8R_TR      4552                ; t0 | t1 << 32
-%define Q8R_NT      4560                ; tokens of the pass: 16, 8 or 4
+%define Q8R_NT      4560                ; tokens of the pass: 16, 8, 4 or 2
 %define Q8R_FRAME   (4568 + 64)
-%else
-%define Q8R_FRAME   (4544 + 8 + 64)
-%endif
 
 ; Q8R_BLK q[, n]: block q of the group (codes at r13 + 32 q) against 16 (n)
 ; tokens
@@ -463,7 +459,6 @@ q8f_range4:
 %endrep
 %endmacro
 
-%if Q4KF35
 ; Q8R_PASS n: the F of tokens t0 .. t0 + n - 1 (rax = t0) of the block at
 ; rbx, all its groups (q8f_vnni_range's pass with n tokens)
 %macro Q8R_PASS 1
@@ -543,12 +538,9 @@ q8f_vnni_range:
     mov     rsi, [rel q8b_n]
     shl     rsi, 32                     ; tokens [0, q8b_n)
 ; q8f_vnni_tr: q8f_vnni_range on tokens [t0, t1) of the batch slots, rsi =
-; t0 | t1 << 32 (moe.inc's pool jobs). A pass takes 16 of them, or 8 or 4 at
+; t0 | t1 << 32 (moe.inc's pool jobs). A pass takes 16 of them, or 8, 4 or 2 at
 ; the end (it reads up to 7 slots past t1 and stores none of them).
 q8f_vnni_tr:
-%else
-q8f_vnni_range:
-%endif
     push    rbx
     push    rbp
     push    r12
@@ -559,9 +551,7 @@ q8f_vnni_range:
     sub     rsp, Q8R_FRAME
     and     rsp, -64
     mov     [rsp + Q8R_SP], rax
-%if Q4KF35
     mov     [rsp + Q8R_TR], rsi
-%endif
     mov     [rsp + Q8R_W], rdi
     mov     [rsp + Q8R_OUT], rdx
     mov     [rsp + Q8R_K], rcx
@@ -609,7 +599,6 @@ q8f_vnni_range:
     imul    rax, r8
     add     rax, [rsp + Q8R_W]
     mov     rbx, rax                    ; the block's first row
-%if Q4KF35
     mov     eax, [rsp + Q8R_TR]
     mov     [rsp + Q8R_T0], rax         ; t0
 
@@ -620,6 +609,8 @@ q8f_vnni_range:
     jbe     .block_next
     cmp     rcx, 16
     jae     .p16
+    cmp     rcx, 2
+    jbe     .p2
     cmp     rcx, 4
     jbe     .p4
     mov     qword [rsp + Q8R_NT], 8
@@ -628,6 +619,10 @@ q8f_vnni_range:
 .p4:
     mov     qword [rsp + Q8R_NT], 4
     Q8R_PASS 4
+    jmp     .pst
+.p2:
+    mov     qword [rsp + Q8R_NT], 2
+    Q8R_PASS 2
     jmp     .pst
 .p16:
     mov     qword [rsp + Q8R_NT], 16
@@ -662,111 +657,6 @@ q8f_vnni_range:
     mov     rax, [rsp + Q8R_NT]
     add     [rsp + Q8R_T0], rax
     jmp     .pass
-%else
-    mov     qword [rsp + Q8R_T0], 0
-
-.pass:
-    mov     rax, [rsp + Q8R_T0]
-    cmp     rax, [rel q8b_n]
-    jae     .block_next
-    vpxord  zmm0, zmm0, zmm0
-%assign qr_t 0
-%rep 64
-    vmovaps [rsp + Q8R_F + 64 * qr_t], zmm0
-%assign qr_t qr_t + 1
-%endrep
-    mov     r13, rbx                    ; codes of group 0
-    mov     r12, [rsp + Q8R_K]
-    mov     rcx, r12
-    shr     rcx, 7
-    mov     [rsp + Q8R_GN], rcx
-    add     r12, rbx                    ; the rows' scales
-    imul    rsi, rax, Q8B_XQ_STRIDE
-    lea     rcx, [rel q8b_xq]
-    add     rsi, rcx                    ; token t0's codes
-    imul    r14, rax, Q8B_XS_STRIDE
-    lea     r15, [rel q8f_xcs]
-    add     r15, r14                    ; its block xc totals
-    lea     rcx, [rel q8b_xs]
-    add     r14, rcx                    ; its block scales
-
-.group:
-    ; ws of the group's 4 blocks for the 16 rows
-    cmp     dword [rel g_fp16_scales], 0
-    je      .ws32
-    vpxord      zmm0, zmm0, zmm0
-    vpxord      zmm1, zmm1, zmm1
-    kmovw       k2, k1
-    vpgatherdd  zmm0{k2}, [r12 + zmm27]         ; fp16 ws of blocks 0, 1
-    kmovw       k2, k1
-    vpgatherdd  zmm1{k2}, [r12 + zmm27 + 4]     ; 2, 3
-    vpmovdw     ymm2, zmm0
-    vcvtph2ps   zmm2, ymm2
-    vmovaps     [rsp + Q8R_WS], zmm2
-    vpsrld      zmm0, zmm0, 16
-    vpmovdw     ymm2, zmm0
-    vcvtph2ps   zmm2, ymm2
-    vmovaps     [rsp + Q8R_WS + 64], zmm2
-    vpmovdw     ymm2, zmm1
-    vcvtph2ps   zmm2, ymm2
-    vmovaps     [rsp + Q8R_WS + 128], zmm2
-    vpsrld      zmm1, zmm1, 16
-    vpmovdw     ymm2, zmm1
-    vcvtph2ps   zmm2, ymm2
-    vmovaps     [rsp + Q8R_WS + 192], zmm2
-    add     r12, 8
-    jmp     .blocks
-.ws32:
-%assign qr_q 0
-%rep 4
-    vpxord      zmm0, zmm0, zmm0
-    kmovw       k2, k1
-    vpgatherdd  zmm0{k2}, [r12 + zmm27 + 4 * qr_q]
-    vmovaps     [rsp + Q8R_WS + 64 * qr_q], zmm0
-%assign qr_q qr_q + 1
-%endrep
-    add     r12, 16
-.blocks:
-    Q8R_BLK 0
-    Q8R_BLK 1
-    Q8R_BLK 2
-    Q8R_BLK 3
-    add     r13, 128
-    add     rsi, 128
-    add     r14, 16
-    add     r15, 16
-    dec     qword [rsp + Q8R_GN]
-    jnz     .group
-
-    ; out = ((F0 + F1) + (F2 + F3)) + 0 for tokens t0 .. min(t0 + 16, n) - 1
-    mov     rcx, [rel q8b_n]
-    mov     rax, [rsp + Q8R_T0]
-    sub     rcx, rax
-    cmp     rcx, 16
-    jbe     .ntok
-    mov     ecx, 16
-.ntok:
-    imul    rax, [rel q8b_out_stride]
-    add     rax, [rsp + Q8R_OUT]
-    mov     rdx, [rsp + Q8R_ROW]
-    lea     rax, [rax + rdx * 4]
-    lea     rdx, [rsp + Q8R_F]
-    vpxord  zmm3, zmm3, zmm3
-.st_tok:
-    vmovaps     zmm0, [rdx]
-    vaddps      zmm0, zmm0, [rdx + 1024]
-    vmovaps     zmm1, [rdx + 2048]
-    vaddps      zmm1, zmm1, [rdx + 3072]
-    vaddps      zmm0, zmm0, zmm1
-    vaddps      zmm0, zmm0, zmm3
-    vmovups     [rax]{k1}, zmm0
-    add     rax, [rel q8b_out_stride]
-    add     rdx, 64
-    dec     ecx
-    jnz     .st_tok
-    add     qword [rsp + Q8R_T0], 16
-    jmp     .pass
-%endif
 .block_next:
     add     qword [rsp + Q8R_ROW], 16
     jmp     .block
@@ -812,7 +702,11 @@ q8f_batch_range:
     cmp     dword [rel g_q8amx], 0
     je      .vnni
     cmp     rcx, Q8F_AMX_MIN_K
+    jbe     .vnni
+    cmp     qword [rel q8b_n], Q8F_AMX_FEW
     ja      q8f_amx_range
+    test    ecx, 127
+    jnz     q8f_amx_range
 .vnni:
     test    ecx, 127
     jz      q8f_vnni_range
@@ -921,17 +815,22 @@ q8f_amx_init:
     ret
 
 ; ----------------------------------------------------------------------------
-; q8f_amx_prep(slot n rdi, xq rsi, xs rdx, K rcx): token n's codes and block
-; scales into its 16-token group's AMX tables: q8f_b (per block b: 8 rows of
+; q8f_amx_prep(slot n rdi, xq rsi, xs rdx, K rcx, first r8): token n's codes and
+; block scales (K of them from value first on: a multiple of 32) into its 16-token group's AMX tables: q8f_b (per block b: 8 rows of
 ; 64 bytes, row i = bytes 4i..4i+3 of the block for tokens 0..15, the B tile
 ; of tdpbssd), q8f_s (per block: the 16 tokens' scales) and q8f_m (their
 ; block sums, q8b_xsum, for q4ka_range).
 ; ----------------------------------------------------------------------------
 q8f_amx_prep:
     push    rbx
+    push    rbp
+    mov     rbp, r8
     imul    rbx, rdi, Q8B_XS_STRIDE
     lea     r8, [rel q8b_xsum]
     add     rbx, r8                     ; the slot's block sums
+    mov     rax, rbp
+    shr     rax, 3
+    add     rbx, rax
     mov     rax, rdi
     shr     rax, 4                      ; group
     and     edi, 15                     ; token in the group
@@ -941,6 +840,9 @@ q8f_amx_prep:
     lea     r8, [r8 + rdi*4]            ; group B tables + 4 * token
     imul    r9, rax, Q8F_SG_STRIDE
     lea     r9, [r9 + rdi*4]            ; group's scale tables + 4 * token
+    lea     r9, [r9 + rbp*2]            ; 64 bytes per 32 values
+    shl     rbp, 4                      ; 512 bytes per 32 values
+    add     r8, rbp
     mov     r10, rcx
     shr     r10, 5                      ; blocks
     mov     rax, r8
@@ -971,6 +873,7 @@ q8f_amx_prep:
     inc     rax
     cmp     rax, rcx
     jb      .s
+    pop     rbp
     pop     rbx
     ret
 
@@ -1049,7 +952,7 @@ q8f_amx_prep:
 ; +24 row stride, +32 rows left, +40 token group, +48 tokens in it, +56 nb,
 ; +64 nb of whole groups (4 * (K / 128)), +72 block chunk start, +80 scale
 ; area of row 0, +88 out stride, +96 configured m, +104 blocks in the chunk
-q8f_amx_range:
+%macro QA_RANGE 1                       ; 1: q5f_amx_range (matmul.asm), 0: q8f_amx_range
     push    rbx
     push    rbp
     push    r12
@@ -1057,7 +960,11 @@ q8f_amx_range:
     push    r14
     push    r15
     mov     rbp, rsp
+%if %1
+    sub     rsp, QA_FRAME + 4096 + 64
+%else
     sub     rsp, QA_FRAME + 64
+%endif
     and     rsp, -64
     mov     rax, r9
     sub     rax, r8
@@ -1072,13 +979,22 @@ q8f_amx_range:
     shl     rax, 2
     mov     [rsp + QA_LOC + 64], rax
     mov     rax, rcx
+%if %1
+    shr     rax, 5
+    imul    rax, rax, 20
+    mov     [rsp + QA_LOC + 112], rax   ; scales of a row (Q5_0 rows)
+    mov     rax, rcx
+    shr     rax, 5
+    imul    rax, rax, 22
+%else
     shr     rax, 3
     cmp     dword [rel g_fp16_scales], 0
     je      .st
     shr     rax, 1
 .st:
     add     rax, rcx
-    mov     [rsp + QA_LOC + 24], rax
+%endif
+    mov     [rsp + QA_LOC + 24], rax    ; row stride
     lea     rdx, [rdx + r8*4]
     mov     [rsp + QA_LOC + 16], rdx
     imul    r8, rax
@@ -1169,23 +1085,52 @@ q8f_amx_range:
     dec     edx
     kmovw   k2, edx
     mov     rsi, [rsp + QA_LOC + 0]
+%if %1
+    add     rsi, [rsp + QA_LOC + 112]   ; scale area of row 0
+%else
     add     rsi, r15                    ; scale area of row 0
+%endif
     xor     edi, edi                    ; row
     lea     r8, [rsp + QA_SW]
 .cv:
+%if !(%1)
     cmp     dword [rel g_fp16_scales], 0
     je      .cv32
+%endif
     vcvtph2ps zmm0{k2}{z}, [rsi + rax*2]
+%if !(%1)
     jmp     .cvs
 .cv32:
     vmovups zmm0{k2}{z}, [rsi + rax*4]
 .cvs:
+%endif
     vmovaps [r8], zmm0
     add     r8, 64
     add     rsi, [rsp + QA_LOC + 24]
     inc     rdi
     cmp     rdi, [rsp + QA_LOC + 8]
     jb      .cv
+%if %1
+    ; the chunk's blocks of the m rows, q - 16, into the staging (256 B a row)
+    mov     [rsp + QA_LOC + 120], rcx
+    Q5_CONSTS512
+    mov     r14, [rsp + QA_LOC + 8]
+    mov     rdi, [rsp + QA_LOC + 0]
+    lea     rbx, [rsp + QA_ST]
+.dec:
+    mov     rsi, rbx
+    mov     rdx, [rsp + QA_LOC + 72]
+    mov     rcx, rdx
+    add     rcx, [rsp + QA_LOC + 120]
+    mov     r8, [rsp + QA_LOC + 56]
+    call    q5p_dec_512
+    add     rdi, [rsp + QA_LOC + 24]
+    add     rbx, 256
+    dec     r14
+    jnz     .dec
+    mov     rax, [rsp + QA_LOC + 72]
+    mov     rcx, [rsp + QA_LOC + 120]
+%endif
     ; a chunk of whole 128-byte groups only: 4 C tiles at a time, then per
     ; row its F0..F3 in registers over the chunk's blocks
     lea     rbx, [rax + rcx]            ; chunk end
@@ -1193,7 +1138,11 @@ q8f_amx_range:
     ja      .slow
     mov     [rsp + QA_LOC + 104], rcx   ; blocks in the chunk (a multiple of 4)
     mov     r14, rax                    ; b
+%if %1
+    mov     r10d, 256                   ; A stride (the staging)
+%else
     mov     r10, [rsp + QA_LOC + 24]    ; A stride
+%endif
     mov     r11d, 64
     lea     rdi, [rsp + QA_C]           ; C store of the block
 .t4:
@@ -1209,8 +1158,15 @@ q8f_amx_range:
 %assign qa_tb 6 + (qa_q & 1)
     lea     rax, [r14 + qa_q]
     mov     rsi, rax
+%if %1
+    sub     rax, [rsp + QA_LOC + 72]
+%endif
     shl     rax, 5
+%if %1
+    lea     rax, [rsp + QA_ST + rax]
+%else
     add     rax, [rsp + QA_LOC + 0]
+%endif
     tileloadd tmm%[qa_ta], [rax + r10]
     shl     rsi, 9
     add     rsi, r12
@@ -1284,15 +1240,26 @@ q8f_amx_range:
     ; blocks of the chunk
     mov     r14, rax                    ; b
     lea     rbx, [rax + rcx]            ; chunk end
+%if %1
+    mov     r10d, 256                   ; A stride (the staging)
+%else
     mov     r10, [rsp + QA_LOC + 24]    ; A stride
+%endif
     mov     r11d, 64
 .blk:
     cmp     r14, rbx
     jae     .chunk_next
     tilezero tmm0
     mov     rax, r14
+%if %1
+    sub     rax, [rsp + QA_LOC + 72]
+%endif
     shl     rax, 5
+%if %1
+    lea     rax, [rsp + QA_ST + rax]
+%else
     add     rax, [rsp + QA_LOC + 0]
+%endif
     tileloadd tmm4, [rax + r10]
     mov     rax, r14
     shl     rax, 9
@@ -1396,3 +1363,6 @@ q8f_amx_range:
     pop     rbp
     pop     rbx
     ret
+%endmacro
+q8f_amx_range:
+    QA_RANGE 0

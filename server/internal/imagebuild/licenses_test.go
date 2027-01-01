@@ -23,7 +23,7 @@ func TestLicensesAsTheScript(t *testing.T) {
 		return f
 	}
 	license, notice, build := write("license", "The weights' licence\n"), write("notice", "Ours, too"), write("BUILD.JSON", "{}\n")
-	t.Setenv("COPYRIGHT_NOTICE", "")
+	t.Setenv("TIE_COPYRIGHT_NOTICE", "")
 	for _, c := range []struct {
 		form, quant, rev string
 		attest, notes    bool
@@ -43,7 +43,7 @@ func TestLicensesAsTheScript(t *testing.T) {
 		out := filepath.Join(dir, "out")
 		x := exec.Command("sh", checkout+"scripts/dist/licenses.sh", "my-model", c.form, out)
 		x.Env = append(os.Environ(), "PROJECT=tie", "OWNER=local", "SOURCE_URL="+engineSource, "MODELS_TSV="+tsv, "USER_LICENSE="+license,
-			"BUILD_MANIFEST="+build, "COPYRIGHT_NOTICE="+copyrightLine(), "ATTEST="+map[bool]string{true: "1", false: "0"}[c.attest], "NOOS_HTTPS="+map[bool]string{true: "1", false: "0"}[c.https], "GPU_FAMILY="+map[bool]string{true: "nvidia-gb20x"}[c.gpu])
+			"TIE_BUILD_MANIFEST="+build, "COPYRIGHT_NOTICE="+copyrightLine(), "ATTEST="+map[bool]string{true: "1", false: "0"}[c.attest], "NOOS_HTTPS="+map[bool]string{true: "1", false: "0"}[c.https], "GPU_FAMILY="+map[bool]string{true: "nvidia-gb20x"}[c.gpu])
 		if c.notes {
 			x.Env = append(x.Env, "USER_NOTICE="+notice)
 		}

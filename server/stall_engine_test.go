@@ -11,7 +11,7 @@ import (
 )
 
 // A streaming client that stops reading must not hold the engine: the next
-// request is served at once, not after WRITE_TIMEOUT.
+// request is served at once, not after TIE_WRITE_TIMEOUT.
 func TestStalledStreamReaderDoesNotHoldEngine(t *testing.T) {
 	big := strings.Repeat("x", 2048)
 	toks := make([]string, 4000) // about 8 MB of events: more than the socket buffers hold

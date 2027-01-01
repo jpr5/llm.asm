@@ -6,6 +6,7 @@
 //
 //	gpucc-engine tieops MODEL.gguf ids FILE N
 //	gpucc-engine tieops MODEL.gguf bench 512 128 3
+//	gpucc-engine move GB	(no engine: so much to the card, some of it back, and when the keys changed)
 package main
 
 import (
@@ -50,6 +51,15 @@ func run(prog string, args []string) error {
 	}
 	defer c.Close()
 	fmt.Fprintf(os.Stderr, "gpucc-engine: the card is ours after %v, %d shader units\n", time.Since(start).Round(time.Millisecond), c.SMs())
+	if gb, err := strconv.ParseUint(args[0], 10, 32); prog == "move" && err == nil {
+		start = time.Now()
+		say := func(moved uint64, changes int) {
+			fmt.Fprintf(os.Stderr, "gpucc-engine: new keys, change %d, after %.1f GB and %v\n", changes, float64(moved)/1e9, time.Since(start).Round(time.Second))
+		}
+		err = c.Move(gb*1e9, say)
+		fmt.Fprintf(os.Stderr, "gpucc-engine: %s, %d changes of the keys, %v\n", c, c.NewKeys(), time.Since(start).Round(time.Second))
+		return err
+	}
 	cmd := exec.Command(prog, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	stop := make(chan os.Signal, 1)

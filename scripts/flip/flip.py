@@ -8,7 +8,7 @@
   python3 flip.py --out mine.jsonl              also write each decision; --against OTHER.jsonl compares with such a file from another machine
 
 Any server with /v1/chat/completions and Qwen3-4B will do.  README.md says how to start llama-server and TIE."""
-import argparse, collections, json, os, sys, threading, urllib.request
+import argparse, collections, json, os, sys, threading, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORDS = {"loan": ("APPROVED", "DENIED"), "er": ("TREAT NOW", "SEND HOME"), "plane": ("SAFE TO FLY", "GROUND IT"),
@@ -27,6 +27,9 @@ def ask(url, token, system, note, tokens, keep=False):
     body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": note}], "temperature": 0, "seed": 42,
             "max_tokens": tokens, "chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": False}
     if keep: del body["cache_prompt"]      # the server's own default
+    u = urllib.parse.urlsplit(url)
+    if token and u.scheme != "https" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        sys.exit("%s is plain HTTP, so the token could be read on the way.  It was not sent.  Use https, or a tunnel to this computer" % u.netloc)
     head = {"Content-Type": "application/json"}
     if token: head["Authorization"] = "Bearer " + token
     with OPEN(urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", json.dumps(body).encode(), head), timeout=600) as r:
@@ -61,7 +64,7 @@ def load_test(o, system, cases, c):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--url", default="http://localhost:8080"); a.add_argument("--token", default=os.environ.get("API_KEY", ""))
+    a.add_argument("--url", default="http://localhost:8080"); a.set_defaults(token=os.environ.get("TIE_API_KEY", ""))      # (every user of the computer can read a command line)
     a.add_argument("--set", choices=sorted(WORDS)); a.add_argument("--limit", type=int); a.add_argument("--show", metavar="CASE")
     a.add_argument("--load", metavar="CASE"); a.add_argument("--tries", type=int, default=20)
     a.add_argument("--out"); a.add_argument("--against")

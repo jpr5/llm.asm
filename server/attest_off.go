@@ -28,4 +28,4 @@ func startAttestation(Config, *slog.Logger, *x509.Certificate) (*attDevice, erro
 
 func findProof(*Config) string { return "this server was built without attestation" }
 
-func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) { s.writeNoProof(w) }
+func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) { s.writeNoProof(w, r) }

@@ -47,7 +47,7 @@ void kputs(const char *s) { (void)s; }
 void kputu(uint64_t v) { (void)v; }
 void kputx(uint64_t v) { (void)v; }
 void k_memset(void *d, int c, size_t n) { memset(d, c, n); }
-uint64_t plat_clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ul + t.tv_nsec; }
+uint64_t plat_client_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ul + t.tv_nsec; }
 void tcp_flush(void *t) { (void)t; }
 void tcp_reset(struct tcb *t) { t->flags |= TF_DEAD; resets++; }
 void rust_eh_personality(void) {}

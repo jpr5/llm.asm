@@ -141,7 +141,7 @@ func (c *Card) Close() {
 func (c *Card) SMs() uint32 { return c.p.r.sms() }
 
 // KeysAfter has the copy channels change their keys after n bytes in place of
-// the driver's limit, some 370 GB: a test's.
+// the driver's limit, some 370 GB: a test's. Not where the driver counts (driverCounts).
 func (c *Card) KeysAfter(n uint64) { c.p.limit = n / 16 }
 
 // NewKeys is how often they have changed.
@@ -192,6 +192,9 @@ func (c *Card) Send(va uint64, b []byte) error {
 	if err := c.disarm(); err != nil {
 		return err
 	}
+	if err := c.tend(); err != nil {
+		return err
+	}
 	c.sent += uint64(len(b))
 	const a = worker.Align
 	if va%a == 0 {
@@ -239,7 +242,7 @@ func (c *Card) started() error {
 // other goes on in the other half, once the card has read it.
 func (c *Card) other() error {
 	c.at, c.used, c.copies = 1-c.at, 0, 0
-	if n := c.busy[c.at]; n != 0 && !until(word(c.p.m, oDone+4*int(n%64)), n, nil) {
+	if n := c.busy[c.at]; n != 0 && !until(c.p.a.done(n), n, nil) {
 		return &refusal{c.p.a.channel, "the message channel did not answer"}
 	}
 	c.busy[c.at] = 0
@@ -262,6 +265,9 @@ func (c *Card) flush() error {
 
 func (c *Card) Copy(dst, src, n uint64) error {
 	if err := c.disarm(); err != nil {
+		return err
+	}
+	if err := c.tend(); err != nil {
 		return err
 	}
 	for n > 0 {
@@ -307,7 +313,7 @@ func (c *Card) Submit(va uint64, dwords int) error {
 
 // copied waits until the message channel has done all that it was given.
 func (c *Card) copied() error {
-	if n := c.p.a.n; n != 0 && !until(word(c.p.m, oDone+4*int(n%64)), n, nil) {
+	if n := c.p.a.n; n != 0 && !until(c.p.a.done(n), n, nil) {
 		return &refusal{c.p.a.channel, "the message channel did not answer"}
 	}
 	return nil
@@ -359,7 +365,7 @@ func (c *Card) out(s *gpucc.Stream, back []worker.Back, patience time.Duration) 
 		return err
 	}
 	n := c.p.c.n
-	if !untilFor(word(c.p.m, oDone+4*int(n%64)), n, nil, patience) {
+	if !untilFor(c.p.c.done(n), n, nil, patience) {
 		return &refusal{c.p.c.channel, fmt.Sprintf("the launch did not end within %v", patience)}
 	}
 	for _, p := range ps {
@@ -478,47 +484,6 @@ func (c *Card) disarm() error {
 	for _, q := range []*queue{c.p.a, c.p.g, c.p.c} {
 		q.put = (q.put + c.turns) % entries
 		q.last = 0
-	}
-	return nil
-}
-
-// rotate gives the copy channels new IVs or keys when they are due. Nothing
-// runs on them at that moment.
-func (c *Card) rotate() error {
-	p := c.p
-	inA, _, keysA := p.a.keys.Due(p.limit)
-	inC, outC, keysC := p.c.keys.Due(p.limit)
-	if !(inA || inC || outC || keysA || keysC) {
-		return nil
-	}
-	if !c.armed {
-		if err := c.proved(); err != nil {
-			return err
-		}
-	}
-	if keysA || keysC {
-		if err := p.r.newKeys(p.a.channel, p.c.channel); err != nil {
-			return fmt.Errorf("new keys: %w", err)
-		}
-		for _, q := range []*queue{p.a, p.c} {
-			k, _, err := p.r.takeKeys(q.channel, 0)
-			if err != nil {
-				return fmt.Errorf("the new keys: %w", err)
-			}
-			q.keys = k
-		}
-		c.changed++
-		return nil
-	}
-	if inA {
-		if err := p.r.newIV(p.a.channel, p.a.keys, true); err != nil {
-			return fmt.Errorf("a new IV: %w", err)
-		}
-	}
-	if outC {
-		if err := p.r.newIV(p.c.channel, p.c.keys, false); err != nil {
-			return fmt.Errorf("a new IV: %w", err)
-		}
 	}
 	return nil
 }

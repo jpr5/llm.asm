@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"llm-asm/server/internal/stdout"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,7 +64,7 @@ func TestStepRequestsCSV(t *testing.T) {
 	o := opts{url: ts.URL, mode: "stream", dur: 300 * time.Millisecond, timeout: 5 * time.Second,
 		maxTokensList: []int{2, 5}, promptWords: []int{3, 7}, banTokens: []int{151645}, seed: 1}
 	o.maxTokens = 2
-	s := runStep(newClient(o), o, 3, nil, f)
+	s := runStep(newClient(o), o, 3, nil, stdout.To(f))
 	f.Close()
 	if s.Outcomes["ok"] == 0 || s.TTFR.N != s.Outcomes["ok"] || len(s.TTFRWords) != 2 {
 		t.Fatalf("step %+v", s)

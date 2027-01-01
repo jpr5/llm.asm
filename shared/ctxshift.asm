@@ -31,6 +31,9 @@ default rel
 %include "constants.inc"
 
 
+%if LR_ON
+extern g_lr_orig, g_lr_cur
+%endif
 extern g_ctx
 extern compute_rope_cs
 extern rope_apply_avx2
@@ -103,6 +106,10 @@ cs_kv_shift:
     mov     rdi, [rbx + CTX_BUF_COS]
     mov     rsi, [rbx + CTX_BUF_SIN]
     mov     rdx, [rbx + CTX_BUF_INV_FREQ]
+%if LR_ON
+    cmp     qword [rel g_lr_orig], 0
+    cmovne  rdx, [rel g_lr_cur]         ; those the cache was filled with (longrope.inc)
+%endif
     mov     rcx, [rbx + CTX_HEAD_DIM]
     shr     rcx, 1
     mov     r8, r12

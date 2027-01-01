@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"llm-asm/server/internal/stdout"
 	"os"
 	"strings"
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/once"
 )
 
 type gpuFile struct {
@@ -25,7 +27,7 @@ type gpuFile struct {
 func readGPUFile(b []byte) ([]gpuFile, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(b), []byte("[")) {
 		var f gpuFile
-		err := json.Unmarshal(b, &f)
+		err := once.Unmarshal(b, &f)
 		return []gpuFile{f}, err
 	}
 	var list []struct {
@@ -33,7 +35,7 @@ func readGPUFile(b []byte) ([]gpuFile, error) {
 		Certificate string `json:"certificate"`
 		Nonce       string `json:"nonce"`
 	}
-	if err := json.Unmarshal(b, &list); err != nil {
+	if err := once.Unmarshal(b, &list); err != nil {
 		return nil, err
 	}
 	var out []gpuFile
@@ -115,20 +117,20 @@ func cmdGPU(args []string) (bool, error) {
 		show(fmt.Sprintf("GPU report %d of %d in %s", i+1, len(reports), *file), res)
 		if jsonOut {
 			b, _ := json.Marshal(map[string]any{"section": title, "measurements": ms})
-			fmt.Println(string(b))
+			stdout.Println(string(b))
 		} else {
-			fmt.Printf("  %s:\n", title)
+			stdout.Printf("  %s:\n", title)
 			for _, m := range ms {
-				fmt.Printf("    %2d %s\n", m.Index, m.Value)
+				stdout.Printf("    %2d %s\n", m.Index, m.Value)
 			}
 		}
 		all = all && res.OK()
 	}
 	if !jsonOut {
 		if all {
-			fmt.Println("A key NVIDIA certified for a GPU signed this report.  It says nothing about any answer.")
+			stdout.Println("A key NVIDIA certified for a GPU signed this report.  It says nothing about any answer.")
 		} else {
-			fmt.Println("NOT verified")
+			stdout.Println("NOT verified")
 		}
 	}
 	return all, nil

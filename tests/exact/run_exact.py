@@ -15,7 +15,8 @@ colon, e.g. 2:3 = mode 2 and bits 0|1; arm64: 0, or -1 = not available on
 this CPU, reported as SKIP). --skips: the driver takes a file name as its last
 argument and writes there the numbers of the records it has no kernel for; they
 are counted, not compared, and a group of nothing else is a SKIP.
-Exit status 1 if any record differs.
+Exit status 1 if any record differs, if a driver doesn't answer when it is asked for its
+selection (that is no "not on this CPU"), if there are no groups, or if nothing passed.
 Python 3 standard library only.
 """
 import argparse, fnmatch, os, shlex, struct, subprocess, sys, tempfile
@@ -96,6 +97,9 @@ def main():
     names = [n for n in names if not any(fnmatch.fnmatchcase(n, s) for s in skip)]
     if a.edge == "skip":
         names = [n for n in names if not n.startswith(EDGE)]
+    if not names:
+        print("FAIL no group of %s is left to compare" % a.golden)
+        return 1
     groups = {n: load_group(a.golden, n) for n in names}
 
     fails = skips = passes = 0
@@ -111,9 +115,13 @@ def main():
         cmd = shlex.split(a.run) + shlex.split(cmdstr)
         if sel:
             rc, out, err = run_one(cmd, sel, b"", a.timeout)
-            st = struct.unpack("<q", out[:8])[0] if rc == 0 and len(out) >= 8 else None
-            if st is None or st < 0 or (st & need) != need:
-                print("SKIP %-22s select %s -> %s (needs bits 0x%x; rc %d)" % (name, ",".join(sel), st, need, rc))
+            if rc != 0 or len(out) != 8:
+                print("FAIL %-22s select %s: no answer, %d bytes (rc %d) %s" % (name, ",".join(sel), len(out), rc, err.decode(errors="replace").strip()[:200]))
+                fails += 1
+                continue
+            st = struct.unpack("<q", out)[0]
+            if st < 0 or (st & need) != need:
+                print("SKIP %-22s select %s -> %s (needs bits 0x%x)" % (name, ",".join(sel), st, need))
                 skips += 1
                 continue
             print("     %-22s select %s -> 0x%x" % (name, ",".join(sel), st))
@@ -129,11 +137,15 @@ def main():
             if sel:
                 out = out[8:]
             bad, pos = [], 0
+            if not recs or none - set(range(len(recs))):
+                bad.append("records without a kernel: %s, of %d" % (sorted(none), len(recs)))
             for i, (label, op, olen) in enumerate(recs):
                 got, w = out[pos:pos + olen], exp[pos:pos + olen]
                 if got != w and i not in none:
                     bad.append(describe(label, op, got, w) if len(got) == len(w) else "%s: output missing (driver rc %d)" % (label, rc))
                 pos += olen
+            if len(out) != pos and not bad:
+                bad.append("%d bytes of output, not %d" % (len(out), pos))
             edge = g.startswith(EDGE)
             if rc != 0 and not bad:
                 bad.append("driver exit %d: %s" % (rc, err.decode(errors="replace").strip()[:200]))
@@ -155,7 +167,9 @@ def main():
                 edge_notes.append((name, g, len(bad)))
     print("exact contract: %d passed, %d failed, %d variants skipped%s" % (
         passes, fails, skips, ", %d edge groups differ (reported, not failed)" % len(edge_notes) if edge_notes else ""))
-    return 1 if fails else 0
+    if not passes:
+        print("FAIL nothing was compared")
+    return 1 if fails or not passes else 0
 
 
 if __name__ == "__main__":

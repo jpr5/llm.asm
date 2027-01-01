@@ -28,21 +28,22 @@ IMAGES = [("ARM64", "aarch64", ["baremetal-a64-tls", "BM_ENGINE=asmllm"], ["bare
 A64, X86 = "aarch64/baremetal/platform", "x86/baremetal/platform"
 LAYERS = {
     "engine, for every model": {
-        "aarch64": """main.s transformer.s loader.s gguf.s tokenizer.s pretok.s unicode.inc math.s matmul.s mmdual.s threads.s
-            syscalls.s constants.inc state.inc chat.inc jgfind.inc q8il.inc q8sel.inc q4.inc q40.inc q4ck.inc q4cm.inc q4g.inc q4il.inc
-            q4kb.inc q4kp.inc q4kpm.inc q4kq8.inc q6k.inc mx.inc nv.inc""",
+        "aarch64": """main.s transformer.s loader.s model_gate.s model_gate.inc gguf.s gguf_iq.inc gguf_what.s tokenizer.s pretok.s math.s matmul.s mmdual.s threads.s
+            syscalls.s constants.inc keep.inc keep_state.inc pick.inc jgpick.inc logprobs.inc state.inc split.inc chat.inc jgfind.inc q8il.inc q8sel.inc q4.inc q40.inc q4ck.inc q4cm.inc q4g.inc q4il.inc
+            q4kb.inc q6k.inc mx.inc nv.inc gablock.inc guess.s guess.inc
+            guess_rows.inc""",
         "aarch64/baremetal/engine": "asmllm.s linux_abi.s",
         "01-qwen3-inference": "main.asm",
-        "shared": """transformer.asm gguf.asm tokenizer.asm pretok.asm unicode.inc math.asm matmul.asm threads.asm syscalls.asm
-            constants.inc isa.inc state.inc wproto.inc pick.inc pickrec.inc chat.inc jgfind.inc model_rules.inc iq3s_grid.inc ht_runs.inc matmul_fast.inc
+        "shared": """transformer.asm model_gate.asm model_gate.inc gguf.asm gguf_rows.inc gguf_iq.inc gguf_what.asm gguf_what.inc tokenizer.asm pretok.asm unicode.inc math.asm matmul.asm threads.asm syscalls.asm
+            constants.inc limits.inc isa.inc state.inc split.inc wproto.inc pick.inc jgmake.inc jgpick.inc pickrec.inc keep.inc keep_state.inc keep_same.inc keep_rules.inc chat.inc jgfind.inc model_rules.inc finite_rules.inc iq3s_grid.inc iq_grids.inc ht_runs.inc matmul_fast.inc
             matmul_mx.inc matmul_nv.inc matmul_q40.inc matmul_q4g.inc matmul_q4k1v.inc matmul_q4k8.inc matmul_q4ka.inc
             matmul_q4kf.inc matmul_q4kf2.inc matmul_q4kfa.inc matmul_q4kv.inc matmul_q4x.inc matmul_q6k.inc matmul_q8e.inc
-            q4ksel.inc""",
+            q4ksel.inc guess.asm guess.inc guess_rows.inc guess_rules.inc""",
         "x86/baremetal/engine": "asmllm.asm linux_abi.asm"},
     # what single families add to it, and all their chat templates
     "model families": {
-        "aarch64": "arch.s moe.inc gemma.inc gptoss.inc inkling.inc qwen4.inc",
-        "shared": "arch.asm yarn.inc nemoe.inc granite.inc gemma.inc gptoss.inc inkling.inc chat_rules.inc"},
+        "aarch64": "arch.s moe.inc gemma.inc gptoss.inc inkling.inc qwen4.inc ple.inc deepseek.inc gguf_ds.inc",
+        "shared": "arch.asm yarn.inc nemoe.inc granite.inc gemma.inc gptoss.inc inkling.inc ple.inc deepseek.inc ds_rules.inc gguf_ds.inc chat_rules.inc"},
     "JSON answers": {"aarch64": "jgram.s", "shared": "jgram.asm"},
     # with PCI, Hyper-V's bus, the model check, the watchdog and the prompt on the serial console
     "boot and hardware": {
@@ -56,7 +57,8 @@ LAYERS = {
         A64: "nic.s virtio_net.s ena.s ena_mmio.s gvnic.s gvnic_mmio.s netvsc.s net.s tcp.s siphash.s metadata.s",
         X86: """nic.asm virtio_net.asm ena.asm ena_mmio.asm gvnic.asm gvnic_mmio.asm netvsc.asm net.asm tcp.asm siphash.asm
             metadata.asm"""},
-    "HTTP and API": {A64: "http.s api.s vec.s fmt.s pow10.inc", X86: "http.asm api.asm vec.asm fmt.asm pow10.inc"},
+    "HTTP and API": {A64: "http.s api.s job.inc msgs.s tools.s rulevm.s vec.s embed.inc decide.s fmt.s keep.s", X86: "http.asm api.asm job.inc msgs.asm tools.asm rulevm.asm vec.asm embed.inc decide.asm fmt.asm keep.asm",
+                     "shared": "decide_rules.inc pow10.inc request_fields.inc tool_rules.inc"},
     "proof and receipts": {A64: "receipt.s sha256.s tpm.s nitro.s",
                            X86: "receipt.asm sha256.asm tpm.asm evidence.asm evidence.inc nitro.asm"},
     "HTTPS": {A64: "tls.s", X86: "tls.asm"},
@@ -64,7 +66,7 @@ LAYERS = {
 LAYER = {"%s/%s" % (d, f): layer for layer, dirs in LAYERS.items() for d, files in dirs.items() for f in files.split()}
 # only another build includes them: for CPUs without AVX2; the x86-64 engine's Qwen3.5 build and GPUs
 OTHER_BUILD = {"shared/sse2_compat.inc", "shared/moe.inc", "shared/qwen4.inc"}
-NOTES = ("MR_NOTE", "CT_NOTE", "IQ3_NOTE")      # a comment that both assemblers read
+NOTES = ("MR_NOTE", "CT_NOTE", "TR_NOTE", "IQ3_NOTE", "UC_NOTE", "P10_NOTE", "GR_NOTE")      # a comment that both assemblers read
 TREE = (".c", ".h", ".S", ".s", ".rs", ".py", ".sh", ".pl", ".dts", ".dtsi", ".y", ".l")
 
 

@@ -13,9 +13,7 @@ const (
 	subSec     = 1 // any: the security engine's channel has one engine
 	subCopy    = 4
 
-	ClassSec     = 0xcba2
-	ClassCopy    = 0xcab5
-	ClassCompute = 0xcec0
+	ClassSec = 0xcba2 // Hopper's too
 
 	secSrcHi, secSrcLo   = 0x400, 0x404
 	secDstHi, secDstLo   = 0x408, 0x40c

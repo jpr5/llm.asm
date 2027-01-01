@@ -154,7 +154,7 @@ func TestAzureForgeries(t *testing.T) {
 
 // Evidence recorded from the same kind of VM running an image built from
 // this tree with scripts/tie build --attest (row qwen3-0.6b-q8_0) and
-// TLS_CERT set, fetched over https: tls is the key of the connection the
+// TIE_TLS_CERT set, fetched over https: tls is the key of the connection the
 // evidence came over. The tampered recording ran a model with one bit
 // flipped; the terminator recording was fetched through a TLS terminator
 // (socat) in front of the server, with its own key.

@@ -5,6 +5,7 @@
  * nothing else may fuse (-ffp-contract=off).
  */
 #include "exact_ref.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>   /* fmaf, fma, sqrtf: correctly rounded IEEE operations */
@@ -12,6 +13,22 @@
 #if defined(__FAST_MATH__)
 #error "exact_ref.c must not be built with -ffast-math"
 #endif
+
+/* What the reference can't compute ends the test.  An `out` that nobody wrote would be compared as an answer. */
+static void need(int ok, const char *what)
+{
+    if (ok) return;
+    fprintf(stderr, "exact_ref: %s\n", what);
+    abort();
+}
+
+/* n floats of 0, that are there */
+static float *room(size_t n)
+{
+    float *p = calloc(n ? n : 1, sizeof *p);
+    need(p != NULL, "no memory");
+    return p;
+}
 
 /* ---- bits -------------------------------------------------------------- */
 float ref_f32(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
@@ -662,7 +679,7 @@ void ref_attend_merge(const float *o, size_t stride, const float *ml, size_t nc,
         for (size_t i = 0; i < hd; i++) out[i] = sink ? a * o[i] : o[i];
         return;
     }
-    float M = ml[0], L = 0, a[64];
+    float M = ml[0], L = 0, *a = room(nc);
     for (size_t c = 1; c < nc; c++) M = ref_max(M, ml[2 * c]);
     for (size_t c = 0; c < nc; c++) { a[c] = ref_expf(ml[2 * c] - M) * ml[2 * c + 1]; L = L + a[c]; }
     if (sink) L = L + ref_expf(*sink - M);
@@ -672,6 +689,7 @@ void ref_attend_merge(const float *o, size_t stride, const float *ml, size_t nc,
         for (size_t c = 0; c < nc; c++) acc = fmaf(a[c], o[c * stride + i], acc);
         out[i] = acc;
     }
+    free(a);
 }
 
 /* One chunk [t0, t1]: s_t = fl(dot(q, k_t) * scale); softmax_ml; o = sum_t
@@ -681,17 +699,7 @@ void ref_attend_merge(const float *o, size_t stride, const float *ml, size_t nc,
 void ref_attend_head(const float *q, const float *k, const float *v, size_t n,
                      size_t hd, float scale, size_t chunk, float *out)
 {
-    size_t nc = (n + chunk - 1) / chunk;
-    float sc[1024], o[64][512], ml[64][2] = {{0}};
-    if (chunk > 1024 || nc > 64 || hd > 512) return;
-    for (size_t c = 0; c < nc; c++) {
-        size_t t0 = c * chunk, t1 = t0 + chunk < n ? t0 + chunk : n;
-        for (size_t t = t0; t < t1; t++) sc[t - t0] = ref_dot_f32(q, k + t * hd, hd) * scale;
-        ref_softmax_ml(sc, t1 - t0, ml[c]);
-        for (size_t i = 0; i < hd; i++) o[c][i] = 0.0f;
-        for (size_t t = t0; t < t1; t++) ref_saxpy(o[c], v + t * hd, hd, sc[t - t0]);
-    }
-    ref_attend_merge(&o[0][0], 512, &ml[0][0], nc, hd, 0, out);
+    ref_attend_bias(q, k, v, 0, n, hd, scale, chunk, 0, NULL, NULL, out);
 }
 
 /* ---- the 8-bit cache (--kv q8) ------------------------------------------- */
@@ -733,56 +741,42 @@ static float kvq_dot(const int8_t *q, const float *dq, const int8_t *k, const fl
 void ref_attend_cached(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t hd,
                        float scale, size_t chunk, int kv, const float *sink, float *out)
 {
+    ref_attend_bias(q, k, v, lo, n, hd, scale, chunk, kv, sink, NULL, out);
+}
+
+/* a row of a cache of kind kv, as it is read again: into `row`, or the row itself */
+static const float *kv_read(const float *x, size_t hd, int kv, float *row, int8_t *c, float *d)
+{
+    if (kv == 0) return x;
+    if (kv == 2) ref_kvq_row(x, hd, c, d);
+    for (size_t i = 0; i < hd; i++) row[i] = kv == 1 ? ref_f16_to_f32(ref_f32_to_f16(x[i])) : (float)c[i] * d[i / 32];
+    return row;
+}
+
+/* ref_attend_cached with a bias per row, added to its score:
+ * fl(fl(fl(q . k) scale) + bias[row]) (Inkling 2), or without one (bias NULL) */
+void ref_attend_bias(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t hd,
+                     float scale, size_t chunk, int kv, const float *sink, const float *bias, float *out)
+{
+    need(n && chunk && lo < SIZE_MAX - n - chunk, "attention over no rows");
+    need(kv >= 0 && kv <= 2 && (kv != 2 || (hd <= 128 && hd % 32 == 0)), "--kv q8 is for heads of 32, 64, 96 or 128");
     size_t c0 = lo / chunk, nc = (lo + n + chunk - 1) / chunk - c0;
-    float sc[1024], o[64][512], ml[64][2] = {{0}}, row[512], dq[8], dk[8];
-    int8_t qq[256], kq[256];
-    if (chunk > 1024 || nc > 64 || hd > 512 || (kv == 2 && hd > 128)) return;
+    float *sc = room(chunk), *row = room(hd), *o = room(nc * hd), *ml = room(nc * 2), dq[4], dk[4];
+    int8_t qq[128], kq[128];
     if (kv == 2) ref_kvq_row(q, hd, qq, dq);
     for (size_t c = 0; c < nc; c++) {
         size_t t0 = c ? (c0 + c) * chunk - lo : 0, e = (c0 + c + 1) * chunk - lo, t1 = e < n ? e : n;
         for (size_t t = t0; t < t1; t++) {
-            const float *kr = k + t * hd;
-            if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(kr[i])); kr = row; }
-            if (kv == 2) { ref_kvq_row(kr, hd, kq, dk); sc[t - t0] = kvq_dot(qq, dq, kq, dk, hd) * scale; }
-            else sc[t - t0] = ref_dot_f32(q, kr, hd) * scale;
+            const float *kr = kv_read(k + t * hd, hd, kv, row, kq, dk);
+            float s = (kv == 2 ? kvq_dot(qq, dq, kq, dk, hd) : ref_dot_f32(q, kr, hd)) * scale;
+            sc[t - t0] = bias ? s + bias[t] : s;
         }
-        ref_softmax_ml(sc, t1 - t0, ml[c]);
-        for (size_t i = 0; i < hd; i++) o[c][i] = 0.0f;
-        for (size_t t = t0; t < t1; t++) {
-            const float *vr = v + t * hd;
-            if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(vr[i])); vr = row; }
-            if (kv == 2) { ref_kvq_row(vr, hd, kq, dk); for (size_t i = 0; i < hd; i++) row[i] = (float)kq[i] * dk[i / 32]; vr = row; }
-            ref_saxpy(o[c], vr, hd, sc[t - t0]);
-        }
+        ref_softmax_ml(sc, t1 - t0, ml + 2 * c);
+        for (size_t t = t0; t < t1; t++) ref_saxpy(o + hd * c, kv_read(v + t * hd, hd, kv, row, kq, dk), hd, sc[t - t0]);
     }
-    ref_attend_merge(&o[0][0], 512, &ml[0][0], nc, hd, sink, out);
-}
-
-/* ref_attend_cached (kv 0 or 1) with a bias per row, added to its score:
- * fl(fl(fl(q . k) scale) + bias[row]) (Inkling 2) */
-void ref_attend_bias(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t hd,
-                     float scale, size_t chunk, int kv, const float *sink, const float *bias, float *out)
-{
-    size_t c0 = lo / chunk, nc = (lo + n + chunk - 1) / chunk - c0;
-    float sc[1024], row[256], *o = calloc(nc * 256, sizeof *o), *ml = calloc(nc * 2, sizeof *ml);
-    if (o && ml && chunk <= 1024 && hd <= 256) {
-        for (size_t c = 0; c < nc; c++) {
-            size_t t0 = c ? (c0 + c) * chunk - lo : 0, e = (c0 + c + 1) * chunk - lo, t1 = e < n ? e : n;
-            for (size_t t = t0; t < t1; t++) {
-                const float *kr = k + t * hd;
-                if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(kr[i])); kr = row; }
-                float s = ref_dot_f32(q, kr, hd) * scale;
-                sc[t - t0] = s + bias[t];
-            }
-            ref_softmax_ml(sc, t1 - t0, ml + 2 * c);
-            for (size_t t = t0; t < t1; t++) {
-                const float *vr = v + t * hd;
-                if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(vr[i])); vr = row; }
-                ref_saxpy(o + 256 * c, vr, hd, sc[t - t0]);
-            }
-        }
-        ref_attend_merge(o, 256, ml, nc, hd, sink, out);
-    }
+    ref_attend_merge(o, hd, ml, nc, hd, sink, out);
+    free(sc);
+    free(row);
     free(o);
     free(ml);
 }

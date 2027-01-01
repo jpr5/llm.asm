@@ -35,6 +35,7 @@ import tempfile
 
 import numpy as np
 
+import cover
 from sassdec import MacroTable, ctrl_fields
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,6 +101,8 @@ MEM_READ_WINDOW = int(os.environ.get("XEMU_MEM_WINDOW", 1 << 40))
 
 
 SM120 = os.environ.get("XEMU_SCHED") == "sm120"
+SM90 = os.environ.get("XEMU_ARCH") == "sm90"
+LAT_F64_SM90 = 10           # what ptxas puts at the most between a DMUL, DADD or DFMA and what reads it (8 to another of them)
 FLOAT = ("S_FFMA", "S_FMUL", "S_FADD", "S_FSUB", "S_HFMA2", "S_HADD2", "S_HMUL2")
 
 
@@ -309,6 +312,7 @@ class Kernels:
         self.syms = syms
         bad = [i for i in self.code.values() if i.name == "?"]
         self.unknown = {i.pc for i in bad}
+        self.image, self.cover = code, cover.on(code)
         self.meta = {}
 
     def launch(self, name, grid, block, params, mem, shmem=0x400, regs=255, ctas=None, audit=True):
@@ -330,6 +334,8 @@ class Kernels:
                     continue
                 stats["insns"] += c.steps * c.n
                 stats["cycles"] = max(stats["cycles"], c.max_cycle())
+        if self.cover:
+            self.cover.said(entry)
         return stats
 
 
@@ -441,7 +447,12 @@ class Meta:
                     self.bad = "R%d: a %d-register operand must start at a multiple of %d" % (r, k, k)
                     break
         self.var = n.startswith(VAR_PREFIX)
-        self.lat = LAT_TC if "MMA" in n else INT_LAT if n.startswith(INT_OPS) else LAT_SLOW.get(n, LAT)
+        f64 = SM90 and n.startswith(("S_DMUL", "S_DADD", "S_DFMA"))
+        if f64:                                     # Hopper: a pipe of fixed length, no scoreboard
+            self.var = False
+            if self.wr != 7:
+                self.bad = "a scoreboard on %s, which sets none on Hopper" % n
+        self.lat = LAT_F64_SM90 if f64 else LAT_TC if "MMA" in n else INT_LAT if n.startswith(INT_OPS) else LAT_SLOW.get(n, LAT)
         self.mem = n.startswith(MEM_PREFIX) or "MMA" in n
         self.guard = LAT_PRED_BR if (n in BR_GUARD or n.startswith(MEM_PREFIX)) else LAT_PRED
         self.reads = [r for r in self.src if r not in self.dst]
@@ -597,6 +608,8 @@ class Cta:
         if m.one and self.n > 1:
             raise Split([[i] for i in range(self.n)])
         self.steps += 1
+        if self.k.cover and live_guard:
+            self.k.cover.ran.add(pc)
         if self.steps > 200_000_000:
             raise RuntimeError("step limit")
         if m.dst and m.dst[-1] >= self.top:

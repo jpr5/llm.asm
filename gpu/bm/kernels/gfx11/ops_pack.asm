@@ -19,6 +19,7 @@
 ;   Q4_K row: the super-blocks' 128 code bytes each, then their 16-byte
 ;             GGUF headers (fp16 d, fp16 dmin, the 12 bytes of scales)
 ;   Q6_K row: ql (K/2), qh (K/4), int8 scales (K/16), fp16 d (K/128 bytes)
+;   Q5_K    : a Q8_0 row, made at upload
 ;   rows 256-byte aligned
 ; ============================================================================
 bits 64
@@ -26,7 +27,7 @@ default rel
 
 %include "ops.inc"
 
-extern ops_qmd, enc_kernel_va, enc_slot, ops_ctx, ops_mode, ops_many, t_find, fam_alloc
+extern ops_qmd, enc_kernel_va, enc_slot, ops_ctx, ops_mode, ops_many, beside_q6, fam_alloc, t_find
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
@@ -72,10 +73,13 @@ global gfx11_code_start, gfx11_code_end
 %define LP LAY_PACK
 %define LA LAY_ANY
 %define LQ8 LAY_Q8ROWS
+%define KQ_FX_ROOM (8 << 20)            ; the split attention's partials
+%define ATT_PART (128 * 4 + 8)          ; ... of a head's chunk: o, and {M, S}
 %define Q3 FAM_QWEN3
 
 section .data
 align 8
+; (ahead of the table: gfx10 and gfx12 have the rest of this file with a table of their own)
 pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 GROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_dump, 0, k_copy_kd, 0, 0, 256, 1, a_dump, 0, 0, 0
@@ -89,6 +93,11 @@ FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_normf,
 FROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quantf_kd, 0, 0, 256, 1, a_quantf, 0, 0, 0
 FROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_glu, 0, k_swigluf_kd, 0, 0, 256, 1, a_swigluf, 0, 0, 0
 FROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_glu, 0, k_swigluf_kd, 0, 0, 256, 1, a_swigluf_q, 0, 0, 0
+; a steering file's directions out of a layer's rows (runtime/ops/steer.inc), the contract's steps in both modes: for tests alone
+; until a card has run it
+%if STEERING
+MROW PM_FTEST | PM_XTEST, OP_STEER, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_steer, 0, k_steer_kd, 0, 256, 256, 1, a_steer, 0, 0, 0
+%endif
 ; the norm, and with its reader's FMT_Q8E in the same launch
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm, 0, 0, 0
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm_q, 0, 0, 0
@@ -152,10 +161,14 @@ GROW OP_ATTENTION, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_att, 0, k_a
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu, 0, 0, 0
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu_q, 0, 0, 0
 GROW OP_ARGMAX, WT_NONE, LA, ONE, Q3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax1_kd, 0, 0, 256, 2, a_argmax, 0, 0, 0
+; a chunk's rows at the last layer (runtime/ops/finite.inc)
+GROW OP_FINITE, WT_NONE, LA, ANY, 0, FMT_F32, 0, PC_ANY, p_fin, 0, k_fin_kd, 0, 0, 256, 1, a_fin, 0, 0, 0
 GROW OP_LAST_ROW, WT_NONE, LA, ONE, Q3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_kd, 0, 0, 256, 1, a_last_row, 0, 0, 0
 ; load-time conversions to exact mode's Q8_0 prompt rows (pack_derive_alt)
 GROW OP_QUANT,  WT_Q6_K, LQ8, ONE, Q3, 0, 0, PC_ANY, p_cv, 0, k_embed_kd, 0, 0, 256, 1, a_cv, 0, 0, 0
 GROW OP_QUANT,  WT_Q4_K, LQ8, ONE, Q3, 0, 0, PC_ANY, p_cv, 0, k_embed_kd, 0, 0, 256, 1, a_cv, 0, 0, 0
+%include "q35_rows.inc"
+%include "moe_rows.inc"
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -170,8 +183,11 @@ pack_layouts:
     dq cv_q4k
     dd WT_Q6_K, 256, 210, 210, 256, 0
     dq cv_q6k
+    dd WT_Q5_K, 256, 176, 272, 256, WT_Q8_0         ; as Q8_0 rows in both modes (docs/EXACT.md, "Load-time conversions")
+    dq cv_q5k
     dd WT_F32, 1, 4, 4, 16, 0
     dq cv_copy
+%include "moe_layouts.inc"
 pack_layouts_end:
 
 pack_images:
@@ -179,8 +195,8 @@ pack_images:
 pack_images_end:
 
 pack_name:      db "gfx11", 0
-align 4
-pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_SWIGLU)
+align 8
+pack_hold_ops:  dq (1 << OP_NORM) | (1 << OP_SWIGLU)
 
 ; ---------------------------------------------------------------------------
 ; The code image: every kernel (kernels.inc), each descriptor 256-aligned
@@ -299,6 +315,25 @@ norm_common:
     mov eax,[rsi+OPA_ROWS]
     GRID eax,1,1
     ret
+
+%if STEERING
+a_steer:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0],rax
+    mov rax,[rsi+STA_SETS]
+    mov [rdi+8],rax
+    mov rax,[rsi+STA_ROWS]
+    mov [rdi+16],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+24],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+32],eax
+    mov eax,[rsi+OPA_ADD]
+    mov [rdi+36],eax
+    mov eax,[rsi+OPA_ROWS]
+    GRID eax,1,1
+    ret
+%endif
 
 a_quant:
     mov rax,[rsi+OPA_IN_VA]
@@ -610,7 +645,10 @@ swiglu_common:
     mov eax,[rsi+OPA_M]
 .ld:
     mov [rdi+52],eax                    ; gate and up rows
-    mov [rdi+56],eax                    ; out rows
+    mov r8,[rsi+OPA_OUT_VA]             ; out rows: the gate's own where they are written over it, else M
+    cmp r8,[rsi+OPA_IN_VA]
+    cmovne eax,[rsi+OPA_M]
+    mov [rdi+56],eax
     mov eax,[rsi+OPA_ROWS]
     XLDB
     mov [rdi+60],eax
@@ -702,6 +740,27 @@ a_last_row:
     GRID eax,1,1
     ret
 
+a_fin:
+    mov eax,[rsi+OPA_K]
+    imul eax,[rsi+FNA_ROW]
+    shl rax,2
+    add rax,[rsi+OPA_IN_VA]
+    mov [rdi+0],rax
+    mov rax,[rdx+OC_STATE]
+    add rax,ST_FIN
+    mov [rdi+8],rax
+    mov r8d,[rsi+FNA_LOOK]
+    lea rax,[rax+r8*4+ST_LOOKS-ST_FIN]
+    mov [rdi+24],rax
+    mov eax,[rsi+OPA_K]
+    imul eax,[rsi+OPA_ROWS]
+    shr eax,2
+    mov [rdi+16],eax
+    add eax,255
+    shr eax,8
+    GRID eax,1,1
+    ret
+
 ; tieops' logits dump: the whole row
 a_dump:
     mov rax,[rsi+OPA_OUT_VA]
@@ -723,11 +782,26 @@ p_dump:
     cmp dword [rdi+OPA_AUX],1
     sete al
     ret
+p_fin:
+    xor eax,eax
+    test dword [rdi+OPA_K],3
+    setz al
+    ret
 p_k32:
     xor eax,eax
     test dword [rdi+OPA_K],31
     setz al
     ret
+; k_steer: whole blocks of 32, and no factor for the rows that come out (Gemma 4's)
+%if STEERING
+p_steer:
+    xor eax,eax
+    test dword [rdi+OPA_K],31
+    jnz .r
+    cmp qword [rdi+STA_SCALE],0
+    sete al
+.r: ret
+%endif
 p_k256:
     xor eax,eax
     test dword [rdi+OPA_K],255
@@ -842,7 +916,7 @@ p_att:
     cmp ecx,128
     jne .r
 .rot:
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
     jnz .r
     mov ecx,[rdi+ATA_NKV]
     test ecx,ecx
@@ -913,7 +987,22 @@ p_att1:
     xor eax,eax
     cmp dword [rel ops_many],0
     jne .r
-    jmp p_att
+    call p_att
+    test eax,eax
+    jz .r
+    ; the partials of every head and chunk fit (pack_forms_alloc); else the form that has none
+    push rsi
+    mov rsi,rdi
+    call cache_positions                ; (131,072 at most: p_att)
+    pop rsi
+    add eax,511
+    shr eax,9
+    mov ecx,[rdi+ATA_NH]
+    imul rax,rcx
+    imul rax,rax,ATT_PART
+    cmp rax,KQ_FX_ROOM
+    setbe al
+    movzx eax,al
 .r: ret
 
 ; ---------------------------------------------------------------------------
@@ -1010,6 +1099,199 @@ cv_q6k:
 .r: pop rbx
     ret
 
+; Q5_K: GGUF blocks {fp16 d, fp16 dmin, 12 bytes of scales and mins, 32 of the codes' high bits, 128 of their low
+; nibbles} -> a Q8_0 row by the float route (docs/EXACT.md): w = fl(fl(fl(d sc) c) - fl(dmin mn)); for 32 of them m =
+; fp16(fl(max |w| / 127)), codes rint(fl(w fl(1 / m))) within 127, zeros where m is 0
+cv_q5k:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,136                         ; w [32]
+    lea r12,[rdi+rdx]                   ; the scales
+    mov r13,rdx
+    shr r13,8                           ; blocks
+    mov r14d,127
+    cvtsi2ss xmm15,r14d
+    movaps xmm14,xmm15
+    shufps xmm14,xmm14,0                ; 127 x 4
+    xorps xmm13,xmm13
+    subps xmm13,xmm14                   ; -127 x 4
+    mov r14d,0x7fffffff
+    movd xmm12,r14d
+    shufps xmm12,xmm12,0
+.sb:
+    test r13,r13
+    jz .r
+    movzx eax,word [rsi]
+    call half_up
+    movss xmm10,xmm0                    ; d
+    movzx eax,word [rsi+2]
+    call half_up
+    movss xmm11,xmm0                    ; dmin
+    xor ebp,ebp                         ; j: 32 weights
+.j: ; sc, mn: six bits each
+    mov ecx,ebp
+    and ecx,3
+    movzx r8d,byte [rsi+4+rcx]
+    movzx r9d,byte [rsi+8+rcx]
+    cmp ebp,4
+    jb .low
+    movzx eax,byte [rsi+12+rcx]
+    shr r8d,6
+    shr r9d,6
+    shl r8d,4
+    shl r9d,4
+    mov ecx,eax
+    and ecx,15
+    or r8d,ecx
+    shr eax,4
+    or r9d,eax
+.low:
+    and r8d,63
+    and r9d,63
+    cvtsi2ss xmm8,r8d
+    mulss xmm8,xmm10                    ; fl(d sc)
+    shufps xmm8,xmm8,0
+    cvtsi2ss xmm9,r9d
+    mulss xmm9,xmm11                    ; fl(dmin mn)
+    shufps xmm9,xmm9,0
+    ; the codes: byte 32 (j / 2) + l, its low nibble for an even j; bit j of the high byte l
+    mov eax,ebp
+    shr eax,1
+    shl eax,5
+    lea r10,[rsi+48+rax]
+    lea r11,[rsi+16]
+    xorps xmm7,xmm7                     ; max |w|
+    xor ebx,ebx
+.w:
+%assign u 0
+%rep 4
+    movzx eax,byte [r10+rbx+u]
+    test ebp,1
+    jz .e%[u]
+    shr eax,4
+.e%[u]:
+    and eax,15
+    movzx ecx,byte [r11+rbx+u]
+    bt ecx,ebp
+    sbb ecx,ecx
+    and ecx,16
+    or eax,ecx
+    cvtsi2ss xmm1,eax
+    movss [rsp+rbx*4+4*u],xmm1
+%assign u u + 1
+%endrep
+    movups xmm1,[rsp+rbx*4]
+    mulps xmm1,xmm8
+    subps xmm1,xmm9
+    movups [rsp+rbx*4],xmm1
+    andps xmm1,xmm12
+    maxps xmm7,xmm1
+    add ebx,4
+    cmp ebx,32
+    jb .w
+    movhlps xmm1,xmm7
+    maxps xmm7,xmm1
+    movaps xmm1,xmm7
+    shufps xmm1,xmm1,0x55
+    maxss xmm7,xmm1
+    divss xmm7,xmm15                    ; fl(max |w| / 127)
+    movd eax,xmm7
+    call half_down
+    mov [r12],ax
+    add r12,2
+    call half_up                        ; the scale
+    xorps xmm1,xmm1
+    ucomiss xmm0,xmm1
+    jz .inv                             ; 0: codes of 0
+    mov eax,0x3f800000
+    movd xmm1,eax
+    divss xmm1,xmm0
+.inv:
+    shufps xmm1,xmm1,0
+%assign u 0
+%rep 2
+%assign t 2
+%rep 4
+    movups xmm%[t],[rsp+64*u+16*(t-2)]
+    mulps xmm%[t],xmm1
+    minps xmm%[t],xmm14
+    maxps xmm%[t],xmm13
+    cvtps2dq xmm%[t],xmm%[t]
+%assign t t + 1
+%endrep
+    packssdw xmm2,xmm3
+    packssdw xmm4,xmm5
+    packsswb xmm2,xmm4
+    movdqu [rdi+16*u],xmm2
+%assign u u + 1
+%endrep
+    add rdi,32
+    inc ebp
+    cmp ebp,8
+    jb .j
+    add rsi,176
+    dec r13
+    jmp .sb
+.r: add rsp,136
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; half_up(eax = fp16 bits) -> xmm0, the same value
+half_up:
+    mov ecx,eax
+    and ecx,0x7fff
+    shl ecx,13                          ; as if the exponent were binary32's: times 2^-112
+    movd xmm0,ecx
+    mov ecx,0x77800000                  ; 2^112
+    movd xmm1,ecx
+    mulss xmm0,xmm1
+    test eax,0x8000
+    jz .r
+    movd ecx,xmm0
+    or ecx,0x80000000
+    movd xmm0,ecx
+.r: ret
+
+; half_down(eax = the bits of a binary32 of 0 .. 65,504) -> eax its fp16, to the nearest, the even one of two
+half_down:
+    cmp eax,0x38800000                  ; 2^-14
+    jb .sub
+    sub eax,112 << 23
+    mov ecx,eax
+    shr eax,13
+    and ecx,0x1fff
+    cmp ecx,0x1000
+    jb .r
+    ja .up
+    test eax,1
+    jz .r
+.up:
+    inc eax
+.r: ret
+.sub:                                   ; the value over 2^-24, an integer to the nearest even
+    movd xmm0,eax
+    mov ecx,0x4b800000
+    movd xmm1,ecx
+    mulss xmm0,xmm1
+    cvtss2si eax,xmm0
+    ret
+
+%ifdef Q35_ROWS
+%include "q35_args.inc"
+%ifdef OPS_MTP
+%include "draft_args.inc"
+%endif
+%endif
+
 ; ---------------------------------------------------------------------------
 ; Hooks
 ; ---------------------------------------------------------------------------
@@ -1028,6 +1310,7 @@ pack_regime:
 pack_state:
     mov [rdi],esi
     mov [rdi+4],edx
+    mov dword [rdi+8],-1                ; out_tok: a pass whose argmax didn't run chooses none
     mov [rdi+12],ecx
     ret
 
@@ -1052,7 +1335,7 @@ pack_forms:
 
 ; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: FMT_Q8E (int8
 ; [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]) and the decode
-; attention's partials (OC_KQ_FX: 8 MiB, o and {M, S} of each head's chunks)
+; attention's partials (OC_KQ_FX: KQ_FX_ROOM, o and {M, S} of each head's chunks: p_att1)
 pack_forms_alloc:
     push rbx
     push r12
@@ -1079,7 +1362,7 @@ pack_forms_alloc:
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8E_XSUM],rax
-    mov edi,8 << 20
+    mov edi,KQ_FX_ROOM
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -1106,11 +1389,21 @@ pack_derive:
 ; whose attn_v is Q6_K by the float route.
 pack_derive_alt:
     push rbx
-    push r12
     mov rbx,rdi
     xor eax,eax
     IS_EXACT
     jz .r
+%ifdef Q35_ROWS
+    cmp esi,FAM_QWEN35
+    jne .q3
+    test dword [rbx+TR_NE0],255
+    jnz .r
+    call derive35
+    test eax,eax
+    jnz .yes
+    jmp .r
+.q3:
+%endif
     cmp esi,FAM_QWEN3
     jne .r
     mov ecx,[rbx+TR_NLEN]
@@ -1128,36 +1421,10 @@ pack_derive_alt:
     jne .r
     cmp dword [rbx+TR_ONLY2],0          ; a group of mixed types (prog.asm mark_groups)
     jne .yes
-    mov r12d,[rbx+TR_NLEN]
-    cmp r12d,14
-    jb .r
-    cmp r12d,120
-    ja .r
-    mov rsi,[rbx+TR_NAME]
-    lea rdi,[rel g_dname]
-    mov ecx,r12d
-    rep movsb
-    lea rdi,[rel g_dname]
-    lea rsi,[rdi+r12-14]
-    cmp dword [rsi],'.att'
-    jne .r0
-    cmp word [rsi+4],'n_'
-    jne .r0
-    mov al,[rsi+6]
-    cmp al,'q'
-    je .qk
-    cmp al,'k'
-    jne .r0
-.qk:
-    cmp dword [rsi+7],'.wei'
-    jne .r0
-    mov byte [rsi+6],'v'
-    mov esi,r12d
-    call t_find
-    test rax,rax
-    jz .r0
-    cmp dword [rax+TR_TYPE],WT_Q6_K
-    jne .r0
+    mov rdi,rbx
+    call beside_q6                      ; attn_q or attn_k, and attn_v is Q6_K?
+    test eax,eax
+    jz .r
 .yes:
     mov rcx,[rbx+TR_NE0]
     mov rax,rcx
@@ -1168,12 +1435,5 @@ pack_derive_alt:
     mov rdx,rcx
     imul rdx,[rbx+TR_NE1]
     mov eax,LAY_Q8ROWS
-    jmp .r
-.r0:
-    xor eax,eax
-.r: pop r12
-    pop rbx
+.r: pop rbx
     ret
-
-section .bss
-g_dname:        resb 128

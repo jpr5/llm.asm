@@ -58,16 +58,37 @@ sys_openat_wr:
         mov     x3, #MODE_0644
         mov     x8, #SYS_openat
         svc     #0
+        tbnz    x0, #63, wr_note
         ret
         .size sys_openat_wr, . - sys_openat_wr
 
+// wr_note: output that was asked for isn't there (x0 = -errno, kept). The first time is written down, and
+// sys_exit_group says so instead of ending with 0: no caller has to look, and none can forget to.
+// Clobbers x8, x10.
+        .type wr_note, %function
+wr_note:
+        adrp    x8, wr_err
+        add     x8, x8, :lo12:wr_err
+        ldr     x10, [x8]
+        cbnz    x10, 1f
+        str     x0, [x8]
+1:
+        ret
+        .size wr_note, . - wr_note
+
 // ----------------------------------------------------------------------------
-// int64 sys_close(int fd)                  x0 = fd. Clobbers x8.
+// int64 sys_close(int fd)                  x0 = fd. Clobbers x8, x10.
 // ----------------------------------------------------------------------------
         .type sys_close, %function
 sys_close:
         mov     x8, #SYS_close
         svc     #0
+        cmn     x0, #5                  // EIO, ENOSPC, EDQUOT: some file systems say only here that a write failed
+        b.eq    wr_note
+        cmn     x0, #28
+        b.eq    wr_note
+        cmn     x0, #122
+        b.eq    wr_note
         ret
         .size sys_close, . - sys_close
 
@@ -106,6 +127,33 @@ sys_mmap_file:
 // ----------------------------------------------------------------------------
         .type sys_mmap_anon, %function
 sys_mmap_anon:
+        .ifdef  BUF_FENCE               // (make test-fence: what is written or read past the end ends the engine)
+        stp     x30, x0, [sp, #-32]!
+        add     x0, x0, #4095           // whole pages, and one more that nothing may touch
+        and     x0, x0, #-4096
+        add     x0, x0, #4096
+        str     x0, [sp, #16]
+        bl      1f
+        ldr     x1, [sp, #16]
+        cmn     x0, #4095
+        b.hs    2f
+        str     x0, [sp, #24]
+        add     x0, x0, x1
+        sub     x0, x0, #4096
+        mov     x1, #4096
+        mov     x2, #0                  // PROT_NONE
+        mov     x8, #226                // mprotect
+        svc     #0
+        ldr     x0, [sp, #24]
+        ldr     x1, [sp, #8]
+        neg     x1, x1                  // the end as near to that page as 64 bytes allow
+        and     x1, x1, #0xfc0
+        add     x0, x0, x1
+2:
+        ldp     x30, x1, [sp], #32
+        ret
+1:
+        .endif
         mov     x1, x0                  // length
         mov     x0, #0                  // addr = NULL
         mov     x2, #PROT_RW
@@ -114,7 +162,26 @@ sys_mmap_anon:
         mov     x5, #0                  // offset = 0
         mov     x8, #SYS_mmap
         svc     #0
+        .if     SPLITTING
+        cmn     x0, #4095
+        b.lo    3f
+        adrp    x1, g_map_must
+        ldr     x1, [x1, :lo12:g_map_must]
+        cbnz    x1, 4f
+3:
+        .endif
         ret
+        .if     SPLITTING
+// One machine of a split model that goes another way for want of memory leaves the others waiting for it: once they compute, it ends,
+// and they with it. g_map_must isn't 0 from then on
+4:
+        mov     x0, #2
+        adrp    x1, map_msg
+        add     x1, x1, :lo12:map_msg
+        bl      write_cstr
+        mov     x0, #1
+        b       sys_exit_group
+        .endif
         .size sys_mmap_anon, . - sys_mmap_anon
 
 // ----------------------------------------------------------------------------
@@ -122,6 +189,13 @@ sys_mmap_anon:
 // ----------------------------------------------------------------------------
         .type sys_munmap, %function
 sys_munmap:
+        .ifdef  BUF_FENCE               // (the block's own pages; the one behind them stays, for a file's block has none, and there it is another's)
+        add     x1, x1, x0
+        add     x1, x1, #4095
+        and     x1, x1, #-4096
+        and     x0, x0, #-4096
+        sub     x1, x1, x0
+        .endif
         mov     x8, #SYS_munmap
         svc     #0
         ret
@@ -129,8 +203,8 @@ sys_munmap:
 
 // ----------------------------------------------------------------------------
 // int64 sys_write_all(int fd, const void *buf, uint64 len)
-// Handles partial writes and EINTR. Returns 0 on success, <0 on error, and
-// (exactly like the x86 version) the 0 from a write() that returned 0.
+// Handles partial writes and EINTR. Returns 0 on success, <0 on error (and the
+// run ends with an error then, whoever doesn't look: wr_note; stderr's own aside).
 // Clobbers x1, x2, x8-x11.
 // ----------------------------------------------------------------------------
         .type sys_write_all, %function
@@ -148,13 +222,20 @@ sys_write_all:
         cmn     x0, #4                  // EINTR?
         b.eq    1b
         cmp     x0, #0
-        b.le    2f                      // error (or 0): return x0
+        b.le    4f
         add     x10, x10, x0
         sub     x11, x11, x0
         b       1b
 3:
         mov     x0, #0
 2:
+        ret
+4:
+        cbnz    x0, 5f
+        mov     x0, #-5                 // (nothing written and no reason: EIO)
+5:
+        cmp     w9, #2
+        b.ne    wr_note
         ret
         .size sys_write_all, . - sys_write_all
 
@@ -205,6 +286,25 @@ sys_clock_real_s:
 // ----------------------------------------------------------------------------
         .type sys_exit_group, %function
 sys_exit_group:
+        cbnz    w0, 1f                  // 0 only if all that was to be written was written (wr_note)
+        adrp    x9, wr_err
+        ldr     x19, [x9, :lo12:wr_err]
+        cbz     x19, 1f
+        mov     w0, #2
+        adrp    x1, wr_msg
+        add     x1, x1, :lo12:wr_msg
+        mov     x2, #(wr_msg_e - wr_msg)
+        bl      sys_write_all
+        mov     w0, #2
+        neg     x1, x19
+        bl      write_u64
+        mov     w0, #2
+        adrp    x1, wr_msg2
+        add     x1, x1, :lo12:wr_msg2
+        mov     x2, #2
+        bl      sys_write_all
+        mov     w0, #1
+1:
         mov     x8, #SYS_exit_group
         svc     #0
         brk     #0
@@ -424,6 +524,12 @@ write_f64_2dp:
         ret
         .size write_f64_2dp, . - write_f64_2dp
 
+// where a call ends to a part that this build is without (scripts/asm_split.py --cut); the no-OS
+// images have their own (platform/kernel.s)
+        .weak   tie_absent
+tie_absent:
+        brk     #0x7E1
+
         .section .rodata
         .balign 16
 .Lsc_d:
@@ -432,3 +538,20 @@ write_f64_2dp:
         .quad   0x3FB999999999999A      // +8  d_tenth = 0.1
         .quad   0x4059000000000000      // +16 d_100   = 100.0
         .quad   0x3FE0000000000000      // +24 d_half  = 0.5
+wr_msg:
+        .ascii  "error: what this run was to write is cut short or missing: writing failed (errno "
+wr_msg_e:
+wr_msg2:
+        .ascii  ")\n"
+        .if     SPLITTING
+map_msg:
+        .asciz  "error: --split: no memory for what a request needs, so this machine ends, and the others with it; the answer cannot be finished\n"
+        .endif
+
+        .data
+        .balign 8
+wr_err: .quad   0                       // the first write that failed: -errno
+        .if     SPLITTING
+        .global g_map_must
+g_map_must: .quad 0                     // sys_mmap_anon: no memory is the end
+        .endif

@@ -106,6 +106,54 @@ def norm():
     return cases
 
 
+# ---------------------------------------------------------------- steering
+@test
+def steer():
+    """OP_STEER against the steps of docs/EXACT.md "Steering" (tests/steer/kernel_test.py has them in numpy): a set for all rows and
+    one for each, strengths of 0, a clamp, biases, reads of their own, a vector to add, in place and added to other rows"""
+    sys.path.insert(0, os.path.join(ref.TOP, "tests", "steer"))
+    from kernel_test import exact
+    RELU, ADD = 1, 4
+    cases = []
+    F = np.float32
+    for seed, (rows, K, sets, out) in enumerate([
+            (1, 32, [(1, 0, 0)], 0), (3, 64, [(2, RELU, 0)], 1), (1, 2560, [(1, 0, 0)], 0), (2, 2560, [(1, ADD, 0)], 1), (1, 4096, [(3, RELU, 1)], 0),
+            (2, 1024 + 96, [(32, 0, 2)], 0), (1, 4096 + 1024, [(9, RELU, 0)], 1), (7, 256, [(1, RELU, 0), (3, 0, 0), (1, ADD, 0), (17, RELU, 0), (2, 0, 2)], 0),
+            (6, 2560, [(1, 0, 0), (4, 0, 1)], 1)]):
+        r = rng(900 + seed)
+        x = np.stack([act_values(r, K, 10.0 ** r.integers(-2, 3)) for _ in range(rows)])
+        if K >= 128:
+            x[:, 100] = 1e3
+        y = (r.standard_normal((rows, K)) * 2).astype(F)
+        c = kcase.Case("steer_%dx%d_%dsets%s" % (rows, K, len(sets), "_add" if out else ""), "k_steer_kd", (rows, 1, 1), 256, 256)
+        data, want_sets = [], [None]
+        for d, flags, zero in sets:
+            rd = (r.standard_normal((d, K)) / np.sqrt(K)).astype(F)
+            wr = rd if not flags and not zero else (r.standard_normal((d, K)) / np.sqrt(K)).astype(F)
+            a, b = (r.standard_normal(d) * 3).astype(F), r.standard_normal(d).astype(F)
+            a[:zero] = [0.0, -0.0][:zero]
+            data.append((rd, wr, np.stack([a if flags & ADD else -a, -b], 1).astype(F), d, flags))
+            want_sets.append(([v for v in zip(a, b, rd, wr) if v[0] != 0], flags))
+        which = np.ones(rows, np.uint32) if len(sets) == 1 else (np.arange(rows) % (len(sets) + 1)).astype(np.uint32)
+        with np.errstate(all="ignore"):
+            want = np.stack([exact(x[i], *want_sets[s]) if s and want_sets[s][0] else x[i] for i, s in enumerate(which)]).astype(F)
+            want = (y + want).astype(F) if out else want
+        if out:
+            c.buf("in", x, expect=x).buf("out", y, expect=want)
+        else:
+            c.buf("in", x, expect=want)
+        for i, (rd, wr, co, _, _) in enumerate(data):
+            c.buf("r%d" % i, rd).buf("w%d" % i, wr).buf("c%d" % i, co)
+        c.table("sets", [("u64", 0)] * 3 + [("u32", 0)] * 2 + [f for i, (_, _, _, d, fl) in enumerate(data) for f in (
+            ("buf", "r%d" % i), ("buf", "w%d" % i), ("buf", "c%d" % i), ("u32", d), ("u32", fl))])
+        c.buf("which", which)
+        c.arg("buf", "in").arg("buf", "sets")
+        c.arg("u64", 0) if len(sets) == 1 else c.arg("buf", "which")
+        c.arg("buf", "out" if out else "in").arg("u32", K).arg("u32", out)
+        cases.append(c)
+    return cases
+
+
 # ---------------------------------------------------------------- GEMVs
 def f16_scales(r, n, lo=-12, hi=-4):
     s = (2.0 ** r.uniform(lo, hi, n) * r.choice([-1, 1], n)).astype(np.float16)
@@ -845,6 +893,24 @@ def copy():
     return [c]
 
 
+# ---------------------------------------------------------------- rows that aren't finite
+@test
+def fin():
+    """k_fin: 1 + the group of four with an infinity or a NaN in it, nothing written where all are finite; and 1 to ran"""
+    cases = []
+    for i, (n, at, value) in enumerate([(700, None, 0), (700, 1, np.inf), (700, 4 * 255 + 3, -np.inf), (700, 4 * 257 + 2, np.nan), (700, 4 * 699, np.nan), (256, 4 * 256, np.nan)]):
+        x = rng(710 + i).standard_normal(4 * n + 8).astype(np.float32)
+        x[4:8] = 3.4028235e38, -3.4028235e38, 1e-45, -0.0
+        if at is not None:
+            x[at] = value
+        c = kcase.Case("fin_%d" % i, "k_fin_kd", ((n + 255) // 256, 1, 1), 256)
+        c.buf("out", np.array([7], np.uint32), expect=np.array([7 if at is None or at >= 4 * n else at // 4 + 1], np.uint32)).buf("x", x)
+        c.buf("ran", np.array([7], np.uint32), expect=np.array([1], np.uint32))
+        c.arg("buf", "x").arg("buf", "out").arg("u32", n).arg("u32", 0).arg("buf", "ran")
+        cases.append(c)
+    return cases
+
+
 # ---------------------------------------------------------------- embed
 @test
 def embed():
@@ -1048,7 +1114,7 @@ def attng():
             attn_case("attng_40x5_f32", r, 40, 4, 1, 5, False, g=True)]
 
 
-def main():
+def main(tests=TESTS):
     ap = argparse.ArgumentParser()
     ap.add_argument("-k", default="")
     ap.add_argument("--write")
@@ -1056,7 +1122,7 @@ def main():
     a = ap.parse_args()
     allc = []
     fails = 0
-    for t in TESTS:
+    for t in tests:
         if a.k and a.k not in t.__name__:
             continue
         for c in t():
@@ -1074,6 +1140,8 @@ def main():
                     print("[FAIL] %s%s: %s" % (c.name, tag, "; ".join(bad)))
                 else:
                     print("[PASS] %s%s (%.1fs)" % (c.name, tag, time.time() - t0))
+    if not allc:
+        sys.exit("no case is called %r" % a.k)
     if a.write:
         names = kcase.write_cases(allc, a.write)
         print("wrote %d cases and image.bin to %s" % (len(names), a.write))

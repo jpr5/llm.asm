@@ -63,21 +63,7 @@
 %error "MVF_R: 1, 2, 4 or 8"
 %endif
 
-%ifndef TOKEN_ROW_DEF
-%define TOKEN_ROW_DEF
-; TOKEN_ROW: grid y is the token b: its activations (q8 + b K, xs and
-; xsum + 4 b) and its output row (out + 4 b ldy)
-%macro TOKEN_ROW 0
-    s_mul_i32           s(31), s(3), s(15)
-    SADD64              s(8), s(8), s(31)
-    s_lshl_b32          s(31), s(3), k(2)
-    SADD64              s(10), s(10), s(31)
-    SADD64              s(12), s(12), s(31)
-    s_mul_i32           s(31), s(3), s(19)
-    s_lshl_b32          s(31), s(31), k(2)
-    SADD64              s(4), s(4), s(31)
-%endmacro
-%endif
+%include "mv_body.inc"
 
 ; the prologue both share: lane (v1), super-block of the step (v10), the
 ; wave's first row (s21), its rows' bases (s32 + 2 r), the steps (s23

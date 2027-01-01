@@ -266,7 +266,7 @@ func gpuCloudInit(s *Server) ([]byte, error) {
 	run := []string{"/usr/bin/docker", "run", "--rm", "--name", "tie", "--read-only", "--cap-drop=ALL",
 		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", s.Port(), s.Port()),
 		"-v", "/run/tie:/run/tie:ro", "-v", "/var/lib/tie:/models", "--device", "/dev/nvidiactl", "--device", "/dev/nvidia-uvm", "--device", "/dev/nvidia0",
-		"-e", fmt.Sprintf("LISTEN=:%d", s.Port()), "-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token", s.Image}
+		"-e", fmt.Sprintf("TIE_LISTEN=:%d", s.Port()), "-e", "TIE_TLS_CERT=/run/tie/tls.crt", "-e", "TIE_TLS_KEY=/run/tie/tls.key", "-e", "TIE_API_KEY_FILE=/run/tie/token", s.Image}
 	c := config(service{
 		before: "ExecStartPre=/usr/local/sbin/tie-gpu\nExecStartPre=/usr/bin/install -d -o 65532 -g 65532 /var/lib/tie\n",
 		copied: "/etc/tie/token",

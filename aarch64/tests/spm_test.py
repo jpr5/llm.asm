@@ -313,7 +313,7 @@ def main():
             tok = arch_ref.tokenizer(g)
             for bname, bpath in (b.split("=", 1) for b in a.bin):
                 tag = "%s %s" % (vname, bname)
-                eng = runner + [bpath, "-m", files["rand"]]
+                eng = runner + [*shlex.split(bpath), "-m", files["rand"]]
                 w = ready(eng, a.timeout)
                 want = [tok.id[t] for t in ("<s>", "[INST]", "[/INST]", "</s>")] + [0, 0]
                 eos = tok.id["</s>"]
@@ -349,7 +349,7 @@ def main():
                     report(same and kl <= a.max_kl, "%s logits: top token %s, KL %.2e" %
                            (tag, "same" if same else "DIFFERENT", kl))
                 # decode: the chain file
-                ceng = runner + [bpath, "-m", files["chain"]]
+                ceng = runner + [*shlex.split(bpath), "-m", files["chain"]]
                 chain = [tok.id[t] for t in CHAIN]
                 for how, args, strip in (("chat", ["-p", "Hi"], True),
                                          ("tokens", ["--tokens", "%d,%d" % (tok.id["<s>"], tok.id["[/INST]"])], False)):
@@ -378,7 +378,7 @@ def main():
                 path = os.path.join(td, "bad-%s.gguf" % name)
                 with open(path, "wb") as f:
                     f.write(build(vocab, np.random.default_rng(11), **kw))
-                rc, out, err = run(runner + [bpath, "-m", path, "-p", "x", "-n", "1"], a.timeout)
+                rc, out, err = run(runner + [*shlex.split(bpath), "-m", path, "-p", "x", "-n", "1"], a.timeout)
                 report(rc == 2 and err.startswith(line), "%s refuse %s: %d %r" % (vname, name, rc, err[:120]))
     finally:
         if not a.keep:

@@ -323,6 +323,9 @@ def main():
                                                  "--dump-logits", lf], a.timeout)
                     r = arch_ref.forward(g, tok.raw(text), aq=True, verbose=False)
                     e2 = np.fromfile(lf, np.float32).astype(np.float64)[:len(r)] if rc == 0 else np.zeros(len(r))
+                    if k == 0:                              # no such folder: whoever compares the file would compare an old one
+                        no, _, why = run(runner + [bpath, "-m", path, "--raw", "-p", text, "-n", "1", "--dump-logits", os.path.join(td, "none", "f")], a.timeout)
+                        report(no == 1 and b"cannot open the output file of --dump-logits" in why, "%s %s: logits that can't be written end it (%d)" % (name, bname, no))
                 lr, l2 = arch_ref.logsm(r), arch_ref.logsm(e2)
                 kl2 = float((np.exp(lr) * (lr - l2)).sum())
                 d2 = np.abs(e2 - r).max() / (r.max() - r.min())

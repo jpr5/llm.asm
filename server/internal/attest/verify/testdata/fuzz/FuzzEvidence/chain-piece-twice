@@ -1,0 +1,7 @@
+go test fuzz v1
+byte('/')
+uint16(141)
+byte('\u00ee')
+uint32(1026)
+uint32(266)
+[]byte("0")

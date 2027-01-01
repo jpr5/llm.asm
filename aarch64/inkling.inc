@@ -1553,14 +1553,10 @@ ik_moe:
         IKLEAVE
         .size ik_moe, . - ik_moe
 
-// ik_rs(w1 weight type, x2 K) -> x0 = bytes of a row: Q8_0 K + K/16, Q4_K and
-// NVFP4 K/2 + K/16. Leaf.
+// ik_rs(w1 weight type, x2 K) -> x0 = bytes of a row. Leaf; clobbers x16.
         .type ik_rs, %function
 ik_rs:
-        cmp     w1, #0
-        lsr     x0, x2, #1
-        csel    x0, x2, x0, eq
-        add     x0, x0, x2, lsr #4
+        ROW_RS  x0, x2, w1
         ret
         .size ik_rs, . - ik_rs
 
@@ -2072,7 +2068,7 @@ ik_need:
         STG     x9, ik_histb, x10
         add     x27, x27, x9                    // ones
         add     x0, x27, x22
-        add     x0, x0, #4096
+        add     x0, x0, #4096                   // (as many as the model or a head is wide: both, one after the other)
         bl      sys_mmap_anon
         tbnz    x0, #63, .Lik_oom
         cbz     x0, .Lik_oom
@@ -2091,7 +2087,7 @@ ik_need:
         add     x27, x27, x0
         STG     x27, ik_ones, x9
         fmov    v0.4s, #1.0
-        mov     x10, x20
+        add     x10, x20, #4096 / 4
 7:
         stp     q0, q0, [x27], #32
         subs    x10, x10, #8
@@ -2167,7 +2163,11 @@ ik_xm:          .skip   8
 ik_xb:          .skip   8
 ik_xr:          .skip   8
 ik_xd:          .skip   8                       // down rows
+        .data                                   // (what is called through it: in .data, in front of every buffer)
+        .balign 8
 ik_xfn:         .skip   8
+        .bss
+        .balign 8
 ik_tok:         .skip   8
 ik_cnt:         .skip   4 * IK_MAXE
 ik_xe:          .skip   4 * IK_MAXE

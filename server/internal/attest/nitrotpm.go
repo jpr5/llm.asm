@@ -182,6 +182,9 @@ func OpenNitroTPM(t transport.TPMCloser, raw func() (transport.TPMCloser, error)
 			d = nil
 		}
 	}()
+	if opt.GPU != nil { // a document is over the nonce itself, 64 bytes of anybody's choice: WithGPU couldn't be told from one
+		return nil, errors.New("NitroTPM's evidence has no place for a GPU's report")
+	}
 	if opt.PCR < 8 || opt.PCR > 15 {
 		return nil, fmt.Errorf("PCR %d: use 8..15 (not resettable by software)", opt.PCR)
 	}

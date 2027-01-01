@@ -62,6 +62,7 @@ class Buf:
         self.fill = fill
         self.tol = tol      # f32 elements within tol of the largest |expected| (fast kernels), not bytes
         self.tdt = tdt      # "i8": int8 elements within tol (codes) instead
+        self.nan = False    # f32 elements, any NaN where a NaN is expected (the emulator only)
 
 
 class Launch:
@@ -75,6 +76,7 @@ class Case:
         self.name = name
         self.bufs = []
         self.launches = []
+        self.tables = {}
         self.hw = True      # False: no bytes to expect from a GPU (a buffer with tol), the emulator only
         if kd:
             self.launch(kd, grid, block, lds)
@@ -89,15 +91,23 @@ class Case:
             self.hw = False     # (a buffer with tol and dump: the GPU's bytes are dumped, compared offline)
         return self
 
+    def table(self, name, fields):
+        """a buffer of u32, u64 and other buffers' addresses, laid out as kernarg does: the emulator only (the runner's cases have
+        addresses in the arguments alone)"""
+        self.tables[name] = Launch(None, (1, 1, 1), 0, 0)
+        self.tables[name].args = fields
+        self.hw = False
+        return self.buf(name, nbytes=len(self.kernarg(self.tables[name], {}, False)[0]))
+
     def arg(self, kind, v):
         """an argument of the last launch: buf, u32, f32, u64"""
         self.launches[-1].args.append((kind, v))
         return self
 
-    def kernarg(self, ln, addrs):
+    def kernarg(self, ln, addrs, known=True):
         out = bytearray()
         relocs = []
-        names = [b.name for b in self.bufs]
+        names = [b.name for b in self.bufs] if known else [v for kind, v in ln.args if kind == "buf"]
         for kind, v in ln.args:
             if kind == "buf":
                 out += b"\0" * ((-len(out)) % 8)
@@ -126,6 +136,8 @@ class Case:
             if b.data is not None:
                 e.mem.write(a, b.data)
             addrs[b.name] = a
+        for name, t in self.tables.items():
+            e.mem.write(addrs[name], np.frombuffer(self.kernarg(t, addrs)[0], np.uint8))
         for ln in self.launches:
             karg, _ = self.kernarg(ln, addrs)
             e.launch(ln.kd, karg, ln.grid, ln.block, ln.lds)
@@ -133,7 +145,7 @@ class Case:
 
     def check_emu(self, **kw):
         out, e = self.run_emu(**kw)
-        bad = []
+        bad = [] if any(b.expect is not None and b.nbytes for b in self.bufs) else ["nothing is compared"]
         for b in self.bufs:
             if b.expect is None:
                 continue
@@ -154,6 +166,11 @@ class Case:
                     bad.append("%s: element %d: got %r, want %r (|d| up to %.3g, limit %.3g)" % (
                         b.name, i, g[i], w[i], np.nanmax(d), lim))
                 continue
+            if b.nan:           # where the contract gives a NaN, any will do: its sign and payload are nobody's promise
+                g, w = got.view(np.uint32).copy(), b.expect.view(np.uint32)
+                same = np.isnan(got.view(np.float32)) & np.isnan(b.expect.view(np.float32))
+                g[same] = w[same]
+                got = g.view(np.uint8)
             if not np.array_equal(got, b.expect):
                 i = int(np.nonzero(got != b.expect)[0][0])
                 bad.append("%s: byte %d of %d differs (got %02x, want %02x; %d bytes differ)" % (

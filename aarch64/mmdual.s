@@ -64,6 +64,7 @@ mm_mode:        .skip   8                       // 0 --exact, 1 --fast, 2 --fast
         STUB    q8_xfn
         STUB    nvf4_rows
         STUB    q4kb_hold
+        STUB    q4kb_used
         STUB    q8b_pf_supported
         STUB    q8b_pf_q4
         STUB    q8b_pf_batched

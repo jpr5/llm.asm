@@ -30,6 +30,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/stdout"
 	"math/rand"
 	"net"
 	"net/http"
@@ -71,7 +73,7 @@ func main() {
 	var o opts
 	var conc, maxTokens, promptWords, ban string
 	flag.StringVar(&o.url, "url", "http://127.0.0.1:8080", "server base URL")
-	flag.StringVar(&o.key, "key", os.Getenv("API_KEY"), "bearer token (default $API_KEY)")
+	flag.StringVar(&o.key, "key", settings.Get("TIE_API_KEY"), "bearer token (default $TIE_API_KEY)")
 	flag.StringVar(&o.mode, "mode", "chat", "chat | stream | decide | mix")
 	flag.StringVar(&o.prompt, "prompt", "Write two sentences about the sea.", "user message for chat and stream")
 	flag.StringVar(&o.scenario, "scenario", "", "abort | slowread (instead of the concurrency steps)")
@@ -117,6 +119,9 @@ func main() {
 		scenarioSlowRead(c, o)
 	default:
 		fatal("unknown -scenario %q", o.scenario)
+	}
+	if err := stdout.Missing(); err != nil {
+		fatal("%v", err)
 	}
 }
 
@@ -428,13 +433,13 @@ type step struct {
 
 func runSteps(c *client, o opts) {
 	var all []step
-	var tl, rq *os.File
+	var tl, rq *stdout.Writer
 	if o.requests != "" {
 		f, err := os.Create(o.requests)
 		if err != nil {
 			fatal("%v", err)
 		}
-		rq = f
+		rq = stdout.To(f)
 		defer f.Close()
 		fmt.Fprintln(rq, "concurrency,kind,prompt_words,max_tokens,outcome,status,start_ms,ttfr_ms,total_ms,prompt_tokens,completion_tokens,retries")
 	}
@@ -443,7 +448,7 @@ func runSteps(c *client, o opts) {
 		if err != nil {
 			fatal("%v", err)
 		}
-		tl = f
+		tl = stdout.To(f)
 		defer f.Close()
 		fmt.Fprintln(tl, "unix,concurrency,outcome,count")
 	}
@@ -451,6 +456,11 @@ func runSteps(c *client, o opts) {
 		s := runStep(c, o, n, tl, rq)
 		all = append(all, s)
 		printStep(s)
+	}
+	for _, w := range []*stdout.Writer{rq, tl} {
+		if w != nil && w.Err() != nil {
+			fatal("a table is cut short: %v", w.Err())
+		}
 	}
 	if o.jsonOut != "" {
 		b, _ := json.MarshalIndent(all, "", "  ")
@@ -460,7 +470,7 @@ func runSteps(c *client, o opts) {
 	}
 }
 
-func runStep(c *client, o opts, n int, tl, rq *os.File) step {
+func runStep(c *client, o opts, n int, tl, rq *stdout.Writer) step {
 	ctx, cancel := context.WithTimeout(context.Background(), o.dur)
 	defer cancel()
 	var mu sync.Mutex
@@ -619,7 +629,7 @@ func printStep(s step) {
 		oc = append(oc, fmt.Sprintf("%s=%d", k, v))
 	}
 	sort.Strings(oc)
-	fmt.Printf("c=%-3d %5.0fs  %s  | ok p50 %.0f p90 %.0f p99 %.0f max %.0f ms | ttfr p50 %.0f p99 %.0f | %.1f tok/s %.2f req/s | readyz p99 %.1f max %.1f ms fail %d | retry-after %v\n",
+	stdout.Printf("c=%-3d %5.0fs  %s  | ok p50 %.0f p90 %.0f p99 %.0f max %.0f ms | ttfr p50 %.0f p99 %.0f | %.1f tok/s %.2f req/s | readyz p99 %.1f max %.1f ms fail %d | retry-after %v\n",
 		s.Concurrency, s.Seconds, strings.Join(oc, " "), s.Latency.P50, s.Latency.P90, s.Latency.P99, s.Latency.Max,
 		s.TTFR.P50, s.TTFR.P99, s.TokPerSec, s.ReqPerSec, s.Probe.P99, s.Probe.Max, s.ProbeFail, s.RetryAfter)
 	if len(s.TTFRWords) > 0 {
@@ -633,7 +643,7 @@ func printStep(s step) {
 			p := s.TTFRWords[w]
 			parts = append(parts, fmt.Sprintf("%d words: n %d p50 %.0f p90 %.0f p99 %.0f", w, p.N, p.P50, p.P90, p.P99))
 		}
-		fmt.Printf("      ttfr ms by prompt length | %s\n", strings.Join(parts, " | "))
+		stdout.Printf("      ttfr ms by prompt length | %s\n", strings.Join(parts, " | "))
 	}
 }
 
@@ -651,7 +661,7 @@ func scenarioAbort(c *client, o opts) {
 	for i := 0; i < o.repeat; i++ {
 		r := c2.do(context.Background(), "stream", o.abortAfter)
 		if r.outcome != "aborted" {
-			fmt.Printf("round %d: first request %s (status %d), not aborted\n", i, r.outcome, r.status)
+			stdout.Printf("round %d: first request %s (status %d), not aborted\n", i, r.outcome, r.status)
 			fails++
 			continue
 		}
@@ -660,7 +670,7 @@ func scenarioAbort(c *client, o opts) {
 		short.o.maxTokens = 1
 		r2 := short.do(context.Background(), "chat", 0)
 		w := time.Since(t0)
-		fmt.Printf("round %d: aborted after %v (ttfr %v); next request %s in %v\n", i, r.latency.Round(time.Millisecond), r.ttfr.Round(time.Millisecond), r2.outcome, w.Round(time.Millisecond))
+		stdout.Printf("round %d: aborted after %v (ttfr %v); next request %s in %v\n", i, r.latency.Round(time.Millisecond), r.ttfr.Round(time.Millisecond), r2.outcome, w.Round(time.Millisecond))
 		if r2.outcome != "ok" {
 			fails++
 			continue
@@ -668,7 +678,7 @@ func scenarioAbort(c *client, o opts) {
 		waits = append(waits, w)
 	}
 	p := percentiles(waits)
-	fmt.Printf("abort: %d rounds, %d failed; next request served in p50 %.0f p99 %.0f max %.0f ms\n", o.repeat, fails, p.P50, p.P99, p.Max)
+	stdout.Printf("abort: %d rounds, %d failed; next request served in p50 %.0f p99 %.0f max %.0f ms\n", o.repeat, fails, p.P50, p.P99, p.Max)
 }
 
 // scenarioSlowRead: one client starts a long stream and reads nothing; a
@@ -706,11 +716,11 @@ func scenarioSlowRead(c *client, o opts) {
 	go func() { done <- short.do(context.Background(), "chat", 0) }()
 	select {
 	case r := <-done:
-		fmt.Printf("slowread: second request %s (status %d) after %v while the stalled client held its connection\n", r.outcome, r.status, time.Since(t0).Round(time.Millisecond))
+		stdout.Printf("slowread: second request %s (status %d) after %v while the stalled client held its connection\n", r.outcome, r.status, time.Since(t0).Round(time.Millisecond))
 	case <-time.After(o.hold):
-		fmt.Printf("slowread: second request not served within %v; releasing the stalled client\n", o.hold)
+		stdout.Printf("slowread: second request not served within %v; releasing the stalled client\n", o.hold)
 		conn.Close()
 		r := <-done
-		fmt.Printf("slowread: second request %s %v after release\n", r.outcome, time.Since(t0).Round(time.Millisecond))
+		stdout.Printf("slowread: second request %s %v after release\n", r.outcome, time.Since(t0).Round(time.Millisecond))
 	}
 }

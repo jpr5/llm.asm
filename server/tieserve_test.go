@@ -65,9 +65,6 @@ func TestTieServeSecondFile(t *testing.T) {
 				t.Setenv(k, v)
 			}
 		}
-		if v, ok := os.LookupEnv("TIE_PLE"); ok {
-			t.Errorf("the engine would read TIE_PLE=%s behind the server's back", v)
-		}
 		flags, _ := os.ReadFile(filepath.Join(d, "bin/server.args"))
 		cfg, _, err := parseConfig(strings.Fields(string(flags)), io.Discard)
 		if err != nil {
@@ -98,13 +95,11 @@ func TestTieServeSecondFile(t *testing.T) {
 			prep func()
 			file string
 		}{
-			{"PLE_PATH", []string{"PLE_PATH=" + second}, nil, second},
-			{"TIE_PLE", []string{"TIE_PLE=" + second}, nil, second},
+			{"TIE_PLE_PATH", []string{"TIE_PLE_PATH=" + second}, nil, second},
 			{"in the package", nil, func() { write("model/ple/table.gguf", "GGUF", 0o644) }, inside},
 			{"linked by the package", nil, func() { write("model/ple.path", second+"\n", 0o644) }, second},
-			{"in ENGINE_ARGS, and in the package", []string{"ENGINE_ARGS=--exact --ple " + second}, func() { write("model/ple/table.gguf", "GGUF", 0o644) }, second},
 		} {
-			if !needs && w.env != nil && w.name != "TIE_PLE" {
+			if !needs && w.env != nil {
 				continue // asked for by name with a model that has none: the server says so (TestCheckPLE)
 			}
 			t.Run(arch+"/"+w.name, func(t *testing.T) {
@@ -136,7 +131,7 @@ func TestTieServeSecondFile(t *testing.T) {
 		})
 		t.Run(arch+"/without it", func(t *testing.T) {
 			os.RemoveAll(filepath.Join(d, "model"))
-			if _, err := start(t, nil, model); err == nil || !strings.Contains(err.Error(), "PLE_PATH") {
+			if _, err := start(t, nil, model); err == nil || !strings.Contains(err.Error(), "TIE_PLE_PATH") {
 				t.Errorf("no second file: %v, want the setting that names it", err)
 			}
 		})

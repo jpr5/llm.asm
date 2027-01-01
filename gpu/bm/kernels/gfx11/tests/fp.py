@@ -1,9 +1,14 @@
-"""binary32 arithmetic the emulator and the references need, vectorized:
+"""binary32 (and a little binary64) arithmetic the emulator and the references need, vectorized:
 fused multiply-add with one rounding, correctly rounded division and
 square root, and docs/EXACT.md's exp. numpy's float32 operations are IEEE
 binary32 with round to nearest even and denormals kept, as FLOAT_MODE 0xF0.
 """
+import ctypes
+
 import numpy as np
+
+_fma = ctypes.CDLL(None).fma
+_fma.argtypes, _fma.restype = [ctypes.c_double] * 3, ctypes.c_double
 
 f32 = np.float32
 u32 = np.uint32
@@ -36,6 +41,12 @@ def fma32(a, b, c):
         s = np.where(bump, np.nextafter(s, np.where(err > 0, np.inf, -np.inf)), s)
         r = s.astype(np.float32)
     return r
+
+
+def fma64(a, b, c):
+    """a * b + c rounded once to binary64: the C library's fma, value by value"""
+    a, b, c = np.broadcast_arrays(*(np.asarray(x, dtype=np.float64) for x in (a, b, c)))
+    return np.array([_fma(x, y, z) for x, y, z in zip(a.ravel(), b.ravel(), c.ravel())], dtype=np.float64).reshape(a.shape)
 
 
 def div32(a, b):

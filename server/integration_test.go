@@ -8,7 +8,7 @@ package main
 //   ASMLLM_ENGINE  engine binary   (default ../build/a64/asm-llm)
 //   ASMLLM_MODEL   synthetic model (default ../build/golden-e2e/models/synth-s1-v2.asmbin,
 //                  then ../build/synth/synth-s1-v2.asmbin)
-//   ENGINE_RUN     runner prefix   (default: none when the engine's ELF machine
+//   TIE_ENGINE_RUN     runner prefix   (default: none when the engine's ELF machine
 //                  matches the host, else "qemu-aarch64 -cpu max" or
 //                  "qemu-x86_64 -cpu max")
 
@@ -68,9 +68,9 @@ func integrationEnv(t *testing.T) itEnv {
 	}
 	e.engine, _ = filepath.Abs(e.engine)
 	e.model, _ = filepath.Abs(e.model)
-	run, ok := os.LookupEnv("ENGINE_RUN")
+	run, ok := os.LookupEnv("TIE_ENGINE_RUN")
 	if !ok && runtime.GOOS != "linux" {
-		t.Skip("the engine is a Linux binary; set ENGINE_RUN to a runner that can execute it")
+		t.Skip("the engine is a Linux binary; set TIE_ENGINE_RUN to a runner that can execute it")
 	}
 	if !ok {
 		run = defaultRunner(t, e.engine)

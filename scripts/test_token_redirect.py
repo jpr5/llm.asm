@@ -65,6 +65,23 @@ class TokenRedirect(unittest.TestCase):
                         said = (e.code,)
                     self.assertEqual((said[0], first.got, other.got), (status, ["Bearer secret"], []), "%s, %d" % (name, status))
 
+    def test_no_plain_http(self):
+        """a token goes over https, or to this computer"""
+        econ, flip, answers = load("scripts/econ/econ.py"), load("scripts/flip/flip.py"), load("tests/exact/answers.py")
+        tools = (("econ.py", lambda url, token: econ.Client(url, token, 2).post("/x", {})), ("flip.py", lambda url, token: flip.ask(url, token, "s", "n", 1)),
+                 ("answers.py", lambda url, token: answers.call(url, token, "/x", {})))
+        for name, ask in tools:
+            here = Server()
+            try:
+                ask(here.url, "secret")
+            except KeyError:            # ({} is no answer of flip.py's)
+                pass
+            self.assertEqual(here.got, ["Bearer secret"], name)
+            for url in ("http://203.0.113.5:9", "http://localhost.example:9", "http://127.0.0.1.example:9", "HTTP://203.0.113.5:9"):
+                with self.assertRaises((SystemExit, answers.Refused), msg="%s, %s" % (name, url)) as e:
+                    ask(url, "secret")
+                self.assertIn("It was not sent", str(e.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,13 +103,13 @@ def check_argmax(arm, tmp, base, *, live):
     vocab = struct.unpack_from("<I", header, 32)[0]
     embed = struct.unpack_from("<Q", header, 72)[0]
     stride = dim + dim // 16
-    # A NaN or an infinity anywhere ends the run with an error and no token.
+    # A NaN or an infinity anywhere ends the run with an error and no token (the x86-64 engine doesn't start with it).
     for row, value in ((vocab - 1, 0x7e00), (0, 0x7e00), (77, 0x7c00)):
         shutil.copyfile(base, model)
         edit(model, embed + row * stride + dim, value, "H")  # FP16 quiet NaN, infinity
         for command in (X86, arm) if live else (arm,):
             got = run(command, model, "1,2", 1)
-            if got.returncode == 0 or b"output is not finite" not in got.stderr or re.search(rb"GEN_TOKENS:\d", got.stderr):
+            if got.returncode == 0 or not re.search(rb"(output|number that) is not finite", got.stderr) or re.search(rb"GEN_TOKENS:\d", got.stderr):
                 raise AssertionError(("not finite", command, row, got.returncode, got.stderr[-300:]))
     print("PASS logits that are not finite end the run")
 

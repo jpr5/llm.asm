@@ -6,7 +6,7 @@ import "time"
 
 const (
 	// queueWaiting requests wait by default. A longer line is kinder than an error; each waiting
-	// request keeps its prompt, up to about three times MAX_BODY_BYTES (TestQueueMemoryBounded).
+	// request keeps its prompt, up to about three times TIE_MAX_BODY_BYTES (TestQueueMemoryBounded).
 	queueWaiting = 32
 	// queueWaitingSmall of them in a container with less memory than smallContainer.
 	queueWaitingSmall = 8
@@ -20,7 +20,7 @@ const (
 	// signWrite: a client that doesn't take a comment within this time has gone.
 	signWrite = 2 * time.Second
 	// waitMost is how long a request waits in line, and workMost how long it may take from then on,
-	// where the operator hasn't set REQUEST_TIMEOUT, which counts both together.
+	// where the operator hasn't set TIE_REQUEST_TIMEOUT, which counts both together.
 	waitMost = 5 * time.Minute
 	workMost = 30 * time.Minute
 	// yieldAfter: while one client's requests are all that run, a request of another one that waits

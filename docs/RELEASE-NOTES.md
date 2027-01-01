@@ -26,7 +26,7 @@ All of them: `curl -L trustedinference.ai/images`
 
 <!-- public-amis:limited (switched off)
 ```markdown
-**AMIs** (arm64, no operating system, IMDSv2 only, owner 035136508051). Pass `TIE_TOKEN=...` in the user data. Without a token the image refuses `/v1/`. It answers with HTTPS on port 8443, with a key that it makes at each start ([how a client knows it](https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).
+**AMIs** (arm64, no operating system, IMDSv2 only, owner 035136508051). Pass `TIE_API_KEY=...` in the user data. Without a token the image refuses `/v1/`. It answers with HTTPS on port 8443, with a key that it makes at each start ([how a client knows it](https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).
 
 | | us-west-2 |
 |---|---|
@@ -45,7 +45,7 @@ which) gets "not public yet: use the import image" in place of its ids.
 /public-amis:limited -->
 <!-- public-amis:open -->
 ```markdown
-**AMIs** (arm64, no operating system, IMDSv2 only, owner 035136508051). Pass `TIE_TOKEN=...` in the user data. Without a token the image refuses `/v1/`. It answers with HTTPS on port 8443, with a key that it makes at each start ([how a client knows it](https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).
+**AMIs** (arm64, no operating system, IMDSv2 only, owner 035136508051). Pass `TIE_API_KEY=...` in the user data. Without a token the image refuses `/v1/`. It answers with HTTPS on port 8443, with a key that it makes at each start ([how a client knows it](https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md#https-in-a-disk-without-an-operating-system)).
 
 | | us-west-2 |
 |---|---|
@@ -67,7 +67,7 @@ community gallery's public name, PROJECT the Google project that holds the
 images.
 
 ```markdown
-**Azure and Google Cloud images** (no operating system; HTTPS on port 8443; pass `TIE_TOKEN=...` as user data). Boot one by name:
+**Azure and Google Cloud images** (no operating system; HTTPS on port 8443; pass `TIE_API_KEY=...` as user data). Boot one by name:
 
 | | Azure (westus2), community gallery `GALLERY` | Google Cloud, project `PROJECT` |
 |---|---|---|

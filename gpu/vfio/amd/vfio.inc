@@ -15,6 +15,7 @@
 %define VFIO_DEVICE_RESET           0x3B6F
 %define VFIO_NOIOMMU                8
 %define VFIO_REGION_CONFIG          7
+%define WCPATH_BYTES                256
 
 section .text
 
@@ -112,6 +113,8 @@ vfio_open:
     jz .e_map
 .bar0:
     mov [av_vram],rax
+    mov rax,[g_rsize]
+    mov [av_vram_map],rax
     mov edi,2
     call map_region
     test rax,rax
@@ -213,10 +216,12 @@ map_bar0_wc:
     lea rdi,[g_wcpath]
     lea rsi,[s_sysfs_dev]
     mov rdx,r12
+    mov ecx,WCPATH_BYTES
     call strcpy2
     lea rdi,[g_wcpath2]
     lea rsi,[g_wcpath]
     lea rdx,[s_res0_wc]
+    mov ecx,WCPATH_BYTES
     call strcpy2
     cmp qword [g_envp],0
     je .path
@@ -224,16 +229,8 @@ map_bar0_wc:
     call getenv
     test rax,rax
     jz .path
-    lea rdi,[g_wcpath3]             ; (128 bytes at most, else the sysfs path)
-    xor ecx,ecx
-.cp:
-    mov dl,[rax+rcx]
-    mov [rdi+rcx],dl
-    test dl,dl
-    jz .open
-    inc ecx
-    cmp ecx,128
-    jb .cp
+    mov rdi,rax
+    jmp .open
 .path:
     lea rdi,[g_wcpath2]
 .open:
@@ -324,9 +321,8 @@ s_res0_wc:   db "/resource0_wc", 0
 s_env_wc:    db "TIE_AMDVF_WC=", 0
 s_env_bar0:  db "TIE_AMDVF_BAR0=", 0
 section .bss
-g_wcpath:       resb 128
-g_wcpath2:      resb 160
-g_wcpath3:      resb 128
+g_wcpath:       resb WCPATH_BYTES
+g_wcpath2:      resb WCPATH_BYTES
 av_bar0_wc:     resb 1
 alignb 8
 g_wcname:       resq 1

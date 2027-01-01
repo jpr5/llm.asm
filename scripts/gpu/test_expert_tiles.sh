@@ -33,7 +33,7 @@ for c in $cards; do
 			d=$out/$f-$c-$x; rm -rf "$d"; mkdir "$d"
 			ids=$out/ids ple=
 			[ $f != qwen4-ud ] || { ids=$out/ids40; ple=$out/$f.gguf.ple; [ -f "$ple" ] || ple=; }      # (its context is short)
-			run() { (cd "$d" && env "$@" TIE_MAX_SEQ=1024 ${ple:+TIE_PLE="$ple"} "$out/tieops-$c" "$out/$f.gguf" ids "$ids" 1 > run.log 2>&1); }
+			run() { (cd "$d" && env "$@" TIE_MAX_SEQ=1024 ${ple:+TIE_PLE_PATH="$ple"} "$out/tieops-$c" "$out/$f.gguf" ids "$ids" 1 > run.log 2>&1); }
 			if ! run TIE_EXACT=$x; then
 				# not a model for that card yet: its rows under test then
 				if [ $x = 1 ]; then set -- TIE_EXACT=t; else set -- TIE_FAST=t; fi

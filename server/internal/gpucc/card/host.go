@@ -3,7 +3,6 @@
 package card
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"unsafe"
 
 	"llm-asm/server/internal/gpucc/worker"
+	"llm-asm/server/internal/lines"
 )
 
 // arena is what the engine and the CPU both touch: 29 MiB on Blackwell, and
@@ -46,7 +46,18 @@ func (c *Card) Run(g worker.GPU, engine *exec.Cmd) (ended, err error) {
 	done := make(chan error, 1)
 	go func() { done <- engine.Wait() }()
 	gone := false
+	var idle error // the card's, while the engine asked for nothing
+	t, has := g.(interface{ tend() error })
+	if !has {
+		t = c
+	}
 	err = b.Serve(g, func() bool {
+		if idle == nil {
+			idle = t.tend()
+		}
+		if idle != nil {
+			return true
+		}
 		if !gone {
 			select {
 			case ended = <-done:
@@ -56,6 +67,9 @@ func (c *Card) Run(g worker.GPU, engine *exec.Cmd) (ended, err error) {
 		}
 		return gone
 	})
+	if err == nil {
+		err = idle
+	}
 	if !gone {
 		if err != nil {
 			engine.Process.Kill()
@@ -140,6 +154,7 @@ func mapBeat(f *os.File) (beat, error) {
 type watched struct {
 	g worker.GPU
 	b beat
+	c interface{ tend() error }
 }
 
 func (w watched) call() func() { w.b.within(LaunchPatience + slack); return w.b.idle }
@@ -160,6 +175,7 @@ func (w watched) Arm(pb []byte, state uint64, n int, done uint64) error {
 	defer w.call()()
 	return w.g.Arm(pb, state, n, done)
 }
+func (w watched) tend() error                 { defer w.call()(); return w.c.tend() }
 func (w watched) Turn(b []byte) (bool, error) { defer w.call()(); return w.g.Turn(b) }
 
 func (h *Host) inner() int {
@@ -216,7 +232,7 @@ func (h *Host) serve(b beat, word *os.File) int {
 			}
 		}
 	}()
-	ended, err := c.Run(watched{c, b}, engine)
+	ended, err := c.Run(watched{c, b, c}, engine)
 	h.say("%s", c)
 	if err != nil {
 		return lost("the GPU stopped answering, or somebody changed what it was sent: %v. The card's session is over: restart the machine", err)
@@ -274,9 +290,13 @@ func (h *Host) outer(cmd *exec.Cmd, kill func(*os.Process)) int {
 	defer signal.Stop(stop)
 	words := make(chan string, 1)
 	go func() {
-		if s := bufio.NewScanner(r); s.Scan() {
-			words <- s.Text()
-		}
+		first := true
+		lines.Each(r, func(l string) { // (all of it: nobody has to wait for a reader)
+			if first {
+				words <- l
+			}
+			first = false
+		})
 	}()
 	gone, look := wait(cmd), time.NewTicker(200*time.Millisecond)
 	defer look.Stop()

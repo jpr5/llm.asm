@@ -12,6 +12,7 @@ secrets on it. server/internal/gpucc/recording reads it.
 Each record: u32 kind, u32 bytes, u64 nanoseconds, the bytes.
 """
 import os
+import pathlib
 import re
 import sys
 
@@ -173,8 +174,8 @@ def main():
             decl = "extern void tie_record_init(void);\nextern void tie_record_show(void);\nextern void tie_record_exit(void);\n" if path.endswith("nv.c") else DECL
             k = re.search(r"^#include .*\n", s, re.M).end()    # the first: a later one may stand under an #if
             s = s[:k] + decl + s[k:]
-        open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
-    open(os.path.join(top, "kernel-open/nvidia/nv-tie.c"), "w").write(NV_TIE_C)
+        pathlib.Path(p).write_text(s, encoding="utf-8", errors="surrogateescape")
+    pathlib.Path(os.path.join(top, "kernel-open/nvidia/nv-tie.c")).write_text(NV_TIE_C)
     with open(os.path.join(top, "kernel-open/nvidia/nvidia-sources.Kbuild"), "a") as f:
         f.write("NVIDIA_SOURCES += nvidia/nv-tie.c\n")
     print("record.py: %d places in %s" % (len(PLACES), top))

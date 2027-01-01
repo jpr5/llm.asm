@@ -76,7 +76,9 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	checkAMD(r, rep, signer, info.SigningKey, exp)
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the guest kernel), VMPL %d", rep.GetVmpl())
 	rd := rep.GetReportData()
-	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
+	if len(rd) == 64 {
+		checkSigned(r, rd[:32], ev, exp, "report is "+exp.fresh()+": REPORT_DATA starts with %s")
+	}
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
 	checkLaunch(r, p.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements, false)
 	line := ""
@@ -85,6 +87,8 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 	r.note("info", "SEV-SNP: %sreport version %d, reported TCB %016x, policy %#x",
 		line, rep.GetVersion(), rep.GetReportedTcb(), rep.GetPolicy())
+
+	checkSystem(r, ev, exp, nil)
 
 	// 3. What was measured against what the client expects.
 	verifyExpectations(r, ev, exp)

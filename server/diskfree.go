@@ -2,13 +2,7 @@
 
 package main
 
-import "syscall"
+import "llm-asm/server/internal/access"
 
 // diskFree is how many bytes a user may still write into the file system of dir.
-func diskFree(dir string) (int64, error) {
-	var s syscall.Statfs_t
-	if err := syscall.Statfs(dir, &s); err != nil {
-		return 0, err
-	}
-	return int64(s.Bavail) * int64(s.Bsize), nil
-}
+func diskFree(dir string) (int64, error) { return access.Free(dir) }

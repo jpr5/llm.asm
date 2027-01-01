@@ -1,78 +1,197 @@
 ; ============================================================================
 ; matmul_q4kfa.inc -- q4kf_batch_range on AMX-INT8 (q4kfa_range), included
-; after matmul_q4kf.inc. The same integers and float steps per (row, token)
-; as q4kf_batch_range, so the same bytes.
+; after matmul_q4kf.inc.  Its arithmetic is its own, so its bytes are not the
+; other kernels': a tile adds up 256 products at once, so instead of a scale for
+; each 32 activations they have 15 bits, and the products of a weight's code and
+; its scale 8 bits instead of 10.  Nearer to the unrounded matrix than the other
+; kernels are, and as fast as one scale of 8 bits.
 ;
-; The weights are the B tiles: per super-block, the tile's 16 rows' codes are
-; transposed (QR_LOAD) and multiplied by their sub-block scales, sc_j * code
-; (<= 945) split into a low byte and a high byte, 8 B tiles of 64 weights.
-; The activations are the A tiles, read in place from q4kf_xq (one row per
-; token). tdpbsud then gives, per token and row, the super-block's
-;   I = sum_j sc_j * T_j = C_lo + 256 * C_hi
+; Per super-block and 16 rows: w = sc_j * code * 34 / 128 rounded (<= 251;
+; vpmulhrsw: halves up), 4 B tiles of 64 weights (QR_LOAD's transposed codes).  The activations v = 128 h + l are the
+; A tiles, read in place from q4kf_xv (one row per token).  tdpbsud then gives,
+; per token and row,
+;   I = sum w * v = Cl + 128 Ch      (<= 251 * 127 * 128 * 256 < 2^31)
 ; with tokens in the rows of C and weight rows in its lanes, as q4kf_batch_range
-; holds them: the min sums (vpdpwssd) and the two fused steps are QR_FIN's.
-; The prepared tiles serve up to KF_G groups of 16 tokens (their F in the
-; frame); two groups go through the tile unit at a time.
+; holds them.  M = sum m_j * ((sum of v of the 32) + 8 >> 4) (vpdpwssd), and
+;   row += float(I) * fl(fl(d * 4 / 17) * xs) - float(M) * fl(dmin * xs)
+; per super-block in order, fused (xs: 16 steps of v; w counts 64 / 17).
+; The bytes don't depend on the tile, the thread count or the chunk.
+; Two blocks of 16 rows are prepared for up to KF_G groups of 16 tokens (their
+; F in the frame).  A group's A tiles, which come from the L2 cache, are loaded
+; once for both.
 ; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1; tokens
 ; [0, q4kf_nf).
 ; ============================================================================
 
 %define KF_G        8                   ; token groups per pass
-; frame: QR_SC .. QR_SP as in q4kf_batch_range (QR_LOAD, QR_SCALES), and
-%define KF_C0       0                   ; C tiles of group a: lo, hi (2 KiB)
-%define KF_C1       3776                ; C tiles of group b (2 KiB)
-%define KF_F        5888                ; KF_G x 16 tokens x 64 B
-%define KF_B        (KF_F + KF_G * 1024) ; 4 x (B lo, B hi) x 1 KiB
-%define KF_CFG      (KF_B + 8192)
-%define KF_LOC      (KF_CFG + 64)
-; locals: +0 first group of the pass, +8 groups in the pass, +16 groups of
-; the call, +24 super-block, +32 block's codes, +40 pair's group a, +48 b
-%define KF_FRAME    (KF_LOC + 64)
+%define KF_ONE      2                   ; up to so many groups in all: a block of 16 rows alone is faster
+; what a block of 16 rows has in the frame, KF_BL + b * KF_BSZ
+%define KB_F        0                   ; KF_G x 16 tokens x 64 B
+%define KB_B        (KF_G * 1024)       ; 4 x 1 KiB: w
+%define KB_C        (KB_B + 4096)       ; the group's C tiles: Ch, Cl
+%define KB_SC       (KB_C + 2048)       ; 8 x 64: sc_j
+%define KB_MP       (KB_SC + 512)       ; 4 x 64: (m_2p, m_2p+1) as int16 pairs
+%define KB_D        (KB_MP + 256)       ; d, dmin as floats
+%define KB_DM       (KB_D + 64)
+%define KB_OFF      (KB_DM + 64)        ; 16 x 8: the rows' offsets
+%define KB_W        (KB_OFF + 128)      ; its codes
+%define KB_ROWS     (KB_W + 8)          ; how many rows it has: 1 .. 16, or 0
+%define KF_BSZ      (KB_OFF + 192)
+; the frame: QR_T .. QR_SP of q4kf_batch_range's, then
+%define KF_CFG      3776
+%define KF_LOC      (KF_CFG + 64)       ; +0 first group of the pass, +8 the pass's end, +16 groups of the call, +24 super-block, +32 rows of a tile
+%define KF_BL       (KF_LOC + 64)
+%define KF_FRAME    (KF_BL + 2 * KF_BSZ + 64)
 
-; KF_PS e, o, scw, dst: the products of the code words e (codes 0, 2 of each
-; dword) and o (codes 1, 3) with scw (sc | sc << 16 per dword), low bytes to
-; [dst], high bytes to [dst + 1024]. zmm31: 0x00FF00FF. Clobbers zmm14, 15.
+; KF_PS e, o, scw, dst: the products of 256 times the codes, words e (codes 0, 2
+; of each dword) and o (codes 1, 3), with scw (34 sc | 34 sc << 16 per dword),
+; rounded, to [dst]
 %macro KF_PS 4
-    vpmullw     %1, %1, %3
-    vpmullw     %2, %2, %3
-    vpsllw      zmm14, %2, 8
-    vpternlogd  zmm14, %1, zmm31, 0xF8      ; (o << 8) | (e & 0xFF): low bytes
-    vpsrlw      zmm15, %1, 8
-    vpternlogd  zmm15, %2, zmm31, 0xF4      ; (e >> 8) | (o & 0xFF00): high bytes
-    vmovdqa32   [%4], zmm14
-    vmovdqa32   [%4 + 1024], zmm15
+    vpmulhrsw   %1, %1, %3
+    vpmulhrsw   %2, %2, %3
+    vpsllw      %2, %2, 8
+    vpord       %1, %1, %2
+    vmovdqa32   [%4], %1
 %endmacro
 
-; KF_FIN c, f: F of a group's tokens (rcx of them; f = F of token 0, c = its
-; C tiles) += I * fl(d xs) - M * fl(dmin xs); r15 = the group's S, rbp = its
-; xs, of this super-block. zmm16..19 m pairs, zmm20 d, zmm21 dmin.
-%macro KF_FIN 2
-    lea     r10, [rsp + %1]
-    lea     r11, [rsp + %2]
-    mov     r12, r15
-    mov     r13, rbp
-%%t:
+; KF_PREP b: super-block [rsp + KF_LOC + 24] of block b's rows: scales, m pairs, d, dmin, and the B tiles
+%macro KF_PREP 1
+%assign kf_o KF_BL + (%1) * KF_BSZ
+    mov     rsi, [rsp + kf_o + KB_W]    ; the block's codes
+    mov     r14, [rsp + QR_K]
+    shr     r14, 1
+    add     r14, rsi
+    mov     r13, [rsp + KF_LOC + 24]
+    mov     rax, r13
+    shl     rax, 4
+    add     r14, rax                    ; the 16 rows' headers: d|dmin, sc/m low bits, high bits
+    shl     r13, 7
+    add     r13, rsi                    ; codes of the super-block, group 0
+%assign kf_m 1 + 4 * (%1)
+%assign kf_i 0
+%rep 4
+    vpxord      zmm%[kf_i], zmm%[kf_i], zmm%[kf_i]
+    kmovw       k2, k%[kf_m]
+    vpgatherdd  zmm%[kf_i]{k2}, [r14 + zmm27 + 4 * kf_i]
+%assign kf_i kf_i + 1
+%endrep
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm4, ymm4
+    vmulps      zmm4, zmm4, [rel q4kfa_d]{1to16}
+    vmovaps     [rsp + kf_o + KB_D], zmm4
+    vpsrld      zmm0, zmm0, 16
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm4, ymm4
+    vmovaps     [rsp + kf_o + KB_DM], zmm4
+    QR_SCALES   rsp + kf_o + KB_SC, rsp + kf_o + KB_MP
+%assign kf_g 0
+%rep 4
+    QR_LOAD     rsp + QR_T, rsp + kf_o + KB_OFF
+    vpbroadcastd zmm0, [rel q4kfa_34]
+    vpmullw     zmm22, zmm0, [rsp + kf_o + KB_SC + 128 * kf_g]
+    vpmullw     zmm23, zmm0, [rsp + kf_o + KB_SC + 128 * kf_g + 64]
+    vpslld      zmm0, zmm22, 16
+    vpord       zmm22, zmm22, zmm0          ; sc_2g | sc_2g << 16
+    vpslld      zmm0, zmm23, 16
+    vpord       zmm23, zmm23, zmm0          ; sc_2g+1 | sc_2g+1 << 16
+%assign kf_q 0
+%rep 8
+    vmovdqa32   zmm8, [rsp + QR_T + 64 * kf_q]
+    vpsllw      zmm0, zmm8, 8               ; low nibbles: codes 0, 2
+    vpandd      zmm0, zmm0, zmm30
+    vpandd      zmm1, zmm8, zmm30           ; codes 1, 3
+    vpsllw      zmm2, zmm8, 4               ; high nibbles: codes 0, 2
+    vpandd      zmm2, zmm2, zmm30
+    vpsrlw      zmm3, zmm8, 4               ; codes 1, 3
+    vpandd      zmm3, zmm3, zmm30
+    KF_PS       zmm0, zmm1, zmm22, rsp + kf_o + KB_B + 1024 * kf_g + 64 * kf_q
+    KF_PS       zmm2, zmm3, zmm23, rsp + kf_o + KB_B + 1024 * kf_g + 64 * (8 + kf_q)
+%assign kf_q kf_q + 1
+%endrep
+    ; four rows' codes of the next super-block, which the CPU doesn't fetch by itself for 32 rows
+%assign kf_i 0
+%rep 4
+    mov     rax, [rsp + kf_o + KB_OFF + 8 * (4 * kf_g + kf_i)]
+    add     rax, r13
+    prefetcht0 [rax + 128 - 32 * kf_g]
+    prefetcht0 [rax + 128 - 32 * kf_g + 64]
+%assign kf_i kf_i + 1
+%endrep
+    add     r13, 32
+%assign kf_g kf_g + 1
+%endrep
+%endmacro
+
+; KF_FIN b: F of the group's 16 tokens (at rbx in the block's) += I * fl(d xs) - M * fl(dmin xs); r15 = the group's S,
+; rbp = its xs, of this super-block
+%macro KF_FIN 1
+%assign kf_o KF_BL + (%1) * KF_BSZ
+    vmovdqa32   zmm16, [rsp + kf_o + KB_MP]
+    vmovdqa32   zmm17, [rsp + kf_o + KB_MP + 64]
+    vmovdqa32   zmm18, [rsp + kf_o + KB_MP + 128]
+    vmovdqa32   zmm19, [rsp + kf_o + KB_MP + 192]
+    vmovaps     zmm20, [rsp + kf_o + KB_D]
+    vmovaps     zmm21, [rsp + kf_o + KB_DM]
+%assign kf_t 0
+%rep 16
+    vpslld      zmm3, [rsp + kf_o + KB_C + 64 * kf_t], 7
+    vpaddd      zmm3, zmm3, [rsp + kf_o + KB_C + 1024 + 64 * kf_t]  ; I
     vpxord      zmm0, zmm0, zmm0
-    vpdpwssd    zmm0, zmm16, [r12]{1to16}
-    vpdpwssd    zmm0, zmm17, [r12 + 64]{1to16}
-    vpdpwssd    zmm0, zmm18, [r12 + 128]{1to16}
-    vpdpwssd    zmm0, zmm19, [r12 + 192]{1to16}
-    vmulps      zmm1, zmm20, [r13]{1to16}       ; fl(d * xs)
-    vmulps      zmm2, zmm21, [r13]{1to16}       ; fl(dmin * xs)
-    vpslld      zmm3, [r10 + 1024], 8
-    vpaddd      zmm3, zmm3, [r10]               ; I = C_lo + 256 C_hi
+    vpdpwssd    zmm0, zmm16, [r15 + 4 * kf_t]{1to16}
+    vpdpwssd    zmm0, zmm17, [r15 + 64 + 4 * kf_t]{1to16}
+    vpdpwssd    zmm0, zmm18, [r15 + 128 + 4 * kf_t]{1to16}
+    vpdpwssd    zmm0, zmm19, [r15 + 192 + 4 * kf_t]{1to16}
+    vmulps      zmm1, zmm20, [rbp + 4 * kf_t]{1to16}    ; fl(d * xs)
+    vmulps      zmm2, zmm21, [rbp + 4 * kf_t]{1to16}    ; fl(dmin * xs)
     vcvtdq2ps   zmm3, zmm3
     vcvtdq2ps   zmm0, zmm0
-    vmovaps     zmm4, [r11]
-    vfmadd231ps zmm4, zmm3, zmm1
-    vfnmadd231ps zmm4, zmm0, zmm2
-    vmovaps     [r11], zmm4
-    add     r10, 64
-    add     r11, 64
-    add     r12, 4
-    add     r13, 4
-    dec     rcx
-    jnz     %%t
+    vfmadd213ps zmm3, zmm1, [rsp + rbx + kf_o + KB_F + 64 * kf_t]
+    vfnmadd231ps zmm3, zmm0, zmm2
+    vmovaps     [rsp + rbx + kf_o + KB_F + 64 * kf_t], zmm3
+%assign kf_t kf_t + 1
+%if kf_t == 1 || kf_t == 2 || kf_t == 4 || kf_t == 8
+    cmp         dword [rsp + KF_LOC + 32], kf_t
+    je          %%end
+%endif
+%endrep
+%%end:
+%endmacro
+
+; KF_TILES blocks: the group's products (its bytes at rdi) with one block or both
+%macro KF_TILES 1
+%assign kf_b 0
+%rep 2 * (%1)
+    tilezero    tmm%[kf_b]
+%assign kf_b kf_b + 1
+%endrep
+%assign kf_g 0
+%rep 4
+    lea         r11, [rdi + 2048 * kf_g]
+    tileloadd   tmm4, [r11 + 1*r9]
+    tileloadd   tmm5, [r11 + 1*r9 + 1024]
+%assign kf_b 0
+%rep %1
+%assign kf_o KF_BL + kf_b * KF_BSZ + KB_B + 1024 * kf_g
+%assign kf_x 2 * kf_b
+%assign kf_y 2 * kf_b + 1
+%assign kf_z 6 + kf_b
+    lea         r11, [rsp + kf_o]
+    tileloadd   tmm%[kf_z], [r11 + 1*r9]
+    tdpbsud     tmm%[kf_x], tmm4, tmm%[kf_z]
+    tdpbsud     tmm%[kf_y], tmm5, tmm%[kf_z]
+%assign kf_b kf_b + 1
+%endrep
+%assign kf_g kf_g + 1
+%endrep
+%assign kf_b 0
+%rep %1
+%assign kf_x 2 * kf_b
+%assign kf_y 2 * kf_b + 1
+    lea         r11, [rsp + KF_BL + kf_b * KF_BSZ + KB_C]
+    tilestored  [r11 + 1*r9], tmm%[kf_x]
+    tilestored  [r11 + 1*r9 + 1024], tmm%[kf_y]
+%assign kf_b kf_b + 1
+%endrep
 %endmacro
 
 q4kfa_range:
@@ -105,10 +224,23 @@ q4kfa_range:
     vpxord  zmm0, zmm0, zmm0
     vmovdqu64 [rsp + KF_CFG], zmm0
     mov     byte [rsp + KF_CFG], 1
+    mov     ecx, 16                     ; a call's tokens, if they are fewer than 16: 1, 2, 4 or 8 rows are enough
+%assign kf_i 8
+%rep 4
+    mov     edx, kf_i
+    cmp     qword [rel q4kf_nf], kf_i
+    cmovbe  ecx, edx
+%assign kf_i kf_i / 2
+%endrep
+    mov     [rsp + KF_LOC + 32], ecx
 %assign kf_i 0
 %rep 8
     mov     word [rsp + KF_CFG + 16 + 2 * kf_i], 64
+%if kf_i < 6
+    mov     [rsp + KF_CFG + 48 + kf_i], cl
+%else
     mov     byte [rsp + KF_CFG + 48 + kf_i], 16
+%endif
 %assign kf_i kf_i + 1
 %endrep
     ldtilecfg [rsp + KF_CFG]            ; tmm0..3 C, 4, 5 A, 6, 7 B: 16 x 64 B
@@ -121,26 +253,40 @@ q4kfa_range:
     vpbroadcastd zmm28, [rel q4kf_dw15]
     vpbroadcastd zmm29, [rel q4k_dw3]
     vpbroadcastd zmm30, [rel q4kfa_w0f]
-    vpbroadcastd zmm31, [rel q4kfa_wff]
 
 .block:
-    mov     rax, [rsp + QR_ROW]
-    mov     rcx, [rsp + QR_R1]
-    sub     rcx, rax
-    jbe     .done
-    cmp     rcx, 16
-    jbe     .rows
-    mov     ecx, 16
-.rows:
-    mov     edx, 1
-    shl     edx, cl
-    dec     edx
-    kmovw   k1, edx
+    ; the next 32 rows: the two blocks' codes, row offsets (no load past the last row) and masks (k1, k5)
+    lea     rdi, [rsp + KF_BL + KB_OFF]
+    mov     r10, [rsp + QR_ROW]
     mov     r8, [rsp + QR_STRIDE]
+    xor     esi, esi
+.half:
+    mov     rcx, [rsp + QR_R1]
+    xor     eax, eax
+    sub     rcx, r10
+    cmovbe  rcx, rax
+    mov     eax, 16
+    cmp     rcx, rax
+    cmova   rcx, rax                    ; its rows
+    mov     [rdi + KB_ROWS - KB_OFF], rcx
+    mov     eax, 1
+    shl     eax, cl
+    dec     eax
+    test    esi, esi
+    jnz     .mask1
+    kmovw   k1, eax
+    jmp     .masked
+.mask1:
+    kmovw   k5, eax
+.masked:
+    mov     rax, r10
+    imul    rax, r8
+    add     rax, [rsp + QR_W]
+    mov     [rdi + KB_W - KB_OFF], rax
     xor     edx, edx
     xor     r9d, r9d
 .off:
-    mov     [rsp + QR_OFF + 8 * r9], rdx
+    mov     [rdi + 8 * r9], rdx
     inc     r9
     cmp     r9, rcx
     jae     .off_last
@@ -148,9 +294,17 @@ q4kfa_range:
 .off_last:
     cmp     r9, 16
     jb      .off
-    imul    rax, r8
-    add     rax, [rsp + QR_W]
-    mov     [rsp + KF_LOC + 32], rax    ; block's codes
+    add     rdi, KF_BSZ
+    add     r10, 16
+    cmp     qword [rsp + KF_LOC + 16], KF_ONE
+    ja      .two
+    mov     r10, [rsp + QR_R1]          ; few tokens: 16 rows at a time
+.two:
+    inc     esi
+    cmp     esi, 2
+    jb      .half
+    cmp     qword [rsp + KF_BL + KB_ROWS], 0
+    je      .done
     mov     qword [rsp + KF_LOC + 0], 0
 
 .pass:
@@ -162,167 +316,75 @@ q4kfa_range:
     jbe     .np
     mov     ecx, KF_G
 .np:
-    mov     [rsp + KF_LOC + 8], rcx
+    add     rax, rcx
+    mov     [rsp + KF_LOC + 8], rax     ; behind the pass's last group
     shl     rcx, 4                      ; F of the pass: 16 x 64 B per group
-    lea     rdi, [rsp + KF_F]
+    lea     rdi, [rsp + KF_BL + KB_F]
     vpxord  zmm0, zmm0, zmm0
 .zf:
     vmovaps [rdi], zmm0
+    vmovaps [rdi + KF_BSZ], zmm0
     add     rdi, 64
     dec     rcx
     jnz     .zf
     mov     qword [rsp + KF_LOC + 24], 0
-    mov     r14, [rsp + KF_LOC + 32]
-    mov     rax, [rsp + QR_K]
-    shr     rax, 1
-    add     r14, rax                    ; super-block headers
 
 .sb:
-    ; the 16 rows' header: d|dmin, sc/m low bits, high bits
-    vpxord      zmm0, zmm0, zmm0
-    vpxord      zmm1, zmm1, zmm1
-    vpxord      zmm2, zmm2, zmm2
-    vpxord      zmm3, zmm3, zmm3
-    kmovw       k2, k1
-    vpgatherdd  zmm0{k2}, [r14 + zmm27]
-    kmovw       k2, k1
-    vpgatherdd  zmm1{k2}, [r14 + zmm27 + 4]
-    kmovw       k2, k1
-    vpgatherdd  zmm2{k2}, [r14 + zmm27 + 8]
-    kmovw       k2, k1
-    vpgatherdd  zmm3{k2}, [r14 + zmm27 + 12]
-    vpmovdw     ymm4, zmm0
-    vcvtph2ps   zmm4, ymm4
-    vmovaps     [rsp + QR_D], zmm4
-    vpsrld      zmm0, zmm0, 16
-    vpmovdw     ymm4, zmm0
-    vcvtph2ps   zmm4, ymm4
-    vmovaps     [rsp + QR_DM], zmm4
-    QR_SCALES
-
-    ; B tiles: sc_j * code of the 16 rows, 64 weights (sub-blocks 2g, 2g+1)
-    ; per pair of tiles
-    mov     r13, [rsp + KF_LOC + 24]
-    shl     r13, 7
-    add     r13, [rsp + KF_LOC + 32]    ; codes of the super-block, group 0
-    xor     ebx, ebx                    ; g
-.bg:
-    QR_LOAD
-    mov     rax, rbx
-    shl     rax, 7
-    vmovdqa32   zmm22, [rsp + QR_SC + rax]
-    vpslld      zmm0, zmm22, 16
-    vpord       zmm22, zmm22, zmm0          ; sc_2g | sc_2g << 16
-    vmovdqa32   zmm23, [rsp + QR_SC + rax + 64]
-    vpslld      zmm0, zmm23, 16
-    vpord       zmm23, zmm23, zmm0          ; sc_2g+1 | sc_2g+1 << 16
-    mov     rax, rbx
-    shl     rax, 11
-    lea     rdi, [rsp + KF_B + rax]     ; B lo of this g (B hi + 1024)
-%assign kf_q 0
-%rep 8
-    vmovdqa32   zmm8, [rsp + QR_T + 64 * kf_q]
-    vpandd      zmm0, zmm8, zmm30           ; low nibbles: codes 0, 2
-    vpsrlw      zmm1, zmm8, 8
-    vpandd      zmm1, zmm1, zmm30           ; codes 1, 3
-    vpsrlw      zmm2, zmm8, 4
-    vpandd      zmm2, zmm2, zmm30           ; high nibbles: codes 0, 2
-    vpsrlw      zmm3, zmm8, 12              ; codes 1, 3
-    KF_PS       zmm0, zmm1, zmm22, rdi + 64 * kf_q
-    KF_PS       zmm2, zmm3, zmm23, rdi + 64 * (8 + kf_q)
-%assign kf_q kf_q + 1
-%endrep
-    add     r13, 32
-    inc     ebx
-    cmp     ebx, 4
-    jb      .bg
-
-    vmovdqa32   zmm16, [rsp + QR_MP]
-    vmovdqa32   zmm17, [rsp + QR_MP + 64]
-    vmovdqa32   zmm18, [rsp + QR_MP + 128]
-    vmovdqa32   zmm19, [rsp + QR_MP + 192]
-    vmovaps     zmm20, [rsp + QR_D]
-    vmovaps     zmm21, [rsp + QR_DM]
-
-    mov     rax, [rsp + KF_LOC + 0]
-    mov     [rsp + KF_LOC + 40], rax    ; group a of the first pair
-.pair:
-    mov     rax, [rsp + KF_LOC + 40]
-    mov     rdx, [rsp + KF_LOC + 0]
-    add     rdx, [rsp + KF_LOC + 8]     ; end of the pass
-    cmp     rax, rdx
-    jae     .sb_next
-    lea     rcx, [rax + 1]
-    cmp     rcx, rdx
-    jb      .b_ok
-    mov     rcx, rax                    ; odd group out: b = a, not kept
-.b_ok:
-    mov     [rsp + KF_LOC + 48], rcx
-    ; A tiles: tokens 16 a .. and 16 b .. of q4kf_xq, this super-block
-    mov     r8, Q4KF_XQS
+    KF_PREP 0
+    cmp     qword [rsp + KF_BL + KF_BSZ + KB_ROWS], 0
+    je      .prepared
+    KF_PREP 1
+.prepared:
+    mov     r12, [rsp + KF_LOC + 0]     ; the group
+    xor     ebx, ebx                    ; its F in the pass
     mov     r9, [rsp + KF_LOC + 24]
     shl     r9, 8
-    lea     r10, [rel q4kf_xq]
-    add     r9, r10                     ; token 0's codes of the super-block
-    imul    rdi, rax, 16 * Q4KF_XQS
-    add     rdi, r9                     ; A of group a
-    imul    rsi, rcx, 16 * Q4KF_XQS
-    add     rsi, r9                     ; A of group b
-    lea     rdx, [rsp + KF_B]
-    lea     r10, [rsp + KF_B + 1024]
+    mov     r10, r9
+    shl     r10, 5
+    lea     rdi, [rel q4kf_xv]
+    add     r10, rdi
+    imul    rdi, r12, QF_VG
+    add     rdi, r10                    ; its bytes of the super-block
+    imul    r15, r12, Q4KF_SG
+    add     r15, r9
+    lea     r10, [rel q4kf_sv]
+    add     r15, r10                    ; its S
+    shr     r9, 2
+    imul    rbp, r12, Q4KF_XG
+    add     rbp, r9
+    lea     r10, [rel q4kf_xs]
+    add     rbp, r10                    ; its xs
     mov     r9d, 64
-    tilezero tmm0
-    tilezero tmm1
-    tilezero tmm2
-    tilezero tmm3
-%assign kf_g 0
-%rep 4
-    tileloadd   tmm4, [rdi + 1*r8 + 64 * kf_g]
-    tileloadd   tmm5, [rsi + 1*r8 + 64 * kf_g]
-    tileloadd   tmm6, [rdx + 1*r9 + 2048 * kf_g]
-    tileloadd   tmm7, [r10 + 1*r9 + 2048 * kf_g]
-    tdpbsud     tmm0, tmm4, tmm6
-    tdpbsud     tmm1, tmm4, tmm7
-    tdpbsud     tmm2, tmm5, tmm6
-    tdpbsud     tmm3, tmm5, tmm7
-%assign kf_g kf_g + 1
-%endrep
-    lea     rdi, [rsp + KF_C0]
-    lea     rsi, [rsp + KF_C0 + 1024]
-    tilestored  [rdi + 1*r9], tmm0
-    tilestored  [rsi + 1*r9], tmm1
-    lea     rdi, [rsp + KF_C1]
-    lea     rsi, [rsp + KF_C1 + 1024]
-    tilestored  [rdi + 1*r9], tmm2
-    tilestored  [rsi + 1*r9], tmm3
+.group:
+    cmp     qword [rsp + KF_BL + KF_BSZ + KB_ROWS], 0
+    je      .alone
+    KF_TILES 2
+    KF_FIN  1
+    KF_FIN  0
+    jmp     .group_next
+.alone:
+    KF_TILES 1
+    KF_FIN  0
+.group_next:
+    add     rbx, 1024
+    add     rdi, QF_VG
+    add     r15, Q4KF_SG
+    add     rbp, Q4KF_XG
+    inc     r12
+    cmp     r12, [rsp + KF_LOC + 8]
+    jb      .group
 
-    ; group a: F += ..., its tokens below q4kf_nf
-    mov     rax, [rsp + KF_LOC + 40]
-    call    .grp_ptrs
-    KF_FIN  KF_C0, KF_F + rbx
-    mov     rax, [rsp + KF_LOC + 48]
-    cmp     rax, [rsp + KF_LOC + 40]
-    je      .pair_next
-    call    .grp_ptrs
-    KF_FIN  KF_C1, KF_F + rbx
-.pair_next:
-    add     qword [rsp + KF_LOC + 40], 2
-    jmp     .pair
-
-.sb_next:
-    add     r14, 16
     inc     qword [rsp + KF_LOC + 24]
     mov     rax, [rsp + KF_LOC + 24]
     shl     rax, 8
     cmp     rax, [rsp + QR_K]
     jb      .sb
 
-    ; store the pass's tokens of the block's rows
+    ; store the pass's tokens of the blocks' rows
     mov     r8, [rsp + KF_LOC + 0]
     shl     r8, 4                       ; first token
     mov     rcx, [rsp + KF_LOC + 8]
     shl     rcx, 4
-    add     rcx, r8
     cmp     rcx, [rel q4kf_nf]
     jbe     .ntok
     mov     rcx, [rel q4kf_nf]
@@ -333,18 +395,23 @@ q4kfa_range:
     add     r8, [rsp + QR_OUT]
     mov     rdx, [rsp + QR_ROW]
     lea     r8, [r8 + rdx * 4]
-    lea     rdx, [rsp + KF_F]
+    lea     rdx, [rsp + KF_BL + KB_F]
 .st:
     vmovaps     zmm0, [rdx]
     vmovups     [r8]{k1}, zmm0
+    vmovaps     zmm0, [rdx + KF_BSZ]
+    vmovups     [r8 + 64]{k5}, zmm0
     add     r8, r9
     add     rdx, 64
     dec     rcx
     jnz     .st
-    add     qword [rsp + KF_LOC + 0], KF_G
+    mov     rax, [rsp + KF_LOC + 8]
+    mov     [rsp + KF_LOC + 0], rax
     jmp     .pass
 .block_next:
-    add     qword [rsp + QR_ROW], 16
+    mov     rax, [rsp + KF_BL + KB_ROWS]
+    add     rax, [rsp + KF_BL + KF_BSZ + KB_ROWS]
+    add     [rsp + QR_ROW], rax
     jmp     .block
 .done:
     tilerelease
@@ -356,32 +423,4 @@ q4kfa_range:
     pop     r12
     pop     rbp
     pop     rbx
-    ret
-
-; .grp_ptrs: group rax of this super-block: rcx = its tokens below q4kf_nf,
-; r15 = its S, rbp = its xs, rbx = its F offset in the pass (bytes). The
-; frame is 8 bytes deeper while here (the return address).
-.grp_ptrs:
-    mov     rcx, rax
-    shl     rcx, 4
-    mov     rdx, [rel q4kf_nf]
-    sub     rdx, rcx
-    mov     ecx, 16
-    cmp     rdx, rcx
-    cmovb   rcx, rdx
-    mov     rdx, [rsp + 8 + KF_LOC + 24] ; super-block
-    imul    r15, rax, Q4KF_SG
-    mov     r10, rdx
-    shl     r10, 8
-    add     r15, r10                    ; + sb * 256
-    lea     r10, [rel q4kf_s]
-    add     r15, r10
-    imul    rbp, rax, Q4KF_XG
-    shl     rdx, 6
-    add     rbp, rdx                    ; + sb * 64
-    lea     r10, [rel q4kf_xs]
-    add     rbp, r10
-    mov     rbx, rax
-    sub     rbx, [rsp + 8 + KF_LOC + 0]
-    shl     rbx, 10
     ret

@@ -7,7 +7,7 @@
 # requests/s, p50 and p95 latency, and cost per million requests for the
 # hourly price given. It launches nothing: start the endpoint first.
 #
-#   TIE_URL=http://10.0.0.5:8080 TIE_TOKEN=... scripts/econ/run.sh \
+#   TIE_URL=https://tie.example.com TIE_API_KEY=... scripts/econ/run.sh \
 #       --workload decide --concurrency 1,4,8 --price-per-hour 0.58
 #
 # Workloads (one model per server, so one workload per endpoint as a rule):
@@ -24,7 +24,8 @@
 #
 # Options (run.sh --help for all):
 #   --url URL             base URL without /v1 (env TIE_URL)
-#   --token-env NAME      env var with the bearer token (default TIE_TOKEN)
+#   --token-env NAME      env var with the bearer token (default TIE_API_KEY); it goes over
+#                         https, or to this computer; --plain-http: anywhere
 #   --concurrency 1,4,8   clients sending one request after another
 #   --requests N          measured requests per workload and concurrency (200)
 #   --price-per-hour USD  price of the machine; gives $/M req

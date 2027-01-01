@@ -69,6 +69,12 @@ func withDocument(ev *attest.Evidence, doc []byte) *attest.Evidence {
 	return &e
 }
 
+func newNitroTPM(signer *nitrotest.Signer) *nitrotest.TPM {
+	m := &nitrotest.TPM{Signer: signer, Now: nitroNow}
+	m.SHA384[4][0], m.SHA384[15][0], m.SHA256[15][0] = 4, 1, 1 // a boot loader; systemd's machine id
+	return m
+}
+
 func TestNitroRoot(t *testing.T) {
 	b, rest := pem.Decode([]byte(NitroRootPEM))
 	if b == nil || len(rest) != 0 {
@@ -86,11 +92,7 @@ func TestNitroRoot(t *testing.T) {
 func TestNitroTPMSim(t *testing.T) {
 	signer := nitroSigner(t)
 	tlsKey := hex.EncodeToString(attest.TLSKeyDigest(&x509.Certificate{RawSubjectPublicKeyInfo: []byte("key")}))
-	newTPM := func() *nitrotest.TPM {
-		m := &nitrotest.TPM{Signer: signer, Now: nitroNow}
-		m.SHA384[4][0], m.SHA384[15][0], m.SHA256[15][0] = 4, 1, 1 // a boot loader; systemd's machine id
-		return m
-	}
+	newTPM := func() *nitrotest.TPM { return newNitroTPM(signer) }
 	nonce := []byte(strings.Repeat("n", 32))
 	pcr4 := "04" + strings.Repeat("00", 47)
 	expect := func() Expect {
@@ -137,7 +139,7 @@ func TestNitroTPMSim(t *testing.T) {
 		}
 		e := expect()
 		e.PCRs = nil
-		if r := Verify(ev, e); !r.OK() || !strings.Contains(strings.Join(checkTexts(r), "\n"), "operating system not pinned") {
+		if r := Verify(ev, e); !r.OK() || !strings.Contains(strings.Join(checkTexts(r), "\n"), "the VM's operating system is as it says: not pinned here: --pcr 4=HEX") {
 			t.Errorf("without a pinned PCR: %q", checkTexts(r))
 		}
 	})

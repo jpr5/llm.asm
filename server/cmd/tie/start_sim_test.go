@@ -122,7 +122,7 @@ func TestStartToTheEnd(t *testing.T) {
 		return d
 	}
 	defer func() { d.Close() }()
-	t.Setenv("TIE_TOKEN", "of another server")
+	t.Setenv("TIE_API_KEY", "of another server")
 
 	// on Google Cloud: the simulator's evidence names no machine, as Azure's does
 	args := w.own("google", "--yes", "--account", "test-project", "--name", "tie-f", "--server-sha256", sha("server"), "--ask", `What is "it"?`)
@@ -175,12 +175,12 @@ func TestStartToTheEnd(t *testing.T) {
 	// question is not even asked
 	n := len(asked)
 	s.ServerSHA256 = sha("another")
-	save(s)
+	saveServer(s)
 	if ok, out, _ := w.run(verifyF, ""); ok || !strings.Contains(out, "FAIL measured server") || len(asked) != n {
 		t.Errorf("another server program: %v\n%s", ok, out)
 	}
 	s.ServerSHA256 = sha("server")
-	save(s)
+	saveServer(s)
 
 	// Somebody on the way, with the connection's key (cl.peer) and a genuine machine of
 	// their own that measures the very same files. They get neither the question nor the token.

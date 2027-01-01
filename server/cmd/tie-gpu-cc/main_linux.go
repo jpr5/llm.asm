@@ -6,7 +6,7 @@
 // its keys. One file: the engine is inside, so what the server measures of its
 // engine is all of it.
 //
-//	ENGINE_PATH=/tie-gpu-cc tie-server ...
+//	TIE_ENGINE_PATH=/tie-gpu-cc tie-server ...
 //
 // It never computes on the CPU. When the card does not start, stops answering
 // or refuses a message, it ends with status 78 and says why.

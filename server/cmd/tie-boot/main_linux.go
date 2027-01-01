@@ -387,7 +387,7 @@ func readSettings() (settings, error) {
 		r.Body.Close()
 		switch {
 		case r.StatusCode == http.StatusNotFound:
-			return settings{}, errors.New("the instance has no user data: --metadata-from-file user-data=FILE with a line TIE_TOKEN=...")
+			return settings{}, errors.New("the instance has no user data: --metadata-from-file user-data=FILE with a line TIE_API_KEY=...")
 		case r.StatusCode != http.StatusOK || err != nil:
 			last = fmt.Errorf("%s %v", r.Status, err)
 			continue

@@ -103,10 +103,10 @@ class Kit:
         if m:
             head, tail = self.f[m["layer"] + ".head"], self.f[m["layer"] + ".tail"]
             h, own = hashlib.sha256(head), hashlib.sha256()
-            with open(model, "rb") as f:            # all of it, before the first byte goes out
-                for b in iter(lambda: f.read(PIECE), b""):
-                    h.update(b)
-                    own.update(b)
+            f = open(model, "rb")                   # all of it, before the first byte goes out; and what goes out is this very file
+            for b in iter(lambda: f.read(PIECE), b""):
+                h.update(b)
+                own.update(b)
             h.update(tail)
             if own.hexdigest() != m["sha256"]:
                 die("%s is not the image's model" % model)
@@ -115,18 +115,18 @@ class Kit:
         label = (self.config["config"].get("Labels") or {}).get("org.opencontainers.image.ref.name", "image")
         manifest = [{"Config": self.k["image"] + ".json", "RepoTags": ["localhost/tie-kit:" + label], "Layers": self.k["layers"]}]
         with tarfile.open(fileobj=out, mode="w|") as t:
-            def add(name, size, f):
+            def add(name, size, data):
                 i = tarfile.TarInfo(name)
                 i.size = size
-                t.addfile(i, f)
+                t.addfile(i, data)
             for name, data in ((self.k["image"] + ".json", self.f["config.json"]), ("manifest.json", json.dumps(manifest).encode())):
                 add(name, len(data), io.BytesIO(data))
             for n in self.k["layers"]:
                 if not m or n != m["layer"]:
                     add(n, len(self.f[n]), io.BytesIO(self.f[n]))
                     continue
-                with open(model, "rb") as f:
-                    add(n, len(head) + m["bytes"] + len(tail), Chain(io.BytesIO(head), f, io.BytesIO(tail)))
+                f.seek(0)
+                add(n, len(head) + m["bytes"] + len(tail), Chain(io.BytesIO(head), f, io.BytesIO(tail)))
 
 
 class Chain:

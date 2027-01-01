@@ -56,6 +56,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -132,7 +133,10 @@ def write_kld_header(f, n_ctx, n_vocab, tokens):
 # ------------------------------------------------------------ this engine
 def engine_logits(binp, run, gguf, ids, threads=None, ctx=None, tmpdir=None, extra=()):
     """The engine's logits at every position of ids -> float32 [len(ids), vocab]."""
-    path = os.path.join(tmpdir or "/tmp", "quality-%d.f32" % os.getpid())
+    if not tmpdir:                      # (a name that others know in a folder of everybody's could be a link of theirs)
+        with tempfile.TemporaryDirectory(prefix="quality-") as own:
+            return engine_logits(binp, run, gguf, ids, threads, ctx, own, extra)
+    path = os.path.join(tmpdir, "quality-%d.f32" % os.getpid())
     cmd = list(run) + [binp, "-m", gguf, "--raw", "--tokens", ",".join(str(int(t)) for t in ids), "-n", "1",
                        "-c", str(ctx or (len(ids) + 8)), "--dump-all-logits", path] + list(extra)
     if threads:

@@ -29,6 +29,7 @@ the host named and the data it sent, a store must have sent chunks that cover th
 import ctypes
 import mmap
 import os
+import pathlib
 import random
 import signal
 import struct
@@ -480,7 +481,7 @@ def main(argv):
             run_one(data)
         except Bad as e:
             keep = os.path.join(outdir, "crash-%d-%d" % (seed, runs))
-            open(keep, "wb").write(data)
+            pathlib.Path(keep).write_bytes(data)
             print("FAIL: %s\ninput saved in %s" % (e, keep), file=sys.stderr)
             return 1
         runs += 1

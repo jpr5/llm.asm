@@ -15,7 +15,7 @@ import numpy as np
 from export_weights import (
     ExportError, FLAG_FP16_SCALES, FLAG_Q4_EMBED, FLAG_Q4_LAYERS, FLAG_QK_NORM, FLAG_TIED_EMB, HEADER_SIZE,
     HT_MASK, MAGIC, MAX_K, MAX_LAYERS, TOK_THINK_END, VERSION_V2, VERSION_V4, asmbin_size,
-    atomic_output, bytes_to_unicode, pack_tokenizer_blob, pad64, qwen3_projection_shapes,
+    atomic_output, bytes_to_unicode, pack_tokenizer_blob, pad64, positive_float32, qwen3_projection_shapes,
 )
 
 GGUF_STRING = 8
@@ -25,6 +25,7 @@ GGUF_SCALARS = {i: struct.Struct("<" + fmt) for i, fmt in
 GGML_F32 = 0
 FLAG_Q1 = 64  # HDR_FLAG_Q1 in shared/constants.inc
 READ_CHUNK = 8 << 20
+MAX_ITEMS = 1 << 24  # of an array in the metadata: each becomes a Python object (a vocabulary's merges are 300,000)
 REQUIRED_TOKENS = {
     198: "Ċ", 271: "ĊĊ", 872: "user", 77091: "assistant",
     151643: "<|endoftext|>", 151644: "<|im_start|>", 151645: "<|im_end|>",
@@ -113,6 +114,8 @@ class GGUFReader:
             return self.string()
         if kind == GGUF_ARRAY:
             elem, count = self.unpack("IQ")
+            if count > MAX_ITEMS:
+                raise ExportError(f"GGUF array of {count} items, more than {MAX_ITEMS}")
             if elem == GGUF_STRING:
                 if count * 8 > self.size - self.file.tell():
                     raise ExportError("GGUF string array extends past end of file")
@@ -143,18 +146,6 @@ def uniform_head_count(gguf, key, layers, default=None):
             or any(type(count) is not int or count != counts[0] for count in counts)):
         raise ExportError(f"{key}: expected {layers} identical integer head counts")
     return counts[0]
-
-
-def positive_float32(value, key):
-    # GGUF also permits F64 metadata. Validate the value the F32 header
-    # actually stores, including overflow and a positive value rounded to zero.
-    try:
-        value, = struct.unpack("<f", struct.pack("<f", value))
-    except OverflowError:
-        value = math.inf
-    if not math.isfinite(value) or value <= 0:
-        raise ExportError(f"{key} must be finite and positive in the .asmbin float32 header")
-    return value
 
 
 def qwen3_config(gguf, max_seq_len, *, unscaled_rope=False):
@@ -512,6 +503,10 @@ def main():
         import_model(args.gguf, args.out, args.max_seq_len, unscaled_rope=args.unscaled_rope)
     except (ExportError, OSError, UnicodeError, OverflowError) as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    except (LookupError, TypeError, ValueError, AttributeError, ArithmeticError, struct.error, MemoryError) as e:
+        # a key of another kind than it has to be: somebody else made the file
+        print(f"error: {args.gguf}: not a model that can be converted: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
         return 2
     return 0
 

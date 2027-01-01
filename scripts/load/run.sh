@@ -29,11 +29,12 @@ start_server() { # $1 binary, $2 cpus, $3 port, rest: env assignments
 	if curl -s -o /dev/null 127.0.0.1:$port/healthz 2>/dev/null; then
 		echo "port $port still answers: refusing to start a second server" >&2; exit 1
 	fi
-	env "$@" NO_API_KEY=1 LISTEN=127.0.0.1:$port ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json \
+	env "$@" TIE_NO_API_KEY=1 TIE_LISTEN=127.0.0.1:$port TIE_ENGINE_PATH="$ENGINE" TIE_MODEL_PATH="$MODEL" TIE_LOG_FORMAT=json \
 		taskset -c "$cpus" "$bin" > "$OUT/server-$port.log" 2>&1 &
 	SPID=$!
 	local t0; t0=$(date +%s.%N)
-	for i in $(seq 1 600); do
+	local end; end=$(($(date +%s) + 120))
+	while [ "$(date +%s)" -lt $end ]; do
 		curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:$port/readyz 2>/dev/null | grep -q 200 && break
 		kill -0 "$SPID" 2>/dev/null || { echo "server on port $port exited; log:" >&2; tail -5 "$OUT/server-$port.log" >&2; exit 1; }
 		sleep 0.2
@@ -140,7 +141,7 @@ md ""
 stop_server
 
 say "queue 64"
-start_server "$SERVER_NEW" 0-3 8080 QUEUE_SIZE=64
+start_server "$SERVER_NEW" 0-3 8080 TIE_QUEUE_SIZE=64
 md "## Queue 64 instead of 4"
 md ""
 md '```'
@@ -152,8 +153,8 @@ stop_server
 say "two engines"
 md "## Two engines with 2 CPUs each instead of one with 4 (chat, max_tokens 64)"
 md ""
-start_server "$SERVER_NEW" 0-1 8080 THREADS=2; P1=$SPID
-start_server "$SERVER_NEW" 2-3 8081 THREADS=2; P2=$SPID
+start_server "$SERVER_NEW" 0-1 8080 TIE_THREADS=2; P1=$SPID
+start_server "$SERVER_NEW" 2-3 8081 TIE_THREADS=2; P2=$SPID
 md '```'
 for c in 1 2 4 8 16; do
 	h=$(( (c + 1) / 2 )); [ $c -eq 1 ] && h=1

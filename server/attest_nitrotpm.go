@@ -13,7 +13,7 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
-// openNitroTPM: the NitroTPM of an AWS instance. ATTEST_TPM names the
+// openNitroTPM: the NitroTPM of an AWS instance. TIE_ATTEST_TPM names the
 // kernel's resource manager (/dev/tpmrm0); before Linux 6.3 that does not
 // carry AWS's vendor command, which then goes to the device itself
 // (/dev/tpm0), if the server may open it.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,9 +34,9 @@ type Queue struct {
 	slots    int
 	capacity func() int // nil: slots
 	max      int
-	waiters  list.List // of *waiter, oldest first
-	clients  map[string]*share
-	turn     uint64 // of the request that ran last
+	waiters  list.List         // of *waiter, oldest first
+	clients  map[string]*share // each level of a client's name (fair.go)
+	turn     uint64            // of the request that ran last
 
 	runs  []*running
 	each  float64 // seconds that a request has the engine: the recent ones count more
@@ -52,10 +53,12 @@ type running struct {
 	stopped bool
 }
 
-// share is what one client has in the queue.
+// share is what one client has in the queue, or all those behind one proxy (fair.go).
 type share struct {
 	running, waiting int
-	turn             uint64 // of its next request: a client that comes back doesn't pass those that waited
+	turn             uint64  // of its next request: a client that comes back doesn't pass those that waited
+	last             *uint64 // the turn of the request that ran last among those that it takes turns with
+	within           uint64  // that, among those behind it
 }
 
 type waiter struct {
@@ -96,7 +99,7 @@ func (q *Queue) AcquireFor(ctx context.Context, who string) (func(), error) {
 func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) (func(), error) {
 	q.mu.Lock()
 	if q.busy < q.limit() && q.waiters.Len() == 0 {
-		q.run(q.share(who))
+		q.run(who)
 		q.mu.Unlock()
 		return q.start(ctx, who), nil
 	}
@@ -114,7 +117,7 @@ func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) 
 	}
 	w := &waiter{ch: make(chan struct{}), who: who}
 	e := q.waiters.PushBack(w)
-	q.share(who).waiting++
+	q.each1(who, func(s *share) { s.waiting++ })
 	q.mu.Unlock()
 	var signs *time.Timer
 	var tick <-chan time.Time
@@ -157,26 +160,41 @@ func (q *Queue) AcquireSign(ctx context.Context, who string, sign func() error) 
 	return nil, gone
 }
 
-// share is the client's, made when it has none; q.mu held.
-func (q *Queue) share(who string) *share {
-	s := q.clients[who]
-	if s == nil {
-		s = &share{}
-		q.clients[who] = s
+// each1 calls f with the client's share and those that it is in, made when there are none; q.mu held.
+func (q *Queue) each1(who string, f func(*share)) {
+	last := &q.turn
+	for _, l := range levels(who) {
+		s := q.clients[l]
+		if s == nil {
+			s = &share{}
+			q.clients[l] = s
+		}
+		s.last = last
+		if s.running+s.waiting == 0 {
+			s.turn = max(s.turn, *last)
+		}
+		last = &s.within
+		f(s)
 	}
-	if s.running+s.waiting == 0 {
-		s.turn = max(s.turn, q.turn)
-	}
-	return s
 }
 
 // run counts one more running request of the client; q.mu held.
-func (q *Queue) run(s *share) {
+func (q *Queue) run(who string) {
 	q.busy++
-	s.running++
-	q.turn = max(q.turn, s.turn)
-	s.turn++
+	q.each1(who, func(s *share) {
+		s.running++
+		*s.last = max(*s.last, s.turn)
+		s.turn++
+	})
 	q.forget()
+}
+
+// has is what a level has in work; q.mu held.
+func (q *Queue) has(level string) int {
+	if s := q.clients[level]; s != nil {
+		return s.running + s.waiting
+	}
+	return 0
 }
 
 // forget drops clients that have nothing here and whose turn has come round; q.mu held. When
@@ -184,7 +202,7 @@ func (q *Queue) run(s *share) {
 func (q *Queue) forget() {
 	all := q.waiters.Len() == 0 || len(q.clients) > maxRemembered
 	for who, s := range q.clients {
-		if s.running+s.waiting == 0 && (all || s.turn <= q.turn) {
+		if s.running+s.waiting == 0 && (all || s.turn <= *s.last) {
 			delete(q.clients, who)
 		}
 	}
@@ -196,28 +214,23 @@ const maxRemembered = 1024
 func (q *Queue) leave(e *list.Element) *waiter {
 	w := q.waiters.Remove(e).(*waiter)
 	w.out = true
-	q.clients[w.who].waiting--
+	q.each1(w.who, func(s *share) { s.waiting-- })
 	return w
 }
 
 // makeRoom sends the newest waiting request of the client away that has the most in work,
 // if it has at least two more than who: then both are closer afterwards; q.mu held.
 func (q *Queue) makeRoom(who string) bool {
-	have := 0
-	if s := q.clients[who]; s != nil {
-		have = s.running + s.waiting
+	var line []*list.Element
+	var whos []string
+	for e := q.waiters.Front(); e != nil; e = e.Next() {
+		line, whos = append(line, e), append(whos, e.Value.(*waiter).who)
 	}
-	var victim *list.Element
-	most := have + 1
-	for e := q.waiters.Back(); e != nil; e = e.Prev() {
-		if s := q.clients[e.Value.(*waiter).who]; s.running+s.waiting > most {
-			victim, most = e, s.running+s.waiting
-		}
-	}
-	if victim == nil {
+	i := makesRoom(q.has, who, whos)
+	if i < 0 {
 		return false
 	}
-	w := q.leave(victim)
+	w := q.leave(line[i])
 	w.err = errOverShare
 	close(w.ch)
 	return true
@@ -225,20 +238,27 @@ func (q *Queue) makeRoom(who string) bool {
 
 // most: others are here, and none has more in work than who; q.mu held.
 func (q *Queue) most(who string) bool {
-	mine := q.clients[who]
-	if mine == nil {
-		return false
-	}
-	others := false
-	for c, s := range q.clients {
-		if n := s.running + s.waiting; c != who && n > 0 {
-			if n >= mine.running+mine.waiting {
-				return false
-			}
-			others = true
+	in := ""
+	for _, mine := range levels(who) {
+		if q.has(mine) == 0 {
+			return false
 		}
+		others := false
+		for c := range q.clients {
+			rest, beside := strings.CutPrefix(c, in)
+			if n := q.has(c); beside && c != mine && n > 0 && !strings.Contains(rest, within) {
+				if n >= q.has(mine) {
+					return false
+				}
+				others = true
+			}
+		}
+		if others {
+			return true
+		}
+		in = mine + within
 	}
-	return others
+	return false
 }
 
 // expected is how long the client's next request would wait, by the time that the last ones had the engine;
@@ -248,15 +268,23 @@ func (q *Queue) expected(who string) time.Duration {
 	if q.timed == 0 {
 		return 0
 	}
-	line := map[string]int{}
+	line, beside := counts{}, map[string]map[string]bool{} // of each level of who: those that it takes turns with
 	for e := q.waiters.Front(); e != nil; e = e.Next() {
-		line[e.Value.(*waiter).who]++
+		c := e.Value.(*waiter).who
+		line.add(c, 1)
+		if mine, his := parted(who, c); mine != his {
+			if beside[mine] == nil {
+				beside[mine] = map[string]bool{}
+			}
+			beside[mine][his] = true
+		}
 	}
-	mine := line[who] + 1
-	front := mine
-	for c, n := range line {
-		if c != who {
-			front += min(n, mine)
+	mine := levels(who)
+	front := line[who] + 1
+	for i := len(mine) - 1; i >= 0; i-- { // the last of its own, then what comes in between on each level further out
+		own := front
+		for c := range beside[mine[i]] {
+			front += min(line[c], own)
 		}
 	}
 	return time.Duration(q.each * float64(front) / float64(q.limit()) * float64(time.Second))
@@ -321,7 +349,8 @@ func (q *Queue) yield(who string) {
 		}
 	}
 	for e := q.waiters.Front(); e != nil; e = e.Next() {
-		if c := e.Value.(*waiter).who; q.clients[c].running == 0 {
+		if c := e.Value.(*waiter).who; q.clients[c].running == 0 && len(q.runs) > 0 {
+			c, _ = parted(c, q.runs[0].who) // (one for all that a proxy makes up)
 			waiting[c] = true
 		}
 	}
@@ -338,7 +367,7 @@ func (q *Queue) release(who string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.busy--
-	q.clients[who].running--
+	q.each1(who, func(s *share) { s.running-- })
 	q.grant()
 	q.forget()
 }
@@ -347,15 +376,14 @@ func (q *Queue) release(who string) {
 func (q *Queue) grant() {
 	for q.busy < q.limit() && q.waiters.Len() > 0 {
 		next := q.waiters.Front()
-		best := q.clients[next.Value.(*waiter).who]
 		for e := next.Next(); e != nil; e = e.Next() {
-			s := q.clients[e.Value.(*waiter).who]
-			if s.running < best.running || s.running == best.running && s.turn < best.turn {
-				next, best = e, s
+			a, b := parted(e.Value.(*waiter).who, next.Value.(*waiter).who)
+			if s, best := q.clients[a], q.clients[b]; s.running < best.running || s.running == best.running && s.turn < best.turn {
+				next = e
 			}
 		}
 		w := q.leave(next)
-		q.run(best)
+		q.run(w.who)
 		close(w.ch)
 	}
 }

@@ -60,7 +60,7 @@ func TestGoogleOwner(t *testing.T) {
 			t.Errorf("%q: %s", bad, got)
 		}
 	}
-	tdx := &attest.Evidence{Platform: &attest.Platform{Type: attest.PlatformTDX}}
+	tdx := &attest.Evidence{Platform: &attest.Platform{Type: attest.PlatformTDX}, Kind: attest.KindBareMetal}
 	for _, c := range []struct{ id, machine, status, want string }{
 		{id, want, "ok", "it names " + want},
 		{strings.Replace(id, "/4", "/5", 1), want, "FAIL", "it names " + want},
@@ -72,7 +72,14 @@ func TestGoogleOwner(t *testing.T) {
 		hasCheck(t, r, c.status, c.want)
 	}
 	ev, nonce := load(t, "gcp-tdx") // a real quote has the field
-	hasCheck(t, Verify(ev, Expect{Nonce: nonce, MachineID: id}), "FAIL", "it names ")
+	const word = "the machine's name is the host's word"
+	hasCheck(t, Verify(ev, Expect{Nonce: nonce, MachineID: id}), "FAIL", word)
+	// in a container it's no proof, also where it's the right name: each host can have it signed
+	r := Verify(ev, Expect{Nonce: nonce})
+	if r.machine != "" {
+		t.Errorf("a container's evidence names the machine %s", r.machine)
+	}
+	hasCheck(t, r, "info", "the host sets it")
 }
 
 // The secret that a machine was started with, on evidence that the hardware signs.

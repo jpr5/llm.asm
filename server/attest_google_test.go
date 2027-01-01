@@ -25,7 +25,7 @@ func TestAttestGoogleConfig(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := t.TempDir()
 	c.AttestEventLog = dir + "/log"
-	if _, err := startAttestation(c, log, nil); err == nil || !strings.Contains(err.Error(), "the boot log") || !strings.Contains(err.Error(), "--group-add 0") {
+	if _, err := startAttestation(c, log, nil); err == nil || !strings.Contains(err.Error(), "the boot log") || !strings.Contains(err.Error(), "-e TIE_ATTEST_EVENT_LOG=") {
 		t.Errorf("no boot log: %v", err)
 	}
 	os.WriteFile(c.AttestEventLog, []byte("x"), 0o644)

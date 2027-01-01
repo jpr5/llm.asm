@@ -214,7 +214,7 @@ do_build() {
 	install -m 755 "$ENGINE" "$r/engine"
 	echo "127.0.0.1 localhost" > "$r/etc/hosts"
 	for e in $SERVER_ENV; do
-		case $e in API_KEY=*|TIE_ATTEST=*|ATTEST_*|TLS_*|LISTEN=*|ENGINE_PATH=*|LD_*) die "SERVER_ENV: $e is not for the build to set" ;; ?*=*) echo "$e" ;; *) die "SERVER_ENV: $e" ;; esac
+		case $e in TIE_API_KEY=*|TIE_ATTEST=*|TIE_ATTEST_*|TIE_TLS_*|TIE_LISTEN=*|TIE_ENGINE_PATH=*|LD_*) die "SERVER_ENV: $e is not for the build to set" ;; ?*=*) printf '%s\n' "$e" ;; *) die "SERVER_ENV: $e" ;; esac
 	done > "$r/etc/tie/server.env"
 	if [ -n "$MODEL" ]; then
 		cp "$MODEL" "$r/model/model.${MODEL##*.}"

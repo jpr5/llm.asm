@@ -19,7 +19,7 @@ const (
 	// answerStep is what every answer has from the start, so that an ordinary one never
 	// fails for want of memory after the engine has worked on it.
 	answerStep = 64 << 10
-	// The whole, unless ANSWER_MEMORY says otherwise. The largest request for embeddings,
+	// The whole, unless TIE_ANSWER_MEMORY says otherwise. The largest request for embeddings,
 	// 2048 inputs of 4096 values, keeps 32 MiB; a chat of 8192 tokens with 20 alternatives
 	// each about 15 MiB.
 	defaultAnswerMemory = 256 << 20
@@ -34,7 +34,7 @@ var (
 
 var (
 	apiAnswerTooLarge = badRequest("", "answer_too_large",
-		"the answer needs more memory than one answer may have here (ANSWER_MEMORY): ask for less in one request")
+		"the answer needs more memory than one answer may have here (TIE_ANSWER_MEMORY): ask for less in one request")
 	apiAnswersFull = &apiError{http.StatusServiceUnavailable, "server_error", "server_busy", "",
 		"other answers are still being read by their clients; retry later"}
 )
@@ -52,12 +52,12 @@ type answerBudget struct {
 	mu                  sync.Mutex
 	total, each, client int64
 	held                int64
-	by                  map[string]int64
+	by                  counts
 }
 
 func newAnswerBudget(total int64) *answerBudget {
 	each := max(total/4, min(total, oneAnswerMemory))
-	return &answerBudget{total: total, each: each, client: max(total/2, each), by: map[string]int64{}}
+	return &answerBudget{total: total, each: each, client: max(total/2, each), by: counts{}}
 }
 
 // answer is one answer's part. used is what it keeps, held what is reserved for it.
@@ -82,16 +82,14 @@ func (b *answerBudget) open(who string) *answer {
 
 // room: n more bytes fit; b.mu held.
 func (b *answerBudget) room(who string, n int64) bool {
-	return b.held+n <= b.total && b.by[who]+n <= b.client
+	return b.held+n <= b.total && b.by.fits(who, n, b.client, b.total)
 }
 
 // hold changes what is reserved by n; a.b.mu held.
 func (a *answer) hold(n int64) {
 	a.held += n
 	a.b.held += n
-	if a.b.by[a.who] += n; a.b.by[a.who] == 0 {
-		delete(a.b.by, a.who)
-	}
+	a.b.by.add(a.who, n)
 }
 
 // reserve makes sure that n more bytes can be taken; a.b.mu held.

@@ -419,7 +419,9 @@ align 16
 %define Q40_PF 2304                     ; bytes ahead
 %endif
 
-q40_rows:
+; the frame of q40_rows, mxg_rows, q8g_rows and q5g_rows: in; from the first group's rows on, with a group's bytes in
+; [rsp + 16]; all groups in fours of items with the kind's Q40_G5; out
+%macro Q40_IN 0
     push    rbx
     push    rbp
     push    r12
@@ -440,18 +442,16 @@ q40_rows:
     mov     r14, rcx
     shr     r14, 5
     and     r14d, 3
-    lea     rax, [rcx + rcx*8]
-    mov     [rsp + 16], rax             ; 16 rows: 9 K bytes
+%endmacro
+%macro Q40_AT 0
     lea     rbp, [r8*4]
     shr     r8, 4
     imul    r8, rax
     add     rdi, r8
     shl     r9, 2
     mov     [rsp + 24], r9
-%if Q8V
-    cmp     dword [rel g_q8vnni], 0
-    je      .avx2
-    vpbroadcastb zmm31, [rel q40_c0f]
+%endmacro
+%macro Q40_GROUPS 0
 .g5:
     mov     rsi, [rsp]
     mov     rdx, [rsp + 8]
@@ -479,6 +479,30 @@ q40_rows:
     add     rbp, 64
     cmp     rbp, [rsp + 24]
     jb      .g5
+%endmacro
+%macro Q40_OUT 0
+.out:
+    vzeroupper
+    add     rsp, 40
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endmacro
+
+q40_rows:
+    Q40_IN
+    lea     rax, [rcx + rcx*8]
+    mov     [rsp + 16], rax             ; 16 rows: 9 K bytes
+    Q40_AT
+%if Q8V
+    cmp     dword [rel g_q8vnni], 0
+    je      .avx2
+    vpbroadcastb zmm31, [rel q40_c0f]
+    Q40_GROUPS
     jmp     .out
 .avx2:
 %endif
@@ -503,229 +527,49 @@ q40_rows:
     add     rbp, 64
     cmp     rbp, [rsp + 24]
     jb      .g2
-.out:
-    vzeroupper
-    add     rsp, 40
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
+    Q40_OUT
 
 %if Q8V
 ; mxg_rows(rdi = W, rsi = items, rdx = items, rcx = K, r8 = r0, r9 = r1): as
 ; q40_rows
 Q40_KIND 1
 mxg_rows:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 40
-    test    rdx, rdx
-    jz      .out
-    cmp     r8, r9
-    jae     .out
-    mov     [rsp], rsi
-    mov     [rsp + 8], rdx
-    mov     r13, rcx
-    shr     r13, 7
-    mov     r14, rcx
-    shr     r14, 5
-    and     r14d, 3
+    Q40_IN
     mov     rax, rcx
     shr     rax, 1
     lea     rax, [rax + rcx*8]
     mov     [rsp + 16], rax             ; 16 rows: 8.5 K bytes
-    lea     rbp, [r8*4]
-    shr     r8, 4
-    imul    r8, rax
-    add     rdi, r8
-    shl     r9, 2
-    mov     [rsp + 24], r9
+    Q40_AT
     vpbroadcastb zmm31, [rel q40_c0f]
     vbroadcasti32x4 zmm30, [rel mxg_v12]
     vpbroadcastd zmm29, [rel mxg_one]
     vpbroadcastd zmm28, [rel mxg_2m128]
-.g5:
-    mov     rsi, [rsp]
-    mov     rdx, [rsp + 8]
-.i4:
-    cmp     rdx, 4
-    jb      .i3
-    Q40_G5  4
-    add     rsi, 64
-    sub     rdx, 4
-    jnz     .i4
-    jmp     .n5
-.i3:
-    cmp     edx, 2
-    jb      .i1
-    je      .i2
-    Q40_G5  3
-    jmp     .n5
-.i2:
-    Q40_G5  2
-    jmp     .n5
-.i1:
-    Q40_G5  1
-.n5:
-    add     rdi, [rsp + 16]
-    add     rbp, 64
-    cmp     rbp, [rsp + 24]
-    jb      .g5
-.out:
-    vzeroupper
-    add     rsp, 40
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
+    Q40_GROUPS
+    Q40_OUT
 ; q8g_rows(rdi = W, rsi = items, rdx = items, rcx = K, r8 = r0, r9 = r1): as
 ; q40_rows
 Q40_KIND 2
 q8g_rows:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 40
-    test    rdx, rdx
-    jz      .out
-    cmp     r8, r9
-    jae     .out
-    mov     [rsp], rsi
-    mov     [rsp + 8], rdx
-    mov     r13, rcx
-    shr     r13, 7
-    mov     r14, rcx
-    shr     r14, 5
-    and     r14d, 3
+    Q40_IN
     mov     rax, rcx
     shl     rax, 4
     add     rax, rcx
     mov     [rsp + 16], rax             ; 16 rows: 17 K bytes
-    lea     rbp, [r8*4]
-    shr     r8, 4
-    imul    r8, rax
-    add     rdi, r8
-    shl     r9, 2
-    mov     [rsp + 24], r9
-.g5:
-    mov     rsi, [rsp]
-    mov     rdx, [rsp + 8]
-.i4:
-    cmp     rdx, 4
-    jb      .i3
-    Q40_G5  4
-    add     rsi, 64
-    sub     rdx, 4
-    jnz     .i4
-    jmp     .n5
-.i3:
-    cmp     edx, 2
-    jb      .i1
-    je      .i2
-    Q40_G5  3
-    jmp     .n5
-.i2:
-    Q40_G5  2
-    jmp     .n5
-.i1:
-    Q40_G5  1
-.n5:
-    add     rdi, [rsp + 16]
-    add     rbp, 64
-    cmp     rbp, [rsp + 24]
-    jb      .g5
-.out:
-    vzeroupper
-    add     rsp, 40
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
+    Q40_AT
+    Q40_GROUPS
+    Q40_OUT
 ; q5g_rows(rdi = W, rsi = items, rdx = items, rcx = K, r8 = r0, r9 = r1): as
 ; q40_rows
 Q40_KIND 4
 q5g_rows:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 40
-    test    rdx, rdx
-    jz      .out
-    cmp     r8, r9
-    jae     .out
-    mov     [rsp], rsi
-    mov     [rsp + 8], rdx
-    mov     r13, rcx
-    shr     r13, 7
-    mov     r14, rcx
-    shr     r14, 5
-    and     r14d, 3
+    Q40_IN
     imul    rax, rcx, 11
     mov     [rsp + 16], rax             ; 16 rows: 11 K bytes
-    lea     rbp, [r8*4]
-    shr     r8, 4
-    imul    r8, rax
-    add     rdi, r8
-    shl     r9, 2
-    mov     [rsp + 24], r9
+    Q40_AT
     vpbroadcastb zmm31, [rel q40_c0f]
     vpbroadcastb zmm30, [rel q5g_c10]
-.g5:
-    mov     rsi, [rsp]
-    mov     rdx, [rsp + 8]
-.i4:
-    cmp     rdx, 4
-    jb      .i3
-    Q40_G5  4
-    add     rsi, 64
-    sub     rdx, 4
-    jnz     .i4
-    jmp     .n5
-.i3:
-    cmp     edx, 2
-    jb      .i1
-    je      .i2
-    Q40_G5  3
-    jmp     .n5
-.i2:
-    Q40_G5  2
-    jmp     .n5
-.i1:
-    Q40_G5  1
-.n5:
-    add     rdi, [rsp + 16]
-    add     rbp, 64
-    cmp     rbp, [rsp + 24]
-    jb      .g5
-.out:
-    vzeroupper
-    add     rsp, 40
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
+    Q40_GROUPS
+    Q40_OUT
 Q40_KIND 0
 section .rodata
 align 16

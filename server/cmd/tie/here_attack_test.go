@@ -46,7 +46,7 @@ func TestNothingRunsFromHere(t *testing.T) {
 	} {
 		for _, path := range []string{"/usr/bin:/bin", ".:/usr/bin:/bin", ":/usr/bin:/bin"} {
 			x := exec.Command(self, c.args...)
-			x.Dir, x.Env = dir, append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_ENGINE=", "PATH="+path)
+			x.Dir, x.Env = dir, append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_ENGINE_PATH=", "PATH="+path)
 			out, err := x.CombinedOutput()
 			if b, e := os.ReadFile(ran); e == nil {
 				t.Errorf("PATH=%s tie %s ran %s\n%s", path, c.args[0], b, out)

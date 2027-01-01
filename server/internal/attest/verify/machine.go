@@ -12,8 +12,9 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
-// GoogleOwner is MR_OWNER of a TD quote on Google Cloud, where Google has the
-// hardware sign which VM it is. id is PROJECTNUMBER/ZONE/INSTANCEID.
+// GoogleOwner is MR_OWNER of a TD quote on Google Cloud, where Google's host has
+// the hardware sign which VM it is. Another host can have it sign the same, so it
+// counts with the no-OS image only (verifyTDQuote). id is PROJECTNUMBER/ZONE/INSTANCEID.
 func GoogleOwner(id string) (string, error) {
 	p := strings.Split(id, "/")
 	digits := func(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
@@ -40,6 +41,8 @@ func checkMachine(r *Result, ev *attest.Evidence, exp Expect) {
 			r.add(false, "%s: %v", what, err)
 		case r.machine == "" && !r.OK():
 			r.add(false, "%s: not looked at, since a check above failed", what)
+		case r.machine == "" && platform == attest.PlatformTDX && ev.Kind != attest.KindBareMetal:
+			r.add(false, "%s: a container's evidence doesn't show that.  The field with the machine's name is the host's word, and the host may be somebody else's (--machine-secret shows it)", what)
 		case r.machine == "":
 			r.add(false, "%s: nothing signed in it names one", what)
 		default:

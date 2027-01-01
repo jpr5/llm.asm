@@ -60,15 +60,28 @@ TIE's server with this driver behind it, for Azure's V710 machines.  It serves
 the same API as every other TIE container.  Releases later than v0.8.6 have it
 ready-made with Qwen3-4B Q4_K_M, signed, as
 `ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION`.  v0.8.6 itself doesn't:
-until a newer release is out, and for the other two models, build it.
+until a newer release is out, and for the other models, build it.
 
 **Which machine.**  Standard_NV24ads_V710_v5, which has a whole V710.  The smaller
 sizes share one card between machines, and long prompts can be cut off there
 ([why](#running-on-a-shared-vf)).
 
-**Which models.**  Qwen3-4B as Q4_K_M or Q8_0, and Qwen3-8B as Q4_K_M: the files
-that have run on a card.  A fine-tune of one of them in the same format works too.
-With any other file the container stops and says so.
+**Which models.**  Qwen3 as Q4_K_M or Q8_0, and Qwen3.5, 3.6 and 3.8 as Q4_K_M, dense or with experts.
+These files have run on a card:
+
+- Qwen3-4B as Q4_K_M or Q8_0, and Qwen3-8B as Q4_K_M
+- Qwen3.5-4B as Q4_K_M, and Ornith 1.5 9B as Q4_K_M
+- Qwen3.6-35B-A3B as UD-Q4_K_M, out of Unsloth's `Qwen3.6-35B-A3B-MTP-GGUF` (the file without the
+  guessing layer starts too)
+
+Other sizes without experts start too: a test runs files of many shapes and looks at every memory access of every
+launch (`make test-amd-left`), but no card has run them.  Mixtures of experts start in Qwen3.6-35B-A3B's size alone,
+fine-tunes included.  With a file of another kind, or one that asks for something the card's programs don't have, the
+container stops and says so.
+
+**The model's own guesses.**  Ornith's file and Qwen3.6's have a layer that guesses the next
+tokens ([what it is](USAGE.md#the-models-own-guessing-layer)).  The container uses it in each text for as long as it
+pays; `-e TIE_DRAFT=0` leaves it out.  The answers stay the same, and most come sooner ([how much](#qwen35-on-the-v710)).
 
 **Which mode.**  Fast mode, unless you give `-e TIE_EXACT=1`: then the answers are
 the CPU engines' byte for byte, and the receipts replay on a CPU and the other way
@@ -77,7 +90,7 @@ round ([what was compared](GPU-OPS.md#tie-exact02-on-the-cards)).
 Build the image if you need to, on x86-64 Linux with nasm, binutils, make, python3, git, curl and Docker:
 
 ```sh
-WEIGHTS=Qwen3-4B-Q4_K_M.gguf MODEL_NAME=qwen3-4b sh scripts/gpu/container.sh amd-v710 IMAGE
+WEIGHTS=Qwen3-4B-Q4_K_M.gguf TIE_MODEL_NAME=qwen3-4b sh scripts/gpu/container.sh amd-v710 IMAGE
 ```
 
 `tie build ... --form container --gpu amd-v710` adds the licences and the
@@ -93,13 +106,13 @@ sh scripts/gpu/v710-host.sh
 Run it:
 
 ```sh
-export API_KEY=$(openssl rand -hex 32)     # the bearer token
-docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
+export TIE_API_KEY=$(openssl rand -hex 32)     # the bearer token
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e TIE_API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
   --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
   --mount type=bind,source=/sys/bus/pci/devices/0002:00:00.0/resource0_wc,target=/bar0 IMAGE
 ```
 
-It answers on this machine only.  For others to reach it, give it a certificate (`TLS_CERT`, `TLS_KEY`:
+It answers on this machine only.  For others to reach it, give it a certificate (`TIE_TLS_CERT`, `TIE_TLS_KEY`:
 [server/README.md](../server/README.md#tls)) and use `-p 8443:8080`: over plain HTTP the token can be read on the way.
 
 `IMAGE` is the one you built, or a release's.  With the newest release, from a
@@ -123,8 +136,10 @@ What the container's log says when it stops or doesn't start:
 |---|---|
 | `this host does not let the card load AMD's firmware` | nothing on this machine helps: get another one ([more](#when-the-host-refuses-the-firmware)) |
 | `cannot open /dev/vfio/vfio`, or the group | run `v710-host.sh`, and give the container both devices |
+| `waiting for the card's host` | nothing: the engine goes on as soon as the host hands the card over |
+| `hasn't handed the card over in` | the server starts another engine, which waits again; if that gets no answer either, stop the machine and start it again |
 | `another program has the card` | stop the other container: a card serves one |
-| `this file is another` | use one of the three models above |
+| `this file is another` | use one of the models above |
 | `no answer from the GPU in time`, `the host has reset the GPU` | the request fails, and the server resets the card and starts the engine again |
 
 **AMD's firmware is in the image**, in `/firmware`: five files from linux-firmware,
@@ -149,10 +164,32 @@ requests each in fast mode.
 - The first machine's host refused the firmware, the second took it.
 - Once, after 60 starts of the driver in 13 minutes, the host took 30 s to hand
   the card over.  The engine asks again by itself.
+- On December 31, 2026 the engine was killed 16 times, eight in each mode: while it
+  started, read a prompt, wrote, or waited.  Each of the 16 starts after that gave the same
+  first answers as before.  Eleven were ready within 4 s, five after 47 to 62 s, since the
+  host took so long to hand the card over; earlier that day it once took about 5 minutes.
+  An engine that starts waits up to 10 minutes for the host, says so in the log each minute,
+  and until it is ready `/readyz` and every request get 503.
 - Not run: the smaller sizes, more than one card, Kubernetes, days of service.
-- The kernels have changed since that run.  They wait for a reciprocal or a square
-  root before they use it, as LLVM does for this card.  That version has run on
-  the emulator only.
+
+<a id="qwen35-on-the-v710"></a>
+**Qwen3.5 and its mixtures, December 31, 2026**, on the same size of machine: the container's engine, one request at a time.  In exact mode each
+answer had the CPU engine's tokens: five kinds of text of 160 tokens (the mixture: 100), and one after a prompt of 3,024.  Qwen3.5-4B gave its five recorded answers
+through the server.  With the model's own guesses the tokens were the same as without, in both modes.  Tokens written a second:
+
+| File | Exact | with guesses | Fast | with guesses |
+|---|---|---|---|---|
+| Qwen3.5-4B Q4_K_M | 86 to 87 | no layer in the file | 92 to 93 | no layer in the file |
+| Ornith 1.5 9B Q4_K_M | 55 | 54 to 65 | 60 | 60 to 74 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 81 | 89 to 106 | 98 to 99 | 112 to 131 |
+
+The lower numbers with guesses are a story's, the higher ones JSON's.  The prompt of 3,024 tokens took 1.5 s on the 4B, 2.3 s on the 9B and 2.0 s on the
+mixture in fast mode, and 2.3, 3.6 and 2.8 s in exact mode.
+- The kernels have changed since the first run.  They wait for a reciprocal or a square
+  root before they use it, as LLVM does for this card.  That version ran on the card on
+  December 31, 2026 with Qwen3-4B Q4_K_M: the five recorded answers in exact mode, and a
+  receipt that replays on the CPU.  So did answers with a schema,
+  `logprobs` and `logit_bias` ([STRUCTURED.md](STRUCTURED.md)).
 
 `make test-gpu-v710` checks all of this that can be checked without a card
 (`V710_OPTS="--emulate --images"`: also the program and the container on the

@@ -6,13 +6,15 @@
 #
 # fetch  the pinned llama.cpp release (git tag checked against its commit) and
 #        the pinned GGUF files (sha256 checked), from scripts/bench/pins.tsv
-# build  TIE from this tree (make inference) and llama.cpp (llama-bench,
-#        llama-completion; -DGGML_NATIVE=ON -DGGML_OPENMP=OFF)
+# build  TIE from this tree (make inference) and llama.cpp in every way that
+#        may be its fastest on this CPU (machine.py, by best.py)
 # run    for each model, each thread count and each round: TIE, llama.cpp,
 #        and TIE again (the A/A control: the same binary twice tells how
 #        much the machine itself moves). Prompt reading on the prompt in
 #        prompt.txt and llama-bench -p with the same token count; decode
-#        writing NGEN tokens. Both engines run with the same -t.
+#        writing NGEN tokens. Both engines run with the same -t; llama.cpp
+#        in each of its builds, with flash attention off and on, and the
+#        fastest counts, for prompt and decode by itself.
 #
 # Settings (environment):
 #   MODELS    names from pins.tsv (default "qwen3-0.6b-q8_0 qwen3-1.7b-q8_0")
@@ -26,7 +28,7 @@
 #   MACHINE   label for the table (default: the CPU model name)
 #   WORK      downloads and builds (default build/reproduce)
 #   OUT       results (default WORK/out/<UTC time>)
-#   JOBS      build jobs (default: CPUs online)
+#   JOBS      jobs of TIE's build (default: CPUs online)
 #
 # Output: OUT/summary.md (the table, in the format of docs/BENCHMARKS.md),
 # OUT/runs.csv (every run), OUT/logs/. Exit status 1 if a run failed or
@@ -48,19 +50,12 @@ LLAMA_ARGS=${LLAMA_ARGS:-}
 WORK=${WORK:-$REPO/build/reproduce}
 OUT=${OUT:-$WORK/out/$(date -u +%Y%m%dT%H%M%SZ)}
 JOBS=${JOBS:-$NCPU}
-HF=${HF_ENDPOINT:-https://huggingface.co}
 DECODE_PROMPT="Write a detailed explanation of how a CPU cache works, with examples."   # long answer: no early end of text
 TIE=$REPO/build/asm-llm
-LLAMA=$WORK/llama.cpp
-LBENCH=$LLAMA/build/bin/llama-bench
-LCOMP=$LLAMA/build/bin/llama-completion
+BEST="python3 $HERE/best.py"
 
 die() { echo "reproduce: $*" >&2; exit 1; }
 say() { echo "[$(date +%H:%M:%S)] $*"; }
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-    else shasum -a 256 "$1" | cut -d' ' -f1; fi
-}
 pin() { awk -F'\t' -v n="$1" '$1 == n { print; exit }' "$PINS"; }
 need() {
     miss=
@@ -71,47 +66,25 @@ case $ROUNDS in ''|*[!0-9]*|0) die "ROUNDS must be a positive integer";; esac
 case $NGEN in ''|*[!0-9]*|0) die "NGEN must be a positive integer";; esac
 [ "$(uname -s)" = Linux ] || die "runs on Linux (the engine is a Linux binary); on a Mac use a Linux VM or container"
 
-BUILD_TOOLS="make cmake cc c++ git"
+BUILD_TOOLS="make cmake cc c++ git python3"
 [ "$(uname -m)" != x86_64 ] || BUILD_TOOLS="$BUILD_TOOLS nasm"
 
 fetch() {
-    need git curl
-    set -- $(pin llama.cpp)
-    tag=$2 commit=$3
-    if [ ! -d "$LLAMA/.git" ]; then
-        say "llama.cpp $tag"
-        git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" https://github.com/ggml-org/llama.cpp "$LLAMA" || die "git clone failed"
-    fi
-    got=$(git -C "$LLAMA" rev-parse HEAD)
-    [ "$got" = "$commit" ] || die "llama.cpp in $LLAMA is at $got, the pin is $tag = $commit (remove $LLAMA to fetch it again)"
-    mkdir -p "$WORK/models"
-    for m in $MODELS; do
-        line=$(pin "$m"); [ -n "$line" ] || die "no model $m in $PINS"
-        set -- $line
-        repo=$2 rev=$3 file=$4 size=$5 sum=$6 dest=$WORK/models/$4
-        if [ -f "$dest" ] && [ "$(wc -c < "$dest" | tr -d ' ')" = "$size" ] && [ "$(sha256_of "$dest")" = "$sum" ]; then
-            say "$file: present, sha256 ok"; continue
-        fi
-        say "$file: downloading $(awk -v b="$size" 'BEGIN { printf "%.0f MB", b / 1e6 }') from $repo at ${rev%"${rev#????????}"}"
-        curl -fL --retry 5 --retry-delay 5 -C - -o "$dest.part" "$HF/$repo/resolve/$rev/$file" || die "download of $file failed"
-        got=$(sha256_of "$dest.part")
-        [ "$got" = "$sum" ] || { rm -f "$dest.part"; die "$file: sha256 $got, expected $sum"; }
-        mv "$dest.part" "$dest"
-        say "$file: sha256 ok"
-    done
+    need python3 curl
+    $BEST fetch --work "$WORK" $MODELS || die "a model file could not be fetched"
 }
 
 build() {
     need $BUILD_TOOLS
     say "TIE: make inference"
     (cd "$REPO" && make -j"$JOBS" inference > "$WORK/build-tie.log" 2>&1) || die "TIE build failed, see $WORK/build-tie.log"
-    [ -d "$LLAMA/.git" ] || die "llama.cpp not fetched (run: $0 fetch)"
-    say "llama.cpp: cmake (GGML_NATIVE=ON, GGML_OPENMP=OFF)"
-    { cmake -S "$LLAMA" -B "$LLAMA/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_OPENMP=OFF \
-          -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF &&
-      cmake --build "$LLAMA/build" -j"$JOBS" --target llama-bench llama-completion; } > "$WORK/build-llama.log" 2>&1 ||
-        die "llama.cpp build failed, see $WORK/build-llama.log"
+    say "llama.cpp: every build that may be the fastest here"
+    $BEST build --work "$WORK" --also llama-completion || die "llama.cpp could not be fetched"
+    [ -n "$(builds)" ] || die "llama.cpp build failed, see $WORK/build-*.log"
 }
+
+# llama.cpp's builds of the pinned release that are there
+builds() { set -- $(pin llama.cpp); for b in "$WORK"/llama/*"@$2"; do [ ! -x "$b/bin/llama-bench" ] || echo "$b"; done; }
 
 mode_flags() {
     case $MODE in
@@ -119,16 +92,7 @@ mode_flags() {
         server) ;;
         *) die "MODE must be server, exact, fast, fast-prompt or fast-native" ;;
     esac
-    case $(uname -m) in
-        aarch64|arm64) echo --fast; return ;;
-    esac
-    fl=$(awk -F': *' '/^flags/ { print " " $2 " "; exit }' /proc/cpuinfo)
-    for f in avx512f avx512dq avx512bw avx512vl avx512_vnni; do
-        case $fl in *" $f "*) ;; *) echo --exact; return ;; esac
-    done
-    case $fl in *" amx_int8 "*) case $fl in *" amx_tile "*) echo --fast-prompt; return ;; esac ;; esac
-    grep -q AuthenticAMD /proc/cpuinfo && { echo --fast-native; return; }
-    echo --exact
+    (cd "$HERE" && python3 -c 'import machine; print(machine.server_mode())') || die "python3 is needed"
 }
 
 cpu_model() {
@@ -148,31 +112,29 @@ tie_run() { # model threads prompt ngen logbase
         END { printf "%s %s %s %s %s\n", (pt == "" ? "NA" : pt), (dt == "" ? "NA" : dt), (pn == "" ? "NA" : pn), (gn == "" ? "NA" : gn), rc }' "$5.err"
 }
 
-# llama-bench -> "prompt_tps decode_tps rc"
+# llama-bench, each build, flash attention off and on -> "prompt_tps decode_tps rc build,fa_of_the_prompt build,fa_of_the_decode", the fastest of each
 llama_run() { # model threads ptok logbase
-    # shellcheck disable=SC2086
-    "$LBENCH" -m "$1" -ngl 0 -p "$3" -n "$NGEN" -r 1 -t "$2" -o csv $LLAMA_ARGS > "$4.csv" 2> "$4.err"
-    rc=$?
-    awk -v rc="$rc" '
-        function parse(line,   n, i, c, q, f) {
-            n = 0; f = ""; q = 0
-            for (i = 1; i <= length(line); i++) {
-                c = substr(line, i, 1)
-                if (c == "\"") q = !q
-                else if (c == "," && !q) { F[++n] = f; f = "" }
-                else f = f c
-            }
-            F[++n] = f; return n
-        }
-        { sub(/\r$/, "") }
-        !hdr { n = parse($0); for (i = 1; i <= n; i++) H[F[i]] = i; hdr = 1; next }
-        { parse($0); if (F[H["n_gen"]] + 0 == 0) pp = F[H["avg_ts"]]; else if (F[H["n_prompt"]] + 0 == 0) tg = F[H["avg_ts"]] }
-        END { printf "%s %s %s\n", (pp == "" ? "NA" : pp), (tg == "" ? "NA" : tg), rc }' "$4.csv"
+    for b in $(builds); do
+        # shellcheck disable=SC2086
+        "$b/bin/llama-bench" -m "$1" -ngl 0 -p "$3" -n "$NGEN" -r 1 -t "$2" -fa 0,1 -o jsonl $LLAMA_ARGS > "$4.$(basename "$b").jsonl" 2> "$4.$(basename "$b").err" || rm -f "$4.$(basename "$b").jsonl"
+    done
+    python3 - "$4" <<'EOF'
+import glob, json, sys
+top = {}
+for f in glob.glob(glob.escape(sys.argv[1]) + ".*.jsonl"):
+    for l in open(f):
+        if l.startswith("{"):
+            r = json.loads(l)
+            fa = r.get("flash_attn", r.get("flash_attn_type")) in (1, True, "1", "on", "enabled")
+            top.setdefault(r["n_gen"] == 0, []).append((r["avg_ts"], "%s/fa%d" % (f[len(sys.argv[1]) + 1:].split("@")[0], fa)))
+p, d = (max(top.get(k, [("NA", "-")]), key=lambda x: x[0]) for k in (True, False))
+print(p[0], d[0], int("NA" in (p[0], d[0])), p[1], d[1])
+EOF
 }
 
 run() {
     [ -x "$TIE" ] || die "no $TIE (run: $0 build)"
-    [ -x "$LBENCH" ] && [ -x "$LCOMP" ] || die "no llama.cpp binaries in $LLAMA/build/bin (run: $0 build)"
+    [ -n "$(builds)" ] || die "no llama.cpp in $WORK/llama (run: $0 build)"
     FLAGS=$(mode_flags)
     LONG=$(cat "$HERE/prompt.txt")
     SWEEP=
@@ -204,7 +166,7 @@ run() {
                     b=$OUT/logs/$m-$e-t$t-r$r
                     if [ "$e" = llama ]; then
                         set -- $(llama_run "$file" "$t" "$ptok" "$b")
-                        echo "llama.cpp,$name,$t,$r,$1,$2,$ptok,$NGEN,,$3" >> "$RUNS"
+                        echo "llama.cpp,$name,$t,$r,$1,$2,$ptok,$NGEN,$4 $5,$3" >> "$RUNS"
                     else
                         set -- $(tie_run "$file" "$t" "$LONG" 1 "$b-p")
                         p=$1 prc=$5
@@ -219,6 +181,7 @@ run() {
             r=$((r + 1))
         done
         # llama.cpp's own output text at each thread count, greedy
+        LCOMP=$(builds | head -n 1)/bin/llama-completion
         for t in $SWEEP; do
             "$LCOMP" -m "$file" -p "$DECODE_PROMPT" -n "$NGEN" -t "$t" --temp 0 -no-cnv --no-display-prompt \
                 > "$OUT/logs/$m-llama-text-t$t.out" 2> "$OUT/logs/$m-llama-text-t$t.err" < /dev/null
@@ -239,7 +202,7 @@ summary() { # machine
     set -- $(pin llama.cpp)
     echo "# TIE against llama.cpp, $(date -u +%Y-%m-%d)"
     echo
-    echo "Machine: $mach, $NCPU CPUs, $(uname -r). TIE $tiec ($FLAGS${TIE_ARGS:+ $TIE_ARGS}); llama.cpp $2 ($(echo "$3" | cut -c1-7)), \`llama-bench -ngl 0 -r 1${LLAMA_ARGS:+ $LLAMA_ARGS}\`."
+    echo "Machine: $mach, $NCPU CPUs, $(uname -r). TIE $tiec ($FLAGS${TIE_ARGS:+ $TIE_ARGS}); llama.cpp $2 ($(echo "$3" | cut -c1-7)), \`llama-bench -ngl 0 -r 1${LLAMA_ARGS:+ $LLAMA_ARGS}\`, the fastest of its builds ($(for b in $(builds); do printf '%s ' "$(basename "$b" | cut -d@ -f1)"; done | sed 's/ $//; s/ /, /g')) with flash attention off and on, for each number by itself."
     echo "Prompt: tok/s reading prompt.txt, $(awk -F, 'NR > 1 && $7 != "NA" { print $7; exit }' "$RUNS") tokens (TIE), and \`-p\` with the same number of tokens (llama-bench). Decode: tok/s writing $NGEN tokens (TIE after a one-sentence prompt, llama-bench \`-n $NGEN\`). Median of $ROUNDS interleaved rounds, TIE / llama.cpp. A/A: how far TIE's second run in each round (the same binary) is from its first, the larger of prompt and decode; differences smaller than that are noise."
     echo
     echo "| machine | model | threads | prompt | decode | A/A |"

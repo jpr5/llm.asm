@@ -12,10 +12,14 @@ section .text
 
 global sys_openat_ro
 global sys_openat_wr
+global wr_note
 global sys_close
 global sys_fstat
 global sys_mmap_file
 global sys_mmap_anon
+%if SPLIT
+global g_map_must
+%endif
 global sys_munmap
 global sys_write_all
 global sys_clock_ns
@@ -56,6 +60,17 @@ sys_openat_wr:
     mov     r10d, MODE_0644
     mov     eax, SYS_openat
     syscall
+    test    rax, rax
+    js      wr_note
+    ret
+
+; wr_note: output that was asked for isn't there (rax = -errno, kept). The first time is written down, and
+; sys_exit_group says so instead of ending with 0: no caller has to look, and none can forget to.
+wr_note:
+    cmp     qword [rel wr_err], 0
+    jne     .ret
+    mov     [rel wr_err], rax
+.ret:
     ret
 
 ; ----------------------------------------------------------------------------
@@ -64,6 +79,12 @@ sys_openat_wr:
 sys_close:
     mov     eax, SYS_close
     syscall
+    cmp     rax, -5             ; EIO, ENOSPC, EDQUOT: some file systems say only here that a write failed
+    je      wr_note
+    cmp     rax, -28
+    je      wr_note
+    cmp     rax, -122
+    je      wr_note
     ret
 
 ; ----------------------------------------------------------------------------
@@ -94,6 +115,32 @@ sys_mmap_file:
 ; rdi = size -> rax = mapped addr (zeroed, page-aligned)
 ; ----------------------------------------------------------------------------
 sys_mmap_anon:
+%ifdef BUF_FENCE                ; (make test-fence: what is written or read past the end ends the engine)
+    push    rdi
+    add     rdi, 8191           ; whole pages, and one more that nothing may touch
+    and     rdi, -4096
+    push    rdi
+    call    .map
+    pop     rsi
+    pop     rdi
+    test    rax, rax
+    js      .fence_ret
+    push    rax
+    push    rdi
+    lea     rdi, [rax + rsi - 4096]
+    mov     esi, 4096
+    xor     edx, edx            ; PROT_NONE
+    mov     eax, 10             ; mprotect
+    syscall
+    pop     rdi
+    pop     rax
+    neg     rdi                 ; the end as near to that page as 64 bytes allow
+    and     edi, 4095 & -64
+    add     rax, rdi
+.fence_ret:
+    ret
+.map:
+%endif
     mov     rsi, rdi            ; length
     xor     edi, edi            ; addr = NULL
     mov     edx, PROT_RW
@@ -102,19 +149,43 @@ sys_mmap_anon:
     xor     r9d, r9d            ; offset = 0
     mov     eax, SYS_mmap
     syscall
+%if SPLIT
+    cmp     rax, -4096
+    jbe     .there
+    cmp     qword [rel g_map_must], 0
+    jne     .must
+.there:
+%endif
     ret
+%if SPLIT
+; One machine of a split model that goes another way for want of memory leaves the others waiting for it: once they compute, it ends, and
+; they with it.  g_map_must isn't 0 from then on
+.must:
+    mov     edi, 2
+    lea     rsi, [rel map_msg]
+    call    write_cstr
+    mov     edi, 1
+    jmp     sys_exit_group
+%endif
 
 ; ----------------------------------------------------------------------------
 ; int64 sys_munmap(void *addr, uint64 size)
 ; ----------------------------------------------------------------------------
 sys_munmap:
+%ifdef BUF_FENCE                ; (the block's own pages; the one behind them stays, for a file's block has none, and there it is another's)
+    lea     rsi, [rdi + rsi + 4095]
+    and     rsi, -4096
+    and     rdi, -4096
+    sub     rsi, rdi
+%endif
     mov     eax, SYS_munmap
     syscall
     ret
 
 ; ----------------------------------------------------------------------------
 ; int64 sys_write_all(int fd, const void *buf, uint64 len)
-; Handles partial writes reliably. Returns 0 on success, <0 on error.
+; Handles partial writes reliably. Returns 0 on success, <0 on error (and the run ends with an error then, whoever
+; doesn't look: wr_note; stderr's own aside).
 ; ----------------------------------------------------------------------------
 sys_write_all:
     push    rbx
@@ -145,6 +216,14 @@ sys_write_all:
     pop     rbx
     ret
 .err:
+    test    rax, rax
+    jnz     .errno
+    mov     rax, -5             ; (nothing written and no reason: EIO)
+.errno:
+    cmp     ebx, 2
+    je      .err_ret
+    call    wr_note
+.err_ret:
     pop     r13
     pop     r12
     pop     rbx
@@ -190,8 +269,27 @@ sys_clock_real_s:
 
 ; ----------------------------------------------------------------------------
 ; void sys_exit_group(int code)
+; 0 only if all that was to be written was written (wr_note)
 ; ----------------------------------------------------------------------------
 sys_exit_group:
+    test    edi, edi
+    jnz     .end
+    cmp     qword [rel wr_err], 0
+    je      .end
+    mov     edi, 2
+    lea     rsi, [rel wr_msg]
+    mov     edx, wr_msg_e - wr_msg
+    call    sys_write_all
+    mov     edi, 2
+    mov     rsi, [rel wr_err]
+    neg     rsi
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel wr_msg2]
+    mov     edx, 2
+    call    sys_write_all
+    mov     edi, 1
+.end:
     mov     eax, SYS_exit_group
     syscall
     hlt
@@ -199,23 +297,18 @@ sys_exit_group:
 %ifndef BARE_METAL
 ; ----------------------------------------------------------------------------
 ; uint64 sys_detect_cpus(void)
-; Queries Linux sched_getaffinity(0, 128, buf) and counts allowed CPUs.
+; Queries Linux sched_getaffinity and counts allowed CPUs.
 ; Returns >= 1 in rax (falls back to 1 on error).
 ; ----------------------------------------------------------------------------
 sys_detect_cpus:
-    sub     rsp, 136                    ; 128B cpumask + 8B align (16B aligned)
+    sub     rsp, CPUMASK_BYTES + 8      ; (16B aligned)
     xor     edi, edi                    ; pid = 0 (calling thread)
-    mov     esi, 128                    ; cpusetsize = 128 bytes
+    mov     esi, CPUMASK_BYTES
     mov     rdx, rsp
     mov     eax, SYS_sched_getaffinity
     syscall
     test    rax, rax
     jle     .fallback
-
-    cmp     rax, 128
-    jle     .len_ok
-    mov     eax, 128
-.len_ok:
     xor     ecx, ecx                    ; cpu count
     xor     r8d, r8d                    ; byte index
 .byte_lp:
@@ -237,12 +330,12 @@ sys_detect_cpus:
     test    ecx, ecx
     jz      .fallback
     mov     eax, ecx
-    add     rsp, 136
+    add     rsp, CPUMASK_BYTES + 8
     ret
 
 .fallback:
     mov     eax, 1
-    add     rsp, 136
+    add     rsp, CPUMASK_BYTES + 8
     ret
 %endif
 
@@ -438,7 +531,20 @@ write_f64_2dp:
     pop     rbx
     ret
 
+section .data
+align 8
+wr_err:     dq 0                ; the first write that failed: -errno
+%if SPLIT
+g_map_must: dq 0                ; sys_mmap_anon: no memory is the end
+%endif
+
 section .rodata
+wr_msg:     db "error: what this run was to write is cut short or missing: writing failed (errno "
+wr_msg_e:
+wr_msg2:    db ")", 10
+%if SPLIT
+map_msg:    db "error: --split: no memory for what a request needs, so this machine ends, and the others with it; the answer cannot be finished", 10, 0
+%endif
 align 16
 d_ten:      dq 10.0
 d_tenth:    dq 0.1

@@ -9,7 +9,7 @@ import (
 )
 
 // tdxGuest finds an Intel TDX guest's quotes: through the configfs-tsm report
-// entry at dir (ATTEST_TSM, a container's), or else entries it makes itself.
+// entry at dir (TIE_ATTEST_TSM, a container's), or else entries it makes itself.
 func tdxGuest(dir string) (attest.TDXGuest, error) {
 	if dir != "" {
 		return attest.TSMEntryQuotes(dir)

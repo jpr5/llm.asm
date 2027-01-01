@@ -22,8 +22,8 @@ default rel
 
 %include "sys.inc"
 %include "vfio.inc"
-%include "core.inc"
 %include "layout.inc"
+%include "core.inc"
 %include "psp.inc"
 %include "virt.inc"
 %include "gfx.inc"
@@ -145,10 +145,9 @@ handshake:
     mov eax,[av_mb_rcv+4]
     LOGD rax
     LOGNL
-    mov edi,NBIF_RCC_CONFIG_MEMSIZE
-    call rreg
-    shl rax,20
-    mov [av_vram_bytes],rax
+    call vram_size
+    test eax,eax
+    jnz .out
     call discovery_check
 .out:
     add rsp,8
@@ -166,6 +165,8 @@ cmd_probe:
     mov rsi,[av_disc]
     mov edx,DISC_TMR_BYTES
     call file_write
+    test rax,rax
+    js fail
     LOG "probe: critical region saved to crit-region.bin"
     LOGNL
     ; full access

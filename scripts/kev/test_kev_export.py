@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import signal
@@ -90,7 +91,7 @@ def p_int(n):
 
 
 def p_tensor(key, shape, numel=None, storage="torch FloatStorage", stride=None, fn="torch._utils _rebuild_tensor_v2"):
-    n = int(np.prod(shape)) if numel is None else numel
+    n = math.prod(shape) if numel is None else numel
     if stride is None:
         stride, acc = [], 1
         for s in reversed(shape):

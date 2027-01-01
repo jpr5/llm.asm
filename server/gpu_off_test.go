@@ -13,7 +13,7 @@ import (
 
 // What only the CPU engines have stops a GPU container's server before it reads the model.
 func TestGPUServerRefuses(t *testing.T) {
-	for name, want := range map[string]error{"KEV_HEAD": errNoKev, "DRAFT_MODEL_PATH": errNoDraft} {
+	for name, want := range map[string]error{"TIE_KEV_HEAD": errNoKev, "TIE_DRAFT_MODEL_PATH": errNoDraft} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "")
 			if _, _, err := parseConfig(nil, io.Discard); err != nil {

@@ -58,7 +58,7 @@ func (q *sseQueue) run(write func([]byte) error) {
 			}
 			bufs = nil // the batch has them now
 		}
-		err := write(batch) // bounded by WRITE_TIMEOUT per write
+		err := write(batch) // bounded by TIE_WRITE_TIMEOUT per write
 		q.ans.give(n)
 		if err != nil {
 			q.mu.Lock()

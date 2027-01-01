@@ -1,8 +1,8 @@
 package main
 
-// Bearer token, as the bare-metal image's token=: with API_KEY set every
+// Bearer token, as the bare-metal image's token=: with TIE_API_KEY set every
 // request needs "Authorization: Bearer <token>", except the health endpoints and,
-// with ATTEST_OPEN=1, the evidence.
+// with TIE_ATTEST_OPEN=1, the evidence.
 
 import (
 	"context"
@@ -39,7 +39,7 @@ func readAPIKey(file string) (string, error) {
 // certificate is checked first.
 //
 // open, unless it is nil, lets GET /v1/attestation through without a token.
-func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Handler {
+func (s *Server) requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Handler {
 	want := sha256.Sum256([]byte(key))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
@@ -55,7 +55,7 @@ func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Hand
 			}
 			if wait := open.take(time.Now()); wait > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-				writeError(w, http.StatusTooManyRequests, "invalid_request_error", "rate_limited", "", "evidence without a token: too many requests")
+				s.fail(w, r, &apiError{http.StatusTooManyRequests, "invalid_request_error", "rate_limited", "", "evidence without a token: too many requests"})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -65,7 +65,7 @@ func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Hand
 		got := sha256.Sum256([]byte(strings.TrimSpace(token)))
 		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_api_key", "", "missing or wrong bearer token")
+			s.fail(w, r, &apiError{http.StatusUnauthorized, "invalid_request_error", "invalid_api_key", "", "missing or wrong bearer token"})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -91,12 +91,12 @@ func evidenceNonce(r *http.Request) ([]byte, *apiError) {
 
 // writeNoProof answers a request for evidence where there is none. It is an error with a code of its own, so
 // that nothing takes it for evidence.
-func (s *Server) writeNoProof(w http.ResponseWriter) {
+func (s *Server) writeNoProof(w http.ResponseWriter, r *http.Request) {
 	why := s.noProof
 	if why == "" {
 		why = "attestation is off"
 	}
-	writeError(w, http.StatusNotFound, "invalid_request_error", "no_proof", "", "NO PROOF: this server can't prove what it runs.  Why: "+why)
+	s.fail(w, r, &apiError{http.StatusNotFound, "invalid_request_error", "no_proof", "", "NO PROOF: this server can't prove what it runs.  Why: " + why})
 }
 
 // evidenceWaiting: requests for evidence that may wait for the one being answered.
@@ -172,8 +172,8 @@ func protected(c Config) error {
 		return nil
 	}
 	return errors.New(`no token is set, so everyone who reaches the port could use this server. It does not start. Choose one:
-  with a token:      export API_KEY=$(openssl rand -hex 32)    # docker run: add  -e API_KEY
-  open, on purpose:  export NO_API_KEY=1                       # docker run: add  -e NO_API_KEY=1`)
+  with a token:      export TIE_API_KEY=$(openssl rand -hex 32)    # docker run: add  -e TIE_API_KEY
+  open, on purpose:  export TIE_NO_API_KEY=1                       # docker run: add  -e TIE_NO_API_KEY=1`)
 }
 
 func loopback(listen string) bool {

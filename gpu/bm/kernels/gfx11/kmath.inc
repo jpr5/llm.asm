@@ -178,6 +178,113 @@
     s_mov_b32           EXEC, %16
 %endmacro
 
+; XWIDEN_F w, t, code, bits, sT0, sT1, sLo, sHi, sM127, s127 (VGPR numbers, then SGPRs): a block of 32 weights w
+; (lane l: weight l) to Q8_0 by the float route: its codes in t + 10 and in code, the block's scale in
+; t + 3 (binary32) and bits (fp16). t .. t + 10 are written.
+%macro XWIDEN_F 10
+    ; the float route: scale = fp16(fl(max |w| / 127))
+    v_and_b32           v(%2), lit(0x7fffffff), v(%1)
+    XQMAX               v(%2 + 1), v(%2), v(%2 + 2), %5, %7, %8
+    v_readlane_b32      %6, v(%2 + 1), k(0)
+    v_mov_b32           v(%2 + 1), %6
+    v_mov_b32           v(%2 + 2), lit(0x42fe0000)
+    XDIV                v(%2 + 3), v(%2 + 1), v(%2 + 2), v(%2 + 4), v(%2 + 5), v(%2 + 6), v(%2 + 7)
+    v_cvt_f16_f32       v(%2 + 3), v(%2 + 3)
+    v_and_b32           v(%2 + 3), lit(0xffff), v(%2 + 3)
+    v_mov_b32           v(%4), v(%2 + 3)            ; its fp16 bits
+    v_cvt_f32_f16       v(%2 + 3), v(%2 + 3)            ; scale
+    v_mov_b32           v(%2 + 8), F_ONE
+    XDIV                v(%2 + 9), v(%2 + 8), v(%2 + 3), v(%2 + 4), v(%2 + 5), v(%2 + 6), v(%2 + 7)
+    v_cmp_lt_f32_e64    VCC, k(0), v(%2 + 3)
+    v_cndmask_b32       v(%2 + 9), k(0), v(%2 + 9)      ; fl(1 / scale), 0 for 0
+    v_mul_f32           v(%2 + 10), v(%1), v(%2 + 9)
+    v_rndne_f32         v(%2 + 10), v(%2 + 10)
+    v_cvt_i32_f32       v(%2 + 10), v(%2 + 10)
+    v_med3_i32          v(%2 + 10), v(%2 + 10), %9, %10
+    v_mov_b32           v(%3), v(%2 + 10)            ; the code
+%endmacro
+; XWIDEN_I t, code, bits, sLo, sHi: the same by the integer route: t the super-block's fp16 d, t + 1 the block's
+; v = (code - 32) sc. The codes in t + 6 and in code, the scale in t + 9 and bits, both as fp16. t .. t + 13 are written.
+%macro XWIDEN_I 5
+    v_sub_nc_u32        v(%1 + 2), k(0), v(%1 + 1)
+    v_max_i32           v(%1 + 2), v(%1 + 1), v(%1 + 2)     ; |v|
+    ; m = max |v| over the block (integers: any order)
+    v_max_i32_dpp       v(%1 + 3), v(%1 + 2), v(%1 + 2), DPP_ROW_XMASK(1)
+    v_max_i32_dpp       v(%1 + 3), v(%1 + 3), v(%1 + 3), DPP_ROW_XMASK(2)
+    v_max_i32_dpp       v(%1 + 3), v(%1 + 3), v(%1 + 3), DPP_ROW_XMASK(4)
+    v_max_i32_dpp       v(%1 + 3), v(%1 + 3), v(%1 + 3), DPP_ROW_XMASK(8)
+    v_permlanex16_b32   v(%1 + 4), v(%1 + 3), %4, %5
+    v_max_i32           v(%1 + 3), v(%1 + 3), v(%1 + 4)     ; m
+    ; q8 = sign(v) ((2 |v| 127 + m) div 2m): a float quotient, then exact
+    v_mul_u32_u24       v(%1 + 4), lit(254), v(%1 + 2)
+    v_add_nc_u32        v(%1 + 4), v(%1 + 4), v(%1 + 3)     ; numerator
+    v_lshlrev_b32       v(%1 + 5), k(1), v(%1 + 3)      ; 2m
+    v_max_u32           v(%1 + 5), k(1), v(%1 + 5)
+    v_cvt_f32_u32       v(%1 + 6), v(%1 + 4)
+    v_cvt_f32_u32       v(%1 + 7), v(%1 + 5)
+    v_rcp_f32           v(%1 + 7), v(%1 + 7)
+    s_waitcnt_depctr    DEPCTR_VA_VDST0
+    v_mul_f32           v(%1 + 6), v(%1 + 6), v(%1 + 7)
+    v_cvt_u32_f32       v(%1 + 6), v(%1 + 6)            ; q, maybe one off
+    v_mul_u32_u24       v(%1 + 7), v(%1 + 6), v(%1 + 5)
+    v_sub_nc_u32        v(%1 + 8), v(%1 + 4), v(%1 + 7)     ; remainder (as signed)
+    v_cmp_gt_i32        k(0), v(%1 + 8)
+    v_cndmask_b32_e64   v(%1 + 9), k(0), km(1), VCC
+    v_add_nc_u32        v(%1 + 6), v(%1 + 6), v(%1 + 9)     ; too big: one less
+    v_mul_u32_u24       v(%1 + 7), v(%1 + 6), v(%1 + 5)
+    v_sub_nc_u32        v(%1 + 8), v(%1 + 4), v(%1 + 7)
+    v_cmp_ge_u32        v(%1 + 8), v(%1 + 5)
+    v_cndmask_b32_e64   v(%1 + 9), k(0), k(1), VCC
+    v_add_nc_u32        v(%1 + 6), v(%1 + 6), v(%1 + 9)     ; too small: one more
+    v_sub_nc_u32        v(%1 + 7), k(0), v(%1 + 6)
+    v_cmp_gt_i32        k(0), v(%1 + 1)
+    v_cndmask_b32       v(%1 + 6), v(%1 + 6), v(%1 + 7)     ; sign(v)
+    ; scale = fp16(fl(fl(d m) / 127)), 0 when m = 0
+    v_cvt_f32_f16       v(%1), v(%1)
+    v_cvt_f32_u32       v(%1 + 7), v(%1 + 3)
+    v_mul_f32           v(%1 + 7), v(%1), v(%1 + 7)
+    v_mov_b32           v(%1 + 8), lit(0x42fe0000)
+    XDIV                v(%1 + 9), v(%1 + 7), v(%1 + 8), v(%1 + 10), v(%1 + 11), v(%1 + 12), v(%1 + 13)
+    v_cvt_f16_f32       v(%1 + 9), v(%1 + 9)
+    v_and_b32           v(%1 + 9), lit(0xffff), v(%1 + 9)
+    v_cmp_eq_u32        k(0), v(%1 + 3)
+    v_cndmask_b32_e64   v(%1 + 9), v(%1 + 9), k(0), VCC
+    v_cndmask_b32_e64   v(%1 + 6), v(%1 + 6), k(0), VCC
+    v_mov_b32           v(%3), v(%1 + 9)
+    v_mov_b32           v(%2), v(%1 + 6)
+%endmacro
+
+; AM_MERGE v, i, t0, t1, sT, ctrl: (v, i) of this lane against the lane
+; the DPP control names: theirs replaces when greater, or equal with a
+; smaller index (NaN never replaces)
+%macro AM_MERGE 6
+    v_mov_b32_dpp       %3, %1, %6
+    v_mov_b32_dpp       %4, %2, %6
+    v_cmp_gt_f32_e64    %5, %3, %1
+    v_cmp_eq_f32_e64    VCC, %3, %1
+    v_cmp_lt_u32_e64    s(63), %4, %2
+    s_and_b32           VCC, VCC, s(63)
+    s_or_b32            %5, %5, VCC
+    v_cndmask_b32_e64   %1, %1, %3, %5
+    v_cndmask_b32_e64   %2, %2, %4, %5
+%endmacro
+; AM_ACROSS v, i, t0, t1, sT, sLo, sHi: the merge over the 32 lanes (lane 0)
+%macro AM_ACROSS 7
+    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(1)
+    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(2)
+    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(4)
+    AM_MERGE            %1, %2, %3, %4, %5, DPP_ROW_XMASK(8)
+    v_permlanex16_b32   %3, %1, %6, %7
+    v_permlanex16_b32   %4, %2, %6, %7
+    v_cmp_gt_f32_e64    %5, %3, %1
+    v_cmp_eq_f32_e64    VCC, %3, %1
+    v_cmp_lt_u32_e64    s(63), %4, %2
+    s_and_b32           VCC, VCC, s(63)
+    s_or_b32            %5, %5, VCC
+    v_cndmask_b32_e64   %1, %1, %3, %5
+    v_cndmask_b32_e64   %2, %2, %4, %5
+%endmacro
+
 ; SADD64 dst, base, off: a 64-bit SGPR pair = a pair + a u32 (SCC: carry)
 %macro SADD64 3
     s_add_u32           %1, %2, %3

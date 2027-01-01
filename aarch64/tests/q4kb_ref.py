@@ -33,8 +33,10 @@ def act_q256(x):
     b = x.reshape(n, K // 256, 256).astype(F32)
     m = np.abs(b).max(axis=2, keepdims=True)
     idv = np.where(m > 0, F32(127) / np.where(m > 0, m, 1), 0).astype(F32)
-    c = np.clip(np.rint((b * idv).astype(F32)), -127, 127)
-    return (c * (m * INV127).astype(F32)).reshape(n, K).astype(F32)
+    mj = np.abs(b).reshape(n, K // 256, 8, 32).max(-1); r = 1 + sum(((mj * F32(8)).astype(F32) > (m * F32(i)).astype(F32)).astype(np.int64) for i in range(1, 8))
+    r = np.repeat(r.astype(F32), 32, axis=-1)
+    c = np.clip(np.rint((b * (idv * (F32(8) / r).astype(F32)).astype(F32)).astype(F32)), -127, 127) * r
+    return (c * ((m * INV127).astype(F32) / F32(8)).astype(F32)).reshape(n, K).astype(F32)
 
 
 def logits(path, toks, one=False):

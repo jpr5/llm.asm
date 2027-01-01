@@ -47,6 +47,8 @@ sys.path.insert(0, HERE)
 from verify_ref import AsmBinModel  # noqa: E402
 
 CTX = 8448                      # -c of every run, long_ctx.asmbin's max_seq
+with open(os.path.join(HERE, "..", "shared", "limits.inc")) as f:
+    LINE = int(re.search(r"REQ_LEAST, (0x[0-9a-fA-F]+)", f.read()).group(1), 16)
 PROMPT_CAP = max(8192, CTX)     # the engine's prompt buffer (MAX_PROMPT_TOKENS or the context)
 # QWEN_RE of test_pretok.py with \p{L} = [A-Za-z], \p{N} = [0-9]: exact for ASCII text
 ASCII_RE = re.compile(r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\nA-Za-z0-9]?[A-Za-z]+|[0-9]| ?[^\sA-Za-z0-9]+[\r\n]*"
@@ -203,7 +205,8 @@ def main():
         rc, got, err = run(text, *flags, chat=chat, model=model)
         check(name, rc == 3 and got is None and b"prompt too long" in err, "exit %d, %r" % (rc, err[-200:]))
 
-    # Feed several turns in one write. An unread tail must not become a command.
+    # Feed several turns in one write. An unread tail must not become a command: a typed line may be as long as a request to a worker with
+    # so small a context (REQ_LEAST, shared/limits.inc).
     def interactive(data, turns, errors=0):
         p = subprocess.run(shlex.split(a.run) + [a.bin, "-m", a.model, "--chat", "--raw", "-n", "1", "-t", "1",
                                                  "-c", "64", "--print-tokens"],
@@ -215,9 +218,9 @@ def main():
               repr(p.stderr[-300:]))
 
     interactive(b" " * 4095 + b"first\r\nsecond", [b"first", b"second"])
-    interactive(b" " * 65534 + b"x\n/quit\n", [b"x"])
-    interactive(b"a\n" + b" " * 65535 + b"/quit\nb\n", [b"a", b"b"], 1)
-    interactive(b"a\n" + b" " * 65536, [b"a"], 1)
+    interactive(b" " * (LINE - 1) + b"x\n/quit\n", [b"x"])
+    interactive(b"a\n" + b" " * LINE + b"/quit\nb\n", [b"a", b"b"], 1)
+    interactive(b"a\n" + b" " * (LINE + 1), [b"a"], 1)
     interactive(b"/quit\x00suffix\nok\n", [b"ok"], 1)
     interactive(b"0123456789" * 100 + b"\nok\n", [b"ok"], 1)
 

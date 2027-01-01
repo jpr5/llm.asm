@@ -192,7 +192,7 @@ def main():
         gguf_to_asmbin.convert(gguf_to_asmbin.GGUF(a.gguf), model)
 
     def ids(binary, text, flag):
-        cmd = shlex.split(a.run) + [binary, "-m", model, "--raw", "-p", text, "-n", "1", "-t", "2", "-c", "1024",
+        cmd = shlex.split(a.run) + [*shlex.split(binary), "-m", model, "--raw", "-p", text, "-n", "1", "-t", "2", "-c", "1024",
                                     "--print-tokens"] + ([flag] if flag else [])
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
         line = [l for l in p.stderr.split(b"\n") if l.startswith(b"PROMPT_TOKENS:")]

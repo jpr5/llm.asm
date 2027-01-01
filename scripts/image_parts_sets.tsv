@@ -1,0 +1,28 @@
+# The families and sets of absent parts that image_parts_test.py run has tried on small models (--record)
+gemma4	gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba asmbin v3 kv_nextn mxfp4 nvfp4 q2_q3
+gemma4	gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba asmbin v3 kv_nextn mxfp4 nvfp4 q2_q3 f16
+gpt-oss	gemma deepseek ngrams inkling qwen4 qwen35 mamba spm asmbin v3 kv_nextn kv_layers nvfp4 q2_q3 f16
+granite	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+granitehybrid	gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 spm asmbin v3 kv_nextn mxfp4 nvfp4 q2_q3 f16
+inkling2_loop	deepseek ngrams qwen35 mamba spm asmbin v3 kv_nextn mxfp4 q2_q3
+llama	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+muse-glimmer	gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba spm asmbin v3 kv_nextn mxfp4 nvfp4 q2_q3 f16
+nemotron_h	gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 spm asmbin v3 kv_nextn mxfp4 nvfp4 q2_q3 f16
+nemotron_h_moe	gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 spm asmbin v3 kv_nextn mxfp4 nvfp4 q2_q3 f16
+phi3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q2_q3 f16
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 f16
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm asmbin v3 kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm gguf kv_nextn kv_layers mxfp4 nvfp4 q2_q3 f16
+qwen3	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba others spm gguf kv_nextn kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+qwen35	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q2_q3 f16
+qwen35	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q4_0
+qwen35	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q4_0 q2_q3
+qwen35	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+qwen35	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm gguf kv_layers mxfp4 nvfp4 q2_q3 f16
+qwen35	moe gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm gguf kv_layers mxfp4 nvfp4 q4_0 q2_q3 f16
+qwen35moe	gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q2_q3 f16
+qwen3moe	gemma gptoss experts4 deepseek ngrams inkling qwen4 qwen35 mamba spm asmbin kv_layers mxfp4 nvfp4 q2_q3 f16
+qwen3next	gemma gptoss experts4 deepseek ngrams inkling qwen4 mamba spm asmbin kv_layers mxfp4 nvfp4 q2_q3

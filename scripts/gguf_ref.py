@@ -172,6 +172,7 @@ class Q35Ref(ref_asmbin.Model):
         self.limit = ga.specials(g)[-1]
         self.inv_freq = np.exp(-np.log(np.float64(np.float32(self.theta))) * np.arange(0, self.rot, 2) / self.rot)
         self.act_quant, self.file_values = None, file_values
+        self.own = ()                                           # names of matrices whose values are the file's, whatever file_values is
 
     def mat(self, name, M, K, to_q8=False, ranges=None):
         """float32 rows of a matrix: the engine's weights (to_q8: a Q4_K tensor the loader turns into Q8_0)."""
@@ -181,7 +182,7 @@ class Q35Ref(ref_asmbin.Model):
         for a, b in (ranges or [(0, M)]):
             for r in range(a, b, step):
                 e = min(b, r + step)
-                if self.file_values and (t not in (ga.T_Q8_0, ga.T_Q4_K) or to_q8):
+                if (self.file_values or name in self.own) and (t not in (ga.T_Q8_0, ga.T_Q4_K) or to_q8):
                     out.append(ga.file_weights(self.g, name, M, K, r, e))
                 else:
                     rows, wt = ga.rows_for(self.g, name, M, K, r, e, q4k_to_q8=to_q8)

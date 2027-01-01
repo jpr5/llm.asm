@@ -10,6 +10,7 @@
 # upstream's on the emulator (gpu/bm/kernels/sm70/tests/test_gemm.py), and its
 # exact-mode kernels against the contract's reference, byte for byte
 # (tests/test_exact.py; needs cc).
+# No way through one of the exact kernels is without a case (xemu/ways.py).
 # PYTHON (default python3) needs numpy.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,7 +26,9 @@ for s in sbscan mioscan; do
 	echo "check_sm70: $s: $n"
 	[ "$n" = 0 ] || rc=1
 done
-"$py" "$top/gpu/bm/kernels/sm70/tests/test_gemm.py" "$o/ops_pack.o" \
+ways=$top/build/gpu/ways-sm70; rm -rf "$ways"; mkdir -p "$ways"
+KERNEL_COVER=$ways "$py" "$top/gpu/bm/kernels/sm70/tests/test_gemm.py" "$o/ops_pack.o" \
 	"$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build/kernels_sm70.o" || rc=1
-"$py" "$top/gpu/bm/kernels/sm70/tests/test_exact.py" "$o/ops_pack.o" || rc=1
+KERNEL_COVER=$ways "$py" "$top/gpu/bm/kernels/sm70/tests/test_exact.py" "$o/ops_pack.o" || rc=1
+"$py" "$x/ways.py" "$ways" sm70="$o/ops_pack.o" || rc=1
 exit $rc

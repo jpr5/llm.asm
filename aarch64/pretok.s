@@ -39,6 +39,16 @@
 // is a character of its own, in no class. The reference also normalizes to
 // NFC and takes special tokens out of the text first; this does neither.
 //
+// With g_tok_gpt2 = 3 (tokenizer.ggml.pre joyai-llm: DeepSeek V4.1) every \p{N}{1,3} alone, then
+// every run of Chinese characters and kana ([U+4E00-U+9FA5 U+3040-U+30FF]+), then this expression on
+// the text between them (the splits of the model's tokenizer.json):
+//
+//   [!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+ | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
+//   | ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+//
+// Characters that no alternative takes (controls, unassigned ones) are a piece together, as far
+// as they go: what lies between two matches is a piece for the reference too.
+//
 // With g_tok_gpt4o set (a GGUF file whose tokenizer.ggml.pre is gpt-4o:
 // Phi-4-mini) the expression is the gpt-4o one (o200k), matched by the
 // second half of pretok_next:
@@ -72,6 +82,8 @@
         .equ    G_UPPER,  5                     // pt_class4 (gpt-4o): \p{Lu} \p{Lt}; C_LETTER is then
         .equ    G_LOWER,  6                     // \p{Lm} \p{Lo} only (letters of both cases)
         .equ    G_MARK,   7                     // \p{M}
+        .equ    G_CJK,    9                     // pt_class5: a Chinese character or kana that the split before takes
+        .equ    G_PUNCT,  8                     // pt_class5 (DeepSeek V4.1): \p{P} \p{S}; the marks are C_LETTER
 
 .macro  ADDR reg, sym
         adrp    \reg, \sym
@@ -433,6 +445,18 @@ pretok_next:
         sub     x0, x23, x19
         cmp     x23, x20
         b.hs    .Lpt_ret
+        ADDR    x9, g_tok_gpt2                  // (DeepSeek V4.1: a number or a Chinese character
+        ldr     x9, [x9]                        // ends the text)
+        cmp     x9, #3
+        b.ne    12f
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class5
+        cmp     x0, #C_NUMBER
+        ccmp    x0, #G_CJK, #4, ne
+        sub     x0, x23, x19
+        b.eq    .Lpt_ret
+12:
         cmp     x21, x19
         b.eq    .Lpt_ret
         sub     x0, x21, x19
@@ -440,6 +464,8 @@ pretok_next:
 
         // ---- smollm / refact: \p{N} alone, else GPT-2's expression up to the next \p{N} ----
 .Lpt_gpt2:
+        cmp     x9, #3
+        b.eq    .Lpv_start
         mov     x0, x19
         mov     x1, x20
         bl      pt_class
@@ -563,6 +589,111 @@ pretok_next:
         ldp     x23, x24, [sp, #48]
         ldp     x29, x30, [sp], #64
         ret
+
+        // ---- joyai-llm (DeepSeek V4.1): \p{N}{1,3}, a run of G_CJK, else the alternatives in order ----
+.Lpv_start:
+        mov     x0, x19
+        mov     x1, x20
+        bl      pt_class5
+        mov     x21, x0                         // class of the first character
+        mov     x22, x1                         // its bytes
+        cmp     x21, #C_NUMBER                  // (g_tok_num3 is set)
+        b.eq    .Lpt_number
+        mov     x23, x19
+        mov     x24, x21                        // (the class that a run is of)
+        cmp     x21, #C_LETTER
+        ccmp    x21, #G_CJK, #4, ne
+        b.eq    .Lpv_word
+        mov     x24, #C_LETTER
+        cmp     x21, #C_NL
+        b.eq    .Lpt_space
+        cmp     x21, #G_PUNCT
+        b.ne    .Lpv_lead
+        // [!-~][A-Za-z]+, else [\p{P}\p{S}]+[\r\n]*
+        cmp     x22, #1
+        b.ne    .Lpv_punct
+        add     x0, x19, #1
+1:
+        cmp     x0, x20
+        b.hs    2f
+        ldrb    w9, [x0]
+        orr     w9, w9, #0x20
+        sub     w9, w9, #'a'
+        cmp     w9, #25
+        b.hi    2f
+        add     x0, x0, #1
+        b       1b
+2:
+        sub     x0, x0, x19
+        cmp     x0, #1
+        b.hi    .Lpt_ret
+.Lpv_punct:                                     // from x23
+        cmp     x23, x20
+        b.hs    3f
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class5
+        cmp     x0, #G_PUNCT
+        b.ne    3f
+        add     x23, x23, x1
+        b       .Lpv_punct
+3:
+        cmp     x23, x20
+        b.hs    .Lpv_end
+        ldrb    w9, [x23]
+        cmp     w9, #'\n'
+        ccmp    w9, #'\r', #4, ne
+        b.ne    .Lpv_end
+        add     x23, x23, #1
+        b       3b
+.Lpv_lead:                                      // whitespace, or a character of no class: before a word?
+        add     x23, x19, x22
+        cmp     x23, x20
+        b.hs    4f
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class5
+        cmp     x0, #C_LETTER
+        b.eq    .Lpv_word
+        ldrb    w9, [x19]                       // a space before punctuation
+        mov     w10, #' '
+        cmp     x0, #G_PUNCT
+        ccmp    w9, w10, #0, eq
+        b.eq    .Lpv_punct
+4:
+        cmp     x21, #C_SPACE
+        b.eq    .Lpt_space
+5:                                              // no alternative: up to a character that begins one
+        cmp     x23, x20
+        b.hs    .Lpv_end
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class5
+        cbnz    x0, .Lpv_end                    // (C_OTHER: 0)
+        add     x22, x23, x1
+        cmp     x22, x20
+        b.hs    6f
+        mov     x0, x22
+        mov     x1, x20
+        bl      pt_class5
+        cmp     x0, #C_LETTER
+        b.eq    .Lpv_end
+6:
+        mov     x23, x22
+        b       5b
+.Lpv_word:                                      // the run of x24's class ([\p{L}\p{M}]+) from x23
+        cmp     x23, x20
+        b.hs    .Lpv_end
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class5
+        cmp     x0, x24
+        b.ne    .Lpv_end
+        add     x23, x23, x1
+        b       .Lpv_word
+.Lpv_end:
+        sub     x0, x23, x19
+        b       .Lpt_ret
 
         // ---- gpt-4o ----
         // the two word alternatives: the optional first character (a
@@ -758,6 +889,51 @@ pg_qrun:
         ldp     x29, x30, [sp], #32
         ret
 
+pt_class5:                                      // pt_class, the marks with the letters, G_PUNCT told apart
+        mov     x16, x30
+        mov     x17, x0
+        bl      pt_class
+        mov     x15, x1
+        cmp     x15, #3
+        b.ne    2f
+        sub     w10, w9, #3, lsl #12            // U+3040 .. U+30FF
+        sub     w10, w10, #0x40
+        cmp     w10, #0xBF
+        b.ls    3f
+        mov     w11, #0x4E00                    // U+4E00 .. U+9FA5
+        sub     w10, w9, w11
+        mov     w11, #(0x9FA5 - 0x4E00)
+        cmp     w10, w11
+        b.hi    2f
+3:
+        mov     x0, #G_CJK
+        b       8f
+2:
+        cbnz    x0, 8f
+        cmp     x15, #1
+        b.eq    1f
+        ADDR    x11, uc_mark
+        ADDR    x12, uc_mark_end
+        bl      pt_in
+        mov     x0, #C_LETTER
+        cbnz    x13, 8f
+        ADDR    x11, uc_punct
+        ADDR    x12, uc_punct_end
+        bl      pt_in
+        mov     x0, #G_PUNCT
+        cbnz    x13, 8f
+        mov     x0, #C_OTHER
+        b       8f
+1:                                              // ! to ~: what is no letter or digit there. (Any
+        ldrb    w10, [x17]                      // other: a control, or no character)
+        sub     w10, w10, #'!'
+        cmp     w10, #('~' - '!')
+        mov     x10, #G_PUNCT
+        csel    x0, x10, xzr, ls
+8:
+        mov     x1, x15
+        ret     x16
+
 pt_class4:
         mov     x16, x30
         bl      pt_class
@@ -806,9 +982,18 @@ g_tok_num3:                                     // 1 = numbers in runs of up to 
         .quad   0
 g_tok_gpt2:                                     // 1 = digits alone, then GPT-2's expression (smollm,
                                                 // refact); 2 = GPT-2's expression (granite-docling);
+                                                // 3 = DeepSeek-V3's (joyai-llm: DeepSeek V4.1);
         .quad   0                               // set at load
 g_tok_gpt4o:                                    // 1 = the gpt-4o expression (Phi-4-mini), 2 = tekken; set at load
         .quad   0
 
         .section .rodata
+.macro  UC_NOTE text:vararg
+.endm
+.macro  UC_ALIGN
+        .balign 4
+.endm
+.macro  UC_RANGES ranges:vararg
+        .word   \ranges
+.endm
         .include "unicode.inc"

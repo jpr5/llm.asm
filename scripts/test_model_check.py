@@ -4,7 +4,7 @@
     make inference
     python3 scripts/test_model_check.py [build/asm-llm]
 
-Builds a small valid .asmbin (dim 32, 1 layer, zero weights, ~14 MB) in a
+Builds a small valid .asmbin (dim 32, 1 layer, random weights, ~14 MB) in a
 temporary directory, then damages one header or tokenizer field at a time:
 every damaged file must be refused with exit 2 and its own error line, and
 the undamaged v1 and v2 files must load and run.
@@ -17,8 +17,13 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
 
-BINARY = Path(__file__).resolve().parents[1] / "build/asm-llm"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "aarch64/tests"))
+from gen_synth_model import q4_0_matrix, q4k_matrix, q8_matrix  # noqa: E402
+
+BINARY = ROOT / "build/asm-llm"
 
 VOCAB = 151669                  # smallest vocabulary with the Qwen3 special tokens
 DIM = 32
@@ -56,8 +61,30 @@ def align64(n):
     return (n + 63) & ~63
 
 
+def put_weights(data, rng, embed, layer, norm, dim, mats, tail=0):
+    """Weights that give each token a score of its own: all zeros give equal scores, which the engines refuse.
+    EMBED: (offset, kind); MATS: (offset, kind) of Q, K, V, O, gate, up, down, each [dim, dim]; TAIL: the groups with
+    Q4_K rows, one after the other from the start of the group's first slot."""
+    def rows(kind, count, scale):
+        if kind in ("q8", "q8f"):
+            return q8_matrix(rng, count, dim, scale / 73, kind == "q8")
+        return (q4k_matrix if kind == "q4k" else q4_0_matrix)(rng, count, dim, scale / 4.6)
+
+    def put(at, raw):
+        data[at:at + len(raw)] = raw
+    put(embed[0], rows(embed[1], VOCAB, 4 / dim ** 0.5))
+    for at, n in ((layer, 4 * dim), (norm, dim)):
+        put(at, rng.uniform(0.7, 1.3, n).astype("<f4").tobytes())
+    for bit, group in enumerate(((0, 1, 2), (3,), (4, 5), (6,))):
+        if tail >> bit & 1:
+            put(layer + mats[group[0]][0], rows("q4k", len(group) * dim, 1.5 / dim ** 0.5))
+            continue
+        for i in group:
+            put(layer + mats[i][0], rows(mats[i][1], dim, 1.5 / dim ** 0.5))
+
+
 def make_asmbin(version):
-    """A valid file: every token 0..255 is one byte, no merges, zero weights."""
+    """A valid file: every token 0..255 is one byte, no merges."""
     shift = 4 if version == 2 else 3
     row = DIM + (DIM >> shift)
     tok = bytearray(64)
@@ -72,8 +99,11 @@ def make_asmbin(version):
         tok += bytes(align64(len(tok)) - len(tok))
         pos = len(tok)
 
+    kind = "q8" if version == 2 else "q8f"
     layer = 4 * (2 * DIM + 2 * DIM)                     # 4 norm vectors
+    mats = []
     for _ in range(7):                                  # 7 [32, 32] matrices
+        mats.append((align64(layer), kind))
         layer = align64(layer) + DIM * row
     layer = align64(layer)
 
@@ -90,6 +120,7 @@ def make_asmbin(version):
     data = bytearray(size)
     data[:128] = header
     data[off_tok:off_tok + len(tok)] = tok
+    put_weights(data, np.random.default_rng(version), (off_embed, kind), off_layers, off_norm, DIM, mats)
     return data
 
 
@@ -112,9 +143,9 @@ def v4_layer_rows(dim, q4_mask):
     return rows, align64(layer)
 
 
-def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False, tail=None):
-    """Valid tied v4 model with a single layer; scales are zero until populated. TAIL: Q4_K groups per
-    layer (every matrix has a Q8_0 slot), and this is the layer's tail word."""
+def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False, tail=None, weights=True):
+    """Valid tied v4 model with a single layer. TAIL: Q4_K groups per layer (every matrix has a Q8_0 slot), and
+    this is the layer's tail word. WEIGHTS false: all zeros, for a caller that puts its own in."""
     if tail is not None:
         q4_mask, q4k = 0x80, True         # (no bit of the seven)
     dim = 256 if q4k else V4_DIM
@@ -131,7 +162,9 @@ def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False, tail=None):
         tok += bytes(align64(len(tok)) - len(tok))
         pos = len(tok)
 
-    _, layer = v4_layer_rows(dim, q4_mask)
+    q4 = "q4k" if q4k else "q4"
+    at, layer = v4_layer_rows(dim, q4_mask)
+    mats = [(o, q4 if (q4_mask or 0x7F) >> i & 1 else "q8") for i, (o, _) in enumerate(at)]
     if tail is not None:
         q4_mask, layer = 0, layer + 64
     off_tok = 128
@@ -149,10 +182,12 @@ def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False, tail=None):
     data = bytearray(size)
     data[:128] = header
     data[off_tok:off_tok + len(tok)] = tok
+    if weights:
+        put_weights(data, np.random.default_rng(4), (off_embed, "q4" if q4_embed else "q8"), off_layers, off_norm, dim, mats,
+                    tail or 0)
     if tail is not None:
         struct.pack_into("<I", data, off_layers + layer - 64, tail)
     return data
-
 
 
 def make_untied_q4_embed():

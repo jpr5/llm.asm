@@ -1,0 +1,90 @@
+{
+ "family": "qwen35moe",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+  "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+  "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+  "bytes": 22663387424,
+  "sha256": "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 24,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "435594adc3f704227aba5d9c10f475fef5fc84eba7eec057cf0f865ca56e5f4b",
+   "logprobs_sha256": "ccf2b31df6bfd9bfc9fda07335a235bb55f39d507140c49ca186c3dab61f0604",
+   "output": [760, 6511, 314, 9338, 369, 11751, 13]
+  },
+  "turns": {
+   "prompt_tokens": 58,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "dc6361e5f989648e087e2b20cf7df2cec96e99b9ae6d606cb1ef81ef94df468f",
+   "logprobs_sha256": "f58e7fd665e6c499428d8e88e7184e8e1abc3c93e2baa8ce04f959a896637d15",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 29,
+   "output_tokens": 16,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "8ba2fcc2d818be1f736878269ca780711699c7d5c46aa684a2a7da168930b4de",
+   "logprobs_sha256": "d9fb1bf54173d6a0cca47f2bcf99b4c22a0007d707da2357b06ce2995873ba61",
+   "output": [71093, 12305, 198, 727, 281, 2007, 1590, 198, 262, 460, 830, 478, 220, 16, 198, 71093]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The little crab scuttled into the bustling café, hoping to trade a shiny shell for a warm croissant. The barista smiled and handed over a tiny, buttery pastry, marking the first official sale to a crustacean customer",
+   "text_sha256": "7c2f1746ba92f19afd96b539bdb98ffd81d0627004546a5a0ce9d40b3e5bc333",
+   "prompt_sha256": "bf40cd5f88876e5555d9e2542e7b2a86b7555da5229a957e2b23be03500b6760",
+   "logprobs_sha256": "dab23cf6cf46a782822d1d0c48d0cfb1d0601c5c859d22a5c2d1e980365fdacd",
+   "output": [760, 2545, 57406, 1100, 20192, 806, 1083, 279, 86088, 50203, 11, 15193, 310, 6355, 264, 39837, 12168, 364, 264, 7948, 13689, 62962, 13, 561, 3498, 8814, 29547, 321, 21893, 888, 264, 13280, 11, 13696, 88, 70571, 11, 33767, 279, 1118, 3813, 6080, 310, 264, 38300, 563, 276, 5813]
+  },
+  "long": {
+   "prompt_tokens": 1671,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "892ae06666cd4b71adec0288d12b98d3b35bbe472868238b0e873f0eaa8ed238",
+   "logprobs_sha256": "68e98716cea541ec94232ba932b31665e31d052d4bfd7063b4b18d275063fb0c",
+   "output": [9333, 220, 17, 15, 32726, 220, 21, 17, 3979, 13]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS c7a build machine: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "2582c13f",
+   "date": "2026-12-31",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "AWS ARM build machine: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "2582c13f",
+   "date": "2026-12-31",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g7.2xlarge: RTX PRO 4500 Blackwell, driver 595.112.13, kernels sm120, tie-gpu, with the guessing layer (TIE_DRAFT=1) and without",
+   "commit": "7503618a",
+   "date": "2026-12-31",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

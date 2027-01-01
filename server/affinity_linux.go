@@ -6,8 +6,9 @@ import (
 	"unsafe"
 )
 
-// cpuMask is a Linux cpu_set_t for up to 1024 CPUs.
-type cpuMask [16]uint64
+// cpuMask has room for 8,192 CPUs, as the engines' (shared/limits.inc CPUMASK_BYTES): with room for fewer than
+// it can have, the kernel says none.
+type cpuMask [128]uint64
 
 func getAffinity(m *cpuMask) error {
 	_, _, e := syscall.RawSyscall(syscall.SYS_SCHED_GETAFFINITY, 0, unsafe.Sizeof(*m), uintptr(unsafe.Pointer(m)))

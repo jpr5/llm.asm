@@ -40,7 +40,8 @@ type SpecRequest struct {
 	Think     bool
 	Prompt    bool
 	Draft     bool
-	On        *oneWorker // the steps of one answer have the same one
+	Steer     *SteerBlock // as in GenRequest: the model's, never the draft's
+	On        *oneWorker  // the steps of one answer have the same one
 }
 
 // SpecD is the engine's SPECD frame: how a SPEC step ended.
@@ -49,17 +50,17 @@ type SpecD struct {
 	IDs                                   []uint32 // the draft's tokens (DRAFT)
 }
 
-func (r *SpecRequest) Encode() ([]byte, error) {
-	if len(r.Segments) == 0 || len(r.Segments) > maxSegments {
+func (r *SpecRequest) Encode(room int) ([]byte, error) {
+	if len(r.Segments) == 0 {
 		return nil, fmt.Errorf("segment count %d out of range", len(r.Segments))
 	}
-	n := 32
+	n := 32 + r.Steer.size()
 	for _, s := range r.Segments {
-		if n += segmentSize(s); n > maxRequestPayload {
+		if n += segmentSize(s); n > room {
 			return nil, errPayloadTooLarge
 		}
 	}
-	var flags uint32
+	flags := r.Steer.flag()
 	if r.Reset {
 		flags |= flagReset
 	}
@@ -85,7 +86,7 @@ func (r *SpecRequest) Encode() ([]byte, error) {
 	for _, s := range r.Segments {
 		b = appendSegment(b, s)
 	}
-	return b, nil
+	return r.Steer.append(b), nil
 }
 
 func parseSpecd(p []byte) (SpecD, error) {
@@ -103,7 +104,7 @@ func parseSpecd(p []byte) (SpecD, error) {
 
 // Spec runs one SPEC step; TOKEN frames go to onToken, as for Generate.
 func (s *Supervisor) Spec(ctx context.Context, req *SpecRequest, onToken func(uint32, []byte) error) (*SpecD, error) {
-	data, err := req.Encode()
+	data, err := req.Encode(s.Info().room())
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +293,7 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 	target, draft := &oneWorker{}, &oneWorker{}
 	t0 := time.Now()
 	d, err := sp.target.Spec(ctx, &SpecRequest{Segments: req.Segments, MaxTokens: req.MaxTokens, Reset: true,
-		Think: req.Think, Prompt: true, On: target}, emit)
+		Think: req.Think, Prompt: true, Steer: req.Steer, On: target}, emit)
 	if err != nil {
 		return nil, err
 	}
@@ -300,11 +301,14 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 	p0 := d.Pos // the prompt's tokens
 	done := func(d *SpecD) *Done {
 		return &Done{Stop: d.Stop, NPrompt: p0, NGen: d.NGen, PrefillNS: uint64(tPrompt.Sub(t0)),
-			DecodeNS: uint64(time.Since(tPrompt)), Pos: d.Pos, MaxSeq: info.MaxSeq}
+			DecodeNS: uint64(time.Since(tPrompt)), Pos: d.Pos, MaxSeq: info.MaxSeq, Read: filesRead(info.Features)}
 	}
 	sp.stats.Requests.Add(1)
 	if d.Stop != 0 {
 		return done(d), nil
+	}
+	if cbErr { // the answer is over, or nobody wants it any more
+		return done(&SpecD{Stop: stopCancelled, Pos: d.Pos, NGen: d.NGen}), nil
 	}
 	// a prompt step's Accepted: the drafts the target can check in one pass
 	if d.Accepted == 0 { // none (recurrent layers on this engine, Gemma 4): generate alone from here on
@@ -362,7 +366,7 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 				}
 			}
 		}
-		d, err = sp.target.Spec(ctx, &SpecRequest{Segments: []Segment{{Kind: segTokens, Tokens: ids}}, On: target}, emit)
+		d, err = sp.target.Spec(ctx, &SpecRequest{Segments: []Segment{{Kind: segTokens, Tokens: ids}}, Steer: req.Steer, On: target}, emit)
 		if err != nil {
 			return nil, err
 		}
@@ -376,7 +380,7 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 		if d.Stop != 0 {
 			return done(d), nil
 		}
-		if ctx.Err() != nil {
+		if cbErr || ctx.Err() != nil {
 			return done(&SpecD{Stop: stopCancelled, Pos: d.Pos, NGen: d.NGen}), nil
 		}
 	}
@@ -389,6 +393,7 @@ const draftBuilt = true
 // sc is what the two engines' supervisors have in common.
 func startDraft(cfg Config, target *Supervisor, pl workerPlan, name string, sc SupervisorConfig, reaper *Reaper, stats *SpecStats, log *slog.Logger) (*Supervisor, poolWorker) {
 	cfg.Slots = 1
+	cfg.steering = nil // the draft only guesses; the model, which is steered, decides
 	sc.Argv, sc.StartupTimeout = engineArgvModel(cfg, cfg.DraftModel, pl.Threads), startupTimeout(cfg, cfg.DraftModel)
 	sc.CPUs, sc.Slots, sc.Name = pl.CPUs, 1, "draft"
 	if name != "" {

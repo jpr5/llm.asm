@@ -1,3 +1,5 @@
+//go:build !noembeddings
+
 package main
 
 // POST /v1/rerank: Qwen3-Reranker on the engine's SCORE request. The model
@@ -8,15 +10,14 @@ package main
 // P(yes) / (P(yes) + P(no)) at the answer position, as the card computes it.
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"llm-asm/server/internal/decimal"
 	"net/http"
+	"slices"
 	"sort"
 	"unicode/utf8"
-
-	"llm-asm/server/internal/decimal"
 )
 
 // Qwen3 vocabulary ids the reranker prompt needs (Qwen3-Reranker-0.6B,
@@ -42,11 +43,12 @@ type rerankRequest struct {
 	TopN            *int            `json:"top_n"`
 	ReturnDocuments bool            `json:"return_documents"`
 	Instruction     *string         `json:"instruction"`
+	Steering        json.RawMessage `json:"steering"` // refused (steer.go)
 }
 
 // rerankFrames lays the documents out over as few SCORE requests as fit one
 // engine frame each; first[k] is the index of the first document of frame k.
-func rerankFrames(instr, query string, docs []string) ([]*ScoreRequest, []int, *apiError) {
+func rerankFrames(instr, query string, docs []string, by *SteerBlock, room int) ([]*ScoreRequest, []int, *apiError) {
 	tok := func(id uint32) Segment { return Segment{Kind: segTokens, Tokens: []uint32{id}} }
 	text := func(s string) Segment { return Segment{Kind: segText, Text: []byte(s)} }
 	prefix := []Segment{tok(q3ImStart), text(rerankSystem), tok(q3ImEnd), text("\n"), tok(q3ImStart),
@@ -60,24 +62,25 @@ func rerankFrames(instr, query string, docs []string) ([]*ScoreRequest, []int, *
 	}
 	tooLong := func(i int) *apiError {
 		return badRequest("documents", "context_length_exceeded",
-			"the query plus documents[%d] is too long for one engine request (%d bytes)", i, maxRequestPayload)
+			"the query plus documents[%d] is too long for one engine request (%d bytes)", i, room)
 	}
 	var frames []*ScoreRequest
 	var first []int
-	cur := &ScoreRequest{Prefix: prefix}
+	cur := &ScoreRequest{Prefix: prefix, Steer: by}
 	empty := segsCost(prefix)
+	empty.bytes += by.size()
 	used := empty
 	for i, d := range docs {
 		g := group(d)
 		alone, next := empty, used
 		alone.add(g.cost())
 		next.add(g.cost())
-		if !alone.fits() {
+		if !alone.fits(room) {
 			return nil, nil, tooLong(i)
 		}
-		if !next.fits() {
+		if !next.fits(room) {
 			frames = append(frames, cur)
-			cur, next = &ScoreRequest{Prefix: prefix}, alone
+			cur, next = &ScoreRequest{Prefix: prefix, Steer: by}, alone
 		}
 		used = next
 		cur.Groups = append(cur.Groups, g)
@@ -170,12 +173,22 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 		}
 		topN = min(*req.TopN, len(docs))
 	}
-	frames, first, e := rerankFrames(instr, *req.Query, docs)
+	by, e := s.steerRest(req.Steering)
+	if e != nil {
+		s.fail(w, r, e)
+		return
+	}
+	frames, first, e := rerankFrames(instr, *req.Query, docs, by, s.eng.Info().room())
 	if e != nil {
 		s.fail(w, r, e)
 		return
 	}
 	info.questions = len(docs)
+	returns := req.ReturnDocuments
+	req, list = rerankRequest{}, nil // a request that waits keeps its prompt, and what the answer says again
+	if !returns {
+		clear(docs)
+	}
 
 	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
@@ -186,7 +199,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	defer ans.close()
 	defer release()
 	size := 256 * len(docs) // the scores and the results
-	if req.ReturnDocuments {
+	if returns {
 		for _, d := range docs {
 			size += 8 * len(d)
 		}
@@ -201,10 +214,18 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	got := make([]int, len(docs))
 	var nPrompt uint32
 	var err error
-	for k, f := range frames {
+	for k := 0; k < len(frames); k++ {
+		f := frames[k]
 		var scored []Scored
 		var done *Done
 		scored, done, err = s.eng.Score(ctx, f)
+		if n := len(f.Groups) / 2; n > 0 && promptTooLong(err) { // together they are; each by itself may not be
+			a, b := *f, *f
+			a.Groups, b.Groups = f.Groups[:n], f.Groups[n:]
+			frames, first = slices.Replace(frames, k, k+1, &a, &b), slices.Insert(first, k+1, first[k]+n)
+			k--
+			continue
+		}
 		if done != nil {
 			s.metrics.Decision(done, len(f.Groups))
 			nPrompt += done.NPrompt
@@ -244,21 +265,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		if r.Context().Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			info.stop = "cancelled"
-			if s.draining.Load() {
-				s.fail(w, r, errShuttingDown)
-				return
-			}
-			info.errCode = "client_closed"
-			s.metrics.Request(499)
-			return
-		}
-		ae := s.engineFailure(ctx, err)
-		if ae.param == "messages" {
-			ae.param = "documents"
-		}
-		s.fail(w, r, ae)
+		s.noAnswer(ctx, w, r, info, "documents", err)
 		return
 	}
 
@@ -270,7 +277,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	results := make([]result, len(docs))
 	for i := range docs {
 		results[i] = result{Index: i, RelevanceScore: decimal.Number(rerankScore(lp[i][0], lp[i][1]))}
-		if req.ReturnDocuments {
+		if returns {
 			results[i].Document = map[string]any{"text": docs[i]}
 		}
 	}

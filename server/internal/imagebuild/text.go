@@ -1,6 +1,7 @@
 package imagebuild
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -205,7 +206,7 @@ func (st jsonStyle) dump(b *strings.Builder, v any, nl string) {
 		b.WriteString(strconv.FormatBool(x))
 	case string:
 		st.quote(b, x)
-	case int, int64, uint64:
+	case int, int64, uint64, json.Number:
 		fmt.Fprint(b, x)
 	case []string:
 		l := make([]any, len(x))

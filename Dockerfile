@@ -16,12 +16,12 @@
 # tokenizer.json, model.safetensors or model-0000N-of-0000M.safetensors shards),
 # or with exactly one pre-exported .asmbin. Nothing is downloaded unless
 # --build-arg HF_DOWNLOAD=1 (then HF_REPO, default Qwen/Qwen3-0.6B).
-# MODEL_NAME (default qwen3-0.6b) is the model id the server image reports.
+# TIE_MODEL_NAME (default qwen3-0.6b) is the model id the server image reports.
 # Another model, e.g.:
 #   docker build --target eval --build-context hf-weights=models/qwen3-1.7b-bf16 \
 #       -t asm-llm:eval-qwen3-1.7b .
 #   docker build --target server --build-arg HF_DOWNLOAD=1 --build-arg HF_REPO=Qwen/Qwen3-4B \
-#       --build-arg MODEL_NAME=qwen3-4b -t asm-llm:server-qwen3-4b .
+#       --build-arg TIE_MODEL_NAME=qwen3-4b -t asm-llm:server-qwen3-4b .
 
 # What builds the images, by digest: a tag can be given to another image. The import
 # image (docker/import) and the GPU container (scripts/gpu/container.sh) do the same.
@@ -72,20 +72,28 @@ ARG Q8_VARIANT=rt
 # x86-64 only: qwen3 (default build) or qwen35 (the Qwen3.5 build, which reads
 # Qwen3.5 files only). The ARM engine is one binary for both.
 ARG MODEL_ARCH=qwen3
+# 0: without the module that steers a model (docs/STEERING.md)
+ARG STEERING=1
+# 1: with the module that runs one model on several machines (docs/MODELS.md)
+ARG SPLITTING=0
+# the other modules (server/internal/modules/modules.tsv) that aren't as published: "VARIABLE=0 VARIABLE=0 .."
+ARG MODULES=
 COPY Makefile /src/Makefile
+COPY server/internal/modules/ /src/server/internal/modules/
 COPY shared/ /src/shared/
 COPY 01-qwen3-inference/ /src/01-qwen3-inference/
 COPY aarch64/ /src/aarch64/
-RUN mkdir -p /out && case "$TARGETARCH" in \
+COPY x86/baremetal/platform/sha256.asm /src/x86/baremetal/platform/sha256.asm
+RUN mkdir -p /out && export STEERING SPLITTING $MODULES && B=/src/image-build && case "$TARGETARCH" in \
       amd64) case "$MODEL_ARCH" in \
-               qwen3)  make inference HOST_ARCH=x86_64 LD=x86_64-linux-gnu-ld FAST_Q8="$FAST_Q8" \
-                       && cp build/asm-llm /out/asm-llm ;; \
-               qwen35) make inference MODEL_ARCH=qwen35 HOST_ARCH=x86_64 LD=x86_64-linux-gnu-ld FAST_Q8="$FAST_Q8" \
-                       && cp build/asm-llm-qwen35 /out/asm-llm ;; \
+               qwen3)  make inference BUILD=$B HOST_ARCH=x86_64 LD=x86_64-linux-gnu-ld FAST_Q8="$FAST_Q8" \
+                       && cp $B/asm-llm /out/asm-llm ;; \
+               qwen35) make inference BUILD=$B MODEL_ARCH=qwen35 HOST_ARCH=x86_64 LD=x86_64-linux-gnu-ld FAST_Q8="$FAST_Q8" \
+                       && cp $B/asm-llm-qwen35 /out/asm-llm ;; \
                *) echo "unsupported MODEL_ARCH '$MODEL_ARCH' (qwen3 or qwen35)" >&2; exit 1 ;; \
              esac ;; \
-      arm64) make inference-a64 A64_PREFIX=aarch64-linux-gnu- A64_EXACT="$A64_EXACT" Q8_VARIANT="$Q8_VARIANT" \
-             && cp build/a64/asm-llm /out/asm-llm ;; \
+      arm64) make inference-a64 BUILD=$B A64_PREFIX=aarch64-linux-gnu- A64_EXACT="$A64_EXACT" Q8_VARIANT="$Q8_VARIANT" \
+             && cp $B/a64/asm-llm /out/asm-llm ;; \
       *) echo "unsupported TARGETARCH '$TARGETARCH' (amd64 or arm64)" >&2; exit 1 ;; \
     esac
 
@@ -101,21 +109,33 @@ COPY --from=engine /out/asm-llm /asm-llm
 #   nofetch  an image that carries its model: no download code
 #   nocvm    ARM64: no SEV-SNP, TDX, Azure or Google evidence,
 #            which only x86-64 machines give
-# ATTEST=1, the default, builds it with -tags attest: the server finds out at its start
-# whether the machine can prove what runs on it (docs/ATTESTATION.md). ATTEST=0 is for
-# an image of your own without that code: standard library only.
+# The module of attestation is in it by default: the server finds out at its start whether the machine can prove what runs on it
+# (docs/ATTESTATION.md).  MODULES="ATTESTATION=0" is for an image of your own without that code: standard library only.
+# STEERING=0 leaves out the module that steers a model, in the engine too; SPLITTING=1 puts in the one that runs a model on several machines;
+# MODULES: the others (above).  Each one's tag is in server/internal/modules/modules.tsv.
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS server-src
 ARG TARGETOS
 ARG TARGETARCH
-ARG ATTEST=1
+ARG STEERING=1
+# gpu: the server of a GPU container (scripts/gpu/container.sh), for scripts/dist/build-parts.sh
+ARG FRONT=
+ARG SPLITTING=0
+ARG MODULES=
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 WORKDIR /src/server
 COPY server/ /src/server/
-RUN case "$ATTEST:$TARGETARCH" in 0:*) tags= ;; 1:arm64) tags=,attest,nocvm ;; 1:*) tags=,attest ;; *) echo "ATTEST is 0 or 1" >&2; exit 1 ;; esac \
+COPY scripts/modules.sh /src/scripts/modules.sh
+RUN export $MODULES STEERING SPLITTING top=/src && . /src/scripts/modules.sh && tags=$MODULE_TAGS \
+ && case "$tags,$TARGETARCH" in *,attest,*arm64) tags=$tags,nocvm ;; esac \
+ && case "$FRONT" in "") ;; gpu) tags=,gpu$tags ;; *) echo "FRONT is gpu, or nothing" >&2; exit 1 ;; esac \
  && echo "$tags" > /tags
 
 FROM server-src AS frontend
 RUN go build -trimpath -tags "nofetch$(cat /tags)" -ldflags="-s -w" -o /out/server .
+
+# the server alone, for scripts/dist/build-parts.sh
+FROM scratch AS server-bin
+COPY --from=frontend /out/server /server
 
 # for the target server-fetch, whose server downloads the model
 FROM server-src AS frontend-fetch
@@ -129,7 +149,10 @@ FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS modelcheck
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src/server
 COPY server/go.mod server/go.sum /src/server/
+COPY server/internal/access/ /src/server/internal/access/
 COPY server/internal/modelcrc/ /src/server/internal/modelcrc/
+COPY server/internal/onefile/ /src/server/internal/onefile/
+COPY server/internal/stdout/ /src/server/internal/stdout/
 COPY server/cmd/tie-crc/ /src/server/cmd/tie-crc/
 COPY --from=weights /out/model.asmbin /out/model.asmbin
 RUN go build -trimpath -o /tie-crc ./cmd/tie-crc && /tie-crc write /out/model.asmbin && rm /out/model.asmbin
@@ -148,6 +171,7 @@ COPY Makefile /src/Makefile
 COPY shared/ /src/shared/
 COPY 01-qwen3-inference/ /src/01-qwen3-inference/
 COPY aarch64/ /src/aarch64/
+COPY x86/baremetal/platform/sha256.asm /src/x86/baremetal/platform/sha256.asm
 COPY server/ /src/server/
 RUN case "$TARGETARCH" in \
       amd64) make inference test-worker-x86 test-server-x86 ;; \
@@ -168,10 +192,10 @@ CMD ["--chat"]
 
 # ---- (e) server: engine + model + HTTP front end (PID 1), non-root ----
 FROM scratch AS server
-ARG MODEL_NAME=qwen3-0.6b
+ARG TIE_MODEL_NAME=qwen3-0.6b
 # /model/model.asmbin.kev for an image of a Kev decision model (the head file
 # beside the pre-exported .asmbin in hf-weights); empty: no /v1/systemone
-ARG KEV_HEAD=""
+ARG TIE_KEV_HEAD=""
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
@@ -180,35 +204,40 @@ COPY --from=modelcheck /out/model.asmbin.crc /model/model.asmbin.crc
 COPY --from=weights /out/extra/ /model/
 COPY --from=frontend /out/server /server
 COPY --from=licenses / /licenses/
-ENV LISTEN=:8080 ENGINE_PATH=/asm-llm MODEL_PATH=/model/model.asmbin MODEL_NAME=${MODEL_NAME} KEV_HEAD=${KEV_HEAD}
+ENV TIE_LISTEN=:8080 TIE_ENGINE_PATH=/asm-llm TIE_MODEL_PATH=/model/model.asmbin TIE_MODEL_NAME=${TIE_MODEL_NAME} TIE_KEV_HEAD=${TIE_KEV_HEAD}
 USER 65532:65532
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
 ENTRYPOINT ["/server"]
 
 # ---- (f) server-fetch: engine + HTTP front end, no model inside. The server
-# downloads the pinned file (MODEL_URL, MODEL_SHA256, MODEL_SIZE) into
+# downloads the pinned file (TIE_MODEL_URL, TIE_MODEL_SHA256, TIE_MODEL_SIZE) into
 # /models on first start and checks it (server/fetch.go): for a model too
 # large to carry in an image. PLE_*: the second file of a Qwen4 model, its
-# PLE table, fetched the same way. CTX_LEN: the image's default context;
+# PLE table, fetched the same way. TIE_MTP_*: the file with the model's guessing
+# layer, which the server starts without when it can't be had. TIE_CTX_LEN: the image's default context;
 # empty: the server's own, as long as the memory allows. Mount a volume on /models to keep it:
-#   docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models IMAGE
+#   docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 -v tie-models:/models IMAGE
 FROM tools AS fetchdir
 RUN mkdir -p /models /fetch-licenses \
  && cp /usr/share/common-licenses/MPL-2.0 /fetch-licenses/MPL-2.0.TXT \
  && cp /usr/share/doc/ca-certificates/copyright /fetch-licenses/CA-CERTIFICATES.TXT
 
 FROM scratch AS server-fetch
-ARG MODEL_NAME=qwen3-0.6b
+ARG TIE_MODEL_NAME=qwen3-0.6b
 ARG MODEL_FILE=model.gguf
-ARG MODEL_URL=""
-ARG MODEL_SHA256=""
-ARG MODEL_SIZE=""
+ARG TIE_MODEL_URL=""
+ARG TIE_MODEL_SHA256=""
+ARG TIE_MODEL_SIZE=""
 ARG PLE_FILE=""
-ARG PLE_URL=""
-ARG PLE_SHA256=""
-ARG PLE_SIZE=""
-ARG CTX_LEN=""
+ARG TIE_PLE_URL=""
+ARG TIE_PLE_SHA256=""
+ARG TIE_PLE_SIZE=""
+ARG MTP_FILE=""
+ARG TIE_MTP_URL=""
+ARG TIE_MTP_SHA256=""
+ARG TIE_MTP_SIZE=""
+ARG TIE_CTX_LEN=""
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
@@ -217,10 +246,11 @@ COPY --from=tools /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=fetchdir /fetch-licenses/ /licenses/
 COPY --from=licenses / /licenses/
 COPY --from=fetchdir --chown=65532:65532 /models /models
-ENV LISTEN=:8080 ENGINE_PATH=/asm-llm MODEL_PATH=/models/${MODEL_FILE} MODEL_NAME=${MODEL_NAME} \
-    MODEL_URL=${MODEL_URL} MODEL_SHA256=${MODEL_SHA256} MODEL_SIZE=${MODEL_SIZE} \
-    PLE_PATH=${PLE_FILE:+/models/${PLE_FILE}} PLE_URL=${PLE_URL} PLE_SHA256=${PLE_SHA256} PLE_SIZE=${PLE_SIZE} \
-    CTX_LEN=${CTX_LEN}
+ENV TIE_LISTEN=:8080 TIE_ENGINE_PATH=/asm-llm TIE_MODEL_PATH=/models/${MODEL_FILE} TIE_MODEL_NAME=${TIE_MODEL_NAME} \
+    TIE_MODEL_URL=${TIE_MODEL_URL} TIE_MODEL_SHA256=${TIE_MODEL_SHA256} TIE_MODEL_SIZE=${TIE_MODEL_SIZE} \
+    TIE_PLE_PATH=${PLE_FILE:+/models/${PLE_FILE}} TIE_PLE_URL=${TIE_PLE_URL} TIE_PLE_SHA256=${TIE_PLE_SHA256} TIE_PLE_SIZE=${TIE_PLE_SIZE} \
+    TIE_MTP_PATH=${MTP_FILE:+/models/${MTP_FILE}} TIE_MTP_URL=${TIE_MTP_URL} TIE_MTP_SHA256=${TIE_MTP_SHA256} TIE_MTP_SIZE=${TIE_MTP_SIZE} \
+    TIE_CTX_LEN=${TIE_CTX_LEN}
 USER 65532:65532
 VOLUME /models
 EXPOSE 8080

@@ -27,7 +27,7 @@ cp) f="$d/$(basename "$2")"; [ -e "$f" ] || [ -L "$f" ] || { echo "no such file"
 image) cat "$d/labels" ;;
 run) for a; do case $a in *:/o/raw.logits) o=${a%/raw.logits:/o/raw.logits} ;; esac; done
 	[ ! -e "$d/broken" ] || { printf 'broken\033[2J\n' >&2; exit 2; }
-	case "$*" in *--raw*) printf logits > "$o/raw.logits"; echo "GEN_TOKENS:3,4" >&2; echo raw ;; *) cat "$d/chat" ;; esac ;;
+	case "$*" in *--raw*) printf logits > "$o/raw.logits"; echo "PROMPT_TOKENS:1,2" >&2; echo "GEN_TOKENS:3,4" >&2; echo raw ;; *) cat "$d/chat" ;; esac ;;
 rm) ;;
 *) exit 1 ;;
 esac
@@ -74,8 +74,10 @@ func TestVerify(t *testing.T) {
 		`"chat":{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":32,"text":"Grüße 'x'"}}`, hexSum([]byte("engine")), md5.Sum([]byte("logits")), hexSum([]byte("raw\n")))
 	manifest := fmt.Sprintf(`{"schema":"tie-build/v1","n":1.0,"model":{"sha256":%q},%s}`, hexSum([]byte("weights")), reference)
 	good := write(t, dir, "BUILD.JSON", strings.Replace(manifest, "1.0", "1", 1))
+	zeros := strings.Repeat("0", 64)
+	one, some := `,"steering":{"sha256":"`+zeros+`","alpha":1.5}`, `,"steering":{"default":"a","files":[{"name":"a","sha256":"`+zeros+`"}]}`
 	var mu sync.Mutex // the server reads and writes these while the test does
-	served, answer, asked := manifest, "", ""
+	served, answer, asked, steering := manifest, "", "", ""
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
@@ -85,13 +87,20 @@ func TestVerify(t *testing.T) {
 			io.WriteString(w, served)
 			return
 		}
+		if r.URL.Path == "/v1/models" {
+			fmt.Fprintf(w, `{"data":[{"id":"x"%s}]}`, steering)
+			return
+		}
 		x, _ := json.Marshal(answer)
+		if strings.Contains(string(b), `"steering": "none"`) {
+			x, _ = json.Marshal("Grüße 'x'")
+		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%s}}]}`, x)
 	}))
 	defer s.Close()
 	put := func(name, text string) { write(t, image, name, text) }
 	reset := func() {
-		served, answer = manifest, "Grüße 'x'"
+		served, answer, steering = manifest, "Grüße 'x'", ""
 		os.RemoveAll(image)
 		os.Mkdir(image, 0o755)
 		put("BUILD.JSON", manifest)
@@ -118,6 +127,18 @@ func TestVerify(t *testing.T) {
 		{"another schema", func() { served = strings.Replace(manifest, "tie-build/v1", "x", 1) }, []string{"--url", s.URL}, 1, "FAIL GET /v1/build: schema x\n"},
 		{"no schema", func() { served = `{}` }, []string{"--url", s.URL}, 1, "FAIL GET /v1/build: schema None\n"},
 		{"another answer", func() { answer = strings.Repeat("é\n\x1b", 60) }, []string{"--url", s.URL}, 1, "a server not in exact mode answers otherwise"},
+		{"a server that steers", func() { answer, steering = "other", one }, []string{"--url", s.URL}, 1, "FAIL the model is STEERED, and you haven't said that you expect that"},
+		{"a server that steers as its manifest says", func() {
+			answer, steering = "other", one
+			served = strings.Replace(manifest, `"n":1.0`, one[1:], 1)
+		}, []string{"--url", s.URL}, 1, "--steer-sha256 " + zeros},
+		{"a server that steers as expected", func() { answer, steering = "other", one }, []string{"--url", s.URL, "--steer-sha256", zeros, "--steer-alpha", "1.5"}, 0, "the answer was NOT compared"},
+		{"a server that steers more", func() { answer, steering = "other", one }, []string{"--url", s.URL, "--steer-sha256", zeros, "--steer-alpha", "1"}, 1, "FAIL the server names the steering file that you expect"},
+		{"a server that steers with another file", func() { answer, steering = "other", one }, []string{"--url", s.URL, "--steer-sha256", strings.Repeat("1", 64)}, 1, "FAIL the server names the steering file that you expect"},
+		{"a server that doesn't steer", nil, []string{"--url", s.URL, "--steer-sha256", zeros}, 1, "FAIL the server names the steering file that you expect"},
+		{"a server whose requests choose", func() { answer, steering = "other", some }, []string{"--url", s.URL}, 0, `chat answer equals the reference (exact mode): "Grüße 'x'"`},
+		{"a server whose requests choose the expected one", func() { answer, steering = "other", some }, []string{"--url", s.URL, "--steer-sha256", zeros}, 0, "ok   the server names the steering file that you expect"},
+		{"steering, and nothing that is", nil, []string{"--image", "x", "--steer-sha256", zeros}, 2, "--steer-sha256 needs --attest URL or --receipt FILE or --url: nothing here checks it"},
 		{"a server of one's own", func() {
 			served = strings.Replace(manifest, `"n":1.0`, `"engine":{"version":"9.8.7+own","own":{"server linux/amd64":"abcd"}}`, 1)
 		}, []string{"--url", s.URL}, 0, "note: the server (linux/amd64) is NOT release 9.8.7's: whoever built this put in a program of their own, sha256 abcd\n"},

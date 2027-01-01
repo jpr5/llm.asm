@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +30,8 @@ func hexSum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(
 
 // fakeRegistry holds blobs and manifests, and wants a token for them.
 type fakeRegistry struct {
+	module bool // parts lists every program a second time, with the module that steers
+	splits bool // and the CPU containers' once more, with the one that splits a model
 	*httptest.Server
 	mu     sync.Mutex
 	blobs  map[string][]byte
@@ -130,7 +135,7 @@ func (s *fakeRegistry) addLayer(files ...string) map[string]any {
 // fakeEngine answers like an engine, and says what it was given.
 const fakeEngine = `#!/bin/sh
 case " $* " in *" hostile "*) ;; esac
-[ -z "$HOME$TIE_TOKEN" ] || { echo "the user's environment" >&2; exit 9; }
+[ -z "$HOME$TIE_API_KEY" ] || { echo "the user's environment" >&2; exit 9; }
 grep -q refuse-me "$2" && { printf 'bad file \033[2J\n' >&2; exit 2; }
 for a; do case $a in */raw.logits) printf logits > "$a" ;; esac; done
 echo "PROMPT_TOKENS:1,2" >&2
@@ -157,6 +162,30 @@ func (s *fakeRegistry) parts(t *testing.T, dir string, change func([]map[string]
 	if change != nil {
 		change(l)
 	}
+	if s.module {
+		for _, x := range l {
+			y := maps.Clone(x)
+			switch x["name"] {
+			case "engine":
+				maps.Copy(y, s.addLayer("asm-llm", fmt.Sprint(fakeEngine, "# steers ", x["platform"], x["arch"])))
+			case "server":
+				maps.Copy(y, s.addLayer("server", fmt.Sprint("steering server ", x["platform"])))
+			}
+			y["steering"] = true
+			l = append(l, y)
+		}
+	}
+	if s.splits {
+		for _, x := range l {
+			if name := x["name"].(string); name == "engine" || name == "server" {
+				y := maps.Clone(x)
+				program := map[string]string{"engine": "asm-llm", "server": "server"}[name]
+				maps.Copy(y, s.addLayer(program, fmt.Sprint(fakeEngine, "# splits ", name, x["platform"], x["arch"], x["steering"])))
+				y["splitting"] = true
+				l = append(l, y)
+			}
+		}
+	}
 	b, _ := json.Marshal(map[string]any{"version": "9.8.7", "revision": strings.Repeat("ab", 20), "created": "2026-12-23T09:34:45-08:00", "parts": l})
 	return write(t, dir, "parts.json", string(b))
 }
@@ -173,7 +202,7 @@ func (b *builder) run(args ...string) (int, string) {
 	c := exec.Command(os.Args[0], append([]string{"build", "--parts", b.parts, "--base", "Qwen/Qwen3-0.6B@c1899de", "--license", filepath.Join(b.dir, "LICENSE"),
 		"--name", "my-model", "--out", filepath.Join(b.dir, "out")}, args...)...)
 	// no docker on this PATH: the engine runs as it is, or not at all
-	c.Env = append([]string{"TIE_TEST_MAIN=1", "TIE_CACHE=" + filepath.Join(b.dir, "cache"), "HOME=" + b.dir, "TIE_TOKEN=x", "PATH=" + filepath.Join(b.dir, "bin")}, b.env...)
+	c.Env = append([]string{"TIE_TEST_MAIN=1", "TIE_CACHE=" + filepath.Join(b.dir, "cache"), "HOME=" + b.dir, "TIE_API_KEY=x", "PATH=" + filepath.Join(b.dir, "bin")}, b.env...)
 	out, _ := c.CombinedOutput()
 	return c.ProcessState.ExitCode(), string(out)
 }
@@ -402,7 +431,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 	if code != 0 || err != nil || !strings.Contains(out, "  raw image (amd64): "+disk+"\n") {
 		t.Errorf("--raw: exit %d, %v\n%s", code, err, out)
 	}
-	for _, want := range []string{"EFI PART", "MZ boot", "model_sha256=" + hexSum(raw) + "\n", "engine=--exact\n", "engine_version=9.8.7\n", string(raw)} {
+	for _, want := range []string{"EFI PART", "MZ boot", "model_sha256=" + hexSum(raw) + "\n", "engine_args=--exact\n", "engine_version=9.8.7\n", string(raw)} {
 		if !bytes.Contains(img, []byte(want)) {
 			t.Errorf("--raw: no %.40q on the disk", want)
 		}
@@ -413,7 +442,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 	}
 	var expect struct{ Config, Manifest string }
 	proof, _ := os.ReadFile(disk + ".expect.json")
-	if manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json")); json.Unmarshal(proof, &expect) != nil || expect.Manifest != string(manifest) || !strings.Contains(expect.Config, "engine=--exact\n") {
+	if manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json")); json.Unmarshal(proof, &expect) != nil || expect.Manifest != string(manifest) || !strings.Contains(expect.Config, "engine_args=--exact\n") {
 		t.Errorf("--raw: what it has to prove: %s", proof)
 	}
 	if code, out := b.run(model, "--skip-reference", "--raw", "amd64"); code != 0 {
@@ -423,15 +452,15 @@ func TestBuildWithoutDocker(t *testing.T) {
 		t.Error("--raw: the same input gave another disk")
 	}
 	// an AMI of it: only with a bucket, and with something to make it of
-	for want, a := range map[string][]string{"--ami needs BUCKET": {"--raw", "amd64"}, "give --raw or --gpu FAMILY too": {}, "--ami is for the disks arm64, amd64": {"--raw", "amd64-attest"}} {
+	for want, a := range map[string][]string{"--ami needs TIE_BUCKET": {"--raw", "amd64"}, "give --raw or --gpu FAMILY too": {}, "--ami is for the disks arm64, amd64": {"--raw", "amd64-attest"}} {
 		if code, out := b.run(append([]string{model, "--skip-reference", "--ami"}, a...)...); code != 2 || !strings.Contains(out, want) {
 			t.Errorf("--ami %q: exit %d, want %q\n%s", a, code, want, out)
 		}
 	}
-	write(t, filepath.Join(b.dir, "bin"), "aws", "#!/bin/sh\necho \"$*\" >> \"$AWS_CALLS\"\ncase \"$*\" in *State*) echo available ;; *Images*) read sum name < \"$DISK.sha256\"; printf 'ami-7\\traw image sha256 %s\\n' \"$sum\" ;; esac\n")
+	write(t, filepath.Join(b.dir, "bin"), "aws", "#!/bin/sh\necho \"$*\" >> \"$AWS_CALLS\"\ncase \"$*\" in *State*) echo available ;; *Images*) read sum name < \"$DISK.sha256\"; printf 'eu-west-1 ami-7 sha256 %s\\n' \"$sum\" > \"$DISK.ami\"; printf 'ami-7\\traw image sha256 %s\\n' \"$sum\" ;; esac\n")
 	os.Chmod(filepath.Join(b.dir, "bin", "aws"), 0o755)
 	env := b.env
-	b.env = append(slices.Clone(env), "BUCKET=mine", "AWS_REGION=eu-west-1", "AWS_CALLS="+filepath.Join(b.dir, "calls"), "DISK="+disk)
+	b.env = append(slices.Clone(env), "TIE_BUCKET=mine", "AWS_REGION=eu-west-1", "AWS_CALLS="+filepath.Join(b.dir, "calls"), "DISK="+disk)
 	if code, out := b.run(model, "--skip-reference", "--raw", "amd64", "--ami"); code != 0 || !strings.Contains(out, "  AMI (amd64): ami-7 in eu-west-1, private\n") {
 		t.Errorf("--ami: exit %d\n%s", code, out)
 	}
@@ -448,6 +477,246 @@ func TestBuildWithoutDocker(t *testing.T) {
 }
 
 // The GPU container, whose files scripts/dist/test_tie_build.py compares with the script's.
+// steeringFile takes one direction out behind layer 1 of a model as wide as this.
+func steeringFile(arch string, width int, alpha float32) string {
+	one := make([]byte, 4*width) // 1, 0, 0, ...
+	binary.LittleEndian.PutUint32(one, math.Float32bits(1))
+	return string((&ggufFile{tail: one}).set("general.architecture", 8, "controlvector").set("controlvector.model_hint", 8, arch).
+		set("glp.spec_version", 4, uint32(1)).set("glp.mode", 8, "project").set("glp.alpha_default", 6, alpha).
+		set("glp.hook_point", 8, "residual_stream_post_layer").tensor("direction.1", 0, uint64(width)).bytes())
+}
+
+// The module that steers comes with --steering, or with a steering file, and without them the programs have none of it.
+func TestBuildSteering(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "m.gguf", string(qwen3Model(t).bytes()))
+	args := []string{model, "--skip-reference", "--platforms", "linux/arm64"}
+	if code, out := b.run(append(args, "--steering")...); code == 0 || !strings.Contains(out, "no published engine for linux/arm64 with steering: take a later one, or build without --steering") {
+		t.Errorf("a release without the module: exit %d\n%s", code, out)
+	}
+	s.module = true
+	for _, c := range []struct {
+		more                  []string
+		engine, server, label string
+	}{{nil, fakeEngine + "# linux/arm64qwen3", "server linux/arm64", "0"}, {[]string{"--steering"}, fakeEngine + "# steers linux/arm64qwen3", "steering server linux/arm64", "1"}} {
+		b.parts = s.parts(t, b.dir, nil)
+		if code, out := b.run(append(args, c.more...)...); code != 0 {
+			t.Fatalf("%q: exit %d\n%s", c.more, code, out)
+		}
+		_, files, config := archive(t, filepath.Join(b.dir, "out", "my-model-server.oci.tar"), "arm64")
+		if files["asm-llm"] != c.engine || files["server"] != c.server {
+			t.Errorf("%q: not the programs that were asked for: %.60q %.60q", c.more, files["asm-llm"], files["server"])
+		}
+		for k, v := range config["Labels"].(map[string]any) {
+			if strings.HasSuffix(k, ".build.steering") && v != c.label {
+				t.Errorf("%q: %s is %v", c.more, k, v)
+			}
+		}
+		if env := fmt.Sprint(config["Env"]); strings.Contains(env, "TIE_STEER") {
+			t.Errorf("%q: steering is switched on in the image: %s", c.more, env)
+		}
+	}
+	// only with the module, as no release is
+	var l map[string]any
+	x, _ := os.ReadFile(b.parts)
+	json.Unmarshal(x, &l)
+	l["parts"] = slices.DeleteFunc(l["parts"].([]any), func(p any) bool { return p.(map[string]any)["steering"] != true })
+	x, _ = json.Marshal(l)
+	b.parts = write(t, b.dir, "only.json", string(x))
+	if code, out := b.run(args...); code == 0 || !strings.Contains(out, "without steering: add --steering") {
+		t.Errorf("only with the module: exit %d\n%s", code, out)
+	}
+}
+
+// The module that splits a model comes with --splitting, into the CPU containers' programs, and with nothing else.
+func TestBuildSplitting(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "m.gguf", string(qwen3Model(t).bytes()))
+	args := []string{model, "--skip-reference", "--platforms", "linux/arm64"}
+	if code, out := b.run(append(args, "--splitting")...); code == 0 || !strings.Contains(out, "no published engine for linux/arm64 with splitting: take a later one, or build without --splitting.  Looked for: engine (qwen3), linux/arm64, without steering and with splitting; the release's list has it without steering and without splitting\n") {
+		t.Errorf("a release without the module: exit %d\n%s", code, out)
+	}
+	s.module, s.splits = true, true
+	b.parts = s.parts(t, b.dir, nil)
+	for _, c := range []struct {
+		more           []string
+		engine, server string
+		steers, splits string
+	}{
+		{nil, "# linux/arm64qwen3", "server linux/arm64", "0", "0"},
+		{[]string{"--steering"}, "# steers linux/arm64qwen3", "steering server linux/arm64", "1", "0"},
+		{[]string{"--splitting"}, "# splits enginelinux/arm64qwen3<nil>", "# splits serverlinux/arm64<nil>", "0", "1"},
+		{[]string{"--splitting", "--steering"}, "# splits enginelinux/arm64qwen3true", "# splits serverlinux/arm64true", "1", "1"},
+	} {
+		if code, out := b.run(append(args, c.more...)...); code != 0 {
+			t.Fatalf("%q: exit %d\n%s", c.more, code, out)
+		}
+		_, files, config := archive(t, filepath.Join(b.dir, "out", "my-model-server.oci.tar"), "arm64")
+		if !strings.HasSuffix(files["asm-llm"], c.engine) || !strings.HasSuffix(files["server"], c.server) {
+			t.Errorf("%q: not the programs that were asked for: %q %q", c.more, files["asm-llm"], files["server"])
+		}
+		seen := 0
+		for k, v := range config["Labels"].(map[string]any) {
+			if want, ok := map[string]string{"steering": c.steers, "splitting": c.splits}[k[strings.LastIndex(k, ".")+1:]]; ok {
+				if seen++; v != want {
+					t.Errorf("%q: %s is %v", c.more, k, v)
+				}
+			}
+		}
+		if seen != 2 {
+			t.Errorf("%q: %d labels of modules, want 2", c.more, seen)
+		}
+		if env := fmt.Sprint(config["Env"]); strings.Contains(env, "TIE_SPLIT") {
+			t.Errorf("%q: splitting is set in the image: %s", c.more, env)
+		}
+		if has := strings.Contains(files["licenses/BUILD.JSON"], `"splitting":true`) || strings.Contains(files["licenses/BUILD.JSON"], `"splitting": true`); has != (c.splits == "1") {
+			t.Errorf("%q: the manifest says splitting: %v", c.more, has)
+		}
+	}
+	without := write(t, b.dir, "asm-llm", string(elfHead(183))+"error: --split: this engine was built without splitting (tie build --splitting, make SPLITTING=1)\n")
+	for want, more := range map[string][]string{
+		"asm-llm was built without splitting: compile it with make SPLITTING=1": {"--engine", without},
+		"run a model on one machine":  {"--raw", "arm64"},
+		"run a model on one machine ": {"--eval"},
+		"it takes no model file":      {"--row", "x"},
+		"tie serve MODEL --split 1/4 --at ADDRESS.  What tie build takes is --splitting": {"--split", "1/4"},
+		"What tie build takes is --splitting, without a number":                          {"-split=1/4"},
+	} {
+		if code, out := b.run(append(append(args, "--splitting"), more...)...); code == 0 || !strings.Contains(out, strings.TrimSpace(want)) {
+			t.Errorf("--splitting with %q: exit %d\n%s", more, code, out)
+		}
+	}
+}
+
+// Steering files in an image: the server finds them, and the manifest names them.
+func TestBuildSteered(t *testing.T) {
+	s := newFakeRegistry(t)
+	s.module = true
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "m.gguf", string(qwen3Model(t).bytes()))
+	mine, strong := steeringFile("qwen3", 256, 0.5), steeringFile("qwen3", 256, 2)
+	file := write(t, b.dir, "mine.gguf", mine)
+	dir := filepath.Join(b.dir, "several")
+	os.Mkdir(dir, 0o755)
+	write(t, dir, "a.gguf", mine)
+	write(t, dir, "B-2.gguf", strong)
+	write(t, dir, "notes.txt", "x")
+	for _, c := range []struct {
+		args  []string
+		env   []string
+		files map[string]string
+		says  string // of BUILD.JSON's steering
+	}{
+		{[]string{"--steer", file}, []string{"TIE_STEERING=1", "TIE_STEER=/steer/steer.gguf"}, map[string]string{"steer/steer.gguf": mine}, `{"alpha":0.5,"content_sha256":"%c","layers":"1","sha256":"` + hexSum([]byte(mine)) + `"}`},
+		{[]string{"--steer", file, "--steer-alpha", "0.25"}, []string{"TIE_STEERING=1", "TIE_STEER=/steer/steer.gguf", "TIE_STEER_ALPHA=0.25"}, map[string]string{"steer/steer.gguf": mine},
+			`{"alpha":0.25,"content_sha256":"%c","layers":"1","sha256":"` + hexSum([]byte(mine)) + `"}`},
+		{[]string{"--steer-dir", dir, "--steer-default", "a", "--steer-max", "3"}, []string{"TIE_STEERING=1", "TIE_STEER_DIR=/steer", "TIE_STEER_MAX=3", "TIE_STEER_DEFAULT=a"},
+			map[string]string{"steer/a.gguf": mine, "steer/B-2.gguf": strong},
+			`{"default":"a","files":[{"alpha":2,"content_sha256":"%c","layers":"1","name":"B-2","sha256":"` + hexSum([]byte(strong)) + `"},` +
+				`{"alpha":0.5,"content_sha256":"%c","layers":"1","name":"a","sha256":"` + hexSum([]byte(mine)) + `"}],"max_strength":3}`},
+		{nil, nil, map[string]string{}, "null"},
+	} {
+		code, out := b.run(append([]string{model, "--skip-reference"}, c.args...)...)
+		if code != 0 {
+			t.Fatalf("%q: exit %d\n%s", c.args, code, out)
+		}
+		_, files, config := archive(t, filepath.Join(b.dir, "out", "my-model-server.oci.tar"), "arm64")
+		for n := range files {
+			if strings.HasPrefix(n, "steer/") != (c.files[n] != "") || c.files[n] != "" && files[n] != c.files[n] {
+				t.Errorf("%q: %s in the image is another", c.args, n)
+			}
+		}
+		for n := range c.files {
+			if files[n] == "" {
+				t.Errorf("%q: no %s in the image", c.args, n)
+			}
+		}
+		var env []string
+		for _, e := range config["Env"].([]any) {
+			if strings.HasPrefix(e.(string), "TIE_STEER") {
+				env = append(env, e.(string))
+			}
+		}
+		if !slices.Equal(env, c.env) {
+			t.Errorf("%q: %q, want %q", c.args, env, c.env)
+		}
+		var m map[string]any
+		json.Unmarshal([]byte(files["licenses/BUILD.JSON"]), &m)
+		got, _ := json.Marshal(m["steering"])
+		content := hexSum([]byte(mine)[len(mine)-4*256:])
+		if want := strings.ReplaceAll(c.says, "%c", content); string(got) != want {
+			t.Errorf("%q: BUILD.JSON has %s, want %s", c.args, got, want)
+		}
+		// what tie start then expects of a server with this image
+		expect, err := steeringOf([]byte(files["licenses/BUILD.JSON"]))
+		a, z := hexSum([]byte(mine)), hexSum([]byte(strong))
+		want := map[int][]string{0: nil, 2: {"--steer-sha256", a, "--steer-alpha", "0.5"}, 4: {"--steer-sha256", a, "--steer-alpha", "0.25"}, 6: {"--steer-sha256", z, "--steer-sha256", a}}[len(c.args)]
+		if err != nil || !slices.Equal(expect, want) {
+			t.Errorf("%q: tie start expects %q, %v", c.args, expect, err)
+		}
+	}
+	// a disk without an operating system: one file beside the model, and LLM.CFG has its fingerprint
+	b.parts = s.parts(t, b.dir, func(l []map[string]any) {
+		for i, machine := range map[int]string{1: "amd64", 4: "arm64"} { // in place of the Qwen3.5 builds
+			for k := range l[i] {
+				delete(l[i], k)
+			}
+			for k, v := range s.addLayer(map[string]string{"amd64": "BOOTX64.EFI", "arm64": "BOOTAA64.EFI"}[machine], bootFile("MZ "+machine)) {
+				l[i][k] = v
+			}
+			l[i]["name"], l[i]["platform"], l[i]["arch"] = "boot", "linux/"+machine, "qwen3"
+		}
+	})
+	for _, c := range []struct{ args, texts []string }{
+		{[]string{"--steer", file, "--steer-alpha", "0.25"}, []string{`"alpha":0.25,"layers":"1"}`, "TIESTPAK"}},
+		{[]string{"--steer-dir", dir, "--steer-default", "a"}, []string{`"default":"a"`, "TIESTPAK"}},
+	} {
+		if code, out := b.run(append([]string{model, "--skip-reference", "--raw", "arm64,amd64"}, c.args...)...); code != 0 {
+			t.Fatalf("%q --raw: exit %d\n%s", c.args, code, out)
+		}
+		for _, machine := range []string{"arm64", "amd64"} {
+			img, err := os.ReadFile(filepath.Join(b.dir, "out", "tie-my-model-v9.8.7-"+machine+".img"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, line, _ := bytes.Cut(img, []byte("\nsteering=1\nsteer=STEER.BIN\nsteer_sha256="))
+			at := bytes.Index(img, []byte("TIESTPAK\x01\x00"))
+			if at < 0 || len(line) < 65 || line[64] != '\n' {
+				t.Errorf("%q %s: no STEER.BIN, or not named in LLM.CFG", c.args, machine)
+				continue
+			}
+			pack := img[at:]
+			le := binary.LittleEndian
+			pack = pack[:le.Uint64(pack[24:])+le.Uint64(pack[32:])+1]
+			if got := hexSum(pack); got != string(line[:64]) {
+				t.Errorf("%q %s: LLM.CFG has %.64s for STEER.BIN %s", c.args, machine, line, got)
+			}
+			for _, w := range c.texts {
+				if !bytes.Contains(pack, []byte(w)) {
+					t.Errorf("%q %s: no %q in STEER.BIN", c.args, machine, w)
+				}
+			}
+		}
+	}
+	other, wide, bad := write(t, b.dir, "other.gguf", steeringFile("gpt-oss", 256, 1)), write(t, b.dir, "wide.gguf", steeringFile("qwen3", 288, 1)), write(t, b.dir, "bad.gguf", mine[:len(mine)-1])
+	for want, args := range map[string][]string{
+		"the file is for \"gpt-oss\" models": {"--steer", other}, "models of width 288": {"--steer", wide}, "bad.gguf": {"--steer", bad}, "x.gguf is not a file": {"--steer", b.dir + "/x.gguf"},
+		"--steer steers every request": {"--steer", file, "--steer-dir", dir}, "--steer-alpha is": {"--steer-alpha", "1"}, "go with --steer-dir": {"--steer", file, "--steer-max", "1"},
+		"no file has this name": {"--steer-dir", dir, "--steer-default", "c"}, "requests may ask for 1 at most": {"--steer-dir", dir, "--steer-max", "1"}, "has no NAME.gguf": {"--steer-dir", filepath.Join(b.dir, "bin")},
+		"run the model without it": {"--steer", file, "--eval"}, "has no place for it": {"--steer", file, "--form", "gpu", "--gpu", "nvidia-gb20x-cc"}, "takes no model file": {"--row", "x", "--steer", file},
+	} {
+		if args[0] == "--row" {
+			if code, out := runTie2(append([]string{"build"}, args...)...); code != 2 || !strings.Contains(out, want) {
+				t.Errorf("%q: exit %d, want %q\n%s", args, code, want, out)
+			}
+		} else if code, out := b.run(append([]string{model, "--skip-reference"}, args...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", args, code, want, out)
+		}
+	}
+}
+
 func TestBuildGPU(t *testing.T) {
 	s := newFakeRegistry(t)
 	b := newBuilder(t, s)
@@ -466,7 +735,7 @@ func TestBuildGPU(t *testing.T) {
 	})
 	code, out := b.run(args...)
 	tag := "localhost/my-model:gpu-nvidia-linux-my-model-v9.8.7"
-	for _, want := range []string{"# on a V100 (NVIDIA's driver 580): fast mode only\n", "# on an RTX PRO 4500 or 6000 Blackwell: not tried", "tag " + tag + ")", "BUILD-gpu-container-nvidia-linux.json\n"} {
+	for _, want := range []string{"# this file starts in fast mode on an L4, ", "tag " + tag + ")", "BUILD-gpu-container-nvidia-linux.json\n"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("exit %d, no %q\n%s", code, want, out)
 		}
@@ -477,7 +746,7 @@ func TestBuildGPU(t *testing.T) {
 		!strings.HasPrefix(files["licenses/NOTICE.TXT"], "tie: gpu-container image") {
 		t.Error("a file is another")
 	}
-	if e := fmt.Sprint(c["Env"]); !strings.Contains(e, "ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast MODEL_PATH=/model/model.gguf") {
+	if e := fmt.Sprint(c["Env"]); !strings.Contains(e, "TIE_ENGINE_PATH=/tie-gpu TIE_ENGINE_DEFAULT_MODE=fast TIE_MODEL_PATH=/model/model.gguf") {
 		t.Errorf("%s", c)
 	}
 	for _, c := range []struct {
@@ -487,7 +756,7 @@ func TestBuildGPU(t *testing.T) {
 	}{
 		{small.set("llama.attention.key_length", 4, uint32(96)), nil, "read attention heads of 64 or 128 values"},
 		{small.set("llama.attention.key_length", 4, uint32(128)).tensor("blk.0.ffn_up.weight", 13, 256, 256), nil, "does not read tensors of type Q5_K"},
-		{smallModel("gemma4", "<|turn><turn|>", []string{"a", "b"}, []int32{1, 1}), nil, "of gemma4, GPUs have run 26B-A4B, 12B and 31B only"},
+		{smallModel("gemma4", "<|turn><turn|>", []string{"a", "b"}, []int32{1, 1}).set("gemma4.attention.key_length", 4, uint32(512)), nil, "so the engine does not start with it: gemma4 (width=256, "},
 		{small.set("llama.attention.key_length", 4, uint32(128)), []string{"--ple", model}, "--ple is a Qwen4 model's second file"},
 	} {
 		f := write(t, b.dir, "bad.gguf", string(c.file.bytes()))
@@ -543,9 +812,9 @@ func TestBuildPush(t *testing.T) {
 	if code, out := b.run(model, "--skip-reference", "--push", to, "--llama-cpp", "x"); code != 2 || !strings.Contains(out, "a version tag is not moved") {
 		t.Errorf("another image: exit %d\n%s", code, out)
 	}
-	b.env = []string{"FORCE_TAG=1"}
+	b.env = []string{"TIE_FORCE_TAG=1"}
 	if code, out := b.run(model, "--skip-reference", "--push", to, "--llama-cpp", "x"); code != 0 {
-		t.Errorf("FORCE_TAG: exit %d\n%s", code, out)
+		t.Errorf("TIE_FORCE_TAG: exit %d\n%s", code, out)
 	}
 	// the first image is still in the registry, but the tag names the other one now: it isn't moved back
 	b.env = nil
@@ -626,6 +895,7 @@ func bootFile(what string) string {
 // The disks for GPUs, from the boot files and NVIDIA's firmware that a release has published.
 func TestBuildGPUDisks(t *testing.T) {
 	s := newFakeRegistry(t)
+	s.module = true
 	b := newBuilder(t, s)
 	m := qwen3Model(t).set("qwen3.attention.key_length", 4, uint32(128))
 	model, table := write(t, b.dir, "model.gguf", string(m.bytes())), write(t, b.dir, "table.gguf", "a table")
@@ -642,7 +912,9 @@ func TestBuildGPUDisks(t *testing.T) {
 		json.Unmarshal(list, &p)
 		add := func(name string, l map[string]any) {
 			l["name"], l["platform"] = name, "linux/amd64"
-			p["parts"] = append(p["parts"].([]any), l)
+			with := maps.Clone(l)
+			with["steering"] = true
+			p["parts"] = append(p["parts"].([]any), l, with)
 		}
 		add("boot-gpu-nvidia-ga10x", s.addLayer("BOOTX64.EFI", bootFile("for GA10x")))
 		add("boot-gpu-nvidia-ad10x", s.addLayer("BOOTX64.EFI", bootFile("for AD10x, tie:tls")))
@@ -677,7 +949,7 @@ func TestBuildGPUDisks(t *testing.T) {
 		if bytes.Contains(img, []byte("rustls-webpki")) != https {
 			t.Errorf("%s: HTTPS %v, and the notice says otherwise", f, https)
 		}
-		for _, want := range []string{boot, string(manifest), "the firmware", "NVIDIA's licence", "mode=server\nmodel=MODEL.GGUF\nport=" + port + "\nname=my-model\nmodel_sha256=" + hexSum(raw) + "\n", string(raw)} {
+		for _, want := range []string{boot, string(manifest), "the firmware", "NVIDIA's licence", "mode=server\nmodel_path=MODEL.GGUF\nport=" + port + "\nmodel_name=my-model\nmodel_sha256=" + hexSum(raw) + "\n", string(raw)} {
 			if want == "" || !bytes.Contains(img, []byte(want)) {
 				t.Errorf("%s: no %.40q on the disk", f, want)
 			}
@@ -702,7 +974,7 @@ func TestBuildGPUDisks(t *testing.T) {
 			build.GPU.Firmware.SHA256 != hexSum([]byte("the firmware")) || about.GPU.Firmware.Source != "NVIDIA driver 610.43 gsp_ga10x.bin" {
 			t.Errorf("%s: %+v, %+v", f, about, build)
 		}
-		if expect.Manifest != string(manifest) || !strings.HasPrefix(expect.Config, "mode=server\nmodel=MODEL.GGUF\n") {
+		if expect.Manifest != string(manifest) || !strings.HasPrefix(expect.Config, "mode=server\nmodel_path=MODEL.GGUF\n") {
 			t.Errorf("%s: what it has to prove: %+v", f, expect)
 		}
 	}
@@ -727,6 +999,26 @@ func TestBuildGPUDisks(t *testing.T) {
 			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
 		}
 	}
+	// steered: the file's name and fingerprint are in LLM.CFG, and so in what the image has to prove
+	file := write(t, b.dir, "steer.gguf", steeringFile("qwen3", 256, 0.5))
+	if code, out := b.run(append(args, "--steer", file)...); code != 0 {
+		t.Errorf("steered: exit %d\n%s", code, out)
+	} else {
+		disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64-nvidia-ad10x.img")
+		img, _ := os.ReadFile(disk)
+		x, _ := os.ReadFile(disk + ".expect.json")
+		var expect struct{ Config, Manifest string }
+		json.Unmarshal(x, &expect)
+		_, sum, _ := strings.Cut(expect.Config, "\nsteer=STEER.BIN\nsteer_sha256=")
+		at := bytes.Index(img, []byte("TIESTPAK\x01\x00"))
+		if at < 0 || !bytes.Contains(img, []byte(expect.Config)) || !strings.Contains(expect.Manifest, `"steering"`) {
+			t.Fatalf("no steering on the disk: %d, %q", at, expect.Config)
+		}
+		le := binary.LittleEndian
+		if pack := img[at:]; hexSum(pack[:le.Uint64(pack[24:])+le.Uint64(pack[32:])+1])+"\n" != sum {
+			t.Errorf("LLM.CFG has another fingerprint than STEER.BIN: %q", sum)
+		}
+	}
 	for what, change := range map[string]func(){"another firmware": func() { publish("another") }, "a file more": func() { publish("the firmware", "more", "x") }} {
 		change()
 		if code, out := b.run(args...); code == 0 || !strings.Contains(out, "not the firmware that the release lists") {
@@ -735,17 +1027,27 @@ func TestBuildGPUDisks(t *testing.T) {
 	}
 }
 
+// elfHead is the head of a Linux program: 62 for x86-64, 183 for ARM64.
+func elfHead(machine byte) []byte {
+	b := make([]byte, 64)
+	copy(b, "\x7fELF\x02\x01\x01")
+	for at, v := range map[int]byte{16: 2, 18: machine, 20: 1, 52: 64, 54: 56, 58: 64} {
+		b[at] = v
+	}
+	return b
+}
+
 // Programs that the user compiled take the place of the release's, for their machine alone.
 func TestBuildOwnPrograms(t *testing.T) {
 	s := newFakeRegistry(t)
 	b := newBuilder(t, s)
 	model := write(t, b.dir, "model.gguf", string(qwen3Model(t).bytes()))
-	head := make([]byte, 64)
-	copy(head, "\x7fELF\x02\x01\x01")
-	for at, v := range map[int]byte{16: 2, 18: 62, 20: 1, 52: 64, 54: 56, 58: 64} {
-		head[at] = v
-	}
+	head := elfHead(62)
 	engine, server := write(t, b.dir, "asm-llm", string(head)+"mine"), write(t, b.dir, "my-server", string(head)+"my server")
+	without := write(t, b.dir, "tie-gpu", string(head)+"error: --steer: this engine was built without steering\n")
+	if code, out := b.run(model, "--skip-reference", "--steering", "--engine", without); code != 2 || !strings.Contains(out, "tie-gpu was built without steering: compile it with make STEERING=1") {
+		t.Errorf("--steering and a program without the module: exit %d\n%s", code, out)
+	}
 	o := filepath.Join(b.dir, "out")
 	code, out := b.run(model, "--skip-reference", "--engine", engine)
 	if code != 0 {
@@ -808,7 +1110,7 @@ func TestBuildOwnPrograms(t *testing.T) {
 	args := []string{"build", model, "--name", "my-model", "--base", "o/r", "--license", filepath.Join(b.dir, "LICENSE"), "--out", o, "--skip-reference", "--engine", engine}
 	run := func(more ...string) (int, string) {
 		c := exec.Command(os.Args[0], append(slices.Clone(args), more...)...)
-		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "VERSION=7.7.7")
+		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_VERSION=7.7.7")
 		out, _ := c.CombinedOutput()
 		return c.ProcessState.ExitCode(), string(out)
 	}
@@ -871,7 +1173,7 @@ func TestBuildAttestedDisk(t *testing.T) {
 // runTie2 runs tie without a model file in the environment.
 func runTie2(args ...string) (int, string) {
 	c := exec.Command(os.Args[0], args...)
-	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "WEIGHTS=", "RAW_ARCH=")
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_WEIGHTS=", "TIE_RAW_ARCH=")
 	out, _ := c.CombinedOutput()
 	return c.ProcessState.ExitCode(), string(out)
 }
@@ -897,7 +1199,7 @@ func TestBuildRefusals(t *testing.T) {
 		{append([]string{b.dir + "/none"}, base...), "none is not a file"},
 		{append([]string{"https://127.0.0.1:1/x.gguf"}, base...), "a model given by URL needs --sha256"},
 		{append([]string{model, "--sha256", zeros}, base...), "--sha256 says 0000"},
-		{append([]string{bad}, base...), "none the engine knows for llama"},
+		{append([]string{bad}, base...), "none of the prompts that TIE has for llama files"},
 		{append([]string{model, "--platforms", "linux/s390x"}, base...), "--platforms: linux/arm64 and/or linux/amd64"},
 		{append([]string{model, "--push", "ghcr.io/me"}, base...), "--push REGISTRY/OWNER/NAME"},
 	} {
@@ -922,7 +1224,7 @@ func TestBuildRefusals(t *testing.T) {
 	}
 	// a row takes nothing that says what else to build, and is one of the table
 	for want, a := range map[string][]string{"takes no model file": {"--row", "x", model}, "no row 'x' in": {"--row", "x", "--push", "--dry-run"}, "--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, nvidia-gb20x-cc with": {"--row",
-		"qwen3-4b-q4_k_m", "--form", "gpu", "--gpu", "amd-v710"}, "set WEIGHTS to the model file": {"--row", "qwen3-4b-q4_k_m", "--dry-run"}, "a name for --push": {"--row", "x", "--push", "ghcr.io/a/b"}} {
+		"qwen3-4b-q4_k_m", "--form", "gpu", "--gpu", "amd-v710"}, "set TIE_WEIGHTS to the model file": {"--row", "qwen3-4b-q4_k_m", "--dry-run"}, "a name for --push": {"--row", "x", "--push", "ghcr.io/a/b"}} {
 		if code, out := runTie2(append([]string{"build"}, a...)...); code != 2 || !strings.Contains(out, want) {
 			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
 		}
@@ -940,7 +1242,10 @@ func TestBuildFromURL(t *testing.T) {
 	s := newFakeRegistry(t)
 	b := newBuilder(t, s)
 	raw := smallModel("llama", "<|start_header_id|>", []string{"a", "b"}, []int32{1, 1}).bytes()
-	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(raw) }))
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		w.Write(raw)
+	}))
 	defer web.Close()
 	if code, out := b.run(web.URL+"/a/model.gguf", "--skip-reference", "--sha256", hexSum(raw)); code != 0 || !strings.Contains(out, "# downloading "+web.URL) {
 		t.Errorf("exit %d\n%s", code, out)

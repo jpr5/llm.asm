@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+
+	"llm-asm/server/internal/once"
+	"llm-asm/server/internal/settings"
 )
 
 // The engine and the server of a release, each a layer of its published images: what a
@@ -34,6 +37,7 @@ type Part struct {
 	Size     int64  `json:"size"`
 	SHA256   string `json:"sha256"`            // of the program itself
 	Version  string `json:"version,omitempty"` // of firmware: its maker's
+	Modules         // that are in it
 	own      []byte // the layer, of a program that the user compiled
 }
 
@@ -57,6 +61,7 @@ type Parts struct {
 	List     []Part  `json:"parts"`
 	own      *Object // the user's programs, as BUILD.JSON names them (own.go)
 	mark     string  // of an image that has some of them: OwnMark
+	want     Modules // the programs with these are wanted
 }
 
 // version is what an image says it is of, in BUILD.JSON, LLM.CFG and so in receipts; tag is the same for names.
@@ -85,7 +90,7 @@ func ReleaseParts(file string) (*Parts, error) {
 		name = file
 	}
 	p := &Parts{}
-	if err := json.Unmarshal(b, p); err != nil {
+	if err := once.Unmarshal(b, p); err != nil {
 		return nil, fmt.Errorf("%s: %v", name, err)
 	}
 	if len(p.List) == 0 {
@@ -103,10 +108,20 @@ func ReleaseParts(file string) (*Parts, error) {
 }
 
 func (p *Parts) find(name, platform, arch string) (*Part, error) {
+	var other []module // of the program that comes closest
 	for i := range p.List {
 		if x := &p.List[i]; x.Name == name && x.Platform == platform && (x.Arch == "" || x.Arch == arch) {
-			return x, nil
+			l := p.others(x)
+			if len(l) == 0 || x.own != nil || name == firmwarePart { // (the user's own: Build.own has looked at it)
+				return x, nil
+			}
+			if other == nil || len(l) < len(other) {
+				other = l
+			}
 		}
+	}
+	if other != nil {
+		return nil, fmt.Errorf("release %s has no published %s for %s %s.  %s", p.Version, name, platform, p.otherwise(other[0]), p.looked(name, platform, arch))
 	}
 	if f, ok := strings.CutPrefix(name, "boot-gpu-"); ok {
 		return nil, fmt.Errorf("release %s has no published boot file for a disk with %s.  Compile it (sh scripts/gpu/bm.sh %s, in a checkout), and give it with --engine", p.Version, f, f)
@@ -123,7 +138,7 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 // gpuServer is the server of a GPU container. An older release's list has one server for all.
 func (p *Parts) gpuServer(platform string) (*Part, error) {
 	x, err := p.find("server-gpu", platform, "")
-	if err != nil {
+	if err != nil && !slices.ContainsFunc(p.List, func(x Part) bool { return x.Name == "server-gpu" }) {
 		if old, e := p.find("server", platform, ""); e == nil {
 			return old, nil
 		}
@@ -133,7 +148,7 @@ func (p *Parts) gpuServer(platform string) (*Part, error) {
 
 // CacheDir is where downloads are kept: TIE_CACHE, or ~/.cache/tie.
 func CacheDir() (string, error) {
-	d := os.Getenv("TIE_CACHE")
+	d := settings.Get("TIE_CACHE")
 	if d == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -213,9 +228,14 @@ func (p *Part) layer(say func(string, ...any)) (*blob, map[string][]byte, error)
 		open: func() io.ReadCloser { return io.NopCloser(bytes.NewReader(b)) }}, files, nil
 }
 
-// PutEngine writes the release's engine for a machine into a folder, as asm-llm.
+// PutEngine writes the release's engine for a machine into a folder, as asm-llm: the one that steers, if there is one.
 func (p *Parts) PutEngine(dir, machine, build string, say func(string, ...any)) (string, error) {
-	x, err := p.find("engine", "linux/"+machine, build)
+	q := *p
+	q.want.Steering = true
+	x, err := q.find("engine", "linux/"+machine, build)
+	if err != nil {
+		x, err = p.find("engine", "linux/"+machine, build)
+	}
 	if err != nil {
 		return "", err
 	}

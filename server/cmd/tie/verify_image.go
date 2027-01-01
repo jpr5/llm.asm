@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"llm-asm/server/internal/stdout"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,11 +19,12 @@ import (
 
 	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/imagebuild"
+	"llm-asm/server/internal/onefile"
 )
 
 type plainVerify struct {
 	url, image, platform string
-	rerun                bool
+	rerun, plain         bool
 }
 
 func (p *plainVerify) flags(fs *flag.FlagSet) {
@@ -37,20 +39,22 @@ func (p *plainVerify) wanted(given map[string]bool) bool {
 	return given["url"] || given["image"] || given["model"] && !given["attest"] && !given["receipt"] && !given["evidence"]
 }
 
-// verifyUses is what each option belongs to. One given for something else would not be
-// checked, so it is refused. The order is that of the options.
-var verifyUses = []struct {
+type verifyUse struct {
 	what, arg string
 	options   []string
-}{
-	{"attest", " URL", strings.Fields("manifest insecure-tls tls-key snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 model-sha256 ple ple-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform save json collateral")},
-	{"receipt", " FILE", strings.Fields("manifest tls-key snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 model-sha256 ple ple-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform evidence request at json collateral")},
-	{"url", "", []string{"manifest"}},
+}
+
+// verifyUses is what each option belongs to. One given for something else would not be
+// checked, so it is refused. The order is that of the options.
+var verifyUses = []verifyUse{
+	{"attest", " URL", strings.Fields("manifest steer steer-sha256 steer-alpha insecure-tls plain-http tls-key snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 model-sha256 ple ple-sha256 mtp mtp-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform need-gpu save json collateral")},
+	{"receipt", " FILE", strings.Fields("manifest steer steer-sha256 steer-alpha tls-key snp-measurement tdx-measurement rtmr fetch-certs nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 model-sha256 ple ple-sha256 mtp mtp-sha256 draft-sha256 kev-sha256 efi image-digest config expect machine-id machine-secret allow-no-platform need-gpu evidence request at json collateral")},
+	{"url", "", []string{"manifest", "steer", "steer-sha256", "steer-alpha", "plain-http"}},
 	{"image", "", []string{"manifest", "platform", "rerun"}},
 	{"model", "", []string{"manifest"}},
 }
 
-var verifyOrder = strings.Fields("url image platform rerun model manifest attest insecure-tls tls-key snp-measurement tdx-measurement rtmr fetch-certs machine-id machine-secret nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 efi image-digest config expect model-sha256 ple ple-sha256 draft-sha256 kev-sha256 allow-no-platform save receipt evidence request at json collateral")
+var verifyOrder = strings.Fields("url image platform rerun model manifest steer steer-sha256 steer-alpha attest insecure-tls plain-http tls-key snp-measurement tdx-measurement rtmr fetch-certs machine-id machine-secret nvidia-collateral attest-platform pcr pcr-base engine-sha256 server-sha256 efi image-digest config expect model-sha256 ple ple-sha256 mtp mtp-sha256 draft-sha256 kev-sha256 allow-no-platform need-gpu save receipt evidence request at json collateral")
 
 func verifyOptions(given map[string]bool) error {
 	var what []string
@@ -74,7 +78,7 @@ func verifyOptions(given map[string]bool) error {
 		}
 	}
 	for _, k := range verifyOrder {
-		if !given[k] || k == "model" || slices.Contains(what, k) {
+		if !given[k] || slices.ContainsFunc(verifyUses, func(u verifyUse) bool { return u.what == k }) {
 			continue
 		}
 		var needs []string
@@ -82,7 +86,7 @@ func verifyOptions(given map[string]bool) error {
 		for _, u := range verifyUses {
 			if slices.Contains(u.options, k) {
 				needs = append(needs, "--"+u.what+u.arg)
-				used = used || slices.Contains(what, u.what)
+				used = used || given[u.what]
 			}
 		}
 		if !used {
@@ -101,12 +105,18 @@ func orNone(v any) *object {
 }
 
 func readManifest(file string) (*object, error) {
-	if st, err := os.Stat(file); err == nil && st.Size() > 16<<20 { // it can be out of anybody's image
-		return nil, fmt.Errorf("%s is no build manifest: %d bytes", file, st.Size())
-	}
-	b, err := os.ReadFile(file)
+	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	const most = 16 << 20 // it can be out of anybody's image
+	if st, err := f.Stat(); err == nil && st.Size() > most {
+		return nil, fmt.Errorf("%s is no build manifest: %d bytes", file, st.Size())
+	}
+	b, err := onefile.All(f, most)
+	if err != nil {
+		return nil, fmt.Errorf("%s is no build manifest: %w", file, err)
 	}
 	v, err := readJSON(b)
 	if err != nil {
@@ -140,9 +150,9 @@ func (p *plainVerify) run(c *common, token string) (bool, error) {
 		if !good {
 			word, ok = "FAIL", false
 		}
-		fmt.Println(word, printable(fmt.Sprintf(f, a...)))
+		stdout.Println(word, printable(fmt.Sprintf(f, a...)))
 	}
-	note := func(f string, a ...any) { fmt.Println(printable(fmt.Sprintf(f, a...))) }
+	note := func(f string, a ...any) { stdout.Println(printable(fmt.Sprintf(f, a...))) }
 	if p.url != "" {
 		if man, err = p.server(c, man, token, result, note); err != nil {
 			return false, err
@@ -181,7 +191,7 @@ func (p *plainVerify) run(c *common, token string) (bool, error) {
 
 func (p *plainVerify) server(c *common, man *object, token string, result func(bool, string, ...any), note func(string, ...any)) (*object, error) {
 	url := strings.TrimRight(p.url, "/")
-	cl := &client{http: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, _ []*http.Request) error {
+	cl := &client{plain: p.plain, http: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, _ []*http.Request) error {
 		return fmt.Errorf("the server redirects to %s: give --url the server itself", r.URL.Redacted())
 	}}}
 	ask := func(method, path string, body []byte) (*object, error) {
@@ -218,17 +228,58 @@ func (p *plainVerify) server(c *common, man *object, token string, result func(b
 	body := &object{at: map[string]any{}}
 	body.set("messages", chat.get("messages"))
 	body.set("max_tokens", chat.get("max_tokens"))
-	answer, err := ask("POST", "/v1/chat/completions", []byte(strings.TrimSuffix(dump(body, ", ", ": "), "}")+`, "temperature": 0}`))
+	says := func(more string) (string, error) {
+		answer, err := ask("POST", "/v1/chat/completions", []byte(strings.TrimSuffix(dump(body, ", ", ": "), "}")+more+`, "temperature": 0}`))
+		if err != nil {
+			return "", err
+		}
+		if l, _ := answer.get("choices").([]any); len(l) > 0 {
+			if got, ok := field(l[0], "message.content").(string); ok {
+				return got, nil
+			}
+		}
+		return "", errors.New("the server's answer has no text")
+	}
+	got, err := says("")
 	if err != nil {
 		return nil, err
 	}
-	var got string
-	ok = false
-	if l, _ := answer.get("choices").([]any); len(l) > 0 {
-		got, ok = field(l[0], "message.content").(string)
+	var exp verify.Expect
+	if err := c.steer.expect(&exp); err != nil {
+		return nil, err
 	}
-	if !ok {
-		return nil, errors.New("the server's answer has no text")
+	if got != want || len(exp.Steer) > 0 { // the reference is the model's alone: is this one steered (docs/STEERING.md)?
+		var steering *object
+		if models, err := ask("GET", "/v1/models", nil); err == nil {
+			if l, _ := models.get("data").([]any); len(l) > 0 {
+				steering, _ = field(l[0], "steering").(*object)
+			}
+		}
+		files := []any{steering}
+		choice := false
+		if steering == nil {
+			files = nil
+		} else if l, ok := steering.get("files").([]any); ok {
+			files, choice = l, true
+		}
+		for _, f := range exp.Steer {
+			result(slices.ContainsFunc(files, func(o any) bool {
+				return equal(field(o, "sha256"), strings.ToLower(f.SHA256)) && (choice || f.Alpha == "" || plain(field(o, "alpha")) == f.Alpha)
+			}), "the server names the steering file that you expect: sha256 %s%s", f.SHA256, strings.TrimSuffix(", strength "+f.Alpha, ", strength "))
+		}
+		if choice && got != want {
+			note("note: requests to this server choose their steering, and get %s without it: asked again without steering", plain(steering.get("default")))
+			if got, err = says(`, "steering": "none"`); err != nil {
+				return nil, err
+			}
+		} else if steering != nil && !choice {
+			sum := plain(steering.get("sha256"))
+			if len(exp.Steer) == 0 {
+				result(false, "the model is STEERED, and you haven't said that you expect that: a file changes its answers. If it is yours, or you have it and trust it, add --steer FILE; if you only know its SHA-256, --steer-sha256 %s", sum)
+			}
+			note("note: the reference is the model's alone, so the answer was NOT compared")
+			return man, nil
+		}
 	}
 	result(got == want, "chat answer equals the reference (exact mode): %s", imagebuild.Repr(cut(got, 80)))
 	if got != want {
@@ -366,6 +417,12 @@ func (p *plainVerify) inImage(c *common, man *object, result func(bool, string, 
 		return man, false, nil
 	}
 	raw, ok := ref.get("raw").(*object)
+	if ok {
+		wrote, _ := raw.get("tokens").([]any)
+		if result(len(wrote) > 0, "the manifest's reference has tokens to compare with (%d)", len(wrote)); len(wrote) == 0 {
+			return man, false, nil
+		}
+	}
 	switch {
 	case ok && !hasModel:
 		note("NOT RUN: --rerun: the image has no model file in it")

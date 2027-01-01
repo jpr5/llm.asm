@@ -36,9 +36,12 @@ const (
 	flagSeed     = 4
 	flagLogprobs = 8
 	flagBias     = 16
-	flagGrammar  = 32  // a grammar block follows: structured output, tools
-	flagPrompt   = 64  // PROMPT frames first: the prompt's token ids
-	flagOwner    = 128 // whose prompt it is: 32 bytes at the end; DONE is a u32 longer: the tokens that were kept
+	flagGrammar  = 32   // a grammar block follows: structured output, tools
+	flagPrompt   = 64   // PROMPT frames first: the prompt's token ids
+	flagOwner    = 128  // whose prompt it is: 32 bytes at the end; DONE is a u32 longer: the tokens that were kept (an engine with readyKeepsPrompt)
+	flagKeyed    = 256  // and it is a prompt_cache_key of the client's: a chat's next message goes on from any token (readyKeyed)
+	flagSteer    = 512  // a steering file and its strengths (SteerBlock)
+	flagShare    = 1024 // the credential that the owner is of: 32 bytes more behind the owner (an engine with readyShares)
 
 	segTokens = 1
 	segText   = 2
@@ -54,9 +57,6 @@ const (
 	maxBias        = 1024
 	maxMarks       = 1024 // groups + candidates of one SCORE; groups + marks of one POINT
 
-	// Engine limits for frames it accepts (DESIGN.md).
-	maxRequestPayload = 1 << 20
-	maxSegments       = 4096
 	// Bound for frames the engine sends (a TOKEN carries one token's bytes).
 	maxResponsePayload = 1 << 20
 
@@ -72,8 +72,14 @@ const (
 	doneKVDiscarded = 2
 
 	// READY feature bits (the u32 after the slot count).
-	readyScoreInSlot = 1 // SCORE and POINT run in their own slot beside the others
-	readyKeepsPrompt = 2 // a prompt's start is kept for its owner's next one (flagOwner)
+	readyScoreInSlot = 1    // SCORE and POINT run in their own slot beside the others
+	readyKeepsPrompt = 2    // a prompt's start is kept for its owner's next one (flagOwner)
+	readyNoDraft     = 4    // no frames of a draft model or for one (spec.go): the Mac's GPU engine
+	readySteers      = 8    // a request may pick a steering file (flagSteer)
+	readyShares      = 16   // each credential has a share of the kept prompts (flagShare)
+	readyKeyed       = 32   // and where the owner is a key, from any token (flagKeyed)
+	readyLayer       = 256  // the first of four bits: what the engine read of the guessing layer's file (files_read.go)
+	readyTable       = 4096 // and of the PLE table's
 
 	errFrame     = 1
 	errVersion   = 2
@@ -95,7 +101,7 @@ const (
 	grammarJSONObject = 1
 	grammarJSONSchema = 2
 	grammarTools      = 3 // a program (toolcalls.go)
-	maxSchemaBytes    = 16384
+	maxSchemaBytes    = 131072
 )
 
 // Segment is one piece of a prompt: token ids, raw text (BPE without
@@ -154,6 +160,13 @@ type GenRequest struct {
 	// last one began with too; nil: nobody's, nothing is kept or used. An engine that doesn't
 	// keep prompts (READY) isn't told.
 	Owner *[32]byte
+	// Keyed: the owner is a prompt_cache_key's. Only then may a prompt go on from fewer than 128 tokens, or from another
+	// number than a multiple of them (keep.go).
+	Keyed bool
+	// Share is the credential that it came with (keep.go shareOf), for an engine that keeps several prompts: each credential
+	// has a share of the places, and pushes out only its own.
+	Share *[32]byte
+	Steer *SteerBlock // the steering that the request picked, on a server where it may; nil: none
 	// With a grammar of kind grammarTools: OnNotes receives what the tools' schemas had to give up, before the first
 	// token; OnCall what the next token is to a call, before the token's onToken call.
 	OnNotes func(string)
@@ -162,11 +175,19 @@ type GenRequest struct {
 
 // forEngine is the request as the engine knows it: one that keeps no prompts refuses an owner.
 func (r *GenRequest) forEngine(info ReadyInfo) *GenRequest {
-	if r.Owner == nil || info.Features&readyKeepsPrompt != 0 {
+	keeps, keyed := info.Features&readyKeepsPrompt != 0, info.Features&readyKeyed != 0
+	shares := info.Features&readyShares != 0
+	if r.Owner == nil && r.Share == nil || keeps && (keyed || !r.Keyed) && (shares || r.Share == nil) {
 		return r
 	}
 	c := *r
-	c.Owner = nil
+	c.Keyed = c.Keyed && keyed
+	if !shares {
+		c.Share = nil
+	}
+	if !keeps {
+		c.Owner, c.Share, c.Keyed = nil, nil, false
+	}
 	return &c
 }
 
@@ -184,9 +205,42 @@ type ScoreGroup struct {
 	Cands [][]Segment
 }
 
+// SteerBlock names one of the engine's steering files, counted from 1, with a strength for each of its directions
+// (shared/steer_rules.inc). It is at a payload's end, and only the owner comes behind it.
+type SteerBlock struct {
+	File      uint32
+	Strengths []float32
+}
+
+// size in a payload; nil has none.
+func (s *SteerBlock) size() int {
+	if s == nil {
+		return 0
+	}
+	return 4*len(s.Strengths) + 8
+}
+
+func (s *SteerBlock) flag() uint32 {
+	if s == nil {
+		return 0
+	}
+	return flagSteer
+}
+
+func (s *SteerBlock) append(b []byte) []byte {
+	if s == nil {
+		return b
+	}
+	for _, a := range s.Strengths {
+		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(a))
+	}
+	return binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(b, uint32(len(s.Strengths))), s.File)
+}
+
 // ScoreRequest is one SCORE frame: no generation; per candidate the sum of
 // the log-probabilities of its tokens after prefix + the group's segments.
 type ScoreRequest struct {
+	Steer  *SteerBlock // as in GenRequest
 	Prefix []Segment
 	Groups []ScoreGroup
 	Think  bool // for CHAT segments
@@ -205,6 +259,7 @@ type Scored struct {
 // parts; after the last token of each part the engine sends the final-norm
 // hidden vector of that token.
 type PointRequest struct {
+	Steer  *SteerBlock // as in GenRequest
 	Prefix []Segment
 	Groups [][][]Segment
 	// Keep is asked for the memory of each vector (hiddenCost) before it is kept; an error
@@ -232,6 +287,7 @@ type ReadyInfo struct {
 	Tmpl                                                                 *TemplateIDs
 	Arch                                                                 *ArchTemplate
 	Slots                                                                uint32 // requests at once (--slots); 1 without
+	Room                                                                 int    // the largest payload it takes (requestRoom); 0: leastRequest
 	Features                                                             uint32 // readyScoreInSlot, readyKeepsPrompt; 0 when READY has no feature word
 }
 
@@ -244,8 +300,9 @@ type Done struct {
 	Stop, Flags, NPrompt, NGen uint32
 	PrefillNS, DecodeNS        uint64
 	Pos, MaxSeq                uint32
-	Kept                       bool   // the request had an owner, and the engine keeps prompts:
-	Cached                     uint32 // so many of the prompt's tokens were read before
+	Kept                       bool      // the request had an owner, and the engine keeps prompts:
+	Cached                     uint32    // so many of the prompt's tokens were read before
+	Read                       filesRead // of the engine that ran it: which of the model's second files it uses
 }
 
 // EngineError is an ERROR frame.
@@ -273,9 +330,9 @@ func appendFrameHeader(b []byte, typ byte, n int) []byte {
 	return append(b, protoVersion, typ, 0, 0)
 }
 
-// Encode returns the complete GENERATE frame.
-func (r *GenRequest) Encode() ([]byte, error) {
-	if len(r.Segments) == 0 || len(r.Segments) > maxSegments {
+// Encode returns the complete GENERATE frame, for an engine that takes payloads of so many bytes (ReadyInfo.room).
+func (r *GenRequest) Encode(room int) ([]byte, error) {
+	if len(r.Segments) == 0 {
 		return nil, fmt.Errorf("segment count %d out of range", len(r.Segments))
 	}
 	if r.TopN > maxTopLogprobs || (r.TopN != 0 && !r.Logprobs) || len(r.Bias) > maxBias {
@@ -290,7 +347,11 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	}
 	if r.Owner != nil {
 		n += len(r.Owner)
+		if r.Share != nil {
+			n += len(r.Share)
+		}
 	}
+	n += r.Steer.size()
 	for _, s := range r.Segments {
 		n += 8
 		if s.Kind == segTokens {
@@ -298,7 +359,7 @@ func (r *GenRequest) Encode() ([]byte, error) {
 		} else {
 			n += len(s.Text)
 		}
-		if n > maxRequestPayload {
+		if n > room {
 			return nil, errPayloadTooLarge
 		}
 	}
@@ -326,7 +387,14 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	}
 	if r.Owner != nil {
 		flags |= flagOwner
+		if r.Keyed {
+			flags |= flagKeyed
+		}
+		if r.Share != nil {
+			flags |= flagShare
+		}
 	}
+	flags |= r.Steer.flag()
 	b := make([]byte, 0, 8+n)
 	b = appendFrameHeader(b, frameGenerate, n)
 	b = binary.LittleEndian.AppendUint32(b, flags)
@@ -351,8 +419,12 @@ func (r *GenRequest) Encode() ([]byte, error) {
 		b = binary.LittleEndian.AppendUint32(b, uint32(len(r.Grammar.Schema)))
 		b = append(b, r.Grammar.Schema...)
 	}
+	b = r.Steer.append(b)
 	if r.Owner != nil {
 		b = append(b, r.Owner[:]...)
+		if r.Share != nil {
+			b = append(b, r.Share[:]...)
+		}
 	}
 	return b, nil
 }
@@ -386,9 +458,13 @@ func (c *frameCost) add(o frameCost) {
 	c.marks, c.segs, c.bytes = c.marks+o.marks, c.segs+o.segs, c.bytes+o.bytes
 }
 
+// packSegments: a frame that packs many inputs gets no more of them once it has so many segments. (The no-OS images pack
+// alike, vec.asm. Encode takes as many as a frame has bytes for.)
+const packSegments = 4096
+
 // fits: a frame of this cost is one that Encode accepts.
-func (c frameCost) fits() bool {
-	return c.marks <= maxMarks && c.segs <= maxSegments && 16+c.bytes <= maxRequestPayload
+func (c frameCost) fits(room int) bool {
+	return c.marks <= maxMarks && c.segs <= packSegments && 16+c.bytes <= room
 }
 
 func segsCost(segs []Segment) frameCost {
@@ -424,7 +500,7 @@ func pointCost(parts [][]Segment) frameCost {
 // Encode returns the complete SCORE frame: {u32 flags, u32 n_segments, u64
 // 0}, the prefix segments, then per group a GROUP marker, its segments, and
 // per candidate a CAND marker and its segments.
-func (r *ScoreRequest) Encode() ([]byte, error) {
+func (r *ScoreRequest) Encode(room int) ([]byte, error) {
 	var segs []Segment
 	marks := 0
 	segs = append(segs, r.Prefix...)
@@ -437,16 +513,16 @@ func (r *ScoreRequest) Encode() ([]byte, error) {
 			segs = append(segs, c...)
 		}
 	}
-	if len(r.Groups) == 0 || marks > maxMarks || len(segs) > maxSegments {
+	if len(r.Groups) == 0 || marks > maxMarks {
 		return nil, fmt.Errorf("%d groups, %d markers, %d segments out of range", len(r.Groups), marks, len(segs))
 	}
-	n := 16
+	n := 16 + r.Steer.size()
 	for _, s := range segs {
-		if n += segmentSize(s); n > maxRequestPayload {
+		if n += segmentSize(s); n > room {
 			return nil, errPayloadTooLarge
 		}
 	}
-	var flags uint32
+	flags := r.Steer.flag()
 	if r.Think {
 		flags |= flagThink
 	}
@@ -458,13 +534,13 @@ func (r *ScoreRequest) Encode() ([]byte, error) {
 	for _, s := range segs {
 		b = appendSegment(b, s)
 	}
-	return b, nil
+	return r.Steer.append(b), nil
 }
 
 // Encode returns the complete POINT frame: {u32 flags, u32 n_segments,
 // u64 0}, the prefix segments, then per group a GROUP marker and per part its
 // segments and a MARK marker.
-func (r *PointRequest) Encode() ([]byte, error) {
+func (r *PointRequest) Encode(room int) ([]byte, error) {
 	var segs []Segment
 	marks := 0
 	segs = append(segs, r.Prefix...)
@@ -476,24 +552,24 @@ func (r *PointRequest) Encode() ([]byte, error) {
 			segs = append(segs, Segment{Kind: segMark})
 		}
 	}
-	if len(r.Groups) == 0 || marks > maxMarks || len(segs) > maxSegments {
+	if len(r.Groups) == 0 || marks > maxMarks {
 		return nil, fmt.Errorf("%d groups, %d markers, %d segments out of range", len(r.Groups), marks, len(segs))
 	}
-	n := 16
+	n := 16 + r.Steer.size()
 	for _, s := range segs {
-		if n += segmentSize(s); n > maxRequestPayload {
+		if n += segmentSize(s); n > room {
 			return nil, errPayloadTooLarge
 		}
 	}
 	b := make([]byte, 0, 8+n)
 	b = appendFrameHeader(b, framePoint, n)
-	b = binary.LittleEndian.AppendUint32(b, 0)
+	b = binary.LittleEndian.AppendUint32(b, r.Steer.flag())
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(segs)))
 	b = binary.LittleEndian.AppendUint64(b, 0)
 	for _, s := range segs {
 		b = appendSegment(b, s)
 	}
-	return b, nil
+	return r.Steer.append(b), nil
 }
 
 func parseHidden(p []byte) (Hidden, error) {
@@ -555,7 +631,7 @@ func readFrame(r io.Reader) (frame, error) {
 // tokens' ids, ArchTemplate). An engine started with --slots adds one u32
 // at the end (40, 80 or 68 bytes): its slots. An engine with features adds
 // one more u32 after that (44, 84 or 72 bytes): bit 0 readyScoreInSlot, bit 1
-// readyKeepsPrompt, other bits ignored.
+// readyKeepsPrompt, and so on (ready... above); bits that have no name there are ignored.
 func parseReady(p []byte) (ReadyInfo, error) {
 	slots, features := uint32(1), uint32(0)
 	if len(p) == 44 || len(p) == 84 || len(p) == 72 {
@@ -577,8 +653,8 @@ func parseReady(p []byte) (ReadyInfo, error) {
 		Threads: u(7), Pool: u(8), Slots: slots, Features: features}
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
-			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0 && u(18) != 2, NoThink: u(18) == 2,
-			KeepThink: u(18) == 3 || u(18) == 4, SysEffort: u(18) == 4}
+			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0 && u(18) != 2 && u(18) != 5 && u(18) != 6, NoThink: u(18) == 2 || u(18) == 5 || u(18) == 6,
+			KeepThink: u(18) == 3 || u(18) == 4, SysEffort: u(18) == 4, Coder: map[uint32]int{5: 1, 6: 2}[u(18)]}
 	}
 	if len(p) == 64 {
 		ri.Arch = &ArchTemplate{Kind: u(9)}

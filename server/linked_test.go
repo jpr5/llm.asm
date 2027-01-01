@@ -22,17 +22,27 @@ func TestLinked(t *testing.T) {
 	never := []string{"expvar", "net/http/pprof", "runtime/pprof", "runtime/trace", "testing", "plugin", "net/rpc", "net/http/cgi", "text/template", "html/template"}
 	for _, v := range []struct {
 		name, arch, tags, pkg string
-		without               []string // files of the server's that this program must not have
+		without               []string // files of the server's that this program must not have, and packages of the list that are missing here
 	}{
-		{"server", "amd64", "nofetch,attest", ".", []string{"fetch.go", "diskfree.go"}},
-		{"server-arm64", "arm64", "nofetch,attest,nocvm", ".", []string{"fetch.go", "diskfree.go", "attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
-		{"server-fetch", "amd64", "attest", ".", nil},
-		{"server-fetch-arm64", "arm64", "attest,nocvm", ".", []string{"attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
-		{"server-gpu", "amd64", "gpu,attest,nofetch", ".", []string{"fetch.go", "diskfree.go", "systemone.go", "spec.go"}},
-		{"server-gpu-fetch", "amd64", "gpu,attest", ".", []string{"systemone.go", "spec.go"}},
-		{"server-plain", "amd64", "", ".", []string{"attest.go"}}, // (no image's: a go build without tags)
-		{"tie", "amd64", "", "./cmd/tie", nil},
-		{"tie", "arm64", "", "./cmd/tie", nil},
+		{"server", "amd64", "nofetch,attest", ".", []string{"split.go", "fetch.go", "diskfree.go"}},
+		{"server-arm64", "arm64", "nofetch,attest,nocvm", ".", []string{"split.go", "fetch.go", "diskfree.go", "attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
+		{"server-fetch", "amd64", "attest", ".", []string{"split.go"}},
+		{"server-fetch-arm64", "arm64", "attest,nocvm", ".", []string{"split.go", "attest_cvm.go", "attest_tdx.go", "attest_google.go"}},
+		{"server-gpu", "amd64", "gpu,attest,nofetch", ".", []string{"split.go", "fetch.go", "diskfree.go", "systemone.go", "spec.go"}},
+		{"server-gpu-fetch", "amd64", "gpu,attest", ".", []string{"split.go", "systemone.go", "spec.go"}},
+		{"server-plain", "amd64", "", ".", []string{"split.go", "attest.go"}}, // (no image's: a go build without tags)
+		// without the module that steers (tie build without --steering)
+		{"server", "amd64", "nofetch,attest,nosteer", ".", []string{"steer.go", "steer_on.go", "llm-asm/server/internal/steer"}},
+		{"server-arm64", "arm64", "nofetch,attest,nocvm,nosteer", ".", []string{"steer.go", "steer_on.go", "llm-asm/server/internal/steer"}},
+		{"server-gpu", "amd64", "gpu,attest,nofetch,nosteer", ".", []string{"steer.go", "steer_on.go", "llm-asm/server/internal/steer", "llm-asm/server/internal/cards"}},
+		// with the module that runs one model on several machines (tie build --splitting): the one that has more linked into it
+		{"server-splitting", "amd64", "nofetch,attest,splitting", ".", []string{"split_off.go"}},
+		{"server-splitting-arm64", "arm64", "nofetch,attest,nocvm,splitting", ".", []string{"split_off.go"}},
+		{"server-gpu", "amd64", "gpu,attest,nofetch,splitting", ".", []string{"split.go"}},
+		{"tie", "amd64", "", "./cmd/tie", []string{"serve_split.go"}},
+		{"tie", "arm64", "", "./cmd/tie", []string{"serve_split.go"}},
+		{"tie-splitting", "amd64", "splitting", "./cmd/tie", []string{"serve_split_off.go"}},
+		{"tie-splitting", "arm64", "splitting", "./cmd/tie", []string{"serve_split_off.go"}},
 	} {
 		t.Run(v.name+"-"+v.arch, func(t *testing.T) {
 			list := func(more ...string) []string {
@@ -72,7 +82,7 @@ func TestLinked(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := strings.Fields(string(b))
+			want := slices.DeleteFunc(strings.Fields(string(b)), func(p string) bool { return slices.Contains(v.without, p) })
 			for _, p := range got {
 				if !slices.Contains(want, p) {
 					t.Errorf("%s is new in it (%s)", p, file)
@@ -96,9 +106,11 @@ func TestLinked(t *testing.T) {
 // The builds set the tags of the list above.
 func TestLinkedTags(t *testing.T) {
 	for file, want := range map[string][]string{
-		"../Dockerfile": {`-tags "nofetch$(cat /tags)"`, "\nARG ATTEST=1\n", "1:arm64) tags=,attest,nocvm ;;", "1:*) tags=,attest ;;",
+		"../Dockerfile": {`-tags "nofetch$(cat /tags)"`, "RUN export $MODULES STEERING SPLITTING top=/src && . /src/scripts/modules.sh && tags=$MODULE_TAGS", "*,attest,*arm64) tags=$tags,nocvm ;;", "\nARG STEERING=1\n",
+			"\nARG SPLITTING=0\n",
 			"COPY --from=frontend /out/server /server", "COPY --from=frontend-fetch /out/server /server"},
-		"../scripts/gpu/container.sh": {"\ntags=gpu,attest\n", `[ -n "$MODEL_URL" ] || tags=gpu,attest,nofetch`, `-tags "$tags"`},
+		// (the modules' tags: scripts/modules.sh, whose every combination tests/modules_test.py compares with the list)
+		"../scripts/gpu/container.sh": {"\nMODULES_OF=gpu; . \"$top/scripts/modules.sh\"\ntags=gpu$MODULE_TAGS ", `[ -n "$TIE_MODEL_URL" ] || tags=$tags,nofetch`, `|| tags=$tags,nocvm`, `-tags "$tags"`},
 	} {
 		b, err := os.ReadFile(file)
 		if os.IsNotExist(err) {

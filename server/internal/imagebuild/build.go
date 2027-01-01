@@ -1,13 +1,13 @@
 package imagebuild
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,7 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"llm-asm/server/internal/cards"
 	"llm-asm/server/internal/modelcrc"
+	"llm-asm/server/internal/onefile"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/shown"
 )
 
 // Build makes the images of a model file, from the engine and the server that a release
@@ -34,6 +38,8 @@ type Build struct {
 	Engines, Servers           []string // programs that the user compiled, in place of the release's
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
+	Modules                           // what is in the programs beside the rest
+	Steer                      Steer  // a steering file in the image, or several: with the module
 	EnginePlatforms            bool   // Platforms only stands for what Engines are for, if there are some
 	Command                    string // for BUILD.JSON
 	Say                        func(format string, a ...any)
@@ -66,12 +72,10 @@ var (
 	lineText   = regexp.MustCompile("^[^\\pC$\"'\\\\|]*$")
 )
 
-func env(key, otherwise string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return otherwise
-}
+// setting is one of ours (settings.tsv), env another program's.
+func setting(name, otherwise string) string { return cmp.Or(settings.Get(name), otherwise) }
+
+func env(key, otherwise string) string { return cmp.Or(os.Getenv(key), otherwise) }
 
 // prepare holds the options against each other before anything is read or written.
 func (b *Build) prepare() error {
@@ -79,11 +83,11 @@ func (b *Build) prepare() error {
 		return refuse("--name must be lower-case letters, digits, . _ - (it names the image tags and files)")
 	}
 	read := func(path string) ([]byte, error) {
-		st, err := os.Stat(path)
-		if err != nil || !st.Mode().IsRegular() || st.Size() > 16<<20 {
+		b, err := onefile.Read(path, 16<<20)
+		if err != nil {
 			return nil, refuse("%s is not a text file", path)
 		}
-		return os.ReadFile(path)
+		return b, nil
 	}
 	var err error
 	if b.License != "" {
@@ -127,6 +131,12 @@ func (b *Build) prepare() error {
 	if len(b.Platforms) == 0 && !b.forGPU() && len(b.Raw) == 0 {
 		return refuse("--platforms is empty: nothing to build (with --raw or --gpu: the disks and GPU images only)")
 	}
+	if err := b.prepareSplitting(); err != nil {
+		return err
+	}
+	if err := b.prepareSteer(); err != nil {
+		return err
+	}
 	if len(b.Platforms) == 0 && (b.Eval || b.Attest || b.Push != "") {
 		return refuse("--eval, --attest and --push are for the container images (--platforms)")
 	}
@@ -139,8 +149,8 @@ func (b *Build) prepare() error {
 		}
 	}
 	for i, f := range b.Compiled {
-		if f != "nvidia-ga10x" && f != "nvidia-ad10x" && f != gpuAMD {
-			return refuse("--gpu takes nvidia-ga10x, nvidia-ad10x, %s, %s with --form container", GPULinux, gpuAMD)
+		if f != "nvidia-ga10x" && f != "nvidia-ad10x" && f != gpuARM && f != gpuAMD {
+			return refuse("--gpu takes nvidia-ga10x, nvidia-ad10x, %s, %s, %s with --form container", GPULinux, gpuARM, gpuAMD)
 		}
 		if slices.Contains(b.Compiled[:i], f) {
 			return refuse("--gpu names one twice")
@@ -171,8 +181,8 @@ func (b *Build) prepare() error {
 			return err
 		}
 	}
-	if s := os.Getenv("HTTP_PORT"); s != "" && !portNumber.MatchString(s) {
-		return refuse("HTTP_PORT='%s' is no port", s)
+	if s := settings.Get("TIE_HTTP_PORT"); s != "" && !portNumber.MatchString(s) {
+		return refuse("TIE_HTTP_PORT='%s' is no port", s)
 	}
 	if s := slices.Clone(b.Raw); len(slices.Compact(slices.Sorted(slices.Values(s)))) != len(b.Raw) {
 		return refuse("--raw names one twice")
@@ -182,8 +192,8 @@ func (b *Build) prepare() error {
 	}
 
 	// this project's names unless the environment has others, as for the release scripts
-	b.names = names{project: env("PROJECT", "tie"), owner: env("OWNER", "local"), registry: env("REGISTRY", "localhost"),
-		image: env("IMAGE_NAME", b.Name), source: env("SOURCE_URL", engineSource), labels: env("LABEL_NS", "io.github.jpr5.tie")}
+	b.names = names{project: setting("TIE_PROJECT", "tie"), owner: setting("TIE_OWNER", "local"), registry: setting("TIE_REGISTRY", "localhost"),
+		image: setting("TIE_IMAGE_NAME", b.Name), source: setting("TIE_SOURCE_URL", engineSource), labels: setting("TIE_LABEL_NS", "io.github.jpr5.tie")}
 	if b.Push != "" {
 		p := strings.SplitN(b.Push, "/", 3)
 		if len(p) < 3 {
@@ -195,15 +205,15 @@ func (b *Build) prepare() error {
 		}
 	}
 	n := &b.names
-	for _, x := range [][2]string{{"PROJECT", n.project}, {"OWNER", n.owner}, {"IMAGE_NAME", n.image}, {"LABEL_NS", n.labels}} {
+	for _, x := range [][2]string{{"TIE_PROJECT", n.project}, {"TIE_OWNER", n.owner}, {"TIE_IMAGE_NAME", n.image}, {"TIE_LABEL_NS", n.labels}} {
 		if !plainName.MatchString(x[1]) {
 			return refuse("%s='%s' must be lower-case letters, digits, . _ - only", x[0], x[1])
 		}
 	}
 	if !registryHost.MatchString(n.registry) {
-		return refuse("REGISTRY='%s' is no registry", n.registry)
+		return refuse("TIE_REGISTRY='%s' is no registry", n.registry)
 	}
-	for _, x := range [][2]string{{"SOURCE_URL", n.source}, {"COPYRIGHT_NOTICE", copyrightLine()}} {
+	for _, x := range [][2]string{{"TIE_SOURCE_URL", n.source}, {"TIE_COPYRIGHT_NOTICE", copyrightLine()}} {
 		if !lineText.MatchString(x[1]) {
 			return refuse("%s holds a quote, $, backslash, | or a control character", x[0])
 		}
@@ -211,23 +221,11 @@ func (b *Build) prepare() error {
 	return nil
 }
 
-var urlParts = regexp.MustCompile(`^(https?://)([^/?#]*)([^?#]*)`)
-
-// Shown is an address as it may be printed, and written into an image that others get:
-// without a login and without what follows a question mark, which can be a signature
-// that opens the file. Any other text is as it was.
-func Shown(s string) string {
-	m := urlParts.FindStringSubmatch(s)
-	if m == nil {
-		return s
-	}
-	return m[1] + m[2][strings.LastIndex(m[2], "@")+1:] + m[3]
-}
-
 // download is a client for a model file's address. Where that leads isn't told the address, which can have
 // a signature in it that opens the file.
 func download() *http.Client {
-	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute},
+	// (nothing is unpacked on the way: what is announced is what comes)
+	return &http.Client{Transport: ending{&http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute, DisableCompression: true}},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			req.Header.Del("Referer")
 			if len(via) >= 10 {
@@ -241,27 +239,28 @@ func download() *http.Client {
 func Download(address, sum, to string) error {
 	req, err := http.NewRequest("GET", address, nil)
 	if err != nil {
-		return err
+		return shown.Error(err)
 	}
 	req.Header.Set("User-Agent", "tie-build")
 	resp, err := download().Do(req)
-	if x := new(url.Error); errors.As(err, &x) { // it has the whole address, or the one that was led to
-		err = fmt.Errorf("%s: %v", Shown(address), x.Err)
-	}
 	if err != nil {
-		return err
+		return shown.Error(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", Shown(address), resp.Status)
+		return fmt.Errorf("%s: %s", shown.URL(address), resp.Status)
+	}
+	body, err := fileOf(resp, filepath.Dir(to))
+	if err != nil {
+		return fmt.Errorf("%s: %w", shown.URL(address), err)
 	}
 	return writeFile(to, func(w io.Writer) error {
 		h := sha256.New()
-		if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
+		if _, err := io.Copy(io.MultiWriter(w, h), body); err != nil {
 			return err
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != sum {
-			return refuse("%s: sha256 %s, expected %s", Shown(address), got, sum)
+			return refuse("%s: sha256 %s, expected %s", shown.URL(address), got, sum)
 		}
 		return nil
 	})
@@ -271,8 +270,10 @@ func Download(address, sum, to string) error {
 // copy and its sha256. A build reads a model file many times, and whoever can write to the
 // folder it came from must not have the checks read one file and the image get another.
 func ownCopy(src, dir string) (path, sum string, err error) {
-	f, err := os.Open(src)
-	if err != nil {
+	f, _, err := onefile.Open(src)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, onefile.ErrNoFile) {
+		return "", "", refuse("%s is not a file", src)
+	} else if err != nil {
 		return "", "", err
 	}
 	defer f.Close()
@@ -309,7 +310,7 @@ func (b *Build) Run() error {
 	if err != nil {
 		return err
 	}
-	b.serverAttests = true
+	b.serverAttests, parts.want = true, b.Modules
 	if parts.own, err = b.own(parts); err != nil {
 		return err
 	}
@@ -338,12 +339,10 @@ func (b *Build) Run() error {
 			return refuse("a model given by URL needs --sha256")
 		}
 		src = filepath.Join(inputs, "input.gguf")
-		b.Say("# downloading %s", Shown(b.Model))
+		b.Say("# downloading %s", shown.URL(b.Model))
 		if err := Download(b.Model, b.SHA256, src); err != nil {
 			return err
 		}
-	} else if st, err := os.Stat(src); err != nil || !st.Mode().IsRegular() {
-		return refuse("%s is not a file", src)
 	} else {
 		b.Say("# copying %s", src)
 		if src, inSHA, err = ownCopy(src, inputs); err != nil {
@@ -353,7 +352,7 @@ func (b *Build) Run() error {
 			return refuse("%s: sha256 %s, --sha256 says %s", b.Model, inSHA, b.SHA256)
 		}
 	}
-	b.Say("# checking %s", Shown(b.Model))
+	b.Say("# checking %s", shown.URL(b.Model))
 	report, g, err := Check(src, CheckOptions{TemplateAs: b.TemplateAs, Raw: len(b.Raw) > 0})
 	if err != nil {
 		return err
@@ -365,15 +364,19 @@ func (b *Build) Run() error {
 	gpuEngine, gpuShape := "", (*shape)(nil)
 	if b.forGPU() {
 		gpuShape = report.shape(g)
-		if gpuEngine, err = gpuShape.gpuCheck(); err != nil {
+		what, families := cards.Start, b.Compiled
+		if b.GPU {
+			families = slices.Concat([]string{GPULinux}, families)
+		}
+		if len(b.Disks) > 0 {
+			what, families = cards.Disk, b.Disks
+		}
+		if gpuEngine, err = gpuShape.gpuCheck(what, families...); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(b.Compiled, gpuAMD) && !gpuShape.v710(report, g) {
-		return refuse(notV710)
-	}
 	if len(b.Disks) > 0 {
-		if err := gpuShape.diskCheck(b.Disks, g.Size); err != nil {
+		if err := diskCheck(g.Size); err != nil {
 			return err
 		}
 		b.Say("# note: a machine that starts the image from a disk that isn't NVMe needs about %.0f GB of memory, for the whole model", float64(g.Size)/1e9+1.5)
@@ -381,18 +384,21 @@ func (b *Build) Run() error {
 	if b.PLE != "" && !(b.forGPU() && report.Arch == "qwen4exp") {
 		return refuse("--ple is a Qwen4 model's second file, for --gpu FAMILY")
 	}
-	if st, err := os.Stat(b.PLE); b.forGPU() && report.Arch == "qwen4exp" && (err != nil || !st.Mode().IsRegular()) {
+	if b.PLE == "" && b.forGPU() && report.Arch == "qwen4exp" {
 		return refuse("a Qwen4 model needs its PLE table: --ple FILE")
 	}
-	weights := filepath.Join(out, b.Name+".gguf")
+	weights, wrote := filepath.Join(out, b.Name+".gguf"), inSHA
 	if b.PLE != "" {
 		if b.PLE, _, err = ownCopy(b.PLE, inputs); err != nil {
 			return err
 		}
+		if err := CheckTable(b.PLE); err != nil {
+			return err
+		}
 	}
 	if report.Fixed != nil {
-		b.Say("# writing %s with the known chat template", weights)
-		if err := g.WriteWith(weights, "tokenizer.chat_template", report.Fixed); err != nil {
+		b.Say("# writing %s with the form of its prompts", weights)
+		if wrote, err = g.WriteWith(weights, "tokenizer.chat_template", report.Fixed); err != nil {
 			return err
 		}
 		after, _, err := Check(weights, CheckOptions{Raw: len(b.Raw) > 0})
@@ -404,18 +410,23 @@ func (b *Build) Run() error {
 		return err
 	}
 
+	steering, err := b.steering(inputs, weights, when)
+	if err != nil {
+		return err
+	}
+
 	// the model's layer, its sha256 and its check file, in one reading
 	st, err := os.Stat(weights)
 	if err != nil {
 		return err
 	}
-	sum, crc := sha256.New(), modelcrc.NewWriter(0)
+	sum, crc := sha256.New(), modelcrc.NewWriter(0) // (from here on every reading of the file is held to its sha256)
 	modelLayer, err := newLayer("model", []layerFile{{name: "model.asmbin", path: weights, size: st.Size()}}, when, io.MultiWriter(sum, crc))
 	if err != nil {
 		return err
 	}
 	sha := hex.EncodeToString(sum.Sum(nil))
-	if report.Fixed == nil && sha != inSHA {
+	if sha != wrote {
 		return refuse("%s changed while it was read", weights)
 	}
 	crcLayer, err := newLayer("model", []layerFile{{name: "model.asmbin" + modelcrc.Suffix, b: crc.Sidecar().Marshal()}}, when, nil)
@@ -523,6 +534,12 @@ func (b *Build) Run() error {
 	}
 
 	m := b.manifest(parts, sha, st.Size(), inSHA, ref)
+	if steering != nil {
+		m.Set("steering", steering.json)
+	}
+	if b.Splitting {
+		m.Set("splitting", true)
+	}
 	forms := []string{"server"}
 	if len(b.Platforms) == 0 {
 		forms = nil
@@ -555,6 +572,10 @@ func (b *Build) Run() error {
 			if form == "server" {
 				i.layers = append(i.layers, crcLayer, programs[server+" "+p].layer)
 				i.names = append(i.names, "/model/model.asmbin"+modelcrc.Suffix, "/server")
+				if steering != nil {
+					i.layers, i.names = append(i.layers, steering.layer), append(i.names, "/steer")
+					i.config["Env"] = append(i.config["Env"].([]string), steering.env...)
+				}
 			}
 			i.layers, i.names = append(i.layers, lic), append(i.names, "/licenses")
 			platforms = append(platforms, i)
@@ -582,8 +603,8 @@ func (b *Build) Run() error {
 			// (that the registry has this image too says nothing about the tag)
 			if there, err := r.behind(tag); err != nil {
 				return err
-			} else if there != "" && there != img.top.Digest && os.Getenv("FORCE_TAG") == "" {
-				return refuse("%s:%s exists: a version tag is not moved (another --name, or FORCE_TAG=1)", repo, tag)
+			} else if there != "" && there != img.top.Digest && settings.Get("TIE_FORCE_TAG") == "" {
+				return refuse("%s:%s exists: a version tag is not moved (another --name, or TIE_FORCE_TAG=1)", repo, tag)
 			}
 			if err := img.push(r, tag, b.Say); err != nil {
 				return err
@@ -604,7 +625,7 @@ func (b *Build) Run() error {
 		if err != nil {
 			return err
 		}
-		img, sum, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
+		img, sum, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when, steering)
 		if err != nil {
 			return err
 		}
@@ -639,7 +660,7 @@ func (b *Build) Run() error {
 	}
 	for _, f := range b.Disks {
 		parts := parts.marked(m, "boot-gpu-"+f)
-		img, sum, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts)
+		img, sum, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts, steering)
 		if err != nil {
 			return err
 		}
@@ -705,7 +726,7 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 		}
 		return a
 	}
-	input := Shown(b.Model)
+	input := shown.URL(b.Model)
 	if input = input[strings.LastIndex(input, "/")+1:]; !httpURL.MatchString(b.Model) {
 		input = filepath.Base(b.Model)
 	}
@@ -750,7 +771,10 @@ func (b *Build) config(form, tag, sha string, size int64, manifestDigest string,
 		"Entrypoint": []string{"/asm-llm", "-m", "/model/model.asmbin"}, "Cmd": []string{"--chat"}, "ArgsEscaped": true}
 	if form == "server" {
 		labels[ns+"build.attest"] = map[bool]string{true: "1", false: "0"}[b.serverAttests]
-		c["Env"] = []string{path, "LISTEN=:8080", "ENGINE_PATH=/asm-llm", "MODEL_PATH=/model/model.asmbin", "MODEL_NAME=" + b.Name, "KEV_HEAD="}
+		for _, m := range all {
+			labels[ns+"build."+m.Name] = map[bool]string{true: "1", false: "0"}[*m.in(&b.Modules)]
+		}
+		c["Env"] = []string{path, "TIE_LISTEN=:8080", "TIE_ENGINE_PATH=/asm-llm", "TIE_MODEL_PATH=/model/model.asmbin", "TIE_MODEL_NAME=" + b.Name, "TIE_KEV_HEAD="}
 		c["ExposedPorts"] = map[string]any{"8080/tcp": struct{}{}}
 		c["Entrypoint"] = []string{"/server"}
 		delete(c, "Cmd")

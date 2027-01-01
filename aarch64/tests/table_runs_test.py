@@ -5,12 +5,15 @@
 The engines find merges and token texts in hash tables with linear probing: a search for something that isn't there reads
 every used slot up to the next free one.  A file whose entries all sit in one place would make each search read most of the
 table.  Such files are refused with a line, and quickly: the same merge thousands of times, merges and texts chosen by their
-hash, a merge table in an .asmbin file.  The same files with ordinary entries run."""
+hash, a merge table in an .asmbin file.  The same files with ordinary entries run.
+
+tie-metal, which has the ARM64 engine's tables, is asked as a worker (scripts/metal/build.sh null needs no GPU)."""
 import argparse, os, shlex, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../../scripts"))
 import fuzz_gguf  # noqa: E402
+import worker_test as W  # noqa: E402
 
 SLOTS, MOST = 1 << 19, 2048                             # HT_MAX_RUN
 LINE = b"share one place in the engine's tables"
@@ -53,17 +56,27 @@ def main():
     ap.add_argument("--run", default="")
     a = ap.parse_args()
 
-    def engine(what, path, refused, line=LINE):
+    def engine(what, path, refused, line=LINE, prompt="Hello"):
         global fails
         t0 = time.time()
-        r = subprocess.run(shlex.split(a.run) + [a.bin, "-m", path, "-t", "2", "-n", "1", "-c", "64", "--raw", "-p", "Hello"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+        metal = os.path.basename(a.bin) == "tie-metal"
+        ask = W.frame(W.T_GENERATE, W.generate_payload([W.seg_text(prompt.encode())], max_tokens=4, prompt_ids=True)) if metal else None
+        r = subprocess.run(shlex.split(a.run) + [a.bin, "-m", path, "-c", "64"] + (["--worker"] if metal else ["-t", "2", "-n", "4", "--raw", "--print-tokens", "-p", prompt]),
+                           input=ask, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
         t = time.time() - t0
-        ok = (r.returncode in (1, 2) and line in r.stderr) if refused else r.returncode == 0
+        ok = (r.returncode in ((78,) if metal else (1, 2)) and line in r.stderr) if refused else r.returncode == 0
         ok = ok and (t < 20 or bool(a.run))
         fails += not ok
         print("%s %s: %s%s" % ("ok  " if ok else "FAIL", what, "refused" if refused else "runs",
                                "" if ok else ", but status %s after %.1f s, %r" % (r.returncode, t, r.stderr[-200:])))
+        if metal:                                       # (its PROMPT frame, the ids of the text)
+            at, out = 0, []
+            while at + 8 <= len(r.stdout):
+                n, _, kind, _ = struct.unpack_from("<IBBH", r.stdout, at)
+                out += [r.stdout[at + 8:at + 8 + n]] * (kind == W.T_PROMPT)
+                at += 8 + n
+            return out
+        return [x for x in r.stderr.splitlines() if x.startswith(b"PROMPT_TOKENS:")]
 
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, "m.gguf")
@@ -93,6 +106,23 @@ def main():
         engine("one merge %d times" % MOST, gguf(a.base, merges=lambda m, t: m + m[-1:] * (MOST - 64)), False)
         engine("one merge %d times" % (MOST + 2), gguf(a.base, merges=lambda m, t: m + m[-1:] * (MOST + 1)), True)
         engine("one merge 450,000 times", gguf(a.base, merges=lambda m, t: m + m[-1:] * 450000), True)
+        # U+FFFD: its token in the tokens' alphabet, or the character itself, a control token, as in Unsloth's Phi-4-mini
+        g = fuzz_gguf.Gguf(a.base)
+        v = dict(map(tuple, g.kv))
+        said = []
+        i, q, h = b"\xc3\xaf", b"\xc2\xbf", b"\xc2\xbd"    # (the bytes EF BF BD)
+        for what, text, kind, more in (("U+FFFD in the tokens' alphabet", i + q + h, 1, True), ("U+FFFD as it is", b"\xef\xbf\xbd", 3, True), ("U+FFFD in no merge", i + q + h, 1, False)):
+            t, e = strings(g.tokens, v["tokenizer.ggml.tokens"]), bytearray(v["tokenizer.ggml.token_type"])
+            free = [n for n, x in enumerate(t) if x.startswith(b"[PAD")][:3]
+            for n, x, y in zip(free, (i + q, text, i + q + h + b"s"), (1, kind, 1)):
+                t[n] = x
+                struct.pack_into("<I", e, 16 + 4 * n, y)
+            m = strings(g.merges, v["tokenizer.ggml.merges"]) + [i + b" " + q, i + q + b" " + h, i + q + h + b" s"] * more
+            fuzz_gguf.apply(g, [["raw", "tokenizer.ggml.tokens", array(t).hex()], ["raw", "tokenizer.ggml.token_type", bytes(e).hex()], ["raw", "tokenizer.ggml.merges", array(m).hex()]], p)
+            said.append(engine(what, p, False, prompt="Hello \ufffd, the"))
+        ok = said[0] and said[0] == said[1] != said[2]
+        fails += not ok
+        print("%s the same tokens either way%s" % ("ok  " if ok else "FAIL", "" if ok else ": %r" % said))
         bad = chosen(6000, 1 << 21)
         engine("6,000 texts of one place in the loader's table", gguf(a.base, texts=bad), True)
         engine("6,000 other texts", gguf(a.base, texts=[b"z%x" % i for i in range(6000)]), False)

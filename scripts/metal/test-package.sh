@@ -52,9 +52,9 @@ says 1 'no model' "$D/bin/tie-serve"
 says 1 'no model named' "$D/bin/tie-serve" nosuch
 says 1 'no such file' "$D/bin/tie-serve" "$T/missing.gguf"
 head -c 100000 /dev/zero > "$T/broken.gguf"
-export LISTEN="127.0.0.1:$PORT"
+export TIE_LISTEN="127.0.0.1:$PORT"
 says 1 'not a GGUF file' "$D/bin/tie-serve" "$T/broken.gguf"
-says 2 'no token is set' env LISTEN=":$PORT" "$D/bin/tie-serve" "$T/broken.gguf"
+says 2 'no token is set' env TIE_LISTEN=":$PORT" "$D/bin/tie-serve" "$T/broken.gguf"
 [ -n "$MODEL" ] || exit 0
 
 r=0; "$D/bin/tie-metal" -m "$MODEL" -c 512 --fast --ids 1,2,3 -n 4 > "$T/out" 2>&1 || r=$?
@@ -67,12 +67,11 @@ if [ "$r" != 0 ]; then
 fi
 ok "tie-metal: $(tail -1 "$T/out")"
 start() {   # start [NAME=VALUE ...]: tie-serve on MODEL, until it answers
-    env "$@" CTX_LEN=4096 "$D/bin/tie-serve" "$MODEL" > "$T/log" 2>&1 &
+    env "$@" TIE_CTX_LEN=4096 "$D/bin/tie-serve" "$MODEL" > "$T/log" 2>&1 &
     S=$!
-    n=0
+    end=$(($(date +%s) + 120))
     until curl -sf -m 5 "http://127.0.0.1:$PORT/healthz" > /dev/null; do
-        n=$((n + 1))
-        { [ "$n" -lt 120 ] && kill -0 "$S" 2>/dev/null; } || { cat "$T/log"; fail "tie-serve did not start"; }
+        { [ "$(date +%s)" -lt $end ] && kill -0 "$S" 2>/dev/null; } || { cat "$T/log"; fail "tie-serve did not start"; }
         sleep 1
     done
 }

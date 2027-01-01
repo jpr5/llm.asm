@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -27,7 +29,12 @@ func TestMain(m *testing.M) {
 		fakeWorker(mode)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	if os.Getenv("AS_SERVER") != "" {
+		main()
+		os.Exit(0)
+	}
+	code := m.Run()
+	os.Exit(max(code, refusedAreKnown()))
 }
 
 func fakeWorker(mode string) {
@@ -46,7 +53,7 @@ func fakeWorker(mode string) {
 		out.Flush()
 	}
 	if status, ok := strings.CutPrefix(mode, "exit:"); ok { // ends before READY, as an engine that cannot load
-		fmt.Fprint(os.Stderr, "ops: something else\ngpu engine: not starting: this model, no\n")
+		fmt.Fprint(os.Stderr, strings.Repeat("a name in the file ", 6000)+"\nops: something else\ngpu engine: not starting: this model, no\n")
 		n, _ := strconv.Atoi(status)
 		os.Exit(n)
 	}
@@ -56,6 +63,23 @@ func fakeWorker(mode string) {
 			os.Exit(engineRefused)
 		}
 		os.WriteFile(first, nil, 0o600)
+	}
+	if starts, ok := strings.CutPrefix(mode, "wrong:"); ok { // it computes wrongly, and says so when its first request has ended
+		f, _ := os.OpenFile(starts, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		fmt.Fprintf(f, "%s;", os.Getenv("TIE_PROVE"))
+		f.Close()
+		if was, _ := os.ReadFile(starts); string(was) == ";1;" && strings.HasSuffix(starts, "still") {
+			fmt.Fprint(os.Stderr, "tie-gpu: not starting: the GPU still computes wrongly\n")
+			os.Exit(engineRefused)
+		}
+	}
+	if refuses, ok := strings.CutPrefix(mode, "mode:"); ok { // it has no kernels for the model in these modes
+		for _, m := range strings.Split(refuses, ",") {
+			if slices.Contains(os.Args, "--"+m) {
+				fmt.Fprintf(os.Stderr, "tie-gpu: not starting: no kernels in %s mode\n", m)
+				os.Exit(engineRefused)
+			}
+		}
 	}
 	if mode == "noready" {
 		time.Sleep(time.Hour)
@@ -67,6 +91,9 @@ func fakeWorker(mode string) {
 	le.PutUint32(ready[12:], 8192)
 	le.PutUint32(ready[16:], 8192)
 	le.PutUint32(ready[32:], 1)
+	if mode == "nodraft" {
+		ready = le.AppendUint32(le.AppendUint32(ready, 1), readyNoDraft)
+	}
 	send(frameReady, ready)
 	if mode == "flood" { // sends what nobody asked for, and ends
 		for range 200 {
@@ -200,6 +227,9 @@ func fakeWorker(mode string) {
 			send(frameToken, tok)
 			if n++; strings.HasPrefix(mode, "lost:") {
 				os.Exit(engineRefused)
+			}
+			if strings.HasPrefix(mode, "wrong:") {
+				os.Exit(engineWrong)
 			}
 		}
 		le.PutUint32(done[0:], stop)
@@ -386,6 +416,39 @@ func TestSupervisorRefusedModel(t *testing.T) {
 	}
 }
 
+// An engine that takes no drafts (readyNoDraft): with a draft model the server says so and ends, as each request would
+// fail; without one it is an engine like the others.
+func TestSupervisorNoDraft(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_WORKER", "nodraft")
+	for _, drafts := range []bool{true, false} {
+		reasons := make(chan string, 1)
+		s := NewSupervisor(SupervisorConfig{
+			Argv: []string{exe, "-test.run=^$"}, StartupTimeout: 5 * time.Second, CancelTimeout: time.Second,
+			StopTimeout: time.Second, BackoffMin: 10 * time.Millisecond, BackoffMax: 20 * time.Millisecond,
+			StableAfter: time.Minute, Drafts: drafts, OnRefused: func(r string) { reasons <- r },
+		}, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		go s.Run()
+		if !drafts {
+			waitReady(t, s, true)
+			s.Stop()
+			continue
+		}
+		select {
+		case r := <-reasons:
+			if r != errNoDraft.Error() {
+				t.Errorf("reason %q", r)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("not refused")
+		}
+		<-s.stopped
+	}
+}
+
 // A card in confidential mode that is lost (cmd/tie-gpu-cc): the request
 // under way fails, and the next start says for good that there is no engine.
 // Nobody else answers in its place.
@@ -421,6 +484,64 @@ func TestSupervisorCardLost(t *testing.T) {
 		t.Errorf("afterwards: %v, ready %v", err, s.Ready())
 	}
 	s.Stop()
+}
+
+// An engine that ends because its GPU computes wrongly (engineWrong): the next one is told to prove itself before READY, and only
+// that one.  If it can't, the server gives up with the engine's line; if it can, it serves, and a later start is one like any other.
+func TestSupervisorWrongEngineProvesItself(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, still := range []bool{true, false} {
+		starts := filepath.Join(t.TempDir(), "still")
+		if !still {
+			starts = filepath.Join(t.TempDir(), "sound")
+		}
+		t.Setenv("FAKE_WORKER", "wrong:"+starts)
+		reasons := make(chan string, 1)
+		s := NewSupervisor(SupervisorConfig{
+			Argv: []string{exe, "-test.run=^$"}, StartupTimeout: 5 * time.Second, CancelTimeout: time.Second,
+			StopTimeout: time.Second, BackoffMin: 10 * time.Millisecond, BackoffMax: 20 * time.Millisecond,
+			StableAfter: time.Minute, OnRefused: func(r string) { reasons <- r },
+		}, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		go s.Run()
+		waitReady(t, s, true)
+		if _, err := s.Generate(context.Background(), simpleReq(8), func(uint32, []byte) error { return nil }); err == nil {
+			t.Error("an answer from an engine that computes wrongly")
+		}
+		if still {
+			select {
+			case r := <-reasons:
+				if r != "tie-gpu: not starting: the GPU still computes wrongly" {
+					t.Errorf("reason %q", r)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still trying")
+			}
+			<-s.stopped
+		} else {
+			for end := time.Now().Add(5 * time.Second); s.Restarts() < 1 || !s.Ready(); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("not started again")
+				}
+			}
+			s.mu.Lock()
+			pid := s.cur.pid
+			s.mu.Unlock()
+			syscall.Kill(pid, syscall.SIGKILL) // it ends for another reason
+			for end := time.Now().Add(5 * time.Second); s.Restarts() < 2 || !s.Ready(); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("not started a third time")
+				}
+			}
+			s.Stop()
+		}
+		want := map[bool]string{true: ";1;", false: ";1;;"}[still]
+		if was, _ := os.ReadFile(starts); string(was) != want {
+			t.Errorf("TIE_PROVE at each start: %q, not %q", was, want)
+		}
+	}
 }
 
 func TestSupervisorStopEndsWorker(t *testing.T) {
@@ -542,7 +663,7 @@ func TestSupervisorOneAnswerOneWorker(t *testing.T) {
 	waitReady(t, s, true)
 	on := &oneWorker{}
 	step := func() error {
-		data, err := simpleReq(1).Encode()
+		data, err := simpleReq(1).Encode(leastRequest)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -23,17 +23,42 @@
         .text
         .p2align 2
 
-        .globl tok_load
-tok_load:
+// file_why(x0 = mapped GGUF, x1 = its length in bytes) -> x0 what the file is, if it is none that any engine runs, or 0: a line
+//       without "error: " and its end, for a file that is refused (aarch64/gguf_what.s, in the CPU engines' words)
+        .globl file_why
+file_why:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
-        stp     x19, x20, [sp, #16]
+        str     x19, [sp, #16]
+        bl      tok_file
+        bl      gguf_why
+        cbz     x0, 9f
+        add     x0, x0, #7
+        mov     x9, x0
+1:      ldrb    w10, [x9], #1
+        cmp     w10, #' '
+        b.hs    1b
+        strb    wzr, [x9, #-1]                  // (gg_msg's own memory)
+9:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// the file that the loader reads, x19 = g_ld
+tok_file:
         GADR    x9, g_tokfile
         str     x0, [x9]
         GADR    x19, g_ld
         str     x1, [x19, #LD_SIZE]
         mov     x9, #1
         str     x9, [x19, #LD_GGUF]
+        ret
+
+        .globl tok_load
+tok_load:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        bl      tok_file
         bl      gg_parse
         cmp     x0, #1
         b.ne    1f
@@ -95,9 +120,22 @@ tok_load:
         cmp     w9, #0
         cset    x9, ne
         ldr     w10, [x13, #HDR_FLAGS2]         // 2: the template opens no think block
+        tst     w10, #HDR_FLAG2_THINK_Q3        // (0: Qwen3's, --think appends nothing)
+        csel    x9, xzr, x9, ne
         tst     w10, #HDR_FLAG2_NO_THINK
         mov     x10, #2
         csel    x9, x10, x9, ne
+        ldr     w10, [x13, #HDR_FLAGS2]         // 3: earlier answers keep their think block,
+        tst     w10, #HDR_FLAG2_KEEP_THINK      // 4: and the system turn names the reasoning effort
+        ubfx    x10, x10, #6, #1
+        add     x10, x10, #3
+        csel    x9, x10, x9, ne
+        GADR    x10, g_tpl_calls                // 5, 6: 2, and calls as Qwen3-Coder writes them (as main.s)
+        ldr     x10, [x10]
+        add     x11, x9, #2
+        add     x11, x11, x10
+        cmp     x10, #0
+        csel    x9, x9, x11, eq
         str     x9, [x20, #CTX_TPL_THINK_NL]
 4:      bl      gg_tokflags                     // the file's pre-tokenizer, as gg_plan
         bl      gg_tokenizer
@@ -193,10 +231,11 @@ ld_scratch:
 1:      ret
 
 // the weight loader's entries: gg_plan's business, never reached from here
-        .globl ld_add_item, ld_add_citem, q8_layout
+        .globl ld_add_item, ld_add_citem, q8_layout, ld_rp_keep
 ld_add_item:
 ld_add_citem:
 q8_layout:
+ld_rp_keep:
         GADR    x0, s_unreach
         b       die
 
@@ -228,8 +267,14 @@ sys_write_all:
         mov     x2, x21
         bl      _write
         cmp     x0, #0
-        b.le    2f
-        add     x20, x20, x0
+        b.gt    5f
+        b.eq    2f
+        bl      ___error
+        ldr     w0, [x0]
+        cmp     w0, #4                          // EINTR
+        b.eq    1b
+        b       2f
+5:      add     x20, x20, x0
         sub     x21, x21, x0
         b       1b
 2:      mov     x0, #-1

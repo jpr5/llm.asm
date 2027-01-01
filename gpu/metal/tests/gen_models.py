@@ -4,6 +4,7 @@ that tie-metal runs in exact mode, for tests of whole requests; all without a NA
   synth-qwen3      Q4_K_M types, a context of 8,192 tokens
   synth-q35-g4     Qwen3.5, synth-q35moe-g4 its mixture of experts: files of
                    tests/exact/gpu/gen_fam_gguf.py
+  synth-ll-g4, synth-q2-g4, synth-phi3-g4, synth-q3moe-f4   (named only) from there: Llama, Qwen2.5, Phi-4-mini, Qwen3's experts
   synth-qwen4      Qwen4, and its second file, the PLE table, synth-qwen4.gguf.ple:
                    the case qwen4-256 of tests/exact/models_test.py
   synth-gptoss     gpt-oss, the case gpt-oss-wide there
@@ -48,7 +49,7 @@ for name in NAMES:
     elif name == "synth-gptoss":
         import models_test
         write(name + ".gguf", models_test.CASES["gpt-oss-wide"]["build"]())
-    elif name in ("synth-q35-g4", "synth-q35moe-g4"):
+    elif name in ("synth-q35-g4", "synth-q35moe-g4", "synth-ll-g4", "synth-q2-g4", "synth-phi3-g4", "synth-q3moe-f4") or name.startswith(("synth-gm-", "synth-mu-", "synth-gr-")):
         subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", sys.argv[1], "--only", name + ".gguf"], check=True)
     else:
         sys.exit("no model " + name)

@@ -7,7 +7,7 @@
 # whichever engine runs first). The order of the two engines alternates by
 # round. Prints tok/s per run. Run it alone on the machine (take
 # /tmp/tie-bench.lock around it).
-set -eu
+set -euo pipefail
 LB=$1; M=$2; shift 2
 PPS=(${@:-128 512 2048})
 R=${ROUNDS:-3}

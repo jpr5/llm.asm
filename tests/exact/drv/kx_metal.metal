@@ -14,10 +14,47 @@ KT(kt_sigmoid) { if (i < a.n) { device float *y = (device float *)(A + a.y) + i;
 KT(kt_saxpy) { if (i < a.n) { device float *y = (device float *)(A + a.y) + i; *y = xacc(a.p, LDF(a.a)[i], *y); } }
 kernel void kt_dot(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]], constant KtArgs &a [[buffer(2)]],
                    ushort lane [[thread_index_in_simdgroup]]) {
-    float r = 0.0f, lo = 1.0f;
-    for (uint i = lane; i < a.n; i += 32) { r = fma(LDF(a.a)[i], LDF(a.b)[i], r); lo = min(lo, fabs(r)); }
-    XFOLD(r, lo, lane, for (uint i = lane; i < a.n; i += 32) r = xs_fma(LDF(a.a)[i], LDF(a.b)[i], r))
+    float r = 0.0f;
+    bool lost = false;
+    for (uint i = lane; i < a.n; i += 32) { r = fma(LDF(a.a)[i], LDF(a.b)[i], r); lost = lost | xlost(LDF(a.a)[i], LDF(a.b)[i], 1.0f, LDF(a.b)[i], r); }
+    XFOLD(r, lost, lane, for (uint i = lane; i < a.n; i += 32) r = xs_fma(LDF(a.a)[i], LDF(a.b)[i], r))
     if (lane == 0) *(device float *)(A + a.y) = r;
+}
+// the steps that look for what a GPU without subnormals loses, each beside itself in integers: four operands a line,
+// a line of bits for each thread: which steps differ (tiny_steps.m)
+KT(kt_steps) {
+    if (i >= a.n) return;
+    device const float *v = LDF(a.a) + 8 * i;
+    const float p = fabs(v[3]) <= 1.0f ? v[3] : 1.0f / v[3], g = v[4];
+    const float e = cexp(-fabs(v[0])), num = (as_type<uint>(v[0]) >> 31) ? e : 1.0f;
+    const float gu = xs_mul(xs_add(xs_mul(xs_mul(v[0], v[0]), 0.07135481627159595f), 1.5957691216057308f), v[0]), ge = cexp(-fabs(gu));
+    const float gn = (as_type<uint>(gu) >> 31) ? ge : 1.0f;
+    const float want[] = {xs_add(v[0], v[1]), xs_mul(v[0], v[1]), xs_mul(xs_mul(v[0], v[1]), v[2]), xs_fma(v[0], v[1], v[2]),
+                          fabs(p) >= 0x1p-90f ? xs_fma(p, v[1], v[2]) : 0.0f, xs_div(xs_mul(num, v[0]), e + 1.0f),
+                          xs_add(xs_add(xs_add(xs_mul(v[0], g), xs_mul(v[1], v[5])), xs_mul(v[2], v[6])), xs_mul(v[3], v[7])),
+                          xs_mul(xs_div(xs_mul(gn, v[0]), ge + 1.0f), v[1])};
+    const float got[] = {xadd(v[0], v[1]), xmul(v[0], v[1]), xmul2(v[0], v[1], v[2]), xfma(v[0], v[1], v[2]),
+                         fabs(p) >= 0x1p-90f ? xacc(p, v[1], v[2]) : 0.0f, csilu(v[0]), xconv4(v[0], g, v[1], v[5], v[2], v[6], v[3], v[7]), xgelu(v[0], v[1])};
+    // (an infinity on the way isn't sf32.h's)
+    const bool fine[] = {true, true, isfinite(v[0] * v[1]), true, true, true, all(isfinite(float4(v[0] * g, v[1] * v[5], v[2] * v[6], v[3] * v[7]))) &&
+                         isfinite(v[0] * g + v[1] * v[5]) && isfinite((v[0] * g + v[1] * v[5]) + v[2] * v[6]),
+                         isfinite(v[0] * v[0] * 0.08f * v[0])};
+    uint bad = 0;
+    for (uint k = 0; k < 8; k++)
+        if (fine[k] && (as_type<uint>(want[k]) & 0x7F800000u) != 0x7F800000u && as_type<uint>(want[k]) != as_type<uint>(got[k])) bad |= 1u << k;
+    ((device uint *)(A + a.y))[i] = bad;
+}
+// and a dot's fold: a row of n operands for each simdgroup
+kernel void kt_dots(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]], constant KtArgs &a [[buffer(2)]],
+                    uint row [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    device const float *u = LDF(a.a) + (ulong)row * a.n, *v = LDF(a.b) + (ulong)row * a.n;
+    float r = 0.0f, w = 0.0f;
+    bool lost = false;
+    for (uint i = lane; i < a.n; i += 32) { r = fma(u[i], v[i], r); lost = lost | xlost(u[i], v[i], 1.0f, v[i], r); }
+    XFOLD(r, lost, lane, for (uint i = lane; i < a.n; i += 32) r = xs_fma(u[i], v[i], r))
+    for (uint i = lane; i < a.n; i += 32) w = xs_fma(u[i], v[i], w);
+    w = tree32x(w, lane);
+    if (lane == 0) ((device uint *)(A + a.y))[row] = isfinite(w) && as_type<uint>(w) != as_type<uint>(r);
 }
 // RoPE on heads of 128 (kx_rope's xrope), a simdgroup a head
 kernel void kt_rope128(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]], constant KtArgs &a [[buffer(2)]],

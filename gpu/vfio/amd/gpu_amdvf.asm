@@ -64,8 +64,14 @@ gpu_init:
     ret
 
 ; gpu_alloc(rdi = bytes, esi = GPU_ALLOC_* flags) -> rax = address (0: none), rdx = handle
+; None of it in the last GA_RESERVE bytes, where the host's critical region is, whatever the flags
 gpu_alloc:
     sub rsp,8
+    call gpu_vram_free
+    lea rcx,[rdi+4095]              ; (past 2^64: kfd_alloc's to refuse)
+    and rcx,-4096
+    cmp rcx,rax
+    ja .none
     xor esi,esi
     call kfd_alloc
     test rax,rax
@@ -75,6 +81,9 @@ gpu_alloc:
     mov rdx,rax
     add rsp,8
     ret
+.none:
+    xor eax,eax
+    jmp .ok
 
 ; gpu_dma_copy(rdi = device address, rsi = CPU address, rdx = bytes) -> eax 1; 0: the GPU's
 ; copy did not come back. rdi host memory, rsi VRAM: read back by the CPU
@@ -157,7 +166,8 @@ gpu_dma_copy:
     call bar_read                   ; rdi, rsi advance
     jmp .tail
 
-; gpu_submit_compute(rdi = IB address, esi = dwords)
+; gpu_submit_compute(rdi = IB address, esi = dwords); without room in the ring nothing goes in,
+; and the wait for it says so
 gpu_submit_compute:
     push rbx
     push r12
@@ -166,6 +176,8 @@ gpu_submit_compute:
     mov r13d,esi
     mov rbx,[g_ring]
     call shim_room                  ; fence and wait once the ring has run this far
+    test rax,rax
+    jnz .out
     RP PKT3(PKT3_WAIT_REG_MEM, 5)
     RP 0x43
     RP NBIF_VF_GPU_HDP_FLUSH_REQ
@@ -195,13 +207,14 @@ gpu_submit_compute:
     or eax,1 << 23                  ; INDIRECT_BUFFER_VALID, VMID 0
     RP eax
     call kfd_submit
+.out:
     pop r13
     pop r12
     pop rbx
     ret
 
 ; gpu_wait_u64(rdi = CPU address, rsi = target) -> eax 1 once the u64 there is >= target,
-; 0 after 20 s
+; 0 after 20 s, or once a launch found no room in the ring
 gpu_wait_u64:
     push rbx
     push r12
@@ -209,6 +222,9 @@ gpu_wait_u64:
     push r14
     mov r12,rdi
     mov r13,rsi
+    xor eax,eax
+    cmp byte [g_ring_lost],0
+    jne .out
     call now_us
     mov rbx,rax
     mov r14,rax

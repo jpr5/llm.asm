@@ -13,7 +13,9 @@ agree with each reference, from the first, and whether two tie-metal runs
 gave the same ids (decision 63: GPU fast mode is checked against llama.cpp
 and for identical runs, not against the CPU's exact bytes).
 """
-import argparse, json, os, re, socket, subprocess, sys, time, urllib.request
+import argparse, json, os, re, subprocess, sys, time, urllib.request
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+from own_port import free_port                 # noqa: E402
 
 PROMPTS = [
     "What is 2+2?",
@@ -60,11 +62,12 @@ def metal_run(metal, model, ids, n, ctx):
 
 class Llama:
     def __init__(self, exe, model, ctx):
-        s = socket.socket(); s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]; s.close()
+        self.port = free_port()
         self.p = subprocess.Popen([exe, "-m", model, "-c", str(ctx), "-ngl", "99", "--port", str(self.port),
                                    "--host", "127.0.0.1", "-np", "1", "--no-webui"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(240):
+        end = time.monotonic() + 120
+        while time.monotonic() < end:
             try:
                 urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=1).read()
                 return

@@ -53,6 +53,8 @@
 %define FW_MES1     4
 %define FW_COUNT    5
 %define FW_MAX_BYTES (512 * 1024)
+%define G_PATH_BYTES 512
+%define FW_HEAD 64                      ; bytes of a file that the fields above lie in
 
 section .text
 
@@ -117,6 +119,7 @@ fw_read_all:
     lea rdi,[g_path]
     mov rsi,r13
     mov rdx,[fw_names+rbx*8]
+    mov ecx,G_PATH_BYTES
     call strcpy2
     lea rdi,[g_path]
     mov r12,rbx
@@ -197,10 +200,6 @@ psp_wait101:
 ; psp_ring_init -> eax 0 / -1: (re)create the VF's GPCOM ring
 psp_ring_init:
     push rbx
-    mov edi,VO_PSP_RING
-    mov esi,0x3000
-    call vram_zero
-    call hdp_flush
     mov dword [av_psp_seq],0
     mov edi,MP0_MP0_SMN_C2PMSG_101          ; stop the ring the last driver left
     mov esi,GFX_CTRL_CMD_ID_DESTROY_GPCOM_RING
@@ -210,6 +209,15 @@ psp_ring_init:
     call psp_wait101
     test eax,eax
     jnz .out
+    ; An engine that was ended leaves its fences in the card's memory, and the numbers begin at 1 again: none of them may pass for an
+    ; answer to this one.  The PSP's, now that it writes no more, and the queues' page with all that lies beside it.
+    mov edi,VO_PSP_RING
+    mov esi,0x3000
+    call vram_zero
+    mov edi,VO_MES
+    mov esi,VO_RES1 - VO_MES
+    call vram_zero
+    call hdp_flush
     mov edi,VO_PSP_RING
     call vmc
     mov rbx,rax
@@ -273,7 +281,7 @@ psp_submit:
     mov edi,MP0_MP0_SMN_C2PMSG_102
     call rreg
     mov ebx,eax                     ; wptr, dwords
-    and eax,(PSP_RING_BYTES / 4) - 1
+    and eax,(PSP_RING_BYTES / 4) - 16       ; (whole frames of 64 bytes, inside the ring, whatever it says)
     mov edi,VO_PSP_RING
     lea rdi,[rdi+rax*4]
     mov esi,64
@@ -346,6 +354,55 @@ psp_submit:
     pop rbx
     ret
 
+; fw_section(rbx = a line of fw_loads, r15d = the next free VRAM offset) -> rsi = the section, r14d = its bytes, more
+; than 0; CF: it isn't inside its file, or it has no room before VO_FW_END.  Keeps rbx, r12, r15
+fw_section:
+    movzx edi,byte [rbx+1]          ; file
+    mov r8,[fw_len+rdi*8]
+    cmp r8,FW_HEAD
+    jb .bad                         ; (shorter than the fields below)
+    call fw_ptr
+    mov rsi,rax
+    movzx edi,byte [rbx+1]
+    movzx r13d,byte [rbx+2]         ; 0 code, 1 data/stack
+    cmp edi,FW_MES
+    jae .mes
+    ; CP RS64 (gfx_firmware_header_v2_0): code = [ucode_array_offset, +ucode_size], stack = [data_offset, +data_size]
+    mov r14d,[rsi+GFX2_UCODE_SIZE]
+    mov eax,[rsi+FH_ARRAY_OFFSET]
+    test r13d,r13d
+    jz .have
+    mov r14d,[rsi+GFX2_DATA_SIZE]
+    mov eax,[rsi+GFX2_DATA_OFFSET]
+    jmp .have
+.mes:
+    ; MES (mes_firmware_header_v1_0): code = [mes_ucode_offset, +size], data = [mes_ucode_data_offset, +size]
+    mov r14d,[rsi+MES_UCODE_SIZE]
+    mov eax,[rsi+MES_UCODE_OFFSET]
+    test r13d,r13d
+    jz .have
+    mov r14d,[rsi+MES_DATA_SIZE]
+    mov eax,[rsi+MES_DATA_OFFSET]
+.have:
+    test r14d,r14d
+    jz .bad
+    movzx edi,byte [rbx+1]
+    lea rcx,[rax+r14]               ; (32 bits each: no carry)
+    cmp rcx,[fw_len+rdi*8]
+    ja .bad
+    lea rcx,[r14+0xFFF]
+    and rcx,-4096
+    mov edx,r15d
+    add rcx,rdx
+    cmp rcx,VO_FW_END
+    ja .bad
+    add rsi,rax
+    clc
+    ret
+.bad:
+    stc
+    ret
+
 ; psp_load_all -> eax 0 / -1: put every image in VRAM and have the PSP load it, then start the
 ; RLC autoload. The list (fw_loads) is amdgpu's order for MP0 13.0.10 under SR-IOV, CAP aside
 ; (no CAP image is published in linux-firmware; amdgpu loads it only when present).
@@ -355,6 +412,26 @@ psp_load_all:
     push r13
     push r14
     push r15
+    ; every section first, before anything goes to the card
+    mov r15d,VO_FW
+    lea rbx,[fw_loads]
+.look:
+    cmp byte [rbx],0
+    je .good
+    call fw_section
+    jc .damaged
+    add r14d,0xFFF
+    and r14d,~0xFFF
+    add r15d,r14d
+    add rbx,3
+    jmp .look
+.damaged:
+    LOG "fw: a firmware file is damaged, or its parts are larger than the room for them: file "
+    movzx eax,byte [rbx+1]
+    LOGD rax
+    LOGNL
+    jmp .fail
+.good:
     mov edi,VO_FW
     mov esi,VO_FW_END - VO_FW
     call vram_zero
@@ -364,38 +441,7 @@ psp_load_all:
     movzx r12d,byte [rbx]           ; fw type
     test r12d,r12d
     jz .auto
-    movzx edi,byte [rbx+1]          ; file
-    movzx r13d,byte [rbx+2]         ; 0 code, 1 data/stack
-    call fw_ptr
-    mov rsi,rax
-    movzx edi,byte [rbx+1]
-    cmp edi,FW_MES
-    jae .mes
-    ; CP RS64 (gfx_firmware_header_v2_0): code = [ucode_array_offset, +ucode_size], stack = [data_offset, +data_size]
-    test r13d,r13d
-    jnz .gdata
-    mov r14d,[rsi+GFX2_UCODE_SIZE]
-    mov eax,[rsi+FH_ARRAY_OFFSET]
-    add rsi,rax
-    jmp .copy
-.gdata:
-    mov r14d,[rsi+GFX2_DATA_SIZE]
-    mov eax,[rsi+GFX2_DATA_OFFSET]
-    add rsi,rax
-    jmp .copy
-.mes:
-    ; MES (mes_firmware_header_v1_0): code = [mes_ucode_offset, +size], data = [mes_ucode_data_offset, +size]
-    test r13d,r13d
-    jnz .mdata
-    mov r14d,[rsi+MES_UCODE_SIZE]
-    mov eax,[rsi+MES_UCODE_OFFSET]
-    add rsi,rax
-    jmp .copy
-.mdata:
-    mov r14d,[rsi+MES_DATA_SIZE]
-    mov eax,[rsi+MES_DATA_OFFSET]
-    add rsi,rax
-.copy:
+    call fw_section                 ; (looked at above: it is one)
     mov edi,r15d
     mov rdx,r14
     call vram_copy
@@ -487,7 +533,7 @@ av_fw_status:   resd 1              ; the last LOAD_IP_FW's status (0: taken; -1
 av_psp_seq:     resd 1
 alignb 8
 fw_len:         resq FW_COUNT
-g_path:         resb 512
+g_path:         resb G_PATH_BYTES
 alignb 4096
 fw_buf:         resb FW_MAX_BYTES * FW_COUNT
 section .text

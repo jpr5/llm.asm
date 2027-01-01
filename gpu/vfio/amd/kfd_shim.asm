@@ -32,8 +32,8 @@ default rel
 
 %include "sys.inc"
 %include "vfio.inc"
-%include "core.inc"
 %include "layout.inc"
+%include "core.inc"
 %include "psp.inc"
 %include "virt.inc"
 %include "gfx.inc"
@@ -54,6 +54,11 @@ default rel
 ; the rings take a decode step's launches (~45 dwords each); a batch that comes within
 ; 4096 dwords of a ring's size is fenced and waited for on the way (shim_room)
 %define SHIM_HEAP           (VO_DATA + 0x01000000)  ; kfd_alloc's VRAM, 4 KB aligned
+
+; the environment: more than Linux gives a program (6 MB with its pointers). In a cluster it has some
+; variables for each service there; a page that isn't used costs nothing
+%define ENV_BYTES           (8 << 20)
+%define ENV_VARS            (1 << 20)
 
 global g_kfd, kfd_init, kfd_alloc, kfd_dispatch, kfd_wait, kfd_now_ns
 global kfd_enqueue, kfd_submit, kfd_free_bo, kfd_last_handle, kfd_csig, kfd_enqueue_barrier
@@ -95,10 +100,9 @@ kfd_init:
     call mbox_request
     test eax,eax
     jnz .fail
-    mov edi,NBIF_RCC_CONFIG_MEMSIZE
-    call rreg
-    shl rax,20
-    mov [av_vram_bytes],rax
+    call vram_size
+    test eax,eax
+    jnz .fail
     mov byte [av_rlcg_quiet],0
     call discovery_check_quiet
     test eax,eax
@@ -203,7 +207,7 @@ shim_env:
     push rbx
     lea rdi,[s_environ]
     lea rsi,[g_envbuf]
-    mov edx,16384 - 1
+    mov edx,ENV_BYTES - 1
     call file_read
     test rax,rax
     jle .none
@@ -216,7 +220,7 @@ shim_env:
 .s:
     cmp rdx,r8
     jae .end
-    cmp ebx,255
+    cmp ebx,ENV_VARS - 1
     jae .end
     mov [g_envv+rbx*8],rdx
     inc ebx
@@ -257,9 +261,12 @@ kfd_alloc:
     test esi,KA_USERPTR
     jnz .nohost
     add rdi,4095
+    jc .full
     and rdi,-4096
     mov rax,[g_heap]
-    lea rcx,[rax+rdi]
+    mov rcx,rax
+    add rcx,rdi
+    jc .full
     cmp rcx,[av_vram_bytes]
     ja .full
     mov [g_heap],rcx
@@ -341,9 +348,13 @@ kfd_enqueue:
     ret
 
 ; shim_room -> rax 0 | -1: room in the ring for another launch; a batch this long is
-; fenced, submitted and waited for first
+; fenced, submitted and waited for first. -1 stays (g_ring_lost): the CP may not have read what
+; the next launch would lie on, so nothing goes into the ring any more, and no wait says done
 shim_room:
     sub rsp,8
+    or rcx,-1
+    cmp byte [g_ring_lost],0
+    jne .r
     mov rcx,[g_ring]
     mov rax,[rcx+R_WPTR]
     sub rax,[g_wptr_done]
@@ -358,6 +369,8 @@ shim_room:
     mov edi,10000
     call kfd_wait
     mov rcx,rax
+    test rax,rax
+    setnz [g_ring_lost]
 .r:
     mov rax,rcx
     add rsp,8
@@ -381,6 +394,9 @@ kfd_submit:
 ; kfd_wait(rdi = timeout ms) -> rax 0 | -1: the last fence came back
 kfd_wait:
     sub rsp,8
+    or eax,-1
+    cmp byte [g_ring_lost],0
+    jne .w
     mov edx,edi
     mov edi,[av_q_fence]
     mov esi,[av_kcq_seq]
@@ -597,9 +613,10 @@ g_kfd:          resb 4096
 alignb 8
 g_envp:         resq 1
 g_heap:         resq 1
-g_envv:         resq 256
-g_envbuf:       resb 16384
+g_envv:         resq ENV_VARS
+g_envbuf:       resb ENV_BYTES
 g_shim_full:    resb 1
+g_ring_lost:    resb 1              ; the ring was full and its fence never came (shim_room)
 alignb 8
 g_wptr_sub:     resq 1              ; the ring's write pointer at the last submit
 g_wptr_done:    resq 1              ; ... at the last fence waited for

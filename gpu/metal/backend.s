@@ -31,6 +31,18 @@ metal_backend:
 
 // bk_alloc(x0 = bytes, w1 = kind) -> x0 arena offset (256-byte aligned)
 bk_alloc:
+.ifdef GUARD                                    // (tests/guard.c: a strip on both sides, the arena's list)
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      _guard_alloc
+        str     x0, [sp, #-16]!
+        bl      _guard_top
+        adrp    x4, g_asize@PAGE
+        str     x0, [x4, g_asize@PAGEOFF]
+        ldr     x0, [sp], #16
+        ldp     x29, x30, [sp], #16
+        ret
+.endif
         LDRG    x2, g_asize
         add     x2, x2, #255
         and     x2, x2, #~255
@@ -60,11 +72,37 @@ bk_realize:
         and     x0, x0, #~0x3FFF
         adrp    x1, g_asize@PAGE
         str     x0, [x1, g_asize@PAGEOFF]
+        bl      mtl_memory                      // more than there is: said with both figures
+        LDRG    x0, g_asize
+        cmp     x0, x1
+        b.ls    2f
+        mov     x19, x1
+        LADR    x0, s_needs
+        bl      ob_str
+        LDRG    x0, g_asize
+        lsr     x0, x0, #20
+        bl      ob_u64
+        LADR    x0, s_there
+        bl      ob_str
+        lsr     x0, x19, #20
+        bl      ob_u64
+        LADR    x0, s_mib
+        bl      ob_str
+        mov     w0, #2
+        bl      ob_flush
+        LADR    x0, s_fewer
+        bl      die
+2:      LDRG    x0, g_asize
         bl      mtl_new
         adrp    x2, g_abuf@PAGE
         str     x0, [x2, g_abuf@PAGEOFF]
         adrp    x2, g_acpu@PAGE
         str     x1, [x2, g_acpu@PAGEOFF]
+.ifdef GUARD
+        mov     x0, x1
+        LDRG    x1, g_asize
+        bl      _guard_real
+.endif
         mov     x0, x19
         mov     x1, x20
         bl      mtl_wrap
@@ -97,25 +135,74 @@ bk_download:
         add     x1, x1, x3
         b       _memcpy
 
+// bk_look, not 0: a graph is described, not run (prog.s look)
 // bk_gbegin(w0 = kind)
 bk_gbegin:
+        LDRG    x9, bk_look
+        cbnz    x9, 1f
         LDRG    x0, g_wbuf
         LDRG    x1, g_abuf
         b       mtl_begin
+1:      ret
 
 bk_gend:
+        LDRG    x9, bk_look
+        cbnz    x9, 1f
+        stp     x29, x30, [sp, #-16]!
+        bl      bk_go
+        ldp     x29, x30, [sp], #16
         b       mtl_commit
+1:      mov     x0, #0
+        ret
 
 // bk_grun(x0 = graph) -> w0 1
 bk_grun:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
+        LDRG    x9, bk_look
+        cbnz    x9, 1f
         bl      mtl_wait
-        mov     w0, #1
+1:      mov     w0, #1
         ldp     x29, x30, [sp], #16
         ret
 
-// bk_launch(x0 = pack row, x1 = OPA, x2 = run context) -> w0 0
+// bk_go(): the launch that was held back (fuse.s) goes
+        .globl bk_go, bk_put
+bk_go:
+        LDRG    x0, g_held
+        cbz     x0, 9f
+        adrp    x1, g_held@PAGE
+        str     xzr, [x1, g_held@PAGEOFF]
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        tbz     x0, #1, 1f
+        bl      bk_bar
+1:      LADR    x0, g_held_ld
+        bl      bk_put
+        ldp     x29, x30, [sp], #16
+9:      ret
+// bk_bar(): what comes next waits for what ran.  bk_put(x0 = a launch)
+bk_bar:
+        LDRG    x9, ll_on
+        cbnz    x9, 1f
+        b       mtl_barrier
+1:      mov     x9, #1
+        adrp    x10, ll_bar@PAGE
+        str     x9, [x10, ll_bar@PAGEOFF]
+        ret
+bk_put:
+        LDRG    x9, ll_on
+        cbz     x9, 1f
+        b       ll_put
+1:
+        ldp     w2, w3, [x0, #LD_BYTES]         // (after the kernel: bytes, groups x, y, threads, threadgroup memory)
+        ldp     w4, w5, [x0, #LD_GY]
+        ldr     w6, [x0, #LD_TGM]
+        add     x1, x0, #LD_ARGS
+        ldr     w0, [x0, #LD_KERNEL]
+        b       mtl_dispatch
+
+// bk_launch(x0 = pack row, x1 = OPA, x2 = run context) -> w0 its launches; the last one may be held back until the next call
 bk_launch:
         stp     x29, x30, [sp, #-48]!
         mov     x29, sp
@@ -132,34 +219,70 @@ bk_launch:
         mov     x20, x0                         // launches
         mov     x21, #0
         LADR    x22, g_ld
+        LDRG    x9, bk_look
+        cbnz    x9, 3f
+        bl      bk_go
 1:      cmp     x21, x20
         b.hs    3f
-        cbnz    x21, 2f                         // a second launch waits for the first
+        add     x9, x21, #1                     // the last of one written token's in fast mode: held, if a call can go into it
+        cmp     x9, x20
+        b.ne    4f
+        ldr     w9, [x19, #OC_ROWS]
+        LDRG    x10, ops_mode
+        cmp     w9, #1
+        ccmp    x10, #PM_FAST, #0, eq
+        b.ne    4f
+        ldr     w0, [x22, #LD_KERNEL]
+        add     x1, x22, #LD_ARGS
+        bl      fuse_can
+        cbz     w0, 4f
+        LADR    x9, g_held_ld
+        mov     x10, #0
+5:      ldr     x11, [x22, x10]
+        str     x11, [x9, x10]
+        add     x10, x10, #8
+        cmp     x10, #LD_SIZE
+        b.lo    5b
+        ldr     w0, [x19, #OC_NOBAR]            // 1, and 2 where it waits for those before it
+        cmp     x21, #0
+        ccmp    w0, #0, #4, eq
+        mov     x0, #1
+        mov     x1, #3
+        csel    x0, x0, x1, ne
+        cbz     x21, 6f
+        mov     x0, #3
+6:      adrp    x1, g_held@PAGE
+        str     x0, [x1, g_held@PAGEOFF]
+        b       3f
+4:      cbnz    x21, 2f                         // a second launch waits for the first
         ldr     w0, [x19, #OC_NOBAR]
         cbnz    w0, 21f
-2:      bl      mtl_barrier
-21:     ldr     w0, [x22, #LD_KERNEL]
-        add     x1, x22, #LD_ARGS
-        ldr     w2, [x22, #LD_BYTES]
-        ldr     w3, [x22, #LD_GX]
-        ldr     w4, [x22, #LD_GY]
-        ldr     w5, [x22, #LD_TPT]
-        ldr     w6, [x22, #LD_TGM]
-        bl      mtl_dispatch
+2:      bl      bk_bar
+21:     mov     x0, x22
+        bl      bk_put
         add     x22, x22, #LD_SIZE
         add     x21, x21, #1
         b       1b
-3:      mov     w0, #0
+3:      mov     w0, w20
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x29, x30, [sp], #48
         ret
 
         .section __TEXT,__cstring
+s_needs:  .asciz "tie-metal: the context and a chunk of the prompt take "
+s_there:  .asciz " MiB beside the model, the most that this Mac gives is "
+s_mib:    .asciz " MiB\n"
+s_fewer:  .asciz "not enough memory for this context: a shorter one, -c N"
 s_big:    .asciz "the model file is larger than one Metal buffer may be"
 
+        .globl  bk_look
+        .zerofill __DATA,__bss,bk_look,8,3
         .zerofill __DATA,__bss,g_asize,8,3
         .zerofill __DATA,__bss,g_abuf,8,3
         .zerofill __DATA,__bss,g_acpu,8,3
         .zerofill __DATA,__bss,g_wbuf,8,3
         .zerofill __DATA,__bss,g_ld,(8 * LD_SIZE),4
+        .globl  g_held, g_held_ld
+        .zerofill __DATA,__bss,g_held,8,3       // not 0: g_held_ld waits for the next call (bit 1: behind a barrier)
+        .zerofill __DATA,__bss,g_held_ld,LD_SIZE,4

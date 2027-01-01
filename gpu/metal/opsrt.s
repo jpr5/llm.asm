@@ -10,7 +10,7 @@
 //
 // Forms: an activation is f32 rows unless a producer left another form for
 // its consumers. Some rows launch nothing and only describe their output
-// (rmsnorm of x, silu(gate) * up, q/k norm + RoPE); the row that reads such
+// (rmsnorm of x, q/k norm + RoPE); the row that reads such
 // an activation computes it on the fly (pack.s). A prompt GEMM that adds
 // into x writes t instead and leaves x owing `+ t`, which the next norm (or
 // LAST_ROW) folds in.
@@ -86,6 +86,13 @@ ops_act:
         str     w0, [x21, #AR_FMT]
         str     w20, [x21, #AR_BASE]
         mov     x0, #(SSQN * 4)
+.ifndef NVOPS
+        LDRG    x9, dr_on
+        mov     x1, #DR_LANES
+        cmp     x9, #0
+        csinc   x1, x1, xzr, ne
+        mul     x0, x0, x1
+.endif
         mov     w1, #1
         bl      ops_alloc
         str     x0, [x21, #AR_SSQ]
@@ -167,6 +174,64 @@ ops_actrec:
 ops_ctx:
         LADR    x0, g_oc
         ret
+
+.ifndef NVOPS
+// ops_lane(w0 = 0 .. DR_LANES - 1): from here on every handle, and what the pack has of its own for a token, is that token's of a
+// pass (draft.s): row w0 of each activation's
+        .globl ops_lane
+ops_lane:
+        LDRG    x1, g_lane_at
+        mov     w0, w0
+        subs    x2, x0, x1
+        b.eq    9f
+        adrp    x1, g_lane_at@PAGE
+        str     x0, [x1, g_lane_at@PAGEOFF]
+        LADR    x3, g_acts
+        LDRG    x4, g_nact
+        lsl     x5, x2, #2
+        mov     x6, #(SSQN * 4)
+        mul     x6, x6, x2
+1:      subs    x4, x4, #1
+        b.ls    2f
+        add     x3, x3, #AR_SIZE
+        ldr     w7, [x3, #AR_LD]
+        ldp     x8, x9, [x3]                    // (AR_OFF, AR_SSQ)
+        madd    x8, x7, x5, x8
+        add     x9, x9, x6
+        stp     x8, x9, [x3]
+        b       1b
+2:      LADR    x3, g_oc
+        ldr     x4, [x3, #OC_STATE]
+        add     x4, x4, x2, lsl #6
+        str     x4, [x3, #OC_STATE]
+        LDRG    x5, dr_scr
+        ldr     x4, [x3, #OC_SCRATCH]
+        madd    x4, x5, x2, x4
+        str     x4, [x3, #OC_SCRATCH]
+        ldr     w4, [x3, #OC_STEP]              // (its pick)
+        add     w4, w4, w2
+        str     w4, [x3, #OC_STEP]
+9:      ret
+.if STATE_BYTES != 64
+.error "ops_lane"
+.endif
+
+// ops_apart(): nothing recorded from here on is held against what was recorded before
+        .globl ops_apart
+ops_apart:
+        adrp    x1, g_nrd@PAGE
+        str     xzr, [x1, g_nrd@PAGEOFF]
+        adrp    x1, g_nwr@PAGE
+        str     xzr, [x1, g_nwr@PAGEOFF]
+        ret
+// ops_wait(): the next launch waits for all before it
+        .globl ops_wait
+ops_wait:
+        mov     x0, #1
+        adrp    x1, g_hzfull@PAGE
+        str     x0, [x1, g_hzfull@PAGEOFF]
+        ret
+.endif
 
 // ops_begin(w0 = graph kind): a new graph (command buffer)
         .globl ops_begin
@@ -343,20 +408,12 @@ hz_reads:
         mov     x10, #AR_SIZE
         umaddl  x20, w19, w10, x9
         ldr     w11, [x20, #AR_FMT]
-        mov     w12, #(FMT_MNORM | FMT_MADD | FMT_MSWI)
+        mov     w12, #(FMT_MNORM | FMT_MADD)
         tst     w11, w12
         b.eq    1f
         LADR    x0, g_ord
         LADR    x1, g_nord
         ldr     w2, [x20, #AR_SRC]
-        mov     w3, #0
-        bl      hz_put
-        ldr     w11, [x20, #AR_FMT]
-        tst     w11, #FMT_MSWI
-        b.eq    1f
-        LADR    x0, g_ord
-        LADR    x1, g_nord
-        ldr     w2, [x20, #AR_SRC2]
         mov     w3, #0
         bl      hz_put
 1:      ldr     w11, [x20, #AR_FMT]
@@ -381,6 +438,12 @@ hz_reads:
 2:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
 9:      ret
+
+// hz_act(w0 = a slot of the record) -> w0 its handle (NO_ACT: 0); leaf
+hz_act:
+        cmn     w0, #1
+        csel    w0, wzr, w0, eq
+        ret
 
 // hz_writes(w0 = handle, w1 = columns, 0: the rest of the row)
 hz_writes:
@@ -443,7 +506,14 @@ ops_rec:
         ldr     w0, [x20, #OC_B]
         cmp     w0, #1
         csel    w28, w28, wzr, eq
-2:      // the pack row
+2:      cmp     w22, #1                         // one written token in fast mode: what the launch before it can do too (fuse.s)
+        LDRG    x9, ops_mode
+        ccmp    x9, #PM_FAST, #0, eq
+        b.ne    29f
+        mov     x0, x19
+        bl      fuse_try
+        cbnz    w0, 90f
+29:     // the pack row
         LDRG    x9, g_bk
         ldr     x26, [x9, #BK_ROWS]
         ldr     x27, [x9, #BK_ROWS_END]
@@ -470,7 +540,16 @@ ops_rec:
         cmn     w0, #2                          // WT_ANY
         b.eq    41f
         ldr     w1, [x19, #OPA_WT]
-        cmp     w0, w1
+        cmn     w0, #3                          // WT_REST
+        b.ne    40f
+        cmp     w1, #31
+        b.hs    5f
+        mov     w2, #WT_REST_LO
+        movk    w2, #WT_REST_HI, lsl #16
+        lsr     w2, w2, w1
+        tbz     w2, #0, 5f
+        b       41f
+40:     cmp     w0, w1
         b.ne    5f
 41:     ldr     w0, [x26, #PE_COND]
         cbz     w0, 42f
@@ -484,6 +563,18 @@ ops_rec:
         b.eq    5f
 44:     ldr     w0, [x26, #PE_MODE]           // the run's mode (ops_mode)
         LDRG    x1, ops_mode
+.ifndef NVOPS
+        LDRG    x2, g_draft                     // the guessing layer: products of f32 rows by fast mode's kernels (it's a guess, and
+        cbz     x2, 441f                        // exact mode's make Q8_0 rows of a Q6_K matrix as they go), where those take the row
+        cmp     w24, #OP_MATMUL
+        ccmp    w25, #FMT_F32, #0, eq
+        b.ne    441f
+        ldr     w2, [x19, #OPA_K]
+        tst     w2, #255
+        mov     w2, #PM_FAST
+        csel    w1, w2, w1, eq
+441:
+.endif
         tst     w0, w1
         b.eq    5f
         ldr     w0, [x26, #PE_FLAGS]
@@ -500,7 +591,28 @@ ops_rec:
         cmp     w24, #OP_ATTENTION
         csel    x1, x2, x1, eq
         cbz     x1, 5f
-46:     tst     w0, #PF_NEEDSSQ
+46:     tst     w0, #PF_FAM                     // the attention of fam.h's families
+        b.eq    47f
+        LDRG    x1, prog_fam
+        cbz     x1, 5f
+        tbnz    w1, #0, 47f                     // (2: Qwen3.5's, in fast mode)
+        ldr     w1, [x26, #PE_MODE]
+        tbnz    w1, #0, 47f
+        ldr     w1, [x19, #ATA_FLAGS]           // exact mode: heads of another size than Qwen3's 128 (kx_attn's)
+        tst     w1, #(ATF_QGATE | ATF_GATE)
+        b.ne    5f
+        ldr     w1, [x19, #ATA_HDIM]
+        cmp     w1, #128
+        b.eq    5f
+47:
+.ifndef NVOPS
+        tst     w0, #PF_DRAFT
+        b.eq    48f
+        LDRG    x1, g_draft
+        cbz     x1, 5f
+48:
+.endif
+        tst     w0, #PF_NEEDSSQ
         b.eq    6f
         cbz     w28, 5f
         b       6f
@@ -520,8 +632,6 @@ ops_rec:
         str     w1, [x9, #AR_FMT]
         ldr     w1, [x19, #OPA_IN]
         str     w1, [x9, #AR_SRC]
-        ldr     w1, [x19, #OPA_IN2]
-        str     w1, [x9, #AR_SRC2]
         ldr     x1, [x19, #NRA_W]
         str     x1, [x9, #AR_W]
         ldr     w1, [x19, #NRA_EPS]
@@ -562,6 +672,20 @@ ops_rec:
         mov     w1, #0
         bl      hz_writes
 11:     ldr     w2, [x26, #PE_FLAGS]
+        tst     w2, #PF_A345
+        b.eq    111f
+        ldr     w0, [x19, #OPA_A3]
+        mov     w1, #0
+        bl      hz_writes
+        ldr     w0, [x19, #(OPA_A3 + 4)]
+        bl      hz_act
+        mov     w1, #0
+        bl      hz_writes
+        ldr     w0, [x19, #(OPA_A3 + 8)]
+        bl      hz_act
+        mov     w1, #0
+        bl      hz_writes
+111:    ldr     w2, [x26, #PE_FLAGS]
         tst     w2, #PF_ADDT                    // writes t (when it adds)
         b.eq    12f
         ldr     w0, [x19, #OPA_ADD]
@@ -609,7 +733,13 @@ ops_rec:
         str     xzr, [x0, g_nwr@PAGEOFF]
         adrp    x0, g_hzfull@PAGE
         str     xzr, [x0, g_hzfull@PAGEOFF]
-16:     LADR    x0, g_rd
+16:     LDRG    x0, g_nrd                       // (where this call's begin)
+        adrp    x1, g_nrd0@PAGE
+        str     x0, [x1, g_nrd0@PAGEOFF]
+        LDRG    x0, g_nwr
+        adrp    x1, g_nwr0@PAGE
+        str     x0, [x1, g_nwr0@PAGEOFF]
+        LADR    x0, g_rd
         LADR    x1, g_nrd
         LADR    x2, g_ord
         LDRG    x3, g_nord
@@ -627,8 +757,37 @@ ops_rec:
         mov     x1, x19
         mov     x2, x20
         blr     x9
-
+        LDRG    x9, ops_mode                    // several launches: each waited for all before it, so what other calls
+        cmp     w0, #1                          // read and wrote until now is over (exact mode's share scratch rows: as they were)
+        ccmp    x9, #PM_FAST, #0, hi
+        b.ne    17f
+        adrp    x0, g_nrd@PAGE
+        str     xzr, [x0, g_nrd@PAGEOFF]
+        adrp    x0, g_nwr@PAGE
+        str     xzr, [x0, g_nwr@PAGEOFF]
+        adrp    x0, g_nrd0@PAGE
+        str     xzr, [x0, g_nrd0@PAGEOFF]
+        adrp    x0, g_nwr0@PAGE
+        str     xzr, [x0, g_nwr0@PAGEOFF]
+        LADR    x0, g_rd
+        LADR    x1, g_nrd
+        LADR    x2, g_ord
+        LDRG    x3, g_nord
+        bl      hz_cat
+        LADR    x0, g_wr
+        LADR    x1, g_nwr
+        LADR    x2, g_owr
+        LDRG    x3, g_nowr
+        bl      hz_cat
+17:
         // OUT's form after the launch
+        ldr     x0, [x19, #OPA_OUT_VA]          // (NORM_MIX writes its stream, A3)
+        ldr     w1, [x26, #PE_FLAGS]
+        tst     w1, #PF_A345
+        ldr     x1, [x19, #OPA_A3_VA]
+        csel    x0, x1, x0, ne
+        adrp    x1, g_held_out@PAGE
+        str     x0, [x1, g_held_out@PAGEOFF]
         ldr     w0, [x19, #OPA_OUT]
         cbz     w0, 90f
         mov     x1, #AR_SIZE
@@ -702,6 +861,91 @@ opa_va:
 2:      str     x3, [x19, x1]
         ret
 
+// fuse_free(w0 = a handle that the held launch is to write too, w1 = one that it is to read too, or 0) -> w0 1: what else ran
+// since the last barrier doesn't touch them, and they are in the lists now (fuse.s)
+        .globl fuse_free
+fuse_free:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     w19, w0
+        mov     w20, w1
+        LDRG    x0, g_hzfull
+        cbnz    x0, 8f
+        LDRG    x0, g_nrd
+        LDRG    x1, g_nwr
+        cmp     x0, #HZ_MAX
+        mov     x2, #HZ_MAX
+        ccmp    x1, x2, #2, lo
+        b.hs    8f
+        adrp    x0, g_nord@PAGE
+        str     xzr, [x0, g_nord@PAGEOFF]
+        adrp    x0, g_nowr@PAGE
+        str     xzr, [x0, g_nowr@PAGEOFF]
+        mov     w0, w19
+        mov     w1, #0
+        bl      hz_writes
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        mov     w2, w20
+        mov     w3, #0
+        bl      hz_put
+        LADR    x0, g_owr
+        LDRG    x1, g_nowr
+        LADR    x2, g_wr
+        LDRG    x3, g_nwr0
+        bl      hz_any
+        cbnz    x0, 8f
+        LADR    x0, g_owr
+        LDRG    x1, g_nowr
+        LADR    x2, g_rd
+        LDRG    x3, g_nrd0
+        bl      hz_any
+        cbnz    x0, 8f
+        LADR    x0, g_ord
+        LDRG    x1, g_nord
+        LADR    x2, g_wr
+        LDRG    x3, g_nwr0
+        bl      hz_any
+        cbnz    x0, 8f
+        LADR    x0, g_rd
+        LADR    x1, g_nrd
+        LADR    x2, g_ord
+        LDRG    x3, g_nord
+        bl      hz_cat
+        LADR    x0, g_wr
+        LADR    x1, g_nwr
+        LADR    x2, g_owr
+        LDRG    x3, g_nowr
+        bl      hz_cat
+        mov     w0, #1
+        b       9f
+8:      mov     w0, #0
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// ops_serves(w0 = op) -> x0 1 when the pack has a row for it in the run's mode (a program's serves()); leaf
+        .globl ops_serves
+ops_serves:
+        LDRG    x9, g_bk
+        ldr     x10, [x9, #BK_ROWS]
+        ldr     x11, [x9, #BK_ROWS_END]
+        LDRG    x12, ops_mode
+1:      cmp     x10, x11
+        b.hs    8f
+        ldr     w1, [x10, #PE_OP]
+        ldr     w2, [x10, #PE_MODE]
+        add     x10, x10, #PE_SIZE
+        cmp     w1, w0
+        b.ne    1b
+        tst     w2, w12
+        b.eq    1b
+        mov     x0, #1
+        ret
+8:      mov     x0, #0
+        ret
+
         .section __TEXT,__cstring
 s_acts:   .asciz "too many activations"
 s_norow:  .asciz "no pack row for op "
@@ -711,13 +955,23 @@ s_empty:  .asciz ""
 
         .section __DATA,__data
         .p2align 3
+g_bk:   .quad   0                       // the backend's functions: what is called through lies in front of every buffer
+        .p2align 3
         .globl ops_mode
 ops_mode: .quad PM_FAST                         // PM_FAST or PM_EXACT (main.s)
 
-        .zerofill __DATA,__bss,g_bk,8,3
         .zerofill __DATA,__bss,g_nact,8,3
+.ifndef NVOPS
+        .zerofill __DATA,__bss,g_lane_at,8,3
+        .globl dr_scr
+        .zerofill __DATA,__bss,dr_scr,8,3       // the pack's scratch: from one token's of a pass to the next one's
+.endif
         .zerofill __DATA,__bss,g_rd,(HZ_MAX * 16),4
         .zerofill __DATA,__bss,g_nrd,8,3
+        .zerofill __DATA,__bss,g_nrd0,8,3
+        .zerofill __DATA,__bss,g_nwr0,8,3
+        .globl  g_held_out
+        .zerofill __DATA,__bss,g_held_out,8,3   // the last launch's output (arena offset)
         .zerofill __DATA,__bss,g_wr,(HZ_MAX * 16),4
         .zerofill __DATA,__bss,g_nwr,8,3
         .zerofill __DATA,__bss,g_ord,(HZ_OPMAX * 16),4

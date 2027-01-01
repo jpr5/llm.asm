@@ -21,6 +21,8 @@
         ldr     \reg, [\reg, #((\idx) * 8)]
 .endm
 
+        .include "modules_a64.inc"
+
 // ---- GGML weight types -----------------------------------------------------
 .equ WT_F32,    0
 .equ WT_F16,    1
@@ -28,118 +30,189 @@
 .equ WT_Q4_K,   12
 .equ WT_Q5_K,   13
 .equ WT_Q6_K,   14
+.equ WT_Q4_0,   2
+.equ WT_Q4_1,   3
+.equ WT_Q5_0,   6
+.equ WT_Q5_1,   7
+.equ WT_Q2_K,   10
+.equ WT_Q3_K,   11
 .equ WT_IQ4_NL, 20
+.equ WT_IQ3_S,  21
+.equ WT_IQ4_XS, 23
+.equ WT_REST_LO, ((1 << WT_Q4_0) | (1 << WT_Q5_0) | (1 << WT_Q5_1) | (1 << WT_Q3_K) | (1 << WT_F16) | (1 << WT_Q4_1) | (1 << WT_Q2_K))   // types.h's, a bit each
+.equ WT_REST_HI, ((1 << (WT_IQ4_NL - 16)) | (1 << (WT_IQ3_S - 16)) | (1 << (WT_IQ4_XS - 16)) | (1 << (WT_BF16 - 16)))
 .equ WT_BF16,   30
 .equ WT_MXFP4,  39
 
 // ---- kernels (order of kernel_names in mtl.s) ------------------------------
 .equ K_EMBED,    0
 .equ K_NORM,     1
-.equ K_MV_Q4K,   2       // + 0 plain, + 1 silu(x)*x2, + 2 rmsnorm(x)*nw
-.equ K_MV_Q6K,   5
-.equ K_MV_Q80,   8
-.equ K_MM_Q4K,   11
-.equ K_MM_Q6K,   12
-.equ K_MM_Q80,   13
-.equ K_ATTN_DEC, 14
-.equ K_ATTN_RED, 15
-.equ K_ROPE_B,   16
-.equ K_FA,       17
-.equ K_SWIGLU,   18
-.equ K_ARGMAX,   19
-.equ K_MMF_Q4K,  20
-.equ K_MMF_Q6K,  21
-.equ K_MMF_Q80,  22
-.equ K_LASTROW,  23
-.equ K_MV2,      24      // the GEMVs with 2 rows per simdgroup, K_MV_Q4K's order
-.equ K_ARGMAX1,  33
+.equ K_MV,       2       // one token's products: + 0 q4k, 1 q5k, 2 q6k, 3 q80, 4 types.h's, 5 bf16
+.equ K_MV_H,     8       // ... of a half row, the same order without bf16
+.equ K_MM_Q4K,   13
+.equ K_MM_Q6K,   14
+.equ K_MM_Q80,   15
+.equ K_SWIGLU,   16
+.equ K_ARGMAX,   17
+.equ K_MMF_Q4K,  18
+.equ K_MMF_Q6K,  19
+.equ K_MMF_Q80,  20
+.equ K_LASTROW,  21
+.equ K_ARGMAX1,  22
 // exact mode (kernels_exact.metal)
-.equ K_XEMBED,   34
-.equ K_XNORM,    35
-.equ K_XROPE,    36
-.equ K_XATTN,    37
-.equ K_XSWIGLU,  38
-.equ K_XMV_Q4K,  39      // one token: q4k, q6k, q80; a tile of 8 tokens: + 3
-.equ K_XMV_Q6K,  40
-.equ K_XMV_Q80,  41
-.equ K_XMM_Q4K,  42
-.equ K_XG_Q4K,   45      // one token, the generating rows of Q4_K / Q6_K: 16 rows a group
-.equ K_XG_Q6K,   46
-.equ K_XT_Q4K,   47      // a prompt's rows on the tensor units: q4k, q6k (as Q8_0), q80
-.equ K_XT_Q6K,   48
-.equ K_XT_Q80,   49
-.equ K_XATTN2,   50      // kx_attn for two / one query heads a kv head
-.equ K_XATTN1,   51
-.equ K_MV_Q5K,   52      // + 0, 1, 2 as K_MV_Q4K; + 3, 4, 5 the two-row ones
-.equ K_MM_Q5K,   58
-.equ K_MMF_Q5K,  59
-.equ K_X35CONV,  60      // Qwen3.5 (kernels_exact.metal)
-.equ K_X35L2,    61
-.equ K_X35DELTA, 62
-.equ K_X35GN,    63
-.equ K_X35ROPE,  64      // + 0 the half cache, + 1 f32
-.equ K_X35ATTN,  66      // + 0 half, + 1 f32
-.equ K_MOE_ROUTE, 68     // mixture of experts (kernels.metal)
-.equ K_MOE_GU,   69
-.equ K_MOE_DOWN, 70
-.equ K_GATE_ADD, 71
-.equ K_MOE_MAP,  72      // a prompt's experts grouped (kernels.metal)
-.equ K_MOE_MGU,  73      // + 0 q4k, 1 q5k, 2 q6k, 3 q80
-.equ K_MOE_MDN,  77      // + the same
-.equ K_MOE_COMB, 81
-.equ K_HC_PRE,   82      // Qwen4 (kernels.metal)
-.equ K_HC_ACT,   83
-.equ K_HC_MIX,   84
-.equ K_HC_ADD,   85
-.equ K_PLE_ROWS, 86
-.equ K_PLE_TOK,  87
-.equ K_PLE_GATE, 88
-.equ K_PLE_CONV, 89
-.equ K_MV_BF16,  90      // Qwen4's indexer projections (BF16)
-.equ K_MM_BF16,  91
-.equ K_MMF_BF16, 92
-.equ K_QSA_PREP, 93      // Qwen4's QSA indexer
-.equ K_QSA_SCORE, 94
-.equ K_QSA_SEL,  95
-.equ K_X35DNGATE, 96     // Qwen3.5 exact: dec / beta in binary64; alpha / beta dots
-.equ K_X35AB,    97
-.equ K_XMROUTE,  98     // mixture of experts, exact mode: route, gate | up, h, down, sum
-.equ K_XMGU,     99
-.equ K_XMH,      100
-.equ K_XMDOWN,   101
-.equ K_XMCOMB,   102
-.equ K_XGADD,    103
-.equ K_XQUANT,   104    // exact: f32 rows -> FMT_Q8E (a MATMUL's input)
-.equ K_XH_PRE,   105    // Qwen4 exact: hc_pre, hc_act, hc_mix, hc_add, ple rows / gate / conv, qsa prep / score
-.equ K_XH_ACT,   106
-.equ K_XH_MIX,   107
-.equ K_XH_ADD,   108
-.equ K_XP_ROWS,  109
-.equ K_XP_GATE,  110
-.equ K_XP_CONV,  111
-.equ K_XQ_PREP,  112
-.equ K_XQ_SCORE, 113
+.equ K_XEMBED,   23
+.equ K_XNORM,    24
+.equ K_XROPE,    25
+.equ K_XATTN,    26
+.equ K_XSWIGLU,  27
+.equ K_XMV_Q4K,  28      // one token: q4k, q6k, q80; a tile of 8 tokens: + 3
+.equ K_XMV_Q6K,  29
+.equ K_XMV_Q80,  30
+.equ K_XMM_Q4K,  31
+.equ K_XG_Q4K,   34      // one token, the generating rows of Q4_K / Q6_K: 16 rows a group
+.equ K_XG_Q6K,   35
+.equ K_XT_Q4K,   36      // a prompt's rows on the tensor units: q4k, q6k (as Q8_0), q80
+.equ K_XT_Q6K,   37
+.equ K_XT_Q80,   38
+.equ K_XATTN2,   39      // kx_attn for two / one query heads a kv head
+.equ K_XATTN1,   40
+.equ K_MM_Q5K,   41
+.equ K_MMF_Q5K,  42
+.equ K_X35CONV,  43      // Qwen3.5 (kernels_exact.metal)
+.equ K_X35L2,    44
+.equ K_X35DELTA, 45
+.equ K_X35GN,    46
+.equ K_X35ROPE,  47      // + 0 the half cache, + 1 f32
+.equ K_X35ATTN,  49      // + 0 half, + 1 f32
+.equ K_MOE_ROUTE, 51     // mixture of experts (kernels.metal)
+.equ K_MOE_GU,   52
+.equ K_MOE_DOWN, 53
+.equ K_GATE_ADD, 54
+.equ K_MOE_MAP,  55      // a prompt's experts grouped (kernels.metal)
+.equ K_MOE_MGU,  56      // + 0 q4k, 1 q5k, 2 q6k, 3 q80
+.equ K_MOE_MDN,  60      // + the same
+.equ K_MOE_COMB, 64
+.equ K_HC_PRE,   65      // Qwen4 (kernels.metal)
+.equ K_HC_ACT,   66
+.equ K_HC_MIX,   67
+.equ K_HC_ADD,   68
+.equ K_PLE_ROWS, 69
+.equ K_PLE_TOK,  70
+.equ K_PLE_GATE, 71
+.equ K_PLE_CONV, 72
+.equ K_MM_BF16,  73
+.equ K_MMF_BF16, 74
+.equ K_QSA_PREP, 75      // Qwen4's QSA indexer
+.equ K_QSA_SCORE, 76
+.equ K_QSA_SEL,  77
+.equ K_X35DNGATE, 78     // Qwen3.5 exact: dec / beta in binary64; alpha / beta dots
+.equ K_X35AB,    79
+.equ K_XMROUTE,  80     // mixture of experts, exact mode: route, gate | up, h, down, sum
+.equ K_XMGU,     81
+.equ K_XMH,      82
+.equ K_XMDOWN,   83
+.equ K_XMCOMB,   84
+.equ K_XGADD,    85
+.equ K_XQUANT,   86    // exact: f32 rows -> FMT_Q8E (a MATMUL's input)
+.equ K_XH_PRE,   87    // Qwen4 exact: hc_pre, hc_act, hc_mix, hc_add, ple rows / gate / conv, qsa prep / score
+.equ K_XH_ACT,   88
+.equ K_XH_MIX,   89
+.equ K_XH_ADD,   90
+.equ K_XP_ROWS,  91
+.equ K_XP_GATE,  92
+.equ K_XP_CONV,  93
+.equ K_XQ_PREP,  94
+.equ K_XQ_SCORE, 95
 .equ EXIT_REFUSED, 78                      // EX_CONFIG
-.equ K_MOE_MGU_MX, 114  // the grouped experts of MXFP4 rows; K_MOE_MDN_MX = this + 4, as K_MOE_MDN and K_MOE_MGU
-.equ K_OROPE,    115    // gpt-oss: heads of 64, biases, a window, a sink a head
-.equ K_OFA,      116
-.equ K_OATTN,    117
-.equ K_MOE_MDN_MX, 118
-.equ K_OATTNRED, 119
-.equ K_XOROPE,   120    // ... and in exact mode
-.equ K_XOATTN,   121
-.equ K_OBIAS,    122    // ADD_BIAS, both modes
-.equ K_OGU,      123    // one token's experts of MXFP4 rows
-.equ K_ODOWN,    124
-.equ K_MOE_GATH, 125    // the grouped experts' input rows in order
-.equ K_MOE_ROUTET, 126  // a prompt's router, up to 64 experts
-.equ K_OBIAS1,   127    // ADD_BIAS of one row, fast mode, with its sums of squares
-.equ K_MV_Q80H,  128     // one token's Q8_0 product of a half row
-.equ K_ROUTEL,   129     // gpt-oss's router, one token: the logits, the choice
-.equ K_ROUTEK,   130
-.equ NKERNELS,   131
+.equ K_MOE_MGU_MX, 96  // the grouped experts of MXFP4 rows; K_MOE_MDN_MX = this + 4, as K_MOE_MDN and K_MOE_MGU
+.equ K_OROPE,    97    // gpt-oss: heads of 64, biases, a window, a sink a head
+.equ K_OFA,      98
+.equ K_OATTN,    99
+.equ K_MOE_MDN_MX, 100
+.equ K_OATTNRED, 101
+.equ K_XOROPE,   102    // ... and in exact mode
+.equ K_XOATTN,   103
+.equ K_OBIAS,    104    // ADD_BIAS, both modes
+.equ K_EGU_MX,   105    // moe.h: one token's experts, MXFP4 rows
+.equ K_EDN_MX,   106
+.equ K_MOE_GATH, 107    // the grouped experts' input rows in order
+.equ K_MOE_ROUTET, 108  // a prompt's router, up to 64 experts
+.equ K_OBIAS1,   109    // ADD_BIAS of one row, fast mode, with its sums of squares
+.equ K_ROUTEL,   110     // gpt-oss's router, one token: the logits, the choice
+.equ K_ROUTEK,   111
+.equ K_FROPE,    112     // the families of fam.h: heads of 32, 64, 128, 256, 512 (+ 0 .. 4)
+.equ K_FFA,      117
+.equ K_FATTN,    122
+.equ K_FRED,     127
+.equ K_FXROPE,   132     // ... in exact mode
+.equ K_FXATTN,   137
+.equ K_DCONV,    142     // Qwen3.5's DeltaNet over a prompt's rows (delta.h)
+.equ K_DCONVS,   143
+.equ K_DDELTA,   144
+.equ K_MF32,     145     // a product with a few F32 rows
+.equ K_EGU,      146     // moe.h: one token's experts, + 0 q4k, 1 q5k, 2 q6k, 3 q80
+.equ K_EDOWN,    150
+.equ K_ETOPK,    154     // a prompt's choice of experts, up to 256
+.equ K_EMAP,     155     // ... and its map
+.equ K_RSCALE,   156     // rows.h
+.equ K_RCAP,     157
+.equ K_RNADD,    158
+.equ K_RNMUL,    159
+.equ K_RGEGLU,   160
+.equ K_XRSCALE,  161     // ... in exact mode
+.equ K_XRCAP,    162
+.equ K_XRNADD,   163
+.equ K_XRNMUL,   164
+.equ K_XRGEGLU,  165
+.equ K_MM_REST,  166     // the weight types of types.h
+.equ K_MMF_REST, 167
+.equ K_MGU_REST, 168     // (K_MDN_REST = this + 4, as K_MOE_MDN and K_MOE_MGU)
+.equ K_EGU_REST, 169
+.equ K_EDN_REST, 170
+.equ K_RPLEIN,   171     // rows.h
+.equ K_MDN_REST, 172
+.equ K_RPLEGATE, 173
+.equ K_XRPLEIN,  174
+.equ K_XRPLEGATE, 175
+.equ K_MMF_F32,  176
+.equ K_MM_F32,   177
+.equ K_DCONV1,   178     // delta.h's for one token
+.equ K_DDELTA1,  179
+.equ K_DGNORM,   180
+.equ K_RNMIX,    181     // rows.h
+.equ K_RSWI1,    182     // one token's gate times up
+.equ K_RGEG1,    183
+.equ K_EDN_Q50,  184
+.equ K_EDN_Q51,  185
+.equ K_GLU,      186     // one token's act(gate) up, two products in one: K_MV_H's order
+.equ K_XSTEER,   191     // STEER, both modes
+.equ K_FATTN2,   192     // kf_attn for two heads at a time (+ 0 .. 4), four (+ 0 .. 3), five (+ 0 .. 2)
+.equ K_FATTN4,   197
+.equ K_FATTN5,   201
+.equ K_FINITE,   204     // FINITE, both modes
+.equ K_MVN2,     205     // a pass with guesses (draft.s): K_MV's eleven for two tokens at once, then for four, and K_GLU's five the same way
+.equ K_MVN4,     216
+.equ K_GLUN2,    227
+.equ K_GLUN4,    232
+.equ K_HCCAT,    237     // HC_CAT
+.equ K_SCONV,    238     // ssm.h: the Mamba-2 mixer
+.equ K_SCONVST,  239
+.equ K_SSCAN,    240
+.equ K_SNORM,    241
+.equ K_XSCONV,   242     // ... in exact mode (ssm_exact.h)
+.equ K_XSDT,     243
+.equ K_XSSCAN,   244
+.equ K_XSNORM,   245
+.equ K_RRELU2,   246     // rows.h, rows_exact.h
+.equ K_XRRELU2,  247
+.equ K_XRADDTO,  248
+.equ K_SSCAN1,   249     // ssm.h: one row, a prompt's
+.equ K_SSCANB,   250
+.equ K_MV_Q50,   251     // K_MV and K_MV_H for Q5_0
+.equ NKERNELS,   253
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
+.equ MAXT,       8192    // tensors of a model file at most (gguf.s refuses more)
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
 .equ M_NL,       8       // <arch>.block_count
 .equ M_NH,       16
@@ -160,47 +233,86 @@
 .equ M_SIZE,     256
 
 // ---- sizes ------------------------------------------------------------------
-.equ MAXB,       512     // prompt tokens per chunk
-.equ MAXGEN,     65536   // generated ids kept in the arena
-.equ MAXPROMPT,  65536
+.equ MAXB,       2048    // prompt tokens per chunk (the bytes of an answer don't depend on it, in fast mode either: docs/METAL.md)
+.equ FA_QLOG,    4       // a prompt's attention: rows a threadgroup (kernels.metal's FA_Q, log2), and its threads (32 FA_NSG)
+.equ FA_TPT,     64
+.equ STATE_STEP, 512     // fast mode: a running state is copied at multiples of so many tokens (each copy ends a chunk)
+.equ MAXCTX,     0x100000 // positions at most, with -c N (bounded by the model's own; more than there is memory for is refused)
+.equ AUTOCTX,    65536   // ... with -c auto, and no more than fit beside the model (prog.s ctx_room)
+.equ MINIDS,     65536   // room for so many ids at least, whatever the context (the ARM64 engine for NVIDIA GPUs counts on it)
 .equ ACHUNK,     256     // decode attention: positions per threadgroup
-.equ MAXCHUNKS,  256
+.equ MV_NR,      4       // one token's products: rows a threadgroup (kernels.metal MV_NR)
 .equ SSQN,       8192    // partial sums of squares of a row: one a simdgroup of 4 rows, rows up to 32,768 wide
-.ifndef MV_NSG
-.equ MV_NSG,     2       // GEMV simdgroups per threadgroup (kernels.metal MV_NSG)
-.endif
-.ifndef MV2_MAXM
-.equ MV2_MAXM,   0       // GEMVs of at most this many rows take 2 rows per simdgroup (0: none)
-.endif
 .ifndef STACK_MINROWS
 .equ STACK_MINROWS, 4096 // stacked matmuls when the first matrix has at least this many rows
-.endif
-.ifndef MV_NR
-.equ MV_NR,      4       // GEMV rows per simdgroup (kernels.metal MV_NR)
 .endif
 
 // ---- argument block offsets (kernels.metal structs) ------------------------
 // MvArgs
-.ifndef MVN_MINM
-.equ MVN_MINM,   4096    // a product of a deferred norm with at least this many rows: the norm written first
-.endif
 .equ MV_W, 0
 .equ MV_X, 8
 .equ MV_Y, 16
-.equ MV_X2, 24
-.equ MV_M, 32
-.equ MV_K, 36
-.equ MV_LDW, 40
-.equ MV_FLAGS, 44
-.equ MV_NW, 48
-.equ MV_EPS, 56
-.equ MV_SSQ, 64
-.equ MV_NSS, 72
-.equ MV_W1, 80
-.equ MV_W2, 88
-.equ MV_B1, 96
-.equ MV_B2, 100
-.equ MV_SIZE, 112
+.equ MV_M, 24
+.equ MV_K, 28
+.equ MV_LDW, 32
+.equ MV_FLAGS, 36
+.equ MV_SSQ, 40
+.equ MV_W1, 48
+.equ MV_W2, 56
+.equ MV_B1, 64
+.equ MV_B2, 68
+.equ MV_GW, 72
+.equ MV_GB, 76
+.equ MV_NG, 80
+.equ MV_TYPE, 84
+.equ MV_SIZE, 88
+.equ MVN_DX, 88          // MvnArgs: from one token's to the next one's, bytes
+.equ MVN_DY, 92
+.equ MVN_DS, 96
+.equ MVN_SIZE, 104
+// FmArgs (fam.h)
+.equ FM_QKV, 0
+.equ FM_O, 8
+.equ FM_PART, 16
+.equ FM_BQ, 24
+.equ FM_BK, 32
+.equ FM_BV, 40
+.equ FM_QN, 48
+.equ FM_KN, 56
+.equ FM_KC, 64
+.equ FM_VC, 72
+.equ FM_CS, 80
+.equ FM_SP, 88
+.equ FM_NH, 92
+.equ FM_NKV, 96
+.equ FM_ROWS, 100
+.equ FM_MASK, 104
+.equ FM_WIN, 108
+.equ FM_B, 112
+.equ FM_LD, 116
+.equ FM_LDO, 120
+.equ FM_ROT, 124
+.equ FM_TAB, 128
+.equ FM_FLAGS, 132
+.equ FM_C0, 136
+.equ FM_NCH, 140
+.equ FM_SCALE, 144
+.equ FM_EPS, 148
+.equ FM_Q, 152                  // (fast mode's kernels alone read these six)
+.equ FM_K, 160
+.equ FM_V, 168
+.equ FM_LDQ, 176
+.equ FM_LDK, 180
+.equ FM_LDV, 184
+.equ FM_LDG, 188
+.equ FM_G, 192
+.equ FM_SIZE, 200
+.equ FM_F_PAIRS, 1
+.equ FM_F_VNORM, 2
+.equ FM_F_VISK, 4
+.equ FM_F_QALONE, 8
+.equ FM_F_QGATE, 16
+.equ FM_F_GATE, 32
 // MmArgs
 .equ MM_W, 0
 .equ MM_X, 8
@@ -212,6 +324,7 @@
 .equ MM_LDX, 40
 .equ MM_LDY, 44
 .equ MM_FLAGS, 48
+.equ MM_TYPE, 52
 .equ MM_W1, 56
 .equ MM_W2, 64
 .equ MM_B1, 72
@@ -240,61 +353,6 @@
 .equ EA_N, 36
 .equ EA_SSQ, 40
 .equ EA_SIZE, 48
-// AttnArgs
-.equ AT_Q, 0
-.equ AT_K, 8
-.equ AT_V, 16
-.equ AT_QN, 24
-.equ AT_KN, 32
-.equ AT_KC, 40
-.equ AT_VC, 48
-.equ AT_OUT, 56
-.equ AT_PART, 64
-.equ AT_POS, 72
-.equ AT_NH, 76
-.equ AT_NKV, 80
-.equ AT_CTX, 84
-.equ AT_CHUNK, 88
-.equ AT_NCH, 92
-.equ AT_SCALE, 96
-.equ AT_EPS, 100
-.equ AT_THETA, 104
-.equ AT_SIZE, 112
-// RopeArgs
-.equ RA_QKV, 0
-.equ RA_QN, 8
-.equ RA_KN, 16
-.equ RA_KC, 24
-.equ RA_VC, 32
-.equ RA_SP, 40
-.equ RA_NH, 44
-.equ RA_NKV, 48
-.equ RA_CTX, 52
-.equ RA_B, 56
-.equ RA_LD, 60
-.equ RA_SCALE, 64
-.equ RA_EPS, 68
-.equ RA_THETA, 72
-.equ RA_SIZE, 80
-// FaArgs
-.equ FA_Q, 0
-.equ FA_KC, 8
-.equ FA_VC, 16
-.equ FA_O, 24
-.equ FA_SP, 32
-.equ FA_NH, 36
-.equ FA_NKV, 40
-.equ FA_CTX, 44
-.equ FA_B, 48
-.equ FA_LDQ, 52
-.equ FA_LDO, 56
-.equ FA_SIZE, 64
-// RedArgs
-.equ RD_PART, 0
-.equ RD_OUT, 8
-.equ RD_NH, 16
-.equ RD_NCH, 20
-.equ RD_SIZE, 32
 // ArgmaxArgs
 .equ AM_X, 0
 .equ AM_TOK, 8
@@ -317,6 +375,15 @@
 .equ LA_ROW, 36
 .equ LA_ADD, 40
 .equ LA_SIZE, 48
+
+.equ FI_X, 0                    // k_finite
+.equ FI_T, 8
+.equ FI_S, 16
+.equ FI_N, 24
+.equ FI_LDX, 28
+.equ FI_LDT, 32
+.equ FI_ADD, 36
+.equ FI_SIZE, 40
 // SwiArgs
 .equ SW_G, 0
 .equ SW_U, 8
@@ -412,6 +479,7 @@
 .equ X35C_LDV, 76
 .equ X35C_EPS, 80
 .equ X35C_SP, 84
+.equ X35C_TO, 88         // where the state goes on: X35C_ST, or the next token's (draft.s)
 .equ X35C_SIZE, 96
 .equ X35D_Q, 0
 .equ X35D_K, 8
@@ -433,7 +501,57 @@
 .equ X35D_LDO, 104
 .equ X35D_SP, 108
 .equ X35D_FLAGS, 112
-.equ X35D_SIZE, 120
+.equ X35D_Z, 120         // GATED_NORM after it (fuse.s): the gate, weights, the row (0: none), eps, flags
+.equ X35D_NW, 128
+.equ X35D_OG, 136
+.equ X35D_NEPS, 144
+.equ X35D_GF, 148
+.equ X35D_TO, 152
+.equ X35D_SIZE, 160
+.equ SC_X, 0             // SscArgs, SshArgs, SsnArgs (ssm.h)
+.equ SC_W, 8
+.equ SC_BIAS, 16
+.equ SC_Y, 24
+.equ SC_ST, 32
+.equ SC_TO, 40
+.equ SC_B, 48
+.equ SC_C, 52
+.equ SC_LDX, 56
+.equ SC_LDY, 60
+.equ SC_SP, 64
+.equ SC_SIZE, 72
+.equ SH_X, 0
+.equ SH_Z, 8
+.equ SH_A, 16
+.equ SH_BIAS, 24
+.equ SH_D, 32
+.equ SH_S, 40
+.equ SH_Y, 48
+.equ SH_ST, 56
+.equ SH_TO, 64
+.equ SH_B, 72
+.equ SH_H, 76
+.equ SH_P, 80
+.equ SH_N, 84
+.equ SH_G, 88
+.equ SH_LDX, 92
+.equ SH_LDZ, 96
+.equ SH_LDS, 100
+.equ SH_LDY, 104
+.equ SH_SP, 108
+.equ SH_SIZE, 112
+.equ SN_Z, 0
+.equ SN_Y, 8
+.equ SN_W, 16
+.equ SN_O, 24
+.equ SN_B, 32
+.equ SN_G, 36
+.equ SN_N, 40
+.equ SN_LDZ, 44
+.equ SN_LDY, 48
+.equ SN_LDO, 52
+.equ SN_EPS, 56
+.equ SN_SIZE, 64
 .equ X35G_X, 0
 .equ X35G_Z, 8
 .equ X35G_Y, 16
@@ -518,8 +636,10 @@
 .equ XMR_LDX, 48
 .equ XMR_LDRT, 52
 .equ XMR_EPS, 56
+.equ XMR_FLAGS, 60
 .equ XMR_BR, 64
-.equ XMR_SIZE, 72
+.equ XMR_SCALE, 72
+.equ XMR_SIZE, 80
 .equ XME_WG, 0          // xm_gu, xm_h, xm_down, xm_comb
 .equ XME_WU, 8
 .equ XME_WD, 16
@@ -548,7 +668,9 @@
 .equ XME_BU, 136
 .equ XME_BD, 144
 .equ XME_ACT, 152
-.equ XME_SIZE, 160
+.equ XME_PK, 156
+.equ XME_DS, 160
+.equ XME_SIZE, 168
 .equ XGA_X, 0           // xg_add
 .equ XGA_G, 8
 .equ XGA_W, 16
@@ -564,6 +686,55 @@
 .equ XGA_EPS, 72
 .equ XGA_SIZE, 80
 // mixture of experts (kernels.metal MoeIn, MoeRArgs, MoeGArgs, GateArgs)
+// RowArgs (rows.h)
+.equ RW_X, 0
+.equ RW_Y, 8
+.equ RW_W, 16
+.equ RW_S, 24
+.equ RW_SSQ, 32
+.equ RW_B, 40
+.equ RW_K, 44
+.equ RW_LDX, 48
+.equ RW_LDY, 52
+.equ RW_EPS, 56
+.equ RW_C, 60
+.equ RW_X2, 64
+.equ RW_LDX2, 72
+.equ RW_N, 76
+.equ RW_C2, 80
+.equ RW_SIZE, 88
+.equ RM_Y, 0            // kr_norm_mix
+.equ RM_Y2, 8
+.equ RM_X, 16
+.equ RM_XN, 24
+.equ RM_XR, 32
+.equ RM_XE, 40
+.equ RM_W1, 48
+.equ RM_W2, 56
+.equ RM_WF, 64
+.equ RM_WN, 72
+.equ RM_WR, 80
+.equ RM_WE, 88
+.equ RM_S, 96
+.equ RM_SSQ, 104
+.equ RM_B, 112
+.equ RM_K, 116
+.equ RM_LDY, 120
+.equ RM_LDY2, 124
+.equ RM_LDX, 128
+.equ RM_LDXN, 132
+.equ RM_LDXR, 136
+.equ RM_LDXE, 140
+.equ RM_EPS, 144
+.equ RM_C, 148
+.equ RM_SIZE, 152
+// Mf32Args
+.equ MF_W, 0
+.equ MF_Y, 8
+.equ MF_M, 16
+.equ MF_LDY, 20
+.equ MF_IN, 24
+.equ MF_SIZE, 80
 .equ MI_X, 0
 .equ MI_NW, 8
 .equ MI_SSQ, 16
@@ -577,7 +748,9 @@
 .equ MR_B, 16
 .equ MR_E, 20
 .equ MR_USED, 24
+.equ MR_FLAGS, 28
 .equ MR_LDRT, 32
+.equ MR_SCALE, 36
 .equ MR_BR, 40
 .equ MR_IN, 48
 .equ MR_XH, 104
@@ -608,7 +781,8 @@
 .equ MG_BD, 184
 .equ MG_ACT, 192
 .equ MG_SSQ, 200
-.equ MG_SIZE, 208
+.equ MG_DS, 208
+.equ MG_SIZE, 216
 .equ MX_WG, 0            // MoeXArgs (the grouped experts)
 .equ MX_WU, 8
 .equ MX_WD, 16
@@ -636,7 +810,8 @@
 .equ MX_BU, 192
 .equ MX_BD, 200
 .equ MX_ACT, 208
-.equ MX_SIZE, 216
+.equ MX_DS, 216
+.equ MX_SIZE, 224
 .ifndef MX_NTL
 .equ MX_NTL, 6           // log2 of the entries a tile (kernels.metal MX_NT)
 .endif
@@ -735,7 +910,11 @@
 .equ GA_LDY, 44
 .equ GA_LDR, 48
 .equ GA_IN, 56
-.equ GA_SIZE, 104
+.equ GA_SSQ, 112
+.equ GA_NW, 120          // the norm after it (fuse.s): weights, the row (0: none), eps
+.equ GA_XN, 128
+.equ GA_NEPS, 136
+.equ GA_SIZE, 144
 // XsArgs
 .equ XS_G, 0
 .equ XS_U, 8
@@ -801,3 +980,30 @@
 .equ OB_ADD, 40
 .equ OB_SSQ, 48
 .equ OB_SIZE, 56
+.equ ST_X, 0            // x_steer
+.equ ST_Y, 8
+.equ ST_T, 16
+.equ ST_R, 24
+.equ ST_W, 32
+.equ ST_C, 40
+.equ ST_K, 48
+.equ ST_N, 52
+.equ ST_LDX, 56
+.equ ST_LDY, 60
+.equ ST_LDT, 64
+.equ ST_FLAGS, 68       // the plan's, 8: + t, 16: added to y
+.equ ST_S, 72           // the factor, or 0
+.equ ST_SIZE, 80
+
+// chunk_tg(w2 = heads of a threadgroup, x22 = its launch): exact mode's attention, room for M and S of the context's chunks of 512
+.macro CHUNKTG heads
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_CTX]
+        add     x9, x9, #511
+        lsr     x9, x9, #9
+        lsl     w9, w9, #3
+        mul     w9, w9, \heads
+        add     w9, w9, #15
+        and     w9, w9, #~15
+        str     w9, [x22, #LD_TGM]
+.endm

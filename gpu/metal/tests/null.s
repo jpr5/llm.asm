@@ -21,7 +21,7 @@
 
         .text
         .p2align 2
-        .globl mtl_init, mtl_prof_report, prog_clear, ops_begin, ops_run
+        .globl steer_none, prog_run_prompt, prog_ok, mtl_init, mtl_prof_report, prog_clear, prog_empty, ops_begin, ops_run
 ops_begin:
         LADR    x9, g_in
         ldr     x9, [x9, #0x4000]
@@ -31,13 +31,48 @@ ops_begin:
 mtl_init:
 mtl_prof_report:
 prog_clear:
+prog_empty:
 ops_run:
+steer_none:
+        ret
+prog_run_prompt:
+        str     x30, [sp, #-16]!
+        bl      prog_prefill
+        ldr     x30, [sp], #16
+prog_ok:
+        mov     w0, #1
         ret
 1:      LADR    x0, s_behind
         bl      die
 
-        .globl prog_arena, prog_snap, ops_end
+        .globl dr_quiet, dr_queued, dr_told, dr_opt, dr_optl, dr_say, dr_begin, dr_token, dr_end, dr_open      // (draft.s is, too: no guesses)
+dr_begin:
+dr_quiet:
+        mov     x0, #0
+dr_opt:
+dr_optl:
+dr_say:
+dr_queued:
+dr_told:
+dr_token:
+dr_end:
+        ret
+        .zerofill __DATA,__bss,dr_open,8,3
+
+        .globl steer_load, steer_take, steer_feature, files_read        // (steer.s and draft.s are the GPU's)
+steer_load:
+        ret
+steer_take:
+        mov     x0, x1
+        ret
+steer_feature:
+files_read:
+        mov     x0, #0
+        ret
+
+        .globl prog_arena, prog_states, prog_snap, ops_end
 prog_arena:
+prog_states:                                    // (none: a token hangs on the one before it alone)
 prog_snap:
 ops_end:
         mov     x0, #0
@@ -56,6 +91,7 @@ prog_setup:
         cbz     x0, 1f
         adrp    x1, g_logits@PAGE
         str     x0, [x1, g_logits@PAGEOFF]
+        bl      lr_setup                        // (which texts are too long for their factors: the engine's own)
         ldp     x29, x30, [sp], #16
         ret
 1:      LADR    x0, s_nomem
@@ -103,15 +139,36 @@ null_next:
         str     w3, [x4, w0, uxtw #2]
         LADR    x4, g_state
         str     w3, [x4]
+        LADR    x1, g_m                         // new logits: a bias or a grammar has changed the last ones
+        ldr     x1, [x1, #M_VOCAB]
+        lsl     x1, x1, #2
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     w3, [sp, #16]
+        LDRG    x0, g_logits
+        bl      _bzero
+        ldr     w3, [sp, #16]                   // (all one number would be a damaged result: that id's is higher)
+        LDRG    x0, g_logits
+        fmov    s0, #1.0
+        LADR    x1, g_m
+        ldr     x1, [x1, #M_VOCAB]
+        cmp     x1, w3, uxtw
+        b.ls    1f
+        str     s0, [x0, w3, uxtw #2]
+1:      ldp     x29, x30, [sp], #32
         ret
 
+        .include "longrope.inc"
+
         .section __TEXT,__cstring
+k_ysctx:    .asciz "rope.scaling.original_context_length"
 s_nomem:    .asciz "no memory for the logits"
 s_behind:   .asciz "a token's text was written behind the buffer of its frame"
 
         .data
         .p2align 3
-        .globl ops_mode, g_gpu_ns, g_nbar, g_ndisp
+        .globl ops_mode, g_gpu_ns, g_nbar, g_ndisp, prog_deep
+prog_deep:  .quad 3
 ops_mode:   .quad PM_EXACT
 g_gpu_ns:   .quad 0
 g_nbar:     .quad 0

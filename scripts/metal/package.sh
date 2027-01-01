@@ -25,11 +25,12 @@ PLE=${PLE:-}
 LINK=${LINK:-0}
 VERSION=${VERSION:-unknown}
 ROWS=${ROWS:-qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m}
+[ ! -e "$OUT" ] || [ -f "$OUT/bin/tie-serve" ] || { echo "package.sh: $OUT is there already, and no package of this script's: OUT= names a new folder" >&2; exit 1; }
 sh scripts/metal/build.sh >/dev/null
 rm -rf "$OUT" "$OUT.tar.gz"
 mkdir -p "$OUT/bin" "$OUT/licenses"
 A=$(cd "$OUT" && pwd)
-cp build/metal/tie-metal scripts/metal/tie-serve "$OUT/bin/"
+cp scripts/metal/tie-serve build/metal/tie-metal "$OUT/bin/"
 chmod 755 "$OUT/bin/tie-serve"
 (cd server && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $GO build -trimpath -ldflags="-s -w" -o "$A/bin/server" .)
 {
@@ -62,6 +63,8 @@ cp licenses/BSD-3-Clause-Go.txt "$OUT/licenses/GO-LICENSE.TXT"
     echo "TIE for Apple GPUs (tie-metal, server, tie-serve)"
     echo
     cat licenses/notices/engine.txt licenses/notices/server.txt
+    echo
+    cat licenses/notices/tools.txt
     echo
     echo "The models tie-serve downloads by name are not part of this package. Each has"
     echo "its own licence, on the Hugging Face page of its URL in models.tsv."

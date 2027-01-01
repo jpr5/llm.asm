@@ -7,7 +7,7 @@ second copy. The transform is mechanical and line by line:
   adrp R, SYM              -> adrp R, SYM@PAGE
   :lo12:SYM                -> SYM@PAGEOFF
   .type / .size / .arch    dropped (ELF symbol attributes; the ISA is a flag)
-  .section .rodata         -> .section __DATA,__const (its pointer tables are
+  .section .rodata[.NAME]  -> .section __DATA,__const (its pointer tables are
                               rebased at load: not allowed in __TEXT)
   .bss                     -> .section __DATA,__bss
   .Lname                   -> Lname (Mach-O's assembler-local labels, so
@@ -30,11 +30,13 @@ def convert(text):
         if re.match(r'\.(type|size|arch)\b', s):
             out.append('// ' + line.strip())
             continue
-        if s == '.section .rodata':
-            code = code.replace('.section .rodata', '.section __DATA,__const')
+        if re.match(r'\.section \.rodata(\.\w+, "a")?$', s):
+            code = '        .section __DATA,__const'
         elif s == '.bss':
             code = code.replace('.bss', '.section __DATA,__bss')
-        code = re.sub(r'(\badrp\s+\\?\w+\s*,\s*)' + SYM, lambda m: m.group(1) + m.group(2) +
+        elif s.startswith('.include'):
+            code = code.replace('"../shared/', '"')       # (every file lies in OUTDIR)
+        code = re.sub(r'(\badrp\s+[\\\w]+\s*,\s*)' + SYM, lambda m: m.group(1) + m.group(2) +
                       ('\\()' if m.group(2).startswith('\\') and not m.group(2).endswith('\\()') else '') + '@PAGE', code)
         code = re.sub(r':lo12:' + SYM, lambda m: m.group(1) +
                       ('\\()' if m.group(1).startswith('\\') and not m.group(1).endswith('\\()') else '') + '@PAGEOFF', code)

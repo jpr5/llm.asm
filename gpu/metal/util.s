@@ -106,7 +106,7 @@ ob_f2:
         ldp     x29, x30, [sp], #32
         ret
 
-// ob_flush(w0 = fd)
+// ob_flush(w0 = fd): what standard output doesn't take ends the program: nobody would know that something is missing
         .globl ob_flush
 ob_flush:
         stp     x29, x30, [sp, #-16]!
@@ -114,10 +114,45 @@ ob_flush:
         LADR    x1, g_ob
         LDRG    x2, g_obn
         cbz     x2, 1f
-        bl      _write
+        str     x0, [sp, #-16]!
+        bl      sys_write_all
+        ldr     x1, [sp], #16
         adrp    x2, g_obn@PAGE
         str     xzr, [x2, g_obn@PAGEOFF]
+        cbz     x0, 1f
+        cmp     w1, #1
+        b.ne    1f
+        LADR    x0, s_lost
+        bl      die
 1:      ldp     x29, x30, [sp], #16
+        ret
+
+// ob_often(x0 = ids printed so far): every 1,024th time what is there goes to stdout, before the ring goes round
+        .globl ob_often
+ob_often:
+        tst     x0, #1023
+        b.ne    1f
+        mov     w0, #1
+        b       ob_flush
+1:      ret
+
+// refusal(x0 = message, x1 = what it is about, or 0) -> x0, x1: these, or, where the model file is none that any engine runs, what it
+// is, in the CPU engines' words.  Once: what it asks may come back here
+refusal:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        adrp    x9, g_refused@PAGE
+        add     x9, x9, g_refused@PAGEOFF
+        ldp     x0, x1, [x9]
+        stp     xzr, xzr, [x9]
+        cbz     x0, 1f
+        bl      file_why                        // (cpuglue.s)
+1:      ldp     x9, x1, [sp, #16]
+        cmp     x0, #0
+        csel    x0, x0, x9, ne
+        csel    x1, xzr, x1, ne
+        ldp     x29, x30, [sp], #32
         ret
 
 // die(x0 = message): message and newline to stderr, exit with g_exit: 1, and
@@ -127,6 +162,7 @@ ob_flush:
 die:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
+        bl      refusal
         mov     x19, x0
         mov     w0, #2
         bl      ob_flush
@@ -147,6 +183,7 @@ die:
 die2:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
+        bl      refusal
         mov     x19, x0
         mov     x20, x1
         mov     w0, #2
@@ -155,9 +192,10 @@ die2:
         bl      ob_str
         mov     x0, x19
         bl      ob_str
+        cbz     x20, 1f
         mov     x0, x20
         bl      ob_str
-        mov     w0, #10
+1:      mov     w0, #10
         bl      ob_ch
         mov     w0, #2
         bl      ob_flush
@@ -221,8 +259,12 @@ s_err:  .asciz  "tie-metal: "
 s_err:  .asciz  "tie-nv: "
 .endif
 
+s_lost: .asciz  "what this run was to print is cut short or missing: standard output can't be written"
+
         .zerofill __DATA,__bss,g_ob,65536,4
         .zerofill __DATA,__bss,g_obn,8,3
+        .globl g_refused
+        .zerofill __DATA,__bss,g_refused,16,3   // the model file: where it is mapped, its bytes
 
         .section __DATA,__data
         .globl g_exit

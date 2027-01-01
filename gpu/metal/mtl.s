@@ -46,7 +46,8 @@
 .equ S_addResidencySet,         29
 .equ S_addAllocation,           30
 .equ S_requestResidency,        31
-.equ NSEL,                      32
+.equ S_workingSet,              32
+.equ NSEL,                      33
 
         .text
         .p2align 2
@@ -85,6 +86,10 @@ mtl_init:
         bl      _objc_msgSend
         adrp    x1, g_queue@PAGE
         str     x0, [x1, g_queue@PAGEOFF]
+        cbnz    x0, 30f
+        LADR    x0, s_noqueue
+        bl      die
+30:
 
         // a residency set on the queue, for the model and the arena (mtl_resident).  A Mac in a
         // virtual machine may have none: then g_rset stays 0, and nothing is asked for beforehand
@@ -173,7 +178,14 @@ mtl_init:
         cset    x1, ne
         adrp    x2, g_prof@PAGE
         str     x1, [x2, g_prof@PAGEOFF]
-9:      ldp     x19, x20, [sp, #16]
+9:
+.ifdef GUARD                                    // a launch at a time (tests/guard.c)
+        bl      _guard_single
+        mov     x1, x0
+        adrp    x2, g_prof@PAGE
+        str     x1, [x2, g_prof@PAGEOFF]
+.endif
+        ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
         ldp     x29, x30, [sp], #80
@@ -263,9 +275,40 @@ mtl_new:
         mov     x19, x0
         SEL     x1, S_contents
         bl      _objc_msgSend
-        mov     x1, x0
+        cbnz    x0, 2f
+        LADR    x0, s_noarena
+        bl      die
+2:      mov     x1, x0
         mov     x0, x19
         ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// mtl_memory() -> x0 bytes that the GPU takes at once (iogpu.wired_limit_mb moves it), 0: nothing says; x1 the most that the arena
+// can have: one buffer, and no more than the Mac's memory
+        .globl mtl_memory
+mtl_memory:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     xzr, xzr, [sp, #16]
+        mov     x0, #8
+        str     x0, [sp, #24]
+        LADR    x0, s_memsize
+        add     x1, sp, #16
+        add     x2, sp, #24
+        mov     x3, #0
+        mov     x4, #0
+        bl      _sysctlbyname
+        LDRG    x0, g_dev
+        SEL     x1, S_workingSet
+        bl      _objc_msgSend
+        str     x0, [sp, #24]
+        bl      mtl_maxbuf
+        ldp     x2, x3, [sp, #16]
+        cmp     x2, #0                          // (no word about the memory: the buffer's limit alone)
+        ccmp    x2, x0, #2, ne
+        csel    x1, x2, x0, lo
+        mov     x0, x3
         ldp     x29, x30, [sp], #32
         ret
 
@@ -275,6 +318,60 @@ mtl_maxbuf:
         LDRG    x0, g_dev
         SEL     x1, S_maxBufferLength
         b       _objc_msgSend
+
+// ----------------------------------------------------------------------------
+// mtl_open(): the next command buffer and its concurrent compute encoder, both
+// buffers bound.  A message to nil does nothing and says nothing: a pass whose
+// launches went to one would count as done, with the answer of the pass before it
+// in its place.  So without them the engine ends here
+// ----------------------------------------------------------------------------
+mtl_open:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x21, [sp, #16]
+.ifdef GUARD                                    // (as nil: not asked for, or Metal itself would say that
+        mov     w0, #1                          // the one it gave was dropped)
+        bl      _guard_nil
+        cbz     x0, 1f
+.endif
+        LDRG    x0, g_queue
+        SEL     x1, S_commandBuffer
+        bl      _objc_msgSend
+1:
+        adrp    x1, g_cb@PAGE
+        str     x0, [x1, g_cb@PAGEOFF]
+        cbz     x0, 9f
+.ifdef GUARD
+        mov     w0, #2
+        bl      _guard_nil
+        cbz     x0, 2f
+        LDRG    x0, g_cb
+.endif
+        mov     x2, #1                          // MTLDispatchTypeConcurrent
+        SEL     x1, S_computeEncoder
+        bl      _objc_msgSend
+2:      mov     x21, x0
+        adrp    x1, g_enc@PAGE
+        str     x0, [x1, g_enc@PAGEOFF]
+        cbz     x0, 9f
+        adrp    x1, g_lastpso@PAGE
+        str     xzr, [x1, g_lastpso@PAGEOFF]
+        SEL     x1, S_setBuffer
+        LDRG    x2, g_wbuf
+        mov     x3, #0
+        mov     x4, #0
+        bl      _objc_msgSend
+        mov     x0, x21
+        SEL     x1, S_setBuffer
+        LDRG    x2, g_abuf
+        mov     x3, #0
+        mov     x4, #1
+        bl      _objc_msgSend
+        ldr     x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+9:      LADR    x0, s_noenc
+        bl      die
 
 // ----------------------------------------------------------------------------
 // mtl_begin(x0 = W buffer, x1 = A buffer): autorelease pool, command buffer,
@@ -295,31 +392,7 @@ mtl_begin:
         bl      _objc_autoreleasePoolPush
         adrp    x1, g_pool@PAGE
         str     x0, [x1, g_pool@PAGEOFF]
-        LDRG    x0, g_queue
-        SEL     x1, S_commandBuffer
-        bl      _objc_msgSend
-        adrp    x1, g_cb@PAGE
-        str     x0, [x1, g_cb@PAGEOFF]
-        mov     x2, #1                          // MTLDispatchTypeConcurrent
-        SEL     x1, S_computeEncoder
-        bl      _objc_msgSend
-        mov     x21, x0
-        adrp    x1, g_enc@PAGE
-        str     x0, [x1, g_enc@PAGEOFF]
-        adrp    x1, g_lastpso@PAGE
-        str     xzr, [x1, g_lastpso@PAGEOFF]
-        mov     x0, x21
-        SEL     x1, S_setBuffer
-        mov     x2, x19
-        mov     x3, #0
-        mov     x4, #0
-        bl      _objc_msgSend
-        mov     x0, x21
-        SEL     x1, S_setBuffer
-        mov     x2, x20
-        mov     x3, #0
-        mov     x4, #1
-        bl      _objc_msgSend
+        bl      mtl_open
         ldp     x19, x20, [sp, #16]
         ldr     x21, [sp, #32]
         ldp     x29, x30, [sp], #48
@@ -359,6 +432,15 @@ mtl_wait:
         mov     x0, x19
         SEL     x1, S_status
         bl      _objc_msgSend
+.ifdef GUARD
+        mov     x9, x0
+        mov     w0, #3
+        str     x9, [sp, #-16]!
+        bl      _guard_nil
+        ldr     x9, [sp], #16
+        cmp     x0, #0
+        csel    x0, x9, x0, ne
+.endif
         cmp     x0, #4                          // MTLCommandBufferStatusCompleted
         b.eq    1f
         LADR    x0, s_cbfail
@@ -440,6 +522,11 @@ mtl_dispatch:
         mov     w22, w6
         mov     x23, x1
         mov     x24, x2
+.ifdef GUARD
+        bl      _guard_skip
+        cbnz    w0, 3f
+        mov     w0, w25
+.endif
         LDRG    x9, g_enc
         LADR    x10, g_pso
         ldr     x2, [x10, w0, uxtw #3]
@@ -480,6 +567,18 @@ mtl_dispatch:
         cbz     x9, 3f
         mov     w0, w25
         mov     w1, w19
+.ifdef GUARD
+        bl      prof_split
+        mov     w0, w25
+        mov     x1, x23
+        mov     x2, x24
+        mov     w3, w19
+        mov     w4, w20
+        mov     w5, w21
+        mov     w6, w22
+        bl      _guard_after
+        b       3f
+.endif
         bl      prof_split
 3:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -510,9 +609,9 @@ prof_split:
         mov     x0, x21
         SEL     x1, S_commit
         bl      _objc_msgSend
-        mov     x0, x21
-        SEL     x1, S_wait
-        bl      _objc_msgSend
+        mov     x0, x21                         // (a failed launch ends the run, with Metal's words)
+        bl      _objc_retain
+        bl      mtl_wait
         mov     x0, x21
         bl      mtl_gputime
         movz    x0, #0xca00                     // 1e9
@@ -544,31 +643,7 @@ prof_split:
         add     x4, x4, #1
         add     x5, x5, x21
         stp     x4, x5, [x3, #8]
-4:      LDRG    x0, g_queue
-        SEL     x1, S_commandBuffer
-        bl      _objc_msgSend
-        adrp    x1, g_cb@PAGE
-        str     x0, [x1, g_cb@PAGEOFF]
-        mov     x2, #1
-        SEL     x1, S_computeEncoder
-        bl      _objc_msgSend
-        mov     x21, x0
-        adrp    x1, g_enc@PAGE
-        str     x0, [x1, g_enc@PAGEOFF]
-        adrp    x1, g_lastpso@PAGE
-        str     xzr, [x1, g_lastpso@PAGEOFF]
-        mov     x0, x21
-        SEL     x1, S_setBuffer
-        LDRG    x2, g_wbuf
-        mov     x3, #0
-        mov     x4, #0
-        bl      _objc_msgSend
-        mov     x0, x21
-        SEL     x1, S_setBuffer
-        LDRG    x2, g_abuf
-        mov     x3, #0
-        mov     x4, #1
-        bl      _objc_msgSend
+4:      bl      mtl_open
         ldp     x19, x20, [sp, #16]
         ldr     x21, [sp, #32]
         ldp     x29, x30, [sp], #48
@@ -693,41 +768,31 @@ sel_names:
         .asciz  "addResidencySet:"
         .asciz  "addAllocation:"
         .asciz  "requestResidency"
+        .asciz  "recommendedMaxWorkingSetSize"
 
 kernel_names:
         .asciz  "k_embed"
         .asciz  "k_norm"
         .asciz  "k_mv_q4k"
-        .asciz  "k_mv_q4k_s"
-        .asciz  "k_mv_q4k_n"
+        .asciz  "k_mv_q5k"
         .asciz  "k_mv_q6k"
-        .asciz  "k_mv_q6k_s"
-        .asciz  "k_mv_q6k_n"
         .asciz  "k_mv_q80"
-        .asciz  "k_mv_q80_s"
-        .asciz  "k_mv_q80_n"
+        .asciz  "k_mv_rest"
+        .asciz  "k_mv_bf16"
+        .asciz  "k_mv_q4k_h"
+        .asciz  "k_mv_q5k_h"
+        .asciz  "k_mv_q6k_h"
+        .asciz  "k_mv_q80_h"
+        .asciz  "k_mv_rest_h"
         .asciz  "k_mm_q4k"
         .asciz  "k_mm_q6k"
         .asciz  "k_mm_q80"
-        .asciz  "k_attn_dec"
-        .asciz  "k_attn_red"
-        .asciz  "k_rope_b"
-        .asciz  "k_fa"
         .asciz  "k_swiglu"
         .asciz  "k_argmax"
         .asciz  "k_mmf_q4k"
         .asciz  "k_mmf_q6k"
         .asciz  "k_mmf_q80"
         .asciz  "k_lastrow"
-        .asciz  "k_mv_q4k_r2"
-        .asciz  "k_mv_q4k_s_r2"
-        .asciz  "k_mv_q4k_n_r2"
-        .asciz  "k_mv_q6k_r2"
-        .asciz  "k_mv_q6k_s_r2"
-        .asciz  "k_mv_q6k_n_r2"
-        .asciz  "k_mv_q80_r2"
-        .asciz  "k_mv_q80_s_r2"
-        .asciz  "k_mv_q80_n_r2"
         .asciz  "k_argmax1"
         .asciz  "kx_embed"
         .asciz  "kx_norm_q"
@@ -747,12 +812,6 @@ kernel_names:
         .asciz  "kx_t_q80"
         .asciz  "kx_attn2"
         .asciz  "kx_attn1"
-        .asciz  "k_mv_q5k"
-        .asciz  "k_mv_q5k_s"
-        .asciz  "k_mv_q5k_n"
-        .asciz  "k_mv_q5k_r2"
-        .asciz  "k_mv_q5k_s_r2"
-        .asciz  "k_mv_q5k_n_r2"
         .asciz  "k_mm_q5k"
         .asciz  "k_mmf_q5k"
         .asciz  "x35_conv"
@@ -785,7 +844,6 @@ kernel_names:
         .asciz  "k_ple_tok"
         .asciz  "k_ple_gate"
         .asciz  "k_ple_conv"
-        .asciz  "k_mv_bf16"
         .asciz  "k_mm_bf16"
         .asciz  "k_mmf_bf16"
         .asciz  "k_qsa_prep"
@@ -818,14 +876,158 @@ kernel_names:
         .asciz  "xo_rope"
         .asciz  "xo_attn"
         .asciz  "xo_bias"
-        .asciz  "ko_gu"
-        .asciz  "ko_down"
+        .asciz  "ke_gu_mx"
+        .asciz  "ke_down_mx"
         .asciz  "k_moe_gath"
         .asciz  "k_moe_route_t"
         .asciz  "ko_bias"
-        .asciz  "k_mv_q80_h"
         .asciz  "k_moe_route_l"
         .asciz  "k_moe_route_k"
+        .asciz  "kf_rope32"
+        .asciz  "kf_rope64"
+        .asciz  "kf_rope128"
+        .asciz  "kf_rope256"
+        .asciz  "kf_rope512"
+        .asciz  "kf_fa32"
+        .asciz  "kf_fa64"
+        .asciz  "kf_fa128"
+        .asciz  "kf_fa256"
+        .asciz  "kf_fa512"
+        .asciz  "kf_attn32"
+        .asciz  "kf_attn64"
+        .asciz  "kf_attn128"
+        .asciz  "kf_attn256"
+        .asciz  "kf_attn512"
+        .asciz  "kf_red32"
+        .asciz  "kf_red64"
+        .asciz  "kf_red128"
+        .asciz  "kf_red256"
+        .asciz  "kf_red512"
+        .asciz  "xf_rope32"
+        .asciz  "xf_rope64"
+        .asciz  "xf_rope128"
+        .asciz  "xf_rope256"
+        .asciz  "xf_rope512"
+        .asciz  "xf_attn32"
+        .asciz  "xf_attn64"
+        .asciz  "xf_attn128"
+        .asciz  "xf_attn256"
+        .asciz  "xf_attn512"
+        .asciz  "kd_conv"
+        .asciz  "kd_conv_st"
+        .asciz  "kd_delta"
+        .asciz  "k_mf32"
+        .asciz  "ke_gu_q4k"
+        .asciz  "ke_gu_q5k"
+        .asciz  "ke_gu_q6k"
+        .asciz  "ke_gu_q80"
+        .asciz  "ke_down_q4k"
+        .asciz  "ke_down_q5k"
+        .asciz  "ke_down_q6k"
+        .asciz  "ke_down_q80"
+        .asciz  "ke_topk"
+        .asciz  "ke_map"
+        .asciz  "kr_scale"
+        .asciz  "kr_softcap"
+        .asciz  "kr_norm_add"
+        .asciz  "kr_norm_mul"
+        .asciz  "kr_geglu"
+        .asciz  "xr_scale"
+        .asciz  "xr_softcap"
+        .asciz  "xr_norm_add"
+        .asciz  "xr_norm_mul"
+        .asciz  "xr_geglu"
+        .asciz  "k_mm_rest"
+        .asciz  "k_mmf_rest"
+        .asciz  "k_moe_mgu_rest"
+        .asciz  "ke_gu_rest"
+        .asciz  "ke_down_rest"
+        .asciz  "kr_ple_in"
+        .asciz  "k_moe_mdown_rest"
+        .asciz  "kr_ple_gate"
+        .asciz  "xr_ple_in"
+        .asciz  "xr_ple_gate"
+        .asciz  "k_mmf_f32"
+        .asciz  "k_mm_f32"
+        .asciz  "kd_conv1"
+        .asciz  "kd_delta1"
+        .asciz  "kd_gnorm"
+        .asciz  "kr_norm_mix"
+        .asciz  "kr_swiglu1"
+        .asciz  "kr_geglu1"
+        .asciz  "ke_down_q50"
+        .asciz  "ke_down_q51"
+        .asciz  "k_glu_q4k"
+        .asciz  "k_glu_q5k"
+        .asciz  "k_glu_q6k"
+        .asciz  "k_glu_q80"
+        .asciz  "k_glu_rest"
+.if STEERING
+        .asciz  "x_steer"
+.else
+        .asciz  "k_glu_rest"                    // (its place, which nothing asks for)
+.endif
+        .asciz  "kf_attn32x2"
+        .asciz  "kf_attn64x2"
+        .asciz  "kf_attn128x2"
+        .asciz  "kf_attn256x2"
+        .asciz  "kf_attn512x2"
+        .asciz  "kf_attn32x4"
+        .asciz  "kf_attn64x4"
+        .asciz  "kf_attn128x4"
+        .asciz  "kf_attn256x4"
+        .asciz  "kf_attn32x5"
+        .asciz  "kf_attn64x5"
+        .asciz  "kf_attn128x5"
+        .asciz  "k_finite"
+        .asciz  "k_mv_q4k_n2"
+        .asciz  "k_mv_q5k_n2"
+        .asciz  "k_mv_q6k_n2"
+        .asciz  "k_mv_q80_n2"
+        .asciz  "k_mv_rest_n2"
+        .asciz  "k_mv_bf16_n2"
+        .asciz  "k_mv_q4k_h_n2"
+        .asciz  "k_mv_q5k_h_n2"
+        .asciz  "k_mv_q6k_h_n2"
+        .asciz  "k_mv_q80_h_n2"
+        .asciz  "k_mv_rest_h_n2"
+        .asciz  "k_mv_q4k_n4"
+        .asciz  "k_mv_q5k_n4"
+        .asciz  "k_mv_q6k_n4"
+        .asciz  "k_mv_q80_n4"
+        .asciz  "k_mv_rest_n4"
+        .asciz  "k_mv_bf16_n4"
+        .asciz  "k_mv_q4k_h_n4"
+        .asciz  "k_mv_q5k_h_n4"
+        .asciz  "k_mv_q6k_h_n4"
+        .asciz  "k_mv_q80_h_n4"
+        .asciz  "k_mv_rest_h_n4"
+        .asciz  "k_glu_q4k_n2"
+        .asciz  "k_glu_q5k_n2"
+        .asciz  "k_glu_q6k_n2"
+        .asciz  "k_glu_q80_n2"
+        .asciz  "k_glu_rest_n2"
+        .asciz  "k_glu_q4k_n4"
+        .asciz  "k_glu_q5k_n4"
+        .asciz  "k_glu_q6k_n4"
+        .asciz  "k_glu_q80_n4"
+        .asciz  "k_glu_rest_n4"
+        .asciz  "k_hc_cat"
+        .asciz  "ks_conv"
+        .asciz  "ks_conv_st"
+        .asciz  "ks_scan"
+        .asciz  "ks_norm"
+        .asciz  "xs_conv"
+        .asciz  "xs_dt"
+        .asciz  "xs_scan"
+        .asciz  "xs_norm"
+        .asciz  "kr_relu2"
+        .asciz  "xr_relu2"
+        .asciz  "xr_addto"
+        .asciz  "ks_scan1"
+        .asciz  "ks_scanb"
+        .asciz  "k_mv_q50"
+        .asciz  "k_mv_q50_h"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"
@@ -834,9 +1036,12 @@ s_nofn:    .asciz "kernel missing from the metallib: "
 s_nopso:   .asciz "this Mac's GPU cannot run the kernels (docs/METAL.md, \"Which Macs\")"
 s_says:    .asciz "tie-metal: Metal says: "
 s_nowrap:  .asciz "could not wrap the model file in a Metal buffer"
+s_memsize: .asciz "hw.memsize"
 s_noarena: .asciz "could not allocate the arena"
 s_rsdesc: .asciz "MTLResidencySetDescriptor"
 s_cbfail:  .asciz "command buffer failed: "
+s_noqueue: .asciz "Metal gives no command queue"
+s_noenc:   .asciz "Metal gives no command buffer or encoder: the GPU can't be used any more"
 s_empty:   .asciz ""
 s_prof:    .asciz "TIE_PROF"
 s_pk:      .asciz "prof "

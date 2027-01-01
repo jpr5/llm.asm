@@ -6,6 +6,7 @@
 //
 //   tie-metal -m MODEL.gguf [-c CTX] --ids 1,2,3 [-n N]   greedy from token ids
 //   tie-metal -m MODEL.gguf [-c CTX] --bench PP TG R       timing, llama-bench style
+//   tie-metal -m MODEL.gguf [-c CTX] --bench-behind PP TG R   the same, but the TG tokens come after the prompt
 //
 // The graph program is the shared qwen3.opb, built in; --opb FILE runs
 // another compiled program instead.
@@ -20,6 +21,7 @@
 // ============================================================================
         .include "metal.inc"
         .include "ops.inc"
+        .include "args.inc"
 
 .equ INFLIGHT, 3                        // decode graphs queued ahead
 
@@ -34,178 +36,25 @@ _main:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
         stp     x27, x28, [sp, #80]
-        mov     w19, w0                         // argc
-        mov     x20, x1                         // argv
-        mov     x21, #1                         // arg index
-        mov     x22, #0                         // model path
-        mov     x23, #4096                      // ctx
-        mov     x24, #32                        // n to generate
-        mov     x25, #0                         // ids string
-        mov     x26, #0                         // bench: PP
-        str     xzr, [sp, #96]                  // bench: TG
-        str     xzr, [sp, #104]                 // bench: R
-        str     xzr, [sp, #120]                 // --bench given
-        str     xzr, [sp, #112]                 // --opb FILE
-        str     xzr, [sp, #128]                 // --worker
-        str     xzr, [sp, #136]                 // --tokenize TEXT
-        stp     xzr, xzr, [sp, #144]            // --dump-logits FILE, --kv f32
-        mov     x0, #PM_EXACT                   // exact mode unless --fast (the CPU engines' default)
-        adrp    x1, ops_mode@PAGE
-        str     x0, [x1, ops_mode@PAGEOFF]
-        sub     w9, w19, #1                     // a server's command line ends with --worker: what is
-        ldr     x0, [x20, w9, uxtw #3]          // wrong in it stays wrong, so no further starts
-        LADR    x1, o_worker
-        bl      streq
-        cbz     x0, 1f
-        adrp    x1, g_exit@PAGE
-        mov     w0, #EXIT_REFUSED
-        str     w0, [x1, g_exit@PAGEOFF]
-1:      cmp     w21, w19
-        b.hs    20f
-        ldr     x27, [x20, x21, lsl #3]
-        add     x21, x21, #1
-        mov     x0, x27
-        LADR    x1, o_m
-        bl      streq
-        cbz     x0, 2f
-        bl      next_arg
-        mov     x22, x0
-        b       1b
-2:      mov     x0, x27
-        LADR    x1, o_c
-        bl      streq
-        cbz     x0, 3f
-        bl      next_arg
-        mov     x27, x0
-        LADR    x1, o_auto
-        bl      streq
-        mov     x23, #-1                        // auto: the model's context (capped below)
-        cbnz    x0, 1b
-        mov     x0, x27
-        bl      parse_u64
-        mov     x23, x0
-        b       1b
-3:      mov     x0, x27
-        LADR    x1, o_n
-        bl      streq
-        cbz     x0, 4f
-        bl      next_arg
-        bl      parse_u64
-        mov     x24, x0
-        b       1b
-4:      mov     x0, x27
-        LADR    x1, o_ids
-        bl      streq
-        cbz     x0, 7f
-        bl      next_arg
-        mov     x25, x0
-        b       1b
-7:      mov     x0, x27
-        LADR    x1, o_opb
-        bl      streq
-        cbz     x0, 5f
-        bl      next_arg
-        str     x0, [sp, #112]
-        b       1b
-5:      mov     x0, x27
-        LADR    x1, o_worker
-        bl      streq
-        cbz     x0, 51f
-        mov     x0, #1
-        str     x0, [sp, #128]
-        adrp    x1, g_exit@PAGE
-        mov     w0, #EXIT_REFUSED
-        str     w0, [x1, g_exit@PAGEOFF]
-        b       1b
-51:     mov     x0, x27
-        LADR    x1, o_t                         // -t N: threads, a CPU engine's flag (ignored)
-        bl      streq
-        cbnz    x0, 511f
-        mov     x0, x27
-        LADR    x1, o_slots                     // --slots N: the same (READY says one)
-        bl      streq
-        cbz     x0, 52f
-511:    bl      next_arg
-        b       1b
-52:     mov     x0, x27
-        LADR    x1, o_tok                       // --tokenize TEXT: the CPU engine's chat ids
-        bl      streq
-        cbz     x0, 53f
-        bl      next_arg
-        str     x0, [sp, #136]
-        b       1b
-53:     mov     x0, x27
-        LADR    x1, o_fast                      // --fast: fast mode's kernels
-        bl      streq
-        cbz     x0, 54f
-        mov     x0, #PM_FAST
-        adrp    x1, ops_mode@PAGE
-        str     x0, [x1, ops_mode@PAGEOFF]
-        b       1b
-54:     mov     x0, x27
-        LADR    x1, o_exact                     // --exact: the contract's bytes (docs/EXACT.md)
-        bl      streq
-        cbz     x0, 55f
-        mov     x0, #PM_EXACT
-        adrp    x1, ops_mode@PAGE
-        str     x0, [x1, ops_mode@PAGEOFF]
-        b       1b
-55:     mov     x0, x27
-        LADR    x1, o_dump                      // --dump-logits FILE: the last step's logits
-        bl      streq
-        cbz     x0, 56f
-        bl      next_arg
-        str     x0, [sp, #144]
-        b       1b
-56:     mov     x0, x27
-        LADR    x1, o_ple                       // --ple FILE: a GGUF of more tensors (Qwen4's PLE table)
-        bl      streq
-        cbz     x0, 57f
-        bl      next_arg
-        adrp    x1, g_plepath@PAGE
-        str     x0, [x1, g_plepath@PAGEOFF]
-        b       1b
-57:     mov     x0, x27
-        LADR    x1, o_kv                        // --kv f32: exact mode's KV cache (tie replay names it)
-        bl      streq
-        cbz     x0, 58f
-        bl      next_arg
-        LADR    x1, o_f32
-        bl      streq
-        str     x0, [sp, #152]
-        cbnz    x0, 1b
-        LADR    x0, s_nokv
-        bl      die
-58:     mov     x0, x27
-        LADR    x1, o_bench
-        bl      streq
-        cbz     x0, 6f
-        bl      next_arg
-        bl      parse_u64
-        mov     x26, x0
-        bl      next_arg
-        bl      parse_u64
-        str     x0, [sp, #96]
-        bl      next_arg
-        bl      parse_u64
-        str     x0, [sp, #104]
-        mov     x0, #1
-        str     x0, [sp, #120]
-        b       1b
-6:      LADR    x0, s_usage
-        bl      die
-
-20:     cbnz    x22, 21f
+        LADR    x2, args_mac                    // (args.s: -m, -c and what else a server gives)
+        LADR    x3, s_usage
+        bl      args_read
+        LDRG    x22, a_model
+        cbnz    x22, 21f
         LADR    x0, s_usage
         bl      die
-21:     ldr     x0, [sp, #152]                  // (fast mode's cache is half precision)
-        LDRG    x1, ops_mode
-        cmp     x1, #PM_FAST
-        ccmp    x0, #0, #4, eq
-        b.eq    27f
-        LADR    x0, s_nokv
-        bl      die
-27:     LDRG    x0, g_plepath                   // else TIE_PLE
+21:     bl      args_fast
+        cmp     x0, #0
+        mov     x0, #PM_EXACT
+        mov     x1, #PM_FAST
+        csel    x0, x1, x0, ne
+        adrp    x1, ops_mode@PAGE
+        str     x0, [x1, ops_mode@PAGEOFF]
+        LDRG    x23, a_ctx
+        mov     x1, #AUTOCTX                    // auto: the model's context, up to this
+        cmn     x23, #1
+        csel    x23, x1, x23, eq
+27:     LDRG    x0, g_plepath                   // else TIE_PLE_PATH
         cbnz    x0, 26f
         LADR    x0, s_envple
         bl      _getenv
@@ -217,6 +66,7 @@ _main:
 26:     mov     x0, x22
         bl      gguf_load
         LADR    x0, g_m
+        mov     x21, x23                        // what was asked for
         ldr     x1, [x0, #M_MCTX]
         cbz     x1, 22f
         cmp     x23, x1
@@ -224,35 +74,60 @@ _main:
 22:     cmp     x23, #64
         b.hs    23f
         mov     x23, #64
-23:     mov     x1, #65536
+23:     mov     x1, #MAXCTX
         cmp     x23, x1
         csel    x23, x23, x1, ls
         and     x23, x23, #~63                  // whole blocks of 64 (prompt attention)
         str     x23, [x0, #M_CTX]
+        mov     x1, #AUTOCTX                    // (auto, or no more than it anyway: nothing to say)
+        cmp     x21, x1
+        b.ls    23f
+        and     x21, x21, #~63
+        cmp     x21, x23
+        b.ls    23f
+        LADR    x0, s_ctxcut
+        bl      ob_str
+        mov     x0, x23
+        bl      ob_u64
+        LADR    x0, s_ctxcut2
+        bl      ob_str
+        mov     w0, #2
+        bl      ob_flush
+23:
         bl      mtl_init
-        ldr     x0, [sp, #112]
+        LDRG    x0, a_opb
         bl      prog_setup
-        ldr     x0, [sp, #136]
+        LDRG    x0, a_tok
         cbz     x0, 25f
         bl      tok_print                       // (never returns)
-25:     ldr     x0, [sp, #128]
+25:     LDRG    x0, g_worker
         cbz     x0, 24f
         bl      worker_main                     // (never returns)
-24:     bl      print_model
-        ldr     x0, [sp, #120]
+24:     bl      steer_feature                   // nobody here could pick one of several
+        cbz     w0, 241f
+        LADR    x0, s_steers
+        bl      die
+241:    bl      print_model
+        LADR    x9, a_bench                     // {given, PP, TG, R}
+        ldr     x0, [x9]
+        cbnz    x0, 29f
+        LADR    x9, a_behind
+        ldr     x0, [x9]
         cbz     x0, 30f
-        mov     x0, x26
-        ldr     x1, [sp, #96]
-        ldr     x2, [sp, #104]
+        adrp    x1, g_behind@PAGE
+        str     x0, [x1, g_behind@PAGEOFF]
+29:     ldp     x0, x1, [x9, #8]
+        ldr     x2, [x9, #24]
         bl      run_bench
         b       40f
-30:     cbnz    x25, 31f
+30:     LDRG    x25, a_ids
+        cbnz    x25, 31f
         LADR    x0, s_noids
         bl      die
 31:     mov     x0, x25
-        mov     x1, x24
+        LDRG    x1, a_n
         bl      run_gen
-        ldr     x0, [sp, #144]
+        LDRG    x0, a_dump
         cbz     x0, 40f
         bl      dump_logits
 40:     mov     w0, #1
@@ -281,24 +156,16 @@ dump_logits:
         ldr     x2, [x2, #M_VOCAB]
         lsl     x2, x2, #2
         mov     w0, w19
-        bl      _write
+        bl      sys_write_all
+        cbnz    x0, 9f
         mov     w0, w19
         bl      _close
+        cbnz    w0, 9f
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
 9:      LADR    x0, s_nodump
         bl      die
-
-// next_arg(): x0 = argv[x21++] (x19 argc, x20 argv of _main); dies if none
-next_arg:
-        cmp     w21, w19
-        b.hs    1f
-        ldr     x0, [x20, x21, lsl #3]
-        add     x21, x21, #1
-        ret
-1:      LADR    x0, s_usage
-        b       die
 
 // print_model(): one line to stderr
 print_model:
@@ -416,21 +283,17 @@ run_gen:
 4:      cmp     x24, #0
         b.ne    5f
         mov     x24, #1
-5:      mov     x0, #MAXGEN
-        cmp     x24, x0
-        csel    x24, x24, x0, ls
-        bl      prog_outs
+5:      bl      prog_outs
         mov     x26, x0                         // generated ids
         // prompt
+        mov     x0, x23
+        bl      lr_start
         bl      now_ns
         mov     x25, x0
-        mov     w0, #1
-        bl      ops_begin
         mov     w0, w23
         mov     w1, #0
-        bl      prog_prefill
-        bl      ops_end
-        bl      ops_run
+        bl      prog_run_prompt
+        cbz     w0, 34f
         bl      now_ns
         sub     x0, x0, x25
         str     x0, [sp, #96]
@@ -443,8 +306,64 @@ run_gen:
         mov     x25, x0
         mov     x19, #1                         // next step to queue
         mov     x22, #0                         // steps completed (beyond 0)
+        bl      prog_ids                        // with guesses (draft.s): the ids go where the prompt was, outs has the passes'
+        mov     x1, x23
+        bl      dr_begin
+        cbz     w0, 10f
+        ldr     w28, [x26]
+        bl      prog_ids
+        mov     x26, x0
+        str     w28, [x26]
+16:     cmp     x19, x24
+        b.hs    22f
+        add     x9, x26, x19, lsl #2
+        ldur    w0, [x9, #-4]
+        add     x1, x23, x19
+        sub     x1, x1, #1
+        sub     x2, x24, x19
+        bl      dr_token
+        str     w0, [x26, x19, lsl #2]
+        add     x19, x19, #1
+        mov     x27, x19
+        bl      is_eos
+        cbz     x0, 16b
+        b       22f
 10:     cmp     x19, x24
         b.hs    20f
+        add     w0, w23, w19
+        sub     w0, w0, #1
+        bl      lr_past                         // (longrope.inc)
+        cbz     x0, 13f
+        add     x0, x22, #1                     // the steps under way end first
+        cmp     x0, x19
+        b.hs    12f
+        bl      wait_one
+        cbnz    x0, 21f
+        b       10b
+12:     bl      prog_ids                        // then all of the text is read again
+        add     x0, x0, x23, lsl #2
+        mov     x1, #1
+14:     cmp     x1, x19
+        b.hs    15f
+        add     x2, x26, x1, lsl #2
+        ldur    w2, [x2, #-4]
+        str     w2, [x0], #4
+        add     x1, x1, #1
+        b       14b
+15:     bl      lr_all
+        ldr     w28, [x26]                      // (the prompt's answer: it writes there)
+        add     w0, w23, w19
+        sub     w0, w0, #1
+        mov     w1, #0
+        bl      prog_run_prompt
+        cbz     w0, 34f                         // (a result that isn't finite)
+        str     w28, [x26]
+        mov     x28, #0
+        bl      prog_state
+        add     x2, x26, x19, lsl #2
+        ldur    w2, [x2, #-4]
+        str     w2, [x0]
+13:
         sub     x0, x19, x22
         cmp     x0, #INFLIGHT
         b.ls    11f
@@ -491,6 +410,8 @@ run_gen:
         b.eq    34f
         bl      is_eos
         cbnz    x0, 33f
+        mov     x0, x19
+        bl      ob_often
         cbz     x19, 32f
         mov     w0, #' '
         bl      ob_ch
@@ -531,6 +452,8 @@ run_gen:
         bl      ob_ch
         mov     w0, #2
         bl      ob_flush
+        bl      dr_say
+        bl      mtl_prof_report                 // (TIE_PROF: nothing without it)
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -597,7 +520,7 @@ tps:
 // ----------------------------------------------------------------------------
 // run_bench(x0 = PP, x1 = TG, x2 = R): llama-bench's two tests. pp: a prompt
 // of PP tokens from an empty cache; tg: TG tokens one at a time from an
-// empty cache, queued INFLIGHT deep. One warm-up round (tg: one token), then R timed rounds;
+// empty cache (--bench-behind: after the prompt's), queued INFLIGHT deep. One warm-up round (tg, and --bench-behind: one token), then R timed rounds;
 // each round and the means are printed.
 // ----------------------------------------------------------------------------
 run_bench:
@@ -619,28 +542,20 @@ run_bench:
         cmp     x19, x0
         b.hi    2f
         cmp     x20, x0
-        b.ls    3f
+        b.hi    2f
+        LDRG    x1, g_behind
+        cbz     x1, 3f
+        str     x19, [x29, #168]                // the first written token's position
+        add     x1, x19, x20
+        cmp     x1, x0
+        b.ls    31f
 2:      LADR    x0, s_ctx
         bl      die
-3:      bl      prog_ids
-        mov     x23, x0
-        mov     x0, #0                          // a fixed spread over ordinary text ids
-        mov     x2, #7919
-        mov     x3, #50000
-        LADR    x5, g_m
-        ldr     x5, [x5, #M_VOCAB]              // (a small vocabulary: what is left over)
-4:      cmp     x0, x19
-        b.hs    5f
-        mul     x1, x0, x2
-        udiv    x4, x1, x3
-        msub    x1, x4, x3, x1
-        add     x1, x1, #1000
-        udiv    x4, x1, x5
-        msub    x1, x4, x5, x1
-        str     w1, [x23, x0, lsl #2]
-        add     x0, x0, #1
-        b       4b
-5:      bl      prog_state
+3:      str     xzr, [x29, #168]
+31:     bl      prog_ids
+        mov     w1, w19
+        bl      spread_ids
+        bl      prog_state
         mov     x22, x0
         fmov    d8, xzr
         fmov    d9, xzr
@@ -648,12 +563,18 @@ run_bench:
 10:     cmp     x24, x21
         b.ge    30f
         cbz     x19, 12f                        // pp
+        ldr     x0, [x29, #168]                 // (behind a prompt the warm-up is one token too, as llama-bench's: a prompt
+        cmp     x0, #0                          // read twice leaves a GPU short of power slower for what is written)
+        ccmp    x24, #0, #0, ne
+        b.lt    12f
         adrp    x0, g_gpu_ns@PAGE
         str     xzr, [x0, g_gpu_ns@PAGEOFF]
         adrp    x0, g_nbar@PAGE
         str     xzr, [x0, g_nbar@PAGEOFF]
         adrp    x0, g_ndisp@PAGE
         str     xzr, [x0, g_ndisp@PAGEOFF]
+        mov     x0, x19
+        bl      lr_start
         bl      now_ns
         mov     x25, x0
         mov     w0, #1
@@ -724,7 +645,10 @@ run_bench:
 14:     mov     w0, #0
         bl      ops_begin
         mov     w0, w27
-        mov     w1, w27
+        ldr     x1, [x29, #168]
+        cmp     x24, #0                         // (the warm-up's: from an empty cache)
+        csel    x1, x1, xzr, ge
+        add     w1, w1, w27
         bl      prog_step
         bl      ops_end
         and     x1, x27, #3
@@ -803,29 +727,37 @@ run_bench:
         ldp     x29, x30, [sp], #176
         ret
 
+        .section __DATA,__const
+        .p2align 3
+args_mac:                                       // tie-metal's own (args.s)
+        AROW    o_n, a_n, AR_NUM
+        AROW    o_guess, dr_opt, AR_CALL        // --guess off|auto|N, --guess-layer off|auto|N (draft.s)
+        AROW    o_guessl, dr_optl, AR_CALL
+        AROW    o_ids, a_ids, AR_TEXT
+        AROW    o_opb, a_opb, AR_TEXT
+        AROW    o_tok, a_tok, AR_TEXT           // --tokenize TEXT: the CPU engine's chat ids
+        AROW    o_dump, a_dump, AR_TEXT         // --dump-logits FILE: the last step's logits
+        AROW    o_bench, a_bench, AR_NUMS + 3
+        AROW    o_behind, a_behind, AR_NUMS + 3
+        .quad   0
+
         .section __TEXT,__cstring
-o_m:      .asciz "-m"
-o_c:      .asciz "-c"
 o_n:      .asciz "-n"
 o_ids:    .asciz "--ids"
 o_bench:  .asciz "--bench"
+o_behind: .asciz "--bench-behind"
+s_ctxcut:  .asciz "tie-metal: the context is "
+s_ctxcut2: .asciz " tokens, not as many as -c asks for: the model has no more, or this engine\n"
 o_opb:    .asciz "--opb"
-o_worker: .asciz "--worker"
-o_t:      .asciz "-t"
-o_fast:   .asciz "--fast"
-o_exact:  .asciz "--exact"
-o_slots:  .asciz "--slots"
-o_kv:     .asciz "--kv"
-o_f32:    .asciz "f32"
 o_dump:   .asciz "--dump-logits"
 s_nodump: .asciz "cannot write the --dump-logits file"
 o_tok:    .asciz "--tokenize"
-o_ple:    .asciz "--ple"
-s_envple: .asciz "TIE_PLE"
-o_auto:   .asciz "auto"
-s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] [--ple PLE.gguf] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
+s_envple: .asciz "TIE_PLE_PATH"
+o_guess:  .asciz "--guess"
+o_guessl: .asciz "--guess-layer"
+s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] [--ple PLE.gguf] [--steer PLAN] [--guess off|auto|N] [--guess-layer off|auto|N] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R | --bench-behind PP TG R)"
 s_notfin:   .asciz "the model's output is not finite"
-s_nokv:   .asciz "--kv: only f32, and only in exact mode"
+s_steers: .asciz "--steer: a list of steering files is for --worker, whose requests pick one"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_badid:  .asciz "a prompt id past the model's vocabulary (--ids)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
@@ -849,3 +781,13 @@ s_mean:   .asciz " mean "
 s_tps2:   .asciz " tok/s\n"
 s_gpu:    .asciz ", gpu "
 s_launches: .asciz ", launches/barriers "
+        .zerofill __DATA,__bss,g_behind,8,3
+        .zerofill __DATA,__bss,a_ids,8,3
+        .zerofill __DATA,__bss,a_opb,8,3
+        .zerofill __DATA,__bss,a_tok,8,3
+        .zerofill __DATA,__bss,a_dump,8,3
+        .zerofill __DATA,__bss,a_bench,32,3
+        .zerofill __DATA,__bss,a_behind,32,3
+        .section __DATA,__data
+        .p2align 3
+a_n:    .quad   32                              // tokens to write

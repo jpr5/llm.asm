@@ -45,10 +45,11 @@ the GGUF file too:
   dim)), logits divided by logit_scale. Untied output.weight when the file
   has one, else the embedding. Phi3 (Phi-4-mini): attn_qkv split into q, k,
   v and ffn_up into gate, up; rotate_half RoPE on the first
-  rope.dimension_count dims of a head with LongRoPE's short factors (the
-  engine's context is at most original_context_length) and cos / sin times
-  the attention factor computed from the context lengths, checked against
-  the file's rope.scaling.attn_factor.
+  rope.dimension_count dims of a head with LongRoPE's short factors, or, for
+  a text of more than original_context_length tokens, the long ones from its
+  first token on (docs/EXACT.md), and cos / sin times the attention factor
+  computed from the context lengths, checked against the file's
+  rope.scaling.attn_factor.
   --act-quant rounds every matmul input to Q8_0 blocks of 32 (what the
   engine's int8 kernels do) before the product.
 
@@ -583,7 +584,7 @@ class Weights:
 
     def get(self, name):
         dims, t, off = self.g.tensors[name]
-        n = int(np.prod(dims))
+        n = math.prod(dims)
         if t == 0:
             return np.frombuffer(self.g.raw(name, n * 4).tobytes(), np.float32).reshape(dims[::-1]).astype(np.float64)
         if t == 8:
@@ -645,23 +646,27 @@ def llama3_inv_freq(base, d, factor=32.0, low=1.0, high=4.0, old=8192.0):
     return np.array(out)
 
 
-def phi3_rope(g, hd, W, verbose):
+def phi3_rope(g, hd, W, verbose, tokens):
     """-> (inverse frequencies, rotary dims, cos / sin factor) of a phi3 file, from the
-    Hugging Face longrope rule: inv_freq = 1 / (short_factor * base^(2i / rot)), the
+    Hugging Face longrope rule: inv_freq = 1 / (factor * base^(2i / rot)), with the
+    long factors for a text of more than the original context's tokens, the
     attention factor sqrt(1 + ln(ctx / orig) / ln(orig)) (1 when ctx <= orig)."""
     kv = g.kv
     rot = kv.get("phi3.rope.dimension_count", hd)
     base = kv["phi3.rope.freq_base"]
     inv = 1.0 / base ** (np.arange(0, rot, 2, dtype=np.float64) / rot)
-    if "rope_factors_short.weight" in g.tensors:
-        inv = inv / W.get("rope_factors_short.weight")
     ctx = kv["phi3.context_length"]
     orig = kv.get("phi3.rope.scaling.original_context_length", ctx)
+    factors = "rope_factors_%s.weight" % ("long" if tokens > orig else "short")
+    if factors in g.tensors:
+        inv = inv / W.get(factors)
     af = math.sqrt(1 + math.log(ctx / orig) / math.log(orig)) if ctx > orig else 1.0
     if "phi3.rope.scaling.attn_factor" in kv:
         f = kv["phi3.rope.scaling.attn_factor"]
         if verbose:
             print("rope: attention factor %.6f, the file's %.6f" % (af, f))
+        if getattr(g, "own_factor", False):     # (a test's file: another original context than its factor is for)
+            return inv, rot, f
         assert abs(af - f) < 1e-6, "rope.scaling.attn_factor is not the longrope rule's"
     return inv, rot, af
 
@@ -698,7 +703,7 @@ def forward(g, ids, aq=False, verbose=True, kv16=False):
     T = len(ids)
     rot, af = hd, 1.0
     if arch == "phi3":
-        inv, rot, af = phi3_rope(g, hd, W, verbose)
+        inv, rot, af = phi3_rope(g, hd, W, verbose, T)
     elif arch == "llama":
         if "rope_freqs.weight" in g.tensors:
             inv = llama3_inv_freq(base, hd)
@@ -915,7 +920,7 @@ def main():
         agree = etop[0] == top[0]
         print("top token: %s; top-5 sets %s" % ("same" if agree else "DIFFERENT",
                                                  "same" if set(etop) == set(top) else "differ"))
-        if not agree or kl > a.max_kl:
+        if not agree or not kl <= a.max_kl:
             status = 1
     return status
 

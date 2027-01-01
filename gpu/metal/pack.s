@@ -27,6 +27,13 @@
         .p2align 3
         .globl pack_rows, pack_rows_end
 pack_rows:
+        // fam.h's attention: all families in fast mode but gpt-oss and Qwen4 (one token: ROPE_KV is done by the attention)
+        ROW  OP_ROPE_KV,    WT_ANY, FMT_F32,   FMT_MROPE, PC_ONE,  -1,       PF_FAM, 0
+        ROW  OP_ROPE_KV,    WT_ANY, FMT_F32,   FMT_MH,    PC_MANY, K_FROPE,  PF_FAM, args_fam
+        ROW  OP_ATTENTION,  WT_ANY, FMT_MROPE, FMT_F32,   PC_ONE,  K_FATTN,  PF_FAM, args_famd
+        ROW  OP_ATTENTION,  WT_ANY, FMT_MH,    FMT_F32,   PC_MANY, K_FFA,    PF_FAM, args_fam
+        EROW OP_ROPE_KV,    WT_ANY, FMT_F32,   FMT_F32,   PC_ANY,  K_FXROPE, PF_FAM, args_fam
+        EROW OP_ATTENTION,  WT_ANY, FMT_F32,   FMT_Q8E,   PC_ANY,  K_FXATTN, PF_FAM, args_fam
         // gpt-oss: biases, heads of 64, a window, sinks
         ROW  OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_MH,  PC_ANY,  K_OROPE, PF_OSS, args_orope
         ROW  OP_ATTENTION,  WT_ANY, FMT_MH,  FMT_MH,  PC_ONE,  K_OATTN, PF_OSS, args_oattn
@@ -35,6 +42,9 @@ pack_rows:
         EROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_Q8E, PC_ANY,  K_XOATTN, PF_OSS, args_xoattn
         ROW  OP_ADD_BIAS,   WT_ANY, FMT_F32, FMT_F32, PC_ONE,  K_OBIAS1, PF_SSQN, args_obias
         BROW OP_ADD_BIAS,   WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_OBIAS, 0, args_obias
+.if STEERING
+        BROW OP_STEER,      WT_ANY, (FMT_F32 | FMT_MADD), FMT_F32, PC_ANY, K_XSTEER, PF_FOLD, args_steer
+.endif
         // Qwen3.5 (the qwen35 program): the DeltaNet steps and the gated
         // attention in kernels_exact.metal, f32 rows; exact mode: the
         // contract's decay and RoPE (the writers), FMT_Q8E rows into the
@@ -44,7 +54,7 @@ pack_rows:
         EROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_X35ATTN, PF_Q35, args_x35attn
         BROW OP_CONV_L2,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35CONV, 0, args_x35conv
         BROW OP_DELTA,      WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35DELTA, 0, args_x35delta
-        ROW  OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35GN, 0, args_x35gn
+        ROW  OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_DGNORM, 0, args_x35gn
         EROW OP_GATED_NORM, WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_X35GN, 0, args_x35gn
         // mixture of experts, exact mode (kernels_exact.metal xm_*, xg_add)
         EROW OP_MOE_ROUTE, WT_ANY, FMT_Q8E, FMT_F32, PC_ANY, K_XMROUTE, 0, args_xmroute
@@ -53,7 +63,7 @@ pack_rows:
         // mixture of experts (kernels.metal), fast mode
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
         ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, PF_SSQN, args_moeglu
-        ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, 0, args_gateadd
+        ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, PF_SSQN, args_gateadd
         // Qwen4 (the qwen4 program), exact mode: the fast rows' writers with the
         // exact kernels (xremap); a MATMUL, MOE_ROUTE, MOE_GLU of f32 rows
         EROW OP_HC_PRE,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_HC_PRE, 0, args_xhcpre
@@ -75,29 +85,34 @@ pack_rows:
         ROW OP_PLE_ROWS,  WT_ANY, 0,       FMT_F32, PC_ANY,  K_PLE_ROWS, 0, args_plerows
         ROW OP_PLE_MIX,   WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_PLE_GATE, 0, args_plemix
         ROW OP_QSA_INDEX, WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_QSA_PREP, 0, args_qsa
-        ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_ONE,  K_MV_BF16, 0, args_mv
+        ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_ONE,  (K_MV + 5), 0, args_mv
         ROW OP_MATMUL,    WT_BF16, FMT_MH,  FMT_F32, PC_MANY, K_MM_BF16, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_MANY, K_MMF_BF16, PF_ADDT, args_mm
-        ROW OP_MATMUL,    WT_F32, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MV_BF16, 0, args_nof32
+        ROW OP_MATMUL,    WT_F32, FMT_F32, FMT_F32, PC_MANY, K_MMF_F32, 0, args_mmf32
+        ROW OP_MATMUL,    WT_F32, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MF32, 0, args_mf32
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_F32, PC_ONE, K_NORM, 0, args_norm
         ROW OP_NORM,      WT_ANY, FMT_MADD, FMT_F32, PC_ONE, K_NORM, 0, args_norm      // a head norm over a prompt's last row (no last_row first)
         ROW OP_NORM,      WT_ANY, (FMT_F32 | FMT_MADD), FMT_MH, PC_MANY, K_NORM, PF_FOLD, args_norm
-        ROW OP_MATMUL,    WT_Q4_K, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q4K,     PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q4_K, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q4K+1), PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q4_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q4K+2), 0, args_mv
-        ROW OP_MATMUL,    WT_Q6_K, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q6K,     PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q6_K, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q6K+1), PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q6_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q6K+2), 0, args_mv
-        ROW OP_MATMUL,    WT_Q5_K, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q5K,     PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q5_K, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q5K+1), PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q5_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q5K+2), 0, args_mv
-        ROW OP_MATMUL,    WT_Q8_0, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q80,     PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q8_0, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q80+1), PF_RESID, args_mv
-        ROW OP_MATMUL,    WT_Q8_0, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q80+2), 0, args_mvn
-        ROW OP_MATMUL,    WT_Q8_0, FMT_MH,    FMT_F32, PC_ONE, K_MV_Q80H, PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q4_K, FMT_F32,   FMT_F32, PC_ONE, (K_MV + 0), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q4_K, FMT_MH,    FMT_F32, PC_ONE, (K_MV_H + 0), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q4_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_H + 0), 0, args_mvn
+        ROW OP_MATMUL,    WT_Q5_K, FMT_F32,   FMT_F32, PC_ONE, (K_MV + 1), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q5_K, FMT_MH,    FMT_F32, PC_ONE, (K_MV_H + 1), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q5_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_H + 1), 0, args_mvn
+        ROW OP_MATMUL,    WT_Q6_K, FMT_F32,   FMT_F32, PC_ONE, (K_MV + 2), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q6_K, FMT_MH,    FMT_F32, PC_ONE, (K_MV_H + 2), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q6_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_H + 2), 0, args_mvn
+        ROW OP_MATMUL,    WT_Q8_0, FMT_F32,   FMT_F32, PC_ONE, (K_MV + 3), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q8_0, FMT_MH,    FMT_F32, PC_ONE, (K_MV_H + 3), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q8_0, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_H + 3), 0, args_mvn
+        ROW OP_MATMUL,    WT_REST, FMT_F32,   FMT_F32, PC_ONE, (K_MV + 4), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_REST, FMT_MH,    FMT_F32, PC_ONE, (K_MV_H + 4), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_REST, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_H + 4), 0, args_mvn
+        ROW OP_MATMUL,    WT_REST, FMT_MH,  FMT_F32, PC_MANY, K_MM_REST,  PF_ADDT, args_mm
+        ROW OP_MATMUL,    WT_REST, FMT_F32, FMT_F32, PC_MANY, K_MMF_REST, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q4_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q4K,  PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q4_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q4K, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q6_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q6K,  PF_ADDT, args_mm
@@ -106,12 +121,36 @@ pack_rows:
         ROW OP_MATMUL,    WT_Q5_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q5K, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q8_0, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q80,  PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q8_0, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q80, PF_ADDT, args_mm
-        ROW OP_ROPE_KV,   WT_ANY, FMT_F32, FMT_MROPE, PC_ONE, -1, 0, 0
-        ROW OP_ROPE_KV,   WT_ANY, FMT_F32, FMT_MH, PC_MANY, K_ROPE_B, 0, args_rope
-        ROW OP_ATTENTION, WT_ANY, FMT_MROPE, FMT_F32, PC_ONE, K_ATTN_DEC, 0, args_attn
-        ROW OP_ATTENTION, WT_ANY, FMT_MH, FMT_F32, PC_MANY, K_FA, 0, args_fa
-        ROW OP_SWIGLU,    WT_ANY, FMT_F32, FMT_MSWI, PC_ONE, -1, 0, 0
+        ROW OP_SWIGLU,    WT_ANY, FMT_F32, FMT_F32, PC_ONE, K_RSWI1, 0, args_swi1
+        // Gemma 4, Muse Glimmer, Granite (rows.h)
+        ROW OP_GEGLU,     WT_ANY, FMT_F32, FMT_F32, PC_ONE, K_RGEG1, 0, args_swi1
+        ROW OP_GEGLU,     WT_ANY, FMT_F32, FMT_MH, PC_MANY, K_RGEGLU, 0, args_swi
+        ROW OP_SCALE,     WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RSCALE, PF_SSQN, args_rowel
+        ROW OP_SOFTCAP,   WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RCAP, 0, args_rowel
+        ROW OP_NORM_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RNADD, PF_SSQN, args_normadd
+        ROW OP_NORM_MUL,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RNMUL, PF_SSQN, args_rownorm
+        ROW OP_NORM_MIX,  WT_ANY, FMT_F32, FMT_MH,  PC_ANY, K_RNMIX, PF_A345, args_normmix
+        ROW OP_PLE_IN,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RPLEIN, 0, args_plein
+        ROW OP_PLE_GATE,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RPLEGATE, 0, args_plegate
+        EROW OP_PLE_IN,   WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XRPLEIN, 0, args_plein
+        EROW OP_PLE_GATE, WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_XRPLEGATE, 0, args_plegate
+        EROW OP_GEGLU,    WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_XRGEGLU, 0, args_xswiglu
+        EROW OP_SCALE,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XRSCALE, 0, args_rowel
+        EROW OP_SOFTCAP,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XRCAP, 0, args_rowel
+        EROW OP_NORM_ADD, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XRNADD, 0, args_rownorm
+        EROW OP_NORM_MUL, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XRNMUL, 0, args_rownorm
         ROW OP_SWIGLU,    WT_ANY, FMT_F32, FMT_MH, PC_MANY, K_SWIGLU, 0, args_swi
+        // Nemotron 3: the Mamba-2 mixer (ssm.s), relu(x)^2
+        ROW OP_CONV_SSM,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_SCONV, 0, args_ssmconv
+        ROW OP_SSM_SCAN,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_SSCAN, 0, args_ssmscan
+        ROW OP_SSM_NORM,  WT_ANY, FMT_F32, FMT_MH,  PC_ANY, K_SNORM, 0, args_ssmnorm
+        ROW OP_RELU2,     WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_RRELU2, 0, args_rowel
+        EROW OP_CONV_SSM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XSCONV, 0, args_ssmconv
+        EROW OP_SSM_SCAN, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XSSCAN, 0, args_ssmscan
+        EROW OP_SSM_NORM, WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_XSNORM, 0, args_ssmnorm
+        EROW OP_RELU2,    WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_XRRELU2, 0, args_xswiglu
+        EROW OP_ADDTO,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XRADDTO, 0, args_rowel
+        BROW OP_FINITE,   WT_ANY, (FMT_F32 | FMT_MADD), FMT_F32, PC_ANY, K_FINITE, 0, args_finite
         BROW OP_ARGMAX,   WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_ARGMAX, 0, args_argmax
         BROW OP_LAST_ROW, WT_ANY, (FMT_F32 | FMT_MADD), FMT_F32, PC_ANY, K_LASTROW, PF_SSQ, args_last
         // exact mode: f32 activations, FMT_Q8E into every matrix product, the
@@ -119,11 +158,14 @@ pack_rows:
         // matrices and of Q4_K q / k beside a Q6_K v are those matrices' Q8_0
         // rows, made in the kernels from the file's blocks (OPA_XCV)
         EROW OP_EMBED,     WT_ANY,  0,       FMT_F32, PC_ANY, K_XEMBED,  0, args_xembed
+        EROW OP_NORM,      WT_ANY,  FMT_F32, FMT_F32, PC_ANY, K_NORM,    PF_DRAFT, args_norm     // (the guessing layer norms a normed row, and joins two)
+        BROW OP_HC_CAT,    WT_ANY,  FMT_F32, FMT_F32, PC_ANY, K_HCCAT,   0, args_hccat
         EROW OP_NORM,      WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XNORM,   0, args_xnorm
         EROW OP_MATMUL,    WT_Q4_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q4K, 0, args_xmv
         EROW OP_MATMUL,    WT_Q6_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q6K, 0, args_xmv
         EROW OP_MATMUL,    WT_Q8_0, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv
         EROW OP_MATMUL,    WT_Q5_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv      // its Q8_0 rows (float route)
+        EROW OP_MATMUL,    WT_REST, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv      // ... types_exact.h's
         EROW OP_MATMUL,    WT_F32,  FMT_Q8E, FMT_F32, PC_ANY, K_X35AB,   0, args_xmv      // Qwen3.5's alpha / beta only
         EROW OP_ROPE_KV,   WT_ANY,  FMT_F32, FMT_F32, PC_ANY, K_XROPE,   0, args_xrope
         EROW OP_ATTENTION, WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XATTN,   0, args_xattn
@@ -136,51 +178,17 @@ pack_rows_end:
 // rowbytes(w0 = type, x1 = K) -> x0 bytes per row of a weight matrix
         .globl rowbytes
 rowbytes:
-        cmp     w0, #WT_Q4_K
-        b.ne    1f
-        lsr     x0, x1, #8
-        mov     x2, #144
-        mul     x0, x0, x2
+        LADR    x2, whole_types                 // (gguf.s) {type, a block's values, its bytes}
+1:      ldp     w3, w4, [x2], #12
+        cmp     w3, w0
+        b.eq    2f
+        cmn     w3, #1
+        b.ne    1b
+        mov     x0, #0
         ret
-1:      cmp     w0, #WT_Q5_K
-        b.ne    11f
-        lsr     x0, x1, #8
-        mov     x2, #176
-        mul     x0, x0, x2
-        ret
-11:     cmp     w0, #WT_Q6_K
-        b.ne    2f
-        lsr     x0, x1, #8
-        mov     x2, #210
-        mul     x0, x0, x2
-        ret
-2:      cmp     w0, #WT_Q8_0
-        b.ne    3f
-        lsr     x0, x1, #5
-        mov     x2, #34
-        mul     x0, x0, x2
-        ret
-3:      cmp     w0, #WT_F16
-        b.ne    31f
-        lsl     x0, x1, #1
-        ret
-31:     cmp     w0, #WT_BF16
-        b.ne    32f
-        lsl     x0, x1, #1
-        ret
-32:     cmp     w0, #WT_MXFP4
-        b.ne    33f
-        lsr     x0, x1, #5
-        mov     x2, #17
-        mul     x0, x0, x2
-        ret
-33:     cmp     w0, #WT_IQ4_NL
-        b.ne    4f
-        lsr     x0, x1, #5
-        mov     x2, #18
-        mul     x0, x0, x2
-        ret
-4:      lsl     x0, x1, #2
+2:      ldur    w3, [x2, #-4]
+        udiv    x0, x1, x4
+        mul     x0, x0, x3
         ret
 
 // Every argument writer: x0 = OPA, x1 = run context, x2 = row, x3 = launch
@@ -352,24 +360,11 @@ args_norm:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
-// one token's product of a deferred norm.  With many rows (gpt-oss's q | k | v, a Q8_0
-// head): the normed row first, as half values, in the activation's own row, then the
-// product.  Else every simdgroup reads x, the norm's weights and the partial sums of x^2
-// in f32 again: more bytes than its four rows of weights have.
-args_mvn:
-        ldr     w9, [x0, #OPA_M]
-        mov     w10, #MVN_MINM
-        cmp     w9, w10
-        b.lo    args_mv
-        stp     x29, x30, [sp, #-64]!
+// norm_first(x19 = the call, x22 = a launch) -> x23 = IN's record: the launch makes IN's deferred norm, as half values in
+// its own row
+norm_first:
+        stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        stp     x21, x22, [sp, #32]
-        str     x23, [sp, #48]
-        mov     x19, x0
-        mov     x20, x1
-        mov     x21, x2
-        mov     x22, x3
         ldr     w0, [x19, #OPA_IN]
         bl      ops_actrec
         mov     x23, x0
@@ -405,19 +400,32 @@ args_mvn:
         str     w1, [x22, #LD_BYTES]
         mov     w1, #256
         str     w1, [x22, #LD_TPT]
+        ldp     x29, x30, [sp], #16
+        ret
+
+// one token's product of a deferred norm: the normed row first, as half values, in the activation's own row, then the
+// product, which reads that row.  (A product that makes the norm itself reads x, the norm's weights and the partial sums of
+// x^2 in f32 for every four rows: more bytes than these have.)
+args_mvn:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        str     x23, [sp, #48]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        bl      norm_first
         mov     x0, x19
         mov     x1, x20
         mov     x2, x21
         add     x3, x22, #LD_SIZE
         bl      args_mv
-        add     x9, x22, #LD_SIZE               // it reads that row instead
         ldr     x1, [x23, #AR_OFF]
-        str     x1, [x9, #(LD_ARGS + MV_X)]
-        str     xzr, [x9, #(LD_ARGS + MV_NW)]
-        str     xzr, [x9, #(LD_ARGS + MV_SSQ)]
-        str     wzr, [x9, #(LD_ARGS + MV_NSS)]
-        mov     w1, #K_MV_Q80H
-        str     w1, [x9, #LD_KERNEL]
+        str     x1, [x22, #(LD_SIZE + LD_ARGS + MV_X)]
+        mov     w1, #FMT_MH                     // (and so do all that read it after this one)
+        str     w1, [x23, #AR_FMT]
         mov     x0, #2
         ldr     x23, [sp, #48]
         ldp     x21, x22, [sp, #32]
@@ -427,74 +435,61 @@ args_mvn:
 
 args_mv:
         AW_ENTER
+        ldr     w0, [x19, #OPA_WT]
+        str     w0, [x23, #MV_TYPE]
+        ldr     x1, [x19, #OPA_W1]              // Q5_0 has kernels that know it (gate | up: fuse.s wants types.h's, and passes with
+        LDRG    x9, dr_on                       // guesses the ones that take several tokens)
+        orr     x1, x1, x9
+        cmp     w0, #WT_Q5_0
+        ccmp    x1, #0, #0, eq
+        b.ne    10f
+        ldr     w0, [x22, #LD_KERNEL]
+        cmp     w0, #(K_MV_H + 4)
+        mov     w0, #K_MV_Q50
+        cinc    w0, w0, eq
+        str     w0, [x22, #LD_KERNEL]
+10:
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #MV_W]
         ldr     w0, [x19, #OPA_M]
         str     w0, [x23, #MV_M]
-        mov     w3, #MV_NR                      // rows per simdgroup: 2 for a narrow matrix
-        mov     w4, #MV2_MAXM
-        cmp     w0, w4
-        b.hi    1f
-        mov     w4, #(SSQN * 2)                 // (its partial sums must fit)
-        cmp     w0, w4
-        b.hi    1f
-        mov     w3, #2
-        ldr     w4, [x22, #LD_KERNEL]
-        cmp     w4, #K_MV_Q5K                   // Q5_K's two-row kernels follow its own
-        b.hs    21f
-        sub     w4, w4, #K_MV_Q4K
-        add     w4, w4, #K_MV2
-        b       22f
-21:     add     w4, w4, #3
-22:     str     w4, [x22, #LD_KERNEL]
-1:      str     w3, [x20, #OC_MVNR]
-        mov     w2, #MV_NSG                     // NR rows x MV_NSG simdgroups per threadgroup
-        mul     w2, w2, w3
-        add     w1, w0, w2
-        sub     w1, w1, #1
-        udiv    w1, w1, w2
-        str     w1, [x22, #LD_GX]
+        mov     w1, #MV_NR                      // a threadgroup every NR rows
+        str     w1, [x20, #OC_MVNR]
+        add     w0, w0, #(MV_NR - 1)
+        udiv    w0, w0, w1
+        str     w0, [x22, #LD_GX]
         ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #MV_K]
         ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #MV_LDW]
+        ldr     w0, [x19, #OPA_WT]              // what its simdgroups share a row's columns out in
+        mov     x1, #32
+        bl      rowbytes
+        mov     w1, #32
+        cbnz    w0, 11f
+        ldr     w0, [x19, #OPA_WT]              // (a block of 256)
+        mov     x1, #256
+        bl      rowbytes
+        mov     w1, #256
+11:     str     w1, [x23, #MV_GW]
+        str     w0, [x23, #MV_GB]
+        ldr     w0, [x19, #OPA_K]
+        udiv    w0, w0, w1
+        str     w0, [x23, #MV_NG]
+        mov     w1, #1                          // (1, 2 or 4 simdgroups)
+        mov     w2, #2
+        cmp     w0, #2
+        csel    w1, w2, w1, hs
+        mov     w2, #4
+        cmp     w0, #4
+        csel    w0, w2, w1, hs
+        lsl     w0, w0, #5
+        str     w0, [x22, #LD_TPT]
         STACKED MV_W1
-        str     xzr, [x23, #MV_X2]
-        str     xzr, [x23, #MV_NW]
-        str     xzr, [x23, #MV_SSQ]
-        str     wzr, [x23, #MV_NSS]
-        str     wzr, [x23, #MV_EPS]
-        AREC    x24, OPA_IN
-        ldr     w1, [x24, #AR_FMT]
-        cmp     w1, #FMT_MNORM
-        b.ne    1f
-        ldr     x0, [x24, #AR_W]                // rmsnorm(src) * w
-        str     x0, [x23, #MV_NW]
-        ldr     w0, [x24, #AR_EPS]
-        str     w0, [x23, #MV_EPS]
-        ldr     w0, [x24, #AR_SRC]
-        bl      ops_actrec
-        ldr     x1, [x0, #AR_OFF]
-        str     x1, [x23, #MV_X]
-        ldr     x1, [x0, #AR_SSQ]
-        str     x1, [x23, #MV_SSQ]
-        ldr     w1, [x0, #AR_NSS]
-        str     w1, [x23, #MV_NSS]
-        b       3f
-1:      cmp     w1, #FMT_MSWI
-        b.ne    2f
-        ldr     w0, [x24, #AR_SRC]              // silu(gate) * up
-        bl      ops_actrec
-        ldr     x1, [x0, #AR_OFF]
-        str     x1, [x23, #MV_X]
-        ldr     w0, [x24, #AR_SRC2]
-        bl      ops_actrec
-        ldr     x1, [x0, #AR_OFF]
-        str     x1, [x23, #MV_X2]
-        b       3f
-2:      ldr     x0, [x24, #AR_OFF]
+        AREC    x24, OPA_IN                     // (a deferred norm: args_mvn puts the row's place here)
+        ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MV_X]
-3:      AREC    x24, OPA_OUT
+        AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MV_Y]
         mov     w1, #0
@@ -506,12 +501,15 @@ args_mv:
 4:      str     w1, [x23, #MV_FLAGS]
         mov     w0, #MV_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #(32 * MV_NSG)
-        str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
 args_mm:
-        AW_ENTER
+        ldr     w9, [x0, #OPA_K]                // (a tile takes 64 values of a row at a time)
+        tst     w9, #63
+        b.eq    1f
+        LADR    x0, s_mm64
+        b       die
+1:      AW_ENTER
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #MM_W]
         STACKED MM_W1
@@ -548,6 +546,8 @@ args_mm:
         lsr     w1, w1, #7
         str     w1, [x22, #LD_GX]
         str     wzr, [x23, #MM_FLAGS]
+        ldr     w0, [x19, #OPA_WT]
+        str     w0, [x23, #MM_TYPE]
         ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #MM_LDW]
         mov     w0, #MM_SIZE
@@ -558,168 +558,25 @@ args_mm:
         str     w0, [x22, #LD_TGM]
         AW_LEAVE 1
 
-// kv_ctx(x0 = OPA) -> w0 cache positions (KVSTRIDE / (head dim * 2)); dies
-// on a head dim the kernels do not take
-kv_ctx:
-        ldr     w1, [x0, #ATA_HDIM]
-        cmp     w1, #128
-        b.ne    1f
-        ldr     w2, [x0, #ATA_NH]
-        cmp     w2, #64
-        b.hi    1f
-        ldr     w2, [x0, #ATA_KVSTRIDE]
-        lsr     w0, w2, #8
-        ret
-1:      LADR    x0, s_hd
-        b       die
-
-// prompt rows, in place: q/k norm + RoPE, K and V into the cache, q back as half
-args_rope:
+// one token: silu(IN) * IN2 (GEGLU: gelu), f32, into OUT (may be IN's own row)
+args_swi1:
         AW_ENTER
-        AREC    x24, OPA_IN
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #RA_QKV]
-        ldr     w0, [x24, #AR_LD]
-        str     w0, [x23, #RA_LD]
-        ldp     x0, x1, [x19, #ATA_QNORM]
-        stp     x0, x1, [x23, #RA_QN]
-        ldp     x0, x1, [x19, #ATA_KCACHE]
-        stp     x0, x1, [x23, #RA_KC]
-        ldr     w0, [x20, #OC_SP]
-        str     w0, [x23, #RA_SP]
-        ldp     w0, w1, [x19, #ATA_NH]
-        stp     w0, w1, [x23, #RA_NH]
-        mov     x0, x19
-        bl      kv_ctx
-        str     w0, [x23, #RA_CTX]
-        ldr     w0, [x20, #OC_ROWS]
-        str     w0, [x23, #RA_B]
+        bl      args_swi_as
+        ldr     w0, [x19, #OPA_M]
+        add     w0, w0, #1023
+        lsr     w0, w0, #10
         str     w0, [x22, #LD_GX]
-        ldr     w0, [x19, #ATA_SCALE]
-        str     w0, [x23, #RA_SCALE]
-        ldr     w0, [x19, #ATA_EPS]
-        str     w0, [x23, #RA_EPS]
-        ldr     w0, [x19, #ATA_COS]
-        str     w0, [x23, #RA_THETA]
-        mov     w0, #RA_SIZE
-        str     w0, [x22, #LD_BYTES]
-        mov     w0, #128
-        str     w0, [x22, #LD_TPT]
-        AW_LEAVE 1
-
-// one token: the deferred ROPE_KV call (IN's form MROPE) and this ATTENTION
-// run as k_attn_dec, and k_attn_red when the positions span chunks
-args_attn:
-        AW_ENTER
-        stp     x25, x26, [sp, #-16]!
-        AREC    x24, OPA_IN
-        ldr     x25, [x24, #AR_OPA]             // the ROPE_KV call
-        ldr     w0, [x25, #OPA_IN]              // its q | k | v row
-        bl      ops_actrec
-        ldr     x0, [x0, #AR_OFF]
-        str     x0, [x23, #AT_Q]
-        ldr     w1, [x25, #ATA_NH]
-        add     x0, x0, x1, lsl #9              // + nh * 128 * 4
-        str     x0, [x23, #AT_K]
-        ldr     w1, [x25, #ATA_NKV]
-        add     x0, x0, x1, lsl #9
-        str     x0, [x23, #AT_V]
-        ldp     x0, x1, [x25, #ATA_QNORM]
-        stp     x0, x1, [x23, #AT_QN]
-        ldp     x0, x1, [x25, #ATA_KCACHE]
-        stp     x0, x1, [x23, #AT_KC]
-        AREC    x24, OPA_OUT
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #AT_OUT]
-        ldr     x1, [x20, #OC_SCRATCH]
-        str     x1, [x23, #AT_PART]
-        ldr     w26, [x20, #OC_SP]
-        str     w26, [x23, #AT_POS]
-        ldp     w0, w1, [x25, #ATA_NH]
-        stp     w0, w1, [x23, #AT_NH]
-        str     w0, [x22, #LD_GX]
-        mov     x0, x25
-        bl      kv_ctx
-        str     w0, [x23, #AT_CTX]
-        mov     w0, #ACHUNK
-        str     w0, [x23, #AT_CHUNK]
-        add     w26, w26, #ACHUNK
-        lsr     w26, w26, #8                    // chunks of 256 positions
-        str     w26, [x23, #AT_NCH]
-        str     w26, [x22, #LD_GY]
-        ldr     w0, [x25, #ATA_SCALE]
-        str     w0, [x23, #AT_SCALE]
-        ldr     w0, [x25, #ATA_EPS]
-        str     w0, [x23, #AT_EPS]
-        ldr     w0, [x25, #ATA_COS]
-        str     w0, [x23, #AT_THETA]
-        mov     w0, #AT_SIZE
-        str     w0, [x22, #LD_BYTES]
-        mov     w0, #128
-        str     w0, [x22, #LD_TPT]
-        cmp     w26, #1
-        b.eq    1f
-        add     x9, x22, #LD_SIZE               // merge the chunks
-        add     x10, x9, #LD_ARGS
-        mov     w0, #K_ATTN_RED
-        str     w0, [x9, #LD_KERNEL]
-        mov     w0, #RD_SIZE
-        str     w0, [x9, #LD_BYTES]
-        ldr     w0, [x25, #ATA_NH]
-        str     w0, [x9, #LD_GX]
-        str     w0, [x10, #RD_NH]
-        mov     w0, #1
-        str     w0, [x9, #LD_GY]
-        mov     w0, #128
-        str     w0, [x9, #LD_TPT]
-        str     wzr, [x9, #LD_TGM]
-        ldr     x0, [x20, #OC_SCRATCH]
-        str     x0, [x10, #RD_PART]
-        ldr     x0, [x23, #AT_OUT]
-        str     x0, [x10, #RD_OUT]
-        str     w26, [x10, #RD_NCH]
-        ldp     x25, x26, [sp], #16
-        AW_LEAVE 2
-1:      ldp     x25, x26, [sp], #16
-        AW_LEAVE 1
-
-args_fa:
-        AW_ENTER
-        AREC    x24, OPA_IN
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #FA_Q]
-        ldr     w0, [x24, #AR_LD]               // q: half rows, in halfs
-        lsl     w0, w0, #1
-        str     w0, [x23, #FA_LDQ]
-        ldp     x0, x1, [x19, #ATA_KCACHE]
-        stp     x0, x1, [x23, #FA_KC]
-        AREC    x24, OPA_OUT
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #FA_O]
-        ldr     w0, [x24, #AR_LD]
-        str     w0, [x23, #FA_LDO]
-        ldr     w0, [x20, #OC_SP]
-        str     w0, [x23, #FA_SP]
-        ldp     w0, w1, [x19, #ATA_NH]
-        stp     w0, w1, [x23, #FA_NH]
-        str     w0, [x22, #LD_GX]
-        mov     x0, x19
-        bl      kv_ctx
-        str     w0, [x23, #FA_CTX]
-        ldr     w0, [x20, #OC_ROWS]
-        str     w0, [x23, #FA_B]
-        add     w0, w0, #31
-        lsr     w0, w0, #5
-        str     w0, [x22, #LD_GY]
-        mov     w0, #FA_SIZE
-        str     w0, [x22, #LD_BYTES]
-        mov     w0, #128
+        mov     w0, #256
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
 // prompt rows: h = half(silu(IN) * IN2) into OUT (may be IN's own rows)
 args_swi:
         AW_ENTER
+        bl      args_swi_as
+        AW_LEAVE 1
+args_swi_as:                                    // (x19 .. x23 as AW_ENTER leaves them)
+        stp     x29, x30, [sp, #-16]!
         AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #SW_G]
@@ -743,7 +600,8 @@ args_swi:
         str     w0, [x22, #LD_BYTES]
         mov     w0, #1024
         str     w0, [x22, #LD_TPT]
-        AW_LEAVE 1
+        ldp     x29, x30, [sp], #16
+        ret
 
 // two launches: k_argmax1, a threadgroup per AM_SPAN logits -> (value,
 // index) pairs in the scratch; k_argmax, one threadgroup, over the pairs
@@ -824,22 +682,50 @@ args_last:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// FINITE: IN's rows (+ t when it still owes it), a threadgroup each
+args_finite:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #FI_X]
+        ldr     w0, [x24, #AR_LD]               // (the whole row: Qwen4's has several streams)
+        str     w0, [x23, #FI_N]
+        str     w0, [x23, #FI_LDX]
+        str     xzr, [x23, #FI_T]
+        stp     wzr, wzr, [x23, #FI_LDT]
+        ldr     w1, [x24, #AR_FMT]
+        cmp     w1, #FMT_MADD
+        b.ne    1f
+        ldr     w0, [x24, #AR_SRC]
+        bl      ops_actrec
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x23, #FI_T]
+        ldr     w1, [x0, #AR_LD]
+        mov     w2, #1
+        stp     w1, w2, [x23, #FI_LDT]
+1:      ldr     x0, [x20, #OC_STATE]
+        add     x0, x0, #ST_BAD
+        str     x0, [x23, #FI_S]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #FI_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
 // ---- exact mode's argument writers -------------------------------------------
-// EMBED: Q8_0 rows, or Q6_K rows widened by the integer route
+// EMBED: Q8_0 rows, or those that the CPU loaders make of the file's type
 args_xembed:
         AW_ENTER
         ldr     w0, [x19, #OPA_WT]
-        cmp     w0, #WT_Q8_0
-        b.eq    1f
-        cmp     w0, #WT_Q6_K
-        b.eq    1f
-        cmp     w0, #WT_Q4_K                    // Q4_K, Q5_K: their Q8_0 rows (float route)
-        b.eq    1f
-        cmp     w0, #WT_Q5_K
-        b.eq    1f
-        LADR    x0, s_xemb
-        bl      die
-1:      str     w0, [x23, #XE_TYPE]
+        ldr     w1, [x19, #OPA_XCV]             // a Q4_K row as it is (the program's word)
+        cmp     w0, #WT_Q4_K
+        ccmp    w1, #1, #0, eq
+        mov     w1, #0x100
+        csel    w1, w1, wzr, eq
+        orr     w0, w0, w1
+        str     w0, [x23, #XE_TYPE]
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #XE_W]
         ldr     x0, [x20, #OC_IDS]
@@ -925,6 +811,8 @@ args_xmv:
         b       args_x35ab
 2:      ldr     w9, [x0, #OPA_WT]               // (the CPU engines make 8-bit rows of the others)
         cbnz    w9, 3f
+        ldr     w9, [x0, #OPA_XCV]              // ... as here where the program says so
+        cbnz    w9, 3f
         LADR    x0, s_xf32
         b       die
 3:      AW_ENTER
@@ -945,16 +833,24 @@ args_xmv:
         cmp     w0, #WT_Q5_K
         b.ne    51f
         orr     w1, w1, #8
-51:     cmp     w0, #WT_BF16                    // BF16: its Q8_0 rows (float route, flags 16)
-        b.ne    5f
-        orr     w1, w1, #16
-5:      ldr     w0, [x19, #OPA_ADD]
+51:     cmp     w0, #31                         // a type of types_exact.h: flags 32, the type above bit 8
+        b.hs    52f
+        mov     w2, #WT_REST_LO
+        movk    w2, #WT_REST_HI, lsl #16
+        lsr     w2, w2, w0
+        tbz     w2, #0, 52f
+        lsl     w1, w0, #8
+        orr     w1, w1, #32
+52:     cmp     w0, #0                          // F32: the same (type 0)
+        mov     w2, #32
+        csel    w1, w2, w1, eq
+        ldr     w0, [x19, #OPA_ADD]
         cmp     w0, #0
         cset    w0, ne
         orr     w0, w0, w1
         str     w0, [x23, #XM_FLAGS]
         ldr     w2, [x22, #LD_KERNEL]
-        tst     w1, #28
+        tst     w1, #60
         b.eq    1f
         mov     w2, #K_XMV_Q80
 1:      ldr     w0, [x20, #OC_ROWS]
@@ -1021,9 +917,47 @@ args_xmv:
         str     w0, [x22, #LD_BYTES]
         AW_LEAVE 1
 
-// a MATMUL with F32 rows in fast mode: no kernel
-args_nof32:
-        LADR    x0, s_nof32
+// a MATMUL with F32 rows in fast mode (Qwen3.5's alpha and beta): a threadgroup per row
+args_mmf32:                                     // (the tiles where they fit)
+        ldp     w9, w10, [x0, #OPA_M]
+        orr     w9, w9, w10
+        tst     w9, #63
+        b.eq    args_mm
+args_mf32:
+        AW_ENTER
+        mov     w0, #K_MF32
+        str     w0, [x22, #LD_KERNEL]
+        ldr     w0, [x19, #OPA_ADD]
+        cbnz    w0, 9f
+        ldr     w0, [x19, #OPA_WT2]
+        ldr     w1, [x19, #OPA_M1]
+        orr     w0, w0, w1
+        cbnz    w0, 9f
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #MF_W]
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #MF_M]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MF_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #MF_LDY]
+        ldr     w0, [x19, #OPA_IN]
+        add     x1, x23, #MF_IN
+        ldr     w2, [x19, #OPA_K]
+        bl      moe_in
+        ldr     w0, [x19, #OPA_M]
+        add     w0, w0, #7
+        lsr     w0, w0, #3
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GY]
+        mov     w0, #MF_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+9:      LADR    x0, s_nof32
         b       die
 
 // Qwen3.5's alpha / beta in exact mode: a threadgroup per row, the norm of
@@ -1031,16 +965,9 @@ args_nof32:
 args_x35ab:
         AW_ENTER
         XNSRC   OPA_IN, X35B_X, X35B_G, X35B_EPS, X35B_LDX
-        ldr     w0, [x19, #OPA_WT]              // the file's F32 rows; the loader's f32 rows of Q8_0 or Q4_K
+        ldr     w0, [x19, #OPA_WT]              // the file's F32 rows, or the f32 rows that the loader makes of the others
         str     w0, [x23, #X35B_WT]
-        cbz     w0, 1f                          // WT_F32
-        cmp     w0, #WT_Q8_0
-        b.eq    1f
-        cmp     w0, #WT_Q4_K
-        b.eq    1f
-        LADR    x0, s_xab
-        bl      die
-1:      ldr     x0, [x19, #OPA_W]
+        ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #X35B_W]
         ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #X35B_LDW]
@@ -1132,6 +1059,11 @@ args_xattn:
         ldp     w0, w1, [x19, #ATA_NH]
         stp     w0, w1, [x23, #XA_NH]
         udiv    w2, w0, w1                      // G: query heads a kv head; a threadgroup
+        LADR    x3, g_m                         // (past 327,680 positions four heads' chunks have no room)
+        ldr     x3, [x3, #M_CTX]
+        mov     w4, #0x50000
+        cmp     x3, x4
+        csinc   w2, w2, wzr, ls
         mov     w3, #K_XATTN                    // takes GQ of them, 128 threads each: 4, 2
         mov     w5, #4                          // or 1, the largest dividing G (Qwen3-14B:
         tst     w2, #3                          // G = 5)
@@ -1146,6 +1078,7 @@ args_xattn:
         mov     w2, w5
         udiv    w0, w0, w2
         str     w0, [x22, #LD_GX]
+        CHUNKTG w2
 2:      lsl     w2, w2, #7
         str     w2, [x22, #LD_TPT]
         mov     x0, x19
@@ -1175,7 +1108,7 @@ args_xswiglu:
         lsl     w0, w0, #2
         str     w0, [x23, #XS_LDH]
         ldr     w0, [x19, #OPA_M]
-        mov     w1, #16384
+        mov     w1, #52416
         cmp     w0, w1
         b.ls    1f
         LADR    x0, s_xglu
@@ -1191,6 +1124,20 @@ args_xswiglu:
         AW_LEAVE 1
 
 // ---- Qwen3.5 -------------------------------------------------------------------
+.macro DLT_MANY no                              // go on in fast mode with eight rows or more, else to `no`
+        LDRG    x1, ops_mode
+        tbnz    x1, #1, \no
+        ldr     w1, [x20, #OC_ROWS]
+        cmp     w1, #8
+        b.lo    \no
+.endm
+.macro DLT_ONE no                               // go on in fast mode with one row, else to `no`
+        LDRG    x1, ops_mode
+        tbnz    x1, #1, \no
+        ldr     w1, [x20, #OC_ROWS]
+        cmp     w1, #1
+        b.ne    \no
+.endm
 // CONV_L2: the conv + SiLU (a thread per channel), then the q / k L2 norms
 args_x35conv:
         AW_ENTER
@@ -1218,6 +1165,8 @@ args_x35conv:
         str     x0, [x23, #X35C_W]
         ldr     x0, [x19, #CVA_STATE]
         str     x0, [x23, #X35C_ST]
+        LDRG    x0, g_st_to
+        str     x0, [x23, #X35C_TO]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #X35C_B]
         ldr     w1, [x19, #OPA_M]
@@ -1234,7 +1183,28 @@ args_x35conv:
         str     w1, [x23, #X35C_EPS]
         ldr     w1, [x20, #OC_SP]
         str     w1, [x23, #X35C_SP]
+        DLT_ONE 4f                              // one token in fast mode: all of it in one launch
+        mov     w1, #K_DCONV1
+        str     w1, [x22, #LD_KERNEL]
+        ldr     w1, [x23, #X35C_C]
+        lsr     w1, w1, #7
+        str     w1, [x22, #LD_GX]
         mov     w1, #X35C_SIZE
+        str     w1, [x22, #LD_BYTES]
+        mov     w1, #32
+        str     w1, [x22, #LD_TPT]
+        AW_LEAVE 1
+4:      DLT_MANY 2f
+        ldp     w2, w3, [x23, #X35C_C]          // a prompt in fast mode (delta.h): a simdgroup per (128 channels, row)
+        lsr     w2, w2, #7
+        mov     w3, #K_DCONV
+        str     w3, [x22, #LD_KERNEL]
+        str     w2, [x22, #LD_GX]
+        ldr     w3, [x20, #OC_ROWS]
+        add     w3, w3, #7
+        lsr     w3, w3, #3
+        str     w3, [x22, #LD_GY]
+2:      mov     w1, #X35C_SIZE
         str     w1, [x22, #LD_BYTES]
         mov     w1, #256
         str     w1, [x22, #LD_TPT]
@@ -1257,7 +1227,18 @@ args_x35conv:
         str     w1, [x9, #LD_BYTES]
         mov     w1, #32
         str     w1, [x9, #LD_TPT]
-        AW_LEAVE 2
+        DLT_MANY 3f                             // ... and then the state
+        mov     w1, #K_DCONVS
+        str     w1, [x9, #LD_KERNEL]
+        ldr     w1, [x23, #X35C_C]
+        add     w1, w1, #255
+        lsr     w1, w1, #8
+        str     w1, [x9, #LD_GX]
+        mov     w1, #1
+        str     w1, [x9, #LD_GY]
+        mov     w1, #256
+        str     w1, [x9, #LD_TPT]
+3:      AW_LEAVE 2
 
 // DELTA: a threadgroup per value head, a thread per value column
 args_x35delta:
@@ -1292,8 +1273,11 @@ args_x35delta:
         str     x0, [x23, #X35D_O]
         ldr     w0, [x24, #AR_LD]
         str     w0, [x23, #X35D_LDO]
+        str     xzr, [x23, #X35D_OG]
         ldr     x0, [x19, #DTA_STATE]
         str     x0, [x23, #X35D_ST]
+        LDRG    x0, g_st_to
+        str     x0, [x23, #X35D_TO]
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #X35D_ALOG]
         ldr     x0, [x19, #OPA_W2]              // (the program's w2)
@@ -1332,7 +1316,18 @@ args_x35delta:
         mov     w0, #32
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 2
-9:      AW_LEAVE 1
+9:      DLT_ONE 11f
+        mov     w0, #K_DDELTA1
+        str     w0, [x22, #LD_KERNEL]
+        AW_LEAVE 1
+11:     DLT_MANY 10f                            // a prompt in fast mode: a threadgroup per (head, 64 columns)
+        mov     w0, #K_DDELTA
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #2
+        str     w0, [x22, #LD_GY]
+        mov     w0, #64
+        str     w0, [x22, #LD_TPT]
+10:     AW_LEAVE 1
 
 // GATED_NORM: a simdgroup per (head, row)
 args_x35gn:
@@ -1507,6 +1502,8 @@ args_x35attn:
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
+        mov     w0, #1
+        CHUNKTG w0
         AW_LEAVE 1
 9:      LADR    x0, s_x35hd
         bl      die
@@ -1600,9 +1597,11 @@ args_oattn:
         str     w0, [x23, #OA_B]
         cmp     w0, #1
         b.eq    1f
-        add     w0, w0, #31
-        lsr     w0, w0, #5
+        add     w0, w0, #((1 << FA_QLOG) - 1)
+        lsr     w0, w0, #FA_QLOG
         str     w0, [x22, #LD_GY]
+        mov     w0, #FA_TPT
+        str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 1:      add     w11, w10, #1                    // the first position the token sees
         subs    w12, w11, w9
@@ -1674,6 +1673,8 @@ args_xoattn:
         str     w0, [x22, #LD_BYTES]
         mov     w0, #64
         str     w0, [x22, #LD_TPT]
+        mov     w0, #1
+        CHUNKTG w0
         AW_LEAVE 1
 
 // ADD_BIAS: a thread per value
@@ -1717,6 +1718,60 @@ args_obias:
         lsl     w0, w0, #3
         str     w0, [x20, #OC_NSSN]
 1:      AW_LEAVE 1
+
+.if STEERING
+// STEER: a threadgroup a row
+args_steer:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #ST_X]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #ST_LDX]
+        ldr     w24, [x24, #AR_SRC]
+        ldr     w1, [x19, #STA_FLAGS]
+        ldr     w0, [x19, #OPA_ADD]
+        orr     w1, w1, w0, lsl #4
+        str     w1, [x23, #ST_FLAGS]
+        ldr     w0, [x19, #OPA_IN]
+        bl      ops_actrec
+        ldr     w0, [x0, #AR_FMT]
+        cmp     w0, #FMT_MADD                   // IN still owes t
+        b.ne    1f
+        mov     w0, w24
+        bl      ops_actrec
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x23, #ST_T]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x23, #ST_LDT]
+        ldr     w1, [x23, #ST_FLAGS]
+        orr     w1, w1, #8
+        str     w1, [x23, #ST_FLAGS]
+1:      AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #ST_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #ST_LDY]
+        ldp     x0, x1, [x19, #STA_READ]
+        stp     x0, x1, [x23, #ST_R]
+        ldr     x0, [x19, #STA_COEF]
+        str     x0, [x23, #ST_C]
+        ldr     x0, [x19, #STA_SCALE]
+        str     x0, [x23, #ST_S]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #ST_K]
+        ldr     w0, [x19, #STA_N]
+        str     w0, [x23, #ST_N]
+        mov     w0, #1
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GY]
+        mov     w0, #ST_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+.endif
 
 // ---- mixture of experts ----------------------------------------------------------
 // moe_in(w0 = activation handle, x1 = a MoeIn block, w2 = K): f32 rows, half
@@ -1784,24 +1839,28 @@ args_moeroute:
         stp     w0, w1, [x23, #MR_USED]
         ldr     x0, [x19, #MOA_BIAS]
         str     x0, [x23, #MR_BR]
+        ldr     w0, [x19, #MOA_SCALE]
+        str     w0, [x23, #MR_SCALE]
         ldr     w0, [x19, #OPA_IN]
         add     x1, x23, #MR_IN
         ldr     w2, [x19, #OPA_K]
         cmp     w2, #4096
         b.hi    8f
         bl      moe_in
-        str     xzr, [x23, #MR_XH]              // gpt-oss, one token: the router leaves x (a deferred
+        str     xzr, [x23, #MR_XH]              // one token: the router leaves x (a deferred
         ldr     w0, [x23, #(MR_IN + MI_MODE)]   // norm) as half values in the activation's own row,
         cmp     w0, #2                          // and the experts read that
+        b.eq    20f
+        ldr     w0, [x20, #OC_ROWS]             // (one row as it is: read where it lies)
+        cmp     w0, #1
         b.ne    2f
-        ldr     x0, [x23, #MR_BR]
-        cbz     x0, 2f
-        AREC    x24, OPA_IN
+        b       22f
+20:     AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MR_XH]
         mov     w0, #FMT_MH
         str     w0, [x24, #AR_FMT]
-        ldp     w0, w1, [x23, #MR_E]            // experts, taken
+22:     ldp     w0, w1, [x23, #MR_E]            // experts, taken
         cmp     w1, #16
         b.hi    2f
         ldr     x1, [x20, #OC_SCRATCH]
@@ -1839,17 +1898,87 @@ args_moeroute:
         str     w0, [x22, #LD_BYTES]
         mov     w0, #1024
         str     w0, [x22, #LD_TPT]
-        ldr     w0, [x23, #(MR_IN + MI_MODE)]
-        cmp     w0, #1
-        b.ne    1f
+        ldr     w3, [x23, #(MR_IN + MI_MODE)]   // 0: f32 rows, 1: half
+        cmp     w3, #1
+        b.hi    1f
         ldp     w0, w1, [x23, #MR_B]            // rows, experts
-        cmp     w1, #64
-        b.hi    1f
+        ldr     w4, [x23, #MR_FLAGS]            // (sigmoids: ke_topk's alone)
+        and     w4, w4, #MOF_SIGMOID
         cmp     w0, #8
-        b.lo    1f
-        ldr     w1, [x23, #MR_USED]
-        cmp     w1, #16
+        ccmp    w4, #0, #0, lo
+        b.eq    1f
+        ldr     w2, [x23, #MR_USED]
+        cmp     w2, #16
         b.hi    1f
+        ldr     w2, [x19, #OPA_K]               // (they read a row 64 values at a time)
+        tst     w2, #63
+        b.ne    1f
+        cbnz    w4, 13f
+        cmp     w1, #64
+        ccmp    w3, #1, #0, ls
+        b.eq    11f
+13:     cmp     w1, #256
+        b.hi    1f
+        add     x9, x22, #LD_SIZE               // up to 256 experts: the logits, then the choice (moe.h)
+        add     x10, x9, #LD_ARGS
+        ldr     x1, [x20, #OC_SCRATCH]
+        str     x1, [x23, #MR_LG]
+        mov     x11, #0
+12:     ldr     x12, [x23, x11]
+        str     x12, [x10, x11]
+        add     x11, x11, #8
+        cmp     x11, #MR_SIZE
+        b.lo    12b
+        mov     w0, #K_ETOPK
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        mov     w0, #MR_SIZE
+        str     w0, [x9, #LD_BYTES]
+        ldr     w0, [x20, #OC_ROWS]
+        add     w0, w0, #3
+        lsr     w0, w0, #2
+        str     w0, [x9, #LD_GX]
+        mov     w0, #1
+        str     w0, [x9, #LD_GY]
+        mov     w0, #128
+        str     w0, [x9, #LD_TPT]
+        mov     w0, #K_MM_F32
+        mov     w1, #K_MMF_F32
+        cmp     w3, #0
+        csel    w0, w1, w0, eq
+        str     w0, [x22, #LD_KERNEL]
+        ldr     x5, [x10, #(MR_IN + MI_X)]      // k_mm's arguments
+        ldr     w6, [x10, #(MR_IN + MI_LD)]
+        ldr     x7, [x10, #MR_WR]
+        ldr     w4, [x10, #MR_E]
+        ldr     w2, [x10, #(MR_IN + MI_K)]
+        stp     xzr, xzr, [x23, #MM_FLAGS]
+        stp     xzr, xzr, [x23, #(MM_FLAGS + 16)]
+        str     xzr, [x23, #(MM_FLAGS + 32)]
+        stp     x7, x5, [x23, #MM_W]
+        ldr     x1, [x20, #OC_SCRATCH]
+        str     x1, [x23, #MM_Y]
+        stp     w4, w2, [x23, #MM_M]
+        lsl     w2, w2, #2
+        ldr     w0, [x20, #OC_ROWS]
+        stp     w2, w0, [x23, #MM_LDW]
+        stp     w6, w4, [x23, #MM_LDX]
+        mov     w1, #0x7fffffff
+        stp     w1, w1, [x23, #MM_B1]
+        add     w0, w0, #127
+        lsr     w0, w0, #7
+        str     w0, [x22, #LD_GX]
+        add     w0, w4, #63
+        lsr     w0, w0, #6
+        str     w0, [x22, #LD_GY]
+        mov     w0, #MM_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        mov     w0, #(64 * 64 * 2)
+        str     w0, [x22, #LD_TGM]
+        AW_LEAVE 2
+11:
         add     w0, w0, #31
         lsr     w0, w0, #5
         str     w0, [x22, #LD_GX]
@@ -1857,13 +1986,51 @@ args_moeroute:
         str     w0, [x22, #LD_KERNEL]
         mov     w0, #128
         str     w0, [x22, #LD_TPT]
-1:      AW_LEAVE 1
+        AW_LEAVE 1
+1:      ldr     w4, [x23, #MR_FLAGS]
+        tbnz    w4, #1, 8f                      // MOF_SIGMOID
+        AW_LEAVE 1
 8:      LADR    x0, s_moe
         bl      die
 
 // MOE_GLU: the experts' gate | up (a simdgroup per (row, b, j)), then down
 // (a simdgroup per (output row, b), the k experts in order)
 args_moeglu:
+        ldr     w9, [x1, #OC_ROWS]              // one row whose norm waits: that first, then the experts read its half row
+        cmp     w9, #1
+        b.ne    moeglu_1
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        str     x23, [sp, #48]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        ldr     w0, [x19, #OPA_IN]
+        bl      ops_actrec
+        ldr     w1, [x0, #AR_FMT]
+        mov     x3, x22
+        mov     w23, #0
+        cmp     w1, #FMT_MNORM
+        b.ne    1f
+        bl      norm_first
+        mov     w1, #FMT_MH
+        str     w1, [x23, #AR_FMT]
+        add     x3, x22, #LD_SIZE
+        mov     w23, #1
+1:      mov     x0, x19
+        mov     x1, x20
+        mov     x2, x21
+        bl      moeglu_1
+        add     x0, x0, x23
+        ldr     x23, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+moeglu_1:
         AW_ENTER
         str     wzr, [x20, #OC_NSSN]
         str     xzr, [x23, #MG_SSQ]
@@ -1933,6 +2100,17 @@ args_moeglu:
         ldr     w1, [x19, #OPA_K]
         mul     x0, x0, x1
         str     x0, [x23, #MG_SD]
+        ldr     x0, [x19, #MOA_DS]              // each expert's scale
+        str     x0, [x23, #MG_DS]
+        ldr     w0, [x19, #MOA_FLAGS]           // gate and up in one matrix: up's rows after the gate's
+        tbz     w0, #2, 77f
+        ldr     x0, [x23, #MG_SGU]
+        ldr     x1, [x23, #MG_WG]
+        add     x1, x1, x0
+        str     x1, [x23, #MG_WU]
+        lsl     x0, x0, #1
+        str     x0, [x23, #MG_SGU]
+77:
         ldr     w0, [x19, #OPA_IN]
         add     x1, x23, #MG_IN
         ldr     w2, [x19, #OPA_K]
@@ -1970,23 +2148,52 @@ args_moeglu:
         str     w0, [x9, #LD_BYTES]
         mov     w0, #256
         str     w0, [x9, #LD_TPT]
-        ldr     w0, [x19, #OPA_WT]              // MXFP4 rows: kernels of their own, 2 simdgroups of 4 rows
-        ldr     w1, [x19, #OPA_WT2]
-        mov     w2, #WT_MXFP4
-        cmp     w0, w2
-        ccmp    w1, w2, #0, eq
+        ldr     w2, [x23, #(MG_IN + MI_MODE)]   // half rows of x: moe.h's
+        cmp     w2, #1
         b.ne    2f
-        mov     w0, #K_OGU
+        ldr     w0, [x19, #OPA_WT]
+        bl      mx_tix
+        mov     w1, #K_EGU
+        mov     w2, #K_EGU_REST
+        mov     w3, #K_EGU_MX
+        bl      ke_of
         str     w0, [x22, #LD_KERNEL]
-        mov     w0, #K_ODOWN
+        ldr     w0, [x19, #OPA_WT2]
+        bl      mx_tix
+        mov     w1, #K_EDOWN
+        mov     w2, #K_EDN_REST
+        mov     w3, #K_EDN_MX
+        bl      ke_of
+        ldr     w1, [x19, #OPA_WT2]
+        cmp     w1, #WT_Q5_0
+        mov     w2, #K_EDN_Q50
+        csel    w0, w2, w0, eq
+        cmp     w1, #WT_Q5_1
+        mov     w2, #K_EDN_Q51
+        csel    w0, w2, w0, eq
+        add     x9, x22, #LD_SIZE
         str     w0, [x9, #LD_KERNEL]
-        mov     w0, #64
-        str     w0, [x22, #LD_TPT]
-        ldr     w0, [x19, #OPA_K]               // down: four rows a threadgroup, a simdgroup a slot (up to 8)
+        ldr     w0, [x19, #OPA_M]               // both: four rows a threadgroup
+        add     w0, w0, #3
+        lsr     w0, w0, #2
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #OPA_K]
         add     w0, w0, #3
         lsr     w0, w0, #2
         str     w0, [x9, #LD_GX]
-        ldr     w0, [x19, #MOA_USED]
+        ldr     w0, [x19, #OPA_K]               // gate | up: two simdgroups
+        cmp     w0, #512
+        mov     w0, #64
+        mov     w1, #32
+        csel    w0, w0, w1, hs
+        str     w0, [x22, #LD_TPT]
+        ldr     w0, [x19, #MOA_USED]            // down: a simdgroup a slot, up to 8; 4 slots: two each, as wide rows allow
+        ldr     w1, [x19, #OPA_M]
+        lsr     w1, w1, #8
+        cmp     w0, #4
+        ccmp    w1, #2, #0, ls
+        lsl     w2, w0, #1
+        csel    w0, w2, w0, hs
         cmp     w0, #8
         mov     w1, #8
         csel    w0, w0, w1, lo
@@ -2043,12 +2250,15 @@ moeglu_x:
         str     w0, [x23, #MX_B]
         ldr     w1, [x19, #MOA_USED]
         str     w1, [x23, #MX_USED]
-        mul     w2, w0, w1                      // entries (at most 4096)
+        mul     w2, w0, w1                      // entries: at most 4096 with more than 256 experts
+        ldr     w3, [x19, #MOA_NEXP]
+        cmp     w3, #256
+        b.ls    76f
         cmp     w2, #4096
         b.hi    8f
-        ldr     w3, [x19, #MOA_NEXP]
         cmp     w3, #512
         b.hi    8f
+76:
         str     w3, [x23, #MX_E]
         add     w2, w2, #(MX_NT - 1)            // tiles: at most entries / MX_NT + experts
         lsr     w2, w2, #MX_NTL
@@ -2074,6 +2284,17 @@ moeglu_x:
         ldr     w1, [x19, #OPA_K]
         mul     x0, x0, x1
         str     x0, [x23, #MX_SD]
+        ldr     x0, [x19, #MOA_DS]              // each expert's scale
+        str     x0, [x23, #MX_DS]
+        ldr     w0, [x19, #MOA_FLAGS]           // gate and up in one matrix: up's rows after the gate's
+        tbz     w0, #2, 77f
+        ldr     x0, [x23, #MX_SGU]
+        ldr     x1, [x23, #MX_WG]
+        add     x1, x1, x0
+        str     x1, [x23, #MX_WU]
+        lsl     x0, x0, #1
+        str     x0, [x23, #MX_SGU]
+77:
         ldr     w0, [x19, #OPA_IN]
         add     x1, x23, #MX_IN
         ldr     w2, [x19, #OPA_K]
@@ -2114,6 +2335,14 @@ moeglu_x:
         str     w0, [x22, #LD_TPT]
         mov     w0, #MX_SIZE
         str     w0, [x22, #LD_BYTES]
+        ldr     w0, [x23, #MX_E]                // up to 256 experts: moe.h's
+        cmp     w0, #256
+        b.hi    7f
+        mov     w0, #K_EMAP
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #1024
+        str     w0, [x22, #LD_TPT]
+7:
         // 1: the entries' input rows in the map's order, a threadgroup per entry
         add     x9, x22, #LD_SIZE
         mov     w0, #K_MOE_GATH
@@ -2181,6 +2410,14 @@ moeglu_x:
         bl      die
 
 // mx_tix(w0 = weight type) -> w0 0 q4k, 1 q5k, 2 q6k, 3 q80, MXFP4's place past them; dies on others; leaf
+// ke_of(w0 = mx_tix's index, w1 = moe.h's first kernel, w2 = its one for types.h's types, w3 = MXFP4's) -> w0 the kernel; leaf
+ke_of:
+        add     w4, w0, w1
+        cmp     w0, #3
+        csel    w4, w4, w3, ls
+        cmp     w0, #(K_MGU_REST - K_MOE_MGU)
+        csel    w0, w2, w4, eq
+        ret
 mx_tix:
         cmp     w0, #WT_Q4_K
         b.ne    1f
@@ -2202,7 +2439,15 @@ mx_tix:
         b.ne    5f
         mov     w0, #(K_MOE_MGU_MX - K_MOE_MGU)
         ret
-5:      LADR    x0, s_moet
+5:      mov     w3, #WT_REST_LO
+        movk    w3, #WT_REST_HI, lsl #16
+        cmp     w0, #31
+        b.hs    6f
+        lsr     w3, w3, w0
+        tbz     w3, #0, 6f
+        mov     w0, #(K_MGU_REST - K_MOE_MGU)
+        ret
+6:      LADR    x0, s_moet
         b       die
 
 // GATE_ADD: a threadgroup per row
@@ -2219,6 +2464,8 @@ args_gateadd:
         ldr     w0, [x24, #AR_LD]
         str     w0, [x23, #GA_LDY]
         str     xzr, [x23, #GA_R]
+        str     xzr, [x23, #GA_XN]
+        str     xzr, [x23, #GA_NW]
         ldr     w0, [x19, #OPA_A3]
         cmn     w0, #1
         b.eq    1f
@@ -2238,7 +2485,17 @@ args_gateadd:
         add     x1, x23, #GA_IN
         ldr     w2, [x19, #OPA_K]
         bl      moe_in
-        mov     w0, #GA_SIZE
+        str     xzr, [x23, #GA_SSQ]             // one row: the sums of squares that the norm after it wants
+        str     wzr, [x20, #OC_NSSN]
+        ldr     w0, [x20, #OC_ROWS]
+        cmp     w0, #1
+        b.ne    2f
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_SSQ]
+        str     x0, [x23, #GA_SSQ]
+        mov     w0, #8
+        str     w0, [x20, #OC_NSSN]
+2:      mov     w0, #GA_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
@@ -2262,6 +2519,10 @@ args_xmroute:
         cmp     w0, #16
         b.hi    8f
         str     w0, [x23, #XMR_USED]
+        ldr     w0, [x19, #MOA_FLAGS]
+        str     w0, [x23, #XMR_FLAGS]
+        ldr     w0, [x19, #MOA_SCALE]
+        str     w0, [x23, #XMR_SCALE]
         ldr     x0, [x19, #MOA_BIAS]
         str     x0, [x23, #XMR_BR]
         AREC    x24, OPA_OUT
@@ -2330,8 +2591,11 @@ args_xmglu:
         str     w0, [x23, #XME_M]
         ldr     w1, [x19, #OPA_K]
         str     w1, [x23, #XME_K]
-        ldr     w2, [x19, #MOA_USED]            // A4 holds the routes' gate | up, then their down rows
+        ldr     w2, [x19, #MOA_USED]            // A4 holds the routes' gate | up (or up alone), then their down rows
+        ldr     w4, [x19, #MOA_ACT]
         lsl     w3, w0, #1
+        cmp     w4, #3
+        csel    w3, w0, w3, eq
         cmp     w3, w1
         csel    w3, w3, w1, hi
         mul     w3, w3, w2
@@ -2361,6 +2625,22 @@ args_xmglu:
         ldr     w1, [x19, #OPA_M]
         bl      rowbytes
         str     w0, [x23, #XME_LDD]
+        ldr     x0, [x19, #MOA_DS]
+        str     x0, [x23, #XME_DS]
+        str     wzr, [x23, #XME_PK]
+        ldr     w0, [x19, #MOA_FLAGS]           // gate and up in one matrix
+        tbz     w0, #2, 77f
+        mov     w0, #1
+        str     w0, [x23, #XME_PK]
+        ldr     w0, [x23, #XME_TG]
+        str     w0, [x23, #XME_TU]
+        ldr     w0, [x23, #XME_LDG]
+        str     w0, [x23, #XME_LDU]
+        ldr     w1, [x23, #XME_M]
+        ldr     x2, [x23, #XME_WG]
+        umaddl  x2, w0, w1, x2
+        str     x2, [x23, #XME_WU]
+77:
         mov     x9, #1                          // the same arguments in descriptors 1 .. 3
 2:      mov     x10, #LD_SIZE
         mul     x10, x10, x9
@@ -2727,6 +3007,21 @@ args_hcmix:
         lsr     w0, w0, #8
         str     w0, [x22, #LD_GX]
         ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GY]
+        AW_LEAVE 1
+
+// HC_CAT: a threadgroup per (row, stream)
+args_hccat:
+        AW_ENTER
+        HC_IO   OPA_IN, OPA_OUT
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #HC_Z]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #HC_LDZ]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #HCA_HC]
         str     w0, [x22, #LD_GY]
         AW_LEAVE 1
 
@@ -3103,10 +3398,9 @@ s_moex:   .asciz "mixture of experts, grouped: more than 4096 entries or 512 exp
 s_moet:   .asciz "mixture of experts, grouped: expert weights not Q4_K, Q5_K, Q6_K, Q8_0 or MXFP4"
 s_ohd:    .asciz "gpt-oss: attention shape not supported (needs head dim 64, at most 64 query heads)"
 s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
-s_xab:    .asciz "exact mode: Qwen3.5's alpha / beta must be F32, Q8_0 or Q4_K"
 s_xf32:   .asciz "exact mode: no kernels for the type of a matrix: F32"
-s_nof32:  .asciz "fast mode: no kernels for the type of a matrix: F32 (exact mode reads Qwen3.5's ssm_alpha and ssm_beta in F32)"
-s_xemb:   .asciz "exact mode: the embedding must be Q8_0, Q6_K, Q5_K or Q4_K"
+s_nof32:  .asciz "fast mode: a matrix of F32 rows that adds to its output, or beside another one, is not supported"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
-s_xglu:   .asciz "exact mode: feed-forward width above 16384"
+s_xglu:   .asciz "exact mode: feed-forward width above 52416"
+s_mm64:   .asciz "fast mode: matrix rows that are no multiple of 64 values are not supported: use --exact"
 s_hd:     .asciz "attention shape not supported (head dim 128, at most 64 query heads)"

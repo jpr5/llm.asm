@@ -3,6 +3,8 @@
 ; Pure x86-64 NASM assembly (zero libc, zero external dependencies)
 ; ============================================================================
 
+%include "modules.inc"
+
 ; --- Linux x86-64 syscall numbers ---
 %define SYS_read            0
 %define SYS_write           1
@@ -22,6 +24,7 @@
 %define SYS_clock_gettime   228
 %define SYS_exit_group      231
 %define SYS_openat          257
+%define SYS_getcpu          309
 
 ; --- the loader's platform (gguf.asm ld_*; as aarch64/constants.inc) ---
 %define LD_OPS_READ         0           ; int64 read(rdi offset, rsi length, rdx dst): 0, or nonzero
@@ -39,8 +42,11 @@
 %define PROT_RW             3           ; PROT_READ | PROT_WRITE
 %define MAP_PRIVATE         2
 %define MAP_PRIV_ANON       0x22        ; MAP_PRIVATE | MAP_ANONYMOUS
+%define MADV_RANDOM         1
 %define MADV_DONTNEED       4
+%define MADV_RANDOM         1
 %define MADV_HUGEPAGE       14
+%define MADV_NOHUGEPAGE     15
 %define POSIX_FADV_WILLNEED 3
 %define CLOCK_MONOTONIC     1
 
@@ -83,6 +89,49 @@
 %else
 %define Q4_ON               0
 %endif
+; --split (split.inc): with the module, in the builds that have exact mode
+%define SP_MAX          8               ; machines
+%define SP_ALIGN        64              ; rows: a multiple of every kernel's row groups
+%define SP_MIN          (SP_MAX * SP_ALIGN)     ; fewer rows: every machine computes them all; from here on each has some
+; SP_FIRST n: rax = machine, rcx = rows of a product (SP_MIN or more), n = machines -> rax = the machine's first row.
+; Clobbers rdx. The one rule for the products (split.inc) and for what is loaded (gguf.asm)
+%macro SP_FIRST 1
+    cmp     rax, %1
+    jae     %%all
+    imul    rax, rcx
+    xor     edx, edx
+    div     qword %1
+    and     rax, -SP_ALIGN
+    jmp     %%done
+%%all:
+    mov     rax, rcx
+%%done:
+%endmacro
+%define SP_HELLO        96              ; the greeting's bytes (split_open.asm)
+%define SP_KEY_MIN      32              ; --split-secret's file
+%define SP_KEY_MAX      4096
+; SP_CALL fn: one of split.inc's sp_agree, sp_least, sp_fed, sp_fed_rows, sp_fed1, sp_report, where the model is split. An image without them doesn't go there
+%macro SP_CALL 1
+    cmp     qword [rel sp_n], 0
+    je      %%whole
+    call    %1
+%%whole:
+%endmacro
+%define SPLIT SPLITTING
+%ifdef BARE_METAL
+%define SPLIT 0
+%endif
+%ifdef FAST_Q8
+%if FAST_Q8 == 0
+%define SPLIT 0
+%endif
+%endif
+%ifdef AVX1
+%if AVX1
+%define SPLIT 0
+%endif
+%endif
+
 ; No Q4 kernels in an SSE2=1 build; AVX1=1 has Q4_0 only (model_init refuses Q4_K)
 %ifdef SSE2
 %if SSE2
@@ -184,6 +233,8 @@
 %define DESC_OFFS           8
 %define LAYER_TYPE_FULL_ATTN 0          ; Qwen3 full attention (only type the kernel runs)
 %define LAYER_TYPE_LINEAR_ATTN 1        ; Qwen3.5 gated DeltaNet
+; what the loader (gguf.asm) and the check of a model (transformer.asm) say of the same fault
+%define E_ALLLIN "error: a model whose layers are all Gated DeltaNet does not run (it needs one with full attention)"
 ; Slot i lives at DESC_OFFS + 8*i. Common: 0 in_norm, 1 post_norm, 2 W_proj (full: q|k|v rows),
 ; 3 W_out, 4 W_gateup (gate rows then up rows), 5 W_down. Full-attn only: 6 q_norm, 7 k_norm.
 %define DSLOT_IN_NORM       (DESC_OFFS + 0*8)
@@ -205,7 +256,7 @@
 ; W_proj runs of one type that follow each other are one matrix: the first is
 ; slot 2 (LT_PROJM rows, 0: all), each further one a piece for its rows of the
 ; projection buffer.
-%define LT_SZ               64
+%define LT_SZ               72
 %define LT_PROJM            0           ; u32
 %define LT_WT               4           ; u8 per slot 2..5: 0 Q8_0, 1 Q4_0, 2 Q4_K
 %define LT_NPC              8           ; u32 pieces
@@ -215,6 +266,10 @@
 %define PC_ROW              8           ;   u32 first row in the projection buffer
 %define PC_M                12          ;   u32 rows
 %define LT_PC_MAX           3
+; Slot 4, gate | up, where the two have different types: up's rows are a matrix of their own behind gate's
+%define LT_UPB              64          ; u32: bytes from gate's rows to up's, 0: one matrix
+%define LT_UPWT             68          ; u8: up's type (LT_WT: gate's)
+%define LT_NXWT             69          ; u8: the guessing layer's: nextn.eh_proj's type (mtp.inc)
 
 %endif
 ; --- Tokenizer Section Header Offsets (relative to base + off_tokenizer) ---
@@ -258,6 +313,8 @@
 %ifndef ARCH_GG
 %define ARCH_GG             0
 %endif
+%define LR_ON               ARCH_GG     ; longrope.inc
+%define LR_CACHES           32          ; ... the caches that it knows apart: keep_many.inc's, and one
 ; Granite 4.0-H / Nemotron-H Mamba-2 layers (granite.inc), Gemma 4 (gemma.inc) and
 ; gpt-oss (gptoss.inc): the default Linux build, AVX2 + FMA + F16C, FAST_Q8=1
 %if ARCH_GG
@@ -277,6 +334,13 @@
 %endif
 %ifndef GM_ON
 %define GM_ON               0
+%endif
+; the model's own guessing layer (mtp.inc): read by the loader of the Qwen3.5 build, and of the one with Nemotron's experts
+%ifdef QWEN35
+%define MTP_ON              1
+%else
+%define MTP_ON              GH_ON
+%define mtp_use             mtp_use_m2          ; (main.asm gr_room .. gr_follow: a name of its own)
 %endif
 ; the experts' Q8_0 and Q4_K rows in groups of 16 (gguf.asm ET_Q8G, ET_Q4G, matmul_q40.inc,
 ; matmul_q4g.inc): that build and the Qwen3.5 one for Linux (moe.inc)
@@ -342,8 +406,14 @@
 %define GMF_MOE             8           ; experts beside the dense feed-forward
 %define GMF_V               2           ; attn_v present (else v is the raw k projection)
 %define GMF_GATE            16          ; attn_gate rows after v's (Muse Glimmer: g_mu_on)
-%define TPL_MUSE            21          ; Muse Glimmer's chat template (arch.asm arch_tpls)
+%define TPL_GEMMA4          11          ; the chat templates by their names (arch.asm arch_tpls, server/archtmpl.go): Gemma 4's
+%define TPL_GEMMA4N         12          ; Gemma 4 E's
+%define TPL_QWEN4           18
+%define TPL_MUSE            21          ; Muse Glimmer's
+%define TPL_OSS             13          ; gpt-oss's (harmony)
 %define TPL_INK             22          ; Inkling 2's
+%define TPL_DS              26          ; DeepSeek V4.1's
+%define TPL_LAST            26          ; the last one there
 ; gpt-oss layers (gptoss.inc g_go_lt, filled by gguf.asm gg_walk_go / gg_publish):
 ; addresses of the layer's tensors, then flags and weight types
 %define GO_AN               0           ; attn_norm [dim]
@@ -431,7 +501,12 @@
 %define GHL_EUP             88          ; expert-major) and down rows (E x dim rows of F)
 %define GHL_EDN             96
 %define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm), 2 (both) Q4_0, 3 Q5_0, 4 Q8_0 rows in groups (matmul_q40.inc)
-%define GHL_SZ              112
+%define GHL_NXEN            112         ; the guessing layer's (mtp.inc), in its row behind the trunk's: enorm, hnorm, shared_head_norm [dim],
+%define GHL_NXHN            120         ; eh_proj rows [dim, 2 * dim]
+%define GHL_NXSN            128
+%define GHL_NXP             136
+%define GHL_NXWT            144         ; u8 eh_proj's engine type
+%define GHL_SZ              152
 %define NME_MAX_E           512         ; limits of nemoe.inc (aarch64/gguf.s refuses the same)
 %define NME_MAX_K           16
 %define NME_MAX_F           2048
@@ -441,6 +516,10 @@
 %define Q40S_XS             0           ; f32 per block of 32: its scale
 %define Q40S_SUM            1024        ; i32 per block: -8 * the sum of its codes
 %define Q40S_X              2048        ; the codes
+%define Q40S_MAX_K          8192        ; the longest row whose scales and sums have room there: longer ones stay out of groups
+%if Q40S_SUM - Q40S_XS < Q40S_MAX_K / 32 * 4 || Q40S_X - Q40S_SUM < Q40S_MAX_K / 32 * 4
+%error "an activation slot's fields overlap"
+%endif
 %define LAYER_TYPE_MAMBA2   2           ; GHL_TYPE of a Mamba-2 layer (aarch64/constants.inc's number)
 
 %define GMP_NQ 1                        ; gm_phase steps (gemma.inc)
@@ -466,9 +545,9 @@
 %define SPM_TXT             16          ;   and the texts
 %define SPM_KEY             24          ; u32[vocab] scores as unsigned keys: a higher score, a larger key
 %define SPM_HASH            32          ; u32[2^TOK_WHOLE_BITS] token text -> 1 + id (FNV-1a, the later id wins)
-%define SPM_SYM             40          ; scratch (tok_spm): SPM_MAX_SYM symbols {u32 off, n; i32 prev, next}
-%define SPM_HEAP            48          ;   3 * SPM_MAX_SYM pairs {u64 key, u32 right, u32 size}
-%define SPM_BUF             56          ;   the text, U+2581 for each space: 3 * SPM_MAX_SYM bytes
+%define SPM_SYM             40          ; scratch (tok_spm, tok_room_at), for texts of n bytes: n + 8 symbols {u32 off, n; i32 prev, next}
+%define SPM_HEAP            48          ;   3 * (n + 8) pairs {u64 key, u32 right, u32 size}
+%define SPM_BUF             56          ;   the text, U+2581 for each space: 3 * (n + 8) bytes
 %define SPM_BOS             64          ; 1 + BOS id when add_bos_token (default yes), 0: none
 %define SPM_PFX             72          ; add_space_prefix (default yes)
 %define SPM_STRIP           80          ; tok_write_stdout drops a leading space of the next piece
@@ -479,8 +558,6 @@
 %define SPM_HBITS_BIG       21          ; a vocabulary of 2^(TOK_WHOLE_BITS - 1) tokens or more
 %define SPM_RBITS           20          ; slots of SPM_RANK: 2^20 (at most 3/4 of them in use)
 %define SPM_RSLOTS          (1 << SPM_RBITS)
-%define SPM_MAX_IN          32768       ; bytes of text tok_spm reads in one call (the rest is refused)
-%define SPM_MAX_SYM         (SPM_MAX_IN + 8)
 
 %define TOK_HEADER_BYTES    64          ; tokenizer section header
 %define TOK_B2T_BYTES       1024        ; uint32 byte_to_tok[256]
@@ -489,12 +566,14 @@
 ; --- Limits ---
 %define MAX_THREADS         64
 %define WORKER_STACK_SIZE   262144      ; q4ke_batch_range: 22 KB frame + 64 KB header table
+%macro LM_NOTE 1+
+%endmacro
+%macro LM_NUM 2
+%define %1 %2
+%endmacro
+%include "limits.inc"
 %define MAX_PROMPT_TOKENS   8192
 %define MAX_GEN_TOKENS      8192
-; BPE starts with one token per byte: a piece of text longer than the room for
-; its tokens is merged in a buffer of this many slots (tokenizer.asm), as many
-; as the longest argument Linux passes (MAX_ARG_STRLEN, 128 KiB with its NUL)
-%define TOK_WORK_SLOTS      131072
 %define TOK_TOO_LONG        -1          ; tok_encode_bpe: the tokens do not fit
 
 ; --- Runtime Context Struct (g_ctx, CTX_SIZE bytes in .bss) ---
@@ -576,7 +655,9 @@
 %define CTX_GATE_DIM        480         ; q_dim when ATTN_OUT_GATE else 0
 %define CTX_SAMPLE_N        488         ; argmax/sampling limit
 %define CTX_DN_ZERO_BYTES   496         ; DN_STATE + DN_CONV bytes
-%define CTX_TAP_FN          504         ; 0 or tap_emit(layer=rdi, pos=rsi, vec=rdx, n=rcx, token=r8)
+%ifdef BARE_METAL
+%define CTX_TAP_FN          504         ; 0 or tap_emit(layer=rdi, pos=rsi, vec=rdx, n=rcx, token=r8): the learning system's
+%endif
 %define CTX_TOK_IM_START    512
 %define CTX_TOK_IM_END      520
 %define CTX_TOK_THINK_START 528
@@ -637,6 +718,24 @@
 %define CTX_GA_LEFT         (CTX_SIZE + 8)  ; ptr: chunks left per head, one 64-byte line each
 %define CTX_GA_SIZE         (CTX_SIZE + 64)
 
+; attention by whole key heads (att_heads.inc): the job (gah_job), beside g_ctx's shape
+%define GAHJ_STRIP      0                       ; the layer's offset in a KV block
+%define GAHJ_SC         8                       ; scale | queries of a key head << 32
+%define GAHJ_Q          16                      ; token 0's queries, from one token's to the next one's
+%define GAHJ_QS         24
+%define GAHJ_OUT        32                      ; its output, and the same
+%define GAHJ_OS         40
+%define GAHJ_N          48                      ; tokens
+%define GAHJ_WIN        56                      ; a sliding window's cells, 0: none
+%define GAHJ_CELLS      64                      ; a list of lists of cells (u32, ascending), 0: none
+; (set by gah_run)
+%define GAHJ_T0         72                      ; the first token of this round, its tokens
+%define GAHJ_NT         80
+%define GAHJ_C0         88                      ; the first chunk that one of them attends, their number
+%define GAHJ_CN         96
+%define GAHJ_UN         104                     ; units of a key head
+%define GAHJ_SIZE       112
+
 ; --- Batched prefill ---
 %define TP_CHUNK_BYTES      262144      ; 02-baremetal-os smp.asm: max weight bytes of one pool chunk (L2-resident)
 %define TP_JOB_FN           -2          ; 02-baremetal-os smp.asm: tp_K of a tp_run job (threads.asm keeps its own)
@@ -656,6 +755,11 @@
 ; K above this (q8v_quant then fills the AMX tables).
 %ifndef Q8F_AMX_MIN_K
 %define Q8F_AMX_MIN_K       0
+%endif
+; A tile's time goes by its 16 rows, whatever number of tokens there is: so few of them (a guess, a prompt's end) are faster on the
+; VNNI kernel, and it gives the same bytes
+%ifndef Q8F_AMX_FEW
+%define Q8F_AMX_FEW         4
 %endif
 %define Q8B_XQ_STRIDE       (PREFILL_MAX_K + 64)
 %define Q8B_XS_STRIDE       ((PREFILL_MAX_K / 32) * 4 + 64)
@@ -702,7 +806,7 @@
 ; fills it, q4_lt [MODEL_MAX_LAYERS][Q4L_STRIDE]) and the file's own keys
 ; (g_q4k, u64 each): aarch64/constants.inc's. Pointers are absolute; weight
 ; types as q35_lt's (0 Q8_0, 2 Q4_K).
-%define Q4L_STRIDE          160
+%define Q4L_STRIDE          176
 %define Q4L_HCAN            0           ; hc_attn_norm f32 [hc * dim]
 %define Q4L_HCAD            8           ;   down_inject rows [lr + hc][hc * dim]
 %define Q4L_HCAU            16          ;   up rows [hc * dim][lr]
@@ -718,7 +822,7 @@
 %define Q4L_PNK             96          ;   ple_norm_key, ple_norm_query, ple_norm_conv f32 [hc * dim]
 %define Q4L_PNQ             104
 %define Q4L_PNC             112
-%define Q4L_PCONV           120         ;   ple_conv1d as in the file: f16 [hc * dim][taps]
+%define Q4L_PCONV           120         ;   ple_conv1d, widened by the loader: f32 [hc * dim][taps]
 %define Q4L_WT_HCAD         128         ; bytes: weight types of HCAD, HCAU, HCFD, HCFU, IQ, IK, PKEY, PVAL
 %define Q4L_WT_HCAU         129
 %define Q4L_WT_HCFD         130
@@ -729,6 +833,12 @@
 %define Q4L_WT_PVAL         135
 %define Q4L_QSA             136         ; byte: 1 an attention layer with the indexer
 %define Q4L_PLE             137         ; byte: 1 the PLE layer
+%define Q4L_WT_NXMD         138         ; bytes: weight types of NXMD, NXMU
+%define Q4L_WT_NXMU         139
+%define Q4L_NXHN            144         ; the guessing layer: nextn.hnorm f32 [hc * dim]
+%define Q4L_NXMN            152         ;   its mixer: nextn.hc_head_norm f32 [hc * dim], down rows [lr][hc * dim], up rows [hc * dim][lr]
+%define Q4L_NXMD            160
+%define Q4L_NXMU            168
 %define Q4K_HC              0           ; hyper_connection.count
 %define Q4K_LR              1           ; hyper_connection.low_rank
 %define Q4K_IH              2           ; attention.indexer.head_count
@@ -756,3 +866,16 @@
 %define Q4_MAX_HC           8
 %define Q4_MAX_PH           32          ; PLE heads ((ngram - 1) * per)
 %define Q4_MAX_NG           8
+%define Q4_CR_OVER          255         ; a compress ratio of 255 or more: refused
+
+; --steer (steer.inc): a record's flags, and where a place lies in a table
+%define STEER_RELU          1           ; a negative part stays
+%define STEER_ADD           4           ; h + alpha * write, and nothing is read
+%define STEER_EACH          0x400       ; a model with several copies of its stream, after a layer: each copy by itself,
+%define STEER_MEAN          0x800       ; every copy by what is read from their mean,
+%define STEER_FIRST         0xC00       ; or the first copy alone. These two bits are 0 for one stream
+%define STEER_OUT           0           ; the stream after the layer
+%define STEER_FFN           (256 * 8)   ; what the FFN adds to it
+%define STEER_ATT           (512 * 8)   ; what the attention adds to it
+%define STEER_MID           (768 * 8)   ; the stream after the attention's part of a layer (Nemotron: a block)
+%define STEER_TAB           (1024 * 8)  ; a table's bytes

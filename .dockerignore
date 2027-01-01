@@ -3,10 +3,12 @@
 *
 !Makefile
 !aarch64/
+!x86/baremetal/platform/sha256.asm
 !shared/
 !01-qwen3-inference/
 !server/
 !scripts/export_weights.py
 !scripts/atomic_output.py
+!scripts/modules.sh
 !docker/export_weights.sh
 **/__pycache__

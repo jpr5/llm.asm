@@ -4,15 +4,45 @@
 // Pure A64 assembly (zero libc). Must assemble with both GNU as and clang -cc1as.
 // ============================================================================
 
+.include "modules_a64.inc"
+
 // --- Linux AArch64 syscall numbers (asm-generic table) ---
 // Number in x8, args x0..x5, `svc #0`, result in x0 (-errno on failure).
 .equ SYS_read,              63
+// --split (split.inc): machines, the rows' unit, and from how many rows on a product is split
+.equ SP_MAX,                8
+.equ SP_HELLO,              96              // the greeting's bytes (split_open.s)
+.equ SP_ALIGN,              64              // a multiple of every kernel's row groups
+.equ SP_MIN,                SP_MAX * SP_ALIGN // fewer rows: every machine computes them all; from here on each has some
+// SP_FIRST p, m, n, t: p = the first row of machine p of n in a product of m rows (SP_MIN or more); t clobbered.
+// The one rule for the products (split.inc) and for what is loaded (loader.s)
+.macro  SP_FIRST p, m, n, t
+        mul     \t, \p, \m
+        udiv    \t, \t, \n
+        and     \t, \t, #-SP_ALIGN
+        cmp     \p, \n
+        csel    \p, \t, \m, lo
+.endm
+// SP_CALL fn: one of split.inc's sp_agree, sp_least, sp_fed, sp_fed_rows, sp_fed1, sp_report, where the model is split; x9-x12 clobbered.
+// An image without them doesn't go there
+.macro  SP_CALL fn
+        .if     SPLITTING
+        adrp    x9, sp_n
+        ldr     x9, [x9, :lo12:sp_n]
+        cbz     x9, .Lsp_whole\@
+        stp     x29, x30, [sp, #-16]!
+        bl      \fn
+        ldp     x29, x30, [sp], #16
+.Lsp_whole\@:
+        .endif
+.endm
 .equ SYS_write,             64
 .equ SYS_close,             57
 .equ SYS_fstat,             80
 .equ SYS_mmap,              222
 .equ SYS_munmap,            215
 .equ SYS_madvise,           233
+.equ MADV_RANDOM,           1
 .equ MADV_DONTNEED,         4
 .equ SYS_clone,             220     // (flags, stack, parent_tid, tls, child_tid)
 .equ SYS_exit,              93
@@ -182,6 +212,9 @@
 .ifndef TFB_PF_MAX
 .equ TFB_PF_MAX,            128         // tokens per chunk = Q8B_MAX
 .endif
+.if TFB_PF_MAX & 15                     // (vectors go in pairs and fours, and a frame has 8 bytes of each)
+.error "TFB_PF is a multiple of 16"
+.endif
 .equ WS_PF_SHARED,          32          // --slots: chunk while another slot is busy
 
 // --- Streaming loader (loader.s). The platform's side is three functions:
@@ -218,7 +251,8 @@
 .equ LD_TMP,                472         // working memory of the tokenizer build, and its size
 .equ LD_TMP_BYTES,          480
 .equ LD_MAP,                488         // optional: void *map(x0 offset, x1 length), or 0
-.equ LD_END,                496
+.equ LD_SKIP,               496         // bytes of the weights block that stay empty (ld_own)
+.equ LD_END,                504
 // matrix list entry (ld_mats): one matrix the transformer passes to a matmul
 .equ ME_OFF,                0           // file offset (of the first segment)
 .equ ME_BYTES,              8           // bytes in the file: M * row stride
@@ -227,7 +261,7 @@
 .equ ME_TYPE,               32          // 0 Q8_0, 1 Q4_0, 2 Q4_K
 .equ ME_SLOT,               40          // where the engine keeps its pointer
 .equ ME_DBYTES,             48          // bytes in the kernel layout
-.equ ME_RP,                 56          // repack function, 0: file layout
+.equ ME_RP,                 56          // repack function's number in ld_rps (loader.s), 0: file layout
 .equ ME_DST,                64          // offset in the weights block
 .equ ME_THP,                72
 .equ ME_FMT,                80          // 0: rows as the engine has them (.asmbin); 1: a GGUF file, see the runs
@@ -242,7 +276,10 @@
 .equ ME_SRS,                232         // the longest file row of the runs
 .equ ME_GRP,                240         // a run in ME_GMASK takes ME_GRP rows, leaves ME_GRP out, and so on
 .equ ME_GMASK,              248         //   (Qwen3.5 attn_q: per head the q rows, then the output gate rows)
-.equ ME_SIZE,               256
+.equ ME_PM,                 256         // rows of one product of it (a stack of experts), 0: all are one
+.equ ME_OF,                 264         // rows of the product that this matrix is only some rows of (gguf.s PLAN_QKM), 0: it's whole;
+                                        // the first of them << 32
+.equ ME_SIZE,               272
 .equ MF_ASMBIN,             0           // SEG_FMT: rows as the engine has them
 .equ MF_GG_Q8_0,            1           //   GGUF Q8_0 blocks
 .equ MF_GG_Q4_K,            2           //   GGUF Q4_K super-blocks -> Q4_K rows (the same values)
@@ -255,25 +292,41 @@
 .equ MF_GG_F16,             9           //   F16 -> float32 -> Q8_0 rows
 .equ MF_GG_BF16,            10          //   BF16 -> float32 -> Q8_0 rows
 .equ MF_GG_Q6_KEEP,         11          //   Q6_K rows as the file has them (fast mode's copies, engine type 3)
-.equ MF_GG_MXFP4,           12          //   MXFP4 blocks -> MXFP4 rows (gpt-oss's experts, engine type 5; mx.inc)
+.equ MF_GG_MX_KEEP,         12          //   MXFP4 blocks -> MXFP4 rows (gpt-oss's experts, engine type 5; mx.inc)
 .equ MF_GG_Q5_0,            13          //   Q5_0 -> Q8_0 rows: q - 16 and the block's scale (no arithmetic)
 .equ MF_GG_Q5_1,            14          //   Q5_1 -> float32 -> Q8_0 rows
 .equ MF_GG_IQ4_NL,          15          //   IQ4_NL -> float32 -> Q8_0 rows
 .equ MF_GG_IQ4_XS,          16          //   IQ4_XS -> float32 -> Q8_0 rows
 .equ MF_GG_Q4_0,            17          //   Q4_0 -> Q8_0 rows: c - 8 and the block's scale (no arithmetic)
 .equ MF_GG_IQ3_S,           18          //   IQ3_S -> float32 -> Q8_0 rows
-.equ MF_GG_NVFP4,           19          //   NVFP4 blocks -> NVFP4 rows (Inkling 2's experts, engine type 7; nv.inc)
+.equ MF_GG_NV_KEEP,         19          //   NVFP4 blocks -> NVFP4 rows (Inkling 2's experts, engine type 7; nv.inc)
 .equ MF_GG_Q40G,            20          //   Q4_0 blocks -> Q4_0 rows in groups of 16 (Nemotron 3.5 Lightning's experts, engine type 8; q40.inc)
 .equ MF_GG_MXG,             21          //   MXFP4 blocks -> MXFP4 rows in groups of 16 (gpt-oss's experts, engine type 9; q40.inc)
+.equ MF_GG_Q4_1,            22          //   Q4_1 -> float32 -> Q8_0 rows
+.equ MF_GG_MXFP4,           23          //   MXFP4 -> Q8_0 rows: the code's value and the block's scale (no arithmetic)
+.equ MF_GG_NVFP4,           24          //   NVFP4 -> float32 -> Q8_0 rows
+.equ MF_GG_Q2_0,            25          //   Q2_0 -> Q8_0 rows: c - 1 and the block's scale (no arithmetic)
+.equ MF_GG_Q1_0,            26          //   Q1_0 -> Q8_0 rows: 1 or -1 and the block's scale (no arithmetic)
+.equ MF_GG_IQ2_XXS,          27          //   IQ2_XXS -> float32 -> Q8_0 rows
+.equ MF_GG_IQ2_XS,           28          //   IQ2_XS -> float32 -> Q8_0 rows
+.equ MF_GG_IQ3_XXS,          29          //   IQ3_XXS -> float32 -> Q8_0 rows
+.equ MF_GG_IQ1_S,            30          //   IQ1_S -> float32 -> Q8_0 rows
+.equ MF_GG_IQ2_S,            31          //   IQ2_S -> float32 -> Q8_0 rows
+.equ MF_GG_IQ1_M,            32          //   IQ1_M -> float32 -> Q8_0 rows
+.equ MF_GG_COUNT,           33
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
 .equ MAX_THREADS,           64
 .equ DEFAULT_MAX_THREADS,   MAX_THREADS // cap of the automatic -t: every usable CPU (shared/threads.asm)
 .equ WORKER_STACK_SIZE,     0x50000
+.macro  LM_NOTE text:vararg
+.endm
+.macro  LM_NUM name, value
+.equ    \name, \value
+.endm
+.include "../shared/limits.inc"
 .equ MAX_PROMPT_TOKENS,     8192
-.equ MAX_GEN_TOKENS,        8192
-.equ TOK_WORK_SLOTS,        131072  // BPE buffer for a piece longer than its room (shared/constants.inc)
 
 // --- Prompt-chunk trace (A64_TRACE build only: trace.s, threads.s, transformer.s) ---
 .equ TRC_KINDS,             16      // per thread: busy ticks[16], then rows[16]
@@ -458,9 +511,9 @@
 .equ SPM_TXT,               16          //   and the texts
 .equ SPM_KEY,               24          // u32[vocab] scores as unsigned keys: a higher score, a larger key
 .equ SPM_HASH,              32          // u32[2^TOK_WHOLE_BITS] token text -> 1 + id (FNV-1a, the later id wins)
-.equ SPM_SYM,               40          // scratch (tok_spm): SPM_MAX_SYM symbols {u32 off, n; i32 prev, next}
-.equ SPM_HEAP,              48          //   3 * SPM_MAX_SYM pairs {u64 key, u32 right, u32 size}
-.equ SPM_BUF,               56          //   the text, U+2581 for each space: 3 * SPM_MAX_SYM bytes
+.equ SPM_SYM,               40          // scratch (tok_spm, tok_room_at), for texts of n bytes: n + 8 symbols {u32 off, n; i32 prev, next}
+.equ SPM_HEAP,              48          //   3 * (n + 8) pairs {u64 key, u32 right, u32 size}
+.equ SPM_BUF,               56          //   the text, U+2581 for each space: 3 * (n + 8) bytes
 .equ SPM_BOS,               64          // 1 + BOS id when add_bos_token (default yes), 0: none
 .equ SPM_PFX,               72          // add_space_prefix (default yes)
 .equ SPM_STRIP,             80          // tok_write_stdout drops a leading space of the next piece
@@ -471,12 +524,10 @@
 .equ SPM_HBITS_BIG,         21          // a vocabulary of 2^(TOK_WHOLE_BITS - 1) tokens or more
 .equ SPM_RBITS,             20          // slots of SPM_RANK: 2^20 (at most 3/4 of them in use)
 .equ SPM_RSLOTS,            (1 << SPM_RBITS)
-.equ SPM_MAX_IN,            32768       // bytes of text tok_spm reads in one call (the rest is cut)
-.equ SPM_MAX_SYM,           SPM_MAX_IN + 8
 
 // Layer table entry (built by model_init for every file version): absolute
 // pointers of the layer's tensors and the two shapes that depend on its type.
-.equ LT_STRIDE,             400
+.equ LT_STRIDE,             432
 .equ LT_TYPE,               0           // LAYER_TYPE_*
 .equ LT_SLOT,               8           // 12 pointers, descriptor slot order
 .equ LT_PROJ_M,             104         // rows of W_proj
@@ -488,6 +539,17 @@
 .equ LT_WT_DOWN,            123         //   down_proj
 .equ LT_WT_V,               124         //   v_proj when it is a matrix of its own (slot LT_V_SLOT), else LT_WT_FUSED
 .equ LT_WT_FUSED,           0xFF
+// --steer (steer.inc): a record's flags, and where a place lies in a table
+.equ STEER_RELU,            1           // a negative part stays
+.equ STEER_ADD,             4           // h + alpha * write, and nothing is read
+.equ STEER_EACH,            0x400       // a model with several copies of its stream, after a layer: each copy by itself,
+.equ STEER_MEAN,            0x800       // every copy by what is read from their mean,
+.equ STEER_FIRST,           0xC00       // or the first copy alone. These two bits are 0 for one stream
+.equ STEER_OUT,             0           // the stream after the layer
+.equ STEER_FFN,             256 * 8     // what the FFN adds to it
+.equ STEER_ATT,             512 * 8     // what the attention adds to it
+.equ STEER_MID,             768 * 8     // the stream after the attention's part of a layer (Nemotron: a block)
+.equ STEER_TAB,             1024 * 8    // a table's bytes
 .equ LT_NOFFN,              125         // byte: 1 = no FFN block after the mixer (Nemotron-H)
 .equ LT_V_SLOT,             8           // slot of a separate v_proj (free in a full-attention layer)
 // W_proj of a Qwen3.5 layer in a GGUF file whose runs have different weight types in the engine
@@ -503,6 +565,7 @@
 .equ LT_PC_MAX,             3
 .equ LT_Q6,                 208         // fast mode: Q6_K copies of W_proj, W_out, gate | up, down_proj (0: none)
 .equ LT_QKM,                240         // --fast-native, q | k Q4_K and v Q6_K: q | k as Q4_K, then v as Q6_K (0: none)
+.equ LT_CR,                 400         // --fast: Q5_K copies of the same four (cr.inc; 0: none)
 // mixture of experts (CTX_MOE_E not 0): the router, the shared expert's gate and the experts' rows
 .equ LT_MOE_ROUTER,         256         // f32 [E][dim]
 .equ LT_MOE_SHG,            264         // f32 [dim]: the shared expert's output is times sigmoid(this . x)
@@ -518,8 +581,17 @@
                                         //   LT_MOE_ROUTER, LT_MOE_GU (E x 2F: an expert's F gate
                                         //   rows, then its F up rows), LT_MOE_DOWN, their types)
 .equ GMF_GATE,              16          //   attn_gate rows after v's (Muse Glimmer: g_mu_on)
-.equ TPL_MUSE,              21          // Muse Glimmer's chat template (arch.s arch_tpls)
+.equ TPL_QWEN4,             18          // Qwen4's (arch.s arch_tpls)
+.equ TPL_Q3N,               24          // Qwen3's chat template without thoughts (2507)
+.equ TPL_CHATML,            6           // the chat templates by their names (arch.s arch_tpls, server/archtmpl.go): ChatML's
+.equ TPL_GEMMA4,            11          // Gemma 4's
+.equ TPL_GEMMA4N,           12          // Gemma 4 E's
+.equ TPL_CHATMLTH,          16          // ChatML with <think></think>
+.equ TPL_MUSE,              21          // Muse Glimmer's
+.equ TPL_OSS,               13          // gpt-oss's (harmony)
 .equ TPL_INK,               22          // Inkling 2's
+.equ TPL_DS,                26          // DeepSeek V4.1's
+.equ TPL_LAST,              26          // the last one there
 .equ LT_GM_HID,             304         // the layer's feed-forward width
 .equ LT_GM_KVL,             312         // the layer whose KV cache it reads (itself, or S - 2 / S - 1)
 .equ LT_GM_P2,              320         // 26B-A4B: pre_ffw_norm_2 [dim] (the experts' input norm)
@@ -532,6 +604,12 @@
 .equ LT_GM_PN,              376         //   post_norm [dim]
 .equ LT_GM_WT_PG,           384         //   bytes: the weight types of inp_gate, proj
 .equ LT_GM_WT_PP,           385
+// the guessing layer's own (mtp.inc), in a row of qwen35's
+.equ LT_NX_EN,              LT_SLOT + 9 * 8     // nextn.enorm, hnorm, shared_head_norm [dim]
+.equ LT_NX_HN,              LT_SLOT + 10 * 8
+.equ LT_NX_SN,              LT_SLOT + 11 * 8
+.equ LT_NX_EH,              LT_GM_PG            // nextn.eh_proj rows (dim x 2 dim)
+.equ LT_NX_WT,              LT_GM_WT_PG         // byte: their weight type
 .equ LT_GO_FL,              392         // gpt-oss (gptoss.inc): GOF_* of the layer
 .equ GOF_SWA,               1           //   a sliding-window layer
 .equ GM_CB_SHIFT,           7           // gemma_chunk (gemma.inc): up to GM_CB prompt tokens
@@ -553,7 +631,7 @@
 // Qwen4 (GGUF qwen4exp, qwen4.inc): the per-layer table of what the qwen35moe layer table has no
 // room for (gguf.s fills it, q4_lt [MODEL_MAX_LAYERS][Q4L_STRIDE]), and the file's own keys (g_q4k,
 // u64 each). Pointers are absolute; weight types as the layer table's (0 Q8_0, 2 Q4_K, 3 Q6_K).
-.equ Q4L_STRIDE,            160
+.equ Q4L_STRIDE,            176
 .equ Q4L_HCAN,              0           // hc_attn_norm f32 [hc * dim] (stream s: [s * dim ..])
 .equ Q4L_HCAD,              8           //   down_inject rows [lr + hc][hc * dim]
 .equ Q4L_HCAU,              16          //   up rows [hc * dim][lr]
@@ -569,7 +647,7 @@
 .equ Q4L_PNK,               96          //   ple_norm_key, ple_norm_query, ple_norm_conv f32 [hc * dim]
 .equ Q4L_PNQ,               104
 .equ Q4L_PNC,               112
-.equ Q4L_PCONV,             120         //   ple_conv1d as in the file: f16 [hc * dim][taps]
+.equ Q4L_PCONV,             120         //   ple_conv1d, widened by the loader: f32 [hc * dim][taps]
 .equ Q4L_WT,                128         // bytes: weight types of HCAD, HCAU, HCFD, HCFU, IQ, IK, PKEY, PVAL
 .equ Q4L_WT_HCAD,           128
 .equ Q4L_WT_HCAU,           129
@@ -581,6 +659,12 @@
 .equ Q4L_WT_PVAL,           135
 .equ Q4L_QSA,               136         // byte: 1 an attention layer with the indexer
 .equ Q4L_PLE,               137         // byte: 1 the PLE layer
+.equ Q4L_WT_NXMD,           138         // bytes: weight types of NXMD, NXMU
+.equ Q4L_WT_NXMU,           139
+.equ Q4L_NXHN,              144         // the guessing layer: nextn.hnorm f32 [hc * dim]
+.equ Q4L_NXMN,              152         //   its mixer: nextn.hc_head_norm f32 [hc * dim], down rows [lr][hc * dim], up rows [hc * dim][lr]
+.equ Q4L_NXMD,              160
+.equ Q4L_NXMU,              168
 // g_q4k (u64 each)
 .equ Q4K_HC,                0           // hyper_connection.count
 .equ Q4K_LR,                1           // hyper_connection.low_rank
@@ -609,6 +693,7 @@
 .equ Q4_MAX_HC,             8
 .equ Q4_MAX_PH,             32          // PLE heads ((ngram - 1) * per)
 .equ Q4_MAX_NG,             8
+.equ Q4_CR_OVER,            255         // a compress ratio of 255 or more: refused
 
 // Inkling 2 layers (inkling.inc g_ik_lt, filled by gguf.s .Lgp_ik), one per
 // layer of the file, in a loop or not: addresses of its tensors, all f32 but the
@@ -649,3 +734,5 @@
 .equ IKF_SWA,               1           // a sliding-window layer
 .equ IK_MAXST,              64          // attention residual states, experts, at most (model_rules.inc
 .equ IK_MAXE,               512         // IK_MAX_*)
+
+        .include "crnum.inc"                    // the numbers of the rows of 4, 5 and 6 bits
